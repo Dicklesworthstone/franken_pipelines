@@ -15,6 +15,7 @@ mod discrete;
 mod error;
 mod gaussian;
 pub mod ledger;
+pub mod m0_register;
 mod mixture;
 mod numeric;
 mod point;
@@ -32,6 +33,7 @@ pub use ledger::{
     ForecastCorrection, ForecastEstimand, ForecastOutcome, ForecastRegistration,
     ForecastResolution, IndependentTimeReceipt, LedgerForecastError, RegisteredLaw,
     ResolutionDisposition, TimeReceiptKind, correct_resolution, resolve_forecast,
+    resolve_forecast_strict,
 };
 pub use mixture::{GaussianMixture, MixtureComponent};
 pub use point::{Bernoulli, CentralInterval, CoverageDiagnostic, EvaluatedDensity};
@@ -39,9 +41,9 @@ pub use quantiles::{QuantileForecast, QuantileRule};
 pub use receipt_verify::{
     MAX_MERKLE_AUDIT_PATH_LEN, ParsedMerkleProof, ParsedTstInfo, ReceiptSignatureVerifier,
     VerifiedReceiptAttestation, decode_merkle_proof_frame, encode_merkle_proof_frame,
-    encode_sth_signed_bytes, merkle_leaf_hash_blake3, merkle_node_hash_blake3,
-    parse_der_generalized_time, parse_rfc3161_tst_info, verify_merkle_inclusion_proof,
-    verify_receipt_strict,
+    encode_sth_signed_bytes, looks_like_der_rfc3161_token, merkle_leaf_hash_blake3,
+    merkle_node_hash_blake3, parse_der_generalized_time, parse_rfc3161_tst_info,
+    try_encode_merkle_proof_frame, verify_merkle_inclusion_proof, verify_receipt_strict,
 };
 pub use score::{
     DominatingMeasure, ElicitedObject, Evaluation, LawSupport, LossValue, Representation, Score,

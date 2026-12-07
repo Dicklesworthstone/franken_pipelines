@@ -340,8 +340,11 @@ pub enum TimeReceiptKind {
 /// Offline verification verifies that:
 /// 1. `commitment_digest == commitment.commitment_digest`;
 /// 2. `trust_anchor_digest` is non-zero;
-/// 3. `proof_bytes` is non-empty, hashes to `token_digest` / `inclusion_proof_digest`, and
-///    explicitly contains the 32-byte `commitment_digest` imprint (raw or lowercase hex).
+/// 3. `proof_bytes` is non-empty, hashes to `token_digest` / `inclusion_proof_digest`, and either
+///    verifies as a canonical `FPLMKL01` RFC 6962 BLAKE3 Merkle inclusion proof (for
+///    `TransparencyLog`), parses as a DER RFC 3161 `TSTInfo` with matching `hashed_message` and
+///    `genTime` (for `Rfc3161Tsa`), or contains the 32-byte `commitment_digest` imprint for legacy
+///    pre-DER fixtures.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IndependentTimeReceipt {
     pub commitment_digest: Digest,
@@ -352,11 +355,13 @@ pub struct IndependentTimeReceipt {
 }
 
 impl IndependentTimeReceipt {
-    /// Structural-only imprint binding check (verifies digest equality and substring presence).
+    /// Structural verification check: verifies `FPLMKL01` RFC 6962 Merkle audit paths when
+    /// present, verifies DER `TSTInfo` `hashed_message` + `genTime` when DER-framed, and falls
+    /// back to imprint substring binding only for legacy non-DER / non-`FPLMKL01` fixtures.
     ///
-    /// NOTE: This does **not** verify ASN.1/DER structure, `TSTInfo.genTime`, Merkle audit paths,
-    /// or CMS/Ed25519 signatures. Production `GATE-CORE-12` qualification requires
-    /// [`Self::verify_strict`] with a pinned [`crate::ReceiptSignatureVerifier`].
+    /// NOTE: This does **not** verify CMS/Ed25519 cryptographic signatures. Production
+    /// `GATE-CORE-12` qualification requires [`Self::verify_strict`] (or [`resolve_forecast_strict`])
+    /// with a pinned [`crate::ReceiptSignatureVerifier`].
     pub fn validate_for(
         &self,
         commitment: &BlindedCommitment,
@@ -400,6 +405,19 @@ impl IndependentTimeReceipt {
                 && pf.leaf_index != *checkpoint_index
             {
                 return Err(LedgerForecastError::ReceiptBindingMismatch);
+            }
+        } else if matches!(self.kind, TimeReceiptKind::Rfc3161Tsa { .. })
+            && crate::receipt_verify::looks_like_der_rfc3161_token(&self.proof_bytes)
+        {
+            let (tst_der, _) = crate::receipt_verify::split_tst_info_and_signature(&self.proof_bytes)?;
+            let parsed = crate::receipt_verify::parse_rfc3161_tst_info(tst_der)?;
+            if parsed.hashed_message.as_slice() != commitment.commitment_digest.as_bytes() {
+                return Err(LedgerForecastError::ReceiptBindingMismatch);
+            }
+            if parsed.gen_time_unix_secs != self.receipt_unix_secs {
+                return Err(LedgerForecastError::InvalidReceipt(
+                    "caller receipt_unix_secs disagrees with RFC 3161 TSTInfo.genTime",
+                ));
             }
         } else {
             let raw_imprint = commitment.commitment_digest.as_bytes();
@@ -540,20 +558,50 @@ pub fn correct_resolution(
             "correction requires non-zero evidence_digest",
         ));
     }
-    if let Some(reason) = new_disposition.reason()
-        && reason.trim().is_empty()
+    if matches!(new_disposition, ResolutionDisposition::Counted)
+        && !matches!(prior.disposition, ResolutionDisposition::Counted)
     {
         return Err(LedgerForecastError::InvalidRegistration(
-            "correction disposition reason must not be empty",
+            "correction cannot promote a non-Counted forecast into Counted (BD-038 AC2)",
         ));
     }
+    let new_disposition = match new_disposition {
+        ResolutionDisposition::Void { reason } => {
+            let trimmed = reason.trim();
+            if trimmed.is_empty() {
+                return Err(LedgerForecastError::InvalidRegistration(
+                    "correction disposition reason must not be empty",
+                ));
+            }
+            ResolutionDisposition::Void { reason: trimmed.to_owned() }
+        }
+        ResolutionDisposition::Withheld { reason } => {
+            let trimmed = reason.trim();
+            if trimmed.is_empty() {
+                return Err(LedgerForecastError::InvalidRegistration(
+                    "correction disposition reason must not be empty",
+                ));
+            }
+            ResolutionDisposition::Withheld { reason: trimmed.to_owned() }
+        }
+        ResolutionDisposition::Uncounted { reason } => {
+            let trimmed = reason.trim();
+            if trimmed.is_empty() {
+                return Err(LedgerForecastError::InvalidRegistration(
+                    "correction disposition reason must not be empty",
+                ));
+            }
+            ResolutionDisposition::Uncounted { reason: trimmed.to_owned() }
+        }
+        other => other,
+    };
     let mut h = Hasher::new();
     h.update(b"fpline.forecast.correction.v1\0");
     push_lp_hasher(&mut h, &prior.registration_id);
     h.update(prior.resolution_digest.as_bytes());
     push_lp_hasher(&mut h, new_disposition.as_str());
     if let Some(reason) = new_disposition.reason() {
-        push_lp_hasher(&mut h, reason.trim());
+        push_lp_hasher(&mut h, reason);
     }
     h.update(evidence_digest.as_bytes());
     Ok(ForecastCorrection {
@@ -657,6 +705,59 @@ impl std::error::Error for LedgerForecastError {}
 ///   with `registration.(question_id, respondent_id)`.
 /// - Derives `Nowcast` automatically whenever `receipt_unix_secs >= registration.target_start_unix_secs`
 ///   or `registration.is_nowcast_at_issue` is true.
+/// Strict `GATE-CORE-12` resolution path: verifies `receipt` via [`IndependentTimeReceipt::verify_strict`]
+/// with a pinned [`crate::ReceiptSignatureVerifier`] and enforces `BD-444` latest-defensible
+/// receipt instant against both `earliest_public_disclosure_unix_secs` and `target_start_unix_secs`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_forecast_strict(
+    registration: &ForecastRegistration,
+    commitment: &BlindedCommitment,
+    nonce: BlindingNonce,
+    receipt: &IndependentTimeReceipt,
+    disclosure: &DisclosureEvidence,
+    outcome: Option<&ForecastOutcome>,
+    void_reason: Option<&str>,
+    sig_verifier: &dyn crate::ReceiptSignatureVerifier,
+) -> Result<(ForecastResolution, crate::VerifiedReceiptAttestation), LedgerForecastError> {
+    let att = receipt.verify_strict(commitment, sig_verifier)?;
+    if att.latest_defensible_unix_secs >= disclosure.earliest_public_disclosure_unix_secs {
+        return Err(LedgerForecastError::LateRegistration {
+            registration_id: commitment.registration_id.clone(),
+            receipt_unix_secs: att.latest_defensible_unix_secs,
+            earliest_disclosure_unix_secs: disclosure.earliest_public_disclosure_unix_secs,
+        });
+    }
+    let mut effective_reg = registration.clone();
+    let mut res = resolve_forecast(
+        registration,
+        commitment,
+        nonce,
+        receipt,
+        disclosure,
+        outcome,
+        void_reason,
+    )?;
+    if matches!(res.disposition, ResolutionDisposition::Counted)
+        && att.latest_defensible_unix_secs >= effective_reg.target_start_unix_secs
+    {
+        effective_reg.is_nowcast_at_issue = true;
+        let disposition = ResolutionDisposition::Nowcast;
+        res = ForecastResolution {
+            resolution_digest: compute_resolution_digest(
+                &res.registration_id,
+                res.commitment_digest,
+                receipt,
+                &disposition,
+                disclosure,
+                outcome,
+            ),
+            disposition,
+            ..res
+        };
+    }
+    Ok((res, att))
+}
+
 pub fn resolve_forecast(
     registration: &ForecastRegistration,
     commitment: &BlindedCommitment,

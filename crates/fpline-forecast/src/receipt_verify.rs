@@ -15,11 +15,18 @@ use crate::ledger::{
     BlindedCommitment, IndependentTimeReceipt, LedgerForecastError, TimeReceiptKind,
 };
 
+const TAG_BOOLEAN: u8 = 0x01;
 const TAG_INTEGER: u8 = 0x02;
 const TAG_OCTET_STRING: u8 = 0x04;
+const TAG_NULL: u8 = 0x05;
 const TAG_OID: u8 = 0x06;
 const TAG_GENERALIZED_TIME: u8 = 0x18;
 const TAG_SEQUENCE: u8 = 0x30;
+const TAG_CTX_PRIM_0: u8 = 0x80;
+const TAG_CTX_PRIM_1: u8 = 0x81;
+const TAG_CTX_CONS_0: u8 = 0xA0;
+const TAG_CTX_CONS_1: u8 = 0xA1;
+const MAX_DER_DEPTH: usize = 16;
 const MERKLE_PROOF_MAGIC: &[u8; 8] = b"FPLMKL01";
 const STH_DOMAIN_TAG: &[u8; 9] = b"FPLSTH01\0";
 /// Maximum RFC 6962 audit-path length for any `u64`-indexed Merkle tree.
@@ -34,9 +41,10 @@ pub fn encode_sth_signed_bytes(
     expected_root: &[u8; 32],
 ) -> Vec<u8> {
     let id_bytes = log_id.as_bytes();
-    let mut out = Vec::with_capacity(STH_DOMAIN_TAG.len() + 4 + id_bytes.len() + 8 + 8 + 32);
-    out.extend_from_slice(STH_DOMAIN_TAG);
     let id_len = u32::try_from(id_bytes.len()).unwrap_or(u32::MAX);
+    let cap = STH_DOMAIN_TAG.len().saturating_add(4).saturating_add(id_len as usize).saturating_add(48);
+    let mut out = Vec::with_capacity(cap);
+    out.extend_from_slice(STH_DOMAIN_TAG);
     out.extend_from_slice(&id_len.to_le_bytes());
     out.extend_from_slice(&id_bytes[..id_len as usize]);
     out.extend_from_slice(&tree_size.to_le_bytes());
@@ -54,6 +62,12 @@ pub struct ParsedTstInfo {
     pub hashed_message: Vec<u8>,
     pub serial_number_der: Vec<u8>,
     pub gen_time_unix_secs: i64,
+    /// `true` when `genTime` carried non-zero fractional seconds.
+    pub gen_time_has_fraction: bool,
+    /// Upper-bound accuracy uncertainty in whole seconds (ceiling of `Accuracy`).
+    pub accuracy_ceil_secs: u64,
+    /// Latest defensible instant (`BD-444`): `ceil(genTime + accuracy)`.
+    pub latest_defensible_unix_secs: i64,
 }
 
 /// Decoded RFC 6962 transparency-log Merkle inclusion proof (`FPLMKL01` canonical binary frame).
@@ -74,10 +88,14 @@ pub struct ParsedMerkleProof {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedReceiptAttestation {
     pub verified_unix_secs: i64,
+    /// Latest defensible instant accounting for fractional `genTime` and `TSTInfo.accuracy` (`BD-444`).
+    pub latest_defensible_unix_secs: i64,
     pub commitment_digest: Digest,
     pub trust_anchor_digest: Digest,
     pub proof_digest: Digest,
     pub authority_or_log_id: String,
+    pub policy_oid_der: Option<Vec<u8>>,
+    pub hash_algorithm_oid_der: Option<Vec<u8>>,
 }
 
 /// Caller-supplied cryptographic signature verifier bound to a pinned trust anchor
@@ -196,14 +214,104 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
     Some(era * 146_097 + doe - 719_468)
 }
 
-/// Strictly parse DER UTC `GeneralizedTime` (`YYYYMMDDHHMMSS[.frac]Z`, RFC 3161 §2.4.2 / X.690 §11.7).
-pub fn parse_der_generalized_time(bytes: &[u8]) -> Result<i64, LedgerForecastError> {
+fn validate_der_oid(oid: &[u8]) -> Result<(), LedgerForecastError> {
+    if oid.is_empty() || (oid[oid.len() - 1] & 0x80) != 0 {
+        return Err(LedgerForecastError::InvalidReceipt("empty or truncated DER OID"));
+    }
+    let mut at_subid_start = true;
+    for &b in oid {
+        if at_subid_start && b == 0x80 {
+            return Err(LedgerForecastError::InvalidReceipt("non-minimal DER OID subidentifier"));
+        }
+        at_subid_start = (b & 0x80) == 0;
+    }
+    Ok(())
+}
+
+fn validate_der_integer_minimal(body: &[u8]) -> Result<(), LedgerForecastError> {
+    if body.is_empty() {
+        return Err(LedgerForecastError::InvalidReceipt("empty DER integer"));
+    }
+    if body.len() > 1 {
+        if (body[0] == 0x00 && (body[1] & 0x80) == 0) || (body[0] == 0xff && (body[1] & 0x80) != 0) {
+            return Err(LedgerForecastError::InvalidReceipt("non-minimal DER integer encoding"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_der_tree(mut input: &[u8], depth: usize) -> Result<(), LedgerForecastError> {
+    if depth > MAX_DER_DEPTH {
+        return Err(LedgerForecastError::InvalidReceipt("DER nesting exceeds depth bound"));
+    }
+    while !input.is_empty() {
+        let (tag, body, rest) = read_der_tlv(input)?;
+        if tag == 0x00 {
+            return Err(LedgerForecastError::InvalidReceipt("DER forbids BER end-of-contents tag"));
+        }
+        if tag == TAG_NULL && !body.is_empty() {
+            return Err(LedgerForecastError::InvalidReceipt("DER NULL must have zero length"));
+        }
+        if tag == TAG_BOOLEAN && body != [0x00] && body != [0xff] {
+            return Err(LedgerForecastError::InvalidReceipt("non-canonical DER BOOLEAN"));
+        }
+        if (tag & 0x20) != 0 {
+            validate_der_tree(body, depth + 1)?;
+        }
+        input = rest;
+    }
+    Ok(())
+}
+
+/// Parse RFC 3161 §2.4.2 `Accuracy ::= SEQUENCE { seconds INTEGER OPTIONAL, millis [0] INTEGER (1..999) OPTIONAL, micros [1] INTEGER (1..999) OPTIONAL }`.
+/// Returns ceiling seconds (`seconds + ceil((millis*1000 + micros) / 1_000_000)`).
+fn parse_rfc3161_accuracy_ceil_secs(mut body: &[u8]) -> Result<u64, LedgerForecastError> {
+    let mut stage = 0u8;
+    let mut secs = 0u64;
+    let mut sub_micros = 0u64;
+    while !body.is_empty() {
+        let (tag, val, rest) = read_der_tlv(body)?;
+        match tag {
+            TAG_INTEGER if stage < 1 => {
+                secs = parse_der_nonneg_u64(val)?;
+                stage = 1;
+            }
+            TAG_CTX_PRIM_0 if stage < 2 => {
+                let ms = parse_der_nonneg_u64(val)?;
+                if !(1..=999).contains(&ms) {
+                    return Err(LedgerForecastError::InvalidReceipt("TSTInfo accuracy millis out of 1..=999"));
+                }
+                sub_micros += ms * 1_000;
+                stage = 2;
+            }
+            TAG_CTX_PRIM_1 if stage < 3 => {
+                let us = parse_der_nonneg_u64(val)?;
+                if !(1..=999).contains(&us) {
+                    return Err(LedgerForecastError::InvalidReceipt("TSTInfo accuracy micros out of 1..=999"));
+                }
+                sub_micros += us;
+                stage = 3;
+            }
+            _ => {
+                return Err(LedgerForecastError::InvalidReceipt("invalid or out-of-order TSTInfo accuracy field"));
+            }
+        }
+        body = rest;
+    }
+    let extra = if sub_micros == 0 { 0 } else { sub_micros.div_ceil(1_000_000) };
+    secs.checked_add(extra)
+        .ok_or(LedgerForecastError::InvalidReceipt("TSTInfo accuracy overflow"))
+}
+
+/// Strictly parse DER UTC `GeneralizedTime` returning `(floor_unix_secs, has_nonzero_fraction)`.
+fn parse_der_generalized_time_parts(bytes: &[u8]) -> Result<(i64, bool), LedgerForecastError> {
     if bytes.len() < 15 || *bytes.last().unwrap_or(&0) != b'Z' {
         return Err(LedgerForecastError::InvalidReceipt("GeneralizedTime must be UTC ending in 'Z'"));
     }
     let core = &bytes[..14];
     let frac = &bytes[14..bytes.len() - 1];
-    if !frac.is_empty() {
+    let has_frac = !frac.is_empty();
+    if has_frac {
         if frac[0] != b'.' || frac.len() < 2 || !frac[1..].iter().all(u8::is_ascii_digit) {
             return Err(LedgerForecastError::InvalidReceipt("malformed GeneralizedTime fractional seconds"));
         }
@@ -228,12 +336,20 @@ pub fn parse_der_generalized_time(bytes: &[u8]) -> Result<i64, LedgerForecastErr
     }
     let days = days_from_civil(year, month, day)
         .ok_or(LedgerForecastError::InvalidReceipt("invalid GeneralizedTime calendar date"))?;
-    days.checked_mul(86_400)
+    let floor = days
+        .checked_mul(86_400)
         .and_then(|s| s.checked_add(hour * 3_600 + min * 60 + sec))
-        .ok_or(LedgerForecastError::InvalidReceipt("GeneralizedTime timestamp overflow"))
+        .ok_or(LedgerForecastError::InvalidReceipt("GeneralizedTime timestamp overflow"))?;
+    Ok((floor, has_frac))
 }
 
-/// Strictly parse an RFC 3161 DER-encoded `TSTInfo` sequence (rejecting trailing bytes).
+/// Strictly parse DER UTC `GeneralizedTime` (`YYYYMMDDHHMMSS[.frac]Z`, RFC 3161 §2.4.2 / X.690 §11.7).
+pub fn parse_der_generalized_time(bytes: &[u8]) -> Result<i64, LedgerForecastError> {
+    parse_der_generalized_time_parts(bytes).map(|(floor, _)| floor)
+}
+
+/// Strictly parse an RFC 3161 DER-encoded `TSTInfo` sequence (rejecting trailing bytes,
+/// malformed OIDs, non-NULL `AlgorithmIdentifier` params, and invalid/out-of-order optional fields).
 pub fn parse_rfc3161_tst_info(der: &[u8]) -> Result<ParsedTstInfo, LedgerForecastError> {
     let (seq_body, trailing) = read_der_expected(der, TAG_SEQUENCE)?;
     if !trailing.is_empty() {
@@ -245,22 +361,15 @@ pub fn parse_rfc3161_tst_info(der: &[u8]) -> Result<ParsedTstInfo, LedgerForecas
         return Err(LedgerForecastError::InvalidReceipt("RFC 3161 TSTInfo version must be 1"));
     }
     let (policy_oid, rest) = read_der_expected(rest, TAG_OID)?;
-    if policy_oid.is_empty() {
-        return Err(LedgerForecastError::InvalidReceipt("empty TSTInfo policy OID"));
-    }
+    validate_der_oid(policy_oid)?;
     let (mi_body, rest) = read_der_expected(rest, TAG_SEQUENCE)?;
     let (alg_body, mi_rest) = read_der_expected(mi_body, TAG_SEQUENCE)?;
     let (alg_oid, alg_params) = read_der_expected(alg_body, TAG_OID)?;
-    if alg_oid.is_empty() {
-        return Err(LedgerForecastError::InvalidReceipt("empty MessageImprint algorithm OID"));
-    }
-    if !alg_params.is_empty() {
-        let (_, _, alg_tail) = read_der_tlv(alg_params)?;
-        if !alg_tail.is_empty() {
-            return Err(LedgerForecastError::InvalidReceipt(
-                "trailing bytes after AlgorithmIdentifier parameters",
-            ));
-        }
+    validate_der_oid(alg_oid)?;
+    if !alg_params.is_empty() && alg_params != [TAG_NULL, 0x00] {
+        return Err(LedgerForecastError::InvalidReceipt(
+            "AlgorithmIdentifier parameters must be absent or canonical DER NULL",
+        ));
     }
     let (hashed_message, mi_tail) = read_der_expected(mi_rest, TAG_OCTET_STRING)?;
     if !mi_tail.is_empty() || hashed_message.is_empty() {
@@ -270,17 +379,54 @@ pub fn parse_rfc3161_tst_info(der: &[u8]) -> Result<ParsedTstInfo, LedgerForecas
     if serial_body.is_empty() || (serial_body[0] & 0x80) != 0 {
         return Err(LedgerForecastError::InvalidReceipt("invalid or negative TSTInfo serialNumber"));
     }
-    if serial_body.len() > 1 && serial_body[0] == 0x00 && (serial_body[1] & 0x80) == 0 {
-        return Err(LedgerForecastError::InvalidReceipt(
-            "non-minimal DER integer encoding in TSTInfo serialNumber",
-        ));
-    }
+    validate_der_integer_minimal(serial_body)?;
     let (gt_body, mut optional_tail) = read_der_expected(rest, TAG_GENERALIZED_TIME)?;
-    let gen_time_unix_secs = parse_der_generalized_time(gt_body)?;
+    let (gen_time_unix_secs, gen_time_has_fraction) = parse_der_generalized_time_parts(gt_body)?;
+    let mut stage = 0u8;
+    let mut accuracy_ceil_secs = 0u64;
     while !optional_tail.is_empty() {
-        let (_, _, next) = read_der_tlv(optional_tail)?;
+        let (tag, body, next) = read_der_tlv(optional_tail)?;
+        match tag {
+            TAG_SEQUENCE if stage < 1 => {
+                accuracy_ceil_secs = parse_rfc3161_accuracy_ceil_secs(body)?;
+                stage = 1;
+            }
+            TAG_BOOLEAN if stage < 2 => {
+                // DER omits DEFAULT FALSE; explicit ordering field must be canonical TRUE (0xff).
+                if body != [0xff] {
+                    return Err(LedgerForecastError::InvalidReceipt(
+                        "DER TSTInfo ordering must be omitted when FALSE or encoded as 0xff",
+                    ));
+                }
+                stage = 2;
+            }
+            TAG_INTEGER if stage < 3 => {
+                validate_der_integer_minimal(body)?;
+                stage = 3;
+            }
+            TAG_CTX_CONS_0 if stage < 4 => {
+                validate_der_tree(body, 1)?;
+                stage = 4;
+            }
+            TAG_CTX_CONS_1 if stage < 5 => {
+                validate_der_tree(body, 1)?;
+                stage = 5;
+            }
+            _ => {
+                return Err(LedgerForecastError::InvalidReceipt(
+                    "invalid, duplicate, or out-of-order optional field in RFC 3161 TSTInfo",
+                ));
+            }
+        }
         optional_tail = next;
     }
+    let extra_secs = accuracy_ceil_secs
+        .checked_add(u64::from(gen_time_has_fraction))
+        .and_then(|v| i64::try_from(v).ok())
+        .ok_or(LedgerForecastError::InvalidReceipt("TSTInfo latest defensible timestamp overflow"))?;
+    let latest_defensible_unix_secs = gen_time_unix_secs
+        .checked_add(extra_secs)
+        .ok_or(LedgerForecastError::InvalidReceipt("TSTInfo latest defensible timestamp overflow"))?;
     Ok(ParsedTstInfo {
         version,
         policy_oid_der: policy_oid.to_vec(),
@@ -288,7 +434,37 @@ pub fn parse_rfc3161_tst_info(der: &[u8]) -> Result<ParsedTstInfo, LedgerForecas
         hashed_message: hashed_message.to_vec(),
         serial_number_der: serial_body.to_vec(),
         gen_time_unix_secs,
+        gen_time_has_fraction,
+        accuracy_ceil_secs,
+        latest_defensible_unix_secs,
     })
+}
+
+/// Return `true` when `proof_bytes` has exact outer DER `SEQUENCE` framing matching either a raw
+/// `TSTInfo` (`SEQUENCE { INTEGER ... }`) or a signed envelope `SEQUENCE { OCTET STRING, OCTET STRING }`.
+/// Avoids colliding with legacy ASCII hex proofs whose first byte is `'0'` (`0x30`).
+#[must_use]
+pub fn looks_like_der_rfc3161_token(proof_bytes: &[u8]) -> bool {
+    let Ok((seq_body, trailing)) = read_der_expected(proof_bytes, TAG_SEQUENCE) else {
+        return false;
+    };
+    if !trailing.is_empty() {
+        return false;
+    }
+    let Ok((first_tag, first_body, rest)) = read_der_tlv(seq_body) else {
+        return false;
+    };
+    match first_tag {
+        TAG_INTEGER => true,
+        TAG_OCTET_STRING => {
+            if let Ok((_, tail)) = read_der_expected(rest, TAG_OCTET_STRING) {
+                tail.is_empty() && read_der_expected(first_body, TAG_SEQUENCE).is_ok_and(|(_, t)| t.is_empty())
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
 }
 
 /// Unwrap either raw DER `TSTInfo` (returning empty signature) or a signed envelope
@@ -298,9 +474,8 @@ pub fn split_tst_info_and_signature(proof_bytes: &[u8]) -> Result<(&[u8], &[u8])
     if !trailing.is_empty() {
         return Err(LedgerForecastError::InvalidReceipt("trailing bytes after RFC 3161 token"));
     }
-    if let Ok((first_tag, first_body, rest)) = read_der_tlv(seq_body)
-        && first_tag == TAG_OCTET_STRING
-    {
+    let (first_tag, first_body, rest) = read_der_tlv(seq_body)?;
+    if first_tag == TAG_OCTET_STRING {
         let (sig, tail) = read_der_expected(rest, TAG_OCTET_STRING)?;
         if !tail.is_empty() {
             return Err(LedgerForecastError::InvalidReceipt("trailing bytes after RFC 3161 signature"));
@@ -369,23 +544,36 @@ pub fn verify_merkle_inclusion_proof(
     Ok(())
 }
 
-/// Encode a canonical `FPLMKL01` transparency-log Merkle inclusion proof frame.
-#[must_use]
-pub fn encode_merkle_proof_frame(proof: &ParsedMerkleProof) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 + 8 + 8 + 32 + 2 + proof.audit_path.len() * 32 + 2 + proof.signature.len());
+/// Fallibly encode a canonical `FPLMKL01` transparency-log Merkle inclusion proof frame.
+pub fn try_encode_merkle_proof_frame(
+    proof: &ParsedMerkleProof,
+) -> Result<Vec<u8>, LedgerForecastError> {
+    let path_len = u16::try_from(proof.audit_path.len())
+        .map_err(|_| LedgerForecastError::InvalidReceipt("Merkle audit_path exceeds u16::MAX"))?;
+    let sig_len = u16::try_from(proof.signature.len())
+        .map_err(|_| LedgerForecastError::InvalidReceipt("Merkle signature exceeds u16::MAX"))?;
+    let cap = 60usize
+        .checked_add(proof.audit_path.len().checked_mul(32).ok_or(LedgerForecastError::InvalidReceipt("Merkle frame size overflow"))?)
+        .and_then(|n| n.checked_add(proof.signature.len()))
+        .ok_or(LedgerForecastError::InvalidReceipt("Merkle frame size overflow"))?;
+    let mut out = Vec::with_capacity(cap);
     out.extend_from_slice(MERKLE_PROOF_MAGIC);
     out.extend_from_slice(&proof.leaf_index.to_le_bytes());
     out.extend_from_slice(&proof.tree_size.to_le_bytes());
     out.extend_from_slice(&proof.expected_root);
-    let path_len = u16::try_from(proof.audit_path.len()).expect("audit_path exceeds u16::MAX");
     out.extend_from_slice(&path_len.to_le_bytes());
     for node in &proof.audit_path {
         out.extend_from_slice(node);
     }
-    let sig_len = u16::try_from(proof.signature.len()).expect("signature exceeds u16::MAX");
     out.extend_from_slice(&sig_len.to_le_bytes());
     out.extend_from_slice(&proof.signature);
-    out
+    Ok(out)
+}
+
+/// Encode a canonical `FPLMKL01` transparency-log Merkle inclusion proof frame.
+#[must_use]
+pub fn encode_merkle_proof_frame(proof: &ParsedMerkleProof) -> Vec<u8> {
+    try_encode_merkle_proof_frame(proof).expect("Merkle proof frame exceeds u16 bounds")
 }
 
 /// Decode a strict `FPLMKL01` Merkle inclusion proof frame (rejecting trailing bytes).
@@ -474,10 +662,13 @@ pub fn verify_receipt_strict(
                 .map_err(LedgerForecastError::InvalidReceipt)?;
             Ok(VerifiedReceiptAttestation {
                 verified_unix_secs: parsed.gen_time_unix_secs,
+                latest_defensible_unix_secs: parsed.latest_defensible_unix_secs,
                 commitment_digest: commitment.commitment_digest,
                 trust_anchor_digest: receipt.trust_anchor_digest,
                 proof_digest,
                 authority_or_log_id: authority_id.clone(),
+                policy_oid_der: Some(parsed.policy_oid_der),
+                hash_algorithm_oid_der: Some(parsed.hash_algorithm_oid_der),
             })
         }
         TimeReceiptKind::TransparencyLog { log_id, checkpoint_index, inclusion_proof_digest } => {
@@ -516,10 +707,13 @@ pub fn verify_receipt_strict(
                 .map_err(LedgerForecastError::InvalidReceipt)?;
             Ok(VerifiedReceiptAttestation {
                 verified_unix_secs: receipt.receipt_unix_secs,
+                latest_defensible_unix_secs: receipt.receipt_unix_secs,
                 commitment_digest: commitment.commitment_digest,
                 trust_anchor_digest: receipt.trust_anchor_digest,
                 proof_digest,
                 authority_or_log_id: log_id.clone(),
+                policy_oid_der: None,
+                hash_algorithm_oid_der: None,
             })
         }
     }

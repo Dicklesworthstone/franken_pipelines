@@ -320,4 +320,63 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
     }
     wrapped.extend_from_slice(&inner);
     assert!(parse_rfc3161_tst_info(&wrapped).is_err());
+
+    // Helper to rebuild TSTInfo with custom policy OID, alg params, or optional tail.
+    let build_custom = |policy_oid: &[u8], alg_params: &[u8], gt: &[u8], tail: &[u8]| {
+        let mut alg_body = der_tlv(0x06, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]);
+        alg_body.extend_from_slice(alg_params);
+        let mut mi = der_tlv(0x30, &alg_body);
+        mi.extend_from_slice(&der_tlv(0x04, commitment.commitment_digest.as_bytes()));
+        let mut seq = der_tlv(0x02, &[1]);
+        seq.extend_from_slice(&der_tlv(0x06, policy_oid));
+        seq.extend_from_slice(&der_tlv(0x30, &mi));
+        seq.extend_from_slice(&der_tlv(0x02, &[0x01, 0x2a]));
+        seq.extend_from_slice(&der_tlv(0x18, gt));
+        seq.extend_from_slice(tail);
+        der_tlv(0x30, &seq)
+    };
+    // Canonical DER NULL in alg_params passes; non-NULL / non-empty NULL fails.
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[0x05, 0x00], b"20261207000000Z", &[])).is_ok());
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[0x05, 0x01, 0xff], b"20261207000000Z", &[])).is_err());
+    // Truncated / non-minimal OID subidentifiers rejected.
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x86], &[], b"20261207000000Z", &[])).is_err());
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x80, 0x01], &[], b"20261207000000Z", &[])).is_err());
+    // Non-canonical ordering=FALSE (0x00), BER EOC, and out-of-order optional fields rejected.
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261207000000Z", &[0x01, 0x01, 0x00])).is_err());
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261207000000Z", &[0x00, 0x00])).is_err());
+    let mut bad_order = der_tlv(0x02, &[0x07]); // nonce before ordering
+    bad_order.extend_from_slice(&[0x01, 0x01, 0xff]);
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261207000000Z", &bad_order)).is_err());
+    // Indefinite length nested inside constructed tsa [0] rejected.
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261207000000Z", &[0xA0, 0x02, 0x30, 0x80])).is_err());
+
+    // Valid Accuracy (seconds=5, millis=200 -> ceil 6s) + fractional .5Z -> latest_defensible = floor + 7s!
+    let mut acc_body = der_tlv(0x02, &[5]);
+    acc_body.extend_from_slice(&der_tlv(0x80, &[0x00, 0xc8])); // 200ms
+    let acc = der_tlv(0x30, &acc_body);
+    let parsed_acc = parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261231235958.5Z", &acc))
+        .expect("valid accuracy + fraction");
+    assert_eq!(parsed_acc.gen_time_unix_secs, 1_798_761_598);
+    assert!(parsed_acc.gen_time_has_fraction);
+    assert_eq!(parsed_acc.accuracy_ceil_secs, 6);
+    assert_eq!(parsed_acc.latest_defensible_unix_secs, 1_798_761_605);
+
+    // ASCII '0'-prefixed legacy hex imprint is NOT misclassified as DER!
+    let mut ascii_hex = b"0".to_vec();
+    ascii_hex.extend_from_slice(commitment.commitment_digest.to_hex().as_bytes());
+    assert!(!fpline_forecast::looks_like_der_rfc3161_token(&ascii_hex));
+    assert!(fpline_forecast::looks_like_der_rfc3161_token(&base));
+
+    // validate_for rejects backdated DER Rfc3161Tsa even without verify_strict!
+    let backdated_der = IndependentTimeReceipt {
+        commitment_digest: commitment.commitment_digest,
+        receipt_unix_secs: 1_796_601_500, // 100s earlier than base's 2026-12-07Z!
+        trust_anchor_digest: hash(b"tsa-anchor"),
+        kind: TimeReceiptKind::Rfc3161Tsa {
+            authority_id: "tsa.test".into(),
+            token_digest: hash(&base),
+        },
+        proof_bytes: base,
+    };
+    assert!(backdated_der.validate_for(&commitment).is_err());
 }

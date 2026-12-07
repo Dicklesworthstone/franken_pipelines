@@ -17,16 +17,22 @@ fn zero_digest() -> Digest {
     Digest::from_bytes([0u8; 32])
 }
 
-fn sample_oil_card(key: &str, cid: &str, horizon: EstimandHorizon, ytd_present: bool) -> RealLaneQuestion {
+fn sample_card(
+    key: &str,
+    cid: &str,
+    kind: CardKind,
+    horizon: EstimandHorizon,
+    ytd_present: bool,
+) -> RealLaneQuestion {
     RealLaneQuestion {
         card_id: String::new(),
         card_key: key.to_owned(),
-        kind: CardKind::OilPage700Cos,
+        kind,
         internal_respondent_name: format!("Synthetic Carrier {cid}"),
         internal_cid: cid.to_owned(),
         horizon,
         ytd_vintage_present: ytd_present,
-        is_annual_labelled: true,
+        is_annual_labelled: kind.requires_annual_label(),
         is_t1_nowcast: true,
         unit: "USD_cents".to_owned(),
         anchor_id: "anc_m0_001".to_owned(),
@@ -34,6 +40,10 @@ fn sample_oil_card(key: &str, cid: &str, horizon: EstimandHorizon, ytd_present: 
         resolution_policy: "LatestAsKnownAt(Form6-2026-annual)".to_owned(),
         digest: zero_digest(),
     }
+}
+
+fn sample_oil_card(key: &str, cid: &str, horizon: EstimandHorizon, ytd_present: bool) -> RealLaneQuestion {
+    sample_card(key, cid, CardKind::OilPage700Cos, horizon, ytd_present)
 }
 
 #[test]
@@ -59,27 +69,81 @@ fn bd093_rlq_v01_refuses_unconditioned_with_ytd_and_reports_cohort_shortfalls_un
     unlabelled.is_annual_labelled = false;
     assert_eq!(validate_and_freeze_card(unlabelled).unwrap_err().refusal_code(), 201);
 
-    // YTD-conditioned card accepted and unnamed in public_summaries.
+    // RLQ-V-07: quarterly/YTD horizon on annual-only OilPage700Cos / OilPage700BarrelMiles MUST refuse!
+    let bad_cos_ytd = sample_card(
+        "oil:C000777:cos:2026",
+        "C000777",
+        CardKind::OilPage700Cos,
+        EstimandHorizon::YtdConditioned {
+            year: 2026,
+            ytd_quarter: 3,
+            ytd_value_minor: 90,
+            ytd_fact_id: "ff_6q_q3_777".into(),
+            ytd_digest: hash(b"6q-q3-777"),
+        },
+        true,
+    );
+    assert_eq!(validate_and_freeze_card(bad_cos_ytd).unwrap_err().refusal_code(), 201);
+
+    // Conditioned card claiming ytd_vintage_present=false rejected as inconsistent.
+    let bad_flag = sample_card(
+        "oil:C000777:rev:2026",
+        "C000777",
+        CardKind::OilPage700Revenue,
+        EstimandHorizon::YtdConditioned {
+            year: 2026,
+            ytd_quarter: 3,
+            ytd_value_minor: 90,
+            ytd_fact_id: "ff_6q_q3_777".into(),
+            ytd_digest: hash(b"6q-q3-777"),
+        },
+        false,
+    );
+    assert_eq!(validate_and_freeze_card(bad_flag).unwrap_err().refusal_code(), 201);
+
+    // YTD-conditioned Revenue card accepted; partial oil filer (1/3 lines) does NOT satisfy complete-filer count!
     let mut reg = CohortRegistry::new();
     let ok = reg
-        .admit(sample_oil_card(
-            "oil:C000777:cos:2026",
+        .admit(sample_card(
+            "oil:C000777:rev:2026",
             "C000777",
+            CardKind::OilPage700Revenue,
             EstimandHorizon::YtdConditioned {
                 year: 2026,
                 ytd_quarter: 3,
+                ytd_value_minor: 90,
                 ytd_fact_id: "ff_6q_q3_777".into(),
                 ytd_digest: hash(b"6q-q3-777"),
             },
             true,
         ))
-        .expect("admit ytd-conditioned");
+        .expect("admit ytd-conditioned revenue");
     assert!(ok.card_id.starts_with("rlq_"));
+    assert_eq!(reg.denominators().oil_distinct_filers, 0);
 
-    // Duplicate card_key rejected (FPLINE-REF-108).
-    let dup = sample_oil_card(
+    // Complete all 3 oil lines for C000777 -> counts as 1 distinct complete oil filer.
+    reg.admit(sample_card(
         "oil:C000777:cos:2026",
         "C000777",
+        CardKind::OilPage700Cos,
+        EstimandHorizon::AnnualUnconditioned { year: 2026 },
+        false,
+    ))
+    .expect("admit cos");
+    reg.admit(sample_card(
+        "oil:C000777:bm:2026",
+        "C000777",
+        CardKind::OilPage700BarrelMiles,
+        EstimandHorizon::AnnualUnconditioned { year: 2026 },
+        false,
+    ))
+    .expect("admit bm");
+
+    // Duplicate card_key or duplicate (cid, kind, year) rejected (FPLINE-REF-108).
+    let dup = sample_card(
+        "oil:C000777:rev:2026:alias",
+        "C000777",
+        CardKind::OilPage700Revenue,
         EstimandHorizon::Q4Exact {
             year: 2026,
             ytd_q3_fact_id: "ff_6q_q3_777".into(),
@@ -89,25 +153,44 @@ fn bd093_rlq_v01_refuses_unconditioned_with_ytd_and_reports_cohort_shortfalls_un
     );
     assert_eq!(reg.admit(dup).unwrap_err().refusal_code(), 108);
 
-    reg.record_exclusion(CohortExclusion {
+    // Cannot exclude already-admitted oil filer; duplicate exclusion on C000999 is idempotent.
+    assert!(reg
+        .record_exclusion(CohortExclusion {
+            internal_cid: "C000777".into(),
+            sector: RealLaneSector::Oil,
+            reason: "conflict".into(),
+            evidence_digest: hash(b"ex-777"),
+        })
+        .is_err());
+    let ex_gas = CohortExclusion {
         internal_cid: "C000999".into(),
         sector: RealLaneSector::Gas,
         reason: "short_year_abandonment".into(),
         evidence_digest: hash(b"exclusion-999"),
-    })
-    .expect("record exclusion");
+    };
+    reg.record_exclusion(ex_gas.clone()).expect("record exclusion");
+    reg.record_exclusion(ex_gas).expect("idempotent duplicate exclusion");
+    assert_eq!(reg.denominators().excluded_count, 1);
 
     let den = reg.denominators();
     assert_eq!(den.oil_distinct_filers, 1);
+    assert_eq!(den.oil_cards, 3);
     assert_eq!(den.gas_distinct_filers, 0);
     assert_eq!(den.oil_shortfall, BD093_MIN_OIL_FILERS - 1);
     assert_eq!(den.gas_shortfall, BD093_MIN_GAS_FILERS);
     assert_eq!(den.excluded_count, 1);
     assert!(!den.meets_bd093_minimums);
 
-    let pub_rendered = format!("{:?}", reg.public_summaries());
+    // Public summaries sorted by opaque card_id (never internal card_key) and omit unblinded card digest.
+    let pubs = reg.public_summaries();
+    let pub_ids: Vec<&str> = pubs.iter().map(|p| p.card_id.as_str()).collect();
+    let mut sorted_ids = pub_ids.clone();
+    sorted_ids.sort_unstable();
+    assert_eq!(pub_ids, sorted_ids);
+    let pub_rendered = format!("{pubs:?}");
     assert!(!pub_rendered.contains("Synthetic Carrier"));
     assert!(!pub_rendered.contains("C000777"));
+    assert!(!pub_rendered.contains(&ok.digest.to_hex()));
 }
 
 #[test]
@@ -127,7 +210,7 @@ fn bd094_baseline_arms_exact_rounding_lookahead_insufficient_history_and_digest_
     let recipe = ComparatorRecipe {
         recipe_id: "rcp_oil_cos_v1".into(),
         index_ref: "FERC-2026-07-01-RM26".into(),
-        index_multiplier_millionths: 1_014_290, // 1.014290x
+        index_multiplier_millionths: Some(1_014_290), // 1.014290x
         persistence_rule: "prior_annual_filed".into(),
         climatology_window_years: 3,
         min_clim_history_years: 2,
@@ -179,16 +262,80 @@ fn bd094_baseline_arms_exact_rounding_lookahead_insufficient_history_and_digest_
 
     // Changing any arm multiplier changes commitment digest with snapshot fixed.
     let mut r_mod = recipe.clone();
-    r_mod.index_multiplier_millionths = 1_014_291;
+    r_mod.index_multiplier_millionths = Some(1_014_291);
     let b_mod = evaluate_baseline_arms(&card, &r_mod, &h1).expect("b_mod");
     assert_ne!(b1.bundle_digest, b_mod.bundle_digest);
 
-    // Future-published observation rejected with FPLINE-REF-208 HistoryLookahead!
+    // Changing obs.fact_id alone MUST change bundle_digest (BD-094 AC #3).
+    let mut h_alt_id = h1.clone();
+    h_alt_id[0].fact_id = "ff_2025_alt".into();
+    assert_ne!(evaluate_baseline_arms(&card, &recipe, &h_alt_id).unwrap().bundle_digest, b1.bundle_digest);
+
+    // Ancient observations outside calendar window [2023, 2025] MUST NOT satisfy N-CLIM!
+    let ancient = vec![
+        obs(1995, 500_000, 1_700_000_000),
+        obs(1998, 600_000, 1_700_000_000),
+        obs(2025, 1_200_000, 1_770_000_000),
+    ];
+    let b_anc = evaluate_baseline_arms(&card, &recipe, &ancient).expect("ancient window");
+    assert!(matches!(
+        b_anc.arms[&BaselineArmKind::NClim],
+        ArmOutcome::InsufficientHistory { observed_periods: 1, required_periods: 2 }
+    ));
+
+    // Missing multiplier produces InsufficientHistory on PersistenceTimesIndex alone.
+    let mut r_no_idx = recipe.clone();
+    r_no_idx.index_multiplier_millionths = None;
+    let b_no_idx = evaluate_baseline_arms(&card, &r_no_idx, &h1).expect("no index");
+    assert!(matches!(b_no_idx.arms[&BaselineArmKind::PersistenceTimesIndex], ArmOutcome::InsufficientHistory { .. }));
+    assert!(matches!(b_no_idx.arms[&BaselineArmKind::NPersist], ArmOutcome::Forecast { .. }));
+
+    // BD-094 YTD conditioning: Y=900, prior Q4 R=280, I=1.05 -> N-PERSIST=1180, P*I=1194 (never index Y!).
+    let ytd_card = validate_and_freeze_card(sample_card(
+        "oil:C000101:rev:2026",
+        "C000101",
+        CardKind::OilPage700Revenue,
+        EstimandHorizon::YtdConditioned {
+            year: 2026,
+            ytd_quarter: 3,
+            ytd_value_minor: 900,
+            ytd_fact_id: "ff_6q_q3".into(),
+            ytd_digest: hash(b"6q-q3"),
+        },
+        true,
+    ))
+    .expect("ytd card");
+    let mut r_ytd = recipe.clone();
+    r_ytd.index_multiplier_millionths = Some(1_050_000);
+    let b_ytd = evaluate_baseline_arms(
+        &ytd_card,
+        &r_ytd,
+        &[obs(2024, 260, 1_740_000_000), obs(2025, 280, 1_770_000_000)],
+    )
+    .expect("ytd bundle");
+    assert!(matches!(b_ytd.arms[&BaselineArmKind::NPersist], ArmOutcome::Forecast { value_minor: 1_180, .. }));
+    assert!(matches!(b_ytd.arms[&BaselineArmKind::PersistenceTimesIndex], ArmOutcome::Forecast { value_minor: 1_194, .. }));
+    if let ArmOutcome::Forecast { value_minor, ref empirical_values_minor, .. } = b_ytd.arms[&BaselineArmKind::NClim] {
+        assert_eq!(value_minor, 1_170);
+        assert_eq!(empirical_values_minor, &vec![1_160, 1_180]);
+    } else {
+        panic!("expected NClim forecast");
+    }
+
+    // Mutating a frozen card after validate_and_freeze_card rejected!
+    let mut tampered = card.clone();
+    tampered.unit = "USD_dollars".into();
+    assert_eq!(evaluate_baseline_arms(&tampered, &recipe, &h1).unwrap_err().refusal_code(), 201);
+
+    // Future-published OR target-year observation rejected with FPLINE-REF-208!
     let future = vec![obs(2025, 1_200_000, recipe.cutoff_unix_secs + 1)];
-    assert_eq!(
-        evaluate_baseline_arms(&card, &recipe, &future).unwrap_err().refusal_code(),
-        208
-    );
+    assert_eq!(evaluate_baseline_arms(&card, &recipe, &future).unwrap_err().refusal_code(), 208);
+    let same_year = vec![obs(2026, 1_200_000, recipe.cutoff_unix_secs)];
+    assert_eq!(evaluate_baseline_arms(&card, &recipe, &same_year).unwrap_err().refusal_code(), 208);
+
+    // ArithmeticOverflow emits canonical 505 Indeterminate (not 180 BasisMismatch!).
+    let huge = vec![obs(2025, i128::MAX, 1_770_000_000)];
+    assert_eq!(evaluate_baseline_arms(&card, &recipe, &huge).unwrap_err().refusal_code(), 505);
 }
 
 #[test]
@@ -200,6 +347,7 @@ fn bd444_dual_clock_dispositions_and_am43_scoring_guard() {
         card_id: "rlq_0123456789abcdef".into(),
         target_start_unix_secs: CALENDAR_2027_START_UNIX,
         earliest_public_disclosure_unix_secs: first_disclosure,
+        information_cutoff_unix_secs: Some(CALENDAR_2027_START_UNIX - 7_200),
         scoring_claim: ScoringClaimKind::CentralIntervalWinkler,
         receipt_unix_secs: Some(CALENDAR_2027_START_UNIX - 3_600), // 1h before 2027-01-01Z
         is_synthetic_receipt: false,
@@ -243,6 +391,32 @@ fn bd444_dual_clock_dispositions_and_am43_scoring_guard() {
     let mut alt_claim = base.clone();
     alt_claim.scoring_claim = ScoringClaimKind::FullLawCrps;
     assert_ne!(classify_pre_period_forecast(&alt_claim).unwrap().digest, ok.digest);
+
+    // Advance public disclosure before target_start evaluated independently under D-26 (608 if late, Counted if before both!).
+    let mut early_disc = base.clone();
+    early_disc.earliest_public_disclosure_unix_secs = CALENDAR_2027_START_UNIX - 3_600;
+    early_disc.receipt_unix_secs = Some(CALENDAR_2027_START_UNIX - 1_800);
+    assert_eq!(classify_pre_period_forecast(&early_disc).unwrap().refusal_code, Some(608));
+    early_disc.receipt_unix_secs = Some(CALENDAR_2027_START_UNIX - 3_601);
+    assert_eq!(
+        classify_pre_period_forecast(&early_disc).unwrap().disposition,
+        PrePeriodDisposition::CountedCandidate
+    );
+
+    // Calendar2027/EarlyQ1 with wrong target_start_unix_secs MUST be rejected!
+    let mut wrong_start = base.clone();
+    wrong_start.target_start_unix_secs = 1_900_000_000;
+    assert_eq!(classify_pre_period_forecast(&wrong_start).unwrap_err().refusal_code(), 201);
+
+    // Contaminated information_cutoff >= earliest_public_disclosure refuses 208; in-period downgrades to NowcastUnscored.
+    let mut bad_cut = base.clone();
+    bad_cut.information_cutoff_unix_secs = Some(first_disclosure);
+    assert_eq!(classify_pre_period_forecast(&bad_cut).unwrap().refusal_code, Some(208));
+    bad_cut.information_cutoff_unix_secs = Some(CALENDAR_2027_START_UNIX);
+    assert_eq!(
+        classify_pre_period_forecast(&bad_cut).unwrap().disposition,
+        PrePeriodDisposition::NowcastUnscored
+    );
 
     // AM-43: endpoint-only CRPS claim refused with FPLINE-REF-617!
     let mut bad_score = base;

@@ -104,12 +104,26 @@ pub enum EstimandHorizon {
         ytd_q3_digest: Digest,
     },
     /// YTD-conditioned full-year estimand bound to a pinned 3-Q/6-Q operand (`ytd_quarter` in `1..=3`).
+    /// `ytd_value_minor` carries the frozen YTD sum `Y` so `BD-094` computes `Y + R` and `Y + round(I * R)`
+    /// without ever applying the index multiplier to already-filed `Y`.
     YtdConditioned {
         year: u16,
         ytd_quarter: u8,
+        ytd_value_minor: i128,
         ytd_fact_id: String,
         ytd_digest: Digest,
     },
+}
+
+impl EstimandHorizon {
+    #[must_use]
+    pub const fn target_year(&self) -> u16 {
+        match *self {
+            Self::AnnualUnconditioned { year }
+            | Self::Q4Exact { year, .. }
+            | Self::YtdConditioned { year, .. } => year,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -135,7 +149,8 @@ pub struct RealLaneQuestion {
 }
 
 /// Unnamed public view of a `RealLaneQuestion` (`OPEN-NAMING-PUBLIC` / `INV-RB-09`).
-/// Uses only the opaque `rlq_` `card_id` (omitting `card_key`, name, and CID by construction).
+/// Uses only the opaque `rlq_` `card_id` and omits `card_key`, name, CID, and raw unblinded card
+/// digest (to prevent offline dictionary reversal against the small public FERC CID roster).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublicCardSummary {
     pub card_id: String,
@@ -144,12 +159,20 @@ pub struct PublicCardSummary {
     pub unit: String,
     pub anchor_id: String,
     pub cutoff_unix_secs: i64,
-    pub digest: Digest,
+    pub public_digest: Digest,
 }
 
 impl RealLaneQuestion {
     #[must_use]
     pub fn public_render(&self) -> PublicCardSummary {
+        let mut h = Hasher::new();
+        h.update(b"fpline.rlq.public.v1\0");
+        hash_str(&mut h, &self.card_id);
+        hash_str(&mut h, self.kind.as_str());
+        h.update(&[u8::from(self.is_t1_nowcast)]);
+        hash_str(&mut h, &self.unit);
+        hash_str(&mut h, &self.anchor_id);
+        h.update(&self.cutoff_unix_secs.to_le_bytes());
         PublicCardSummary {
             card_id: self.card_id.clone(),
             kind: self.kind,
@@ -157,7 +180,7 @@ impl RealLaneQuestion {
             unit: self.unit.clone(),
             anchor_id: self.anchor_id.clone(),
             cutoff_unix_secs: self.cutoff_unix_secs,
-            digest: self.digest,
+            public_digest: h.finalize(),
         }
     }
 }
@@ -192,7 +215,7 @@ pub enum RealLaneError {
     DuplicateCard { card_key: String },
     /// `FPLINE-REF-208`: historical observation published strictly after frozen cutoff.
     HistoryLookahead { year: u16, published_at: i64, cutoff: i64 },
-    /// `FPLINE-REF-180`: exact `i128` arithmetic overflow.
+    /// `FPLINE-REF-505` (`Indeterminate`): exact `i128` arithmetic overflow.
     ArithmeticOverflow,
     /// `FPLINE-REF-617` (`AM-43`): endpoint-only CRPS claim forbidden (use Winkler for intervals).
     ImproperScoringClaim(&'static str),
@@ -205,7 +228,7 @@ impl RealLaneError {
             Self::UnconditionedWithYtdVintage { .. } | Self::InvalidInput(_) => 201,
             Self::DuplicateCard { .. } => 108,
             Self::HistoryLookahead { .. } => 208,
-            Self::ArithmeticOverflow => 180,
+            Self::ArithmeticOverflow => 505,
             Self::ImproperScoringClaim(_) => 617,
         }
     }
@@ -213,7 +236,7 @@ impl RealLaneError {
 
 fn compute_card_digest(c: &RealLaneQuestion) -> Digest {
     let mut h = Hasher::new();
-    h.update(b"fpline.rlq.v1\0");
+    h.update(b"fpline.rlq.v2\0");
     hash_str(&mut h, &c.card_key);
     hash_str(&mut h, c.kind.as_str());
     hash_str(&mut h, &c.internal_respondent_name);
@@ -229,10 +252,17 @@ fn compute_card_digest(c: &RealLaneQuestion) -> Digest {
             hash_str(&mut h, ytd_q3_fact_id);
             h.update(ytd_q3_digest.as_bytes());
         }
-        EstimandHorizon::YtdConditioned { year, ytd_quarter, ytd_fact_id, ytd_digest } => {
+        EstimandHorizon::YtdConditioned {
+            year,
+            ytd_quarter,
+            ytd_value_minor,
+            ytd_fact_id,
+            ytd_digest,
+        } => {
             h.update(&[3]);
             h.update(&year.to_le_bytes());
             h.update(&[*ytd_quarter]);
+            h.update(&ytd_value_minor.to_le_bytes());
             hash_str(&mut h, ytd_fact_id);
             h.update(ytd_digest.as_bytes());
         }
@@ -249,17 +279,20 @@ fn compute_card_digest(c: &RealLaneQuestion) -> Digest {
     h.finalize()
 }
 
-/// Validate one `RealLaneQuestion` card under `BD-093` (incl. `RLQ-V-01`) and freeze its `rlq_` digest.
+/// Validate one `RealLaneQuestion` card under `BD-093` (incl. `RLQ-V-01` & `RLQ-V-07`) and freeze its `rlq_` digest.
 pub fn validate_and_freeze_card(mut card: RealLaneQuestion) -> Result<RealLaneQuestion, RealLaneError> {
     if card.card_key.trim().is_empty()
+        || card.internal_respondent_name.trim().is_empty()
         || card.internal_cid.trim().is_empty()
+        || card.internal_cid != card.internal_cid.trim()
         || card.unit.trim().is_empty()
-        || card.anchor_id.trim().is_empty()
+        || !card.anchor_id.starts_with("anc_")
+        || card.anchor_id.len() <= 4
         || card.resolution_policy.trim().is_empty()
         || card.cutoff_unix_secs <= 0
     {
         return Err(RealLaneError::InvalidInput(
-            "card_key, internal_cid, unit, anchor_id, resolution_policy, and positive cutoff required",
+            "card requires non-empty key, respondent name, trimmed internal_cid, unit, anc_ anchor_id, resolution_policy, and positive cutoff",
         ));
     }
     if card.kind.requires_annual_label() && !card.is_annual_labelled {
@@ -267,9 +300,16 @@ pub fn validate_and_freeze_card(mut card: RealLaneQuestion) -> Result<RealLaneQu
             "Page 700 COS and barrel-miles cards must be explicitly annual-labelled",
         ));
     }
+    if card.kind.requires_annual_label()
+        && !matches!(card.horizon, EstimandHorizon::AnnualUnconditioned { .. })
+    {
+        return Err(RealLaneError::InvalidInput(
+            "RLQ-V-07: Page 700 COS and barrel-miles are annual-only and forbid quarterly/YTD horizons",
+        ));
+    }
     match &card.horizon {
         EstimandHorizon::AnnualUnconditioned { year } => {
-            if *year < 1990 {
+            if !(1990..=9999).contains(year) {
                 return Err(RealLaneError::InvalidInput("invalid calendar year"));
             }
             if card.ytd_vintage_present {
@@ -280,23 +320,31 @@ pub fn validate_and_freeze_card(mut card: RealLaneQuestion) -> Result<RealLaneQu
             }
         }
         EstimandHorizon::Q4Exact { year, ytd_q3_fact_id, ytd_q3_digest } => {
-            if *year < 1990
+            if !card.ytd_vintage_present
+                || !(1990..=9999).contains(year)
                 || ytd_q3_fact_id.trim().is_empty()
                 || ytd_q3_digest.as_bytes() == &[0u8; 32]
             {
                 return Err(RealLaneError::InvalidInput(
-                    "Q4Exact card requires valid year and pinned non-zero Q3 YTD operand digest",
+                    "Q4Exact card requires ytd_vintage_present=true, valid year, and pinned non-zero Q3 YTD operand digest",
                 ));
             }
         }
-        EstimandHorizon::YtdConditioned { year, ytd_quarter, ytd_fact_id, ytd_digest } => {
-            if *year < 1990
+        EstimandHorizon::YtdConditioned {
+            year,
+            ytd_quarter,
+            ytd_fact_id,
+            ytd_digest,
+            ..
+        } => {
+            if !card.ytd_vintage_present
+                || !(1990..=9999).contains(year)
                 || !(1..=3).contains(ytd_quarter)
                 || ytd_fact_id.trim().is_empty()
                 || ytd_digest.as_bytes() == &[0u8; 32]
             {
                 return Err(RealLaneError::InvalidInput(
-                    "YtdConditioned card requires ytd_quarter in 1..=3 and pinned non-zero operand digest",
+                    "YtdConditioned card requires ytd_vintage_present=true, ytd_quarter in 1..=3, and pinned non-zero operand digest",
                 ));
             }
         }
@@ -309,7 +357,8 @@ pub fn validate_and_freeze_card(mut card: RealLaneQuestion) -> Result<RealLaneQu
 #[derive(Clone, Debug, Default)]
 pub struct CohortRegistry {
     cards: BTreeMap<String, RealLaneQuestion>,
-    exclusions: Vec<CohortExclusion>,
+    unique_slots: BTreeSet<(String, CardKind, u16)>,
+    exclusions: BTreeMap<(String, RealLaneSector), CohortExclusion>,
 }
 
 impl CohortRegistry {
@@ -323,43 +372,72 @@ impl CohortRegistry {
         if self.cards.contains_key(&frozen.card_key) {
             return Err(RealLaneError::DuplicateCard { card_key: frozen.card_key });
         }
+        let sector = frozen.kind.sector();
+        if self.exclusions.contains_key(&(frozen.internal_cid.clone(), sector)) {
+            return Err(RealLaneError::InvalidInput(
+                "cannot admit card for a filer excluded in the same sector",
+            ));
+        }
+        let slot = (frozen.internal_cid.clone(), frozen.kind, frozen.horizon.target_year());
+        if self.unique_slots.contains(&slot) {
+            return Err(RealLaneError::DuplicateCard { card_key: frozen.card_key });
+        }
+        self.unique_slots.insert(slot);
         self.cards.insert(frozen.card_key.clone(), frozen.clone());
         Ok(frozen)
     }
 
     pub fn record_exclusion(&mut self, ex: CohortExclusion) -> Result<(), RealLaneError> {
         if ex.internal_cid.trim().is_empty()
+            || ex.internal_cid != ex.internal_cid.trim()
             || ex.reason.trim().is_empty()
             || ex.evidence_digest.as_bytes() == &[0u8; 32]
         {
             return Err(RealLaneError::InvalidInput(
-                "exclusion requires internal_cid, typed reason, and non-zero evidence_digest",
+                "exclusion requires trimmed internal_cid, typed reason, and non-zero evidence_digest",
             ));
         }
-        self.exclusions.push(ex);
+        if self
+            .cards
+            .values()
+            .any(|c| c.internal_cid == ex.internal_cid && c.kind.sector() == ex.sector)
+        {
+            return Err(RealLaneError::InvalidInput(
+                "cannot exclude a filer that already has admitted cards in the same sector",
+            ));
+        }
+        let key = (ex.internal_cid.clone(), ex.sector);
+        if let Some(prev) = self.exclusions.get(&key) {
+            if prev == &ex {
+                return Ok(());
+            }
+            return Err(RealLaneError::DuplicateCard { card_key: ex.internal_cid });
+        }
+        self.exclusions.insert(key, ex);
         Ok(())
     }
 
     #[must_use]
     pub fn denominators(&self) -> CohortDenominators {
-        let mut oil_cids = BTreeSet::new();
-        let mut gas_cids = BTreeSet::new();
+        let mut oil_kinds: BTreeMap<&str, BTreeSet<CardKind>> = BTreeMap::new();
+        let mut gas_kinds: BTreeMap<&str, BTreeSet<CardKind>> = BTreeMap::new();
         let mut oil_cards = 0usize;
         let mut gas_cards = 0usize;
         for c in self.cards.values() {
             match c.kind.sector() {
                 RealLaneSector::Oil => {
-                    oil_cids.insert(c.internal_cid.as_str());
+                    oil_kinds.entry(c.internal_cid.as_str()).or_default().insert(c.kind);
                     oil_cards += 1;
                 }
                 RealLaneSector::Gas => {
-                    gas_cids.insert(c.internal_cid.as_str());
+                    gas_kinds.entry(c.internal_cid.as_str()).or_default().insert(c.kind);
                     gas_cards += 1;
                 }
             }
         }
-        let oil_distinct_filers = oil_cids.len();
-        let gas_distinct_filers = gas_cids.len();
+        // BD-093 AC #1: count a filer toward the denominator only when all required sector lines are present.
+        let oil_distinct_filers = oil_kinds.values().filter(|ks| ks.len() == 3).count();
+        let gas_distinct_filers = gas_kinds.values().filter(|ks| ks.len() == 2).count();
         CohortDenominators {
             oil_distinct_filers,
             gas_distinct_filers,
@@ -373,9 +451,13 @@ impl CohortRegistry {
         }
     }
 
+    /// Return unnamed public summaries sorted by opaque `card_id` (never internal `card_key` order).
     #[must_use]
     pub fn public_summaries(&self) -> Vec<PublicCardSummary> {
-        self.cards.values().map(RealLaneQuestion::public_render).collect()
+        let mut rows: Vec<PublicCardSummary> =
+            self.cards.values().map(RealLaneQuestion::public_render).collect();
+        rows.sort_by(|a, b| a.card_id.cmp(&b.card_id));
+        rows
     }
 }
 
@@ -403,8 +485,10 @@ impl BaselineArmKind {
 pub struct ComparatorRecipe {
     pub recipe_id: String,
     pub index_ref: String,
-    /// Six-decimal oil/cost index multiplier (`1_014_290` = `1.014290`, from `BD-078`).
-    pub index_multiplier_millionths: u64,
+    /// Six-decimal oil/cost index multiplier (`Some(1_014_290)` = `1.014290`, from `BD-078`).
+    /// `None` yields typed `InsufficientHistory` on `PersistenceTimesIndex` alone while still
+    /// emitting `N-PERSIST` and `N-CLIM`.
+    pub index_multiplier_millionths: Option<u64>,
     pub persistence_rule: String,
     pub climatology_window_years: usize,
     pub min_clim_history_years: usize,
@@ -416,10 +500,16 @@ impl ComparatorRecipe {
     #[must_use]
     pub fn digest(&self) -> Digest {
         let mut h = Hasher::new();
-        h.update(b"fpline.baseline_recipe.v1\0");
+        h.update(b"fpline.baseline_recipe.v2\0");
         hash_str(&mut h, &self.recipe_id);
         hash_str(&mut h, &self.index_ref);
-        h.update(&self.index_multiplier_millionths.to_le_bytes());
+        match self.index_multiplier_millionths {
+            Some(m) => {
+                h.update(&[1]);
+                h.update(&m.to_le_bytes());
+            }
+            None => { h.update(&[0]); }
+        }
         hash_str(&mut h, &self.persistence_rule);
         h.update(&(self.climatology_window_years as u64).to_le_bytes());
         h.update(&(self.min_clim_history_years as u64).to_le_bytes());
@@ -442,7 +532,10 @@ pub struct HistoricalObservation {
 pub enum ArmOutcome {
     Forecast {
         value_minor: i128,
+        /// Equal-weight empirical values (`{Y + R_t}` for `YtdConditioned`, `{v_t}` otherwise).
+        empirical_values_minor: Vec<i128>,
         source_years: Vec<u16>,
+        source_fact_ids: Vec<String>,
         source_digests: Vec<Digest>,
     },
     InsufficientHistory {
@@ -464,21 +557,24 @@ pub struct BaselineArmBundle {
 }
 
 /// Deterministically evaluate all three `BD-094` baseline arms (`persistence × index`, `N-PERSIST`,
-/// `N-CLIM`) with lookahead enforcement (`FPLINE-REF-208`) and typed `InsufficientHistory`.
+/// `N-CLIM`) with card-digest tamper check, lookahead enforcement (`FPLINE-REF-208`), calendar-year
+/// climatology window `[target_year - W, target_year - 1]`, YTD conditioning (`Y + R` / `Y + I*R`),
+/// and typed `InsufficientHistory`.
 pub fn evaluate_baseline_arms(
     card: &RealLaneQuestion,
     recipe: &ComparatorRecipe,
     history: &[HistoricalObservation],
 ) -> Result<BaselineArmBundle, RealLaneError> {
-    if card.card_id.trim().is_empty() || card.digest.as_bytes() == &[0u8; 32] {
+    let revalidated = validate_and_freeze_card(card.clone())?;
+    if card.digest != revalidated.digest || card.card_id != revalidated.card_id {
         return Err(RealLaneError::InvalidInput(
-            "card must be validated and frozen before evaluating baseline arms",
+            "card must be validated and unmodified before evaluating baseline arms",
         ));
     }
     if recipe.recipe_id.trim().is_empty()
         || recipe.index_ref.trim().is_empty()
         || recipe.persistence_rule.trim().is_empty()
-        || recipe.index_multiplier_millionths == 0
+        || recipe.index_multiplier_millionths == Some(0)
         || recipe.climatology_window_years == 0
         || recipe.min_clim_history_years == 0
         || recipe.min_clim_history_years > recipe.climatology_window_years
@@ -489,14 +585,23 @@ pub fn evaluate_baseline_arms(
             "invalid comparator recipe or anchor/cutoff mismatch with card",
         ));
     }
+    let target_year = card.horizon.target_year();
+    let ytd_offset = match card.horizon {
+        EstimandHorizon::YtdConditioned { ytd_value_minor, .. } => ytd_value_minor,
+        EstimandHorizon::AnnualUnconditioned { .. } | EstimandHorizon::Q4Exact { .. } => 0,
+    };
     let mut ordered: BTreeMap<u16, &HistoricalObservation> = BTreeMap::new();
     for obs in history {
-        if obs.fact_id.trim().is_empty() || obs.fact_digest.as_bytes() == &[0u8; 32] {
+        if !(1990..=9999).contains(&obs.year)
+            || obs.published_at_unix_secs <= 0
+            || obs.fact_id.trim().is_empty()
+            || obs.fact_digest.as_bytes() == &[0u8; 32]
+        {
             return Err(RealLaneError::InvalidInput(
-                "history observation requires fact_id and non-zero fact_digest",
+                "history observation requires valid year, positive published_at, fact_id, and non-zero fact_digest",
             ));
         }
-        if obs.published_at_unix_secs > recipe.cutoff_unix_secs {
+        if obs.year >= target_year || obs.published_at_unix_secs > recipe.cutoff_unix_secs {
             return Err(RealLaneError::HistoryLookahead {
                 year: obs.year,
                 published_at: obs.published_at_unix_secs,
@@ -507,40 +612,60 @@ pub fn evaluate_baseline_arms(
             return Err(RealLaneError::InvalidInput("duplicate historical year observation"));
         }
     }
-    let sorted: Vec<&HistoricalObservation> = ordered.into_values().collect();
     let mut arms = BTreeMap::new();
-
-    if let Some(last) = sorted.last() {
+    let prior_year = target_year.checked_sub(1);
+    if let Some(last) = prior_year.and_then(|py| ordered.get(&py).copied()) {
+        let persist_val = ytd_offset
+            .checked_add(last.value_minor)
+            .ok_or(RealLaneError::ArithmeticOverflow)?;
         arms.insert(
             BaselineArmKind::NPersist,
             ArmOutcome::Forecast {
-                value_minor: last.value_minor,
+                value_minor: persist_val,
+                empirical_values_minor: vec![persist_val],
                 source_years: vec![last.year],
+                source_fact_ids: vec![last.fact_id.clone()],
                 source_digests: vec![last.fact_digest],
             },
         );
-        let scaled = last
-            .value_minor
-            .checked_mul(i128::from(recipe.index_multiplier_millionths))
-            .ok_or(RealLaneError::ArithmeticOverflow)?;
-        let indexed = div_round_half_to_even(scaled, MULTIPLIER_SCALE)
-            .ok_or(RealLaneError::ArithmeticOverflow)?;
-        arms.insert(
-            BaselineArmKind::PersistenceTimesIndex,
-            ArmOutcome::Forecast {
-                value_minor: indexed,
-                source_years: vec![last.year],
-                source_digests: vec![last.fact_digest],
-            },
-        );
+        if let Some(mult) = recipe.index_multiplier_millionths {
+            let scaled = last
+                .value_minor
+                .checked_mul(i128::from(mult))
+                .ok_or(RealLaneError::ArithmeticOverflow)?;
+            let indexed_residual = div_round_half_to_even(scaled, MULTIPLIER_SCALE)
+                .ok_or(RealLaneError::ArithmeticOverflow)?;
+            let indexed = ytd_offset
+                .checked_add(indexed_residual)
+                .ok_or(RealLaneError::ArithmeticOverflow)?;
+            arms.insert(
+                BaselineArmKind::PersistenceTimesIndex,
+                ArmOutcome::Forecast {
+                    value_minor: indexed,
+                    empirical_values_minor: vec![indexed],
+                    source_years: vec![last.year],
+                    source_fact_ids: vec![last.fact_id.clone()],
+                    source_digests: vec![last.fact_digest],
+                },
+            );
+        } else {
+            arms.insert(
+                BaselineArmKind::PersistenceTimesIndex,
+                ArmOutcome::InsufficientHistory { observed_periods: 0, required_periods: 1 },
+            );
+        }
     } else {
         let insuff = ArmOutcome::InsufficientHistory { observed_periods: 0, required_periods: 1 };
         arms.insert(BaselineArmKind::NPersist, insuff.clone());
         arms.insert(BaselineArmKind::PersistenceTimesIndex, insuff);
     }
 
-    let window_start = sorted.len().saturating_sub(recipe.climatology_window_years);
-    let window = &sorted[window_start..];
+    let w_u16 = u16::try_from(recipe.climatology_window_years).unwrap_or(u16::MAX);
+    let win_lo = target_year.saturating_sub(w_u16);
+    let window: Vec<&HistoricalObservation> = ordered
+        .range(win_lo..target_year)
+        .map(|(_, obs)| *obs)
+        .collect();
     if window.len() < recipe.min_clim_history_years {
         arms.insert(
             BaselineArmKind::NClim,
@@ -551,24 +676,37 @@ pub fn evaluate_baseline_arms(
         );
     } else {
         let mut sum: i128 = 0;
+        let mut emp = Vec::with_capacity(window.len());
         let mut years = Vec::with_capacity(window.len());
+        let mut fact_ids = Vec::with_capacity(window.len());
         let mut digests = Vec::with_capacity(window.len());
-        for obs in window {
-            sum = sum.checked_add(obs.value_minor).ok_or(RealLaneError::ArithmeticOverflow)?;
+        for obs in &window {
+            let v = ytd_offset
+                .checked_add(obs.value_minor)
+                .ok_or(RealLaneError::ArithmeticOverflow)?;
+            sum = sum.checked_add(v).ok_or(RealLaneError::ArithmeticOverflow)?;
+            emp.push(v);
             years.push(obs.year);
+            fact_ids.push(obs.fact_id.clone());
             digests.push(obs.fact_digest);
         }
         let mean = div_round_half_to_even(sum, window.len() as i128)
             .ok_or(RealLaneError::ArithmeticOverflow)?;
         arms.insert(
             BaselineArmKind::NClim,
-            ArmOutcome::Forecast { value_minor: mean, source_years: years, source_digests: digests },
+            ArmOutcome::Forecast {
+                value_minor: mean,
+                empirical_values_minor: emp,
+                source_years: years,
+                source_fact_ids: fact_ids,
+                source_digests: digests,
+            },
         );
     }
 
     let recipe_digest = recipe.digest();
     let mut h = Hasher::new();
-    h.update(b"fpline.baseline_bundle.v1\0");
+    h.update(b"fpline.baseline_bundle.v2\0");
     hash_str(&mut h, &card.card_id);
     h.update(card.digest.as_bytes());
     h.update(recipe_digest.as_bytes());
@@ -577,13 +715,28 @@ pub fn evaluate_baseline_arms(
     for (kind, out) in &arms {
         hash_str(&mut h, kind.as_str());
         match out {
-            ArmOutcome::Forecast { value_minor, source_years, source_digests } => {
+            ArmOutcome::Forecast {
+                value_minor,
+                empirical_values_minor,
+                source_years,
+                source_fact_ids,
+                source_digests,
+            } => {
                 h.update(&[1]);
                 h.update(&value_minor.to_le_bytes());
+                h.update(&(empirical_values_minor.len() as u64).to_le_bytes());
+                for v in empirical_values_minor {
+                    h.update(&v.to_le_bytes());
+                }
                 h.update(&(source_years.len() as u64).to_le_bytes());
                 for y in source_years {
                     h.update(&y.to_le_bytes());
                 }
+                h.update(&(source_fact_ids.len() as u64).to_le_bytes());
+                for fid in source_fact_ids {
+                    hash_str(&mut h, fid);
+                }
+                h.update(&(source_digests.len() as u64).to_le_bytes());
                 for d in source_digests {
                     h.update(d.as_bytes());
                 }
@@ -641,6 +794,9 @@ pub struct ScheduledFilingForecast {
     pub card_id: String,
     pub target_start_unix_secs: i64,
     pub earliest_public_disclosure_unix_secs: i64,
+    /// Optional frozen information cutoff (`BD-444`): when present on prospective families,
+    /// must strictly precede `target_start_unix_secs` (and `earliest_public_disclosure_unix_secs`).
+    pub information_cutoff_unix_secs: Option<i64>,
     pub scoring_claim: ScoringClaimKind,
     pub receipt_unix_secs: Option<i64>,
     pub is_synthetic_receipt: bool,
@@ -665,11 +821,18 @@ pub fn classify_pre_period_forecast(
     if entry.schedule_key.trim().is_empty()
         || entry.card_id.trim().is_empty()
         || entry.target_start_unix_secs <= 0
-        || entry.earliest_public_disclosure_unix_secs <= entry.target_start_unix_secs
+        || entry.earliest_public_disclosure_unix_secs <= 0
         || entry.commitment_digest.as_bytes() == &[0u8; 32]
     {
         return Err(RealLaneError::InvalidInput(
-            "schedule requires key, card_id, positive target_start < first_disclosure, and non-zero commitment",
+            "schedule requires key, card_id, positive target_start, positive first_disclosure, and non-zero commitment",
+        ));
+    }
+    if matches!(entry.family, ForecastFamily::EarlyQ1 | ForecastFamily::Calendar2027)
+        && entry.target_start_unix_secs != CALENDAR_2027_START_UNIX
+    {
+        return Err(RealLaneError::InvalidInput(
+            "BD-444 EarlyQ1 and Calendar2027 entries must anchor target_start_unix_secs at 2027-01-01T00:00:00Z",
         ));
     }
     if entry.scoring_claim == ScoringClaimKind::EndpointOnlyCrps {
@@ -682,12 +845,28 @@ pub fn classify_pre_period_forecast(
     {
         return Err(RealLaneError::InvalidInput("receipt_unix_secs must be positive"));
     }
+    if let Some(info_cut) = entry.information_cutoff_unix_secs
+        && info_cut <= 0
+    {
+        return Err(RealLaneError::InvalidInput("information_cutoff_unix_secs must be positive"));
+    }
+    let cutoff_after_disclosure = entry
+        .information_cutoff_unix_secs
+        .is_some_and(|c| c >= entry.earliest_public_disclosure_unix_secs);
+    let cutoff_in_period = entry
+        .information_cutoff_unix_secs
+        .is_some_and(|c| c >= entry.target_start_unix_secs);
     let (disposition, refusal_code) = if entry.is_synthetic_receipt {
         (PrePeriodDisposition::ExcludedSynthetic, None)
+    } else if cutoff_after_disclosure {
+        (PrePeriodDisposition::MissedDeadline, Some(208))
     } else if let Some(rcpt_ts) = entry.receipt_unix_secs {
         if rcpt_ts >= entry.earliest_public_disclosure_unix_secs {
             (PrePeriodDisposition::MissedDeadline, Some(608))
-        } else if entry.family == ForecastFamily::T1Nowcast || rcpt_ts >= entry.target_start_unix_secs {
+        } else if entry.family == ForecastFamily::T1Nowcast
+            || rcpt_ts >= entry.target_start_unix_secs
+            || cutoff_in_period
+        {
             (PrePeriodDisposition::NowcastUnscored, None)
         } else {
             (PrePeriodDisposition::CountedCandidate, None)
@@ -697,7 +876,7 @@ pub fn classify_pre_period_forecast(
     };
 
     let mut h = Hasher::new();
-    h.update(b"fpline.bd444_schedule.v2\0");
+    h.update(b"fpline.bd444_schedule.v3\0");
     hash_str(&mut h, &entry.schedule_key);
     h.update(&[match entry.family {
         ForecastFamily::EarlyQ1 => 1,
@@ -713,7 +892,20 @@ pub fn classify_pre_period_forecast(
     hash_str(&mut h, &entry.card_id);
     h.update(&entry.target_start_unix_secs.to_le_bytes());
     h.update(&entry.earliest_public_disclosure_unix_secs.to_le_bytes());
-    h.update(&entry.receipt_unix_secs.unwrap_or(-1).to_le_bytes());
+    match entry.information_cutoff_unix_secs {
+        Some(c) => {
+            h.update(&[1]);
+            h.update(&c.to_le_bytes());
+        }
+        None => { h.update(&[0]); }
+    }
+    match entry.receipt_unix_secs {
+        Some(r) => {
+            h.update(&[1]);
+            h.update(&r.to_le_bytes());
+        }
+        None => { h.update(&[0]); }
+    }
     h.update(&[u8::from(entry.is_synthetic_receipt)]);
     h.update(entry.commitment_digest.as_bytes());
     let digest = h.finalize();
