@@ -7,6 +7,10 @@
 
 #[path = "harvest_codec.rs"]
 mod codec;
+#[path = "harvest_feed.rs"]
+mod feed;
+pub use feed::{CaptureCut, CapturedSourceEvidence, DocumentWork, DocumentWorkState};
+pub(crate) use feed::{material_binding_bytes, material_binding_reference, verify_capture_evidence, verify_material_binding};
 
 use std::{collections::BTreeMap, fmt, io::Read};
 use fpline_claim::{
@@ -49,6 +53,8 @@ pub struct CaptureScope {
 pub enum CaptureError {
     Claim(ClaimError), Harvest(HarvestError), Governor(GovernorError),
     Ledger(LedgerError), Cas(CasError),
+    Feed(fpline_harvest::ecollection::FeedError),
+    AvailabilityLookahead,
     Invalid(&'static str), Integrity(&'static str), Conflict(&'static str),
     ScopeMismatch, Stopped,
     /// Source state committed, but its owner could not reconcile the supervisor
@@ -60,6 +66,8 @@ impl fmt::Display for CaptureError {
         match self {
             Self::Claim(e) => e.fmt(f), Self::Harvest(e) => e.fmt(f),
             Self::Governor(e) => e.fmt(f), Self::Ledger(e) => e.fmt(f), Self::Cas(e) => e.fmt(f),
+            Self::Feed(e) => e.fmt(f),
+            Self::AvailabilityLookahead => f.write_str("208 AvailabilityLookahead"),
             Self::Invalid(s) | Self::Integrity(s) | Self::Conflict(s) => f.write_str(s),
             Self::ScopeMismatch => f.write_str("capture store ownership or governor configuration differs"),
             Self::Stopped => f.write_str("capture publication stopped; reopen the authority stores to reconcile"),
@@ -78,6 +86,7 @@ from_error!(HarvestError, Harvest);
 from_error!(GovernorError, Governor);
 from_error!(LedgerError, Ledger);
 from_error!(CasError, Cas);
+from_error!(fpline_harvest::ecollection::FeedError, Feed);
 
 /// Selects one committed source capture, even when its bytes are shared in CAS.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -194,7 +203,10 @@ pub enum PrepareOutcome {
     Reconciled(ReconciledCapture),
 }
 
-pub struct CapturedBytes { bytes: Vec<u8>, metadata: RawMetadata, receipt: CaptureReceipt }
+pub struct CapturedBytes {
+    bytes: Vec<u8>, metadata: RawMetadata, receipt: CaptureReceipt,
+    evidence: CapturedSourceEvidence,
+}
 impl CapturedBytes {
     pub fn bytes(&self) -> &[u8] { &self.bytes }
     pub fn metadata(&self) -> &RawMetadata { &self.metadata }
@@ -582,7 +594,8 @@ impl<'a> GovernedCaptureStore<'a> {
             if &capture.handle != handle || !capture.admission.same_material(&view) { return Ok(None); }
             let bytes = self.verify_raw(capture)?;
             let done = self.state.completions.get(&handle.request_id).ok_or(CaptureError::Integrity("raw capture has no completion"))?;
-            Ok(Some(CapturedBytes { bytes, metadata: capture.metadata.clone(), receipt: self.state.receipt(done)? }))
+            Ok(Some(CapturedBytes { bytes, metadata: capture.metadata.clone(), receipt: self.state.receipt(done)?,
+                evidence: self.capture_evidence(capture, done)? }))
         })?).map(|projected| match projected { Projected::Visible(Some(bytes)) => Projected::Visible(bytes), _ => Projected::NotFound })
     }
 

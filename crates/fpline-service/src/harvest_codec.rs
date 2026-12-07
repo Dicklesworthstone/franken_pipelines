@@ -151,6 +151,47 @@ fn validate_evidence(value: &JsonValue) -> Result<(), CaptureError> {
     }
     Ok(())
 }
+
+pub(super) fn encode_material(view: &AdmissionView, policy_cut: ContextRef) -> Result<Vec<u8>, CaptureError> {
+    let record = AdmissionRecord::new(view, view.data.label.clone());
+    material_bytes(&record, policy_cut)
+}
+fn material_bytes(record: &AdmissionRecord, policy_cut: ContextRef) -> Result<Vec<u8>, CaptureError> {
+    json::encode(&object([
+        ("schema", string("fpline.harvest.material-binding/1")),
+        ("policy_cut", object([("context", string(policy_cut.context.as_str())),
+            ("seq", number(policy_cut.seq)), ("digest", string(policy_cut.digest))])),
+        ("record", admission(record)),
+    ])).map_err(|_| bad())
+}
+pub(super) fn decode_material(bytes: &[u8]) -> Result<(AdmissionRecord, PolicyPins, Instant, ContextRef), CaptureError> {
+    let value = json::parse(bytes).map_err(|_| bad())?;
+    if field(&value, "schema")? != "fpline.harvest.material-binding/1" { return Err(bad()); }
+    let cut = get(&value, "policy_cut")?;
+    if field(cut, "context")? != ContextId::CellSrc.as_str() { return Err(bad()); }
+    let policy_cut = ContextRef { context: ContextId::CellSrc, seq: uint(cut, "seq")?, digest: dig(cut, "digest")? };
+    let record = read_admission(get(&value, "record")?)?;
+    let evidence = &record.evidence;
+    if uint(evidence, "operation")? != SourceOperation::ReplayOpen as u64 { return Err(bad()); }
+    let policy = PolicyPins { catalog_epoch: uint(evidence, "catalog_epoch")?, catalog: dig(evidence, "catalog")?,
+        source_epoch: uint(evidence, "source_epoch")?, source: dig(evidence, "source_policy")?,
+        disclosure_epoch: uint(evidence, "disclosure_epoch")?, disclosure: dig(evidence, "disclosure_policy")? };
+    let checked_at = timestamp(get(evidence, "checked_at")?)?;
+    for source in array(get(evidence, "sources")?)? {
+        if uint(source, "catalog_epoch")? != policy.catalog_epoch || dig(source, "catalog")? != policy.catalog {
+            return Err(bad());
+        }
+    }
+    let mut permissions = std::collections::BTreeSet::new();
+    for permission in array(get(evidence, "permissions")?)? {
+        if !permissions.insert(read_source(get(permission, "source")?)?) { return Err(bad()); }
+        let JsonValue::Object(required) = get(permission, "registry_conditions")? else { return Err(bad()); };
+        let JsonValue::Object(satisfied) = get(permission, "satisfied_conditions")? else { return Err(bad()); };
+        if !required.keys().all(|key| satisfied.contains_key(key)) { return Err(bad()); }
+    }
+    if permissions != *record.rights.sources() || material_bytes(&record, policy_cut)? != bytes { return Err(bad()); }
+    Ok((record, policy, checked_at, policy_cut))
+}
 pub(super) fn admission_matches_event(admission: &AdmissionRecord, event: &Event) -> bool {
     let value = &admission.evidence;
     uint(value, "catalog_epoch").ok() == Some(event.policy.catalog_epoch)

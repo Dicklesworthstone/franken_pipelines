@@ -92,6 +92,11 @@ pub struct DocumentPlan {
     pub retry: SourceRequest,
     pub descriptor: FeedLocator,
     pub snapshot: Digest,
+    /// Retrieval of the descriptor's exact RSS capture, not its publication.
+    observed_at: Instant,
+}
+impl DocumentPlan {
+    pub const fn observed_at(&self) -> Instant { self.observed_at }
 }
 impl fmt::Debug for DocumentPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -256,6 +261,7 @@ impl FeedSnapshot {
                     retry,
                     descriptor: file.locator.clone(),
                     snapshot: self.fingerprint(),
+                    observed_at: capture.retrieved_at,
                 })),
                 _ => Projected::NotFound,
             },

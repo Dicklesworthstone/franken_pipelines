@@ -262,6 +262,28 @@ impl SourceRequest {
         }
     }
 
+    /// Request an explicitly permissioned material binding for bytes acquired
+    /// under a declared artifact identity. This creates no grant. The caller
+    /// must supply current ReplayOpen rights for the exact material source as
+    /// well as every retained acquisition input. Document endpoints survive.
+    pub fn replay_material(&self, material: BoundSource) -> Result<Self, HarvestError> {
+        if material.source_key() != self.primary().source_key()
+            || material.artifact_scope() != self.primary().artifact_scope()
+            || material.catalog() != self.primary().catalog()
+        {
+            return Err(HarvestError::invalid("material", "material must bind the same catalogue source and artifact scope"));
+        }
+        let mut spec = self.replay_open()?.spec;
+        spec.primary = material.clone();
+        spec.inputs = self.sources.values().filter(|source| source.rights() != material.rights()).cloned().collect();
+        spec.material_rights = self.manifest.join(&RightsManifest::new([material.rights()])?)?;
+        let replay = Self::new(spec)?;
+        match &self.document {
+            Some(document) => replay.with_document(document),
+            None => Ok(replay),
+        }
+    }
+
     pub fn fingerprint(&self) -> Digest { self.digest }
     pub fn manifest(&self) -> &RightsManifest { &self.manifest }
     pub fn primary(&self) -> &BoundSource { &self.spec.primary }

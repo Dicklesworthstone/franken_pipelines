@@ -227,6 +227,30 @@ construction, complete collection coverage and native durability qualification
 remain with their existing owners. Raw capture receipts grant none of those
 properties.
 
+### Retained captures, RSS handoff and document work
+
+`read_raw_at` and the eCollection RSS handoffs derive source admission from the
+verified original CELL-SRC raw delta, including its ordinal and supported commit
+time. HTTP 304 responses retain that original admission. Current replay rights
+and the exact retained cut are checked before the parser receives any bytes.
+
+A capture acquired under a prospective artifact identity can use
+`SourceRequest::replay_material` with explicit current grants for its actual
+SHA-256. `read_material` requires the source and disclosure policy pins in a
+retained source event, preserves every original binding and restriction, and
+provides the canonical material audit and policy ContextRef for a subsequent
+CELL-FIL ingestion. It creates no grant and supplies no publication timestamp.
+
+`select_document_work` groups repeated RSS descriptors by document task,
+chooses the earliest retained observation, preserves a committed plan, and
+returns its pending, completed or reconciled latest attempt. Reconciled work
+retains the termination receipt and requires a new retry ordinal after backoff.
+If the retained plan was
+omitted, the caller must reload it; a newer poll cannot replace its provenance
+or silently redispatch an uncertain request. The synthetic integration cases
+exercise real capture, CAS, ledger, parser and restart paths. These APIs do not
+supply HTTP transport, automatic scheduling or complete collection coverage.
+
 ### Recovery of interrupted acquisition
 
 `reconcile_terminated` completes the budget transition for a retained pending request or uncertain response only after the source owner supplies evidence that the finite transport invocation actually returned, exited or was reaped. A restart, elapsed deadline or missing response alone cannot release the reservation. The handoff binds the exact request, committed reservation, invocation identity, start/deadline/end times and 1–65,536 bytes of retained termination evidence. The invocation window is bounded to one hour; the owner still authenticates the external execution evidence.
