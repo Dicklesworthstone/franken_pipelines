@@ -344,3 +344,30 @@ conservative full-scope history disclosure remains in force. The synthetic RPC
 integration tests cover restart, frozen cuts, revision selection, availability
 uncertainty and current revocation; external timestamp authentication and
 independent source qualification remain separate requirements.
+
+### Atomic captured-instance admission
+
+`ServiceNode::admit_captured_xbrl` requires the authenticated Harvester and
+FilingWrite capabilities, Harvester process, original decider scope, opaque
+retained `CapturedBytes`, pinned taxonomy and concept map, actual FilingAct and
+explicit `FilingAvailabilityEvidence`. It parses and validates every observed
+mapping cell before writing, then appends one canonical CELL-FIL sequence with
+the existing admitted-filing rows and a bounded `filing.admitted.batch`
+manifest. History admissions use their actual distinct delta ordinals. Blank
+and nil observations and absent/uncollected coverage remain explicit.
+
+Current permissions for the actual raw SHA-256 can enter only through the
+retained source-owner material handoff and policy fence. Original captures,
+availability witnesses and all inherited restrictions remain bound. Fresh
+permission audits preserve semantic request identity while their complete
+audit evidence stays in the durable record. A changed source, interpretation
+or observed set conflicts with the existing whole-batch key. Exact retries
+return the original receipts across restart.
+
+The complete manifest, restored archives, history update and encoded ledger
+frame are validated before CAS publication. Recovery verifies the complete
+atomic bundle before rebuilding history. Existing single-fact record bytes
+and selection semantics remain compatible; bulk ingestion supplies neither
+publication qualification nor a claim of complete form coverage. The synthetic
+batch tests cover restart, exact values and missing states, partial-failure
+refusal, material-policy replay, authentication and backwards record time.

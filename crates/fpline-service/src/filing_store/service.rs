@@ -47,6 +47,43 @@ impl ServiceNode {
         Ok(Projected::Visible(FilingCommit { receipt, already_prepared, anchor }))
     }
 
+    /// Extract a retained XBRL instance and commit every admitted observed cell
+    /// in one canonical CELL-FIL batch. Missing/uncollected cells remain explicit
+    /// coverage; the owner still supplies independent availability evidence.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_captured_xbrl(
+        &mut self, credential: &SessionCredential, peer_uid: u32,
+        scope: &FilingDecisionScope, write: &XbrlBatchWrite<'_, '_>,
+        registry: &Registry, context: &ViewContext<'_>,
+    ) -> Result<Projected<FilingBatchCommit>, FilingStoreError> {
+        let session = self.sessions.authenticate(credential, peer_uid, "fplined")?.clone();
+        self.sessions.require_role(&session, ServiceRoleCap::FilingWrite)?;
+        self.sessions.require_role(&session, ServiceRoleCap::Harvester)?;
+        self.filing_owner_context(&session, scope, context)?;
+        if self.role != ProcessRole::Harvester || scope.principal.as_str() != session.principal_id {
+            return Err(FilingStoreError::Invalid("atomic filing admission requires its authenticated harvester/decider owner"));
+        }
+        if self.ledger.is_degraded(ContextId::CellFil).is_some() {
+            return Err(FilingStoreError::Integrity("filing authority writer is degraded"));
+        }
+        let Projected::Visible(prepared) = batch::prepare_xbrl(&self.ledger, &self.cas, scope, write, registry, context)?
+            else { return Ok(Projected::NotFound); };
+        let (recorded, already_prepared) = match prepared {
+            batch::PreparedBatch::Replay(recorded) => (recorded, true),
+            batch::PreparedBatch::Fresh { manifest, rows, expected_head } => {
+                let time = self.observe_record_time().map_err(FilingStoreError::Clock)?;
+                let producer = self.ledger.writer_owner(ContextId::CellFil)
+                    .unwrap_or("fplined-CELL-FIL").to_owned();
+                (batch::commit_batch(&mut self.ledger, &mut self.cas, manifest, rows,
+                    expected_head, producer, self.stack_lock_digest, time)?, false)
+            }
+        };
+        let receipts = recorded.receipts();
+        let receipt = receipts.first().ok_or(FilingStoreError::Integrity("committed filing batch contains no fact"))?;
+        let anchor = self.reconcile_admitted_filing(receipt)?;
+        Ok(Projected::Visible(recorded.finish(already_prepared, anchor)))
+    }
+
     /// Resolve the actual retained anchor before constructing the typed cut.
     /// The original decider and frozen policy come from the exact retained scope;
     /// current viewer permissions are independently checked on every read.

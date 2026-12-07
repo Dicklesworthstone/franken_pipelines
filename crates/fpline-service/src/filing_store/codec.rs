@@ -126,10 +126,25 @@ fn event(value: &Event, roots: bool) -> JsonValue {
     ]);
     if roots && let JsonValue::Object(ref mut fields) = result {
         fields.insert("fact_root".into(),text(value.fact_root)); fields.insert("act_root".into(),text(value.act_root));
+        if let Some(binding) = &value.material_binding {
+            fields.insert("material_binding".into(), text(binding.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        }
     }
     result
 }
-pub(super) fn intent(value: &Event) -> Result<Vec<u8>,FilingStoreError> { json::encode(&event(value,false)).map_err(|_| bad()) }
+pub(super) fn intent(value: &Event) -> Result<Vec<u8>,FilingStoreError> {
+    let mut encoded = event(value,false);
+    if let Some(binding) = &value.material_binding {
+        let cut = material_binding_reference(binding)?;
+        // A fresh permission check may have a newer audit time or policy fence.
+        // Retain source/witness identities, joined restrictions and predecessors.
+        if let JsonValue::Object(ref mut fields) = encoded {
+            fields.insert("refs".into(), JsonValue::Array(value.refs.iter()
+                .filter(|r| **r != cut || value.source_refs.contains(*r)).map(reference).collect()));
+        }
+    }
+    json::encode(&encoded).map_err(|_| bad())
+}
 pub(super) fn encode(value: &Event) -> Result<Vec<u8>,FilingStoreError> { json::encode(&event(value,true)).map_err(|_| bad()) }
 pub(super) fn decode(bytes: &[u8]) -> Result<Event,FilingStoreError> {
     let value = json::parse(bytes).map_err(|_| bad())?;
@@ -145,10 +160,20 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event,FilingStoreError> {
             public_at:optional(get(&value,"public_at")?,read_supported)? },
         restrictions:read_restrictions(get(&value,"restrictions")?)?, provenance:get(&value,"provenance")?.clone(),
         source_refs:array(get(&value,"source_refs")?)?.iter().map(read_reference).collect::<Result<Vec<_>,_>>()?,
-        refs:array(get(&value,"refs")?)?.iter().map(read_reference).collect::<Result<Vec<_>,_>>()? };
+        refs:array(get(&value,"refs")?)?.iter().map(read_reference).collect::<Result<Vec<_>,_>>()?,
+        material_binding: value.get("material_binding").map(read_binding).transpose()? };
     if result.key.is_empty() || result.key.len() > 1024 || encode(&result)? != bytes { return Err(bad()); }
     provenance_binding(&result.provenance)?;
     Ok(result)
+}
+
+fn read_binding(value: &JsonValue) -> Result<Vec<u8>,FilingStoreError> {
+    let text = value.as_str().filter(|s| !s.is_empty() && s.len() <= 512 * 1024 && s.len() % 2 == 0).ok_or_else(bad)?;
+    if !text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return Err(bad()); }
+    text.as_bytes().chunks_exact(2).map(|pair| {
+        let digit = |b: u8| if b.is_ascii_digit() { b - b'0' } else { b - b'a' + 10 };
+        Ok(digit(pair[0]) * 16 + digit(pair[1]))
+    }).collect()
 }
 
 fn range(value: &std::ops::Range<usize>) -> JsonValue { JsonValue::Array(vec![number(value.start),number(value.end)]) }
@@ -212,7 +237,7 @@ mod tests {
             act:LegalFactId::parse(&format!("lf_{act_digest}")).unwrap(),act_root:hash(b"act root"),act_disclosure:header(act_digest),
             previous_fact:None,previous_act:None,replaces:None,source:captured.clone(),
             evidence:FilingAvailabilityEvidence { witness:captured.clone(),available_to_decider:AvailabilityTime::Unknown,public_at:None },
-            restrictions,source_refs:vec![captured.committed],provenance,refs:vec![captured.committed] }
+            restrictions,source_refs:vec![captured.committed],provenance,refs:vec![captured.committed],material_binding:None }
     }
 
     #[test]

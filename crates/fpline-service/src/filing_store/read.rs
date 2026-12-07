@@ -107,6 +107,11 @@ pub(crate) fn read_fact(
         let admission_root = delta.cas_root.ok_or(FilingStoreError::Integrity("filing admission has no CAS root"))?;
         let mut sources = BTreeSet::from([admission_root, event.fact_root, event.act_root,
             event.source.raw.cas_root, event.evidence.witness.raw.cas_root]);
+        // Atomic extraction coverage and its complete observation membership
+        // remain part of any derived forecast's frozen source evidence.
+        for manifest in batch.deltas.iter().filter(|delta| delta.kind == "filing.admitted.batch") {
+            sources.insert(manifest.cas_root.ok_or(FilingStoreError::Integrity("filing batch manifest has no CAS root"))?);
+        }
         if let Some(selected) = &selection {
             sources.insert(selected.selection_digest());
             sources.insert(selected.admission_witness());

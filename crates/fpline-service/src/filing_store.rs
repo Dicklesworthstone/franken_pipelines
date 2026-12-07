@@ -9,7 +9,10 @@
 
 mod codec;
 mod service;
+mod batch;
 mod read;
+
+pub use batch::{FilingBatchCommit, FilingCellCoverage, XbrlBatchWrite};
 pub use read::StoredFilingView;
 pub(crate) use read::read_fact;
 
@@ -23,14 +26,15 @@ use fpline_claim::{
 };
 use fpline_core::{Digest, hash::hash};
 use fpline_envelope::JsonValue;
-use fpline_filing::admission::AdmittedExtraction;
-use fpline_ledger::{Anchor, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError, LedgerStore};
+use fpline_filing::{admission::{AdmittedExtraction, AdmissionError}, extract::ExtractionError};
+use fpline_ledger::{Anchor, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerBatch, LedgerError, LedgerStore};
 use fpline_object::{CasError, CasStore};
 use fpline_runtime::storage::DurabilityClass;
 use fpline_time::{AvailabilityTime, Instant, SupportedTime, TimeEvidence};
 use fpline_units::Registry;
 
-use crate::harvest_store::{CaptureError, RawHandle, project_captured_sources};
+use crate::harvest_store::{CaptureError, RawHandle, material_binding_reference,
+    project_captured_sources, verify_capture_evidence, verify_material_binding};
 use crate::session::AuthError;
 
 const EVENT_KIND: &str = "filing.admitted";
@@ -101,6 +105,7 @@ pub struct FilingCommit {
 #[derive(Debug)]
 pub enum FilingStoreError {
     Authorization(AuthError), Claim(ClaimError), Record(RecordError), Query(FilingQueryError),
+    Extraction(ExtractionError), Admission(AdmissionError),
     Capture(CaptureError), Ledger(LedgerError), Cas(CasError),
     Invalid(&'static str), Integrity(&'static str), Conflict(&'static str),
     Clock(String), Publication(String),
@@ -110,6 +115,7 @@ impl fmt::Display for FilingStoreError {
         match self {
             Self::Authorization(e) => e.fmt(f), Self::Claim(e) => e.fmt(f),
             Self::Record(e) => e.fmt(f), Self::Query(e) => e.fmt(f), Self::Capture(e) => e.fmt(f),
+            Self::Extraction(e) => e.fmt(f), Self::Admission(e) => e.fmt(f),
             Self::Ledger(e) => e.fmt(f), Self::Cas(e) => e.fmt(f),
             Self::Invalid(s) | Self::Integrity(s) | Self::Conflict(s) => f.write_str(s),
             Self::Clock(s) => write!(f, "filing record clock: {s}"),
@@ -127,6 +133,8 @@ from_error!(AuthError, Authorization);
 from_error!(ClaimError, Claim);
 from_error!(RecordError, Record);
 from_error!(FilingQueryError, Query);
+from_error!(ExtractionError, Extraction);
+from_error!(AdmissionError, Admission);
 from_error!(CaptureError, Capture);
 from_error!(LedgerError, Ledger);
 from_error!(CasError, Cas);
@@ -150,6 +158,8 @@ struct Event {
     source_refs: Vec<ContextRef>,
     provenance: JsonValue,
     refs: Vec<ContextRef>,
+    // Omitted from legacy encodings; retained as evidence, never a fresh grant.
+    material_binding: Option<Vec<u8>>,
 }
 impl Event {
     fn input_digest(&self) -> Result<Digest, FilingStoreError> { Ok(hash(&codec::intent(self)?)) }
@@ -171,6 +181,7 @@ struct State {
     facts: BTreeMap<FilingFactId, (FilingFact, ContextRef)>,
     acts: BTreeMap<LegalFactId, (LegalFact, ContextRef)>,
     receipts: BTreeMap<String, FilingAdmissionReceipt>,
+    batches: BTreeMap<String, batch::RecordedBatch>,
 }
 
 enum Prepared {
@@ -210,7 +221,7 @@ fn permitted_archives(event: &Event, fact: &RecordArchive, act: &RecordArchive, 
 fn source_restrictions(
     ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
     source: &RetainedFilingSource, evidence: &FilingAvailabilityEvidence,
-    context: &ViewContext<'_>,
+    material_binding: Option<&[u8]>, at: Instant, context: &ViewContext<'_>,
 ) -> Result<Projected<(SourceRestrictions, Vec<ContextRef>)>, FilingStoreError> {
     let Projected::Visible(mut captured) = project_captured_sources(ledger, cas,
         &[(&source.raw,source.committed),(&evidence.witness.raw,evidence.witness.committed)],context)?
@@ -220,8 +231,15 @@ fn source_restrictions(
     if raw.world != scope.world || witness.world != scope.world {
         return Err(FilingStoreError::Integrity("filing source witness belongs to another world"));
     }
+    let mut restrictions = SourceRestrictions { label: raw.label.join(&witness.label)?, rights: raw.rights.join(&witness.rights)? };
+    if let Some(binding) = material_binding {
+        let original = verify_capture_evidence(ledger, cas, &source.raw)?;
+        let material = verify_material_binding(ledger, cas, &original, binding, &source.raw, at)?;
+        restrictions.label = restrictions.label.join(&material.label)?;
+        restrictions.rights = restrictions.rights.join(&material.rights)?;
+    }
     let refs = raw.refs.into_iter().chain(witness.refs).collect::<BTreeSet<_>>().into_iter().collect();
-    Ok(Projected::Visible((SourceRestrictions { label: raw.label.join(&witness.label)?, rights: raw.rights.join(&witness.rights)? }, refs)))
+    Ok(Projected::Visible((restrictions, refs)))
 }
 
 fn recover(
@@ -230,7 +248,7 @@ fn recover(
     anchor: Option<&Anchor>, operational_at: Option<Instant>,
 ) -> Result<Projected<State>, FilingStoreError> {
     let mut state = State { history: FilingHistory::from_admitted(scope.clone(), vec![], vec![], vec![])?,
-        facts: BTreeMap::new(), acts: BTreeMap::new(), receipts: BTreeMap::new() };
+        facts: BTreeMap::new(), acts: BTreeMap::new(), receipts: BTreeMap::new(), batches: BTreeMap::new() };
     let mut prefix = 0_u64;
     let mut versions = Vec::new();
     let mut revisions = Vec::new();
@@ -238,78 +256,78 @@ fn recover(
     for batch in ledger.batches_for(ContextId::CellFil).iter().take_while(|b| b.seq <= cap) {
         if prefix.checked_add(1) != Some(batch.seq) { return Err(FilingStoreError::Integrity("noncontiguous filing authority prefix")); }
         prefix = batch.seq;
-        // A newer retained anchor cannot backdate a later operational admission.
-        // HistoricalPublic remains a separately labelled reconstruction.
-        if operational_at.is_some_and(|at| !operationally_available(ledger,ContextRef {
-            context:ContextId::CellFil,seq:batch.seq,digest:batch.digest(),
-        },at,&mut operational)) { continue; }
-        let rows: Vec<_> = batch.deltas.iter().filter(|d| d.kind == EVENT_KIND).collect();
-        if rows.is_empty() { continue; }
-        if rows.len() != 1 { return Ok(Projected::NotFound); }
-        let delta = rows[0];
-        let Ok(event) = codec::decode(&delta.payload) else { return Ok(Projected::NotFound); };
-        if &event.scope != scope { continue; }
-        // A source guard runs before dereferencing its raw or archive objects.
-        // This conservative history read requires the retained scope's sources;
-        // later records outside the requested cut are never examined.
-        if !permitted(&event, context)? { return Ok(Projected::NotFound); }
-        if event.fact_disclosure.world != scope.world || event.act_disclosure.world != scope.world
-            || event.fact_disclosure.digest.to_hex() != event.fact.as_str().trim_start_matches("ff_")
-            || event.act_disclosure.digest != event.act.digest() {
-            return Err(FilingStoreError::Integrity("filing archive disclosure identity differs from its authority index"));
-        }
-        let root = delta.cas_root.ok_or(FilingStoreError::Integrity("typed filing event lacks CAS"))?;
-        if cas.get_verified(root)?.1 != delta.payload
-            || event_deltas(&event, root, delta.payload.clone())? != batch.deltas {
-            return Err(FilingStoreError::Integrity("typed filing event differs from its committed CAS bundle"));
-        }
-        if let Some(anchor) = anchor {
-            for reference in &event.refs {
-                if anchor.contexts.get(&reference.context).map_or(0, |h| h.seq) < reference.seq {
-                    return Err(FilingStoreError::Integrity("filing source reference is outside the served anchor"));
+        let committed = ContextRef { context: ContextId::CellFil, seq: batch.seq, digest: batch.digest() };
+        // An atomic extraction enters an operational cut as one whole batch.
+        if operational_at.is_some_and(|at| !operationally_available(ledger, committed, at, &mut operational)) { continue; }
+        let decoded = match batch::decode_retained(batch, cas, scope, context)? {
+            Projected::Visible(Some(value)) => value,
+            Projected::Visible(None) => continue,
+            _ => return Ok(Projected::NotFound),
+        };
+        for (ordinal, event) in decoded.events {
+            if event.fact_disclosure.world != scope.world || event.act_disclosure.world != scope.world
+                || event.fact_disclosure.digest.to_hex() != event.fact.as_str().trim_start_matches("ff_")
+                || event.act_disclosure.digest != event.act.digest() {
+                return Err(FilingStoreError::Integrity("filing archive disclosure identity differs from its authority index"));
+            }
+            if let Some(anchor) = anchor {
+                for reference in &event.refs {
+                    if anchor.contexts.get(&reference.context).map_or(0, |h| h.seq) < reference.seq {
+                        return Err(FilingStoreError::Integrity("filing source reference is outside the served anchor"));
+                    }
+                }
+                if batch.record_time.observed_at() > anchor.record_time.observed_at() {
+                    return Err(FilingStoreError::Integrity("filing record time is after its served anchor"));
                 }
             }
-            if batch.record_time.observed_at() > anchor.record_time.observed_at() {
-                return Err(FilingStoreError::Integrity("filing record time is after its served anchor"));
+            if event.refs.iter().any(|r| r.context == ContextId::CellFil && r.seq >= batch.seq) {
+                return Err(FilingStoreError::Integrity("filing predecessor is not an earlier authority batch"));
+            }
+            for reference in &event.refs { verify_reference(ledger, *reference)?; }
+            let Projected::Visible((restrictions, source_refs)) = source_restrictions(ledger, cas, scope,
+                &event.source, &event.evidence, event.material_binding.as_deref(), batch.record_time.observed_at(), context)?
+                else { return Ok(Projected::NotFound); };
+            if restrictions != event.restrictions || source_refs != event.source_refs {
+                return Err(FilingStoreError::Integrity("filing source restrictions or dependencies changed in retained admission"));
+            }
+            let act_bytes = cas.get_verified(event.act_root)?.1;
+            let previous_act = event.previous_act.map(|id| state.acts.get(&id).map(|(act, _)| act)
+                .ok_or(FilingStoreError::Integrity("missing retained FilingAct predecessor"))).transpose()?;
+            let act = LegalFact::restore(event.act, &scope.world, &act_bytes, registry, previous_act)?;
+            let fact_bytes = cas.get_verified(event.fact_root)?.1;
+            let previous_fact = event.previous_fact.as_ref().map(|id| state.facts.get(id).map(|(fact, _)| fact)
+                .ok_or(FilingStoreError::Integrity("missing retained extraction predecessor"))).transpose()?;
+            let fact = FilingFact::restore(&event.fact, &scope.world, &fact_bytes, registry, &act, previous_fact)?;
+            fact.verify_storage_disclosure(&event.fact_disclosure)?;
+            act.verify_storage_disclosure(&event.act_disclosure)?;
+            let Some(view) = shown(fact.project(context)?)? else { return Ok(Projected::NotFound); };
+            let Some(_) = shown(act.project(context)?)? else { return Ok(Projected::NotFound); };
+            if view.source_sha256() != event.source.raw.source_sha256
+                || view.filing_act() != event.act || view.supersedes_extraction() != event.previous_fact.as_ref()
+                || codec::provenance_binding(&event.provenance)? != (view.source_sha256(), view.extraction().clone()) {
+                return Err(FilingStoreError::Integrity("filing archive differs from its extracted source/provenance"));
+            }
+            if required_refs(&event, &state)? != event.refs {
+                return Err(FilingStoreError::Integrity("filing causal dependencies differ from its retained predecessors"));
+            }
+            let (version, revision) = history_rows(&event, fact.clone(), committed.seq, ordinal);
+            versions.push(version); revisions.extend(revision);
+            if state.facts.insert(event.fact.clone(), (fact, committed)).is_some() {
+                return Err(FilingStoreError::Integrity("duplicate immutable filing identity"));
+            }
+            state.acts.entry(event.act).or_insert((act, committed));
+            if state.receipts.insert(event.key.clone(), FilingAdmissionReceipt { fact: event.fact.clone(), committed,
+                record_time: batch.record_time, input_digest: event.input_digest()? }).is_some() {
+                return Err(FilingStoreError::Integrity("reused typed filing idempotency key"));
+            }
+            if state.receipts.len() > MAX_EVENTS { return Err(FilingStoreError::Integrity("filing history exceeds its bound")); }
+        }
+        if let Some(manifest) = decoded.manifest {
+            let recorded = batch::RecordedBatch { manifest, committed, record_time: batch.record_time };
+            if state.batches.insert(recorded.manifest.key.clone(), recorded).is_some() {
+                return Err(FilingStoreError::Integrity("reused atomic filing batch key"));
             }
         }
-        for reference in &event.refs { verify_reference(ledger, *reference)?; }
-        let Projected::Visible((restrictions, source_refs)) = source_restrictions(ledger, cas, scope, &event.source, &event.evidence, context)?
-            else { return Ok(Projected::NotFound); };
-        if restrictions != event.restrictions || source_refs != event.source_refs {
-            return Err(FilingStoreError::Integrity("filing source restrictions or dependencies changed in retained admission"));
-        }
-        let act_bytes = cas.get_verified(event.act_root)?.1;
-        let previous_act = event.previous_act.map(|id| state.acts.get(&id).map(|(act, _)| act)
-            .ok_or(FilingStoreError::Integrity("missing retained FilingAct predecessor"))).transpose()?;
-        let act = LegalFact::restore(event.act, &scope.world, &act_bytes, registry, previous_act)?;
-        let fact_bytes = cas.get_verified(event.fact_root)?.1;
-        let previous_fact = event.previous_fact.as_ref().map(|id| state.facts.get(id).map(|(fact, _)| fact)
-            .ok_or(FilingStoreError::Integrity("missing retained extraction predecessor"))).transpose()?;
-        let fact = FilingFact::restore(&event.fact, &scope.world, &fact_bytes, registry, &act, previous_fact)?;
-        fact.verify_storage_disclosure(&event.fact_disclosure)?;
-        act.verify_storage_disclosure(&event.act_disclosure)?;
-        let Some(view) = shown(fact.project(context)?)? else { return Ok(Projected::NotFound); };
-        let Some(_) = shown(act.project(context)?)? else { return Ok(Projected::NotFound); };
-        if view.source_sha256() != event.source.raw.source_sha256
-            || view.filing_act() != event.act || view.supersedes_extraction() != event.previous_fact.as_ref()
-            || codec::provenance_binding(&event.provenance)? != (view.source_sha256(), view.extraction().clone()) {
-            return Err(FilingStoreError::Integrity("filing archive differs from its extracted source/provenance"));
-        }
-        let committed = ContextRef { context: ContextId::CellFil, seq: batch.seq, digest: batch.digest() };
-        let refs = required_refs(&event, &state)?;
-        if refs != event.refs { return Err(FilingStoreError::Integrity("filing causal dependencies differ from its retained predecessors")); }
-        let (version, revision) = history_rows(&event, fact.clone(), committed.seq);
-        versions.push(version); revisions.extend(revision);
-        if state.facts.insert(event.fact.clone(), (fact, committed)).is_some() {
-            return Err(FilingStoreError::Integrity("duplicate immutable filing identity"));
-        }
-        state.acts.entry(event.act).or_insert((act, committed));
-        if state.receipts.insert(event.key.clone(), FilingAdmissionReceipt { fact: event.fact.clone(), committed,
-            record_time: batch.record_time, input_digest: event.input_digest()? }).is_some() {
-            return Err(FilingStoreError::Integrity("reused typed filing idempotency key"));
-        }
-        if state.receipts.len() > MAX_EVENTS { return Err(FilingStoreError::Integrity("filing history exceeds its bound")); }
     }
     if prefix != cap { return Err(FilingStoreError::Integrity("filing cut is not retained")); }
     state.history = FilingHistory::from_admitted(scope.clone(), versions, revisions, vec![])?;
@@ -349,19 +367,19 @@ fn operationally_available(
     ready.get(&target) == Some(&true)
 }
 
-fn history_rows(event: &Event, fact: FilingFact, seq: u64) -> (AdmittedFilingFact, Option<FilingRevision>) {
-    let version = AdmittedFilingFact { fact, admission: event.admission(seq, 0),
+fn history_rows(event: &Event, fact: FilingFact, seq: u64, ordinal: u32) -> (AdmittedFilingFact, Option<FilingRevision>) {
+    let version = AdmittedFilingFact { fact, admission: event.admission(seq, ordinal),
         public_proof: event.public_proof(event.source.raw.source_sha256) };
     let revision = event.replaces.as_ref().map(|predecessor| FilingRevision {
         predecessor: predecessor.clone(), successor: event.fact.clone(),
         source_sha256: event.evidence.witness.raw.source_sha256,
-        admission: event.admission(seq, 1),
+        admission: event.admission(seq, ordinal + 1),
         public_proof: event.public_proof(event.evidence.witness.raw.source_sha256),
     });
     (version, revision)
 }
 fn append_history(state: &mut State, event: &Event, fact: FilingFact, act: LegalFact, committed: ContextRef) -> Result<(), FilingStoreError> {
-    let (version, revision) = history_rows(event, fact.clone(), committed.seq);
+    let (version, revision) = history_rows(event, fact.clone(), committed.seq, 0);
     state.history = state.history.append_admitted(vec![version], revision.into_iter().collect(), vec![])?;
     state.facts.insert(event.fact.clone(), (fact, committed));
     state.acts.entry(event.act).or_insert((act, committed));
@@ -370,6 +388,7 @@ fn append_history(state: &mut State, event: &Event, fact: FilingFact, act: Legal
 
 fn required_refs(event: &Event, state: &State) -> Result<Vec<ContextRef>, FilingStoreError> {
     let mut refs: BTreeSet<_> = event.source_refs.iter().copied().collect();
+    if let Some(binding) = &event.material_binding { refs.insert(material_binding_reference(binding)?); }
     for id in event.previous_fact.iter().chain(event.replaces.iter()) {
         refs.insert(state.facts.get(id).ok_or(FilingStoreError::Invalid("filing predecessor is not admitted in this scope"))?.1);
     }
@@ -384,10 +403,10 @@ fn verify_reference(ledger: &LedgerStore, reference: ContextRef) -> Result<(), F
     Ok(())
 }
 
-fn prepare(
+fn prepare_event(
     ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
-    write: &FilingWrite<'_>, registry: &Registry, context: &ViewContext<'_>,
-) -> Result<Projected<Prepared>, FilingStoreError> {
+    write: &FilingWrite<'_>, material_binding: Option<Vec<u8>>, context: &ViewContext<'_>,
+) -> Result<Projected<(Event, RecordArchive, RecordArchive)>, FilingStoreError> {
     if write.key.is_empty() || write.key.len() > 1024 { return Err(FilingStoreError::Invalid("bounded nonempty filing idempotency key required")); }
     let Some(view) = shown(write.extraction.fact().project(context)?)? else { return Ok(Projected::NotFound); };
     let Some(fact_archive) = shown(write.extraction.fact().project_archive(context)?)? else { return Ok(Projected::NotFound); };
@@ -396,20 +415,43 @@ fn prepare(
         || view.filing_act() != write.filing_act.id() || view.source_sha256() != write.source.raw.source_sha256 {
         return Err(FilingStoreError::Invalid("extracted filing, FilingAct and retained source disagree"));
     }
-    let Projected::Visible((restrictions, source_refs)) = source_restrictions(ledger, cas, scope, &write.source, &write.evidence, context)?
+    let Projected::Visible((restrictions, source_refs)) = source_restrictions(ledger, cas, scope,
+        &write.source, &write.evidence, material_binding.as_deref(), context.viewer.at(), context)?
         else { return Ok(Projected::NotFound); };
-    let mut event = Event { scope: scope.clone(), key: write.key.to_owned(), fact: view.id().clone(),
-        fact_root: Digest::from_bytes([0; 32]), fact_disclosure:fact_archive.disclosure_for_storage().clone(),
-        act: write.filing_act.id(), act_root: Digest::from_bytes([0; 32]), act_disclosure:act_archive.disclosure_for_storage().clone(),
+    let event = Event { scope: scope.clone(), key: write.key.to_owned(), fact: view.id().clone(),
+        fact_root: Digest::from_bytes([0; 32]), fact_disclosure: fact_archive.disclosure_for_storage().clone(),
+        act: write.filing_act.id(), act_root: Digest::from_bytes([0; 32]), act_disclosure: act_archive.disclosure_for_storage().clone(),
         previous_fact: view.supersedes_extraction().cloned(), previous_act: write.filing_act.supersedes(),
         replaces: write.replaces.clone(), source: write.source.clone(), evidence: write.evidence.clone(),
-        restrictions, source_refs, provenance: codec::provenance(write.extraction.provenance_for_storage()), refs: vec![] };
+        restrictions, source_refs, provenance: codec::provenance(write.extraction.provenance_for_storage()), refs: vec![], material_binding };
     if codec::provenance_binding(&event.provenance)? != (view.source_sha256(), view.extraction().clone()) {
         return Err(FilingStoreError::Invalid("extraction provenance does not bind the extracted fact"));
     }
     if !permitted(&event, context)? || !permitted_archives(&event, &fact_archive, &act_archive, context)? {
         return Ok(Projected::NotFound);
     }
+    Ok(Projected::Visible((event, fact_archive, act_archive)))
+}
+
+fn restore_prepared(
+    scope: &FilingDecisionScope, event: &Event, fact_archive: &RecordArchive,
+    act_archive: &RecordArchive, state: &State, registry: &Registry,
+) -> Result<(FilingFact, LegalFact), FilingStoreError> {
+    let prior_act = event.previous_act.and_then(|id| state.acts.get(&id).map(|(a, _)| a));
+    let act = LegalFact::restore(event.act, &scope.world, act_archive.body(), registry, prior_act)?;
+    let prior_fact = event.previous_fact.as_ref().and_then(|id| state.facts.get(id).map(|(f, _)| f));
+    let fact = FilingFact::restore(&event.fact, &scope.world, fact_archive.body(), registry, &act, prior_fact)?;
+    fact.verify_storage_disclosure(&event.fact_disclosure)?;
+    act.verify_storage_disclosure(&event.act_disclosure)?;
+    Ok((fact, act))
+}
+
+fn prepare(
+    ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
+    write: &FilingWrite<'_>, registry: &Registry, context: &ViewContext<'_>,
+) -> Result<Projected<Prepared>, FilingStoreError> {
+    let Projected::Visible((mut event, fact_archive, act_archive)) = prepare_event(ledger, cas, scope, write, None, context)?
+        else { return Ok(Projected::NotFound); };
     let head = ledger.head(ContextId::CellFil);
     let Projected::Visible(mut state) = recover(ledger, cas, scope, registry, context, head.seq, None, None)? else { return Ok(Projected::NotFound); };
     event.refs = required_refs(&event, &state)?;
@@ -419,12 +461,7 @@ fn prepare(
     }
     preflight_fresh_event(&event, state.receipts.len())?;
     let seq = head.seq.checked_add(1).ok_or(FilingStoreError::Invalid("filing sequence exhausted"))?;
-    // Re-run restoration before writing: an unrelated FilingAct cannot accompany
-    // an opaque extraction, and changed unit definitions cannot silently replay.
-    let prior_act = event.previous_act.and_then(|id| state.acts.get(&id).map(|(a, _)| a));
-    let act = LegalFact::restore(event.act, &scope.world, act_archive.body(), registry, prior_act)?;
-    let prior_fact = event.previous_fact.as_ref().and_then(|id| state.facts.get(id).map(|(f, _)| f));
-    let fact = FilingFact::restore(&event.fact, &scope.world, fact_archive.body(), registry, &act, prior_fact)?;
+    let (fact, act) = restore_prepared(scope, &event, &fact_archive, &act_archive, &state, registry)?;
     append_history(&mut state, &event, fact, act, ContextRef { context: ContextId::CellFil, seq, digest: Digest::from_bytes([0; 32]) })?;
     Ok(Projected::Visible(Prepared::Fresh { event, fact: fact_archive, act: act_archive,
         expected_head: ContextRef { context: ContextId::CellFil, seq: head.seq, digest: head.digest } }))
@@ -456,17 +493,8 @@ fn commit(
     fact: RecordArchive, act: RecordArchive, expected_head: ContextRef,
     producer: String, stack_lock: Digest, time: TimeEvidence,
 ) -> Result<FilingAdmissionReceipt, FilingStoreError> {
-    // ServiceNode has already observed and checked the record clock. No source
-    // timestamp is filled from this observation.
-    for reference in &event.refs {
-        verify_reference(ledger, *reference)?;
-        let batches = ledger.batches_for(reference.context);
-        let index = batches.binary_search_by_key(&reference.seq, |b| b.seq)
-            .map_err(|_| FilingStoreError::Integrity("filing dependency disappeared before commit"))?;
-        if batches[index].record_time.observed_at() > time.observed_at() {
-            return Err(FilingStoreError::Invalid("filing record clock precedes its source or predecessor admission"));
-        }
-    }
+    check_admission_time(ledger, time)?;
+    check_dependencies(ledger, cas, &event, time)?;
     event.fact_root = cas.put_bytes(fact.body())?.0.root;
     event.act_root = cas.put_bytes(act.body())?.0.root;
     let bytes = codec::encode(&event)?;
@@ -478,4 +506,31 @@ fn commit(
             expected_digest: expected_head.digest }], Some(time))?;
     Ok(FilingAdmissionReceipt { fact: event.fact, committed: ContextRef { context: ContextId::CellFil,
         seq: receipt.seq, digest: receipt.digest }, record_time: time, input_digest })
+}
+
+// Admission-only preflight. Historical recovery validates each original causal
+// cut and must not compare an old event with today's retained heads.
+fn check_admission_time(ledger: &LedgerStore, time: TimeEvidence) -> Result<(), FilingStoreError> {
+    for context in ledger.all_heads().keys() {
+        if ledger.batches_for(*context).last().is_some_and(|batch| batch.record_time.observed_at() > time.observed_at()) {
+            return Err(FilingStoreError::Invalid("filing record time precedes a retained authority head"));
+        }
+    }
+    Ok(())
+}
+fn check_dependencies(ledger: &LedgerStore, cas: &CasStore, event: &Event, time: TimeEvidence) -> Result<(), FilingStoreError> {
+    for reference in &event.refs {
+        verify_reference(ledger, *reference)?;
+        let batches = ledger.batches_for(reference.context);
+        let index = batches.binary_search_by_key(&reference.seq, |b| b.seq)
+            .map_err(|_| FilingStoreError::Integrity("filing dependency disappeared before commit"))?;
+        if batches[index].record_time.observed_at() > time.observed_at() {
+            return Err(FilingStoreError::Invalid("filing record clock precedes its source or predecessor admission"));
+        }
+    }
+    if let Some(binding) = &event.material_binding {
+        let original = verify_capture_evidence(ledger, cas, &event.source.raw)?;
+        verify_material_binding(ledger, cas, &original, binding, &event.source.raw, time.observed_at())?;
+    }
+    Ok(())
 }
