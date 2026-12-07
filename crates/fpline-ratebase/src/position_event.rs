@@ -125,7 +125,8 @@ pub struct SettlementCoverageRow {
 pub enum PositionEventError {
     /// `FPLINE-REF-108`: in-place edit forbidden; append a superseding version instead.
     EditNotSupersede { event_key: String, existing_version: u32, attempted_version: u32 },
-    /// `FPLINE-REF-151`: `INV-TRF-04` right/record lacks any dated event or `none_found` coverage row.
+    /// `FPLINE-REF-151`: `INV-TRF-04` right lacks an admitted event at cut, or a settlement
+    /// moratorium-end right lacks a paired `SettlementComeback` at cut.
     OrphanRight { right_id: String },
     /// `FPLINE-REF-208`: attempted as-of read includes future-published record (lookahead).
     AvailabilityLookahead { event_id: String, available_at: i64, query_cut: i64 },
@@ -238,16 +239,17 @@ impl PositionEventCalendar {
     }
 
     pub fn append_event(&mut self, mut ev: PositionEvent) -> Result<PositionEvent, PositionEventError> {
-        if ev.event_key.trim().is_empty()
-            || ev.right_id.trim().is_empty()
-            || ev.system_key.trim().is_empty()
-            || ev.legal_fact_id.trim().is_empty()
+        let ok_tok = |s: &str| !s.trim().is_empty() && s == s.trim();
+        if !ok_tok(&ev.event_key)
+            || !ok_tok(&ev.right_id)
+            || !ok_tok(&ev.system_key)
+            || !ok_tok(&ev.legal_fact_id)
             || ev.legal_fact_digest.as_bytes() == &[0u8; 32]
             || ev.available_at_unix_secs <= 0
             || ev.version == 0
         {
             return Err(PositionEventError::InvalidEvent(
-                "event_key, right_id, system_key, non-zero LegalFact binding, positive available_at, and version >= 1 required",
+                "trimmed event_key, right_id, system_key, non-zero LegalFact binding, positive available_at, and version >= 1 required",
             ));
         }
         if let Some(dt) = ev.event_date
@@ -273,8 +275,13 @@ impl PositionEventCalendar {
         }
         match &ev.kind {
             PositionEventKind::OilIndexCeilingEffective { index_year_start, route } => {
-                if !index_year_start.is_valid() {
-                    return Err(PositionEventError::InvalidEvent("invalid Gregorian index_year_start"));
+                if !index_year_start.is_valid() || index_year_start.month != 7 || index_year_start.day != 1 {
+                    return Err(PositionEventError::InvalidEvent("index_year_start must be a valid 1 July date (18 CFR 342.3)"));
+                }
+                if let Some(dt) = ev.event_date
+                    && (dt.year, dt.month, dt.day) < (index_year_start.year, index_year_start.month, index_year_start.day)
+                {
+                    return Err(PositionEventError::InvalidEvent("oil index ceiling event_date must be on or after index_year_start"));
                 }
                 match route {
                     EffectiveDateRoute::Order { docket } => {
@@ -299,9 +306,9 @@ impl PositionEventCalendar {
             }
             PositionEventKind::SettlementMoratoriumEnd { elibrary_accession }
             | PositionEventKind::SettlementComeback { elibrary_accession }
-                if elibrary_accession.trim().is_empty() =>
+                if elibrary_accession.trim().is_empty() || ev.event_date.is_none() =>
             {
-                return Err(PositionEventError::InvalidEvent("settlement event requires non-empty eLibrary accession"));
+                return Err(PositionEventError::InvalidEvent("active/final settlement event requires non-empty eLibrary accession and event_date"));
             }
             PositionEventKind::ContractExpiry { source_selection_rule }
                 if source_selection_rule.trim().is_empty() =>
@@ -324,8 +331,8 @@ impl PositionEventCalendar {
             if ev.supersedes.as_deref() != Some(prev.event_id.as_str()) {
                 return Err(PositionEventError::InvalidEvent("superseding event must cite exact predecessor pev_ id"));
             }
-            if ev.right_id != prev.right_id || ev.system_key != prev.system_key {
-                return Err(PositionEventError::InvalidEvent("superseding event must preserve right_id and system_key"));
+            if ev.right_id != prev.right_id || ev.system_key != prev.system_key || std::mem::discriminant(&ev.kind) != std::mem::discriminant(&prev.kind) {
+                return Err(PositionEventError::InvalidEvent("superseding event must preserve right_id, system_key, and PositionEventKind"));
             }
             if ev.available_at_unix_secs < prev.available_at_unix_secs {
                 return Err(PositionEventError::InvalidEvent("superseding available_at_unix_secs must be monotone non-decreasing"));
@@ -341,6 +348,7 @@ impl PositionEventCalendar {
 
     pub fn record_none_found_coverage(&mut self, row: SettlementCoverageRow) -> Result<(), PositionEventError> {
         if row.system_key.trim().is_empty()
+            || row.system_key != row.system_key.trim()
             || row.outcome != "none_found"
             || row.available_at_unix_secs <= 0
             || row.search_record_digest.as_bytes() == &[0u8; 32]
@@ -401,20 +409,30 @@ impl PositionEventCalendar {
             .collect()
     }
 
-    /// Enforce `INV-TRF-04`: every required `right_id` has at least one admitted event (at `cut_unix_secs`).
+    /// Enforce `INV-TRF-04`: every required `right_id` has an admitted event at `cut_unix_secs`,
+    /// and every `SettlementMoratoriumEnd` right at `cut_unix_secs` has a paired `SettlementComeback`.
     pub fn check_inv_trf_04(
         &self,
         required_right_ids: &BTreeSet<String>,
         cut_unix_secs: i64,
     ) -> Result<(), PositionEventError> {
-        let covered: BTreeSet<&str> = self
-            .latest_events_as_of(cut_unix_secs)
-            .into_iter()
-            .map(|e| e.right_id.as_str())
-            .collect();
+        let visible = self.latest_events_as_of(cut_unix_secs);
+        let covered: BTreeSet<&str> = visible.iter().map(|e| e.right_id.as_str()).collect();
         for rid in required_right_ids {
             if !covered.contains(rid.as_str()) {
                 return Err(PositionEventError::OrphanRight { right_id: rid.clone() });
+            }
+        }
+        let comebacks: BTreeSet<(&str, &str)> = visible
+            .iter()
+            .filter(|e| matches!(e.kind, PositionEventKind::SettlementComeback { .. }))
+            .map(|e| (e.system_key.as_str(), e.right_id.as_str()))
+            .collect();
+        for ev in &visible {
+            if matches!(ev.kind, PositionEventKind::SettlementMoratoriumEnd { .. })
+                && !comebacks.contains(&(ev.system_key.as_str(), ev.right_id.as_str()))
+            {
+                return Err(PositionEventError::OrphanRight { right_id: ev.right_id.clone() });
             }
         }
         Ok(())

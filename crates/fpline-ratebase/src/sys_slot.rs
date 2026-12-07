@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_core::Digest;
-use fpline_core::hash::Hasher;
+use fpline_core::hash::{Hasher, keyed_hash};
 
 /// Minimum annual coverage (80.00% = 8_000 bps) and strict quarterly floor (> 80.00%).
 pub const D14_MIN_COVERAGE_BPS: u32 = 8_000;
@@ -142,7 +142,8 @@ pub struct SysSlotRecord {
     pub digest: Digest,
 }
 
-/// Unnamed public summary obeying `OPEN-NAMING-PUBLIC` / `INV-RB-09` (no company names, CIDs, or internal keys).
+/// Unnamed public summary obeying `OPEN-NAMING-PUBLIC` / `INV-RB-09` (no company names, CIDs,
+/// internal keys, or unblinded digest bits).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublicSlotSummary {
     pub record_id: String,
@@ -152,22 +153,39 @@ pub struct PublicSlotSummary {
     pub decision_class: String,
     pub attached_opens: Vec<String>,
     pub cut_anchor_id: String,
-    pub digest: Digest,
+    pub public_digest: Digest,
 }
 
 impl SysSlotRecord {
-    #[must_use]
-    pub fn public_render(&self) -> PublicSlotSummary {
-        PublicSlotSummary {
-            record_id: self.record_id.clone(),
+    /// Render an unnamed public summary with a 256-bit caller-supplied blinding key so neither
+    /// `record_id` nor `public_digest` exposes unblinded internal slot digest bits.
+    pub fn public_render(&self, blinding_key: &[u8; 32]) -> Result<PublicSlotSummary, SysSlotError> {
+        if blinding_key.iter().all(|&b| b == blinding_key[0]) {
+            return Err(SysSlotError::InvalidRecord("blinding_key must have non-constant 256-bit entropy"));
+        }
+        let record_id = format!("sys_{}", &keyed_hash(blinding_key, self.digest.as_bytes()).to_hex()[..16]);
+        let mut h = Hasher::new();
+        h.update(b"fpline.sys_slot.public.v1\0");
+        hash_len_str(&mut h, &record_id);
+        hash_opt_str(&mut h, self.slot.map(SlotCode::as_str));
+        h.update(&self.version.to_le_bytes());
+        hash_len_str(&mut h, self.state.as_str());
+        hash_len_str(&mut h, &self.decision_class);
+        hash_len_str(&mut h, &self.cut_anchor_id);
+        h.update(&(self.attached_opens.len() as u64).to_le_bytes());
+        for o in &self.attached_opens {
+            hash_len_str(&mut h, o);
+        }
+        Ok(PublicSlotSummary {
+            record_id,
             slot: self.slot,
             version: self.version,
             state: self.state,
             decision_class: self.decision_class.clone(),
             attached_opens: self.attached_opens.clone(),
             cut_anchor_id: self.cut_anchor_id.clone(),
-            digest: self.digest,
-        }
+            public_digest: h.finalize(),
+        })
     }
 }
 
@@ -292,14 +310,27 @@ impl SysSlotTable {
     }
 
     pub fn register(&mut self, mut rec: SysSlotRecord) -> Result<SysSlotRecord, SysSlotError> {
-        if rec.key.trim().is_empty() || rec.cut_anchor_id.trim().is_empty() || rec.decision_class.trim().is_empty() || rec.version == 0 {
-            return Err(SysSlotError::InvalidRecord("slot key, cut_anchor_id, decision_class, and positive version required"));
+        let ok_tok = |s: &str| !s.trim().is_empty() && s == s.trim();
+        if !ok_tok(&rec.key) || !ok_tok(&rec.internal_name) || !ok_tok(&rec.cut_anchor_id) || !ok_tok(&rec.decision_class) || rec.version == 0 {
+            return Err(SysSlotError::InvalidRecord("trimmed key, internal_name, cut_anchor_id, decision_class, and positive version required"));
         }
         let mut seen_cids = BTreeSet::new();
         for cid in &rec.internal_cids {
-            if cid.trim().is_empty() || !seen_cids.insert(cid.as_str()) {
-                return Err(SysSlotError::InvalidRecord("internal_cids must be non-empty and unique"));
+            if !ok_tok(cid) || !seen_cids.insert(cid.as_str()) {
+                return Err(SysSlotError::InvalidRecord("internal_cids must be trimmed, non-empty, and unique"));
             }
+        }
+        let mut seen_opens = BTreeSet::new();
+        for open_id in &rec.attached_opens {
+            if !ok_tok(open_id) || !seen_opens.insert(open_id.as_str()) {
+                return Err(SysSlotError::InvalidRecord("attached_opens must be trimmed, non-empty, and unique"));
+            }
+        }
+        if matches!(rec.state, SlotState::Active | SlotState::Provisional | SlotState::Designated) && rec.slot.is_none() {
+            return Err(SysSlotError::InvalidRecord("Active, Provisional, and Designated records require a SlotCode"));
+        }
+        if rec.state == SlotState::CandidateOnly && rec.slot.is_some() {
+            return Err(SysSlotError::InvalidRecord("CandidateOnly records must have slot = None"));
         }
         if rec.state == SlotState::Provisional && rec.slot != Some(SlotCode::SysGas2) {
             return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: vec!["provisional_only_allowed_for_SYS-GAS-2".into()] });
@@ -309,26 +340,37 @@ impl SysSlotTable {
         }
         match &rec.evidence {
             SlotEvidence::GasBoundaryRule1 { bcv_id, windows, min_quarter_bps, .. } => {
-                if bcv_id.trim().is_empty() {
-                    return Err(SysSlotError::InvalidRecord("GasBoundaryRule1 requires non-empty bcv_id"));
+                if !ok_tok(bcv_id) {
+                    return Err(SysSlotError::InvalidRecord("GasBoundaryRule1 requires trimmed non-empty bcv_id"));
                 }
                 let mut labels = BTreeSet::new();
                 for w in windows {
-                    if w.label.trim().is_empty() || w.receipt_digest.as_bytes() == &[0u8; 32] || !labels.insert(w.label.as_str()) {
-                        return Err(SysSlotError::InvalidRecord("coverage window requires unique label and non-zero receipt_digest"));
+                    if !ok_tok(&w.label) || w.receipt_digest.as_bytes() == &[0u8; 32] || !labels.insert(w.label.as_str()) {
+                        return Err(SysSlotError::InvalidRecord("coverage window requires trimmed unique label and non-zero receipt_digest"));
                     }
                 }
-                let Some(actual_min) = windows.iter().filter(|w| w.kind == WindowKind::Quarterly).map(|w| w.coverage_bps).min() else {
-                    return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: vec!["no_quarterly_windows".into()] });
-                };
-                if actual_min != *min_quarter_bps {
-                    return Err(SysSlotError::InvalidRecord("min_quarter_bps must equal minimum Quarterly window coverage_bps"));
-                }
+                let has_annual = windows.iter().any(|w| w.kind == WindowKind::Annual);
+                let q_min = windows.iter().filter(|w| w.kind == WindowKind::Quarterly).map(|w| w.coverage_bps).min();
                 if matches!(rec.state, SlotState::Active | SlotState::Provisional) {
+                    let Some(actual_min) = q_min else {
+                        return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: vec!["no_quarterly_windows".into()] });
+                    };
+                    if !has_annual {
+                        return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: vec!["no_annual_windows".into()] });
+                    }
+                    if actual_min != *min_quarter_bps {
+                        return Err(SysSlotError::InvalidRecord("min_quarter_bps must equal minimum Quarterly window coverage_bps"));
+                    }
                     let failing: Vec<String> = windows.iter().filter(|w| !w.passes_d14_rule1()).map(|w| format!("{}({}.{:02}%)", w.label, w.coverage_bps / 100, w.coverage_bps % 100)).collect();
                     if !failing.is_empty() {
                         return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: failing });
                     }
+                } else if let Some(actual_min) = q_min {
+                    if actual_min != *min_quarter_bps {
+                        return Err(SysSlotError::InvalidRecord("min_quarter_bps must equal minimum Quarterly window coverage_bps"));
+                    }
+                } else if windows.is_empty() || *min_quarter_bps != 0 {
+                    return Err(SysSlotError::InvalidRecord("annual-only Demoted/CandidateOnly record requires non-empty windows and min_quarter_bps == 0"));
                 }
             }
             SlotEvidence::ManufacturedHydraulic { benchmark_nodes, scale_fixture_min_nodes, .. } => {
@@ -337,8 +379,8 @@ impl SysSlotTable {
                 }
             }
             SlotEvidence::LiquidsMonthlyRule3 { ka_gate, cadence_rule, evidence_digest } => {
-                if ka_gate.trim().is_empty() || cadence_rule.trim().is_empty() || evidence_digest.as_bytes() == &[0u8; 32] {
-                    return Err(SysSlotError::InvalidRecord("LiquidsMonthlyRule3 requires ka_gate, cadence_rule, and non-zero digest"));
+                if !ok_tok(ka_gate) || !ok_tok(cadence_rule) || evidence_digest.as_bytes() == &[0u8; 32] {
+                    return Err(SysSlotError::InvalidRecord("LiquidsMonthlyRule3 requires trimmed ka_gate, cadence_rule, and non-zero digest"));
                 }
             }
         }
@@ -349,16 +391,29 @@ impl SysSlotTable {
             Some(SlotCode::SysLiq1 | SlotCode::SysLiq2) if !matches!(rec.evidence, SlotEvidence::LiquidsMonthlyRule3 { .. }) => {
                 return Err(SysSlotError::InvalidRecord("liquids slots require LiquidsMonthlyRule3 evidence"));
             }
-            Some(SlotCode::SysHyd1) => match &rec.evidence {
-                SlotEvidence::ManufacturedHydraulic { gaslib_excluded: true, gaslib_open_id, .. } if gaslib_open_id == "OPEN-017" => {}
-                _ => return Err(SysSlotError::TermsUnresolved("SYS-HYD-1 must record GasLib excluded pending OPEN-017")),
-            },
+            Some(SlotCode::SysHyd1) => {
+                if !matches!(rec.state, SlotState::Designated | SlotState::Demoted) {
+                    return Err(SysSlotError::InvalidRecord("SYS-HYD-1 may only be Designated or Demoted at M0"));
+                }
+                match &rec.evidence {
+                    SlotEvidence::ManufacturedHydraulic { gaslib_excluded: true, gaslib_open_id, .. } if gaslib_open_id == "OPEN-017" => {}
+                    SlotEvidence::ManufacturedHydraulic { .. } => {
+                        return Err(SysSlotError::TermsUnresolved("SYS-HYD-1 must record GasLib excluded pending OPEN-017"));
+                    }
+                    _ => return Err(SysSlotError::InvalidRecord("SYS-HYD-1 requires ManufacturedHydraulic evidence")),
+                }
+            }
             _ => {}
         }
-        if rec.slot == Some(SlotCode::SysGas2) && rec.state != SlotState::Demoted
-            && (rec.state != SlotState::Provisional || !rec.attached_opens.iter().any(|o| o == "OPEN-VIKING-HEAT") || !rec.attached_opens.iter().any(|o| o == "OPEN-SYS-GAS-2-FALLBACK"))
-        {
-            return Err(SysSlotError::InvalidRecord("SYS-GAS-2 must be provisional with OPEN-VIKING-HEAT and OPEN-SYS-GAS-2-FALLBACK attached"));
+        if rec.slot == Some(SlotCode::SysGas2) {
+            let has_heat = rec.attached_opens.iter().any(|o| o == "OPEN-VIKING-HEAT");
+            let has_fb = rec.attached_opens.iter().any(|o| o == "OPEN-SYS-GAS-2-FALLBACK");
+            match rec.state {
+                SlotState::Provisional if has_heat && has_fb => {}
+                SlotState::Active if rec.version >= 2 && !has_heat && !has_fb => {}
+                SlotState::Demoted => {}
+                _ => return Err(SysSlotError::InvalidRecord("SYS-GAS-2 requires Provisional with OPEN-VIKING-HEAT and OPEN-SYS-GAS-2-FALLBACK (or v>=2 Active once both are resolved)")),
+            }
         }
         if let Some(code) = rec.slot
             && matches!(rec.state, SlotState::Active | SlotState::Provisional | SlotState::Designated)
@@ -398,12 +453,15 @@ impl SysSlotTable {
         self.history.get(key).map(Vec::as_slice).unwrap_or(&[])
     }
 
-    #[must_use]
-    pub fn latest_public_rows(&self) -> Vec<PublicSlotSummary> {
-        let mut rows: Vec<PublicSlotSummary> =
-            self.history.values().filter_map(|v| v.last().map(SysSlotRecord::public_render)).collect();
+    pub fn latest_public_rows(&self, blinding_key: &[u8; 32]) -> Result<Vec<PublicSlotSummary>, SysSlotError> {
+        let mut rows = Vec::with_capacity(self.history.len());
+        for v in self.history.values() {
+            if let Some(last) = v.last() {
+                rows.push(last.public_render(blinding_key)?);
+            }
+        }
         rows.sort_by(|a, b| a.record_id.cmp(&b.record_id));
-        rows
+        Ok(rows)
     }
 }
 

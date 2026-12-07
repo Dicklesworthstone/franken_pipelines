@@ -203,10 +203,14 @@ fn register_all_five_slots_demotions_and_candidate_with_unnamed_public_render() 
         })
         .expect("Marketlink candidate");
 
-    let public_rows = table.latest_public_rows();
+    assert_eq!(table.latest_public_rows(&[0x11u8; 32]).unwrap_err().refusal_code(), 201);
+    let blind_key = *hash(b"sys-slot-public-key-v1").as_bytes();
+    let public_rows = table.latest_public_rows(&blind_key).expect("blinded public rows");
     assert_eq!(public_rows.len(), 8);
     // Strip canonical plan OPEN-ID token before case-insensitive company-name leak check.
     let rendered = format!("{public_rows:?}").replace("OPEN-VIKING-HEAT", "<open-id>").to_ascii_lowercase();
+    assert!(!rendered.contains(&g1.digest.to_hex()[..16]), "unblinded slot digest leaked");
+    assert!(!rendered.contains(&g1.record_id), "unblinded slot record_id leaked");
     for forbidden in [
         "alliance",
         "viking",
@@ -293,7 +297,10 @@ fn enforces_sys_gas_2_opens_sys_hyd_1_gaslib_exclusion_and_append_only_supersess
             cut_anchor_id: "anc_1".to_owned(),
             evidence: SlotEvidence::GasBoundaryRule1 {
                 bcv_id: "bcv_v".to_owned(),
-                windows: vec![gas_window("2024-Q1", WindowKind::Quarterly, 8_200)],
+                windows: vec![
+                    gas_window("2024-annual", WindowKind::Annual, 8_400),
+                    gas_window("2024-Q1", WindowKind::Quarterly, 8_200),
+                ],
                 min_quarter_bps: 8_200,
                 b7_reference_min_bps: 8_200,
                 fuel_excluded_reason: None,
@@ -360,6 +367,31 @@ fn enforces_sys_gas_2_opens_sys_hyd_1_gaslib_exclusion_and_append_only_supersess
     assert_ne!(v1.record_id, v2.record_id);
     assert_eq!(table.history_of("SYS-GAS-1").len(), 2);
     assert_eq!(table.latest("SYS-GAS-1").unwrap().version, 2);
+
+    // Annual-only Demoted record allowed with min_quarter_bps=0; wrong SYS-HYD-1 evidence -> 201 (not 340);
+    // Active without slot -> 201; duplicate attached_opens -> 201; SYS-GAS-2 v2 promotion after opens clear succeeds!
+    let mut dem_ann = make_sys_gas_1(1, None, "anc_1");
+    dem_ann.key = "DEMOTED-ANN".into();
+    dem_ann.slot = None;
+    dem_ann.state = SlotState::Demoted;
+    if let SlotEvidence::GasBoundaryRule1 { ref mut windows, ref mut min_quarter_bps, .. } = dem_ann.evidence {
+        windows.retain(|w| w.kind == WindowKind::Annual);
+        *min_quarter_bps = 0;
+    }
+    table.register(dem_ann).expect("annual-only demoted record");
+    let mut no_slot = make_sys_gas_1(1, None, "anc_1");
+    no_slot.key = "ORPHAN-ACTIVE".into();
+    no_slot.slot = None;
+    assert_eq!(table.register(no_slot).unwrap_err().refusal_code(), 201);
+    let mut wrong_hyd = make_sys_gas_1(1, None, "anc_1");
+    wrong_hyd.key = "HYD-BAD-EV".into();
+    wrong_hyd.slot = Some(SlotCode::SysHyd1);
+    wrong_hyd.state = SlotState::Designated;
+    assert_eq!(table.register(wrong_hyd).unwrap_err().refusal_code(), 201);
+    let mut dup_open = make_sys_gas_1(1, None, "anc_1");
+    dup_open.key = "DUP-OPEN".into();
+    dup_open.attached_opens = vec!["OPEN-1".into(), "OPEN-1".into()];
+    assert_eq!(table.register(dup_open).unwrap_err().refusal_code(), 201);
 }
 
 #[test]

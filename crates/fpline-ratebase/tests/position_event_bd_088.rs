@@ -348,4 +348,83 @@ fn enforces_inv_trf_04_legal_status_222_and_edit_not_supersede_108() {
     cov_later.available_at_unix_secs = 1_755_000_000;
     cb.record_none_found_coverage(cov_later).unwrap();
     assert_ne!(ca.canonical_digest_as_of(1_800_000_000), cb.canonical_digest_as_of(1_800_000_000));
+
+    // INV-TRF-04: SettlementMoratoriumEnd without paired SettlementComeback -> 151 OrphanRight!
+    let mut mor_cal = PositionEventCalendar::new();
+    let mor_ev = PositionEvent {
+        event_id: String::new(),
+        event_key: "NBPL:mor".into(),
+        version: 1,
+        supersedes: None,
+        right_id: "rgt_nbpl".into(),
+        system_key: "DEMOTED-NBPL".into(),
+        kind: PositionEventKind::SettlementMoratoriumEnd { elibrary_accession: "2018-1".into() },
+        event_date: Some(d(2024, 7, 1)),
+        legal_fact_id: "lfc_m".into(),
+        legal_fact_digest: hash(b"m"),
+        legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_750_000_000,
+        digest: zero_digest(),
+    };
+    // Undated active settlement rejected (201); untrimmed system_key rejected (201); non-July-1 index_year rejected (201)!
+    let mut undated = mor_ev.clone();
+    undated.event_date = None;
+    assert_eq!(mor_cal.append_event(undated).unwrap_err().refusal_code(), 201);
+    let mut untrimmed = mor_ev.clone();
+    untrimmed.system_key = "DEMOTED-NBPL ".into();
+    assert_eq!(mor_cal.append_event(untrimmed).unwrap_err().refusal_code(), 201);
+    let m1 = mor_cal.append_event(mor_ev).expect("append moratorium");
+    let req_nbpl: BTreeSet<String> = ["rgt_nbpl".to_owned()].into_iter().collect();
+    assert_eq!(mor_cal.check_inv_trf_04(&req_nbpl, 1_760_000_000).unwrap_err().refusal_code(), 151);
+    // Mutating PositionEventKind on v2 supersession rejected (201)!
+    let mut mut_kind = m1.clone();
+    mut_kind.version = 2;
+    mut_kind.supersedes = Some(m1.event_id.clone());
+    mut_kind.kind = PositionEventKind::ContractExpiry { source_selection_rule: "r".into() };
+    assert_eq!(mor_cal.append_event(mut_kind).unwrap_err().refusal_code(), 201);
+    // Adding paired SettlementComeback on same (system_key, right_id) satisfies INV-TRF-04!
+    mor_cal.append_event(PositionEvent {
+        event_id: String::new(),
+        event_key: "NBPL:comeback".into(),
+        version: 1,
+        supersedes: None,
+        right_id: "rgt_nbpl".into(),
+        system_key: "DEMOTED-NBPL".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2018-1".into() },
+        event_date: Some(d(2024, 10, 1)),
+        legal_fact_id: "lfc_cb".into(),
+        legal_fact_digest: hash(b"cb"),
+        legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_755_000_000,
+        digest: zero_digest(),
+    }).expect("append comeback");
+    mor_cal.check_inv_trf_04(&req_nbpl, 1_760_000_000).expect("paired settlement passes INV-TRF-04");
+    assert_eq!(mor_cal.check_inv_trf_04(&req_nbpl, 1_752_000_000).unwrap_err().refusal_code(), 151);
+
+    // OilIndexCeilingEffective rejects non-July-1 index_year_start and event_date < index_year_start (201).
+    let bad_july = PositionEvent {
+        event_id: String::new(),
+        event_key: "SYS-LIQ-2:bad-july".into(),
+        version: 1,
+        supersedes: None,
+        right_id: "rgt_bj".into(),
+        system_key: "SYS-LIQ-2".into(),
+        kind: PositionEventKind::OilIndexCeilingEffective {
+            index_year_start: d(2025, 3, 15),
+            route: EffectiveDateRoute::OilNotice342_3a { notice_ref: "IS25-1".into() },
+        },
+        event_date: Some(d(2025, 8, 1)),
+        legal_fact_id: "lfc_bj".into(),
+        legal_fact_digest: hash(b"bj"),
+        legal_status: LegalStatusKind::Effective,
+        available_at_unix_secs: 1_750_000_000,
+        digest: zero_digest(),
+    };
+    assert_eq!(mor_cal.append_event(bad_july.clone()).unwrap_err().refusal_code(), 201);
+    let mut pre_start = bad_july;
+    pre_start.kind = PositionEventKind::OilIndexCeilingEffective {
+        index_year_start: d(2026, 7, 1),
+        route: EffectiveDateRoute::OilNotice342_3a { notice_ref: "IS26-1".into() },
+    };
+    assert_eq!(mor_cal.append_event(pre_start).unwrap_err().refusal_code(), 201);
 }
