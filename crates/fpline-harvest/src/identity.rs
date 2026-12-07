@@ -65,7 +65,7 @@ fn implementation() -> Digest {
         include_bytes!("admission.rs").as_slice(), include_bytes!("admission/acquisition.rs").as_slice(),
         include_bytes!("admission/permissions.rs").as_slice(), include_bytes!("robots.rs").as_slice(),
         include_bytes!("url.rs").as_slice(), include_bytes!("identity.rs").as_slice(),
-        include_bytes!("link_plan.rs").as_slice(),
+        include_bytes!("link_plan.rs").as_slice(), include_bytes!("ecollection/document.rs").as_slice(),
     ] { bytes.extend_from_slice(hash(file).as_bytes()); }
     hash(&bytes)
 }

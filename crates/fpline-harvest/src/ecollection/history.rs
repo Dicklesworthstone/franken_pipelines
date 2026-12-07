@@ -870,7 +870,7 @@ fn join_restrictions<'a>(
     }
     Ok(SourceRestrictions { label, rights })
 }
-fn project_payload<T>(
+pub(super) fn project_payload<T>(
     decision: &FilingDecisionScope,
     restrictions: &[&SourceRestrictions],
     material_sources: &BTreeSet<SourceSha256>,

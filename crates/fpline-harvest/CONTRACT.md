@@ -624,3 +624,13 @@ The parser requires the complete unique region roster and matching column meanin
 These are pure source readers with no network, filesystem or authority effects. Bounds are 1 MiB per document, 64 CSV records, 32 columns, 16 KiB per CSV field and 512 manifest datasets. Source SHA-256 and parser identity participate in deterministic fingerprints. Parser getters inspect caller-owned bytes; source rights, first disclosure, as-of history and decision admission remain the owning paths' responsibilities.
 
 The two Rust regression suites use explicitly synthetic observations shaped from the public source formats. They cover exact arithmetic, source locators, missing values, annotations, holiday and century boundaries, row permutations, schema mutation, malformed CSV/JSON, duplicate keys, archive substitution and timestamp offsets. No captured official oracle, live acquisition, fuzz qualification, production dispatcher, durable EIA history or gate closure is supplied. Native Rust execution remains pending the genuine authorized build environment.
+
+BD-052's `FeedSnapshot::prepare_document` turns a selected RSS record and file
+ordinal into an admitted one-shot plan with fetch and retry requests for the
+durable capture owner. It retains the RSS snapshot, descriptor locator, source
+rights and label. Only public XBRL and HTML descriptors from the five in-scope
+forms qualify. Each concrete URL needs its own current acquisition permission
+under the eCollection card. Dispatch shares the existing host governor and
+rechecks access to the RSS fields and text. Replay retains the document URL,
+and response completion checks the selected document's media type. The service
+still owns transport, raw-byte retention and the cohort coverage decision.

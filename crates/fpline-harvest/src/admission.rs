@@ -91,6 +91,11 @@ impl SourceCatalog {
             let Ok(joined) = label.join(&state.label) else { return Ok(Projected::NotFound); };
             label = joined;
         }
+        if let Some(document) = &request.document
+            && !document.visible(&label, context)?
+        {
+            return Ok(Projected::NotFound);
+        }
         guard(Some(GuardedOutput {
             world: &request.spec.world, label: &label, existence: &Existence::ContentOnly,
             digest: request.digest, rights: &request.manifest,
@@ -106,7 +111,7 @@ impl SourceCatalog {
         }
         operation_context(request.spec.operation, context)?;
         let now = context.viewer.at();
-        let endpoint = self.endpoint(&request.spec.primary, request.spec.target, &request.spec.parameters)?;
+        let endpoint = request.endpoint(self)?;
         let mut attributions = BTreeSet::new();
         let mut owner_decisions = BTreeSet::new();
         for source in request.sources.values() {

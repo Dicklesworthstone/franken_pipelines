@@ -5,7 +5,7 @@
 //! A snapshot is never a current source or disclosure permission.
 
 use super::{PreparedRequest, RawMetadata, Representation, headers, invalid, representation_binding};
-use crate::{HarvestError, PlannedDispatch, SourceCatalog, SourceOperation, SourcePolicy, SourceRequest};
+use crate::{HarvestError, PlannedDispatch, SourceCatalog, SourcePolicy, SourceRequest};
 use fpline_claim::{ClaimError, Label, Projected, ViewContext};
 use fpline_core::{Digest, hash::sha256_bytes};
 use fpline_time::Instant;
@@ -50,13 +50,7 @@ impl PreparedRequest {
         request: &SourceRequest, catalog: &SourceCatalog, policy: &SourcePolicy,
         context: &ViewContext<'_>,
     ) -> Result<Projected<Result<crate::AdmissionView, HarvestError>>, ClaimError> {
-        let mut spec = request.spec.clone();
-        spec.operation = SourceOperation::ReplayOpen;
-        spec.action = None;
-        // A transport key is not a replay grant; non-acquisition requests do
-        // not carry network credentials. Source inputs and endpoint stay exact.
-        spec.credential = None;
-        let replay = match SourceRequest::new(spec) {
+        let replay = match request.replay_open() {
             Ok(value) => value,
             Err(error) => return Ok(Projected::Visible(Err(error))),
         };

@@ -58,6 +58,9 @@ impl SourceCatalog {
     fn plan_links(
         &self, request: &SourceRequest, policy: &SourcePolicy, context: &ViewContext<'_>, label: &Label,
     ) -> Result<LinkCheckPlan, HarvestError> {
+        if request.document.is_some() {
+            return Err(HarvestError::invalid("link_plan", "catalogue link checks require a catalogue request"));
+        }
         if request.operation() != SourceOperation::Acquire {
             return Err(HarvestError::invalid("link_plan", "link checking is an acquisition operation"));
         }

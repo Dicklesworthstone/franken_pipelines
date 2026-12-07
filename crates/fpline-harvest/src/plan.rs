@@ -453,6 +453,7 @@ fn invalid(reason: &'static str) -> HarvestError {
 fn same_scope(a: &SourceRequest, b: &SourceRequest) -> bool {
     a.spec.world == b.spec.world
         && a.spec.primary == b.spec.primary
+        && a.document == b.document
         && a.sources == b.sources
         && a.manifest == b.manifest
         && a.spec.sender == b.spec.sender
@@ -542,17 +543,16 @@ fn validate_spec(
         if !seen.insert(request.fingerprint()) {
             return Err(invalid("duplicate request in allowlist"));
         }
-        let endpoint = catalog.endpoint(
-            request.primary(),
-            request.spec.target,
-            &request.spec.parameters,
-        )?;
+        let endpoint = request.endpoint(catalog)?;
         if !endpoint.text.starts_with("https://") {
             return Err(invalid("planned transport requires canonical HTTPS"));
         }
     }
     let initial = initial.ok_or_else(|| invalid("initial request is absent"))?;
-    let format = catalog.bound_entry(first.primary())?.card.format.clone();
+    let format = match &first.document {
+        Some(document) => document.format().to_owned(),
+        None => catalog.bound_entry(first.primary())?.card.format.clone(),
+    };
     Ok((slots, initial, format))
 }
 

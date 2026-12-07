@@ -191,6 +191,7 @@ pub struct SourceRequest {
     pub(crate) sources: BTreeMap<fpline_claim::SourceRights, BoundSource>,
     pub(crate) manifest: RightsManifest,
     pub(crate) digest: Digest,
+    pub(crate) document: Option<crate::ecollection::DocumentEndpoint>,
 }
 impl std::fmt::Debug for SourceRequest {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -224,8 +225,43 @@ impl SourceRequest {
         }
         crate::url::validate_parameters(&spec.parameters)?;
         let digest = crate::identity::request(&spec, &sources, &manifest)?;
-        Ok(Self { spec, sources, manifest, digest })
+        Ok(Self { spec, sources, manifest, digest, document: None })
     }
+    pub(crate) fn with_document(mut self, document: &crate::ecollection::DocumentEndpoint) -> Result<Self, HarvestError> {
+        let mut identity = crate::identity::Encoder::new(b"fpline.source-request/ecollection-document/1")?;
+        identity.digest(self.digest)?;
+        identity.digest(document.pin())?;
+        self.digest = identity.finish();
+        self.document = Some(document.clone());
+        Ok(self)
+    }
+
+    pub(crate) fn endpoint(&self, catalog: &crate::SourceCatalog) -> Result<crate::url::Url, HarvestError> {
+        if let Some(document) = &self.document {
+            let entry = catalog.bound_entry(self.primary())?;
+            if document.url().origin != entry.origin {
+                return Err(crate::SourceRefusal::TermsUnresolved.into());
+            }
+            return Ok(document.url().clone());
+        }
+        catalog.endpoint(self.primary(), self.spec.target, &self.spec.parameters)
+    }
+
+    /// Derive the request used to open a stored representation. Preserve the
+    /// observed endpoint and every material input. Replay needs an independent
+    /// admission and cannot inherit acquisition permission or key credentials.
+    pub fn replay_open(&self) -> Result<Self, HarvestError> {
+        let mut spec = self.spec.clone();
+        spec.operation = SourceOperation::ReplayOpen;
+        spec.action = None;
+        spec.credential = None;
+        let replay = Self::new(spec)?;
+        match &self.document {
+            Some(document) => replay.with_document(document),
+            None => Ok(replay),
+        }
+    }
+
     pub fn fingerprint(&self) -> Digest { self.digest }
     pub fn manifest(&self) -> &RightsManifest { &self.manifest }
     pub fn primary(&self) -> &BoundSource { &self.spec.primary }
