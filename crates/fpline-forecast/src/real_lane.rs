@@ -171,9 +171,10 @@ impl RealLaneQuestion {
                 "public_render blinding_key must have non-constant 256-bit entropy",
             ));
         }
+        let revalidated = validate_and_freeze_card(self.clone())?;
         if self.digest.as_bytes() == &[0u8; 32]
-            || self.digest != compute_card_digest(self)
-            || self.card_id != format!("rlq_{}", &self.digest.to_hex()[..16])
+            || self.digest != revalidated.digest
+            || self.card_id != revalidated.card_id
         {
             return Err(RealLaneError::InvalidInput(
                 "card must be frozen with an unmodified canonical digest before public_render",

@@ -546,7 +546,7 @@ fn check_policy_match(
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct ExclusionFingerprint {
+struct SubmissionFingerprint {
     family: M0TargetFamily,
     registration_id: String,
     commitment_digest: Digest,
@@ -562,7 +562,12 @@ struct ExclusionFingerprint {
 }
 
 fn normalize_holdout_segment(s: &str) -> String {
-    s.trim().to_ascii_lowercase().replace(['-', '_'], ".")
+    s.trim()
+        .to_ascii_lowercase()
+        .split(['.', '-', '_'])
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 /// Append-only M0 registration batch (`BD-095`).
@@ -570,9 +575,10 @@ fn normalize_holdout_segment(s: &str) -> String {
 pub struct M0RegistrationBatch {
     policies: BTreeMap<M0TargetFamily, FamilyReceiptPolicy>,
     registrations: BTreeMap<String, BatchRegistrationEntry>,
+    registration_fingerprints: BTreeMap<String, SubmissionFingerprint>,
     used_commitments: BTreeMap<Digest, String>,
     exclusions: BTreeMap<String, BatchExclusion>,
-    exclusion_fingerprints: BTreeMap<String, ExclusionFingerprint>,
+    exclusion_fingerprints: BTreeMap<String, SubmissionFingerprint>,
     holdouts: [GtnXpressHoldout; 3],
     holdout_keys: BTreeSet<String>,
 }
@@ -594,6 +600,7 @@ impl M0RegistrationBatch {
         Self {
             policies: BTreeMap::new(),
             registrations: BTreeMap::new(),
+            registration_fingerprints: BTreeMap::new(),
             used_commitments: BTreeMap::new(),
             exclusions: BTreeMap::new(),
             exclusion_fingerprints: BTreeMap::new(),
@@ -603,13 +610,26 @@ impl M0RegistrationBatch {
     }
 
     fn is_holdout(&self, s: &str) -> bool {
-        let full = s.trim().to_ascii_lowercase().replace([':', '-', '_', '/'], ".");
-        if self.holdout_keys.contains(&full) {
-            return true;
-        }
-        s.split(|c: char| c.is_whitespace() || matches!(c, ':' | '/' | '|' | ',' | ';'))
+        let segs: Vec<String> = s
+            .split(|c: char| {
+                c.is_whitespace() || matches!(c, ':' | '/' | '\\' | '|' | ',' | ';' | '=' | '(' | ')' | '[' | ']')
+            })
+            .map(normalize_holdout_segment)
             .filter(|seg| !seg.is_empty())
-            .any(|seg| self.holdout_keys.contains(&normalize_holdout_segment(seg)))
+            .collect();
+        for start in 0..segs.len() {
+            let mut joined = String::new();
+            for end in start..(start + 4).min(segs.len()) {
+                if end > start {
+                    joined.push('.');
+                }
+                joined.push_str(&segs[end]);
+                if self.holdout_keys.contains(&joined) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub fn pin_policy(&mut self, policy: FamilyReceiptPolicy) -> Result<(), M0RegisterError> {
@@ -668,20 +688,7 @@ impl M0RegistrationBatch {
             effective_cutoff = effective_cutoff.min(extra);
         }
         let raw_proof_digest = hash(&sub.receipt.proof_bytes);
-        if let Some(prev) = self.registrations.get(sub.target_key)
-            && (prev.family != sub.family
-                || prev.registration_id != sub.commitment.registration_id
-                || prev.commitment_digest != sub.commitment.commitment_digest
-                || prev.receipt_digest != raw_proof_digest
-                || prev.effective_cutoff_unix_secs != effective_cutoff
-                || prev.information_cutoff_unix_secs != sub.information_cutoff_unix_secs
-                || prev.model_spec_digest != sub.model_spec_digest)
-        {
-            return Err(M0RegisterError::KeyConflict {
-                target_key: sub.target_key.to_owned(),
-            });
-        }
-        let cur_ex_fp = ExclusionFingerprint {
+        let cur_fp = SubmissionFingerprint {
             family: sub.family,
             registration_id: sub.commitment.registration_id.clone(),
             commitment_digest: sub.commitment.commitment_digest,
@@ -695,8 +702,16 @@ impl M0RegistrationBatch {
             information_cutoff_unix_secs: sub.information_cutoff_unix_secs,
             model_spec_digest: sub.model_spec_digest,
         };
+        if self.registrations.contains_key(sub.target_key)
+            && (self.registration_fingerprints.get(sub.target_key) != Some(&cur_fp)
+                || sub.receipt.commitment_digest != sub.commitment.commitment_digest)
+        {
+            return Err(M0RegisterError::KeyConflict {
+                target_key: sub.target_key.to_owned(),
+            });
+        }
         if self.exclusions.contains_key(sub.target_key) {
-            if self.exclusion_fingerprints.get(sub.target_key) == Some(&cur_ex_fp)
+            if self.exclusion_fingerprints.get(sub.target_key) == Some(&cur_fp)
                 && sub.receipt.commitment_digest == sub.commitment.commitment_digest
             {
                 return Err(M0RegisterError::ReceiptRejected(
@@ -750,7 +765,7 @@ impl M0RegistrationBatch {
                 .or_insert_with(|| sub.target_key.to_owned());
             self.exclusion_fingerprints
                 .entry(sub.target_key.to_owned())
-                .or_insert(cur_ex_fp);
+                .or_insert(cur_fp);
             self.exclusions.entry(sub.target_key.to_owned()).or_insert(BatchExclusion {
                 target_key: sub.target_key.to_owned(),
                 family: sub.family,
@@ -788,6 +803,8 @@ impl M0RegistrationBatch {
         }
         self.used_commitments
             .insert(entry.commitment_digest, entry.target_key.clone());
+        self.registration_fingerprints
+            .insert(sub.target_key.to_owned(), cur_fp);
         self.registrations.insert(sub.target_key.to_owned(), entry.clone());
         Ok(entry)
     }

@@ -366,11 +366,18 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
         1_991_167
     );
 
-    // Wave-6 B-#12: separator-normalized holdout check catches `-`/`:` bypasses without false positives.
+    // Wave-6/7 B-#12 & M-3: separator/window-normalized holdout check catches cross-delimiter & duplicate-sep bypasses.
     for key_bad in [
         "gtn-xpress-athol-hp",
         "gtn:xpress:athol_hp",
         "fpline1:shp.deptest:fc:GTN:gtn-xpress-athol-hp:2026:g0",
+        "fpline1:shp.deptest:fc:gtn:xpress:athol_hp:2026:g0",
+        "gtn/xpress/athol_hp:2026",
+        "fc:gtn:xpress:athol:hp",
+        "gtn xpress athol hp",
+        "gtn--xpress--athol__hp.",
+        "(gtn.xpress.athol_hp)",
+        "key=gtn.xpress.athol_hp",
     ] {
         let mut hold_sub = sub.clone();
         hold_sub.target_key = key_bad;
@@ -384,7 +391,8 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
         assert!(ok_batch.register_verified(&ok_sub, &verifier).is_ok(), "false-positive holdout on {key_ok}");
     }
 
-    // Wave-6 B-#8: mutating extra_cutoff_unix_secs or receipt.kind on an excluded key triggers 560 KeyConflict!
+    // Wave-6/7 B-#8 & M-8: mutating extra_cutoff_unix_secs or receipt.kind triggers 560 KeyConflict
+    // on BOTH excluded keys AND already-registered keys!
     let mut mut_extra = late_sub.clone();
     mut_extra.extra_cutoff_unix_secs = Some(late_ts - 50);
     assert_eq!(batch.register_verified(&mut_extra, &verifier).unwrap_err().refusal_code(), 560);
@@ -397,4 +405,17 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     let mut mut_kind = late_sub.clone();
     mut_kind.receipt = &alt_kind_rcpt;
     assert_eq!(batch.register_verified(&mut_kind, &verifier).unwrap_err().refusal_code(), 560);
+
+    let mut reg_mut_extra = sub.clone();
+    reg_mut_extra.extra_cutoff_unix_secs = Some(sub.information_cutoff_unix_secs + 123);
+    assert_eq!(batch.register_verified(&reg_mut_extra, &verifier).unwrap_err().refusal_code(), 560);
+    let mut reg_alt_rcpt = sub.receipt.clone();
+    reg_alt_rcpt.kind = TimeReceiptKind::TransparencyLog {
+        log_id: "tlog.m0.reg.alt".into(),
+        checkpoint_index: 2,
+        inclusion_proof_digest: hash(&sub.receipt.proof_bytes),
+    };
+    let mut reg_mut_kind = sub.clone();
+    reg_mut_kind.receipt = &reg_alt_rcpt;
+    assert_eq!(batch.register_verified(&reg_mut_kind, &verifier).unwrap_err().refusal_code(), 560);
 }

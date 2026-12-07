@@ -466,14 +466,26 @@ fn bd444_dual_clock_dispositions_and_am43_scoring_guard() {
     bad_score.scoring_claim = ScoringClaimKind::EndpointOnlyCrps;
     assert_eq!(classify_pre_period_forecast(&bad_score).unwrap_err().refusal_code(), 617);
 
-    // Wave-6 B-#15: forged card_id on a frozen RealLaneQuestion fails public_render!
-    let mut forged_card = validate_and_freeze_card(sample_oil_card(
+    // Wave-6/7 M-2 & L-4: non-constant blinding key proves forged card_id fails canonical digest check
+    // and stateless card validation runs inside public_render.
+    let mut key = [0x42u8; 32];
+    key[0] = 0x43;
+    let valid_card = validate_and_freeze_card(sample_oil_card(
         "oil:C000101:cos:2026",
         "C000101",
         EstimandHorizon::AnnualUnconditioned { year: 2026 },
         false,
     ))
     .unwrap();
+    assert!(valid_card.public_render(&key).is_ok(), "unforged card must render with non-constant key");
+    let mut forged_card = valid_card.clone();
     forged_card.card_id = "rlq_0000000000000000".into();
-    assert_eq!(forged_card.public_render(&[0x42u8; 32]).unwrap_err().refusal_code(), 201);
+    let forged_err = forged_card.public_render(&key).unwrap_err();
+    assert_eq!(forged_err.refusal_code(), 201);
+    assert!(format!("{forged_err:?}").contains("canonical digest"), "unexpected error: {forged_err:?}");
+    let mut bad_unit = valid_card;
+    bad_unit.unit = String::new();
+    let unit_err = bad_unit.public_render(&key).unwrap_err();
+    assert_eq!(unit_err.refusal_code(), 201);
+    assert!(!format!("{unit_err:?}").contains("canonical digest"), "stateless validation must run first: {unit_err:?}");
 }

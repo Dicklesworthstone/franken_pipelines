@@ -405,10 +405,20 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
     assert!(!fpline_forecast::looks_like_der_rfc3161_token(b"000000abcdef123456"));
     assert!(!fpline_forecast::looks_like_der_rfc3161_token(b"0\n0abcdef1234567890"));
     assert!(!fpline_forecast::looks_like_der_rfc3161_token(b"0\t0abcdef1234567890"));
-    // Wave-6 B-#1: truncated long-form (b1 >= 0x80), short-form non-printable ASN.1 tags,
-    // and nested SEQUENCE/SET with DER length or inner tag must all sniff as DER.
+    // Wave-7 M-1: multiline ASCII text starting with '0' must NOT misclassify as DER.
+    for ascii_edge in [
+        &b"01\nabcdef1234567890"[..],
+        &b"0\r\nabcdef1234567890"[..],
+        &b"0000\nabcdef1234567890"[..],
+    ] {
+        assert!(!fpline_forecast::looks_like_der_rfc3161_token(ascii_edge), "false-positive DER on {ascii_edge:?}");
+    }
+    // Wave-6/7 B-#1 & H-1: truncated/empty DER, context/constructed OCTET STRING, ENUMERATED with DER length,
+    // and deeply nested SEQUENCE/SET headers must all sniff as DER.
     for der_edge in [
-        &[0x30u8, 0x81][..],
+        &[0x30u8, 0x00][..],
+        &[0x30, 0x00, 0x41, 0x42][..],
+        &[0x30, 0x81][..],
         &[0x30, 0x82, 0x00][..],
         &[0x30, 0x04, 0x06, 0x02, 0x2a, 0x03][..],
         &[0x30, 0x03, 0x04, 0x01, 0xaa][..],
@@ -416,6 +426,10 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
         &[0x30, 0x04, 0x30, 0x80, 0x00, 0x00][..],
         &[0x30, 0x04, 0x31, 0x02, 0x05, 0x00][..],
         &[0x30, 0x03, 0xa0, 0x01, 0x00][..],
+        &[0x30, 0x22, 0x80, 0x20, 0xaa][..],
+        &[0x30, 0x24, 0x24, 0x22, 0x04, 0x20, 0xaa][..],
+        &[0x30, 0x29, 0x30, 0x27, 0x30, 0x25, 0x02, 0x01, 0x01][..],
+        &[0x30, 0x22, 0x0a, 0x01, 0x00][..],
     ] {
         assert!(fpline_forecast::looks_like_der_rfc3161_token(der_edge), "missed DER edge {der_edge:02x?}");
     }

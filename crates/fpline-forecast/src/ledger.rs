@@ -225,7 +225,7 @@ impl ForecastRegistration {
             || !self.source_digests.windows(2).all(|w| w[0] < w[1])
         {
             return Err(LedgerForecastError::InvalidRegistration(
-                "trimmed question_id, respondent_id, anc_-prefixed anchor_id, author_principal, positive target_start_unix_secs, and disclosure_search_rule are required",
+                "trimmed question_id, respondent_id, anc_-prefixed anchor_id, author_principal, positive target_start_unix_secs, disclosure_search_rule, and strictly sorted unique source_digests are required",
             ));
         }
         self.law.validate()

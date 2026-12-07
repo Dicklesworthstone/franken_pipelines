@@ -507,41 +507,39 @@ pub fn looks_like_der_rfc3161_token(proof_bytes: &[u8]) -> bool {
     if proof_bytes.len() < 2 || proof_bytes[0] != TAG_SEQUENCE {
         return false;
     }
-    let b1 = proof_bytes[1];
-    // Any high-bit length octet (0x80 BER indefinite, 0x81..=0xfe long-form, 0xff reserved) is never printable ASCII.
-    if b1 >= 0x80 {
-        return true;
-    }
-    let Some(&inner) = proof_bytes.get(2) else {
-        return false;
-    };
     let is_non_printable_ctrl = |b: u8| (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) || b == 0x7f;
-    let is_asn1_non_ascii_tag = |t: u8| {
-        matches!(
-            t,
-            0x01..=0x06 | 0x0a | 0x0c | 0x13 | 0x16 | 0x17 | 0x18 | 0xa0..=0xbf
-        )
-    };
-    if is_asn1_non_ascii_tag(inner) {
+    let is_der_len_octet = |l: u8| l == 0x00 || l >= 0x80 || is_non_printable_ctrl(l);
+    let b1 = proof_bytes[1];
+    // High-bit length octets (0x80 BER indefinite, 0x81..=0xfe long-form, 0xff reserved) and
+    // non-whitespace control lengths (incl. 0x00 empty SEQUENCE) are never printable ASCII.
+    if is_der_len_octet(b1) {
         return true;
     }
-    // Nested SEQUENCE (0x30 = '0') or SET (0x31 = '1'): distinguish ASN.1 from ASCII hex/text like "000000..." or "0\n0...".
-    if inner == TAG_SEQUENCE || inner == 0x31 {
-        if is_non_printable_ctrl(b1) {
+    let mut pos = 2usize;
+    for _ in 0..64 {
+        let Some(&tag) = proof_bytes.get(pos) else {
+            return false;
+        };
+        if is_non_printable_ctrl(tag) || tag >= 0x80 {
             return true;
         }
-        if let Some(&nested_len) = proof_bytes.get(3) {
-            if nested_len == 0x00 || nested_len >= 0x80 || is_non_printable_ctrl(nested_len) {
+        // Tags overlapping ASCII whitespace (0x09 REAL, 0x0a ENUMERATED, 0x0d RELATIVE-OID):
+        // classify as DER only when followed by a non-printable / high-bit / zero length octet.
+        if matches!(tag, 0x09 | 0x0a | 0x0d) {
+            return proof_bytes.get(pos + 1).is_some_and(|&l| is_der_len_octet(l));
+        }
+        // Nested SEQUENCE (0x30), SET (0x31), or BER constructed OCTET STRING (0x24).
+        if matches!(tag, TAG_SEQUENCE | 0x31 | 0x24) {
+            let Some(&len) = proof_bytes.get(pos + 1) else {
+                return false;
+            };
+            if is_der_len_octet(len) {
                 return true;
             }
-            if let Some(&nested_tag) = proof_bytes.get(4) {
-                return is_asn1_non_ascii_tag(nested_tag)
-                    || ((nested_tag == TAG_SEQUENCE || nested_tag == 0x31)
-                        && proof_bytes
-                            .get(5)
-                            .is_some_and(|&l| l == 0x00 || l >= 0x80 || is_non_printable_ctrl(l)));
-            }
+            pos += 2;
+            continue;
         }
+        return false;
     }
     false
 }
