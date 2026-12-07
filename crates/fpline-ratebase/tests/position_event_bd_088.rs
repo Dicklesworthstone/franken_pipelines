@@ -510,4 +510,61 @@ fn enforces_inv_trf_04_legal_status_222_and_edit_not_supersede_108() {
         available_at_unix_secs: 1_759_100_000, digest: zero_digest(),
     }).expect("append dup of 2nd comeback");
     assert_eq!(mor_cal.check_inv_trf_04(&req_nbpl, 1_760_000_000).unwrap_err().refusal_code(), 151);
+
+    // Wave-7 M-4: conflicting comeback aliases (same legal_fact_id w/ shifted date or altered digest,
+    // or same legal_fact_digest w/ aliased legal_fact_id) MUST fail with 151 OrphanRight!
+    let mut shifted = mor_cal.clone();
+    shifted.append_event(PositionEvent {
+        event_id: String::new(), event_key: "NBPL:cb2-shifted".into(), version: 1, supersedes: None,
+        right_id: "rgt_nbpl".into(), system_key: "DEMOTED-NBPL".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2024-9".into() },
+        event_date: Some(d(2027, 7, 2)), legal_fact_id: "lfc_cb2".into(),
+        legal_fact_digest: hash(b"cb2"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_759_200_000, digest: zero_digest(),
+    }).unwrap();
+    assert_eq!(shifted.check_inv_trf_04(&req_nbpl, 1_760_000_000).unwrap_err().refusal_code(), 151);
+
+    let mut aliased_id = mor_cal.clone();
+    aliased_id.append_event(PositionEvent {
+        event_id: String::new(), event_key: "NBPL:cb2-alias".into(), version: 1, supersedes: None,
+        right_id: "rgt_nbpl".into(), system_key: "DEMOTED-NBPL".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2024-9".into() },
+        event_date: Some(d(2027, 7, 1)), legal_fact_id: "lfc_cb2_alias".into(),
+        legal_fact_digest: hash(b"cb2"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_759_200_000, digest: zero_digest(),
+    }).unwrap();
+    assert_eq!(aliased_id.check_inv_trf_04(&req_nbpl, 1_760_000_000).unwrap_err().refusal_code(), 151);
+
+    let mut altered_dig = mor_cal.clone();
+    altered_dig.append_event(PositionEvent {
+        event_id: String::new(), event_key: "NBPL:cb2-dig".into(), version: 1, supersedes: None,
+        right_id: "rgt_nbpl".into(), system_key: "DEMOTED-NBPL".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2024-9".into() },
+        event_date: Some(d(2027, 7, 1)), legal_fact_id: "lfc_cb2".into(),
+        legal_fact_digest: hash(b"cb2-tampered"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_759_200_000, digest: zero_digest(),
+    }).unwrap();
+    assert_eq!(altered_dig.check_inv_trf_04(&req_nbpl, 1_760_000_000).unwrap_err().refusal_code(), 151);
+
+    // Wave-7 L-6: symmetrically mirrored exact duplicate (moratorium, comeback) pair passes INV-TRF-04.
+    let mut mirror = PositionEventCalendar::new();
+    for suffix in ["a", "b"] {
+        mirror.append_event(PositionEvent {
+            event_id: String::new(), event_key: format!("SYM:mor-{suffix}"), version: 1, supersedes: None,
+            right_id: "rgt_sym".into(), system_key: "SYS-SYM".into(),
+            kind: PositionEventKind::SettlementMoratoriumEnd { elibrary_accession: "2025-1".into() },
+            event_date: Some(d(2028, 1, 1)), legal_fact_id: "lfc_sym_m".into(),
+            legal_fact_digest: hash(b"sym-m"), legal_status: LegalStatusKind::Final,
+            available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
+        }).unwrap();
+        mirror.append_event(PositionEvent {
+            event_id: String::new(), event_key: format!("SYM:cb-{suffix}"), version: 1, supersedes: None,
+            right_id: "rgt_sym".into(), system_key: "SYS-SYM".into(),
+            kind: PositionEventKind::SettlementComeback { elibrary_accession: "2025-1".into() },
+            event_date: Some(d(2028, 1, 1)), legal_fact_id: "lfc_sym_c".into(),
+            legal_fact_digest: hash(b"sym-c"), legal_status: LegalStatusKind::Final,
+            available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
+        }).unwrap();
+    }
+    mirror.check_inv_trf_04(&BTreeSet::from(["rgt_sym".to_owned()]), 1_760_000_000).expect("symmetric exact mirror passes");
 }

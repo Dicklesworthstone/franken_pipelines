@@ -450,10 +450,34 @@ fn enforces_sys_gas_2_opens_sys_hyd_1_gaslib_exclusion_and_append_only_supersess
     g2e_a2_edit.state = SlotState::Active;
     assert_eq!(t_g2_edit.register(g2e_a2_edit).unwrap_err().refusal_code(), 108);
 
-    // Wave-6 B-#15: forged record_id on SysSlotRecord fails public_render!
+    // Wave-7 M-9: in-place v1 edit with lowered 7900 bps coverage (or Provisional without opens) returns 108, not 254/201!
+    let mut t_g1_edit = SysSlotTable::new();
+    t_g1_edit.register(make_sys_gas_1(1, None, "anc_g1")).expect("sys-gas-1 v1");
+    let mut lowered_v1 = make_sys_gas_1(1, None, "anc_g1b");
+    if let SlotEvidence::GasBoundaryRule1 { ref mut min_quarter_bps, ref mut windows, .. } = lowered_v1.evidence {
+        *min_quarter_bps = 7_900;
+        windows[2].coverage_bps = 7_900;
+    }
+    assert_eq!(t_g1_edit.register(lowered_v1).unwrap_err().refusal_code(), 108);
+    let mut prov_v1 = make_sys_gas_1(1, None, "anc_g1c");
+    prov_v1.state = SlotState::Provisional;
+    assert_eq!(t_g1_edit.register(prov_v1).unwrap_err().refusal_code(), 108);
+
+    // Wave-6/7 M-2 & L-4: non-constant blinding key proves forged record_id fails canonical digest check
+    // and stateless validation runs inside public_render.
+    let mut key = [0x42u8; 32];
+    key[0] = 0x43;
+    assert!(v1.public_render(&key).is_ok(), "unforged v1 must render with non-constant key");
     let mut forged = v1.clone();
     forged.record_id = "sys_0000000000000000".into();
-    assert_eq!(forged.public_render(&[0x42u8; 32]).unwrap_err().refusal_code(), 201);
+    let forged_err = forged.public_render(&key).unwrap_err();
+    assert_eq!(forged_err.refusal_code(), 201);
+    assert!(format!("{forged_err:?}").contains("canonical digest"), "unexpected error: {forged_err:?}");
+    let mut bad_dc = v1.clone();
+    bad_dc.decision_class = String::new();
+    let dc_err = bad_dc.public_render(&key).unwrap_err();
+    assert_eq!(dc_err.refusal_code(), 201);
+    assert!(!format!("{dc_err:?}").contains("canonical digest"), "stateless validation must run first: {dc_err:?}");
 }
 
 #[test]

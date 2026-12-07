@@ -163,6 +163,7 @@ impl SysSlotRecord {
         if blinding_key.iter().all(|&b| b == blinding_key[0]) {
             return Err(SysSlotError::InvalidRecord("blinding_key must have non-constant 256-bit entropy"));
         }
+        validate_sys_slot_stateless(self)?;
         if self.digest.as_bytes() == &[0u8; 32]
             || self.digest != compute_slot_digest(self)
             || self.record_id != format!("sys_{}", &self.digest.to_hex()[..16])
@@ -312,6 +313,72 @@ pub struct SysSlotTable {
     history: BTreeMap<String, Vec<SysSlotRecord>>,
 }
 
+fn validate_sys_slot_stateless(rec: &SysSlotRecord) -> Result<(), SysSlotError> {
+    let ok_tok = |s: &str| !s.trim().is_empty() && s == s.trim();
+    if !ok_tok(&rec.key) || !ok_tok(&rec.internal_name) || !ok_tok(&rec.cut_anchor_id) || !ok_tok(&rec.decision_class) || rec.version == 0 {
+        return Err(SysSlotError::InvalidRecord("trimmed key, internal_name, cut_anchor_id, decision_class, and positive version required"));
+    }
+    let (mut seen_cids, mut seen_opens) = (BTreeSet::new(), BTreeSet::new());
+    for cid in &rec.internal_cids {
+        if !ok_tok(cid) || !seen_cids.insert(cid.as_str()) { return Err(SysSlotError::InvalidRecord("internal_cids must be trimmed, non-empty, and unique")); }
+    }
+    for open_id in &rec.attached_opens {
+        if !ok_tok(open_id) || !seen_opens.insert(open_id.as_str()) { return Err(SysSlotError::InvalidRecord("attached_opens must be trimmed, non-empty, and unique")); }
+    }
+    if matches!(rec.state, SlotState::Active | SlotState::Provisional | SlotState::Designated) && rec.slot.is_none() {
+        return Err(SysSlotError::InvalidRecord("Active, Provisional, and Designated records require a SlotCode"));
+    }
+    if rec.state == SlotState::CandidateOnly && rec.slot.is_some() { return Err(SysSlotError::InvalidRecord("CandidateOnly records must have slot = None")); }
+    if rec.state == SlotState::Provisional && rec.slot != Some(SlotCode::SysGas2) {
+        return Err(SysSlotError::CoverageInsufficient { key: rec.key.clone(), failing_windows: vec!["provisional_only_allowed_for_SYS-GAS-2".into()] });
+    }
+    if rec.state == SlotState::Designated && rec.slot != Some(SlotCode::SysHyd1) {
+        return Err(SysSlotError::InvalidRecord("Designated state is permitted only for SYS-HYD-1"));
+    }
+    match rec.slot {
+        Some(SlotCode::SysGas1 | SlotCode::SysGas2) if !matches!(rec.evidence, SlotEvidence::GasBoundaryRule1 { .. }) => return Err(SysSlotError::InvalidRecord("gas slots require GasBoundaryRule1 evidence")),
+        Some(SlotCode::SysLiq1 | SlotCode::SysLiq2) if !matches!(rec.evidence, SlotEvidence::LiquidsMonthlyRule3 { .. }) => return Err(SysSlotError::InvalidRecord("liquids slots require LiquidsMonthlyRule3 evidence")),
+        Some(SlotCode::SysHyd1) if !matches!(rec.state, SlotState::Designated | SlotState::Demoted) => return Err(SysSlotError::InvalidRecord("SYS-HYD-1 may only be Designated or Demoted at M0")),
+        Some(SlotCode::SysHyd1) if !matches!(rec.evidence, SlotEvidence::ManufacturedHydraulic { .. }) => return Err(SysSlotError::InvalidRecord("SYS-HYD-1 requires ManufacturedHydraulic evidence")),
+        _ => {}
+    }
+    match &rec.evidence {
+        SlotEvidence::GasBoundaryRule1 { bcv_id, windows, min_quarter_bps, .. } => {
+            if !ok_tok(bcv_id) { return Err(SysSlotError::InvalidRecord("GasBoundaryRule1 requires trimmed non-empty bcv_id")); }
+            let mut labels = BTreeSet::new();
+            for w in windows {
+                if !ok_tok(&w.label) || w.receipt_digest.as_bytes() == &[0u8; 32] || !labels.insert(w.label.as_str()) {
+                    return Err(SysSlotError::InvalidRecord("coverage window requires trimmed unique label and non-zero receipt_digest"));
+                }
+            }
+            let has_annual = windows.iter().any(|w| w.kind == WindowKind::Annual);
+            let q_min = windows.iter().filter(|w| w.kind == WindowKind::Quarterly).map(|w| w.coverage_bps).min();
+            if matches!(rec.state, SlotState::Active | SlotState::Provisional) {
+                let Some(actual_min) = q_min else { return Err(SysSlotError::CoverageInsufficient { key: rec.key.clone(), failing_windows: vec!["no_quarterly_windows".into()] }); };
+                if !has_annual { return Err(SysSlotError::CoverageInsufficient { key: rec.key.clone(), failing_windows: vec!["no_annual_windows".into()] }); }
+                if actual_min != *min_quarter_bps { return Err(SysSlotError::InvalidRecord("min_quarter_bps must equal minimum Quarterly window coverage_bps")); }
+                let failing: Vec<String> = windows.iter().filter(|w| !w.passes_d14_rule1()).map(|w| format!("{}({}.{:02}%)", w.label, w.coverage_bps / 100, w.coverage_bps % 100)).collect();
+                if !failing.is_empty() { return Err(SysSlotError::CoverageInsufficient { key: rec.key.clone(), failing_windows: failing }); }
+            } else if let Some(actual_min) = q_min {
+                if actual_min != *min_quarter_bps { return Err(SysSlotError::InvalidRecord("min_quarter_bps must equal minimum Quarterly window coverage_bps")); }
+            } else if windows.is_empty() || *min_quarter_bps != 0 {
+                return Err(SysSlotError::InvalidRecord("annual-only Demoted/CandidateOnly record requires non-empty windows and min_quarter_bps == 0"));
+            }
+        }
+        SlotEvidence::ManufacturedHydraulic { benchmark_nodes, scale_fixture_min_nodes, .. } if *benchmark_nodes == 0 || *scale_fixture_min_nodes == 0 => {
+            return Err(SysSlotError::InvalidRecord("hydraulic benchmark requires positive node counts"));
+        }
+        SlotEvidence::LiquidsMonthlyRule3 { ka_gate, cadence_rule, evidence_digest } if !ok_tok(ka_gate) || !ok_tok(cadence_rule) || evidence_digest.as_bytes() == &[0u8; 32] => {
+            return Err(SysSlotError::InvalidRecord("LiquidsMonthlyRule3 requires trimmed ka_gate, cadence_rule, and non-zero digest"));
+        }
+        _ => {}
+    }
+    if rec.slot == Some(SlotCode::SysHyd1) && !matches!(&rec.evidence, SlotEvidence::ManufacturedHydraulic { gaslib_excluded: true, gaslib_open_id, .. } if gaslib_open_id == "OPEN-017") {
+        return Err(SysSlotError::TermsUnresolved("SYS-HYD-1 must record GasLib excluded pending OPEN-017"));
+    }
+    Ok(())
+}
+
 impl SysSlotTable {
     #[must_use]
     pub fn new() -> Self {
@@ -323,98 +390,12 @@ impl SysSlotTable {
         if !ok_tok(&rec.key) || !ok_tok(&rec.internal_name) || !ok_tok(&rec.cut_anchor_id) || !ok_tok(&rec.decision_class) || rec.version == 0 {
             return Err(SysSlotError::InvalidRecord("trimmed key, internal_name, cut_anchor_id, decision_class, and positive version required"));
         }
-        let mut seen_cids = BTreeSet::new();
-        for cid in &rec.internal_cids {
-            if !ok_tok(cid) || !seen_cids.insert(cid.as_str()) {
-                return Err(SysSlotError::InvalidRecord("internal_cids must be trimmed, non-empty, and unique"));
-            }
-        }
-        let mut seen_opens = BTreeSet::new();
-        for open_id in &rec.attached_opens {
-            if !ok_tok(open_id) || !seen_opens.insert(open_id.as_str()) {
-                return Err(SysSlotError::InvalidRecord("attached_opens must be trimmed, non-empty, and unique"));
-            }
-        }
-        if matches!(rec.state, SlotState::Active | SlotState::Provisional | SlotState::Designated) && rec.slot.is_none() {
-            return Err(SysSlotError::InvalidRecord("Active, Provisional, and Designated records require a SlotCode"));
-        }
-        if rec.state == SlotState::CandidateOnly && rec.slot.is_some() {
-            return Err(SysSlotError::InvalidRecord("CandidateOnly records must have slot = None"));
-        }
-        if rec.state == SlotState::Provisional && rec.slot != Some(SlotCode::SysGas2) {
-            return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: vec!["provisional_only_allowed_for_SYS-GAS-2".into()] });
-        }
-        if rec.state == SlotState::Designated && rec.slot != Some(SlotCode::SysHyd1) {
-            return Err(SysSlotError::InvalidRecord("Designated state is permitted only for SYS-HYD-1"));
-        }
-        match rec.slot {
-            Some(SlotCode::SysGas1 | SlotCode::SysGas2) if !matches!(rec.evidence, SlotEvidence::GasBoundaryRule1 { .. }) => {
-                return Err(SysSlotError::InvalidRecord("gas slots require GasBoundaryRule1 evidence"));
-            }
-            Some(SlotCode::SysLiq1 | SlotCode::SysLiq2) if !matches!(rec.evidence, SlotEvidence::LiquidsMonthlyRule3 { .. }) => {
-                return Err(SysSlotError::InvalidRecord("liquids slots require LiquidsMonthlyRule3 evidence"));
-            }
-            Some(SlotCode::SysHyd1) => {
-                if !matches!(rec.state, SlotState::Designated | SlotState::Demoted) {
-                    return Err(SysSlotError::InvalidRecord("SYS-HYD-1 may only be Designated or Demoted at M0"));
-                }
-                if !matches!(rec.evidence, SlotEvidence::ManufacturedHydraulic { .. }) {
-                    return Err(SysSlotError::InvalidRecord("SYS-HYD-1 requires ManufacturedHydraulic evidence"));
-                }
-            }
-            _ => {}
-        }
-        match &rec.evidence {
-            SlotEvidence::GasBoundaryRule1 { bcv_id, windows, min_quarter_bps, .. } => {
-                if !ok_tok(bcv_id) {
-                    return Err(SysSlotError::InvalidRecord("GasBoundaryRule1 requires trimmed non-empty bcv_id"));
-                }
-                let mut labels = BTreeSet::new();
-                for w in windows {
-                    if !ok_tok(&w.label) || w.receipt_digest.as_bytes() == &[0u8; 32] || !labels.insert(w.label.as_str()) {
-                        return Err(SysSlotError::InvalidRecord("coverage window requires trimmed unique label and non-zero receipt_digest"));
-                    }
-                }
-                let has_annual = windows.iter().any(|w| w.kind == WindowKind::Annual);
-                let q_min = windows.iter().filter(|w| w.kind == WindowKind::Quarterly).map(|w| w.coverage_bps).min();
-                if matches!(rec.state, SlotState::Active | SlotState::Provisional) {
-                    let Some(actual_min) = q_min else {
-                        return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: vec!["no_quarterly_windows".into()] });
-                    };
-                    if !has_annual {
-                        return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: vec!["no_annual_windows".into()] });
-                    }
-                    if actual_min != *min_quarter_bps {
-                        return Err(SysSlotError::InvalidRecord("min_quarter_bps must equal minimum Quarterly window coverage_bps"));
-                    }
-                    let failing: Vec<String> = windows.iter().filter(|w| !w.passes_d14_rule1()).map(|w| format!("{}({}.{:02}%)", w.label, w.coverage_bps / 100, w.coverage_bps % 100)).collect();
-                    if !failing.is_empty() {
-                        return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: failing });
-                    }
-                } else if let Some(actual_min) = q_min {
-                    if actual_min != *min_quarter_bps {
-                        return Err(SysSlotError::InvalidRecord("min_quarter_bps must equal minimum Quarterly window coverage_bps"));
-                    }
-                } else if windows.is_empty() || *min_quarter_bps != 0 {
-                    return Err(SysSlotError::InvalidRecord("annual-only Demoted/CandidateOnly record requires non-empty windows and min_quarter_bps == 0"));
-                }
-            }
-            SlotEvidence::ManufacturedHydraulic { benchmark_nodes, scale_fixture_min_nodes, .. } => {
-                if *benchmark_nodes == 0 || *scale_fixture_min_nodes == 0 {
-                    return Err(SysSlotError::InvalidRecord("hydraulic benchmark requires positive node counts"));
-                }
-            }
-            SlotEvidence::LiquidsMonthlyRule3 { ka_gate, cadence_rule, evidence_digest } => {
-                if !ok_tok(ka_gate) || !ok_tok(cadence_rule) || evidence_digest.as_bytes() == &[0u8; 32] {
-                    return Err(SysSlotError::InvalidRecord("LiquidsMonthlyRule3 requires trimmed ka_gate, cadence_rule, and non-zero digest"));
-                }
-            }
-        }
-        if rec.slot == Some(SlotCode::SysHyd1)
-            && !matches!(&rec.evidence, SlotEvidence::ManufacturedHydraulic { gaslib_excluded: true, gaslib_open_id, .. } if gaslib_open_id == "OPEN-017")
+        if let Some(prev) = self.history.get(&rec.key).and_then(|c| c.last())
+            && rec.version <= prev.version
         {
-            return Err(SysSlotError::TermsUnresolved("SYS-HYD-1 must record GasLib excluded pending OPEN-017"));
+            return Err(SysSlotError::EditNotSupersede { key: rec.key, existing_version: prev.version, attempted_version: rec.version });
         }
+        validate_sys_slot_stateless(&rec)?;
         let prev_state = if let Some(prev) = self.history.get(&rec.key).and_then(|c| c.last()) {
             if rec.version <= prev.version {
                 return Err(SysSlotError::EditNotSupersede { key: rec.key, existing_version: prev.version, attempted_version: rec.version });
