@@ -98,11 +98,31 @@ fn raw_object_round_trip_dual_digests_and_same_digest_preserved() {
     // Re-storing identical bytes preserves existing chunk/root file without overwrite (same len/mtime).
     let chunk0_path = store.chunk_path(manifest.chunks[0].digest);
     let meta_before = fs::metadata(&chunk0_path).expect("meta before");
-    let receipt2 = store.put_raw_object(&payload, prov).expect("re-store");
+    let receipt2 = store.put_raw_object(&payload, prov.clone()).expect("re-store");
     let meta_after = fs::metadata(&chunk0_path).expect("meta after");
     assert_eq!(receipt2.root, receipt.root);
     assert_eq!(meta_before.modified().ok(), meta_after.modified().ok());
     assert_eq!(meta_before.len(), meta_after.len());
+
+    // Re-harvesting identical bytes at a newer timestamp deduplicates cleanly, preserving first-seen immutable root.
+    let mut later_prov = prov.clone();
+    later_prov.retrieved_at_utc = "2026-12-08T00:00:00Z".into();
+    let root_path = store.root_path(receipt.root);
+    let root_bytes_before = fs::read(&root_path).expect("root before");
+    let receipt3 = store.put_raw_object(&payload, later_prov).expect("re-store unchanged bytes with new timestamp");
+    assert_eq!(receipt3.root, receipt.root);
+    assert_eq!(receipt3.raw_sha256, receipt.raw_sha256);
+    assert_eq!(fs::read(&root_path).expect("root after"), root_bytes_before);
+    let (m3, _) = store.get_verified(receipt.root).expect("get verified after dedup");
+    assert_eq!(m3.provenance, Some(prov));
+
+    // A corrupted existing `.root` file at that content hash MUST still fail closed on re-store!
+    let mut corrupted = root_bytes_before;
+    if let Some(last) = corrupted.last_mut() {
+        *last ^= 0xff;
+    }
+    fs::write(&root_path, &corrupted).expect("corrupt root");
+    assert!(store.put_bytes(&payload).is_err(), "corrupt existing .root must fail closed");
 }
 
 #[derive(Default)]

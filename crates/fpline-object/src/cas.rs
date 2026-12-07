@@ -720,18 +720,49 @@ impl CasStore {
             }
         }
 
-        let frame = manifest.encode_frame()?;
-        let frame_digest = hash::hash(&frame);
         let root_name = format!("{}.root", manifest.root.to_hex());
-        publish_durable_with_fs(
-            fs,
-            &self.roots_dir,
-            &root_name,
-            &frame,
-            IntegrityCheck::Blake3(frame_digest),
-            DurabilityClass::Durable,
-            true,
-        )?;
+        let root_path = self.roots_dir.join(&root_name);
+        let verify_existing_content = |fs: &F| -> Result<(), CasError> {
+            let existing_frame = fs.read_bytes(&root_path)?;
+            let existing = CasManifest::decode_frame(&existing_frame)?;
+            if existing.root != manifest.root
+                || existing.total_bytes != manifest.total_bytes
+                || existing.levels != manifest.levels
+                || existing.raw_sha256 != manifest.raw_sha256
+                || existing.chunks != manifest.chunks
+            {
+                return Err(CasError::Persist(PersistFault::VerificationFailed {
+                    detail: format!(
+                        "existing CAS root `{root_name}` disagrees with candidate content manifest"
+                    ),
+                }));
+            }
+            Ok(())
+        };
+        if fs.exists(&root_path) {
+            verify_existing_content(fs)?;
+        } else {
+            let frame = manifest.encode_frame()?;
+            let frame_digest = hash::hash(&frame);
+            if let Err(err) = publish_durable_with_fs(
+                fs,
+                &self.roots_dir,
+                &root_name,
+                &frame,
+                IntegrityCheck::Blake3(frame_digest),
+                DurabilityClass::Durable,
+                true,
+            ) {
+                if matches!(err, PersistFault::VerificationFailed { .. })
+                    && fs.exists(&root_path)
+                    && verify_existing_content(fs).is_ok()
+                {
+                    // Concurrent writer published the identical content manifest first; preserve it.
+                } else {
+                    return Err(err.into());
+                }
+            }
+        }
         self.published_roots.insert(manifest.root);
 
         let committed = ObSealRecord {
