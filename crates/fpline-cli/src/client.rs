@@ -75,6 +75,18 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         _ => return Ok(None),
     };
 
+    // Keep the daemon parser and generated anchor.diff surface in agreement,
+    // including the --flag=value form emitted by typed read actions.
+    let normalized = if verb == "anchor.diff" {
+        Some(normalize_anchor_diff_options(rest)?)
+    } else {
+        None
+    };
+    let normalized_refs = normalized
+        .as_ref()
+        .map(|words| words.iter().map(String::as_str).collect::<Vec<_>>());
+    let rest = normalized_refs.as_deref().unwrap_or(rest);
+
     let mut args = BTreeMap::new();
     let mut idempotency_key = None;
     let mut socket_path = std::env::var("FPLINE_SOCKET").ok();
@@ -777,6 +789,60 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
     }))
 }
 
+/// A diff is a bounded read. Reject ambiguous or unrelated arguments before
+/// opening a credential file or attempting socket I/O.
+fn normalize_anchor_diff_options(words: &[&str]) -> Result<Vec<String>, &'static str> {
+    let mut normalized = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut index = 0;
+    while index < words.len() {
+        let (option, value, consumed) = if let Some((option, value)) = words[index].split_once('=') {
+            (option, value, 1)
+        } else {
+            let value = words.get(index + 1).ok_or("missing anchor diff option value")?;
+            if value.starts_with("--") {
+                return Err("missing anchor diff option value");
+            }
+            (words[index], *value, 2)
+        };
+        if !matches!(option,
+            "--from" | "--to" | "--subject" | "--kind" | "--limit" | "--cursor" |
+            "--socket" | "--credential-file" | "--credential-id" | "--token" |
+            "--peer-uid" | "--public-snapshot") {
+            return Err("unknown anchor diff option; this read accepts no idempotency key");
+        }
+        if !seen.insert(option.to_owned()) {
+            return Err("duplicate anchor diff option");
+        }
+        if value.is_empty() || value.chars().any(char::is_control) {
+            return Err("anchor diff options require nonempty values without control characters");
+        }
+        match option {
+            "--from" if !canonical_anchor_id(value) => return Err("--from requires a canonical anchor ID"),
+            "--to" if value != "latest" && !canonical_anchor_id(value) => return Err("--to requires a canonical anchor ID or latest"),
+            "--limit" if !value.bytes().all(|byte| byte.is_ascii_digit()) || !matches!(value.parse::<u64>(), Ok(1..=100)) => {
+                return Err("anchor diff --limit must be an integer between 1 and 100");
+            }
+            "--cursor" if value.len() > 16 * 1024 => return Err("anchor diff cursor exceeds its size limit"),
+            "--subject" | "--kind" if value.len() > 4096 => return Err("anchor diff filter exceeds its size limit"),
+            _ => {}
+        }
+        normalized.push(option.to_owned());
+        normalized.push(value.to_owned());
+        index += consumed;
+    }
+    if !seen.contains("--from") {
+        return Err("anchor diff requires --from <anc_...>");
+    }
+    Ok(normalized)
+}
+
+fn canonical_anchor_id(value: &str) -> bool {
+    value.strip_prefix("anc_").and_then(|counter| counter.parse::<u64>().ok())
+        .is_some_and(|counter| value == format!("anc_{counter:016}"))
+}
+
+
 /// Dispatch `inv` to `fplined` over Unix socket, or enforce §39.11 F1 stopped-daemon rules.
 pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
     if let Some(ref sock) = inv.socket_path
@@ -924,6 +990,60 @@ fn daemon_io_refusal(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+
+    #[test]
+    fn anchor_diff_daemon_and_generated_parsers_agree_on_both_option_forms() {
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        for words in [
+            vec!["anchor", "diff", "--from", "anc_0000000000000001", "--to", "latest",
+                "--subject", "fact-a", "--kind", "filing_fact", "--limit", "7",
+                "--cursor", "fpline-page1.opaque.mac"],
+            vec!["anchor", "diff", "--from=anc_0000000000000001", "--to=latest",
+                "--subject=fact-a", "--kind=filing_fact", "--limit=7",
+                "--cursor=fpline-page1.opaque.mac"],
+        ] {
+            let invocation = parse_daemon_command(&words).unwrap().unwrap();
+            let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+            let parsed = catalog.parse_cli(&argv).unwrap();
+            assert_eq!(parsed.verb_id(), "anchor.diff");
+            assert_eq!(parsed.into_arguments(), invocation.args);
+            assert_eq!(invocation.args["limit"], JsonValue::unsigned(7));
+            assert_eq!(invocation.idempotency_key, None);
+        }
+        let no_target = parse_daemon_command(&[
+            "anchor", "diff", "--from", "anc_0000000000000001",
+        ]).unwrap().unwrap();
+        assert!(!no_target.args.contains_key("to"));
+        assert!(!no_target.args.contains_key("limit"));
+    }
+
+    #[test]
+    fn anchor_diff_rejects_ambiguous_invalid_and_unrelated_options_before_io() {
+        for options in [
+            vec!["--limit", "0"], vec!["--limit", "101"], vec!["--limit", "1.5"],
+            vec!["--limit", "+1"], vec!["--limit", "2", "--limit=3"],
+            vec!["--cursor"], vec!["--cursor", ""], vec!["--subject", "line\nbreak"],
+            vec!["--to", "anc_bad"], vec!["--from=anc_0000000000000002"],
+            vec!["--kind", "a", "--kind=b"], vec!["--context", "CELL-FIL"],
+            vec!["--key", "unused"], vec!["--idempotency-key", "unused"],
+        ] {
+            let mut words = vec!["anchor", "diff", "--from", "anc_0000000000000001"];
+            words.extend(options);
+            assert!(parse_daemon_command(&words).is_err(), "accepted ambiguous diff options");
+        }
+        assert!(parse_daemon_command(&["anchor", "diff"]).is_err());
+        assert!(parse_daemon_command(&["anchor", "diff", "--from", "anc_1"]).is_err());
+        let oversized = "x".repeat(16 * 1024 + 1);
+        assert!(parse_daemon_command(&[
+            "anchor", "diff", "--from", "anc_0000000000000001", "--cursor", &oversized,
+        ]).is_err());
+        let oversized = "x".repeat(4097);
+        assert!(parse_daemon_command(&[
+            "anchor", "diff", "--from", "anc_0000000000000001", "--subject", &oversized,
+        ]).is_err());
+    }
 
     #[test]
     fn tariff_cos_preserves_the_source_selection_request() {

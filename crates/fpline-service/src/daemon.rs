@@ -16,7 +16,7 @@ use fpline_envelope::{
 };
 use fpline_ledger::{
     Anchor, ContextHead, ContextId, DeltaRecord, F2Disposition, HeadWitness, LedgerStore, RepairPlan,
-    ServedAnchor, ServedContextHead, anchor_diff, publish_anchor, verify_segment_bytes,
+    ServedAnchor, ServedContextHead, publish_anchor, verify_segment_bytes,
 };
 use fpline_object::CasStore;
 use fpline_projection::{
@@ -26,6 +26,9 @@ use fpline_projection::{
 use fpline_registry::open_queue::OpenRegistry;
 use fpline_registry::wording::{RenderContext, WordingLint};
 use fpline_registry::{Idempotency, VerbClass, VerbEffect, VerbRow};
+
+#[path = "anchor_diff.rs"]
+mod diff;
 
 const DEFAULT_OPEN_TOML: &str = include_str!("../../../registries/open.toml");
 use fpline_runtime::region::{ChildFailure, NodeSupervisor};
@@ -130,6 +133,7 @@ pub struct ServiceNode {
     pub(crate) prepared_repairs: BTreeMap<String, RepairPlan>,
     pub(crate) executed_repairs: BTreeMap<String, JsonValue>,
     cursors: BTreeMap<String, PageCursor>,
+    diff_pages: diff::DiffPages,
     pub(crate) certificates: BTreeMap<String, CertificateRecord>,
     #[cfg(feature = "m0")]
     pub(crate) forecasts: BTreeMap<String, crate::domain_verbs::StoredForecast>,
@@ -276,6 +280,7 @@ impl ServiceNode {
             prepared_repairs: BTreeMap::new(),
             executed_repairs: BTreeMap::new(),
             cursors: BTreeMap::new(),
+            diff_pages: diff::DiffPages::default(),
             certificates: BTreeMap::new(),
             #[cfg(feature = "m0")]
             forecasts: BTreeMap::new(),
@@ -1071,82 +1076,6 @@ impl ServiceNode {
             Some(served.anchor_id.clone()),
             data,
             format!("anchor {}", served.anchor_id),
-        )
-    }
-
-    /// Composable `BD-027` `anchor.diff` computed from the authoritative log suffix.
-    fn handle_anchor_diff(
-        &self,
-        session: &VerifiedSession,
-        args: &BTreeMap<String, JsonValue>,
-    ) -> ServiceReply {
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
-            return self.reply_auth_err("anchor.diff", &e);
-        }
-        let Some(from_id) = args.get("from").and_then(JsonValue::as_str) else {
-            return self.reply_refusal(
-                "anchor.diff",
-                201,
-                "MissingArgument",
-                "anchor diff requires --from <anc_...>.",
-                ExitCode::Usage,
-                vec![],
-            );
-        };
-        let to_id = args
-            .get("to")
-            .and_then(JsonValue::as_str)
-            .or(self.latest_anchor_id.as_deref())
-            .unwrap_or("");
-        let (Some(from_anc), Some(to_anc)) = (self.anchor_at(from_id), self.anchor_at(to_id))
-        else {
-            return self.reply_refusal(
-                "anchor.diff",
-                201,
-                "AnchorNotFound",
-                "One or both requested anchors do not exist.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
-        };
-        let subject_filter = args.get("subject").and_then(JsonValue::as_str);
-        let kind_filter = args.get("kind").and_then(JsonValue::as_str);
-        let visible_lane = if session.roles.contains(&ServiceRoleCap::OperatorRead) {
-            "operator"
-        } else {
-            "public"
-        };
-        let diff = anchor_diff(
-            &self.ledger,
-            from_anc,
-            to_anc,
-            subject_filter,
-            kind_filter,
-            Some(visible_lane),
-        );
-        let deltas: Vec<JsonValue> = diff
-            .entries
-            .iter()
-            .map(|e| {
-                JsonValue::Object(BTreeMap::from([
-                    ("context".into(), JsonValue::string(e.context.as_str())),
-                    ("seq".into(), JsonValue::unsigned(e.seq)),
-                    ("subject".into(), JsonValue::string(&e.delta.subject)),
-                    ("kind".into(), JsonValue::string(&e.delta.kind)),
-                    ("batch_id".into(), JsonValue::string(&e.batch_id)),
-                ]))
-            })
-            .collect();
-        let mut data = BTreeMap::new();
-        data.insert("from_anchor".into(), JsonValue::string(from_id));
-        data.insert("to_anchor".into(), JsonValue::string(to_id));
-        data.insert("delta_count".into(), JsonValue::unsigned(deltas.len() as u64));
-        data.insert("entries".into(), JsonValue::Array(deltas));
-        self.reply_ok(
-            "anchor.diff",
-            Some(to_id.to_owned()),
-            data,
-            format!("anchor diff {from_id} -> {to_id}: {} change(s)", diff.entries.len()),
         )
     }
 

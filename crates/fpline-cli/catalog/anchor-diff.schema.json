@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:anchor.diff:output:1",
+  "title": "An authorized page of authoritative changes between two retained cuts",
+  "description": "Entries are ordered by context, batch and delta, followed by recorded epoch transitions in publication order. Only visible entries count toward page limits and cumulative counts. Encoded entries are limited to 512 KiB, the cumulative count dictionary to 64 KiB, and the complete envelope to 900 KiB. No projection rebuild is required.",
+  "type": "object",
+  "required": [
+    "from_anchor",
+    "to_anchor",
+    "from_cut",
+    "to_cut",
+    "delta_count",
+    "seen_delta_count",
+    "counts",
+    "entries",
+    "complete",
+    "next_cursor"
+  ],
+  "properties": {
+    "from_anchor": {
+      "$ref": "#/$defs/anchor"
+    },
+    "to_anchor": {
+      "$ref": "#/$defs/anchor"
+    },
+    "from_cut": {
+      "$ref": "#/$defs/cut"
+    },
+    "to_cut": {
+      "$ref": "#/$defs/cut"
+    },
+    "delta_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Visible entries on this page, including epoch entries."
+    },
+    "seen_delta_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Visible entries returned across this continuation chain, including this page."
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "description": "Cumulative visible counts by kind across this continuation chain. No hidden-record or remaining-record counts are returned."
+    },
+    "entries": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/delta"
+          },
+          {
+            "$ref": "#/$defs/epoch"
+          }
+        ]
+      }
+    },
+    "complete": {
+      "type": "boolean",
+      "description": "True only when all matching visible changes between the pinned cuts have been returned."
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 16384,
+      "description": "Authenticated opaque continuation. Keep the same from, subject and kind; to may be omitted, latest, or the exact returned to_anchor. Limit may change. Changed principals or permissions, daemon restart, and bounded-cache eviction require a fresh query."
+    },
+    "untrusted": {
+      "type": "array"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "complete": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "next_cursor": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "next_cursor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "delta_count": {
+            "minimum": 1
+          },
+          "entries": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "anchor": {
+      "type": "string",
+      "pattern": "^anc_[0-9]{16,20}$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "cut": {
+      "type": "object",
+      "required": [
+        "anchor_id",
+        "lane",
+        "opaque_commitments",
+        "registry_epoch",
+        "schema_epoch",
+        "policy_epoch"
+      ],
+      "properties": {
+        "anchor_id": {
+          "$ref": "#/$defs/anchor"
+        },
+        "lane": {
+          "enum": [
+            "public",
+            "operator"
+          ]
+        },
+        "opaque_commitments": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/digest"
+          },
+          "description": "Keyed per-lane commitments for all ten known contexts. Missing heads use genesis so a first hidden append cannot reveal context presence."
+        },
+        "registry_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "schema_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "policy_epoch": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "delta": {
+      "type": "object",
+      "required": [
+        "record_type",
+        "record_ref",
+        "context",
+        "subject",
+        "kind"
+      ],
+      "properties": {
+        "record_type": {
+          "const": "delta"
+        },
+        "record_ref": {
+          "$ref": "#/$defs/digest"
+        },
+        "context": {
+          "enum": [
+            "CELL-SRC",
+            "CELL-FIL",
+            "CELL-REG",
+            "CELL-SCR",
+            "CELL-FCST",
+            "CELL-POST",
+            "CELL-QUAR",
+            "CELL-DEC",
+            "CELL-GATE",
+            "CELL-AUD"
+          ]
+        },
+        "subject": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "epoch": {
+      "type": "object",
+      "required": [
+        "record_type",
+        "record_ref",
+        "subject",
+        "kind",
+        "old_epoch",
+        "new_epoch"
+      ],
+      "properties": {
+        "record_type": {
+          "const": "epoch"
+        },
+        "record_ref": {
+          "$ref": "#/$defs/digest"
+        },
+        "subject": {
+          "enum": [
+            "registry_epoch",
+            "schema_epoch",
+            "policy_epoch"
+          ]
+        },
+        "kind": {
+          "const": "epoch"
+        },
+        "old_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "new_epoch": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

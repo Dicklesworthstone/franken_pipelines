@@ -400,10 +400,14 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "anchor.diff",
         "anchor_diff",
-        "Compare head sequences between two anchors.",
+        "Page through authorized authoritative changes between two retained anchors.",
         vec![
-            str_arg("from", "Start anchor ID.", true),
-            str_arg("to", "End anchor ID.", true),
+            str_arg("from", "Required retained start anchor; the suffix excludes this cut.", true),
+            str_arg("to", "Retained target anchor or latest (default). Continuations keep the initially resolved cut.", false),
+            str_arg("subject", "Exact subject filter, at most 4096 UTF-8 bytes; preserve it on every continuation.", false),
+            str_arg("kind", "Exact kind filter, at most 4096 UTF-8 bytes; epoch selects recorded epoch changes.", false),
+            number_arg("limit", "Visible entries per page: integer 1 through 100 (default 100), also subject to the encoded byte limit."),
+            str_arg("cursor", "Opaque returned continuation. Same cuts, filters, principal and permissions; limit may change. Restart after daemon restart or cursor eviction.", false),
         ],
         None,
     );
@@ -515,6 +519,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             output.document = json::parse(include_bytes!("../catalog/filing-query.schema.json"))?;
         } else if output.id == "urn:fpline:filing.get:output:1" {
             output.document = json::parse(include_bytes!("../catalog/filing-get.schema.json"))?;
+        } else if output.id == "urn:fpline:anchor.diff:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/anchor-diff.schema.json"))?;
         } else if output.id == "urn:fpline:tariff.cos.run:output:1" {
             output.document = json::parse(include_bytes!("../catalog/tariff-cos.schema.json"))?;
         }
