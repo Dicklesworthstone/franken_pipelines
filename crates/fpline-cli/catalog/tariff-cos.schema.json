@@ -240,9 +240,45 @@
         "untrusted": {
           "type": "array",
           "maxItems": 0
+        },
+        "calculation_id": {
+          "type": "string",
+          "pattern": "^cos_[0-9a-f]{64}$",
+          "description": "Identity of the exact reproducible calculation archive; this read does not record a durable result."
+        },
+        "calculation_archive_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "result_recorded": {
+          "const": false
+        },
+        "mapping_admission": {
+          "$ref": "#/$defs/mapping_admission"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "dependentRequired": {
+        "calculation_id": [
+          "calculation_archive_digest",
+          "result_recorded",
+          "mapping_admission"
+        ],
+        "calculation_archive_digest": [
+          "calculation_id",
+          "result_recorded",
+          "mapping_admission"
+        ],
+        "result_recorded": [
+          "calculation_id",
+          "calculation_archive_digest",
+          "mapping_admission"
+        ],
+        "mapping_admission": [
+          "calculation_id",
+          "calculation_archive_digest",
+          "result_recorded"
+        ]
+      }
     },
     {
       "type": "object",
@@ -862,6 +898,28 @@
         }
       },
       "additionalProperties": false
+    },
+    "mapping_admission": {
+      "type": "object",
+      "required": [
+        "context",
+        "seq",
+        "digest"
+      ],
+      "properties": {
+        "context": {
+          "const": "CELL-FIL"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "description": "The retained canonical mapping admission actually used for this calculation."
     }
   }
 }

@@ -32,7 +32,7 @@ pub use daemon::{CertificateRecord, ProcessRole, ServiceNode, ServiceReply, Serv
 #[cfg(feature = "m0")]
 pub use filing_access::{FilingReadConfig, FilingReader};
 #[cfg(feature = "m0")]
-pub use cos_compute::Page700InputSet;
+pub use cos_compute::{Page700InputSet, Page700MappingSelector};
 pub use idempotency::{IdempotencyDecision, IdempotencyTable, StoredIdempotencyRecord};
 pub use session::{
     AuthError, CallerSurface, ServiceRoleCap, SessionAuthority, SessionCredential, VerifiedSession,

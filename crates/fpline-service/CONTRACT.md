@@ -543,3 +543,15 @@ restart, crash recovery, revocation, clocks and process ownership. It is not a
 live-source or TLS qualification, and it has not been run in this environment.
 This owner API supplies no deployment policy loader, automatic scheduler,
 credentialed transport, native dependency attestation or publication evidence.
+
+### Durable Page 700 mappings through tariff.cos
+
+A service host that installs current filing policy can install `Page700MappingSelector` entries with `FilingReadConfig::with_page700_mappings`. Each entry names an actual mapping admission in `CELL-FIL`, its original decision scope, company, year and sender taint. It carries no monetary operand or replacement filing identity. Configuration rejects duplicate routing keys and overlap with the existing cut-specific `Page700InputSet` profile.
+
+`tariff.cos` keeps its existing company/year/rules/anchor/vintage arguments. For a durable selector it calls the same verified source-bound preparation as `compute_page700_cos`, using the retained anchor's actual head and recorded decision time. The captured ConceptMap and admitted extraction provenance establish respondent and year; routing coordinates cannot relabel another company's result or expose its incomplete-component diagnostic. Later issuer amendments are selected at the new cut without installing new fact IDs. Old cuts remain reproducible.
+
+The current reader, disclosure policy and owner clock are resolved once for the entire request. Mapping/source grants and sender taint protect values and missing-component diagnostics. Revocation applies to old cuts and after restart; the owner must reinstall current configuration when reopening. Advancing disclosure time cannot backdate a mapping whose supported record-time interval extends beyond the selected cut.
+
+Successful replies retain exact component/source views and add `mapping_admission` (context, sequence and batch digest), `calculation_id`, `calculation_archive_digest`, and `result_recorded: false`. The archive digest matches the canonical body commitment returned by the durable owner API. This read performs no result append or CAS write; a digest is not a persisted receipt or an Artifact grant. Output stays internal and screen-only, with no production or row-oracle qualification. Wire arguments cannot supply mappings, source rights, amounts, sender taint or fact-ID overrides. The stock binary still requires an owner integration to install current filing policy and selectors; this path does not load them automatically from disk or trust request JSON.
+
+`tests/filing_cos.rs` exercises the real decoder, governed material captures, mapping admission and RPC boundary on synthetic sources: exact signed arithmetic/provenance and archive agreement, partial amendments, old-cut/restart behavior, current denial before damaged evidence, routing mismatches with real nil components, authentication/configuration restrictions, supported-clock cuts and missing parser interpretations. Rust execution remains subject to the prescribed runner.

@@ -4,17 +4,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_claim::{
-    FilingFactId, FilingRespondent, FilingVintagePolicy, Label, Projected, Restriction,
+    FilingDecisionScope, FilingFactId, FilingRespondent, FilingVintagePolicy, Label, Projected, Restriction,
     ScopeId, ViewContext, project_filing_calculation,
 };
 use fpline_core::Digest;
 use fpline_cos::{CosError, CostOfServiceView, MissingReason, Page700Line, Page700Rules};
 use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue};
-use fpline_ledger::{Anchor, ContextId};
+use fpline_ledger::{Anchor, ContextId, ContextRef};
 use fpline_money::Money;
 use fpline_units::Registry;
 
 use crate::daemon::{ServiceNode, ServiceReply, json_u64};
+use crate::cos_store::{CosStoreError, Page700CosRequest};
 use crate::filing_access::FilingReader;
 use crate::filing_store::{StoredFilingView, read_fact};
 use crate::session::{ServiceRoleCap, VerifiedSession};
@@ -33,6 +34,51 @@ pub struct Page700InputSet {
     pub rules: Page700Rules,
     pub fact_ids: Vec<FilingFactId>,
     pub sender_taint: Label,
+}
+
+/// An owner-selected mapping already admitted from captured ConceptMap bytes.
+/// The company and year are routing coordinates, verified against the actual
+/// mapping before any result is returned. This selector supplies no fact IDs,
+/// monetary values, admission evidence or source rights. One installation can
+/// serve successive retained cuts, including partial issuer amendments.
+#[derive(Clone, Debug)]
+pub struct Page700MappingSelector {
+    pub scope: FilingDecisionScope,
+    pub company_id: ScopeId,
+    pub calendar_year: i32,
+    pub mapping: ContextRef,
+    pub sender_taint: Label,
+}
+
+pub(crate) fn validate_mapping_selectors(
+    mappings: &[Page700MappingSelector], inputs: &[Page700InputSet],
+    readers: &BTreeMap<ScopeId, FilingReader>,
+) -> Result<(), &'static str> {
+    if mappings.len() + inputs.len() > MAX_INPUT_SETS {
+        return Err("Page 700 configuration exceeds its row bound");
+    }
+    for (index, mapping) in mappings.iter().enumerate() {
+        let cid = mapping.company_id.as_str().as_bytes();
+        if cid.len() != 7 || cid[0] != b'C' || !cid[1..].iter().all(u8::is_ascii_digit)
+            || !(1..=9998).contains(&mapping.calendar_year)
+            || mapping.mapping.context != ContextId::CellFil || mapping.mapping.seq == 0
+            || mapping.mapping.digest == Digest::from_bytes([0; 32])
+            || !readers.values().any(|reader| reader.scope == mapping.scope)
+        {
+            return Err("Page 700 mapping selector requires a configured scope, canonical CID, year and retained CELL-FIL reference");
+        }
+        if mappings[..index].iter().any(|previous| previous.scope == mapping.scope
+            && previous.company_id == mapping.company_id && previous.calendar_year == mapping.calendar_year)
+            || inputs.iter().any(|input| {
+                let spec = input.rules.spec();
+                spec.scope == mapping.scope && spec.calendar_year == mapping.calendar_year
+                    && spec.respondent == FilingRespondent::Cid(mapping.company_id.clone())
+            })
+        {
+            return Err("ambiguous Page 700 mapping for one scope, respondent and year");
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_input_sets(
@@ -112,7 +158,13 @@ impl ServiceNode {
         let Some(anchor) = self.anchor_at(&cut.anchor_id) else {
             return usage("The selected Page 700 filing anchor is not retained.");
         };
-        let reply = self.with_filing_read_context(session, VERB, |registry, reader, context, inputs| {
+        let reply = self.with_filing_read_context(session, VERB, |registry, reader, context, inputs, mappings| {
+            if let Some(mapping) = mappings.iter().find(|mapping| {
+                mapping.scope == reader.scope && mapping.calendar_year == year as i32
+                    && mapping.company_id.as_str() == cid
+            }) {
+                return self.compute_mapped_page700(session, anchor, registry, reader, context, mapping);
+            }
             let input = inputs.iter().find(|input| {
                 let spec = input.rules.spec();
                 spec.scope == reader.scope && spec.calendar_year == year as i32
@@ -126,6 +178,65 @@ impl ServiceNode {
             }
         });
         pin_reply(match reply { Ok(reply) => reply, Err(reply) => *reply }, &cut.anchor_id)
+    }
+
+    fn compute_mapped_page700(
+        &self, session: &VerifiedSession, anchor: &Anchor, registry: &Registry,
+        reader: &FilingReader, context: &ViewContext<'_>, mapping: &Page700MappingSelector,
+    ) -> ServiceReply {
+        let decided_at = anchor.record_time.observed_at();
+        let request = Page700CosRequest {
+            mapping: mapping.mapping, anchor: anchor.anchor_id.clone(), decided_at,
+            vintage_policy: Some(FilingVintagePolicy::LatestAsKnownAt(decided_at)),
+            sender: mapping.sender_taint.clone(),
+        };
+        let computed = match self.compute_page700_cos_for_session(
+            session, &reader.scope, &request, registry, context,
+            Some((&mapping.company_id, mapping.calendar_year)),
+        ) {
+            Ok(Projected::Visible(computed)) => computed,
+            Err(CosStoreError::Calculation(error)) => return self.cos_failure(session, error),
+            Err(CosStoreError::Query(error)) => return self.cos_failure(session, CosError::Filing(error)),
+            _ => return self.cos_unavailable(session),
+        };
+        let mut sources = BTreeMap::new();
+        for component in computed.view.components().values() {
+            let selected = component.selection();
+            let source = match read_fact(&self.ledger, &self.cas, &reader.scope,
+                selected.fact().id(), anchor, None, Some(decided_at), registry, context)
+            {
+                // read_fact also pins require_fact, so its query commitment
+                // differs from the calculator's unforced selection. Require
+                // the same actual fact, scope, policy and operational cut.
+                Ok(Projected::Visible(source)) if source.selection.as_ref().is_some_and(|actual|
+                    actual.fact() == selected.fact() && actual.scope() == selected.scope()
+                        && actual.policy() == selected.policy() && actual.cut() == selected.cut()) => source,
+                _ => return self.cos_unavailable(session),
+            };
+            sources.insert(selected.fact().id().clone(), source);
+        }
+        let Some(mut data) = calculation_data(&computed.view, &sources, context)
+            else { return self.cos_unavailable(session); };
+        data.insert("calculation_id".into(), JsonValue::string(computed.id));
+        data.insert("calculation_archive_digest".into(), JsonValue::string(computed.archive_digest.to_hex()));
+        data.insert("result_recorded".into(), JsonValue::Bool(false));
+        data.insert("mapping_admission".into(), object([
+            ("context", JsonValue::string(mapping.mapping.context.as_str())),
+            ("seq", JsonValue::unsigned(mapping.mapping.seq)),
+            ("digest", JsonValue::string(mapping.mapping.digest.to_hex())),
+        ]));
+        if let Some(JsonValue::Array(evidence)) = data.get_mut("evidence_digests") {
+            evidence.push(JsonValue::string(mapping.mapping.digest.to_hex()));
+            evidence.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
+            evidence.dedup();
+        }
+        if fpline_envelope::json::encode_object(&data).map_or(true, |bytes| bytes.len() > MAX_REPLY_BYTES) {
+            return self.reply_refusal_for(Some(session), Some("CELL-FIL"), VERB,
+                201, "CosViewTooLarge", "The complete Page 700 calculation exceeds the bounded response size.",
+                ExitCode::DomainLaw, vec![]);
+        }
+        self.reply_ok(VERB, Some(anchor.anchor_id.clone()), data,
+            "Page 700 signed component identity computed from the admitted source mapping and selected filing facts; screen-only.".into())
     }
 
     fn compute_page700(
@@ -247,6 +358,7 @@ fn calculation_data(
         let component = view.components().get(&line)?;
         let selection = component.selection();
         let source = sources.get(selection.fact().id())?;
+        evidence.insert(selection.selection_digest());
         evidence.extend(source.decision_sources.iter().copied());
         components.push(object([
             ("line", JsonValue::string(line.printed_line())), ("amount", money(component.amount())),

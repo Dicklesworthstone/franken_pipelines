@@ -146,9 +146,20 @@ impl ServiceNode {
         request: &Page700CosRequest, registry: &Registry, context: &ViewContext<'_>,
     ) -> Result<Projected<Page700CosComputed>, CosStoreError> {
         let session = self.sessions.authenticate(credential, peer_uid, "fplined")?;
+        self.compute_page700_cos_for_session(session, scope, request, registry, context, None)
+    }
+
+    /// Shared verified-session boundary for the owner API and tariff.cos. The
+    /// transport resolves its current context and retained cut independently.
+    /// Its optional routing coordinates only narrow the admitted mapping.
+    pub(crate) fn compute_page700_cos_for_session(
+        &self, session: &crate::VerifiedSession, scope: &FilingDecisionScope,
+        request: &Page700CosRequest, registry: &Registry, context: &ViewContext<'_>,
+        expected: Option<(&ScopeId, i32)>,
+    ) -> Result<Projected<Page700CosComputed>, CosStoreError> {
         self.sessions.require_role(session, ServiceRoleCap::OperatorRead)?;
         self.cos_context(session, scope, context)?;
-        Ok(match self.prepare_cos(scope, request, registry, context)? {
+        Ok(match self.prepare_cos(scope, request, registry, context, expected)? {
             Projected::Visible(prepared) => Projected::Visible(prepared.projected()),
             _ => Projected::NotFound,
         })
@@ -175,7 +186,7 @@ impl ServiceNode {
         // Old headers are guarded before inspecting even the proposed inputs.
         let Projected::Visible((existing, count)) = self.cos_by_key(scope, key, context)?
             else { return Ok(Projected::NotFound); };
-        let Projected::Visible(prepared) = self.prepare_cos(scope, request, registry, context)?
+        let Projected::Visible(prepared) = self.prepare_cos(scope, request, registry, context, None)?
             else { return Ok(Projected::NotFound); };
         let mut event = CosEvent { scope: scope.clone(), key: key.into(), request: request.clone(),
             archive_digest: prepared.digest(), archive_root: Digest::from_bytes([0; 32]),
@@ -226,7 +237,7 @@ impl ServiceNode {
         self.cos_context(session, scope, context)?;
         let Projected::Visible(stored) = self.cos_at(scope, committed, context)?
             else { return Ok(Projected::NotFound); };
-        let Projected::Visible(prepared) = self.prepare_cos(scope, &stored.event.request, registry, context)?
+        let Projected::Visible(prepared) = self.prepare_cos(scope, &stored.event.request, registry, context, None)?
             else { return Ok(Projected::NotFound); };
         self.verify_cos_bundle(&stored, &prepared)?;
         Ok(Projected::Visible(Page700CosRecord { receipt: stored.receipt()?, view: prepared.view }))
@@ -328,7 +339,7 @@ impl ServiceNode {
     }
 
     fn prepare_cos(&self, scope: &FilingDecisionScope, request: &Page700CosRequest,
-        registry: &Registry, context: &ViewContext<'_>,
+        registry: &Registry, context: &ViewContext<'_>, expected: Option<(&ScopeId, i32)>,
     ) -> Result<Projected<PreparedCos>, CosStoreError> {
         let Projected::Visible(mapping) = self.mapping_at(scope, request.mapping, context)?
             else { return Ok(Projected::NotFound); };
@@ -348,6 +359,13 @@ impl ServiceNode {
         }
         let Projected::Visible((map, bound)) = self.verify_mapping(&mapping, registry, context)?
             else { return Ok(Projected::NotFound); };
+        // The transport's owner-installed routing key cannot relabel another
+        // company's calculation or disclose its missing-component diagnostic.
+        if expected.is_some_and(|(cid, year)| mapping.event.calendar_year != year
+            || bound.iter().any(|binding| binding.cell.respondent != fpline_claim::FilingRespondent::Cid(cid.clone())))
+        {
+            return Ok(Projected::NotFound);
+        }
         let mut mapping_refs = mapping.event.refs.clone(); mapping_refs.push(mapping.committed);
         eligible_refs(&self.ledger, &mapping_refs, anchor, operational_at)?;
         let Projected::Visible(state) = filing_consumer_state(&self.ledger, &self.cas, scope,
