@@ -350,7 +350,7 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
     // Indefinite length nested inside constructed tsa [0] rejected.
     assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261207000000Z", &[0xA0, 0x02, 0x30, 0x80])).is_err());
 
-    // Valid Accuracy (seconds=5, millis=200 -> ceil 6s) + fractional .5Z -> latest_defensible = floor + 7s!
+    // Valid Accuracy (seconds=5, millis=200 -> ceil 6s) + fractional .5Z -> exact ceil(.5 + 5.2 = 5.7) = +6s (no double rounding)!
     let mut acc_body = der_tlv(0x02, &[5]);
     acc_body.extend_from_slice(&der_tlv(0x80, &[0x00, 0xc8])); // 200ms
     let acc = der_tlv(0x30, &acc_body);
@@ -359,13 +359,60 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
     assert_eq!(parsed_acc.gen_time_unix_secs, 1_798_761_598);
     assert!(parsed_acc.gen_time_has_fraction);
     assert_eq!(parsed_acc.accuracy_ceil_secs, 6);
-    assert_eq!(parsed_acc.latest_defensible_unix_secs, 1_798_761_605);
+    assert_eq!(parsed_acc.earliest_defensible_unix_secs, 1_798_761_593);
+    assert_eq!(parsed_acc.latest_defensible_unix_secs, 1_798_761_604);
+
+    // Exact sub-second carry: .2Z + 300ms = .5s -> ceil +1s (< 2027-01-01Z); .5000001Z + 500ms = 1.0000001s -> ceil +2s!
+    let acc_300ms = der_tlv(0x30, &der_tlv(0x80, &[0x01, 0x2c]));
+    let p_300 = parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261231235958.2Z", &acc_300ms)).unwrap();
+    assert_eq!(p_300.latest_defensible_unix_secs, 1_798_761_599);
+    assert_eq!(p_300.earliest_defensible_unix_secs, 1_798_761_597);
+    let acc_500ms = der_tlv(0x30, &der_tlv(0x80, &[0x01, 0xf4]));
+    let p_carry = parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261231235958.5000001Z", &acc_500ms)).unwrap();
+    assert_eq!(p_carry.latest_defensible_unix_secs, 1_798_761_600);
+
+    // tsa [0] empty / multi-TLV, empty extensions [1], constructed OCTET STRING (0x24), non-minimal INT inside tsa rejected!
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261207000000Z", &[0xA0, 0x00])).is_err());
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261207000000Z", &[0xA0, 0x04, 0x05, 0x00, 0x05, 0x00])).is_err());
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261207000000Z", &[0xA1, 0x00])).is_err());
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261207000000Z", &[0xA0, 0x02, 0x24, 0x00])).is_err());
+    assert!(parse_rfc3161_tst_info(&build_custom(&[0x2a, 0x03], &[], b"20261207000000Z", &[0xA0, 0x04, 0x02, 0x02, 0x00, 0x01])).is_err());
 
     // ASCII '0'-prefixed legacy hex imprint is NOT misclassified as DER!
     let mut ascii_hex = b"0".to_vec();
     ascii_hex.extend_from_slice(commitment.commitment_digest.to_hex().as_bytes());
     assert!(!fpline_forecast::looks_like_der_rfc3161_token(&ascii_hex));
     assert!(fpline_forecast::looks_like_der_rfc3161_token(&base));
+
+    // Appending a trailing byte to DER TSTInfo MUST STILL be classified as DER and fail validate_for (no legacy downgrade)!
+    let mut trailing_der = base.clone();
+    trailing_der.push(0x00);
+    assert!(fpline_forecast::looks_like_der_rfc3161_token(&trailing_der));
+    let trailing_rcpt = IndependentTimeReceipt {
+        commitment_digest: commitment.commitment_digest,
+        receipt_unix_secs: 1_796_601_500,
+        trust_anchor_digest: hash(b"tsa-anchor"),
+        kind: TimeReceiptKind::Rfc3161Tsa {
+            authority_id: "tsa.test".into(),
+            token_digest: hash(&trailing_der),
+        },
+        proof_bytes: trailing_der,
+    };
+    assert_eq!(trailing_rcpt.validate_for(&commitment).unwrap_err().refusal_code(), 608);
+
+    // Non-strict validate_for_latest_ts exposes latest_defensible_unix_secs incl. accuracy.
+    let acc_der = build_custom(&[0x2a, 0x03], &[], b"20261231235958.5Z", &acc);
+    let acc_rcpt = IndependentTimeReceipt {
+        commitment_digest: commitment.commitment_digest,
+        receipt_unix_secs: 1_798_761_598,
+        trust_anchor_digest: hash(b"tsa-anchor"),
+        kind: TimeReceiptKind::Rfc3161Tsa {
+            authority_id: "tsa.test".into(),
+            token_digest: hash(&acc_der),
+        },
+        proof_bytes: acc_der,
+    };
+    assert_eq!(acc_rcpt.validate_for_latest_ts(&commitment).unwrap(), 1_798_761_604);
 
     // validate_for rejects backdated DER Rfc3161Tsa even without verify_strict!
     let backdated_der = IndependentTimeReceipt {

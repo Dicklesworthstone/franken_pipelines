@@ -8,13 +8,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_core::Digest;
-use fpline_core::hash::Hasher;
+use fpline_core::hash::{Hasher, hash};
 
 use crate::ledger::{
-    BlindedCommitment, BlindingNonce, ForecastRegistration, IndependentTimeReceipt,
+    BlindedCommitment, BlindingNonce, ForecastEstimand, ForecastRegistration,
+    IndependentTimeReceipt,
 };
-use crate::real_lane::{MULTIPLIER_SCALE, div_round_half_to_even};
-use crate::receipt_verify::{ReceiptSignatureVerifier, verify_receipt_strict};
+use crate::real_lane::MULTIPLIER_SCALE;
+use crate::receipt_verify::{
+    ReceiptSignatureVerifier, VerifiedReceiptAttestation, validate_der_oid, verify_receipt_strict,
+};
 
 /// UTC Unix seconds for `2027-02-26T00:00:00Z` (M0 end cutoff under P-14 00:00 UTC rule).
 pub const M0_END_CUTOFF_2027_02_26_UTC: i64 = 1_803_600_000;
@@ -90,9 +93,9 @@ impl FamilyReceiptPolicy {
         authority: PinnedReceiptAuthority,
     ) -> Result<Self, M0RegisterError> {
         let policy_id = policy_id.into();
-        if policy_id.trim().is_empty() || pinned_at_unix_secs <= 0 {
+        if policy_id.trim().is_empty() || policy_id != policy_id.trim() || pinned_at_unix_secs <= 0 {
             return Err(M0RegisterError::InvalidInput(
-                "receipt policy requires non-empty policy_id and positive pinned_at_unix_secs",
+                "receipt policy requires trimmed non-empty policy_id and positive pinned_at_unix_secs",
             ));
         }
         match &authority {
@@ -102,11 +105,12 @@ impl FamilyReceiptPolicy {
                 trust_anchor_digest,
             } => {
                 if authority_id.trim().is_empty()
-                    || policy_oid_der.is_empty()
+                    || authority_id != authority_id.trim()
+                    || validate_der_oid(policy_oid_der).is_err()
                     || trust_anchor_digest.as_bytes() == &[0u8; 32]
                 {
                     return Err(M0RegisterError::InvalidInput(
-                        "RFC 3161 pinned policy requires authority_id, policy_oid_der, and non-zero trust_anchor_digest",
+                        "RFC 3161 pinned policy requires trimmed authority_id, canonical DER policy_oid_der, and non-zero trust_anchor_digest",
                     ));
                 }
             }
@@ -116,11 +120,12 @@ impl FamilyReceiptPolicy {
                 checkpoint_root_digest,
             } => {
                 if log_id.trim().is_empty()
+                    || log_id != log_id.trim()
                     || trust_anchor_digest.as_bytes() == &[0u8; 32]
                     || checkpoint_root_digest.as_bytes() == &[0u8; 32]
                 {
                     return Err(M0RegisterError::InvalidInput(
-                        "transparency-log pinned policy requires log_id and non-zero anchor & checkpoint digests",
+                        "transparency-log pinned policy requires trimmed log_id and non-zero anchor & checkpoint digests",
                     ));
                 }
             }
@@ -173,6 +178,8 @@ pub enum M0RegisterError {
     HindcastAsSkill(&'static str),
     /// `FPLINE-REF-505`: exact `i128` arithmetic overflow.
     ArithmeticOverflow,
+    /// `FPLINE-REF-505`: exact half-way `.5` rounding tie retained explicitly (`fpline-tariff::ceiling`).
+    RoundingTie { lower: i128, upper: i128 },
     /// `FPLINE-REF-560`: canonical target key reused with changed commitment/policy payload.
     KeyConflict { target_key: String },
     /// `FPLINE-REF-608`: receipt unverifiable, policy mismatch, or latest defensible time `>= cutoff`.
@@ -186,16 +193,41 @@ impl M0RegisterError {
             Self::InvalidInput(_) => 201,
             Self::InformationLookahead(_) => 208,
             Self::HindcastAsSkill(_) => 255,
-            Self::ArithmeticOverflow => 505,
+            Self::ArithmeticOverflow | Self::RoundingTie { .. } => 505,
             Self::KeyConflict { .. } => 560,
             Self::ReceiptRejected(_) => 608,
         }
     }
 }
 
+const fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+fn round_pos_u128_no_tie(num: u128, den: u128) -> Result<i128, M0RegisterError> {
+    let q = i128::try_from(num / den).map_err(|_| M0RegisterError::ArithmeticOverflow)?;
+    let r = num % den;
+    let rem_hi = den - r;
+    if r == rem_hi {
+        let upper = q.checked_add(1).ok_or(M0RegisterError::ArithmeticOverflow)?;
+        return Err(M0RegisterError::RoundingTie { lower: q, upper });
+    }
+    if r > rem_hi {
+        q.checked_add(1).ok_or(M0RegisterError::ArithmeticOverflow)
+    } else {
+        Ok(q)
+    }
+}
+
 /// Exact `RM26-6` (195 FERC ¶61,062) oil-index multiplier in millionths (`6` decimals):
-/// `I_y = round_half_to_even(ppi_prev / ppi_prev2 * 1_000_000) + RM26_6_ADDER_MILLIONTHS`.
-/// `ppi_prev` and `ppi_prev2` must share the same positive integer scale (e.g. tenths `2781`, `2628`).
+/// `I_y = round(ppi_prev / ppi_prev2 * 1_000_000) + RM26_6_ADDER_MILLIONTHS`.
+/// Reduces by `gcd` and splits `(q, r)` to avoid avoidable overflow; exact `.5` ties emit
+/// [`M0RegisterError::RoundingTie`] (`505`) instead of silently picking a direction.
 pub fn compute_rm26_6_multiplier_millionths(
     ppi_prev_scaled: i128,
     ppi_prev2_scaled: i128,
@@ -203,13 +235,38 @@ pub fn compute_rm26_6_multiplier_millionths(
     if ppi_prev_scaled <= 0 || ppi_prev2_scaled <= 0 {
         return Err(M0RegisterError::InvalidInput("PPI-FG operands must be strictly positive"));
     }
-    let num = ppi_prev_scaled
-        .checked_mul(MULTIPLIER_SCALE)
+    let scale_u = MULTIPLIER_SCALE as u128;
+    let g = gcd_u128(ppi_prev_scaled as u128, ppi_prev2_scaled as u128);
+    let a = (ppi_prev_scaled as u128) / g;
+    let b = (ppi_prev2_scaled as u128) / g;
+    let base = i128::try_from(a / b)
+        .ok()
+        .and_then(|q| q.checked_mul(MULTIPLIER_SCALE))
         .ok_or(M0RegisterError::ArithmeticOverflow)?;
-    let ratio = div_round_half_to_even(num, ppi_prev2_scaled)
-        .ok_or(M0RegisterError::ArithmeticOverflow)?;
-    let adjusted = ratio
-        .checked_add(RM26_6_ADDER_MILLIONTHS)
+    let r = a % b;
+    let frac = if r == 0 {
+        0
+    } else {
+        let prod = r.checked_mul(scale_u).ok_or(M0RegisterError::ArithmeticOverflow)?;
+        match round_pos_u128_no_tie(prod, b) {
+            Ok(v) => v,
+            Err(M0RegisterError::RoundingTie { lower, upper }) => {
+                let lo = base
+                    .checked_add(lower)
+                    .and_then(|v| v.checked_add(RM26_6_ADDER_MILLIONTHS))
+                    .ok_or(M0RegisterError::ArithmeticOverflow)?;
+                let hi = base
+                    .checked_add(upper)
+                    .and_then(|v| v.checked_add(RM26_6_ADDER_MILLIONTHS))
+                    .ok_or(M0RegisterError::ArithmeticOverflow)?;
+                return Err(M0RegisterError::RoundingTie { lower: lo, upper: hi });
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let adjusted = base
+        .checked_add(frac)
+        .and_then(|v| v.checked_add(RM26_6_ADDER_MILLIONTHS))
         .ok_or(M0RegisterError::ArithmeticOverflow)?;
     if adjusted <= 0 {
         return Err(M0RegisterError::InvalidInput("resulting oil-index multiplier must be positive"));
@@ -219,6 +276,7 @@ pub fn compute_rm26_6_multiplier_millionths(
 
 /// Exact `18 CFR 342.3(d)(1),(d)(3)` oil tariff ceiling arithmetic rounded to the nearest
 /// hundredth of a cent (`$0.0001` = `1` unit; e.g. `139.06¢` is `13_906`).
+/// Matches `fpline-tariff::ceiling`: exact half-way `.5` products return `RoundingTie` (`505`).
 pub fn compute_ceiling_hundredths_cent(
     prev_ceiling_hundredths_cent: i128,
     multiplier_millionths: u64,
@@ -228,10 +286,10 @@ pub fn compute_ceiling_hundredths_cent(
             "previous ceiling and multiplier must be strictly positive",
         ));
     }
-    let scaled = prev_ceiling_hundredths_cent
-        .checked_mul(i128::from(multiplier_millionths))
+    let scaled = (prev_ceiling_hundredths_cent as u128)
+        .checked_mul(u128::from(multiplier_millionths))
         .ok_or(M0RegisterError::ArithmeticOverflow)?;
-    div_round_half_to_even(scaled, MULTIPLIER_SCALE).ok_or(M0RegisterError::ArithmeticOverflow)
+    round_pos_u128_no_tie(scaled, MULTIPLIER_SCALE as u128)
 }
 
 /// Three canonical undefined GTN XPress items held out of M0 T-1 and all prospective counts (`BDF-070`).
@@ -285,7 +343,8 @@ pub fn reject_hindcast_as_prospective_skill(
     target_key: &str,
     is_hindcast: bool,
 ) -> Result<(), M0RegisterError> {
-    if is_hindcast || target_key.contains("HC-XPRESS-2024") {
+    let upper = target_key.to_ascii_uppercase();
+    if is_hindcast || upper.contains("HC-XPRESS-2024") || upper.contains("HC_XPRESS_2024") {
         return Err(M0RegisterError::HindcastAsSkill(
             "FPLINE-REF-255: HC-XPRESS-2024 / hindcast items cannot be counted as prospective skill",
         ));
@@ -375,14 +434,11 @@ pub struct GateCore12InternalAudit {
 
 fn check_policy_match(
     policy: &FamilyReceiptPolicy,
-    authority_or_log: &str,
-    trust_anchor: Digest,
-    policy_oid_der: Option<&[u8]>,
-    latest_receipt_ts: i64,
+    att: &VerifiedReceiptAttestation,
 ) -> Result<(), M0RegisterError> {
-    if latest_receipt_ts < policy.pinned_at_unix_secs {
+    if att.earliest_defensible_unix_secs < policy.pinned_at_unix_secs {
         return Err(M0RegisterError::ReceiptRejected(
-            "receipt predates pinned family receipt policy (policy must be pinned before registration)",
+            "receipt earliest defensible time predates pinned family receipt policy",
         ));
     }
     match &policy.authority {
@@ -391,9 +447,10 @@ fn check_policy_match(
             policy_oid_der: expected_oid,
             trust_anchor_digest,
         } => {
-            if authority_id != authority_or_log
-                || *trust_anchor_digest != trust_anchor
-                || policy_oid_der != Some(expected_oid.as_slice())
+            if authority_id != &att.authority_or_log_id
+                || *trust_anchor_digest != att.trust_anchor_digest
+                || att.policy_oid_der.as_deref() != Some(expected_oid.as_slice())
+                || att.checkpoint_root.is_some()
             {
                 return Err(M0RegisterError::ReceiptRejected(
                     "RFC 3161 receipt authority, trust anchor, or policy OID does not match pinned family policy",
@@ -403,14 +460,15 @@ fn check_policy_match(
         PinnedReceiptAuthority::TransparencyLog {
             log_id,
             trust_anchor_digest,
-            ..
+            checkpoint_root_digest,
         } => {
-            if log_id != authority_or_log
-                || *trust_anchor_digest != trust_anchor
-                || policy_oid_der.is_some()
+            if log_id != &att.authority_or_log_id
+                || *trust_anchor_digest != att.trust_anchor_digest
+                || att.policy_oid_der.is_some()
+                || att.checkpoint_root != Some(*checkpoint_root_digest.as_bytes())
             {
                 return Err(M0RegisterError::ReceiptRejected(
-                    "transparency-log receipt log_id or trust anchor does not match pinned family policy",
+                    "transparency-log receipt log_id, trust anchor, or checkpoint root disagrees with pinned family policy",
                 ));
             }
         }
@@ -423,6 +481,7 @@ fn check_policy_match(
 pub struct M0RegistrationBatch {
     policies: BTreeMap<M0TargetFamily, FamilyReceiptPolicy>,
     registrations: BTreeMap<String, BatchRegistrationEntry>,
+    used_commitments: BTreeMap<Digest, String>,
     exclusions: BTreeMap<String, BatchExclusion>,
     holdouts: [GtnXpressHoldout; 3],
     holdout_keys: BTreeSet<String>,
@@ -438,10 +497,14 @@ impl M0RegistrationBatch {
     #[must_use]
     pub fn new() -> Self {
         let holdouts = canonical_gtn_xpress_holdouts();
-        let holdout_keys = holdouts.iter().map(|h| h.item_key.clone()).collect();
+        let holdout_keys = holdouts
+            .iter()
+            .map(|h| h.item_key.to_ascii_lowercase())
+            .collect();
         Self {
             policies: BTreeMap::new(),
             registrations: BTreeMap::new(),
+            used_commitments: BTreeMap::new(),
             exclusions: BTreeMap::new(),
             holdouts,
             holdout_keys,
@@ -449,56 +512,106 @@ impl M0RegistrationBatch {
     }
 
     pub fn pin_policy(&mut self, policy: FamilyReceiptPolicy) -> Result<(), M0RegisterError> {
+        let revalidated = FamilyReceiptPolicy::pin(
+            policy.policy_id.clone(),
+            policy.family,
+            policy.pinned_at_unix_secs,
+            policy.authority.clone(),
+        )?;
+        if revalidated.policy_digest != policy.policy_digest {
+            return Err(M0RegisterError::InvalidInput(
+                "FamilyReceiptPolicy.policy_digest does not match canonical recomputation",
+            ));
+        }
         if let Some(prev) = self.policies.get(&policy.family) {
-            if prev == &policy {
+            if prev == &revalidated {
                 return Ok(());
             }
             return Err(M0RegisterError::KeyConflict {
                 target_key: format!("policy:{}", policy.family.as_str()),
             });
         }
-        self.policies.insert(policy.family, policy);
+        self.policies.insert(revalidated.family, revalidated);
         Ok(())
     }
 
     /// Register one nonce-blinded M0 target against its pinned family receipt policy.
     /// Rejects `BDF-070` GTN XPress holdout keys, `HC-XPRESS-2024` hindcasts (`255`), missing
-    /// policy, unverified signatures (`608`), and late receipts (`>= min(cutoffs)`, recording an
-    /// explicit `608` exclusion without back-dating).
+    /// policy, unverified signatures (`608`), duplicate commitments across keys (`560`), and
+    /// late receipts (`>= min(cutoffs)`, recording an explicit `608` exclusion without back-dating).
     pub fn register_verified(
         &mut self,
         sub: &M0Submission<'_>,
         sig_verifier: &dyn ReceiptSignatureVerifier,
     ) -> Result<BatchRegistrationEntry, M0RegisterError> {
         if sub.target_key.trim().is_empty()
+            || sub.target_key != sub.target_key.trim()
             || sub.information_cutoff_unix_secs <= 0
             || sub.earliest_verifiable_disclosure_unix_secs <= 0
             || sub.extra_cutoff_unix_secs.is_some_and(|c| c <= 0)
             || sub.model_spec_digest.as_bytes() == &[0u8; 32]
         {
             return Err(M0RegisterError::InvalidInput(
-                "submission requires target_key, positive timestamps, and non-zero model_spec_digest",
+                "submission requires trimmed target_key, positive timestamps, and non-zero model_spec_digest",
             ));
         }
         reject_hindcast_as_prospective_skill(sub.target_key, sub.is_hindcast)?;
-        if self.holdout_keys.contains(sub.target_key) {
+        if self.holdout_keys.contains(&sub.target_key.to_ascii_lowercase()) {
             return Err(M0RegisterError::InvalidInput(
                 "BDF-070: GTN XPress undefined item is held out of T-1 registration (not_registered{spec_unreviewed})",
             ));
         }
-        if self.exclusions.contains_key(sub.target_key) {
-            return Err(M0RegisterError::KeyConflict {
-                target_key: sub.target_key.to_owned(),
-            });
-        }
-        let policy = self.policies.get(&sub.family).ok_or(M0RegisterError::InvalidInput(
-            "family receipt policy must be pinned before first registration (BD-095 AC #1)",
-        ))?;
         let mut effective_cutoff = M0_END_CUTOFF_2027_02_26_UTC
             .min(sub.earliest_verifiable_disclosure_unix_secs);
         if let Some(extra) = sub.extra_cutoff_unix_secs {
             effective_cutoff = effective_cutoff.min(extra);
         }
+        let raw_proof_digest = hash(&sub.receipt.proof_bytes);
+        if let Some(prev) = self.registrations.get(sub.target_key)
+            && (prev.family != sub.family
+                || prev.registration_id != sub.commitment.registration_id
+                || prev.commitment_digest != sub.commitment.commitment_digest
+                || prev.receipt_digest != raw_proof_digest
+                || prev.effective_cutoff_unix_secs != effective_cutoff
+                || prev.information_cutoff_unix_secs != sub.information_cutoff_unix_secs
+                || prev.model_spec_digest != sub.model_spec_digest)
+        {
+            return Err(M0RegisterError::KeyConflict {
+                target_key: sub.target_key.to_owned(),
+            });
+        }
+        if let Some(prev_ex) = self.exclusions.get(sub.target_key) {
+            if prev_ex.family == sub.family
+                && prev_ex.evidence_digest == raw_proof_digest
+                && prev_ex.reason.ends_with(&format!(" >= effective cutoff {effective_cutoff}"))
+            {
+                return Err(M0RegisterError::ReceiptRejected(
+                    "FPLINE-REF-608: receipt already recorded in missed-cutoff exclusion manifest",
+                ));
+            }
+            return Err(M0RegisterError::KeyConflict {
+                target_key: sub.target_key.to_owned(),
+            });
+        }
+        if let Some(owner_key) = self.used_commitments.get(&sub.commitment.commitment_digest)
+            && owner_key != sub.target_key
+        {
+            return Err(M0RegisterError::KeyConflict {
+                target_key: sub.target_key.to_owned(),
+            });
+        }
+        if matches!(
+            sub.family,
+            M0TargetFamily::July2027Multiplier | M0TargetFamily::SysLiq2July2027Ceiling
+        ) && sub.extra_cutoff_unix_secs.is_none()
+        {
+            return Err(M0RegisterError::InvalidInput(
+                "derived July 2027 multiplier/ceiling families require explicit extra_cutoff_unix_secs (BLS Jan 2027 PPI-FG release)",
+            ));
+        }
+        let policy = self.policies.get(&sub.family).ok_or(M0RegisterError::InvalidInput(
+            "family receipt policy must be pinned before first registration (BD-095 AC #1)",
+        ))?;
         if sub.information_cutoff_unix_secs >= effective_cutoff {
             return Err(M0RegisterError::InformationLookahead(
                 "information_cutoff_unix_secs must strictly precede effective cutoff (FPLINE-REF-208)",
@@ -506,13 +619,12 @@ impl M0RegistrationBatch {
         }
         let att = verify_receipt_strict(sub.receipt, sub.commitment, sig_verifier)
             .map_err(|_| M0RegisterError::ReceiptRejected("strict external receipt verification failed"))?;
-        check_policy_match(
-            policy,
-            &att.authority_or_log_id,
-            att.trust_anchor_digest,
-            att.policy_oid_der.as_deref(),
-            att.latest_defensible_unix_secs,
-        )?;
+        if sub.information_cutoff_unix_secs > att.verified_unix_secs {
+            return Err(M0RegisterError::InformationLookahead(
+                "information_cutoff_unix_secs must not post-date commitment receipt (FPLINE-REF-208)",
+            ));
+        }
+        check_policy_match(policy, &att)?;
         if att.latest_defensible_unix_secs >= effective_cutoff {
             if self.registrations.contains_key(sub.target_key) {
                 return Err(M0RegisterError::KeyConflict {
@@ -554,6 +666,8 @@ impl M0RegistrationBatch {
                 target_key: sub.target_key.to_owned(),
             });
         }
+        self.used_commitments
+            .insert(entry.commitment_digest, entry.target_key.clone());
         self.registrations.insert(sub.target_key.to_owned(), entry.clone());
         Ok(entry)
     }
@@ -592,7 +706,7 @@ impl M0RegistrationBatch {
     #[must_use]
     pub fn manifest_digest(&self) -> Digest {
         let mut h = Hasher::new();
-        h.update(b"fpline.bd095.manifest.v1\0");
+        h.update(b"fpline.bd095.manifest.v2\0");
         h.update(&(self.policies.len() as u64).to_le_bytes());
         for (fam, pol) in &self.policies {
             hash_str(&mut h, fam.as_str());
@@ -620,12 +734,24 @@ impl M0RegistrationBatch {
             hash_str(&mut h, &ex.reason);
             h.update(ex.evidence_digest.as_bytes());
         }
+        h.update(&(self.holdouts.len() as u64).to_le_bytes());
+        for ho in &self.holdouts {
+            hash_str(&mut h, &ho.item_key);
+            hash_str(&mut h, &ho.station_or_scope);
+            hash_str(&mut h, &ho.docket);
+            hash_opt_i64(&mut h, ho.certificated_hp.map(i64::from));
+            hash_opt_i64(&mut h, ho.form2_2025_p508_hp.map(i64::from));
+            hash_str(&mut h, ho.status);
+            hash_str(&mut h, &ho.reason);
+        }
         h.finalize()
     }
 
     /// Run `GATE-CORE-12/M0/internal` (class `pass`): requires a reviewer principal distinct from
-    /// every registrar principal, opens and recomputes every commitment with its blinding nonce,
-    /// re-verifies every external receipt under its pinned policy, and asserts `0` counted M0 rows.
+    /// every registrar and author principal, rejects unexpected/extra opening packets, opens and
+    /// validates every commitment with its blinding nonce, re-verifies every external receipt
+    /// under its pinned policy and checkpoint root, checks information-cutoff precedence, and
+    /// asserts `0` counted M0 rows.
     pub fn audit_gate_core_12_m0_internal(
         &self,
         reviewer_principal: &str,
@@ -638,8 +764,20 @@ impl M0RegistrationBatch {
         }
         let mut by_key: BTreeMap<&str, &InternalOpeningPacket<'_>> = BTreeMap::new();
         for pkt in openings {
-            if pkt.registrar_principal.trim().is_empty() {
-                return Err(M0RegisterError::InvalidInput("registrar_principal must not be empty"));
+            if pkt.target_key.trim().is_empty() || pkt.target_key != pkt.target_key.trim() {
+                return Err(M0RegisterError::InvalidInput("opening packet target_key must be non-empty and trimmed"));
+            }
+            if !self.registrations.contains_key(pkt.target_key) {
+                return Err(M0RegisterError::InvalidInput(
+                    "opening packet references unknown target_key outside manifest",
+                ));
+            }
+            if pkt.registrar_principal.trim().is_empty()
+                || pkt.registration.author_principal.trim().is_empty()
+            {
+                return Err(M0RegisterError::InvalidInput(
+                    "registrar_principal and author_principal must not be empty",
+                ));
             }
             if pkt.registrar_principal.trim() == reviewer
                 || pkt.registration.author_principal.trim() == reviewer
@@ -652,6 +790,7 @@ impl M0RegistrationBatch {
                 return Err(M0RegisterError::InvalidInput("duplicate opening packet target_key"));
             }
         }
+        let mut seen_targets: BTreeSet<(&str, &str)> = BTreeSet::new();
         let mut verified = 0usize;
         let mut nowcasts = 0usize;
         let mut counted = 0usize;
@@ -662,30 +801,43 @@ impl M0RegistrationBatch {
             let Some(policy) = self.policies.get(&entry.family) else {
                 continue;
             };
-            if pkt.commitment.commitment_digest != entry.commitment_digest {
+            let reg = pkt.registration;
+            if reg.question_id.trim().is_empty()
+                || reg.respondent_id.trim().is_empty()
+                || reg.disclosure_search_rule.trim().is_empty()
+                || reg.anchor_id != reg.anchor_id.trim()
+                || !reg.anchor_id.strip_prefix("anc_").is_some_and(|s| !s.trim().is_empty())
+                || reg.target_start_unix_secs <= 0
+                || reg.estimand != ForecastEstimand::Observable
+                || reg.law.validate().is_err()
+                || reject_hindcast_as_prospective_skill(&reg.question_id, false).is_err()
+                || !seen_targets.insert((reg.question_id.as_str(), reg.respondent_id.as_str()))
+            {
                 continue;
             }
-            if pkt.commitment.verify_reveal(pkt.registration, pkt.nonce).is_err() {
+            if pkt.commitment.commitment_digest != entry.commitment_digest
+                || pkt.commitment.registration_id != entry.registration_id
+            {
+                continue;
+            }
+            if pkt.commitment.verify_reveal(reg, pkt.nonce).is_err() {
                 continue;
             }
             let Ok(att) = verify_receipt_strict(pkt.receipt, pkt.commitment, sig_verifier) else {
                 continue;
             };
             if att.proof_digest != entry.receipt_digest
-                || check_policy_match(
-                    policy,
-                    &att.authority_or_log_id,
-                    att.trust_anchor_digest,
-                    att.policy_oid_der.as_deref(),
-                    att.latest_defensible_unix_secs,
-                )
-                .is_err()
+                || check_policy_match(policy, &att).is_err()
+                || entry.information_cutoff_unix_secs > att.verified_unix_secs
+                || entry.information_cutoff_unix_secs >= entry.effective_cutoff_unix_secs
                 || att.latest_defensible_unix_secs >= entry.effective_cutoff_unix_secs
             {
                 continue;
             }
             verified += 1;
-            if pkt.registration.is_nowcast_at_issue && entry.is_nowcast {
+            let effective_nowcast =
+                reg.is_nowcast_at_issue || att.latest_defensible_unix_secs >= reg.target_start_unix_secs;
+            if effective_nowcast && entry.is_nowcast {
                 nowcasts += 1;
             } else {
                 counted += 1;

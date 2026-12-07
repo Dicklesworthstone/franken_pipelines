@@ -193,7 +193,8 @@ impl ForecastRegistration {
         let disclosure_search_rule = disclosure_search_rule.into();
         if question_id.trim().is_empty()
             || respondent_id.trim().is_empty()
-            || !anchor_id.starts_with("anc_")
+            || anchor_id != anchor_id.trim()
+            || !anchor_id.strip_prefix("anc_").is_some_and(|s| !s.trim().is_empty())
             || author_principal.trim().is_empty()
             || disclosure_search_rule.trim().is_empty()
             || target_start_unix_secs <= 0
@@ -366,6 +367,15 @@ impl IndependentTimeReceipt {
         &self,
         commitment: &BlindedCommitment,
     ) -> Result<(), LedgerForecastError> {
+        self.validate_for_latest_ts(commitment).map(|_| ())
+    }
+
+    /// Like [`Self::validate_for`], returning the latest defensible receipt timestamp
+    /// (`ParsedTstInfo::latest_defensible_unix_secs` for DER RFC 3161 tokens, or `receipt_unix_secs`).
+    pub fn validate_for_latest_ts(
+        &self,
+        commitment: &BlindedCommitment,
+    ) -> Result<i64, LedgerForecastError> {
         if self.commitment_digest != commitment.commitment_digest {
             return Err(LedgerForecastError::ReceiptBindingMismatch);
         }
@@ -387,6 +397,7 @@ impl IndependentTimeReceipt {
         let proof_hash = hash(&self.proof_bytes);
         let is_merkle_frame = matches!(self.kind, TimeReceiptKind::TransparencyLog { .. })
             && self.proof_bytes.starts_with(b"FPLMKL01");
+        let mut latest_ts = self.receipt_unix_secs;
         if is_merkle_frame {
             let pf = crate::receipt_verify::decode_merkle_proof_frame(&self.proof_bytes)?;
             let mut leaf_payload = Vec::with_capacity(40);
@@ -419,6 +430,7 @@ impl IndependentTimeReceipt {
                     "caller receipt_unix_secs disagrees with RFC 3161 TSTInfo.genTime",
                 ));
             }
+            latest_ts = parsed.latest_defensible_unix_secs;
         } else {
             let raw_imprint = commitment.commitment_digest.as_bytes();
             let hex_imprint = commitment.commitment_digest.to_hex();
@@ -457,7 +469,7 @@ impl IndependentTimeReceipt {
                 }
             }
         }
-        Ok(())
+        Ok(latest_ts)
     }
 
     /// Strict offline ASN.1/DER RFC 3161 `TSTInfo` / RFC 6962 Merkle inclusion-proof verification
@@ -561,8 +573,18 @@ pub fn correct_resolution(
     if matches!(new_disposition, ResolutionDisposition::Counted)
         && !matches!(prior.disposition, ResolutionDisposition::Counted)
     {
-        return Err(LedgerForecastError::InvalidRegistration(
+        return Err(LedgerForecastError::InvalidReceipt(
             "correction cannot promote a non-Counted forecast into Counted (BD-038 AC2)",
+        ));
+    }
+    if matches!(new_disposition, ResolutionDisposition::Nowcast)
+        && !matches!(
+            prior.disposition,
+            ResolutionDisposition::Counted | ResolutionDisposition::Nowcast
+        )
+    {
+        return Err(LedgerForecastError::InvalidReceipt(
+            "correction cannot promote a Void, Withheld, or Uncounted resolution into Nowcast",
         ));
     }
     let new_disposition = match new_disposition {
@@ -595,6 +617,11 @@ pub fn correct_resolution(
         }
         other => other,
     };
+    if new_disposition == prior.disposition {
+        return Err(LedgerForecastError::InvalidRegistration(
+            "correction must change the prior resolution disposition",
+        ));
+    }
     let mut h = Hasher::new();
     h.update(b"fpline.forecast.correction.v1\0");
     push_lp_hasher(&mut h, &prior.registration_id);
@@ -696,79 +723,10 @@ impl fmt::Display for LedgerForecastError {
 
 impl std::error::Error for LedgerForecastError {}
 
-/// Resolve a committed forecast against its revealed registration, blinding nonce, pinned
-/// independent time receipt proof, target-bound disclosure evidence, and realized outcome.
-///
-/// - Refuses `FPLINE-REF-608` (exit 7) on commitment mismatch, unverifiable receipt proof,
-///   or late registration (`receipt_unix_secs >= earliest_public_disclosure_unix_secs`).
-/// - Refuses `OutcomeLawMismatch` (`617`) if `disclosure.(question_id, respondent_id)` disagrees
-///   with `registration.(question_id, respondent_id)`.
-/// - Derives `Nowcast` automatically whenever `receipt_unix_secs >= registration.target_start_unix_secs`
-///   or `registration.is_nowcast_at_issue` is true.
-/// Strict `GATE-CORE-12` resolution path: verifies `receipt` via [`IndependentTimeReceipt::verify_strict`]
-/// with a pinned [`crate::ReceiptSignatureVerifier`] and enforces `BD-444` latest-defensible
-/// receipt instant against both `earliest_public_disclosure_unix_secs` and `target_start_unix_secs`.
-#[allow(clippy::too_many_arguments)]
-pub fn resolve_forecast_strict(
+fn validate_disclosure_binding(
     registration: &ForecastRegistration,
-    commitment: &BlindedCommitment,
-    nonce: BlindingNonce,
-    receipt: &IndependentTimeReceipt,
     disclosure: &DisclosureEvidence,
-    outcome: Option<&ForecastOutcome>,
-    void_reason: Option<&str>,
-    sig_verifier: &dyn crate::ReceiptSignatureVerifier,
-) -> Result<(ForecastResolution, crate::VerifiedReceiptAttestation), LedgerForecastError> {
-    let att = receipt.verify_strict(commitment, sig_verifier)?;
-    if att.latest_defensible_unix_secs >= disclosure.earliest_public_disclosure_unix_secs {
-        return Err(LedgerForecastError::LateRegistration {
-            registration_id: commitment.registration_id.clone(),
-            receipt_unix_secs: att.latest_defensible_unix_secs,
-            earliest_disclosure_unix_secs: disclosure.earliest_public_disclosure_unix_secs,
-        });
-    }
-    let mut effective_reg = registration.clone();
-    let mut res = resolve_forecast(
-        registration,
-        commitment,
-        nonce,
-        receipt,
-        disclosure,
-        outcome,
-        void_reason,
-    )?;
-    if matches!(res.disposition, ResolutionDisposition::Counted)
-        && att.latest_defensible_unix_secs >= effective_reg.target_start_unix_secs
-    {
-        effective_reg.is_nowcast_at_issue = true;
-        let disposition = ResolutionDisposition::Nowcast;
-        res = ForecastResolution {
-            resolution_digest: compute_resolution_digest(
-                &res.registration_id,
-                res.commitment_digest,
-                receipt,
-                &disposition,
-                disclosure,
-                outcome,
-            ),
-            disposition,
-            ..res
-        };
-    }
-    Ok((res, att))
-}
-
-pub fn resolve_forecast(
-    registration: &ForecastRegistration,
-    commitment: &BlindedCommitment,
-    nonce: BlindingNonce,
-    receipt: &IndependentTimeReceipt,
-    disclosure: &DisclosureEvidence,
-    outcome: Option<&ForecastOutcome>,
-    void_reason: Option<&str>,
-) -> Result<ForecastResolution, LedgerForecastError> {
-    commitment.verify_reveal(registration, nonce)?;
-    receipt.validate_for(commitment)?;
+) -> Result<(), LedgerForecastError> {
     if disclosure.disclosure_locator.trim().is_empty()
         || disclosure.observation_source_digest.as_bytes() == &[0u8; 32]
     {
@@ -783,12 +741,85 @@ pub fn resolve_forecast(
             "disclosure (question_id, respondent_id) does not match registered target",
         ));
     }
+    Ok(())
+}
 
+/// Strict `GATE-CORE-12` resolution path: verifies reveal, disclosure target binding, and
+/// `receipt` via [`IndependentTimeReceipt::verify_strict`] with a pinned
+/// [`crate::ReceiptSignatureVerifier`], enforcing `BD-444` latest-defensible receipt instant
+/// against both `earliest_public_disclosure_unix_secs` and `target_start_unix_secs`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_forecast_strict(
+    registration: &ForecastRegistration,
+    commitment: &BlindedCommitment,
+    nonce: BlindingNonce,
+    receipt: &IndependentTimeReceipt,
+    disclosure: &DisclosureEvidence,
+    outcome: Option<&ForecastOutcome>,
+    void_reason: Option<&str>,
+    sig_verifier: &dyn crate::ReceiptSignatureVerifier,
+) -> Result<(ForecastResolution, crate::VerifiedReceiptAttestation), LedgerForecastError> {
+    commitment.verify_reveal(registration, nonce)?;
+    validate_disclosure_binding(registration, disclosure)?;
+    let att = receipt.verify_strict(commitment, sig_verifier)?;
+    let res = resolve_forecast_after_checks(
+        registration,
+        commitment,
+        receipt,
+        att.latest_defensible_unix_secs,
+        disclosure,
+        outcome,
+        void_reason,
+    )?;
+    Ok((res, att))
+}
+
+/// Resolve a committed forecast against its revealed registration, blinding nonce, pinned
+/// independent time receipt proof, target-bound disclosure evidence, and realized outcome.
+///
+/// - Refuses `FPLINE-REF-608` (exit 7) on commitment mismatch, unverifiable receipt proof,
+///   or late registration (`latest_defensible_unix_secs >= earliest_public_disclosure_unix_secs`).
+/// - Refuses `OutcomeLawMismatch` (`617`) if `disclosure.(question_id, respondent_id)` disagrees
+///   with `registration.(question_id, respondent_id)`.
+/// - Derives `Nowcast` automatically whenever `latest_defensible_unix_secs >= registration.target_start_unix_secs`
+///   or `registration.is_nowcast_at_issue` is true.
+pub fn resolve_forecast(
+    registration: &ForecastRegistration,
+    commitment: &BlindedCommitment,
+    nonce: BlindingNonce,
+    receipt: &IndependentTimeReceipt,
+    disclosure: &DisclosureEvidence,
+    outcome: Option<&ForecastOutcome>,
+    void_reason: Option<&str>,
+) -> Result<ForecastResolution, LedgerForecastError> {
+    commitment.verify_reveal(registration, nonce)?;
+    validate_disclosure_binding(registration, disclosure)?;
+    let latest_ts = receipt.validate_for_latest_ts(commitment)?;
+    resolve_forecast_after_checks(
+        registration,
+        commitment,
+        receipt,
+        latest_ts,
+        disclosure,
+        outcome,
+        void_reason,
+    )
+}
+
+fn resolve_forecast_after_checks(
+    registration: &ForecastRegistration,
+    commitment: &BlindedCommitment,
+    receipt: &IndependentTimeReceipt,
+    latest_defensible_unix_secs: i64,
+    disclosure: &DisclosureEvidence,
+    outcome: Option<&ForecastOutcome>,
+    void_reason: Option<&str>,
+) -> Result<ForecastResolution, LedgerForecastError> {
     // Core BD-038 anti-leakage gate (FPLINE-REF-608): commitment receipt MUST strictly predate disclosure!
-    if receipt.receipt_unix_secs >= disclosure.earliest_public_disclosure_unix_secs {
+    if latest_defensible_unix_secs >= disclosure.earliest_public_disclosure_unix_secs {
         return Err(LedgerForecastError::LateRegistration {
             registration_id: commitment.registration_id.clone(),
-            receipt_unix_secs: receipt.receipt_unix_secs,
+            receipt_unix_secs: latest_defensible_unix_secs,
             earliest_disclosure_unix_secs: disclosure.earliest_public_disclosure_unix_secs,
         });
     }
@@ -835,9 +866,9 @@ pub fn resolve_forecast(
 
     let (primary_score, secondary_log_score, coverage_diagnostic) =
         score_registered_law(&registration.law, outcome)?;
-    // Derive Nowcast automatically whenever the receipt is on/after the target period start!
-    let is_nowcast =
-        registration.is_nowcast_at_issue || receipt.receipt_unix_secs >= registration.target_start_unix_secs;
+    // Derive Nowcast automatically whenever the latest defensible receipt instant is on/after target start!
+    let is_nowcast = registration.is_nowcast_at_issue
+        || latest_defensible_unix_secs >= registration.target_start_unix_secs;
     let disposition = if is_nowcast {
         ResolutionDisposition::Nowcast
     } else {

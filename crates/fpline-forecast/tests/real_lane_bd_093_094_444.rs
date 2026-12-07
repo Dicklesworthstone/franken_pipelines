@@ -181,8 +181,16 @@ fn bd093_rlq_v01_refuses_unconditioned_with_ytd_and_reports_cohort_shortfalls_un
     assert_eq!(den.excluded_count, 1);
     assert!(!den.meets_bd093_minimums);
 
-    // Public summaries sorted by opaque card_id (never internal card_key) and omit unblinded card digest.
-    let pubs = reg.public_summaries();
+    // Cross-year partial lines for C000888 MUST NOT count as a complete filer!
+    reg.admit(sample_card("oil:C000888:cos:2025", "C000888", CardKind::OilPage700Cos, EstimandHorizon::AnnualUnconditioned { year: 2025 }, false)).unwrap();
+    reg.admit(sample_card("oil:C000888:bm:2026", "C000888", CardKind::OilPage700BarrelMiles, EstimandHorizon::AnnualUnconditioned { year: 2026 }, false)).unwrap();
+    reg.admit(sample_card("oil:C000888:rev:2027", "C000888", CardKind::OilPage700Revenue, EstimandHorizon::AnnualUnconditioned { year: 2027 }, false)).unwrap();
+    assert_eq!(reg.denominators().oil_distinct_filers, 1);
+
+    // Public summaries use 256-bit blinded card_id (zero unblinded digest prefix!) and reject constant keys.
+    assert_eq!(reg.public_summaries(&[0u8; 32]).unwrap_err().refusal_code(), 201);
+    let blind_key = *hash(b"rlq-public-blinding-key-v1").as_bytes();
+    let pubs = reg.public_summaries(&blind_key).expect("blinded public summaries");
     let pub_ids: Vec<&str> = pubs.iter().map(|p| p.card_id.as_str()).collect();
     let mut sorted_ids = pub_ids.clone();
     sorted_ids.sort_unstable();
@@ -190,7 +198,8 @@ fn bd093_rlq_v01_refuses_unconditioned_with_ytd_and_reports_cohort_shortfalls_un
     let pub_rendered = format!("{pubs:?}");
     assert!(!pub_rendered.contains("Synthetic Carrier"));
     assert!(!pub_rendered.contains("C000777"));
-    assert!(!pub_rendered.contains(&ok.digest.to_hex()));
+    assert!(!pub_rendered.contains(&ok.digest.to_hex()[..16]));
+    assert!(!pub_rendered.contains(&ok.card_id));
 }
 
 #[test]
@@ -283,12 +292,26 @@ fn bd094_baseline_arms_exact_rounding_lookahead_insufficient_history_and_digest_
         ArmOutcome::InsufficientHistory { observed_periods: 1, required_periods: 2 }
     ));
 
-    // Missing multiplier produces InsufficientHistory on PersistenceTimesIndex alone.
+    // Missing multiplier produces typed MissingIndex (not misleading InsufficientHistory{0,1}).
     let mut r_no_idx = recipe.clone();
     r_no_idx.index_multiplier_millionths = None;
     let b_no_idx = evaluate_baseline_arms(&card, &r_no_idx, &h1).expect("no index");
-    assert!(matches!(b_no_idx.arms[&BaselineArmKind::PersistenceTimesIndex], ArmOutcome::InsufficientHistory { .. }));
+    assert!(matches!(b_no_idx.arms[&BaselineArmKind::PersistenceTimesIndex], ArmOutcome::MissingIndex { observed_periods: 3 }));
     assert!(matches!(b_no_idx.arms[&BaselineArmKind::NPersist], ArmOutcome::Forecast { .. }));
+
+    // CY2027 prospective card with latest filed annual FY2025 (target_year - 2) resolves N-PERSIST!
+    let card_2027 = validate_and_freeze_card(sample_oil_card(
+        "oil:C000101:cos:2027",
+        "C000101",
+        EstimandHorizon::AnnualUnconditioned { year: 2027 },
+        false,
+    ))
+    .unwrap();
+    let b_2027 = evaluate_baseline_arms(&card_2027, &recipe, &h1).expect("cy2027 n-persist");
+    assert!(matches!(
+        b_2027.arms[&BaselineArmKind::NPersist],
+        ArmOutcome::Forecast { value_minor: 1_200_000, .. }
+    ));
 
     // BD-094 YTD conditioning: Y=900, prior Q4 R=280, I=1.05 -> N-PERSIST=1180, P*I=1194 (never index Y!).
     let ytd_card = validate_and_freeze_card(sample_card(
@@ -315,9 +338,11 @@ fn bd094_baseline_arms_exact_rounding_lookahead_insufficient_history_and_digest_
     .expect("ytd bundle");
     assert!(matches!(b_ytd.arms[&BaselineArmKind::NPersist], ArmOutcome::Forecast { value_minor: 1_180, .. }));
     assert!(matches!(b_ytd.arms[&BaselineArmKind::PersistenceTimesIndex], ArmOutcome::Forecast { value_minor: 1_194, .. }));
-    if let ArmOutcome::Forecast { value_minor, ref empirical_values_minor, .. } = b_ytd.arms[&BaselineArmKind::NClim] {
+    if let ArmOutcome::Forecast { value_minor, ref empirical_values_minor, ref source_fact_ids, ref source_digests, .. } = b_ytd.arms[&BaselineArmKind::NClim] {
         assert_eq!(value_minor, 1_170);
         assert_eq!(empirical_values_minor, &vec![1_160, 1_180]);
+        assert!(source_fact_ids.iter().any(|id| id == "ff_6q_q3"));
+        assert!(source_digests.contains(&hash(b"6q-q3")));
     } else {
         panic!("expected NClim forecast");
     }
@@ -408,11 +433,25 @@ fn bd444_dual_clock_dispositions_and_am43_scoring_guard() {
     wrong_start.target_start_unix_secs = 1_900_000_000;
     assert_eq!(classify_pre_period_forecast(&wrong_start).unwrap_err().refusal_code(), 201);
 
-    // Contaminated information_cutoff >= earliest_public_disclosure refuses 208; in-period downgrades to NowcastUnscored.
+    // Contaminated information_cutoff >= disclosure OR > receipt refuses 208; valid in-period nowcast has receipt >= info_cut!
     let mut bad_cut = base.clone();
     bad_cut.information_cutoff_unix_secs = Some(first_disclosure);
     assert_eq!(classify_pre_period_forecast(&bad_cut).unwrap().refusal_code, Some(208));
+    // Synthetic receipt must NOT swallow 208 refusal code!
+    let mut synth_bad = bad_cut.clone();
+    synth_bad.is_synthetic_receipt = true;
+    let sb = classify_pre_period_forecast(&synth_bad).unwrap();
+    assert_eq!(sb.disposition, PrePeriodDisposition::ExcludedSynthetic);
+    assert_eq!(sb.refusal_code, Some(208));
+    // info_cut > receipt_unix_secs -> 208 lookahead!
+    bad_cut.information_cutoff_unix_secs = Some(CALENDAR_2027_START_UNIX - 1_800);
+    assert_eq!(classify_pre_period_forecast(&bad_cut).unwrap().refusal_code, Some(208));
+    // Missing info_cut on prospective Calendar2027 cannot become CountedCandidate!
+    bad_cut.information_cutoff_unix_secs = None;
+    assert_eq!(classify_pre_period_forecast(&bad_cut).unwrap().refusal_code, Some(208));
+    // Valid in-period info_cut <= receipt < disclosure -> NowcastUnscored.
     bad_cut.information_cutoff_unix_secs = Some(CALENDAR_2027_START_UNIX);
+    bad_cut.receipt_unix_secs = Some(CALENDAR_2027_START_UNIX + 60);
     assert_eq!(
         classify_pre_period_forecast(&bad_cut).unwrap().disposition,
         PrePeriodDisposition::NowcastUnscored

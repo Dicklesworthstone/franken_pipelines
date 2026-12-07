@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_core::Digest;
-use fpline_core::hash::Hasher;
+use fpline_core::hash::{Hasher, keyed_hash};
 
 /// Minimum distinct oil filers (`BD-093` AC #1).
 pub const BD093_MIN_OIL_FILERS: usize = 50;
@@ -163,25 +163,35 @@ pub struct PublicCardSummary {
 }
 
 impl RealLaneQuestion {
-    #[must_use]
-    pub fn public_render(&self) -> PublicCardSummary {
+    /// Render an unnamed public summary using a 256-bit caller-supplied blinding key so the
+    /// emitted `rlq_` `card_id` exposes zero unblinded digest bits (`OPEN-NAMING-PUBLIC`).
+    pub fn public_render(&self, blinding_key: &[u8; 32]) -> Result<PublicCardSummary, RealLaneError> {
+        if blinding_key.iter().all(|&b| b == blinding_key[0]) {
+            return Err(RealLaneError::InvalidInput(
+                "public_render blinding_key must have non-constant 256-bit entropy",
+            ));
+        }
+        let blinded_id = format!(
+            "rlq_{}",
+            &keyed_hash(blinding_key, self.digest.as_bytes()).to_hex()[..16]
+        );
         let mut h = Hasher::new();
-        h.update(b"fpline.rlq.public.v1\0");
-        hash_str(&mut h, &self.card_id);
+        h.update(b"fpline.rlq.public.v2\0");
+        hash_str(&mut h, &blinded_id);
         hash_str(&mut h, self.kind.as_str());
         h.update(&[u8::from(self.is_t1_nowcast)]);
         hash_str(&mut h, &self.unit);
         hash_str(&mut h, &self.anchor_id);
         h.update(&self.cutoff_unix_secs.to_le_bytes());
-        PublicCardSummary {
-            card_id: self.card_id.clone(),
+        Ok(PublicCardSummary {
+            card_id: blinded_id,
             kind: self.kind,
             is_t1_nowcast: self.is_t1_nowcast,
             unit: self.unit.clone(),
             anchor_id: self.anchor_id.clone(),
             cutoff_unix_secs: self.cutoff_unix_secs,
             public_digest: h.finalize(),
-        }
+        })
     }
 }
 
@@ -286,8 +296,8 @@ pub fn validate_and_freeze_card(mut card: RealLaneQuestion) -> Result<RealLaneQu
         || card.internal_cid.trim().is_empty()
         || card.internal_cid != card.internal_cid.trim()
         || card.unit.trim().is_empty()
-        || !card.anchor_id.starts_with("anc_")
-        || card.anchor_id.len() <= 4
+        || card.anchor_id != card.anchor_id.trim()
+        || !card.anchor_id.strip_prefix("anc_").is_some_and(|s| !s.trim().is_empty())
         || card.resolution_policy.trim().is_empty()
         || card.cutoff_unix_secs <= 0
     {
@@ -419,25 +429,36 @@ impl CohortRegistry {
 
     #[must_use]
     pub fn denominators(&self) -> CohortDenominators {
-        let mut oil_kinds: BTreeMap<&str, BTreeSet<CardKind>> = BTreeMap::new();
-        let mut gas_kinds: BTreeMap<&str, BTreeSet<CardKind>> = BTreeMap::new();
+        let mut oil_kinds: BTreeMap<(&str, u16), BTreeSet<CardKind>> = BTreeMap::new();
+        let mut gas_kinds: BTreeMap<(&str, u16), BTreeSet<CardKind>> = BTreeMap::new();
         let mut oil_cards = 0usize;
         let mut gas_cards = 0usize;
         for c in self.cards.values() {
+            let key = (c.internal_cid.as_str(), c.horizon.target_year());
             match c.kind.sector() {
                 RealLaneSector::Oil => {
-                    oil_kinds.entry(c.internal_cid.as_str()).or_default().insert(c.kind);
+                    oil_kinds.entry(key).or_default().insert(c.kind);
                     oil_cards += 1;
                 }
                 RealLaneSector::Gas => {
-                    gas_kinds.entry(c.internal_cid.as_str()).or_default().insert(c.kind);
+                    gas_kinds.entry(key).or_default().insert(c.kind);
                     gas_cards += 1;
                 }
             }
         }
-        // BD-093 AC #1: count a filer toward the denominator only when all required sector lines are present.
-        let oil_distinct_filers = oil_kinds.values().filter(|ks| ks.len() == 3).count();
-        let gas_distinct_filers = gas_kinds.values().filter(|ks| ks.len() == 2).count();
+        // BD-093 AC #1: count distinct filers with all required sector lines in the SAME target year.
+        let oil_distinct_filers = oil_kinds
+            .iter()
+            .filter(|(_, ks)| ks.len() == 3)
+            .map(|((cid, _), _)| *cid)
+            .collect::<BTreeSet<_>>()
+            .len();
+        let gas_distinct_filers = gas_kinds
+            .iter()
+            .filter(|(_, ks)| ks.len() == 2)
+            .map(|((cid, _), _)| *cid)
+            .collect::<BTreeSet<_>>()
+            .len();
         CohortDenominators {
             oil_distinct_filers,
             gas_distinct_filers,
@@ -451,13 +472,18 @@ impl CohortRegistry {
         }
     }
 
-    /// Return unnamed public summaries sorted by opaque `card_id` (never internal `card_key` order).
-    #[must_use]
-    pub fn public_summaries(&self) -> Vec<PublicCardSummary> {
-        let mut rows: Vec<PublicCardSummary> =
-            self.cards.values().map(RealLaneQuestion::public_render).collect();
+    /// Return unnamed nonce-blinded public summaries sorted by blinded `card_id`
+    /// (never internal `card_key` order or unblinded digest prefixes).
+    pub fn public_summaries(
+        &self,
+        blinding_key: &[u8; 32],
+    ) -> Result<Vec<PublicCardSummary>, RealLaneError> {
+        let mut rows = Vec::with_capacity(self.cards.len());
+        for c in self.cards.values() {
+            rows.push(c.public_render(blinding_key)?);
+        }
         rows.sort_by(|a, b| a.card_id.cmp(&b.card_id));
-        rows
+        Ok(rows)
     }
 }
 
@@ -542,6 +568,10 @@ pub enum ArmOutcome {
         observed_periods: usize,
         required_periods: usize,
     },
+    /// Comparable history exists, but `ComparatorRecipe.index_multiplier_millionths` was absent.
+    MissingIndex {
+        observed_periods: usize,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -586,9 +616,11 @@ pub fn evaluate_baseline_arms(
         ));
     }
     let target_year = card.horizon.target_year();
-    let ytd_offset = match card.horizon {
-        EstimandHorizon::YtdConditioned { ytd_value_minor, .. } => ytd_value_minor,
-        EstimandHorizon::AnnualUnconditioned { .. } | EstimandHorizon::Q4Exact { .. } => 0,
+    let (ytd_offset, ytd_lineage) = match &card.horizon {
+        EstimandHorizon::YtdConditioned { ytd_value_minor, ytd_fact_id, ytd_digest, .. } => {
+            (*ytd_value_minor, Some((ytd_fact_id.as_str(), *ytd_digest)))
+        }
+        EstimandHorizon::AnnualUnconditioned { .. } | EstimandHorizon::Q4Exact { .. } => (0, None),
     };
     let mut ordered: BTreeMap<u16, &HistoricalObservation> = BTreeMap::new();
     for obs in history {
@@ -612,20 +644,33 @@ pub fn evaluate_baseline_arms(
             return Err(RealLaneError::InvalidInput("duplicate historical year observation"));
         }
     }
+    let w_u16 = u16::try_from(recipe.climatology_window_years).unwrap_or(u16::MAX);
+    let win_lo = target_year.saturating_sub(w_u16);
+    let window: Vec<&HistoricalObservation> = ordered
+        .range(win_lo..target_year)
+        .map(|(_, obs)| *obs)
+        .collect();
     let mut arms = BTreeMap::new();
-    let prior_year = target_year.checked_sub(1);
-    if let Some(last) = prior_year.and_then(|py| ordered.get(&py).copied()) {
+    // BD-094: latest comparable observation available as-of the issue anchor within the calendar window
+    // (supports CY2027 prospective cards whose latest filed annual is FY2025, plus 1-year gaps).
+    if let Some(last) = window.last().copied() {
         let persist_val = ytd_offset
             .checked_add(last.value_minor)
             .ok_or(RealLaneError::ArithmeticOverflow)?;
+        let mut p_fids = vec![last.fact_id.clone()];
+        let mut p_digs = vec![last.fact_digest];
+        if let Some((yfid, ydig)) = ytd_lineage {
+            p_fids.push(yfid.to_owned());
+            p_digs.push(ydig);
+        }
         arms.insert(
             BaselineArmKind::NPersist,
             ArmOutcome::Forecast {
                 value_minor: persist_val,
                 empirical_values_minor: vec![persist_val],
                 source_years: vec![last.year],
-                source_fact_ids: vec![last.fact_id.clone()],
-                source_digests: vec![last.fact_digest],
+                source_fact_ids: p_fids.clone(),
+                source_digests: p_digs.clone(),
             },
         );
         if let Some(mult) = recipe.index_multiplier_millionths {
@@ -644,14 +689,14 @@ pub fn evaluate_baseline_arms(
                     value_minor: indexed,
                     empirical_values_minor: vec![indexed],
                     source_years: vec![last.year],
-                    source_fact_ids: vec![last.fact_id.clone()],
-                    source_digests: vec![last.fact_digest],
+                    source_fact_ids: p_fids,
+                    source_digests: p_digs,
                 },
             );
         } else {
             arms.insert(
                 BaselineArmKind::PersistenceTimesIndex,
-                ArmOutcome::InsufficientHistory { observed_periods: 0, required_periods: 1 },
+                ArmOutcome::MissingIndex { observed_periods: window.len() },
             );
         }
     } else {
@@ -660,12 +705,6 @@ pub fn evaluate_baseline_arms(
         arms.insert(BaselineArmKind::PersistenceTimesIndex, insuff);
     }
 
-    let w_u16 = u16::try_from(recipe.climatology_window_years).unwrap_or(u16::MAX);
-    let win_lo = target_year.saturating_sub(w_u16);
-    let window: Vec<&HistoricalObservation> = ordered
-        .range(win_lo..target_year)
-        .map(|(_, obs)| *obs)
-        .collect();
     if window.len() < recipe.min_clim_history_years {
         arms.insert(
             BaselineArmKind::NClim,
@@ -678,8 +717,8 @@ pub fn evaluate_baseline_arms(
         let mut sum: i128 = 0;
         let mut emp = Vec::with_capacity(window.len());
         let mut years = Vec::with_capacity(window.len());
-        let mut fact_ids = Vec::with_capacity(window.len());
-        let mut digests = Vec::with_capacity(window.len());
+        let mut fact_ids = Vec::with_capacity(window.len() + usize::from(ytd_lineage.is_some()));
+        let mut digests = Vec::with_capacity(window.len() + usize::from(ytd_lineage.is_some()));
         for obs in &window {
             let v = ytd_offset
                 .checked_add(obs.value_minor)
@@ -689,6 +728,10 @@ pub fn evaluate_baseline_arms(
             years.push(obs.year);
             fact_ids.push(obs.fact_id.clone());
             digests.push(obs.fact_digest);
+        }
+        if let Some((yfid, ydig)) = ytd_lineage {
+            fact_ids.push(yfid.to_owned());
+            digests.push(ydig);
         }
         let mean = div_round_half_to_even(sum, window.len() as i128)
             .ok_or(RealLaneError::ArithmeticOverflow)?;
@@ -745,6 +788,10 @@ pub fn evaluate_baseline_arms(
                 h.update(&[0]);
                 h.update(&(*observed_periods as u64).to_le_bytes());
                 h.update(&(*required_periods as u64).to_le_bytes());
+            }
+            ArmOutcome::MissingIndex { observed_periods } => {
+                h.update(&[2]);
+                h.update(&(*observed_periods as u64).to_le_bytes());
             }
         }
     }
@@ -853,12 +900,16 @@ pub fn classify_pre_period_forecast(
     let cutoff_after_disclosure = entry
         .information_cutoff_unix_secs
         .is_some_and(|c| c >= entry.earliest_public_disclosure_unix_secs);
+    let cutoff_after_receipt = match (entry.information_cutoff_unix_secs, entry.receipt_unix_secs) {
+        (Some(c), Some(r)) => c > r,
+        _ => false,
+    };
     let cutoff_in_period = entry
         .information_cutoff_unix_secs
         .is_some_and(|c| c >= entry.target_start_unix_secs);
-    let (disposition, refusal_code) = if entry.is_synthetic_receipt {
-        (PrePeriodDisposition::ExcludedSynthetic, None)
-    } else if cutoff_after_disclosure {
+    let is_prospective_family =
+        matches!(entry.family, ForecastFamily::EarlyQ1 | ForecastFamily::Calendar2027);
+    let (base_disp, refusal_code) = if cutoff_after_disclosure || cutoff_after_receipt {
         (PrePeriodDisposition::MissedDeadline, Some(208))
     } else if let Some(rcpt_ts) = entry.receipt_unix_secs {
         if rcpt_ts >= entry.earliest_public_disclosure_unix_secs {
@@ -868,11 +919,18 @@ pub fn classify_pre_period_forecast(
             || cutoff_in_period
         {
             (PrePeriodDisposition::NowcastUnscored, None)
+        } else if is_prospective_family && entry.information_cutoff_unix_secs.is_none() {
+            (PrePeriodDisposition::MissedDeadline, Some(208))
         } else {
             (PrePeriodDisposition::CountedCandidate, None)
         }
     } else {
         (PrePeriodDisposition::MissedDeadline, Some(608))
+    };
+    let disposition = if entry.is_synthetic_receipt {
+        PrePeriodDisposition::ExcludedSynthetic
+    } else {
+        base_disp
     };
 
     let mut h = Hasher::new();

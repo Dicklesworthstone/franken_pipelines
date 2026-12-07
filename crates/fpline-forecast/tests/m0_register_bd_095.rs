@@ -7,15 +7,15 @@
 use fpline_core::hash::{hash, keyed_hash};
 use fpline_core::{CanonicalF64, DeploymentId, Digest, Opid, WorldId};
 use fpline_forecast::m0_register::{
-    FamilyReceiptPolicy, InternalOpeningPacket, M0_END_CUTOFF_2027_02_26_UTC, M0RegistrationBatch,
-    M0Submission, M0TargetFamily, PinnedReceiptAuthority, compute_ceiling_hundredths_cent,
-    compute_rm26_6_multiplier_millionths,
+    FamilyReceiptPolicy, InternalOpeningPacket, M0_END_CUTOFF_2027_02_26_UTC, M0RegisterError,
+    M0RegistrationBatch, M0Submission, M0TargetFamily, PinnedReceiptAuthority,
+    compute_ceiling_hundredths_cent, compute_rm26_6_multiplier_millionths,
 };
 use fpline_forecast::{
     BlindedCommitment, BlindingNonce, ForecastEstimand, ForecastRegistration,
     IndependentTimeReceipt, ParsedMerkleProof, QuantitySpace, ReceiptSignatureVerifier,
     RegisteredLaw, TimeReceiptKind, encode_merkle_proof_frame, encode_sth_signed_bytes,
-    merkle_leaf_hash_blake3, parse_der_generalized_time,
+    merkle_leaf_hash_blake3, merkle_node_hash_blake3, parse_der_generalized_time,
 };
 
 struct TestVerifier {
@@ -72,24 +72,31 @@ fn make_nowcast_reg(qid: &str, cid: &str, is_nowcast: bool) -> (ForecastRegistra
     (reg, nonce, cmt)
 }
 
-fn make_signed_tlog_receipt(
+fn leaf_hash_for(cmt: &BlindedCommitment, ts: i64) -> [u8; 32] {
+    let mut leaf = Vec::with_capacity(40);
+    leaf.extend_from_slice(cmt.commitment_digest.as_bytes());
+    leaf.extend_from_slice(&ts.to_le_bytes());
+    merkle_leaf_hash_blake3(&leaf)
+}
+
+fn make_signed_tlog_receipt_in_tree(
     cmt: &BlindedCommitment,
     ts: i64,
+    leaf_index: u64,
+    tree_size: u64,
+    root: [u8; 32],
+    audit_path: Vec<[u8; 32]>,
     log_id: &str,
     anchor: Digest,
     key: &[u8; 32],
 ) -> IndependentTimeReceipt {
-    let mut leaf = Vec::with_capacity(40);
-    leaf.extend_from_slice(cmt.commitment_digest.as_bytes());
-    leaf.extend_from_slice(&ts.to_le_bytes());
-    let root = merkle_leaf_hash_blake3(&leaf);
-    let sth = encode_sth_signed_bytes(log_id, 1, ts, &root);
+    let sth = encode_sth_signed_bytes(log_id, tree_size, ts, &root);
     let sig = keyed_hash(key, &sth);
     let frame = encode_merkle_proof_frame(&ParsedMerkleProof {
-        leaf_index: 0,
-        tree_size: 1,
+        leaf_index,
+        tree_size,
         expected_root: root,
-        audit_path: vec![],
+        audit_path,
         signature: sig.as_bytes().to_vec(),
     });
     IndependentTimeReceipt {
@@ -98,11 +105,22 @@ fn make_signed_tlog_receipt(
         trust_anchor_digest: anchor,
         kind: TimeReceiptKind::TransparencyLog {
             log_id: log_id.into(),
-            checkpoint_index: 0,
+            checkpoint_index: leaf_index,
             inclusion_proof_digest: hash(&frame),
         },
         proof_bytes: frame,
     }
+}
+
+fn make_signed_tlog_receipt(
+    cmt: &BlindedCommitment,
+    ts: i64,
+    log_id: &str,
+    anchor: Digest,
+    key: &[u8; 32],
+) -> IndependentTimeReceipt {
+    let root = leaf_hash_for(cmt, ts);
+    make_signed_tlog_receipt_in_tree(cmt, ts, 0, 1, root, vec![], log_id, anchor, key)
 }
 
 #[test]
@@ -118,9 +136,15 @@ fn bd095_rm26_6_multiplier_and_ceiling_rounding_exact_to_hundredth_cent() {
     // RM26-6 hypothesis check: 278.1 / 262.8 - 0.0055 = 1.058219 - 0.0055 = 1.052719!
     let m2027 = compute_rm26_6_multiplier_millionths(2_781, 2_628).unwrap();
     assert_eq!(m2027, 1_052_719);
-    // Non-positive operands rejected (201); overflow emits 505 Indeterminate.
+    // Non-positive operands rejected (201); overflow emits 505; exact .5 tie emits RoundingTie (505)!
     assert_eq!(compute_rm26_6_multiplier_millionths(0, 2_628).unwrap_err().refusal_code(), 201);
-    assert_eq!(compute_ceiling_hundredths_cent(i128::MAX, 2).unwrap_err().refusal_code(), 505);
+    assert_eq!(compute_ceiling_hundredths_cent(i128::MAX, u64::MAX).unwrap_err().refusal_code(), 505);
+    assert_eq!(
+        compute_ceiling_hundredths_cent(50_000, 1_014_290),
+        Err(M0RegisterError::RoundingTie { lower: 50_714, upper: 50_715 })
+    );
+    // Exact ratio 1.0 at i128::MAX avoids premature overflow via gcd reduction.
+    assert_eq!(compute_rm26_6_multiplier_millionths(i128::MAX, i128::MAX).unwrap(), 994_500);
 }
 
 #[test]
@@ -133,8 +157,14 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     assert!(batch.holdouts().iter().all(|h| h.status == "not_registered{spec_unreviewed}"));
 
     let (reg, nonce, cmt) = make_nowcast_reg("Q-T1-P700-01", "C001060", true);
+    let (_, _, cmt_late) = make_nowcast_reg("Q-T1-P700-LATE", "C000702", true);
     let rcpt_ts = M0_END_CUTOFF_2027_02_26_UTC - 86_400; // 2027-02-25Z
-    let rcpt = make_signed_tlog_receipt(&cmt, rcpt_ts, "tlog.m0.v1", anchor, &key);
+    let late_ts = M0_END_CUTOFF_2027_02_26_UTC - 10;
+    // Build a real 2-leaf RFC 6962 Merkle tree and pin its exact checkpoint root!
+    let l0 = leaf_hash_for(&cmt, rcpt_ts);
+    let l1 = leaf_hash_for(&cmt_late, late_ts);
+    let pinned_root = merkle_node_hash_blake3(&l0, &l1);
+    let rcpt = make_signed_tlog_receipt_in_tree(&cmt, rcpt_ts, 0, 2, pinned_root, vec![l1], "tlog.m0.v1", anchor, &key);
     let sub = M0Submission {
         target_key: "fpline1:shp.deptest:fc:SYS-LIQ-1:page700.cos:2026:g0",
         family: M0TargetFamily::T1Page700,
@@ -147,8 +177,23 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
         model_spec_digest: hash(b"engine@373a21a"),
     };
 
-    // Unpinned family refused (BD-095 AC #1).
+    // Unpinned family refused (BD-095 AC #1); malformed DER OID & tampered policy_digest refused.
     assert_eq!(batch.register_verified(&sub, &verifier).unwrap_err().refusal_code(), 201);
+    assert_eq!(
+        FamilyReceiptPolicy::pin(
+            "bad_oid",
+            M0TargetFamily::T1Page520,
+            rcpt_ts - 10,
+            PinnedReceiptAuthority::Rfc3161Tsa {
+                authority_id: "tsa.m0".into(),
+                policy_oid_der: vec![0x2a, 0x86],
+                trust_anchor_digest: anchor,
+            },
+        )
+        .unwrap_err()
+        .refusal_code(),
+        201
+    );
 
     let pol = FamilyReceiptPolicy::pin(
         "pol_t1_p700_v1",
@@ -157,24 +202,56 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
         PinnedReceiptAuthority::TransparencyLog {
             log_id: "tlog.m0.v1".into(),
             trust_anchor_digest: anchor,
-            checkpoint_root_digest: hash(b"trusted-ckpt-0"),
+            checkpoint_root_digest: Digest::from_bytes(pinned_root),
         },
     )
     .unwrap();
+    let mut tampered_pol = pol.clone();
+    tampered_pol.policy_digest = hash(b"forged-policy-digest");
+    assert_eq!(batch.pin_policy(tampered_pol).unwrap_err().refusal_code(), 201);
     batch.pin_policy(pol).unwrap();
 
-    // BDF-070 GTN XPress undefined items held out; HC-XPRESS-2024 refused with 255 HindcastAsSkill!
-    let mut hold_sub = sub.clone();
-    hold_sub.target_key = "gtn.xpress.athol_hp";
-    assert_eq!(batch.register_verified(&hold_sub, &verifier).unwrap_err().refusal_code(), 201);
-    let mut hind_sub = sub.clone();
-    hind_sub.target_key = "HC-XPRESS-2024:athol";
-    assert_eq!(batch.register_verified(&hind_sub, &verifier).unwrap_err().refusal_code(), 255);
+    // Split-view/unpinned Merkle root rejected with 608!
+    let split_rcpt = make_signed_tlog_receipt(&cmt, rcpt_ts, "tlog.m0.v1", anchor, &key);
+    let mut split_sub = sub.clone();
+    split_sub.receipt = &split_rcpt;
+    assert_eq!(batch.register_verified(&split_sub, &verifier).unwrap_err().refusal_code(), 608);
 
-    // Valid T-1 registration succeeds; exact repeat is idempotent; altered commitment -> 560 KeyConflict.
+    // Spoofed public registration_id rejected (OPEN-NAMING-PUBLIC); information_cutoff > receipt -> 208!
+    let spoof_cmt = BlindedCommitment {
+        registration_id: "C001060-Alliance".into(),
+        commitment_digest: cmt.commitment_digest,
+    };
+    let mut spoof_sub = sub.clone();
+    spoof_sub.commitment = &spoof_cmt;
+    assert_eq!(batch.register_verified(&spoof_sub, &verifier).unwrap_err().refusal_code(), 608);
+    let mut lookahead_sub = sub.clone();
+    lookahead_sub.information_cutoff_unix_secs = rcpt_ts + 1;
+    assert_eq!(batch.register_verified(&lookahead_sub, &verifier).unwrap_err().refusal_code(), 208);
+
+    // BDF-070 holdouts (incl. case/whitespace) & HC-XPRESS-2024 hindcasts (case-insensitive) rejected!
+    for key_bad in ["gtn.xpress.athol_hp", "GTN.XPRESS.ATHOL_HP", " gtn.xpress.athol_hp"] {
+        let mut hold_sub = sub.clone();
+        hold_sub.target_key = key_bad;
+        assert_eq!(batch.register_verified(&hold_sub, &verifier).unwrap_err().refusal_code(), 201);
+    }
+    for key_hc in ["HC-XPRESS-2024:athol", "hc-xpress-2024:athol"] {
+        let mut hind_sub = sub.clone();
+        hind_sub.target_key = key_hc;
+        assert_eq!(batch.register_verified(&hind_sub, &verifier).unwrap_err().refusal_code(), 255);
+    }
+    // Derived July 2027 family requires explicit extra_cutoff_unix_secs (BLS Jan 2027 PPI-FG release).
+    let mut derived_sub = sub.clone();
+    derived_sub.family = M0TargetFamily::July2027Multiplier;
+    assert_eq!(batch.register_verified(&derived_sub, &verifier).unwrap_err().refusal_code(), 201);
+
+    // Valid T-1 registration succeeds; exact repeat is idempotent; altered commitment or cross-key reuse -> 560!
     let entry = batch.register_verified(&sub, &verifier).expect("register valid T-1");
     assert!(entry.is_nowcast);
     assert_eq!(batch.register_verified(&sub, &verifier).unwrap(), entry);
+    let mut alias_sub = sub.clone();
+    alias_sub.target_key = "fpline1:shp.deptest:fc:SYS-LIQ-1:page700.cos:2026:alias";
+    assert_eq!(batch.register_verified(&alias_sub, &verifier).unwrap_err().refusal_code(), 560);
     let (_, _, cmt_alt) = make_nowcast_reg("Q-T1-P700-01-ALT", "C001060", true);
     let rcpt_alt = make_signed_tlog_receipt(&cmt_alt, rcpt_ts, "tlog.m0.v1", anchor, &key);
     let mut conflict_sub = sub.clone();
@@ -183,9 +260,7 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     assert_eq!(batch.register_verified(&conflict_sub, &verifier).unwrap_err().refusal_code(), 560);
 
     // Missed cutoff (receipt at/after earliest disclosure) -> 608 and recorded in exclusion manifest!
-    let (_, _, cmt_late) = make_nowcast_reg("Q-T1-P700-LATE", "C000702", true);
-    let late_ts = M0_END_CUTOFF_2027_02_26_UTC - 10;
-    let rcpt_late = make_signed_tlog_receipt(&cmt_late, late_ts, "tlog.m0.v1", anchor, &key);
+    let rcpt_late = make_signed_tlog_receipt_in_tree(&cmt_late, late_ts, 1, 2, pinned_root, vec![l0], "tlog.m0.v1", anchor, &key);
     let late_sub = M0Submission {
         target_key: "fpline1:shp.deptest:fc:SYS-LIQ-2:page700.cos:2026:g0",
         family: M0TargetFamily::T1Page700,
@@ -198,9 +273,10 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
         model_spec_digest: hash(b"engine@373a21a"),
     };
     assert_eq!(batch.register_verified(&late_sub, &verifier).unwrap_err().refusal_code(), 608);
+    // Exact replay of already-excluded key returns 608; altered payload returns 560 KeyConflict!
+    assert_eq!(batch.register_verified(&late_sub, &verifier).unwrap_err().refusal_code(), 608);
     assert_eq!(batch.exclusions().len(), 1);
     assert_eq!(batch.exclusions()[0].refusal_code, Some(608));
-    // Re-registering an already-excluded key refuses 560 KeyConflict (never back-dates!).
     let mut retry_excluded = late_sub.clone();
     retry_excluded.earliest_verifiable_disclosure_unix_secs = M0_END_CUTOFF_2027_02_26_UTC + 100;
     assert_eq!(batch.register_verified(&retry_excluded, &verifier).unwrap_err().refusal_code(), 560);
@@ -229,6 +305,16 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     assert_eq!(
         batch
             .audit_gate_core_12_m0_internal("registrar-bot", &[pkt.clone()], &verifier)
+            .unwrap_err()
+            .refusal_code(),
+        201
+    );
+    // Extra unreferenced opening packet refused (201).
+    let mut extra_pkt = pkt.clone();
+    extra_pkt.target_key = "fpline1:shp.deptest:fc:UNKNOWN:0";
+    assert_eq!(
+        batch
+            .audit_gate_core_12_m0_internal("reviewer-bob", &[pkt.clone(), extra_pkt], &verifier)
             .unwrap_err()
             .refusal_code(),
         201

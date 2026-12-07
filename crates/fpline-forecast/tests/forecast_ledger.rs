@@ -386,4 +386,40 @@ fn bd038_exact_wire_formula_derived_nowcast_target_binding_proof_608_and_correct
     .expect("withheld correction");
     assert_eq!(withheld.new_disposition.as_str(), "withheld");
     assert_ne!(corr.correction_digest, withheld.correction_digest);
+
+    // Promoting non-Counted -> Counted refuses 608 (exit 7); promoting Void/Uncounted -> Nowcast refuses 608;
+    // vacuous no-op correction refuses 201; bare "anc_" rejected by freeze.
+    let promo_err = correct_resolution(&derived_nowcast, ResolutionDisposition::Counted, hash(b"ev"))
+        .expect_err("cannot promote Nowcast to Counted");
+    assert_eq!(promo_err.refusal_code(), 608);
+    assert_eq!(promo_err.exit_code(), 7);
+    let noop_err = correct_resolution(&counted, ResolutionDisposition::Counted, hash(b"ev"))
+        .expect_err("vacuous no-op rejected");
+    assert_eq!(noop_err.refusal_code(), 201);
+    let voided = resolve_forecast(&reg, &c1, nonce1, &good_early_receipt, &valid_disc, None, Some("cancelled"))
+        .expect("voided");
+    assert_eq!(
+        correct_resolution(&voided, ResolutionDisposition::Nowcast, hash(b"ev"))
+            .unwrap_err()
+            .refusal_code(),
+        608
+    );
+    assert_eq!(
+        ForecastRegistration::freeze(
+            test_world(),
+            "Q",
+            "C1",
+            "anc_",
+            "alice",
+            ForecastEstimand::Observable,
+            target_start,
+            "rule",
+            reg.law.clone(),
+            vec![],
+            false,
+        )
+        .unwrap_err()
+        .refusal_code(),
+        201
+    );
 }
