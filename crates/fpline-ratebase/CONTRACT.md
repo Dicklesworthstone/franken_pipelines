@@ -80,8 +80,11 @@ The workbook adapter enforces the declared universe including excluded rows.
 Exclusion, mapping and basis sources remain authorization inputs even when they
 contribute no number. Original source availability must precede the original cut.
 The literal `PERCENTILE`/`PERCENTILE.INC` formula profile preserves the original
-range expression; the extraction owner remains responsible for resolving its
-complete cohort. Arbitrary Excel evaluation is outside this adapter.
+range expression. Captured reports with complete per-CID growth-cell mappings
+resolve bounded local A1 ranges and check their exact membership before source
+replay agreement. Direct `WorkpaperSpec` handoffs retain the extraction owner's
+responsibility for cohort resolution. Arbitrary Excel evaluation is outside this
+adapter.
 
 Oracle comparison checks workbook identity, exact eligible and retained CID
 sets, exact base weights and all endpoint operands before numerical acceptance.
@@ -188,7 +191,9 @@ route. File listing metadata alone cannot supply the workbook SHA-256.
 The map has schema `fpline.rm26-cell-map/1`, the same `accession` and
 `source_sha256`, and absolute worksheet coordinates written as
 `["worksheet name","A1"]`. Each row of `eligible` maps `cid`, `base_cost`,
-`base_barrel_miles`, `end_cost` and `end_barrel_miles`. The `retained` list
+`base_barrel_miles`, `end_cost` and `end_barrel_miles`. To verify the actual
+percentile cohort, every row also maps `growth` to its distinct cached fractional
+growth cell; a partial growth map or reuse of an input or summary cell refuses. The `retained` list
 locates the independently selected CID cells. `ppi_base`, `ppi_end`,
 `quantile_lower` and `quantile_upper` each locate one numeric cell. The
 two percentile cells must contain a local formula. The answer coordinate is
@@ -219,6 +224,24 @@ and return `MissingAnswerUnit` for a matched roster. The view includes source
 coordinates, original tokens and the pin of the complete extraction report.
 This comparison checks agreement with cached workbook outputs. Independent
 KA-RB-01 qualification still requires its separately frozen evidence.
+
+The replay also reports the exact cells missing from or unexpectedly selected by
+each source percentile expression. Local rectangular A1 ranges support absolute
+markers and quoted worksheet names, including escaped apostrophes. A range
+covering more than 4,096 cells, a named range, external workbook, indirect
+expression or other unsupported syntax cannot establish cohort agreement.
+Legacy maps without growth coordinates remain readable and expose
+`MissingGrowthCells`; an otherwise matching final answer cannot make
+`Rm26Replay::agrees()` true. Both percentile ranges must match all eligible
+growth cells exactly, including their worksheet identity.
+
+Authorized views retain every mapped growth cache and both percentile caches,
+alongside the calculated exact growth, quantile interpolation witness and signed
+residual. These intermediate residuals are diagnostics: no source precision or
+tolerance is guessed, and cached values never replace endpoint operands or
+determine the calculation's retained set. A residual outside the exact rational
+boundary is explicitly `OutsideExactRange`. These observations do not evaluate
+the source growth formulas or establish independent capture custody.
 
 ## Independent selected-filing reconstruction
 

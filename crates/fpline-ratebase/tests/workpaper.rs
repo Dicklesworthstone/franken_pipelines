@@ -688,7 +688,7 @@ fn pinned_xlsx_reader_output_enters_guarded_workpaper_calculation() {
     let view = visible(calc.project(&reader.context()));
     assert_eq!(view.spec().rows.len(), 197);
     assert_eq!(view.spec().ppi.series.raw(), "SYNTHETIC-PPI-FG");
-    assert_eq!(view.spec().quantiles.lower_formula.raw(), "=_xlfn.PERCENTILE.INC(B1:B196,0.1)");
+    assert_eq!(view.spec().quantiles.lower_formula.raw(), "=_xlfn.PERCENTILE.INC('Inputs'!$L$1:$L$196,0.1)");
     let WorkpaperDisposition::Eligible { base, .. } = &view.spec().rows[0].disposition else {
         panic!("expected captured eligible row");
     };
@@ -797,5 +797,108 @@ fn captured_selection_answer_units_and_current_rights_control_replay() {
         let revoked = reader_with(&authority, Some(omitted), internal(), DisclosureForm::TypedValue);
         assert!(matches!(calculation.project(&revoked.context()),
             Err(ClaimError::Refused(Refusal { code: RefusalCode::GrantConditionsExceeded, .. }))));
+    }
+}
+
+#[test]
+fn source_percentile_cohort_must_match_even_when_retained_set_and_answer_agree() {
+    use fpline_ratebase::capture::{AnswerComparison, PercentileCohortComparison, admit_rm26_report};
+    for (expression, lower_missing, lower_unexpected, upper_matches) in [
+        ("known_answer_fixture('fraction')", 0, 0, true),
+        ("known_answer_fixture('fraction', lower_range='L1:L10')", 186, 0, true),
+        ("known_answer_fixture('fraction', lower_range='L2:L197')", 1, 1, true),
+        ("known_answer_fixture('fraction', lower_range='Other!L1:L196')", 196, 196, true),
+        ("known_answer_fixture('fraction', upper_range='L2:L197')", 0, 0, false),
+    ] {
+        let data = extracted_report(expression);
+        let (authority, excluded) = extraction_authority(&data);
+        let reader = reader(&authority);
+        let admitted = admit_rm26_report(&data, rm26_admission(&data, &authority, &excluded)).unwrap();
+        let calculation = visible(admitted.project(&Label::public(), &reader.context()));
+        let view = visible(calculation.project(&reader.context()));
+        let replay = view.compare_captured_outputs().unwrap().unwrap();
+        assert!(replay.missing.is_empty() && replay.unexpected.is_empty());
+        assert!(matches!(&replay.answer_comparison, AnswerComparison::Compared(value)
+            if value.within_tolerance() && value.expected_pp() == Rational::from_integer(100)));
+        assert_eq!(replay.percentiles.growth.len(), 196);
+        let PercentileCohortComparison::Compared { missing, unexpected } = &replay.percentiles.lower.cohort
+            else { panic!("literal range must be resolved"); };
+        assert_eq!(missing.len(), lower_missing, "{expression}");
+        assert_eq!(unexpected.len(), lower_unexpected, "{expression}");
+        assert_eq!(replay.percentiles.upper.cohort.matches(), upper_matches);
+        assert_eq!(replay.agrees(), lower_missing == 0 && lower_unexpected == 0 && upper_matches);
+    }
+}
+
+#[test]
+fn missing_or_unsupported_percentile_cohort_is_incomplete() {
+    use fpline_ratebase::capture::{AnswerComparison, PercentileCohortComparison, admit_rm26_report};
+    for (expression, legacy) in [
+        ("known_answer_fixture('fraction', growth=False)", true),
+        ("known_answer_fixture('fraction', lower_range='Growths')", false),
+        ("known_answer_fixture('fraction', lower_range='L1:L1048576')", false),
+    ] {
+        let data = extracted_report(expression);
+        let (authority, excluded) = extraction_authority(&data);
+        let reader = reader(&authority);
+        let admitted = admit_rm26_report(&data, rm26_admission(&data, &authority, &excluded)).unwrap();
+        let calculation = visible(admitted.project(&Label::public(), &reader.context()));
+        let view = visible(calculation.project(&reader.context()));
+        let replay = view.compare_captured_outputs().unwrap().unwrap();
+        assert!(!replay.agrees());
+        assert!(matches!(replay.answer_comparison, AnswerComparison::Compared(value)
+            if value.within_tolerance()));
+        if legacy {
+            assert_eq!(replay.percentiles.lower.cohort, PercentileCohortComparison::MissingGrowthCells);
+            assert_eq!(replay.percentiles.upper.cohort, PercentileCohortComparison::MissingGrowthCells);
+            assert!(replay.percentiles.growth.is_empty());
+        } else {
+            assert_eq!(replay.percentiles.lower.cohort, PercentileCohortComparison::UnsupportedRange);
+            assert_eq!(replay.percentiles.growth.len(), 196);
+        }
+    }
+}
+
+#[test]
+fn source_growth_and_quantile_caches_are_preserved_as_exact_diagnostics() {
+    use fpline_ratebase::capture::{CacheResidual, admit_rm26_report};
+    let mut fingerprints = BTreeSet::new();
+    for (expression, expected_residual) in [
+        ("known_answer_fixture('fraction')", Rational::ZERO),
+        ("known_answer_fixture('fraction', changed_cache=True)", Rational::new(1, 4).unwrap()),
+    ] {
+        let data = extracted_report(expression);
+        let (authority, excluded) = extraction_authority(&data);
+        let reader = reader(&authority);
+        let admitted = admit_rm26_report(&data, rm26_admission(&data, &authority, &excluded)).unwrap();
+        let calculation = visible(admitted.project(&Label::public(), &reader.context()));
+        let view = visible(calculation.project(&reader.context()));
+        let replay = view.compare_captured_outputs().unwrap().unwrap();
+        fingerprints.insert(replay.fingerprint);
+        let row = &replay.percentiles.growth[20];
+        assert_eq!(row.cid, "C000021");
+        assert_eq!(row.workbook.cell(), &cell("Inputs", "L21"));
+        assert_eq!(row.calculated_growth, Rational::from_integer(31));
+        assert_eq!(row.signed_residual, CacheResidual::Exact(expected_residual));
+        assert_eq!(replay.percentiles.lower.workbook.cell(), &cell("Inputs", "H1"));
+        assert_eq!(replay.percentiles.lower.signed_residual, CacheResidual::Exact(expected_residual));
+        assert_eq!(replay.percentiles.upper.signed_residual, CacheResidual::Exact(Rational::ZERO));
+        // Source caches never replace the actual endpoint operands or invent a
+        // tolerance. Their discrepancies remain separate from answer agreement.
+        assert!(replay.agrees());
+        assert!((view.receipt().differential_pp().get() - 100.0).abs() < 1e-9);
+    }
+    assert_eq!(fingerprints.len(), 2);
+}
+
+#[test]
+fn admitting_a_report_rechecks_distinct_growth_cells() {
+    use fpline_ratebase::capture::admit_rm26_report;
+    let original = String::from_utf8(extracted_report("known_answer_fixture('fraction')")).unwrap();
+    for replacement in ["\"cell\":\"L195\"", "\"cell\":\"B196\""] {
+        let data = original.replace("\"cell\":\"L196\"", replacement).into_bytes();
+        assert_ne!(data, original.as_bytes());
+        let (authority, excluded) = extraction_authority(&data);
+        assert!(admit_rm26_report(&data, rm26_admission(&data, &authority, &excluded)).is_err());
     }
 }

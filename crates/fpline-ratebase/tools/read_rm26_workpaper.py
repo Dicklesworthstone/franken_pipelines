@@ -213,8 +213,21 @@ def extract(blob, receipt, mapping_bytes, mapping_sha256):
     rows, retained = mapping["eligible"], mapping["retained"]
     require(isinstance(rows, list) and len(rows) == eligible_n and
             isinstance(retained, list) and len(retained) == retained_n, "invalid reviewed cohort counts")
-    require(all(isinstance(row, dict) and set(row) == {"cid", *ENDPOINTS} for row in rows),
-            "missing or unexpected eligible row operand")
+    row_fields = {"cid", *ENDPOINTS}
+    require(all(isinstance(row, dict) and set(row) in (row_fields, row_fields | {"growth"})
+                for row in rows), "missing or unexpected eligible row operand")
+    has_growth = ["growth" in row for row in rows]
+    require(all(has_growth) or not any(has_growth), "partial eligible growth cell map")
+    if all(has_growth):
+        growth_cells = {coordinate(row["growth"]) for row in rows}
+        operand_cells = {coordinate(row[role]) for row in rows for role in row_fields}
+        operand_cells.update(coordinate(mapping[role]) for role in
+                             ("ppi_base", "ppi_end", "quantile_lower", "quantile_upper"))
+        operand_cells.add(answer)
+        if "ppi_series" in mapping:
+            operand_cells.add(coordinate(mapping["ppi_series"]))
+        require(len(growth_cells) == eligible_n and growth_cells.isdisjoint(operand_cells),
+                "growth cells must be distinct from each other and input cells")
     uses = {answer}
     for row in rows:
         uses.update(coordinate(v) for v in row.values())
@@ -236,8 +249,9 @@ def extract(blob, receipt, mapping_bytes, mapping_sha256):
         require(re.fullmatch(r"C[0-9]{6}", result["value"]), "unrecognized CID token")
         return result
 
+    numeric_roles = ENDPOINTS + (("growth",) if all(has_growth) else ())
     eligible_rows = [{"cid": cid(coordinate(row["cid"])), **{
-        key: resolve(coordinate(row[key]), "number") for key in ENDPOINTS}} for row in rows]
+        key: resolve(coordinate(row[key]), "number") for key in numeric_roles}} for row in rows]
     retained_rows = [cid(coordinate(v)) for v in retained]
     eligible_set = {r["cid"]["value"] for r in eligible_rows}
     retained_set = {r["value"] for r in retained_rows}

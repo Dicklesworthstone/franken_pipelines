@@ -15,6 +15,10 @@ use fpline_time::AvailabilityTime;
 use fpline_units::{BasisRow, Rational, WorldId};
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
+mod percentile;
+pub use percentile::{CacheResidual, CapturedGrowthComparison, CapturedPercentileComparison,
+    PercentileCohortComparison, PercentileReplay};
+
 pub struct Rm26Admission {
     pub review: Review,
     /// BLAKE3 of the exact extracted JSON, including the trailing newline.
@@ -104,10 +108,24 @@ pub fn admit_rm26_report(bytes: &[u8], input: Rm26Admission) -> Result<Workpaper
     }
     let mut rows = input.exclusions;
     let mut seen = BTreeSet::new();
+    let mut growth = BTreeMap::new();
+    let mut growth_cells = BTreeSet::new();
+    let mut operand_cells = BTreeSet::new();
     for row in eligible {
         let cid = text_cell(field(row, "cid")?)?;
         if !seen.insert(cid.raw().to_owned()) {
             return Err(WorkpaperError::CohortMismatch);
+        }
+        operand_cells.insert(cid.cell().clone());
+        for role in ["base_cost", "base_barrel_miles", "end_cost", "end_barrel_miles"] {
+            operand_cells.insert(located(field(row, role)?, "number")?);
+        }
+        if let Some(value) = row.get("growth") {
+            let value = decimal(value)?;
+            if !growth_cells.insert(value.cell().clone()) {
+                return Err(WorkpaperError::CohortMismatch);
+            }
+            growth.insert(cid.raw().to_owned(), value);
         }
         let endpoint = |year, cost, mileage| -> Result<WorkpaperEndpoint, WorkpaperError> {
             Ok(WorkpaperEndpoint {
@@ -120,6 +138,15 @@ pub fn admit_rm26_report(bytes: &[u8], input: Rm26Admission) -> Result<Workpaper
             base: endpoint(2019, "base_cost", "base_barrel_miles")?,
             end: endpoint(2024, "end_cost", "end_barrel_miles")?,
         } });
+    }
+    for role in ["ppi_base", "ppi_end", "quantile_lower", "quantile_upper", "answer"] {
+        operand_cells.insert(located(field(&report, role)?, "number")?);
+    }
+    operand_cells.insert(located(field(&report, "ppi_series")?, "text")?);
+    if (!growth.is_empty() && growth.len() != eligible.len())
+        || !growth_cells.is_disjoint(&operand_cells)
+    {
+        return Err(WorkpaperError::InvalidSchema("complete distinct eligible growth cell map"));
     }
     let mut included = BTreeMap::new();
     for cell in retained {
@@ -164,6 +191,9 @@ pub fn admit_rm26_report(bytes: &[u8], input: Rm26Admission) -> Result<Workpaper
         retained: included,
         answer,
         answer_unit,
+        growth: if growth.is_empty() { None } else { Some(growth) },
+        lower_quantile: decimal(field(&report, "quantile_lower")?)?,
+        upper_quantile: decimal(field(&report, "quantile_upper")?)?,
     }));
     Ok(workpaper)
 }
@@ -181,6 +211,9 @@ pub(crate) struct CapturedOutputs {
     retained: BTreeMap<String, WorkbookText>,
     answer: WorkbookDecimal,
     answer_unit: Option<AnswerUnit>,
+    growth: Option<BTreeMap<String, WorkbookDecimal>>,
+    lower_quantile: WorkbookDecimal,
+    upper_quantile: WorkbookDecimal,
 }
 
 #[derive(Debug)]
@@ -194,6 +227,8 @@ pub struct Rm26Replay<'a> {
     pub missing: BTreeSet<String>,
     /// CIDs retained by the calculation but absent from the workbook table.
     pub unexpected: BTreeSet<String>,
+    /// Formula-cohort evidence and report-only cached growth/percentile residuals.
+    pub percentiles: PercentileReplay<'a>,
     pub answer_comparison: AnswerComparison,
     pub fingerprint: Digest,
 }
@@ -206,9 +241,12 @@ pub enum AnswerComparison {
 }
 
 impl Rm26Replay<'_> {
-    /// Agreement with this workbook's own observed outputs only.
+    /// Retained-set and answer agreement after proving the mapped eligible
+    /// growth-cell cohort equals both source percentile ranges. Intermediate
+    /// cache residuals are report-only, with no assumed rounding tolerance.
     pub fn agrees(&self) -> bool {
-        matches!(&self.answer_comparison, AnswerComparison::Compared(number)
+        self.percentiles.cohort_matches()
+            && matches!(&self.answer_comparison, AnswerComparison::Compared(number)
             if number.within_tolerance()
             && number.observed_display().value == number.expected_display().value)
     }
@@ -217,7 +255,9 @@ impl Rm26Replay<'_> {
 impl WorkpaperView {
     /// Check the calculated selection against the mapped workbook rows before
     /// evaluating its cached answer. Legacy maps without a unit support the
-    /// membership comparison. Workpapers supplied without a report return None.
+    /// membership comparison. Missing growth-cell mappings leave percentile
+    /// cohort evidence incomplete even when the final answer agrees. Workpapers
+    /// supplied without a report return None.
     pub fn compare_captured_outputs(&self) -> Result<Option<Rm26Replay<'_>>, OracleError> {
         let Some(outputs) = &self.captured_outputs else { return Ok(None); };
         let calculated: BTreeSet<_> = self.receipt().rows().iter()
@@ -242,11 +282,13 @@ impl WorkpaperView {
         let mut fingerprint = Encoder::new(b"fpline-ratebase/rm26-captured-output-replay/v1");
         fingerprint.digest(self.fingerprint());
         fingerprint.digest(hash(include_bytes!("capture.rs")));
+        fingerprint.digest(hash(include_bytes!("capture/percentile.rs")));
         fingerprint.digest(oracle::function_digest());
         Ok(Some(Rm26Replay {
             report_digest: outputs.report_digest, workbook_retained: &outputs.retained,
             workbook_answer: &outputs.answer, answer_unit: outputs.answer_unit, missing,
-            unexpected, answer_comparison, fingerprint: fingerprint.finish(),
+            unexpected, percentiles: percentile::compare(self, outputs),
+            answer_comparison, fingerprint: fingerprint.finish(),
         }))
     }
 }

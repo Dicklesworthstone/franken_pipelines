@@ -18,7 +18,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def make_fixture(accession, change=None):
+def make_fixture(accession, change=None, growth=True):
     name, size, answer, eligible_count, retained_count = reader.PROFILES[accession]
     main = reader.SHEET
     rel = reader.REL
@@ -38,6 +38,8 @@ def make_fixture(accession, change=None):
         row = ET.SubElement(data, t("row"), r=str(n))
         addr = lambda col: ["Inputs", col + str(n)]
         eligible.append({"cid": addr("A"), **{role: addr(col) for role, col in zip(reader.ENDPOINTS, "BCDE")}})
+        if growth:
+            eligible[-1]["growth"] = addr("L")
         cid = ET.SubElement(row, t("c"), r=addr("A")[1], t="s" if n == 1 else "inlineStr")
         if n == 1:
             ET.SubElement(cid, t("v")).text = "0"
@@ -46,12 +48,15 @@ def make_fixture(accession, change=None):
         for col, token in zip("BCDE", ["1200.000", "5.00E+3", "1400", "4000"]):
             cell = ET.SubElement(row, t("c"), r=addr(col)[1])
             ET.SubElement(cell, t("v")).text = token
+        cell = ET.SubElement(row, t("c"), r=addr("L")[1])
+        ET.SubElement(cell, t("f")).text = f"D{n}*C{n}/(E{n}*B{n})-1"
+        ET.SubElement(cell, t("v")).text = "0.4583333333333333"
         if n == 1:
             series = ET.SubElement(row, t("c"), r=addr("K")[1], t="str")
             ET.SubElement(series, t("v")).text = "SYNTHETIC-PPI-FG"
             for col, token, formula in [("F","240",None),("G","300",None),
-                                        ("H","0.010000","_xlfn.PERCENTILE.INC(B1:B196,0.1)"),
-                                        ("I","0.206","PERCENTILE(B1:B196,0.9)")]:
+                                        ("H","0.010000",f"_xlfn.PERCENTILE.INC('Inputs'!$L$1:$L${eligible_count},0.1)"),
+                                        ("I","0.206",f"PERCENTILE(L1:L{eligible_count},0.9)")]:
                 cell = ET.SubElement(row, t("c"), r=addr(col)[1])
                 if formula:
                     ET.SubElement(cell, t("f")).text = formula
@@ -83,7 +88,8 @@ def make_fixture(accession, change=None):
     return blob, receipt, mapping
 
 
-def known_answer_fixture(unit, answer="1.000", swap=False):
+def known_answer_fixture(unit, answer="1.000", swap=False, growth=True,
+                         lower_range="L1:L196", upper_range="L1:L196", changed_cache=False):
     """196 filers, with 20 below and 20 above the retained growth factor of 32."""
     def change(parts):
         path = "xl/worksheets/inputs.xml"
@@ -91,17 +97,26 @@ def known_answer_fixture(unit, answer="1.000", swap=False):
         for row in table.findall(reader.SHEET + "sheetData/" + reader.SHEET + "row"):
             n = int(row.attrib["r"])
             factor = 31 if n <= 20 else 32 if n <= 176 else 33
-            amounts = {"B": "1", "C": "1", "D": str(factor), "E": "1", "F": "1", "G": "1"}
+            amounts = {"B": "1", "C": "1", "D": str(factor), "E": "1", "F": "1", "G": "1",
+                       "L": str(factor - 1), "H": "30.5", "I": "31.5"}
+            if changed_cache:
+                amounts["H"] = "30.25"
+                if n == 21:
+                    amounts["L"] = "30.75"
             if swap and n == 21:
                 amounts["J"] = "C000001"
             for cell in row.findall(reader.SHEET + "c"):
                 col = cell.attrib["r"].rstrip("0123456789")
                 if col in amounts:
                     cell.find(reader.SHEET + "v").text = amounts[col]
+                if col in ("H", "I"):
+                    cell.find(reader.SHEET + "f").text = (
+                        f"PERCENTILE.INC({lower_range},0.1)" if col == "H"
+                        else f"PERCENTILE.INC({upper_range},0.9)")
         parts[path] = ET.tostring(table)
         path = "xl/worksheets/odd.xml"
         parts[path] = parts[path].replace("-1.23400E-2", answer)
-    blob, receipt, mapping = make_fixture("20251120-3018", change)
+    blob, receipt, mapping = make_fixture("20251120-3018", change, growth=growth)
     if unit:
         mapping["answer_unit"] = unit
     return extract(blob, receipt, mapping)
@@ -126,7 +141,28 @@ class WorkbookExtraction(unittest.TestCase):
                 self.assertEqual(report["ppi_series"]["value"], "SYNTHETIC-PPI-FG")
                 self.assertEqual(report["eligible"][0]["base_barrel_miles"]["value"], "5.00E+3")
                 self.assertEqual(report["retained"][0]["value"], "C000021")
-                self.assertEqual(report["quantile_lower"]["formula"], "_xlfn.PERCENTILE.INC(B1:B196,0.1)")
+                self.assertEqual(report["quantile_lower"]["formula"],
+                                 f"_xlfn.PERCENTILE.INC('Inputs'!$L$1:$L${n},0.1)")
+                self.assertEqual(report["eligible"][0]["growth"]["cell"], "L1")
+                self.assertEqual(report["eligible"][0]["growth"]["formula"], "D1*C1/(E1*B1)-1")
+
+    def test_complete_growth_mapping_and_legacy_reports(self):
+        report = known_answer_fixture("fraction")
+        self.assertEqual(report["eligible"][20]["growth"]["value"], "31")
+        self.assertEqual(report["quantile_lower"]["value"], "30.5")
+        legacy = known_answer_fixture("fraction", growth=False)
+        self.assertTrue(all("growth" not in row for row in legacy["eligible"]))
+        blob, receipt, mapping = make_fixture("20251120-3018")
+        del mapping["eligible"][0]["growth"]
+        with self.assertRaisesRegex(ValueError, "partial eligible growth"):
+            extract(blob, receipt, mapping)
+        # The map is reversed: eligible[0] is C000196/L196, so L1 duplicates
+        # C000001 while B196 reuses the same row's cost operand.
+        for replacement in (["Inputs", "L1"], ["Inputs", "B196"]):
+            blob, receipt, mapping = make_fixture("20251120-3018")
+            mapping["eligible"][0]["growth"] = replacement
+            with self.assertRaisesRegex(ValueError, "growth cells must be distinct"):
+                extract(blob, receipt, mapping)
 
     def test_encoded_size_limit_includes_final_newline(self):
         overhead = len(reader.encode_report({"witness": ""}))
