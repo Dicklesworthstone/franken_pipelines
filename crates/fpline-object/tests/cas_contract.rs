@@ -391,3 +391,45 @@ fn seal_abort_gc_old_anchor_and_mixed_reference_restart_replay() {
     let (_, old_bytes) = restarted2.get_verified(m_old.root).expect("old anchor intact");
     assert_eq!(old_bytes, b"old-anchor-filing-bytes-aaaa");
 }
+
+#[cfg(unix)]
+#[test]
+fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
+    use std::os::unix::fs::symlink;
+
+    // H-3: planted symlink at chunks/<64-hex>.chunk fails CasStore::open.
+    let d_chunk = temp_cas_dir("w7-chunk-sym");
+    let mut s = CasStore::open_with_chunk_size(&d_chunk, 64).expect("open");
+    let (m, _) = s.put_bytes(b"real-chunk-data").expect("put");
+    let victim = d_chunk.join("external_victim");
+    std::fs::write(&victim, b"real-chunk-data").expect("write victim");
+    let fake_chunk = d_chunk.join("chunks").join(format!("{}.chunk", "a".repeat(64)));
+    symlink(&victim, &fake_chunk).expect("symlink chunk");
+    assert!(CasStore::open_with_chunk_size(&d_chunk, 64).is_err(), "chunk symlink must fail open");
+    let _ = m;
+
+    // L-7: spoofed filename z_spoof.obseal (filename stem != obligation_id) fails CasStore::open.
+    let d_ob = temp_cas_dir("w7-obseal-spoof");
+    let mut s_ob = CasStore::open_with_chunk_size(&d_ob, 64).expect("open ob");
+    let mut ob_fs = fpline_runtime::storage::OsDurableFs::new();
+    let (_, ob_id) = s_ob.stage_bytes_with_fs(&mut ob_fs, b"staged-for-obseal", None).expect("stage");
+    let real_ob = d_ob.join("journal").join(format!("{ob_id}.obseal"));
+    let spoof_ob = d_ob.join("journal").join("z_spoof.obseal");
+    std::fs::copy(&real_ob, &spoof_ob).expect("copy obseal to spoofed name");
+    assert!(CasStore::open_with_chunk_size(&d_ob, 64).is_err(), "spoofed obseal filename must fail open");
+
+    // L-2: replacing a staged chunk with a symlink before commit_root_with_fs fails VerificationFailed (not MissingChunk).
+    let d_com = temp_cas_dir("w7-commit-sym");
+    let mut s_com = CasStore::open_with_chunk_size(&d_com, 64).expect("open com");
+    let mut os_fs = fpline_runtime::storage::OsDurableFs::new();
+    let (m_com, ob_com) = s_com.stage_bytes_with_fs(&mut os_fs, b"commit-symlink-check", None).expect("stage");
+    let cpath = s_com.chunk_path(m_com.chunks[0].digest);
+    let moved = d_com.join("moved_chunk.bin");
+    std::fs::rename(&cpath, &moved).expect("move chunk aside");
+    symlink(&moved, &cpath).expect("plant symlink at chunk path");
+    let err = s_com.commit_root_with_fs(&mut os_fs, &m_com, &ob_com).expect_err("symlink chunk must fail commit");
+    assert!(
+        matches!(err, CasError::Persist(PersistFault::VerificationFailed { .. })),
+        "expected Persist(VerificationFailed), got {err:?}"
+    );
+}

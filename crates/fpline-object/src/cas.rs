@@ -476,6 +476,16 @@ impl CasStore {
             if let Some(hex) = name.strip_suffix(".chunk")
                 && let Ok(digest) = Digest::parse_hex(hex)
             {
+                let sm = fs::symlink_metadata(&entry).map_err(|e| {
+                    CasError::Persist(PersistFault::VerificationFailed {
+                        detail: format!("failed stating chunk `{}`: {e}", entry.display()),
+                    })
+                })?;
+                if !sm.file_type().is_file() {
+                    return Err(CasError::Persist(PersistFault::VerificationFailed {
+                        detail: format!("refusing symlink or non-regular file `{}`", entry.display()),
+                    }));
+                }
                 self.published_chunks.insert(digest);
             }
         }
@@ -516,6 +526,14 @@ impl CasStore {
             }
             let raw = OsDurableFs::new().read_bytes(&entry)?;
             let rec = ObSealRecord::decode_frame(&raw)?;
+            if name != format!("{}.obseal", rec.obligation_id) {
+                return Err(CasError::Persist(PersistFault::VerificationFailed {
+                    detail: format!(
+                        "journal filename `{name}` does not match obligation_id `{}`",
+                        rec.obligation_id
+                    ),
+                }));
+            }
             if let Some(num) = rec
                 .obligation_id
                 .strip_prefix("obseal_")
@@ -525,7 +543,11 @@ impl CasStore {
             }
             self.obligations.insert(rec.obligation_id.clone(), rec);
         }
-        self.next_obligation_seq = max_seq + 1;
+        self.next_obligation_seq = max_seq.checked_add(1).ok_or_else(|| {
+            CasError::Persist(PersistFault::VerificationFailed {
+                detail: "obseal sequence counter overflowed u64::MAX".to_owned(),
+            })
+        })?;
         Ok(())
     }
 
@@ -624,10 +646,11 @@ impl CasStore {
         self.obligations.insert(obligation_id.clone(), live_rec);
 
         // Stage and durably publish every chunk (preserving existing identical chunks).
+        let mut any_preserved = false;
         if bytes.is_empty() {
             let chunk = layout.chunks[0];
             let name = format!("{}.chunk", chunk.digest.to_hex());
-            publish_durable_with_fs(
+            let durable = publish_durable_with_fs(
                 fs,
                 &self.chunks_dir,
                 &name,
@@ -636,11 +659,12 @@ impl CasStore {
                 DurabilityClass::Durable,
                 true,
             )?;
+            any_preserved |= durable.preserved_existing;
             self.published_chunks.insert(chunk.digest);
         } else {
             for (chunk, slice) in layout.chunks.iter().zip(bytes.chunks(self.chunk_size)) {
                 let name = format!("{}.chunk", chunk.digest.to_hex());
-                publish_durable_with_fs(
+                let durable = publish_durable_with_fs(
                     fs,
                     &self.chunks_dir,
                     &name,
@@ -649,8 +673,14 @@ impl CasStore {
                     DurabilityClass::Durable,
                     true,
                 )?;
+                any_preserved |= durable.preserved_existing;
                 self.published_chunks.insert(chunk.digest);
             }
+        }
+        if any_preserved {
+            // Ensure pre-existing chunk directory entries (possibly linked by a concurrent writer
+            // that has not yet called flush_dir) are durable before any new root references them.
+            fs.flush_dir(&self.chunks_dir, fs.flush_mode())?;
         }
 
         let manifest = CasManifest {
@@ -708,11 +738,16 @@ impl CasStore {
         }
         for chunk in &manifest.chunks {
             let path = self.chunk_path(chunk.digest);
-            if !fs.exists(&path) {
+            if !fs.path_present(&path) {
                 return Err(CasError::MissingChunk {
                     root: manifest.root,
                     chunk: chunk.digest,
                 });
+            }
+            if !fs.exists(&path) {
+                return Err(CasError::Persist(PersistFault::VerificationFailed {
+                    detail: format!("refusing symlink or non-regular file `{}`", path.display()),
+                }));
             }
         }
 
@@ -753,7 +788,6 @@ impl CasStore {
                 &err,
                 PersistFault::VerificationFailed { detail }
                     if detail.starts_with("existing durable file ")
-                        || detail.starts_with("BLAKE3 mismatch:")
             );
             if is_existing_digest_mismatch && fs.path_present(&root_path) {
                 verify_existing_content(fs)?;
