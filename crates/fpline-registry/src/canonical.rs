@@ -142,6 +142,7 @@ pub struct CanonicalVerbRow {
     pub modes: String,
     pub owner: String,
     pub milestone: String,
+    pub draft_remap: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -168,12 +169,27 @@ impl CanonicalVerbs {
             if by_canonical.insert(canonical.clone(), rows.len()).is_some() {
                 return Err(cerr("verbs", &canonical, "canonical", ErrorKind::DuplicateIdentity, "duplicate canonical verb"));
             }
+            let class = req_str("verbs", &canonical, t, "class")?;
+            let valid_class = !class.trim().is_empty()
+                && class.split([';', '/']).all(|p| matches!(p.trim(), "read" | "compute" | "prepare" | "record" | "admin" | "release"));
+            if !valid_class {
+                return Err(cerr("verbs", &canonical, "class", ErrorKind::InvalidValue, format!("invalid verb class `{class}`")));
+            }
+            let modes = req_str("verbs", &canonical, t, "modes")?;
+            if !modes.bytes().any(|b| matches!(b, b'G' | b'S' | b'L')) {
+                return Err(cerr("verbs", &canonical, "modes", ErrorKind::InvalidValue, format!("modes `{modes}` must name G, S, or L")));
+            }
+            let owner = req_str("verbs", &canonical, t, "owner")?;
+            if matches!(owner.trim(), "GSL" | "G" | "S" | "L") {
+                return Err(cerr("verbs", &canonical, "owner", ErrorKind::InvalidValue, "owner contains mode token (possible column shift)"));
+            }
             rows.push(CanonicalVerbRow {
-                class: opt_str(t, "class").unwrap_or_default(),
+                class,
                 effect: opt_str(t, "effect").unwrap_or_default(),
-                modes: opt_str(t, "modes").unwrap_or_default(),
-                owner: opt_str(t, "owner").unwrap_or_default(),
+                modes,
+                owner,
                 milestone: opt_str(t, "milestone").unwrap_or_default(),
+                draft_remap: opt_str(t, "draft_remap").unwrap_or_default(),
                 canonical,
             });
         }
@@ -965,20 +981,7 @@ fn parse_canonical_header(expected_reg: &str, text: &str) -> Result<Table, Regis
 }
 
 fn table_rows<'a>(reg: &str, doc: &'a Table, key: &str, required: bool) -> Result<Vec<&'a Table>, RegistryError> {
-    match doc.get(key) {
-        Some(Value::Array(arr)) => {
-            if required && arr.is_empty() {
-                return Err(cerr(reg, "<document>", key, ErrorKind::MissingField, "required row array is empty"));
-            }
-            arr.iter().map(|v| match v {
-                Value::Table(t) => Ok(t),
-                _ => Err(cerr(reg, key, key, ErrorKind::WrongType, "expected table row")),
-            }).collect()
-        }
-        None if !required => Ok(Vec::new()),
-        None => Err(cerr(reg, "<document>", key, ErrorKind::MissingField, "required row array missing")),
-        Some(_) => Err(cerr(reg, "<document>", key, ErrorKind::WrongType, "expected array of tables")),
-    }
+    inline_tables(reg, "<document>", doc, key, required)
 }
 
 fn inline_tables<'a>(reg: &str, row: &str, t: &'a Table, key: &str, required: bool) -> Result<Vec<&'a Table>, RegistryError> {

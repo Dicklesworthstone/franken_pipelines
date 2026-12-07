@@ -28,9 +28,20 @@ fn embedded_canonical_refusals_has_272_codes_tombstone_381_and_runtime_bridge() 
 #[test]
 fn embedded_verbs_ids_flags_gates_and_stage_catalogue_validate() {
     let verbs = CanonicalVerbs::embedded();
-    assert!(verbs.rows().len() >= 100);
+    assert_eq!(verbs.rows().len(), 271);
     assert!(verbs.lookup("fpline").is_some());
     assert!(verbs.lookup("fpline stack show").is_some());
+    let ka = verbs.lookup("fpline ratebase known-answer run").expect("known-answer verb");
+    assert_eq!(ka.class, "compute");
+    assert_eq!(ka.effect, "none");
+    assert_eq!(ka.modes, "GSL");
+    assert_eq!(ka.owner, "Tariff §19.8");
+    assert!(ka.draft_remap.contains("ratebase reproduce kahn"));
+    let shifted_err = CanonicalVerbs::load(
+        "schema = 1\nregistry = \"verbs\"\nversion = \"0.1.0\"\n\n[[verb]]\ncanonical = \"fpline alignment compile run\"\nclass = \"Alignment §11\"\neffect = \"compute\"\nmodes = \"none\"\nowner = \"GSL\"\nmilestone = \"net.compile P3a:328\"\n",
+    )
+    .expect_err("column-shifted verb row must be rejected");
+    assert_eq!(shifted_err.kind, ErrorKind::InvalidValue);
 
     let ids = CanonicalIds::embedded();
     assert_eq!(ids.crates().len(), 75);
