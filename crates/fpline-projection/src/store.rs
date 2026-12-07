@@ -570,25 +570,31 @@ impl ProjectionStore {
         batches: &[ProjectionBatch],
         target_cut: ProjectionCut,
     ) -> Result<WarmStartReceipt, ProjectionError> {
-        let reject_reason = match std::fs::read(checkpoint_path) {
-            Ok(bytes) => match self.try_load_verified_snapshot_detailed(
-                &bytes,
-                expected_hwms,
-                Some(&target_cut),
-            )? {
-                Ok(digest) => {
-                    return Ok(WarmStartReceipt {
-                        disposition: WarmStartDisposition::WarmSnapshot,
-                        backend: self.backend_kind,
-                        batches_replayed: 0,
-                        anchor: target_cut,
-                        projection_digest: digest,
-                    });
-                }
-                Err(reason) => reason,
-            },
+        let reject_reason = match std::fs::symlink_metadata(checkpoint_path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => SnapshotRejectReason::Missing,
             Err(e) => SnapshotRejectReason::IoError(e.to_string()),
+            Ok(_) => match <fpline_runtime::storage::OsDurableFs as fpline_runtime::storage::DurableFs>::read_bytes(
+                &fpline_runtime::storage::OsDurableFs::new(),
+                checkpoint_path,
+            ) {
+                Ok(bytes) => match self.try_load_verified_snapshot_detailed(
+                    &bytes,
+                    expected_hwms,
+                    Some(&target_cut),
+                )? {
+                    Ok(digest) => {
+                        return Ok(WarmStartReceipt {
+                            disposition: WarmStartDisposition::WarmSnapshot,
+                            backend: self.backend_kind,
+                            batches_replayed: 0,
+                            anchor: target_cut,
+                            projection_digest: digest,
+                        });
+                    }
+                    Err(reason) => reason,
+                },
+                Err(e) => SnapshotRejectReason::IoError(e.to_string()),
+            },
         };
 
         let rebuilt = self.rebuild_from_log(batches, target_cut)?;
