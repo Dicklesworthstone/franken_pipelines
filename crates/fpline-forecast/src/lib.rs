@@ -19,6 +19,7 @@ mod mixture;
 mod numeric;
 mod point;
 mod quantiles;
+pub mod receipt_verify;
 mod score;
 mod values;
 
@@ -34,6 +35,12 @@ pub use ledger::{
 pub use mixture::{GaussianMixture, MixtureComponent};
 pub use point::{Bernoulli, CentralInterval, CoverageDiagnostic, EvaluatedDensity};
 pub use quantiles::{QuantileForecast, QuantileRule};
+pub use receipt_verify::{
+    ParsedMerkleProof, ParsedTstInfo, ReceiptSignatureVerifier, VerifiedReceiptAttestation,
+    decode_merkle_proof_frame, encode_merkle_proof_frame, merkle_leaf_hash_blake3,
+    merkle_node_hash_blake3, parse_der_generalized_time, parse_rfc3161_tst_info,
+    verify_merkle_inclusion_proof, verify_receipt_strict,
+};
 pub use score::{
     DominatingMeasure, ElicitedObject, Evaluation, LawSupport, LossValue, Representation, Score,
     ScoreContract, ScoreRule, ScoreUnits,

@@ -1,0 +1,281 @@
+#![forbid(unsafe_code)]
+//! Strict offline ASN.1/DER RFC 3161 `TSTInfo` & RFC 6962 Merkle inclusion-proof tests (`BD-038`).
+
+use fpline_core::hash::{hash, keyed_hash};
+use fpline_core::{CanonicalF64, DeploymentId, Digest, Opid, WorldId};
+use fpline_forecast::{
+    BlindedCommitment, BlindingNonce, ForecastEstimand, ForecastRegistration,
+    IndependentTimeReceipt, LedgerForecastError, ParsedMerkleProof, QuantitySpace,
+    ReceiptSignatureVerifier, RegisteredLaw, TimeReceiptKind, encode_merkle_proof_frame,
+    merkle_leaf_hash_blake3, merkle_node_hash_blake3, parse_der_generalized_time,
+    parse_rfc3161_tst_info, verify_merkle_inclusion_proof,
+};
+
+fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    if body.len() < 0x80 {
+        out.push(body.len() as u8);
+    } else if body.len() <= 0xff {
+        out.push(0x81);
+        out.push(body.len() as u8);
+    } else {
+        out.push(0x82);
+        out.extend_from_slice(&(body.len() as u16).to_be_bytes());
+    }
+    out.extend_from_slice(body);
+    out
+}
+
+fn build_tst_info(imprint: &[u8], gen_time_ascii: &[u8]) -> Vec<u8> {
+    let ver = der_tlv(0x02, &[1]);
+    let policy = der_tlv(0x06, &[0x2a, 0x03, 0x04]);
+    let alg = der_tlv(0x30, &der_tlv(0x06, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01]));
+    let mut mi_body = alg;
+    mi_body.extend_from_slice(&der_tlv(0x04, imprint));
+    let mi = der_tlv(0x30, &mi_body);
+    let serial = der_tlv(0x02, &[0x01, 0x2a]);
+    let gt = der_tlv(0x18, gen_time_ascii);
+    let mut seq = Vec::new();
+    seq.extend_from_slice(&ver);
+    seq.extend_from_slice(&policy);
+    seq.extend_from_slice(&mi);
+    seq.extend_from_slice(&serial);
+    seq.extend_from_slice(&gt);
+    der_tlv(0x30, &seq)
+}
+
+fn wrap_signed_token(tst: &[u8], sig: &[u8]) -> Vec<u8> {
+    let mut body = der_tlv(0x04, tst);
+    body.extend_from_slice(&der_tlv(0x04, sig));
+    der_tlv(0x30, &body)
+}
+
+struct KeyedBlake3TestVerifier {
+    expected_anchor: Digest,
+    key: [u8; 32],
+}
+
+impl ReceiptSignatureVerifier for KeyedBlake3TestVerifier {
+    fn verify_signature(
+        &self,
+        _authority: &str,
+        trust_anchor_digest: Digest,
+        signed_bytes: &[u8],
+        signature: &[u8],
+    ) -> Result<(), &'static str> {
+        if trust_anchor_digest != self.expected_anchor {
+            return Err("unpinned trust anchor");
+        }
+        let expected = keyed_hash(&self.key, signed_bytes);
+        if signature == expected.as_bytes() {
+            Ok(())
+        } else {
+            Err("invalid receipt signature")
+        }
+    }
+}
+
+fn sample_commitment() -> BlindedCommitment {
+    let world = WorldId::ShadowOperator {
+        deployment: DeploymentId::new("deptest").expect("deployment"),
+        opid: Opid::new(1).expect("opid"),
+    };
+    let space = QuantitySpace::new("oil_index_multiplier", "ratio").expect("space");
+    let law = RegisteredLaw::Gaussian {
+        space,
+        mean: CanonicalF64::new(1.014_290).expect("mean"),
+        std_dev: CanonicalF64::new(0.015).expect("sd"),
+    };
+    let reg = ForecastRegistration::freeze(
+        world,
+        "Q-RATES-2027-07",
+        "C000118",
+        "anc_0000000000000001",
+        "analyst-alice",
+        ForecastEstimand::Observable,
+        1_798_761_600, // 2027-01-01T00:00:00Z
+        "ferc.ecollection:Form6:Page700:Line9:earliest-filing",
+        law,
+        vec![hash(b"prior-2025-form6")],
+        false,
+    )
+    .expect("freeze registration");
+    let nonce = BlindingNonce::from_bytes(*hash(b"receipt-verify-nonce-1").as_bytes()).expect("nonce");
+    BlindedCommitment::commit(&reg, nonce)
+}
+
+fn rfc6962_mth(leaves: &[[u8; 32]]) -> [u8; 32] {
+    assert!(!leaves.is_empty());
+    if leaves.len() == 1 {
+        return leaves[0];
+    }
+    let k = leaves.len().next_power_of_two() >> 1;
+    merkle_node_hash_blake3(&rfc6962_mth(&leaves[..k]), &rfc6962_mth(&leaves[k..]))
+}
+
+fn rfc6962_path(m: usize, leaves: &[[u8; 32]]) -> Vec<[u8; 32]> {
+    let n = leaves.len();
+    if n == 1 {
+        return Vec::new();
+    }
+    let k = n.next_power_of_two() >> 1;
+    if m < k {
+        let mut p = rfc6962_path(m, &leaves[..k]);
+        p.push(rfc6962_mth(&leaves[k..]));
+        p
+    } else {
+        let mut p = rfc6962_path(m - k, &leaves[k..]);
+        p.push(rfc6962_mth(&leaves[..k]));
+        p
+    }
+}
+
+#[test]
+fn strict_rfc3161_accepts_valid_signed_der_and_rejects_forgeries() {
+    let commitment = sample_commitment();
+    let gen_secs = parse_der_generalized_time(b"20261207000000Z").expect("2026-12-07Z");
+    assert_eq!(gen_secs, 1_796_601_600);
+    // Reject non-canonical trailing zero fractional second.
+    assert!(parse_der_generalized_time(b"20261207000000.50Z").is_err());
+    assert_eq!(parse_der_generalized_time(b"20261207000000.5Z").unwrap(), gen_secs);
+
+    let key = [0x42u8; 32];
+    let anchor = hash(b"pinned-tsa-spki-v1");
+    let verifier = KeyedBlake3TestVerifier { expected_anchor: anchor, key };
+
+    let tst = build_tst_info(commitment.commitment_digest.as_bytes(), b"20261207000000Z");
+    let parsed = parse_rfc3161_tst_info(&tst).expect("parse valid TSTInfo");
+    assert_eq!(parsed.gen_time_unix_secs, gen_secs);
+    let sig = keyed_hash(&key, &tst);
+    let proof_bytes = wrap_signed_token(&tst, sig.as_bytes());
+    let receipt = IndependentTimeReceipt {
+        commitment_digest: commitment.commitment_digest,
+        receipt_unix_secs: gen_secs,
+        trust_anchor_digest: anchor,
+        kind: TimeReceiptKind::Rfc3161Tsa {
+            authority_id: "tsa.example.test".into(),
+            token_digest: hash(&proof_bytes),
+        },
+        proof_bytes: proof_bytes.clone(),
+    };
+    let att = receipt.verify_strict(&commitment, &verifier).expect("valid signed TSTInfo");
+    assert_eq!(att.verified_unix_secs, gen_secs);
+
+    // 1. Spoofed earlier caller timestamp MUST refuse!
+    let mut backdated = receipt.clone();
+    backdated.receipt_unix_secs -= 60;
+    assert!(matches!(backdated.verify_strict(&commitment, &verifier), Err(LedgerForecastError::InvalidReceipt(_))));
+
+    // 2. Synthetic substring blob accepted by validate_for MUST be refused by verify_strict!
+    let mut fake = b"RFC3161-TSTINFO-V1:".to_vec();
+    fake.extend_from_slice(commitment.commitment_digest.as_bytes());
+    let fake_rcpt = IndependentTimeReceipt {
+        commitment_digest: commitment.commitment_digest,
+        receipt_unix_secs: gen_secs,
+        trust_anchor_digest: anchor,
+        kind: TimeReceiptKind::Rfc3161Tsa { authority_id: "tsa.test".into(), token_digest: hash(&fake) },
+        proof_bytes: fake,
+    };
+    assert!(fake_rcpt.validate_for(&commitment).is_ok());
+    assert!(fake_rcpt.verify_strict(&commitment, &verifier).is_err());
+
+    // 3. Bit-flipped signature MUST refuse!
+    let mut bad_sig = sig.as_bytes().to_vec();
+    bad_sig[0] ^= 0x01;
+    let bad_tok = wrap_signed_token(&tst, &bad_sig);
+    let bad_rcpt = IndependentTimeReceipt {
+        commitment_digest: commitment.commitment_digest,
+        receipt_unix_secs: gen_secs,
+        trust_anchor_digest: anchor,
+        kind: TimeReceiptKind::Rfc3161Tsa { authority_id: "tsa.test".into(), token_digest: hash(&bad_tok) },
+        proof_bytes: bad_tok,
+    };
+    assert!(bad_rcpt.verify_strict(&commitment, &verifier).is_err());
+
+    // 4. Unsigned raw TSTInfo MUST refuse!
+    let unsigned_rcpt = IndependentTimeReceipt {
+        commitment_digest: commitment.commitment_digest,
+        receipt_unix_secs: gen_secs,
+        trust_anchor_digest: anchor,
+        kind: TimeReceiptKind::Rfc3161Tsa { authority_id: "tsa.test".into(), token_digest: hash(&tst) },
+        proof_bytes: tst.clone(),
+    };
+    assert!(unsigned_rcpt.verify_strict(&commitment, &verifier).is_err());
+
+    // 5. Trailing garbage and non-minimal DER length MUST refuse!
+    let mut trailing = tst;
+    trailing.push(0x00);
+    assert!(parse_rfc3161_tst_info(&trailing).is_err());
+    assert!(parse_rfc3161_tst_info(&[0x30, 0x81, 0x05, 0x02, 0x01, 0x01, 0x00, 0x00]).is_err());
+}
+
+#[test]
+fn strict_rfc6962_merkle_proofs_across_tree_sizes_1_to_17_and_forgeries() {
+    for n in 1usize..=17 {
+        let leaves: Vec<[u8; 32]> = (0..n)
+            .map(|i| merkle_leaf_hash_blake3(&format!("entry-{n}-{i}").into_bytes()))
+            .collect();
+        let root = rfc6962_mth(&leaves);
+        for m in 0..n {
+            let path = rfc6962_path(m, &leaves);
+            verify_merkle_inclusion_proof(
+                m as u64, n as u64, leaves[m], &path, &root, merkle_node_hash_blake3,
+            )
+            .unwrap_or_else(|e| panic!("n={n} m={m} failed: {e:?}"));
+            if !path.is_empty() {
+                let mut flipped = path.clone();
+                flipped[0][0] ^= 0x80;
+                assert!(verify_merkle_inclusion_proof(
+                    m as u64, n as u64, leaves[m], &flipped, &root, merkle_node_hash_blake3,
+                ).is_err());
+                assert!(verify_merkle_inclusion_proof(
+                    m as u64, n as u64, leaves[m], &path[..path.len() - 1], &root, merkle_node_hash_blake3,
+                ).is_err());
+            }
+        }
+    }
+
+    // End-to-end signed transparency-log receipt verification.
+    let commitment = sample_commitment();
+    let ts = 1_796_601_600i64;
+    let mut target_leaf_bytes = Vec::with_capacity(40);
+    target_leaf_bytes.extend_from_slice(commitment.commitment_digest.as_bytes());
+    target_leaf_bytes.extend_from_slice(&ts.to_le_bytes());
+    let mut leaves: Vec<[u8; 32]> = (0..9)
+        .map(|i| merkle_leaf_hash_blake3(&format!("other-{i}").into_bytes()))
+        .collect();
+    leaves[5] = merkle_leaf_hash_blake3(&target_leaf_bytes);
+    let root = rfc6962_mth(&leaves);
+    let path = rfc6962_path(5, &leaves);
+    let key = [0x99u8; 32];
+    let anchor = hash(b"pinned-tlog-key-v1");
+    let verifier = KeyedBlake3TestVerifier { expected_anchor: anchor, key };
+    let mut sth = Vec::with_capacity(48);
+    sth.extend_from_slice(&9u64.to_le_bytes());
+    sth.extend_from_slice(&ts.to_le_bytes());
+    sth.extend_from_slice(&root);
+    let sig = keyed_hash(&key, &sth);
+    let frame = encode_merkle_proof_frame(&ParsedMerkleProof {
+        leaf_index: 5,
+        tree_size: 9,
+        expected_root: root,
+        audit_path: path,
+        signature: sig.as_bytes().to_vec(),
+    });
+    let rcpt = IndependentTimeReceipt {
+        commitment_digest: commitment.commitment_digest,
+        receipt_unix_secs: ts,
+        trust_anchor_digest: anchor,
+        kind: TimeReceiptKind::TransparencyLog {
+            log_id: "tlog.example.test".into(),
+            checkpoint_index: 5,
+            inclusion_proof_digest: hash(&frame),
+        },
+        proof_bytes: frame,
+    };
+    let att = rcpt.verify_strict(&commitment, &verifier).expect("valid signed Merkle receipt");
+    assert_eq!(att.verified_unix_secs, ts);
+    let mut wrong_idx = rcpt;
+    wrong_idx.receipt_unix_secs -= 1;
+    assert!(wrong_idx.verify_strict(&commitment, &verifier).is_err());
+}

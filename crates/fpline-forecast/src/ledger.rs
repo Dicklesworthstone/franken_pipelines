@@ -352,6 +352,11 @@ pub struct IndependentTimeReceipt {
 }
 
 impl IndependentTimeReceipt {
+    /// Structural-only imprint binding check (verifies digest equality and substring presence).
+    ///
+    /// NOTE: This does **not** verify ASN.1/DER structure, `TSTInfo.genTime`, Merkle audit paths,
+    /// or CMS/Ed25519 signatures. Production `GATE-CORE-12` qualification requires
+    /// [`Self::verify_strict`] with a pinned [`crate::ReceiptSignatureVerifier`].
     pub fn validate_for(
         &self,
         commitment: &BlindedCommitment,
@@ -412,6 +417,16 @@ impl IndependentTimeReceipt {
             }
         }
         Ok(())
+    }
+
+    /// Strict offline ASN.1/DER RFC 3161 `TSTInfo` / RFC 6962 Merkle inclusion-proof verification
+    /// plus cryptographic signature verification bound to `trust_anchor_digest` (`D-26`).
+    pub fn verify_strict(
+        &self,
+        commitment: &BlindedCommitment,
+        sig_verifier: &dyn crate::receipt_verify::ReceiptSignatureVerifier,
+    ) -> Result<crate::receipt_verify::VerifiedReceiptAttestation, LedgerForecastError> {
+        crate::receipt_verify::verify_receipt_strict(self, commitment, sig_verifier)
     }
 }
 
