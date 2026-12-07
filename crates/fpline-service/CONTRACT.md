@@ -429,3 +429,37 @@ policy time inside a later query cut. Neither later record admissions nor their
 CAS diagnostics enter that earlier information set, even when their declared
 source availability predates it. A retained-cut/restart regression covers this
 separate clock boundary.
+
+## Durable weekly natural-gas storage history
+
+Under `m0`, `ServiceNode::admit_wngsr` parses the exact accepted governed
+`eia.bulk` capture from `https://ir.eia.gov/ngs/wngsr.csv` and commits a bounded
+`eia.wngsr.admitted` event in CELL-FIL. It requires the authenticated Harvester
+service, FilingWrite capability and original decider scope. The owner separately
+supplies retained publication, issuer-order and delivery witnesses for those
+exact bytes. The service supplies the actual sequence, record-time evidence and
+whole anchor; callers cannot substitute parsed values or authority coordinates.
+
+All four inputs preserve their original captures, actual-byte material audits,
+current restrictions and causal policy references. Current typed and FreeText
+permissions precede source, parser and CAS diagnostics. Fresh writes recheck
+rights at the actual record clock. A failed or earlier clock causes no admitted
+write; exact replay needs no new clock. Raw evidence remains retained when a
+schema change refuses the candidate as a whole.
+
+`read_wngsr_at` resolves a real retained anchor and rebuilds exact snapshots
+from their source bytes. It supports `FirstRetained` and `LatestAsKnownAt`,
+retains older weeks across rolling reports, preserves explicitly unavailable
+values and refuses conflicting bytes at the same issuer order. The eligible
+information set includes every supported causal record interval, the source
+publication and original-decider delivery evidence. A newer anchor cannot
+backdate a later admission. Retrieval, the CSV's civil release display and
+service clocks never supply missing publication or delivery evidence.
+
+The existing 1 MiB source, 64 MiB history and 4,096-capture bounds apply before
+admission. Recovery checks exact parser/snapshot identities and bounded event
+CAS size. Eleven synthetic integration regressions exercise the real parser,
+source admission, CAS, ledger, restart, revisions, frozen cuts, clock uncertainty,
+material permission revocation, schema drift and authentication. They are
+written but have not been executed in this environment. Source-owner evidence
+qualification, automatic collection and freshness gates remain separate work.
