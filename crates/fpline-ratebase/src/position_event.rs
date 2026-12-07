@@ -425,23 +425,36 @@ impl PositionEventCalendar {
             }
         }
         let mut moratoria: BTreeMap<(&str, &str), Vec<(u16, u8, u8)>> = BTreeMap::new();
-        let mut comebacks: BTreeMap<(&str, &str), Vec<(u16, u8, u8)>> = BTreeMap::new();
+        let mut comebacks: BTreeMap<(&str, &str), BTreeSet<((u16, u8, u8), &str, Digest)>> = BTreeMap::new();
         for ev in &visible {
             if !required_right_ids.contains(ev.right_id.as_str()) {
                 continue;
             }
-            let Some(dt) = ev.event_date else { continue; };
             let key = (ev.system_key.as_str(), ev.right_id.as_str());
             match ev.kind {
-                PositionEventKind::SettlementMoratoriumEnd { .. } => moratoria.entry(key).or_default().push((dt.year, dt.month, dt.day)),
-                PositionEventKind::SettlementComeback { .. } => comebacks.entry(key).or_default().push((dt.year, dt.month, dt.day)),
+                PositionEventKind::SettlementMoratoriumEnd { .. } => {
+                    let Some(dt) = ev.event_date else {
+                        return Err(PositionEventError::OrphanRight { right_id: ev.right_id.clone() });
+                    };
+                    moratoria.entry(key).or_default().push((dt.year, dt.month, dt.day));
+                }
+                PositionEventKind::SettlementComeback { .. } => {
+                    if let Some(dt) = ev.event_date {
+                        comebacks
+                            .entry(key)
+                            .or_default()
+                            .insert(((dt.year, dt.month, dt.day), ev.legal_fact_id.as_str(), ev.legal_fact_digest));
+                    }
+                }
                 _ => {}
             }
         }
         for ((sys, rid), mut m_dates) in moratoria {
             m_dates.sort_unstable();
-            let mut c_dates = comebacks.remove(&(sys, rid)).unwrap_or_default();
-            c_dates.sort_unstable();
+            let c_dates: Vec<(u16, u8, u8)> = comebacks
+                .remove(&(sys, rid))
+                .map(|set| set.into_iter().map(|(d, _, _)| d).collect())
+                .unwrap_or_default();
             let mut ci = 0usize;
             for md in m_dates {
                 while ci < c_dates.len() && c_dates[ci] < md {

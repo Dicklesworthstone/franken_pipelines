@@ -440,4 +440,74 @@ fn enforces_inv_trf_04_legal_status_222_and_edit_not_supersede_108() {
     }).expect("append second moratorium");
     assert_eq!(mor_cal.check_inv_trf_04(&req_nbpl, 1_760_000_000).unwrap_err().refusal_code(), 151);
     mor_cal.check_inv_trf_04(&BTreeSet::new(), 1_760_000_000).expect("scoped check ignores non-required rights");
+
+    // Wave-6 B-#14: duplicate comeback (same date + legal_fact_id + legal_fact_digest) under a second event_key,
+    // an earlier comeback (< 2027-07-01), or a cross-system_key comeback must NOT satisfy the 2nd moratorium!
+    mor_cal.append_event(PositionEvent {
+        event_id: String::new(), event_key: "NBPL:comeback-dup".into(), version: 1, supersedes: None,
+        right_id: "rgt_nbpl".into(), system_key: "DEMOTED-NBPL".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2018-1".into() },
+        event_date: Some(d(2024, 10, 1)), legal_fact_id: "lfc_cb".into(),
+        legal_fact_digest: hash(b"cb"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_757_000_000, digest: zero_digest(),
+    }).expect("append duplicate comeback");
+    assert_eq!(mor_cal.check_inv_trf_04(&req_nbpl, 1_760_000_000).unwrap_err().refusal_code(), 151);
+    mor_cal.append_event(PositionEvent {
+        event_id: String::new(), event_key: "OTHER:comeback".into(), version: 1, supersedes: None,
+        right_id: "rgt_nbpl".into(), system_key: "OTHER-SYS".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2024-9".into() },
+        event_date: Some(d(2027, 7, 1)), legal_fact_id: "lfc_cb_other".into(),
+        legal_fact_digest: hash(b"cb_other"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_757_500_000, digest: zero_digest(),
+    }).expect("append cross-system comeback");
+    assert_eq!(mor_cal.check_inv_trf_04(&req_nbpl, 1_760_000_000).unwrap_err().refusal_code(), 151);
+    // Distinct earlier comeback (< 2027-07-01) still fails; same-date (== 2027-07-01) distinct comeback passes!
+    mor_cal.append_event(PositionEvent {
+        event_id: String::new(), event_key: "NBPL:comeback-early".into(), version: 1, supersedes: None,
+        right_id: "rgt_nbpl".into(), system_key: "DEMOTED-NBPL".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2024-9".into() },
+        event_date: Some(d(2027, 6, 30)), legal_fact_id: "lfc_cb_early".into(),
+        legal_fact_digest: hash(b"cb_early"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_757_800_000, digest: zero_digest(),
+    }).expect("append early comeback");
+    assert_eq!(mor_cal.check_inv_trf_04(&req_nbpl, 1_760_000_000).unwrap_err().refusal_code(), 151);
+    // Unrelated non-empty required right_id is unaffected by rgt_nbpl's unpaired moratorium.
+    mor_cal.append_event(PositionEvent {
+        event_id: String::new(), event_key: "SYS-LIQ-2:indep".into(), version: 1, supersedes: None,
+        right_id: "rgt_indep".into(), system_key: "SYS-LIQ-2".into(),
+        kind: PositionEventKind::ContractExpiry { source_selection_rule: "r".into() },
+        event_date: Some(d(2027, 1, 1)), legal_fact_id: "lfc_ind".into(),
+        legal_fact_digest: hash(b"ind"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_758_000_000, digest: zero_digest(),
+    }).expect("append unrelated right");
+    let req_indep: BTreeSet<String> = ["rgt_indep".to_owned()].into_iter().collect();
+    mor_cal.check_inv_trf_04(&req_indep, 1_760_000_000).expect("unrelated right unaffected");
+    // Same-date distinct comeback satisfies 2nd moratorium!
+    mor_cal.append_event(PositionEvent {
+        event_id: String::new(), event_key: "NBPL:comeback2".into(), version: 1, supersedes: None,
+        right_id: "rgt_nbpl".into(), system_key: "DEMOTED-NBPL".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2024-9".into() },
+        event_date: Some(d(2027, 7, 1)), legal_fact_id: "lfc_cb2".into(),
+        legal_fact_digest: hash(b"cb2"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_758_500_000, digest: zero_digest(),
+    }).expect("append 2nd same-date comeback");
+    mor_cal.check_inv_trf_04(&req_nbpl, 1_760_000_000).expect("same-date distinct comeback satisfies");
+    // Duplicate of a later comeback (2027-07-01) also cannot double-count for a 3rd moratorium!
+    mor_cal.append_event(PositionEvent {
+        event_id: String::new(), event_key: "NBPL:mor3".into(), version: 1, supersedes: None,
+        right_id: "rgt_nbpl".into(), system_key: "DEMOTED-NBPL".into(),
+        kind: PositionEventKind::SettlementMoratoriumEnd { elibrary_accession: "2024-10".into() },
+        event_date: Some(d(2027, 7, 1)), legal_fact_id: "lfc_m3".into(),
+        legal_fact_digest: hash(b"m3"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
+    }).expect("append 3rd moratorium");
+    mor_cal.append_event(PositionEvent {
+        event_id: String::new(), event_key: "NBPL:comeback2-dup".into(), version: 1, supersedes: None,
+        right_id: "rgt_nbpl".into(), system_key: "DEMOTED-NBPL".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2024-9".into() },
+        event_date: Some(d(2027, 7, 1)), legal_fact_id: "lfc_cb2".into(),
+        legal_fact_digest: hash(b"cb2"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_759_100_000, digest: zero_digest(),
+    }).expect("append dup of 2nd comeback");
+    assert_eq!(mor_cal.check_inv_trf_04(&req_nbpl, 1_760_000_000).unwrap_err().refusal_code(), 151);
 }

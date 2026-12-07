@@ -163,7 +163,10 @@ impl SysSlotRecord {
         if blinding_key.iter().all(|&b| b == blinding_key[0]) {
             return Err(SysSlotError::InvalidRecord("blinding_key must have non-constant 256-bit entropy"));
         }
-        if self.digest.as_bytes() == &[0u8; 32] || self.digest != compute_slot_digest(self) {
+        if self.digest.as_bytes() == &[0u8; 32]
+            || self.digest != compute_slot_digest(self)
+            || self.record_id != format!("sys_{}", &self.digest.to_hex()[..16])
+        {
             return Err(SysSlotError::InvalidRecord("slot record must be frozen with unmodified canonical digest before public_render"));
         }
         let mut msg = Vec::with_capacity(29 + 32);
@@ -412,7 +415,25 @@ impl SysSlotTable {
         {
             return Err(SysSlotError::TermsUnresolved("SYS-HYD-1 must record GasLib excluded pending OPEN-017"));
         }
-        let prev_state = self.history.get(&rec.key).and_then(|c| c.last()).map(|p| p.state);
+        let prev_state = if let Some(prev) = self.history.get(&rec.key).and_then(|c| c.last()) {
+            if rec.version <= prev.version {
+                return Err(SysSlotError::EditNotSupersede { key: rec.key, existing_version: prev.version, attempted_version: rec.version });
+            }
+            if prev.version.checked_add(1) != Some(rec.version) {
+                return Err(SysSlotError::InvalidRecord("superseding slot version must increment by exactly 1"));
+            }
+            if rec.slot != prev.slot {
+                return Err(SysSlotError::InvalidRecord("superseding slot record must preserve SlotCode"));
+            }
+            if rec.supersedes.as_deref() != Some(prev.record_id.as_str()) {
+                return Err(SysSlotError::InvalidRecord("superseding slot record must cite exact predecessor sys_ id"));
+            }
+            Some(prev.state)
+        } else if rec.version != 1 || rec.supersedes.is_some() {
+            return Err(SysSlotError::InvalidRecord("initial slot record must have version 1 and no predecessor"));
+        } else {
+            None
+        };
         if rec.slot == Some(SlotCode::SysGas2) {
             let has_heat = rec.attached_opens.iter().any(|o| o == "OPEN-VIKING-HEAT");
             let has_fb = rec.attached_opens.iter().any(|o| o == "OPEN-SYS-GAS-2-FALLBACK");
@@ -428,22 +449,6 @@ impl SysSlotTable {
             && self.history.iter().any(|(k, v)| k != &rec.key && v.last().is_some_and(|l| l.slot == Some(code) && matches!(l.state, SlotState::Active | SlotState::Provisional | SlotState::Designated)))
         {
             return Err(SysSlotError::InvalidRecord("slot code is already occupied by another active/provisional/designated key"));
-        }
-        if let Some(prev) = self.history.get(&rec.key).and_then(|c| c.last()) {
-            if rec.version <= prev.version {
-                return Err(SysSlotError::EditNotSupersede { key: rec.key, existing_version: prev.version, attempted_version: rec.version });
-            }
-            if prev.version.checked_add(1) != Some(rec.version) {
-                return Err(SysSlotError::InvalidRecord("superseding slot version must increment by exactly 1"));
-            }
-            if rec.slot != prev.slot {
-                return Err(SysSlotError::InvalidRecord("superseding slot record must preserve SlotCode"));
-            }
-            if rec.supersedes.as_deref() != Some(prev.record_id.as_str()) {
-                return Err(SysSlotError::InvalidRecord("superseding slot record must cite exact predecessor sys_ id"));
-            }
-        } else if rec.version != 1 || rec.supersedes.is_some() {
-            return Err(SysSlotError::InvalidRecord("initial slot record must have version 1 and no predecessor"));
         }
         rec.digest = compute_slot_digest(&rec);
         rec.record_id = format!("sys_{}", &rec.digest.to_hex()[..16]);

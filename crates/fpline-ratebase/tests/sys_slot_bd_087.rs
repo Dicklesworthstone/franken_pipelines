@@ -430,6 +430,30 @@ fn enforces_sys_gas_2_opens_sys_hyd_1_gaslib_exclusion_and_append_only_supersess
     g2_a2.slot = Some(SlotCode::SysGas2);
     g2_a2.state = SlotState::Active;
     t_g2_ok.register(g2_a2).expect("provisional -> active v2 promotion");
+
+    // Wave-6 B-#13: in-place v2 edit on SYS-GAS-2 (Provisional v1 -> Demoted v2 -> Active v2) returns 108 (not 201)!
+    let mut t_g2_edit = SysSlotTable::new();
+    let mut g2e_p1 = make_sys_gas_1(1, None, "anc_1");
+    g2e_p1.key = "SYS-GAS-2".into();
+    g2e_p1.slot = Some(SlotCode::SysGas2);
+    g2e_p1.state = SlotState::Provisional;
+    g2e_p1.attached_opens = vec!["OPEN-VIKING-HEAT".into(), "OPEN-SYS-GAS-2-FALLBACK".into()];
+    let ep1 = t_g2_edit.register(g2e_p1).expect("prov v1");
+    let mut g2e_d2 = make_sys_gas_1(2, Some(ep1.record_id.clone()), "anc_2");
+    g2e_d2.key = "SYS-GAS-2".into();
+    g2e_d2.slot = Some(SlotCode::SysGas2);
+    g2e_d2.state = SlotState::Demoted;
+    t_g2_edit.register(g2e_d2).expect("demoted v2");
+    let mut g2e_a2_edit = make_sys_gas_1(2, Some(ep1.record_id), "anc_3");
+    g2e_a2_edit.key = "SYS-GAS-2".into();
+    g2e_a2_edit.slot = Some(SlotCode::SysGas2);
+    g2e_a2_edit.state = SlotState::Active;
+    assert_eq!(t_g2_edit.register(g2e_a2_edit).unwrap_err().refusal_code(), 108);
+
+    // Wave-6 B-#15: forged record_id on SysSlotRecord fails public_render!
+    let mut forged = v1.clone();
+    forged.record_id = "sys_0000000000000000".into();
+    assert_eq!(forged.public_render(&[0x42u8; 32]).unwrap_err().refusal_code(), 201);
 }
 
 #[test]
