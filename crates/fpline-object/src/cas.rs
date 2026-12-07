@@ -1,6 +1,10 @@
 //! FMT-CAS-1 durable root-last CAS store, OB-SEAL journal, RawObject provenance, and
 //! anchor-preserving reachability GC (BD-024).
 
+#[path = "writer.rs"]
+mod writer;
+pub use writer::StreamWriteOptions;
+
 use crate::merkle::{
     CHUNK_SIZE, ChunkRef, MerkleLayout, build_merkle_layout_with_chunk_size, bytes_to_hex,
     chunk_content_digest, compute_root_from_chunks,
@@ -355,6 +359,8 @@ pub enum CasError {
     MerkleRootMismatch { expected: Digest, observed: Digest },
     ChunkDigestMismatch { expected: Digest, observed: Digest },
     RawSha256Mismatch { expected_hex: String, observed_hex: String },
+    StreamLimitExceeded { maximum: u64, observed_at_least: u64 },
+    StreamLengthMismatch { expected: u64, observed: u64 },
     ObligationAlreadyResolved { obligation_id: String, status: ObSealStatus },
     ObligationNotFound { obligation_id: String },
     AnchorProtected { root: Digest, anchor_id: String },
@@ -382,6 +388,12 @@ impl fmt::Display for CasError {
             } => write!(
                 f,
                 "RawObject SHA-256 mismatch: expected {expected_hex}, observed {observed_hex}"
+            ),
+            Self::StreamLimitExceeded { maximum, observed_at_least } => write!(
+                f, "CAS stream exceeds {maximum}-byte limit: observed at least {observed_at_least} bytes"
+            ),
+            Self::StreamLengthMismatch { expected, observed } => write!(
+                f, "CAS stream expected {expected} bytes; read {observed} bytes before refusal"
             ),
             Self::ObligationAlreadyResolved {
                 obligation_id,

@@ -15,7 +15,7 @@ pub use reader::VerifiedObjectReader;
 pub use cas::{
     AnchorRetention, CAS_VERSION_POLICY, CasError, CasManifest, CasStore, FMT_CAS_JOURNAL_KIND,
     FMT_CAS_ROOT_KIND, GcReport, ObSealConservation, ObSealRecord, ObSealStatus, RawObjectReceipt,
-    RawProvenance,
+    RawProvenance, StreamWriteOptions,
 };
 pub use merkle::{
     CHUNK_SIZE, ChunkRef, MERKLE_FANOUT, MerkleLayout, build_merkle_layout,
