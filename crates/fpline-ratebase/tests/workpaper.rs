@@ -677,47 +677,13 @@ fn workbook_percentile_formula_cannot_be_silently_reinterpreted() {
 
 #[test]
 fn pinned_xlsx_reader_output_enters_guarded_workpaper_calculation() {
-    use fpline_ratebase::capture::{Rm26Admission, admit_rm26_report};
+    use fpline_ratebase::capture::{AnswerComparison, admit_rm26_report};
     use fpline_ratebase::comparison::Workpaper as Review;
-    use std::{path::Path, process::Command};
-
-    // Run the actual ZIP/XML reader over a separately generated synthetic NOPR package.
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let output = Command::new("python3").args(["-B", "-c", r#"
-import json, sys
-sys.path.insert(0, sys.argv[1])
-from test_rm26_workpaper import make_fixture, extract
-print(json.dumps(extract(*make_fixture('20251120-3018')), sort_keys=True, separators=(',', ':')))
-"#]).arg(tests).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let data = &output.stdout;
-    let report = fpline_formats::json::parse(data).unwrap();
-    let pin = |key| SourceSha256::parse_hex(report.get(key).unwrap().as_str().unwrap()).unwrap();
-    let source = pin("source_sha256");
-    let map_sha256 = pin("mapping_sha256");
-    let mut authority = spec();
-    let excluded = authority.rows.pop().unwrap();
-    // Choose a separate synthetic excluded CID outside the 196 eligible rows.
-    let excluded = WorkpaperRow {
-        cid: text("Exclusions", "A2", "C900000"),
-        disposition: excluded.disposition,
-    };
-    authority.declared_cids = (1..=196).map(|n| format!("C{n:06}")).collect();
-    authority.declared_cids.insert("C900000".to_owned());
-    authority.sources.remove(&WorkpaperSourceId::Workbook(authority.source_sha256));
-    let (key, grant) = source_admission(WorkpaperSourceId::Workbook(source), "capture", 1);
-    authority.sources.insert(key, grant);
+    let data = extracted_report("extract(*make_fixture('20251120-3018'))");
+    let (authority, excluded) = extraction_authority(&data);
     let reader = reader(&authority);
-    let admission = || Rm26Admission {
-        review: Review::Nopr, report_digest: hash(data), source_sha256: source, map_sha256,
-        mapping_digest: authority.mapping_digest, world: authority.world.clone(), cut: authority.cut.clone(),
-        vintage: authority.vintage.clone(), publication_time: authority.publication_time,
-        admission: authority.admission.clone(), sources: authority.sources.clone(),
-        barrel_mile_basis: basis(Unit::BarrelMile, LiqBasis::Gsv60F, "synthetic barrel-mile basis"),
-        declared_cids: authority.declared_cids.clone(), exclusions: vec![excluded.clone()],
-        quantile_convention: QuantileConvention::Type7,
-    };
-    let approved = admit_rm26_report(data, admission()).unwrap();
+    let admission = || rm26_admission(&data, &authority, &excluded);
+    let approved = admit_rm26_report(&data, admission()).unwrap();
     let calc = visible(approved.project(&Label::public(), &reader.context()));
     let view = visible(calc.project(&reader.context()));
     assert_eq!(view.spec().rows.len(), 197);
@@ -728,13 +694,108 @@ print(json.dumps(extract(*make_fixture('20251120-3018')), sort_keys=True, separa
     };
     assert_eq!(base.barrel_miles.raw(), "5.00E+3");
     assert_eq!(base.barrel_miles.cell().a1(), "C1");
+    let replay = view.compare_captured_outputs().unwrap().unwrap();
+    assert!(matches!(replay.answer_comparison, AnswerComparison::RetainedSetMismatch));
+    assert_eq!(replay.unexpected.len(), 40);
+    assert!(replay.missing.is_empty());
+    assert_eq!(replay.workbook_answer.raw(), "-1.23400E-2");
+    assert_eq!(replay.workbook_retained["C000021"].cell().a1(), "J21");
     let mut changed = data.to_vec();
     changed.push(b' ');
     assert!(matches!(admit_rm26_report(&changed, admission()), Err(WorkpaperError::SourceManifestMismatch)));
     let mut swapped = admission();
     swapped.review = Review::Final;
-    assert!(matches!(admit_rm26_report(data, swapped), Err(WorkpaperError::SourceManifestMismatch)));
+    assert!(matches!(admit_rm26_report(&data, swapped), Err(WorkpaperError::SourceManifestMismatch)));
     let mut absent = admission();
     absent.declared_cids.remove("C000196");
-    assert!(matches!(admit_rm26_report(data, absent), Err(WorkpaperError::CohortMismatch)));
+    assert!(matches!(admit_rm26_report(&data, absent), Err(WorkpaperError::CohortMismatch)));
+}
+
+
+fn extracted_report(expression: &str) -> Vec<u8> {
+    use std::{path::Path, process::Command};
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let script = format!(r#"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from test_rm26_workpaper import make_fixture, extract, known_answer_fixture
+print(json.dumps({expression}, sort_keys=True, separators=(',', ':')))
+"#);
+    let output = Command::new("python3").args(["-B", "-c", &script]).arg(tests).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    output.stdout
+}
+
+fn extraction_authority(data: &[u8]) -> (WorkpaperSpec, WorkpaperRow) {
+    let report = fpline_formats::json::parse(data).unwrap();
+    let source = SourceSha256::parse_hex(report.get("source_sha256").unwrap().as_str().unwrap()).unwrap();
+    let mut authority = spec();
+    let excluded = WorkpaperRow {
+        cid: text("Exclusions", "A2", "C900000"),
+        disposition: authority.rows.pop().unwrap().disposition,
+    };
+    authority.declared_cids = (1..=196).map(|n| format!("C{n:06}")).collect();
+    authority.declared_cids.insert("C900000".to_owned());
+    authority.sources.remove(&WorkpaperSourceId::Workbook(authority.source_sha256));
+    authority.source_sha256 = source;
+    let (key, grant) = source_admission(WorkpaperSourceId::Workbook(source), "capture", 1);
+    authority.sources.insert(key, grant);
+    (authority, excluded)
+}
+
+fn rm26_admission(data: &[u8], authority: &WorkpaperSpec, excluded: &WorkpaperRow)
+    -> fpline_ratebase::capture::Rm26Admission {
+    let report = fpline_formats::json::parse(data).unwrap();
+    fpline_ratebase::capture::Rm26Admission {
+        review: fpline_ratebase::comparison::Workpaper::Nopr, report_digest: hash(data),
+        source_sha256: authority.source_sha256,
+        map_sha256: SourceSha256::parse_hex(report.get("mapping_sha256").unwrap().as_str().unwrap()).unwrap(),
+        mapping_digest: authority.mapping_digest, world: authority.world.clone(), cut: authority.cut.clone(),
+        vintage: authority.vintage.clone(), publication_time: authority.publication_time,
+        admission: authority.admission.clone(), sources: authority.sources.clone(),
+        barrel_mile_basis: basis(Unit::BarrelMile, LiqBasis::Gsv60F, "synthetic barrel-mile basis"),
+        declared_cids: authority.declared_cids.clone(), exclusions: vec![excluded.clone()],
+        quantile_convention: QuantileConvention::Type7,
+    }
+}
+
+#[test]
+fn captured_selection_answer_units_and_current_rights_control_replay() {
+    use fpline_ratebase::capture::{AnswerComparison, admit_rm26_report};
+    for (expression, expected_pp, agreement, swap) in [
+        ("known_answer_fixture('fraction')", Some(100), true, false),
+        ("known_answer_fixture('percentage_points', '100.0000')", Some(100), true, false),
+        ("known_answer_fixture('percentage_points')", Some(1), false, false),
+        ("known_answer_fixture(None)", None, false, false),
+        ("known_answer_fixture('fraction', swap=True)", None, false, true),
+    ] {
+        let data = extracted_report(expression);
+        let (authority, excluded) = extraction_authority(&data);
+        let admitted = admit_rm26_report(&data, rm26_admission(&data, &authority, &excluded)).unwrap();
+        let reader = reader(&authority);
+        let calculation = visible(admitted.project(&Label::public(), &reader.context()));
+        let view = visible(calculation.project(&reader.context()));
+        let report = view.compare_captured_outputs().unwrap().unwrap();
+        assert_eq!(report.report_digest, hash(&data));
+        assert_eq!(report.agrees(), agreement, "{expression}");
+        assert_eq!(report.workbook_answer.cell().a1(), "C11");
+        match report.answer_comparison {
+            AnswerComparison::Compared(numeric) => {
+                assert_eq!(numeric.expected_pp(), Rational::from_integer(expected_pp.unwrap()));
+                assert!((numeric.observed_pp().get() - 100.0).abs() < 1e-9);
+                assert!(report.missing.is_empty() && report.unexpected.is_empty());
+            }
+            AnswerComparison::MissingAnswerUnit => assert!(expected_pp.is_none() && !swap),
+            AnswerComparison::RetainedSetMismatch => {
+                assert!(swap);
+                assert_eq!(report.missing, BTreeSet::from([String::from("C000001")]));
+                assert_eq!(report.unexpected, BTreeSet::from([String::from("C000021")]));
+            }
+        }
+        let omitted = *authority.sources[&WorkpaperSourceId::Workbook(authority.source_sha256)]
+            .restrictions.rights.sources().first().unwrap();
+        let revoked = reader_with(&authority, Some(omitted), internal(), DisclosureForm::TypedValue);
+        assert!(matches!(calculation.project(&revoked.context()),
+            Err(ClaimError::Refused(Refusal { code: RefusalCode::GrantConditionsExceeded, .. }))));
+    }
 }

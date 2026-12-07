@@ -358,23 +358,7 @@ pub fn compare(
         structural_mismatches.push(StructuralMismatch::EndpointInputs);
     }
     let numeric = if structural_mismatches.is_empty() {
-        let observed = exact_binary64(receipt.differential_pp())?;
-        let residual_pp = observed.checked_sub(spec.expected_pp)?;
-        let absolute_error_pp = if residual_pp.numerator() < 0 {
-            residual_pp.checked_neg()?
-        } else {
-            residual_pp
-        };
-        Some(NumericComparison {
-            observed_pp: receipt.differential_pp(),
-            expected_pp: spec.expected_pp,
-            residual_pp,
-            absolute_error_pp,
-            within_tolerance: compare_rational(absolute_error_pp, spec.tolerance.value())
-                != Ordering::Greater,
-            observed_display: observed.round_scaled(2, RoundingMode::HalfEven)?,
-            expected_display: spec.expected_pp.round_scaled(2, RoundingMode::HalfEven)?,
-        })
+        Some(compare_number(receipt.differential_pp(), spec.expected_pp, spec.tolerance.value())?)
     } else {
         None
     };
@@ -388,6 +372,31 @@ pub fn compare(
     };
     report.fingerprint = report_fingerprint(&report);
     Ok(report)
+}
+
+/// One exact comparison for sealed-oracle and workbook-cache diagnostics.
+pub(crate) fn compare_number(
+    candidate: CanonicalF64,
+    expected_pp: Rational,
+    tolerance: Rational,
+) -> Result<NumericComparison, OracleError> {
+    let observed = exact_binary64(candidate)?;
+    let residual_pp = observed.checked_sub(expected_pp)?;
+    let absolute_error_pp = if residual_pp.numerator() < 0 {
+        residual_pp.checked_neg()?
+    } else {
+        residual_pp
+    };
+    Ok(NumericComparison {
+        observed_pp: candidate,
+        expected_pp,
+        residual_pp,
+        absolute_error_pp,
+        within_tolerance: compare_rational(absolute_error_pp, tolerance)
+            != Ordering::Greater,
+        observed_display: observed.round_scaled(2, RoundingMode::HalfEven)?,
+        expected_display: expected_pp.round_scaled(2, RoundingMode::HalfEven)?,
+    })
 }
 
 /// Decode the finite IEEE value exactly where the shared Rational can represent

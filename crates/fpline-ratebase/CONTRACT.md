@@ -209,6 +209,17 @@ The importer reads every operand from its located raw token and restores the
 Excel formula prefix for the existing workpaper validation. The retained and
 answer cells stay on the comparison side of the calculation.
 
+A reviewed map may specify `answer_unit` as `fraction` or `percentage_points`.
+The internal `WorkpaperView::compare_captured_outputs` compares calculated
+retained CIDs with the workbook table and reports both set differences. With
+matching membership and a declared unit it compares the source cell's exact
+decimal to the calculated differential in percentage points, using the 1e-9 pp
+tolerance and the two-decimal display. Older maps retain the membership check
+and return `MissingAnswerUnit` for a matched roster. The view includes source
+coordinates, original tokens and the pin of the complete extraction report.
+This comparison checks agreement with cached workbook outputs. Independent
+KA-RB-01 qualification still requires its separately frozen evidence.
+
 ## Independent selected-filing reconstruction
 
 `lineage::LineagePlan` freezes the complete CID roster, eligibility and exclusion

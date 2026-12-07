@@ -83,6 +83,30 @@ def make_fixture(accession, change=None):
     return blob, receipt, mapping
 
 
+def known_answer_fixture(unit, answer="1.000", swap=False):
+    """196 filers, with 20 below and 20 above the retained growth factor of 32."""
+    def change(parts):
+        path = "xl/worksheets/inputs.xml"
+        table = ET.fromstring(parts[path])
+        for row in table.findall(reader.SHEET + "sheetData/" + reader.SHEET + "row"):
+            n = int(row.attrib["r"])
+            factor = 31 if n <= 20 else 32 if n <= 176 else 33
+            amounts = {"B": "1", "C": "1", "D": str(factor), "E": "1", "F": "1", "G": "1"}
+            if swap and n == 21:
+                amounts["J"] = "C000001"
+            for cell in row.findall(reader.SHEET + "c"):
+                col = cell.attrib["r"].rstrip("0123456789")
+                if col in amounts:
+                    cell.find(reader.SHEET + "v").text = amounts[col]
+        parts[path] = ET.tostring(table)
+        path = "xl/worksheets/odd.xml"
+        parts[path] = parts[path].replace("-1.23400E-2", answer)
+    blob, receipt, mapping = make_fixture("20251120-3018", change)
+    if unit:
+        mapping["answer_unit"] = unit
+    return extract(blob, receipt, mapping)
+
+
 def extract(blob, receipt, mapping):
     raw = json.dumps(mapping).encode()
     return reader.extract(blob, receipt, raw, sha(raw))
@@ -132,6 +156,7 @@ class WorkbookExtraction(unittest.TestCase):
                 (bytes([blob[0]^1]) + blob[1:],receipt,mapping),
                 (blob,{**receipt, "file_name": "near match.xlsx"},mapping),
                 (blob,receipt,{**mapping, "accession": "20251120-3018"}),
+                (blob,receipt,{**mapping, "answer_unit": "basis_points"}),
                 (blob,receipt,{**mapping, "retained": mapping["retained"][:-1] + [mapping["retained"][0]]}),
                 (blob,receipt,{**mapping, "ppi_base": ["Inputs","XFD1048576"]})]:
             with self.assertRaises(ValueError):

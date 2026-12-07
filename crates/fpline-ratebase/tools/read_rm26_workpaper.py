@@ -248,6 +248,10 @@ def extract(blob, receipt, mapping_bytes, mapping_sha256):
               "mapping_sha256": mapping_sha256, "answer": resolve(answer, "number"),
               "eligible": sorted(eligible_rows, key=lambda r: r["cid"]["value"]),
               "retained": sorted(retained_rows, key=lambda r: r["value"])}
+    if "answer_unit" in mapping:
+        unit = mapping["answer_unit"]
+        require(unit in ("fraction", "percentage_points"), "unsupported answer unit")
+        result["answer_unit"] = unit
     for role in ("ppi_base", "ppi_end", "quantile_lower", "quantile_upper"):
         cell = resolve(coordinate(mapping[role]), "number")
         if role.startswith("quantile"):
