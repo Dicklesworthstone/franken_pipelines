@@ -198,7 +198,7 @@ fn visual_memo_uses_little_endian_pointer_and_big_endian_fpt_header() {
 #[test]
 fn memo_can_span_blocks_and_block_size_one_is_valid() {
     let long = vec![b'X'; 141];
-    for (size, number) in [(64, 8), (1, 512)] {
+    for (size, number) in [(64, 8), (1, 512), (1, 513)] {
         let raw = memo_table(0x30, &u32::to_le_bytes(number));
         let memos = fpt(&long, size, number);
         let decoded = decode_dbf(&raw, Some(&memos)).unwrap();

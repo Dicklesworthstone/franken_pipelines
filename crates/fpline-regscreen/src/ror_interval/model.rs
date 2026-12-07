@@ -215,9 +215,10 @@ impl ReturnPopulationMapping {
                     CellPosition::Opening => FilingPeriod::Instant(period.start()),
                     CellPosition::Closing => FilingPeriod::Instant(period.end()),
                 };
-                if binding.cell.respondent != member.respondent || binding.cell.form != FilingForm::Form2
+                if binding.cell.respondent != member.respondent
+                    || !matches!(binding.cell.form, FilingForm::Form2 | FilingForm::Form2A)
                     || binding.cell.period != expected || matches!(binding.cell.locator, FilingLocator::XbrlText { .. }) {
-                    return Err(ReturnError::SupportMismatch("Form 2 cell, respondent or exact period"));
+                    return Err(ReturnError::SupportMismatch("Form 2/2-A cell, respondent or exact period"));
                 }
                 let income = matches!(binding.term, ReturnTerm::OperatingIncome | ReturnTerm::IncomeTaxAllowance);
                 if income != (binding.position == CellPosition::Annual) {

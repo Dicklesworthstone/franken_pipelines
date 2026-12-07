@@ -44,6 +44,10 @@ fn authorized_reader() -> records_common::Disclosure {
 }
 
 fn snapshot() -> Page520Snapshot {
+    snapshot_with_form(FilingForm::Form2)
+}
+
+fn snapshot_with_form(form: FilingForm) -> Page520Snapshot {
     // Test dates are 1970 and 1971 so the cut also falls after the reporting period.
     let key = CensusKey { cid: scope("C000001"), year: 1970,
         system: FilingDimensionValue::Typed("north".into()) };
@@ -55,6 +59,7 @@ fn snapshot() -> Page520Snapshot {
     let axis = q("SystemAxis");
     let selected = |name: &str, amount| {
         let (mut spec, act) = fc::fixture(amount, FilingVintage::OriginallyFiled, published);
+        spec.key.cell.form = form.clone();
         spec.key.cell.period = FilingPeriod::Duration(period(key.year));
         spec.key.cell.locator = FilingLocator::Xbrl { element: q(name), context: "annual".into(),
             dimensions: BTreeMap::from([(axis.clone(), FilingDimensionValue::Typed("<gas>north</gas>".into()))]) };
@@ -127,4 +132,15 @@ fn census_roster_rights_hide_both_member_counts_and_diagnostics() {
     snapshot.restrictions.rights = RightsManifest::new([]).unwrap();
     assert!(matches!(snapshot.project(&Label::public(), &internal.context()).unwrap(),
         Projected::Visible(Err(SourceCensusError::MissingSourceRights))));
+}
+
+#[test]
+fn census_accepts_nonmajor_form_2a_facts() {
+    let snapshot = snapshot_with_form(FilingForm::Form2A);
+    let reader = authorized_reader();
+    let Projected::Visible(Ok(result)) = snapshot.project(&Label::public(), &reader.context()).unwrap() else {
+        panic!("Form 2-A nonmajor census snapshot must be accepted");
+    };
+    assert_eq!(result.complete_receipts.matched.len(), 1);
+    assert_eq!(result.filed_arithmetic.matched.len(), 1);
 }

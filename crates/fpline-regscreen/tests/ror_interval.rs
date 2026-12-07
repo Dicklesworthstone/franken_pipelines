@@ -333,3 +333,20 @@ fn permutation_and_replay_are_stable_but_source_method_changes_rekey_the_calcula
     assert_ne!(changed.mapping.fingerprint(), original.mapping.fingerprint());
     assert_ne!(changed.fingerprint, hash(b"synthetic ROR recipe"));
 }
+
+#[test]
+fn nonmajor_form_2a_facts_are_accepted_in_ror_interval_screen() {
+    let mut case = scenario_with(&[900_000_000], |_, _, _, fact, _| {
+        fact.key.cell.form = FilingForm::Form2A;
+    });
+    case.remap(|spec| {
+        for member in &mut spec.members {
+            for cell in &mut member.cells {
+                cell.cell.form = FilingForm::Form2A;
+            }
+        }
+    });
+    let view = case.view();
+    assert_eq!(view.rows[0].eligibility, ReturnEligibility::Eligible);
+    assert_eq!(view.rows[0].interval, Some(ReturnInterval { lower: ratio(3, 40), upper: ratio(9, 100) }));
+}

@@ -481,7 +481,10 @@ fn decode_memo<'a>(
     let wide_offset = u64::from(block_number) * u64::from(header.block_size);
     let offset = usize::try_from(wide_offset)
         .map_err(|_| fpt(0, E::ResourceLimit(Resource::AddressSpace)))?;
-    if block_number >= header.next_free_block || offset < 512 || offset % 2 != 0 {
+    if block_number >= header.next_free_block
+        || offset < 512
+        || (header.block_size > 1 && header.block_size % 2 == 0 && offset % 2 != 0)
+    {
         return Err(fpt(offset, E::InvalidMemoReference));
     }
     let raw_header = slice(bytes, offset, 8, InputFile::Fpt)?;

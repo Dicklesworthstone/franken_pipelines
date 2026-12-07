@@ -124,7 +124,8 @@ impl Page520Snapshot {
                         if selection.scope() != &self.decision || selection.cut() != &self.cut
                             || selection.mode() != self.read_mode || fact.source_sha256() != row.source
                             || fact.publication_time() != AvailabilityTime::at(row.published)
-                            || fact.filing_id() != &row.filing_id || key.form != FilingForm::Form2
+                            || fact.filing_id() != &row.filing_id
+                            || !matches!(key.form, FilingForm::Form2 | FilingForm::Form2A)
                             || key.respondent != FilingRespondent::Cid(row.key.cid.clone())
                             || key.period != FilingPeriod::Duration(period) {
                             return Err(SourceCensusError::SourceMismatch);
