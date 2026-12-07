@@ -176,11 +176,11 @@ impl CanonicalVerbs {
                 return Err(cerr("verbs", &canonical, "class", ErrorKind::InvalidValue, format!("invalid verb class `{class}`")));
             }
             let modes = req_str("verbs", &canonical, t, "modes")?;
-            if !modes.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "G" | "S" | "L" | "GS" | "GL" | "SL" | "GSL")) {
-                return Err(cerr("verbs", &canonical, "modes", ErrorKind::InvalidValue, format!("modes `{modes}` must name standalone mode token G, S, L, or GSL")));
+            if !modes.split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_')).any(|w| matches!(w, "G" | "S" | "L" | "GS" | "GL" | "SL" | "GSL")) {
+                return Err(cerr("verbs", &canonical, "modes", ErrorKind::InvalidValue, format!("modes `{modes}` must name standalone mode token G, S, L, GS, GL, SL, or GSL")));
             }
             let owner = req_str("verbs", &canonical, t, "owner")?;
-            if matches!(owner.trim(), "GSL" | "G" | "S" | "L") {
+            if matches!(owner.trim(), "GSL" | "GS" | "GL" | "SL" | "G" | "S" | "L") {
                 return Err(cerr("verbs", &canonical, "owner", ErrorKind::InvalidValue, "owner contains mode token (possible column shift)"));
             }
             rows.push(CanonicalVerbRow {

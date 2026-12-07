@@ -211,3 +211,25 @@ fn canonical_replay_classes_validates_embedded_and_rejects_m0_reexecute_and_inde
         .expect_err("unknown claim_commitment field must fail");
     assert_eq!(err5.kind, ErrorKind::UnknownField);
 }
+
+#[test]
+fn canonical_verbs_rejects_hyphenated_underscore_nonascii_modes_and_pair_owners() {
+    for bad_mode in ["§40 (L-1)", "GATE-S-01", "G_foo", "GS-100", "ÄG"] {
+        let doc = format!(
+            "schema = 1\nregistry = \"verbs\"\nversion = \"0.1.0\"\n[[verb]]\ncanonical = \"fpline test run\"\nclass = \"read\"\nmodes = \"{bad_mode}\"\nowner = \"§40\"\n"
+        );
+        assert!(
+            CanonicalVerbs::load(&doc).is_err(),
+            "expected invalid modes `{bad_mode}` to fail"
+        );
+    }
+    for bad_owner in ["GS", "GL", "SL", "G", "S", "L", "GSL"] {
+        let doc = format!(
+            "schema = 1\nregistry = \"verbs\"\nversion = \"0.1.0\"\n[[verb]]\ncanonical = \"fpline test run\"\nclass = \"read\"\nmodes = \"G/S\"\nowner = \"{bad_owner}\"\n"
+        );
+        assert!(
+            CanonicalVerbs::load(&doc).is_err(),
+            "expected mode-token owner `{bad_owner}` to fail"
+        );
+    }
+}
