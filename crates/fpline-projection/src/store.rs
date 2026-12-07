@@ -119,6 +119,7 @@ impl ProjectionStore {
 
     /// Apply one committed batch from the authority log.
     pub fn apply_batch(&mut self, batch: &ProjectionBatch) -> Result<(), ProjectionError> {
+        self.last_verified_digest = None;
         match &mut self.engine {
             #[cfg(feature = "fsqlite")]
             EngineImpl::Fsqlite(e) => e.apply_batch(batch),
@@ -128,6 +129,7 @@ impl ProjectionStore {
 
     /// Seal a verified whole cut once all context high-water marks equal the cut's context heads.
     pub fn seal_cut(&mut self, cut: ProjectionCut) -> Result<[u8; 32], ProjectionError> {
+        self.last_verified_digest = None;
         match &mut self.engine {
             #[cfg(feature = "fsqlite")]
             EngineImpl::Fsqlite(e) => e.seal_cut(cut)?,
@@ -245,13 +247,33 @@ impl ProjectionStore {
         &self,
         query: &FilingQuery,
     ) -> Result<ProjectedAnswer<Vec<FilingFactRow>>, ProjectionError> {
+        self.query_filing_window(query, None)
+    }
+
+    /// Return a bounded slice of the filtered total order at the sealed cut.
+    pub fn query_filing_page(
+        &self, query: &FilingQuery, offset: u64, limit: u32,
+    ) -> Result<ProjectedAnswer<Vec<FilingFactRow>>, ProjectionError> {
+        self.query_filing_window(query, Some((offset, limit)))
+    }
+
+    fn query_filing_window(
+        &self, query: &FilingQuery, window: Option<(u64, u32)>,
+    ) -> Result<ProjectedAnswer<Vec<FilingFactRow>>, ProjectionError> {
         self.check_read_gates(query.required_cut.as_ref(), query.allow_older_cut)?;
         let rows = match &self.engine {
             #[cfg(feature = "fsqlite")]
-            EngineImpl::Fsqlite(e) => e.query_filing_facts(query)?,
-            EngineImpl::Segments(e) => e.query_filing_facts(query)?,
+            EngineImpl::Fsqlite(e) => e.query_filing_window(query, window)?,
+            EngineImpl::Segments(e) => e.query_filing_window(query, window)?,
         };
-        let digest = self.canonical_digest()?;
+        // No row can change through the writer between sealing and this
+        // read: mutations invalidate the digest and unsealed reads refuse.
+        // In particular a bounded SQL page must not scan and decode the
+        // entire filing table again just to reproduce its cut digest.
+        let digest = match (window, self.last_verified_digest) {
+            (Some(_), Some(sealed)) => sealed,
+            _ => self.canonical_digest()?,
+        };
         Ok(ProjectedAnswer {
             value: rows,
             anchor: self.cut().clone(),

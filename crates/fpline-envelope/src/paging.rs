@@ -78,6 +78,22 @@ impl PageTokenCodec {
         keyed_hash(&self.key,&input)
     }
     pub fn resume(&self,token:&str,expected:&PageScope)->Result<PageCursor,PageError>{
+        let cursor = self.authenticated_cursor(token)?;
+        if cursor.scope.anchor() != expected.anchor() {
+            return Err(PageError::RestartRequired(ScopeChange::Anchor));
+        }
+        Self::check_reader(cursor, expected.principal(), expected.policy_epoch(), expected.query_fingerprint())
+    }
+
+    /// Authenticate the caller and query before returning the retained cut.
+    /// A continuation may use this cut even after the service head advances.
+    pub fn resume_at_pinned_cut(
+        &self, token: &str, principal: &str, policy_epoch: u64, query_fingerprint: Digest,
+    ) -> Result<PageCursor, PageError> {
+        Self::check_reader(self.authenticated_cursor(token)?, principal, policy_epoch, query_fingerprint)
+    }
+
+    fn authenticated_cursor(&self, token: &str) -> Result<PageCursor, PageError> {
         if token.len()>MAX_TOKEN_BYTES{return Err(PageError::InvalidToken);}
         let mut parts=token.split('.');
         if parts.next()!=Some(PREFIX){return Err(PageError::InvalidToken);}
@@ -89,12 +105,16 @@ impl PageTokenCodec {
         let mismatch=mac.as_bytes().iter().zip(computed.as_bytes())
             .fold(0_u8,|acc,(left,right)|acc|(left^right));
         if mismatch!=0{return Err(PageError::InvalidToken);}
-        let cursor=decode_cursor(&body).map_err(|_|PageError::InvalidToken)?;
+        decode_cursor(&body).map_err(|_| PageError::InvalidToken)
+    }
+
+    fn check_reader(
+        cursor: PageCursor, principal: &str, policy_epoch: u64, query_fingerprint: Digest,
+    ) -> Result<PageCursor, PageError> {
         let actual=&cursor.scope;
-        let changed=if actual.anchor!=expected.anchor{Some(ScopeChange::Anchor)}
-            else if actual.principal!=expected.principal{Some(ScopeChange::Principal)}
-            else if actual.policy_epoch!=expected.policy_epoch{Some(ScopeChange::PolicyEpoch)}
-            else if actual.query_fingerprint!=expected.query_fingerprint{Some(ScopeChange::Query)}
+        let changed=if actual.principal!=principal{Some(ScopeChange::Principal)}
+            else if actual.policy_epoch!=policy_epoch{Some(ScopeChange::PolicyEpoch)}
+            else if actual.query_fingerprint!=query_fingerprint{Some(ScopeChange::Query)}
             else {None};
         if let Some(change)=changed{return Err(PageError::RestartRequired(change));}
         Ok(cursor)

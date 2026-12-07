@@ -1946,15 +1946,16 @@ impl ServiceNode {
                 return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
             }
         };
-        let cut = match self.filing_read_cut(session, "filing.query", args, allow_older_cut) {
-            Ok(cut) => cut,
+        let page = match self.resolve_filing_page(session, args, allow_older_cut, want_aggregate) {
+            Ok(page) => page,
             Err(reply) => return *reply,
         };
+        let cut = &page.cut;
         let replay;
-        let projection = if &cut == self.projection.cut() {
-            if let Err(error) = self.verify_filing_cut(&cut) {
+        let projection = if cut == self.projection.cut() {
+            if let Err(error) = self.verify_filing_cut(cut) {
                 return self.filing_reply_at_cut(
-                    self.filing_projection_error(session, "filing.query", &error), &cut,
+                    self.filing_projection_error(session, "filing.query", &error), cut,
                 );
             }
             &self.projection
@@ -1962,7 +1963,7 @@ impl ServiceNode {
             replay = match self.replay_filing_cut(cut.clone()) {
                 Ok(store) => store,
                 Err(error) => return self.filing_reply_at_cut(
-                    self.filing_projection_error(session, "filing.query", &error), &cut,
+                    self.filing_projection_error(session, "filing.query", &error), cut,
                 ),
             };
             &replay
@@ -1978,33 +1979,22 @@ impl ServiceNode {
             required_cut: None,
         };
 
-        let ans = match projection.query_filing_facts(&query) {
+        let ans = match projection.query_filing_page(&query, page.offset, page.limit + 1) {
             Ok(a) => a,
             Err(error) => return self.filing_reply_at_cut(
-                self.filing_projection_error(session, "filing.query", &error), &cut,
+                self.filing_projection_error(session, "filing.query", &error), cut,
             ),
         };
 
-        let rows: Vec<JsonValue> = ans
-            .value
-            .iter()
-            .map(|r| {
-                JsonValue::Object(BTreeMap::from([
-                    ("fact_id".into(), JsonValue::string(&r.fact_id)),
-                    ("company_id".into(), JsonValue::string(&r.company_id)),
-                    ("form_kind".into(), JsonValue::string(&r.form_kind)),
-                    ("report_year".into(), JsonValue::unsigned(u64::from(r.report_year))),
-                    ("schedule".into(), JsonValue::string(&r.schedule)),
-                    ("line_code".into(), JsonValue::string(&r.line_code)),
-                    ("account".into(), JsonValue::string(&r.account)),
-                    ("amount_mantissa".into(), JsonValue::string(r.amount_mantissa.to_string())),
-                    ("amount_scale".into(), JsonValue::unsigned(u64::from(r.amount_scale))),
-                    ("amount_unit".into(), JsonValue::string(&r.amount_unit)),
-                ]))
-            })
-            .collect();
-        let mut data = BTreeMap::new();
-        data.insert("rows".into(), JsonValue::Array(rows));
+        let (rows, next_cursor) = match self.filing_page_rows(&page, session, &ans.value) {
+            Ok(data) => data,
+            Err(reply) => return *reply,
+        };
+        let returned = rows.len();
+        let mut data = BTreeMap::from([
+            ("rows".into(), JsonValue::Array(rows)),
+            ("next_cursor".into(), next_cursor),
+        ]);
         if want_aggregate {
             match projection.aggregate_filing_amounts(&query) {
                 Ok(agg_ans) => {
@@ -2039,7 +2029,7 @@ impl ServiceNode {
                         &e.to_string(),
                         ExitCode::DomainLaw,
                         vec![],
-                    ), &cut);
+                    ), cut);
                 }
             }
         }
@@ -2055,7 +2045,7 @@ impl ServiceNode {
             "filing.query",
             Some(ans.anchor.anchor_id),
             data,
-            format!("filing query returned {} row(s)", ans.value.len()),
+            format!("filing query returned {returned} row(s)"),
         )
     }
 

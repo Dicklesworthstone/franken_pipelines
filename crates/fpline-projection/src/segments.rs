@@ -166,6 +166,13 @@ impl SegmentsEngine {
         &self,
         query: &FilingQuery,
     ) -> Result<Vec<FilingFactRow>, ProjectionError> {
+        self.query_filing_window(query, None)
+    }
+
+    pub(crate) fn query_filing_window(
+        &self, query: &FilingQuery, window: Option<(u64, u32)>,
+    ) -> Result<Vec<FilingFactRow>, ProjectionError> {
+        let mut skip = window.map_or(0, |(offset, _)| offset);
         let min_key = match query.min_amount {
             Some((m, s)) => Some(self.amount_scale.encode_exact(m, s)?.1),
             None => None,
@@ -209,6 +216,13 @@ impl SegmentsEngine {
                 && row.report_year > ymax
             {
                 continue;
+            }
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            if window.is_some_and(|(_, limit)| out.len() >= limit as usize) {
+                break;
             }
             out.push(row.clone());
         }

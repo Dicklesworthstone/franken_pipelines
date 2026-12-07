@@ -212,6 +212,27 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "filing.query",
+        "filing_query",
+        "Page through filing facts in exact amount order with fact ID as the tie-breaker at one authorized anchor.",
+        vec![
+            str_arg("as_of", "Retained anchor. A continuation keeps the cut from its first page.", false),
+            bool_arg("allow_older_cut", "Permit an older ready projection on the initial read."),
+            str_arg("company_id", "Filter by company identifier.", false),
+            str_arg("form_kind", "Filter by filing form.", false),
+            number_arg("report_year_min", "Inclusive first reporting year."),
+            number_arg("report_year_max", "Inclusive last reporting year."),
+            str_arg("min_amount_mantissa", "Inclusive lower decimal bound, as a signed integer string.", false),
+            number_arg("min_amount_scale", "Decimal scale of the lower bound."),
+            str_arg("max_amount_mantissa", "Inclusive upper decimal bound, as a signed integer string.", false),
+            number_arg("max_amount_scale", "Decimal scale of the upper bound."),
+            bool_arg("aggregate", "Return exact aggregates across the full filtered result."),
+            number_arg("limit", "Maximum rows per reply, from 1 to 100. The byte limit can shorten a page."),
+            str_arg("cursor", "Opaque next_cursor from a preceding page. Repeat the same filters and aggregate option.", false),
+        ],
+        None,
+    );
+    add_daemon(
         "tariff.ceiling.run",
         "tariff_ceiling_run",
         "Compute an exact 18 CFR 342.3 oil-index ceiling.",
@@ -420,6 +441,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     for output in &mut outputs {
         if output.id == "urn:fpline:forecast.show:output:1" {
             output.document = json::parse(FORECAST_SHOW_SCHEMA)?;
+        } else if output.id == "urn:fpline:filing.query:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/filing-query.schema.json"))?;
         }
     }
 

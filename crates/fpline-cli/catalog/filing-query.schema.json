@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:filing.query:output:1",
+  "title": "A page of filing facts at the served anchor",
+  "type": "object",
+  "required": [
+    "rows",
+    "next_cursor",
+    "projection_backend",
+    "projection_digest"
+  ],
+  "properties": {
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "fact_id",
+          "company_id",
+          "form_kind",
+          "schedule",
+          "line_code",
+          "account",
+          "amount_mantissa",
+          "amount_unit",
+          "report_year",
+          "amount_scale",
+          "cell_fil_seq",
+          "source_cas_digest"
+        ],
+        "properties": {
+          "fact_id": {
+            "type": "string"
+          },
+          "company_id": {
+            "type": "string"
+          },
+          "form_kind": {
+            "type": "string"
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "line_code": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "amount_mantissa": {
+            "type": "string"
+          },
+          "amount_unit": {
+            "type": "string"
+          },
+          "report_year": {
+            "type": "integer"
+          },
+          "amount_scale": {
+            "type": "integer"
+          },
+          "cell_fil_seq": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "source_cas_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "next_cursor": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Continue at the same anchor with the same query options. Null ends the result."
+    },
+    "projection_backend": {
+      "type": "string"
+    },
+    "projection_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "aggregate": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "When requested, covers every row matching the query at the served cut. Null for an empty result.",
+      "required": [
+        "sum_mantissa",
+        "mean_quotient_mantissa",
+        "mean_remainder",
+        "min_mantissa",
+        "max_mantissa",
+        "count",
+        "scale"
+      ],
+      "properties": {
+        "sum_mantissa": {
+          "type": "string"
+        },
+        "mean_quotient_mantissa": {
+          "type": "string"
+        },
+        "mean_remainder": {
+          "type": "string"
+        },
+        "min_mantissa": {
+          "type": "string"
+        },
+        "max_mantissa": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "scale": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}

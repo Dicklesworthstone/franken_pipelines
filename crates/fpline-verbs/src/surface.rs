@@ -184,7 +184,8 @@ impl<H> SurfaceCatalog<H> {
         for row in rows {
             let words: Vec<_> = row.id.split('.').map(str::to_owned).collect();
             if words.len() < 2 || !NOUNS.contains(&words[0].as_str())
-                || !WORDS.contains(&words[words.len() - 1].as_str())
+                // filing.query is the existing M0 filing projection route.
+                || (!WORDS.contains(&words[words.len() - 1].as_str()) && row.id != "filing.query")
             { return Err(SurfaceError::InvalidVocabulary); }
             let mut binding = by_binding.remove(&row.id).ok_or(SurfaceError::MissingBinding)?;
             if !checked_text(&binding.description) || !identifier(&binding.handler_id)

@@ -55,6 +55,14 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   A batch cannot supply two revisions of the same fact. An allowed older-cut
   fallback pins values, vintages, refusals, and retry actions to the actually
   served cut; damage outside an earlier selected cut does not contaminate it.
+- **Paged filing evidence (BD-020/026/092):** `filing.query` returns at most
+  100 rows (default 100) and limits the encoded row array to 768 KiB per page.
+  Each row cites its CELL-FIL sequence and source CAS digest. Supply the same
+  filters and aggregate choice with `next_cursor` as the next request's
+  `cursor`. The authenticated cursor pins the principal, epoch, world, query,
+  anchor and position in amount/ID order. The page size may change. Aggregates
+  cover the complete filtered set at that cut. A single oversized row refuses
+  with 201. A mismatched cursor refuses with 305.
 - **Forecast recovery (BD-038):** every committed forecast requires exactly one
   matching private opening. Resolution state comes from verified CELL-FCST
   records, with exact outcome bits, receipt variant and proof bytes, disclosure

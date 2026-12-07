@@ -30,6 +30,22 @@ mcp_cluster = "ratebase"
 tui_view = "filing"
 
 [[verbs]]
+id = "filing.query"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:filing.query:input:1"
+output_schema = "urn:fpline:filing.query:output:1"
+refusals = []
+idempotency = "none"
+examples = [
+  { description = "Read the first page of a company's latest filing facts at the served cut.", argv = ["fpline", "filing", "query", "--company-id", "C000118", "--limit", "20"] },
+  { description = "Read Form 2 facts for one year at a retained anchor.", argv = ["fpline", "filing", "query", "--form-kind", "FORM-2", "--report-year-min", "2025", "--report-year-max", "2025", "--as-of", "anc_0000000000000001"] },
+]
+mcp_cluster = "ratebase"
+tui_view = "filing"
+
+[[verbs]]
 id = "tariff.ceiling.run"
 class = "read"
 effect = "none"

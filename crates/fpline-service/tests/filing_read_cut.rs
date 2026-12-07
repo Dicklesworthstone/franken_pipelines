@@ -138,3 +138,108 @@ fn filing_query_replays_one_cut_before_filtering_and_aggregation_even_after_rest
     drop(node);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn filing_pages_hold_one_authorized_cut_and_aggregate_across_revisions() {
+    let dir = std::env::temp_dir().join(format!(
+        "filing-pages-{}-{}", std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+    ));
+    let mut node = ServiceNode::open(
+        ProcessRole::Daemon, &dir, WorldId::ShadowOperator {
+            deployment: DeploymentId::new("filingpages").unwrap(), opid: Opid::new(1).unwrap(),
+        }, [17; 32], None,
+    ).unwrap();
+    let cred = reader(&mut node);
+    ingest(&mut node, &cred, "ff_b", "2");
+    ingest(&mut node, &cred, "ff_a", "2");
+    let cut = ingest(&mut node, &cred, "ff_c", "3");
+    let mut args = BTreeMap::from([
+        ("limit".into(), JsonValue::unsigned(1)),
+        ("aggregate".into(), JsonValue::Bool(true)),
+        ("company_id".into(), JsonValue::string("C000412")),
+    ]);
+    let first = node.dispatch(request(&cred, "filing.query", args.clone()));
+    assert_eq!(first.exit, ExitCode::Ok, "{}", first.human);
+    let data = first.envelope.data();
+    let JsonValue::Array(rows) = &data["rows"] else { panic!("expected page") };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("fact_id").unwrap().as_str(), Some("ff_a"));
+    assert_eq!(rows[0].get("cell_fil_seq"), Some(&JsonValue::unsigned(2)));
+    let exact = node.dispatch(request(&cred, "filing.get", BTreeMap::from([
+        ("fact_id".into(), JsonValue::string("ff_a")), ("as_of".into(), JsonValue::string(&cut)),
+    ])));
+    assert_eq!(rows[0].get("source_cas_digest"), exact.envelope.data().get("source_cas_digest"));
+    let aggregate = data["aggregate"].clone();
+    assert_eq!(aggregate.get("count"), Some(&JsonValue::unsigned(3)));
+    assert_eq!(aggregate.get("sum_mantissa").unwrap().as_str(), Some("7000000"));
+    args.insert("cursor".into(), data["next_cursor"].clone());
+    args.insert("limit".into(), JsonValue::unsigned(2));
+    let later = ingest(&mut node, &cred, "ff_b", "-1");
+    for (name, value) in [
+        ("company_id", JsonValue::string("C000413")),
+        ("aggregate", JsonValue::Bool(false)),
+        ("as_of", JsonValue::string(&later)),
+        ("cursor", JsonValue::string("altered-token")),
+    ] {
+        let mut changed = args.clone();
+        changed.insert(name.into(), value);
+        let rejected = node.dispatch(request(&cred, "filing.query", changed));
+        assert_eq!(rejected.envelope.refusal().unwrap().code(), 305);
+    }
+    let other = node.sessions_mut().issue("other-reader", [ServiceRoleCap::OperatorRead].into_iter().collect(),
+        CallerSurface::InteractiveHuman, "fplined", 501);
+    let foreign = node.dispatch(request(&other, "filing.query", args.clone()));
+    assert_eq!(foreign.envelope.refusal().unwrap().code(), 305);
+    let next = node.dispatch(request(&cred, "filing.query", args.clone()));
+    assert_eq!(next.exit, ExitCode::Ok, "{}", next.human);
+    assert_eq!(next.envelope.anchor(), Some(cut.as_str()));
+    let data = next.envelope.data();
+    assert_eq!(data["aggregate"], aggregate);
+    let JsonValue::Array(rows) = &data["rows"] else { panic!("expected final page") };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get("fact_id").unwrap().as_str(), Some("ff_b"));
+    assert_eq!(rows[0].get("amount_mantissa").unwrap().as_str(), Some("2"));
+    assert_eq!(rows[1].get("fact_id").unwrap().as_str(), Some("ff_c"));
+    assert_eq!(data["next_cursor"], JsonValue::Null);
+    node.sessions_mut().bump_policy_epoch();
+    let renewed = reader(&mut node);
+    let stale = node.dispatch(request(&renewed, "filing.query", args));
+    assert_eq!(stale.envelope.refusal().unwrap().code(), 305);
+    drop(node);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn filing_pages_limit_encoded_bytes_and_never_issue_an_empty_continuation() {
+    let dir = std::env::temp_dir().join(format!(
+        "filing-byte-pages-{}-{}", std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+    ));
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir,
+        WorldId::ShadowOperator { deployment: DeploymentId::new("bytepages").unwrap(), opid: Opid::new(1).unwrap() },
+        [23; 32], None).unwrap();
+    let cred = reader(&mut node);
+    for (id, size) in [("ff_a", 400 * 1024), ("ff_b", 400 * 1024), ("ff_c", 770 * 1024)] {
+        let reply = node.dispatch(request(&cred, "filing.ingest", BTreeMap::from([
+            ("fact_id".into(), JsonValue::string(id)), ("account".into(), JsonValue::string("x".repeat(size))),
+        ])));
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    }
+    let mut args = BTreeMap::new();
+    for id in ["ff_a", "ff_b"] {
+        let reply = node.dispatch(request(&cred, "filing.query", args.clone()));
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        let data = reply.envelope.data();
+        let JsonValue::Array(rows) = &data["rows"] else { panic!("expected page") };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("fact_id").unwrap().as_str(), Some(id));
+        assert!(reply.envelope.to_value().and_then(|v| fpline_envelope::json::encode(&v)).is_ok());
+        args.insert("cursor".into(), data["next_cursor"].clone());
+    }
+    let oversized = node.dispatch(request(&cred, "filing.query", args));
+    assert_eq!(oversized.envelope.refusal().unwrap().code(), 201);
+    assert!(oversized.human.contains("FilingRowTooLarge"));
+    drop(node);
+    std::fs::remove_dir_all(dir).unwrap();
+}
