@@ -13,6 +13,7 @@ m0-ratebase = ["dep:fpline-filing", "dep:fpline-regscreen"]
 
 [dependencies]
 fpline-core = { path = "../fpline-core" }
+fpline-envelope = { path = "../fpline-envelope" }
 fpline-formats = { path = "../fpline-formats" }
 fpline-object = { path = "../fpline-object" }
 fpline-registry = { path = "../fpline-registry" }

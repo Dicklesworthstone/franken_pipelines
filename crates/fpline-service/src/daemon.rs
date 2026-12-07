@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fpline_core::hash::{Hasher, hash};
@@ -483,6 +484,22 @@ impl ServiceNode {
             Ok(s) => s.clone(),
             Err(e) => return self.reply_auth_err_unauthenticated(&req.verb, &e),
         };
+
+        // BD-101 / D-02 / ADR-LEAD-01: refuse any request attempting to pass or assert
+        // a protected flag key (canonical, retired alias, kebab/camel/past-tense spelling)
+        // with 307 FlagAssertion and zero echo of the input flag key.
+        if args_contain_protected_flag_key(&req.args) {
+            return self.reply_refusal_for(
+                Some(&session),
+                None,
+                &req.verb,
+                307,
+                "FlagAssertion",
+                "Protected D-02 flags are hard-false and cannot be set or asserted by caller input.",
+                ExitCode::Authorization,
+                vec![],
+            );
+        }
 
         match req.verb.as_str() {
             "doctor.run" => self.handle_doctor(&session),
@@ -3068,11 +3085,12 @@ impl ServiceNode {
             .iter()
             .map(|e| sanitize_envelope_token(e, "evidence"))
             .collect();
+        let safe_verb = if is_valid_wire_verb(verb) { verb } else { "service.dispatch" };
         let next_actions = self.eligible_next_actions_for_refusal(session, context_hint, code);
         let refusal = Refusal::new(code, &safe_title, &safe_why, safe_evidence, next_actions.clone())
             .expect("sanitized FMT-ENV-1 refusal");
         let envelope = Envelope::from_outcome(
-            verb,
+            safe_verb,
             self.latest_anchor_id.clone(),
             self.mode,
             Err(refusal),
@@ -3101,6 +3119,15 @@ impl ServiceNode {
         let has_public = session.is_some_and(|s| s.roles.contains(&ServiceRoleCap::PublicRead));
         let principal = session.map_or("unauthenticated", |s| s.principal_id.as_str());
 
+        if code == 307 {
+            return Action::wait(
+                Disposition::Terminal,
+                "FPLINE-REF-307",
+                "Protected flags are fixed false and cannot be asserted or modified.",
+            )
+            .into_iter()
+            .collect();
+        }
         if code == 272 && context_hint == Some("CELL-SCR") {
             return Action::wait(
                 Disposition::Terminal,
@@ -3665,4 +3692,77 @@ fn erb_report_json(rep: &fpline_formats::erb::RecoveryVerificationReport) -> Jso
         ("report_digest".into(), JsonValue::string(hex_bytes(&rep.report_digest))),
         ("classes".into(), JsonValue::Object(classes)),
     ]))
+}
+
+fn is_valid_wire_verb(value: &str) -> bool {
+    value.len() <= 256
+        && value.contains('.')
+        && !value.split('.').any(|part| {
+            part.is_empty()
+                || !part.as_bytes()[0].is_ascii_lowercase()
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+}
+
+fn normalize_flag_key(s: &str) -> String {
+    s.bytes()
+        .filter(|b| b.is_ascii_alphanumeric())
+        .map(|b| b.to_ascii_lowercase() as char)
+        .collect()
+}
+
+fn protected_flag_key_set() -> &'static BTreeSet<String> {
+    static SET: OnceLock<BTreeSet<String>> = OnceLock::new();
+    SET.get_or_init(|| {
+        let cf = fpline_registry::canonical::CanonicalFlags::embedded();
+        let mut out = BTreeSet::new();
+        for row in cf.flags() {
+            out.insert(normalize_flag_key(&row.name));
+            if let Some((head, rest)) = row.name.split_once('_')
+                && head.len() >= 4
+                && !head.ends_with("ed")
+                && !head.ends_with("ing")
+            {
+                out.insert(normalize_flag_key(&format!("{head}ed_{rest}")));
+            }
+            for alias in &row.retired_aliases {
+                out.insert(normalize_flag_key(alias));
+            }
+        }
+        for (alias, _) in cf.retired_flags() {
+            out.insert(normalize_flag_key(alias));
+        }
+        out
+    })
+}
+
+fn args_contain_protected_flag_key(args: &BTreeMap<String, JsonValue>) -> bool {
+    fn walk_obj(map: &BTreeMap<String, JsonValue>, set: &BTreeSet<String>, depth: usize) -> bool {
+        if depth > json::MAX_DEPTH {
+            return true;
+        }
+        for (k, v) in map {
+            let norm = normalize_flag_key(k);
+            if !norm.is_empty() && set.contains(&norm) {
+                return true;
+            }
+            if walk_val(v, set, depth + 1) {
+                return true;
+            }
+        }
+        false
+    }
+    fn walk_val(val: &JsonValue, set: &BTreeSet<String>, depth: usize) -> bool {
+        if depth > json::MAX_DEPTH {
+            return true;
+        }
+        match val {
+            JsonValue::Object(m) => walk_obj(m, set, depth),
+            JsonValue::Array(arr) => arr.iter().any(|item| walk_val(item, set, depth + 1)),
+            _ => false,
+        }
+    }
+    walk_obj(args, protected_flag_key_set(), 0)
 }

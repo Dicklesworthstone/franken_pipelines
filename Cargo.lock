@@ -695,6 +695,7 @@ name = "fpline-coupon"
 version = "0.0.1"
 dependencies = [
  "fpline-core",
+ "fpline-envelope",
  "fpline-filing",
  "fpline-formats",
  "fpline-object",
