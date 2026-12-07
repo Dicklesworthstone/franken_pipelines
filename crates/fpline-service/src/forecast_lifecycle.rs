@@ -8,11 +8,9 @@ use fpline_envelope::{Envelope, ExitCode, IdempotencyKey, JsonValue, json};
 use fpline_forecast::{ForecastCorrection, ForecastResolution, correct_resolution};
 use fpline_ledger::{ContextHead, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError};
 use fpline_runtime::storage::DurabilityClass;
-use fpline_time::{Instant, TimeEvidence, TimeSource};
 
 use crate::daemon::{
     ServiceNode, ServiceReply, optional_opt_str_arg, request_fingerprint, scoped_idem_key,
-    wall_clock_seconds,
 };
 use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
 use crate::session::{ServiceRoleCap, VerifiedSession};
@@ -522,20 +520,16 @@ impl ServiceNode {
             Err(error) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 542,
                 "EncodeFailed", &error.to_string(), ExitCode::Degraded, vec![]),
         };
+        // Observe the trusted local record clock before any durable mutation.
+        // It does not authenticate the submitted correction or its publication.
+        let record_time = match self.record_time_for_write(session, ContextId::CellFcst, verb) {
+            Ok(time) => time,
+            Err(reply) => return *reply,
+        };
         let manifest = match self.cas.put_bytes(&bytes) {
             Ok((manifest, _)) => manifest,
             Err(error) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 542,
                 "CasWriteFailed", &error.to_string(), ExitCode::Degraded, vec![]),
-        };
-        // This is only the local record time. It never supplies prospective
-        // forecast timing evidence or authenticates the submitted correction.
-        let record_time = match wall_clock_seconds().and_then(|seconds| {
-            TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(seconds), None)
-                .map_err(|error| error.to_string())
-        }) {
-            Ok(time) => time,
-            Err(error) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 542,
-                "ClockUnavailable", &error, ExitCode::Degraded, vec![]),
         };
         let writer = self.ledger.writer_owner(ContextId::CellFcst).unwrap_or("fplined-CELL-FCST").to_owned();
         let receipt = match self.ledger.append_batch(
@@ -573,7 +567,7 @@ impl ServiceNode {
             status_ref: entry.correction.correction_digest.to_hex(),
             outcome_json: String::new(),
         });
-        let anchor = match self.publish_current_anchor().and_then(|anchor| {
+        let anchor = match self.publish_current_anchor_with_evidence(record_time).and_then(|anchor| {
             self.idempotency.persist().map(|_| anchor)
         }) {
             Ok(anchor) => anchor,

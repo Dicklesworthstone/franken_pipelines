@@ -29,7 +29,8 @@ use fpline_registry::refusal_rules::{
 use fpline_registry::wording::RenderContext;
 use fpline_registry::{Idempotency, Mode, VerbClass, VerbEffect, VerbRow};
 use fpline_runtime::storage::DurabilityClass;
-use fpline_time::{Instant, TimeEvidence, TimeSource};
+#[cfg(feature = "m0")]
+use fpline_time::Instant;
 
 use crate::daemon::{
     ServiceNode, ServiceReply, hex_bytes, json_u64, optional_bool_arg,
@@ -841,15 +842,17 @@ impl ServiceNode {
                 vec![],
             );
         };
+        let evidence_time = match self.record_time_for_write(session, ContextId::CellDec, "open.resolve") {
+            Ok(evidence) => evidence,
+            Err(reply) => return *reply,
+        };
         let decided_at = match args.get("decided_at") {
             None | Some(JsonValue::Null) => {
-                match wall_clock_seconds().and_then(|now| Instant::from_unix_seconds(now)
-                    .to_utc().map_err(|e| e.to_string()))
-                {
+                match evidence_time.observed_at().to_utc() {
                     Ok(utc) => format!("{}T{}Z", utc.date(), utc.time()),
                     Err(e) => return self.reply_refusal_for(
                         Some(session), Some("CELL-DEC"), "open.resolve", 542, "ClockUnavailable",
-                        &e, ExitCode::Degraded, vec![],
+                        &e.to_string(), ExitCode::Degraded, vec![],
                     ),
                 }
             }
@@ -1041,8 +1044,6 @@ impl ServiceNode {
             }
         };
         let head = self.ledger.head(ContextId::CellDec);
-        let ts = Instant::from_unix_seconds(decided_unix);
-        let evidence_time = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
         let delta = DeltaRecord {
             subject: odr.odr_id.clone(),
             kind: "open.decision".into(),
@@ -1121,7 +1122,7 @@ impl ServiceNode {
             outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
         });
 
-        let new_anchor = match self.publish_current_anchor() {
+        let new_anchor = match self.publish_current_anchor_with_evidence(evidence_time) {
             Ok(a) => a,
             Err(e) => {
                 return self.reply_refusal_for(
@@ -1818,6 +1819,10 @@ impl ServiceNode {
                 );
             }
         };
+        let evidence = match self.record_time_for_write(session, ContextId::CellScr, "packet.prepare") {
+            Ok(evidence) => evidence,
+            Err(reply) => return *reply,
+        };
         let (cas_manifest, _) = match self.cas.put_bytes(&packet_bytes) {
             Ok(m) => m,
             Err(e) => {
@@ -1865,8 +1870,6 @@ impl ServiceNode {
                 &e.to_string(), ExitCode::Degraded, vec![],
             ),
         };
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
         let delta = DeltaRecord {
             subject: packet_id.clone(),
             kind: "packet.ratebase".into(),
@@ -1906,7 +1909,7 @@ impl ServiceNode {
             outcome_json,
         });
 
-        let anchor_id = match self.publish_current_anchor() {
+        let anchor_id = match self.publish_current_anchor_with_evidence(evidence) {
             Ok(a) => a,
             Err(e) => {
                 return self.reply_refusal_for(
@@ -2341,6 +2344,10 @@ impl ServiceNode {
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]);
             }
         };
+        let evidence = match self.record_time_for_write(session, ContextId::CellScr, verb) {
+            Ok(evidence) => evidence,
+            Err(reply) => return *reply,
+        };
         let (cas_manifest, _) = match self.cas.put_bytes(&screen_bytes) {
             Ok(m) => m,
             Err(e) => {
@@ -2361,8 +2368,6 @@ impl ServiceNode {
             context: ContextId::CellFil, seq: head.seq, digest: head.digest,
         }).into_iter().collect();
         let head = self.ledger.head(ContextId::CellScr);
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
         let delta = DeltaRecord {
             subject: screen_id.clone(),
             kind: "screen.ratebase".into(),
@@ -2397,7 +2402,7 @@ impl ServiceNode {
             key, request_digest: req_digest, origin_principal: session.principal_id.clone(),
             status_ref: screen_id.clone(), outcome_json: String::new(),
         });
-        if let Err(e) = self.publish_current_anchor().and_then(|_| self.idempotency.persist()) {
+        if let Err(e) = self.publish_current_anchor_with_evidence(evidence).and_then(|_| self.idempotency.persist()) {
             return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", &format!("CELL-SCR committed seq {} ({screen_id}) but publication failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]);
         }
         data.insert("already_prepared".into(), JsonValue::Bool(false));
@@ -3451,6 +3456,10 @@ impl ServiceNode {
             }
         };
 
+        let evidence = match self.record_time_for_write(session, ContextId::CellFcst, "forecast.register") {
+            Ok(evidence) => evidence,
+            Err(reply) => return *reply,
+        };
         let mut nonce_bytes = [0u8; 32];
         if let Err(e) = File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut nonce_bytes)) {
             return self.reply_refusal_for(
@@ -3532,8 +3541,6 @@ impl ServiceNode {
             }
         };
         let head = self.ledger.head(ContextId::CellFcst);
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
         let delta = DeltaRecord {
             subject: reg_id.clone(),
             kind: "forecast.commit".into(),
@@ -3607,7 +3614,7 @@ impl ServiceNode {
             });
         }
 
-        let new_anchor = match self.publish_current_anchor() {
+        let new_anchor = match self.publish_current_anchor_with_evidence(evidence) {
             Ok(a) => a,
             Err(e) => {
                 return self.reply_refusal_for(
@@ -3974,6 +3981,10 @@ impl ServiceNode {
         data.insert("counted_eligible".into(), JsonValue::Bool(false));
         // Record every digest-bearing operand, including exact outcome bits and the
         // receipt variant. A rounded score cannot reconstruct its observation.
+        let evidence = match self.record_time_for_write(session, ContextId::CellFcst, "forecast.resolve") {
+            Ok(evidence) => evidence,
+            Err(reply) => return *reply,
+        };
         let mut cas_map = forecast_record::resolution_record(
             &resolved, &receipt, &disclosure, outcome.as_ref(), void_reason.as_deref(),
         );
@@ -3999,8 +4010,6 @@ impl ServiceNode {
             }
         };
         let head = self.ledger.head(ContextId::CellFcst);
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
         let delta = DeltaRecord {
             subject: resolved.registration_id.clone(),
             kind: "forecast.resolve".into(),
@@ -4066,7 +4075,7 @@ impl ServiceNode {
             });
         }
 
-        let anchor_id = match self.publish_current_anchor() {
+        let anchor_id = match self.publish_current_anchor_with_evidence(evidence) {
             Ok(a) => a,
             Err(e) => {
                 return self.reply_refusal_for(

@@ -113,6 +113,7 @@ struct StoredAnchor {
 
 /// Complete `fplined` node state integrating all Layer-R crates and M0 service semantics.
 pub struct ServiceNode {
+    record_clock: Box<dyn crate::clock::RecordClock>,
     pub(crate) role: ProcessRole,
     pub(crate) data_dir: PathBuf,
     pub(crate) mode: Mode,
@@ -147,6 +148,22 @@ impl ServiceNode {
         world: WorldId,
         session_secret: [u8; 32],
         wording_toml: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::open_with_clock(
+            role, data_dir, world, session_secret, wording_toml,
+            Box::new(crate::clock::SystemRecordClock),
+        )
+    }
+
+    /// Open with a trusted record-time provider. Source publication, receipt,
+    /// legal-decision and effective times remain independent input evidence.
+    pub fn open_with_clock(
+        role: ProcessRole,
+        data_dir: &Path,
+        world: WorldId,
+        session_secret: [u8; 32],
+        wording_toml: Option<&str>,
+        record_clock: Box<dyn crate::clock::RecordClock>,
     ) -> Result<Self, String> {
         fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
         let mode = match &world {
@@ -240,6 +257,7 @@ impl ServiceNode {
         persisted_anchor_counter = persisted_anchor_counter.max(ledger_total_seq);
 
         let mut node = Self {
+            record_clock,
             role,
             data_dir: data_dir.to_path_buf(),
             mode,
@@ -1336,6 +1354,18 @@ impl ServiceNode {
             );
         };
 
+        // A reviewed repair can retire a corrupt, future-dated suffix. Check
+        // the heads it will retain, while observing the clock before any switch.
+        let evidence = match self.record_clock.observe().and_then(|evidence| {
+            self.check_record_time_at_retained_heads(evidence, Some(&plan))?;
+            Ok(evidence)
+        }) {
+            Ok(evidence) => evidence,
+            Err(error) => return self.reply_refusal_for(
+                Some(session), Some(plan.context.as_str()), "repair.run", 542,
+                "ClockUnavailable", &error, ExitCode::Degraded, vec![],
+            ),
+        };
         let receipt = match self.ledger.repair_run(&plan, approved_digest) {
             Ok(r) => r,
             Err(e) => {
@@ -1406,7 +1436,7 @@ impl ServiceNode {
             }
         }
 
-        if let Err(e) = self.publish_current_anchor() {
+        if let Err(e) = self.publish_current_anchor_with_evidence(evidence) {
             return self.reply_refusal_for(
                 Some(session),
                 Some(receipt.context.as_str()),
@@ -1640,6 +1670,11 @@ impl ServiceNode {
             );
         }
 
+        let evidence = match self.record_time_for_write(session, ContextId::CellFil, "filing.ingest") {
+            Ok(evidence) => evidence,
+            Err(reply) => return *reply,
+        };
+
         // 1. Store canonical immutable source record in CAS (`FMT-CAS-1`), embedding any
         //    idempotency key so a crash before `idempotency.json` write recovers cleanly on restart.
         let mut source_map = BTreeMap::from([
@@ -1693,8 +1728,6 @@ impl ServiceNode {
 
         // 2. Append to `CELL-FIL` via the single `fplined-CELL-FIL` writer region (INV-SUB-08).
         let head = self.ledger.head(ContextId::CellFil);
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
         let delta = DeltaRecord {
             subject: fact_id.clone(),
             kind: "filing.fact".into(),
@@ -1810,7 +1843,7 @@ impl ServiceNode {
             );
         }
 
-        let anchor_id = match self.publish_current_anchor() {
+        let anchor_id = match self.publish_current_anchor_with_evidence(evidence) {
             Ok(id) => id,
             Err(e) => {
                 self.projection
@@ -2448,13 +2481,12 @@ impl ServiceNode {
     }
 
     pub(crate) fn publish_current_anchor(&mut self) -> Result<String, String> {
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1))
-            .map_err(|e| format!("time evidence: {e}"))?;
+        let evidence = self.observe_record_time()?;
         self.publish_current_anchor_with_evidence(evidence)
     }
 
-    fn publish_current_anchor_with_evidence(&mut self, evidence: TimeEvidence) -> Result<String, String> {
+    pub(crate) fn publish_current_anchor_with_evidence(&mut self, evidence: TimeEvidence) -> Result<String, String> {
+        self.check_record_time(evidence)?;
         self.anchor_counter = self.anchor_counter.checked_add(1).ok_or("anchor counter exhausted")?;
         let anchor_id = format!("anc_{:016}", self.anchor_counter);
         let anchor = publish_anchor(
@@ -2469,11 +2501,64 @@ impl ServiceNode {
             evidence,
         )
         .map_err(|e| format!("publish anchor: {e}"))?;
-        let stored = StoredAnchor { anchor, observed_at: wall_clock_seconds()? };
+        let stored = StoredAnchor { anchor, observed_at: evidence.observed_at().unix_seconds() };
         stored.persist(&self.data_dir.join("ops"), self.sessions.active_world())?;
         self.anchors.insert(anchor_id.clone(), stored);
         self.latest_anchor_id = Some(anchor_id.clone());
         Ok(anchor_id)
+    }
+
+    fn check_record_time(&self, evidence: TimeEvidence) -> Result<(), String> {
+        self.check_record_time_at_retained_heads(evidence, None)
+    }
+
+    fn check_record_time_at_retained_heads(
+        &self,
+        evidence: TimeEvidence,
+        repair: Option<&RepairPlan>,
+    ) -> Result<(), String> {
+        // A cut cannot claim a record time earlier than any included head. The
+        // contexts are bounded; do not scan or rebuild projections to read time.
+        for context in ContextId::M0_CONTEXTS.into_iter().chain([ContextId::CellGate, ContextId::CellAud]) {
+            let batches = self.ledger.batches_for(context);
+            let retained_head = match repair.filter(|plan| plan.context == context) {
+                Some(plan) if plan.verified_prefix_seq == 0 => None,
+                Some(plan) => {
+                    let index = batches.binary_search_by_key(&plan.verified_prefix_seq, |batch| batch.seq)
+                        .map_err(|_| format!("record-time evidence unavailable for repaired {} prefix", context.as_str()))?;
+                    let batch = &batches[index];
+                    if batch.digest() != plan.verified_head_digest {
+                        return Err(format!("record-time evidence differs from repaired {} prefix", context.as_str()));
+                    }
+                    Some(batch)
+                }
+                None => batches.last(),
+            };
+            if retained_head.is_some_and(|batch| {
+                batch.record_time.observed_at() > evidence.observed_at()
+            }) {
+                return Err(format!("record clock precedes committed {} head", context.as_str()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn observe_record_time(&self) -> Result<TimeEvidence, String> {
+        let evidence = self.record_clock.observe()?;
+        self.check_record_time(evidence)?;
+        Ok(evidence)
+    }
+
+    pub(crate) fn record_time_for_write(
+        &self,
+        session: &VerifiedSession,
+        context: ContextId,
+        verb: &str,
+    ) -> Result<TimeEvidence, Box<ServiceReply>> {
+        self.observe_record_time().map_err(|error| Box::new(self.reply_refusal_for(
+            Some(session), Some(context.as_str()), verb, 542, "ClockUnavailable",
+            &error, ExitCode::Degraded, vec![],
+        )))
     }
 
     pub(crate) fn anchor_at(&self, id: &str) -> Option<&Anchor> {

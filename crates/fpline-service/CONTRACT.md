@@ -42,6 +42,18 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   unavailable; it adds no unstable feature or native dependency.
 - **Authorize before dedup (§44.4):** authentication, role checks, and surface
   checks execute strictly before idempotency lookup or replay.
+- **Record-time evidence (BD-026/BD-046):** service-owned filing, decision,
+  screen, packet and forecast appends observe one trusted record clock before
+  CAS or private-vault mutation and reuse that evidence for their published
+  anchor. Clock failure or an observation earlier than any retained context
+  head refuses before those writes. The default is the system wall clock with
+  the shared conservative manual uncertainty; it claims no authenticated clock
+  or publisher timing. An injected provider supplies explicit evidence for
+  deployments and deterministic execution. A supplied owner-decision date is
+  retained separately; its omission uses the same record observation.
+  Reviewed repair observes before switching generations and checks the
+  approved retained prefix. The resulting anchor reuses that observation;
+  existing repair approval and recorded-loss restrictions still apply.
 - **No unreviewed repair (§44.6):** `repair run` requires interactive-human
   surface (`309` on MCP/Agent), a matching prepared digest, and unchanged heads
   (`561` exit 6 on drift); old segment generations are retained and replays
@@ -136,6 +148,14 @@ and expose no anchor or protected data. Runtime regression
 `credential_lookup_preserves_blocking_socket_reads` checks that the adapter
 restores blocking mode before the service reads its request. These tests require
 execution through the repository's existing remote verification path.
+
+`tests/record_time.rs` covers a single advancing clock observation per write,
+preserved source and uncertainty in durable batches and anchors, byte-for-byte
+durable state on failed or backward clocks, the cross-context time floor,
+restart and idempotent replay with an unavailable clock, independent legal
+decision dates, and refusal before a reviewed repair switches generations
+when the clock is unavailable or precedes a retained head. These newly authored
+Rust tests require remote execution.
 
 ## Known gaps
 

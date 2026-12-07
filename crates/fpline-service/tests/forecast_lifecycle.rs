@@ -12,6 +12,7 @@ use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ledger::{ContextHead, ContextId, DeltaRecord};
 use fpline_object::CasStore;
 use fpline_runtime::storage::DurabilityClass;
+use fpline_service::clock::RecordClock;
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
     SessionCredential,
@@ -331,6 +332,17 @@ fn append_record(node: &mut ServiceNode, dir: &Path, mut delta: DeltaRecord, sou
     ).unwrap();
 }
 
+/// Recovery must use a clock consistent with the fixture's retained history,
+/// independent of the host date. Invalid chains still fail their own checks.
+struct RecoveryClock;
+
+impl RecordClock for RecoveryClock {
+    fn observe(&self) -> Result<TimeEvidence, String> {
+        TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_900_000_000), None)
+            .map_err(|error| error.to_string())
+    }
+}
+
 #[test]
 fn recovery_rejects_forks_missing_predecessors_changed_evidence_and_duplicate_keys_across_forecasts() {
     let source = scratch("source");
@@ -411,7 +423,10 @@ fn recovery_rejects_forks_missing_predecessors_changed_evidence_and_duplicate_ke
             }
         }
         drop(seeded);
-        match open(&dir) {
+        match ServiceNode::open_with_clock(
+            ProcessRole::Daemon, &dir, world(), *hash(b"forecast-lifecycle-session").as_bytes(),
+            None, Box::new(RecoveryClock),
+        ) {
             Ok(mut restored) if fault == "valid" => {
                 let who = caller(&mut restored, "alice", false, true);
                 let result = show(&mut restored, &who, &id, None);

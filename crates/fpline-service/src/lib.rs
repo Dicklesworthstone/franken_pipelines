@@ -3,6 +3,7 @@
 //! `fpline-projection`), session credentials, durable idempotency, doctor, and reviewed repair.
 #![forbid(unsafe_code)]
 
+pub mod clock;
 pub mod daemon;
 mod domain_verbs;
 mod filing_page;
