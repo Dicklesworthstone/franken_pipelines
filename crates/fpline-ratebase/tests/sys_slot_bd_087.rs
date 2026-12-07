@@ -31,13 +31,13 @@ fn make_sys_gas_1(version: u32, supersedes: Option<String>, cut: &str) -> SysSlo
         version,
         supersedes,
         state: SlotState::Active,
-        internal_name: "Kern River Gas Transmission Company".to_owned(),
-        internal_cids: vec!["C000123".to_owned()],
+        internal_name: "Alliance Pipeline L.P.".to_owned(),
+        internal_cids: vec!["C000118".to_owned()],
         decision_class: "D-14-RULE-1".to_owned(),
         attached_opens: vec![],
         cut_anchor_id: cut.to_owned(),
         evidence: SlotEvidence::GasBoundaryRule1 {
-            bcv_id: "bcv_kern_2025".to_owned(),
+            bcv_id: "bcv_alliance_2025".to_owned(),
             windows: vec![
                 gas_window("2024-annual", WindowKind::Annual, 9_120),
                 gas_window("2024-Q1", WindowKind::Quarterly, 8_910),
@@ -71,7 +71,7 @@ fn register_all_five_slots_demotions_and_candidate_with_unnamed_public_render() 
             supersedes: None,
             state: SlotState::Provisional,
             internal_name: "Viking Gas Transmission Company".to_owned(),
-            internal_cids: vec!["C000456".to_owned()],
+            internal_cids: vec!["C000581".to_owned()],
             decision_class: "D-14-RULE-1-PROVISIONAL".to_owned(),
             attached_opens: vec![
                 "OPEN-VIKING-HEAT".to_owned(),
@@ -121,7 +121,7 @@ fn register_all_five_slots_demotions_and_candidate_with_unnamed_public_render() 
     assert_eq!(hyd.slot, Some(SlotCode::SysHyd1));
 
     for (code, key, name, cid, gate) in [
-        (SlotCode::SysLiq1, "SYS-LIQ-1", "Keystone Pipeline", "C000701", "KA-LIQ-1"),
+        (SlotCode::SysLiq1, "SYS-LIQ-1", "Keystone Pipeline", "C001060", "KA-LIQ-1"),
         (SlotCode::SysLiq2, "SYS-LIQ-2", "Epping Crude System", "C000702", "KA-LIQ-2"),
     ] {
         table
@@ -150,8 +150,8 @@ fn register_all_five_slots_demotions_and_candidate_with_unnamed_public_render() 
 
     // Demoted systems (GTN, NBPL) allowed in Demoted state even with sub-80% windows.
     for (key, name, cid, low_bps) in [
-        ("DEMOTED-GTN", "Gas Transmission Northwest LLC", "C000801", 7_420),
-        ("DEMOTED-NBPL", "Northern Border Pipeline Company", "C000802", 7_850),
+        ("DEMOTED-GTN", "Gas Transmission Northwest LLC", "C000516", 7_420),
+        ("DEMOTED-NBPL", "Northern Border Pipeline Company", "C000626", 7_850),
     ] {
         table
             .register(SysSlotRecord {
@@ -205,22 +205,25 @@ fn register_all_five_slots_demotions_and_candidate_with_unnamed_public_render() 
 
     let public_rows = table.latest_public_rows();
     assert_eq!(public_rows.len(), 8);
-    let rendered = format!("{public_rows:?}");
+    // Strip canonical plan OPEN-ID token before case-insensitive company-name leak check.
+    let rendered = format!("{public_rows:?}").replace("OPEN-VIKING-HEAT", "<open-id>").to_ascii_lowercase();
     for forbidden in [
-        "Kern River",
-        "Viking",
-        "Keystone",
-        "Epping",
-        "Northwest",
-        "Northern Border",
-        "Marketlink",
-        "C000123",
-        "C000456",
-        "C000701",
-        "C000702",
-        "C000801",
-        "C000802",
-        "C000909",
+        "alliance",
+        "viking",
+        "keystone",
+        "epping",
+        "northwest",
+        "northern border",
+        "marketlink",
+        "demoted-gtn",
+        "demoted-nbpl",
+        "c000118",
+        "c000581",
+        "c001060",
+        "c000702",
+        "c000516",
+        "c000626",
+        "c000909",
     ] {
         assert!(
             !rendered.contains(forbidden),
@@ -326,10 +329,25 @@ fn enforces_sys_gas_2_opens_sys_hyd_1_gaslib_exclusion_and_append_only_supersess
             digest: zero_digest(),
         })
         .expect_err("GasLib must remain excluded pending OPEN-017");
-    assert_eq!(err_hyd.refusal_code(), 201);
+    assert_eq!(err_hyd.refusal_code(), 340);
+
+    // Provisional on non-SYS-GAS-2 rejected with 254; duplicate active slot key rejected with 201!
+    let mut bad_prov = make_sys_gas_1(1, None, "anc_1");
+    bad_prov.state = SlotState::Provisional;
+    assert_eq!(table.register(bad_prov).unwrap_err().refusal_code(), 254);
+
+    // Annual-only windows (zero Quarterly windows) rejected with 254!
+    let mut annual_only = make_sys_gas_1(1, None, "anc_1");
+    if let SlotEvidence::GasBoundaryRule1 { ref mut windows, .. } = annual_only.evidence {
+        windows.retain(|w| w.kind == WindowKind::Annual);
+    }
+    assert_eq!(table.register(annual_only).unwrap_err().refusal_code(), 254);
 
     // Append-only supersession: in-place edit (same version) -> FPLINE-REF-108.
     let v1 = table.register(make_sys_gas_1(1, None, "anc_1")).expect("v1");
+    let mut dup_slot = make_sys_gas_1(1, None, "anc_1");
+    dup_slot.key = "ALT-GAS-1".into();
+    assert_eq!(table.register(dup_slot).unwrap_err().refusal_code(), 201);
     let edit_err = table
         .register(make_sys_gas_1(1, None, "anc_1"))
         .expect_err("in-place edit forbidden");
@@ -358,7 +376,7 @@ fn gate_sys01_m0_coverage_verifies_witness_cut_version_and_discrepancy() {
         slot_key: "SYS-GAS-1".to_owned(),
         bound_slot_record_id: v2.record_id.clone(),
         bound_slot_version: 2,
-        bd059_bcv_id: "bcv_kern_2025".to_owned(),
+        bd059_bcv_id: "bcv_alliance_2025".to_owned(),
         observed_min_quarter_bps: 8_762,
         b7_reference_min_bps: 8_757,
         includes_bd059_witness: true,
@@ -379,41 +397,72 @@ fn gate_sys01_m0_coverage_verifies_witness_cut_version_and_discrepancy() {
     assert!(drift_verdict.requires_supersession);
     assert_eq!(drift_verdict.discrepancy_bps, 13);
 
-    // Bare GATE-DATA-08 without BD-059 witness -> FPLINE-REF-270.
+    // Bare GATE-DATA-08 without BD-059 witness -> FPLINE-REF-561 (StaleAnchor).
     let mut bare = base_input.clone();
     bare.includes_bd059_witness = false;
-    assert_eq!(
-        evaluate_gate_sys01_m0_coverage(&table, &bare).unwrap_err().refusal_code(),
-        270
-    );
+    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &bare).unwrap_err().refusal_code(), 561);
 
-    // Stale slot version (v1 instead of v2) -> FPLINE-REF-270.
+    // Stale slot version (v1 instead of v2) -> FPLINE-REF-561.
     let mut stale = base_input.clone();
     stale.bound_slot_version = 1;
     stale.bound_slot_record_id = v1.record_id;
-    assert_eq!(
-        evaluate_gate_sys01_m0_coverage(&table, &stale).unwrap_err().refusal_code(),
-        270
-    );
+    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &stale).unwrap_err().refusal_code(), 561);
 
-    // Wrong cut_anchor_id -> FPLINE-REF-270.
+    // Wrong cut_anchor_id -> FPLINE-REF-561.
     let mut wrong_cut = base_input.clone();
     wrong_cut.cut_anchor_id = "anc_other".to_owned();
-    assert_eq!(
-        evaluate_gate_sys01_m0_coverage(&table, &wrong_cut).unwrap_err().refusal_code(),
-        270
-    );
+    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &wrong_cut).unwrap_err().refusal_code(), 561);
 
-    // Mismatched bcv_id, spoofed b7_reference_min_bps, or empty commit -> FPLINE-REF-270.
+    // Mismatched bcv_id, spoofed b7_reference_min_bps, or empty commit -> FPLINE-REF-561.
     let mut bad_bcv = base_input.clone();
     bad_bcv.bd059_bcv_id = "bcv_other".to_owned();
-    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &bad_bcv).unwrap_err().refusal_code(), 270);
+    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &bad_bcv).unwrap_err().refusal_code(), 561);
     let mut spoof_ref = base_input.clone();
     spoof_ref.b7_reference_min_bps = 8_762;
-    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &spoof_ref).unwrap_err().refusal_code(), 270);
+    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &spoof_ref).unwrap_err().refusal_code(), 561);
     let mut empty_commit = base_input;
     empty_commit.candidate_commit = "   ".to_owned();
-    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &empty_commit).unwrap_err().refusal_code(), 270);
+    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &empty_commit).unwrap_err().refusal_code(), 561);
+
+    // Pass vs fail with identical discrepancy_bps=5 around 8_005 MUST have distinct receipt_digest!
+    let mut t_edge = SysSlotTable::new();
+    let mut edge_slot = make_sys_gas_1(1, None, "anc_e");
+    if let SlotEvidence::GasBoundaryRule1 { ref mut windows, ref mut min_quarter_bps, ref mut b7_reference_min_bps, .. } = edge_slot.evidence {
+        windows.retain(|w| w.kind == WindowKind::Annual);
+        windows.push(gas_window("2024-Q1", WindowKind::Quarterly, 8_005));
+        *min_quarter_bps = 8_005;
+        *b7_reference_min_bps = 8_005;
+    }
+    let es = t_edge.register(edge_slot).unwrap();
+    let mk_in = |obs: u32| GateSys01CoverageInput {
+        cut_anchor_id: "anc_e".into(),
+        candidate_commit: "abc".into(),
+        slot_key: "SYS-GAS-1".into(),
+        bound_slot_record_id: es.record_id.clone(),
+        bound_slot_version: 1,
+        bd059_bcv_id: "bcv_alliance_2025".into(),
+        observed_min_quarter_bps: obs,
+        b7_reference_min_bps: 8_005,
+        includes_bd059_witness: true,
+        witness_digest: hash(b"w"),
+    };
+    let vp = evaluate_gate_sys01_m0_coverage(&t_edge, &mk_in(8_010)).unwrap();
+    let vf = evaluate_gate_sys01_m0_coverage(&t_edge, &mk_in(8_000)).unwrap();
+    assert!(vp.passed && !vf.passed);
+    assert_ne!(vp.receipt_digest, vf.receipt_digest);
+
+    // None vs Some("") fuel_excluded_reason MUST produce distinct slot digests!
+    let mut t_none = SysSlotTable::new();
+    let mut t_empty = SysSlotTable::new();
+    let mut rn = make_sys_gas_1(1, None, "anc_f");
+    let mut re = make_sys_gas_1(1, None, "anc_f");
+    if let SlotEvidence::GasBoundaryRule1 { ref mut fuel_excluded_reason, .. } = rn.evidence {
+        *fuel_excluded_reason = None;
+    }
+    if let SlotEvidence::GasBoundaryRule1 { ref mut fuel_excluded_reason, .. } = re.evidence {
+        *fuel_excluded_reason = Some(String::new());
+    }
+    assert_ne!(t_none.register(rn).unwrap().digest, t_empty.register(re).unwrap().digest);
 
     // Mismatched min_quarter_bps vs actual Quarterly window -> 201; changing evidence changes digest!
     let mut t_a = SysSlotTable::new();

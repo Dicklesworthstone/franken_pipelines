@@ -8,7 +8,7 @@
 //! (requiring append-only supersession), and unnamed public rendering
 //! (`OPEN-NAMING-PUBLIC` / `INV-RB-09`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_core::Digest;
 use fpline_core::hash::Hasher;
@@ -142,11 +142,11 @@ pub struct SysSlotRecord {
     pub digest: Digest,
 }
 
-/// Unnamed public summary obeying `OPEN-NAMING-PUBLIC` / `INV-RB-09` (no company names or CIDs).
+/// Unnamed public summary obeying `OPEN-NAMING-PUBLIC` / `INV-RB-09` (no company names, CIDs, or internal keys).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublicSlotSummary {
     pub record_id: String,
-    pub key: String,
+    pub slot: Option<SlotCode>,
     pub version: u32,
     pub state: SlotState,
     pub decision_class: String,
@@ -160,7 +160,7 @@ impl SysSlotRecord {
     pub fn public_render(&self) -> PublicSlotSummary {
         PublicSlotSummary {
             record_id: self.record_id.clone(),
-            key: self.key.clone(),
+            slot: self.slot,
             version: self.version,
             state: self.state,
             decision_class: self.decision_class.clone(),
@@ -173,13 +173,15 @@ impl SysSlotRecord {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SysSlotError {
-    /// `FPLINE-REF-254`: system failed D-14 rule-1 coverage windows and cannot be promoted.
+    /// `FPLINE-REF-254`: system failed D-14 rule-1 coverage windows or ineligible provisional slot.
     CoverageInsufficient { key: String, failing_windows: Vec<String> },
     /// `FPLINE-REF-108`: attempted in-place edit instead of append-only supersession.
     EditNotSupersede { key: String, existing_version: u32, attempted_version: u32 },
     /// `FPLINE-REF-201`: malformed or missing required D-14 field / open tag / predecessor.
     InvalidRecord(&'static str),
-    /// `FPLINE-REF-270`: `GATE-SYS-01/M0/coverage` witness rejected (stale version, wrong cut, or bare GATE-DATA-08).
+    /// `FPLINE-REF-340` (`TermsUnresolved`): `SYS-HYD-1` GasLib exclusion / `OPEN-017` unresolved.
+    TermsUnresolved(&'static str),
+    /// `FPLINE-REF-561` (`StaleAnchor`): `GATE-SYS-01/M0/coverage` witness stale/wrong cut/ineligible.
     IneligibleCoverageWitness(&'static str),
 }
 
@@ -190,7 +192,8 @@ impl SysSlotError {
             Self::CoverageInsufficient { .. } => 254,
             Self::EditNotSupersede { .. } => 108,
             Self::InvalidRecord(_) => 201,
-            Self::IneligibleCoverageWitness(_) => 270,
+            Self::TermsUnresolved(_) => 340,
+            Self::IneligibleCoverageWitness(_) => 561,
         }
     }
 }
@@ -200,13 +203,20 @@ fn hash_len_str(h: &mut Hasher, s: &str) {
     h.update(s.as_bytes());
 }
 
+fn hash_opt_str(h: &mut Hasher, s: Option<&str>) {
+    match s {
+        Some(v) => { h.update(&[1]); hash_len_str(h, v); }
+        None => { h.update(&[0]); }
+    }
+}
+
 fn compute_slot_digest(rec: &SysSlotRecord) -> Digest {
     let mut h = Hasher::new();
-    h.update(b"fpline.sys_slot.v2\0");
+    h.update(b"fpline.sys_slot.v3\0");
     hash_len_str(&mut h, &rec.key);
-    hash_len_str(&mut h, rec.slot.map_or("", SlotCode::as_str));
+    hash_opt_str(&mut h, rec.slot.map(SlotCode::as_str));
     h.update(&rec.version.to_le_bytes());
-    hash_len_str(&mut h, rec.supersedes.as_deref().unwrap_or(""));
+    hash_opt_str(&mut h, rec.supersedes.as_deref());
     hash_len_str(&mut h, rec.state.as_str());
     hash_len_str(&mut h, &rec.internal_name);
     hash_len_str(&mut h, &rec.decision_class);
@@ -232,7 +242,7 @@ fn compute_slot_digest(rec: &SysSlotRecord) -> Digest {
             hash_len_str(&mut h, bcv_id);
             h.update(&min_quarter_bps.to_le_bytes());
             h.update(&b7_reference_min_bps.to_le_bytes());
-            hash_len_str(&mut h, fuel_excluded_reason.as_deref().unwrap_or(""));
+            hash_opt_str(&mut h, fuel_excluded_reason.as_deref());
             h.update(&(windows.len() as u64).to_le_bytes());
             for w in windows {
                 hash_len_str(&mut h, &w.label);
@@ -282,62 +292,89 @@ impl SysSlotTable {
     }
 
     pub fn register(&mut self, mut rec: SysSlotRecord) -> Result<SysSlotRecord, SysSlotError> {
-        if rec.key.trim().is_empty() || rec.cut_anchor_id.trim().is_empty() || rec.version == 0 {
-            return Err(SysSlotError::InvalidRecord("slot key, cut_anchor_id, and positive version required"));
+        if rec.key.trim().is_empty() || rec.cut_anchor_id.trim().is_empty() || rec.decision_class.trim().is_empty() || rec.version == 0 {
+            return Err(SysSlotError::InvalidRecord("slot key, cut_anchor_id, decision_class, and positive version required"));
         }
-        if let SlotEvidence::GasBoundaryRule1 { windows, min_quarter_bps, .. } = &rec.evidence {
-            if let Some(actual_min) = windows
-                .iter()
-                .filter(|w| w.kind == WindowKind::Quarterly)
-                .map(|w| w.coverage_bps)
-                .min()
-                && actual_min != *min_quarter_bps
-            {
-                return Err(SysSlotError::InvalidRecord(
-                    "min_quarter_bps must equal minimum Quarterly window coverage_bps",
-                ));
+        let mut seen_cids = BTreeSet::new();
+        for cid in &rec.internal_cids {
+            if cid.trim().is_empty() || !seen_cids.insert(cid.as_str()) {
+                return Err(SysSlotError::InvalidRecord("internal_cids must be non-empty and unique"));
             }
         }
-        if matches!(rec.state, SlotState::Active | SlotState::Provisional) {
-            if let SlotEvidence::GasBoundaryRule1 { windows, .. } = &rec.evidence {
-                let failing: Vec<String> = windows
-                    .iter()
-                    .filter(|w| !w.passes_d14_rule1())
-                    .map(|w| format!("{}({}.{:02}%)", w.label, w.coverage_bps / 100, w.coverage_bps % 100))
-                    .collect();
-                if windows.is_empty() || !failing.is_empty() {
-                    return Err(SysSlotError::CoverageInsufficient {
-                        key: rec.key,
-                        failing_windows: if failing.is_empty() { vec!["no_windows".into()] } else { failing },
-                    });
+        if rec.state == SlotState::Provisional && rec.slot != Some(SlotCode::SysGas2) {
+            return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: vec!["provisional_only_allowed_for_SYS-GAS-2".into()] });
+        }
+        if rec.state == SlotState::Designated && rec.slot != Some(SlotCode::SysHyd1) {
+            return Err(SysSlotError::InvalidRecord("Designated state is permitted only for SYS-HYD-1"));
+        }
+        match &rec.evidence {
+            SlotEvidence::GasBoundaryRule1 { bcv_id, windows, min_quarter_bps, .. } => {
+                if bcv_id.trim().is_empty() {
+                    return Err(SysSlotError::InvalidRecord("GasBoundaryRule1 requires non-empty bcv_id"));
+                }
+                let mut labels = BTreeSet::new();
+                for w in windows {
+                    if w.label.trim().is_empty() || w.receipt_digest.as_bytes() == &[0u8; 32] || !labels.insert(w.label.as_str()) {
+                        return Err(SysSlotError::InvalidRecord("coverage window requires unique label and non-zero receipt_digest"));
+                    }
+                }
+                let Some(actual_min) = windows.iter().filter(|w| w.kind == WindowKind::Quarterly).map(|w| w.coverage_bps).min() else {
+                    return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: vec!["no_quarterly_windows".into()] });
+                };
+                if actual_min != *min_quarter_bps {
+                    return Err(SysSlotError::InvalidRecord("min_quarter_bps must equal minimum Quarterly window coverage_bps"));
+                }
+                if matches!(rec.state, SlotState::Active | SlotState::Provisional) {
+                    let failing: Vec<String> = windows.iter().filter(|w| !w.passes_d14_rule1()).map(|w| format!("{}({}.{:02}%)", w.label, w.coverage_bps / 100, w.coverage_bps % 100)).collect();
+                    if !failing.is_empty() {
+                        return Err(SysSlotError::CoverageInsufficient { key: rec.key, failing_windows: failing });
+                    }
+                }
+            }
+            SlotEvidence::ManufacturedHydraulic { benchmark_nodes, scale_fixture_min_nodes, .. } => {
+                if *benchmark_nodes == 0 || *scale_fixture_min_nodes == 0 {
+                    return Err(SysSlotError::InvalidRecord("hydraulic benchmark requires positive node counts"));
+                }
+            }
+            SlotEvidence::LiquidsMonthlyRule3 { ka_gate, cadence_rule, evidence_digest } => {
+                if ka_gate.trim().is_empty() || cadence_rule.trim().is_empty() || evidence_digest.as_bytes() == &[0u8; 32] {
+                    return Err(SysSlotError::InvalidRecord("LiquidsMonthlyRule3 requires ka_gate, cadence_rule, and non-zero digest"));
                 }
             }
         }
-        if rec.slot == Some(SlotCode::SysGas2) && rec.state != SlotState::Demoted {
-            if rec.state != SlotState::Provisional
-                || !rec.attached_opens.iter().any(|o| o == "OPEN-VIKING-HEAT")
-                || !rec.attached_opens.iter().any(|o| o == "OPEN-SYS-GAS-2-FALLBACK")
-            {
-                return Err(SysSlotError::InvalidRecord(
-                    "SYS-GAS-2 must be provisional with OPEN-VIKING-HEAT and OPEN-SYS-GAS-2-FALLBACK attached",
-                ));
+        match rec.slot {
+            Some(SlotCode::SysGas1 | SlotCode::SysGas2) if !matches!(rec.evidence, SlotEvidence::GasBoundaryRule1 { .. }) => {
+                return Err(SysSlotError::InvalidRecord("gas slots require GasBoundaryRule1 evidence"));
             }
-        }
-        if rec.slot == Some(SlotCode::SysHyd1) {
-            match &rec.evidence {
-                SlotEvidence::ManufacturedHydraulic { gaslib_excluded: true, gaslib_open_id, .. }
-                    if gaslib_open_id == "OPEN-017" => {}
-                _ => return Err(SysSlotError::InvalidRecord("SYS-HYD-1 must record GasLib excluded pending OPEN-017")),
+            Some(SlotCode::SysLiq1 | SlotCode::SysLiq2) if !matches!(rec.evidence, SlotEvidence::LiquidsMonthlyRule3 { .. }) => {
+                return Err(SysSlotError::InvalidRecord("liquids slots require LiquidsMonthlyRule3 evidence"));
             }
+            Some(SlotCode::SysHyd1) => match &rec.evidence {
+                SlotEvidence::ManufacturedHydraulic { gaslib_excluded: true, gaslib_open_id, .. } if gaslib_open_id == "OPEN-017" => {}
+                _ => return Err(SysSlotError::TermsUnresolved("SYS-HYD-1 must record GasLib excluded pending OPEN-017")),
+            },
+            _ => {}
         }
-        let chain = self.history.entry(rec.key.clone()).or_default();
-        if let Some(prev) = chain.last() {
+        if rec.slot == Some(SlotCode::SysGas2) && rec.state != SlotState::Demoted
+            && (rec.state != SlotState::Provisional || !rec.attached_opens.iter().any(|o| o == "OPEN-VIKING-HEAT") || !rec.attached_opens.iter().any(|o| o == "OPEN-SYS-GAS-2-FALLBACK"))
+        {
+            return Err(SysSlotError::InvalidRecord("SYS-GAS-2 must be provisional with OPEN-VIKING-HEAT and OPEN-SYS-GAS-2-FALLBACK attached"));
+        }
+        if let Some(code) = rec.slot
+            && matches!(rec.state, SlotState::Active | SlotState::Provisional | SlotState::Designated)
+            && self.history.iter().any(|(k, v)| k != &rec.key && v.last().is_some_and(|l| l.slot == Some(code) && matches!(l.state, SlotState::Active | SlotState::Provisional | SlotState::Designated)))
+        {
+            return Err(SysSlotError::InvalidRecord("slot code is already occupied by another active/provisional/designated key"));
+        }
+        if let Some(prev) = self.history.get(&rec.key).and_then(|c| c.last()) {
             if rec.version <= prev.version {
-                return Err(SysSlotError::EditNotSupersede {
-                    key: rec.key,
-                    existing_version: prev.version,
-                    attempted_version: rec.version,
-                });
+                return Err(SysSlotError::EditNotSupersede { key: rec.key, existing_version: prev.version, attempted_version: rec.version });
+            }
+            if prev.version.checked_add(1) != Some(rec.version) {
+                return Err(SysSlotError::InvalidRecord("superseding slot version must increment by exactly 1"));
+            }
+            if rec.slot != prev.slot {
+                return Err(SysSlotError::InvalidRecord("superseding slot record must preserve SlotCode"));
             }
             if rec.supersedes.as_deref() != Some(prev.record_id.as_str()) {
                 return Err(SysSlotError::InvalidRecord("superseding slot record must cite exact predecessor sys_ id"));
@@ -347,7 +384,7 @@ impl SysSlotTable {
         }
         rec.digest = compute_slot_digest(&rec);
         rec.record_id = format!("sys_{}", &rec.digest.to_hex()[..16]);
-        chain.push(rec.clone());
+        self.history.entry(rec.key.clone()).or_default().push(rec.clone());
         Ok(rec)
     }
 
@@ -363,7 +400,10 @@ impl SysSlotTable {
 
     #[must_use]
     pub fn latest_public_rows(&self) -> Vec<PublicSlotSummary> {
-        self.history.values().filter_map(|v| v.last().map(SysSlotRecord::public_render)).collect()
+        let mut rows: Vec<PublicSlotSummary> =
+            self.history.values().filter_map(|v| v.last().map(SysSlotRecord::public_render)).collect();
+        rows.sort_by(|a, b| a.record_id.cmp(&b.record_id));
+        rows
     }
 }
 
@@ -447,13 +487,18 @@ pub fn evaluate_gate_sys01_m0_coverage(
     let requires_supersession = discrepancy_bps > MAX_DISCREPANCY_BPS;
     let passed = !requires_supersession && input.observed_min_quarter_bps > D14_MIN_COVERAGE_BPS;
     let mut h = Hasher::new();
-    h.update(b"fpline.gate_sys01.m0.coverage.v1\0");
-    h.update(input.candidate_commit.as_bytes());
-    h.update(input.cut_anchor_id.as_bytes());
-    h.update(slot.record_id.as_bytes());
-    h.update(input.bd059_bcv_id.as_bytes());
+    h.update(b"fpline.gate_sys01.m0.coverage.v2\0");
+    hash_len_str(&mut h, &input.candidate_commit);
+    hash_len_str(&mut h, &input.cut_anchor_id);
+    hash_len_str(&mut h, &input.slot_key);
+    hash_len_str(&mut h, &slot.record_id);
+    h.update(&slot.version.to_le_bytes());
+    hash_len_str(&mut h, &input.bd059_bcv_id);
     h.update(input.witness_digest.as_bytes());
+    h.update(&input.observed_min_quarter_bps.to_le_bytes());
+    h.update(&input.b7_reference_min_bps.to_le_bytes());
     h.update(&discrepancy_bps.to_le_bytes());
+    h.update(&[u8::from(requires_supersession), u8::from(passed)]);
     Ok(GateSys01CoverageVerdict {
         stage: "GATE-SYS-01/M0/coverage",
         slot_key: input.slot_key.clone(),

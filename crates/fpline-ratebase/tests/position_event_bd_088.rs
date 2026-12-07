@@ -303,7 +303,49 @@ fn enforces_inv_trf_04_legal_status_222_and_edit_not_supersede_108() {
     };
     c1.record_none_found_coverage(cov.clone()).expect("first coverage");
     c1.record_none_found_coverage(cov.clone()).expect("idempotent duplicate");
-    let mut cov_diff = cov;
+    let mut cov_diff = cov.clone();
     cov_diff.search_record_digest = hash(b"search-2");
     assert_eq!(c1.record_none_found_coverage(cov_diff).unwrap_err().refusal_code(), 108);
+
+    // Direct struct-literal invalid Gregorian dates & year > 9999 rejected!
+    assert!(CalendarDate::new(10_000, 1, 1).is_none());
+    let mut bad_date = v2.clone();
+    bad_date.version = 3;
+    bad_date.supersedes = Some(v2.event_id.clone());
+    bad_date.event_date = Some(CalendarDate { year: 2025, month: 2, day: 29 });
+    assert_eq!(cal.append_event(bad_date).unwrap_err().refusal_code(), 201);
+
+    // Non-monotone supersession available_at, version gap, or right_id drift rejected!
+    let mut non_mono = v2.clone();
+    non_mono.version = 3;
+    non_mono.supersedes = Some(v2.event_id.clone());
+    non_mono.available_at_unix_secs = v2.available_at_unix_secs - 1;
+    assert_eq!(cal.append_event(non_mono).unwrap_err().refusal_code(), 201);
+    let mut gap = v2.clone();
+    gap.version = 9;
+    gap.supersedes = Some(v2.event_id.clone());
+    assert_eq!(cal.append_event(gap).unwrap_err().refusal_code(), 201);
+    let mut drift = v2.clone();
+    drift.version = 3;
+    drift.supersedes = Some(v2.event_id.clone());
+    drift.right_id = "rgt_other".into();
+    assert_eq!(cal.append_event(drift).unwrap_err().refusal_code(), 201);
+
+    // Coexistence of none_found coverage row and settlement event on same system_key rejected!
+    let mut clash = v2.clone();
+    clash.event_key = "SYS-GAS-1:clash".into();
+    clash.version = 1;
+    clash.supersedes = None;
+    clash.system_key = "SYS-GAS-1".into();
+    assert_eq!(c1.append_event(clash).unwrap_err().refusal_code(), 201);
+
+    // coverage_row_as_of refuses 208 on future row; canonical_digest_as_of hashes available_at_unix_secs!
+    assert_eq!(c1.coverage_row_as_of("SYS-GAS-1", 1_749_999_999).unwrap_err().refusal_code(), 208);
+    let mut ca = PositionEventCalendar::new();
+    let mut cb = PositionEventCalendar::new();
+    ca.record_none_found_coverage(cov.clone()).unwrap();
+    let mut cov_later = cov;
+    cov_later.available_at_unix_secs = 1_755_000_000;
+    cb.record_none_found_coverage(cov_later).unwrap();
+    assert_ne!(ca.canonical_digest_as_of(1_800_000_000), cb.canonical_digest_as_of(1_800_000_000));
 }

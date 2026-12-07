@@ -25,7 +25,7 @@ pub struct CalendarDate {
 
 impl CalendarDate {
     pub const fn new(year: u16, month: u8, day: u8) -> Option<Self> {
-        if year < 1900 || month == 0 || month > 12 || day == 0 {
+        if year < 1900 || year > 9999 || month == 0 || month > 12 || day == 0 {
             return None;
         }
         let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
@@ -39,6 +39,10 @@ impl CalendarDate {
             return None;
         }
         Some(Self { year, month, day })
+    }
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        Self::new(self.year, self.month, self.day).is_some()
     }
     #[must_use]
     pub fn iso(self) -> String {
@@ -164,10 +168,15 @@ fn legal_status_tag(s: LegalStatusKind) -> u8 {
 
 fn hash_event(ev: &PositionEvent) -> Digest {
     let mut h = Hasher::new();
-    h.update(b"fpline.position_event.v2\0");
+    h.update(b"fpline.position_event.v3\0");
     hash_len_str(&mut h, &ev.event_key);
     h.update(&ev.version.to_le_bytes());
-    hash_len_str(&mut h, ev.supersedes.as_deref().unwrap_or(""));
+    if let Some(prev) = ev.supersedes.as_deref() {
+        h.update(&[1]);
+        hash_len_str(&mut h, prev);
+    } else {
+        h.update(&[0]);
+    }
     hash_len_str(&mut h, &ev.right_id);
     hash_len_str(&mut h, &ev.system_key);
     match &ev.kind {
@@ -234,11 +243,17 @@ impl PositionEventCalendar {
             || ev.system_key.trim().is_empty()
             || ev.legal_fact_id.trim().is_empty()
             || ev.legal_fact_digest.as_bytes() == &[0u8; 32]
+            || ev.available_at_unix_secs <= 0
             || ev.version == 0
         {
             return Err(PositionEventError::InvalidEvent(
-                "event_key, right_id, system_key, non-zero LegalFact binding, and version >= 1 required",
+                "event_key, right_id, system_key, non-zero LegalFact binding, positive available_at, and version >= 1 required",
             ));
+        }
+        if let Some(dt) = ev.event_date
+            && !dt.is_valid()
+        {
+            return Err(PositionEventError::InvalidEvent("invalid Gregorian event_date"));
         }
         if !ev.legal_status.is_admissible_for_position_event() {
             return Err(PositionEventError::LegalStatusInsufficient {
@@ -246,51 +261,56 @@ impl PositionEventCalendar {
                 status: ev.legal_status,
             });
         }
+        let is_settlement = matches!(
+            ev.kind,
+            PositionEventKind::SettlementMoratoriumEnd { .. }
+                | PositionEventKind::SettlementComeback { .. }
+        );
+        if is_settlement && self.coverage_rows.contains_key(&ev.system_key) {
+            return Err(PositionEventError::InvalidEvent(
+                "settlement event cannot coexist with none_found coverage row for same system_key",
+            ));
+        }
         match &ev.kind {
-            PositionEventKind::OilIndexCeilingEffective {
-                route: EffectiveDateRoute::Order { docket },
-                ..
-            } if docket.trim().is_empty() => {
-                return Err(PositionEventError::InvalidEvent("order route requires non-empty docket"));
-            }
-            PositionEventKind::OilIndexCeilingEffective {
-                route: EffectiveDateRoute::OilNotice342_3a { notice_ref },
-                ..
-            } if notice_ref.trim().is_empty() => {
-                return Err(PositionEventError::InvalidEvent("oil notice route requires non-empty notice_ref"));
-            }
-            PositionEventKind::OilIndexCeilingEffective {
-                route: EffectiveDateRoute::Withheld { reason },
-                ..
-            } => {
-                if reason.trim().is_empty() {
-                    return Err(PositionEventError::InvalidEvent("withheld route requires explicit reason"));
+            PositionEventKind::OilIndexCeilingEffective { index_year_start, route } => {
+                if !index_year_start.is_valid() {
+                    return Err(PositionEventError::InvalidEvent("invalid Gregorian index_year_start"));
                 }
-                if ev.event_date.is_some() {
-                    return Err(PositionEventError::InvalidEvent(
-                        "withheld route must have event_date = None (never impute a date)",
-                    ));
+                match route {
+                    EffectiveDateRoute::Order { docket } => {
+                        if docket.trim().is_empty() || ev.event_date.is_none() {
+                            return Err(PositionEventError::InvalidEvent("order route requires non-empty docket and event_date"));
+                        }
+                    }
+                    EffectiveDateRoute::OilNotice342_3a { notice_ref } => {
+                        if notice_ref.trim().is_empty() || ev.event_date.is_none() {
+                            return Err(PositionEventError::InvalidEvent("oil notice route requires non-empty notice_ref and event_date"));
+                        }
+                    }
+                    EffectiveDateRoute::Withheld { reason } => {
+                        if reason.trim().is_empty() {
+                            return Err(PositionEventError::InvalidEvent("withheld route requires explicit reason"));
+                        }
+                        if ev.event_date.is_some() {
+                            return Err(PositionEventError::InvalidEvent("withheld route must have event_date = None (never impute a date)"));
+                        }
+                    }
                 }
             }
             PositionEventKind::SettlementMoratoriumEnd { elibrary_accession }
             | PositionEventKind::SettlementComeback { elibrary_accession }
                 if elibrary_accession.trim().is_empty() =>
             {
-                return Err(PositionEventError::InvalidEvent(
-                    "settlement event requires non-empty eLibrary accession",
-                ));
+                return Err(PositionEventError::InvalidEvent("settlement event requires non-empty eLibrary accession"));
             }
             PositionEventKind::ContractExpiry { source_selection_rule }
                 if source_selection_rule.trim().is_empty() =>
             {
-                return Err(PositionEventError::InvalidEvent(
-                    "contract expiry requires non-empty source_selection_rule",
-                ));
+                return Err(PositionEventError::InvalidEvent("contract expiry requires non-empty source_selection_rule"));
             }
             _ => {}
         }
-        let chain = self.chains.entry(ev.event_key.clone()).or_default();
-        if let Some(prev) = chain.last() {
+        if let Some(prev) = self.chains.get(&ev.event_key).and_then(|c| c.last()) {
             if ev.version <= prev.version {
                 return Err(PositionEventError::EditNotSupersede {
                     event_key: ev.event_key,
@@ -298,29 +318,47 @@ impl PositionEventCalendar {
                     attempted_version: ev.version,
                 });
             }
+            if prev.version.checked_add(1) != Some(ev.version) {
+                return Err(PositionEventError::InvalidEvent("superseding version must increment by exactly 1"));
+            }
             if ev.supersedes.as_deref() != Some(prev.event_id.as_str()) {
-                return Err(PositionEventError::InvalidEvent(
-                    "superseding event must cite exact predecessor pev_ id",
-                ));
+                return Err(PositionEventError::InvalidEvent("superseding event must cite exact predecessor pev_ id"));
+            }
+            if ev.right_id != prev.right_id || ev.system_key != prev.system_key {
+                return Err(PositionEventError::InvalidEvent("superseding event must preserve right_id and system_key"));
+            }
+            if ev.available_at_unix_secs < prev.available_at_unix_secs {
+                return Err(PositionEventError::InvalidEvent("superseding available_at_unix_secs must be monotone non-decreasing"));
             }
         } else if ev.version != 1 || ev.supersedes.is_some() {
-            return Err(PositionEventError::InvalidEvent(
-                "initial position event must have version 1 and no predecessor",
-            ));
+            return Err(PositionEventError::InvalidEvent("initial position event must have version 1 and no predecessor"));
         }
         ev.digest = hash_event(&ev);
         ev.event_id = format!("pev_{}", &ev.digest.to_hex()[..16]);
-        chain.push(ev.clone());
+        self.chains.entry(ev.event_key.clone()).or_default().push(ev.clone());
         Ok(ev)
     }
 
     pub fn record_none_found_coverage(&mut self, row: SettlementCoverageRow) -> Result<(), PositionEventError> {
         if row.system_key.trim().is_empty()
             || row.outcome != "none_found"
+            || row.available_at_unix_secs <= 0
             || row.search_record_digest.as_bytes() == &[0u8; 32]
         {
             return Err(PositionEventError::InvalidEvent(
-                "none_found coverage row requires system_key, outcome=\"none_found\", and non-zero search_record_digest",
+                "none_found coverage row requires system_key, outcome=\"none_found\", positive available_at, and non-zero search_record_digest",
+            ));
+        }
+        if self.chains.values().flatten().any(|e| {
+            e.system_key == row.system_key
+                && matches!(
+                    e.kind,
+                    PositionEventKind::SettlementMoratoriumEnd { .. }
+                        | PositionEventKind::SettlementComeback { .. }
+                )
+        }) {
+            return Err(PositionEventError::InvalidEvent(
+                "cannot record none_found coverage when settlement event already exists for system_key",
             ));
         }
         if let Some(existing) = self.coverage_rows.get(&row.system_key) {
@@ -387,19 +425,46 @@ impl PositionEventCalendar {
         self.coverage_rows.get(system_key)
     }
 
-    /// Deterministic BLAKE3 fingerprint of the calendar state at `cut_unix_secs`.
+    /// Point-in-time as-of coverage lookup; refuses `FPLINE-REF-208` if only available after `cut_unix_secs`.
+    pub fn coverage_row_as_of(
+        &self,
+        system_key: &str,
+        cut_unix_secs: i64,
+    ) -> Result<Option<&SettlementCoverageRow>, PositionEventError> {
+        let Some(row) = self.coverage_rows.get(system_key) else {
+            return Ok(None);
+        };
+        if row.available_at_unix_secs > cut_unix_secs {
+            return Err(PositionEventError::AvailabilityLookahead {
+                event_id: format!("coverage:{system_key}"),
+                available_at: row.available_at_unix_secs,
+                query_cut: cut_unix_secs,
+            });
+        }
+        Ok(Some(row))
+    }
+
+    /// Deterministic framed BLAKE3 fingerprint of the calendar state at `cut_unix_secs`.
     #[must_use]
     pub fn canonical_digest_as_of(&self, cut_unix_secs: i64) -> Digest {
         let mut h = Hasher::new();
-        h.update(b"fpline.pev_calendar.v1\0");
-        for ev in self.latest_events_as_of(cut_unix_secs) {
+        h.update(b"fpline.pev_calendar.v2\0");
+        let events = self.latest_events_as_of(cut_unix_secs);
+        h.update(&(events.len() as u64).to_le_bytes());
+        for ev in events {
             h.update(ev.digest.as_bytes());
         }
-        for row in self.coverage_rows.values() {
-            if row.available_at_unix_secs <= cut_unix_secs {
-                h.update(row.system_key.as_bytes());
-                h.update(row.search_record_digest.as_bytes());
-            }
+        let rows: Vec<&SettlementCoverageRow> = self
+            .coverage_rows
+            .values()
+            .filter(|r| r.available_at_unix_secs <= cut_unix_secs)
+            .collect();
+        h.update(&(rows.len() as u64).to_le_bytes());
+        for row in rows {
+            hash_len_str(&mut h, &row.system_key);
+            hash_len_str(&mut h, &row.outcome);
+            h.update(row.search_record_digest.as_bytes());
+            h.update(&row.available_at_unix_secs.to_le_bytes());
         }
         h.finalize()
     }
