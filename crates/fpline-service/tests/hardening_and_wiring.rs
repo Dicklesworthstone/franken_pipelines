@@ -95,27 +95,45 @@ fn certificate_and_tariff_doc_persist_across_restart_and_doctor_checks_all_conte
         digest_hex: "aa".repeat(32),
         durability_claim: "durable".into(),
     });
-    assert!(node.ledger().head(ContextId::CellDec).seq >= 1);
+    let dec_seq_after_cert = node.ledger().head(ContextId::CellDec).seq;
+    assert!(dec_seq_after_cert >= 1);
+    // Re-registering identical certificate must not append a duplicate CELL-DEC batch.
+    node.register_certificate(CertificateRecord {
+        cert_id: "cert_persist_01".into(),
+        subject: "GATE-RB-01".into(),
+        anchor_id: "anc_0000000000000001".into(),
+        gate_id: "GATE-RB-01".into(),
+        digest_hex: "aa".repeat(32),
+        durability_claim: "durable".into(),
+    });
+    assert_eq!(node.ledger().head(ContextId::CellDec).seq, dec_seq_after_cert);
 
-    // 2. Ingest tariff_doc -> indexed in tariff.search and replayed on restart.
-    let (ing_exit, _) = call(
-        &mut node,
-        &cred,
-        "filing.ingest",
-        BTreeMap::from([
-            ("record_kind".into(), JsonValue::string("tariff_doc")),
-            ("tariff_id".into(), JsonValue::string("trf_epping_342")),
-            ("pipeline_id".into(), JsonValue::string("C000702")),
-            ("section_id".into(), JsonValue::string("342.3(a)")),
-            ("title".into(), JsonValue::string("Oil Index Ceiling Filing")),
-            (
-                "body".into(),
-                JsonValue::string("Epping index ceiling notice IS25-634 effective August 2025"),
-            ),
-        ]),
-        None,
-    );
+    // 2. Ingest tariff_doc with idempotency key -> replay returns already_prepared=true, conflict returns 560.
+    let tariff_args = BTreeMap::from([
+        ("record_kind".into(), JsonValue::string("tariff_doc")),
+        ("tariff_id".into(), JsonValue::string("trf_epping_342")),
+        ("pipeline_id".into(), JsonValue::string("C000702")),
+        ("section_id".into(), JsonValue::string("342.3(a)")),
+        ("title".into(), JsonValue::string("Oil Index Ceiling Filing")),
+        (
+            "body".into(),
+            JsonValue::string("Epping index ceiling notice IS25-634 effective August 2025"),
+        ),
+        ("effective_utc_ns".into(), JsonValue::Number("1754006400000000000".into())),
+    ]);
+    let tariff_key = "fpline1:sho.deplocal.1:fil:C000702:trf_epping_342:FY2025:g0";
+    let (ing_exit, _) = call(&mut node, &cred, "filing.ingest", tariff_args.clone(), Some(tariff_key));
     assert_eq!(ing_exit, ExitCode::Ok);
+    let fil_seq_after = node.ledger().head(ContextId::CellFil).seq;
+    let (rep_exit, rep_env) = call(&mut node, &cred, "filing.ingest", tariff_args.clone(), Some(tariff_key));
+    assert_eq!(rep_exit, ExitCode::Ok);
+    assert_eq!(rep_env.get("data").and_then(|d| d.get("already_prepared")), Some(&JsonValue::Bool(true)));
+    assert_eq!(node.ledger().head(ContextId::CellFil).seq, fil_seq_after);
+    let mut bad_tariff = tariff_args;
+    bad_tariff.insert("title".into(), JsonValue::string("Conflicting Title"));
+    let (conf_exit, conf_env) = call(&mut node, &cred, "filing.ingest", bad_tariff, Some(tariff_key));
+    assert_eq!(conf_exit, ExitCode::Conflict);
+    assert_eq!(conf_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-560")));
 
     // 3. Doctor emits real authz catalog check (18 roles) and includes CELL-GATE / CELL-AUD.
     let (doc_exit, doc_env) = call(&mut node, &cred, "doctor.run", BTreeMap::new(), None);
@@ -315,10 +333,137 @@ fn concurrent_outbox_harvester_stages_and_daemon_drains_into_cell_src() {
         robots_disallowed: false,
         expected_format: "text/csv".into(),
     };
-    let report = harv.execute_batch(&[item], &StaticTransport, 1_751_328_000).expect("execute batch");
+    let report = harv.execute_batch(&[item.clone()], &StaticTransport, 1_751_328_000).expect("execute batch");
     assert_eq!(report.stored_count, 1);
 
     let drained = node.drain_harvester_outbox().expect("drain outbox");
     assert_eq!(drained, 1);
     assert_eq!(node.ledger().head(ContextId::CellSrc).seq, src_seq_before + 1);
+    let last_src = node.ledger().batches_for(ContextId::CellSrc).last().expect("CELL-SRC batch");
+    assert!(
+        last_src.deltas[0].cas_root.is_some(),
+        "drained outbox CELL-SRC delta MUST preserve cas_root lineage"
+    );
+
+    // Reusing the same request_id in outbox_mode for a different endpoint MUST refuse 560 KeyConflict!
+    let mut conflict_item = item;
+    conflict_item.endpoint = "http://127.0.0.1:18080/other.csv".into();
+    let conf_rep = harv
+        .execute_batch(&[conflict_item], &StaticTransport, 1_751_328_010)
+        .expect("conflict batch");
+    assert_eq!(conf_rep.refused_count, 1);
+    assert!(matches!(
+        &conf_rep.items[0],
+        fpline_service::HarvestItemOutcome::Refused { code: 560, .. }
+    ));
+
+    // Corrupt JSON dropped in outbox/ MUST fail closed instead of silently being skipped!
+    fs::write(dir.join("harvester").join("outbox").join("corrupt.json"), b"{bad json").expect("write corrupt");
+    assert!(node.drain_harvester_outbox().is_err());
+}
+
+#[cfg(feature = "m0")]
+#[test]
+fn forecast_resolve_enforces_strict_rfc6962_merkle_proof_and_rejects_legacy_when_strict() {
+    use fpline_core::hash::hash;
+    use fpline_forecast::{ParsedMerkleProof, encode_merkle_proof_frame, merkle_leaf_hash_blake3};
+
+    let dir = temp_dir("strict_merkle_resolve");
+    let mut node =
+        ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [17u8; 32], None).expect("open");
+    let cred = node.sessions_mut().issue(
+        "op1",
+        all_roles(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+
+    let target_start = fpline_forecast::real_lane::CALENDAR_2027_START_UNIX;
+    let (reg_exit, reg_env) = call(
+        &mut node,
+        &cred,
+        "forecast.register",
+        BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-CAL2027-01")),
+            ("respondent_id".into(), JsonValue::string("C000101")),
+            ("target_start_unix_secs".into(), JsonValue::unsigned(target_start as u64)),
+            ("law_kind".into(), JsonValue::string("bernoulli")),
+            ("event".into(), JsonValue::string("filing_increase")),
+            ("probability".into(), JsonValue::string("0.65")),
+        ]),
+        Some("fpline1:sho.deplocal.1:fcst:C000101:Q-CAL2027-01:FY2027:g0"),
+    );
+    assert_eq!(reg_exit, ExitCode::Ok, "register failed: {reg_env:?}");
+    let reg_id = reg_env.get("data").and_then(|d| d.get("registration_id")).and_then(JsonValue::as_str).unwrap().to_owned();
+    let commit_hex = reg_env.get("data").and_then(|d| d.get("commitment_digest")).and_then(JsonValue::as_str).unwrap().to_owned();
+    let commit_dig = fpline_core::Digest::parse_hex(&commit_hex).expect("commit hex");
+    let rcpt_ts: i64 = 1_796_601_600;
+    let disc_ts: i64 = target_start + 86_400;
+    let anchor_hex = hash(b"tlog-anchor").to_hex();
+    let obs_hex = hash(b"obs-source").to_hex();
+
+    // 1. Legacy substring proof MUST be refused (608) when strict_receipt=true!
+    let mut legacy = b"TLOG-PROOF-V1:".to_vec();
+    legacy.extend_from_slice(commit_dig.as_bytes());
+    let legacy_hex: String = legacy.iter().map(|b| format!("{b:02x}")).collect();
+    let (bad_exit, bad_env) = call(
+        &mut node,
+        &cred,
+        "forecast.resolve",
+        BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(&reg_id)),
+            ("receipt_kind".into(), JsonValue::string("transparency_log")),
+            ("checkpoint_index".into(), JsonValue::unsigned(0)),
+            ("receipt_unix_secs".into(), JsonValue::unsigned(rcpt_ts as u64)),
+            ("disclosure_unix_secs".into(), JsonValue::unsigned(disc_ts as u64)),
+            ("trust_anchor_digest".into(), JsonValue::string(&anchor_hex)),
+            ("proof_hex".into(), JsonValue::string(&legacy_hex)),
+            ("receipt_token_digest".into(), JsonValue::string(hash(&legacy).to_hex())),
+            ("observation_source_digest".into(), JsonValue::string(&obs_hex)),
+            ("outcome_occurred".into(), JsonValue::Bool(true)),
+            ("strict_receipt".into(), JsonValue::Bool(true)),
+        ]),
+        None,
+    );
+    assert_ne!(bad_exit, ExitCode::Ok);
+    assert_eq!(bad_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-608")));
+
+    // 2. Genuine single-leaf RFC 6962 FPLMKL01 proof passes strict_receipt=true AND validate_for!
+    let mut leaf_payload = Vec::with_capacity(40);
+    leaf_payload.extend_from_slice(commit_dig.as_bytes());
+    leaf_payload.extend_from_slice(&rcpt_ts.to_le_bytes());
+    let root = merkle_leaf_hash_blake3(&leaf_payload);
+    let frame = encode_merkle_proof_frame(&ParsedMerkleProof {
+        leaf_index: 0,
+        tree_size: 1,
+        expected_root: root,
+        audit_path: vec![],
+        signature: vec![0xabu8; 32],
+    });
+    let frame_hex: String = frame.iter().map(|b| format!("{b:02x}")).collect();
+    let (ok_exit, ok_env) = call(
+        &mut node,
+        &cred,
+        "forecast.resolve",
+        BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(&reg_id)),
+            ("receipt_kind".into(), JsonValue::string("transparency_log")),
+            ("checkpoint_index".into(), JsonValue::unsigned(0)),
+            ("receipt_unix_secs".into(), JsonValue::unsigned(rcpt_ts as u64)),
+            ("disclosure_unix_secs".into(), JsonValue::unsigned(disc_ts as u64)),
+            ("trust_anchor_digest".into(), JsonValue::string(&anchor_hex)),
+            ("proof_hex".into(), JsonValue::string(&frame_hex)),
+            ("receipt_token_digest".into(), JsonValue::string(hash(&frame).to_hex())),
+            ("observation_source_digest".into(), JsonValue::string(&obs_hex)),
+            ("outcome_occurred".into(), JsonValue::Bool(true)),
+            ("strict_receipt".into(), JsonValue::Bool(true)),
+        ]),
+        Some("fpline1:sho.deplocal.1:fcst:C000101:Q-CAL2027-01:RESOLVE:g0"),
+    );
+    assert_eq!(ok_exit, ExitCode::Ok, "strict FPLMKL01 resolve failed: {ok_env:?}");
+    assert_eq!(
+        ok_env.get("data").and_then(|d| d.get("receipt_verification_mode")).and_then(JsonValue::as_str),
+        Some("rfc6962_merkle_signed_sig_external")
+    );
 }

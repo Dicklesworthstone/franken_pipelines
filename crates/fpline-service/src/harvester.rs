@@ -621,18 +621,30 @@ impl HarvesterEngine {
         // 6. Idempotent completion guard (never double-spend budget; refuse 560 if reused with changed binding!).
         let req_digest = hash(format!("fpline.harvest.req.v1:{}", item.request_id).as_bytes());
         if self.governor.completed(req_digest) {
-            let conflicting = self.ledger.as_ref().is_some_and(|l| {
-                l.batches_for(ContextId::CellSrc)
-                    .into_iter()
-                    .flat_map(|b| b.deltas.iter())
+            let payload_conflicts = |v: &JsonValue| {
+                v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str())
+                    && (v.get("endpoint").and_then(JsonValue::as_str) != Some(item.endpoint.as_str())
+                        || v.get("source_key").and_then(JsonValue::as_str) != Some(item.source_key.as_str()))
+            };
+            let conflicting = if let Some(ref l) = self.ledger {
+                l.batches_for(ContextId::CellSrc).into_iter().flat_map(|b| b.deltas.iter())
                     .filter(|d| d.kind == "harvest.run")
                     .filter_map(|d| json::parse(&d.payload).ok())
-                    .any(|v| {
-                        v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str())
-                            && (v.get("endpoint").and_then(JsonValue::as_str) != Some(item.endpoint.as_str())
-                                || v.get("source_key").and_then(JsonValue::as_str) != Some(item.source_key.as_str()))
+                    .any(|v| payload_conflicts(&v))
+            } else {
+                ["outbox", "processed_outbox"].iter().any(|sub| {
+                    let dir = self.config.data_dir.join("harvester").join(sub);
+                    fs::read_dir(&dir).ok().into_iter().flatten().flatten().any(|e| {
+                        let p = e.path();
+                        fs::symlink_metadata(&p).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file() && m.len() <= json::MAX_BYTES as u64)
+                            && fs::read(&p).ok()
+                                .and_then(|b| json::parse(&b).ok())
+                                .and_then(|env| env.get("payload_json").and_then(JsonValue::as_str).map(str::to_owned))
+                                .and_then(|ps| json::parse(ps.as_bytes()).ok())
+                                .is_some_and(|v| payload_conflicts(&v))
                     })
-            });
+                })
+            };
             if conflicting {
                 return Ok(HarvestItemOutcome::Refused {
                     request_id: item.request_id.clone(),
@@ -834,8 +846,10 @@ impl HarvesterEngine {
             let out_bytes = json::encode(&out_env).map_err(|e| format!("encode outbox receipt: {e}"))?;
             let safe_name: String = item.request_id.chars()
                 .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
+                .take(64)
                 .collect();
-            let fname = format!("{safe_name}_{}.receipt.json", &p_dig[..12]);
+            let prefix = if safe_name.is_empty() { "req" } else { safe_name.as_str() };
+            let fname = format!("{prefix}_{}.receipt.json", &p_dig[..12]);
             let out_dir = self.config.data_dir.join("harvester").join("outbox");
             let mut fs_impl = OsDurableFs::default();
             publish_durable_with_fs(

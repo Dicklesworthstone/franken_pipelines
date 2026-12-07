@@ -23,9 +23,17 @@ pub use asupersync::types::{Budget, Time};
 #[cfg(unix)]
 pub fn unix_peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
     let cloned = stream.try_clone()?;
-    let async_stream = asupersync::net::unix::UnixStream::from_std(cloned)?;
-    let cred = async_stream.peer_cred();
-    drop(async_stream);
+    let cred = match asupersync::net::unix::UnixStream::from_std(cloned) {
+        Ok(async_stream) => {
+            let res = async_stream.peer_cred();
+            drop(async_stream);
+            res
+        }
+        Err(e) => {
+            let _ = stream.set_nonblocking(false);
+            return Err(e);
+        }
+    };
     stream.set_nonblocking(false)?;
     cred.map(|c| c.uid)
 }

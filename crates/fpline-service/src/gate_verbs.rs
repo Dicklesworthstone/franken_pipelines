@@ -54,6 +54,23 @@ pub(crate) struct CommittedGateRecord {
     pub catalogue_plan_digest: Option<Digest>,
 }
 
+#[cfg(feature = "m0")]
+fn parse_admitted_m0_inputs(args: &BTreeMap<String, JsonValue>) -> Result<BTreeSet<Digest>, &'static str> {
+    match args.get("admitted_m0_inputs") {
+        None | Some(JsonValue::Null) => Ok(BTreeSet::new()),
+        Some(JsonValue::Array(arr)) => {
+            let mut set = BTreeSet::new();
+            for item in arr {
+                let s = item.as_str().ok_or("admitted_m0_inputs entries must be 64-hex BLAKE3 digest strings.")?;
+                let d = Digest::parse_hex(s).map_err(|_| "admitted_m0_inputs entries must be valid 64-hex BLAKE3 digests.")?;
+                set.insert(d);
+            }
+            Ok(set)
+        }
+        Some(_) => Err("admitted_m0_inputs must be a JSON string array."),
+    }
+}
+
 fn json_str(map: &BTreeMap<String, JsonValue>, k: &str) -> String {
     map.get(k).and_then(JsonValue::as_str).unwrap_or("").to_owned()
 }
@@ -653,12 +670,20 @@ impl ServiceNode {
         };
         let reg_digest = CanonicalGates::embedded().digest();
         let cohort_digest = args.get("cohort_digest").and_then(JsonValue::as_str)
-            .map(|s| hash(s.as_bytes())).unwrap_or_else(|| self.stack_lock_digest);
-        let enforce_m0 = optional_bool_arg(args, "enforce_m0_ingested_inputs", false).unwrap_or(false);
+            .map(|s| Digest::parse_hex(s).unwrap_or_else(|_| hash(s.as_bytes())))
+            .unwrap_or(self.stack_lock_digest);
+        let enforce_m0 = match optional_bool_arg(args, "enforce_m0_ingested_inputs", false) {
+            Ok(b) => b,
+            Err(m) => return self.reply_refusal("gate.run", 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
+        };
+        let admitted_m0_inputs = match parse_admitted_m0_inputs(args) {
+            Ok(s) => s,
+            Err(m) => return self.reply_refusal("gate.run", 201, "InvalidAdmittedInputs", m, ExitCode::Usage, vec![]),
+        };
         let cut = GateRb01Cut {
             commit: commit.clone(), build_profile: profile.clone(), anchor_id: anchor_id.clone(),
             anchor_digest, registry_digest: reg_digest, filing_cohort_digest: cohort_digest,
-            subject, scope, enforce_m0_ingested_inputs: enforce_m0, admitted_m0_inputs: BTreeSet::new(),
+            subject, scope, enforce_m0_ingested_inputs: enforce_m0, admitted_m0_inputs,
         };
         let records = self.replay_gate_records(None);
         // Group prior KA-RB-01 cuts by (commit, anchor_id) so failing both nopr & final on one
@@ -789,12 +814,20 @@ impl ServiceNode {
         };
         let reg_digest = CanonicalGates::embedded().digest();
         let cohort_digest = args.get("cohort_digest").and_then(JsonValue::as_str)
-            .map(|s| hash(s.as_bytes())).unwrap_or_else(|| self.stack_lock_digest);
-        let enforce_m0 = optional_bool_arg(args, "enforce_m0_ingested_inputs", false).unwrap_or(false);
+            .map(|s| Digest::parse_hex(s).unwrap_or_else(|_| hash(s.as_bytes())))
+            .unwrap_or(self.stack_lock_digest);
+        let enforce_m0 = match optional_bool_arg(args, "enforce_m0_ingested_inputs", false) {
+            Ok(b) => b,
+            Err(m) => return self.reply_refusal("gate.run", 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
+        };
+        let admitted_m0_inputs = match parse_admitted_m0_inputs(args) {
+            Ok(s) => s,
+            Err(m) => return self.reply_refusal("gate.run", 201, "InvalidAdmittedInputs", m, ExitCode::Usage, vec![]),
+        };
         let cut = GateRb01Cut {
             commit: commit.clone(), build_profile: profile.clone(), anchor_id: anchor_id.clone(),
             anchor_digest, registry_digest: reg_digest, filing_cohort_digest: cohort_digest,
-            subject, scope, enforce_m0_ingested_inputs: enforce_m0, admitted_m0_inputs: BTreeSet::new(),
+            subject, scope, enforce_m0_ingested_inputs: enforce_m0, admitted_m0_inputs,
         };
         let witnesses: Vec<ReleaseWitness> = self.replay_gate_records(None).into_iter().map(|r| {
             let outcome = match r.outcome_str.as_str() { "PASS" => ChildOutcome::Pass, "FAIL" => ChildOutcome::Fail, _ => ChildOutcome::NotRun };
@@ -814,18 +847,33 @@ impl ServiceNode {
             }
         }).collect();
         let claimed: BTreeSet<RatebaseCapability> = RatebaseCapability::M0_CORE_CLAIMABLE.into_iter().collect();
-        let forbidden: Vec<String> = args.get("closure_forbidden")
-            .and_then(|v| match v { JsonValue::Array(a) => Some(a.iter().filter_map(|x| x.as_str().map(ToOwned::to_owned)).collect()), _ => None })
-            .unwrap_or_default();
+        let forbidden: Vec<String> = match args.get("closure_forbidden") {
+            None | Some(JsonValue::Null) => Vec::new(),
+            Some(JsonValue::Array(a)) => {
+                let mut items = Vec::with_capacity(a.len());
+                for x in a {
+                    let Some(s) = x.as_str() else {
+                        return self.reply_refusal("gate.run", 201, "InvalidClosureForbidden", "closure_forbidden entries must be strings.", ExitCode::Usage, vec![]);
+                    };
+                    items.push(s.to_owned());
+                }
+                items
+            }
+            Some(_) => return self.reply_refusal("gate.run", 201, "InvalidClosureForbidden", "closure_forbidden must be a JSON string array.", ExitCode::Usage, vec![]),
+        };
         let explicit_closure = args.contains_key("closure_passed") || args.contains_key("closure_forbidden");
-        let closure_ok = optional_bool_arg(args, "closure_passed", true).unwrap_or(false) && forbidden.is_empty();
+        let closure_passed_flag = match optional_bool_arg(args, "closure_passed", true) {
+            Ok(b) => b,
+            Err(m) => return self.reply_refusal("gate.run", 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
+        };
+        let closure_ok = closure_passed_flag && forbidden.is_empty();
         let closure = ClosureCheckResult {
             root: "BD-240".into(),
             closure_count_excluding_root: args.get("closure_count").and_then(|v| match v { JsonValue::Number(s) => s.parse().ok(), _ => None }).unwrap_or(0),
             passed: closure_ok,
             forbidden_nodes: forbidden,
         };
-        let rec = match evaluate_gate_rb05(&release_id, &cut, &witnesses, &claimed, closure, closure_ok) {
+        let rec = match evaluate_gate_rb05(&release_id, &cut, &witnesses, &claimed, closure, true) {
             Ok(r) => r,
             Err(e) => return self.reply_refusal("gate.run", 201, "GateRb05Error", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };

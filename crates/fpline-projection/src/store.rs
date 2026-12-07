@@ -168,6 +168,7 @@ impl ProjectionStore {
     /// until `finish_rebuild_from_log` completes.
     pub fn begin_rebuild(&mut self, reason: impl Into<String>) {
         self.rebuilding = Some(reason.into());
+        self.last_verified_digest = None;
     }
 
     /// Apply one committed batch from the authority log.

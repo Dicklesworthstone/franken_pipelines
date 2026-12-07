@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process;
 
@@ -199,8 +199,13 @@ fn main() -> process::ExitCode {
     ]
     .into_iter()
     .collect();
-    let effective_uid = fpline_runtime::current_euid()
-        .unwrap_or_else(|_| std::fs::metadata(&data_dir).map(|m| m.uid()).unwrap_or(0));
+    let effective_uid = match fpline_runtime::current_euid() {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("fplined: cannot determine kernel effective UID: {e}");
+            return process::ExitCode::from(fpline_envelope::ExitCode::FoundationIo as u8);
+        }
+    };
     let bootstrap_cred = node.sessions_mut().issue(
         "operator-local",
         all_roles,

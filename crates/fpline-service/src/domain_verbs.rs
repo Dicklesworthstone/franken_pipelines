@@ -3138,6 +3138,75 @@ impl ServiceNode {
             }
         };
 
+        let strict_receipt = match optional_bool_arg(args, "strict_receipt", false) {
+            Ok(b) => b,
+            Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
+        };
+        let receipt_verification_mode = match &receipt.kind {
+            fpline_forecast::TimeReceiptKind::Rfc3161Tsa { .. } => {
+                if receipt.proof_bytes.first() == Some(&0x30) || strict_receipt {
+                    let check = fpline_forecast::receipt_verify::split_tst_info_and_signature(&receipt.proof_bytes)
+                        .and_then(|(tst, sig)| {
+                            let parsed = fpline_forecast::receipt_verify::parse_rfc3161_tst_info(tst)?;
+                            if parsed.hashed_message.as_slice() != stored.commitment.commitment_digest.as_bytes() {
+                                return Err(fpline_forecast::LedgerForecastError::ReceiptBindingMismatch);
+                            }
+                            if parsed.gen_time_unix_secs != receipt_ts {
+                                return Err(fpline_forecast::LedgerForecastError::InvalidReceipt(
+                                    "receipt_unix_secs disagrees with RFC 3161 TSTInfo.genTime",
+                                ));
+                            }
+                            if strict_receipt && sig.is_empty() {
+                                return Err(fpline_forecast::LedgerForecastError::InvalidReceipt(
+                                    "strict_receipt requires non-empty RFC 3161 signature bytes",
+                                ));
+                            }
+                            Ok(!sig.is_empty())
+                        });
+                    match check {
+                        Ok(has_sig) => if has_sig { "rfc3161_der_signed_sig_external" } else { "rfc3161_der_unsigned" },
+                        Err(e) => return late(&format!("FPLINE-REF-608: strict RFC 3161 DER check failed: {e}")),
+                    }
+                } else {
+                    "legacy_substring_binding_only"
+                }
+            }
+            fpline_forecast::TimeReceiptKind::TransparencyLog { checkpoint_index, .. } => {
+                if receipt.proof_bytes.starts_with(b"FPLMKL01") || strict_receipt {
+                    let check = fpline_forecast::receipt_verify::decode_merkle_proof_frame(&receipt.proof_bytes)
+                        .and_then(|pf| {
+                            if pf.leaf_index != *checkpoint_index {
+                                return Err(fpline_forecast::LedgerForecastError::ReceiptBindingMismatch);
+                            }
+                            let mut leaf_payload = Vec::with_capacity(40);
+                            leaf_payload.extend_from_slice(stored.commitment.commitment_digest.as_bytes());
+                            leaf_payload.extend_from_slice(&receipt_ts.to_le_bytes());
+                            let lh = fpline_forecast::receipt_verify::merkle_leaf_hash_blake3(&leaf_payload);
+                            fpline_forecast::receipt_verify::verify_merkle_inclusion_proof(
+                                pf.leaf_index,
+                                pf.tree_size,
+                                lh,
+                                &pf.audit_path,
+                                &pf.expected_root,
+                                fpline_forecast::receipt_verify::merkle_node_hash_blake3,
+                            )?;
+                            if strict_receipt && pf.signature.is_empty() {
+                                return Err(fpline_forecast::LedgerForecastError::InvalidReceipt(
+                                    "strict_receipt requires non-empty transparency-log STH signature bytes",
+                                ));
+                            }
+                            Ok(!pf.signature.is_empty())
+                        });
+                    match check {
+                        Ok(has_sig) => if has_sig { "rfc6962_merkle_signed_sig_external" } else { "rfc6962_merkle_unsigned" },
+                        Err(e) => return late(&format!("FPLINE-REF-608: strict RFC 6962 Merkle check failed: {e}")),
+                    }
+                } else {
+                    "legacy_substring_binding_only"
+                }
+            }
+        };
+
         let resolved = match fpline_forecast::resolve_forecast(
             &stored.registration,
             &stored.commitment,
@@ -3165,6 +3234,7 @@ impl ServiceNode {
         data.insert("registration_id".into(), JsonValue::string(&resolved.registration_id));
         data.insert("disposition".into(), JsonValue::string(resolved.disposition.as_str()));
         data.insert("resolution_digest".into(), JsonValue::string(resolved.resolution_digest.to_hex()));
+        data.insert("receipt_verification_mode".into(), JsonValue::string(receipt_verification_mode));
         if let Some(ref s) = resolved.primary_score {
             data.insert("rule".into(), JsonValue::string(format!("{:?}", s.contract().rule())));
             data.insert("primary_loss".into(), match s.loss().finite() { Some(v) => JsonValue::string(format!("{:.12}", v.get())), None => JsonValue::string("+inf"), });
