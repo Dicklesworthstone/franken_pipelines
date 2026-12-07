@@ -15,7 +15,7 @@ use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 use fpline_core::hash::{self, Digest};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Durability class for a published file (§39.3).
@@ -242,6 +242,18 @@ pub trait DurableFs {
     fn flush_mode(&self) -> FlushMode;
     fn exists(&self, path: &Path) -> bool;
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PersistFault>;
+    /// Read at most `max_bytes`, refusing an oversized file. The default keeps
+    /// existing filesystem adapters source-compatible; production adapters must
+    /// enforce the bound during the read, as `OsDurableFs` does below.
+    fn read_bytes_bounded(&self, path: &Path, max_bytes: usize) -> Result<Vec<u8>, PersistFault> {
+        let bytes = self.read_bytes(path)?;
+        if bytes.len() > max_bytes {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("file `{}` exceeds {max_bytes}-byte read limit", path.display()),
+            });
+        }
+        Ok(bytes)
+    }
     fn write_temp(&mut self, temp_path: &Path, bytes: &[u8]) -> Result<usize, PersistFault>;
     fn flush_file(&mut self, temp_path: &Path, mode: FlushMode) -> Result<(), PersistFault>;
     fn rename(&mut self, from: &Path, to: &Path) -> Result<(), PersistFault>;
@@ -294,6 +306,33 @@ impl DurableFs for OsDurableFs {
         fs::read(path).map_err(|e| PersistFault::VerificationFailed {
             detail: format!("failed reading staged file `{}`: {e}", path.display()),
         })
+    }
+
+    fn read_bytes_bounded(&self, path: &Path, max_bytes: usize) -> Result<Vec<u8>, PersistFault> {
+        let fault = |error: io::Error| PersistFault::VerificationFailed {
+            detail: format!("bounded read of `{}` failed: {error}", path.display()),
+        };
+        let max_len = u64::try_from(max_bytes).ok()
+            .and_then(|length| length.checked_add(1))
+            .ok_or_else(|| PersistFault::VerificationFailed {
+                detail: "bounded read limit does not fit file length".into(),
+            })?;
+        let file = File::open(path).map_err(fault)?;
+        if file.metadata().map_err(fault)?.len() >= max_len {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("file `{}` exceeds {max_bytes}-byte read limit", path.display()),
+            });
+        }
+        // The extra byte detects a file growing after metadata inspection.
+        // `take` prevents that growth from causing an unbounded allocation.
+        let mut bytes = Vec::new();
+        file.take(max_len).read_to_end(&mut bytes).map_err(fault)?;
+        if bytes.len() > max_bytes {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("file `{}` exceeds {max_bytes}-byte read limit", path.display()),
+            });
+        }
+        Ok(bytes)
     }
 
     fn write_temp(&mut self, temp_path: &Path, bytes: &[u8]) -> Result<usize, PersistFault> {
@@ -384,7 +423,7 @@ pub fn publish_durable(
 ///
 /// Order of operations is strictly:
 /// 1. `write_temp`
-/// 2. `read_bytes` + `check.verify`
+/// 2. `read_bytes_bounded` + `check.verify`
 /// 3. `flush_file` (Darwin `F_FULLFSYNC` / Linux `fsync`)
 /// 4. `rename`
 /// 5. `flush_dir`
@@ -403,7 +442,7 @@ pub fn publish_durable_with_fs<F: DurableFs>(
     let flush_mode = fs.flush_mode();
 
     if preserve_existing && fs.exists(&final_path) {
-        let existing = fs.read_bytes(&final_path)?;
+        let existing = fs.read_bytes_bounded(&final_path, bytes.len())?;
         check.verify(&existing)?;
         if hash::hash(&existing) != expected_blake3 {
             return Err(PersistFault::VerificationFailed {
@@ -456,7 +495,7 @@ pub fn publish_durable_with_fs<F: DurableFs>(
     }
 
     // Step 2: Re-read and verify staged bytes before flush & rename.
-    let staged = match fs.read_bytes(&temp_path) {
+    let staged = match fs.read_bytes_bounded(&temp_path, bytes.len()) {
         Ok(b) => b,
         Err(err) => {
             let _ = fs.remove_file(&temp_path);

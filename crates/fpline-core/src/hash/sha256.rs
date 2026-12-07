@@ -4,9 +4,17 @@
 //! workspace's BLAKE3 identity boundary. The algorithm follows FIPS 180-4,
 //! sections 5.1.1, 5.3.3 and 6.2:
 //! <https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf>.
-//! Processing borrows complete blocks and needs only a fixed-size padding buffer;
-//! it never copies or allocates a second source document. Parser/package byte
-//! limits keep messages below SHA-256's 2^64-bit message-length limit.
+//! Processing borrows complete blocks and needs only fixed-size tail buffers;
+//! it never copies or allocates a second source document. Incremental updates
+//! enforce SHA-256's less-than-2^64-bit message-length limit before changing state.
+
+use crate::determinism::{ClassifiedOutput, OutputClass};
+use std::fmt;
+
+const INITIAL_STATE: [u32; 8] = [
+    0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab,
+    0x5be0_cd19,
+];
 
 const ROUND_CONSTANTS: [u32; 64] = [
     0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4,
@@ -21,32 +29,105 @@ const ROUND_CONSTANTS: [u32; 64] = [
     0xc671_78f2,
 ];
 
+/// An update would exceed the message-length domain defined by FIPS 180-4.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sha256LengthError;
+
+impl fmt::Display for Sha256LengthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SHA-256 messages must contain fewer than 2^64 bits")
+    }
+}
+
+impl std::error::Error for Sha256LengthError {}
+
+impl ClassifiedOutput for Sha256LengthError {
+    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
+}
+
+/// Incremental SHA-256 over exact source bytes with constant working storage.
+///
+/// Complete input blocks are borrowed; only an unfinished block is retained.
+/// `finalize` snapshots the state, so repeated finalization and later updates
+/// are well-defined. An oversized update refuses without changing the state.
+#[derive(Clone)]
+pub struct Sha256Hasher {
+    state: [u32; 8],
+    tail: [u8; 64],
+    tail_len: usize,
+    byte_len: u64,
+}
+
+impl Sha256Hasher {
+    /// Largest byte-aligned message whose bit length fits the SHA-256 trailer.
+    pub const MAX_MESSAGE_BYTES: u64 = u64::MAX / 8;
+
+    pub const fn new() -> Self {
+        Self { state: INITIAL_STATE, tail: [0; 64], tail_len: 0, byte_len: 0 }
+    }
+
+    pub fn update(&mut self, mut bytes: &[u8]) -> Result<&mut Self, Sha256LengthError> {
+        let added = u64::try_from(bytes.len()).map_err(|_| Sha256LengthError)?;
+        let new_len = self.byte_len.checked_add(added)
+            .filter(|&length| length <= Self::MAX_MESSAGE_BYTES)
+            .ok_or(Sha256LengthError)?;
+        self.byte_len = new_len;
+
+        if self.tail_len != 0 {
+            let take = (64 - self.tail_len).min(bytes.len());
+            self.tail[self.tail_len..self.tail_len + take].copy_from_slice(&bytes[..take]);
+            self.tail_len += take;
+            bytes = &bytes[take..];
+            if self.tail_len < 64 {
+                return Ok(self);
+            }
+            compress(&mut self.state, &self.tail);
+            self.tail_len = 0;
+        }
+
+        let (blocks, remainder) = bytes.as_chunks::<64>();
+        for block in blocks {
+            compress(&mut self.state, block);
+        }
+        self.tail[..remainder.len()].copy_from_slice(remainder);
+        self.tail_len = remainder.len();
+        Ok(self)
+    }
+
+    pub fn finalize(&self) -> [u8; 32] {
+        let mut state = self.state;
+        let mut tail = [0u8; 128];
+        tail[..self.tail_len].copy_from_slice(&self.tail[..self.tail_len]);
+        tail[self.tail_len] = 0x80;
+        let padded_len = if self.tail_len < 56 { 64 } else { 128 };
+        let bit_len = self.byte_len * 8;
+        tail[padded_len - 8..padded_len].copy_from_slice(&bit_len.to_be_bytes());
+        for block in tail[..padded_len].as_chunks::<64>().0 {
+            compress(&mut state, block);
+        }
+        let mut digest = [0; 32];
+        for (output, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(state) {
+            *output = word.to_be_bytes();
+        }
+        digest
+    }
+}
+
+impl Default for Sha256Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Hash exact bytes; callers retain the original bytes separately for replay.
 ///
 /// This function neither normalizes text nor interprets XML or taxonomy URIs.
+/// The input must fit SHA-256's message-length domain; incremental callers can
+/// use `Sha256Hasher::update` to receive a typed length refusal.
 pub fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
-    let mut state: [u32; 8] = [
-        0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c, 0x1f83_d9ab,
-        0x5be0_cd19,
-    ];
-    let (blocks, remainder) = bytes.as_chunks::<64>();
-    for block in blocks {
-        compress(&mut state, block);
-    }
-    let mut tail = [0u8; 128];
-    tail[..remainder.len()].copy_from_slice(remainder);
-    tail[remainder.len()] = 0x80;
-    let padded_len = if remainder.len() < 56 { 64 } else { 128 };
-    let bit_len = (bytes.len() as u64).wrapping_mul(8);
-    tail[padded_len - 8..padded_len].copy_from_slice(&bit_len.to_be_bytes());
-    for block in tail[..padded_len].as_chunks::<64>().0 {
-        compress(&mut state, block);
-    }
-    let mut digest = [0; 32];
-    for (output, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(state) {
-        *output = word.to_be_bytes();
-    }
-    digest
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(bytes).expect("source bytes exceed SHA-256 message-length domain");
+    hasher.finalize()
 }
 
 fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
@@ -94,7 +175,7 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
 
 #[cfg(test)]
 mod tests {
-    use super::sha256_bytes;
+    use super::{Sha256Hasher, Sha256LengthError, sha256_bytes};
 
     fn hex(bytes: [u8; 32]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -127,6 +208,14 @@ mod tests {
             hex(sha256_bytes(&vec![b'a'; 1_000_000])),
             "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
         );
+        let mut streamed = Sha256Hasher::new();
+        for _ in 0..1_000 {
+            streamed.update(&[b'a'; 1_000]).unwrap();
+        }
+        assert_eq!(
+            hex(streamed.finalize()),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
     }
 
     #[test]
@@ -148,6 +237,62 @@ mod tests {
         ] {
             let input: Vec<u8> = (0..length).map(|index| (index % 251) as u8).collect();
             assert_eq!(hex(sha256_bytes(&input)), expected, "length {length}");
+            for split in 0..=length {
+                let mut streamed = Sha256Hasher::new();
+                streamed.update(&input[..split]).unwrap();
+                // Taking a checkpoint digest cannot finalize or consume the state.
+                assert_eq!(streamed.finalize(), sha256_bytes(&input[..split]));
+                streamed.update(&[]).unwrap();
+                streamed.update(&input[split..]).unwrap();
+                assert_eq!(hex(streamed.finalize()), expected, "length {length}, split {split}");
+            }
+            for chunk_size in [1, 3, 7, 55, 56, 63, 64, 65, 127] {
+                let mut streamed = Sha256Hasher::default();
+                for chunk in input.chunks(chunk_size) {
+                    streamed.update(chunk).unwrap();
+                    streamed.update(&[]).unwrap();
+                }
+                assert_eq!(hex(streamed.finalize()), expected, "length {length}, chunk {chunk_size}");
+            }
         }
+    }
+
+    #[test]
+    fn empty_stream_and_cloned_prefix_keep_independent_state() {
+        let mut streamed = Sha256Hasher::new();
+        assert_eq!(
+            hex(streamed.finalize()),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        streamed.update(b"a").unwrap();
+        let prefix = streamed.clone();
+        streamed.update(b"bc").unwrap();
+        assert_eq!(
+            hex(streamed.finalize()),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            hex(prefix.finalize()),
+            "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+        );
+    }
+
+    #[test]
+    fn oversized_update_refuses_atomically_instead_of_wrapping_the_length() {
+        // Inspect the boundary counter directly; allocating a 2 EiB message is
+        // unnecessary to prove that an overlong append cannot wrap or mutate it.
+        let mut streamed = Sha256Hasher::new();
+        streamed.byte_len = Sha256Hasher::MAX_MESSAGE_BYTES - 1;
+        streamed.tail_len = (streamed.byte_len % 64) as usize;
+        streamed.update(&[7]).expect("last supported byte");
+        assert_eq!(streamed.byte_len, Sha256Hasher::MAX_MESSAGE_BYTES);
+        let before = streamed.clone();
+        assert!(matches!(streamed.update(&[8]), Err(Sha256LengthError)));
+        assert_eq!(streamed.byte_len, before.byte_len);
+        assert_eq!(streamed.tail, before.tail);
+        assert_eq!(streamed.tail_len, before.tail_len);
+        assert_eq!(streamed.state, before.state);
+        streamed.update(&[]).expect("empty append remains allowed");
+        assert_eq!(streamed.finalize(), before.finalize());
     }
 }

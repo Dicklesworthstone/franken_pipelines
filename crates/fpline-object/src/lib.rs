@@ -8,6 +8,9 @@
 
 pub mod cas;
 pub mod merkle;
+mod reader;
+
+pub use reader::VerifiedObjectReader;
 
 pub use cas::{
     AnchorRetention, CAS_VERSION_POLICY, CasError, CasManifest, CasStore, FMT_CAS_JOURNAL_KIND,

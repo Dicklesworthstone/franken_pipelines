@@ -94,6 +94,11 @@ budget enforcement and uncertain batch-id reconciliation, and the single shared
 
 ## Known gaps
 
+The shared publisher uses bounded reads for existing and newly staged files.
+`OsDurableFs` checks file length and caps the read itself, including concurrent
+growth. Other `DurableFs` adapters remain source-compatible through a default
+method, but must override it to enforce a bound before allocation.
+
 - Full per-profile `INT-AS-001` matrix receipts across `m0` and `m0-kill-fsql` profiles
   belong to `BD-238` and activate once `fpline-projection` (BD-025), `fpline-service`
   (BD-046), and `fpline-cli/m0` (BD-045) land.

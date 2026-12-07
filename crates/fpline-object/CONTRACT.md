@@ -26,6 +26,9 @@ reachability GC preserving every object cited by old or current anchors.
 
 - `MerkleLayout` and `CasManifest` (framed with `FPLN` magic, kind `0xCA51`, CRC32C).
 - `RawObjectReceipt` carrying both CAS BLAKE3 root and independent raw SHA-256.
+- `verify_object` verifies without collecting payload bytes; `open_verified`
+  returns a `Read` stream after complete source verification. The existing
+  `get_verified` API still returns a fully checked byte vector.
 - `ObSealRecord` / `ObSealConservation` and `GcReport` with deterministic
   `reachability_digest`.
 
@@ -39,6 +42,14 @@ reachability GC preserving every object cited by old or current anchors.
   BLAKE3 digest and the complete ordered payload SHA-256, and confirms chunk
   and parent-directory durability again. A stale or caller-modified manifest
   cannot turn corrupted staged bytes into an acknowledged root.
+- Commit-time verification keeps one chunk and incremental source-hash state,
+  rather than assembling a second complete payload. OS chunk reads enforce the
+  claimed length and the 4 MiB maximum during I/O; root and journal reads enforce
+  the framed 16 MiB metadata limit. Custom small chunks remain available for tests.
+- Streaming reads verify the whole object before exposing the reader, then check
+  each chunk again before releasing its bytes. A late storage fault stays an
+  error, never a successful early EOF. Consumers must finish the stream before
+  acknowledging a complete copy or parsed object.
 - Existing identical chunks/roots are preserved without overwrite.
 - `OB-SEAL` conservation (`reserved == committed + aborted + live`) and exact-once
   resolution (`Live -> Committed` or `Live -> Aborted`).
@@ -82,12 +93,21 @@ reachability GC preserving every object cited by old or current anchors.
   chunks, a false raw SHA-256 with an independent `abc` known answer, and file/directory
   reflush failures. The fault sweep derives its complete publication boundary count
   from the successful control run instead of a fixed bound.
+- `tests/streaming_reads.rs` covers irregular read buffers, empty objects,
+  independently pinned source SHA-256, corruption before and after opening,
+  persistent read failure, bounded real OS reads, oversized sparse chunk/root/
+  journal files, and rejection of oversized chunk declarations. These newly
+  authored Rust regressions still require execution on the pinned workflow.
 
 ## Known gaps
 
 - Full host crash-consistency qualification belongs to `BD-031` and `BD-109`
   (`GATE-TRENCH-LAB-01`); backup/restore sealing belongs to `BD-239` and `BD-308`.
 - `tests/e2e/bd-024-cas-root-last.sh` cross-harness log ingestion awaits `BD-042`.
-- Complete source SHA-256 verification currently uses one temporary object-sized
-  buffer at root commit, with checked allocation growth; reads use the same verifier.
-  Streaming source hashing would remove that additional commit-time memory cost.
+- Writers still accept complete input byte slices. The streaming reader trades a
+  full verification pass before first output for bounded payload memory, then
+  reads each chunk again as consumed. It supplies no early-start parsing or
+  streaming-input publication API.
+- `DurableFs` adapters inherit a source-compatible bounded-read default that
+  checks after reading. The OS adapter enforces the limit during I/O; other
+  production adapters must override it to guarantee the same allocation bound.
