@@ -45,13 +45,30 @@ pub fn unix_peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result
     let restore = stream.set_nonblocking(false);
     let c = cred?;
     restore?;
-    if c.uid == u32::MAX || c.pid == Some(0) {
+    if c.uid == u32::MAX || c.gid == u32::MAX {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotConnected,
             "unix socket peer credentials unavailable (unconnected socket)",
         ));
     }
     Ok(c.uid)
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))
+))]
+pub fn unix_peer_uid(_stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "unix_peer_uid unsupported on this unix target",
+    ))
 }
 
 /// Query the current process's kernel-authenticated effective UID via an anonymous Unix socket
@@ -66,13 +83,30 @@ pub fn unix_peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result
 pub fn current_euid() -> std::io::Result<u32> {
     let (a, _b) = asupersync::net::unix::UnixStream::pair()?;
     let c = a.peer_cred()?;
-    if c.uid == u32::MAX || c.pid == Some(0) {
+    if c.uid == u32::MAX || c.gid == u32::MAX {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotConnected,
             "unix socketpair peer credentials unavailable",
         ));
     }
     Ok(c.uid)
+}
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))
+))]
+pub fn current_euid() -> std::io::Result<u32> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "current_euid unsupported on this unix target",
+    ))
 }
 
 /// Execute `f` synchronously inside a single-threaded `asupersync` runtime with a live root `Cx`.

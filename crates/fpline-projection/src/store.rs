@@ -201,7 +201,9 @@ impl ProjectionStore {
                 return Err(err);
             }
         };
-        self.last_verified_digest = Some(digest);
+        if self.rebuilding.is_none() {
+            self.last_verified_digest = Some(digest);
+        }
         Ok(digest)
     }
 

@@ -287,7 +287,7 @@ impl DurableFs for OsDurableFs {
     }
 
     fn exists(&self, path: &Path) -> bool {
-        path.exists()
+        fs::symlink_metadata(path).is_ok()
     }
 
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PersistFault> {
