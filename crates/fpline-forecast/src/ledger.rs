@@ -191,22 +191,7 @@ impl ForecastRegistration {
         let anchor_id = anchor_id.into();
         let author_principal = author_principal.into();
         let disclosure_search_rule = disclosure_search_rule.into();
-        if question_id.trim().is_empty()
-            || respondent_id.trim().is_empty()
-            || anchor_id != anchor_id.trim()
-            || !anchor_id.strip_prefix("anc_").is_some_and(|s| !s.trim().is_empty())
-            || author_principal.trim().is_empty()
-            || disclosure_search_rule.trim().is_empty()
-            || target_start_unix_secs <= 0
-        {
-            return Err(LedgerForecastError::InvalidRegistration(
-                "question_id, respondent_id, anc_-prefixed anchor_id, author_principal, positive target_start_unix_secs, and disclosure_search_rule are required",
-            ));
-        }
-        law.validate()?;
-        source_digests.sort();
-        source_digests.dedup();
-        Ok(Self {
+        let reg = Self {
             world,
             question_id,
             respondent_id,
@@ -216,9 +201,33 @@ impl ForecastRegistration {
             target_start_unix_secs,
             disclosure_search_rule,
             law,
-            source_digests,
+            source_digests: {
+                source_digests.sort();
+                source_digests.dedup();
+                source_digests
+            },
             is_nowcast_at_issue,
-        })
+        };
+        reg.validate()?;
+        Ok(reg)
+    }
+
+    /// Re-validate every `ForecastRegistration` invariant (guards direct struct-literal construction).
+    pub fn validate(&self) -> Result<(), LedgerForecastError> {
+        let ok_tok = |s: &str| !s.trim().is_empty() && s == s.trim();
+        if !ok_tok(&self.question_id)
+            || !ok_tok(&self.respondent_id)
+            || !ok_tok(&self.anchor_id)
+            || !self.anchor_id.strip_prefix("anc_").is_some_and(|s| !s.trim().is_empty())
+            || !ok_tok(&self.author_principal)
+            || self.disclosure_search_rule.trim().is_empty()
+            || self.target_start_unix_secs <= 0
+        {
+            return Err(LedgerForecastError::InvalidRegistration(
+                "trimmed question_id, respondent_id, anc_-prefixed anchor_id, author_principal, positive target_start_unix_secs, and disclosure_search_rule are required",
+            ));
+        }
+        self.law.validate()
     }
 
     /// Canonical byte serialization hashed inside `BLAKE3("fpline.fc.v1" || nonce || canonical_record_bytes)`.
@@ -376,6 +385,9 @@ impl IndependentTimeReceipt {
         &self,
         commitment: &BlindedCommitment,
     ) -> Result<i64, LedgerForecastError> {
+        if commitment.registration_id != format!("fc_{}", &commitment.commitment_digest.to_hex()[..16]) {
+            return Err(LedgerForecastError::CommitmentMismatch);
+        }
         if self.commitment_digest != commitment.commitment_digest {
             return Err(LedgerForecastError::ReceiptBindingMismatch);
         }
@@ -760,6 +772,7 @@ pub fn resolve_forecast_strict(
     sig_verifier: &dyn crate::ReceiptSignatureVerifier,
 ) -> Result<(ForecastResolution, crate::VerifiedReceiptAttestation), LedgerForecastError> {
     commitment.verify_reveal(registration, nonce)?;
+    registration.validate()?;
     validate_disclosure_binding(registration, disclosure)?;
     let att = receipt.verify_strict(commitment, sig_verifier)?;
     let res = resolve_forecast_after_checks(
@@ -793,6 +806,7 @@ pub fn resolve_forecast(
     void_reason: Option<&str>,
 ) -> Result<ForecastResolution, LedgerForecastError> {
     commitment.verify_reveal(registration, nonce)?;
+    registration.validate()?;
     validate_disclosure_binding(registration, disclosure)?;
     let latest_ts = receipt.validate_for_latest_ts(commitment)?;
     resolve_forecast_after_checks(

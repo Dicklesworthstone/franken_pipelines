@@ -247,8 +247,11 @@ pub fn compute_rm26_6_multiplier_millionths(
     let frac = if r == 0 {
         0
     } else {
-        let prod = r.checked_mul(scale_u).ok_or(M0RegisterError::ArithmeticOverflow)?;
-        match round_pos_u128_no_tie(prod, b) {
+        let g2 = gcd_u128(scale_u, b);
+        let s2 = scale_u / g2;
+        let b2 = b / g2;
+        let prod = r.checked_mul(s2).ok_or(M0RegisterError::ArithmeticOverflow)?;
+        match round_pos_u128_no_tie(prod, b2) {
             Ok(v) => v,
             Err(M0RegisterError::RoundingTie { lower, upper }) => {
                 let lo = base
@@ -259,6 +262,12 @@ pub fn compute_rm26_6_multiplier_millionths(
                     .checked_add(upper)
                     .and_then(|v| v.checked_add(RM26_6_ADDER_MILLIONTHS))
                     .ok_or(M0RegisterError::ArithmeticOverflow)?;
+                if hi <= 0 {
+                    return Err(M0RegisterError::InvalidInput("resulting oil-index multiplier must be positive"));
+                }
+                if lo > i128::from(u64::MAX) {
+                    return Err(M0RegisterError::ArithmeticOverflow);
+                }
                 return Err(M0RegisterError::RoundingTie { lower: lo, upper: hi });
             }
             Err(e) => return Err(e),
@@ -286,10 +295,29 @@ pub fn compute_ceiling_hundredths_cent(
             "previous ceiling and multiplier must be strictly positive",
         ));
     }
-    let scaled = (prev_ceiling_hundredths_cent as u128)
-        .checked_mul(u128::from(multiplier_millionths))
+    let scale_u = MULTIPLIER_SCALE as u128;
+    let mult_u = u128::from(multiplier_millionths);
+    let g = gcd_u128(mult_u, scale_u);
+    let m2 = mult_u / g;
+    let s2 = scale_u / g;
+    let prev_u = prev_ceiling_hundredths_cent as u128;
+    let base_u = (prev_u / s2)
+        .checked_mul(m2)
         .ok_or(M0RegisterError::ArithmeticOverflow)?;
-    round_pos_u128_no_tie(scaled, MULTIPLIER_SCALE as u128)
+    let base = i128::try_from(base_u).map_err(|_| M0RegisterError::ArithmeticOverflow)?;
+    let r = prev_u % s2;
+    if r == 0 {
+        return Ok(base);
+    }
+    // r < s2 <= 1_000_000 and m2 <= u64::MAX, so r * m2 < 2^84 fits in u128 without overflow.
+    match round_pos_u128_no_tie(r * m2, s2) {
+        Ok(frac) => base.checked_add(frac).ok_or(M0RegisterError::ArithmeticOverflow),
+        Err(M0RegisterError::RoundingTie { lower, upper }) => Err(M0RegisterError::RoundingTie {
+            lower: base.checked_add(lower).ok_or(M0RegisterError::ArithmeticOverflow)?,
+            upper: base.checked_add(upper).ok_or(M0RegisterError::ArithmeticOverflow)?,
+        }),
+        Err(e) => Err(e),
+    }
 }
 
 /// Three canonical undefined GTN XPress items held out of M0 T-1 and all prospective counts (`BDF-070`).
@@ -476,6 +504,19 @@ fn check_policy_match(
     Ok(())
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ExclusionFingerprint {
+    family: M0TargetFamily,
+    registration_id: String,
+    commitment_digest: Digest,
+    receipt_digest: Digest,
+    trust_anchor_digest: Digest,
+    receipt_unix_secs: i64,
+    effective_cutoff_unix_secs: i64,
+    information_cutoff_unix_secs: i64,
+    model_spec_digest: Digest,
+}
+
 /// Append-only M0 registration batch (`BD-095`).
 #[derive(Clone, Debug)]
 pub struct M0RegistrationBatch {
@@ -483,6 +524,7 @@ pub struct M0RegistrationBatch {
     registrations: BTreeMap<String, BatchRegistrationEntry>,
     used_commitments: BTreeMap<Digest, String>,
     exclusions: BTreeMap<String, BatchExclusion>,
+    exclusion_fingerprints: BTreeMap<String, ExclusionFingerprint>,
     holdouts: [GtnXpressHoldout; 3],
     holdout_keys: BTreeSet<String>,
 }
@@ -506,9 +548,15 @@ impl M0RegistrationBatch {
             registrations: BTreeMap::new(),
             used_commitments: BTreeMap::new(),
             exclusions: BTreeMap::new(),
+            exclusion_fingerprints: BTreeMap::new(),
             holdouts,
             holdout_keys,
         }
+    }
+
+    fn is_holdout(&self, s: &str) -> bool {
+        let lo = s.to_ascii_lowercase();
+        self.holdout_keys.iter().any(|h| lo.contains(h))
     }
 
     pub fn pin_policy(&mut self, policy: FamilyReceiptPolicy) -> Result<(), M0RegisterError> {
@@ -556,7 +604,7 @@ impl M0RegistrationBatch {
             ));
         }
         reject_hindcast_as_prospective_skill(sub.target_key, sub.is_hindcast)?;
-        if self.holdout_keys.contains(&sub.target_key.to_ascii_lowercase()) {
+        if self.is_holdout(sub.target_key) {
             return Err(M0RegisterError::InvalidInput(
                 "BDF-070: GTN XPress undefined item is held out of T-1 registration (not_registered{spec_unreviewed})",
             ));
@@ -580,10 +628,20 @@ impl M0RegistrationBatch {
                 target_key: sub.target_key.to_owned(),
             });
         }
-        if let Some(prev_ex) = self.exclusions.get(sub.target_key) {
-            if prev_ex.family == sub.family
-                && prev_ex.evidence_digest == raw_proof_digest
-                && prev_ex.reason.ends_with(&format!(" >= effective cutoff {effective_cutoff}"))
+        let cur_ex_fp = ExclusionFingerprint {
+            family: sub.family,
+            registration_id: sub.commitment.registration_id.clone(),
+            commitment_digest: sub.commitment.commitment_digest,
+            receipt_digest: raw_proof_digest,
+            trust_anchor_digest: sub.receipt.trust_anchor_digest,
+            receipt_unix_secs: sub.receipt.receipt_unix_secs,
+            effective_cutoff_unix_secs: effective_cutoff,
+            information_cutoff_unix_secs: sub.information_cutoff_unix_secs,
+            model_spec_digest: sub.model_spec_digest,
+        };
+        if self.exclusions.contains_key(sub.target_key) {
+            if self.exclusion_fingerprints.get(sub.target_key) == Some(&cur_ex_fp)
+                && sub.receipt.commitment_digest == sub.commitment.commitment_digest
             {
                 return Err(M0RegisterError::ReceiptRejected(
                     "FPLINE-REF-608: receipt already recorded in missed-cutoff exclusion manifest",
@@ -619,9 +677,9 @@ impl M0RegistrationBatch {
         }
         let att = verify_receipt_strict(sub.receipt, sub.commitment, sig_verifier)
             .map_err(|_| M0RegisterError::ReceiptRejected("strict external receipt verification failed"))?;
-        if sub.information_cutoff_unix_secs > att.verified_unix_secs {
+        if sub.information_cutoff_unix_secs > att.earliest_defensible_unix_secs {
             return Err(M0RegisterError::InformationLookahead(
-                "information_cutoff_unix_secs must not post-date commitment receipt (FPLINE-REF-208)",
+                "information_cutoff_unix_secs must not post-date receipt earliest defensible instant (FPLINE-REF-208)",
             ));
         }
         check_policy_match(policy, &att)?;
@@ -631,6 +689,12 @@ impl M0RegistrationBatch {
                     target_key: sub.target_key.to_owned(),
                 });
             }
+            self.used_commitments
+                .entry(att.commitment_digest)
+                .or_insert_with(|| sub.target_key.to_owned());
+            self.exclusion_fingerprints
+                .entry(sub.target_key.to_owned())
+                .or_insert(cur_ex_fp);
             self.exclusions.entry(sub.target_key.to_owned()).or_insert(BatchExclusion {
                 target_key: sub.target_key.to_owned(),
                 family: sub.family,
@@ -802,16 +866,10 @@ impl M0RegistrationBatch {
                 continue;
             };
             let reg = pkt.registration;
-            if reg.question_id.trim().is_empty()
-                || reg.respondent_id.trim().is_empty()
-                || reg.disclosure_search_rule.trim().is_empty()
-                || reg.anchor_id != reg.anchor_id.trim()
-                || !reg.anchor_id.strip_prefix("anc_").is_some_and(|s| !s.trim().is_empty())
-                || reg.target_start_unix_secs <= 0
+            if reg.validate().is_err()
                 || reg.estimand != ForecastEstimand::Observable
-                || reg.law.validate().is_err()
                 || reject_hindcast_as_prospective_skill(&reg.question_id, false).is_err()
-                || !seen_targets.insert((reg.question_id.as_str(), reg.respondent_id.as_str()))
+                || self.is_holdout(&reg.question_id)
             {
                 continue;
             }
@@ -828,10 +886,13 @@ impl M0RegistrationBatch {
             };
             if att.proof_digest != entry.receipt_digest
                 || check_policy_match(policy, &att).is_err()
-                || entry.information_cutoff_unix_secs > att.verified_unix_secs
+                || entry.information_cutoff_unix_secs > att.earliest_defensible_unix_secs
                 || entry.information_cutoff_unix_secs >= entry.effective_cutoff_unix_secs
                 || att.latest_defensible_unix_secs >= entry.effective_cutoff_unix_secs
             {
+                continue;
+            }
+            if !seen_targets.insert((reg.question_id.as_str(), reg.respondent_id.as_str())) {
                 continue;
             }
             verified += 1;

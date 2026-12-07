@@ -188,8 +188,12 @@ fn bd093_rlq_v01_refuses_unconditioned_with_ytd_and_reports_cohort_shortfalls_un
     assert_eq!(reg.denominators().oil_distinct_filers, 1);
 
     // Public summaries use 256-bit blinded card_id (zero unblinded digest prefix!) and reject constant keys.
+    // Empty registry still rejects constant blinding key; unfrozen card rejects public_render!
+    assert_eq!(CohortRegistry::new().public_summaries(&[0u8; 32]).unwrap_err().refusal_code(), 201);
     assert_eq!(reg.public_summaries(&[0u8; 32]).unwrap_err().refusal_code(), 201);
     let blind_key = *hash(b"rlq-public-blinding-key-v1").as_bytes();
+    let unfrozen = sample_oil_card("oil:C000998:cos:2026", "C000998", EstimandHorizon::AnnualUnconditioned { year: 2026 }, false);
+    assert_eq!(unfrozen.public_render(&blind_key).unwrap_err().refusal_code(), 201);
     let pubs = reg.public_summaries(&blind_key).expect("blinded public summaries");
     let pub_ids: Vec<&str> = pubs.iter().map(|p| p.card_id.as_str()).collect();
     let mut sorted_ids = pub_ids.clone();

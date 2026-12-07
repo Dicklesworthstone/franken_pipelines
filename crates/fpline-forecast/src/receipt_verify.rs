@@ -497,26 +497,40 @@ pub fn parse_rfc3161_tst_info(der: &[u8]) -> Result<ParsedTstInfo, LedgerForecas
     })
 }
 
-/// Return `true` when `proof_bytes` begins with DER `SEQUENCE` framing targeting a raw `TSTInfo`
-/// (`INTEGER`), signed envelope (`OCTET STRING`), or CMS `ContentInfo` (`OID`), even when
-/// trailing bytes or truncation are present so malformed DER tokens fail strict parsing instead
-/// of silently downgrading to legacy substring matching.
-/// Never collides with ASCII hex proofs starting with `'0'` (`0x30`), whose inner bytes are printable.
+/// Return `true` when `proof_bytes` begins with ASN.1 `SEQUENCE` framing targeting a raw `TSTInfo`
+/// (`INTEGER`), signed envelope (`OCTET STRING`), CMS `ContentInfo` (`OID`), `TimeStampResp`
+/// (`SEQUENCE`), or malformed BER indefinite / >4-byte / reserved `0xff` length headers so mutated
+/// DER/BER tokens fail strict parsing instead of downgrading to legacy substring matching.
+/// Never collides with ASCII hex proofs starting with `'0'` (`0x30`), whose bytes are printable.
 #[must_use]
 pub fn looks_like_der_rfc3161_token(proof_bytes: &[u8]) -> bool {
     if proof_bytes.len() < 3 || proof_bytes[0] != TAG_SEQUENCE {
         return false;
     }
-    let body_offset = if (proof_bytes[1] & 0x80) == 0 {
-        2usize
+    let b1 = proof_bytes[1];
+    let (body_offset, allow_seq) = if (b1 & 0x80) == 0 {
+        // Short-form DER length: allow nested SEQUENCE only for non-printable b1 or TimeStampResp (SEQUENCE { INTEGER ... }).
+        let is_ts_resp = proof_bytes.len() > 4
+            && proof_bytes[2] == TAG_SEQUENCE
+            && proof_bytes[4] == TAG_INTEGER;
+        (2usize, b1 < 0x20 || b1 == 0x7f || is_ts_resp)
+    } else if b1 == 0x80 || b1 == 0xff {
+        // BER indefinite length (0x80) or reserved length (0xff): inspect immediately following byte.
+        (2usize, true)
     } else {
-        let len_octets = usize::from(proof_bytes[1] & 0x7f);
-        if len_octets == 0 || len_octets > 4 || proof_bytes.len() <= 2 + len_octets {
-            return false;
+        let len_octets = usize::from(b1 & 0x7f);
+        if proof_bytes.len() <= 2 + len_octets {
+            // Truncated/oversized long-form header: catch immediately if byte 2 is an ASN.1 inner tag.
+            return matches!(
+                proof_bytes[2],
+                TAG_INTEGER | TAG_OCTET_STRING | TAG_OID | TAG_SEQUENCE
+            );
         }
-        2 + len_octets
+        (2 + len_octets, true)
     };
-    matches!(proof_bytes[body_offset], TAG_INTEGER | TAG_OCTET_STRING | TAG_OID)
+    let inner = proof_bytes[body_offset];
+    matches!(inner, TAG_INTEGER | TAG_OCTET_STRING | TAG_OID)
+        || (allow_seq && inner == TAG_SEQUENCE)
 }
 
 /// Unwrap either raw DER `TSTInfo` (returning empty signature) or a signed envelope

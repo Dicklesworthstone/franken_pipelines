@@ -171,10 +171,15 @@ impl RealLaneQuestion {
                 "public_render blinding_key must have non-constant 256-bit entropy",
             ));
         }
-        let blinded_id = format!(
-            "rlq_{}",
-            &keyed_hash(blinding_key, self.digest.as_bytes()).to_hex()[..16]
-        );
+        if self.digest.as_bytes() == &[0u8; 32] || self.digest != compute_card_digest(self) {
+            return Err(RealLaneError::InvalidInput(
+                "card must be frozen with an unmodified canonical digest before public_render",
+            ));
+        }
+        let mut msg = Vec::with_capacity(24 + 32);
+        msg.extend_from_slice(b"fpline.rlq.public_id.v1\0");
+        msg.extend_from_slice(self.digest.as_bytes());
+        let blinded_id = format!("rlq_{}", &keyed_hash(blinding_key, &msg).to_hex()[..16]);
         let mut h = Hasher::new();
         h.update(b"fpline.rlq.public.v2\0");
         hash_str(&mut h, &blinded_id);
@@ -478,6 +483,11 @@ impl CohortRegistry {
         &self,
         blinding_key: &[u8; 32],
     ) -> Result<Vec<PublicCardSummary>, RealLaneError> {
+        if blinding_key.iter().all(|&b| b == blinding_key[0]) {
+            return Err(RealLaneError::InvalidInput(
+                "public_summaries blinding_key must have non-constant 256-bit entropy",
+            ));
+        }
         let mut rows = Vec::with_capacity(self.cards.len());
         for c in self.cards.values() {
             rows.push(c.public_render(blinding_key)?);

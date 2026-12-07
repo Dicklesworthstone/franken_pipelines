@@ -422,4 +422,22 @@ fn bd038_exact_wire_formula_derived_nowcast_target_binding_proof_608_and_correct
         .refusal_code(),
         201
     );
+    // Struct-literal invalid ForecastRegistration is rejected by resolve_forecast; spoofed fc_ rejected by validate_for!
+    let mut bad_lit = reg.clone();
+    bad_lit.question_id = String::new();
+    let bad_cmt = BlindedCommitment::commit(&bad_lit, nonce1);
+    let bad_rcpt = pinned_tsa_receipt(&bad_cmt, 1_760_000_000);
+    let mut bad_disc = valid_disc.clone();
+    bad_disc.question_id = String::new();
+    assert_eq!(
+        resolve_forecast(&bad_lit, &bad_cmt, nonce1, &bad_rcpt, &bad_disc, None, Some("void"))
+            .unwrap_err()
+            .refusal_code(),
+        201
+    );
+    let spoof_cmt = BlindedCommitment {
+        registration_id: "C001060-Alliance".into(),
+        commitment_digest: c1.commitment_digest,
+    };
+    assert_eq!(good_early_receipt.validate_for(&spoof_cmt), Err(LedgerForecastError::CommitmentMismatch));
 }

@@ -143,8 +143,16 @@ fn bd095_rm26_6_multiplier_and_ceiling_rounding_exact_to_hundredth_cent() {
         compute_ceiling_hundredths_cent(50_000, 1_014_290),
         Err(M0RegisterError::RoundingTie { lower: 50_714, upper: 50_715 })
     );
-    // Exact ratio 1.0 at i128::MAX avoids premature overflow via gcd reduction.
+    // Exact ratio 1.0 at i128::MAX avoids premature overflow; gcd(scale, b) handles 10^33 & i128::MAX*1.0!
     assert_eq!(compute_rm26_6_multiplier_millionths(i128::MAX, i128::MAX).unwrap(), 994_500);
+    assert_eq!(compute_rm26_6_multiplier_millionths(10i128.pow(33) - 1, 10i128.pow(33)).unwrap(), 994_500);
+    assert_eq!(compute_ceiling_hundredths_cent(i128::MAX, 1_000_000).unwrap(), i128::MAX);
+    // Ties where both candidates <= 0 -> InvalidInput (201); ties > u64::MAX -> ArithmeticOverflow!
+    assert_eq!(compute_rm26_6_multiplier_millionths(1, 2_000_000).unwrap_err().refusal_code(), 201);
+    assert_eq!(
+        compute_rm26_6_multiplier_millionths(40_000_000_000_000_000_001, 2_000_000),
+        Err(M0RegisterError::ArithmeticOverflow)
+    );
 }
 
 #[test]
@@ -229,8 +237,13 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     lookahead_sub.information_cutoff_unix_secs = rcpt_ts + 1;
     assert_eq!(batch.register_verified(&lookahead_sub, &verifier).unwrap_err().refusal_code(), 208);
 
-    // BDF-070 holdouts (incl. case/whitespace) & HC-XPRESS-2024 hindcasts (case-insensitive) rejected!
-    for key_bad in ["gtn.xpress.athol_hp", "GTN.XPRESS.ATHOL_HP", " gtn.xpress.athol_hp"] {
+    // BDF-070 holdouts (incl. case/whitespace/canonical wrapper) & HC-XPRESS-2024 hindcasts rejected!
+    for key_bad in [
+        "gtn.xpress.athol_hp",
+        "GTN.XPRESS.ATHOL_HP",
+        " gtn.xpress.athol_hp",
+        "fpline1:shp.deptest:fc:GTN:gtn.xpress.athol_hp:2026:g0",
+    ] {
         let mut hold_sub = sub.clone();
         hold_sub.target_key = key_bad;
         assert_eq!(batch.register_verified(&hold_sub, &verifier).unwrap_err().refusal_code(), 201);
@@ -280,6 +293,14 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     let mut retry_excluded = late_sub.clone();
     retry_excluded.earliest_verifiable_disclosure_unix_secs = M0_END_CUTOFF_2027_02_26_UTC + 100;
     assert_eq!(batch.register_verified(&retry_excluded, &verifier).unwrap_err().refusal_code(), 560);
+    // Reusing an excluded late commitment under a NEW target_key with looser cutoff -> 560 KeyConflict!
+    let mut rekey_excluded = retry_excluded.clone();
+    rekey_excluded.target_key = "fpline1:shp.deptest:fc:SYS-LIQ-2:page700.cos:2026:rekey";
+    assert_eq!(batch.register_verified(&rekey_excluded, &verifier).unwrap_err().refusal_code(), 560);
+    // Mutating model_spec_digest on same excluded key -> 560 KeyConflict (not 608)!
+    let mut mut_spec_ex = late_sub.clone();
+    mut_spec_ex.model_spec_digest = hash(b"engine@altered");
+    assert_eq!(batch.register_verified(&mut_spec_ex, &verifier).unwrap_err().refusal_code(), 560);
 
     // Public manifest omits target_key and respondent CIDs!
     let pub_str = format!("{:?}", batch.public_manifest());

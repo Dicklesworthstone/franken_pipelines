@@ -384,21 +384,38 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
     assert!(!fpline_forecast::looks_like_der_rfc3161_token(&ascii_hex));
     assert!(fpline_forecast::looks_like_der_rfc3161_token(&base));
 
-    // Appending a trailing byte to DER TSTInfo MUST STILL be classified as DER and fail validate_for (no legacy downgrade)!
+    // Appending a trailing byte OR mutating to BER indefinite (0x80), >4B long-form (0x85), 0xff, or TimeStampResp
+    // MUST STILL be classified as DER and fail validate_for (zero legacy substring downgrade)!
     let mut trailing_der = base.clone();
     trailing_der.push(0x00);
     assert!(fpline_forecast::looks_like_der_rfc3161_token(&trailing_der));
-    let trailing_rcpt = IndependentTimeReceipt {
-        commitment_digest: commitment.commitment_digest,
-        receipt_unix_secs: 1_796_601_500,
-        trust_anchor_digest: hash(b"tsa-anchor"),
-        kind: TimeReceiptKind::Rfc3161Tsa {
-            authority_id: "tsa.test".into(),
-            token_digest: hash(&trailing_der),
-        },
-        proof_bytes: trailing_der,
-    };
-    assert_eq!(trailing_rcpt.validate_for(&commitment).unwrap_err().refusal_code(), 608);
+    let mut ber_indef = vec![0x30, 0x80];
+    ber_indef.extend_from_slice(&base[2..]);
+    ber_indef.extend_from_slice(&[0x00, 0x00]);
+    assert!(fpline_forecast::looks_like_der_rfc3161_token(&ber_indef));
+    let mut long5 = vec![0x30, 0x85, 0x00, 0x00, 0x00, 0x00, base[1]];
+    long5.extend_from_slice(&base[2..]);
+    assert!(fpline_forecast::looks_like_der_rfc3161_token(&long5));
+    let mut reserved_ff = vec![0x30, 0xff];
+    reserved_ff.extend_from_slice(&base[2..]);
+    assert!(fpline_forecast::looks_like_der_rfc3161_token(&reserved_ff));
+    let mut ts_resp = vec![0x30, 0x81, 0x80, 0x30, 0x03, 0x02, 0x01, 0x00];
+    ts_resp.extend_from_slice(&base);
+    assert!(fpline_forecast::looks_like_der_rfc3161_token(&ts_resp));
+    assert!(!fpline_forecast::looks_like_der_rfc3161_token(b"000000abcdef123456"));
+    for mutated in [trailing_der, ber_indef, long5, reserved_ff, ts_resp] {
+        let rcpt = IndependentTimeReceipt {
+            commitment_digest: commitment.commitment_digest,
+            receipt_unix_secs: 1_796_601_500,
+            trust_anchor_digest: hash(b"tsa-anchor"),
+            kind: TimeReceiptKind::Rfc3161Tsa {
+                authority_id: "tsa.test".into(),
+                token_digest: hash(&mutated),
+            },
+            proof_bytes: mutated,
+        };
+        assert_eq!(rcpt.validate_for(&commitment).unwrap_err().refusal_code(), 608);
+    }
 
     // Non-strict validate_for_latest_ts exposes latest_defensible_unix_secs incl. accuracy.
     let acc_der = build_custom(&[0x2a, 0x03], &[], b"20261231235958.5Z", &acc);
