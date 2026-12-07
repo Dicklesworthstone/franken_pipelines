@@ -617,3 +617,58 @@ filing reads under expiry/revocation, authorization fingerprints, secure file
 loading, independent restart floors, incomplete fence recovery refusal, fixed-
 secret credential invalidation, and actual binary startup/restart boundaries.
 These fixtures are synthetic and carry no source or persistence qualification.
+
+## Source-derived return intervals and evidence packets (BD-085)
+
+`ratebase.screen` with `recipe = ror_interval` resolves a trusted
+`ReturnPopulationInput` from `FilingReadConfig::with_return_populations` for the
+authenticated reader, CID, reporting year and exact retained anchor. It recovers
+actual source-extracted FilingSelections at that cut and delegates to
+`fpline_regscreen::ror_interval`; it no longer accepts caller-supplied monetary
+operands or comparison medians. The caller must explicitly select
+`vintage = latest-at-cut`. No mapping, construction card, concept-check receipt,
+fact identity, current time or source permission is accepted as RPC authority.
+
+The shared typed engine enforces the strict C1 rate-base floor above USD 50
+million, required C1/C2/C3 construction rules, the minimum construction count,
+documented optional constructions, exact signed rational arithmetic, and the
+complete declared cohort. Missing members remain visible as unavailable
+population coverage under authorized diagnostics. A rank request uses population
+medians and tie ranges; an unavailable or inclusive median-spanning rank refuses
+271 while retaining its authorized interval and construction evidence. The
+response carries source facts and extraction provenance, concept receipts,
+construction coefficients and effective periods, mapping/calculation/recipe
+digests, eligibility, population counts and per-construction medians. Output
+remains `screen-only`, with no concept or staff-comparability qualification
+claimed by the service.
+
+Current mapping, card, independent-check and filing source restrictions are
+checked before filing CAS recovery and before incomplete-input diagnostics.
+A recorded ROR screen or ratebase packet additionally requires explicit
+`Artifact` permission for the exact complete body. The immutable body excludes
+volatile current-policy metadata. A stored result, packet replay or packet
+existence lookup reprojects the original retained calculation under current
+rights before accessing its archived bytes. Source-backed packets retain the
+actual whole-population filing evidence, including other respondents that
+determine medians; legacy scalar filing rows cannot fill the evidence chain.
+
+The existing independent write witness is checked before CAS publication. Key
+scope and request/cut conflicts preserve 560/561 behavior; successful replay
+does not append again. The new tests cover a newly assembled packet from an old
+registered screen after a later issuer amendment and service restart, including
+the exact old fact set and complete original typed values.
+
+`tests/filing_ror.rs` exercises real synthetic captures, XBRL extraction and
+filing admissions, strict floor and construction eligibility, declared-cohort
+rank behavior, hidden damaged CAS, exact-body archive permissions, revocation,
+replay, amendment, restart and key/head conflicts. General service persistence
+tests use the existing PCT recipe rather than unsupported caller-amount ROR
+fixtures. CLI/MCP discovery exposes the required selectors and no longer
+advertises a caller comparison median.
+
+**Owner integration boundary:** return populations currently use the typed
+owner API. The standalone `fpline.filing-deployment/1` JSON bundle installs Page
+700 selectors but has no return-population codec or durable admission resolver.
+That deployment path remains incomplete; a missing owner population refuses
+270. This implementation does not manufacture official source mappings or claim
+completion of BD-085's independent source, oracle or comparability gates.

@@ -17,6 +17,7 @@ use fpline_units::Registry;
 
 use crate::daemon::{ServiceNode, ServiceReply};
 use crate::cos_compute::{Page700InputSet, Page700MappingSelector};
+use crate::ror_compute::ReturnPopulationInput;
 use crate::filing_store::{FilingStoreError, StoredFilingView, read_fact};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
@@ -38,6 +39,7 @@ pub struct FilingReadConfig {
     readers: BTreeMap<ScopeId, FilingReader>,
     page700_inputs: Vec<Page700InputSet>,
     page700_mappings: Vec<Page700MappingSelector>,
+    return_populations: Vec<ReturnPopulationInput>,
 }
 
 impl FilingReadConfig {
@@ -57,7 +59,7 @@ impl FilingReadConfig {
         }) {
             return Err("filing get requires a frozen CELL-FIL scope and internal typed-value disclosure use");
         }
-        Ok(Self { registry, policy, readers, page700_inputs: Vec::new(), page700_mappings: Vec::new() })
+        Ok(Self { registry, policy, readers, page700_inputs: Vec::new(), page700_mappings: Vec::new(), return_populations: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -77,6 +79,17 @@ impl FilingReadConfig {
         self.page700_mappings = mappings;
         Ok(self)
     }
+
+    /// Install explicit owner-admitted gas-return construction cards and the
+    /// complete cohort at each operational cut. Actual operands are selected
+    /// from retained filing authority; this grants no source or archive right.
+    pub fn with_return_populations(mut self, populations: Vec<ReturnPopulationInput>) -> Result<Self, &'static str> {
+        crate::ror_compute::validate_return_populations(&populations, &self.readers)?;
+        self.return_populations = populations;
+        Ok(self)
+    }
+
+    pub(crate) fn return_populations(&self) -> &[ReturnPopulationInput] { &self.return_populations }
 }
 
 /// Content-addressed source records have the canonical 256-bit `ff_` identity.

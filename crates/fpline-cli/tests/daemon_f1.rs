@@ -306,11 +306,22 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
     assert_eq!(record.get("class"), Some(&JsonValue::string("record")));
     assert_eq!(record.get("effect"), Some(&JsonValue::string("record")));
     assert_eq!(record.get("key_family"), Some(&JsonValue::string("rsc")));
+    for verb in [compute, record] {
+        let properties = verb.get("input_schema").unwrap().get("properties").unwrap();
+        for expected in ["company_id", "year", "as_of", "vintage", "allow_older_cut", "rank"] {
+            assert!(properties.get(expected).is_some(), "source return selector absent from generated catalog");
+        }
+        assert!(properties.get("comparison_median").is_none(), "a caller median cannot appoint the population");
+    }
     for (verb, code, exit, title) in [
         (cos, 208, 3, "AvailabilityLookahead"),
         (cos, 221, 3, "VintageUnspecified"),
         (cos, 270, 3, "FilingIncomplete"),
+        (compute, 221, 3, "VintageUnspecified"),
+        (compute, 270, 3, "FilingIncomplete"),
         (compute, 271, 3, "RankRefused"),
+        (record, 221, 3, "VintageUnspecified"),
+        (record, 270, 3, "FilingIncomplete"),
         (record, 271, 3, "RankRefused"),
         (record, 561, 6, "StaleAnchor"),
         (row("packet.prepare"), 561, 6, "StaleAnchor"),

@@ -1188,4 +1188,41 @@ mod tests {
         assert_eq!(record.idempotency_key.as_deref(), Some(key));
         assert!(!record.args.contains_key("record_screen"));
     }
+
+    #[test]
+    fn return_screen_routes_preserve_source_selectors_and_independent_write_witness() {
+        let selectors = [
+            "--recipe", "ror_interval", "--company-id", "C000118", "--year", "2025",
+            "--as-of", "anc_0000000000000001", "--vintage", "latest-at-cut",
+            "--allow-older-cut", "--rank", "--metric", "return_on_rate_base",
+        ];
+        let expected = BTreeMap::from([
+            ("recipe".into(), JsonValue::string("ror_interval")),
+            ("company_id".into(), JsonValue::string("C000118")),
+            ("year".into(), JsonValue::unsigned(2025)),
+            ("as_of".into(), JsonValue::string("anc_0000000000000001")),
+            ("vintage".into(), JsonValue::string("latest-at-cut")),
+            ("allow_older_cut".into(), JsonValue::Bool(true)),
+            ("rank".into(), JsonValue::Bool(true)),
+            ("metric".into(), JsonValue::string("return_on_rate_base")),
+        ]);
+        let mut compute = vec!["ratebase", "screen", "run"];
+        compute.extend(selectors);
+        let invocation = parse_daemon_command(&compute).unwrap().unwrap();
+        assert_eq!(invocation.verb, "ratebase.screen");
+        assert_eq!(invocation.args, expected);
+        assert_eq!(invocation.idempotency_key, None);
+
+        let key = "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2025:g0";
+        let mut record = vec!["ratebase", "screen", "register"];
+        record.extend(selectors);
+        record.extend(["--expect-anchor", "anc_0000000000000002", "--key", key]);
+        let invocation = parse_daemon_command(&record).unwrap().unwrap();
+        let mut expected_record = expected;
+        expected_record.insert("expect_anchor".into(), JsonValue::string("anc_0000000000000002"));
+        assert_eq!(invocation.verb, "ratebase.screen.register");
+        assert_eq!(invocation.args, expected_record);
+        assert_eq!(invocation.idempotency_key.as_deref(), Some(key));
+    }
+
 }

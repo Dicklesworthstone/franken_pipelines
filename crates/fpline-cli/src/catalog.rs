@@ -28,7 +28,7 @@ code = 221
 family = "evidence"
 exit = 3
 title = "VintageUnspecified"
-why = "Page 700 calculation requires an explicit latest-at-cut vintage policy."
+why = "Source-derived Page 700 and return calculations require an explicit latest-at-cut vintage policy."
 disposition = "read_or_compute"
 fix = [{ verb = "explain.id", arguments = [{ name = "id", kind = "literal", value = "FPLINE-REF-221" }] }]
 retryable = false
@@ -39,7 +39,7 @@ code = 270
 family = "evidence"
 exit = 3
 title = "FilingIncomplete"
-why = "A required observed Page 700 component is incomplete after the complete input set passes disclosure checks."
+why = "Required source filing or mapping evidence is unavailable, or observed calculation inputs are incomplete under current disclosure policy."
 disposition = "terminal"
 fix = [{ verb = "explain.id", arguments = [{ name = "id", kind = "literal", value = "FPLINE-REF-270" }] }]
 retryable = false
@@ -295,10 +295,15 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "ratebase_screen_run",
         "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|ror_interval).",
         vec![
-            str_arg("recipe", "Screen recipe name.", false),
-            bool_arg("require_complete", "Refuse 270 when required operands are missing."),
-            bool_arg("rank", "Request a rank from the ROR screen."),
-            str_arg("comparison_median", "Optional exact comparison for a rank refusal diagnostic.", false),
+            str_arg("recipe", "Screen recipe name. ror_interval uses an owner-admitted filing population.", false),
+            str_arg("company_id", "Canonical FERC CID; required for ror_interval.", false),
+            number_arg("year", "Annual reporting year; required for ror_interval (1900 through 9998)."),
+            str_arg("as_of", "Retained input anchor. The return population must be installed at this exact cut.", false),
+            choice_arg("vintage", "Required for ror_interval; select retained operational filing evidence.", &["latest-at-cut"]),
+            bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
+            choice_arg("metric", "The return screen measures total-capital return, not equity ROE.", &["return_on_rate_base"]),
+            bool_arg("require_complete", "Other recipes may request completeness; ror_interval always checks its documented minimum constructions."),
+            bool_arg("rank", "Request a rank against the complete admitted population; unavailable or inclusive median-spanning ranks refuse 271."),
         ],
         None,
     );
@@ -307,10 +312,14 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "ratebase_screen_register",
         "Record a screen result at an anchor cut in CAS and CELL-SCR.",
         vec![
-            str_arg("recipe", "Screen recipe name.", false),
+            str_arg("recipe", "Screen recipe name. Source-derived ror_interval requires typed-value and whole-body artifact permission.", false),
             str_arg("company_id", "Company CID.", true),
-            str_arg("year", "Screen filing year.", true),
-            str_arg("as_of", "Anchor ID cut.", false),
+            Argument { required: true, ..number_arg("year", "Screen filing year.") },
+            str_arg("as_of", "Retained input anchor; independent of the current write witness.", false),
+            choice_arg("vintage", "Required for ror_interval; select retained operational filing evidence.", &["latest-at-cut"]),
+            bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
+            bool_arg("rank", "Require a supported population rank before recording."),
+            choice_arg("metric", "ROR computes total-capital return_on_rate_base.", &["return_on_rate_base"]),
             str_arg("expect_anchor", "Anchor supplying the expected CELL-SCR write head.", false),
         ],
         None,
