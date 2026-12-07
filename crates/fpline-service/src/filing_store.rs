@@ -9,6 +9,9 @@
 
 mod codec;
 mod service;
+mod read;
+pub use read::StoredFilingView;
+pub(crate) use read::read_fact;
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
 use fpline_claim::{

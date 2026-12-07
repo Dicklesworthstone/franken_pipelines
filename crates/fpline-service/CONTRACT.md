@@ -306,3 +306,41 @@ proof, denied scopes and sources, exact retries, unavailable fresh clocks,
 private archive diagnostics and transitive clock uncertainty. Source policies
 and issuer acts are synthetic fixtures; the tests require execution through
 the repository's prescribed Rust runner.
+
+### Typed filing RPCs and operational forecast inputs
+
+The owner installs `FilingReadConfig` with the unit registry, current disclosure
+policy, and a `FilingReader` for each permitted principal. Each reader names the
+original `FilingDecisionScope`, purpose and internal typed-value use. RPC
+arguments cannot appoint that decider, policy or source grant. Configuration
+must be installed again after reopening; an installed policy cannot roll back
+or change content within its epoch. Every read observes the current owner
+clock independently of its historical knowledge cut.
+
+`filing.get` resolves canonical content-addressed `ff_` identities from the
+existing `filing.admitted` authority. It preserves exact values, raw tokens,
+accuracy declarations, nil/text/date variants, issuer vintage, storage sequence,
+physical source coordinates and mapping provenance. Fact, act, admission, raw
+capture and availability-witness CAS identities are explicit. An exact archived
+read does not claim that the record was the operationally selected vintage.
+Missing, hidden and wrong-vintage targets cannot disclose sensitive CAS
+diagnostics. Oversized views refuse as a whole. Legacy scalar ingestion reserves
+the canonical extracted-ID namespace and retains its separate row format.
+
+Source-backed `forecast.register` inputs additionally pass the actual
+`FilingHistory` operational selection at the original input anchor, using
+`LatestAsKnownAt` and the requested immutable identity. Unknown availability,
+future admissions and superseded inputs cannot become operational inputs by
+advancing the current disclosure clock. The commitment includes the selected
+archives, raw and availability evidence, selection digest and material source
+and revision commitments. These digests include proof identities as well as
+CAS roots; they are not all object addresses.
+
+Registration replay, `forecast.show`, `explain.id`, resolution and correction
+recheck that complete selection under current source rights before exposing
+private history or cached outcomes. An older forecast cut where the commitment
+did not exist returns absence before inspecting its later inputs. Existing
+conservative full-scope history disclosure remains in force. The synthetic RPC
+integration tests cover restart, frozen cuts, revision selection, availability
+uncertainty and current revocation; external timestamp authentication and
+independent source qualification remain separate requirements.

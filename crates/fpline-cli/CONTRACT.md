@@ -29,6 +29,13 @@ hard-false flags. Human summaries and SLO-SUB-06 wall-clock microsecond timings 
 exclusively on stderr when `--human` or a TTY is active. Designed exits are
 `0` and `2..=9` (never `1`).
 
+`filing.get` discovery includes the complete typed source-record schema and the
+existing scalar-row format. Source records expose exact integer strings,
+independent accuracy declarations, nil/text/date variants, original provenance,
+issuer vintage and the served storage cut. Restricted views have a distinct
+bounded shape. `allow_older_cut` is explicit in discovery; current disclosure
+rights remain independent of a historical `as_of` value.
+
 ## Invariants
 
 - Offline discovery reads no ambient files, session, wall clock, or network.

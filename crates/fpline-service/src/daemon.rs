@@ -133,6 +133,8 @@ pub struct ServiceNode {
     pub(crate) certificates: BTreeMap<String, CertificateRecord>,
     #[cfg(feature = "m0")]
     pub(crate) forecasts: BTreeMap<String, crate::domain_verbs::StoredForecast>,
+    #[cfg(feature = "m0")]
+    pub(crate) filing_reads: Option<crate::filing_access::FilingReadConfig>,
     pub(crate) anchor_counter: u64,
     pub(crate) cursor_counter: u64,
     pub(crate) lane_secret: [u8; 32],
@@ -277,6 +279,8 @@ impl ServiceNode {
             certificates: BTreeMap::new(),
             #[cfg(feature = "m0")]
             forecasts: BTreeMap::new(),
+            #[cfg(feature = "m0")]
+            filing_reads: None,
             anchor_counter: persisted_anchor_counter,
             cursor_counter: 0,
             lane_secret,
@@ -338,7 +342,7 @@ impl ServiceNode {
     /// Deterministically rebuild `self.projection` from the authoritative `LedgerStore`
     /// and seal it to `self.latest_anchor_id` (used at startup and after reviewed repair).
     /// Fails closed if any committed filing cannot be decoded or verified against CAS.
-    fn rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
+    pub(crate) fn rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
         let mut batches = Vec::new();
         for batch in self.ledger.batches_for(ContextId::CellFil) {
             match self.project_filing_batch(batch) {
@@ -1488,6 +1492,21 @@ impl ServiceNode {
         // Authorize BEFORE dedup (§44.4)!
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
             return self.reply_auth_err("filing.ingest", &e);
+        }
+
+        #[cfg(feature = "m0")]
+        if args.get("fact_id").and_then(JsonValue::as_str)
+            .map(str::trim)
+            .is_some_and(crate::filing_access::is_extracted_fact_id)
+        {
+            return self.reply_refusal(
+                "filing.ingest",
+                201,
+                "ReservedFilingIdentity",
+                "Content-addressed ff_ identities are created by source-backed filing admission.",
+                ExitCode::Usage,
+                vec![],
+            );
         }
 
         let scoped_key = idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));

@@ -279,6 +279,14 @@ fn authenticated_scope_and_legacy_operator_rows_cannot_relabel_the_typed_history
     let reply = rig.node.dispatch(ServiceRequest { credential:rig.credential.clone(),peer_uid:501,audience:"fplined".into(),verb:"filing.ingest".into(),
         args:BTreeMap::from([("fact_id".into(),JsonValue::string(original.extracted.fact().id().as_str())),
             ("amount_mantissa".into(),JsonValue::string("999")),("amount_scale".into(),JsonValue::unsigned(0))]),idempotency_key:Some("legacy-row".into()) });
+    assert_eq!(reply.exit,ExitCode::Usage);
+    assert_eq!(reply.envelope.refusal().map(|refusal| refusal.title()),Some("ReservedFilingIdentity"));
+    assert_eq!(rig.node.ledger().head(ContextId::CellFil).seq,1);
+    // Caller-assigned scalar keys still work without acquiring the canonical
+    // extracted identity. The refused request did not consume this key.
+    let reply = rig.node.dispatch(ServiceRequest { credential:rig.credential.clone(),peer_uid:501,audience:"fplined".into(),verb:"filing.ingest".into(),
+        args:BTreeMap::from([("fact_id".into(),JsonValue::string("ff_input_a")),
+            ("amount_mantissa".into(),JsonValue::string("999")),("amount_scale".into(),JsonValue::unsigned(0))]),idempotency_key:Some("legacy-row".into()) });
     assert_eq!(reply.exit,ExitCode::Ok);
     let legacy_cut = reply.envelope.anchor().unwrap();
     let typed = visible(rig.read(&original,legacy_cut,200,FilingReadMode::Operational,latest(200),None).unwrap()).unwrap();

@@ -207,6 +207,57 @@ fn filing_and_its_anchor_share_one_owner_record_clock_observation() {
     assert_anchor_time(&dir, reply.envelope.anchor().unwrap(), batch.record_time);
 }
 
+#[cfg(feature = "m0")]
+#[test]
+fn canonical_extracted_ids_refuse_before_clock_dedup_and_persistence() {
+    let dir = scratch("reserved-filing-identity");
+    let clock = ControlledClock::new(RECORD_SECONDS - 100);
+    let mut node = open(&dir, &clock);
+    let credential = credential(&mut node);
+    clock.set_time(RECORD_SECONDS);
+
+    let legacy = filing_request(&credential, "ff_input_a");
+    let existing_key = legacy.idempotency_key.clone();
+    assert_ok(&node.dispatch(legacy));
+
+    clock.set_failing(true);
+    let calls = clock.calls();
+    let heads = node.ledger().all_heads();
+    let roots = node.cas().published_roots().clone();
+    let obligations = node.cas().obligations().clone();
+    let files = durable_tree(&dir);
+    let fresh_key = Some("reserved-filing-identity-fresh".to_owned());
+
+    for (fact_id, key) in [
+        (format!("ff_{}", hash(b"reserved source-backed filing").to_hex()), existing_key.clone()),
+        (format!("  ff_{}  ", hash(b"whitespace-wrapped canonical filing").to_hex()), existing_key.clone()),
+        (format!("ff_{}", "0".repeat(64)), existing_key),
+        (format!("ff_{}", "f".repeat(64)), fresh_key.clone()),
+    ] {
+        let mut request = filing_request(&credential, &fact_id);
+        request.idempotency_key = key;
+        let refused = node.dispatch(request);
+        assert_eq!(refused.exit, ExitCode::Usage, "{}", refused.human);
+        let refusal = refused.envelope.refusal().expect("reserved identity refusal");
+        assert_eq!(refusal.code(), 201);
+        assert_eq!(refusal.title(), "ReservedFilingIdentity");
+        assert_eq!(clock.calls(), calls, "reserved identities refuse before sampling time");
+        assert_eq!(node.ledger().all_heads(), heads);
+        assert_eq!(node.cas().published_roots(), &roots);
+        assert_eq!(node.cas().obligations(), &obligations);
+        assert_eq!(durable_tree(&dir), files, "reserved identities must not persist any state");
+    }
+
+    // The rejected fresh key remains available to the supported scalar route.
+    clock.set_failing(false);
+    clock.set_time(RECORD_SECONDS + 50);
+    let mut legacy = filing_request(&credential, "ff_input_b");
+    legacy.idempotency_key = fresh_key;
+    let accepted = node.dispatch(legacy);
+    assert_ok(&accepted);
+    assert_eq!(accepted.envelope.data()["already_prepared"], JsonValue::Bool(false));
+}
+
 #[test]
 fn committed_evidence_survives_restart_and_replay_with_a_failed_clock() {
     let dir = scratch("replay-restart");

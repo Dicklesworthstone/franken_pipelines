@@ -71,8 +71,8 @@ impl ServiceNode {
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
         respondent: &str,
+        verb: &str,
     ) -> Result<(String, Vec<Digest>, Option<ContextRef>), Box<ServiceReply>> {
-        let verb = "forecast.register";
         let invalid = |detail| Box::new(self.reply_refusal(
             verb, 201, "InvalidForecastInputs", detail, ExitCode::Usage, vec![],
         ));
@@ -109,6 +109,24 @@ impl ServiceNode {
         let batches = self.ledger.batches_for(ContextId::CellFil);
         let end = batches.partition_point(|batch| batch.seq <= head.seq);
         let mut sources = Vec::with_capacity(pending.len());
+        // Real FilingFacts live in immutable extraction archives. Resolve them
+        // through the same current disclosure guard as filing.get; their raw
+        // capture and exact interpretation both participate in the commitment.
+        let extracted: Vec<_> = pending.iter().copied()
+            .filter(|id| crate::filing_access::is_extracted_fact_id(id)).collect();
+        for id in extracted {
+            let fpline_claim::Projected::Visible(view) =
+                self.read_extracted_filing_at(session, id, &anchor.anchor_id, None,
+                    Some(anchor.record_time.observed_at()), verb)?
+            else { return Err(unavailable()); };
+            if !matches!(&view.fact.key().cell.respondent,
+                fpline_claim::FilingRespondent::Cid(cid) if cid.as_str() == respondent)
+            {
+                return Err(unavailable());
+            }
+            sources.extend(view.decision_sources);
+            pending.remove(id);
+        }
         for batch in batches[..end].iter().rev() {
             let mut resolved = BTreeSet::new();
             for delta in batch.deltas.iter().filter(|delta| {
@@ -134,6 +152,72 @@ impl ServiceNode {
         if !pending.is_empty() { return Err(unavailable()); }
         Ok((anchor.anchor_id.clone(), sources,
             Some(ContextRef { context: ContextId::CellFil, seq: head.seq, digest: head.digest })))
+    }
+
+    /// A private forecast remains subject to its inputs' current disclosure
+    /// policy. Recover lookup IDs from the frozen authority cut, then verify
+    /// every source through the same guarded read used at registration. The
+    /// committed roots, rather than a mutable vault hint, determine coverage.
+    pub(super) fn verify_forecast_source_access(
+        &self,
+        session: &VerifiedSession,
+        stored: &StoredForecast,
+        verb: &str,
+    ) -> Result<(), Box<ServiceReply>> {
+        if stored.registration.source_digests.is_empty() {
+            return Ok(());
+        }
+        if let Err(error) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return Err(Box::new(self.reply_auth_err(verb, &error)));
+        }
+        let unavailable = || Box::new(self.reply_refusal_for(
+            Some(session), Some("CELL-FCST"), verb, 542, "ForecastEvidenceUnavailable",
+            "The retained source inputs could not be verified against the committed forecast opening.",
+            ExitCode::Degraded, vec![],
+        ));
+        let anchor = self.anchor_at(&stored.registration.anchor_id).ok_or_else(unavailable)?;
+        let head = anchor.contexts.get(&ContextId::CellFil).copied().unwrap_or(ContextHead::GENESIS);
+        let roots: BTreeSet<_> = stored.registration.source_digests.iter().copied().collect();
+        let mut latest_legacy = BTreeSet::new();
+        let mut ids = BTreeSet::new();
+        for batch in self.ledger.batches_for(ContextId::CellFil).iter().rev()
+            .filter(|batch| batch.seq <= head.seq)
+        {
+            for delta in &batch.deltas {
+                let eligible = match delta.kind.as_str() {
+                    "filing.admitted.fact-archive" => true,
+                    "filing.fact" => latest_legacy.insert(delta.subject.as_str()),
+                    _ => false,
+                };
+                if eligible && delta.cas_root.is_some_and(|root| roots.contains(&root)) {
+                    ids.insert(delta.subject.as_str());
+                }
+            }
+        }
+        if !(1..=128).contains(&ids.len()) {
+            return Err(unavailable());
+        }
+        let args = BTreeMap::from([
+            ("as_of".into(), JsonValue::string(&stored.registration.anchor_id)),
+            ("filing_facts".into(), JsonValue::Array(ids.into_iter().map(JsonValue::string).collect())),
+        ]);
+        let (_, mut verified, _) = self.forecast_input_cut(
+            session, &args, &stored.registration.respondent_id, verb,
+        ).map_err(|reply| {
+            if reply.envelope.refusal().is_some_and(|refusal| {
+                refusal.code() == 201 && refusal.title() == "FactNotFound"
+            }) {
+                Box::new(self.forecast_not_found(verb))
+            } else {
+                reply
+            }
+        })?;
+        verified.sort();
+        verified.dedup();
+        if verified != stored.registration.source_digests {
+            return Err(unavailable());
+        }
+        Ok(())
     }
 
     /// Read only a complete retained prefix. Later evidence is never visited for
@@ -298,6 +382,19 @@ impl ServiceNode {
                 "The requested forecast anchor is not retained.", ExitCode::DomainLaw, vec![]);
         };
         let head = anchor.contexts.get(&ContextId::CellFcst).copied().unwrap_or(ContextHead::GENESIS);
+        // An older view in which this commitment did not yet exist must not
+        // visit the registration's later input cut or disclose its policy state.
+        let present = self.ledger.batches_for(ContextId::CellFcst).iter()
+            .take_while(|batch| batch.seq <= head.seq)
+            .any(|batch| batch.deltas.iter().any(|delta| {
+                delta.kind == "forecast.commit" && delta.subject == id
+            }));
+        if !present {
+            return self.forecast_reply_at_cut(self.forecast_not_found(verb), &anchor.anchor_id);
+        }
+        if let Err(reply) = self.verify_forecast_source_access(session, stored, verb) {
+            return self.forecast_reply_at_cut(*reply, &anchor.anchor_id);
+        }
         let history = match self.forecast_history_at(stored, head) {
             Ok(Some(history)) => history,
             Ok(None) => return self.forecast_reply_at_cut(self.forecast_not_found(verb), &anchor.anchor_id),
@@ -391,6 +488,9 @@ impl ServiceNode {
         else {
             return self.forecast_not_found(verb);
         };
+        if let Err(reply) = self.verify_forecast_source_access(session, stored, verb) {
+            return *reply;
+        }
         let allowed = ["registration_id", "correction", "reason", "evidence_locator",
             "evidence_hex", "expect_predecessor", "expect_anchor"];
         if args.keys().any(|key| !allowed.contains(&key.as_str())) {

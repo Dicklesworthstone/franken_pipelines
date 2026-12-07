@@ -1188,6 +1188,10 @@ impl ServiceNode {
                 vec![],
             );
         }
+        #[cfg(feature = "m0")]
+        if crate::filing_access::is_extracted_fact_id(fact_id) {
+            return self.handle_extracted_filing_get(session, args, fact_id);
+        }
         let explicit_cut = args.get("as_of").is_some_and(|value| value != &JsonValue::Null);
         let latest_at_cut = args.get("vintage").and_then(JsonValue::as_str) == Some("latest-at-cut");
         let vintage_seq = match args.get("vintage") {
@@ -3271,6 +3275,12 @@ impl ServiceNode {
                             "The replay key has no matching committed forecast opening.", ExitCode::Degraded, vec![],
                         );
                     };
+                    // Recheck source rights at the frozen input cut before
+                    // disclosing a cached registration outcome. A same-key
+                    // replay cannot keep a revoked source view alive.
+                    if let Err(reply) = self.verify_forecast_source_access(session, stored, "forecast.register") {
+                        return *reply;
+                    }
                     let mut data = BTreeMap::new();
                     data.insert("input_anchor".into(), JsonValue::string(&stored.registration.anchor_id));
                     data.insert("already_prepared".into(), JsonValue::Bool(true));
@@ -3426,7 +3436,7 @@ impl ServiceNode {
         };
 
         let (anchor_id, source_digests, source_ref) =
-            match self.forecast_input_cut(session, args, respondent_id) {
+            match self.forecast_input_cut(session, args, respondent_id, "forecast.register") {
                 Ok(inputs) => inputs,
                 Err(reply) => return *reply,
             };
@@ -3681,6 +3691,9 @@ impl ServiceNode {
             && !session.roles.contains(&ServiceRoleCap::RepairAdmin)
         {
             return self.reply_refusal("forecast.resolve", 201, "ForecastNotFound", "Unknown or unauthorized forecast registration_id.", ExitCode::DomainLaw, vec![]);
+        }
+        if let Err(reply) = self.verify_forecast_source_access(session, stored, "forecast.resolve") {
+            return *reply;
         }
         let scoped_key =
             idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));

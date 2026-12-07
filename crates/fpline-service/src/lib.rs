@@ -11,12 +11,18 @@ mod filing_read;
 #[cfg(feature = "m0")]
 pub mod filing_store;
 #[cfg(feature = "m0")]
+pub mod filing_access;
+#[cfg(feature = "m0")]
+mod filing_wire;
+#[cfg(feature = "m0")]
 pub mod harvest_store;
 pub mod idempotency;
 pub mod session;
 pub mod socket;
 
 pub use daemon::{CertificateRecord, ProcessRole, ServiceNode, ServiceReply, ServiceRequest};
+#[cfg(feature = "m0")]
+pub use filing_access::{FilingReadConfig, FilingReader};
 pub use idempotency::{IdempotencyDecision, IdempotencyTable, StoredIdempotencyRecord};
 pub use session::{
     AuthError, CallerSurface, ServiceRoleCap, SessionAuthority, SessionCredential, VerifiedSession,

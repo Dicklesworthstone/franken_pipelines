@@ -203,11 +203,12 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "filing.get",
         "filing_get",
-        "Look up a filing fact by fact_id at a pinned anchor cut or CELL-FIL vintage.",
+        "Read a filing fact at a retained cut. Canonical ff_ digests resolve verified source extraction archives under current disclosure rights.",
         vec![
-            str_arg("fact_id", "Filing fact identifier.", true),
+            str_arg("fact_id", "Content-addressed ff_ record ID or an existing scalar projection key.", true),
             str_arg("as_of", "Anchor ID cut.", false),
             str_arg("vintage", "Positive CELL-FIL sequence or latest-at-cut.", false),
+            bool_arg("allow_older_cut", "Allow the explicitly served ready cut when the requested filing projection is behind."),
         ],
         None,
     );
@@ -465,6 +466,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             output.document = json::parse(FORECAST_SHOW_SCHEMA)?;
         } else if output.id == "urn:fpline:filing.query:output:1" {
             output.document = json::parse(include_bytes!("../catalog/filing-query.schema.json"))?;
+        } else if output.id == "urn:fpline:filing.get:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/filing-get.schema.json"))?;
         }
     }
 
