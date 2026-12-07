@@ -8,11 +8,13 @@
 //! Legacy `filing.fact` operator rows are never promoted into this history.
 
 mod codec;
+mod material;
 mod service;
 mod batch;
 mod read;
 
 pub use batch::{FilingBatchCommit, FilingCellCoverage, XbrlBatchWrite};
+pub use material::FilingMaterial;
 pub use read::StoredFilingView;
 pub(crate) use read::read_fact;
 
@@ -33,8 +35,10 @@ use fpline_runtime::storage::DurabilityClass;
 use fpline_time::{AvailabilityTime, Instant, SupportedTime, TimeEvidence};
 use fpline_units::Registry;
 
-use crate::harvest_store::{CaptureError, RawHandle, material_binding_reference,
-    project_captured_sources, verify_capture_evidence, verify_material_binding};
+use crate::harvest_store::{CaptureError, RawHandle, RetainedSourceInput, material_binding_reference,
+    project_captured_sources, verify_capture_evidence, verify_material_binding,
+    project_source_inputs, retain_source_input, source_input_checked_at,
+    guard_source_inputs, guard_captured_sources};
 use crate::session::AuthError;
 
 const EVENT_KIND: &str = "filing.admitted";
@@ -160,6 +164,9 @@ struct Event {
     refs: Vec<ContextRef>,
     // Omitted from legacy encodings; retained as evidence, never a fresh grant.
     material_binding: Option<Vec<u8>>,
+    // Version-two single-fact admissions retain both exact source handoffs.
+    // Existing atomic-batch material_binding encodings retain their identity.
+    material: Option<[RetainedSourceInput; 2]>,
 }
 impl Event {
     fn input_digest(&self) -> Result<Digest, FilingStoreError> { Ok(hash(&codec::intent(self)?)) }
@@ -222,7 +229,28 @@ fn source_restrictions(
     ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
     source: &RetainedFilingSource, evidence: &FilingAvailabilityEvidence,
     material_binding: Option<&[u8]>, at: Instant, context: &ViewContext<'_>,
+    material: Option<&[RetainedSourceInput; 2]>,
 ) -> Result<Projected<(SourceRestrictions, Vec<ContextRef>)>, FilingStoreError> {
+    if let Some(inputs) = material {
+        // The shared verifier guards both effective handoffs and the original
+        // acquisitions before opening any raw or policy evidence from CAS.
+        let Projected::Visible(verified) = project_source_inputs(ledger, cas,
+            &[&inputs[0], &inputs[1]], context)? else { return Ok(Projected::NotFound); };
+        for (input, expected) in inputs.iter().zip([source, &evidence.witness]) {
+            if input.world != scope.world || input.raw != expected.raw || input.committed != expected.committed {
+                return Err(FilingStoreError::Invalid("filing material handoff differs from its exact retained source"));
+            }
+        }
+        let mut restrictions = SourceRestrictions { label: fpline_claim::Label::public(),
+            rights: fpline_claim::RightsManifest::new([])? };
+        let mut refs = BTreeSet::new();
+        for input in verified {
+            restrictions.label = restrictions.label.join(&input.restrictions.label)?;
+            restrictions.rights = restrictions.rights.join(&input.restrictions.rights)?;
+            refs.extend(input.refs);
+        }
+        return Ok(Projected::Visible((restrictions, refs.into_iter().collect())));
+    }
     let Projected::Visible(mut captured) = project_captured_sources(ledger, cas,
         &[(&source.raw,source.committed),(&evidence.witness.raw,evidence.witness.committed)],context)?
         else { return Ok(Projected::NotFound); };
@@ -259,7 +287,7 @@ fn recover(
         let committed = ContextRef { context: ContextId::CellFil, seq: batch.seq, digest: batch.digest() };
         // An atomic extraction enters an operational cut as one whole batch.
         if operational_at.is_some_and(|at| !operationally_available(ledger, committed, at, &mut operational)) { continue; }
-        let decoded = match batch::decode_retained(batch, cas, scope, context)? {
+        let decoded = match batch::decode_retained(ledger, batch, cas, scope, context)? {
             Projected::Visible(Some(value)) => value,
             Projected::Visible(None) => continue,
             _ => return Ok(Projected::NotFound),
@@ -284,12 +312,6 @@ fn recover(
                 return Err(FilingStoreError::Integrity("filing predecessor is not an earlier authority batch"));
             }
             for reference in &event.refs { verify_reference(ledger, *reference)?; }
-            let Projected::Visible((restrictions, source_refs)) = source_restrictions(ledger, cas, scope,
-                &event.source, &event.evidence, event.material_binding.as_deref(), batch.record_time.observed_at(), context)?
-                else { return Ok(Projected::NotFound); };
-            if restrictions != event.restrictions || source_refs != event.source_refs {
-                return Err(FilingStoreError::Integrity("filing source restrictions or dependencies changed in retained admission"));
-            }
             let act_bytes = cas.get_verified(event.act_root)?.1;
             let previous_act = event.previous_act.map(|id| state.acts.get(&id).map(|(act, _)| act)
                 .ok_or(FilingStoreError::Integrity("missing retained FilingAct predecessor"))).transpose()?;
@@ -338,7 +360,7 @@ fn recover(
 /// reference. An apparently earlier successor cannot reveal a predecessor whose
 /// own clock straddles the decision. The iterative walk avoids unbounded Rust
 /// recursion for long revision chains and memoizes shared source dependencies.
-fn operationally_available(
+pub(crate) fn operationally_available(
     ledger:&LedgerStore, target:ContextRef, at:Instant, ready:&mut BTreeMap<ContextRef,bool>,
 ) -> bool {
     let mut stack = vec![(target,false)];
@@ -406,6 +428,7 @@ fn verify_reference(ledger: &LedgerStore, reference: ContextRef) -> Result<(), F
 fn prepare_event(
     ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
     write: &FilingWrite<'_>, material_binding: Option<Vec<u8>>, context: &ViewContext<'_>,
+    material: Option<[RetainedSourceInput; 2]>,
 ) -> Result<Projected<(Event, RecordArchive, RecordArchive)>, FilingStoreError> {
     if write.key.is_empty() || write.key.len() > 1024 { return Err(FilingStoreError::Invalid("bounded nonempty filing idempotency key required")); }
     let Some(view) = shown(write.extraction.fact().project(context)?)? else { return Ok(Projected::NotFound); };
@@ -416,14 +439,14 @@ fn prepare_event(
         return Err(FilingStoreError::Invalid("extracted filing, FilingAct and retained source disagree"));
     }
     let Projected::Visible((restrictions, source_refs)) = source_restrictions(ledger, cas, scope,
-        &write.source, &write.evidence, material_binding.as_deref(), context.viewer.at(), context)?
+        &write.source, &write.evidence, material_binding.as_deref(), context.viewer.at(), context, material.as_ref())?
         else { return Ok(Projected::NotFound); };
     let event = Event { scope: scope.clone(), key: write.key.to_owned(), fact: view.id().clone(),
         fact_root: Digest::from_bytes([0; 32]), fact_disclosure: fact_archive.disclosure_for_storage().clone(),
         act: write.filing_act.id(), act_root: Digest::from_bytes([0; 32]), act_disclosure: act_archive.disclosure_for_storage().clone(),
         previous_fact: view.supersedes_extraction().cloned(), previous_act: write.filing_act.supersedes(),
         replaces: write.replaces.clone(), source: write.source.clone(), evidence: write.evidence.clone(),
-        restrictions, source_refs, provenance: codec::provenance(write.extraction.provenance_for_storage()), refs: vec![], material_binding };
+        restrictions, source_refs, provenance: codec::provenance(write.extraction.provenance_for_storage()), refs: vec![], material_binding, material };
     if codec::provenance_binding(&event.provenance)? != (view.source_sha256(), view.extraction().clone()) {
         return Err(FilingStoreError::Invalid("extraction provenance does not bind the extracted fact"));
     }
@@ -449,8 +472,9 @@ fn restore_prepared(
 fn prepare(
     ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
     write: &FilingWrite<'_>, registry: &Registry, context: &ViewContext<'_>,
+    material: Option<[RetainedSourceInput; 2]>,
 ) -> Result<Projected<Prepared>, FilingStoreError> {
-    let Projected::Visible((mut event, fact_archive, act_archive)) = prepare_event(ledger, cas, scope, write, None, context)?
+    let Projected::Visible((mut event, fact_archive, act_archive)) = prepare_event(ledger, cas, scope, write, None, context, material)?
         else { return Ok(Projected::NotFound); };
     let head = ledger.head(ContextId::CellFil);
     let Projected::Visible(mut state) = recover(ledger, cas, scope, registry, context, head.seq, None, None)? else { return Ok(Projected::NotFound); };
@@ -519,6 +543,13 @@ fn check_admission_time(ledger: &LedgerStore, time: TimeEvidence) -> Result<(), 
     Ok(())
 }
 fn check_dependencies(ledger: &LedgerStore, cas: &CasStore, event: &Event, time: TimeEvidence) -> Result<(), FilingStoreError> {
+    if let Some(inputs) = &event.material {
+        for input in inputs {
+            if source_input_checked_at(input)?.is_some_and(|at| at > time.observed_at()) {
+                return Err(FilingStoreError::Invalid("filing record clock precedes its material permission check"));
+            }
+        }
+    }
     for reference in &event.refs {
         verify_reference(ledger, *reference)?;
         let batches = ledger.batches_for(reference.context);

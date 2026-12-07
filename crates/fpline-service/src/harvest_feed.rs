@@ -315,7 +315,7 @@ pub(crate) fn verify_capture_evidence(ledger: &LedgerStore, cas: &CasStore, hand
         || raw.metadata.retrieved_at != completion.retrieved_at || raw.metadata.retrieved_at > event.at
         || raw.metadata.size != completion.received_bytes || !codec::admission_matches_event(&raw.admission, &event)
     { return Err(CaptureError::Integrity("raw evidence differs from its accepted source event")); }
-    verify_raw(cas, raw)?;
+    verify_raw_identity(cas, raw)?;
     Ok(CapturedSourceEvidence {
         scope: FilingDecisionScope {
             world: event.world.clone(),

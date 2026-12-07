@@ -396,3 +396,36 @@ production or row-oracle qualification. Computation performs no CAS or ledger
 writes and creates no durable COS authority. Current owner configuration must
 be installed again after restart, so an archived calculation cannot restore a
 revoked permission.
+
+### Filing material permissions after acquisition
+
+`ServiceNode::admit_captured_filing` additionally accepts a `FilingMaterial`
+containing opaque governed source and witness captures. Each capture must name
+the exact raw handle and original completion in the write. When acquisition
+used a prospective artifact identity, the owner must first use `read_material`
+under explicit permission for the actual response SHA-256. The version-two
+filing event retains both material audits, their original and actual source
+restrictions, and the exact durable policy references alongside dispatch and
+completion references. Current disclosure rights are checked independently
+before any CAS diagnostic. Structural source verification streams and hashes
+the raw object without collecting another complete payload.
+
+The event cannot be recorded before its material permission check. Fresh
+filing writes also reject a clock before the trusted current viewer time and
+recheck rights at the actual record observation before creating CAS objects.
+An expired grant therefore cannot authorize a write merely because validation
+began earlier. These checks leave exact replay free of a new clock observation.
+
+Version-one events preserve their original canonical bytes, input identities
+and replay behavior. The material-aware API does not relabel an old admission
+or upgrade its idempotency key in place. Added regressions cover unknown
+response bytes, material-policy causal references, restart, hidden corrupt
+policy evidence, mismatched source handoffs, legacy-key conflicts and grant
+expiry between validation and the record clock. Source-owner qualification of
+publication and delivery evidence remains separate from byte-specific rights.
+
+Operational filing recovery also honors an earlier explicit `LatestAsKnownAt`
+policy time inside a later query cut. Neither later record admissions nor their
+CAS diagnostics enter that earlier information set, even when their declared
+source availability predates it. A retained-cut/restart regression covers this
+separate clock boundary.

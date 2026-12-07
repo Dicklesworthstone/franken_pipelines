@@ -93,13 +93,20 @@ pub(super) fn prepare_xbrl(
     let source = RetainedFilingSource { raw: raw.clone(), committed: write.capture.receipt().committed };
     let material_binding = material_binding_bytes(write.capture)?;
     let Projected::Visible((restrictions, _)) = source_restrictions(ledger, cas, scope, &source,
-        &write.evidence, material_binding.as_deref(), context.viewer.at(), context)?
+        &write.evidence, material_binding.as_deref(), context.viewer.at(), context, None)?
         else { return Ok(Projected::NotFound); };
     if restrictions.label != retained_restrictions.label.join(&restrictions.label)?
         || !retained_restrictions.rights.sources().iter().all(|r| restrictions.rights.sources().contains(r))
         || !restrictions.rights.sources().iter().any(|right|
             right.source == Digest::from_bytes(*raw.source_sha256.as_bytes())) {
         return Err(FilingStoreError::Invalid("captured extraction lacks the actual raw-SHA material restriction"));
+    }
+    let manifest = cas.verify_object(raw.cas_root)?;
+    if manifest.total_bytes > fpline_filing::extract::ExtractionLimits::default().xbrl.xml.max_input_bytes as u64 {
+        return Err(ExtractionError::ResourceLimit("input bytes").into());
+    }
+    if manifest.total_bytes != write.capture.bytes().len() as u64 {
+        return Err(FilingStoreError::Integrity("opaque captured size differs from its retained source"));
     }
     let retained = cas.get_verified(raw.cas_root)?.1;
     if retained != write.capture.bytes() || hash(&retained) != raw.content_digest
@@ -134,7 +141,7 @@ pub(super) fn prepare_xbrl(
         let key = child_key(write.key, index);
         let fact = FilingWrite { key: &key, extraction, filing_act: write.filing_act, source: source.clone(),
             evidence: write.evidence.clone(), replaces: None };
-        let Projected::Visible(row) = prepare_event(ledger, cas, scope, &fact, material_binding.clone(), context)?
+        let Projected::Visible(row) = prepare_event(ledger, cas, scope, &fact, material_binding.clone(), context, None)?
             else { return Ok(Projected::NotFound); };
         archive_bytes = archive_bytes.checked_add(row.1.body().len()).and_then(|n| n.checked_add(row.2.body().len()))
             .ok_or(FilingStoreError::Invalid("filing archive size overflow"))?;
@@ -239,7 +246,7 @@ fn encoded_bundle(manifest: &Manifest, events: &[Event], mut cas: Option<&mut Ca
 pub(super) struct RetainedBatch { pub events: Vec<(u32, Event)>, pub manifest: Option<Manifest> }
 
 pub(super) fn decode_retained(
-    batch: &LedgerBatch, cas: &CasStore, scope: &FilingDecisionScope, context: &ViewContext<'_>,
+    ledger: &LedgerStore, batch: &LedgerBatch, cas: &CasStore, scope: &FilingDecisionScope, context: &ViewContext<'_>,
 ) -> Result<Projected<Option<RetainedBatch>>, FilingStoreError> {
     let rows: Vec<_> = batch.deltas.iter().enumerate().filter(|(_, d)| d.kind == EVENT_KIND).collect();
     if rows.is_empty() { return Ok(Projected::Visible(None)); }
@@ -250,9 +257,36 @@ pub(super) fn decode_retained(
         events.push((*ordinal as u32, event));
     }
     if !events.iter().any(|(_, event)| &event.scope == scope) { return Ok(Projected::Visible(None)); }
-    if events.iter().any(|(_, event)| &event.scope != scope) { return Err(FilingStoreError::Integrity("atomic filing batch mixes decision scopes")); }
+    if events.iter().any(|(_, event)| &event.scope != scope) { return Ok(Projected::NotFound); }
     // Decide all in-scope disclosure before opening event/source/archive CAS.
     for (_, event) in &events { if !permitted(event, context)? { return Ok(Projected::NotFound); } }
+    // Guard every effective handoff and every original source admission before
+    // any row's raw, material-policy, archive or manifest CAS is inspected.
+    for (_, event) in &events {
+        if !matches!(guard_captured_sources(ledger, &[(&event.source.raw, event.source.committed),
+            (&event.evidence.witness.raw, event.evidence.witness.committed)], context)?, Projected::Visible(())) {
+            return Ok(Projected::NotFound);
+        }
+        if let Some(inputs) = &event.material
+            && !matches!(guard_source_inputs(ledger, &[&inputs[0], &inputs[1]], context)?, Projected::Visible(())) {
+            return Ok(Projected::NotFound);
+        }
+    }
+    for (_, event) in &events {
+        let Projected::Visible((restrictions, source_refs)) = source_restrictions(ledger, cas, scope,
+            &event.source, &event.evidence, event.material_binding.as_deref(), batch.record_time.observed_at(),
+            context, event.material.as_ref())? else { return Ok(Projected::NotFound); };
+        if restrictions != event.restrictions || source_refs != event.source_refs {
+            return Err(FilingStoreError::Integrity("filing source restrictions or dependencies changed in retained admission"));
+        }
+        if let Some(inputs) = &event.material {
+            for input in inputs {
+                if source_input_checked_at(input)?.is_some_and(|at| at > batch.record_time.observed_at()) {
+                    return Err(FilingStoreError::Integrity("filing was recorded before its material permission check"));
+                }
+            }
+        }
+    }
     let manifests: Vec<_> = batch.deltas.iter().filter(|d| d.kind == BATCH_KIND).collect();
     let manifest = match manifests.as_slice() {
         [] if rows.len() == 1 => None,
@@ -264,13 +298,19 @@ pub(super) fn decode_retained(
     let mut expected = Vec::new();
     for ((_, delta), (_, event)) in rows.iter().zip(&events) {
         let root = delta.cas_root.ok_or(FilingStoreError::Integrity("typed filing event lacks CAS"))?;
-        if cas.get_verified(root)?.1 != delta.payload { return Err(FilingStoreError::Integrity("typed filing event differs from its committed CAS bytes")); }
+        if cas.verify_object(root)?.total_bytes != delta.payload.len() as u64
+            || cas.get_verified(root)?.1 != delta.payload {
+            return Err(FilingStoreError::Integrity("typed filing event differs from its committed CAS bytes"));
+        }
         expected.extend(event_deltas(event, root, delta.payload.clone())?);
     }
     if let Some(manifest) = &manifest {
         let delta = manifests[0];
         let root = delta.cas_root.ok_or(FilingStoreError::Integrity("filing batch manifest lacks CAS"))?;
-        if cas.get_verified(root)?.1 != delta.payload { return Err(FilingStoreError::Integrity("filing batch manifest differs from committed CAS bytes")); }
+        if cas.verify_object(root)?.total_bytes != delta.payload.len() as u64
+            || cas.get_verified(root)?.1 != delta.payload {
+            return Err(FilingStoreError::Integrity("filing batch manifest differs from committed CAS bytes"));
+        }
         expected.push(manifest_delta(manifest, &plain, root, delta.payload.clone()));
     }
     expected.sort();

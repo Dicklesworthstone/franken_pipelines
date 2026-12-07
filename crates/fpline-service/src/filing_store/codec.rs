@@ -4,8 +4,10 @@ use fpline_claim::{Label, Restriction, RightsManifest, ScopeId, SourceRights, So
 use fpline_core::WorldId;
 use fpline_envelope::json;
 use fpline_filing::{admission::{ExtractionCoordinate, ExtractionProvenance, PeriodConvention}, mapping::MemberRole};
+use crate::harvest_store::{decode_source_input, encode_source_input};
 
 const SCHEMA: &str = "fpline.admitted-filing/1";
+const MATERIAL_SCHEMA: &str = "fpline.admitted-filing/2";
 fn bad() -> FilingStoreError { FilingStoreError::Integrity("invalid canonical typed filing admission") }
 fn object<const N: usize>(fields: [(&str, JsonValue); N]) -> JsonValue {
     JsonValue::Object(fields.into_iter().map(|(k,v)| (k.into(),v)).collect())
@@ -109,9 +111,10 @@ fn read_disclosure(value: &JsonValue) -> Result<RecordDisclosure,FilingStoreErro
     Ok(RecordDisclosure { world:WorldId::parse(field(value,"world")?).map_err(|_| bad())?,digest:dig(value,"digest")?,
         label:retained.label,rights:retained.rights,existence })
 }
-fn event(value: &Event, roots: bool) -> JsonValue {
+fn event(value: &Event, roots: bool) -> Result<JsonValue, FilingStoreError> {
     let mut result = object([
-        ("schema",text(SCHEMA)), ("scope",scope(&value.scope)), ("key",text(&value.key)),
+        ("schema",text(if value.material.is_some() { MATERIAL_SCHEMA } else { SCHEMA })),
+        ("scope",scope(&value.scope)), ("key",text(&value.key)),
         ("fact",text(value.fact.as_str())), ("act",text(value.act)),
         ("fact_disclosure",disclosure(&value.fact_disclosure)), ("act_disclosure",disclosure(&value.act_disclosure)),
         ("previous_fact",maybe(value.previous_fact.as_ref(),|v| text(v.as_str()))),
@@ -130,10 +133,15 @@ fn event(value: &Event, roots: bool) -> JsonValue {
             fields.insert("material_binding".into(), text(binding.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         }
     }
-    result
+    if let Some(inputs) = &value.material
+        && let JsonValue::Object(ref mut fields) = result {
+        fields.insert("material".into(),JsonValue::Array(inputs.iter().map(encode_source_input)
+            .collect::<Result<Vec<_>, _>>()?));
+    }
+    Ok(result)
 }
 pub(super) fn intent(value: &Event) -> Result<Vec<u8>,FilingStoreError> {
-    let mut encoded = event(value,false);
+    let mut encoded = event(value,false)?;
     if let Some(binding) = &value.material_binding {
         let cut = material_binding_reference(binding)?;
         // A fresh permission check may have a newer audit time or policy fence.
@@ -145,10 +153,18 @@ pub(super) fn intent(value: &Event) -> Result<Vec<u8>,FilingStoreError> {
     }
     json::encode(&encoded).map_err(|_| bad())
 }
-pub(super) fn encode(value: &Event) -> Result<Vec<u8>,FilingStoreError> { json::encode(&event(value,true)).map_err(|_| bad()) }
+pub(super) fn encode(value: &Event) -> Result<Vec<u8>,FilingStoreError> { json::encode(&event(value,true)?).map_err(|_| bad()) }
 pub(super) fn decode(bytes: &[u8]) -> Result<Event,FilingStoreError> {
     let value = json::parse(bytes).map_err(|_| bad())?;
-    if field(&value,"schema")? != SCHEMA { return Err(bad()); }
+    let material = match field(&value,"schema")? {
+        SCHEMA => None,
+        MATERIAL_SCHEMA => {
+            let inputs = array(get(&value,"material")?)?;
+            if inputs.len() != 2 { return Err(bad()); }
+            Some([decode_source_input(&inputs[0])?,decode_source_input(&inputs[1])?])
+        }
+        _ => return Err(bad()),
+    };
     let read_fact = |v: &JsonValue| -> Result<FilingFactId,FilingStoreError> { FilingFactId::parse(string(v)?).map_err(Into::into) };
     let read_act = |v: &JsonValue| -> Result<LegalFactId,FilingStoreError> { LegalFactId::parse(string(v)?).map_err(Into::into) };
     let result = Event { scope:read_scope(get(&value,"scope")?)?, key:field(&value,"key")?.into(),
@@ -158,10 +174,11 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Event,FilingStoreError> {
         replaces:optional(get(&value,"replaces")?,read_fact)?, source:read_source(get(&value,"source")?)?,
         evidence:FilingAvailabilityEvidence { witness:read_source(get(&value,"witness")?)?, available_to_decider:read_availability(get(&value,"available")?)?,
             public_at:optional(get(&value,"public_at")?,read_supported)? },
-        restrictions:read_restrictions(get(&value,"restrictions")?)?, provenance:get(&value,"provenance")?.clone(),
+        restrictions:read_restrictions(get(&value,"restrictions")?)?, material, provenance:get(&value,"provenance")?.clone(),
         source_refs:array(get(&value,"source_refs")?)?.iter().map(read_reference).collect::<Result<Vec<_>,_>>()?,
         refs:array(get(&value,"refs")?)?.iter().map(read_reference).collect::<Result<Vec<_>,_>>()?,
         material_binding: value.get("material_binding").map(read_binding).transpose()? };
+    if result.material.is_some() && result.material_binding.is_some() { return Err(bad()); }
     if result.key.is_empty() || result.key.len() > 1024 || encode(&result)? != bytes { return Err(bad()); }
     provenance_binding(&result.provenance)?;
     Ok(result)
@@ -237,7 +254,7 @@ mod tests {
             act:LegalFactId::parse(&format!("lf_{act_digest}")).unwrap(),act_root:hash(b"act root"),act_disclosure:header(act_digest),
             previous_fact:None,previous_act:None,replaces:None,source:captured.clone(),
             evidence:FilingAvailabilityEvidence { witness:captured.clone(),available_to_decider:AvailabilityTime::Unknown,public_at:None },
-            restrictions,source_refs:vec![captured.committed],provenance,refs:vec![captured.committed],material_binding:None }
+            restrictions,material:None,source_refs:vec![captured.committed],provenance,refs:vec![captured.committed],material_binding:None }
     }
 
     #[test]
@@ -260,5 +277,26 @@ mod tests {
         value.key = "x".repeat(1025);
         assert!(encode(&value).is_ok());
         assert!(preflight_fresh_event(&value,0).is_err());
+    }
+
+    #[test]
+    fn material_events_are_versioned_without_rewriting_legacy_intents() {
+        let mut value = fixture();
+        let legacy = encode(&value).unwrap();
+        let legacy_intent = value.input_digest().unwrap();
+        let parsed = json::parse(&legacy).unwrap();
+        assert_eq!(parsed.get("schema").and_then(JsonValue::as_str),Some(SCHEMA));
+        assert!(parsed.get("material").is_none());
+        let source = RetainedSourceInput { raw:value.source.raw.clone(),committed:value.source.committed,
+            world:value.scope.world.clone(),restrictions:value.restrictions.clone(),material:None };
+        value.material = Some([source.clone(),source]);
+        let retained = encode(&value).unwrap();
+        assert_ne!(value.input_digest().unwrap(),legacy_intent);
+        assert_eq!(decode(&retained).unwrap().material,value.material);
+        let mut downgrade = json::parse(&retained).unwrap();
+        if let JsonValue::Object(ref mut fields) = downgrade { fields.insert("schema".into(),text(SCHEMA)); }
+        assert!(decode(&json::encode(&downgrade).unwrap()).is_err());
+        assert_eq!(encode(&decode(&legacy).unwrap()).unwrap(),legacy);
+        assert_eq!(decode(&legacy).unwrap().input_digest().unwrap(),legacy_intent);
     }
 }

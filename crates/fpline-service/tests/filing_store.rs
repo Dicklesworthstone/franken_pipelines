@@ -9,11 +9,11 @@ use std::{collections::BTreeMap, fs, path::{Path,PathBuf}, sync::{Arc,atomic::{A
 use fpline_claim::*;
 use fpline_core::{Digest,hash::{hash,sha256_bytes}};
 use fpline_filing::{admission::*, extract::{ExtractionRequest,extract_xbrl}, mapping::ConceptMap};
-use fpline_harvest::{AcquisitionAction,ConditionalGet,HarvestCadence,HarvestPlan,HarvestPlanSpec,
+use fpline_harvest::{AcquisitionAction,ConditionalGet,HarvestCadence,HarvestPlan,HarvestPlanSpec,SourceOperation,
     governor::{GovernorConfig,HostClass,HostConfig}, response::ReceivedResponse};
 use fpline_ledger::ContextId;
 use fpline_service::{CallerSurface,ProcessRole,ServiceNode,ServiceRoleCap,SessionCredential,
-    clock::RecordClock, filing_store::*, harvest_store::PrepareOutcome};
+    clock::RecordClock, filing_store::*, harvest_store::{CapturedBytes,PrepareOutcome}};
 use fpline_time::{AvailabilityTime,CivilDate,Instant,LegalTime,SupportedTime,TimeEvidence,TimeInterval,TimeSource};
 use fpline_units::{Registry,WorldId};
 use fpline_xbrl::{taxonomy::{PinnedResource,PinnedTaxonomyPackage,TaxonomyLimits,TaxonomySet,package_manifest_sha256},
@@ -166,6 +166,54 @@ impl Rig {
     }
     fn input(&mut self,filing:&Filing,start:i64) -> (RetainedFilingSource,RetainedFilingSource) {
         (self.capture(filing.xml.as_bytes(),start),self.capture(filing.witness.as_bytes(),start+10))
+    }
+    fn raw_handoff(&mut self, source:&RetainedFilingSource) -> CapturedBytes {
+        self.fixture.usage.form = DisclosureForm::Artifact;
+        let fixture = &self.fixture;
+        let result = self.node.with_governed_capture(id("reader"),config(),at(0),|store| {
+            Ok(visible(store.read_raw(&source.raw,&fixture.request().replay_open().unwrap(),
+                &fixture.catalog,&fixture.policy(),&fixture.context())?))
+        }).unwrap();
+        self.fixture.usage.form = DisclosureForm::TypedValue;
+        result
+    }
+    fn material_handoffs(&mut self, sources:[&RetainedFilingSource;2], fence_at:i64, checked_at:i64)
+        -> [CapturedBytes;2]
+    {
+        let replay = self.fixture.request().replay_open().unwrap();
+        let original = self.fixture.sources[0].clone();
+        let mut requests = Vec::new();
+        for source in sources {
+            let material = self.fixture.catalog.bind_source(original.source_key(),original.artifact_scope(),
+                Digest::from_bytes(*source.raw.source_sha256.as_bytes())).unwrap();
+            let mut permission = self.fixture.spec.permissions.iter()
+                .find(|p| p.operation == SourceOperation::ReplayOpen && p.source == original).unwrap().clone();
+            permission.source = material.clone(); permission.rights.source = material.rights();
+            permission.rights.id = id(&format!("material.{}",material.rights().source));
+            self.fixture.current_rights.push(permission.rights.clone());
+            self.fixture.spec.permissions.push(permission);
+            let usage = self.fixture.usage.sources[&original.rights()].clone();
+            self.fixture.usage.sources.insert(material.rights(),usage);
+            requests.push(replay.replay_material(material).unwrap());
+        }
+        self.fixture.spec.epoch += 1;
+        self.fixture.refresh_disclosure(self.fixture.spec.epoch);
+        self.fixture.set_time(fence_at); self.fixture.usage.form = DisclosureForm::Artifact;
+        let fixture = &self.fixture;
+        self.node.with_governed_capture(id("reader"),config(),at(0),|store| {
+            store.record_policy_fence(&fixture.catalog,&fixture.policy(),&fixture.context(),evidence_time(fence_at))
+        }).unwrap();
+        self.fixture.set_time(checked_at);
+        let fixture = &self.fixture;
+        let values = self.node.with_governed_capture(id("reader"),config(),at(0),|store| {
+            let first = visible(store.read_material(&sources[0].raw,&replay,&requests[0],
+                &fixture.catalog,&fixture.policy(),&fixture.context())?);
+            let second = visible(store.read_material(&sources[1].raw,&replay,&requests[1],
+                &fixture.catalog,&fixture.policy(),&fixture.context())?);
+            Ok([first,second])
+        }).unwrap();
+        self.fixture.usage.form = DisclosureForm::TypedValue;
+        values
     }
     fn admit(&mut self,f:&Filing,source:&RetainedFilingSource,witness:&RetainedFilingSource,key:&str,at_record:i64,available:AvailabilityTime,replaces:Option<FilingFactId>) -> FilingCommit {
         self.clock.seconds.store(at_record,Ordering::SeqCst); self.fixture.set_time(at_record);
@@ -429,6 +477,116 @@ fn source_and_witness_dispatches_and_completions_are_real_temporal_dependencies(
         rig = rig.reopen();
         assert_eq!(matches!(rig.read(&original,&first.anchor,120,FilingReadMode::Operational,latest(120),None).unwrap(),Projected::Visible(Ok(_))),eligible);
     }
+}
+
+#[test]
+fn earlier_vintage_policy_excludes_later_record_and_source_diagnostics() {
+    let original = filing("10",FilingVintage::OriginallyFiled,-20,"v1",None);
+    let revised = filing("11",FilingVintage::Amended(1),-10,"v1",None);
+    let mut rig = Rig::new(&[&original,&revised]);
+    let (raw,witness) = rig.input(&original,0);
+    let (raw2,witness2) = rig.input(&revised,20);
+    rig.admit(&original,&raw,&witness,"original",100,AvailabilityTime::at(at(40)),None);
+    let later = rig.admit(&revised,&raw2,&witness2,"later",600,AvailabilityTime::at(at(40)),
+        Some(original.extracted.fact().id().clone()));
+    rig.fixture.set_time(900);
+    let frozen = visible(rig.read(&original,&later.anchor,900,FilingReadMode::Operational,latest(300),None).unwrap()).unwrap();
+    assert_eq!(frozen.fact().id(),original.extracted.fact().id());
+    assert_eq!(visible(rig.read(&revised,&later.anchor,900,FilingReadMode::Operational,latest(600),None).unwrap())
+        .unwrap().fact().id(),revised.extracted.fact().id());
+    rig = rig.reopen();
+    assert_eq!(frozen,visible(rig.read(&original,&later.anchor,900,FilingReadMode::Operational,latest(300),None).unwrap()).unwrap());
+    let path = rig.node.cas().root_path(raw2.raw.cas_root);
+    fs::rename(&path,path.with_extension("withheld")).unwrap();
+    // The newer whole anchor does not permit reading a later source at a
+    // deliberately earlier policy time, even when declared delivery predates it.
+    assert_eq!(frozen,visible(rig.read(&original,&later.anchor,900,FilingReadMode::Operational,latest(300),None).unwrap()).unwrap());
+    assert!(rig.read(&revised,&later.anchor,900,FilingReadMode::Operational,latest(600),None).is_err());
+}
+
+fn material_write<'a>(filing:&'a Filing, source:&RetainedFilingSource, witness:&RetainedFilingSource, key:&'a str) -> FilingWrite<'a> {
+    FilingWrite { key,extraction:&filing.extracted,filing_act:&filing.act,source:source.clone(),
+        evidence:FilingAvailabilityEvidence { witness:witness.clone(),available_to_decider:AvailabilityTime::at(at(30)),
+            public_at:Some(SupportedTime::at(at(filing.published))) },replaces:None }
+}
+
+#[test]
+fn unknown_response_material_is_bound_persisted_and_rechecked_after_restart() {
+    let original = filing("10",FilingVintage::OriginallyFiled,-20,"v1",None);
+    let mut rig = Rig::new(&[&original]); let (raw,witness) = rig.input(&original,0);
+    let raw_only = rig.raw_handoff(&raw); let witness_only = rig.raw_handoff(&witness);
+    let write = material_write(&original,&raw,&witness,"material");
+    rig.fixture.set_time(100); rig.clock.seconds.store(100,Ordering::SeqCst);
+    let before = cas_files(rig.node.cas().root_dir());
+    assert!(matches!(rig.node.admit_captured_filing(&rig.credential,501,&rig.scope,&write,
+        FilingMaterial { source:&raw_only,witness:&witness_only },&registry(),&rig.fixture.context()),Err(FilingStoreError::Capture(_))));
+    assert_eq!(rig.node.ledger().head(ContextId::CellFil).seq,0);
+    assert_eq!(cas_files(rig.node.cas().root_dir()),before);
+
+    let [source,proof] = rig.material_handoffs([&raw,&witness],20,21);
+    let policy_cut = source.evidence().material_policy_cut().unwrap();
+    assert_eq!(policy_cut,proof.evidence().material_policy_cut().unwrap());
+    rig.fixture.set_time(100);
+    let first = visible(rig.node.admit_captured_filing(&rig.credential,501,&rig.scope,&write,
+        FilingMaterial { source:&source,witness:&proof },&registry(),&rig.fixture.context()).unwrap());
+    let batch = rig.node.ledger().batches_for(ContextId::CellFil).last().unwrap();
+    assert!(batch.deltas.iter().any(|delta| delta.refs.contains(&policy_cut)));
+    let delta = batch.deltas.iter().find(|delta| delta.kind == "filing.admitted").unwrap();
+    let event = fpline_envelope::json::parse(&delta.payload).unwrap();
+    assert_eq!(event.get("schema").and_then(fpline_envelope::JsonValue::as_str),Some("fpline.admitted-filing/2"));
+    assert!(event.get("material").is_some());
+    assert!(matches!(rig.read(&original,&first.anchor,99,FilingReadMode::Operational,latest(99),None).unwrap(),Projected::NotFound));
+    let selected = visible(rig.read(&original,&first.anchor,100,FilingReadMode::Operational,latest(100),None).unwrap()).unwrap();
+    assert_eq!(selected.fact().raw_token(),"10");
+    rig = rig.reopen(); rig.clock.fail.store(true,Ordering::SeqCst);
+    let replay = visible(rig.node.admit_captured_filing(&rig.credential,501,&rig.scope,&write,
+        FilingMaterial { source:&source,witness:&proof },&registry(),&rig.fixture.context()).unwrap());
+    assert!(replay.already_prepared); assert_eq!(replay.receipt,first.receipt);
+    assert_eq!(selected,visible(rig.read(&original,&first.anchor,100,FilingReadMode::Operational,latest(100),None).unwrap()).unwrap());
+    let policy_root = rig.node.ledger().batches_for(ContextId::CellSrc).iter().find(|b| b.seq == policy_cut.seq).unwrap()
+        .deltas.iter().find(|d| d.kind == "harvest.store.event").unwrap().cas_root.unwrap();
+    let path = rig.node.cas().root_path(policy_root); fs::rename(&path,path.with_extension("withheld")).unwrap();
+    assert!(rig.read(&original,&first.anchor,100,FilingReadMode::Operational,latest(100),None).is_err());
+    rig.fixture.current_rights.retain(|grant| grant.source.source.as_bytes() != raw.raw.source_sha256.as_bytes());
+    rig.fixture.refresh_disclosure(3);
+    assert!(matches!(rig.read(&original,&first.anchor,100,FilingReadMode::Operational,latest(100),None).unwrap(),Projected::NotFound));
+}
+
+#[test]
+fn material_handoffs_cannot_replace_legacy_keys_or_other_source_receipts() {
+    let original = filing("10",FilingVintage::OriginallyFiled,-20,"v1",None);
+    let mut rig = Rig::new(&[&original]); let (raw,witness) = rig.input(&original,0);
+    let legacy = rig.admit(&original,&raw,&witness,"legacy",100,AvailabilityTime::at(at(30)),None);
+    let original_payload = rig.node.ledger().batches_for(ContextId::CellFil).last().unwrap().deltas.clone();
+    let [source,proof] = rig.material_handoffs([&raw,&witness],120,121);
+    rig.fixture.set_time(130); rig.clock.fail.store(true,Ordering::SeqCst);
+    let write = material_write(&original,&raw,&witness,"legacy");
+    assert!(matches!(rig.node.admit_captured_filing(&rig.credential,501,&rig.scope,&write,
+        FilingMaterial { source:&source,witness:&proof },&registry(),&rig.fixture.context()),Err(FilingStoreError::Conflict(_))));
+    assert!(matches!(rig.node.admit_captured_filing(&rig.credential,501,&rig.scope,&write,
+        FilingMaterial { source:&proof,witness:&source },&registry(),&rig.fixture.context()),Err(FilingStoreError::Invalid(_))));
+    let replay = visible(rig.node.admit_extracted_filing(&rig.credential,501,&rig.scope,&write,&registry(),&rig.fixture.context()).unwrap());
+    assert_eq!(replay.receipt,legacy.receipt); assert!(replay.already_prepared);
+    assert_eq!(rig.node.ledger().batches_for(ContextId::CellFil).last().unwrap().deltas,original_payload);
+    assert_eq!(rig.node.ledger().head(ContextId::CellFil).seq,1);
+}
+
+#[test]
+fn fresh_filing_rechecks_permissions_at_its_clock_before_any_cas_write() {
+    let original = filing("10",FilingVintage::OriginallyFiled,-20,"v1",None);
+    let mut rig = Rig::new(&[&original]); let (raw,witness) = rig.input(&original,0);
+    let [source,proof] = rig.material_handoffs([&raw,&witness],20,21);
+    rig.fixture.set_time(100); rig.clock.seconds.store(99,Ordering::SeqCst);
+    let write = material_write(&original,&raw,&witness,"clock");
+    let before = cas_files(rig.node.cas().root_dir());
+    assert!(matches!(rig.node.admit_captured_filing(&rig.credential,501,&rig.scope,&write,
+        FilingMaterial { source:&source,witness:&proof },&registry(),&rig.fixture.context()),Err(FilingStoreError::Invalid(_))));
+    for grant in &mut rig.fixture.current_rights { grant.validity = TimeInterval::new(at(-86_400),at(150)).unwrap(); }
+    rig.fixture.refresh_disclosure(3); rig.clock.seconds.store(200,Ordering::SeqCst);
+    assert!(matches!(rig.node.admit_captured_filing(&rig.credential,501,&rig.scope,&write,
+        FilingMaterial { source:&source,witness:&proof },&registry(),&rig.fixture.context()).unwrap(),Projected::NotFound));
+    assert_eq!(rig.node.ledger().head(ContextId::CellFil).seq,0);
+    assert_eq!(cas_files(rig.node.cas().root_dir()),before);
 }
 
 fn cas_files(path:&Path) -> Vec<PathBuf> {

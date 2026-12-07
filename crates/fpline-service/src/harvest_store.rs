@@ -11,6 +11,10 @@ mod codec;
 mod feed;
 pub use feed::{CaptureCut, CapturedSourceEvidence, DocumentWork, DocumentWorkState};
 pub(crate) use feed::{material_binding_bytes, material_binding_reference, verify_capture_evidence, verify_material_binding};
+#[path = "harvest_input.rs"]
+mod input;
+pub(crate) use input::{RetainedSourceInput, VerifiedSourceInput, retain_source_input,
+    guard_source_inputs, project_source_inputs, encode_source_input, decode_source_input, source_input_checked_at};
 
 use std::{collections::BTreeMap, fmt, io::Read};
 use fpline_claim::{
@@ -781,12 +785,39 @@ fn verify_raw(cas: &CasStore, raw: &RawRecord) -> Result<Vec<u8>, CaptureError> 
     Ok(bytes)
 }
 
+/// Verify structural raw identity without allocating a complete response body.
+/// Payload-owning read_raw keeps its existing API; durable consumers only need
+/// exact metadata and digest validation here.
+fn verify_raw_identity(cas: &CasStore, raw: &RawRecord) -> Result<(), CaptureError> {
+    let mut reader = cas.open_verified(raw.handle.cas_root)?;
+    if reader.manifest().total_bytes != raw.metadata.size
+        || reader.manifest().raw_sha256 != *raw.handle.source_sha256.as_bytes()
+        || raw.metadata.source_sha256 != raw.handle.source_sha256
+        || raw.metadata.request_id != raw.handle.request_id {
+        return Err(CaptureError::Integrity("committed raw metadata differs from its verified CAS identity"));
+    }
+    let mut digest = fpline_core::hash::Hasher::new();
+    let mut buffer = [0_u8; 32 * 1024];
+    loop {
+        let count = reader.read(&mut buffer)
+            .map_err(|_| CaptureError::Integrity("committed raw bytes cannot be read"))?;
+        if count == 0 { break; }
+        digest.update(&buffer[..count]);
+    }
+    if digest.finalize() != raw.handle.content_digest {
+        return Err(CaptureError::Integrity("committed raw bytes differ from their complete content digest"));
+    }
+    Ok(())
+}
+
 /// Structural evidence for another authority owner. This is deliberately
 /// crate-private: the caller must join these retained restrictions into its
 /// records and apply current disclosure policy before revealing diagnostics or
 /// bytes. It establishes neither a new acquisition grant nor publication time.
 pub(crate) struct VerifiedCapturedSource {
     pub world: WorldId,
+    pub source_key: String,
+    pub metadata: RawMetadata,
     pub label: Label,
     pub rights: RightsManifest,
     /// Exact retained authority dependencies, including the original dispatch.
@@ -803,6 +834,20 @@ pub(crate) struct VerifiedCapturedSource {
 pub(crate) fn project_captured_sources(
     ledger: &LedgerStore, cas: &CasStore, inputs: &[(&RawHandle, ContextRef)], context: &ViewContext<'_>,
 ) -> Result<Projected<Vec<VerifiedCapturedSource>>, CaptureError> {
+    if !matches!(guard_captured_sources(ledger, inputs, context)?, Projected::Visible(())) {
+        return Ok(Projected::NotFound);
+    }
+    inputs.iter().map(|(handle, reference)| verify_captured_source(ledger, cas, handle, *reference))
+        .collect::<Result<Vec<_>, _>>().map(Projected::Visible)
+}
+
+/// Metadata-only current disclosure preflight for a bounded group. Consumers
+/// with several groups must guard all of them before verifying any CAS object.
+/// This supplies no source identity or integrity assurance by itself: follow it
+/// with the ordinary verified projection before using a retained input.
+pub(crate) fn guard_captured_sources(
+    ledger: &LedgerStore, inputs: &[(&RawHandle, ContextRef)], context: &ViewContext<'_>,
+) -> Result<Projected<()>, CaptureError> {
     if inputs.is_empty() || inputs.len() > 16 { return Ok(Projected::NotFound); }
     let mut admissions = Vec::new();
     for (handle, reference) in inputs {
@@ -835,8 +880,7 @@ pub(crate) fn project_captured_sources(
             return Ok(Projected::NotFound);
         }
     }
-    inputs.iter().map(|(handle, reference)| verify_captured_source(ledger, cas, handle, *reference))
-        .collect::<Result<Vec<_>, _>>().map(Projected::Visible)
+    Ok(Projected::Visible(()))
 }
 
 pub(crate) fn verify_captured_source(
@@ -893,12 +937,12 @@ pub(crate) fn verify_captured_source(
         || dispatch.admission.endpoint != raw.metadata.endpoint || representation.binding != dispatch.validator_scope
         || !raw.admission.label.contains_all(&dispatch.admission.label)
     { return Err(CaptureError::Integrity("source capture differs from its committed reservation")); }
-    verify_raw(cas, raw)?;
+    verify_raw_identity(cas, raw)?;
     let mut refs = vec![dispatched, committed];
     refs.sort();
     refs.dedup();
-    Ok(VerifiedCapturedSource { world: event.world,
-        label: raw.admission.label.clone(), rights: raw.admission.rights.clone(), refs })
+    Ok(VerifiedCapturedSource { world: event.world, source_key: raw.admission.source.clone(),
+        metadata: raw.metadata.clone(), label: raw.admission.label.clone(), rights: raw.admission.rights.clone(), refs })
 }
 
 fn retained_capture_event(ledger: &LedgerStore, cas: &CasStore, reference: ContextRef) -> Result<Event, CaptureError> {

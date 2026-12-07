@@ -19,6 +19,15 @@ impl ServiceNode {
         scope: &FilingDecisionScope, write: &FilingWrite<'_>,
         registry: &Registry, context: &ViewContext<'_>,
     ) -> Result<Projected<FilingCommit>, FilingStoreError> {
+        self.admit_filing_with_material(credential, peer_uid, scope, write, None, registry, context)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn admit_filing_with_material(
+        &mut self, credential: &SessionCredential, peer_uid: u32,
+        scope: &FilingDecisionScope, write: &FilingWrite<'_>, material: Option<FilingMaterial<'_>>,
+        registry: &Registry, context: &ViewContext<'_>,
+    ) -> Result<Projected<FilingCommit>, FilingStoreError> {
         let session = self.sessions.authenticate(credential, peer_uid, "fplined")?.clone();
         self.sessions.require_role(&session, ServiceRoleCap::FilingWrite)?;
         self.sessions.require_role(&session, ServiceRoleCap::Harvester)?;
@@ -29,7 +38,11 @@ impl ServiceNode {
         if self.ledger.is_degraded(ContextId::CellFil).is_some() {
             return Err(FilingStoreError::Integrity("filing authority writer is degraded"));
         }
-        let Projected::Visible(prepared) = prepare(&self.ledger, &self.cas, scope, write, registry, context)?
+        // Authentication and owner scoping precede even the handoff encoding.
+        let retained = material.map(|input| -> Result<_, FilingStoreError> {
+            Ok([retain_source_input(input.source)?, retain_source_input(input.witness)?])
+        }).transpose()?;
+        let Projected::Visible(prepared) = prepare(&self.ledger, &self.cas, scope, write, registry, context, retained)?
             else { return Ok(Projected::NotFound); };
         let (receipt, already_prepared) = match prepared {
             Prepared::Replay(receipt) => (receipt, true),
@@ -37,6 +50,15 @@ impl ServiceNode {
                 // Auth, current rights, source integrity and same-key replay all
                 // precede this observation. A replay needs no working new clock.
                 let time = self.observe_record_time().map_err(FilingStoreError::Clock)?;
+                if time.observed_at() < context.viewer.at() {
+                    return Err(FilingStoreError::Invalid("filing record clock precedes its current permission check"));
+                }
+                let viewer = fpline_claim::ViewerContext::from_resolved(context.viewer.world().clone(),
+                    context.viewer.recipient().clone(), context.viewer.purpose().clone(), time.observed_at());
+                let current = ViewContext { viewer: &viewer, ..*context };
+                if !permitted(&event, &current)? || !permitted_archives(&event, &fact, &act, &current)? {
+                    return Ok(Projected::NotFound);
+                }
                 let producer = self.ledger.writer_owner(ContextId::CellFil)
                     .unwrap_or("fplined-CELL-FIL").to_owned();
                 (commit(&mut self.ledger, &mut self.cas, event, fact, act, expected_head,
@@ -72,6 +94,17 @@ impl ServiceNode {
             batch::PreparedBatch::Replay(recorded) => (recorded, true),
             batch::PreparedBatch::Fresh { manifest, rows, expected_head } => {
                 let time = self.observe_record_time().map_err(FilingStoreError::Clock)?;
+                if time.observed_at() < context.viewer.at() {
+                    return Err(FilingStoreError::Invalid("filing record clock precedes its current permission check"));
+                }
+                let viewer = fpline_claim::ViewerContext::from_resolved(session.world.clone(),
+                    context.viewer.recipient().clone(), context.viewer.purpose().clone(), time.observed_at());
+                let current = ViewContext { viewer: &viewer, ..*context };
+                for (event, fact, act) in &rows {
+                    if !permitted(event, &current)? || !permitted_archives(event, fact, act, &current)? {
+                        return Ok(Projected::NotFound);
+                    }
+                }
                 let producer = self.ledger.writer_owner(ContextId::CellFil)
                     .unwrap_or("fplined-CELL-FIL").to_owned();
                 (batch::commit_batch(&mut self.ledger, &mut self.cas, manifest, rows,
@@ -101,7 +134,14 @@ impl ServiceNode {
         self.filing_owner_context(session, scope, context)?;
         let anchor = self.anchor_at(&read.anchor).ok_or(FilingStoreError::Invalid("typed filing anchor is unavailable or retired"))?;
         let cap = anchor.contexts.get(&ContextId::CellFil).map_or(0, |head| head.seq);
-        let operational_at = (read.mode == FilingReadMode::Operational).then_some(read.decided_at);
+        // LatestAsKnownAt can freeze knowledge before the enclosing query cut.
+        // Retained record and causal clocks must honor that earlier boundary as
+        // well as the source's declared delivery time checked by FilingHistory.
+        let effective_at = match &read.policy {
+            Some(FilingVintagePolicy::LatestAsKnownAt(at)) => read.decided_at.min(*at),
+            _ => read.decided_at,
+        };
+        let operational_at = (read.mode == FilingReadMode::Operational).then_some(effective_at);
         let Projected::Visible(state) = recover(&self.ledger, &self.cas, scope, registry, context, cap, Some(anchor), operational_at)?
             else { return Ok(Projected::NotFound); };
         let cut = QueryCut::new(RuntimeId::parse(&read.anchor).map_err(|_| FilingStoreError::Invalid("invalid retained filing anchor identity"))?, cap, read.decided_at)?;
@@ -125,10 +165,23 @@ impl ServiceNode {
     }
 
     fn reconcile_admitted_filing(&mut self, receipt: &FilingAdmissionReceipt) -> Result<String, FilingStoreError> {
-        verify_reference(&self.ledger, receipt.committed)?;
+        self.reconcile_cell_fil_commit(receipt.committed, receipt.record_time)
+            .map_err(FilingStoreError::Publication)
+    }
+
+    /// Reconcile one already durable CELL-FIL admission through the shared
+    /// projection and whole-anchor publisher. Source-specific owners retain
+    /// their own admission schemas; this method never supplies source clocks.
+    pub(crate) fn reconcile_cell_fil_commit(
+        &mut self, committed: ContextRef, record_time: TimeEvidence,
+    ) -> Result<String, String> {
+        verify_reference(&self.ledger, committed).map_err(|e| e.to_string())?;
+        if committed.context != ContextId::CellFil {
+            return Err("reconciliation requires a CELL-FIL admission".into());
+        }
         let head = self.ledger.head(ContextId::CellFil);
         self.supervisor.record_verified_commit(ContextId::CellFil.as_str(), head.seq)
-            .map_err(|e| FilingStoreError::Publication(e.to_string()))?;
+            .map_err(|e| e.to_string())?;
         // An already published receipt keeps the ordinary idempotent read path
         // free of clock and durable writes, including after a process restart.
         let published = self.latest_anchor_id.as_deref().and_then(|id| self.anchor_at(id))
@@ -144,16 +197,16 @@ impl ServiceNode {
         if self.projection.is_rebuilding() {
             let batches = self.ledger.batches_for(ContextId::CellFil).iter()
                 .map(|batch| self.project_filing_batch(batch)).collect::<Result<Vec<_>,_>>()
-                .map_err(|e| FilingStoreError::Publication(e.to_string()))?;
+                .map_err(|e| e.to_string())?;
             let staged = ProjectionCut::from_heads(self.latest_anchor_id.clone().unwrap_or_else(|| "anc_genesis".into()),
                 BTreeMap::from([(ContextId::CellFil.as_str().into(),head.seq)]));
-            self.projection.rebuild_from_log(&batches,staged).map_err(|e| FilingStoreError::Publication(e.to_string()))?;
+            self.projection.rebuild_from_log(&batches,staged).map_err(|e| e.to_string())?;
         } else {
             for batch in self.ledger.batches_for(ContextId::CellFil).iter().filter(|b| b.seq > hwm) {
-                let projected = self.project_filing_batch(batch).map_err(|e| FilingStoreError::Publication(e.to_string()))?;
+                let projected = self.project_filing_batch(batch).map_err(|e| e.to_string())?;
                 if let Err(e) = self.projection.apply_batch(&projected) {
                     self.projection.begin_rebuild("typed filing committed; projection reconciliation required");
-                    return Err(FilingStoreError::Publication(e.to_string()));
+                    return Err(e.to_string());
                 }
             }
         }
@@ -161,10 +214,10 @@ impl ServiceNode {
         // source/other-context writes. This is record evidence, never publication.
         let time = self.ledger.all_heads().keys().filter_map(|context|
             self.ledger.batches_for(*context).last().map(|batch| batch.record_time))
-            .max_by_key(|time| time.observed_at()).unwrap_or(receipt.record_time);
-        let id = self.publish_current_anchor_with_evidence(time).map_err(FilingStoreError::Publication)?;
+            .max_by_key(|time| time.observed_at()).unwrap_or(record_time);
+        let id = self.publish_current_anchor_with_evidence(time)?;
         let cut = ProjectionCut::from_heads(id.clone(), self.projection.high_water_marks());
-        self.projection.seal_cut(cut).map_err(|e| FilingStoreError::Publication(e.to_string()))?;
+        self.projection.seal_cut(cut).map_err(|e| e.to_string())?;
         self.supervisor.set_projection_ready(head.seq);
         Ok(id)
     }
