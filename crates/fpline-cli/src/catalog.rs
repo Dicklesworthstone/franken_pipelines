@@ -110,6 +110,13 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     };
 
     add_daemon(
+        "doctor.run",
+        "doctor_run",
+        "Run live daemon diagnostics across all 10 ledger contexts, CAS, projection digest, authz role catalog, and stack lock.",
+        vec![],
+        None,
+    );
+    add_daemon(
         "filing.get",
         "filing_get",
         "Look up a filing fact by fact_id at a pinned anchor cut or CELL-FIL vintage.",

@@ -4,6 +4,19 @@ schema_version = 1
 epoch = 1
 
 [[verbs]]
+id = "doctor.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:doctor.run:input:1"
+output_schema = "urn:fpline:doctor.run:output:1"
+refusals = [305, 306, 542]
+idempotency = "none"
+examples = [{ description = "Run daemon health, ledger, authz catalog, and stack-lock diagnostics", argv = ["fpline", "doctor", "run"] }, { description = "Run daemon diagnostics explicitly requesting NDJSON envelope output", argv = ["fpline", "doctor", "run", "--json"] }]
+mcp_cluster = "stack"
+tui_view = "doctor"
+
+[[verbs]]
 id = "stack.show"
 class = "read"
 effect = "none"

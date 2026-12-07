@@ -212,6 +212,7 @@ fn invoke(
 
 fn canonical_verb_id_for_meta(prefix: &[&str]) -> String {
     match prefix {
+        ["doctor"] => "doctor.run".to_owned(),
         ["explain"] => "world.explain".to_owned(),
         ["orient", "show"] => "world.show".to_owned(),
         ["tariff", "ceiling"] => "tariff.ceiling.run".to_owned(),

@@ -149,6 +149,7 @@ fn gate_verbs_01_all_installed_verbs_schema_help_docs_and_refusals_coherent() {
 
         // Canonical registries/verbs.toml cross-check (known explicit M0 companion mappings).
         let canonical_cli = match id {
+            "doctor.run" => "fpline doctor".to_owned(),
             "world.explain" => "fpline explain".to_owned(),
             "ratebase.screen.register" => "fpline ratebase screen run".to_owned(),
             "obligation.register" => "fpline obligation list".to_owned(),

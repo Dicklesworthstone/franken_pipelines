@@ -40,7 +40,7 @@ pub struct DaemonOutcome {
 /// a daemon verb (so offline discovery / `stack show` / usage handling runs unchanged).
 pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
     let (verb, rest): (&'static str, &[&str]) = match words {
-        ["doctor", rest @ ..] => ("doctor.run", rest),
+        ["doctor", "run", rest @ ..] | ["doctor", rest @ ..] => ("doctor.run", rest),
         ["log", "show", rest @ ..] => ("log.show", rest),
         ["log", "verify", rest @ ..] => ("log.verify", rest),
         ["anchor", "show", rest @ ..] => ("anchor.show", rest),
@@ -107,7 +107,8 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         .ok()
         .and_then(|s| s.parse::<u32>().ok());
     let mut peer_uid_explicit = env_peer_uid.is_some();
-    let mut peer_uid: u32 = env_peer_uid.unwrap_or(0);
+    let mut peer_uid: u32 = env_peer_uid
+        .unwrap_or_else(|| fpline_runtime::current_euid().unwrap_or(0));
     let mut public_snapshot_path = std::env::var("FPLINE_PUBLIC_SNAPSHOT").ok();
     let mut credential_file = std::env::var("FPLINE_CREDENTIAL_FILE").ok();
 

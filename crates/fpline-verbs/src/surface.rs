@@ -27,7 +27,7 @@ const NOUNS: &[&str] = &[
     "wall", "effect", "auth", "claim", "legal", "filing", "forecast", "calibration", "monitor",
     "case", "refclass", "sufficiency", "anchor", "obligation", "replay", "repair", "stack",
     "sim", "cert", "lane", "units", "time", "gym", "ratebase", "gate", "oracle", "reg",
-    "log", "packet", "company", "question", "org", "memo", "watch", "open", "workflow",
+    "log", "packet", "company", "question", "org", "memo", "watch", "open", "workflow", "doctor",
 ];
 const SHARED: &[&str] = &["key", "workflow_ref", "supersede", "review_answers"];
 const RESERVED_RECORDS: &[&str] = &[
