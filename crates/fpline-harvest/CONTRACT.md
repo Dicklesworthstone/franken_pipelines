@@ -325,7 +325,7 @@ source-lineage rights, text-field permissions, revocation and hidden diagnostics
 All authority/rights/vintage fixtures are synthetic; the actual-byte excerpts
 are explicitly incomplete and do not supply historical public evidence.
 
-BD-058 remains open: Keystone oil, CER apportionment, EIA weekly/bulk manifests,
+BD-058 remains open: Keystone oil, CER apportionment, EIA source-history admission,
 whole-source quarterly capture/archive and governed requester integration,
 publication-proof admission, independent complete-data oracles, source review
 and GATE-02 receipts remain with their owning work. This increment neither
@@ -612,3 +612,15 @@ This read describes evidence changes; it does not admit an amendment, declare
 freshness, establish complete decision coverage, reconstruct historical public
 availability from later retrieval, or publish a durable receipt. The library
 operation is available to consumers; service-backed CLI routing remains open.
+
+## EIA weekly storage and bulk manifest readers (partial BD-058)
+
+`eia::WngsrReport::parse` consumes SHA-256-pinned caller-owned bytes in the published WNGSR report layout: release metadata, three header records and eight regional rows. It preserves current and previous week working-gas stocks, reported net change, implied flow, historical comparison stocks and percentages as distinct typed exact values. Grouped decimal lexemes, printed scale, missing markers, companion annotations, full records and original byte locations remain available. Salt and nonsalt stay components of South Central; the Lower 48 total remains a separate reported aggregate. A diagnostic printed-stock difference never replaces the published net change or implied flow.
+
+The parser requires the complete unique region roster and matching column meanings. Schema changes, shifted columns, unsupported dates or numbers, duplicate regions and truncated or malformed input refuse atomically. BOM, LF/CRLF and quoted multiline fields are supported. The displayed release clock stays a civil timestamp labelled `eastern time`; no ambient timezone, fixed UTC offset, Thursday assumption, retrieval timestamp or current wall clock supplies publication evidence. Two-digit report dates resolve against the explicitly printed reporting year, including century boundaries. The five-year comparison window is retained as declared by the publisher.
+
+`eia::BulkManifest::parse` reads the actual JSON `dataset` object through the existing bounded duplicate-rejecting source JSON decoder. It retains every supplied dataset's metadata and source locator, validates identifiers against their keys, and checks archive URLs against the HTTPS EIA bulk endpoint profile. NG, PET, STEO and EBA additionally require their exact archive filenames. Both source update clocks retain their original text and checked explicit offset. Unknown-offset `-00:00`, malformed timestamps and out-of-domain civil conversions refuse. `m0_archives` requires all four planned datasets; a partial catalogue cannot silently become a complete archive plan. Descriptor comparison does not prove unchanged ZIP bytes or grant dispatch permission.
+
+These are pure source readers with no network, filesystem or authority effects. Bounds are 1 MiB per document, 64 CSV records, 32 columns, 16 KiB per CSV field and 512 manifest datasets. Source SHA-256 and parser identity participate in deterministic fingerprints. Parser getters inspect caller-owned bytes; source rights, first disclosure, as-of history and decision admission remain the owning paths' responsibilities.
+
+The two Rust regression suites use explicitly synthetic observations shaped from the public source formats. They cover exact arithmetic, source locators, missing values, annotations, holiday and century boundaries, row permutations, schema mutation, malformed CSV/JSON, duplicate keys, archive substitution and timestamp offsets. No captured official oracle, live acquisition, fuzz qualification, production dispatcher, durable EIA history or gate closure is supplied. Native Rust execution remains pending the genuine authorized build environment.

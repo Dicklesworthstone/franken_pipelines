@@ -11,6 +11,7 @@ mod admission;
 mod catalog;
 pub mod cer;
 pub mod ecollection;
+pub mod eia;
 pub mod governor;
 mod error;
 mod identity;
