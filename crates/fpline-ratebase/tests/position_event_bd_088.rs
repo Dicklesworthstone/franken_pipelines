@@ -257,4 +257,53 @@ fn enforces_inv_trf_04_legal_status_222_and_edit_not_supersede_108() {
             right_id: "rgt_orphan".to_owned()
         }
     );
+
+    // Invalid Gregorian dates rejected (non-leap Feb 29, Apr 31), leap Feb 29 accepted.
+    assert!(CalendarDate::new(2025, 2, 29).is_none());
+    assert!(CalendarDate::new(2025, 2, 31).is_none());
+    assert!(CalendarDate::new(2025, 4, 31).is_none());
+    assert!(CalendarDate::new(2024, 2, 29).is_some());
+    assert!(CalendarDate::new(2100, 2, 29).is_none());
+    assert!(CalendarDate::new(2000, 2, 29).is_some());
+
+    // Changing notice_ref or legal_status MUST change digest and pev_ id!
+    let mut c1 = PositionEventCalendar::new();
+    let mut c2 = PositionEventCalendar::new();
+    let base_ev = PositionEvent {
+        event_id: String::new(),
+        event_key: "SYS-LIQ-2:diff".to_owned(),
+        version: 1,
+        supersedes: None,
+        right_id: "rgt_diff".to_owned(),
+        system_key: "SYS-LIQ-2".to_owned(),
+        kind: PositionEventKind::OilIndexCeilingEffective {
+            index_year_start: d(2025, 7, 1),
+            route: EffectiveDateRoute::OilNotice342_3a { notice_ref: "IS25-634".to_owned() },
+        },
+        event_date: Some(d(2025, 8, 1)),
+        legal_fact_id: "lfc_1".to_owned(),
+        legal_fact_digest: hash(b"1"),
+        legal_status: LegalStatusKind::Effective,
+        available_at_unix_secs: 1_750_000_000,
+        digest: zero_digest(),
+    };
+    let mut alt_ev = base_ev.clone();
+    alt_ev.kind = PositionEventKind::OilIndexCeilingEffective {
+        index_year_start: d(2025, 7, 1),
+        route: EffectiveDateRoute::OilNotice342_3a { notice_ref: "IS25-999".to_owned() },
+    };
+    assert_ne!(c1.append_event(base_ev).unwrap().digest, c2.append_event(alt_ev).unwrap().digest);
+
+    // Overwriting none_found coverage row with different search digest refuses 108; exact repeat is idempotent.
+    let cov = SettlementCoverageRow {
+        system_key: "SYS-GAS-1".to_owned(),
+        outcome: "none_found".to_owned(),
+        search_record_digest: hash(b"search-1"),
+        available_at_unix_secs: 1_750_000_000,
+    };
+    c1.record_none_found_coverage(cov.clone()).expect("first coverage");
+    c1.record_none_found_coverage(cov.clone()).expect("idempotent duplicate");
+    let mut cov_diff = cov;
+    cov_diff.search_record_digest = hash(b"search-2");
+    assert_eq!(c1.record_none_found_coverage(cov_diff).unwrap_err().refusal_code(), 108);
 }

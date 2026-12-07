@@ -397,10 +397,39 @@ fn gate_sys01_m0_coverage_verifies_witness_cut_version_and_discrepancy() {
     );
 
     // Wrong cut_anchor_id -> FPLINE-REF-270.
-    let mut wrong_cut = base_input;
+    let mut wrong_cut = base_input.clone();
     wrong_cut.cut_anchor_id = "anc_other".to_owned();
     assert_eq!(
         evaluate_gate_sys01_m0_coverage(&table, &wrong_cut).unwrap_err().refusal_code(),
         270
     );
+
+    // Mismatched bcv_id, spoofed b7_reference_min_bps, or empty commit -> FPLINE-REF-270.
+    let mut bad_bcv = base_input.clone();
+    bad_bcv.bd059_bcv_id = "bcv_other".to_owned();
+    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &bad_bcv).unwrap_err().refusal_code(), 270);
+    let mut spoof_ref = base_input.clone();
+    spoof_ref.b7_reference_min_bps = 8_762;
+    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &spoof_ref).unwrap_err().refusal_code(), 270);
+    let mut empty_commit = base_input;
+    empty_commit.candidate_commit = "   ".to_owned();
+    assert_eq!(evaluate_gate_sys01_m0_coverage(&table, &empty_commit).unwrap_err().refusal_code(), 270);
+
+    // Mismatched min_quarter_bps vs actual Quarterly window -> 201; changing evidence changes digest!
+    let mut t_a = SysSlotTable::new();
+    let mut t_b = SysSlotTable::new();
+    let rec_a = make_sys_gas_1(1, None, "anc_x");
+    let mut rec_b = make_sys_gas_1(1, None, "anc_x");
+    if let SlotEvidence::GasBoundaryRule1 { ref mut windows, .. } = rec_b.evidence {
+        windows[2].coverage_bps = 8_800;
+    }
+    // Without updating min_quarter_bps, register refuses 201!
+    assert_eq!(t_b.register(rec_b.clone()).unwrap_err().refusal_code(), 201);
+    if let SlotEvidence::GasBoundaryRule1 { ref mut min_quarter_bps, .. } = rec_b.evidence {
+        *min_quarter_bps = 8_800;
+    }
+    let ra = t_a.register(rec_a).expect("ra");
+    let rb = t_b.register(rec_b).expect("rb");
+    assert_ne!(ra.digest, rb.digest, "changing evidence windows must change slot digest");
+    assert_ne!(ra.record_id, rb.record_id);
 }

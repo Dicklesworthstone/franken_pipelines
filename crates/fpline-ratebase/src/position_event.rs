@@ -25,7 +25,17 @@ pub struct CalendarDate {
 
 impl CalendarDate {
     pub const fn new(year: u16, month: u8, day: u8) -> Option<Self> {
-        if year < 1900 || month == 0 || month > 12 || day == 0 || day > 31 {
+        if year < 1900 || month == 0 || month > 12 || day == 0 {
+            return None;
+        }
+        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+        let max_day = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        if day > max_day {
             return None;
         }
         Some(Self { year, month, day })
@@ -134,21 +144,73 @@ impl PositionEventError {
     }
 }
 
+fn hash_len_str(h: &mut Hasher, s: &str) {
+    h.update(&(s.len() as u64).to_le_bytes());
+    h.update(s.as_bytes());
+}
+
+fn legal_status_tag(s: LegalStatusKind) -> u8 {
+    match s {
+        LegalStatusKind::Effective => 1,
+        LegalStatusKind::EffectiveSubjectToRefund => 2,
+        LegalStatusKind::Final => 3,
+        LegalStatusKind::Suspended => 4,
+        LegalStatusKind::Proposed => 5,
+        LegalStatusKind::Draft => 6,
+        LegalStatusKind::Withdrawn => 7,
+        LegalStatusKind::Vacated => 8,
+    }
+}
+
 fn hash_event(ev: &PositionEvent) -> Digest {
     let mut h = Hasher::new();
-    h.update(b"fpline.position_event.v1\0");
-    h.update(ev.event_key.as_bytes());
+    h.update(b"fpline.position_event.v2\0");
+    hash_len_str(&mut h, &ev.event_key);
     h.update(&ev.version.to_le_bytes());
-    h.update(ev.supersedes.as_deref().unwrap_or("").as_bytes());
-    h.update(ev.right_id.as_bytes());
-    h.update(ev.system_key.as_bytes());
-    if let Some(d) = ev.event_date {
-        h.update(d.iso().as_bytes());
-    } else {
-        h.update(b"unknown");
+    hash_len_str(&mut h, ev.supersedes.as_deref().unwrap_or(""));
+    hash_len_str(&mut h, &ev.right_id);
+    hash_len_str(&mut h, &ev.system_key);
+    match &ev.kind {
+        PositionEventKind::OilIndexCeilingEffective { index_year_start, route } => {
+            h.update(&[1]);
+            hash_len_str(&mut h, &index_year_start.iso());
+            match route {
+                EffectiveDateRoute::Order { docket } => {
+                    h.update(&[1]);
+                    hash_len_str(&mut h, docket);
+                }
+                EffectiveDateRoute::OilNotice342_3a { notice_ref } => {
+                    h.update(&[2]);
+                    hash_len_str(&mut h, notice_ref);
+                }
+                EffectiveDateRoute::Withheld { reason } => {
+                    h.update(&[3]);
+                    hash_len_str(&mut h, reason);
+                }
+            }
+        }
+        PositionEventKind::SettlementMoratoriumEnd { elibrary_accession } => {
+            h.update(&[2]);
+            hash_len_str(&mut h, elibrary_accession);
+        }
+        PositionEventKind::SettlementComeback { elibrary_accession } => {
+            h.update(&[3]);
+            hash_len_str(&mut h, elibrary_accession);
+        }
+        PositionEventKind::ContractExpiry { source_selection_rule } => {
+            h.update(&[4]);
+            hash_len_str(&mut h, source_selection_rule);
+        }
     }
-    h.update(ev.legal_fact_id.as_bytes());
+    if let Some(d) = ev.event_date {
+        h.update(&[1]);
+        hash_len_str(&mut h, &d.iso());
+    } else {
+        h.update(&[0]);
+    }
+    hash_len_str(&mut h, &ev.legal_fact_id);
     h.update(ev.legal_fact_digest.as_bytes());
+    h.update(&[legal_status_tag(ev.legal_status)]);
     h.update(&ev.available_at_unix_secs.to_le_bytes());
     h.finalize()
 }
@@ -184,19 +246,48 @@ impl PositionEventCalendar {
                 status: ev.legal_status,
             });
         }
-        if let PositionEventKind::OilIndexCeilingEffective {
-            route: EffectiveDateRoute::Withheld { reason },
-            ..
-        } = &ev.kind
-        {
-            if reason.trim().is_empty() {
-                return Err(PositionEventError::InvalidEvent("withheld route requires explicit reason"));
+        match &ev.kind {
+            PositionEventKind::OilIndexCeilingEffective {
+                route: EffectiveDateRoute::Order { docket },
+                ..
+            } if docket.trim().is_empty() => {
+                return Err(PositionEventError::InvalidEvent("order route requires non-empty docket"));
             }
-            if ev.event_date.is_some() {
+            PositionEventKind::OilIndexCeilingEffective {
+                route: EffectiveDateRoute::OilNotice342_3a { notice_ref },
+                ..
+            } if notice_ref.trim().is_empty() => {
+                return Err(PositionEventError::InvalidEvent("oil notice route requires non-empty notice_ref"));
+            }
+            PositionEventKind::OilIndexCeilingEffective {
+                route: EffectiveDateRoute::Withheld { reason },
+                ..
+            } => {
+                if reason.trim().is_empty() {
+                    return Err(PositionEventError::InvalidEvent("withheld route requires explicit reason"));
+                }
+                if ev.event_date.is_some() {
+                    return Err(PositionEventError::InvalidEvent(
+                        "withheld route must have event_date = None (never impute a date)",
+                    ));
+                }
+            }
+            PositionEventKind::SettlementMoratoriumEnd { elibrary_accession }
+            | PositionEventKind::SettlementComeback { elibrary_accession }
+                if elibrary_accession.trim().is_empty() =>
+            {
                 return Err(PositionEventError::InvalidEvent(
-                    "withheld route must have event_date = None (never impute a date)",
+                    "settlement event requires non-empty eLibrary accession",
                 ));
             }
+            PositionEventKind::ContractExpiry { source_selection_rule }
+                if source_selection_rule.trim().is_empty() =>
+            {
+                return Err(PositionEventError::InvalidEvent(
+                    "contract expiry requires non-empty source_selection_rule",
+                ));
+            }
+            _ => {}
         }
         let chain = self.chains.entry(ev.event_key.clone()).or_default();
         if let Some(prev) = chain.last() {
@@ -231,6 +322,16 @@ impl PositionEventCalendar {
             return Err(PositionEventError::InvalidEvent(
                 "none_found coverage row requires system_key, outcome=\"none_found\", and non-zero search_record_digest",
             ));
+        }
+        if let Some(existing) = self.coverage_rows.get(&row.system_key) {
+            if existing == &row {
+                return Ok(());
+            }
+            return Err(PositionEventError::EditNotSupersede {
+                event_key: format!("coverage:{}", row.system_key),
+                existing_version: 1,
+                attempted_version: 1,
+            });
         }
         self.coverage_rows.insert(row.system_key.clone(), row);
         Ok(())

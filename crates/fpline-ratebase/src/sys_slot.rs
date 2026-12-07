@@ -195,29 +195,76 @@ impl SysSlotError {
     }
 }
 
-fn compute_slot_digest(
-    key: &str,
-    version: u32,
-    supersedes: Option<&str>,
-    state: SlotState,
-    cut_anchor_id: &str,
-    cids: &[String],
-    opens: &[String],
-) -> Digest {
+fn hash_len_str(h: &mut Hasher, s: &str) {
+    h.update(&(s.len() as u64).to_le_bytes());
+    h.update(s.as_bytes());
+}
+
+fn compute_slot_digest(rec: &SysSlotRecord) -> Digest {
     let mut h = Hasher::new();
-    h.update(b"fpline.sys_slot.v1\0");
-    h.update(key.as_bytes());
-    h.update(&version.to_le_bytes());
-    h.update(supersedes.unwrap_or("").as_bytes());
-    h.update(state.as_str().as_bytes());
-    h.update(cut_anchor_id.as_bytes());
-    for c in cids {
-        h.update(b"\x1f");
-        h.update(c.as_bytes());
+    h.update(b"fpline.sys_slot.v2\0");
+    hash_len_str(&mut h, &rec.key);
+    hash_len_str(&mut h, rec.slot.map_or("", SlotCode::as_str));
+    h.update(&rec.version.to_le_bytes());
+    hash_len_str(&mut h, rec.supersedes.as_deref().unwrap_or(""));
+    hash_len_str(&mut h, rec.state.as_str());
+    hash_len_str(&mut h, &rec.internal_name);
+    hash_len_str(&mut h, &rec.decision_class);
+    hash_len_str(&mut h, &rec.cut_anchor_id);
+    hash_len_str(&mut h, &rec.notes);
+    h.update(&(rec.internal_cids.len() as u64).to_le_bytes());
+    for c in &rec.internal_cids {
+        hash_len_str(&mut h, c);
     }
-    for o in opens {
-        h.update(b"\x1e");
-        h.update(o.as_bytes());
+    h.update(&(rec.attached_opens.len() as u64).to_le_bytes());
+    for o in &rec.attached_opens {
+        hash_len_str(&mut h, o);
+    }
+    match &rec.evidence {
+        SlotEvidence::GasBoundaryRule1 {
+            bcv_id,
+            windows,
+            min_quarter_bps,
+            b7_reference_min_bps,
+            fuel_excluded_reason,
+        } => {
+            h.update(&[1]);
+            hash_len_str(&mut h, bcv_id);
+            h.update(&min_quarter_bps.to_le_bytes());
+            h.update(&b7_reference_min_bps.to_le_bytes());
+            hash_len_str(&mut h, fuel_excluded_reason.as_deref().unwrap_or(""));
+            h.update(&(windows.len() as u64).to_le_bytes());
+            for w in windows {
+                hash_len_str(&mut h, &w.label);
+                h.update(&[match w.kind { WindowKind::Annual => 1, WindowKind::Quarterly => 2 }]);
+                h.update(&w.coverage_bps.to_le_bytes());
+                h.update(w.receipt_digest.as_bytes());
+            }
+        }
+        SlotEvidence::ManufacturedHydraulic {
+            benchmark_nodes,
+            scale_fixture_min_nodes,
+            gaslib_excluded,
+            gaslib_open_id,
+            validation_milestone,
+        } => {
+            h.update(&[2]);
+            h.update(&benchmark_nodes.to_le_bytes());
+            h.update(&scale_fixture_min_nodes.to_le_bytes());
+            h.update(&[u8::from(*gaslib_excluded)]);
+            hash_len_str(&mut h, gaslib_open_id);
+            hash_len_str(&mut h, validation_milestone);
+        }
+        SlotEvidence::LiquidsMonthlyRule3 {
+            ka_gate,
+            cadence_rule,
+            evidence_digest,
+        } => {
+            h.update(&[3]);
+            hash_len_str(&mut h, ka_gate);
+            hash_len_str(&mut h, cadence_rule);
+            h.update(evidence_digest.as_bytes());
+        }
     }
     h.finalize()
 }
@@ -237,6 +284,19 @@ impl SysSlotTable {
     pub fn register(&mut self, mut rec: SysSlotRecord) -> Result<SysSlotRecord, SysSlotError> {
         if rec.key.trim().is_empty() || rec.cut_anchor_id.trim().is_empty() || rec.version == 0 {
             return Err(SysSlotError::InvalidRecord("slot key, cut_anchor_id, and positive version required"));
+        }
+        if let SlotEvidence::GasBoundaryRule1 { windows, min_quarter_bps, .. } = &rec.evidence {
+            if let Some(actual_min) = windows
+                .iter()
+                .filter(|w| w.kind == WindowKind::Quarterly)
+                .map(|w| w.coverage_bps)
+                .min()
+                && actual_min != *min_quarter_bps
+            {
+                return Err(SysSlotError::InvalidRecord(
+                    "min_quarter_bps must equal minimum Quarterly window coverage_bps",
+                ));
+            }
         }
         if matches!(rec.state, SlotState::Active | SlotState::Provisional) {
             if let SlotEvidence::GasBoundaryRule1 { windows, .. } = &rec.evidence {
@@ -285,10 +345,7 @@ impl SysSlotTable {
         } else if rec.version != 1 || rec.supersedes.is_some() {
             return Err(SysSlotError::InvalidRecord("initial slot record must have version 1 and no predecessor"));
         }
-        rec.digest = compute_slot_digest(
-            &rec.key, rec.version, rec.supersedes.as_deref(), rec.state,
-            &rec.cut_anchor_id, &rec.internal_cids, &rec.attached_opens,
-        );
+        rec.digest = compute_slot_digest(&rec);
         rec.record_id = format!("sys_{}", &rec.digest.to_hex()[..16]);
         chain.push(rec.clone());
         Ok(rec)
@@ -355,6 +412,33 @@ pub fn evaluate_gate_sys01_m0_coverage(
     };
     if slot.version != input.bound_slot_version || slot.record_id != input.bound_slot_record_id {
         return Err(SysSlotError::IneligibleCoverageWitness("stale slot version or mismatched sys_ record_id"));
+    }
+    if input.candidate_commit.trim().is_empty() {
+        return Err(SysSlotError::IneligibleCoverageWitness("candidate_commit must be non-empty"));
+    }
+    if !matches!(slot.state, SlotState::Active | SlotState::Provisional) {
+        return Err(SysSlotError::IneligibleCoverageWitness(
+            "only active or provisional slots are eligible for GATE-SYS-01/M0/coverage",
+        ));
+    }
+    match &slot.evidence {
+        SlotEvidence::GasBoundaryRule1 { bcv_id, b7_reference_min_bps, .. } => {
+            if bcv_id != &input.bd059_bcv_id {
+                return Err(SysSlotError::IneligibleCoverageWitness(
+                    "bd059_bcv_id disagrees with slot GasBoundaryRule1 bcv_id",
+                ));
+            }
+            if *b7_reference_min_bps != input.b7_reference_min_bps {
+                return Err(SysSlotError::IneligibleCoverageWitness(
+                    "b7_reference_min_bps disagrees with pinned slot evidence reference",
+                ));
+            }
+        }
+        _ => {
+            return Err(SysSlotError::IneligibleCoverageWitness(
+                "GATE-SYS-01/M0/coverage requires GasBoundaryRule1 slot evidence",
+            ));
+        }
     }
     if slot.cut_anchor_id != input.cut_anchor_id {
         return Err(SysSlotError::IneligibleCoverageWitness("coverage witness cut_anchor_id disagrees with slot cut"));
