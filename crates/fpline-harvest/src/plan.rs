@@ -187,6 +187,10 @@ impl HarvestPlan {
     pub fn fingerprint(&self) -> Digest {
         self.fingerprint
     }
+    /// The exact admitted client identity, available before a budget is spent.
+    pub fn client(&self) -> &str {
+        &self.spec.client
+    }
     pub fn idempotency_key(&self) -> &str {
         &self.idempotency_key
     }

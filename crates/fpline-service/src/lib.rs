@@ -21,6 +21,8 @@ mod filing_wire;
 #[cfg(feature = "m0")]
 pub mod harvest_store;
 #[cfg(feature = "m0")]
+pub mod harvest_transport;
+#[cfg(feature = "m0")]
 pub mod wngsr_store;
 pub mod idempotency;
 pub mod session;

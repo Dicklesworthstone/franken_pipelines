@@ -319,6 +319,12 @@ pub struct GovernedCaptureStore<'a> {
 }
 
 impl<'a> GovernedCaptureStore<'a> {
+    /// Internal transport preflight only; disclosure and same-key semantics
+    /// remain in `prepare`. Existing reservations never launch another client.
+    pub(crate) fn has_reserved_request(&self, request_id: Digest) -> bool {
+        self.state.dispatches.contains_key(&request_id)
+    }
+
     /// Scan every harvest record in CELL-SRC. Scope changes refuse; they cannot
     /// reset spent host tokens or abandon another owner's pending requests.
     pub fn recover(
@@ -712,6 +718,87 @@ fn guard_record<T>(admission: &AdmissionRecord, context: &ViewContext<'_>, calcu
     guard(Some(GuardedOutput { world: &admission.world, label: &admission.label, existence: &Existence::ContentOnly,
         digest: admission.fingerprint, rights: &admission.rights }), context, calculate)
 }
+
+/// Current metadata-only preflight for an owner whose recovery must inspect
+/// the complete capture history. One bounded event is decoded at a time; no
+/// source, governor, event or execution CAS object is opened here. A hidden
+/// historical input conservatively hides the whole owner's recovery outcome.
+/// This grants no integrity assurance: ordinary recovery must still follow.
+pub(crate) fn guard_capture_history(
+    ledger: &LedgerStore, world: &WorldId, principal: &ScopeId, context: &ViewContext<'_>,
+) -> Result<Projected<()>, CaptureError> {
+    let empty_rights = RightsManifest::new([])?;
+    let mut dispatches = std::collections::BTreeSet::new();
+    for batch in ledger.batches_for(ContextId::CellSrc) {
+        let mut rows = batch.deltas.iter().filter(|delta| delta.kind == EVENT_KIND);
+        let Some(delta) = rows.next() else {
+            if batch.deltas.iter().any(|delta| delta.kind.starts_with("harvest.store.")) {
+                return Ok(Projected::NotFound);
+            }
+            continue;
+        };
+        if rows.next().is_some() { return Ok(Projected::NotFound); }
+        let Ok(event) = codec::decode(&delta.payload) else { return Ok(Projected::NotFound); };
+        if &event.world != world || &event.principal != principal { return Ok(Projected::NotFound); }
+        // A completion with no raw body carries no admission of its own. It
+        // still needs a previously guarded dispatch before recovery may report
+        // anything about that request. Use the governor's existing attempt cap.
+        match &event.kind {
+            EventKind::Dispatch(record) => {
+                if dispatches.len() >= fpline_harvest::governor::MAX_ATTEMPTS
+                    || !dispatches.insert(record.request_id) {
+                    return Ok(Projected::NotFound);
+                }
+            }
+            EventKind::Complete(record) if !dispatches.contains(&record.request_id) => {
+                return Ok(Projected::NotFound);
+            }
+            EventKind::Reconcile(record) if !dispatches.contains(&record.termination.request_id) => {
+                return Ok(Projected::NotFound);
+            }
+            _ => {},
+        }
+        let admission = match &event.kind {
+            EventKind::Dispatch(record) => Some(&record.admission),
+            EventKind::Complete(_) => None,
+            EventKind::Reconcile(record) => Some(&record.admission),
+            EventKind::Fence => None,
+        };
+        if admission.is_some_and(|admission|
+            !matches!(guard_record(admission, context, || ()), Ok(Projected::Visible(())))) {
+            return Ok(Projected::NotFound);
+        }
+        if let EventKind::Complete(record) = &event.kind {
+            if let Some(raw) = &record.raw {
+                // Owner recovery opens the complete retained body. Metadata
+                // permission alone cannot substitute for its exact byte grant.
+                let mut usage = context.usage.clone();
+                usage.form = DisclosureForm::Artifact;
+                for source in raw.admission.rights.sources() {
+                    usage.sources.entry(*source).or_default().byte_objects.insert(raw.handle.content_digest);
+                }
+                let raw_context = ViewContext { viewer: context.viewer, policy: context.policy, usage: &usage };
+                if !matches!(guard_record(&raw.admission, &raw_context, || ()), Ok(Projected::Visible(()))) {
+                    return Ok(Projected::NotFound);
+                }
+            }
+            // A conditional response can retain a stronger representation
+            // label without creating another raw capture. Earlier raw and
+            // dispatch admissions in this same scan guard its source rights.
+            for label in record.representation.iter().flat_map(|snapshot|
+                [&snapshot.label, &snapshot.raw.label])
+                .chain(record.raw.iter().map(|raw| &raw.metadata.label)) {
+                if !matches!(guard(Some(GuardedOutput { world: &event.world, label,
+                    rights: &empty_rights, existence: &Existence::ContentOnly,
+                    digest: record.input }), context, || ()), Ok(Projected::Visible(()))) {
+                    return Ok(Projected::NotFound);
+                }
+            }
+        }
+    }
+    Ok(Projected::Visible(()))
+}
+
 fn event_deltas(event: &Event, root: Digest, payload: Vec<u8>) -> Vec<DeltaRecord> {
     let subject = event.subject();
     let delta = |kind: &str, root: Digest, payload: Vec<u8>| DeltaRecord { subject: subject.clone(), kind: kind.into(), lane: LANE.into(), cas_root: Some(root), refs: Vec::new(), payload };

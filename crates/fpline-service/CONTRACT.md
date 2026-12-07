@@ -500,3 +500,46 @@ loader or a source qualification. Ten synthetic integration regressions cover
 signed totals, revisions, atomic extraction, missing values, mapping-role and
 column mismatches, old cuts, uncertainty, exact archive grants, restart,
 authentication and revocation. Rust execution is pending the required runner.
+
+## Finite governed HTTPS execution
+
+Under `m0`, `run_harvest_attempt` connects an authenticated Shadow or Live
+harvester service owner to the existing source admissions and durable request
+governor. It accepts only admitted public keyless GET requests within an
+owner-approved HTTPS origin and client profile. A trusted policy resolver holds
+its update lock across the current policy check, durable budget reservation and
+actual dispatch. The service observes and supplies the record clocks.
+
+The Linux transport pins a supported canonical curl executable by SHA-256,
+BLAKE3, exact version and invocation profile. It retains the opened executable
+inode through probing and execution so path replacement cannot substitute a
+different executable. The probe exercises the actual options without a URL and
+occurs before a fresh reservation. Commands clear ambient environment and
+configuration, disable redirects and retries, request identity encoding, and
+use explicit connection, overall, body and header bounds. The owner retains
+every spawned process until its actual exit and bounded pipes are observed;
+timeout alone never proves termination or refunds a spent request.
+
+After a confirmed exit, a bounded `harvest.transport.execution` CELL-SRC record
+binds the reservation, request and profile digests, real process identity and
+termination, record clocks, output counts and hashes, transfer status, and known
+cooldown. It retains no response body or raw headers. Response admission then
+uses the existing capture store, including conditional 304 handling. Current
+policy is resolved again at completion. Revocation still allows the owner to
+account for its real attempt while hiding the resulting receipt and data.
+
+Repeated or restarted attempts never launch another client, including a
+version probe. A retained terminal execution can reconcile a spent pending
+reservation only after a completely parsed response establishes its cooldown.
+Malformed, truncated or overflowing headers leave termination accounting
+conservative and the reservation pending. A clock outage after a known exit
+keeps the same owned result for a later completion attempt. Original capture
+labels and source grants across the complete recovered history are checked
+from bounded ledger metadata before any source, event or execution CAS read.
+
+The regression suite uses real curl subprocesses and bounded local HTTP
+servers in test builds to exercise framing, limits, conditional requests,
+restart, crash recovery, revocation, clocks and process ownership. It is not a
+live-source or TLS qualification, and it has not been run in this environment.
+This owner API supplies no deployment policy loader, automatic scheduler,
+credentialed transport, native dependency attestation or publication evidence.
