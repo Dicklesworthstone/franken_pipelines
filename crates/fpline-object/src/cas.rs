@@ -492,9 +492,7 @@ impl CasStore {
             if let Some(hex) = name.strip_suffix(".root")
                 && let Ok(digest) = Digest::parse_hex(hex)
             {
-                let raw = fs::read(&entry).map_err(|e| CasError::Io {
-                    detail: format!("failed reading root `{}`: {e}", entry.display()),
-                })?;
+                let raw = OsDurableFs::new().read_bytes(&entry)?;
                 let manifest = CasManifest::decode_frame(&raw)?;
                 if manifest.root != digest {
                     return Err(CasError::MerkleRootMismatch {
@@ -516,9 +514,7 @@ impl CasStore {
             if name.starts_with('.') || !name.ends_with(".obseal") {
                 continue;
             }
-            let raw = fs::read(&entry).map_err(|e| CasError::Io {
-                detail: format!("failed reading journal `{}`: {e}", entry.display()),
-            })?;
+            let raw = OsDurableFs::new().read_bytes(&entry)?;
             let rec = ObSealRecord::decode_frame(&raw)?;
             if let Some(num) = rec
                 .obligation_id
@@ -720,6 +716,8 @@ impl CasStore {
             }
         }
 
+        let frame = manifest.encode_frame()?;
+        let frame_digest = hash::hash(&frame);
         let root_name = format!("{}.root", manifest.root.to_hex());
         let root_path = self.roots_dir.join(&root_name);
         let verify_existing_content = |fs: &F| -> Result<(), CasError> {
@@ -739,28 +737,29 @@ impl CasStore {
             }
             Ok(())
         };
-        if fs.exists(&root_path) {
+        if fs.path_present(&root_path) {
             verify_existing_content(fs)?;
-        } else {
-            let frame = manifest.encode_frame()?;
-            let frame_digest = hash::hash(&frame);
-            if let Err(err) = publish_durable_with_fs(
-                fs,
-                &self.roots_dir,
-                &root_name,
-                &frame,
-                IntegrityCheck::Blake3(frame_digest),
-                DurabilityClass::Durable,
-                true,
-            ) {
-                if matches!(err, PersistFault::VerificationFailed { .. })
-                    && fs.exists(&root_path)
-                    && verify_existing_content(fs).is_ok()
-                {
-                    // Concurrent writer published the identical content manifest first; preserve it.
-                } else {
-                    return Err(err.into());
-                }
+            fs.flush_dir(&self.roots_dir, fs.flush_mode())?;
+        } else if let Err(err) = publish_durable_with_fs(
+            fs,
+            &self.roots_dir,
+            &root_name,
+            &frame,
+            IntegrityCheck::Blake3(frame_digest),
+            DurabilityClass::Durable,
+            true,
+        ) {
+            let is_existing_digest_mismatch = matches!(
+                &err,
+                PersistFault::VerificationFailed { detail }
+                    if detail.starts_with("existing durable file ")
+                        || detail.starts_with("BLAKE3 mismatch:")
+            );
+            if is_existing_digest_mismatch && fs.path_present(&root_path) {
+                verify_existing_content(fs)?;
+                fs.flush_dir(&self.roots_dir, fs.flush_mode())?;
+            } else {
+                return Err(err.into());
             }
         }
         self.published_roots.insert(manifest.root);
@@ -830,7 +829,7 @@ impl CasStore {
         root: Digest,
     ) -> Result<(CasManifest, Vec<u8>), CasError> {
         let root_path = self.root_path(root);
-        if !fs.exists(&root_path) {
+        if !fs.path_present(&root_path) {
             return Err(CasError::MissingRoot { root });
         }
         let raw_manifest = fs.read_bytes(&root_path)?;
@@ -848,7 +847,7 @@ impl CasStore {
         let mut payload = Vec::with_capacity(cap);
         for chunk in &manifest.chunks {
             let chunk_path = self.chunk_path(chunk.digest);
-            if !fs.exists(&chunk_path) {
+            if !fs.path_present(&chunk_path) {
                 return Err(CasError::MissingChunk {
                     root,
                     chunk: chunk.digest,

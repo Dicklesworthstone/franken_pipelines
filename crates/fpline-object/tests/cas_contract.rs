@@ -123,6 +123,43 @@ fn raw_object_round_trip_dual_digests_and_same_digest_preserved() {
     }
     fs::write(&root_path, &corrupted).expect("corrupt root");
     assert!(store.put_bytes(&payload).is_err(), "corrupt existing .root must fail closed");
+
+    // Wave-6 B-#6a: put_bytes followed by put_raw_object deduplicates while preserving first-seen `.root` (provenance=None).
+    let dir2 = temp_cas_dir("raw-after-bytes");
+    let mut s2 = CasStore::open_with_chunk_size(&dir2, 128).expect("open s2");
+    let b_payload = b"shared-bytes-then-raw-intake";
+    let (m_first, _) = s2.put_bytes(b_payload).expect("put_bytes");
+    let r_prov = RawProvenance {
+        source_key: "cer.throughput".into(),
+        parser_id: "raw".into(),
+        parser_version: "1".into(),
+        locator: "https://example.invalid/a".into(),
+        retrieved_at_utc: "2026-12-07T00:00:00Z".into(),
+    };
+    let r_after = s2.put_raw_object(b_payload, r_prov).expect("put_raw_object after put_bytes");
+    assert_eq!(r_after.root, m_first.root);
+    let (m_loaded, bytes_loaded) = s2.get_verified(m_first.root).expect("get_verified");
+    assert_eq!(bytes_loaded, b_payload);
+    assert_eq!(m_loaded.provenance, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn planted_symlink_at_root_path_fails_closed_without_overwrite() {
+    use std::os::unix::fs::symlink;
+    let dir = temp_cas_dir("symlink-root");
+    let mut store = CasStore::open_with_chunk_size(&dir, 64).expect("open");
+    let payload = b"cannot-clobber-planted-symlink";
+    let layout = build_merkle_layout_with_chunk_size(payload, 64);
+    let target = dir.join("decoy.txt");
+    fs::write(&target, b"decoy").expect("write decoy");
+    let rp = store.root_path(layout.root);
+    fs::create_dir_all(rp.parent().unwrap()).expect("mkdir roots");
+    symlink(&target, &rp).expect("plant symlink");
+    assert!(store.put_bytes(payload).is_err(), "put_bytes must fail closed on planted symlink at root_path");
+    assert!(fs::symlink_metadata(&rp).expect("lstat").file_type().is_symlink());
+    assert_eq!(fs::read(&target).expect("decoy intact"), b"decoy");
+    assert!(store.get_verified(layout.root).is_err(), "get_verified must reject symlink at root_path");
 }
 
 #[derive(Default)]
