@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fpline_core::{Digest, WorldId};
 use fpline_envelope::{Envelope, ExitCode, IdempotencyKey, JsonValue, json};
 use fpline_forecast::{ForecastCorrection, ForecastResolution, correct_resolution};
-use fpline_ledger::{ContextHead, ContextId, DeltaRecord, HeadWitness, LedgerError};
+use fpline_ledger::{ContextHead, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError};
 use fpline_runtime::storage::DurabilityClass;
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
@@ -65,6 +65,79 @@ impl ForecastHistory {
 }
 
 impl ServiceNode {
+    /// Freeze a retained knowledge cut and the last admitted revision of each
+    /// requested fact in that cut. Only the CELL-FIL head goes into the log's
+    /// causal references; the individual source objects stay in the opening.
+    pub(super) fn forecast_input_cut(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        respondent: &str,
+    ) -> Result<(String, Vec<Digest>, Option<ContextRef>), Box<ServiceReply>> {
+        let verb = "forecast.register";
+        let invalid = |detail| Box::new(self.reply_refusal(
+            verb, 201, "InvalidForecastInputs", detail, ExitCode::Usage, vec![],
+        ));
+        let requested = optional_opt_str_arg(args, "as_of").map_err(invalid)?;
+        let anchor = requested.as_deref().or(self.latest_anchor_id.as_deref())
+            .and_then(|id| self.anchor_at(id))
+            .ok_or_else(|| Box::new(self.reply_refusal(
+                verb, 201, "UnknownAnchor", "Forecast input anchor is unavailable on this node.",
+                ExitCode::DomainLaw, vec![],
+            )))?;
+        let Some(values) = args.get("filing_facts") else {
+            return Ok((anchor.anchor_id.clone(), Vec::new(), None));
+        };
+        let JsonValue::Array(values) = values else {
+            return Err(invalid("filing_facts must be an array of filing fact IDs."));
+        };
+        if !(1..=128).contains(&values.len()) {
+            return Err(invalid("filing_facts requires 1 through 128 distinct filing fact IDs."));
+        }
+        let mut pending = BTreeSet::new();
+        for value in values {
+            let id = value.as_str().filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| invalid("Each filing_facts entry must be a nonempty fact ID."))?;
+            if !pending.insert(id) {
+                return Err(invalid("filing_facts contains a duplicate fact ID."));
+            }
+        }
+        let unavailable = || Box::new(self.reply_refusal_for(
+            Some(session), Some("CELL-FIL"), verb, 201, "FactNotFound",
+            "A requested filing fact is unavailable for this respondent at the input anchor.",
+            ExitCode::DomainLaw, vec![],
+        ));
+        let head = anchor.contexts.get(&ContextId::CellFil).copied().unwrap_or(ContextHead::GENESIS);
+        let batches = self.ledger.batches_for(ContextId::CellFil);
+        let end = batches.partition_point(|batch| batch.seq <= head.seq);
+        let mut sources = Vec::with_capacity(pending.len());
+        for batch in batches[..end].iter().rev() {
+            let mut resolved = BTreeSet::new();
+            for delta in batch.deltas.iter().filter(|delta| {
+                delta.kind == "filing.fact" && pending.contains(delta.subject.as_str())
+            }) {
+                if !resolved.insert(delta.subject.as_str()) {
+                    return Err(Box::new(self.reply_refusal_for(
+                        Some(session), Some("CELL-FIL"), verb, 542, "AmbiguousFilingEvidence",
+                        "A filing authority batch contains multiple revisions of the same requested fact.",
+                        ExitCode::Degraded, vec![],
+                    )));
+                }
+                let row = self.verified_filing_delta(batch.seq, delta)
+                    .map_err(|error| Box::new(self.filing_projection_error(session, verb, &error)))?;
+                if row.company_id != respondent {
+                    return Err(unavailable());
+                }
+                sources.push(Digest::from_bytes(row.source_cas_digest));
+            }
+            for id in resolved { pending.remove(id); }
+            if pending.is_empty() { break; }
+        }
+        if !pending.is_empty() { return Err(unavailable()); }
+        Ok((anchor.anchor_id.clone(), sources,
+            Some(ContextRef { context: ContextId::CellFil, seq: head.seq, digest: head.digest })))
+    }
+
     /// Read only a complete retained prefix. Later evidence is never visited for
     /// an older cut, and neither the vault's cached status nor the idempotency
     /// sidecar can replace the original resolution or its correction history.

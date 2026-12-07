@@ -3241,6 +3241,12 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
             return self.reply_auth_err("forecast.register", &e);
         }
+        // A replay must not disclose an existing outcome after filing read access is lost.
+        if args.contains_key("filing_facts")
+            && let Err(error) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead)
+        {
+            return self.reply_auth_err("forecast.register", &error);
+        }
         let scoped_key =
             idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
         let req_digest = match request_fingerprint(&session.principal_id, "forecast.register", args) {
@@ -3252,7 +3258,16 @@ impl ServiceNode {
         if let Some(ref key) = scoped_key {
             match self.idempotency.check(key, &req_digest) {
                 IdempotencyDecision::Replay(rec) => {
+                    let Some(stored) = self.forecasts.get(&rec.status_ref).filter(|stored|
+                        stored.committed && stored.registration.author_principal == session.principal_id)
+                    else {
+                        return self.reply_refusal_for(
+                            Some(session), Some("CELL-FCST"), "forecast.register", 542, "ForecastEvidenceUnavailable",
+                            "The replay key has no matching committed forecast opening.", ExitCode::Degraded, vec![],
+                        );
+                    };
                     let mut data = BTreeMap::new();
+                    data.insert("input_anchor".into(), JsonValue::string(&stored.registration.anchor_id));
                     data.insert("already_prepared".into(), JsonValue::Bool(true));
                     data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
                     data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
@@ -3405,10 +3420,11 @@ impl ServiceNode {
             }
         };
 
-        let anchor_id = self
-            .latest_anchor_id
-            .clone()
-            .unwrap_or_else(|| "anc_0000000000000001".to_owned());
+        let (anchor_id, source_digests, source_ref) =
+            match self.forecast_input_cut(session, args, respondent_id) {
+                Ok(inputs) => inputs,
+                Err(reply) => return *reply,
+            };
         let reg = match fpline_forecast::ForecastRegistration::freeze(
             self.sessions.active_world().clone(),
             question_id,
@@ -3419,7 +3435,7 @@ impl ServiceNode {
             target_start_unix_secs,
             disclosure_rule,
             law,
-            vec![],
+            source_digests,
             is_nowcast,
         ) {
             Ok(r) => r,
@@ -3523,7 +3539,7 @@ impl ServiceNode {
             kind: "forecast.commit".into(),
             lane: "operator".into(),
             cas_root: Some(cas_manifest.root),
-            refs: Vec::new(),
+            refs: source_ref.into_iter().collect(),
             payload: commit_bytes,
         };
         let witness = HeadWitness {
@@ -3574,6 +3590,7 @@ impl ServiceNode {
         let mut data = BTreeMap::new();
         data.insert("already_prepared".into(), JsonValue::Bool(false));
         data.insert("registration_id".into(), JsonValue::string(&reg_id));
+        data.insert("input_anchor".into(), JsonValue::string(&anchor_id));
         data.insert("commitment_digest".into(), JsonValue::string(&commit_hex));
         data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
         data.insert("cell_fcst_seq".into(), JsonValue::unsigned(receipt.seq));

@@ -253,7 +253,10 @@ input_schema = "urn:fpline:forecast.register:input:1"
 output_schema = "urn:fpline:forecast.register:output:1"
 refusals = []
 idempotency = "required"
-examples = [{ description = "Register a blinded probabilistic forecast in CELL-FCST", argv = ["fpline", "forecast", "register", "--question-id", "Q1"] }, { description = "Register a blinded interval forecast", argv = ["fpline", "forecast", "register", "--question-id", "Q2", "--respondent-id", "C000118"] }]
+examples = [
+  { description = "Register a Gaussian Page 700 forecast in the local Shadow world.", argv = ["fpline", "forecast", "register", "--question-id", "Q-COS", "--respondent-id", "C000118", "--target-start-unix-secs", "1798761600", "--mean", "1000000", "--std-dev", "100000", "--key", "fpline1:sho.local.1:fc:C000118:p700.line9:FY2027:g0"] },
+  { description = "Register a filing-backed interval. Replace the example fact with an admitted filing fact for the respondent.", argv = ["fpline", "forecast", "register", "--question-id", "Q-COS", "--respondent-id", "C000118", "--target-start-unix-secs", "1830297600", "--law-kind", "interval", "--lower", "950000", "--upper", "1100000", "--alpha", "0.2", "--filing-facts", "[\"ff_rb_001\"]", "--key", "fpline1:sho.local.1:fc:C000118:p700.line9:FY2028:g0"] },
+]
 mcp_cluster = "forecast"
 tui_view = "forecast"
 

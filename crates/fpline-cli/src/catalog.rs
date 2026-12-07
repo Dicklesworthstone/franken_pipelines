@@ -380,6 +380,28 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("question_id", "Forecast question identifier.", true),
             str_arg("respondent_id", "Respondent identifier.", true),
+            Argument {
+                required: true,
+                ..number_arg("target_start_unix_secs", "Positive UTC Unix timestamp at the start of the target period.")
+            },
+            str_arg("as_of", "Retained input anchor. Defaults to the current visible anchor at registration.", false),
+            Argument {
+                kind: ArgumentKind::Array,
+                ..str_arg("filing_facts", "1 to 128 distinct filing fact IDs from the respondent. Freeze the latest committed version of each at the input anchor.", false)
+            },
+            choice_arg("law_kind", "Forecast representation. Defaults to gaussian.", &["gaussian", "interval", "bernoulli"]),
+            choice_arg("estimand", "Frozen estimand. Defaults to observable.", &["observable", "interventional", "counterfactual"]),
+            str_arg("disclosure_search_rule", "Rule for identifying the earliest matching public disclosure.", false),
+            bool_arg("nowcast", "Mark the registration as a nowcast at issue."),
+            str_arg("quantity", "Quantity for a Gaussian or interval forecast.", false),
+            str_arg("unit", "Unit for a Gaussian or interval forecast.", false),
+            str_arg("mean", "Gaussian mean as a finite decimal string.", false),
+            str_arg("std_dev", "Positive Gaussian standard deviation as a decimal string.", false),
+            str_arg("lower", "Interval lower endpoint as a finite decimal string.", false),
+            str_arg("upper", "Interval upper endpoint as a finite decimal string.", false),
+            str_arg("alpha", "Interval tail probability, strictly between zero and one.", false),
+            str_arg("event", "Bernoulli event identifier. Defaults to the question ID.", false),
+            str_arg("probability", "Bernoulli event probability from zero to one as a decimal string.", false),
         ],
         None,
     );

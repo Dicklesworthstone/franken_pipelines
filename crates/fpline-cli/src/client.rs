@@ -378,7 +378,20 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("estimand".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
-            "--disclosure-rule" if i + 1 < rest.len() => {
+            "--filing-facts" if verb == "forecast.register" && i + 1 < rest.len() => {
+                if args.contains_key("filing_facts") {
+                    return Err("filing facts must be supplied once");
+                }
+                let ids = json::parse(rest[i + 1].as_bytes()).map_err(|_| "invalid --filing-facts")?;
+                if !matches!(&ids, JsonValue::Array(values) if !values.is_empty()
+                    && values.len() <= 128 && values.iter().all(|v| v.as_str().is_some_and(|s| !s.trim().is_empty())))
+                {
+                    return Err("--filing-facts requires an array of 1 to 128 filing fact IDs");
+                }
+                args.insert("filing_facts".into(), ids);
+                i += 2;
+            }
+            "--disclosure-rule" | "--disclosure-search-rule" if i + 1 < rest.len() => {
                 args.insert("disclosure_search_rule".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
@@ -984,6 +997,28 @@ mod tests {
             vec!["forecast", "resolve", "fc_first", "--expect-predecessor"],
         ] {
             assert!(parse_daemon_command(&words).is_err(), "accepted invalid forecast options");
+        }
+    }
+
+    #[test]
+    fn forecast_registration_forwards_the_selected_anchor_and_filing_facts() {
+        let words = ["forecast", "register", "--question-id", "Q-COS", "--respondent-id",
+            "C000118", "--target-start-unix-secs", "1798761600", "--mean", "1000",
+            "--std-dev", "100", "--as-of", "anc_0000000000000001", "--filing-facts",
+            r#"["ff_010","ff_012"]"#, "--disclosure-search-rule", "ferc:earliest",
+            "--key", "fpline1:sho.local.1:fc:C000118:p700.line9:FY2027:g0"];
+        let invocation = parse_daemon_command(&words).unwrap().unwrap();
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+        let parsed = catalog.parse_cli(&argv).unwrap();
+        assert_eq!(parsed.verb_id(), invocation.verb);
+        let mut args = parsed.into_arguments();
+        assert_eq!(args.remove("key").unwrap().as_str(), invocation.idempotency_key.as_deref());
+        assert_eq!(args, invocation.args);
+        assert_eq!(args["filing_facts"], json::parse(br#"["ff_010","ff_012"]"#).unwrap());
+        for invalid in ["[]", "{}", r#"[1]"#, r#"[" "]"#] {
+            assert!(parse_daemon_command(&["forecast", "register", "--filing-facts", invalid]).is_err());
         }
     }
 

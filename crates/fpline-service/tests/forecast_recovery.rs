@@ -338,3 +338,108 @@ fn indeterminate_append_retains_the_reveal_and_blocks_fresh_retries() {
     let who = owner(&mut reopened);
     assert_eq!(explain(&mut reopened, &who, pending_id).exit, ExitCode::DomainLaw);
 }
+
+#[test]
+fn registration_freezes_verified_respondent_facts_at_the_requested_cut() {
+    let dir = scratch("filing-sources");
+    let mut node = open(&dir).unwrap();
+    let who = owner(&mut node);
+    let ingest = |node: &mut ServiceNode, id, cid, value| {
+        let reply = call(node, &who, "filing.ingest", BTreeMap::from([
+            ("fact_id".into(), JsonValue::string(id)),
+            ("company_id".into(), JsonValue::string(cid)),
+            ("amount_mantissa".into(), JsonValue::string(value)),
+        ]));
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        (reply.envelope.anchor().unwrap().to_owned(),
+         reply.envelope.data()["cas_blake3"].as_str().unwrap().to_owned())
+    };
+    let (_, root_b) = ingest(&mut node, "ff_input_b", "C999001", "10");
+    let (before, root_a) = ingest(&mut node, "ff_input_a", "C999001", "20");
+    let pinned_head = node.ledger().head(ContextId::CellFil);
+    let (_, revised) = ingest(&mut node, "ff_input_a", "C999001", "30");
+    ingest(&mut node, "ff_foreign", "C999002", "40");
+    let inputs = |ids: &[&str]| JsonValue::Array(ids.iter().map(|id| JsonValue::string(*id)).collect());
+    let mut args = registration_args("gaussian");
+    args.insert("as_of".into(), JsonValue::string(&before));
+    args.insert("filing_facts".into(), inputs(&["ff_input_b", "ff_input_a"]));
+    let key = Some("freeze-source-cut".to_owned());
+    let send = |node: &mut ServiceNode, who: &SessionCredential, args, key: Option<String>| {
+        node.dispatch(ServiceRequest { credential: who.clone(), peer_uid: 501,
+            audience: "fplined".into(), verb: "forecast.register".into(), args, idempotency_key: key })
+    };
+    let reply = send(&mut node, &who, args.clone(), key.clone());
+    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    assert_eq!(reply.envelope.data()["input_anchor"].as_str(), Some(before.as_str()));
+    assert_ne!(reply.envelope.anchor(), Some(before.as_str()));
+    let id = reply.envelope.data()["registration_id"].as_str().unwrap().to_owned();
+    let committed = node.ledger().batches_for(ContextId::CellFcst).last().unwrap();
+    let delta = &committed.deltas[0];
+    assert_eq!(delta.refs, vec![fpline_ledger::ContextRef {
+        context: ContextId::CellFil, seq: pinned_head.seq, digest: pinned_head.digest,
+    }]);
+    let public = String::from_utf8(delta.payload.clone()).unwrap();
+    for secret in [root_b.as_str(), root_a.as_str(), "ff_input_a", "ff_input_b"] {
+        assert!(!public.contains(secret));
+    }
+
+    let writer = node.sessions_mut().issue(
+        "forecast-owner", BTreeSet::from([ServiceRoleCap::FilingWrite]),
+        CallerSurface::InteractiveHuman, "fplined", 501,
+    );
+    let denied = send(&mut node, &writer, args.clone(), key.clone());
+    assert_eq!(denied.exit, ExitCode::Authorization);
+    let head = node.ledger().head(ContextId::CellFcst);
+    let vault = dir.join("ops/forecast_vault.json");
+    let original = fs::read(&vault).unwrap();
+    for (field, invalid) in [
+        ("as_of", JsonValue::string("anc_unavailable")),
+        ("filing_facts", inputs(&["ff_missing"])),
+        ("filing_facts", inputs(&["ff_input_a", "ff_input_a"])),
+        ("filing_facts", inputs(&["ff_input_a", " "])),
+        ("filing_facts", inputs(&[])),
+        ("filing_facts", inputs(&["ff_input_a"; 129])),
+        ("filing_facts", JsonValue::string("ff_input_a")),
+    ] {
+        let mut rejected = args.clone();
+        rejected.insert(field.into(), invalid);
+        assert_ne!(send(&mut node, &who, rejected, None).exit, ExitCode::Ok);
+    }
+    let mut other = args.clone();
+    other.remove("as_of");
+    other.insert("filing_facts".into(), inputs(&["ff_foreign"]));
+    let foreign = send(&mut node, &who, other, None);
+    assert_eq!(foreign.envelope.refusal().unwrap().title(), "FactNotFound");
+    assert_eq!(node.ledger().head(ContextId::CellFcst), head);
+    assert_eq!(fs::read(&vault).unwrap(), original);
+
+    drop(node);
+    let mut recovered = open(&dir).unwrap();
+    let who = owner(&mut recovered);
+    let shown = call(&mut recovered, &who, "forecast.show", BTreeMap::from([
+        ("registration_id".into(), JsonValue::string(&id)),
+    ]));
+    assert_eq!(shown.exit, ExitCode::Ok, "{}", shown.human);
+    let opening = &shown.envelope.data()["registration"];
+    assert_eq!(opening.get("anchor_id").and_then(JsonValue::as_str), Some(before.as_str()));
+    let mut roots = vec![root_a, root_b];
+    roots.sort();
+    assert_eq!(opening.get("source_digests"), Some(&inputs(&[&roots[0], &roots[1]])));
+    assert!(!roots.contains(&revised));
+    let replay = send(&mut recovered, &who, args, key);
+    assert_eq!(replay.exit, ExitCode::Ok);
+    assert_eq!(replay.envelope.data()["input_anchor"].as_str(), Some(before.as_str()));
+    assert_eq!(recovered.ledger().head(ContextId::CellFcst), head);
+
+    // Historical-anchor-only registration is valid for an ordinary writer.
+    let mut anchored = registration_args("gaussian");
+    anchored.insert("as_of".into(), JsonValue::string(&before));
+    let writer = recovered.sessions_mut().issue(
+        "forecast-writer", BTreeSet::from([ServiceRoleCap::FilingWrite]),
+        CallerSurface::InteractiveHuman, "fplined", 501,
+    );
+    let anchored = send(&mut recovered, &writer, anchored, None);
+    assert_eq!(anchored.exit, ExitCode::Ok, "{}", anchored.human);
+    assert_eq!(anchored.envelope.data()["input_anchor"].as_str(), Some(before.as_str()));
+    assert!(recovered.ledger().batches_for(ContextId::CellFcst).last().unwrap().deltas[0].refs.is_empty());
+}
