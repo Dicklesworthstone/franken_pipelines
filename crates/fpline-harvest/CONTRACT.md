@@ -325,13 +325,62 @@ source-lineage rights, text-field permissions, revocation and hidden diagnostics
 All authority/rights/vintage fixtures are synthetic; the actual-byte excerpts
 are explicitly incomplete and do not supply historical public evidence.
 
-BD-058 remains open: Keystone oil, CER apportionment, durable EIA source-history admission,
+BD-058 remains open: qualified Keystone oil and CER apportionment source captures,
+durable EIA source-history admission,
 whole-source quarterly capture/archive and governed requester integration,
 publication-proof admission, independent complete-data oracles, source review
 and GATE-02 receipts remain with their owning work. This increment neither
 performs acquisition nor authenticates supplied admissions. BoundaryCoverage
 uses a separately admitted mapping and calendar; this parser does not qualify a
 physical receipt, a calculation Claim, or an operational inflow.
+
+### Monthly oil and apportionment readers (partial BD-058)
+
+`CerOilSnapshot` and `CerApportionmentSnapshot` parse already acquired monthly
+CSV bytes under a source-owner-pinned complete exact header. These schemas have
+no implicit published profile: their owner supplies the schema evidence and
+declares `MonthStart` or `MonthEnd`. The original date and checked calendar
+`Month` are retained. An incompatible day or a conflicting redundant day,
+month or year field refuses; daily rows are never silently aggregated.
+
+Oil retains reported throughput and available, nameplate, committed and
+uncommitted capacities in exact `1000 m3/d`. A monthly row's daily-rate
+statistic is not converted to a monthly total. Apportionment retains original
+and accepted nominations, optional available capacity, and reported percent
+as percentage points. Blank accepted nominations stay missing even when the
+original nomination and apportionment percentage are present. Signed and
+out-of-range source values remain inspectable reported values; parsing does
+not certify physical plausibility, allocations or a filed proration rule.
+
+Both readers preserve company, pipeline, key point and every declared optional
+direction, trade type, commodity, product and service dimension without
+normalization. Oil requires nonempty direction, trade type and product. The
+full exact series/month key must be unique: identical and conflicting
+duplicate rows refuse with 207. Different products, directions and declared
+service scopes remain separate observations. Unknown additional columns stay
+in the original field map; they do not become inferred quantity fields.
+
+The shared bounded CSV and decimal readers preserve quotes, escaped quotes,
+BOM, LF/CRLF, embedded quoted newlines, source lexemes and original byte spans.
+Each row has a data-record number and byte-range locator. Byte SHA-256, exact
+headers, numeric validity, row uniqueness and calendar grain all validate
+before any snapshot is returned. The existing 64 MiB/500,000-row/128-column/
+16 KiB-field bounds apply. Snapshot identities bind the source bytes, schema,
+date convention, source key, issuer revision evidence, publication evidence,
+retrieval time, decision scope and admission. Debug output withholds source
+text; parser getters inspect caller-owned data and confer no disclosure grant.
+
+`tests/cer_monthly.rs` pins the pre-existing BD-232 synthetic Keystone and
+apportionment fixture hashes and hand-authored values. It also covers missing
+versus zero quantities, exact scientific decimals, capacity columns, original
+quoted byte ranges, product/direction separation, duplicate rejection,
+month-end leap years, schema and calendar drift, malformed later rows,
+independent capture clocks and deterministic replay. Every fixture and its
+authority metadata is explicitly synthetic. These regressions do not establish
+an official CER schema, live capture, a complete dataset, historical public
+availability, governed ingestion, or an executed Rust/gate result. Whole-source
+monthly vintage history and its current-rights projections remain separate
+work. No BD-058 closure or source qualification is claimed.
 
 
 ### BD-052 eCollection inventory parser increment

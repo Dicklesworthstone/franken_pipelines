@@ -1,12 +1,23 @@
-//! Exact, bounded parsing and immutable as-of selection of CER gas CSV captures.
+//! Exact, bounded parsing of CER gas and monthly oil/apportionment CSV captures,
+//! with immutable as-of selection for gas history.
 //!
 //! Inputs are already acquired bytes and source-owner admissions. These pure
 //! constructors do not fetch, authenticate publication, grant rights, or admit
 //! an operational boundary. GJ/d stays the reported daily energy statistic;
 //! no elapsed-second multiplier, float conversion or point-name alias is used.
+mod apportionment;
 mod csv;
 mod history;
+mod monthly;
+mod oil;
 mod parse;
+
+pub use apportionment::{
+    CER_APPORTIONMENT_PARSER_ID, CerApportionmentRow, CerApportionmentSchema,
+    CerApportionmentSnapshot,
+};
+pub use monthly::{CerMonthlyDateConvention, CerMonthlySeriesKey};
+pub use oil::{CER_OIL_PARSER_ID, CerOilRow, CerOilSchema, CerOilSnapshot};
 
 use fpline_claim::{
     ClaimError, FilingAdmission, FilingDecisionScope, RecordError, ScopeId, SourceSha256,
@@ -162,6 +173,8 @@ pub struct CerSeriesKey {
 pub enum CerQuantityUnit {
     ThousandCubicMetresPerDay,
     GigajoulesPerDay,
+    /// The reported number of percentage points, not a unit fraction.
+    Percent,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CerField {
