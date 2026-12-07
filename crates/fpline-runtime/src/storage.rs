@@ -242,12 +242,14 @@ pub trait DurableFs {
     fn flush_mode(&self) -> FlushMode;
     fn exists(&self, path: &Path) -> bool;
     /// Returns `true` if any directory entry (including symlinks, FIFOs, sockets, or dirs) exists at `path`.
+    /// Concurrent or OS-backed implementations MUST override this (default delegates to `exists` for single-threaded shims).
     fn path_present(&self, path: &Path) -> bool {
         self.exists(path)
     }
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PersistFault>;
     fn write_temp(&mut self, temp_path: &Path, bytes: &[u8]) -> Result<usize, PersistFault>;
     /// Exclusive temp-file write returning `Ok(None)` specifically on `AlreadyExists` without deleting the existing file.
+    /// Concurrent or OS-backed implementations MUST override this with atomic `O_CREAT | O_EXCL` (`create_new(true)`).
     fn write_temp_exclusive(&mut self, temp_path: &Path, bytes: &[u8]) -> Result<Option<usize>, PersistFault> {
         if self.path_present(temp_path) {
             return Ok(None);
@@ -255,6 +257,16 @@ pub trait DurableFs {
         match self.write_temp(temp_path, bytes) {
             Ok(n) => Ok(Some(n)),
             Err(err) => {
+                // Single-threaded in-memory shims may leave partial bytes on injected faults;
+                // never delete an entry that failed specifically with AlreadyExists.
+                let already_exists = matches!(
+                    &err,
+                    PersistFault::WriteError { detail }
+                        if detail.contains("exists") || detail.contains("AlreadyExists")
+                );
+                if already_exists {
+                    return Ok(None);
+                }
                 if self.path_present(temp_path) {
                     let _ = self.remove_file(temp_path);
                 }
@@ -265,6 +277,7 @@ pub trait DurableFs {
     fn flush_file(&mut self, temp_path: &Path, mode: FlushMode) -> Result<(), PersistFault>;
     fn rename(&mut self, from: &Path, to: &Path) -> Result<(), PersistFault>;
     /// Atomically publish `from` to `to` only if `to` does not exist (`Ok(false)` on `AlreadyExists`, never overwriting).
+    /// Concurrent or OS-backed implementations MUST override this atomically (e.g., `hard_link` + `remove_file`).
     fn link_exclusive(&mut self, from: &Path, to: &Path) -> Result<bool, PersistFault> {
         if self.path_present(to) {
             return Ok(false);
@@ -426,9 +439,20 @@ impl DurableFs for OsDurableFs {
     }
 
     fn link_exclusive(&mut self, from: &Path, to: &Path) -> Result<bool, PersistFault> {
+        self.staged_files.remove(from);
         match fs::hard_link(from, to) {
             Ok(()) => {
-                let _ = fs::remove_file(from);
+                if let Err(e) = fs::remove_file(from)
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(PersistFault::UnlinkFailed {
+                        detail: format!(
+                            "hard-linked `{}` to `{}` but failed removing staging link: {e}",
+                            from.display(),
+                            to.display()
+                        ),
+                    });
+                }
                 Ok(true)
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
@@ -511,7 +535,9 @@ pub fn publish_durable_with_fs<F: DurableFs>(
 
     if preserve_existing && fs.path_present(&final_path) {
         let existing = fs.read_bytes(&final_path)?;
-        check.verify(&existing)?;
+        check.verify(&existing).map_err(|e| PersistFault::VerificationFailed {
+            detail: format!("existing durable file `{}` failed check: {e}", final_path.display()),
+        })?;
         if hash::hash(&existing) != expected_blake3 {
             return Err(PersistFault::VerificationFailed {
                 detail: format!(
@@ -602,7 +628,9 @@ pub fn publish_durable_with_fs<F: DurableFs>(
             Ok(false) => {
                 let _ = fs.remove_file(&temp_path);
                 let existing = fs.read_bytes(&final_path)?;
-                check.verify(&existing)?;
+                check.verify(&existing).map_err(|e| PersistFault::VerificationFailed {
+                    detail: format!("existing durable file `{}` failed check: {e}", final_path.display()),
+                })?;
                 if hash::hash(&existing) != expected_blake3 {
                     return Err(PersistFault::VerificationFailed {
                         detail: format!(
@@ -620,6 +648,9 @@ pub fn publish_durable_with_fs<F: DurableFs>(
                     flush_mode,
                     preserved_existing: true,
                 });
+            }
+            Err(err @ PersistFault::UnlinkFailed { .. }) => {
+                return Err(err);
             }
             Err(err) => {
                 let _ = fs.remove_file(&temp_path);
@@ -649,16 +680,19 @@ const fn unix_nofollow_nonblock_flags() -> i32 {
     #[cfg(any(
         target_os = "macos",
         target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "visionos",
         target_os = "freebsd",
         target_os = "netbsd",
         target_os = "openbsd",
         target_os = "dragonfly"
     ))]
     {
-        0x0100 | 0x0004 // O_NOFOLLOW | O_NONBLOCK
+        0x0100 | 0x0004 // O_NOFOLLOW | O_NONBLOCK (BSD/Apple)
     }
     #[cfg(all(
-        target_os = "linux",
+        any(target_os = "linux", target_os = "android"),
         any(
             target_arch = "x86_64",
             target_arch = "x86",
@@ -671,19 +705,51 @@ const fn unix_nofollow_nonblock_flags() -> i32 {
     {
         0o400000 | 0o4000 // O_NOFOLLOW | O_NONBLOCK
     }
-    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k"
+        )
+    ))]
     {
         0o100000 | 0o4000 // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "mips", target_arch = "mips64")
+    ))]
+    {
+        0o400000 | 0o200 // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    {
+        0o400000 | 0x4000 // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(any(target_os = "illumos", target_os = "solaris"))]
+    {
+        0x20000 | 0x80 // O_NOFOLLOW | O_NONBLOCK
     }
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "visionos",
         target_os = "freebsd",
         target_os = "netbsd",
         target_os = "openbsd",
         target_os = "dragonfly",
+        target_os = "illumos",
+        target_os = "solaris",
         all(
-            target_os = "linux",
+            any(target_os = "linux", target_os = "android"),
             any(
                 target_arch = "x86_64",
                 target_arch = "x86",
@@ -692,12 +758,19 @@ const fn unix_nofollow_nonblock_flags() -> i32 {
                 target_arch = "loongarch64",
                 target_arch = "s390x",
                 target_arch = "aarch64",
-                target_arch = "arm"
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
             )
         )
     )))]
     {
-        0
+        compile_error!("unsupported Unix target: add verified O_NOFOLLOW | O_NONBLOCK constants")
     }
 }
 
