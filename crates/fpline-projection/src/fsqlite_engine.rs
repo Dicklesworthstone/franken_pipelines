@@ -694,6 +694,10 @@ impl FsqliteEngine {
         Ok(())
     }
 
+    pub(crate) fn restore_cut(&mut self, cut: ProjectionCut) {
+        self.cut = cut;
+    }
+
     /// Execute range and ordering query inside `fsqlite` using 16-byte BLOB key comparison.
     pub fn query_filing_facts(
         &self,

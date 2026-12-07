@@ -184,12 +184,23 @@ impl ProjectionStore {
     /// Seal a verified whole cut once all context high-water marks equal the cut's context heads.
     pub fn seal_cut(&mut self, cut: ProjectionCut) -> Result<[u8; 32], ProjectionError> {
         self.last_verified_digest = None;
+        #[cfg(feature = "fsqlite")]
+        let prev_cut = self.cut().clone();
         match &mut self.engine {
             #[cfg(feature = "fsqlite")]
             EngineImpl::Fsqlite(e) => e.seal_cut(cut)?,
             EngineImpl::Segments(e) => e.seal_cut(cut)?,
         }
-        let digest = self.canonical_digest()?;
+        let digest = match self.canonical_digest() {
+            Ok(d) => d,
+            Err(err) => {
+                #[cfg(feature = "fsqlite")]
+                if let EngineImpl::Fsqlite(e) = &mut self.engine {
+                    e.restore_cut(prev_cut);
+                }
+                return Err(err);
+            }
+        };
         self.last_verified_digest = Some(digest);
         Ok(digest)
     }
@@ -248,31 +259,53 @@ impl ProjectionStore {
                 actual,
             });
         }
-        self.last_verified_digest = Some(actual);
+        if self.rebuilding.is_none() {
+            self.last_verified_digest = Some(actual);
+        }
         Ok(actual)
     }
 
     /// Discard all derived projection state and rebuild deterministically from authoritative
     /// log batches + verified CAS bytes to the target whole-cut anchor.
+    /// Replays into a fresh candidate engine before swapping so failed rebuilds never expose
+    /// half-replayed state via metadata/digest getters.
     pub fn rebuild_from_log(
         &mut self,
         batches: &[ProjectionBatch],
         target_cut: ProjectionCut,
     ) -> Result<RebuildReceipt, ProjectionError> {
         self.begin_rebuild("rebuild from authoritative log and CAS");
-        self.last_verified_digest = None;
-        match &mut self.engine {
+        let scale = self.amount_scale().clone();
+        let mut candidate = match &self.engine {
             #[cfg(feature = "fsqlite")]
-            EngineImpl::Fsqlite(e) => e.clear()?,
-            EngineImpl::Segments(e) => e.clear(),
-        }
-
+            EngineImpl::Fsqlite(_) => {
+                let (t, d, p) = self.fsqlite_ids;
+                EngineImpl::Fsqlite(FsqliteEngine::open_deterministic(scale, t, d, p)?)
+            }
+            EngineImpl::Segments(_) => EngineImpl::Segments(SegmentsEngine::new(scale)),
+        };
         let mut replayed: u64 = 0;
         for batch in batches {
-            self.apply_batch(batch)?;
+            match &mut candidate {
+                #[cfg(feature = "fsqlite")]
+                EngineImpl::Fsqlite(e) => e.apply_batch(batch)?,
+                EngineImpl::Segments(e) => e.apply_batch(batch)?,
+            }
             replayed += 1;
         }
-        let digest = self.seal_cut(target_cut.clone())?;
+        let digest = match &mut candidate {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => {
+                e.seal_cut(target_cut.clone())?;
+                e.canonical_digest()?
+            }
+            EngineImpl::Segments(e) => {
+                e.seal_cut(target_cut.clone())?;
+                e.canonical_digest()
+            }
+        };
+        self.engine = candidate;
+        self.last_verified_digest = Some(digest);
         self.rebuilding = None;
         Ok(RebuildReceipt {
             backend: self.backend_kind,
@@ -570,6 +603,7 @@ impl ProjectionStore {
 
     /// Persist a segment snapshot when using the `KILL-FSQL` segment backend.
     pub fn persist_segments_snapshot(&self, dir: &Path) -> Result<[u8; 32], ProjectionError> {
+        self.check_read_gates(None, true)?;
         match &self.engine {
             EngineImpl::Segments(e) => e.persist_snapshot(dir),
             #[cfg(feature = "fsqlite")]
