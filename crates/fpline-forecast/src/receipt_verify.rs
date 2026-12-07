@@ -21,6 +21,29 @@ const TAG_OID: u8 = 0x06;
 const TAG_GENERALIZED_TIME: u8 = 0x18;
 const TAG_SEQUENCE: u8 = 0x30;
 const MERKLE_PROOF_MAGIC: &[u8; 8] = b"FPLMKL01";
+const STH_DOMAIN_TAG: &[u8; 9] = b"FPLSTH01\0";
+/// Maximum RFC 6962 audit-path length for any `u64`-indexed Merkle tree.
+pub const MAX_MERKLE_AUDIT_PATH_LEN: usize = 64;
+
+/// Build the canonical domain-separated bytes signed for a transparency-log Signed Tree Head.
+#[must_use]
+pub fn encode_sth_signed_bytes(
+    log_id: &str,
+    tree_size: u64,
+    receipt_unix_secs: i64,
+    expected_root: &[u8; 32],
+) -> Vec<u8> {
+    let id_bytes = log_id.as_bytes();
+    let mut out = Vec::with_capacity(STH_DOMAIN_TAG.len() + 4 + id_bytes.len() + 8 + 8 + 32);
+    out.extend_from_slice(STH_DOMAIN_TAG);
+    let id_len = u32::try_from(id_bytes.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&id_len.to_le_bytes());
+    out.extend_from_slice(&id_bytes[..id_len as usize]);
+    out.extend_from_slice(&tree_size.to_le_bytes());
+    out.extend_from_slice(&receipt_unix_secs.to_le_bytes());
+    out.extend_from_slice(expected_root);
+    out
+}
 
 /// Decoded RFC 3161 `TSTInfo` (RFC 3161 §2.4.2) parsed strictly under DER rules.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -227,20 +250,37 @@ pub fn parse_rfc3161_tst_info(der: &[u8]) -> Result<ParsedTstInfo, LedgerForecas
     }
     let (mi_body, rest) = read_der_expected(rest, TAG_SEQUENCE)?;
     let (alg_body, mi_rest) = read_der_expected(mi_body, TAG_SEQUENCE)?;
-    let (alg_oid, _) = read_der_expected(alg_body, TAG_OID)?;
+    let (alg_oid, alg_params) = read_der_expected(alg_body, TAG_OID)?;
     if alg_oid.is_empty() {
         return Err(LedgerForecastError::InvalidReceipt("empty MessageImprint algorithm OID"));
+    }
+    if !alg_params.is_empty() {
+        let (_, _, alg_tail) = read_der_tlv(alg_params)?;
+        if !alg_tail.is_empty() {
+            return Err(LedgerForecastError::InvalidReceipt(
+                "trailing bytes after AlgorithmIdentifier parameters",
+            ));
+        }
     }
     let (hashed_message, mi_tail) = read_der_expected(mi_rest, TAG_OCTET_STRING)?;
     if !mi_tail.is_empty() || hashed_message.is_empty() {
         return Err(LedgerForecastError::InvalidReceipt("invalid MessageImprint octet string"));
     }
     let (serial_body, rest) = read_der_expected(rest, TAG_INTEGER)?;
-    if serial_body.is_empty() {
-        return Err(LedgerForecastError::InvalidReceipt("empty TSTInfo serialNumber"));
+    if serial_body.is_empty() || (serial_body[0] & 0x80) != 0 {
+        return Err(LedgerForecastError::InvalidReceipt("invalid or negative TSTInfo serialNumber"));
     }
-    let (gt_body, _optional_tail) = read_der_expected(rest, TAG_GENERALIZED_TIME)?;
+    if serial_body.len() > 1 && serial_body[0] == 0x00 && (serial_body[1] & 0x80) == 0 {
+        return Err(LedgerForecastError::InvalidReceipt(
+            "non-minimal DER integer encoding in TSTInfo serialNumber",
+        ));
+    }
+    let (gt_body, mut optional_tail) = read_der_expected(rest, TAG_GENERALIZED_TIME)?;
     let gen_time_unix_secs = parse_der_generalized_time(gt_body)?;
+    while !optional_tail.is_empty() {
+        let (_, _, next) = read_der_tlv(optional_tail)?;
+        optional_tail = next;
+    }
     Ok(ParsedTstInfo {
         version,
         policy_oid_der: policy_oid.to_vec(),
@@ -357,21 +397,29 @@ pub fn decode_merkle_proof_frame(bytes: &[u8]) -> Result<ParsedMerkleProof, Ledg
     let tree_size = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
     let expected_root: [u8; 32] = bytes[24..56].try_into().unwrap();
     let path_len = usize::from(u16::from_le_bytes(bytes[56..58].try_into().unwrap()));
+    if path_len > MAX_MERKLE_AUDIT_PATH_LEN {
+        return Err(LedgerForecastError::InvalidReceipt("Merkle audit path exceeds 64-node u64 bound"));
+    }
     let path_bytes = path_len
         .checked_mul(32)
         .ok_or(LedgerForecastError::InvalidReceipt("Merkle path length overflow"))?;
     let sig_len_off = 58usize
         .checked_add(path_bytes)
         .ok_or(LedgerForecastError::InvalidReceipt("Merkle frame offset overflow"))?;
-    if bytes.len() < sig_len_off + 2 {
+    let sig_off = sig_len_off
+        .checked_add(2)
+        .ok_or(LedgerForecastError::InvalidReceipt("Merkle signature offset overflow"))?;
+    if bytes.len() < sig_off {
         return Err(LedgerForecastError::InvalidReceipt("truncated FPLMKL01 Merkle proof"));
     }
     let mut audit_path = Vec::with_capacity(path_len);
     for chunk in bytes[58..sig_len_off].chunks_exact(32) {
         audit_path.push(chunk.try_into().unwrap());
     }
-    let sig_len = usize::from(u16::from_le_bytes(bytes[sig_len_off..sig_len_off + 2].try_into().unwrap()));
-    let end = sig_len_off + 2 + sig_len;
+    let sig_len = usize::from(u16::from_le_bytes(bytes[sig_len_off..sig_off].try_into().unwrap()));
+    let end = sig_off
+        .checked_add(sig_len)
+        .ok_or(LedgerForecastError::InvalidReceipt("Merkle frame end overflow"))?;
     if bytes.len() != end {
         return Err(LedgerForecastError::InvalidReceipt("FPLMKL01 length mismatch or trailing bytes"));
     }
@@ -380,7 +428,7 @@ pub fn decode_merkle_proof_frame(bytes: &[u8]) -> Result<ParsedMerkleProof, Ledg
         tree_size,
         expected_root,
         audit_path,
-        signature: bytes[sig_len_off + 2..end].to_vec(),
+        signature: bytes[sig_off..end].to_vec(),
     })
 }
 
@@ -457,10 +505,12 @@ pub fn verify_receipt_strict(
                     "unsigned transparency-log checkpoint rejected under strict verification",
                 ));
             }
-            let mut sth_msg = Vec::with_capacity(48);
-            sth_msg.extend_from_slice(&proof.tree_size.to_le_bytes());
-            sth_msg.extend_from_slice(&receipt.receipt_unix_secs.to_le_bytes());
-            sth_msg.extend_from_slice(&proof.expected_root);
+            let sth_msg = encode_sth_signed_bytes(
+                log_id,
+                proof.tree_size,
+                receipt.receipt_unix_secs,
+                &proof.expected_root,
+            );
             sig_verifier
                 .verify_signature(log_id, receipt.trust_anchor_digest, &sth_msg, &proof.signature)
                 .map_err(LedgerForecastError::InvalidReceipt)?;

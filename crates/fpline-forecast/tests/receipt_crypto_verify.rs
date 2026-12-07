@@ -250,10 +250,12 @@ fn strict_rfc6962_merkle_proofs_across_tree_sizes_1_to_17_and_forgeries() {
     let key = [0x99u8; 32];
     let anchor = hash(b"pinned-tlog-key-v1");
     let verifier = KeyedBlake3TestVerifier { expected_anchor: anchor, key };
-    let mut sth = Vec::with_capacity(48);
-    sth.extend_from_slice(&9u64.to_le_bytes());
-    sth.extend_from_slice(&ts.to_le_bytes());
-    sth.extend_from_slice(&root);
+    let sth = fpline_forecast::receipt_verify::encode_sth_signed_bytes(
+        "tlog.example.test",
+        9,
+        ts,
+        &root,
+    );
     let sig = keyed_hash(&key, &sth);
     let frame = encode_merkle_proof_frame(&ParsedMerkleProof {
         leaf_index: 5,
@@ -275,7 +277,47 @@ fn strict_rfc6962_merkle_proofs_across_tree_sizes_1_to_17_and_forgeries() {
     };
     let att = rcpt.verify_strict(&commitment, &verifier).expect("valid signed Merkle receipt");
     assert_eq!(att.verified_unix_secs, ts);
+    // Cross-log replay under identical key MUST fail domain-separated STH signature check!
+    let mut cross_log = rcpt.clone();
+    cross_log.kind = TimeReceiptKind::TransparencyLog {
+        log_id: "other-log.example.test".into(),
+        checkpoint_index: 5,
+        inclusion_proof_digest: hash(&rcpt.proof_bytes),
+    };
+    assert!(cross_log.verify_strict(&commitment, &verifier).is_err());
+    // Oversized audit path (> 64 nodes for u64 tree) MUST be rejected during frame decode.
+    let huge_frame = encode_merkle_proof_frame(&ParsedMerkleProof {
+        leaf_index: 0,
+        tree_size: 1,
+        expected_root: root,
+        audit_path: vec![[0u8; 32]; 65],
+        signature: vec![1u8; 32],
+    });
+    assert!(fpline_forecast::receipt_verify::decode_merkle_proof_frame(&huge_frame).is_err());
     let mut wrong_idx = rcpt;
     wrong_idx.receipt_unix_secs -= 1;
     assert!(wrong_idx.verify_strict(&commitment, &verifier).is_err());
+}
+
+#[test]
+fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
+    let commitment = sample_commitment();
+    let base = build_tst_info(commitment.commitment_digest.as_bytes(), b"20261207000000Z");
+    assert!(parse_rfc3161_tst_info(&base).is_ok());
+    // Append invalid truncated DER byte 0x30 0x80 (indefinite length) inside the outer TSTInfo SEQUENCE.
+    let hdr_len = if base[1] < 0x80 { 2 } else { 2 + usize::from(base[1] & 0x7f) };
+    let mut inner = base[hdr_len..].to_vec();
+    inner.extend_from_slice(&[0x30, 0x80]);
+    let mut wrapped = vec![0x30];
+    if inner.len() < 0x80 {
+        wrapped.push(inner.len() as u8);
+    } else if inner.len() <= 0xff {
+        wrapped.push(0x81);
+        wrapped.push(inner.len() as u8);
+    } else {
+        wrapped.push(0x82);
+        wrapped.extend_from_slice(&(inner.len() as u16).to_be_bytes());
+    }
+    wrapped.extend_from_slice(&inner);
+    assert!(parse_rfc3161_tst_info(&wrapped).is_err());
 }

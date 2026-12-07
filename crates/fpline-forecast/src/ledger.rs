@@ -380,12 +380,35 @@ impl IndependentTimeReceipt {
             ));
         }
         let proof_hash = hash(&self.proof_bytes);
-        let raw_imprint = commitment.commitment_digest.as_bytes();
-        let hex_imprint = commitment.commitment_digest.to_hex();
-        let binds_imprint = contains_subslice(&self.proof_bytes, raw_imprint)
-            || contains_subslice(&self.proof_bytes, hex_imprint.as_bytes());
-        if !binds_imprint {
-            return Err(LedgerForecastError::ReceiptBindingMismatch);
+        let is_merkle_frame = matches!(self.kind, TimeReceiptKind::TransparencyLog { .. })
+            && self.proof_bytes.starts_with(b"FPLMKL01");
+        if is_merkle_frame {
+            let pf = crate::receipt_verify::decode_merkle_proof_frame(&self.proof_bytes)?;
+            let mut leaf_payload = Vec::with_capacity(40);
+            leaf_payload.extend_from_slice(commitment.commitment_digest.as_bytes());
+            leaf_payload.extend_from_slice(&self.receipt_unix_secs.to_le_bytes());
+            let lh = crate::receipt_verify::merkle_leaf_hash_blake3(&leaf_payload);
+            crate::receipt_verify::verify_merkle_inclusion_proof(
+                pf.leaf_index,
+                pf.tree_size,
+                lh,
+                &pf.audit_path,
+                &pf.expected_root,
+                crate::receipt_verify::merkle_node_hash_blake3,
+            )?;
+            if let TimeReceiptKind::TransparencyLog { checkpoint_index, .. } = &self.kind
+                && pf.leaf_index != *checkpoint_index
+            {
+                return Err(LedgerForecastError::ReceiptBindingMismatch);
+            }
+        } else {
+            let raw_imprint = commitment.commitment_digest.as_bytes();
+            let hex_imprint = commitment.commitment_digest.to_hex();
+            let binds_imprint = contains_subslice(&self.proof_bytes, raw_imprint)
+                || contains_subslice(&self.proof_bytes, hex_imprint.as_bytes());
+            if !binds_imprint {
+                return Err(LedgerForecastError::ReceiptBindingMismatch);
+            }
         }
         match &self.kind {
             TimeReceiptKind::Rfc3161Tsa {
