@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+#[cfg(feature = "m0")]
+pub mod cos_store;
 pub mod daemon;
 mod domain_verbs;
 mod filing_page;

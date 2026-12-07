@@ -8,6 +8,7 @@
 //! Legacy `filing.fact` operator rows are never promoted into this history.
 
 mod codec;
+mod consumers;
 mod material;
 mod service;
 mod batch;
@@ -17,6 +18,8 @@ pub use batch::{FilingBatchCommit, FilingCellCoverage, XbrlBatchWrite};
 pub use material::FilingMaterial;
 pub use read::StoredFilingView;
 pub(crate) use read::read_fact;
+pub(crate) use consumers::{ConsumerFiling, FilingConsumerState, filing_consumer_state,
+    guard_filing_consumer_scope};
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
 use fpline_claim::{

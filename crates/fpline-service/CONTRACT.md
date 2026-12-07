@@ -463,3 +463,40 @@ source admission, CAS, ledger, restart, revisions, frozen cuts, clock uncertaint
 material permission revocation, schema drift and authentication. They are
 written but have not been executed in this environment. Source-owner evidence
 qualification, automatic collection and freshness gates remain separate work.
+
+## Durable source-bound Page 700 calculations
+
+Under `m0`, `admit_page700_mapping` freezes seven Page 700 roles against an
+actual governed ConceptMap capture and immutable admitted filing seeds. The
+service verifies each seed's retained extraction rule, mapping SHA-256,
+monetary column, physical concept/context and reporting convention. Seeds
+supply identities and cells; subsequent calculations select actual values
+from the retained filing authority. No request supplies a copied amount or
+an invented admission sequence. Both single-fact and whole-instance atomic
+filing admissions are supported.
+
+`compute_page700_cos` resolves a retained anchor and explicit vintage policy,
+checks every source and policy dependency at the effective knowledge time,
+then uses the existing typed COS calculation. Its view preserves signed
+components, exact USD minor units, the filed total, residual, source facts and
+selection commitments. An earlier `LatestAsKnownAt` time also limits record
+and capture eligibility. Missing or nil components remain structured 270
+refusals; this profile has no blank-to-zero rule.
+
+`record_page700_cos` requires exact Artifact permission for the complete
+computed archive from every inherited source. Its authenticated owner writes
+a bounded canonical archive and `cos.page700.result` receipt to CELL-SCR with
+all material references. Fresh writes recheck grants at the actual record
+clock. `read_page700_cos` and same-key replay reconstruct the original frozen
+input cut and verify the entire archive after restart; later amendments cannot
+rewrite a retained result. Guards for the full filing scope, mapping, original
+captures and material handoffs precede CAS diagnostics.
+
+The result remains internal and screen-only with production and row-oracle
+qualification explicitly unevaluated. Retained legal RateBasis authority for
+RevCOS is still required separately. These owner methods complement the
+existing `tariff.cos` RPC; this change does not invent a deployment policy
+loader or a source qualification. Ten synthetic integration regressions cover
+signed totals, revisions, atomic extraction, missing values, mapping-role and
+column mismatches, old cuts, uncertainty, exact archive grants, restart,
+authentication and revocation. Rust execution is pending the required runner.
