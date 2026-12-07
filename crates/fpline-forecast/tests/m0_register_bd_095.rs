@@ -217,7 +217,7 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     let mut tampered_pol = pol.clone();
     tampered_pol.policy_digest = hash(b"forged-policy-digest");
     assert_eq!(batch.pin_policy(tampered_pol).unwrap_err().refusal_code(), 201);
-    batch.pin_policy(pol).unwrap();
+    batch.pin_policy(pol.clone()).unwrap();
 
     // Split-view/unpinned Merkle root rejected with 608!
     let split_rcpt = make_signed_tlog_receipt(&cmt, rcpt_ts, "tlog.m0.v1", anchor, &key);
@@ -350,4 +350,51 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     assert_eq!(audit.counted_prospective_count, 0);
     assert_eq!(audit.holdout_count, 3);
     assert_eq!(audit.excluded_missed_cutoff_count, 1);
+
+    // Wave-6 B-#7: overflow-free RM26-6 multiplier for coprime 10^33, Mersenne prime i128::MAX, and r >= b2 (gcd(10^6, b) > 1).
+    let huge_base: i128 = 1_000_000_000_000_000_000_000_000_000_000_000;
+    assert_eq!(
+        compute_rm26_6_multiplier_millionths(huge_base, huge_base + 1).expect("coprime 10^33"),
+        994_500
+    );
+    assert_eq!(
+        compute_rm26_6_multiplier_millionths(i128::MAX - 1, i128::MAX).expect("Mersenne prime i128::MAX"),
+        994_500
+    );
+    assert_eq!(
+        compute_rm26_6_multiplier_millionths(599, 300).expect("gcd(10^6, 300)=100 with r=299 >= b2=3"),
+        1_991_167
+    );
+
+    // Wave-6 B-#12: separator-normalized holdout check catches `-`/`:` bypasses without false positives.
+    for key_bad in [
+        "gtn-xpress-athol-hp",
+        "gtn:xpress:athol_hp",
+        "fpline1:shp.deptest:fc:GTN:gtn-xpress-athol-hp:2026:g0",
+    ] {
+        let mut hold_sub = sub.clone();
+        hold_sub.target_key = key_bad;
+        assert_eq!(batch.register_verified(&hold_sub, &verifier).unwrap_err().refusal_code(), 201, "missed holdout {key_bad}");
+    }
+    for key_ok in ["gtn.xpress.athol_hp_v2", "non_gtn.xpress.athol_hp"] {
+        let mut ok_batch = M0RegistrationBatch::new();
+        ok_batch.pin_policy(pol.clone()).unwrap();
+        let mut ok_sub = sub.clone();
+        ok_sub.target_key = key_ok;
+        assert!(ok_batch.register_verified(&ok_sub, &verifier).is_ok(), "false-positive holdout on {key_ok}");
+    }
+
+    // Wave-6 B-#8: mutating extra_cutoff_unix_secs or receipt.kind on an excluded key triggers 560 KeyConflict!
+    let mut mut_extra = late_sub.clone();
+    mut_extra.extra_cutoff_unix_secs = Some(late_ts - 50);
+    assert_eq!(batch.register_verified(&mut_extra, &verifier).unwrap_err().refusal_code(), 560);
+    let mut alt_kind_rcpt = rcpt_late.clone();
+    alt_kind_rcpt.kind = TimeReceiptKind::TransparencyLog {
+        log_id: "tlog.m0.alt".into(),
+        checkpoint_index: 1,
+        inclusion_proof_digest: hash(&rcpt_late.proof_bytes),
+    };
+    let mut mut_kind = late_sub.clone();
+    mut_kind.receipt = &alt_kind_rcpt;
+    assert_eq!(batch.register_verified(&mut_kind, &verifier).unwrap_err().refusal_code(), 560);
 }

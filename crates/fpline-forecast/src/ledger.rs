@@ -222,6 +222,7 @@ impl ForecastRegistration {
             || !ok_tok(&self.author_principal)
             || self.disclosure_search_rule.trim().is_empty()
             || self.target_start_unix_secs <= 0
+            || !self.source_digests.windows(2).all(|w| w[0] < w[1])
         {
             return Err(LedgerForecastError::InvalidRegistration(
                 "trimmed question_id, respondent_id, anc_-prefixed anchor_id, author_principal, positive target_start_unix_secs, and disclosure_search_rule are required",

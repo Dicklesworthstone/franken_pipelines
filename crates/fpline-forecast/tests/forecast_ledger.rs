@@ -440,4 +440,15 @@ fn bd038_exact_wire_formula_derived_nowcast_target_binding_proof_608_and_correct
         commitment_digest: c1.commitment_digest,
     };
     assert_eq!(good_early_receipt.validate_for(&spoof_cmt), Err(LedgerForecastError::CommitmentMismatch));
+
+    // Wave-6 B-#10: unsorted or duplicate source_digests on struct-literal ForecastRegistration fail validate().
+    let d_lo = hash(b"src-alpha");
+    let d_hi = hash(b"src-beta");
+    let (a, b) = if d_lo < d_hi { (d_lo, d_hi) } else { (d_hi, d_lo) };
+    let mut unsorted = reg.clone();
+    unsorted.source_digests = vec![b, a];
+    assert_eq!(unsorted.validate().unwrap_err().refusal_code(), 201);
+    let mut dup_src = reg.clone();
+    dup_src.source_digests = vec![a, a];
+    assert_eq!(dup_src.validate().unwrap_err().refusal_code(), 201);
 }

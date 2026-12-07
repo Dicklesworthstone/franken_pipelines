@@ -465,4 +465,15 @@ fn bd444_dual_clock_dispositions_and_am43_scoring_guard() {
     let mut bad_score = base;
     bad_score.scoring_claim = ScoringClaimKind::EndpointOnlyCrps;
     assert_eq!(classify_pre_period_forecast(&bad_score).unwrap_err().refusal_code(), 617);
+
+    // Wave-6 B-#15: forged card_id on a frozen RealLaneQuestion fails public_render!
+    let mut forged_card = validate_and_freeze_card(sample_oil_card(
+        "oil:C000101:cos:2026",
+        "C000101",
+        EstimandHorizon::AnnualUnconditioned { year: 2026 },
+        false,
+    ))
+    .unwrap();
+    forged_card.card_id = "rlq_0000000000000000".into();
+    assert_eq!(forged_card.public_render(&[0x42u8; 32]).unwrap_err().refusal_code(), 201);
 }

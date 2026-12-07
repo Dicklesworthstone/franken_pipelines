@@ -504,33 +504,46 @@ pub fn parse_rfc3161_tst_info(der: &[u8]) -> Result<ParsedTstInfo, LedgerForecas
 /// Never collides with ASCII hex proofs starting with `'0'` (`0x30`), whose bytes are printable.
 #[must_use]
 pub fn looks_like_der_rfc3161_token(proof_bytes: &[u8]) -> bool {
-    if proof_bytes.len() < 3 || proof_bytes[0] != TAG_SEQUENCE {
+    if proof_bytes.len() < 2 || proof_bytes[0] != TAG_SEQUENCE {
         return false;
     }
     let b1 = proof_bytes[1];
-    let (body_offset, allow_seq) = if (b1 & 0x80) == 0 {
-        // Short-form DER length: allow nested SEQUENCE only for non-printable b1 or TimeStampResp (SEQUENCE { INTEGER ... }).
-        let is_ts_resp = proof_bytes.len() > 4
-            && proof_bytes[2] == TAG_SEQUENCE
-            && proof_bytes[4] == TAG_INTEGER;
-        (2usize, b1 < 0x20 || b1 == 0x7f || is_ts_resp)
-    } else if b1 == 0x80 || b1 == 0xff {
-        // BER indefinite length (0x80) or reserved length (0xff): inspect immediately following byte.
-        (2usize, true)
-    } else {
-        let len_octets = usize::from(b1 & 0x7f);
-        if proof_bytes.len() <= 2 + len_octets {
-            // Truncated/oversized long-form header: catch immediately if byte 2 is an ASN.1 inner tag.
-            return matches!(
-                proof_bytes[2],
-                TAG_INTEGER | TAG_OCTET_STRING | TAG_OID | TAG_SEQUENCE
-            );
-        }
-        (2 + len_octets, true)
+    // Any high-bit length octet (0x80 BER indefinite, 0x81..=0xfe long-form, 0xff reserved) is never printable ASCII.
+    if b1 >= 0x80 {
+        return true;
+    }
+    let Some(&inner) = proof_bytes.get(2) else {
+        return false;
     };
-    let inner = proof_bytes[body_offset];
-    matches!(inner, TAG_INTEGER | TAG_OCTET_STRING | TAG_OID)
-        || (allow_seq && inner == TAG_SEQUENCE)
+    let is_non_printable_ctrl = |b: u8| (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) || b == 0x7f;
+    let is_asn1_non_ascii_tag = |t: u8| {
+        matches!(
+            t,
+            0x01..=0x06 | 0x0a | 0x0c | 0x13 | 0x16 | 0x17 | 0x18 | 0xa0..=0xbf
+        )
+    };
+    if is_asn1_non_ascii_tag(inner) {
+        return true;
+    }
+    // Nested SEQUENCE (0x30 = '0') or SET (0x31 = '1'): distinguish ASN.1 from ASCII hex/text like "000000..." or "0\n0...".
+    if inner == TAG_SEQUENCE || inner == 0x31 {
+        if is_non_printable_ctrl(b1) {
+            return true;
+        }
+        if let Some(&nested_len) = proof_bytes.get(3) {
+            if nested_len == 0x00 || nested_len >= 0x80 || is_non_printable_ctrl(nested_len) {
+                return true;
+            }
+            if let Some(&nested_tag) = proof_bytes.get(4) {
+                return is_asn1_non_ascii_tag(nested_tag)
+                    || ((nested_tag == TAG_SEQUENCE || nested_tag == 0x31)
+                        && proof_bytes
+                            .get(5)
+                            .is_some_and(|&l| l == 0x00 || l >= 0x80 || is_non_printable_ctrl(l)));
+            }
+        }
+    }
+    false
 }
 
 /// Unwrap either raw DER `TSTInfo` (returning empty signature) or a signed envelope

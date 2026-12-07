@@ -12,7 +12,7 @@ use fpline_core::hash::{Hasher, hash};
 
 use crate::ledger::{
     BlindedCommitment, BlindingNonce, ForecastEstimand, ForecastRegistration,
-    IndependentTimeReceipt,
+    IndependentTimeReceipt, TimeReceiptKind,
 };
 use crate::real_lane::MULTIPLIER_SCALE;
 use crate::receipt_verify::{
@@ -224,6 +224,48 @@ fn round_pos_u128_no_tie(num: u128, den: u128) -> Result<i128, M0RegisterError> 
     }
 }
 
+/// Exact overflow-free rounded `(r * s) / d` for any `r, s, d: u128` with `d > 0`
+/// (including `r >= d` and `d >= 2^127` up to `u128::MAX`). Exact `.5` ties emit `RoundingTie`.
+fn round_mul_div_u128_no_tie(r: u128, s: u128, d: u128) -> Result<i128, M0RegisterError> {
+    if d == 0 {
+        return Err(M0RegisterError::InvalidInput("zero denominator"));
+    }
+    let q_base = (r / d).checked_mul(s).ok_or(M0RegisterError::ArithmeticOverflow)?;
+    let r = r % d;
+    let mut q: u128 = 0;
+    let mut rem: u128 = 0;
+    let bits = u128::BITS - s.leading_zeros();
+    for bit in (0..bits).rev() {
+        q = q.checked_mul(2).ok_or(M0RegisterError::ArithmeticOverflow)?;
+        if rem >= d - rem {
+            rem -= d - rem;
+            q = q.checked_add(1).ok_or(M0RegisterError::ArithmeticOverflow)?;
+        } else {
+            rem <<= 1;
+        }
+        if (s >> bit) & 1 == 1 {
+            if rem >= d - r {
+                rem -= d - r;
+                q = q.checked_add(1).ok_or(M0RegisterError::ArithmeticOverflow)?;
+            } else {
+                rem += r;
+            }
+        }
+    }
+    let total_q = q_base.checked_add(q).ok_or(M0RegisterError::ArithmeticOverflow)?;
+    let qi = i128::try_from(total_q).map_err(|_| M0RegisterError::ArithmeticOverflow)?;
+    let rem_hi = d - rem;
+    if rem == rem_hi {
+        let upper = qi.checked_add(1).ok_or(M0RegisterError::ArithmeticOverflow)?;
+        return Err(M0RegisterError::RoundingTie { lower: qi, upper });
+    }
+    if rem > rem_hi {
+        qi.checked_add(1).ok_or(M0RegisterError::ArithmeticOverflow)
+    } else {
+        Ok(qi)
+    }
+}
+
 /// Exact `RM26-6` (195 FERC ¶61,062) oil-index multiplier in millionths (`6` decimals):
 /// `I_y = round(ppi_prev / ppi_prev2 * 1_000_000) + RM26_6_ADDER_MILLIONTHS`.
 /// Reduces by `gcd` and splits `(q, r)` to avoid avoidable overflow; exact `.5` ties emit
@@ -250,8 +292,7 @@ pub fn compute_rm26_6_multiplier_millionths(
         let g2 = gcd_u128(scale_u, b);
         let s2 = scale_u / g2;
         let b2 = b / g2;
-        let prod = r.checked_mul(s2).ok_or(M0RegisterError::ArithmeticOverflow)?;
-        match round_pos_u128_no_tie(prod, b2) {
+        match round_mul_div_u128_no_tie(r, s2, b2) {
             Ok(v) => v,
             Err(M0RegisterError::RoundingTie { lower, upper }) => {
                 let lo = base
@@ -509,12 +550,19 @@ struct ExclusionFingerprint {
     family: M0TargetFamily,
     registration_id: String,
     commitment_digest: Digest,
+    receipt_kind: TimeReceiptKind,
     receipt_digest: Digest,
     trust_anchor_digest: Digest,
     receipt_unix_secs: i64,
+    earliest_verifiable_disclosure_unix_secs: i64,
+    extra_cutoff_unix_secs: Option<i64>,
     effective_cutoff_unix_secs: i64,
     information_cutoff_unix_secs: i64,
     model_spec_digest: Digest,
+}
+
+fn normalize_holdout_segment(s: &str) -> String {
+    s.trim().to_ascii_lowercase().replace(['-', '_'], ".")
 }
 
 /// Append-only M0 registration batch (`BD-095`).
@@ -541,7 +589,7 @@ impl M0RegistrationBatch {
         let holdouts = canonical_gtn_xpress_holdouts();
         let holdout_keys = holdouts
             .iter()
-            .map(|h| h.item_key.to_ascii_lowercase())
+            .map(|h| normalize_holdout_segment(&h.item_key))
             .collect();
         Self {
             policies: BTreeMap::new(),
@@ -555,8 +603,13 @@ impl M0RegistrationBatch {
     }
 
     fn is_holdout(&self, s: &str) -> bool {
-        let lo = s.to_ascii_lowercase();
-        self.holdout_keys.iter().any(|h| lo.contains(h))
+        let full = s.trim().to_ascii_lowercase().replace([':', '-', '_', '/'], ".");
+        if self.holdout_keys.contains(&full) {
+            return true;
+        }
+        s.split(|c: char| c.is_whitespace() || matches!(c, ':' | '/' | '|' | ',' | ';'))
+            .filter(|seg| !seg.is_empty())
+            .any(|seg| self.holdout_keys.contains(&normalize_holdout_segment(seg)))
     }
 
     pub fn pin_policy(&mut self, policy: FamilyReceiptPolicy) -> Result<(), M0RegisterError> {
@@ -632,9 +685,12 @@ impl M0RegistrationBatch {
             family: sub.family,
             registration_id: sub.commitment.registration_id.clone(),
             commitment_digest: sub.commitment.commitment_digest,
+            receipt_kind: sub.receipt.kind.clone(),
             receipt_digest: raw_proof_digest,
             trust_anchor_digest: sub.receipt.trust_anchor_digest,
             receipt_unix_secs: sub.receipt.receipt_unix_secs,
+            earliest_verifiable_disclosure_unix_secs: sub.earliest_verifiable_disclosure_unix_secs,
+            extra_cutoff_unix_secs: sub.extra_cutoff_unix_secs,
             effective_cutoff_unix_secs: effective_cutoff,
             information_cutoff_unix_secs: sub.information_cutoff_unix_secs,
             model_spec_digest: sub.model_spec_digest,

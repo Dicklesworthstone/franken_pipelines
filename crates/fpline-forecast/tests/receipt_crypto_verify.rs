@@ -403,6 +403,22 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
     ts_resp.extend_from_slice(&base);
     assert!(fpline_forecast::looks_like_der_rfc3161_token(&ts_resp));
     assert!(!fpline_forecast::looks_like_der_rfc3161_token(b"000000abcdef123456"));
+    assert!(!fpline_forecast::looks_like_der_rfc3161_token(b"0\n0abcdef1234567890"));
+    assert!(!fpline_forecast::looks_like_der_rfc3161_token(b"0\t0abcdef1234567890"));
+    // Wave-6 B-#1: truncated long-form (b1 >= 0x80), short-form non-printable ASN.1 tags,
+    // and nested SEQUENCE/SET with DER length or inner tag must all sniff as DER.
+    for der_edge in [
+        &[0x30u8, 0x81][..],
+        &[0x30, 0x82, 0x00][..],
+        &[0x30, 0x04, 0x06, 0x02, 0x2a, 0x03][..],
+        &[0x30, 0x03, 0x04, 0x01, 0xaa][..],
+        &[0x30, 0x02, 0x30, 0x00][..],
+        &[0x30, 0x04, 0x30, 0x80, 0x00, 0x00][..],
+        &[0x30, 0x04, 0x31, 0x02, 0x05, 0x00][..],
+        &[0x30, 0x03, 0xa0, 0x01, 0x00][..],
+    ] {
+        assert!(fpline_forecast::looks_like_der_rfc3161_token(der_edge), "missed DER edge {der_edge:02x?}");
+    }
     for mutated in [trailing_der, ber_indef, long5, reserved_ff, ts_resp] {
         let rcpt = IndependentTimeReceipt {
             commitment_digest: commitment.commitment_digest,
