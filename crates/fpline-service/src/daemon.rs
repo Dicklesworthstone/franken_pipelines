@@ -580,10 +580,12 @@ impl ServiceNode {
     }
 
     pub(crate) fn drain_harvester_outbox_typed(&mut self) -> Result<usize, OutboxDrainError> {
-        let outbox = self.data_dir.join("harvester").join("outbox");
-        if let Ok(m) = fs::symlink_metadata(&outbox) && (m.file_type().is_symlink() || !m.file_type().is_dir()) {
-            return Err(OutboxDrainError::Other(format!("refusing symlink or non-directory outbox {}", outbox.display())));
-        }
+        let Some(outbox) = ensure_harvester_dir(&self.data_dir, Some("outbox"), false).map_err(OutboxDrainError::Other)? else {
+            if self.anchor_lags_context(ContextId::CellSrc) {
+                self.publish_current_anchor().map_err(|err| OutboxDrainError::Other(format!("publish anchor after outbox drain: {err}")))?;
+            }
+            return Ok(0);
+        };
         let entries = match fs::read_dir(&outbox) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -616,14 +618,9 @@ impl ServiceNode {
             }
             return match first_err { Some(e) => Err(e), None => Ok(0) };
         }
-        let archived = self.data_dir.join("harvester").join("processed_outbox");
-        if let Ok(m) = fs::symlink_metadata(&archived) && (m.file_type().is_symlink() || !m.file_type().is_dir()) {
-            return Err(OutboxDrainError::Other(format!("refusing symlink or non-directory processed_outbox {}", archived.display())));
-        }
-        fs::create_dir_all(&archived).map_err(|e| OutboxDrainError::Other(format!("create processed_outbox: {e}")))?;
-        if !fs::symlink_metadata(&archived).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir()) {
-            return Err(OutboxDrainError::Other(format!("refusing symlink or non-directory processed_outbox {}", archived.display())));
-        }
+        let archived = ensure_harvester_dir(&self.data_dir, Some("processed_outbox"), true)
+            .map_err(OutboxDrainError::Other)?
+            .ok_or_else(|| OutboxDrainError::Other("missing processed_outbox".into()))?;
         let mut committed = 0usize;
         let mut renamed = 0usize;
         for path in files {
@@ -1366,15 +1363,17 @@ impl ServiceNode {
                 IdempotencyDecision::Replay(rec) => {
                     let anchor = match self.flush_replay_durability(session, None, "repair.prepare") { Ok(a) => a, Err(r) => return r };
                     if !self.prepared_repairs.contains_key(&rec.status_ref) && !self.executed_repairs.contains_key(&rec.status_ref) {
-                        let parsed_out = json::parse(rec.outcome_json.as_bytes()).ok();
-                        let affected = match parsed_out.as_ref().and_then(|v| v.get("affected_anchors")) {
+                        let Ok(JsonValue::Object(out_map)) = json::parse(rec.outcome_json.as_bytes()) else {
+                            return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Corrupt persisted repair outcome_json; prepare with a fresh key.", ExitCode::Conflict, vec![]);
+                        };
+                        let affected = match out_map.get("affected_anchors") {
                             None => self.anchors.keys().cloned().collect(),
                             Some(JsonValue::Array(a)) => match a.iter().map(|x| x.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>() { Some(v) => v, None => return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Corrupt persisted repair affected_anchors; prepare with a fresh key.", ExitCode::Conflict, vec![]) },
                             Some(_) => return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Corrupt persisted repair affected_anchors; prepare with a fresh key.", ExitCode::Conflict, vec![]),
                         };
                         let (ctx, eff, cand) = match self.compute_repair_candidate(args, affected) { Ok(v) => v, Err(r) => return r };
                         let cur_seg = self.ledger.active_segment_name(ctx);
-                        let seg_ok = match parsed_out.as_ref().and_then(|v| v.get("segment")) { Some(JsonValue::String(s)) => s == &cur_seg, Some(_) => false, None => cur_seg == "gen-000001.seg" };
+                        let seg_ok = match out_map.get("segment") { Some(JsonValue::String(s)) => s == &cur_seg, Some(_) => false, None => cur_seg == "gen-000001.seg" };
                         if !seg_ok || cand.plan_digest.to_hex() != rec.status_ref {
                             return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Prepared repair plan is no longer reproducible after restart, repair, or head advance; prepare with a fresh key.", ExitCode::Conflict, vec![]);
                         }
@@ -1394,7 +1393,10 @@ impl ServiceNode {
             }
         }
         let affected: Vec<String> = self.anchors.keys().cloned().collect();
-        let (ctx, effective_disp, _) = match self.compute_repair_candidate(args, affected.clone()) { Ok(v) => v, Err(r) => return r };
+        let (ctx, effective_disp, cand) = match self.compute_repair_candidate(args, affected.clone()) { Ok(v) => v, Err(r) => return r };
+        if self.executed_repairs.contains_key(&cand.plan_digest.to_hex()) {
+            return self.reply_refusal_for(Some(session), Some(ctx.as_str()), "repair.prepare", 561, "StaleAnchor", "Repair plan for this unchanged anchor set was already executed; replay repair.run to publish its anchor before preparing again.", ExitCode::Conflict, vec![]);
+        }
         let plan = match self.ledger.repair_prepare(ctx, &effective_disp, affected) {
             Ok(p) => p,
             Err(e) => return self.reply_refusal("repair.prepare", 542, "RepairPrepareFailed", &e.to_string(), ExitCode::Degraded, vec![]),
@@ -1404,7 +1406,10 @@ impl ServiceNode {
         self.prepared_repairs.insert(plan_hex.clone(), plan.clone());
         if let Some((sk, rd)) = scoped_opt {
             let outcome_val = JsonValue::Object(BTreeMap::from([("plan_digest".into(), JsonValue::string(&plan_hex)), ("segment".into(), JsonValue::string(self.ledger.active_segment_name(ctx))), ("affected_anchors".into(), JsonValue::Array(plan.affected_anchors.iter().map(JsonValue::string).collect()))]));
-            let outcome_json = String::from_utf8(json::encode(&outcome_val).unwrap_or_default()).unwrap_or_default();
+            let outcome_json = match json::encode(&outcome_val).map_err(|e| e.to_string()).and_then(|b| String::from_utf8(b).map_err(|e| e.to_string())) {
+                Ok(s) => s,
+                Err(e) => return self.reply_refusal_for(Some(session), None, "repair.prepare", 505, "Indeterminate", &format!("repair plan {plan_hex} prepared but outcome encode failed: {e}"), ExitCode::Indeterminate, vec![]),
+            };
             self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: sk, request_digest: rd, origin_principal: session.principal_id.clone(), status_ref: plan_hex.clone(), outcome_json });
             if let Err(e) = self.idempotency.persist() {
                 return self.reply_refusal_for(Some(session), None, "repair.prepare", 505, "Indeterminate", &format!("repair plan {plan_hex} prepared but idempotency persist failed: {e}"), ExitCode::Indeterminate, vec![]);
@@ -1433,10 +1438,8 @@ impl ServiceNode {
 
     fn finish_repair_replay(&mut self, session: &VerifiedSession) -> Result<Option<String>, ServiceReply> {
         let mut anchor = self.flush_replay_durability(session, None, "repair.run")?;
-        if anchor.as_deref().is_none_or(|id| self.anchor_at(id).is_none()) || ALL_SERVICE_CONTEXTS.into_iter().any(|c| self.anchor_lags_context(c)) {
+        if self.projection.is_rebuilding() || anchor.as_deref().is_none_or(|id| self.anchor_at(id).is_none()) || ALL_SERVICE_CONTEXTS.into_iter().any(|c| self.anchor_lags_context(c)) {
             anchor = Some(self.publish_current_anchor().map_err(|e| self.reply_refusal_for(Some(session), None, "repair.run", 505, "Indeterminate", &format!("replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]))?);
-            self.rebuild_projection_from_ledger().map_err(|e| self.reply_refusal_for(Some(session), None, "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]))?;
-        } else if self.projection.is_rebuilding() {
             self.rebuild_projection_from_ledger().map_err(|e| self.reply_refusal_for(Some(session), None, "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]))?;
         }
         Ok(anchor)
@@ -2123,10 +2126,7 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
             return self.reply_auth_err("tariff.search", &e);
         }
-        let q = args
-            .get("query")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("");
+        let q = match optional_str_arg(args, "query", "") { Ok(s) => s, Err(m) => return self.reply_refusal("tariff.search", 201, "InvalidQuery", m, ExitCode::Usage, vec![]) };
         if let Some(ref lint) = self.wording
             && let Some(draft_note) = args.get("draft_note").and_then(JsonValue::as_str)
         {
@@ -2189,10 +2189,7 @@ impl ServiceNode {
                 return self.reply_refusal("tariff.ceiling", 201, "MissingMultiplier", "tariff ceiling requires --multiplier-millionths <i128 six-decimal notice factor>.", ExitCode::Usage, vec![]);
             }
         };
-        let source_ref = args
-            .get("source_ref")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("supplied:notice");
+        let source_ref = match optional_str_arg(args, "source_ref", "supplied:notice") { Ok(s) => s, Err(m) => return self.reply_refusal("tariff.ceiling", 201, "InvalidSourceRef", m, ExitCode::Usage, vec![]) };
 
         let basis_citation = format!("{source_ref}:basis");
         let Ok(basis_id) = fpline_units::BasisId::new("BASE-BBL-60F-GSV") else {
@@ -2335,15 +2332,16 @@ impl ServiceNode {
         if self.latest_anchor_id.as_deref().is_some_and(|latest| latest != anchor_id) {
             return self.reply_refusal(verb, 561, "StaleAnchor", "Anchor is behind the current sealed cut.", ExitCode::Conflict, vec![]);
         }
-        let requested_class = match args.get("class").and_then(JsonValue::as_str).unwrap_or("decode") {
+        let class_s = match optional_str_arg(args, "class", "decode") { Ok(s) => s, Err(m) => return self.reply_refusal(verb, 201, "InvalidReplayClass", m, ExitCode::Usage, vec![]) };
+        let requested_class = match class_s {
             "integrity" => fpline_formats::erb::ReplayClass::Integrity,
             "decode" => fpline_formats::erb::ReplayClass::Decode,
             "reproduce" => fpline_formats::erb::ReplayClass::Reproduce,
             "reexecute" => fpline_formats::erb::ReplayClass::Reexecute,
             _ => return self.reply_refusal(verb, 201, "InvalidReplayClass", "class must be integrity|decode|reproduce|reexecute.", ExitCode::Usage, vec![]),
         };
-        let dest_domain = args.get("destination_domain").and_then(JsonValue::as_str).unwrap_or("backup-domain").to_owned();
-        let include_vault = matches!(args.get("include_blinding_vault"), Some(JsonValue::Bool(true)));
+        let dest_domain = match optional_str_arg(args, "destination_domain", "backup-domain") { Ok(s) => s.to_owned(), Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
+        let include_vault = match optional_bool_arg(args, "include_blinding_vault", false) { Ok(b) => b, Err(m) => return self.reply_refusal(verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let epochs = self.erb_registry_epochs();
         let prepared = match fpline_ledger::recovery::prepare_recovery_bundle(
             &self.data_dir,
@@ -2414,6 +2412,9 @@ impl ServiceNode {
             Ok(v) => v,
             Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
+        if loaded.bundle.world_id != session.world.to_string() {
+            return self.reply_refusal_for(Some(session), None, verb, 305, "WorldMismatch", "ERB bundle belongs to a different world than the caller session.", ExitCode::Authorization, vec![]);
+        }
         let data = erb_manifest_json(&loaded.erb_id, &loaded.bundle_digest_hex, &loaded.bundle);
         self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("erb {}", loaded.erb_id))
     }
@@ -2426,20 +2427,23 @@ impl ServiceNode {
         let Some(needle) = args.get("erb_id").or_else(|| args.get("digest")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
             return self.reply_refusal(verb, 201, "MissingErbId", "replay bundle verify requires <erb_id|digest>.", ExitCode::Usage, vec![]);
         };
-        let dest_dir = args.get("destination").and_then(JsonValue::as_str).map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
+        let dest_opt = match optional_opt_str_arg(args, "destination") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidDestination", m, ExitCode::Usage, vec![]) };
+        let dest_dir = dest_opt.map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
         let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&dest_dir, needle)
             .or_else(|_| fpline_ledger::recovery::load_bundle_by_id_or_digest(&self.data_dir, needle))
         {
             Ok(v) => v,
             Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
+        if loaded.bundle.world_id != session.world.to_string() {
+            return self.reply_refusal_for(Some(session), None, verb, 305, "WorldMismatch", "ERB bundle belongs to a different world than the caller session.", ExitCode::Authorization, vec![]);
+        }
         let same_dir = fpline_ledger::recovery::paths_overlap(&dest_dir, &self.data_dir).unwrap_or(true);
+        let dest_dom_opt = match optional_opt_str_arg(args, "destination_domain") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
         let dest_domain = if same_dir {
             "primary-host"
         } else {
-            args.get("destination_domain")
-                .and_then(JsonValue::as_str)
-                .unwrap_or(&loaded.bundle.failure_domain_id)
+            dest_dom_opt.as_deref().unwrap_or(&loaded.bundle.failure_domain_id)
         };
         let live_vers = BTreeSet::from([1u16, 2u16]);
         let epochs = self.erb_registry_epochs();
@@ -2510,13 +2514,14 @@ impl ServiceNode {
         let Some(target) = args.get("target").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
             return self.reply_refusal(verb, 201, "MissingTarget", "replay restore run requires --target <empty-dir>.", ExitCode::Usage, vec![]);
         };
-        let source_dir = args.get("source_dir").and_then(JsonValue::as_str).map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
+        let src_opt = match optional_opt_str_arg(args, "source_dir") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidSourceDir", m, ExitCode::Usage, vec![]) };
+        let source_dir = src_opt.map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
         let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&source_dir, digest) {
             Ok(v) => v,
             Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
         let expected_hex = if digest.starts_with("erb_") { None } else { Some(digest) };
-        let dest_domain = args.get("destination_domain").and_then(JsonValue::as_str).unwrap_or("recovery-host");
+        let dest_domain = match optional_str_arg(args, "destination_domain", "recovery-host") { Ok(s) => s, Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
         let live_vers = BTreeSet::from([1u16, 2u16]);
         let epochs = self.erb_registry_epochs();
         let world = self.sessions.active_world().clone();
@@ -2581,7 +2586,7 @@ impl ServiceNode {
         self.reply_ok("snapshot.export_public", Some(anchor_id), data, format!("exported F1 public snapshot to {}", path.display()))
     }
 
-    fn handle_stack_verify(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+    pub(crate) fn handle_stack_verify(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
             return self.reply_auth_err("stack.verify", &e);
         }
@@ -2606,7 +2611,7 @@ impl ServiceNode {
         self.reply_ok("stack.verify", self.latest_anchor_id.clone(), data, format!("verified franken-stack.lock ({})", &actual.to_hex()[..16]))
     }
 
-    fn handle_time_gasday_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+    pub(crate) fn handle_time_gasday_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("time.gasday.show", &e); }
         let Some(date_str) = args.get("date").and_then(JsonValue::as_str) else { return self.reply_refusal("time.gasday.show", 201, "InvalidDate", "date (YYYY-MM-DD) is required.", ExitCode::Usage, vec![]); };
         let Ok(date) = date_str.trim().parse::<fpline_time::CivilDate>() else { return self.reply_refusal("time.gasday.show", 201, "InvalidDate", "date must be a valid YYYY-MM-DD civil date.", ExitCode::Usage, vec![]); };
@@ -2624,7 +2629,7 @@ impl ServiceNode {
         self.reply_ok("time.gasday.show", self.latest_anchor_id.clone(), data, human)
     }
 
-    fn handle_units_basis_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+    pub(crate) fn handle_units_basis_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         use fpline_units::Unit as U;
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("units.basis.list", &e); }
         const ALL_UNITS: [(U, Option<&str>); 19] = [(U::Dth, Some("BTU-IT")), (U::Mmbtu, Some("BTU-IT")), (U::Gigajoule, Some("SI")), (U::Mcf, None), (U::ThousandCubicMetres, None), (U::Barrel, None), (U::CubicMetre, None), (U::BarrelMile, None), (U::Hour, Some("BASE-HOUR")), (U::Second, Some("SI")), (U::MechanicalHorsepower, Some("BASE-HP-MECH")), (U::Watt, Some("SI")), (U::Mile, Some("BASE-MILE")), (U::Metre, Some("SI")), (U::Pascal, Some("SI")), (U::Kelvin, Some("SI")), (U::KelvinDelta, Some("SI")), (U::Fraction, Some("SI")), (U::FractionDelta, Some("SI"))];
@@ -2635,7 +2640,7 @@ impl ServiceNode {
         self.reply_ok("units.basis.list", self.latest_anchor_id.clone(), data, format!("{} unit(s), {} exact §38.2 constant(s)", units.len(), constants.len()))
     }
 
-    fn handle_units_conversion_run(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+    pub(crate) fn handle_units_conversion_run(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         use fpline_units::{KindId, Rational, Unit as U, constants as c};
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("units.conversion.run", &e); }
         let raw_val = match args.get("value") { Some(JsonValue::String(s)) | Some(JsonValue::Number(s)) => s.as_str(), _ => return self.reply_refusal("units.conversion.run", 201, "InvalidValue", "value must be a plain non-scientific signed decimal string or JSON number.", ExitCode::Usage, vec![]) };
@@ -2656,13 +2661,14 @@ impl ServiceNode {
     }
 
     #[cfg(feature = "m0")]
-    fn handle_lane_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+    pub(crate) fn handle_lane_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         use fpline_claim::{DisclosureForm, DisclosurePolicy, DisclosureUse, DisclosureVenue, EntitlementAccess, EntitlementGrant, Existence, GuardedOutput, Label, LabelInput, LaneExplanation, Projected, ProjectionTimingClass, Recipient, Restriction, RightsManifest, ScopeId, ViewContext, ViewerContext, guard_lane_show, request_declassification_m0};
         let verb = "lane.show";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err(verb, &e); }
         let is_ctrl = |s: &str| {
             let t: Vec<String> = s.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()).map(str::to_ascii_lowercase).collect();
-            t.iter().any(|w| w.contains("controller") || w.contains("console") || w.contains("scada") || w.contains("controlroom") || w == "ctrl") || t.windows(2).any(|w| w[0] == "control" && matches!(w[1].as_str(), "room" | "rooms"))
+            t.iter().any(|w| w.contains("controller") || w.starts_with("console") || w.starts_with("scada") || w.contains("controlroom") || w.starts_with("ctrl") || matches!(w.as_str(), "plc" | "rtu" | "dcs" | "hmi"))
+                || (t.iter().any(|w| w == "control") && t.iter().any(|w| matches!(w.as_str(), "room" | "rooms")))
         };
         if [args.get("venue"), args.get("id")].into_iter().flatten().filter_map(JsonValue::as_str).any(is_ctrl) { return self.reply_refusal_for(Some(session), None, verb, 408, "ControllerFacingLive", "Controller-facing outputs are refused in Live/M0 builds (D-04/Q-CTRL-02; structural envelope flags remain hard-false).", ExitCode::Authorization, vec![]); }
         let venue_raw = match args.get("venue") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) => Some(s.trim()), Some(_) => return self.reply_refusal(verb, 201, "InvalidVenue", "venue must be a string (public|internal|external).", ExitCode::Usage, vec![]) };
@@ -3293,6 +3299,121 @@ pub fn unique_archive_dest(dir: &Path, name: &std::ffi::OsStr, content: &[u8]) -
 
 pub fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     OsDurableFs::new().read_bytes_bounded(path, max_bytes).map_err(|e| e.to_string())
+}
+
+/// Validate (and optionally create) `<data_dir>/harvester` and an optional single normal child `sub`,
+/// refusing empty/`..` traversal paths and symlinks at `<data_dir>`, `harvester`, and `<sub>`.
+pub fn ensure_harvester_dir(data_dir: &Path, sub: Option<&str>, create: bool) -> Result<Option<PathBuf>, String> {
+    if data_dir.as_os_str().is_empty() || data_dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(format!("refusing empty or parent-traversal data_dir {}", data_dir.display()));
+    }
+    let check_or_make = |p: &Path, recursive: bool, label: &str| -> Result<bool, String> {
+        match fs::symlink_metadata(p) {
+            Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(true),
+            Ok(_) => Err(format!("refusing symlink or non-directory {label} {}", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let r = if recursive { fs::create_dir_all(p) } else { fs::create_dir(p) };
+                if let Err(ce) = r && ce.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(format!("create {label} {}: {ce}", p.display()));
+                }
+                match fs::symlink_metadata(p) {
+                    Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(true),
+                    Ok(_) => Err(format!("refusing symlink or non-directory {label} {}", p.display())),
+                    Err(se) => Err(format!("stat {label} {}: {se}", p.display())),
+                }
+            }
+            Err(e) => Err(format!("stat {label} {}: {e}", p.display())),
+        }
+    };
+    let root: PathBuf = data_dir.components().collect();
+    if !check_or_make(&root, true, "data_dir")? { return Ok(None); }
+    let harv = root.join("harvester");
+    if !check_or_make(&harv, false, "harvester dir")? { return Ok(None); }
+    let Some(child) = sub else { return Ok(Some(harv)); };
+    let mut cc = Path::new(child).components();
+    if !matches!((cc.next(), cc.next()), (Some(std::path::Component::Normal(_)), None)) {
+        return Err(format!("invalid harvester subdir '{child}'"));
+    }
+    let target = harv.join(child);
+    if !check_or_make(&target, false, child)? { return Ok(None); }
+    Ok(Some(target))
+}
+
+pub(crate) fn parse_http_endpoint_parts(endpoint: &str) -> Result<(String, String, Option<u16>, String), String> {
+    if endpoint.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return Err("endpoint contains forbidden whitespace or control characters".into());
+    }
+    let (scheme, rest) = endpoint.split_once("://").ok_or_else(|| format!("missing scheme in '{endpoint}'"))?;
+    if !matches!(scheme, "http" | "https") { return Err(format!("unsupported scheme '{scheme}'")); }
+    let no_frag = rest.split_once('#').map_or(rest, |(b, _)| b);
+    let split = no_frag.find(['/', '?']).unwrap_or(no_frag.len());
+    let (authority, suffix) = (&no_frag[..split], &no_frag[split..]);
+    if authority.is_empty() || authority.contains(['@', '[', ']', '{', '}']) {
+        return Err(format!("invalid authority in '{endpoint}'"));
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) if !h.is_empty() && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            (h.to_owned(), Some(p.parse::<u16>().map_err(|_| format!("invalid port '{p}'"))?))
+        }
+        Some((_, p)) => return Err(format!("invalid host or port '{p}' in '{endpoint}'")),
+        None => (authority.to_owned(), None),
+    };
+    let path_query = if suffix.is_empty() { "/".into() } else if suffix.starts_with('?') { format!("/{suffix}") } else { suffix.into() };
+    Ok((scheme.to_owned(), host, port, path_query))
+}
+
+impl ServiceNode {
+    pub(crate) fn resolve_anchor_or_zero(&self) -> (String, Digest) {
+        let aid = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
+        let dig = self.anchor_at(&aid).map(|a| a.digest()).unwrap_or_else(|| hash(aid.as_bytes()));
+        (aid, dig)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_keyed_cell_batch(
+        &mut self,
+        session: &VerifiedSession,
+        verb: &str,
+        context: ContextId,
+        batch_prefix: &str,
+        delta_kind: &str,
+        delta_lane: &str,
+        delta_subject: String,
+        pure_map: BTreeMap<String, JsonValue>,
+        scoped_key: String,
+        req_digest: String,
+        status_ref: String,
+        outcome_json: String,
+        now_unix: i64,
+    ) -> Result<(Digest, u64, String), ServiceReply> {
+        let cas_bytes = json::encode(&JsonValue::Object(pure_map.clone()))
+            .map_err(|e| self.reply_refusal(verb, 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]))?;
+        let (cas_m, _) = self.cas.put_bytes(&cas_bytes)
+            .map_err(|e| self.reply_refusal(verb, 500, "CasWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]))?;
+        let mut dmap = pure_map;
+        for (k, v) in [("_idem_key", scoped_key.as_str()), ("_idem_req_digest", req_digest.as_str()), ("_idem_principal", session.principal_id.as_str()), ("_idem_status_ref", status_ref.as_str()), ("_idem_outcome", outcome_json.as_str())] {
+            dmap.insert(k.into(), JsonValue::string(v));
+        }
+        let payload = json::encode(&JsonValue::Object(dmap))
+            .map_err(|e| self.reply_refusal(verb, 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]))?;
+        let head = self.ledger.head(context);
+        let delta = DeltaRecord { kind: delta_kind.into(), lane: delta_lane.into(), subject: delta_subject, cas_root: Some(cas_m.root), refs: Vec::new(), payload };
+        let witness = HeadWitness { context, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+        let ctx_s = context.as_str();
+        let writer = self.ledger.writer_owner(context).map(ToOwned::to_owned).unwrap_or_else(|| format!("fplined-{ctx_s}"));
+        let ev = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(now_unix), Some(1))
+            .map_err(|e| self.reply_refusal(verb, 500, "TimeEvidenceFailed", &e.to_string(), ExitCode::FoundationIo, vec![]))?;
+        let receipt = self.ledger.append_batch(context, format!("{batch_prefix}-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev))
+            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 542, "WriterDegraded", &e.to_string(), ExitCode::Degraded, vec![]))?;
+        let _ = self.supervisor.record_verified_commit(ctx_s, receipt.seq);
+        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref, outcome_json });
+        let anchor = self.publish_current_anchor()
+            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 505, "Indeterminate", &format!("{ctx_s} committed seq {} but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]))?;
+        self.idempotency.persist()
+            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 505, "Indeterminate", &format!("{ctx_s} committed seq {} but idempotency persist failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]))?;
+        Ok((cas_m.root, receipt.seq, anchor))
+    }
 }
 
 pub(crate) fn decode_tariff_delta(seq: u64, delta: &DeltaRecord) -> Option<fpline_projection::TariffTextRow> {

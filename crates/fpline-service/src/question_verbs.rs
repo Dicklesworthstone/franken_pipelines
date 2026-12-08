@@ -2,7 +2,6 @@
 //! NS-10 bare `fpline` orientation, and daemon-side `survey.source.harvest` (`BD-953`).
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::sync::OnceLock;
 
 use fpline_automata::{
@@ -80,54 +79,44 @@ impl ServiceNode {
     pub(crate) fn replay_cell_post_obligations(&self) -> (ObligationLedger, Vec<JsonValue>, bool) {
         let mut ledger = ObligationLedger::new();
         let mut legacy_rows = Vec::new();
+        let mut all_valid = true;
         let bundle = verify_embedded_automata().ok();
         for batch in self.ledger.batches_for(ContextId::CellPost) {
             for delta in &batch.deltas {
                 let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) else {
+                    all_valid = false;
                     continue;
                 };
-                if delta.kind == "obligation.transition"
-                    && let Some(b) = bundle
-                    && let Some(kind_s) = map.get("kind").and_then(JsonValue::as_str)
-                    && let Some(kind) = ObligationKind::parse(kind_s)
-                    && let Some(ob_id) = map.get("obligation_id").and_then(JsonValue::as_str)
-                    && let Some(tx_id) = map.get("transition_id").and_then(JsonValue::as_str)
-                    && let Some(event) = map.get("event").and_then(JsonValue::as_str)
-                {
-                    let auto_name = map
-                        .get("automaton")
-                        .and_then(JsonValue::as_str)
-                        .unwrap_or("posting");
-                    if let Some(table) = b.tables.get(auto_name) {
-                        let ev_dig = map
-                            .get("evidence_digest")
-                            .and_then(JsonValue::as_str)
-                            .and_then(|s| Digest::parse_hex(s).ok())
-                            .unwrap_or_else(|| hash(&delta.payload));
-                        let tx = ObligationTransition {
-                            transition_id: tx_id.to_owned(),
-                            batch_id: batch.seq,
-                            obligation_id: ob_id.to_owned(),
-                            kind,
-                            event: event.to_owned(),
-                            subject: map
-                                .get("subject")
-                                .and_then(JsonValue::as_str)
-                                .unwrap_or(&delta.subject)
-                                .to_owned(),
-                            due_label: map.get("due_label").and_then(JsonValue::as_str).map(ToOwned::to_owned),
-                            evidence_digest: ev_dig,
-                        };
-                        let _ = ledger.apply_transition(table, &tx);
+                if delta.kind == "obligation.transition" {
+                    let Some(b) = bundle else { all_valid = false; continue; };
+                    let (Some(kind), Some(ob_id), Some(tx_id), Some(event)) = (
+                        map.get("kind").and_then(JsonValue::as_str).and_then(ObligationKind::parse),
+                        map.get("obligation_id").and_then(JsonValue::as_str),
+                        map.get("transition_id").and_then(JsonValue::as_str),
+                        map.get("event").and_then(JsonValue::as_str),
+                    ) else { all_valid = false; continue; };
+                    let auto_name = map.get("automaton").and_then(JsonValue::as_str).unwrap_or("posting");
+                    let Some(table) = b.tables.get(auto_name) else { all_valid = false; continue; };
+                    let Some(ev_dig) = map.get("evidence_digest").and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s).ok()).filter(|d| d.as_bytes() != &[0u8; 32]) else {
+                        all_valid = false;
                         continue;
-                    }
+                    };
+                    let tx = ObligationTransition {
+                        transition_id: tx_id.to_owned(), batch_id: batch.seq, obligation_id: ob_id.to_owned(),
+                        kind, event: event.to_owned(),
+                        subject: map.get("subject").and_then(JsonValue::as_str).unwrap_or(&delta.subject).to_owned(),
+                        due_label: map.get("due_label").and_then(JsonValue::as_str).map(ToOwned::to_owned),
+                        evidence_digest: ev_dig,
+                    };
+                    if ledger.apply_transition(table, &tx).is_err() { all_valid = false; }
+                    continue;
                 }
                 let mut row = map.clone();
                 row.insert("cell_post_seq".into(), JsonValue::unsigned(batch.seq));
                 legacy_rows.push(JsonValue::Object(row));
             }
         }
-        let conserved = ledger.verify_conservation().is_ok();
+        let conserved = all_valid && ledger.verify_conservation().is_ok();
         (ledger, legacy_rows, conserved)
     }
 
@@ -257,8 +246,16 @@ impl ServiceNode {
         let Some(event) = args.get("event").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
             return self.reply_refusal("obligation.register", 201, "MissingEvent", "obligation register requires --event <automaton-event>.", ExitCode::Usage, vec![]);
         };
-        let subject = args.get("subject").and_then(JsonValue::as_str).unwrap_or(ob_id);
-        let due_label = args.get("due_label").and_then(JsonValue::as_str).map(ToOwned::to_owned);
+        let subject = match crate::daemon::optional_str_arg(args, "subject", ob_id) { Ok(s) => s, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidSubject", m, ExitCode::Usage, vec![]) };
+        let due_label = match optional_opt_str_arg(args, "due_label") { Ok(v) => v, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidDueLabel", m, ExitCode::Usage, vec![]) };
+        let ev_digest = match optional_opt_str_arg(args, "evidence_digest") {
+            Ok(Some(s)) => match Digest::parse_hex(s.trim()).ok().filter(|d| d.as_bytes() != &[0u8; 32]) {
+                Some(d) => d,
+                None => return self.reply_refusal("obligation.register", 201, "InvalidEvidenceDigest", "evidence_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
+            },
+            Ok(None) => hash(format!("{ob_id}:{kind_s}:{event}:{canonical_key}").as_bytes()),
+            Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidEvidenceDigest", m, ExitCode::Usage, vec![]),
+        };
         if kind == ObligationKind::ObOac
             && due_label.as_deref().is_some_and(|d| d.to_ascii_lowercase().contains("d+3"))
         {
@@ -277,7 +274,10 @@ impl ServiceNode {
         let Some(table) = bundle.tables.get(auto_name) else {
             return self.reply_refusal("obligation.register", 500, "AutomatonMissing", "Automaton table missing.", ExitCode::FoundationIo, vec![]);
         };
-        let (mut ob_ledger, _, _) = self.replay_cell_post_obligations();
+        let (mut ob_ledger, _, post_ok) = self.replay_cell_post_obligations();
+        if !post_ok {
+            return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 542, "LedgerCorrupt", "CELL-POST contains corrupt or illegal obligation transition; repair required.", ExitCode::Degraded, vec![]);
+        }
         let tx = ObligationTransition {
             transition_id: canonical_key.clone(),
             batch_id: self.ledger.head(ContextId::CellPost).seq + 1,
@@ -286,7 +286,7 @@ impl ServiceNode {
             event: event.to_owned(),
             subject: subject.to_owned(),
             due_label: due_label.clone(),
-            evidence_digest: hash(format!("{ob_id}:{kind_s}:{event}:{canonical_key}").as_bytes()),
+            evidence_digest: ev_digest,
         };
         if let Err(e) = ob_ledger.apply_transition(table, &tx) {
             let code = e.refusal_code().unwrap_or(201);
@@ -301,7 +301,7 @@ impl ServiceNode {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
 
-        let payload_obj = JsonValue::Object(BTreeMap::from([
+        let pure_ob = BTreeMap::from([
             ("transition_id".into(), JsonValue::string(&tx.transition_id)),
             ("obligation_id".into(), JsonValue::string(&rec.obligation_id)),
             ("kind".into(), JsonValue::string(rec.kind.as_str())),
@@ -312,67 +312,22 @@ impl ServiceNode {
             ("subject".into(), JsonValue::string(subject)),
             ("due_label".into(), due_label.as_ref().map_or(JsonValue::Null, JsonValue::string)),
             ("evidence_digest".into(), JsonValue::string(tx.evidence_digest.to_hex())),
-            ("_idem_key".into(), JsonValue::string(&scoped_key)),
-            ("_idem_req_digest".into(), JsonValue::string(&req_digest)),
-            ("_idem_principal".into(), JsonValue::string(&session.principal_id)),
-            ("_idem_status_ref".into(), JsonValue::string(&rec.obligation_id)),
-            ("_idem_outcome".into(), JsonValue::string(&outcome_summary)),
-        ]));
-        let payload = match json::encode(&payload_obj) {
-            Ok(b) => b,
-            Err(e) => return self.reply_refusal("obligation.register", 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
-        };
-        let (cas_manifest, _) = match self.cas.put_bytes(&payload) {
-            Ok(m) => m,
-            Err(e) => return self.reply_refusal("obligation.register", 500, "CasWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
-        };
-        let head = self.ledger.head(ContextId::CellPost);
-        let delta = DeltaRecord { kind: "obligation.transition".into(), lane: "operator".into(), subject: ob_id.to_owned(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload, };
-        let witness = HeadWitness { context: ContextId::CellPost, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
-        let writer = self.ledger.writer_owner(ContextId::CellPost).unwrap_or("fplined-CELL-POST").to_owned();
+        ]);
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
-        let evidence = match TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(now_unix), Some(1)) {
-            Ok(ev) => ev,
-            Err(e) => return self.reply_refusal("obligation.register", 500, "TimeEvidenceFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
+        let (_, cell_seq, anc) = match self.commit_keyed_cell_batch(session, "obligation.register", ContextId::CellPost, "batch-post", "obligation.transition", "operator", ob_id.to_owned(), pure_ob, scoped_key, req_digest, rec.obligation_id.clone(), outcome_summary, now_unix) {
+            Ok(v) => v,
+            Err(r) => return r,
         };
-        let receipt = match self.ledger.append_batch(
-            ContextId::CellPost,
-            format!("batch-post-{}", head.seq + 1),
-            &writer,
-            "m0-dev",
-            self.stack_lock_digest,
-            DurabilityClass::Durable,
-            vec![delta],
-            vec![witness],
-            Some(evidence),
-        ) {
-            Ok(r) => r,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 542, "WriterDegraded", &e.to_string(), ExitCode::Degraded, vec![]),
-        };
-        let _ = self.supervisor.record_verified_commit(ContextId::CellPost.as_str(), receipt.seq);
-        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
-            key: scoped_key,
-            request_digest: req_digest,
-            origin_principal: session.principal_id.clone(),
-            status_ref: rec.obligation_id.clone(),
-            outcome_json: outcome_summary,
-        });
-        let new_anchor = match self.publish_current_anchor() {
-            Ok(a) => Some(a),
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 505, "Indeterminate", &format!("CELL-POST committed seq {} but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]),
-        };
-        if let Err(e) = self.idempotency.persist() {
-            return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 505, "Indeterminate", &format!("CELL-POST committed seq {} but idempotency persist failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]);
-        }
+        let new_anchor = Some(anc);
         let mut data = BTreeMap::new();
         data.insert("already_prepared".into(), JsonValue::Bool(false));
         data.insert("obligation_id".into(), JsonValue::string(&rec.obligation_id));
         data.insert("kind".into(), JsonValue::string(rec.kind.as_str()));
         data.insert("automaton_state".into(), JsonValue::string(&rec.state));
         data.insert("status".into(), JsonValue::string(rec.status.as_str()));
-        data.insert("cell_post_seq".into(), JsonValue::unsigned(receipt.seq));
+        data.insert("cell_post_seq".into(), JsonValue::unsigned(cell_seq));
         data.insert("conservation_verified".into(), JsonValue::Bool(true));
-        self.reply_ok("obligation.register", new_anchor, data, format!("obligation {} ({}) -> {} (seq={})", rec.obligation_id, rec.kind.as_str(), rec.state, receipt.seq),)
+        self.reply_ok("obligation.register", new_anchor, data, format!("obligation {} ({}) -> {} (seq={})", rec.obligation_id, rec.kind.as_str(), rec.state, cell_seq),)
     }
 
     /// `fpline question list [--reader R] [--milestone M] [--match TEXT]` (`BD-048`).
@@ -472,11 +427,19 @@ impl ServiceNode {
         }
 
         // Pin ONE anchor cut for the entire recipe execution (mid-run appends cannot move the cut).
-        let pinned_anchor = args
-            .get("as_of")
-            .and_then(JsonValue::as_str)
-            .map(ToOwned::to_owned)
-            .or_else(|| self.latest_anchor_id.clone());
+        let explicit_as_of = match optional_opt_str_arg(args, "as_of") {
+            Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal("question.run", 201, "InvalidAnchor", "as_of must be non-empty.", ExitCode::Usage, vec![]),
+            Ok(Some(s)) => {
+                let t = s.trim().to_owned();
+                if self.anchor_at(&t).is_none() {
+                    return self.reply_refusal("question.run", 561, "StaleAnchor", &format!("Unknown or retired anchor '{t}'."), ExitCode::Conflict, vec![]);
+                }
+                Some(t)
+            }
+            Ok(None) => None,
+            Err(m) => return self.reply_refusal("question.run", 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
+        };
+        let pinned_anchor = explicit_as_of.or_else(|| self.latest_anchor_id.clone());
         let heads_before = self.ledger.all_heads();
 
         let mut step_results = Vec::new();
@@ -484,25 +447,20 @@ impl ServiceNode {
         let mut answered_by_expected_refusal = false;
 
         for (idx, step) in card.recipe.iter().enumerate() {
-            // Substitute `{slot}` bindings into step args.
+            // Single-pass `{slot}` expansion prevents cross-slot second-pass substitution and keeps literal `{` inside values.
             let mut step_args = BTreeMap::new();
             for (k, template) in &step.args {
-                let mut val = template.clone();
-                for (sn, sv) in &slot_values {
-                    val = val.replace(&format!("{{{sn}}}"), sv);
-                }
-                if !val.contains('{') && !val.is_empty() {
-                    if val == "true" {
-                        step_args.insert(k.clone(), JsonValue::Bool(true));
-                    } else if val == "false" {
-                        step_args.insert(k.clone(), JsonValue::Bool(false));
-                    } else if matches!(k.as_str(), "limit" | "report_year_min" | "report_year_max")
-                        && let Ok(n) = val.parse::<u64>()
-                    {
-                        step_args.insert(k.clone(), JsonValue::unsigned(n));
-                    } else {
-                        step_args.insert(k.clone(), JsonValue::string(val));
-                    }
+                let Some(val) = expand_slot_template(template, &slot_values).filter(|s| !s.is_empty()) else { continue };
+                if val == "true" {
+                    step_args.insert(k.clone(), JsonValue::Bool(true));
+                } else if val == "false" {
+                    step_args.insert(k.clone(), JsonValue::Bool(false));
+                } else if matches!(k.as_str(), "limit" | "report_year_min" | "report_year_max")
+                    && let Ok(n) = val.parse::<u64>()
+                {
+                    step_args.insert(k.clone(), JsonValue::unsigned(n));
+                } else {
+                    step_args.insert(k.clone(), JsonValue::string(val));
                 }
             }
             if let Some(ref anc) = pinned_anchor
@@ -595,16 +553,22 @@ impl ServiceNode {
             "explain.id" | "world.explain" => self.handle_explain_id(session, args),
             "cert.show" => self.handle_cert_show(session, args),
             "tariff.search" => self.handle_tariff_search(session, args),
+            "stack.verify" => self.handle_stack_verify(session, args),
+            "time.gasday.show" => self.handle_time_gasday_show(session, args),
+            "units.basis.list" => self.handle_units_basis_list(session, args),
+            "units.conversion.run" => self.handle_units_conversion_run(session, args),
             #[cfg(feature = "m0")]
-            "tariff.ceiling" => self.handle_tariff_ceiling(session, args),
+            "lane.show" => self.handle_lane_show(session, args),
+            #[cfg(feature = "m0")]
+            "tariff.ceiling" | "tariff.ceiling.run" => self.handle_tariff_ceiling(session, args),
             #[cfg(feature = "m0")]
             "ratebase.pct" => self.handle_ratebase_pct(session, args),
             #[cfg(feature = "m0")]
             "ratebase.kahn" => self.handle_ratebase_kahn(session, args),
             #[cfg(feature = "m0")]
-            "ratebase.screen" => self.handle_ratebase_screen(session, args),
+            "ratebase.screen" | "ratebase.screen.run" => self.handle_ratebase_screen(session, args),
             #[cfg(feature = "m0")]
-            "ratebase.known_answer" => self.handle_ratebase_known_answer(session, args),
+            "ratebase.known_answer" | "ratebase.known-answer.run" => self.handle_ratebase_known_answer(session, args),
             #[cfg(feature = "m0")]
             "crosswalk.normalize" => self.handle_crosswalk_normalize(session, args),
             other => self.reply_refusal("question.run", 201, "StepUnavailable", &format!("Read/compute step '{other}' is not installed in this M0 service."), ExitCode::DomainLaw, vec![],),
@@ -700,17 +664,28 @@ impl ServiceNode {
             if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Harvester) {
                 return self.reply_auth_err("survey.source.harvest", &e);
             }
-            let Some(source_key) = args.get("source_key").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
-                return self.reply_refusal("survey.source.harvest", 201, "MissingSourceKey", "staging requires --source-key.", ExitCode::Usage, vec![]);
+            let valid_tok = |s: &str| !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f);
+            let Some(source_key) = args.get("source_key").and_then(JsonValue::as_str).filter(|s| valid_tok(s)) else {
+                return self.reply_refusal("survey.source.harvest", 201, "MissingSourceKey", "staging requires trimmed, control-free --source-key.", ExitCode::Usage, vec![]);
             };
             let Some(endpoint) = args.get("endpoint").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
                 return self.reply_refusal("survey.source.harvest", 201, "MissingEndpoint", "staging requires --endpoint.", ExitCode::Usage, vec![]);
             };
+            if let Err(msg) = crate::daemon::parse_http_endpoint_parts(endpoint) {
+                return self.reply_refusal("survey.source.harvest", 201, "InvalidEndpoint", &msg, ExitCode::Usage, vec![]);
+            }
             let host_class = match crate::daemon::optional_str_arg(args, "host_class", "federal_bulk") { Ok(s) => s, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidHostClass", m, ExitCode::Usage, vec![]) };
             if host_class.trim().eq_ignore_ascii_case("ebb") {
                 return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-EBB-HARVEST default forbids staging EBB harvest plans.", ExitCode::Authorization, vec![]);
             }
-            let feed = match crate::daemon::optional_str_arg(args, "feed", "public.feed") { Ok(s) => s, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidFeed", m, ExitCode::Usage, vec![]) };
+            if !matches!(host_class, "sec_edgar" | "eia_api" | "federal_bulk" | "elibrary") {
+                return self.reply_refusal("survey.source.harvest", 201, "InvalidHostClass", "host_class must be sec_edgar|eia_api|federal_bulk|elibrary (ebb refused 340).", ExitCode::Usage, vec![]);
+            }
+            let feed = match crate::daemon::optional_str_arg(args, "feed", "public.feed") {
+                Ok(s) if valid_tok(s) => s,
+                Ok(_) => return self.reply_refusal("survey.source.harvest", 201, "InvalidFeed", "feed must be a non-empty trimmed string without control characters.", ExitCode::Usage, vec![]),
+                Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidFeed", m, ExitCode::Usage, vec![]),
+            };
             let requires_api_key = match optional_bool_arg(args, "requires_api_key", false) {
                 Ok(b) => b,
                 Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidApiKeyFlag", m, ExitCode::Usage, vec![]),
@@ -752,8 +727,11 @@ impl ServiceNode {
                 Ok(b) => b,
                 Err(e) => return self.reply_refusal("survey.source.harvest", 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
             };
-            let pending_dir = self.data_dir.join("harvester").join("pending_plans");
-            let _ = fs::create_dir_all(&pending_dir);
+            let pending_dir = match crate::daemon::ensure_harvester_dir(&self.data_dir, Some("pending_plans"), true) {
+                Ok(Some(d)) => d,
+                Ok(None) => return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", "missing harvester pending_plans directory.", ExitCode::FoundationIo, vec![]),
+                Err(e) => return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", &e, ExitCode::FoundationIo, vec![]),
+            };
             let filename = format!("{req_id}.json");
             let mut fs_impl = OsDurableFs::default();
             if let Err(e) = publish_durable_with_fs(
@@ -918,4 +896,21 @@ fn question_card_full(c: &QuestionCard) -> JsonValue {
         ("fixture".into(), JsonValue::string(&c.fixture)),
         ("status".into(), JsonValue::string(&c.status)),
     ]))
+}
+
+/// Single-pass `{slot}` expander: never re-expands `{...}` inside bound values, preserves literal
+/// `{` in caller values, and returns `None` if any template `{placeholder}` is unbound or unclosed.
+fn expand_slot_template(template: &str, slots: &BTreeMap<String, String>) -> Option<String> {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let close = after.find('}')?;
+        let key = &after[..close];
+        out.push_str(slots.get(key)?);
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
 }

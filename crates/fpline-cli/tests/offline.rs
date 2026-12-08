@@ -9,6 +9,8 @@ fn call(args: &[&str], status: i32) -> (Envelope, Output) {
         .env_remove("FPLINE_CREDENTIAL_FILE")
         .env_remove("FPLINE_PUBLIC_SNAPSHOT")
         .env_remove("FPLINE_PEER_UID")
+        .env_remove("FPLINE_CREDENTIAL_ID")
+        .env_remove("FPLINE_TOKEN")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(status), "{output:?}");
@@ -158,6 +160,8 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
         .output()
         .unwrap();
     assert_eq!(bad_uid_out.status.code(), Some(2), "invalid FPLINE_PEER_UID must fail on stack verify even when FPLINE_PUBLIC_SNAPSHOT is set");
+    let _ = validate_ndjson(&bad_uid_out.stdout).unwrap();
+    assert!(!String::from_utf8_lossy(&bad_uid_out.stdout).contains("4294967295"));
     let empty_snap = Command::new(env!("CARGO_BIN_EXE_fpline"))
         .args(["anchor", "show"])
         .env_remove("FPLINE_SOCKET")
@@ -167,6 +171,7 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
         .output()
         .unwrap();
     assert_eq!(empty_snap.status.code(), Some(2), "empty FPLINE_PUBLIC_SNAPSHOT must not bypass FPLINE_PEER_UID");
+    let _ = validate_ndjson(&empty_snap.stdout).unwrap();
     let sock_and_snap = Command::new(env!("CARGO_BIN_EXE_fpline"))
         .args(["anchor", "show"])
         .env_remove("FPLINE_CREDENTIAL_FILE")
@@ -176,6 +181,7 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
         .output()
         .unwrap();
     assert_eq!(sock_and_snap.status.code(), Some(2), "FPLINE_SOCKET + FPLINE_PUBLIC_SNAPSHOT must validate FPLINE_PEER_UID");
+    let _ = validate_ndjson(&sock_and_snap.stdout).unwrap();
 
     // Wave-7: lane show catalog schema + help work offline.
     let (ls_sch, _) = call(&["lane", "show", "--schema"], 0);

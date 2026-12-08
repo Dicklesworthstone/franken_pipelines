@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use fpline_core::Digest;
@@ -341,42 +341,47 @@ impl HarvestTransport for PinnedCurlTransport {
                 "pinned curl transport requires https:// endpoint, got {endpoint}"
             ));
         }
-        if !self.curl_bin.is_file() {
-            return Err(format!(
-                "pinned curl binary not found at {}",
-                self.curl_bin.display()
-            ));
+        if !fs::metadata(&self.curl_bin).is_ok_and(|m| m.file_type().is_file()) {
+            return Err(format!("pinned curl binary not found at {}", self.curl_bin.display()));
         }
-        let out = Command::new(&self.curl_bin)
+        let mut child = Command::new(&self.curl_bin)
             .args([
-                "--silent",
-                "--show-error",
-                "--include",
-                "--raw",
-                "--max-redirs",
-                "0",
-                "--proto",
-                "=https",
-                "--connect-timeout",
-                "10",
-                "--max-time",
-                "30",
-                "--max-filesize",
-                &max_bytes.to_string(),
-                "-H",
-                "Accept-Encoding: identity",
-                "-H",
-                &format!("User-Agent: {user_agent}"),
-                "--",
-                endpoint,
+                "-q", "--globoff", "--no-netrc", "--silent", "--show-error", "--include", "--raw",
+                "--max-redirs", "0", "--proto", "=https", "--proto-redir", "=https",
+                "--connect-timeout", "10", "--max-time", "30",
+                "--max-filesize", &max_bytes.to_string(),
+                "-H", "Accept-Encoding: identity",
+                "-H", &format!("User-Agent: {user_agent}"),
+                "--", endpoint,
             ])
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| format!("spawn curl: {e}"))?;
-        if !out.status.success() && out.stdout.is_empty() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            return Err(format!("curl exited {}: {err}", out.status));
+        let stderr_pipe = child.stderr.take();
+        let stderr_thr = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(s) = stderr_pipe { let _ = s.take(8192).read_to_end(&mut buf); }
+            buf
+        });
+        let stdout_cap = max_bytes.saturating_add(64 * 1024);
+        let mut stdout = Vec::new();
+        if let Some(out_pipe) = child.stdout.take() {
+            out_pipe.take((stdout_cap as u64).saturating_add(1)).read_to_end(&mut stdout).map_err(|e| format!("read curl stdout: {e}"))?;
         }
-        parse_http_response(&out.stdout, max_bytes)
+        if stdout.len() > stdout_cap {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stderr_thr.join();
+            return Err(format!("curl HTTP response exceeded {stdout_cap}-byte cap"));
+        }
+        let status = child.wait().map_err(|e| format!("wait curl: {e}"))?;
+        let stderr_buf = stderr_thr.join().unwrap_or_default();
+        if !status.success() {
+            let err = String::from_utf8_lossy(&stderr_buf).trim().to_owned();
+            return Err(format!("curl exited {status}: {err}"));
+        }
+        parse_http_response(&stdout, max_bytes)
     }
 }
 
@@ -428,12 +433,11 @@ impl HarvesterEngine {
         hosts: Vec<HostConfig>,
         now_unix: i64,
     ) -> Result<Self, String> {
-        fs::create_dir_all(&config.data_dir).map_err(|e| format!("create data dir: {e}"))?;
-        let harv_dir = config.data_dir.join("harvester");
-        fs::create_dir_all(&harv_dir).map_err(|e| format!("create harvester dir: {e}"))?;
+        let harv_dir = crate::daemon::ensure_harvester_dir(&config.data_dir, None, true)?
+            .ok_or_else(|| "missing harvester dir".to_owned())?;
         let cas = CasStore::open(config.data_dir.join("cas")).map_err(|e| format!("open cas: {e}"))?;
         let ledger = if config.outbox_mode {
-            fs::create_dir_all(harv_dir.join("outbox")).map_err(|e| format!("create harvester outbox: {e}"))?;
+            let _ = crate::daemon::ensure_harvester_dir(&config.data_dir, Some("outbox"), true)?;
             None
         } else {
             Some(LedgerStore::open(config.data_dir.join("ledger"), "local-posix-fs")
@@ -481,7 +485,9 @@ impl HarvesterEngine {
             .checkpoint()
             .map_err(|e| fpline_runtime::storage::PersistFault::VerificationFailed { detail: format!("encode governor checkpoint: {e}") })?;
         let digest = hash(&bytes);
-        let harv_dir = self.config.data_dir.join("harvester");
+        let harv_dir = crate::daemon::ensure_harvester_dir(&self.config.data_dir, None, true)
+            .map_err(|detail| fpline_runtime::storage::PersistFault::VerificationFailed { detail })?
+            .ok_or_else(|| fpline_runtime::storage::PersistFault::VerificationFailed { detail: "missing harvester dir".into() })?;
         let mut fs_impl = OsDurableFs::default();
         publish_durable_with_fs(&mut fs_impl, &harv_dir, "governor.chk", &bytes, IntegrityCheck::Blake3(digest), DurabilityClass::Checkpoint, false)?;
         Ok(digest)
@@ -535,8 +541,9 @@ impl HarvesterEngine {
         transport: &T,
         now: Instant,
     ) -> Result<HarvestItemOutcome, String> {
-        if item.request_id.trim().is_empty() || item.source_key.trim().is_empty() {
-            return Err("harvest work item requires non-empty request_id and source_key".into());
+        let valid_tok = |s: &str| !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f);
+        if !valid_tok(&item.request_id) || !valid_tok(&item.source_key) || !valid_tok(&item.feed) {
+            return Err("harvest work item requires trimmed, control-free, non-empty request_id, source_key, and feed".into());
         }
         // 1. OPEN-EBB-HARVEST default wall (zero network bytes, zero budget spent).
         if item.host_class == HostClass::Ebb && !self.config.allow_ebb {
@@ -637,13 +644,11 @@ impl HarvesterEngine {
         }
         if !conflicting {
             for sub in ["outbox", "processed_outbox"] {
-                let dir = self.config.data_dir.join("harvester").join(sub);
-                match fs::symlink_metadata(&dir) {
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => { if first_scan_err.is_none() { first_scan_err = Some(format!("stat harvester {sub}: {e}")); } continue; }
-                    Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
-                    Ok(_) => { if first_scan_err.is_none() { first_scan_err = Some(format!("refusing symlink or non-directory harvester {sub}")); } continue; }
-                }
+                let dir = match crate::daemon::ensure_harvester_dir(&self.config.data_dir, Some(sub), false) {
+                    Ok(Some(d)) => d,
+                    Ok(None) => continue,
+                    Err(e) => { if first_scan_err.is_none() { first_scan_err = Some(e); } continue; }
+                };
                 let entries = match fs::read_dir(&dir) {
                     Ok(e) => e,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -842,7 +847,8 @@ impl HarvesterEngine {
                 let safe_name: String = item.request_id.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).take(64).collect();
                 let prefix = if safe_name.is_empty() { "req" } else { safe_name.as_str() };
                 let fname = format!("{prefix}_{}.receipt.json", &p_dig[..32]);
-                let out_dir = self.config.data_dir.join("harvester").join("outbox");
+                let out_dir = crate::daemon::ensure_harvester_dir(&self.config.data_dir, Some("outbox"), true)?
+                    .ok_or_else(|| "missing harvester outbox".to_owned())?;
                 let mut fs_impl = OsDurableFs::default();
                 let dur = publish_durable_with_fs(&mut fs_impl, &out_dir, &fname, &out_bytes, IntegrityCheck::Blake3(hash(&out_bytes)), DurabilityClass::Durable, true).map_err(|e| format!("publish outbox receipt: {e}"))?;
                 if dur.preserved_existing { fs_impl.flush_dir(&out_dir, fs_impl.flush_mode()).map_err(|e| format!("flush outbox dir: {e}"))?; }
@@ -862,10 +868,8 @@ impl HarvesterEngine {
         // Write immutable per-request checksummed binding (O(1), lockless) for direct <-> outbox switches;
         // always settle the pending governor reservation first if binding publish fails so the feed never wedges (345).
         let bind_res = (|| -> Result<(), String> {
-            let b_dir = self.config.data_dir.join("harvester").join("bindings");
-            if let Ok(m) = fs::symlink_metadata(&b_dir) && (m.file_type().is_symlink() || !m.file_type().is_dir()) { return Err("refusing symlink or non-directory harvester bindings".into()); }
-            fs::create_dir_all(&b_dir).map_err(|e| format!("create harvester bindings dir: {e}"))?;
-            if !fs::symlink_metadata(&b_dir).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir()) { return Err("refusing symlink or non-directory harvester bindings".into()); }
+            let b_dir = crate::daemon::ensure_harvester_dir(&self.config.data_dir, Some("bindings"), true)?
+                .ok_or_else(|| "missing harvester bindings".to_owned())?;
             let bp_str = String::from_utf8(json::encode(&JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&item.endpoint))]))).map_err(|e| format!("encode binding payload: {e}"))?).map_err(|e| format!("utf8 binding: {e}"))?;
             let benv = json::encode(&JsonValue::Object(BTreeMap::from([("payload_blake3".into(), JsonValue::string(hash(bp_str.as_bytes()).to_hex())), ("payload_json".into(), JsonValue::string(&bp_str))]))).map_err(|e| format!("encode binding env: {e}"))?;
             let mut fs_idx = OsDurableFs::default();
@@ -896,8 +900,7 @@ impl HarvesterEngine {
     }
 
     fn check_binding_file(data_dir: &Path, req_digest: Digest, item: &HarvestWorkItem) -> Result<Option<bool>, String> {
-        let b_dir = data_dir.join("harvester").join("bindings");
-        match fs::symlink_metadata(&b_dir) { Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(format!("stat harvester bindings: {e}")), Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {} Ok(_) => return Err("refusing symlink or non-directory harvester bindings".into()) }
+        let Some(b_dir) = crate::daemon::ensure_harvester_dir(data_dir, Some("bindings"), false)? else { return Ok(None); };
         let b_path = b_dir.join(format!("{}.json", req_digest.to_hex()));
         if matches!(fs::symlink_metadata(&b_path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Ok(None); }
         let raw = crate::daemon::read_bounded_regular_file(&b_path, json::MAX_BYTES)?;
@@ -925,22 +928,19 @@ pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkIt
         return Err("harvest plan root must be a JSON object".into());
     };
     let mut hosts = Vec::new();
-    if let Some(JsonValue::Array(arr)) = root.get("hosts") {
-        for h in arr {
-            let JsonValue::Object(hm) = h else {
-                return Err("host entry must be a JSON object".into());
-            };
-            let host = req_str(hm, "host")?;
-            let class = parse_host_class(opt_str(hm, "class", "federal_bulk")?)?;
-            let initial = json_u64(hm.get("initial_backoff_seconds")).unwrap_or(2) as u32;
-            let max = json_u64(hm.get("maximum_backoff_seconds")).unwrap_or(60) as u32;
-            hosts.push(HostConfig {
-                host,
-                class,
-                initial_backoff_seconds: initial,
-                maximum_backoff_seconds: max,
-            });
+    match root.get("hosts") {
+        None | Some(JsonValue::Null) => {}
+        Some(JsonValue::Array(arr)) => {
+            for h in arr {
+                let JsonValue::Object(hm) = h else { return Err("host entry must be a JSON object".into()); };
+                let host = req_str(hm, "host")?;
+                let class = parse_host_class(opt_str(hm, "class", "federal_bulk")?)?;
+                let initial = opt_u32(hm, "initial_backoff_seconds", 2)?;
+                let max = opt_u32(hm, "maximum_backoff_seconds", 60)?;
+                hosts.push(HostConfig { host, class, initial_backoff_seconds: initial, maximum_backoff_seconds: max });
+            }
         }
+        Some(_) => return Err("field 'hosts' must be a JSON array".into()),
     }
     let Some(JsonValue::Array(raw_items)) = root.get("items") else {
         return Err("harvest plan must contain an 'items' array".into());
@@ -961,7 +961,7 @@ pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkIt
             host_class,
             requires_api_key: json_bool(im, "requires_api_key", false)?,
             terms_resolved: json_bool(im, "terms_resolved", false)?,
-            terms_reviewed_at_unix: json_i64(im.get("terms_reviewed_at_unix")).unwrap_or(0),
+            terms_reviewed_at_unix: opt_i64(im, "terms_reviewed_at_unix", 0)?,
             robots_disallowed: json_bool(im, "robots_disallowed", false)?,
             expected_format: opt_str(im, "expected_format", "application/octet-stream")?.to_owned(),
         };
@@ -1004,64 +1004,48 @@ fn req_str(m: &BTreeMap<String, JsonValue>, key: &str) -> Result<String, String>
 }
 
 fn opt_str<'a>(m: &'a BTreeMap<String, JsonValue>, key: &str, default: &'a str) -> Result<&'a str, String> {
-    match m.get(key) { None | Some(JsonValue::Null) => Ok(default), Some(JsonValue::String(s)) => Ok(s.as_str()), Some(_) => Err(format!("field '{key}' must be a string")) }
-}
-
-fn json_bool(m: &BTreeMap<String, JsonValue>, key: &str, default: bool) -> Result<bool, String> {
-    match m.get(key) { None | Some(JsonValue::Null) => Ok(default), Some(JsonValue::Bool(b)) => Ok(*b), Some(_) => Err(format!("field '{key}' must be a boolean")) }
-}
-
-fn json_u64(v: Option<&JsonValue>) -> Option<u64> {
-    match v {
-        Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse().ok(),
-        _ => None,
+    match m.get(key) {
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(JsonValue::String(s)) if !s.trim().is_empty() && s == s.trim() => Ok(s.as_str()),
+        Some(JsonValue::String(_)) => Err(format!("field '{key}' must be a non-empty trimmed string")),
+        Some(_) => Err(format!("field '{key}' must be a string")),
     }
 }
 
-fn json_i64(v: Option<&JsonValue>) -> Option<i64> {
-    match v {
-        Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => s.parse().ok(),
-        _ => None,
+fn json_bool(m: &BTreeMap<String, JsonValue>, key: &str, default: bool) -> Result<bool, String> {
+    match m.get(key) {
+        None => Ok(default),
+        Some(JsonValue::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("field '{key}' must be a boolean")),
+    }
+}
+
+fn opt_u32(m: &BTreeMap<String, JsonValue>, key: &str, default: u32) -> Result<u32, String> {
+    match m.get(key) {
+        None => Ok(default),
+        Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse::<u32>().map_err(|_| format!("field '{key}' exceeds u32 range"))
+        }
+        Some(_) => Err(format!("field '{key}' must be an unsigned u32 integer")),
+    }
+}
+
+fn opt_i64(m: &BTreeMap<String, JsonValue>, key: &str, default: i64) -> Result<i64, String> {
+    match m.get(key) {
+        None => Ok(default),
+        Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => {
+            let digits = s.strip_prefix('-').unwrap_or(s);
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("field '{key}' must be an integer"));
+            }
+            s.parse::<i64>().map_err(|_| format!("field '{key}' exceeds i64 range"))
+        }
+        Some(_) => Err(format!("field '{key}' must be an integer")),
     }
 }
 
 fn parse_endpoint_parts(endpoint: &str) -> Result<(String, String, Option<u16>, String), String> {
-    if endpoint.bytes().any(|b| b <= 0x20 || b == 0x7f) {
-        return Err("endpoint contains forbidden whitespace or control characters".into());
-    }
-    let (scheme, rest) = endpoint
-        .split_once("://")
-        .ok_or_else(|| format!("missing scheme in '{endpoint}'"))?;
-    if !matches!(scheme, "http" | "https") {
-        return Err(format!("unsupported scheme '{scheme}'"));
-    }
-    let no_frag = rest.split_once('#').map_or(rest, |(before, _)| before);
-    let split = no_frag.find(['/', '?']).unwrap_or(no_frag.len());
-    let authority = &no_frag[..split];
-    let suffix = &no_frag[split..];
-    if authority.is_empty() || authority.contains('@') {
-        return Err(format!("invalid authority in '{endpoint}'"));
-    }
-    let (host, port) = match authority.split_once(':') {
-        Some((h, p)) => {
-            if h.is_empty() {
-                return Err(format!("empty host in '{endpoint}'"));
-            }
-            let parsed = p
-                .parse::<u16>()
-                .map_err(|_| format!("invalid port '{p}'"))?;
-            (h.to_owned(), Some(parsed))
-        }
-        None => (authority.to_owned(), None),
-    };
-    let path_query = if suffix.is_empty() {
-        "/".to_owned()
-    } else if suffix.starts_with('?') {
-        format!("/{suffix}")
-    } else {
-        suffix.to_owned()
-    };
-    Ok((scheme.to_owned(), host, port, path_query))
+    crate::daemon::parse_http_endpoint_parts(endpoint)
 }
 
 fn parse_http_response(raw: &[u8], max_bytes: usize) -> Result<TransportResponse, String> {
@@ -1097,6 +1081,9 @@ fn parse_http_response(raw: &[u8], max_bytes: usize) -> Result<TransportResponse
                 let key = k.trim().to_owned();
                 let val = v.trim().to_owned();
                 if key.eq_ignore_ascii_case("content-length") {
+                    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(format!("invalid Content-Length '{val}'"));
+                    }
                     let parsed = val
                         .parse::<usize>()
                         .map_err(|_| format!("invalid Content-Length '{val}'"))?;
@@ -1149,13 +1136,26 @@ fn decode_chunked_body(raw: &[u8], max_bytes: usize) -> Result<(Vec<u8>, bool), 
         let size_line = std::str::from_utf8(&raw[pos..pos + rel])
             .map_err(|_| "non-UTF-8 chunk size".to_owned())?;
         let hex_part = size_line.split(';').next().unwrap_or("").trim();
+        if hex_part.is_empty() || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok((out, false));
+        }
         let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
             return Ok((out, false));
         };
         pos += rel + 2;
         if chunk_len == 0 {
             let trailer = &raw[pos..];
-            return Ok((out, trailer == b"\r\n" || trailer.ends_with(b"\r\n\r\n")));
+            let ok_trailer = trailer == b"\r\n"
+                || trailer.strip_suffix(b"\r\n\r\n").is_some_and(|hdrs| {
+                    std::str::from_utf8(hdrs).is_ok_and(|s| {
+                        s.split("\r\n").all(|ln| {
+                            ln.split_once(':').is_some_and(|(k, _)| {
+                                !k.is_empty() && k.bytes().all(|b| b > 0x20 && b < 0x7f)
+                            })
+                        })
+                    })
+                });
+            return Ok((out, ok_trailer));
         }
         if out.len().saturating_add(chunk_len) > max_bytes {
             return Err(format!("chunked HTTP body exceeds max_bytes {max_bytes}"));

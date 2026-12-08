@@ -90,6 +90,7 @@ impl ServiceNode {
         // 1. Refusal codes (`FPLINE-REF-nnn`) enriched with canonical 272-code registry + tombstones.
         if let Some(num_str) = id.strip_prefix("FPLINE-REF-")
             && num_str.len() == 3
+            && num_str.bytes().all(|b| b.is_ascii_digit())
             && let Ok(code) = num_str.parse::<u16>()
         {
             let canon_refs = CanonicalRefusals::embedded();
@@ -179,7 +180,7 @@ impl ServiceNode {
         }
 
         // 1c. Owner Decision Records (`odr_`) committed to `CELL-DEC` (BD-047).
-        if id.starts_with("odr_") {
+        if id.starts_with("odr_") && id.len() > 4 {
             let can_read_odr = session.roles.contains(&ServiceRoleCap::OperatorRead)
                 || session.roles.contains(&ServiceRoleCap::Owner);
             if !can_read_odr {
@@ -207,7 +208,7 @@ impl ServiceNode {
 
         // 2. Runtime IDs (`anc_`, `pkt_`, `fc_`, `cert_`, `ff_`) MUST resolve against real committed state
         //    under role + record-level ownership walls (INV-SUB-32: uniform RecordNotFound for absent/walled IDs).
-        if id.starts_with("anc_") {
+        if id.starts_with("anc_") && id.len() > 4 {
             let Some(anc) = self.anchor_at(id) else { return self.explain_not_found(None); };
             data.insert("kind".into(), JsonValue::string("anchor"));
             data.insert("owning_context".into(), JsonValue::string("CELL-ALL (FMT-ANCHOR-1)"));
@@ -217,7 +218,7 @@ impl ServiceNode {
             return self.reply_ok("explain.id", anchor, data, format!("explain {id} (anchor)"));
         }
 
-        if id.starts_with("pkt_") {
+        if id.starts_with("pkt_") && id.len() > 4 {
             if session.roles.contains(&ServiceRoleCap::OperatorRead) {
                 for b in self.ledger.batches_for(ContextId::CellScr) {
                     for d in &b.deltas {
@@ -238,7 +239,7 @@ impl ServiceNode {
             return self.explain_not_found(None);
         }
 
-        if id.starts_with("cert_") {
+        if id.starts_with("cert_") && id.len() > 5 {
             if session.roles.contains(&ServiceRoleCap::CertRead)
                 && let Some(cert) = self.certificates.get(id)
             {
@@ -253,7 +254,7 @@ impl ServiceNode {
             return self.explain_not_found(None);
         }
 
-        if id.starts_with("ff_") {
+        if id.starts_with("ff_") && id.len() > 3 {
             if session.roles.contains(&ServiceRoleCap::OperatorRead)
                 && let Ok(ans) = self.projection.query_filing_facts(&FilingQuery::default())
                 && let Some(row) = ans.value.iter().find(|r| r.fact_id == id)
@@ -271,7 +272,7 @@ impl ServiceNode {
             return self.explain_not_found(None);
         }
 
-        if id.starts_with("fc_") {
+        if id.starts_with("fc_") && id.len() > 3 {
             #[cfg(feature = "m0")]
             if session.roles.contains(&ServiceRoleCap::OperatorRead)
                 && let Some(fc) = self.forecasts.get(id)
@@ -295,7 +296,7 @@ impl ServiceNode {
         }
 
         // 2b. Live `gtr_` gate witness records (`CELL-GATE`) and `dec_` decisions (`CELL-DEC`).
-        if id.starts_with("gtr_") {
+        if id.starts_with("gtr_") && id.len() > 4 {
             if let Some(r) = self.replay_gate_records(None).into_iter().find(|r| r.record_id == id) {
                 data.insert("kind".into(), JsonValue::string("gate_record"));
                 data.insert("owning_context".into(), JsonValue::string("CELL-GATE (BD-097)"));
@@ -309,7 +310,7 @@ impl ServiceNode {
             }
             return self.explain_not_found(None);
         }
-        if id.starts_with("dec_") {
+        if id.starts_with("dec_") && id.len() > 4 {
             if let Some(d) = self.replay_gate_decisions(None).into_iter().find(|d| d.decision_id == id) {
                 data.insert("kind".into(), JsonValue::string("gate_decision"));
                 data.insert("owning_context".into(), JsonValue::string("CELL-DEC (BD-310)"));
@@ -731,7 +732,7 @@ impl ServiceNode {
             }
         };
 
-        let mut payload_map = BTreeMap::from([
+        let payload_map = BTreeMap::from([
             ("schema".into(), JsonValue::string("fpline.odr/1")),
             ("odr_id".into(), JsonValue::string(&odr.odr_id)),
             ("open_id".into(), JsonValue::string(&odr.open_id)),
@@ -779,93 +780,27 @@ impl ServiceNode {
                     .as_deref()
                     .map_or(JsonValue::Null, JsonValue::string),
             ),
-            (
-                "open_registry_digest".into(),
-                JsonValue::string(self.open_registry.digest().to_hex()),
-            ),
-            ("_idem_key".into(), JsonValue::string(&scoped_key)),
-            ("_idem_req_digest".into(), JsonValue::string(&req_digest)),
-            ("_idem_principal".into(), JsonValue::string(&session.principal_id)),
-            ("_idem_status_ref".into(), JsonValue::string(&odr.odr_id)),
+            ("open_registry_digest".into(), JsonValue::string(self.open_registry.digest().to_hex())),
         ]);
-        let payload_bytes = match json::encode(&JsonValue::Object(std::mem::take(&mut payload_map))) {
-            Ok(b) => b,
-            Err(e) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
+        let mut data = BTreeMap::from([
+            ("already_prepared".into(), JsonValue::Bool(false)),
+            ("odr_id".into(), JsonValue::string(&odr.odr_id)),
+            ("open_id".into(), JsonValue::string(&odr.open_id)),
+            ("question_digest".into(), JsonValue::string(odr.question_digest.to_hex())),
+            ("decider_role".into(), JsonValue::string(&odr.decider_role)),
+            ("decided_at".into(), JsonValue::string(&odr.decided_at)),
+            ("scope".into(), odr.scope.as_deref().map_or(JsonValue::Null, JsonValue::string)),
+            ("expires_at".into(), odr.expires_at.as_deref().map_or(JsonValue::Null, JsonValue::string)),
+            ("gates_rerun".into(), JsonValue::Array(odr.gates_rerun.iter().map(JsonValue::string).collect())),
+        ]);
+        let outcome_json = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let (cas_root, cell_seq, new_anchor) = match self.commit_keyed_cell_batch(session, "open.resolve", ContextId::CellDec, "batch-dec", "open.decision", "operator", odr.odr_id.clone(), payload_map, scoped_key, req_digest, odr.odr_id.clone(), outcome_json, decided_unix) {
+            Ok(v) => v,
+            Err(r) => return r,
         };
-        let (cas_manifest, _) = match self.cas.put_bytes(&payload_bytes) {
-            Ok(m) => m,
-            Err(e) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
-        };
-        let head = self.ledger.head(ContextId::CellDec);
-        let ts = Instant::from_unix_seconds(decided_unix);
-        let evidence_time = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord { subject: odr.odr_id.clone(), kind: "open.decision".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: payload_bytes, };
-        let witness = HeadWitness { context: ContextId::CellDec, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest, };
-        let dec_writer = self
-            .ledger
-            .writer_owner(ContextId::CellDec)
-            .unwrap_or("fplined-CELL-DEC")
-            .to_owned();
-        let receipt = match self.ledger.append_batch(
-            ContextId::CellDec,
-            format!("batch-dec-{}", head.seq + 1),
-            &dec_writer,
-            "m0-dev",
-            self.stack_lock_digest,
-            DurabilityClass::Durable,
-            vec![delta],
-            vec![witness],
-            Some(evidence_time),
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
-        };
-        let _ = self
-            .supervisor
-            .record_verified_commit(ContextId::CellDec.as_str(), receipt.seq);
-
-        let mut data = BTreeMap::new();
-        data.insert("already_prepared".into(), JsonValue::Bool(false));
-        data.insert("odr_id".into(), JsonValue::string(&odr.odr_id));
-        data.insert("open_id".into(), JsonValue::string(&odr.open_id));
-        data.insert("question_digest".into(), JsonValue::string(odr.question_digest.to_hex()));
-        data.insert("decider_role".into(), JsonValue::string(&odr.decider_role));
-        data.insert("decided_at".into(), JsonValue::string(&odr.decided_at));
-        data.insert("scope".into(), odr.scope.as_deref().map_or(JsonValue::Null, JsonValue::string));
-        data.insert("expires_at".into(), odr.expires_at.as_deref().map_or(JsonValue::Null, JsonValue::string));
-        data.insert("gates_rerun".into(), JsonValue::Array(odr.gates_rerun.iter().map(JsonValue::string).collect()));
-        data.insert("cell_dec_seq".into(), JsonValue::unsigned(receipt.seq));
-        data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
-
-        // Record in-memory idempotency IMMEDIATELY after authoritative CELL-DEC commit
-        // (BEFORE anchor publish and disk persistence) so same-process retries after a
-        // post-commit 505 Indeterminate NEVER append a second CELL-DEC sequence!
-        let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
-        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
-            key: scoped_key,
-            request_digest: req_digest,
-            origin_principal: session.principal_id.clone(),
-            status_ref: odr.odr_id.clone(),
-            outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
-        });
-
-        let new_anchor = match self.publish_current_anchor() {
-            Ok(a) => a,
-            Err(e) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 505, "Indeterminate", &format!("CELL-DEC committed seq {} ({}) but anchor publish failed: {e}", receipt.seq, odr.odr_id), ExitCode::Indeterminate, vec![]);
-            }
-        };
-
-        if let Err(e) = self.idempotency.persist() {
-            return self.reply_refusal_for(Some(session), Some("CELL-DEC"), "open.resolve", 505, "Indeterminate", &format!("CELL-DEC committed seq {} ({}) but idempotency persist failed (replay with same key): {e}", receipt.seq, odr.odr_id), ExitCode::Indeterminate, vec![]);
-        }
-        self.reply_ok("open.resolve", Some(new_anchor), data, format!("recorded {} for {} at CELL-DEC seq {}", odr.odr_id, odr.open_id, receipt.seq))
+        data.insert("cell_dec_seq".into(), JsonValue::unsigned(cell_seq));
+        data.insert("cas_blake3".into(), JsonValue::string(cas_root.to_hex()));
+        self.reply_ok("open.resolve", Some(new_anchor), data, format!("recorded {} for {} at CELL-DEC seq {}", odr.odr_id, odr.open_id, cell_seq))
     }
 
     /// `fpline filing get <fact_id>` (`BD-092`): exact single-fact lookup supporting
@@ -2173,14 +2108,14 @@ impl ServiceNode {
         let Some(JsonValue::Array(raw_flows)) = args.get("cer_flows") else {
             return self.reply_refusal(verb, 270, "FilingIncomplete", "keystone screen requires cer_flows array (24 Heavy/Light monthly records).", ExitCode::DomainLaw, vec![]);
         };
-        let locator = args
-            .get("snapshot_locator")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("cer:open-canada:crude-oil-exports-haskett");
-        let vintage = args
-            .get("snapshot_vintage")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("2025-12-31");
+        let locator = match crate::daemon::optional_str_arg(args, "snapshot_locator", "cer:open-canada:crude-oil-exports-haskett") {
+            Ok(s) => s,
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidSourcePin", m, ExitCode::Usage, vec![]),
+        };
+        let vintage = match crate::daemon::optional_str_arg(args, "snapshot_vintage", "2025-12-31") {
+            Ok(s) => s,
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidSourcePin", m, ExitCode::Usage, vec![]),
+        };
         let sha_digest = match parse_nonzero_hex_pin(args, "source_sha256") {
             Ok(d) => d,
             Err(m) => {
@@ -2220,10 +2155,13 @@ impl ServiceNode {
             let Some(month_u) = item.get("month").and_then(json_u64).and_then(|m| u8::try_from(m).ok()) else {
                 return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry missing month 1..=12.", ExitCode::Usage, vec![]);
             };
-            let row_year = item
-                .get("year")
-                .and_then(json_u64)
-                .map_or(year_u, |y| y as i32);
+            let row_year = match item.get("year") {
+                None | Some(JsonValue::Null) => year_u,
+                Some(v) => match json_u64(v).and_then(|y| i32::try_from(y).ok()) {
+                    Some(y) => y,
+                    None => return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry has invalid year.", ExitCode::Usage, vec![]),
+                },
+            };
             let Ok(period) = Month::new(row_year, month_u) else {
                 return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry has invalid year/month.", ExitCode::Usage, vec![]);
             };
@@ -2448,10 +2386,13 @@ impl ServiceNode {
             ) else {
                 return self.reply_refusal(verb, 201, "InvalidFilingLine", "invalid rational or fact digest in census filing line.", ExitCode::Usage, vec![]);
             };
+            let Ok(year_i32) = i32::try_from(year_u) else {
+                return self.reply_refusal(verb, 201, "InvalidFiling", "census filing year exceeds i32 bounds.", ExitCode::Usage, vec![]);
+            };
             filings.push(Page520Filing {
                 key: CensusKey {
                     cid,
-                    year: year_u as i32,
+                    year: year_i32,
                     system: FilingDimensionValue::Typed(system_s.to_owned()),
                 },
                 filing_id,
@@ -4016,7 +3957,7 @@ fn parse_rational_str(s: &str) -> Result<fpline_units::Rational, String> {
 }
 
 #[cfg(feature = "m0")]
-fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, &'static str> {
     let (pairs, rem) = hex.as_bytes().as_chunks::<2>();
     if pairs.is_empty() || !rem.is_empty() {
         return Err("hex string must be non-empty and even-length");

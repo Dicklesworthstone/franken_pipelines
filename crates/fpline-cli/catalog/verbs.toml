@@ -49,7 +49,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:filing.get:input:1"
 output_schema = "urn:fpline:filing.get:output:1"
-refusals = []
+refusals = [101, 201, 208, 306, 540, 541, 542]
 idempotency = "none"
 examples = [{ description = "Look up a filing fact at a CELL-FIL vintage", argv = ["fpline", "filing", "get", "ff_rb_001", "--vintage", "1"] }, { description = "Look up a filing fact at a pinned anchor cut", argv = ["fpline", "filing", "get", "ff_rb_001", "--as-of", "anc_0000000000000001"] }]
 mcp_cluster = "ratebase"
@@ -62,7 +62,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:tariff.ceiling.run:input:1"
 output_schema = "urn:fpline:tariff.ceiling.run:output:1"
-refusals = []
+refusals = [180, 182, 201, 306]
 idempotency = "none"
 examples = [{ description = "Compute an exact FERC 18 CFR 342.3 oil-index ceiling for July 2026", argv = ["fpline", "tariff", "ceiling", "run", "--prior-units", "13906", "--multiplier-millionths", "1014290"] }, { description = "Compute an exact oil-index ceiling with human summary", argv = ["fpline", "tariff", "ceiling", "run", "--prior-units", "10000", "--multiplier-millionths", "1014290"] }]
 mcp_cluster = "ratebase"
@@ -75,7 +75,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.screen.run:input:1"
 output_schema = "urn:fpline:ratebase.screen.run:output:1"
-refusals = [271]
+refusals = [201, 271, 306]
 idempotency = "none"
 examples = [
   { description = "Calculate a PCT gap from the supplied rates and costs", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct", "--prior-rate-units", "10000", "--proposed-rate-units", "11500", "--earlier-cos-cents", "1000000", "--later-cos-cents", "1020000"] },
@@ -108,7 +108,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.known-answer.run:input:1"
 output_schema = "urn:fpline:ratebase.known-answer.run:output:1"
-refusals = []
+refusals = [306]
 idempotency = "none"
 examples = [{ description = "Run KA-RB-02 ceiling and PCT check for index year 2026", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-02", "--index-year", "2026"] }, { description = "Run KA-RB-01 Kahn cohort check with oracle identifier", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-01", "--oracle", "rm26-6"] }]
 mcp_cluster = "ratebase"
@@ -138,7 +138,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:open.list:input:1"
 output_schema = "urn:fpline:open.list:output:1"
-refusals = []
+refusals = [201, 306]
 idempotency = "none"
 examples = [{ description = "List open architectural/owner queue items blocking M0", argv = ["fpline", "open", "list", "--blocking", "M0"] }, { description = "List owner-queue OPEN items evaluated as of a specific ISO date", argv = ["fpline", "open", "list", "--owner", "--as-of-date", "2026-12-03"] }]
 mcp_cluster = "open"
@@ -151,7 +151,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:open.show:input:1"
 output_schema = "urn:fpline:open.show:output:1"
-refusals = []
+refusals = [201, 306]
 idempotency = "none"
 examples = [{ description = "Inspect an OPEN item by canonical ID", argv = ["fpline", "open", "show", "OPEN-001"] }, { description = "Inspect an OPEN item by alias at a pinned anchor cut", argv = ["fpline", "open", "show", "OPEN-EBB-HARVEST", "--as-of", "anc_0000000000000001"] }]
 mcp_cluster = "open"
@@ -165,7 +165,7 @@ key_family = "odr"
 modes = ["S", "L"]
 input_schema = "urn:fpline:open.resolve:input:1"
 output_schema = "urn:fpline:open.resolve:output:1"
-refusals = [201, 305, 306, 309, 505, 542, 560]
+refusals = [201, 305, 306, 309, 500, 505, 542, 560]
 idempotency = "required"
 examples = [{ description = "Record an unconditional owner decision (odr_) into CELL-DEC", argv = ["fpline", "open", "resolve", "OPEN-001", "--decision", "Approve"] }, { description = "Record a scoped owner decision with expiry date", argv = ["fpline", "open", "resolve", "OPEN-001", "--scope", "M0-covered-roster", "--expires-at", "2027-06-01"] }]
 mcp_cluster = "none"
@@ -179,7 +179,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:log.show:input:1"
 output_schema = "urn:fpline:log.show:output:1"
-refusals = []
+refusals = [201, 305, 306]
 idempotency = "none"
 examples = [{ description = "Inspect committed CELL-FIL ledger sequences", argv = ["fpline", "log", "show", "--context", "CELL-FIL"] }, { description = "Inspect committed CELL-DEC ledger sequences", argv = ["fpline", "log", "show", "--context", "CELL-DEC"] }]
 mcp_cluster = "ops"
@@ -192,7 +192,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:log.verify:input:1"
 output_schema = "urn:fpline:log.verify:output:1"
-refusals = []
+refusals = [201, 306, 542]
 idempotency = "none"
 examples = [{ description = "Verify CELL-FIL ledger segment CRC32C and chain integrity", argv = ["fpline", "log", "verify", "--context", "CELL-FIL"] }, { description = "Verify CELL-DEC ledger segment CRC32C and chain integrity", argv = ["fpline", "log", "verify", "--context", "CELL-DEC"] }]
 mcp_cluster = "ops"
@@ -205,7 +205,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:anchor.show:input:1"
 output_schema = "urn:fpline:anchor.show:output:1"
-refusals = []
+refusals = [201, 306, 542, 561]
 idempotency = "none"
 examples = [{ description = "Show the latest published FMT-ANCHOR-1 anchor", argv = ["fpline", "anchor", "show"] }, { description = "Show a specific published anchor by ID", argv = ["fpline", "anchor", "show", "--anchor", "anc_0000000000000001"] }]
 mcp_cluster = "ops"
@@ -218,7 +218,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:anchor.diff:input:1"
 output_schema = "urn:fpline:anchor.diff:output:1"
-refusals = []
+refusals = [201, 306]
 idempotency = "none"
 examples = [{ description = "Diff context head sequences between two anchors", argv = ["fpline", "anchor", "diff", "--from", "anc_0000000000000001", "--to", "anc_0000000000000002"] }, { description = "Diff consecutive anchors in JSON mode", argv = ["fpline", "anchor", "diff", "--from", "anc_0000000000000002", "--to", "anc_0000000000000003"] }]
 mcp_cluster = "ops"
@@ -288,7 +288,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:cert.show:input:1"
 output_schema = "urn:fpline:cert.show:output:1"
-refusals = []
+refusals = [201, 306]
 idempotency = "none"
 examples = [{ description = "Inspect an admitted M0 verification certificate", argv = ["fpline", "cert", "show", "--cert-id", "cert_001"] }, { description = "Inspect a second M0 certificate", argv = ["fpline", "cert", "show", "--cert-id", "cert_002"] }]
 mcp_cluster = "ops"
@@ -301,7 +301,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:gate.list:input:1"
 output_schema = "urn:fpline:gate.list:output:1"
-refusals = []
+refusals = [201, 306]
 idempotency = "none"
 examples = [{ description = "List M0 gates and their latest CELL-GATE outcomes", argv = ["fpline", "gate", "list", "--milestone", "M0"] }, { description = "List all registered gates across milestones", argv = ["fpline", "gate", "list"] }]
 mcp_cluster = "gate"
@@ -314,7 +314,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:gate.show:input:1"
 output_schema = "urn:fpline:gate.show:output:1"
-refusals = [201]
+refusals = [201, 306]
 idempotency = "none"
 examples = [{ description = "Inspect GATE-CORE-02 specification and committed records", argv = ["fpline", "gate", "show", "GATE-CORE-02"] }, { description = "Inspect GATE-RB-01 composite gate and records", argv = ["fpline", "gate", "show", "GATE-RB-01"] }]
 mcp_cluster = "gate"
@@ -327,7 +327,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:gate.check:input:1"
 output_schema = "urn:fpline:gate.check:output:1"
-refusals = [201, 500]
+refusals = [201, 306, 500, 561]
 idempotency = "none"
 examples = [{ description = "Evaluate M0 gate readiness via the BD-397 evaluator", argv = ["fpline", "gate", "check", "--milestone", "M0"] }, { description = "Evaluate a single gate stage for commit HEAD", argv = ["fpline", "gate", "check", "--milestone", "M0", "--gate-id", "GATE-RB-01"] }]
 mcp_cluster = "gate"
@@ -340,7 +340,7 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:gate.run:input:1"
 output_schema = "urn:fpline:gate.run:output:1"
-refusals = [201, 305, 306, 542, 561, 614]
+refusals = [201, 208, 255, 305, 306, 505, 542, 560, 561, 608, 614]
 idempotency = "none"
 examples = [{ description = "Deterministically replay a committed gate witness from its pinned inputs (offline)", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef"] }, { description = "Replay a committed gate witness and assert its pinned witness digest", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
 mcp_cluster = "gate"
@@ -383,7 +383,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:obligation.list:input:1"
 output_schema = "urn:fpline:obligation.list:output:1"
-refusals = [201]
+refusals = [201, 306]
 idempotency = "none"
 examples = [{ description = "List live open durable obligations", argv = ["fpline", "obligation", "list", "--live"] }, { description = "List all obligations including discharged records", argv = ["fpline", "obligation", "list"] }]
 mcp_cluster = "obligation"
@@ -410,7 +410,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:question.list:input:1"
 output_schema = "urn:fpline:question.list:output:1"
-refusals = []
+refusals = [201, 306]
 idempotency = "none"
 examples = [{ description = "List all M0 reader question cards", argv = ["fpline", "question", "list", "--milestone", "M0"] }, { description = "List Ratebase reader question cards", argv = ["fpline", "question", "list", "--reader", "RATES"] }]
 mcp_cluster = "question"
@@ -423,7 +423,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:question.show:input:1"
 output_schema = "urn:fpline:question.show:output:1"
-refusals = [201]
+refusals = [201, 306]
 idempotency = "none"
 examples = [{ description = "Show slots and recipe for Q-RATES-02", argv = ["fpline", "question", "show", "Q-RATES-02"] }, { description = "Show slots and recipe for Q-AGENT-06", argv = ["fpline", "question", "show", "Q-AGENT-06"] }]
 mcp_cluster = "question"
@@ -436,7 +436,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:question.run:input:1"
 output_schema = "urn:fpline:question.run:output:1"
-refusals = [201, 305]
+refusals = [201, 305, 306, 561]
 idempotency = "none"
 examples = [{ description = "Run Q-RATES-02 stopping at packet.prepare with zero writes", argv = ["fpline", "question", "run", "Q-RATES-02"] }, { description = "Run Q-AGENT-06 evaluating M0 gates at a pinned anchor", argv = ["fpline", "question", "run", "Q-AGENT-06"] }]
 mcp_cluster = "question"
@@ -449,7 +449,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:world.show:input:1"
 output_schema = "urn:fpline:world.show:output:1"
-refusals = []
+refusals = [306]
 idempotency = "none"
 examples = [{ description = "Display compact NS-10 world orientation and top 3 eligible questions", argv = ["fpline", "world", "show"] }, { description = "Display compact NS-10 world orientation in JSON mode", argv = ["fpline", "world", "show", "--json"] }]
 mcp_cluster = "world"
@@ -462,7 +462,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:world.explain:input:1"
 output_schema = "urn:fpline:world.explain:output:1"
-refusals = [201]
+refusals = [201, 306]
 idempotency = "none"
 examples = [{ description = "Explain a refusal code from the 272-code registry", argv = ["fpline", "world", "explain", "FPLINE-REF-507"] }, { description = "Explain a gate, question, crate, or retired synonym", argv = ["fpline", "world", "explain", "GATE-RB-01"] }]
 mcp_cluster = "world"
@@ -491,7 +491,7 @@ key_family = "sys"
 modes = ["S", "L"]
 input_schema = "urn:fpline:survey.slot.register:input:1"
 output_schema = "urn:fpline:survey.slot.register:output:1"
-refusals = [108, 201, 254, 305, 306, 340, 505, 542, 560, 561]
+refusals = [108, 201, 254, 305, 306, 340, 500, 505, 542, 560, 561]
 idempotency = "required"
 examples = [{ description = "Register an append-only D-14 SYS gas slot designation into CAS and CELL-DEC", argv = ["fpline", "survey", "slot", "register", "--slot-key", "SYS-GAS-1", "--slot", "SYS-GAS-1", "--version", "1", "--slot-state", "active", "--internal-name", "Sample Gas System", "--decision-class", "D-14", "--evidence-json", "{\"kind\":\"gas_boundary_rule1\",\"bcv_id\":\"bcv_sample_01\",\"min_quarter_bps\":8757,\"b7_reference_min_bps\":8757,\"windows\":[{\"label\":\"2025\",\"kind\":\"annual\",\"coverage_bps\":9000,\"receipt_digest\":\"1111111111111111111111111111111111111111111111111111111111111111\"},{\"label\":\"2025Q1\",\"kind\":\"quarterly\",\"coverage_bps\":8757,\"receipt_digest\":\"2222222222222222222222222222222222222222222222222222222222222222\"}]}", "--key", "fpline1:sho.local.1:sys:SYS-GAS-1:register:v1:g0"] }, { description = "Register an append-only D-14 SYS hydraulic benchmark slot designation", argv = ["fpline", "survey", "slot", "register", "--slot-key", "SYS-HYD-1", "--slot", "SYS-HYD-1", "--version", "1", "--slot-state", "designated", "--internal-name", "Manufactured Hydraulic", "--decision-class", "D-14", "--evidence-json", "{\"kind\":\"manufactured_hydraulic\",\"benchmark_nodes\":120,\"scale_fixture_min_nodes\":100,\"gaslib_excluded\":true,\"gaslib_open_id\":\"OPEN-017\",\"validation_milestone\":\"M1\"}", "--key", "fpline1:sho.local.1:sys:SYS-HYD-1:register:v1:g0"] }]
 mcp_cluster = "none"
@@ -505,7 +505,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:survey.source.check:input:1"
 output_schema = "urn:fpline:survey.source.check:output:1"
-refusals = [201, 240, 305, 340, 341, 342, 343, 344, 347]
+refusals = [201, 240, 305, 306, 340, 341, 342, 343, 344, 347, 542]
 idempotency = "none"
 examples = [{ description = "Dry-run §47.3 source admission check for FERC eCollection with zero network I/O", argv = ["fpline", "survey", "source", "check", "ferc.ecollection", "--param", "month=11", "--param", "year=2026"] }, { description = "Dry-run §47.3 source admission check for owner-gated ebb.alliance", argv = ["fpline", "survey", "source", "check", "ebb.alliance", "--param", "dataset=oac"] }]
 mcp_cluster = "survey"
@@ -533,7 +533,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:survey.source.list:input:1"
 output_schema = "urn:fpline:survey.source.list:output:1"
-refusals = [201]
+refusals = [201, 306, 542]
 idempotency = "none"
 examples = [{ description = "List all registered §46 SourceCard entries from registries/sources.toml", argv = ["fpline", "survey", "source", "list"] }, { description = "List registered SourceCard entries filtered by tag", argv = ["fpline", "survey", "source", "list", "--tag", "m0_catalog_pending_live_terms_capture"] }]
 mcp_cluster = "survey"
@@ -546,7 +546,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:survey.source.show:input:1"
 output_schema = "urn:fpline:survey.source.show:output:1"
-refusals = [201, 240]
+refusals = [201, 240, 306, 542]
 idempotency = "none"
 examples = [{ description = "Show the FERC eCollection SourceCard from registries/sources.toml", argv = ["fpline", "survey", "source", "show", "ferc.ecollection"] }, { description = "Show the CER throughput SourceCard in JSON mode", argv = ["fpline", "survey", "source", "show", "cer.throughput", "--json"] }]
 mcp_cluster = "survey"
@@ -559,7 +559,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:survey.terms.show:input:1"
 output_schema = "urn:fpline:survey.terms.show:output:1"
-refusals = [201, 240]
+refusals = [201, 240, 306, 542]
 idempotency = "none"
 examples = [{ description = "Show bound AccessTerms and OPEN rulings for ebb.alliance", argv = ["fpline", "survey", "terms", "show", "ebb.alliance"] }, { description = "Show bound AccessTerms and fail-closed valid posture for ferc.data_api", argv = ["fpline", "survey", "terms", "show", "ferc.data_api", "--json"] }]
 mcp_cluster = "survey"
@@ -572,7 +572,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:reg.show:input:1"
 output_schema = "urn:fpline:reg.show:output:1"
-refusals = [201, 206, 221, 247, 270]
+refusals = [201, 206, 221, 247, 270, 306]
 idempotency = "none"
 examples = [{ description = "Show pinned CFR section text at a historical as-of date", argv = ["fpline", "reg", "show", "18 CFR 342.3", "--as-of", "2025-07-01"] }, { description = "Show 49 CFR 192.933 in-force floor with PHMSA-2025-0019 regime_pending status", argv = ["fpline", "reg", "show", "49 CFR 192.933", "--as-of", "2026-11-27"] }]
 mcp_cluster = "reg"
@@ -585,7 +585,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:reg.diff:input:1"
 output_schema = "urn:fpline:reg.diff:output:1"
-refusals = [201, 221, 247, 270]
+refusals = [201, 221, 247, 270, 306]
 idempotency = "none"
 examples = [{ description = "Diff two pinned editions of 18 CFR 342.3 preserving raw hashes and locators", argv = ["fpline", "reg", "diff", "18 CFR 342.3", "--from", "2025-07-01", "--to", "2026-11-25"] }, { description = "Diff pinned editions in JSON mode", argv = ["fpline", "reg", "diff", "18 CFR 342.3", "--from", "2025-07-01", "--to", "2026-11-25", "--json"] }]
 mcp_cluster = "reg"
@@ -598,7 +598,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:reg.list:input:1"
 output_schema = "urn:fpline:reg.list:output:1"
-refusals = [201]
+refusals = [201, 306]
 idempotency = "none"
 examples = [{ description = "List all registered CFR citation rows from registries/reg_citations.toml", argv = ["fpline", "reg", "list"] }, { description = "List only pending-rule rows carrying regime_pending (e.g. PHMSA-2025-0019)", argv = ["fpline", "reg", "list", "--pending"] }]
 mcp_cluster = "reg"

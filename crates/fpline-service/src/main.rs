@@ -318,10 +318,22 @@ fn write_0600_credential(
     socket_path: &std::path::Path,
     role_tag: Option<&str>,
 ) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
+    let raw_p = path.as_os_str().as_encoded_bytes();
+    let Some(fname_os) = path.file_name() else { return Err(format!("invalid credential path `{}`", path.display())); };
+    if raw_p.is_empty() || raw_p == b"." || raw_p.ends_with(b"/") || raw_p.ends_with(b"/.")
+        || path.components().any(|c| matches!(c, std::path::Component::ParentDir))
     {
+        return Err(format!("refusing non-file or traversal credential path `{}`", path.display()));
+    }
+    let parent_dir = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent_dir {
+        if let Ok(m) = std::fs::symlink_metadata(parent) && (m.file_type().is_symlink() || !m.file_type().is_dir()) {
+            return Err(format!("refusing symlink or non-directory credential parent `{}`", parent.display()));
+        }
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        if !std::fs::symlink_metadata(parent).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir()) {
+            return Err(format!("refusing symlink or non-directory credential parent `{}`", parent.display()));
+        }
     }
     let mut map = BTreeMap::from([("credential_id".into(), JsonValue::string(credential_id)), ("token".into(), JsonValue::string(token)), ("peer_uid".into(), JsonValue::unsigned(u64::from(peer_uid))), ("socket".into(), JsonValue::string(socket_path.display().to_string())),]);
     if let Some(r) = role_tag {
@@ -333,26 +345,18 @@ fn write_0600_credential(
         .map_or(0, |d| d.as_nanos());
     let seq = CRED_NONCE.fetch_add(1, Ordering::Relaxed);
     let tag = &fpline_core::hash::hash(&bytes).to_hex()[..12];
-    let staging = path.with_file_name(format!(
-        ".{}.staging.{}.{nanos}.{seq}.{tag}.tmp",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("cred.json"),
-        process::id()
-    ));
-    let mut f = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&staging)
-        .map_err(|e| e.to_string())?;
-    f.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| e.to_string())?;
-    f.write_all(&bytes)
+    let staging = path.with_file_name(format!(".{}.staging.{}.{nanos}.{seq}.{tag}.tmp", fname_os.to_string_lossy(), process::id()));
+    let mut f = OpenOptions::new().create_new(true).write(true).mode(0o600).open(&staging).map_err(|e| e.to_string())?;
+    let write_res = f.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .and_then(|()| f.write_all(&bytes))
         .and_then(|()| f.write_all(b"\n"))
-        .and_then(|()| f.sync_all())
-        .map_err(|e| e.to_string())?;
+        .and_then(|()| f.sync_all());
     drop(f);
-    std::fs::rename(&staging, path).map_err(|e| e.to_string())?;
-    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    if let Err(e) = write_res.and_then(|()| std::fs::rename(&staging, path)) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(e.to_string());
+    }
+    let dir = parent_dir.unwrap_or(std::path::Path::new("."));
     File::open(dir).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -392,24 +396,23 @@ fn run_harvester_role(
     if let Some(p) = plan_path {
         plan_files.push(p.to_path_buf());
     } else {
-        let pending_dir = data_dir.join("harvester").join("pending_plans");
-        if let Ok(m) = std::fs::symlink_metadata(&pending_dir) && (m.file_type().is_symlink() || !m.file_type().is_dir()) {
-            eprintln!("fplined harvester error: refusing symlink or non-directory {}", pending_dir.display());
-            return process::ExitCode::from(4);
-        }
-        match std::fs::read_dir(&pending_dir) {
-            Ok(entries) => {
-                for entry in entries {
-                    let p = match entry {
-                        Ok(e) => e.path(),
-                        Err(e) => { eprintln!("fplined harvester error: read pending_plans entry: {e}"); return process::ExitCode::from(4); }
-                    };
-                    if p.extension().and_then(|e| e.to_str()) == Some("json") { plan_files.push(p); }
+        match fpline_service::daemon::ensure_harvester_dir(data_dir, Some("pending_plans"), false) {
+            Ok(Some(pending_dir)) => match std::fs::read_dir(&pending_dir) {
+                Ok(entries) => {
+                    for entry in entries {
+                        let p = match entry {
+                            Ok(e) => e.path(),
+                            Err(e) => { eprintln!("fplined harvester error: read pending_plans entry: {e}"); return process::ExitCode::from(4); }
+                        };
+                        if p.extension().and_then(|e| e.to_str()) == Some("json") { plan_files.push(p); }
+                    }
+                    plan_files.sort();
                 }
-                plan_files.sort();
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => { eprintln!("fplined harvester error: read pending_plans {}: {e}", pending_dir.display()); return process::ExitCode::from(4); }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => { eprintln!("fplined harvester error: read pending_plans {}: {e}", pending_dir.display()); return process::ExitCode::from(4); }
+            },
+            Ok(None) => {}
+            Err(e) => { eprintln!("fplined harvester error: {e}"); return process::ExitCode::from(4); }
         }
     }
 
@@ -473,34 +476,16 @@ fn run_harvester_role(
         if plan_path.is_none()
             && let Some(fname) = pf.file_name()
         {
-            let archived_dir = data_dir.join("harvester").join("processed_plans");
-            if let Err(e) = std::fs::create_dir_all(&archived_dir) {
-                eprintln!("fplined harvester create processed_plans error: {e}");
-                return process::ExitCode::from(5);
-            }
-            let dst_base = archived_dir.join(fname);
-            let dst = match std::fs::symlink_metadata(&dst_base) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => dst_base,
-                Err(e) => {
-                    eprintln!("fplined harvester stat archive error ({}): {e}", dst_base.display());
-                    return process::ExitCode::from(5);
-                }
-                Ok(_) => {
-                    let raw = match fpline_service::daemon::read_bounded_regular_file(pf, json::MAX_BYTES) {
-                        Ok(b) => b,
-                        Err(e) => {
-                            eprintln!("fplined harvester bounded read for archive failed: {e}");
-                            return process::ExitCode::from(5);
-                        }
-                    };
-                    match fpline_service::daemon::unique_archive_dest(&archived_dir, fname, &raw) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            eprintln!("fplined harvester archive dest error ({}): {e}", pf.display());
-                            return process::ExitCode::from(5);
-                        }
-                    }
-                }
+            let archived_dir = match fpline_service::daemon::ensure_harvester_dir(data_dir, Some("processed_plans"), true) {
+                Ok(Some(d)) => d,
+                Ok(None) => { eprintln!("fplined harvester missing processed_plans"); return process::ExitCode::from(5); }
+                Err(e) => { eprintln!("fplined harvester processed_plans error: {e}"); return process::ExitCode::from(5); }
+            };
+            let dst = match fpline_service::daemon::read_bounded_regular_file(pf, json::MAX_BYTES)
+                .and_then(|raw| fpline_service::daemon::unique_archive_dest(&archived_dir, fname, &raw).map_err(|e| e.to_string()))
+            {
+                Ok(p) => p,
+                Err(e) => { eprintln!("fplined harvester archive dest error ({}): {e}", pf.display()); return process::ExitCode::from(5); }
             };
             if let Err(e) = std::fs::rename(pf, &dst) {
                 eprintln!("fplined harvester archive plan error ({}): {e}", pf.display());
