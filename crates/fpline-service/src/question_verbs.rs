@@ -291,24 +291,49 @@ impl ServiceNode {
             Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidDate", m, ExitCode::Usage, vec![]),
         };
         let attach_d3 = match optional_bool_arg(args, "attach_d_plus_3", false) { Ok(b) => b, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
-        if kind == ObligationKind::ObOac && let Some(gd) = gas_day_opt && let Some(cv) = args.get("cycle").filter(|v| !matches!(v, JsonValue::Null)) {
-            let Some(cyc) = cv.as_str().and_then(crate::daemon::parse_naesb_cycle) else { return self.reply_refusal("obligation.register", 201, "InvalidCycle", "cycle must be timely|evening|intraday1|intraday2|intraday3.", ExitCode::Usage, vec![]); };
-            let Ok((_, day)) = crate::daemon::resolve_chicago_gas_day(gd) else { return self.reply_refusal("obligation.register", 542, "WriterDegraded", "failed resolving America/Chicago gas day.", ExitCode::Degraded, vec![]); };
+        if kind == ObligationKind::ObOac && attach_d3 {
+            return self.reply_refusal("obligation.register", 201, "DPlus3ForbiddenForOac", "§9.3 / MOR C079: OB-OAC posts per NAESB cycle and cannot attach a D+3 clock.", ExitCode::DomainLaw, vec![]);
+        }
+        let has_cycle = args.get("cycle").is_some_and(|v| !matches!(v, JsonValue::Null));
+        if kind == ObligationKind::ObOac && has_cycle {
+            let Some(gd) = gas_day_opt else { return self.reply_refusal("obligation.register", 201, "InvalidDate", "OB-OAC cycle scheduling requires gas_day (YYYY-MM-DD).", ExitCode::Usage, vec![]); };
+            let Some(cyc) = args.get("cycle").and_then(JsonValue::as_str).and_then(crate::daemon::parse_naesb_cycle) else { return self.reply_refusal("obligation.register", 201, "InvalidCycle", "cycle must be timely|evening|intraday1|intraday2|intraday3.", ExitCode::Usage, vec![]); };
+            let (_, day) = match crate::daemon::resolve_chicago_gas_day(gd) {
+                Ok(v) => v,
+                Err(crate::daemon::GasDayResolveErr::InvalidDate) => return self.reply_refusal("obligation.register", 201, "InvalidDate", "gas_day could not be resolved for America/Chicago.", ExitCode::Usage, vec![]),
+                Err(crate::daemon::GasDayResolveErr::CalendarUnavailable) => return self.reply_refusal("obligation.register", 542, "WriterDegraded", "failed resolving America/Chicago TZif calendar.", ExitCode::Degraded, vec![]),
+            };
             let sched = fpline_automata::clocks::schedule_oac_obligation(&day, cyc);
-            if attach_d3 && let Err(e) = sched.attach_d_plus_3_deadline(day.span().end()) { return self.reply_refusal("obligation.register", 201, "DPlus3ForbiddenForOac", &e.to_string(), ExitCode::DomainLaw, vec![]); }
             oac_vintage_key = Some(sched.vintage_key);
         }
-        if kind == ObligationKind::ObNoNotice && let Some(gd) = gas_day_opt && args.get("published_at_unix").is_some_and(|v| !matches!(v, JsonValue::Null)) {
-            let Some(pub_u) = crate::daemon::parse_strict_i64_field(args, "published_at_unix") else { return self.reply_refusal("obligation.register", 201, "InvalidTimestamp", "published_at_unix must be a canonical integer.", ExitCode::Usage, vec![]); };
-            let Ok((zones, day)) = crate::daemon::resolve_chicago_gas_day(gd) else { return self.reply_refusal("obligation.register", 542, "WriterDegraded", "failed resolving America/Chicago gas day.", ExitCode::Degraded, vec![]); };
-            let Ok(dl) = fpline_automata::clocks::compute_nonotice_deadlines(&day, &zones, None, None) else { return self.reply_refusal("obligation.register", 201, "InvalidDate", "unable to compute OB-NONOTICE deadline.", ExitCode::Usage, vec![]); };
-            let pub_inst = fpline_time::Instant::from_unix_seconds(pub_u);
-            let tim = fpline_automata::clocks::evaluate_nonotice_timeliness(pub_inst, pub_inst, dl.estimate_cutoff_exclusive, ev_digest);
-            if event == "post_timely" && !tim.timely {
-                let miss = fpline_automata::clocks::PostingMissedRefusal { obligation_id: ob_id.to_owned(), cutoff: dl.estimate_cutoff_exclusive, observed_at: pub_inst };
-                return self.reply_refusal("obligation.register", miss.refusal_code(), miss.refusal_title(), &format!("OB-NONOTICE '{}' published at {} is not strictly before D+3 11:30 CCT cutoff {}.", miss.obligation_id, pub_u, miss.cutoff.unix_seconds()), ExitCode::DomainLaw, vec![]);
+        let bcal = match crate::daemon::parse_business_calendar_arg(args) {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidBusinessCalendar", &m, ExitCode::Usage, vec![]),
+        };
+        let has_pub_u = args.get("published_at_unix").is_some_and(|v| !matches!(v, JsonValue::Null));
+        let mut nonotice_rev_date: Option<String> = None;
+        if kind == ObligationKind::ObNoNotice && (has_pub_u || bcal.is_some()) {
+            let Some(gd) = gas_day_opt else { return self.reply_refusal("obligation.register", 201, "InvalidDate", "OB-NONOTICE deadline evaluation requires gas_day (YYYY-MM-DD).", ExitCode::Usage, vec![]); };
+            let (zones, day) = match crate::daemon::resolve_chicago_gas_day(gd) {
+                Ok(v) => v,
+                Err(crate::daemon::GasDayResolveErr::InvalidDate) => return self.reply_refusal("obligation.register", 201, "InvalidDate", "gas_day could not be resolved for America/Chicago.", ExitCode::Usage, vec![]),
+                Err(crate::daemon::GasDayResolveErr::CalendarUnavailable) => return self.reply_refusal("obligation.register", 542, "WriterDegraded", "failed resolving America/Chicago TZif calendar.", ExitCode::Degraded, vec![]),
+            };
+            let (reg_ref, req_ref) = match &bcal { Some((r, q)) => (Some(r), Some(q)), None => (None, None) };
+            let Ok(dl) = fpline_automata::clocks::compute_nonotice_deadlines(&day, &zones, reg_ref, req_ref) else { return self.reply_refusal("obligation.register", 201, "InvalidDate", "unable to compute OB-NONOTICE deadline.", ExitCode::Usage, vec![]); };
+            if let fpline_automata::clocks::MonthlyRevisionDeadline::Resolved(bd) = &dl.monthly_revision {
+                nonotice_rev_date = Some(bd.date().to_string());
             }
-            nonotice_meta = Some((dl.estimate_cutoff_exclusive.unix_seconds(), tim.timely));
+            if has_pub_u {
+                let Some(pub_u) = crate::daemon::parse_strict_i64_field(args, "published_at_unix") else { return self.reply_refusal("obligation.register", 201, "InvalidTimestamp", "published_at_unix must be a canonical integer.", ExitCode::Usage, vec![]); };
+                let pub_inst = fpline_time::Instant::from_unix_seconds(pub_u);
+                let tim = fpline_automata::clocks::evaluate_nonotice_timeliness(pub_inst, pub_inst, dl.estimate_cutoff_exclusive, ev_digest);
+                if event == "post_timely" && !tim.timely {
+                    let miss = fpline_automata::clocks::PostingMissedRefusal { obligation_id: ob_id.to_owned(), cutoff: dl.estimate_cutoff_exclusive, observed_at: pub_inst };
+                    return self.reply_refusal("obligation.register", miss.refusal_code(), miss.refusal_title(), &format!("OB-NONOTICE '{}' published at {} is not strictly before D+3 11:30 CCT cutoff {}.", miss.obligation_id, pub_u, miss.cutoff.unix_seconds()), ExitCode::DomainLaw, vec![]);
+                }
+                nonotice_meta = Some((dl.estimate_cutoff_exclusive.unix_seconds(), tim.timely));
+            }
         }
         let req_meas = match optional_bool_arg(args, "require_measured", false) { Ok(b) => b, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         if let Some(qcv) = args.get("quantity_class").filter(|v| !matches!(v, JsonValue::Null)) {
@@ -322,6 +347,8 @@ impl ServiceNode {
             if req_meas && let Err(r) = fact.require_measured() {
                 return self.reply_refusal("obligation.register", r.refusal_code(), r.refusal_title(), &format!("B7 D-10: posting '{}' has quantity_class {:?}, not Measured.", r.fact_id, r.actual_class), ExitCode::DomainLaw, vec![]);
             }
+        } else if req_meas {
+            return self.reply_refusal("obligation.register", 201, "InvalidQuantityClass", "require_measured requires explicit quantity_class (capacity|scheduled|nonotice|measured).", ExitCode::Usage, vec![]);
         }
 
         let bundle = match verify_embedded_automata() { Ok(v) => v, Err(e) => return self.reply_refusal("obligation.register", 500, "AutomataLoadFailed", &e, ExitCode::FoundationIo, vec![]) };
@@ -371,6 +398,7 @@ impl ServiceNode {
             pure_ob.insert("nonotice_cutoff_unix".into(), JsonValue::Number(cut_u.to_string()));
             pure_ob.insert("nonotice_timely".into(), JsonValue::Bool(timely));
         }
+        if let Some(ref rd) = nonotice_rev_date { pure_ob.insert("monthly_revision_date".into(), JsonValue::string(rd)); }
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
         let (_, cell_seq, anc) = match self.commit_keyed_cell_batch(session, "obligation.register", ContextId::CellPost, "batch-post", "obligation.transition", "operator", ob_id.to_owned(), pure_ob, scoped_key, req_digest, rec.obligation_id.clone(), |_, _| outcome_summary, fpline_time::TimeSource::DeviceRtc, now_unix) { Ok(v) => v, Err(r) => return r };
         let new_anchor = Some(anc);
@@ -385,6 +413,7 @@ impl ServiceNode {
             data.insert("nonotice_cutoff_unix".into(), JsonValue::Number(cut_u.to_string()));
             data.insert("nonotice_timely".into(), JsonValue::Bool(timely));
         }
+        if let Some(rd) = nonotice_rev_date { data.insert("monthly_revision_date".into(), JsonValue::string(rd)); }
         data.insert("cell_post_seq".into(), JsonValue::unsigned(cell_seq));
         data.insert("conservation_verified".into(), JsonValue::Bool(true));
         self.reply_ok("obligation.register", new_anchor, data, format!("obligation {} ({}) -> {} (seq={})", rec.obligation_id, rec.kind.as_str(), rec.state, cell_seq),)
@@ -553,6 +582,7 @@ impl ServiceNode {
             "anchor.show" => self.handle_anchor_show(session, args),
             "anchor.diff" => self.handle_anchor_diff(session, args),
             "doctor.run" => self.handle_doctor(session),
+            "replay.verify" => self.handle_replay_verify(session, args),
             "log.show" => self.handle_log_show(session, args),
             "filing.query" => self.handle_filing_query(session, args),
             "filing.get" => self.handle_filing_get(session, args),
@@ -873,16 +903,24 @@ fn question_card_full(c: &QuestionCard) -> JsonValue {
 fn expand_slot_template(template: &str, slots: &BTreeMap<String, String>) -> Result<Option<String>, &'static str> {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
+    let mut missing = false;
     while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
+        let prefix = &rest[..open];
+        if prefix.contains('}') { return Err("unmatched '}' in question recipe template"); }
+        if !missing { out.push_str(prefix); }
         let after = &rest[open + 1..];
         let Some(close) = after.find('}') else { return Err("unclosed '{' in question recipe template"); };
         let key = &after[..close];
         if key.is_empty() || key.contains('{') { return Err("malformed placeholder in question recipe template"); }
-        let Some(val) = slots.get(key) else { return Ok(None); };
-        out.push_str(val);
+        match slots.get(key) {
+            Some(val) if !missing => out.push_str(val),
+            Some(_) => {}
+            None => missing = true,
+        }
         rest = &after[close + 1..];
     }
+    if rest.contains('}') { return Err("unmatched '}' in question recipe template"); }
+    if missing { return Ok(None); }
     out.push_str(rest);
     Ok(Some(out))
 }

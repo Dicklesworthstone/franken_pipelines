@@ -1103,8 +1103,10 @@ fn decode_chunked_body(raw: &[u8], max_bytes: usize) -> Result<(Vec<u8>, bool), 
         };
         let size_line = std::str::from_utf8(&raw[pos..pos + rel])
             .map_err(|_| "non-UTF-8 chunk size".to_owned())?;
+        let has_ext = size_line.contains(';');
         let mut parts = size_line.split(';');
-        let hex_part = parts.next().unwrap_or("").trim_matches(|c| c == ' ' || c == '\t');
+        let raw_hex = parts.next().unwrap_or("");
+        let hex_part = if has_ext { raw_hex.trim_end_matches(|c| c == ' ' || c == '\t') } else { raw_hex };
         if parts.any(|ext| ext.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)) { return Ok((out, false)); }
         if hex_part.is_empty() || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) { return Ok((out, false)); }
         let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {

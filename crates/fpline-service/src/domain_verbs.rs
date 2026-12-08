@@ -1097,6 +1097,29 @@ impl ServiceNode {
         packet_map.insert("screen_ref".into(), JsonValue::string(sref));
         packet_map.insert("screen_cell_scr_seq".into(), JsonValue::unsigned(screen_commit.seq));
         packet_map.insert("screen_cas_blake3".into(), JsonValue::string(screen_cas.to_hex()));
+        let decision_hdr_meta = match args.get("decision_header") {
+            None | Some(JsonValue::Null) => None,
+            Some(hv @ JsonValue::Object(_)) => {
+                let Ok(hb) = json::encode(hv) else { return self.reply_refusal(verb, 201, "InvalidDecisionHeader", "cannot encode decision_header JSON.", ExitCode::Usage, vec![]); };
+                let hdr = match fpline_formats::decision_header::ManifoldDecisionHeader::from_json_bytes(&hb) {
+                    Ok(h) => h,
+                    Err(e) => return self.reply_refusal(verb, 201, "InvalidDecisionHeader", &format!("BD-396 decision_header parse failed: {e}"), ExitCode::DomainLaw, vec![]),
+                };
+                if let Err(e) = hdr.validate() {
+                    return self.reply_refusal(verb, 201, "InvalidDecisionHeader", &format!("BD-396 decision_header validation failed: {e}"), ExitCode::DomainLaw, vec![]);
+                }
+                let (Ok(cid_h), Ok(cdig_h)) = (hdr.content_id(), hdr.content_digest()) else {
+                    return self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed computing validated decision_header digest.", ExitCode::Degraded, vec![]);
+                };
+                Some((cid_h, hex_bytes(&cdig_h), hv.clone()))
+            }
+            Some(_) => return self.reply_refusal(verb, 201, "InvalidDecisionHeader", "decision_header must be a JSON object.", ExitCode::Usage, vec![]),
+        };
+        if let Some((ref hid, ref hdig, ref hval)) = decision_hdr_meta {
+            packet_map.insert("decision_header_id".into(), JsonValue::string(hid));
+            packet_map.insert("decision_header_digest".into(), JsonValue::string(hdig));
+            packet_map.insert("decision_header".into(), hval.clone());
+        }
         packet_map.insert("write_key_digest".into(), JsonValue::string(fpline_core::hash::hash(scoped_key.as_bytes()).to_hex()));
         let packet_bytes = match json::encode(&JsonValue::Object(packet_map.clone())) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "packet.prepare", 542, "PacketEncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let (cas_manifest, _) = match self.cas.put_bytes(&packet_bytes) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "packet.prepare", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
@@ -1117,6 +1140,10 @@ impl ServiceNode {
         data.insert("cut_anchor_id".into(), JsonValue::string(cut_id));
         data.insert("cut_anchor_digest".into(), JsonValue::string(&cut_digest));
         data.insert("cell_fil_seq".into(), JsonValue::unsigned(cut_seq));
+        if let Some((ref hid, ref hdig, _)) = decision_hdr_meta {
+            data.insert("decision_header_id".into(), JsonValue::string(hid));
+            data.insert("decision_header_digest".into(), JsonValue::string(hdig));
+        }
 
         let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
         let outcome_json = String::from_utf8(outcome_json).expect("canonical JSON is UTF-8");
@@ -1344,6 +1371,7 @@ impl ServiceNode {
             Ok("rev-cos") => "rev_cos",
             Ok("cos") => "page700",
             Ok("ror-interval") => "ror_interval",
+            Ok("rm26-6" | "ceiling_nowcast") => "rm26_6",
             Ok(recipe) => recipe,
             Err(m) => return self.reply_refusal(verb, 201, "InvalidRecipe", m, ExitCode::Usage, vec![]),
         };
@@ -1648,7 +1676,15 @@ impl ServiceNode {
         let rl_err = |e: RealLaneError| {
             let c = e.refusal_code();
             let ex = match c { 505 => ExitCode::Indeterminate, _ => ExitCode::DomainLaw };
-            self.reply_refusal(verb, c, "RealLaneError", &format!("{e:?}"), ex, vec![])
+            let msg = match e {
+                RealLaneError::UnconditionedWithYtdVintage { year, .. } => format!("RLQ-V-01: unconditioned annual estimand refused because a YTD vintage exists for {year}."),
+                RealLaneError::InvalidInput(m) => m.to_owned(),
+                RealLaneError::DuplicateCard { .. } => "duplicate card or exclusion entry refused (internal identifier withheld).".to_owned(),
+                RealLaneError::HistoryLookahead { year, published_at, cutoff } => format!("history observation for {year} published at {published_at} exceeds cutoff {cutoff}."),
+                RealLaneError::ArithmeticOverflow => "exact i128 arithmetic overflow in baseline arm evaluation.".to_owned(),
+                RealLaneError::ImproperScoringClaim(m) => format!("improper scoring claim: {m}"),
+            };
+            self.reply_refusal(verb, c, "RealLaneError", &msg, ex, vec![])
         };
         let p_i128 = crate::daemon::parse_strict_i128_field;
         let p_dig = |m: &BTreeMap<String, JsonValue>, k: &str| m.get(k).and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s.trim()).ok()).filter(|d| d.as_bytes() != &[0u8; 32]);
@@ -1721,7 +1757,7 @@ impl ServiceNode {
                     crate::daemon::parse_strict_i64_field(bm, "min_clim_history_years").and_then(|v| usize::try_from(v).ok()), bm.get("history"),
                 ) else { return bad("baseline missing required fields."); };
                 let Some(card) = frozen_by_key.get(ck) else { return bad("baseline card_key not in admitted cards."); };
-                let mult = match bm.get("index_multiplier_millionths") { None | Some(JsonValue::Null) => None, _ => match crate::daemon::parse_strict_i64_field(bm, "index_multiplier_millionths").and_then(|v| u64::try_from(v).ok()) { Some(v) => Some(v), None => return bad("invalid index_multiplier_millionths.") } };
+                let mult = match bm.get("index_multiplier_millionths") { None | Some(JsonValue::Null) => None, _ => match crate::daemon::parse_strict_i128_field(bm, "index_multiplier_millionths").and_then(|v| u64::try_from(v).ok()) { Some(v) => Some(v), None => return bad("invalid index_multiplier_millionths.") } };
                 let mut hist = Vec::with_capacity(rh.len());
                 for ho in rh {
                     let JsonValue::Object(hm) = ho else { return bad("history entry must be an object."); };
@@ -1736,7 +1772,14 @@ impl ServiceNode {
                     ArmOutcome::InsufficientHistory { observed_periods, required_periods } => JsonValue::Object(BTreeMap::from([("status".into(), JsonValue::string("insufficient_history")), ("observed_periods".into(), JsonValue::unsigned(observed_periods as u64)), ("required_periods".into(), JsonValue::unsigned(required_periods as u64))])),
                     ArmOutcome::MissingIndex { observed_periods } => JsonValue::Object(BTreeMap::from([("status".into(), JsonValue::string("missing_index")), ("observed_periods".into(), JsonValue::unsigned(observed_periods as u64))])),
                 })).collect();
-                data.insert("baseline_bundle".into(), JsonValue::Object(BTreeMap::from([("card_id".into(), JsonValue::string(blinded)), ("recipe_digest".into(), JsonValue::string(bundle.recipe_digest.to_hex())), ("bundle_digest".into(), JsonValue::string(bundle.bundle_digest.to_hex())), ("arms".into(), JsonValue::Object(arms_obj))])));
+                let mut bh = fpline_core::hash::Hasher::new();
+                bh.update(b"fpline.real_lane.blinded_bundle.v1\0");
+                bh.update(&self.lane_secret);
+                bh.update(blinded.as_bytes());
+                bh.update(bundle.recipe_digest.as_bytes());
+                if let Ok(aj) = json::encode(&JsonValue::Object(arms_obj.clone())) { bh.update(&aj); }
+                let blinded_bundle_digest = bh.finalize().to_hex();
+                data.insert("baseline_bundle".into(), JsonValue::Object(BTreeMap::from([("card_id".into(), JsonValue::string(blinded)), ("recipe_digest".into(), JsonValue::string(bundle.recipe_digest.to_hex())), ("bundle_digest".into(), JsonValue::string(blinded_bundle_digest)), ("arms".into(), JsonValue::Object(arms_obj))])));
             }
             Some(_) => return bad("baseline must be a JSON object."),
         }
@@ -2444,6 +2487,22 @@ impl ServiceNode {
             .latest_anchor_id
             .clone()
             .unwrap_or_else(|| "anc_0000000000000001".to_owned());
+        let source_digests: Vec<Digest> = match args.get("source_digests") {
+            None | Some(JsonValue::Null) => Vec::new(),
+            Some(JsonValue::Array(items)) => {
+                let mut set = std::collections::BTreeSet::new();
+                for it in items {
+                    let Some(d) = it.as_str().and_then(|s| Digest::parse_hex(s.trim()).ok()).filter(|d| d.as_bytes() != &[0u8; 32]) else {
+                        return self.reply_refusal("forecast.register", 201, "InvalidSourceDigests", "source_digests entries must be non-zero 64-hex BLAKE3 digests.", ExitCode::Usage, vec![]);
+                    };
+                    if !set.insert(d) {
+                        return self.reply_refusal("forecast.register", 201, "InvalidSourceDigests", "source_digests must not contain duplicate digests.", ExitCode::Usage, vec![]);
+                    }
+                }
+                set.into_iter().collect()
+            }
+            Some(_) => return self.reply_refusal("forecast.register", 201, "InvalidSourceDigests", "source_digests must be an array of 64-hex digests.", ExitCode::Usage, vec![]),
+        };
         let reg = match fpline_forecast::ForecastRegistration::freeze(
             self.sessions.active_world().clone(),
             question_id,
@@ -2454,7 +2513,7 @@ impl ServiceNode {
             target_start_unix_secs,
             disclosure_rule,
             law,
-            vec![],
+            source_digests,
             is_nowcast,
         ) {
             Ok(r) => r,
@@ -2490,16 +2549,10 @@ impl ServiceNode {
             return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "VaultPersistFailed", &e, ExitCode::Degraded, vec![]);
         }
 
-        // Publish ONLY the blinded commitment to CAS + CELL-FCST (never exposing raw nonce publicly).
-        let mut commit_map = BTreeMap::from([("registration_id".into(), JsonValue::string(&reg_id)), ("commitment_digest".into(), JsonValue::string(&commit_hex)), ("anchor_id".into(), JsonValue::string(&anchor_id)), ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast)),]);
-        if let Some(ref key) = scoped_key {
-            commit_map.insert("_idem_key".into(), JsonValue::string(key));
-            commit_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-            commit_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id),);
-            commit_map.insert("_idem_status_ref".into(), JsonValue::string(&reg_id));
-        }
-        let commit_doc = JsonValue::Object(commit_map);
-        let commit_bytes = match json::encode(&commit_doc) {
+        // Publish ONLY the pure blinded commitment to CAS (no `_idem_*` leakage); embed
+        // idempotency metadata only in the `CELL-FCST` ledger delta for restart recovery.
+        let mut commit_map = BTreeMap::from([("registration_id".into(), JsonValue::string(&reg_id)), ("commitment_digest".into(), JsonValue::string(&commit_hex)), ("anchor_id".into(), JsonValue::string(&anchor_id)), ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast))]);
+        let cas_bytes = match json::encode(&JsonValue::Object(commit_map.clone())) {
             Ok(b) => b,
             Err(e) => {
                 self.forecasts.remove(&reg_id);
@@ -2507,7 +2560,7 @@ impl ServiceNode {
                 return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]);
             }
         };
-        let (cas_manifest, _) = match self.cas.put_bytes(&commit_bytes) {
+        let (cas_manifest, _) = match self.cas.put_bytes(&cas_bytes) {
             Ok(m) => m,
             Err(e) => {
                 self.forecasts.remove(&reg_id);
@@ -2516,9 +2569,33 @@ impl ServiceNode {
             }
         };
         let head = self.ledger.head(ContextId::CellFcst);
+        let next_seq = head.seq + 1;
+        let prelim_outcome = json::encode(&JsonValue::Object(BTreeMap::from([
+            ("already_prepared".into(), JsonValue::Bool(false)),
+            ("registration_id".into(), JsonValue::string(&reg_id)),
+            ("commitment_digest".into(), JsonValue::string(&commit_hex)),
+            ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex())),
+            ("cell_fcst_seq".into(), JsonValue::unsigned(next_seq)),
+            ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast)),
+        ]))).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        if let Some(ref key) = scoped_key {
+            commit_map.insert("_idem_key".into(), JsonValue::string(key));
+            commit_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+            commit_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
+            commit_map.insert("_idem_status_ref".into(), JsonValue::string(&reg_id));
+            commit_map.insert("_idem_outcome".into(), JsonValue::string(&prelim_outcome));
+        }
+        let delta_bytes = match json::encode(&JsonValue::Object(commit_map)) {
+            Ok(b) => b,
+            Err(e) => {
+                self.forecasts.remove(&reg_id);
+                let _ = self.persist_forecast_vault();
+                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]);
+            }
+        };
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord { subject: reg_id.clone(), kind: "forecast.commit".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: commit_bytes, };
+        let delta = DeltaRecord { subject: reg_id.clone(), kind: "forecast.commit".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: delta_bytes };
         let witness = HeadWitness { context: ContextId::CellFcst, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest, };
         let fcst_writer = self
             .ledger
@@ -2612,6 +2689,108 @@ impl ServiceNode {
             && !session.roles.contains(&ServiceRoleCap::RepairAdmin)
         {
             return self.reply_refusal("forecast.resolve", 201, "ForecastNotFound", "Unknown or unauthorized forecast registration_id.", ExitCode::DomainLaw, vec![]);
+        }
+        if let Some(cd_val) = args.get("correct_disposition").filter(|v| !matches!(v, JsonValue::Null)) {
+            if !stored.resolved {
+                return self.reply_refusal("forecast.resolve", 201, "NotResolved", "correct_disposition requires an already-resolved forecast registration.", ExitCode::DomainLaw, vec![]);
+            }
+            let Some(cd_str) = cd_val.as_str().map(str::trim) else {
+                return self.reply_refusal("forecast.resolve", 201, "InvalidArg", "correct_disposition must be a string (counted|nowcast|void|withheld|uncounted).", ExitCode::Usage, vec![]);
+            };
+            let c_reason = match optional_opt_str_arg(args, "correction_reason") {
+                Ok(Some(s)) => s,
+                Ok(None) => match optional_opt_str_arg(args, "void_reason") { Ok(Some(s)) => s, Ok(None) => String::new(), Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]) },
+                Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
+            };
+            let parse_disp = |name: &str, reason: String| -> Option<fpline_forecast::ResolutionDisposition> {
+                match name.to_ascii_lowercase().as_str() {
+                    "counted" => Some(fpline_forecast::ResolutionDisposition::Counted),
+                    "nowcast" => Some(fpline_forecast::ResolutionDisposition::Nowcast),
+                    "void" => Some(fpline_forecast::ResolutionDisposition::Void { reason }),
+                    "withheld" => Some(fpline_forecast::ResolutionDisposition::Withheld { reason }),
+                    "uncounted" => Some(fpline_forecast::ResolutionDisposition::Uncounted { reason }),
+                    _ => None,
+                }
+            };
+            let Some(new_disp) = parse_disp(cd_str, c_reason) else {
+                return self.reply_refusal("forecast.resolve", 201, "InvalidArg", "correct_disposition must be counted|nowcast|void|withheld|uncounted.", ExitCode::Usage, vec![]);
+            };
+            let Some(ev_hex) = args.get("evidence_digest").and_then(JsonValue::as_str) else {
+                return self.reply_refusal("forecast.resolve", 201, "MissingEvidenceDigest", "correct_disposition requires 64-hex evidence_digest.", ExitCode::Usage, vec![]);
+            };
+            let Ok(ev_dig) = fpline_core::Digest::parse_hex(ev_hex.trim()) else {
+                return self.reply_refusal("forecast.resolve", 201, "InvalidEvidenceDigest", "evidence_digest must be 64 lowercase hex chars.", ExitCode::Usage, vec![]);
+            };
+            let mut prior_disp = None;
+            let mut prior_dig = stored.resolution_digest;
+            for b in self.ledger.batches_for(ContextId::CellFcst) {
+                for d in &b.deltas {
+                    if d.subject != reg_id { continue; }
+                    if let Ok(JsonValue::Object(m)) = json::parse(&d.payload) {
+                        if d.kind == "forecast.resolve" && let Some(ds) = m.get("disposition").and_then(JsonValue::as_str) {
+                            let rs = m.get("disposition_reason").and_then(JsonValue::as_str).unwrap_or("").to_owned();
+                            prior_disp = parse_disp(ds, rs);
+                            if let Some(rd) = m.get("resolution_digest").and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s).ok()) { prior_dig = Some(rd); }
+                        } else if d.kind == "forecast.correction" && let Some(ds) = m.get("new_disposition").and_then(JsonValue::as_str) {
+                            let rs = m.get("new_disposition_reason").and_then(JsonValue::as_str).unwrap_or("").to_owned();
+                            prior_disp = parse_disp(ds, rs);
+                            if let Some(cd) = m.get("correction_digest").and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s).ok()) { prior_dig = Some(cd); }
+                        }
+                    }
+                }
+            }
+            let (Some(pdisp), Some(pdig)) = (prior_disp, prior_dig) else {
+                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "LedgerCorrupt", "prior resolution record missing in CELL-FCST.", ExitCode::Degraded, vec![]);
+            };
+            let prior = fpline_forecast::ForecastResolution { registration_id: reg_id.to_owned(), commitment_digest: stored.commitment.commitment_digest, disposition: pdisp, primary_score: None, secondary_log_score: None, coverage_diagnostic: None, resolution_digest: pdig };
+            let corr = match fpline_forecast::ledger::correct_resolution(&prior, new_disp, ev_dig) {
+                Ok(c) => c,
+                Err(e) => return self.reply_refusal("forecast.resolve", e.refusal_code(), "ForecastCorrectionRefused", &e.to_string(), ExitCode::try_from(e.exit_code()).unwrap_or(ExitCode::Authorization), vec![]),
+            };
+            let mut cas_map = BTreeMap::from([
+                ("registration_id".into(), JsonValue::string(&corr.registration_id)),
+                ("prior_resolution_digest".into(), JsonValue::string(corr.prior_resolution_digest.to_hex())),
+                ("new_disposition".into(), JsonValue::string(corr.new_disposition.as_str())),
+                ("evidence_digest".into(), JsonValue::string(corr.evidence_digest.to_hex())),
+                ("correction_digest".into(), JsonValue::string(corr.correction_digest.to_hex())),
+            ]);
+            if let Some(r) = corr.new_disposition.reason() { cas_map.insert("new_disposition_reason".into(), JsonValue::string(r)); }
+            let cas_bytes = match json::encode(&JsonValue::Object(cas_map.clone())) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
+            let (cas_m, _) = match self.cas.put_bytes(&cas_bytes) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
+            let head = self.ledger.head(ContextId::CellFcst);
+            let mut out = cas_map.clone();
+            out.insert("is_correction".into(), JsonValue::Bool(true));
+            out.insert("already_prepared".into(), JsonValue::Bool(false));
+            out.insert("cell_fcst_seq".into(), JsonValue::unsigned(head.seq + 1));
+            out.insert("cas_blake3".into(), JsonValue::string(cas_m.root.to_hex()));
+            let out_str = json::encode(&JsonValue::Object(out.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            if let Some(ref key) = scoped_key {
+                cas_map.insert("_idem_key".into(), JsonValue::string(key));
+                cas_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+                cas_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
+                cas_map.insert("_idem_status_ref".into(), JsonValue::string(reg_id));
+                cas_map.insert("_idem_outcome".into(), JsonValue::string(&out_str));
+            }
+            let db = match json::encode(&JsonValue::Object(cas_map)) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
+            let ev = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).expect("time evidence");
+            let delta = DeltaRecord { subject: corr.registration_id.clone(), kind: "forecast.correction".into(), lane: "operator".into(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: db };
+            let witness = HeadWitness { context: ContextId::CellFcst, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+            let fw = self.ledger.writer_owner(ContextId::CellFcst).unwrap_or("fplined-CELL-FCST").to_owned();
+            let rec = match self.ledger.append_batch(ContextId::CellFcst, format!("batch-fcst-{}", head.seq + 1), &fw, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)) {
+                Ok(r) => r,
+                Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]),
+            };
+            let _ = self.supervisor.record_verified_commit(ContextId::CellFcst.as_str(), rec.seq);
+            if let Some(sf) = self.forecasts.get_mut(reg_id) { sf.resolution_digest = Some(corr.correction_digest); }
+            let _ = self.persist_forecast_vault();
+            if let Some(ref key) = scoped_key {
+                self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: key.clone(), request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: reg_id.to_owned(), outcome_json: out_str });
+            }
+            let new_anchor = match self.publish_current_anchor() { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate", &format!("CELL-FCST committed correction seq {} but anchor publish failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]) };
+            if scoped_key.is_some() && let Err(e) = self.idempotency.persist() {
+                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate", &format!("CELL-FCST committed correction seq {} but idempotency persist failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]);
+            }
+            return self.reply_ok("forecast.resolve", Some(new_anchor), out, format!("corrected forecast {reg_id} -> {}", corr.new_disposition.as_str()));
         }
         if stored.resolved { return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 560, "AlreadyResolved", "Forecast registration is already resolved.", ExitCode::Conflict, vec![]); }
 
@@ -2721,7 +2900,7 @@ impl ServiceNode {
         let strict_receipt = match optional_bool_arg(args, "strict_receipt", false) { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         let is_structured_proof = match &receipt.kind {
             fpline_forecast::TimeReceiptKind::Rfc3161Tsa { .. } => {
-                receipt.proof_bytes.as_slice() != stored.commitment.commitment_digest.as_bytes()
+                !receipt.proof_bytes.starts_with(stored.commitment.commitment_digest.as_bytes())
                     && fpline_forecast::looks_like_der_rfc3161_token(&receipt.proof_bytes)
             }
             fpline_forecast::TimeReceiptKind::TransparencyLog { .. } => {
@@ -2799,6 +2978,7 @@ impl ServiceNode {
         let mut data = BTreeMap::new();
         data.insert("registration_id".into(), JsonValue::string(&resolved.registration_id));
         data.insert("disposition".into(), JsonValue::string(resolved.disposition.as_str()));
+        if let Some(r) = resolved.disposition.reason() { data.insert("disposition_reason".into(), JsonValue::string(r)); }
         data.insert("resolution_digest".into(), JsonValue::string(resolved.resolution_digest.to_hex()));
         data.insert("receipt_verification_mode".into(), JsonValue::string(receipt_verification_mode));
         if let Some(ref s) = resolved.primary_score {
@@ -3278,12 +3458,11 @@ impl ServiceNode {
                     resolution_digest = *ledger_rd;
                 }
             }
-            let registrar_principal = item
-                .get("registrar_principal")
-                .and_then(JsonValue::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&reg.author_principal)
-                .to_owned();
+            let registrar_principal = match item.get("registrar_principal") {
+                None => reg.author_principal.clone(),
+                Some(JsonValue::String(s)) if !s.trim().is_empty() => s.clone(),
+                Some(_) => return Err(format!("corrupt forecast vault entry for {reg_id}: invalid registrar_principal")),
+            };
             self.forecasts.insert(
                 reg_id,
                 StoredForecast {
@@ -3703,7 +3882,7 @@ fn decode_position_coverage_map(m: &BTreeMap<String, JsonValue>) -> Result<fplin
     let sk = m.get("system_key").and_then(JsonValue::as_str).ok_or("missing system_key")?;
     let oc = match m.get("outcome") { None | Some(JsonValue::Null) => "none_found", Some(JsonValue::String(s)) => s.as_str(), _ => return Err("outcome must be a string") };
     let sd = m.get("search_record_digest").and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s.trim()).ok()).ok_or("invalid search_record_digest")?;
-    let av = crate::daemon::parse_strict_i64_field(m, "available_at_unix_secs").ok_or("invalid available_at_unix_secs")?;
+    let av = crate::daemon::parse_strict_i64_field(m, "available_at_unix_secs").filter(|&v| v < i64::MAX).ok_or("invalid available_at_unix_secs")?;
     Ok(fpline_ratebase::position_event::SettlementCoverageRow { system_key: sk.into(), outcome: oc.into(), search_record_digest: sd, available_at_unix_secs: av })
 }
 
@@ -3740,7 +3919,7 @@ fn decode_position_event_map(m: &BTreeMap<String, JsonValue>) -> Result<fpline_r
         Some("draft") => LegalStatusKind::Draft, Some("withdrawn") => LegalStatusKind::Withdrawn, Some("vacated") => LegalStatusKind::Vacated,
         _ => return Err("invalid legal_status"),
     };
-    let av = crate::daemon::parse_strict_i64_field(m, "available_at_unix_secs").ok_or("invalid available_at_unix_secs")?;
+    let av = crate::daemon::parse_strict_i64_field(m, "available_at_unix_secs").filter(|&v| v < i64::MAX).ok_or("invalid available_at_unix_secs")?;
     Ok(PositionEvent { event_id: String::new(), event_key: ek.into(), version: ver, supersedes: sup, right_id: rid.into(), system_key: sk.into(), kind, event_date: ed, legal_fact_id: lfid.into(), legal_fact_digest: lfdig, legal_status: ls, available_at_unix_secs: av, digest: Digest::from_bytes([0u8; 32]) })
 }
 

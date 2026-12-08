@@ -230,15 +230,12 @@ impl ServiceNode {
             (rr.definitions().len(), hash(ROLES_TOML.as_bytes()))
         };
 
-        let mut h = Hasher::new();
-        h.update(b"fpline.service.lane_secret.v1");
-        h.update(&session_secret);
-        let lane_secret = *h.finalize().as_bytes();
         let stack_lock_digest = hash(STACK_LOCK_BYTES);
         let tz_snapshot_digest = pinned_chicago_zones()?.snapshot().digest();
 
         let ops_dir = data_dir.join("ops");
         fs::create_dir_all(&ops_dir).map_err(|e| format!("create ops dir: {e}"))?;
+        let lane_secret = load_or_create_lane_secret(&ops_dir, &session_secret)?;
         fs::File::open(data_dir).and_then(|dir| dir.sync_all())
             .map_err(|e| format!("sync service data dir: {e}"))?;
         let anchors = load_anchors(&ops_dir, sessions.active_world())?;
@@ -390,68 +387,45 @@ impl ServiceNode {
         Ok(())
     }
 
-    /// Deterministically rebuild `self.projection` from the authoritative `LedgerStore`
-    /// and seal it to `self.latest_anchor_id` (used at startup and after reviewed repair).
-    /// Fails closed if any committed `filing.fact` delta cannot be decoded.
-    fn rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
+    /// Shared pure `CELL-FIL` delta -> `ProjectionBatch` decoder for both startup rebuild and `replay.verify`.
+    fn collect_cell_fil_projection_batches(&self, max_seq: Option<u64>) -> Result<(Vec<ProjectionBatch>, BTreeMap<String, u64>), String> {
         let mut batches = Vec::new();
         let mut hwm: BTreeMap<String, u64> = BTreeMap::new();
         for b in self.ledger.batches_for(ContextId::CellFil) {
+            if max_seq.is_some_and(|m| b.seq > m) { break; }
             let mut events = Vec::new();
             for d in &b.deltas {
                 if d.kind == "filing.fact" {
-                    let Some(row) = decode_filing_delta(b.seq, d) else {
-                        self.projection.begin_rebuild(format!(
-                            "undecodable filing.fact delta at CELL-FIL seq {}",
-                            b.seq
-                        ));
-                        return Err(format!(
-                            "cannot rebuild projection: undecodable filing.fact delta at CELL-FIL seq {} subject '{}'",
-                            b.seq, d.subject
-                        ));
-                    };
+                    let row = decode_filing_delta(b.seq, d).ok_or_else(|| format!("undecodable filing.fact delta at CELL-FIL seq {} subject '{}'", b.seq, d.subject))?;
                     events.push(ProjectionEvent::UpsertFilingFact(row));
                 } else if d.kind == "tariff.doc" {
-                    let Some(trow) = decode_tariff_delta(b.seq, d) else {
-                        self.projection.begin_rebuild(format!(
-                            "undecodable tariff.doc delta at CELL-FIL seq {} subject '{}'",
-                            b.seq, d.subject
-                        ));
-                        return Err(format!(
-                            "cannot rebuild projection: undecodable tariff.doc delta at CELL-FIL seq {} subject '{}'",
-                            b.seq, d.subject
-                        ));
-                    };
+                    let trow = decode_tariff_delta(b.seq, d).ok_or_else(|| format!("undecodable tariff.doc delta at CELL-FIL seq {} subject '{}'", b.seq, d.subject))?;
                     events.push(ProjectionEvent::UpsertTariffText(trow));
                 }
             }
             hwm.insert("CELL-FIL".to_owned(), b.seq);
-            batches.push(ProjectionBatch {
-                context: "CELL-FIL".to_owned(),
-                seq: b.seq,
-                batch_digest: *b.digest().as_bytes(),
-                events,
-            });
+            batches.push(ProjectionBatch { context: "CELL-FIL".into(), seq: b.seq, batch_digest: *b.digest().as_bytes(), events });
         }
-        let anchor_id = self
-            .latest_anchor_id
-            .clone()
-            .unwrap_or_else(|| "anc_0000000000000000".to_owned());
-        let cut = ProjectionCut::from_heads(anchor_id, hwm);
-        self.projection
-            .rebuild_from_log(&batches, cut)
-            .map_err(|e| format!("rebuild projection from ledger: {e}"))?;
+        Ok((batches, hwm))
+    }
+
+    fn rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
+        let (batches, hwm) = match self.collect_cell_fil_projection_batches(None) {
+            Ok(v) => v,
+            Err(m) => { self.projection.begin_rebuild(m.clone()); return Err(format!("cannot rebuild projection: {m}")); }
+        };
+        let anchor_id = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".to_owned());
+        self.projection.rebuild_from_log(&batches, ProjectionCut::from_heads(anchor_id, hwm)).map_err(|e| format!("rebuild projection from ledger: {e}"))?;
         self.batches_projected = batches;
         self.projection_warm_status = "rebuilt_from_log".to_owned();
-        if self.ledger.is_degraded(ContextId::CellFil).is_none() {
-            self.supervisor
-                .set_projection_ready(self.ledger.head(ContextId::CellFil).seq);
-        }
+        if self.ledger.is_degraded(ContextId::CellFil).is_none() { self.supervisor.set_projection_ready(self.ledger.head(ContextId::CellFil).seq); }
         let proj_dir = self.data_dir.join("projection");
         let _ = fs::create_dir_all(&proj_dir);
-        self.projection
-            .persist_warm_checkpoint(&proj_dir, "snapshot.fproj")
-            .map_err(|e| format!("persist warm projection checkpoint: {e}"))?;
+        if let Err(e) = self.projection.persist_warm_checkpoint(&proj_dir, "snapshot.fproj") {
+            let msg = e.to_string();
+            if msg.contains("byte cap") { self.projection_warm_status = "rebuilt_from_log:checkpoint_skipped_cap".to_owned(); }
+            else { return Err(format!("persist warm projection checkpoint: {msg}")); }
+        }
         Ok(())
     }
 
@@ -840,6 +814,7 @@ impl ServiceNode {
             }
             "replay.bundle.show" => self.handle_replay_bundle_show(&session, &req.args),
             "replay.bundle.verify" => self.handle_replay_bundle_verify(&session, &req.args),
+            "replay.verify" => self.handle_replay_verify(&session, &req.args),
             "replay.restore.run" => {
                 self.handle_replay_restore_run(&session, &req.args, req.idempotency_key.as_deref())
             }
@@ -850,18 +825,22 @@ impl ServiceNode {
     /// Inspect a context segment file non-mutatingly with `verify_segment_bytes` (§39.11 F2).
     fn inspect_context_segment(&self, ctx: ContextId) -> Result<(F2Disposition, Vec<u8>), String> {
         let seg_path = self.ledger.active_segment_path(ctx);
+        if let Some(ctx_dir) = seg_path.parent() {
+            match fs::symlink_metadata(ctx_dir) {
+                Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
+                Ok(_) => return Err(format!("refusing symlink or non-directory context {}", ctx_dir.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("stat context dir {}: {e}", ctx_dir.display())),
+            }
+        }
         if matches!(fs::symlink_metadata(&seg_path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
             let head = self.ledger.head(ctx);
-            return Ok((
-                F2Disposition::Healthy {
-                    context: ctx,
-                    last_seq: head.seq,
-                    head_digest: head.digest,
-                    mmr_peaks: Vec::new(),
-                    source_digest: hash(b""),
-                },
-                Vec::new(),
-            ));
+            let disp = if head.seq == 0 {
+                F2Disposition::Healthy { context: ctx, last_seq: 0, head_digest: head.digest, mmr_peaks: Vec::new(), source_digest: hash(b"") }
+            } else {
+                F2Disposition::RecordedLoss { context: ctx, damaged_seq: 1, acked_boundary_seq: head.seq, source_digest: hash(b""), reason: "missing committed segment file".into() }
+            };
+            return Ok((disp, Vec::new()));
         }
         let bytes = fpline_runtime::storage::DurableFs::read_bytes(&OsDurableFs::new(), &seg_path)
             .map_err(|e| format!("read segment {}: {e}", seg_path.display()))?;
@@ -1487,7 +1466,11 @@ impl ServiceNode {
             }
         }
 
-        if args.get("record_kind").and_then(JsonValue::as_str) == Some("tariff_doc") {
+        let record_kind = match optional_str_arg(args, "record_kind", "fact") {
+            Ok(s) => s,
+            Err(m) => return self.reply_refusal("filing.ingest", 201, "InvalidRecordKind", m, ExitCode::Usage, vec![]),
+        };
+        if record_kind == "tariff_doc" {
             let tariff_id = match optional_str_arg(args, "tariff_id", "trf-1") {
                 Ok(s) if !s.trim().is_empty() => s.to_owned(),
                 Ok(_) => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", "tariff_id must not be blank.", ExitCode::Usage, vec![]),
@@ -1546,47 +1529,17 @@ impl ServiceNode {
                 return self.reply_refusal("filing.ingest", 201, "InvalidTariffDoc", "cannot encode tariff_doc delta", ExitCode::Usage, vec![]);
             };
             let delta = DeltaRecord { kind: "tariff.doc".into(), lane: "operator".into(), subject: tariff_id.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: delta_bytes };
-            let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
-            let writer = self.ledger.writer_owner(ContextId::CellFil).unwrap_or("fplined-CELL-FIL").to_owned();
-            let Ok(ev) = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), Some(1)) else {
-                return self.reply_refusal("filing.ingest", 542, "ClockUnavailable", "invalid device RTC time evidence", ExitCode::Degraded, vec![]);
-            };
-            let rec = match self.ledger.append_batch(ContextId::CellFil, format!("batch-fil-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)) {
-                Ok(r) => r,
-                Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]),
-            };
-            let _ = self.supervisor.record_verified_commit(ContextId::CellFil.as_str(), rec.seq);
-            let had_idem = scoped_key.is_some();
-            if let Some(key) = scoped_key {
-                self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: tariff_id.clone(), outcome_json: outcome_str });
-            }
-            let trow = fpline_projection::TariffTextRow { tariff_id: tariff_id.clone(), context: "CELL-FIL".into(), seq: rec.seq, pipeline_id, section_id, title, body, effective_utc_ns, source_cas_digest: *cas_m.root.as_bytes() };
-            let batch = ProjectionBatch { context: "CELL-FIL".into(), seq: rec.seq, batch_digest: *rec.digest.as_bytes(), events: vec![ProjectionEvent::UpsertTariffText(trow)] };
-            if let Err(e) = self.projection.apply_batch(&batch) {
-                self.projection.begin_rebuild("tariff_doc projection apply failed after authoritative commit");
-                return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 505, "Indeterminate", &format!("CELL-FIL committed seq {} but projection apply failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]);
-            }
-            self.batches_projected.push(batch);
-            let new_anchor = match self.publish_current_anchor() {
-                Ok(a) => a,
-                Err(e) => {
-                    self.projection.begin_rebuild("tariff_doc anchor publish failed after authoritative commit");
-                    return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 505, "Indeterminate", &format!("CELL-FIL committed seq {} but anchor publish failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]);
-                }
-            };
-            let cut = ProjectionCut::from_heads(new_anchor.clone(), self.projection.high_water_marks());
-            if let Err(e) = self.projection.seal_cut(cut) {
-                self.projection.begin_rebuild("tariff_doc cut seal failed after authoritative commit");
-                return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "CutSealFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
-            if !self.projection.is_rebuilding() {
-                let proj_dir = self.data_dir.join("projection");
-                let _ = fs::create_dir_all(&proj_dir);
-                let _ = self.projection.persist_warm_checkpoint(&proj_dir, "snapshot.fproj");
-                self.supervisor.set_projection_ready(rec.seq);
-            }
-            if had_idem && let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 505, "Indeterminate", &format!("CELL-FIL committed seq {} but idempotency persist failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]); }
-            return self.reply_ok("filing.ingest", Some(new_anchor), data, format!("ingested tariff_doc {tariff_id}"));
+            let trow = fpline_projection::TariffTextRow { tariff_id: tariff_id.clone(), context: "CELL-FIL".into(), seq: head.seq + 1, pipeline_id, section_id, title, body, effective_utc_ns, source_cas_digest: *cas_m.root.as_bytes() };
+            let hum = format!("ingested tariff_doc {tariff_id}");
+            return self.commit_decoded_cell_fil(session, vec![delta], vec![ProjectionEvent::UpsertTariffText(trow)], scoped_key, req_digest, tariff_id, data, hum);
+        }
+
+        #[cfg(feature = "m0")]
+        if matches!(record_kind, "etariff_xml" | "dbf" | "bls" | "ecfr_xml") {
+            return self.handle_filing_ingest_decoded(session, record_kind, args, scoped_key, req_digest);
+        }
+        if record_kind != "fact" {
+            return self.reply_refusal("filing.ingest", 201, "InvalidRecordKind", "record_kind must be fact|tariff_doc|etariff_xml|dbf|bls|ecfr_xml.", ExitCode::Usage, vec![]);
         }
 
         #[cfg(feature = "m0")]
@@ -1677,8 +1630,8 @@ impl ServiceNode {
             .expect("valid default amount scale");
         if let Err(e) = check_scale.encode_exact(amount_mantissa, amount_scale) { return self.reply_refusal("filing.ingest", 101, "ProjectionAdmissionRefused", &e.to_string(), ExitCode::DomainLaw, vec![]); }
 
-        // 1. Store canonical immutable source record in CAS (`FMT-CAS-1`), embedding any
-        //    idempotency key so a crash before `idempotency.json` write recovers cleanly on restart.
+        // 1. Store pure canonical source record in CAS (no `_idem_*` leakage); embed
+        //    idempotency metadata only in the `CELL-FIL` delta payload for restart recovery.
         let mut source_map = BTreeMap::from([
             ("fact_id".into(), JsonValue::string(&fact_id)),
             ("company_id".into(), JsonValue::string(&company_id)),
@@ -1692,20 +1645,25 @@ impl ServiceNode {
             ("amount_unit".into(), JsonValue::string(&amount_unit)),
             ("submitted_by".into(), JsonValue::string(&session.principal_id)),
         ]);
-        if let Some(ref key) = scoped_key {
-            source_map.insert("_idem_key".into(), JsonValue::string(key));
-            source_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-            source_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id),);
-        }
-        let source_obj = JsonValue::Object(source_map);
-        let source_bytes = match json::encode(&source_obj) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", &e.to_string(), ExitCode::Usage, vec![]) };
-        let (cas_manifest, _) = match self.cas.put_bytes(&source_bytes) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
+        let cas_bytes = match json::encode(&JsonValue::Object(source_map.clone())) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", &e.to_string(), ExitCode::Usage, vec![]) };
+        let (cas_manifest, _) = match self.cas.put_bytes(&cas_bytes) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
 
         // 2. Append to `CELL-FIL` via the single `fplined-CELL-FIL` writer region (INV-SUB-08).
         let head = self.ledger.head(ContextId::CellFil);
+        let next_seq = head.seq + 1;
+        let status_ref_str = format!("fil_{next_seq:08}");
+        let prelim_str = json::encode(&JsonValue::Object(BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("fact_id".into(), JsonValue::string(&fact_id)), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()))]))).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        if let Some(ref key) = scoped_key {
+            source_map.insert("_idem_key".into(), JsonValue::string(key));
+            source_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+            source_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
+            source_map.insert("_idem_status_ref".into(), JsonValue::string(&status_ref_str));
+            source_map.insert("_idem_outcome".into(), JsonValue::string(&prelim_str));
+        }
+        let delta_bytes = match json::encode(&JsonValue::Object(source_map)) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", &e.to_string(), ExitCode::Usage, vec![]) };
         let ts = Instant::from_unix_seconds(1_751_328_000);
         let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord { subject: fact_id.clone(), kind: "filing.fact".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: source_bytes, };
+        let delta = DeltaRecord { subject: fact_id.clone(), kind: "filing.fact".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: delta_bytes };
         let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest, };
         let fil_writer = self
             .ledger
@@ -2328,15 +2286,15 @@ impl ServiceNode {
             ("stack_lock_bytes".into(), JsonValue::unsigned(STACK_LOCK_BYTES.len() as u64)),
             ("tz_snapshot_digest".into(), JsonValue::string(self.tz_snapshot_digest.to_hex())),
         ]);
-        let pin_keys = ["last_verified_date", "as_of_date", "cadence_days"];
+        let pin_keys = ["last_verified_date", "as_of_date", "cadence_days", "row_id", "freshness_required"];
         let any_pin = pin_keys.iter().any(|k| args.get(*k).is_some_and(|v| !matches!(v, JsonValue::Null)));
         if any_pin {
             let (Some(lv_s), Some(ao_s), Some(cad)) = (
                 args.get("last_verified_date").and_then(JsonValue::as_str),
                 args.get("as_of_date").and_then(JsonValue::as_str),
-                parse_strict_i64_field(args, "cadence_days"),
+                parse_strict_i64_field(args, "cadence_days").filter(|&c| c >= 0),
             ) else {
-                return self.reply_refusal("stack.verify", 201, "InvalidPinCadence", "pin cadence requires last_verified_date, as_of_date (YYYY-MM-DD), and integer cadence_days.", ExitCode::Usage, vec![]);
+                return self.reply_refusal("stack.verify", 201, "InvalidPinCadence", "pin cadence requires last_verified_date, as_of_date (YYYY-MM-DD), and non-negative integer cadence_days.", ExitCode::Usage, vec![]);
             };
             let (Ok(lv), Ok(ao)) = (lv_s.trim().parse::<fpline_time::CivilDate>(), ao_s.trim().parse::<fpline_time::CivilDate>()) else {
                 return self.reply_refusal("stack.verify", 201, "InvalidPinCadence", "last_verified_date and as_of_date must be valid YYYY-MM-DD civil dates.", ExitCode::Usage, vec![]);
@@ -2384,17 +2342,39 @@ impl ServiceNode {
                 ("calendar_id".into(), JsonValue::string(&sched.calendar_id)),
                 ("gas_day_duration_seconds".into(), JsonValue::Number(sched.gas_day_duration_seconds.to_string())),
             ])));
+        } else if attach_d3 {
+            return self.reply_refusal("time.gasday.show", 201, "DPlus3ForbiddenForOac", "attach_d_plus_3 requires --cycle and is forbidden for OB-OAC (§9.3 / MOR C079).", ExitCode::DomainLaw, vec![]);
         }
         let inc_nn = match optional_bool_arg(args, "include_nonotice", false) { Ok(b) => b, Err(m) => return self.reply_refusal("time.gasday.show", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         let has_nn_pub = args.get("nonotice_published_unix").is_some_and(|v| !matches!(v, JsonValue::Null));
-        if inc_nn || has_nn_pub {
-            let Ok(dl) = fpline_automata::clocks::compute_nonotice_deadlines(&day, &zones, None, None) else { return self.reply_refusal("time.gasday.show", 201, "InvalidDate", "unable to compute D+3 11:30 CCT OB-NONOTICE deadline.", ExitCode::Usage, vec![]); };
-            let rev_reason = match &dl.monthly_revision { fpline_automata::clocks::MonthlyRevisionDeadline::Unavailable { reason, .. } => *reason, _ => "resolved" };
+        let has_nn_avail = args.get("nonotice_available_unix").is_some_and(|v| !matches!(v, JsonValue::Null));
+        if has_nn_avail && !has_nn_pub {
+            return self.reply_refusal("time.gasday.show", 201, "InvalidTimestamp", "nonotice_available_unix requires nonotice_published_unix.", ExitCode::Usage, vec![]);
+        }
+        let bcal = match parse_business_calendar_arg(args) {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("time.gasday.show", 201, "InvalidBusinessCalendar", &m, ExitCode::Usage, vec![]),
+        };
+        if inc_nn || has_nn_pub || bcal.is_some() {
+            let (reg_ref, req_ref) = match &bcal { Some((r, q)) => (Some(r), Some(q)), None => (None, None) };
+            let Ok(dl) = fpline_automata::clocks::compute_nonotice_deadlines(&day, &zones, reg_ref, req_ref) else { return self.reply_refusal("time.gasday.show", 201, "InvalidDate", "unable to compute D+3 11:30 CCT OB-NONOTICE deadline.", ExitCode::Usage, vec![]); };
+            let (rev_reason, rev_date, rev_nom, rev_digs) = match &dl.monthly_revision {
+                fpline_automata::clocks::MonthlyRevisionDeadline::Resolved(bd) => (
+                    "resolved",
+                    JsonValue::string(bd.date().to_string()),
+                    JsonValue::string(bd.nominal().to_string()),
+                    JsonValue::Array(bd.calendars().iter().map(|c| JsonValue::string(c.digest().to_hex())).collect()),
+                ),
+                fpline_automata::clocks::MonthlyRevisionDeadline::Unavailable { reason, .. } => (*reason, JsonValue::Null, JsonValue::Null, JsonValue::Array(Vec::new())),
+            };
             data.insert("nonotice_deadlines".into(), JsonValue::Object(BTreeMap::from([
                 ("estimate_cutoff_exclusive_unix".into(), JsonValue::Number(dl.estimate_cutoff_exclusive.unix_seconds().to_string())),
                 ("estimate_vintage_key".into(), JsonValue::string(&dl.estimate_vintage_key)),
                 ("revision_vintage_key".into(), JsonValue::string(&dl.revision_vintage_key)),
                 ("monthly_revision_reason".into(), JsonValue::string(rev_reason)),
+                ("monthly_revision_date".into(), rev_date),
+                ("monthly_revision_nominal_date".into(), rev_nom),
+                ("monthly_revision_calendar_digests".into(), rev_digs),
             ])));
             if has_nn_pub {
                 let Some(pub_u) = parse_strict_i64_field(args, "nonotice_published_unix") else { return self.reply_refusal("time.gasday.show", 201, "InvalidTimestamp", "nonotice_published_unix must be a canonical integer.", ExitCode::Usage, vec![]); };
@@ -2450,14 +2430,19 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err(verb, &e); }
         let is_ctrl = |s: &str| {
             let t: Vec<String> = s.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()).map(str::to_ascii_lowercase).collect();
+            let benign_console = |w: &str| matches!(w, "consoled" | "unconsoled");
+            let benign_scada = |w: &str| matches!(w, "cascada" | "subcascada" | "cascade" | "cascaded" | "cascades" | "cascading");
             t.iter().any(|w| {
-                w.contains("controller")
-                    || (w.contains("console") && !w.contains("consoled"))
-                    || (w.contains("scada") && !w.starts_with("cascad"))
-                    || w.contains("controlroom")
-                    || w.contains("ctrl")
-                    || matches!(w.as_str(), "plc" | "plcs" | "rtu" | "rtus" | "dcs" | "hmi" | "hmis" | "plcv" | "rtuv" | "dcsv" | "hmiv")
-            }) || (t.iter().any(|w| w == "control") && t.iter().any(|w| w.starts_with("room")))
+                let ws = w.as_str();
+                ws.contains("controller")
+                    || (ws.contains("console") && !benign_console(ws))
+                    || (ws.contains("scada") && !benign_scada(ws))
+                    || ws.contains("controlroom")
+                    || ws.contains("ctrl")
+                    || matches!(ws, "plc" | "plcs" | "plca" | "plcv" | "rtu" | "rtus" | "rtuv" | "dcs" | "dcsv" | "hmi" | "hmis" | "hmiv" | "hmipanel")
+                    || ws.ends_with("plc") || ws.ends_with("hmi") || ws.ends_with("rtu") || ws.ends_with("dcs")
+                    || ws.starts_with("hmi")
+            }) || (t.iter().any(|w| matches!(w.as_str(), "control" | "controls")) && t.iter().any(|w| w.starts_with("room")))
         };
         if [args.get("venue"), args.get("id")].into_iter().flatten().filter_map(JsonValue::as_str).any(is_ctrl) { return self.reply_refusal_for(Some(session), None, verb, 408, "ControllerFacingLive", "Controller-facing outputs are refused in Live/M0 builds (D-04/Q-CTRL-02; structural envelope flags remain hard-false).", ExitCode::Authorization, vec![]); }
         let venue_raw = match args.get("venue") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) => Some(s.trim()), Some(_) => return self.reply_refusal(verb, 201, "InvalidVenue", "venue must be a string (public|internal|external).", ExitCode::Usage, vec![]) };
@@ -2579,6 +2564,7 @@ impl ServiceNode {
         stored.persist(&self.data_dir.join("ops"), self.sessions.active_world())?;
         self.anchors.insert(anchor_id.clone(), stored);
         self.latest_anchor_id = Some(anchor_id.clone());
+        self.pending_repair_anchor = false;
         Ok(anchor_id)
     }
 
@@ -3144,7 +3130,29 @@ pub(crate) fn parse_http_endpoint_parts(endpoint: &str) -> Result<(String, Strin
     {
         return Err(format!("invalid lowercase DNS host '{host}' in '{endpoint}'"));
     }
-    let path_query = if suffix.is_empty() { "/".into() } else if suffix.starts_with('?') { format!("/{suffix}") } else { suffix.into() };
+    let raw_pq = if suffix.is_empty() { "/".into() } else if suffix.starts_with('?') { format!("/{suffix}") } else { suffix.to_owned() };
+    let hex_nib = |b: u8| match b { b'0'..=b'9' => Some(b - b'0'), b'a'..=b'f' => Some(b - b'a' + 10), b'A'..=b'F' => Some(b - b'A' + 10), _ => None };
+    let mut path_query = String::with_capacity(raw_pq.len());
+    let pb = raw_pq.as_bytes();
+    let mut off = 0usize;
+    while off < pb.len() {
+        if pb[off] != b'%' { path_query.push(char::from(pb[off])); off += 1; continue; }
+        let (Some(hi), Some(lo)) = (pb.get(off + 1).copied().and_then(hex_nib), pb.get(off + 2).copied().and_then(hex_nib)) else {
+            return Err(format!("invalid percent-escape in '{endpoint}'"));
+        };
+        let dec = hi * 16 + lo;
+        if dec <= b' ' || dec == 127 || matches!(dec, b'/' | b'\\' | b'%' | b'#' | b'?') {
+            return Err(format!("forbidden percent-encoded byte in '{endpoint}'"));
+        }
+        if dec.is_ascii_alphanumeric() || matches!(dec, b'-' | b'.' | b'_' | b'~') {
+            path_query.push(char::from(dec));
+        } else {
+            path_query.push('%');
+            path_query.push(char::from(b"0123456789ABCDEF"[usize::from(hi)]));
+            path_query.push(char::from(b"0123456789ABCDEF"[usize::from(lo)]));
+        }
+        off += 3;
+    }
     let path_only = path_query.split('?').next().unwrap_or(&path_query);
     if path_only.contains("//") || path_only.split('/').any(|part| matches!(part, "." | "..")) {
         return Err(format!("non-canonical path in '{endpoint}'"));
@@ -3177,28 +3185,385 @@ pub(crate) fn parse_strict_i64_field(m: &BTreeMap<String, JsonValue>, key: &str)
     parse_strict_i128_field(m, key).and_then(|v| i64::try_from(v).ok())
 }
 
-pub(crate) fn resolve_chicago_gas_day(date: fpline_time::CivilDate) -> Result<(fpline_time::ZoneDatabase, fpline_time::GasDay), String> {
-    let zones = pinned_chicago_zones()?;
-    let cal_id = fpline_core::CalendarId::parse("CAL-NAESB-CCT").map_err(|e| format!("{e:?}"))?;
-    let start = fpline_time::LocalTime::new(9, 0, 0).map_err(|e| format!("{e:?}"))?;
-    let ev = fpline_time::CalendarEvidence::synthetic("NAESB WGQ 1.3.1 09:00 Central reference", hash(CHICAGO_TZIF_BYTES)).map_err(|e| format!("{e:?}"))?;
-    let cal = fpline_time::GasDayCalendar::new(cal_id, "America/Chicago", start, zones.snapshot(), ev).map_err(|e| format!("{e:?}"))?;
-    let day = cal.day(date, &zones).map_err(|e| format!("{e:?}"))?;
+pub(crate) enum GasDayResolveErr {
+    CalendarUnavailable,
+    InvalidDate,
+}
+
+pub(crate) fn resolve_chicago_gas_day(date: fpline_time::CivilDate) -> Result<(fpline_time::ZoneDatabase, fpline_time::GasDay), GasDayResolveErr> {
+    let zones = pinned_chicago_zones().map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
+    let cal_id = fpline_core::CalendarId::parse("CAL-NAESB-CCT").map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
+    let start = fpline_time::LocalTime::new(9, 0, 0).map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
+    let ev = fpline_time::CalendarEvidence::synthetic("NAESB WGQ 1.3.1 09:00 Central reference", hash(CHICAGO_TZIF_BYTES)).map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
+    let cal = fpline_time::GasDayCalendar::new(cal_id, "America/Chicago", start, zones.snapshot(), ev).map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
+    let day = cal.day(date, &zones).map_err(|_| GasDayResolveErr::InvalidDate)?;
     Ok((zones, day))
 }
 
-impl ServiceNode {
-    pub(crate) fn persisted_obligation_ids(&self, ob_ledger: &fpline_automata::ObligationLedger, max_seq: Option<u64>) -> BTreeSet<String> {
-        let seg_path = self.ledger.active_segment_path(ContextId::CellPost);
-        let durable = if fs::symlink_metadata(&seg_path).is_err() {
-            0
-        } else {
-            match self.inspect_context_segment(ContextId::CellPost) {
-                Ok((F2Disposition::Healthy { last_seq, .. }, _)) => last_seq,
-                Ok((F2Disposition::QuarantinedTornTail { verified_prefix_seq, .. } | F2Disposition::StoppedPossiblyCommitted { verified_prefix_seq, .. }, _)) => verified_prefix_seq,
-                Ok((F2Disposition::RecordedLoss { damaged_seq, .. }, _)) => damaged_seq.saturating_sub(1),
-                Err(_) => 0,
+fn load_or_create_lane_secret(ops_dir: &Path, session_secret: &[u8; 32]) -> Result<[u8; 32], String> {
+    let om = fs::symlink_metadata(ops_dir).map_err(|e| format!("stat ops dir: {e}"))?;
+    if om.file_type().is_symlink() || !om.file_type().is_dir() {
+        return Err(format!("refusing symlink or non-directory ops dir {}", ops_dir.display()));
+    }
+    let key_path = ops_dir.join("lane_secret.key");
+    let mut os_fs = OsDurableFs::new();
+    if let Some(bytes) = os_fs.read_bytes_bounded_opt(&key_path, 64).map_err(|e| format!("read lane_secret.key: {e}"))? {
+        let arr: [u8; 32] = bytes.try_into().map_err(|_| "corrupt ops/lane_secret.key: expected 32 bytes".to_owned())?;
+        return Ok(arr);
+    }
+    let mut h = Hasher::new();
+    h.update(b"fpline.service.lane_secret.v1");
+    h.update(session_secret);
+    let secret = *h.finalize().as_bytes();
+    static LANE_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let mut staged = None;
+    for _ in 0..64 {
+        let cand = ops_dir.join(format!(".lane_secret.{}.{}.tmp", std::process::id(), LANE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&cand) {
+            Ok(f) => { staged = Some((cand, f)); break; }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("stage lane_secret.key: {e}")),
+        }
+    }
+    let (tmp, mut f) = staged.ok_or_else(|| "lane_secret.key staging collision after 64 probes".to_owned())?;
+    let still_real_dir = || fs::symlink_metadata(ops_dir).ok().is_some_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir());
+    use std::io::Write as _;
+    if let Err(e) = f.write_all(&secret).and_then(|()| f.sync_all()) {
+        drop(f);
+        if still_real_dir() { let _ = fs::remove_file(&tmp); }
+        return Err(format!("write lane_secret.key: {e}"));
+    }
+    drop(f);
+    if !still_real_dir() {
+        return Err(format!("refusing symlink or replaced ops dir {}", ops_dir.display()));
+    }
+    if let Err(e) = fs::rename(&tmp, &key_path) {
+        if still_real_dir() { let _ = fs::remove_file(&tmp); }
+        return Err(format!("publish lane_secret.key: {e}"));
+    }
+    fpline_runtime::storage::DurableFs::flush_dir(&mut os_fs, ops_dir, fpline_runtime::storage::FlushMode::for_current_target())
+        .map_err(|e| format!("flush ops dir for lane_secret.key: {e}"))?;
+    Ok(secret)
+}
+
+pub(crate) fn parse_business_calendar_arg(
+    args: &BTreeMap<String, JsonValue>,
+) -> Result<Option<(fpline_time::business::BusinessCalendarRegistry, fpline_time::business::CalendarRequest)>, String> {
+    use fpline_time::business::{BusinessCalendarRegistry, BusinessCalendarSpec, BusinessDayCalendar, CalendarRequest, CalendarScope, CalendarSource, DateRange, HolidayObservance, RollConvention};
+    let Some(val) = args.get("business_calendar").filter(|v| !matches!(v, JsonValue::Null)) else { return Ok(None); };
+    let JsonValue::Object(m) = val else { return Err("business_calendar must be a JSON object.".into()); };
+    let req_s = |k: &str| m.get(k).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| format!("business_calendar.{k} must be a non-empty string."));
+    let cal_id = fpline_core::CalendarId::parse(req_s("calendar_id")?).map_err(|e| format!("invalid calendar_id: {e:?}"))?;
+    let scope = CalendarScope::new(req_s("jurisdiction")?, req_s("authority")?, req_s("rule")?).map_err(|e| format!("invalid scope: {e}"))?;
+    let zone = match m.get("zone") { None | Some(JsonValue::Null) => "America/Chicago", Some(JsonValue::String(s)) if !s.trim().is_empty() => s.trim(), _ => return Err("business_calendar.zone must be a non-empty string.".into()) };
+    let epoch = match m.get("epoch") { None | Some(JsonValue::Null) => 1u64, _ => parse_strict_i64_field(m, "epoch").and_then(|v| u64::try_from(v).ok()).ok_or("business_calendar.epoch must be a non-negative integer.")? };
+    let ef: fpline_time::CivilDate = req_s("effective_from")?.parse().map_err(|_| "invalid business_calendar.effective_from (YYYY-MM-DD).")?;
+    let et: fpline_time::CivilDate = req_s("effective_to")?.parse().map_err(|_| "invalid business_calendar.effective_to (YYYY-MM-DD).")?;
+    let effective = DateRange::new(ef, et).map_err(|e| format!("invalid effective interval: {e}"))?;
+    let Some(JsonValue::Array(wk_raw)) = m.get("weekend") else { return Err("business_calendar.weekend must be an explicit JSON array of ISO weekday numbers (1..=7).".into()); };
+    let mut weekend = Vec::with_capacity(wk_raw.len());
+    for item in wk_raw {
+        let v = match item { JsonValue::Number(s) | JsonValue::String(s) if matches!(s.as_str(), "1" | "2" | "3" | "4" | "5" | "6" | "7") => s.parse::<u8>().ok(), _ => None }.ok_or("weekend entries must be canonical integers 1..=7.")?;
+        weekend.push(v);
+    }
+    let mut holidays = Vec::new();
+    match m.get("holidays") {
+        None | Some(JsonValue::Null) => {}
+        Some(JsonValue::Array(hs)) => {
+            for h in hs {
+                let d = h.as_str().and_then(|s| s.trim().parse::<fpline_time::CivilDate>().ok()).ok_or("holidays entries must be YYYY-MM-DD strings.")?;
+                holidays.push(d);
             }
+        }
+        Some(_) => return Err("business_calendar.holidays must be a JSON array.".into()),
+    }
+    let observance = match m.get("observance") { None | Some(JsonValue::Null) => HolidayObservance::ListedDates, Some(JsonValue::String(s)) => match s.trim() { "listed_dates" => HolidayObservance::ListedDates, "nearest_weekday" => HolidayObservance::NearestWeekday, "following_monday" => HolidayObservance::FollowingMonday, _ => return Err("invalid observance (listed_dates|nearest_weekday|following_monday).".into()) }, _ => return Err("observance must be a string.".into()) };
+    let roll = match m.get("roll") { None | Some(JsonValue::Null) => RollConvention::Following, Some(JsonValue::String(s)) => match s.trim() { "following" => RollConvention::Following, "preceding" => RollConvention::Preceding, "unadjusted" => RollConvention::Unadjusted, _ => return Err("invalid roll (following|preceding|unadjusted).".into()) }, _ => return Err("roll must be a string.".into()) };
+    let Some(JsonValue::Array(src_raw)) = m.get("sources") else { return Err("business_calendar.sources must be a non-empty array of {reference, digest}.".into()); };
+    let mut sources = Vec::with_capacity(src_raw.len());
+    for s in src_raw {
+        let JsonValue::Object(sm) = s else { return Err("business_calendar.sources entry must be an object.".into()); };
+        let r = sm.get("reference").and_then(JsonValue::as_str).map(str::trim).filter(|v| !v.is_empty()).ok_or("source.reference required.")?;
+        let d = sm.get("digest").and_then(JsonValue::as_str).and_then(|v| Digest::parse_hex(v.trim()).ok()).filter(|d| d.as_bytes() != &[0u8; 32]).ok_or("source.digest must be a non-zero 64-hex digest.")?;
+        sources.push(CalendarSource::new(r, d).map_err(|e| format!("invalid source: {e}"))?);
+    }
+    let req = CalendarRequest::new(cal_id, scope, zone).map_err(|e| format!("invalid calendar request: {e}"))?;
+    let cal = BusinessDayCalendar::new(BusinessCalendarSpec { request: req.clone(), epoch, effective, weekend, holidays, observance, roll, sources }).map_err(|e| format!("invalid business calendar: {e}"))?;
+    let reg = BusinessCalendarRegistry::new(vec![cal]).map_err(|e| format!("calendar registry error: {e}"))?;
+    Ok(Some((reg, req)))
+}
+
+impl ServiceNode {
+    /// Canonical §39 `fpline replay verify [--anchor <anc_>]`: non-mutating deterministic replay
+    /// across all 10 service contexts, on-disk F2 segment verification, CAS reachability/hash check,
+    /// and disposable `ProjectionStore` rebuild from genesis up to the target anchor cut.
+    pub(crate) fn handle_replay_verify(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        let verb = "replay.verify";
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
+        let requested_anc = match optional_opt_str_arg(args, "anchor") {
+            Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal(verb, 201, "InvalidAnchor", "anchor must be non-empty.", ExitCode::Usage, vec![]),
+            Ok(Some(s)) => Some(s.trim().to_owned()),
+            Ok(None) => match optional_opt_str_arg(args, "as_of") {
+                Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal(verb, 201, "InvalidAnchor", "as_of must be non-empty.", ExitCode::Usage, vec![]),
+                Ok(o) => o.map(|s| s.trim().to_owned()),
+                Err(m) => return self.reply_refusal(verb, 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
+            },
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
+        };
+        let expected_proj = match optional_opt_str_arg(args, "expected_projection_digest") {
+            Ok(Some(s)) => match Digest::parse_hex(s.trim()) {
+                Ok(d) => Some(d),
+                Err(_) => return self.reply_refusal(verb, 201, "InvalidDigest", "expected_projection_digest must be 64 lowercase hex chars.", ExitCode::Usage, vec![]),
+            },
+            Ok(None) => None,
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidDigest", m, ExitCode::Usage, vec![]),
+        };
+        let (target_anchor_id, target_anchor_digest, ctx_heads, reply_anc) = if let Some(aid) = requested_anc {
+            let Some(anc) = self.anchor_at(&aid) else {
+                return self.reply_refusal(verb, 561, "StaleAnchor", &format!("Unknown or retired anchor '{aid}'."), ExitCode::Conflict, vec![]);
+            };
+            (aid.clone(), anc.digest(), anc.contexts.clone(), Some(aid))
+        } else if let Some(aid) = self.latest_anchor_id.clone() && let Some(anc) = self.anchor_at(&aid) {
+            (aid.clone(), anc.digest(), anc.contexts.clone(), Some(aid))
+        } else {
+            let (aid, dig) = self.resolve_anchor_or_zero();
+            (aid, dig, BTreeMap::new(), None)
+        };
+        let heads_before = self.ledger.all_heads();
+        let live_digest_before = self.projection.canonical_digest().ok();
+        let mut batches_verified = 0u64;
+        let mut checked_cas: BTreeSet<Digest> = BTreeSet::new();
+        for ctx in ALL_SERVICE_CONTEXTS {
+            let target = ctx_heads.get(&ctx).copied().unwrap_or(fpline_ledger::ContextHead::GENESIS);
+            let live_head = self.ledger.head(ctx);
+            let (disp, seg_bytes) = match self.inspect_context_segment(ctx) {
+                Ok(v) => v,
+                Err(e) => return self.reply_refusal_for(Some(session), Some(ctx.as_str()), verb, 542, "WriterDegraded", &e, ExitCode::Degraded, vec![]),
+            };
+            match disp {
+                F2Disposition::Healthy { last_seq, head_digest, .. } => {
+                    if last_seq != live_head.seq || head_digest != live_head.digest || last_seq < target.seq || (last_seq > 0 && seg_bytes.is_empty()) {
+                        return self.reply_refusal_for(Some(session), Some(ctx.as_str()), verb, 614, "ReplayMismatch", &format!("{} on-disk segment (seq={last_seq}) disagrees with ledger/anchor head (target={}, live={}).", ctx.as_str(), target.seq, live_head.seq), ExitCode::Verification, vec![]);
+                    }
+                }
+                other => return self.reply_refusal_for(Some(session), Some(ctx.as_str()), verb, 542, "WriterDegraded", &format!("{} segment unhealthy: {other:?}", ctx.as_str()), ExitCode::Degraded, vec![]),
+            }
+            let bs = self.ledger.batches_for(ctx);
+            if target.seq > 0 {
+                let matched = bs.binary_search_by_key(&target.seq, |b| b.seq).ok().is_some_and(|i| bs[i].digest() == target.digest);
+                if !matched {
+                    return self.reply_refusal_for(Some(session), Some(ctx.as_str()), verb, 614, "ReplayMismatch", &format!("{} anchor head digest mismatch at seq {}.", ctx.as_str(), target.seq), ExitCode::Verification, vec![]);
+                }
+            }
+            for b in bs {
+                if b.seq > target.seq { break; }
+                batches_verified += 1;
+                for d in &b.deltas {
+                    if let Some(root) = d.cas_root && checked_cas.insert(root) {
+                        if let Err(e) = self.cas.get_verified(root) {
+                            return self.reply_refusal_for(Some(session), Some(ctx.as_str()), verb, 614, "ReplayMismatch", &format!("CAS verification failed for {} ({}): {e}", root.to_hex(), ctx.as_str()), ExitCode::Verification, vec![]);
+                        }
+                    }
+                }
+            }
+        }
+        let target_fil_seq = ctx_heads.get(&ContextId::CellFil).map_or(0, |h| h.seq);
+        let (proj_batches, hwm) = match self.collect_cell_fil_projection_batches(Some(target_fil_seq)) {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 614, "ReplayMismatch", &m, ExitCode::Verification, vec![]),
+        };
+        let Ok(scale) = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE) else { return self.reply_refusal(verb, 500, "ScaleError", "registered projection scale unavailable.", ExitCode::FoundationIo, vec![]); };
+        let mut candidate = ProjectionStore::open_segments(scale);
+        if let Err(e) = candidate.rebuild_from_log(&proj_batches, ProjectionCut::from_heads(target_anchor_id.clone(), hwm)) { return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("disposable projection rebuild failed: {e}"), ExitCode::Verification, vec![]); }
+        let Ok(rebuilt_raw) = candidate.canonical_digest() else { return self.reply_refusal(verb, 614, "ReplayMismatch", "failed computing rebuilt projection digest.", ExitCode::Verification, vec![]); };
+        let rebuilt_hex = hex_bytes(&rebuilt_raw);
+        if let Some(exp) = expected_proj && exp.as_bytes() != &rebuilt_raw { return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("projection digest mismatch: expected {}, rebuilt {rebuilt_hex}.", exp.to_hex()), ExitCode::Verification, vec![]); }
+        let live_matched = if target_anchor_id == self.projection.cut().anchor_id && !self.projection.is_rebuilding() {
+            match live_digest_before { Some(ld) if ld == rebuilt_raw => JsonValue::Bool(true), _ => return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("live projection digest disagrees with deterministic replay ({rebuilt_hex})."), ExitCode::Verification, vec![]) }
+        } else { JsonValue::Null };
+        let data = BTreeMap::from([("verified".into(), JsonValue::Bool(true)), ("anchor_id".into(), JsonValue::string(&target_anchor_id)), ("anchor_digest".into(), JsonValue::string(target_anchor_digest.to_hex())), ("contexts_verified".into(), JsonValue::unsigned(ALL_SERVICE_CONTEXTS.len() as u64)), ("batches_verified".into(), JsonValue::unsigned(batches_verified)), ("cas_objects_verified".into(), JsonValue::unsigned(checked_cas.len() as u64)), ("projection_batches_replayed".into(), JsonValue::unsigned(proj_batches.len() as u64)), ("projection_digest".into(), JsonValue::string(&rebuilt_hex)), ("live_projection_matched".into(), live_matched), ("live_projection_unchanged".into(), JsonValue::Bool(self.projection.canonical_digest().ok() == live_digest_before)), ("authority_unchanged".into(), JsonValue::Bool(self.ledger.all_heads() == heads_before))]);
+        self.reply_ok(verb, reply_anc, data, format!("replay verify {target_anchor_id}: OK ({batches_verified} batches, {} CAS, proj={})", checked_cas.len(), &rebuilt_hex[..16]))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_decoded_cell_fil(&mut self, session: &VerifiedSession, deltas: Vec<DeltaRecord>, events: Vec<ProjectionEvent>, scoped_key: Option<String>, req_digest: String, status_ref: String, mut data: BTreeMap<String, JsonValue>, human: String) -> ServiceReply {
+        let head = self.ledger.head(ContextId::CellFil);
+        let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+        let writer = self.ledger.writer_owner(ContextId::CellFil).unwrap_or("fplined-CELL-FIL").to_owned();
+        let Ok(ev) = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)) else { return self.reply_refusal("filing.ingest", 542, "ClockUnavailable", "invalid time evidence", ExitCode::Degraded, vec![]); };
+        let rec = match self.ledger.append_batch(ContextId::CellFil, format!("batch-fil-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, deltas, vec![witness], Some(ev)) { Ok(r) => r, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
+        let _ = self.supervisor.record_verified_commit(ContextId::CellFil.as_str(), rec.seq);
+        data.insert("seq".into(), JsonValue::unsigned(rec.seq));
+        let outcome_str = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let had_idem = scoped_key.is_some();
+        if let Some(key) = scoped_key { self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref, outcome_json: outcome_str }); }
+        let pbatch = ProjectionBatch { context: "CELL-FIL".into(), seq: rec.seq, batch_digest: *rec.digest.as_bytes(), events };
+        if let Err(e) = self.projection.apply_batch(&pbatch) { self.projection.begin_rebuild("CELL-FIL projection apply failed after commit"); return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "ProjectionRebuilding", &e.to_string(), ExitCode::Degraded, vec![]); }
+        self.batches_projected.push(pbatch);
+        let new_anchor = match self.publish_current_anchor() { Ok(a) => a, Err(e) => { self.projection.begin_rebuild("CELL-FIL anchor publish failed after commit"); return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 505, "Indeterminate", &format!("CELL-FIL committed seq {} but anchor publish failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]); } };
+        if let Err(e) = self.projection.seal_cut(ProjectionCut::from_heads(new_anchor.clone(), self.projection.high_water_marks())) { self.projection.begin_rebuild("CELL-FIL cut seal failed after commit"); return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "CutSealFailed", &e.to_string(), ExitCode::Degraded, vec![]); }
+        if !self.projection.is_rebuilding() {
+            let proj_dir = self.data_dir.join("projection"); let _ = fs::create_dir_all(&proj_dir);
+            let _ = self.projection.persist_warm_checkpoint(&proj_dir, "snapshot.fproj");
+            self.supervisor.set_projection_ready(rec.seq);
+        }
+        if had_idem && let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 505, "Indeterminate", &format!("CELL-FIL committed seq {} but idempotency persist failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]); }
+        self.reply_ok("filing.ingest", Some(new_anchor), data, human)
+    }
+
+    #[cfg(feature = "m0")]
+    fn handle_filing_ingest_decoded(&mut self, session: &VerifiedSession, rkind: &str, args: &BTreeMap<String, JsonValue>, scoped_key: Option<String>, req_digest: String) -> ServiceReply {
+        let bad = |code_name: &str, m: &str| self.reply_refusal("filing.ingest", 201, code_name, m, ExitCode::Usage, vec![]);
+        let parse_opt_sha = |raw: &[u8]| -> Result<[u8; 32], &'static str> {
+            match optional_opt_str_arg(args, "expected_sha256").map_err(|_| "expected_sha256 must be a string")? {
+                None => Ok(fpline_xbrl::sha256::sha256_bytes(raw)),
+                Some(s) => Digest::parse_hex(s.trim()).map(|d| *d.as_bytes()).map_err(|_| "expected_sha256 must be 64 lowercase hex chars"),
+            }
+        };
+        let attach_idem = |m: &mut BTreeMap<String, JsonValue>, status_ref: &str, out_map: &BTreeMap<String, JsonValue>| {
+            if let Some(ref key) = scoped_key {
+                let os = json::encode(&JsonValue::Object(out_map.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                m.insert("_idem_key".into(), JsonValue::string(key));
+                m.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
+                m.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
+                m.insert("_idem_status_ref".into(), JsonValue::string(status_ref));
+                m.insert("_idem_outcome".into(), JsonValue::string(os));
+            }
+        };
+        let next_seq = self.ledger.head(ContextId::CellFil).seq + 1;
+        match rkind {
+            "etariff_xml" => {
+                let Some(raw_xml) = args.get("raw_xml").and_then(JsonValue::as_str) else { return bad("InvalidEtariffXml", "etariff_xml requires raw_xml string."); };
+                let doc = match fpline_filing::etariff::decode_etariff_with_limits(raw_xml.as_bytes(), fpline_filing::etariff::EtariffLimits::default()) {
+                    Ok(d) => d,
+                    Err(e) => return bad("InvalidEtariffXml", &format!("fpline-filing eTariff decode failed: {e}")),
+                };
+                let (cas_m, _) = match self.cas.put_bytes(raw_xml.as_bytes()) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
+                let sha_hex = hex_bytes(&doc.source_sha256());
+                let def_pipe = match optional_str_arg(args, "pipeline_id", "FERC-ETARIFF") { Ok(s) if !s.trim().is_empty() => s.trim().to_owned(), _ => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", "pipeline_id must be non-empty.", ExitCode::Usage, vec![]) };
+                let mut ids = Vec::new();
+                let mut rows = Vec::new();
+                let mut dmaps = Vec::new();
+                for (ti, t) in doc.tariffs().iter().enumerate() {
+                    let pipe = t.field("company_id").and_then(|f| f.value()).filter(|s| !s.trim().is_empty()).unwrap_or(&def_pipe).to_owned();
+                    let t_num = t.field("tariff_id").and_then(|f| f.value()).unwrap_or("0");
+                    for (ri, r) in t.records().iter().enumerate() {
+                        let rec_id = r.field("record_id").and_then(|f| f.value()).unwrap_or("0");
+                        let tid = format!("etrf-{t_num}-{rec_id}-{ti}-{ri}");
+                        let sec = r.field("record_content_desc").or_else(|| r.field("tariff_record_title")).and_then(|f| f.value()).filter(|s| !s.trim().is_empty()).unwrap_or(rec_id).to_owned();
+                        let title = r.field("tariff_record_title").and_then(|f| f.value()).unwrap_or("").trim().to_owned();
+                        let body = r.payload().and_then(|p| std::str::from_utf8(p.bytes()).ok()).or_else(|| r.field("record_plain_text").and_then(|f| f.value())).unwrap_or("").trim().to_owned();
+                        let title = if title.is_empty() && body.is_empty() { format!("eTariff {t_num}/{rec_id}") } else { title };
+                        let dm = BTreeMap::from([("tariff_id".into(), JsonValue::string(&tid)), ("pipeline_id".into(), JsonValue::string(&pipe)), ("section_id".into(), JsonValue::string(&sec)), ("title".into(), JsonValue::string(&title)), ("body".into(), JsonValue::string(&body)), ("effective_utc_ns".into(), JsonValue::string("1751328000000000000"))]);
+                        rows.push(ProjectionEvent::UpsertTariffText(fpline_projection::TariffTextRow { tariff_id: tid.clone(), context: "CELL-FIL".into(), seq: next_seq, pipeline_id: pipe.clone(), section_id: sec, title, body, effective_utc_ns: 1_751_328_000_000_000_000, source_cas_digest: *cas_m.root.as_bytes() }));
+                        ids.push(tid);
+                        dmaps.push(dm);
+                    }
+                }
+                let sref = format!("etrf_{}", &cas_m.root.to_hex()[..16]);
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("etariff_xml")), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("source_sha256".into(), JsonValue::string(&sha_hex)), ("tariff_count".into(), JsonValue::unsigned(doc.tariffs().len() as u64)), ("record_count".into(), JsonValue::unsigned(doc.record_count() as u64)), ("indexed_tariff_ids".into(), JsonValue::Array(ids.iter().map(JsonValue::string).collect()))]);
+                let mut deltas = Vec::new();
+                if dmaps.is_empty() {
+                    let mut m = BTreeMap::from([("source_sha256".into(), JsonValue::string(&sha_hex)), ("tariff_count".into(), JsonValue::unsigned(doc.tariffs().len() as u64)), ("record_count".into(), JsonValue::unsigned(0))]);
+                    attach_idem(&mut m, &sref, &data);
+                    let Ok(pb) = json::encode(&JsonValue::Object(m)) else { return self.reply_refusal("filing.ingest", 201, "InvalidEtariffXml", "cannot encode eTariff metadata delta.", ExitCode::Usage, vec![]); };
+                    deltas.push(DeltaRecord { kind: "filing.etariff".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb });
+                } else {
+                    for (idx, (tid, mut dm)) in ids.iter().zip(dmaps.into_iter()).enumerate() {
+                        if idx == 0 { attach_idem(&mut dm, &sref, &data); }
+                        let Ok(pb) = json::encode(&JsonValue::Object(dm)) else { return self.reply_refusal("filing.ingest", 201, "InvalidEtariffXml", "cannot encode eTariff tariff.doc delta.", ExitCode::Usage, vec![]); };
+                        deltas.push(DeltaRecord { kind: "tariff.doc".into(), lane: "operator".into(), subject: tid.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb });
+                    }
+                }
+                let hum = format!("ingested etariff_xml ({} tariffs, {} records)", doc.tariffs().len(), doc.record_count());
+                self.commit_decoded_cell_fil(session, deltas, rows, scoped_key, req_digest, sref, data, hum)
+            }
+            "dbf" => {
+                let Some(dh) = args.get("dbf_hex").and_then(JsonValue::as_str) else { return bad("InvalidDbf", "dbf requires dbf_hex string."); };
+                let Ok(dbf_bytes) = crate::domain_verbs::decode_hex_bytes(dh.trim()) else { return bad("InvalidDbf", "dbf_hex is not valid hex."); };
+                let fpt_bytes = match optional_opt_str_arg(args, "fpt_hex") {
+                    Ok(None) => None,
+                    Ok(Some(fh)) => match crate::domain_verbs::decode_hex_bytes(fh.trim()) { Ok(b) => Some(b), Err(_) => return bad("InvalidDbf", "fpt_hex is not valid hex.") },
+                    Err(m) => return bad("InvalidDbf", m),
+                };
+                let tbl = match fpline_xbrl::dbf::decode_dbf_with_limits(&dbf_bytes, fpt_bytes.as_deref(), fpline_xbrl::dbf::DbfLimits::default()) {
+                    Ok(t) => t,
+                    Err(e) => return bad("InvalidDbf", &format!("fpline-xbrl DBF decode failed: {e}")),
+                };
+                let src_sha = hex_bytes(&fpline_xbrl::sha256::sha256_bytes(&dbf_bytes));
+                let struct_sha = hex_bytes(&fpline_filing::dbf::structure_sha256(&tbl));
+                let (cas_m, _) = match self.cas.put_bytes(&dbf_bytes) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
+                let sref = format!("dbf_{}", &cas_m.root.to_hex()[..16]);
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("dbf")), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("source_sha256".into(), JsonValue::string(&src_sha)), ("structure_sha256".into(), JsonValue::string(&struct_sha)), ("field_count".into(), JsonValue::unsigned(tbl.fields().len() as u64)), ("record_count".into(), JsonValue::unsigned(tbl.records().len() as u64))]);
+                let mut dm = BTreeMap::from([("source_sha256".into(), JsonValue::string(&src_sha)), ("structure_sha256".into(), JsonValue::string(&struct_sha)), ("field_count".into(), JsonValue::unsigned(tbl.fields().len() as u64)), ("record_count".into(), JsonValue::unsigned(tbl.records().len() as u64))]);
+                attach_idem(&mut dm, &sref, &data);
+                let Ok(pb) = json::encode(&JsonValue::Object(dm)) else { return self.reply_refusal("filing.ingest", 201, "InvalidDbf", "cannot encode DBF metadata delta.", ExitCode::Usage, vec![]); };
+                let hum = format!("ingested dbf ({} fields, {} records)", tbl.fields().len(), tbl.records().len());
+                self.commit_decoded_cell_fil(session, vec![DeltaRecord { kind: "filing.dbf".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb }], Vec::new(), scoped_key, req_digest, sref, data, hum)
+            }
+            "bls" => {
+                let (Some(raw_json), Some(series_id), Some(year)) = (args.get("raw_json").and_then(JsonValue::as_str), args.get("series_id").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()), parse_strict_i64_field(args, "year").and_then(|v| i32::try_from(v).ok())) else {
+                    return bad("InvalidBls", "bls requires raw_json, series_id, and integer year.");
+                };
+                let sha = match parse_opt_sha(raw_json.as_bytes()) { Ok(s) => s, Err(m) => return bad("InvalidBls", m) };
+                let obs = match fpline_filing::bls::decode_bls_months(raw_json.as_bytes(), sha, series_id, year) {
+                    Ok(o) => o,
+                    Err(e) => return bad("InvalidBls", &format!("fpline-filing BLS decode failed: {e}")),
+                };
+                let (cas_m, _) = match self.cas.put_bytes(raw_json.as_bytes()) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
+                let sha_hex = hex_bytes(&sha);
+                let sref = format!("bls_{}", &cas_m.root.to_hex()[..16]);
+                let obs_arr: Vec<JsonValue> = obs.iter().map(|o| JsonValue::Object(BTreeMap::from([("period".into(), JsonValue::string(o.period.to_string())), ("raw_token".into(), JsonValue::string(&o.raw_token)), ("preliminary".into(), JsonValue::Bool(o.preliminary)), ("locator".into(), JsonValue::string(&o.locator))]))).collect();
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("bls")), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("source_sha256".into(), JsonValue::string(&sha_hex)), ("series_id".into(), JsonValue::string(series_id)), ("year".into(), JsonValue::Number(year.to_string())), ("observation_count".into(), JsonValue::unsigned(obs.len() as u64)), ("observations".into(), JsonValue::Array(obs_arr))]);
+                let mut dm = BTreeMap::from([("source_sha256".into(), JsonValue::string(&sha_hex)), ("series_id".into(), JsonValue::string(series_id)), ("year".into(), JsonValue::Number(year.to_string())), ("observation_count".into(), JsonValue::unsigned(obs.len() as u64))]);
+                attach_idem(&mut dm, &sref, &data);
+                let Ok(pb) = json::encode(&JsonValue::Object(dm)) else { return self.reply_refusal("filing.ingest", 201, "InvalidBls", "cannot encode BLS metadata delta.", ExitCode::Usage, vec![]); };
+                let hum = format!("ingested bls {series_id} {year} ({} months)", obs.len());
+                self.commit_decoded_cell_fil(session, vec![DeltaRecord { kind: "filing.bls".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb }], Vec::new(), scoped_key, req_digest, sref, data, hum)
+            }
+            _ => {
+                let (Some(raw_xml), Some(title), Some(part), Some(ed_s)) = (args.get("raw_xml").and_then(JsonValue::as_str), parse_strict_i64_field(args, "title").and_then(|v| u16::try_from(v).ok()), args.get("part").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()), args.get("edition").and_then(JsonValue::as_str)) else {
+                    return bad("InvalidEcfrXml", "ecfr_xml requires raw_xml, title (u16), part, and edition (YYYY-MM-DD).");
+                };
+                let Ok(edition) = ed_s.trim().parse::<fpline_time::CivilDate>() else { return bad("InvalidEcfrXml", "edition must be YYYY-MM-DD."); };
+                let sha = match parse_opt_sha(raw_xml.as_bytes()) { Ok(s) => s, Err(m) => return bad("InvalidEcfrXml", m) };
+                let src = fpline_filing::ecfr::EcfrSource { title, part: part.to_owned(), edition };
+                let doc = match fpline_filing::ecfr::decode_ecfr_with_limits(raw_xml.as_bytes(), sha, &src, fpline_filing::ecfr::EcfrLimits::default()) {
+                    Ok(d) => d,
+                    Err(e) => return bad("InvalidEcfrXml", &format!("fpline-filing eCFR decode failed: {e}")),
+                };
+                let (cas_m, _) = match self.cas.put_bytes(raw_xml.as_bytes()) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
+                let sha_hex = hex_bytes(&sha);
+                let sref = format!("ecfr_{}", &cas_m.root.to_hex()[..16]);
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("ecfr_xml")), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("source_sha256".into(), JsonValue::string(&sha_hex)), ("title".into(), JsonValue::unsigned(u64::from(title))), ("part".into(), JsonValue::string(part)), ("edition".into(), JsonValue::string(edition.to_string())), ("division_count".into(), JsonValue::unsigned(doc.divisions().len() as u64)), ("section_count".into(), JsonValue::unsigned(doc.sections().len() as u64))]);
+                let mut dm = BTreeMap::from([("source_sha256".into(), JsonValue::string(&sha_hex)), ("title".into(), JsonValue::unsigned(u64::from(title))), ("part".into(), JsonValue::string(part)), ("edition".into(), JsonValue::string(edition.to_string())), ("section_count".into(), JsonValue::unsigned(doc.sections().len() as u64))]);
+                attach_idem(&mut dm, &sref, &data);
+                let Ok(pb) = json::encode(&JsonValue::Object(dm)) else { return self.reply_refusal("filing.ingest", 201, "InvalidEcfrXml", "cannot encode eCFR metadata delta.", ExitCode::Usage, vec![]); };
+                let hum = format!("ingested ecfr_xml {title} CFR {part} @ {edition} ({} sections)", doc.sections().len());
+                self.commit_decoded_cell_fil(session, vec![DeltaRecord { kind: "filing.ecfr".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb }], Vec::new(), scoped_key, req_digest, sref, data, hum)
+            }
+        }
+    }
+    pub(crate) fn persisted_obligation_ids(&self, ob_ledger: &fpline_automata::ObligationLedger, max_seq: Option<u64>) -> BTreeSet<String> {
+        let matches_batch = |seq: u64, dig: Digest| -> bool {
+            if seq == 0 { return true; }
+            let bs = self.ledger.batches_for(ContextId::CellPost);
+            bs.binary_search_by_key(&seq, |b| b.seq).ok().is_some_and(|i| bs[i].digest() == dig)
+        };
+        let durable = match self.inspect_context_segment(ContextId::CellPost) {
+            Ok((F2Disposition::Healthy { last_seq, head_digest, .. }, seg_bytes))
+                if (last_seq == 0 || !seg_bytes.is_empty()) && matches_batch(last_seq, head_digest) => last_seq,
+            Ok((F2Disposition::QuarantinedTornTail { verified_prefix_seq, verified_head_digest, .. }
+                | F2Disposition::StoppedPossiblyCommitted { verified_prefix_seq, verified_head_digest, .. }, seg_bytes))
+                if (verified_prefix_seq == 0 || !seg_bytes.is_empty()) && matches_batch(verified_prefix_seq, verified_head_digest) => verified_prefix_seq,
+            _ => 0,
         };
         let cap = max_seq.map_or(durable, |m| durable.min(m));
         ob_ledger.list(false).into_iter().filter(|r| r.batch_id <= cap).map(|r| r.obligation_id.clone()).collect()
@@ -3229,6 +3594,8 @@ impl ServiceNode {
         now_unix: i64,
     ) -> Result<(Digest, u64, String), ServiceReply> {
         let ctx_s = context.as_str();
+        let ev = TimeEvidence::new(time_source, Instant::from_unix_seconds(now_unix), Some(1))
+            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 201, "InvalidTimestamp", &e.to_string(), ExitCode::Usage, vec![]))?;
         let cas_bytes = json::encode(&JsonValue::Object(pure_map.clone()))
             .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]))?;
         let (cas_m, _) = self.cas.put_bytes(&cas_bytes)
@@ -3244,8 +3611,6 @@ impl ServiceNode {
         let delta = DeltaRecord { kind: delta_kind.into(), lane: delta_lane.into(), subject: delta_subject, cas_root: Some(cas_m.root), refs: Vec::new(), payload };
         let witness = HeadWitness { context, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let writer = self.ledger.writer_owner(context).map(ToOwned::to_owned).unwrap_or_else(|| format!("fplined-{ctx_s}"));
-        let ev = TimeEvidence::new(time_source, Instant::from_unix_seconds(now_unix), Some(1))
-            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 500, "TimeEvidenceFailed", &e.to_string(), ExitCode::FoundationIo, vec![]))?;
         let receipt = self.ledger.append_batch(context, format!("{batch_prefix}-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev))
             .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 542, "WriterDegraded", &e.to_string(), ExitCode::Degraded, vec![]))?;
         let _ = self.supervisor.record_verified_commit(ctx_s, receipt.seq);
