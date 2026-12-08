@@ -110,6 +110,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
     };
 
     let mut args = BTreeMap::new();
+    let mut closure_forbidden_from_json = false;
     let mut idempotency_key = None;
     let mut socket_path = std::env::var("FPLINE_SOCKET").ok();
     let mut credential_id = std::env::var("FPLINE_CREDENTIAL_ID").unwrap_or_default();
@@ -1090,7 +1091,42 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 push_string_array_arg(&mut args, "required_rights", rest[i + 1]);
                 i += 2;
             }
-            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--closure-passed" | "--closure-forbidden" | "--enforce-m0-ingested-inputs") => {
+            "--closure-forbidden" if i + 1 < rest.len() => {
+                if closure_forbidden_from_json {
+                    return Err("duplicate or conflicting --closure-forbidden option");
+                }
+                push_string_array_arg(&mut args, "closure_forbidden", rest[i + 1]);
+                i += 2;
+            }
+            "--closure-forbidden-json" if i + 1 < rest.len() => {
+                insert_json_arg(
+                    &mut args,
+                    "closure_forbidden",
+                    rest[i + 1],
+                    false,
+                    true,
+                    "duplicate or conflicting --closure-forbidden option",
+                    "invalid JSON in --closure-forbidden-json",
+                    "--closure-forbidden-json must be a JSON array",
+                )?;
+                closure_forbidden_from_json = true;
+                i += 2;
+            }
+            "--admitted-m0-input" if i + 1 < rest.len() => {
+                push_string_array_arg(&mut args, "admitted_m0_inputs", rest[i + 1]);
+                i += 2;
+            }
+            "--input-digest" if i + 1 < rest.len() => {
+                push_string_array_arg(&mut args, "input_digests", rest[i + 1]);
+                i += 2;
+            }
+            flag @ ("--closure-count" | "--revenue-year" | "--cos-year") if i + 1 < rest.len() => {
+                let n: u64 = rest[i + 1].parse().map_err(|_| "invalid unsigned integer flag")?;
+                let key = flag.trim_start_matches("--").replace('-', "_");
+                args.insert(key, JsonValue::unsigned(n));
+                i += 2;
+            }
+            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--closure-passed" | "--enforce-m0-ingested-inputs") => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if i + 1 < rest.len() && matches!(rest[i + 1], "true" | "false") {
                     args.insert(key, JsonValue::Bool(rest[i + 1] == "true"));
@@ -1107,8 +1143,12 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--last-verified-date" | "--cadence-days" | "--row-id" | "--cycle" | "--gas-day"
                 | "--nonotice-published-unix" | "--nonotice-available-unix" | "--published-at-unix"
                 | "--quantity-class" | "--evidence-digest" | "--prev-ceiling-hundredths-cent"
-                | "--revenue-currency" | "--cos-currency" | "--revenue-year" | "--cos-year"
-                | "--snapshot-locator" | "--snapshot-vintage" | "--cohort-digest" | "--closure-count"
+                | "--ppi-prev-scaled" | "--ppi-prev2-scaled"
+                | "--line1-cents" | "--line2-cents" | "--line3-cents" | "--line4-cents"
+                | "--line7c-cents" | "--line8-cents" | "--line9-cents"
+                | "--revenue-currency" | "--cos-currency"
+                | "--snapshot-locator" | "--snapshot-vintage" | "--cohort-digest"
+                | "--filing-cohort-digest" | "--registry-digest"
                 | "--event-id" | "--as-of-unix" | "--coverage-system" | "--event-key" | "--right-id"
                 | "--system-key" | "--index-year-start" | "--route-kind" | "--route-ref"
                 | "--elibrary-accession" | "--source-selection-rule" | "--event-date"
@@ -1298,6 +1338,15 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
                 "InvalidRequestPayload",
             );
         };
+        if bytes.len() >= json::MAX_BYTES {
+            return daemon_io_refusal(
+                inv.verb,
+                "encoded daemon request plus newline exceeds 1 MiB wire limit (nothing was sent to fplined).",
+                ExitCode::Usage,
+                201,
+                "InvalidRequestPayload",
+            );
+        }
         bytes.push(b'\n');
         if let Ok(mut stream) = UnixStream::connect(Path::new(sock)) {
             let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
@@ -1748,6 +1797,47 @@ mod tests {
         assert!(matches!(pe.args.get("required_rights"), Some(JsonValue::Array(a)) if a.len() == 2));
         let sv = parse_daemon_command(&["stack", "verify", "--last-verified-date", "2026-01-01", "--as-of-date", "2026-01-02", "--cadence-days", "30", "--freshness-required", "--peer-uid", "1000"]).unwrap().unwrap();
         assert_eq!(sv.args.get("freshness_required"), Some(&JsonValue::Bool(true)));
+        // Wave-14 W13-SC-1..4,6: array/unsigned flag types, companion recipe flags, exact MAX_BYTES boundary.
+        let gr5 = parse_daemon_command(&["gate", "run", "GATE-RB-05", "--closure-forbidden", "BD-999", "--closure-count", "42", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(gr5.args.get("closure_forbidden"), Some(&JsonValue::Array(vec![JsonValue::string("BD-999")])));
+        assert_eq!(gr5.args.get("closure_count"), Some(&JsonValue::unsigned(42)));
+        assert!(parse_daemon_command(&["gate", "run", "GATE-RB-05", "--closure-forbidden-json", "[]", "--peer-uid", "1000"]).unwrap().unwrap().args.get("closure_forbidden") == Some(&JsonValue::Array(vec![])));
+        assert!(parse_daemon_command(&["gate", "run", "GATE-RB-05", "--closure-forbidden", "X", "--closure-forbidden-json", "[]", "--peer-uid", "1000"]).is_err());
+        assert!(parse_daemon_command(&["gate", "run", "GATE-RB-05", "--closure-forbidden-json", "[]", "--closure-forbidden", "X", "--peer-uid", "1000"]).is_err());
+        let rc = parse_daemon_command(&["ratebase", "screen", "run", "--recipe", "rev_cos", "--revenue-year", "2024", "--cos-year", "2025", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(rc.args.get("revenue_year"), Some(&JsonValue::unsigned(2024)));
+        assert_eq!(rc.args.get("cos_year"), Some(&JsonValue::unsigned(2025)));
+        let rm = parse_daemon_command(&["ratebase", "screen", "run", "--recipe", "rm26_6", "--ppi-prev-scaled", "1050", "--ppi-prev2-scaled", "1000", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(rm.args.get("ppi_prev_scaled"), Some(&JsonValue::string("1050")));
+        let p7 = parse_daemon_command(&["ratebase", "screen", "run", "--recipe", "page700", "--line1-cents", "1", "--line2-cents", "2", "--line3-cents", "3", "--line4-cents", "4", "--line7c-cents", "5", "--line8-cents", "6", "--line9-cents", "21", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(p7.args.get("line7c_cents"), Some(&JsonValue::string("5")));
+        let gr1 = parse_daemon_command(&["gate", "run", "GATE-RB-01", "--enforce-m0-ingested-inputs", "--admitted-m0-input", "aa", "--input-digest", "bb", "--filing-cohort-digest", "cc", "--registry-digest", "dd", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(gr1.args.get("admitted_m0_inputs"), Some(&JsonValue::Array(vec![JsonValue::string("aa")])));
+        assert_eq!(gr1.args.get("input_digests"), Some(&JsonValue::Array(vec![JsonValue::string("bb")])));
+        let exact_probe = DaemonInvocation {
+            verb: "gate.run",
+            args: BTreeMap::from([("p".into(), JsonValue::string(""))]),
+            idempotency_key: None,
+            socket_path: Some(dir.join("never_opened.sock").to_string_lossy().into_owned()),
+            credential_id: "c".into(), token: "t".into(), peer_uid: 1000, public_snapshot_path: None,
+        };
+        let empty_wire_len = json::encode(&JsonValue::Object(BTreeMap::from([
+            ("verb".into(), JsonValue::string(exact_probe.verb)),
+            ("credential_id".into(), JsonValue::string("c")),
+            ("token".into(), JsonValue::string("t")),
+            ("peer_uid".into(), JsonValue::unsigned(1000)),
+            ("audience".into(), JsonValue::string("fplined")),
+            ("args".into(), JsonValue::Object(exact_probe.args.clone())),
+            ("idempotency_key".into(), JsonValue::Null),
+        ]))).unwrap().len();
+        let exact_inv = DaemonInvocation {
+            args: BTreeMap::from([("p".into(), JsonValue::string("x".repeat(json::MAX_BYTES - empty_wire_len)))]),
+            ..exact_probe
+        };
+        let exact_out = execute_daemon_invocation(&exact_inv);
+        assert_eq!(exact_out.exit, ExitCode::Usage);
+        let exact_line = String::from_utf8_lossy(&exact_out.envelope_line);
+        assert!(exact_line.contains("201") && exact_line.contains("plus newline"), "expected plus-newline pre-connect cap: {exact_line}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
