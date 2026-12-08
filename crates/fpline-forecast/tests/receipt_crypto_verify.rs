@@ -523,4 +523,29 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
         proof_bytes: base,
     };
     assert!(backdated_der.validate_for(&commitment).is_err());
+
+    // Wave-12 SD-8: bare 32-byte raw legacy digest starting with 0x30 (even when sniffing as DER)
+    // must NOT false-positive as malformed RFC 3161 DER (608).
+    let mut raw30 = [0xaa_u8; 32];
+    raw30[0] = 0x30;
+    raw30[1] = 0x1e;
+    assert!(
+        fpline_forecast::looks_like_der_rfc3161_token(&raw30),
+        "test fixture must exercise the DER sniffer overlap"
+    );
+    let d30 = fpline_core::hash::Digest::from_bytes(raw30);
+    let mut c30 = sample_commitment();
+    c30.commitment_digest = d30;
+    c30.registration_id = format!("fc_{}", &d30.to_hex()[..16]);
+    let legacy_rcpt = IndependentTimeReceipt {
+        commitment_digest: d30,
+        receipt_unix_secs: 1_796_601_500,
+        trust_anchor_digest: hash(b"tsa-anchor"),
+        kind: TimeReceiptKind::Rfc3161Tsa {
+            authority_id: "tsa.test".into(),
+            token_digest: hash(&raw30),
+        },
+        proof_bytes: raw30.to_vec(),
+    };
+    assert_eq!(legacy_rcpt.validate_for_latest_ts(&c30).unwrap(), 1_796_601_500);
 }

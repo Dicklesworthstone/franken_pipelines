@@ -431,6 +431,7 @@ impl IndependentTimeReceipt {
                 return Err(LedgerForecastError::ReceiptBindingMismatch);
             }
         } else if matches!(self.kind, TimeReceiptKind::Rfc3161Tsa { .. })
+            && self.proof_bytes.as_slice() != commitment.commitment_digest.as_bytes()
             && crate::receipt_verify::looks_like_der_rfc3161_token(&self.proof_bytes)
         {
             let (tst_der, _) = crate::receipt_verify::split_tst_info_and_signature(&self.proof_bytes)?;
