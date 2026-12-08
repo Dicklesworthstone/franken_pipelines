@@ -586,9 +586,129 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
             backup_bundle_to_domain(&src_dir, &bad_bundle, &ov_base.join("fresh_bak2"), "src-dom", "dst-dom", &live_vers, &epochs),
             Err(RecoveryError::BundleDigestMismatch { .. })
         ));
+        let err_ls = fpline_ledger::LedgerStore::open(ov_base.join("other").join("link"), "test")
+            .err()
+            .expect("symlinked LedgerStore root_dir must fail closed");
+        assert!(format!("{err_ls:?}").contains("symlink"), "got {err_ls:?}");
+        // Wave-11 SD-1/SD-2/SD-3/SD-9/SD-11: parent-traversal (`..`) bypasses, overflowing seg gen, struct-mismatch.
+        let mut domain_mismatch = prepared.clone();
+        domain_mismatch.bundle.failure_domain_id = "tampered-domain".into();
         assert!(
-            fpline_ledger::LedgerStore::open(ov_base.join("other").join("link"), "test").is_err(),
-            "symlinked LedgerStore root_dir must fail closed"
+            matches!(
+                backup_bundle_to_domain(&src_dir, &domain_mismatch, &ov_base.join("fresh_bak3"), "src-dom", "dst-dom", &live_vers, &epochs),
+                Err(RecoveryError::BundleDigestMismatch { ref observed, .. }) if observed.contains("struct-mismatch")
+            ),
+            "failure_domain_id-only mismatch must emit distinct struct-mismatch error"
+        );
+        let bak_via_src = src_dir.join("never_create").join("..").join("..").join("other_bak");
+        assert!(
+            matches!(
+                backup_bundle_to_domain(&src_dir, &prepared, &bak_via_src, "src-dom", "dst-dom", &live_vers, &epochs),
+                Err(RecoveryError::Io(ref m)) if m.contains("parent-traversal")
+            ),
+            "backup_dir with `..` must fail closed without creating dirs inside src"
+        );
+        assert!(fs::symlink_metadata(src_dir.join("never_create")).is_err());
+        let nonempty_tgt = ov_base.join("nonempty_host");
+        fs::create_dir_all(&nonempty_tgt).unwrap();
+        fs::write(nonempty_tgt.join("keep.txt"), b"keep").unwrap();
+        let valid_bak = ov_base.join("valid_bak");
+        backup_bundle_to_domain(&src_dir, &prepared, &valid_bak, "src-dom", "dst-dom", &live_vers, &epochs).unwrap();
+        assert!(
+            matches!(
+                restore_bundle_to_empty_host(
+                    &valid_bak,
+                    &prepared.frame_bytes,
+                    None,
+                    &nonempty_tgt.join("newdir").join(".."),
+                    "src-dom",
+                    "dst-dom",
+                    &live_vers,
+                    &epochs,
+                    |_| Ok(true),
+                ),
+                Err(RecoveryError::Io(ref m)) if m.contains("parent-traversal")
+            ),
+            "restore to <nonempty>/newdir/.. must fail closed"
+        );
+        assert!(fs::symlink_metadata(nonempty_tgt.join("newdir")).is_err());
+        let err_dd = LedgerStore::open(ov_base.join("other").join("link").join("sub").join(".."), "test")
+            .err()
+            .expect("parent-traversal LedgerStore root_dir must fail closed");
+        assert!(format!("{err_dd:?}").contains("parent-traversal"), "got {err_dd:?}");
+        let ovf_dir = ov_base.join("ovf_ledger");
+        fs::create_dir_all(ovf_dir.join("CELL-FIL")).unwrap();
+        fs::write(ovf_dir.join("CELL-FIL").join("gen-18446744073709551616.seg"), b"").unwrap();
+        let err_ovf = LedgerStore::open(&ovf_dir, "test")
+            .err()
+            .expect("overflowing segment gen must fail closed");
+        assert!(format!("{err_ovf:?}").contains("overflow"), "got {err_ovf:?}");
+        // Wave-11 SC-2: CellGate advancing 0 -> 1 after repair_prepare must trigger 561 StaleRepairHeads on repair_run.
+        let cg_dir = ov_base.join("cg_stale_ledger");
+        let mut cg_store = LedgerStore::open(&cg_dir, "test").unwrap();
+        let cg_te = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_200), Some(1)).unwrap();
+        cg_store.register_writer(ContextId::CellFil, "w-fil");
+        cg_store.register_writer(ContextId::CellGate, "w-gate");
+        let fil_rcpt = cg_store
+            .append_batch(
+                ContextId::CellFil,
+                "bat_cg_fil",
+                "w-fil",
+                "rev1",
+                hash(b"lock"),
+                DurabilityClass::Durable,
+                vec![DeltaRecord {
+                    subject: "ff_1".into(),
+                    kind: "filing".into(),
+                    lane: "public".into(),
+                    cas_root: None,
+                    refs: Vec::new(),
+                    payload: b"{}".to_vec(),
+                }],
+                vec![],
+                Some(cg_te.clone()),
+            )
+            .unwrap();
+        let seg_bytes = fs::read(cg_store.active_segment_path(ContextId::CellFil)).unwrap();
+        let f2 = fpline_ledger::F2Disposition::StoppedPossiblyCommitted {
+            context: ContextId::CellFil,
+            verified_prefix_seq: fil_rcpt.seq,
+            verified_head_digest: fil_rcpt.digest,
+            damaged_seq: fil_rcpt.seq + 1,
+            source_digest: hash(&seg_bytes),
+            reason: "test roll".into(),
+        };
+        let plan = cg_store.repair_prepare(ContextId::CellFil, &f2, vec![]).unwrap();
+        cg_store
+            .append_batch(
+                ContextId::CellGate,
+                "bat_cg_gate",
+                "w-gate",
+                "rev1",
+                hash(b"lock"),
+                DurabilityClass::Durable,
+                vec![DeltaRecord {
+                    subject: "gtr_1".into(),
+                    kind: "gate".into(),
+                    lane: "public".into(),
+                    cas_root: None,
+                    refs: Vec::new(),
+                    payload: b"{}".to_vec(),
+                }],
+                vec![],
+                Some(cg_te),
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                cg_store.repair_run(&plan, plan.plan_digest),
+                Err(fpline_ledger::store::LedgerError::StaleRepairHeads {
+                    code: 561,
+                    context: ContextId::CellGate,
+                    ..
+                })
+            ),
+            "CellGate 0->1 advance must return 561 StaleRepairHeads"
         );
         let _ = std::fs::remove_dir_all(&ov_base);
         let _ = std::fs::remove_file(&dang_tgt);

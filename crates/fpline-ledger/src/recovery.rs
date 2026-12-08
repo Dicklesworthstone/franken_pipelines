@@ -41,12 +41,22 @@ fn is_regular_present(path: &Path) -> Result<bool, RecoveryError> {
     }
 }
 
-fn norm_dir_path(path: &Path) -> PathBuf {
-    path.components().collect()
+fn norm_dir_path(path: &Path) -> Result<PathBuf, RecoveryError> {
+    if path.as_os_str().is_empty()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(RecoveryError::Io(format!(
+            "refusing empty or parent-traversal path {}",
+            path.display()
+        )));
+    }
+    Ok(path.components().collect())
 }
 
 fn is_real_dir_present(path: &Path) -> Result<bool, RecoveryError> {
-    let norm = norm_dir_path(path);
+    let norm = norm_dir_path(path)?;
     match fs::symlink_metadata(&norm) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(RecoveryError::Io(format!("stat {}: {e}", norm.display()))),
@@ -59,7 +69,7 @@ fn is_real_dir_present(path: &Path) -> Result<bool, RecoveryError> {
 }
 
 fn check_real_subdir_chain(root: &Path, parts: &[&str]) -> Result<Option<PathBuf>, RecoveryError> {
-    let mut cur = norm_dir_path(root);
+    let mut cur = norm_dir_path(root)?;
     if !is_real_dir_present(&cur)? {
         return Ok(None);
     }
@@ -73,7 +83,7 @@ fn check_real_subdir_chain(root: &Path, parts: &[&str]) -> Result<Option<PathBuf
 }
 
 fn ensure_real_dir_inner(path: &Path, recursive: bool) -> Result<(), RecoveryError> {
-    let norm = norm_dir_path(path);
+    let norm = norm_dir_path(path)?;
     match fs::symlink_metadata(&norm) {
         Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(()),
         Ok(_) => Err(RecoveryError::Io(format!(
@@ -115,7 +125,7 @@ fn ensure_real_dir(path: &Path) -> Result<(), RecoveryError> {
 }
 
 fn ensure_real_subdir(root: &Path, parts: &[&str]) -> Result<PathBuf, RecoveryError> {
-    let mut cur = norm_dir_path(root);
+    let mut cur = norm_dir_path(root)?;
     ensure_real_dir_inner(&cur, true)?;
     for part in parts {
         cur.push(part);
@@ -453,6 +463,8 @@ pub fn backup_bundle_to_domain(
     if paths_overlap(source_data_dir, backup_dir)? {
         return Err(RecoveryError::SameFailureDomain);
     }
+    let norm_src = norm_dir_path(source_data_dir)?;
+    let norm_backup = norm_dir_path(backup_dir)?;
     let (decoded, _) = EvidenceRecoveryBundle::decode_frame(&prepared.frame_bytes)?;
     let canon_id = decoded.erb_id()?;
     let canon_dig_hex = hex32(&decoded.bundle_digest()?);
@@ -469,38 +481,46 @@ pub fn backup_bundle_to_domain(
         });
     }
     if prepared.bundle != decoded {
+        let mut obs = prepared
+            .bundle
+            .bundle_digest()
+            .map(|d| hex32(&d))
+            .unwrap_or_else(|_| "<invalid-bundle>".to_owned());
+        if obs == canon_dig_hex {
+            obs.push_str(" (struct-mismatch)");
+        }
         return Err(RecoveryError::BundleDigestMismatch {
             expected: canon_dig_hex,
-            observed: hex32(&prepared.bundle.bundle_digest()?),
+            observed: obs,
         });
     }
-    ensure_real_dir(backup_dir)?;
+    ensure_real_dir(&norm_backup)?;
 
-    if let Some(src_ledger) = check_real_subdir_chain(source_data_dir, &["ledger"])? {
-        copy_tree_files(&src_ledger, &backup_dir.join("ledger"))?;
+    if let Some(src_ledger) = check_real_subdir_chain(&norm_src, &["ledger"])? {
+        copy_tree_files(&src_ledger, &norm_backup.join("ledger"))?;
     }
-    if let Some(src_cas) = check_real_subdir_chain(source_data_dir, &["cas"])? {
-        copy_tree_files(&src_cas, &backup_dir.join("cas"))?;
+    if let Some(src_cas) = check_real_subdir_chain(&norm_src, &["cas"])? {
+        copy_tree_files(&src_cas, &norm_backup.join("cas"))?;
     }
-    let dst_erb_dir = ensure_real_subdir(backup_dir, &["erb"])?;
+    let dst_erb_dir = ensure_real_subdir(&norm_backup, &["erb"])?;
     write_atomic(
         &dst_erb_dir.join(format!("{canon_id}.erb")),
         &prepared.frame_bytes,
     )?;
 
     if decoded.blinding_vault_included
-        && let Some(src_ops) = check_real_subdir_chain(source_data_dir, &["ops"])?
+        && let Some(src_ops) = check_real_subdir_chain(&norm_src, &["ops"])?
     {
         let src_vault = src_ops.join("forecast_vault.json");
         if is_regular_present(&src_vault)? {
-            let dst_ops = ensure_real_subdir(backup_dir, &["ops"])?;
+            let dst_ops = ensure_real_subdir(&norm_backup, &["ops"])?;
             let bytes = read_regular_bytes(&src_vault)?;
             write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
         }
     }
 
     verify_bundle_at_destination(
-        backup_dir,
+        &norm_backup,
         &prepared.frame_bytes,
         source_domain_id,
         dest_domain_id,
@@ -620,25 +640,26 @@ where
     if paths_overlap(backup_dir, target_dir)? {
         return Err(RecoveryError::SameFailureDomain);
     }
-    let norm_target = norm_dir_path(target_dir);
+    let norm_backup = norm_dir_path(backup_dir)?;
+    let norm_target = norm_dir_path(target_dir)?;
     match fs::symlink_metadata(&norm_target) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
             return Err(RecoveryError::Io(format!(
                 "stat target {}: {e}",
-                target_dir.display()
+                norm_target.display()
             )));
         }
         Ok(m) if m.file_type().is_symlink() => {
             return Err(RecoveryError::Io(format!(
                 "refusing symlink restore target {}",
-                target_dir.display()
+                norm_target.display()
             )));
         }
         Ok(m) if !m.file_type().is_dir() => return Err(RecoveryError::TargetNotEmpty),
         Ok(_) => {
-            let mut iter = fs::read_dir(target_dir).map_err(|e| {
-                RecoveryError::Io(format!("read target {}: {e}", target_dir.display()))
+            let mut iter = fs::read_dir(&norm_target).map_err(|e| {
+                RecoveryError::Io(format!("read target {}: {e}", norm_target.display()))
             })?;
             if iter.next().is_some() {
                 return Err(RecoveryError::TargetNotEmpty);
@@ -661,40 +682,40 @@ where
 
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).
-    ensure_real_dir(target_dir)?;
-    let copied_projections_ignored = match check_real_subdir_chain(backup_dir, &["projection"])? {
+    ensure_real_dir(&norm_target)?;
+    let copied_projections_ignored = match check_real_subdir_chain(&norm_backup, &["projection"])? {
         Some(pdir) => count_files_recursive(&pdir)?,
         None => 0,
     };
-    if let Some(src_ledger) = check_real_subdir_chain(backup_dir, &["ledger"])? {
-        copy_tree_files(&src_ledger, &target_dir.join("ledger"))?;
+    if let Some(src_ledger) = check_real_subdir_chain(&norm_backup, &["ledger"])? {
+        copy_tree_files(&src_ledger, &norm_target.join("ledger"))?;
     }
-    if let Some(src_cas) = check_real_subdir_chain(backup_dir, &["cas"])? {
-        copy_tree_files(&src_cas, &target_dir.join("cas"))?;
+    if let Some(src_cas) = check_real_subdir_chain(&norm_backup, &["cas"])? {
+        copy_tree_files(&src_cas, &norm_target.join("cas"))?;
     }
-    let tgt_erb = ensure_real_subdir(target_dir, &["erb"])?;
+    let tgt_erb = ensure_real_subdir(&norm_target, &["erb"])?;
     write_atomic(
         &tgt_erb.join(format!("{}.erb", bundle.erb_id()?)),
         bundle_frame_bytes,
     )?;
     if bundle.blinding_vault_included
-        && let Some(src_ops) = check_real_subdir_chain(backup_dir, &["ops"])?
+        && let Some(src_ops) = check_real_subdir_chain(&norm_backup, &["ops"])?
     {
         let src_vault = src_ops.join("forecast_vault.json");
         if is_regular_present(&src_vault)? {
-            let dst_ops = ensure_real_subdir(target_dir, &["ops"])?;
+            let dst_ops = ensure_real_subdir(&norm_target, &["ops"])?;
             let bytes = read_regular_bytes(&src_vault)?;
             write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
         }
     }
 
     // Step 3: Rebuild projections from genesis (never copy projections).
-    let projections_rebuilt = rebuild_projections(target_dir)
+    let projections_rebuilt = rebuild_projections(&norm_target)
         .map_err(RecoveryError::ProjectionRebuildFailed)?;
 
     // Steps 4 & 5: Verify every retained object on target_dir and produce per-class report.
     verify_bundle_at_destination(
-        target_dir,
+        &norm_target,
         bundle_frame_bytes,
         source_domain_id,
         dest_domain_id,

@@ -291,8 +291,21 @@ pub struct LedgerStore {
     laws: Vec<Box<dyn CommitLaw>>,
 }
 
+fn norm_ledger_dir(path: &Path) -> Result<PathBuf, LedgerError> {
+    if path.as_os_str().is_empty()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(LedgerError::Io {
+            detail: format!("refusing empty or parent-traversal ledger path `{}`", path.display()),
+        });
+    }
+    Ok(path.components().collect())
+}
+
 fn ensure_real_ledger_dir(path: &Path, recursive: bool) -> Result<(), LedgerError> {
-    let norm: PathBuf = path.components().collect();
+    let norm = norm_ledger_dir(path)?;
     match fs::symlink_metadata(&norm) {
         Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(()),
         Ok(_) => Err(LedgerError::Io {
@@ -327,7 +340,7 @@ fn ensure_real_ledger_dir(path: &Path, recursive: bool) -> Result<(), LedgerErro
 
 impl LedgerStore {
     pub fn open(root_dir: impl AsRef<Path>, filesystem_label: impl Into<String>) -> Result<Self, LedgerError> {
-        let root_dir: PathBuf = root_dir.as_ref().components().collect();
+        let root_dir = norm_ledger_dir(root_dir.as_ref())?;
         ensure_real_ledger_dir(&root_dir, true)?;
         let lock_path = root_dir.join(".ledger.lock");
         if let Ok(m) = fs::symlink_metadata(&lock_path)
@@ -577,6 +590,7 @@ impl LedgerStore {
         )
         .map_err(LedgerError::Codec)?;
 
+        ensure_real_ledger_dir(&self.root_dir, false)?;
         let dir = self.context_dir(context);
         ensure_real_ledger_dir(&dir, false)?;
         let seg_name = self.active_segment_name(context);
@@ -874,9 +888,17 @@ impl LedgerStore {
             });
         }
 
-        // Check every recorded head still matches current heads -> else refuse 561 StaleAnchor.
+        // Check every recorded head AND any newly populated context (e.g. CellGate / CellAud
+        // advancing from genesis 0 -> 1) still matches current heads -> else refuse 561 StaleAnchor.
         let current_heads = self.all_heads();
-        for (&ctx, &expected) in &plan.expected_heads {
+        let all_ctxs: BTreeSet<ContextId> = plan
+            .expected_heads
+            .keys()
+            .chain(current_heads.keys())
+            .copied()
+            .collect();
+        for ctx in all_ctxs {
+            let expected = plan.expected_heads.get(&ctx).copied().unwrap_or(ContextHead::GENESIS);
             let observed = current_heads.get(&ctx).copied().unwrap_or(ContextHead::GENESIS);
             if observed != expected {
                 return Err(LedgerError::StaleRepairHeads {
@@ -955,6 +977,7 @@ impl LedgerStore {
             encode_segment(ctx, &verified_batches, SEG_VERSION_POLICY.current())
                 .map_err(LedgerError::Codec)?;
         let new_digest = hash::hash(&new_bytes);
+        ensure_real_ledger_dir(&self.root_dir, false)?;
         let ctx_dir = self.context_dir(ctx);
         ensure_real_ledger_dir(&ctx_dir, false)?;
         let mut os_fs = OsDurableFs::new();
@@ -1094,14 +1117,17 @@ impl LedgerStore {
                         detail: format!("non-UTF-8 segment entry in `{}`", dir.display()),
                     });
                 };
-                if let Some(num) = name
+                if let Some(digits) = name
                     .strip_prefix("gen-")
                     .and_then(|s| s.strip_suffix(".seg"))
                     .filter(|s| s.len() >= 6 && s.bytes().all(|b| b.is_ascii_digit()))
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .filter(|&v| v > 0 && format!("gen-{v:06}.seg") == name)
                 {
-                    max_gen = max_gen.max(num);
+                    let num = digits.parse::<u64>().map_err(|_| LedgerError::Io {
+                        detail: format!("segment generation overflow in `{}`", dir.join(&name).display()),
+                    })?;
+                    if num > 0 && format!("gen-{num:06}.seg") == name {
+                        max_gen = max_gen.max(num);
+                    }
                 }
             }
             if max_gen == 0 {
