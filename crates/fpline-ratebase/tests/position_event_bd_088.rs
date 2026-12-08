@@ -630,4 +630,24 @@ fn enforces_inv_trf_04_legal_status_222_and_edit_not_supersede_108() {
         available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
     }).unwrap();
     assert_eq!(bad_xkind.check_inv_trf_04(&BTreeSet::from(["rgt_xk".to_owned()]), 1_760_000_000).unwrap_err().refusal_code(), 151);
+
+    // Wave-9 SD-MED #6: cross-kind shared legal_fact_digest under aliased legal_fact_id fails with 151.
+    let mut bad_xalias = PositionEventCalendar::new();
+    bad_xalias.append_event(PositionEvent {
+        event_id: String::new(), event_key: "XA:m".into(), version: 1, supersedes: None,
+        right_id: "rgt_xa".into(), system_key: "SYS-XA".into(),
+        kind: PositionEventKind::SettlementMoratoriumEnd { elibrary_accession: "2025-9".into() },
+        event_date: Some(d(2028, 1, 1)), legal_fact_id: "lfc_ord_a".into(),
+        legal_fact_digest: hash(b"shared-order-xa"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
+    }).unwrap();
+    bad_xalias.append_event(PositionEvent {
+        event_id: String::new(), event_key: "XA:c".into(), version: 1, supersedes: None,
+        right_id: "rgt_xa".into(), system_key: "SYS-XA".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2025-9".into() },
+        event_date: Some(d(2028, 6, 1)), legal_fact_id: "lfc_ord_b".into(),
+        legal_fact_digest: hash(b"shared-order-xa"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
+    }).unwrap();
+    assert_eq!(bad_xalias.check_inv_trf_04(&BTreeSet::from(["rgt_xa".to_owned()]), 1_760_000_000).unwrap_err().refusal_code(), 151);
 }
