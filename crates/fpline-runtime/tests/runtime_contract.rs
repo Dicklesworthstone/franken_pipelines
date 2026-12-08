@@ -873,5 +873,39 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
     assert!(!allow_fs.removed, "colliding file must NOT be removed on 'does not allow overwrite: file exists'");
     let mut pre_fs = PhraseFs { msg: "corrupt preexisting header", removed: false, calls: 0 };
     assert!(matches!(pre_fs.write_temp_exclusive(&root.join("p2.tmp"), b"x"), Err(PersistFault::WriteError { .. })));
-    assert_eq!(OsDurableFs::new().read_bytes_opt(&root.join("definitely_absent.bin")).unwrap(), None);
+    // Wave-11 SD-5: mid-string negation, negated eexist, and compound *file exists must NOT return Ok(None).
+    for non_exists in [
+        "write failed: no temp file exists",
+        "no eexist: disk full",
+        "not eexist (eio)",
+        "stale lockfile exists",
+        "open failed: no lockfile exists",
+    ] {
+        let mut pfs = PhraseFs { msg: non_exists, removed: false, calls: 0 };
+        assert!(
+            matches!(pfs.write_temp_exclusive(&root.join("p3.tmp"), b"x"), Err(PersistFault::WriteError { .. })),
+            "phrase `{non_exists}` must fail with WriteError, not Ok(None)"
+        );
+    }
+    let os_fs = OsDurableFs::new();
+    assert_eq!(os_fs.read_bytes_opt(&root.join("definitely_absent.bin")).unwrap(), None);
+    let real_f = root.join("opt_real.bin");
+    std::fs::write(&real_f, b"hello-opt").unwrap();
+    assert_eq!(os_fs.read_bytes_opt(&real_f).unwrap().as_deref(), Some(b"hello-opt".as_slice()));
+    assert!(os_fs.read_bytes_bounded_opt(&real_f, 4).is_err(), "oversized file must fail cap");
+    assert!(os_fs.read_bytes_opt(&root.join("sub").join("..").join("opt_real.bin")).is_err(), "parent traversal must fail closed");
+    #[cfg(unix)]
+    {
+        let live_sym = root.join("opt_live_sym.bin");
+        let dang_sym = root.join("opt_dang_sym.bin");
+        std::os::unix::fs::symlink(&real_f, &live_sym).unwrap();
+        std::os::unix::fs::symlink(root.join("no_such_target.bin"), &dang_sym).unwrap();
+        assert!(os_fs.read_bytes_opt(&live_sym).is_err(), "live symlink must fail closed, not Ok(None)");
+        assert!(os_fs.read_bytes_opt(&dang_sym).is_err(), "dangling symlink must fail closed, not Ok(None)");
+        let dang_slash = std::path::PathBuf::from(format!("{}/", dang_sym.display()));
+        let dang_dot = std::path::PathBuf::from(format!("{}/.", dang_sym.display()));
+        assert!(os_fs.read_bytes_opt(&dang_slash).is_err(), "dangling symlink/ must fail closed");
+        assert!(os_fs.read_bytes_opt(&dang_dot).is_err(), "dangling symlink/. must fail closed");
+        assert!(os_fs.read_bytes_opt(&real_f.join("child")).is_err(), "ENOTDIR must fail closed");
+    }
 }

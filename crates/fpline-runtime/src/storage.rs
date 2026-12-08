@@ -263,20 +263,32 @@ pub trait DurableFs {
                     &err,
                     PersistFault::WriteError { detail } if {
                         let lc = detail.to_ascii_lowercase();
-                        let negated = lc.contains("no such ")
-                            || lc.contains("no file exists")
-                            || lc.contains("not exist")
-                            || lc.contains("does not exist")
-                            || lc.contains("doesn't exist")
-                            || lc.starts_with("no ") && lc.contains("file exists");
-                        let has_eexist_word = lc
-                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                            .any(|w| w == "eexist");
-                        !negated
-                            && (lc.contains("already exists")
-                                || lc.contains("file exists")
-                                || lc.contains("alreadyexists")
-                                || has_eexist_word)
+                        lc.split([':', ';', ',', '\n']).any(|clause| {
+                            let words: Vec<&str> = clause
+                                .split(|c: char| {
+                                    !c.is_ascii_alphanumeric() && c != '_' && c != '\''
+                                })
+                                .filter(|w| !w.is_empty())
+                                .collect();
+                            let negated = words.iter().any(|&w| {
+                                matches!(
+                                    w,
+                                    "no" | "not"
+                                        | "without"
+                                        | "never"
+                                        | "doesn't"
+                                        | "don't"
+                                        | "isn't"
+                                )
+                            });
+                            let has_exists = words
+                                .iter()
+                                .any(|&w| matches!(w, "eexist" | "alreadyexists"))
+                                || words.windows(2).any(|pair| {
+                                    matches!(pair, ["file", "exists"] | ["already", "exists"])
+                                });
+                            !negated && has_exists
+                        })
                     }
                 );
                 if already_exists {
@@ -382,9 +394,41 @@ impl OsDurableFs {
         Ok(buf)
     }
 
-    /// Read a regular file (rejecting symlinks/FIFOs via `O_NOFOLLOW | O_NONBLOCK` + `(dev, ino)`),
-    /// returning `Ok(None)` solely when `symlink_metadata` or `open` returns `ErrorKind::NotFound`.
+    /// Read a regular file (rejecting symlinks/FIFOs via `O_NOFOLLOW | O_NONBLOCK` + `(dev, ino)`
+    /// and rejecting trailing `/`, `/.`, empty paths, or `..` traversal so dangling symlinks cannot
+    /// resolve to `NotFound`), returning `Ok(None)` solely on `symlink_metadata`/`open` `NotFound`.
     pub fn read_bytes_opt(&self, path: &Path) -> Result<Option<Vec<u8>>, PersistFault> {
+        self.read_bytes_opt_inner(path, None)
+    }
+
+    /// Bounded variant of [`Self::read_bytes_opt`] refusing files larger than `max_bytes`.
+    pub fn read_bytes_bounded_opt(
+        &self,
+        path: &Path,
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, PersistFault> {
+        self.read_bytes_opt_inner(path, Some(max_bytes))
+    }
+
+    fn read_bytes_opt_inner(
+        &self,
+        path: &Path,
+        max_bytes: Option<usize>,
+    ) -> Result<Option<Vec<u8>>, PersistFault> {
+        let raw = path.as_os_str().as_encoded_bytes();
+        let bad_syntax = raw.is_empty()
+            || raw == b"."
+            || raw.ends_with(b"/")
+            || raw.ends_with(b"/.")
+            || path.file_name().is_none()
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+        if bad_syntax {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("refusing non-file or traversal path `{}`", path.display()),
+            });
+        }
         let sm = match fs::symlink_metadata(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => {
@@ -436,10 +480,28 @@ impl OsDurableFs {
             }
         }
         let mut buf = Vec::new();
-        file.read_to_end(&mut buf)
-            .map_err(|e| PersistFault::VerificationFailed {
-                detail: format!("failed reading file `{}`: {e}", path.display()),
-            })?;
+        if let Some(cap) = max_bytes {
+            if fm.len() > cap as u64 {
+                return Err(PersistFault::VerificationFailed {
+                    detail: format!("file `{}` exceeds {cap}-byte cap", path.display()),
+                });
+            }
+            file.take((cap as u64).saturating_add(1))
+                .read_to_end(&mut buf)
+                .map_err(|e| PersistFault::VerificationFailed {
+                    detail: format!("failed reading file `{}`: {e}", path.display()),
+                })?;
+            if buf.len() > cap {
+                return Err(PersistFault::VerificationFailed {
+                    detail: format!("file `{}` grew past {cap}-byte cap", path.display()),
+                });
+            }
+        } else {
+            file.read_to_end(&mut buf)
+                .map_err(|e| PersistFault::VerificationFailed {
+                    detail: format!("failed reading file `{}`: {e}", path.display()),
+                })?;
+        }
         Ok(Some(buf))
     }
 
