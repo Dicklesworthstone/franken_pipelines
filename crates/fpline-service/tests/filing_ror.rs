@@ -2,6 +2,7 @@
 //! The source/card/qualification handoffs below are synthetic regression data,
 //! not live FERC mappings, independent oracle evidence or production approval.
 #![cfg(feature = "m0")]
+#[path = "filing_capture_plan/mod.rs"] mod filing_capture_plan;
 #[path = "../../fpline-claim/tests/common/mod.rs"] mod common;
 #[path = "../../fpline-claim/tests/records_common/mod.rs"] mod records_common;
 #[path = "../../fpline-harvest/tests/source_common/mod.rs"] mod source_common;
@@ -13,7 +14,7 @@ use fpline_claim::*;
 use fpline_core::{Digest, hash::{hash, sha256_bytes}};
 use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_filing::{admission::*, extract::{ExtractionRequest, extract_xbrl}, mapping::ConceptMap};
-use fpline_harvest::{AcquisitionAction, ConditionalGet, HarvestCadence, HarvestPlan, HarvestPlanSpec,
+use fpline_harvest::{AcquisitionAction, ConditionalGet, HarvestCadence, HarvestPlanSpec,
     SourceOperation, governor::{GovernorConfig, HostClass, HostConfig}, response::ReceivedResponse};
 use fpline_ledger::ContextId;
 use fpline_regscreen::ror_interval::*;
@@ -136,7 +137,7 @@ impl RecordClock for Clock {
     }
 }
 struct Inputs { raw: CaptureReceipt, witness: CaptureReceipt, source: CapturedBytes, proof: CapturedBytes, _review: CapturedBytes }
-struct Rig { dir: PathBuf, node: ServiceNode, credential: SessionCredential, fixture: Fixture, plan: HarvestPlan, scope: FilingDecisionScope, clock: Clock }
+struct Rig { dir: PathBuf, node: ServiceNode, credential: SessionCredential, fixture: Fixture, plan: HarvestPlanSpec, scope: FilingDecisionScope, clock: Clock }
 impl Rig {
     fn new(filings: &[&Filing]) -> Self {
         // Captures and interpretation evidence are synthetic text documents.
@@ -151,10 +152,10 @@ impl Rig {
             compartments: Label::new([Restriction::Internal]).unwrap(), purposes: [id("analysis")].into_iter().collect(),
             access: EntitlementAccess::Content, validity: source_common::validity() });
         fixture.refresh_disclosure(1);
-        let plan = source_common::visible(HarvestPlan::prepare(HarvestPlanSpec { dataset: id("synthetic-ror"), action: AcquisitionAction::Fetch,
+        let plan = HarvestPlanSpec { dataset: id("synthetic-ror"), action: AcquisitionAction::Fetch,
             window: TimeInterval::new(at(0), at(3600)).unwrap(), cadence: HarvestCadence::EverySeconds(10), coordinate: "2026-11-30".into(),
             generation: 1, client: "fpline-source".into(), governor_config: config().fingerprint(), conditional_get: ConditionalGet::IfAvailable,
-            requests: vec![fixture.request()] }, &fixture.catalog, &fixture.policy(), &fixture.context()));
+            requests: vec![fixture.request()] };
         let clock = Clock { seconds: Arc::new(AtomicI64::new(0)), bound: Arc::new(AtomicU64::new(0)), fail: Arc::new(AtomicBool::new(false)) };
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!("fpline-filing-ror-rpc-{}-{}-{}", std::process::id(),
@@ -167,15 +168,19 @@ impl Rig {
     fn time(&mut self, seconds: i64) { self.fixture.set_time(seconds); self.clock.seconds.store(seconds, Ordering::SeqCst); }
     fn capture(&mut self, bytes: &[u8], seconds: i64) -> CaptureReceipt {
         self.fixture.set_time(seconds); self.fixture.usage.form = DisclosureForm::Artifact;
-        let fixture = &self.fixture; let plan = &self.plan;
+        let fixture = &self.fixture;
+        let request = fixture.request();
+        let slot = u64::try_from(seconds).unwrap() / 10;
+        let (plan, usage) = filing_capture_plan::for_slot(fixture, &self.plan, &request, slot);
+        let context = ViewContext { usage: &usage, ..fixture.context() };
         let captured = self.node.with_governed_capture(id("reader"), config(), at(0), |store| {
-            let pending = visible(store.prepare(plan, &fixture.request(), seconds as u64 / 10, 0, None,
-                &fixture.catalog, &fixture.policy(), &fixture.context(), evidence(seconds, 0))?);
+            let pending = visible(store.prepare(&plan, &request, slot, 0, None,
+                &fixture.catalog, &fixture.policy(), &context, evidence(seconds, 0))?);
             let PrepareOutcome::Dispatch(request) = pending else { panic!("fresh capture required"); };
             let length = bytes.len().to_string(); let headers = [("Content-Type", "text/plain"), ("Content-Length", length.as_str())];
             Ok(visible(store.finish_response(&request, ReceivedResponse { endpoint: &fixture.endpoint(), status: 200,
                 headers: &headers, body: bytes, transfer_complete: true, retrieved_at: at(seconds) },
-                &fixture.catalog, &fixture.policy(), &fixture.context(), evidence(seconds, 0))?))
+                &fixture.catalog, &fixture.policy(), &context, evidence(seconds, 0))?))
         }).unwrap();
         self.fixture.usage.form = DisclosureForm::TypedValue; captured
     }

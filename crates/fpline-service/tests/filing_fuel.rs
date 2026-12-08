@@ -2,6 +2,7 @@
 //! filing authority and retained CAS. Every source and interpretation here is
 //! synthetic regression evidence, never a live issuer, official map or KA gate.
 #![cfg(feature = "m0")]
+#[path = "filing_capture_plan/mod.rs"] mod filing_capture_plan;
 #[path = "../../fpline-claim/tests/common/mod.rs"] mod common;
 #[path = "../../fpline-claim/tests/records_common/mod.rs"] mod records_common;
 #[path = "../../fpline-harvest/tests/source_common/mod.rs"] mod source_common;
@@ -17,7 +18,7 @@ use fpline_claim::filing_quarters::*;
 use fpline_core::{Digest, hash::{hash, sha256_bytes}};
 use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_filing::{admission::*, extract::{ExtractionRequest, extract_xbrl}, mapping::ConceptMap};
-use fpline_harvest::{AcquisitionAction, ConditionalGet, HarvestCadence, HarvestPlan, HarvestPlanSpec,
+use fpline_harvest::{AcquisitionAction, ConditionalGet, HarvestCadence, HarvestPlanSpec,
     SourceOperation, governor::{GovernorConfig, HostClass, HostConfig}, response::ReceivedResponse};
 use fpline_ledger::ContextId;
 use fpline_regscreen::cross_schedule_fuel::*;
@@ -175,7 +176,7 @@ authority = "synthetic:owner-fuel-map"
 struct Clock(Arc<AtomicI64>);
 impl RecordClock for Clock { fn observe(&self) -> Result<TimeEvidence, String> { Ok(evidence(self.0.load(Ordering::SeqCst))) } }
 struct Inputs { raw: CaptureReceipt, witness: CaptureReceipt, source: CapturedBytes, proof: CapturedBytes }
-struct Rig { dir: PathBuf, node: ServiceNode, credential: SessionCredential, fixture: Fixture, plan: HarvestPlan, scope: FilingDecisionScope, clock: Clock }
+struct Rig { dir: PathBuf, node: ServiceNode, credential: SessionCredential, fixture: Fixture, plan: HarvestPlanSpec, scope: FilingDecisionScope, clock: Clock }
 impl Rig {
     fn new(filings: &[Filing]) -> Self {
         let text = source_common::registry(&["fixture.one"], source_common::ROBOTS).replace("format = \"csv\"", "format = \"txt\"");
@@ -189,10 +190,10 @@ impl Rig {
             compartments: Label::new([Restriction::Internal]).unwrap(), purposes: [id("analysis")].into_iter().collect(),
             access: EntitlementAccess::Content, validity: source_common::validity() });
         fixture.refresh_disclosure(1);
-        let plan = visible(HarvestPlan::prepare(HarvestPlanSpec { dataset: id("synthetic-cross-schedule"), action: AcquisitionAction::Fetch,
+        let plan = HarvestPlanSpec { dataset: id("synthetic-cross-schedule"), action: AcquisitionAction::Fetch,
             window: TimeInterval::new(at(0), at(3600)).unwrap(), cadence: HarvestCadence::EverySeconds(10), coordinate: "2026-11-30".into(),
             generation: 1, client: "fpline-source".into(), governor_config: config().fingerprint(), conditional_get: ConditionalGet::IfAvailable,
-            requests: vec![fixture.request()] }, &fixture.catalog, &fixture.policy(), &fixture.context()));
+            requests: vec![fixture.request()] };
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!("fpline-filing-fuel-{}-{}-{}", std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -205,14 +206,18 @@ impl Rig {
     fn time(&mut self, seconds: i64) { self.fixture.set_time(seconds); self.clock.0.store(seconds, Ordering::SeqCst); }
     fn capture(&mut self, bytes: &[u8], seconds: i64) -> CaptureReceipt {
         self.time(seconds); self.fixture.usage.form = DisclosureForm::Artifact;
-        let fixture = &self.fixture; let plan = &self.plan;
+        let fixture = &self.fixture;
+        let request = fixture.request();
+        let slot = u64::try_from(seconds).unwrap() / 10;
+        let (plan, usage) = filing_capture_plan::for_slot(fixture, &self.plan, &request, slot);
+        let context = ViewContext { usage: &usage, ..fixture.context() };
         let captured = self.node.with_governed_capture(id("reader"), config(), at(0), |store| {
-            let pending = visible(store.prepare(plan, &fixture.request(), seconds as u64 / 10, 0, None,
-                &fixture.catalog, &fixture.policy(), &fixture.context(), evidence(seconds))?);
+            let pending = visible(store.prepare(&plan, &request, slot, 0, None,
+                &fixture.catalog, &fixture.policy(), &context, evidence(seconds))?);
             let PrepareOutcome::Dispatch(request) = pending else { panic!("fresh synthetic source capture"); };
             let length = bytes.len().to_string(); let headers = [("Content-Type", "text/plain"), ("Content-Length", length.as_str())];
             Ok(visible(store.finish_response(&request, ReceivedResponse { endpoint: &fixture.endpoint(), status: 200, headers: &headers,
-                body: bytes, transfer_complete: true, retrieved_at: at(seconds) }, &fixture.catalog, &fixture.policy(), &fixture.context(), evidence(seconds))?))
+                body: bytes, transfer_complete: true, retrieved_at: at(seconds) }, &fixture.catalog, &fixture.policy(), &context, evidence(seconds))?))
         }).unwrap();
         self.fixture.usage.form = DisclosureForm::TypedValue; captured
     }

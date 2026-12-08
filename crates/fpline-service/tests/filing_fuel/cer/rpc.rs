@@ -315,10 +315,12 @@ fn unrelated_private_capture_and_corrupt_event_cas_do_not_change_the_decision_ev
 
     // Demonstrate actual denial of this exact body under the reader's current rights.
     let fixture = &rig.fixture;
+    let request = fixture.request().replay_open().unwrap();
     let mut usage = fixture.usage.clone(); usage.form = DisclosureForm::Artifact;
+    usage.sources.retain(|source, _| request.manifest().sources().contains(source));
     let context = ViewContext { viewer: &fixture.viewer, policy: &fixture.disclosure, usage: &usage };
     let denied = rig.node.with_governed_capture(id("reader"), config(), at(0), |store| {
-        store.read_raw(hidden.raw.as_ref().unwrap(), &fixture.request().replay_open().unwrap(),
+        store.read_raw(hidden.raw.as_ref().unwrap(), &request,
             &fixture.catalog, &fixture.policy(), &context)
     });
     assert!(matches!(denied,

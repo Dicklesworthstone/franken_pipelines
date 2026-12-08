@@ -308,23 +308,18 @@ fn rig_for_cer(filings: &[Filing], csvs: &[Vec<u8>], catalog: &str) -> Rig {
         validity: source_common::validity(),
     });
     fixture.refresh_disclosure(1);
-    let plan = visible(HarvestPlan::prepare(
-        HarvestPlanSpec {
-            dataset: id("synthetic-cer-receipts"),
-            action: AcquisitionAction::Fetch,
-            window: TimeInterval::new(at(0), at(3600)).unwrap(),
-            cadence: HarvestCadence::EverySeconds(10),
-            coordinate: "2026-11-30".into(),
-            generation: 1,
-            client: "fpline-source".into(),
-            governor_config: config().fingerprint(),
-            conditional_get: ConditionalGet::IfAvailable,
-            requests: vec![fixture.request()],
-        },
-        &fixture.catalog,
-        &fixture.policy(),
-        &fixture.context(),
-    ));
+    let plan = HarvestPlanSpec {
+        dataset: id("synthetic-cer-receipts"),
+        action: AcquisitionAction::Fetch,
+        window: TimeInterval::new(at(0), at(3600)).unwrap(),
+        cadence: HarvestCadence::EverySeconds(10),
+        coordinate: "2026-11-30".into(),
+        generation: 1,
+        client: "fpline-source".into(),
+        governor_config: config().fingerprint(),
+        conditional_get: ConditionalGet::IfAvailable,
+        requests: vec![fixture.request()],
+    };
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "fpline-fuel-cer-{}-{}-{}",
