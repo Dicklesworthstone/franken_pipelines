@@ -550,6 +550,47 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
             matches!(r_rt, Err(RecoveryError::Io(ref m)) if m.contains("symlink")),
             "dangling restore target symlink must fail closed: {r_rt:?}"
         );
+        // Wave-10 SD-HIGH #1, SD-MED #5/#8, SD-HIGH #2: lexical `link/..` and dangling `paths_overlap`,
+        // trailing-slash symlink backup_dir, tampered bundle_digest_hex/bundle, symlink LedgerStore root.
+        let ov_base = std::env::temp_dir().join(format!("fpline_erb_ov_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ov_base);
+        std::fs::create_dir_all(ov_base.join("src").join("sub")).unwrap();
+        std::fs::create_dir_all(ov_base.join("other")).unwrap();
+        std::os::unix::fs::symlink(ov_base.join("src").join("sub"), ov_base.join("other").join("link")).unwrap();
+        assert!(
+            fpline_ledger::recovery::paths_overlap(&ov_base.join("src"), &ov_base.join("other").join("link").join("..")).unwrap(),
+            "link/.. resolving into src must report overlap"
+        );
+        std::os::unix::fs::symlink(ov_base.join("src").join("new_sub"), ov_base.join("other").join("dang")).unwrap();
+        assert!(
+            fpline_ledger::recovery::paths_overlap(&ov_base.join("src"), &ov_base.join("other").join("dang")).unwrap(),
+            "dangling symlink pointing inside src must report overlap"
+        );
+        let trailing_sym = std::path::PathBuf::from(format!("{}/", ov_base.join("other").join("link").display()));
+        assert!(
+            matches!(
+                backup_bundle_to_domain(&src_dir, &prepared, &trailing_sym, "src-dom", "dst-dom", &live_vers, &epochs),
+                Err(RecoveryError::Io(ref m)) if m.contains("symlink")
+            ),
+            "trailing-slash symlink backup_dir must fail closed"
+        );
+        let mut bad_dig = prepared.clone();
+        bad_dig.bundle_digest_hex = "0".repeat(64);
+        assert!(matches!(
+            backup_bundle_to_domain(&src_dir, &bad_dig, &ov_base.join("fresh_bak"), "src-dom", "dst-dom", &live_vers, &epochs),
+            Err(RecoveryError::BundleDigestMismatch { .. })
+        ));
+        let mut bad_bundle = prepared.clone();
+        bad_bundle.bundle.blinding_vault_included = !bad_bundle.bundle.blinding_vault_included;
+        assert!(matches!(
+            backup_bundle_to_domain(&src_dir, &bad_bundle, &ov_base.join("fresh_bak2"), "src-dom", "dst-dom", &live_vers, &epochs),
+            Err(RecoveryError::BundleDigestMismatch { .. })
+        ));
+        assert!(
+            fpline_ledger::LedgerStore::open(ov_base.join("other").join("link"), "test").is_err(),
+            "symlinked LedgerStore root_dir must fail closed"
+        );
+        let _ = std::fs::remove_dir_all(&ov_base);
         let _ = std::fs::remove_file(&dang_tgt);
         let _ = std::fs::remove_dir_all(&sym_dir);
         let _ = std::fs::remove_dir_all(&sym_bak);

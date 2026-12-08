@@ -41,23 +41,28 @@ fn is_regular_present(path: &Path) -> Result<bool, RecoveryError> {
     }
 }
 
+fn norm_dir_path(path: &Path) -> PathBuf {
+    path.components().collect()
+}
+
 fn is_real_dir_present(path: &Path) -> Result<bool, RecoveryError> {
-    match fs::symlink_metadata(path) {
+    let norm = norm_dir_path(path);
+    match fs::symlink_metadata(&norm) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(RecoveryError::Io(format!("stat {}: {e}", path.display()))),
+        Err(e) => Err(RecoveryError::Io(format!("stat {}: {e}", norm.display()))),
         Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(true),
         Ok(_) => Err(RecoveryError::Io(format!(
             "refusing symlink or non-directory {}",
-            path.display()
+            norm.display()
         ))),
     }
 }
 
 fn check_real_subdir_chain(root: &Path, parts: &[&str]) -> Result<Option<PathBuf>, RecoveryError> {
-    if !is_real_dir_present(root)? {
+    let mut cur = norm_dir_path(root);
+    if !is_real_dir_present(&cur)? {
         return Ok(None);
     }
-    let mut cur = root.to_path_buf();
     for part in parts {
         cur.push(part);
         if !is_real_dir_present(&cur)? {
@@ -67,25 +72,54 @@ fn check_real_subdir_chain(root: &Path, parts: &[&str]) -> Result<Option<PathBuf
     Ok(Some(cur))
 }
 
-fn ensure_real_dir(path: &Path) -> Result<(), RecoveryError> {
-    match fs::symlink_metadata(path) {
+fn ensure_real_dir_inner(path: &Path, recursive: bool) -> Result<(), RecoveryError> {
+    let norm = norm_dir_path(path);
+    match fs::symlink_metadata(&norm) {
         Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(()),
         Ok(_) => Err(RecoveryError::Io(format!(
             "refusing symlink or non-directory {}",
-            path.display()
+            norm.display()
         ))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::create_dir_all(path)
-            .map_err(|ce| RecoveryError::Io(format!("create {}: {ce}", path.display()))),
-        Err(e) => Err(RecoveryError::Io(format!("stat {}: {e}", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let cres = if recursive {
+                fs::create_dir_all(&norm)
+            } else {
+                fs::create_dir(&norm)
+            };
+            match cres {
+                Ok(()) => {}
+                Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(ce) => {
+                    return Err(RecoveryError::Io(format!(
+                        "create {}: {ce}",
+                        norm.display()
+                    )));
+                }
+            }
+            let post = fs::symlink_metadata(&norm)
+                .map_err(|se| RecoveryError::Io(format!("stat {}: {se}", norm.display())))?;
+            if post.file_type().is_symlink() || !post.file_type().is_dir() {
+                return Err(RecoveryError::Io(format!(
+                    "refusing symlink or non-directory {}",
+                    norm.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(e) => Err(RecoveryError::Io(format!("stat {}: {e}", norm.display()))),
     }
 }
 
+fn ensure_real_dir(path: &Path) -> Result<(), RecoveryError> {
+    ensure_real_dir_inner(path, true)
+}
+
 fn ensure_real_subdir(root: &Path, parts: &[&str]) -> Result<PathBuf, RecoveryError> {
-    ensure_real_dir(root)?;
-    let mut cur = root.to_path_buf();
+    let mut cur = norm_dir_path(root);
+    ensure_real_dir_inner(&cur, true)?;
     for part in parts {
         cur.push(part);
-        ensure_real_dir(&cur)?;
+        ensure_real_dir_inner(&cur, false)?;
     }
     Ok(cur)
 }
@@ -421,10 +455,23 @@ pub fn backup_bundle_to_domain(
     }
     let (decoded, _) = EvidenceRecoveryBundle::decode_frame(&prepared.frame_bytes)?;
     let canon_id = decoded.erb_id()?;
+    let canon_dig_hex = hex32(&decoded.bundle_digest()?);
     if prepared.erb_id != canon_id {
         return Err(RecoveryError::BundleDigestMismatch {
             expected: canon_id,
             observed: prepared.erb_id.clone(),
+        });
+    }
+    if prepared.bundle_digest_hex != canon_dig_hex {
+        return Err(RecoveryError::BundleDigestMismatch {
+            expected: canon_dig_hex,
+            observed: prepared.bundle_digest_hex.clone(),
+        });
+    }
+    if prepared.bundle != decoded {
+        return Err(RecoveryError::BundleDigestMismatch {
+            expected: canon_dig_hex,
+            observed: hex32(&prepared.bundle.bundle_digest()?),
         });
     }
     ensure_real_dir(backup_dir)?;
@@ -573,7 +620,8 @@ where
     if paths_overlap(backup_dir, target_dir)? {
         return Err(RecoveryError::SameFailureDomain);
     }
-    match fs::symlink_metadata(target_dir) {
+    let norm_target = norm_dir_path(target_dir);
+    match fs::symlink_metadata(&norm_target) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
             return Err(RecoveryError::Io(format!(
@@ -665,6 +713,8 @@ pub fn paths_overlap(a: &Path, b: &Path) -> Result<bool, RecoveryError> {
 }
 
 fn canonical_best_effort(path: &Path) -> Result<PathBuf, RecoveryError> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
     use std::path::Component;
     let abs = if path.is_absolute() {
         path.to_path_buf()
@@ -673,40 +723,68 @@ fn canonical_best_effort(path: &Path) -> Result<PathBuf, RecoveryError> {
             .map_err(|e| RecoveryError::Io(format!("current_dir: {e}")))?
             .join(path)
     };
-    let mut norm = PathBuf::new();
+    let mut resolved = PathBuf::new();
+    let mut pending: VecDeque<OsString> = VecDeque::new();
     for comp in abs.components() {
         match comp {
-            Component::Prefix(p) => norm.push(p.as_os_str()),
-            Component::RootDir => norm.push(comp.as_os_str()),
+            Component::Prefix(p) => resolved.push(p.as_os_str()),
+            Component::RootDir => resolved.push(comp.as_os_str()),
             Component::CurDir => {}
-            Component::ParentDir => {
-                let _ = norm.pop();
-            }
-            Component::Normal(s) => norm.push(s),
+            Component::ParentDir => pending.push_back(OsString::from("..")),
+            Component::Normal(s) => pending.push_back(s.to_os_string()),
         }
     }
-    let mut existing = norm.as_path();
-    let mut suffix = Vec::new();
-    while !existing.exists() {
-        let Some(name) = existing.file_name() else {
-            break;
-        };
-        suffix.push(name.to_os_string());
-        let Some(parent) = existing.parent() else {
-            break;
-        };
-        existing = parent;
+    let mut hops = 0usize;
+    while let Some(seg) = pending.pop_front() {
+        if seg == "." || seg.is_empty() {
+            continue;
+        }
+        if seg == ".." {
+            let _ = resolved.pop();
+            continue;
+        }
+        resolved.push(&seg);
+        match fs::symlink_metadata(&resolved) {
+            Ok(m) if m.file_type().is_symlink() => {
+                hops += 1;
+                if hops > 40 {
+                    return Err(RecoveryError::Io(format!(
+                        "symlink loop resolving {}",
+                        path.display()
+                    )));
+                }
+                let target = fs::read_link(&resolved).map_err(|e| {
+                    RecoveryError::Io(format!("read_link {}: {e}", resolved.display()))
+                })?;
+                let _ = resolved.pop();
+                if target.is_absolute() {
+                    resolved.clear();
+                }
+                let mut t_comps = Vec::new();
+                for c in target.components() {
+                    match c {
+                        Component::Prefix(p) => resolved.push(p.as_os_str()),
+                        Component::RootDir => resolved.push(c.as_os_str()),
+                        Component::CurDir => {}
+                        Component::ParentDir => t_comps.push(OsString::from("..")),
+                        Component::Normal(s) => t_comps.push(s.to_os_string()),
+                    }
+                }
+                for tc in t_comps.into_iter().rev() {
+                    pending.push_front(tc);
+                }
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(RecoveryError::Io(format!(
+                    "stat {}: {e}",
+                    resolved.display()
+                )));
+            }
+        }
     }
-    let mut base = if existing.exists() {
-        fs::canonicalize(existing)
-            .map_err(|e| RecoveryError::Io(format!("canonicalize {}: {e}", existing.display())))?
-    } else {
-        existing.to_path_buf()
-    };
-    for part in suffix.into_iter().rev() {
-        base.push(part);
-    }
-    Ok(base)
+    Ok(resolved)
 }
 
 fn segment_format_version(bytes: &[u8]) -> Result<u16, CodecError> {
@@ -794,11 +872,9 @@ fn copy_tree_files(src: &Path, dst: &Path) -> Result<(), RecoveryError> {
             src.display()
         )));
     }
-    ensure_real_dir(dst)?;
+    ensure_real_dir_inner(dst, false)?;
     for from in sorted_dir_paths(src)? {
-        let Some(fname) = from.file_name() else {
-            continue;
-        };
+        let fname = entry_utf8_name(&from)?;
         let meta = fs::symlink_metadata(&from)
             .map_err(|e| RecoveryError::Io(format!("stat {}: {e}", from.display())))?;
         let ty = meta.file_type();
@@ -829,6 +905,7 @@ fn count_files_recursive(dir: &Path) -> Result<usize, RecoveryError> {
     }
     let mut count = 0usize;
     for path in sorted_dir_paths(dir)? {
+        let _ = entry_utf8_name(&path)?;
         let ty = fs::symlink_metadata(&path)
             .map_err(|e| RecoveryError::Io(format!("stat {}: {e}", path.display())))?
             .file_type();
@@ -841,6 +918,11 @@ fn count_files_recursive(dir: &Path) -> Result<usize, RecoveryError> {
             count += count_files_recursive(&path)?;
         } else if ty.is_file() {
             count += 1;
+        } else {
+            return Err(RecoveryError::Io(format!(
+                "refusing non-regular entry {} under projection/",
+                path.display()
+            )));
         }
     }
     Ok(count)

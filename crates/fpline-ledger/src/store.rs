@@ -291,12 +291,44 @@ pub struct LedgerStore {
     laws: Vec<Box<dyn CommitLaw>>,
 }
 
+fn ensure_real_ledger_dir(path: &Path, recursive: bool) -> Result<(), LedgerError> {
+    let norm: PathBuf = path.components().collect();
+    match fs::symlink_metadata(&norm) {
+        Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(LedgerError::Io {
+            detail: format!("refusing symlink or non-directory `{}`", norm.display()),
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let cres = if recursive { fs::create_dir_all(&norm) } else { fs::create_dir(&norm) };
+            match cres {
+                Ok(()) => {}
+                Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(ce) => {
+                    return Err(LedgerError::Io {
+                        detail: format!("failed creating `{}`: {ce}", norm.display()),
+                    });
+                }
+            }
+            let post = fs::symlink_metadata(&norm).map_err(|se| LedgerError::Io {
+                detail: format!("failed stating `{}`: {se}", norm.display()),
+            })?;
+            if post.file_type().is_symlink() || !post.file_type().is_dir() {
+                return Err(LedgerError::Io {
+                    detail: format!("refusing symlink or non-directory `{}`", norm.display()),
+                });
+            }
+            Ok(())
+        }
+        Err(e) => Err(LedgerError::Io {
+            detail: format!("failed stating `{}`: {e}", norm.display()),
+        }),
+    }
+}
+
 impl LedgerStore {
     pub fn open(root_dir: impl AsRef<Path>, filesystem_label: impl Into<String>) -> Result<Self, LedgerError> {
-        let root_dir = root_dir.as_ref().to_path_buf();
-        fs::create_dir_all(&root_dir).map_err(|e| LedgerError::Io {
-            detail: format!("failed creating ledger root `{}`: {e}", root_dir.display()),
-        })?;
+        let root_dir: PathBuf = root_dir.as_ref().components().collect();
+        ensure_real_ledger_dir(&root_dir, true)?;
         let lock_path = root_dir.join(".ledger.lock");
         if let Ok(m) = fs::symlink_metadata(&lock_path)
             && (m.file_type().is_symlink() || !m.file_type().is_file())
@@ -305,18 +337,44 @@ impl LedgerStore {
                 detail: format!("refusing symlink or non-regular ledger lock `{}`", lock_path.display()),
             });
         }
-        let lock_file = fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
+        let mut lock_opts = fs::OpenOptions::new();
+        lock_opts.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            lock_opts.custom_flags(fpline_runtime::storage::unix_nofollow_nonblock_flags());
+        }
+        let lock_file = lock_opts
             .open(&lock_path)
             .map_err(|e| LedgerError::Io {
                 detail: format!("failed opening ledger lock `{}`: {e}", lock_path.display()),
             })?;
+        let fm = lock_file.metadata().map_err(|e| LedgerError::Io {
+            detail: format!("failed fstat on ledger lock `{}`: {e}", lock_path.display()),
+        })?;
+        if !fm.file_type().is_file() {
+            return Err(LedgerError::Io {
+                detail: format!("refusing non-regular ledger lock `{}`", lock_path.display()),
+            });
+        }
         lock_file.try_lock().map_err(|_| LedgerError::StoreLocked {
             path: root_dir.display().to_string(),
         })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let sm = fs::symlink_metadata(&lock_path).map_err(|e| LedgerError::Io {
+                detail: format!("post-lock stat `{}`: {e}", lock_path.display()),
+            })?;
+            if sm.file_type().is_symlink()
+                || !sm.file_type().is_file()
+                || (sm.dev(), sm.ino()) != (fm.dev(), fm.ino())
+            {
+                return Err(LedgerError::Io {
+                    detail: format!("ledger lock replaced during open `{}`", lock_path.display()),
+                });
+            }
+        }
         let mut store = Self {
             root_dir,
             _store_lock: lock_file,
@@ -520,9 +578,7 @@ impl LedgerStore {
         .map_err(LedgerError::Codec)?;
 
         let dir = self.context_dir(context);
-        fs::create_dir_all(&dir).map_err(|e| LedgerError::Io {
-            detail: e.to_string(),
-        })?;
+        ensure_real_ledger_dir(&dir, false)?;
         let seg_name = self.active_segment_name(context);
         let seg_digest = hash::hash(&seg_bytes);
         if let Err(fault) = publish_durable_with_fs(
@@ -885,16 +941,22 @@ impl LedgerStore {
                 ),
             });
         }
-        let new_gen = self.generations.get(&ctx).copied().unwrap_or(1) + 1;
+        let new_gen = self
+            .generations
+            .get(&ctx)
+            .copied()
+            .unwrap_or(1)
+            .checked_add(1)
+            .ok_or_else(|| LedgerError::Io {
+                detail: format!("segment generation overflowed u64::MAX for {ctx}"),
+            })?;
         let new_seg_name = format!("gen-{new_gen:06}.seg");
         let (new_bytes, _footer) =
             encode_segment(ctx, &verified_batches, SEG_VERSION_POLICY.current())
                 .map_err(LedgerError::Codec)?;
         let new_digest = hash::hash(&new_bytes);
         let ctx_dir = self.context_dir(ctx);
-        fs::create_dir_all(&ctx_dir).map_err(|e| LedgerError::Io {
-            detail: format!("create repair context dir `{}`: {e}", ctx_dir.display()),
-        })?;
+        ensure_real_ledger_dir(&ctx_dir, false)?;
         let mut os_fs = OsDurableFs::new();
         publish_durable_with_fs(
             &mut os_fs,
