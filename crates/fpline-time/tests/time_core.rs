@@ -461,6 +461,7 @@ fn fixed_tzif(offset: i32, footer: &str) -> Vec<u8> {
 fn fixed_and_southern_hemisphere_posix_rules_are_exact() {
     let bytes = fixed_tzif(19800, "<+0530>-5:30");
     let zones = ZoneDatabase::from_tzif("synthetic", "Test/Fixed", &bytes, hash(&bytes)).unwrap();
+    assert!(!zones.is_dst_at("Test/Fixed", utc("1970-01-01", 0)).unwrap());
     assert_eq!(
         zones
             .resolve_local("Test/Fixed", date("1970-01-01"), 1, 30, 0)
@@ -475,12 +476,57 @@ fn fixed_and_southern_hemisphere_posix_rules_are_exact() {
             .unwrap(),
         39600
     );
+    assert!(zones.is_dst_at("Test/South", utc("2050-01-15", 12)).unwrap());
     assert_eq!(
         zones
             .offset_at("Test/South", utc("2050-07-15", 12))
             .unwrap(),
         36000
     );
+    assert!(!zones.is_dst_at("Test/South", utc("2050-07-15", 12)).unwrap());
+
+    // Wave-9 SD-LOW #9: Chicago exact DST transition + footer is_dst continuity + UTC-coincident + TZif3 hour 167.
+    let chi = crate::zones();
+    assert!(!chi.is_dst_at(ZONE, Instant::from_unix_seconds(1_772_956_799)).unwrap());
+    assert!(chi.is_dst_at(ZONE, Instant::from_unix_seconds(1_772_956_800)).unwrap());
+    // Footer continuity checks both offset AND is_dst: transition ends with (-18000, is_dst=1) vs footer EST5 (-18000, is_dst=0).
+    let mut bad_cont = Vec::new();
+    for width in [4usize, 8usize] {
+        bad_cont.extend_from_slice(b"TZif2");
+        bad_cont.extend_from_slice(&[0; 15]);
+        for count in [0_u32, 0, 0, 1, 1, 4] {
+            bad_cont.extend_from_slice(&count.to_be_bytes());
+        }
+        if width == 4 {
+            bad_cont.extend_from_slice(&100_i32.to_be_bytes());
+        } else {
+            bad_cont.extend_from_slice(&100_i64.to_be_bytes());
+        }
+        bad_cont.push(0);
+        bad_cont.extend_from_slice(&(-18000_i32).to_be_bytes());
+        bad_cont.extend_from_slice(&[1, 0]);
+        bad_cont.extend_from_slice(b"EDT\0");
+    }
+    bad_cont.extend_from_slice(b"\nEST5\n");
+    assert!(ZoneDatabase::from_tzif("bad-cont", "Test/Cont", &bad_cont, hash(&bad_cont)).is_err());
+    // UTC-coincident POSIX transition rules (distinct wall times, both 07:00Z).
+    let coinc = fixed_tzif(-18000, "EST5EDT,M3.2.0/2,M3.2.0/3");
+    assert!(ZoneDatabase::from_tzif("coinc", "Test/Coinc", &coinc, hash(&coinc)).is_err());
+    // TZif3 extended hour 167 pushes 2025 Dec transition into Jan 2026 -> requires year-2..=year+1 scan.
+    let mut v3 = Vec::new();
+    for _ in 0..2 {
+        v3.extend_from_slice(b"TZif3");
+        v3.extend_from_slice(&[0; 15]);
+        for count in [0_u32, 0, 0, 0, 1, 4] {
+            v3.extend_from_slice(&count.to_be_bytes());
+        }
+        v3.extend_from_slice(&(-18000_i32).to_be_bytes());
+        v3.extend_from_slice(&[0, 0]);
+        v3.extend_from_slice(b"EST\0");
+    }
+    v3.extend_from_slice(b"\nEST5EDT,M12.5.0/167,M12.5.6/167\n");
+    let z3 = ZoneDatabase::from_tzif("v3", "Test/Ext", &v3, hash(&v3)).unwrap();
+    assert!(z3.is_dst_at("Test/Ext", utc("2026-01-01", 0)).unwrap());
 }
 
 #[test]

@@ -259,8 +259,8 @@ impl Zone {
                 std::str::from_utf8(footer).map_err(|_| TimeError::Invalid("TZif footer UTF-8"))?;
             let future = PosixRule::parse(text, first.version)?;
             if let Some(&(last, index)) = zone.transitions.last()
-                && future.offset_at(Instant::from_unix_seconds(last))?
-                    != zone.types[usize::from(index)].0
+                && future.type_at(Instant::from_unix_seconds(last))?
+                    != zone.types[usize::from(index)]
             {
                 return Err(TimeError::Invalid("TZif footer transition continuity"));
             }
@@ -519,7 +519,9 @@ impl PosixRule {
         if start.month == end.month
             && start.week == end.week
             && start.weekday == end.weekday
-            && start.seconds == end.seconds
+            && (start.seconds == end.seconds
+                || i64::from(start.seconds) - i64::from(standard)
+                    == i64::from(end.seconds) - i64::from(offset))
         {
             return Err(TimeError::Invalid("coincident POSIX transition rules"));
         }
@@ -536,7 +538,7 @@ impl PosixRule {
         // Adjacent years handle southern hemispheres, signed transition hours
         // and events whose UTC day lies across the civil-year boundary.
         let mut latest: Option<(i64, i32, bool)> = None;
-        for candidate_year in year - 1..=year + 1 {
+        for candidate_year in year - 2..=year + 1 {
             for (rule, before, after, is_dst) in [
                 (daylight.start, self.standard, daylight.offset, true),
                 (daylight.end, daylight.offset, self.standard, false),
@@ -550,9 +552,6 @@ impl PosixRule {
         latest
             .map(|(_, offset, is_dst)| (offset, is_dst))
             .ok_or(TimeError::Invalid("POSIX event range"))
-    }
-    fn offset_at(&self, instant: Instant) -> Result<i32, TimeError> {
-        Ok(self.type_at(instant)?.0)
     }
 }
 impl MonthRule {
