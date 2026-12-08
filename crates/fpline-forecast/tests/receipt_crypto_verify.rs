@@ -433,6 +433,28 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
     ] {
         assert!(fpline_forecast::looks_like_der_rfc3161_token(der_edge), "missed DER edge {der_edge:02x?}");
     }
+    // Wave-8 D-MED #3: printable lengths (0x22/0x20, 0x25/0x23, 0x24/0x22) on ENUMERATED, BIT STRING (0x23),
+    // and APPLICATION primitive (0x40) / constructed (0x60) must all sniff as DER.
+    let mut enum_printable = vec![0x30u8, 0x22, 0x0a, 0x20];
+    enum_printable.extend_from_slice(&[0xaa; 32]);
+    let mut bitstr_c = vec![0x30u8, 0x25, 0x23, 0x23, 0x03, 0x21, 0x00];
+    bitstr_c.extend_from_slice(&[0xaa; 32]);
+    let mut app_prim = vec![0x30u8, 0x22, 0x40, 0x20];
+    app_prim.extend_from_slice(&[0xaa; 32]);
+    let mut app_cons = vec![0x30u8, 0x24, 0x60, 0x22, 0x04, 0x20];
+    app_cons.extend_from_slice(&[0x41; 32]);
+    for tok in [&enum_printable, &bitstr_c, &app_prim, &app_cons] {
+        assert!(fpline_forecast::looks_like_der_rfc3161_token(tok), "missed printable-length DER {:02x?}", &tok[..6]);
+    }
+    // Wave-8 D-LOW #7: >64-deep nested SEQUENCE headers must still sniff as DER.
+    let mut deep65 = Vec::with_capacity(65 * 2 + 4);
+    for _ in 0..65 {
+        deep65.extend_from_slice(&[0x30, 0x7e]);
+    }
+    deep65.extend_from_slice(&[0x04, 0x02, 0xde, 0xad]);
+    assert!(fpline_forecast::looks_like_der_rfc3161_token(&deep65), "missed 65-deep DER nesting");
+    // Pure printable ASCII starting with '0' and APPLICATION-range letters must NOT false-positive.
+    assert!(!fpline_forecast::looks_like_der_rfc3161_token(b"0\"@ ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"));
     for mutated in [trailing_der, ber_indef, long5, reserved_ff, ts_resp] {
         let rcpt = IndependentTimeReceipt {
             commitment_digest: commitment.commitment_digest,

@@ -564,7 +564,7 @@ struct SubmissionFingerprint {
 fn normalize_holdout_segment(s: &str) -> String {
     s.trim()
         .to_ascii_lowercase()
-        .split(['.', '-', '_'])
+        .split(['.', '-', '_', '\u{2010}', '\u{2011}', '\u{2013}', '\u{2014}', '\u{2212}'])
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join(".")
@@ -612,14 +612,21 @@ impl M0RegistrationBatch {
     fn is_holdout(&self, s: &str) -> bool {
         let segs: Vec<String> = s
             .split(|c: char| {
-                c.is_whitespace() || matches!(c, ':' | '/' | '\\' | '|' | ',' | ';' | '=' | '(' | ')' | '[' | ']')
+                !c.is_alphanumeric()
+                    && !matches!(c, '.' | '-' | '_' | '\u{2010}' | '\u{2011}' | '\u{2013}' | '\u{2014}' | '\u{2212}')
             })
             .map(normalize_holdout_segment)
             .filter(|seg| !seg.is_empty())
             .collect();
+        let max_win = self
+            .holdout_keys
+            .iter()
+            .map(|k| k.split('.').count())
+            .max()
+            .unwrap_or(4);
         for start in 0..segs.len() {
             let mut joined = String::new();
-            for end in start..(start + 4).min(segs.len()) {
+            for end in start..(start + max_win).min(segs.len()) {
                 if end > start {
                     joined.push('.');
                 }

@@ -378,6 +378,20 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
         "gtn--xpress--athol__hp.",
         "(gtn.xpress.athol_hp)",
         "key=gtn.xpress.athol_hp",
+        // Wave-8 D-MED #4: unlisted delimiters and Unicode hyphens.
+        "gtn+xpress+athol+hp",
+        "{gtn.xpress.athol_hp}",
+        "\"gtn.xpress.athol_hp\"",
+        "'gtn.xpress.athol_hp'",
+        "<gtn.xpress.athol_hp>",
+        "gtn.xpress.athol_hp?v=1",
+        "gtn.xpress.athol_hp#1",
+        "gtn.xpress.athol_hp&x=1",
+        "id@gtn.xpress.athol_hp",
+        "~gtn.xpress.athol_hp",
+        "gtn%xpress%athol%hp",
+        "gtn\u{2010}xpress\u{2010}athol\u{2010}hp",
+        "gtn\u{2212}xpress\u{2013}athol\u{2014}hp",
     ] {
         let mut hold_sub = sub.clone();
         hold_sub.target_key = key_bad;
@@ -391,10 +405,10 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
         assert!(ok_batch.register_verified(&ok_sub, &verifier).is_ok(), "false-positive holdout on {key_ok}");
     }
 
-    // Wave-6/7 B-#8 & M-8: mutating extra_cutoff_unix_secs or receipt.kind triggers 560 KeyConflict
-    // on BOTH excluded keys AND already-registered keys!
+    // Wave-6/7/8 B-#8, M-8 & D-MED #6: mutating NON-BINDING extra_cutoff_unix_secs (> effective_cutoff so
+    // effective_cutoff stays unchanged!) or receipt.kind triggers 560 KeyConflict on BOTH excluded and registered keys!
     let mut mut_extra = late_sub.clone();
-    mut_extra.extra_cutoff_unix_secs = Some(late_ts - 50);
+    mut_extra.extra_cutoff_unix_secs = Some(late_ts + 50);
     assert_eq!(batch.register_verified(&mut_extra, &verifier).unwrap_err().refusal_code(), 560);
     let mut alt_kind_rcpt = rcpt_late.clone();
     alt_kind_rcpt.kind = TimeReceiptKind::TransparencyLog {
@@ -407,7 +421,7 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     assert_eq!(batch.register_verified(&mut_kind, &verifier).unwrap_err().refusal_code(), 560);
 
     let mut reg_mut_extra = sub.clone();
-    reg_mut_extra.extra_cutoff_unix_secs = Some(sub.information_cutoff_unix_secs + 123);
+    reg_mut_extra.extra_cutoff_unix_secs = Some(M0_END_CUTOFF_2027_02_26_UTC + 123);
     assert_eq!(batch.register_verified(&reg_mut_extra, &verifier).unwrap_err().refusal_code(), 560);
     let mut reg_alt_rcpt = sub.receipt.clone();
     reg_alt_rcpt.kind = TimeReceiptKind::TransparencyLog {

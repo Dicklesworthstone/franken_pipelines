@@ -515,21 +515,37 @@ pub fn looks_like_der_rfc3161_token(proof_bytes: &[u8]) -> bool {
     if is_der_len_octet(b1) {
         return true;
     }
+    let is_ascii_text = |b: u8| matches!(b, b'\t' | b'\n' | b'\r' | 0x20..=0x7e);
+    let has_binary_tlv = |slice: &[u8]| {
+        if let Ok((TAG_SEQUENCE, body, _)) = read_der_tlv(slice)
+            && !body.is_empty()
+            && body.iter().any(|&b| !is_ascii_text(b))
+        {
+            let mut cur = body;
+            while let Ok((_, _, rest)) = read_der_tlv(cur) {
+                if rest.is_empty() {
+                    return true;
+                }
+                cur = rest;
+            }
+        }
+        false
+    };
     let mut pos = 2usize;
-    for _ in 0..64 {
-        let Some(&tag) = proof_bytes.get(pos) else {
-            return false;
-        };
+    while let Some(&tag) = proof_bytes.get(pos) {
         if is_non_printable_ctrl(tag) || tag >= 0x80 {
             return true;
         }
-        // Tags overlapping ASCII whitespace (0x09 REAL, 0x0a ENUMERATED, 0x0d RELATIVE-OID):
-        // classify as DER only when followed by a non-printable / high-bit / zero length octet.
-        if matches!(tag, 0x09 | 0x0a | 0x0d) {
-            return proof_bytes.get(pos + 1).is_some_and(|&l| is_der_len_octet(l));
+        // Tags overlapping ASCII whitespace (0x09 REAL, 0x0a ENUMERATED, 0x0d RELATIVE-OID) or
+        // APPLICATION-class tags (0x40..=0x7e): classify as DER on non-printable length octet
+        // OR when the outer SEQUENCE parses cleanly as TLV(s) containing any binary byte.
+        if matches!(tag, 0x09 | 0x0a | 0x0d | 0x40..=0x7e) {
+            return proof_bytes.get(pos + 1).is_some_and(|&l| is_der_len_octet(l))
+                || has_binary_tlv(proof_bytes);
         }
-        // Nested SEQUENCE (0x30), SET (0x31), or BER constructed OCTET STRING (0x24).
-        if matches!(tag, TAG_SEQUENCE | 0x31 | 0x24) {
+        // Nested constructed universal tags: SEQUENCE (0x30), SET (0x31), and BER constructed
+        // string/character types (BIT/OCTET/UTF8/Numeric/Printable/Teletex/Videotex/IA5).
+        if matches!(tag, 0x23 | 0x24 | 0x2c | TAG_SEQUENCE | 0x31 | 0x33 | 0x36..=0x38) {
             let Some(&len) = proof_bytes.get(pos + 1) else {
                 return false;
             };
