@@ -548,4 +548,18 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
         proof_bytes: raw30.to_vec(),
     };
     assert_eq!(legacy_rcpt.validate_for_latest_ts(&c30).unwrap(), 1_796_601_500);
+    // Wave-13 W12-SD-14: raw_digest || suffix legacy wrapper with digest[0]==0x30 also accepted in non-strict mode.
+    let mut raw30_suf = raw30.to_vec();
+    raw30_suf.extend_from_slice(b":tsa-legacy-v0");
+    let suf_rcpt = IndependentTimeReceipt {
+        commitment_digest: d30,
+        receipt_unix_secs: 1_796_601_500,
+        trust_anchor_digest: hash(b"tsa-anchor"),
+        kind: TimeReceiptKind::Rfc3161Tsa {
+            authority_id: "tsa.test".into(),
+            token_digest: hash(&raw30_suf),
+        },
+        proof_bytes: raw30_suf,
+    };
+    assert_eq!(suf_rcpt.validate_for_latest_ts(&c30).unwrap(), 1_796_601_500);
 }
