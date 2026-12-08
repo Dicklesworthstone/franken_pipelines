@@ -497,55 +497,21 @@ pub fn parse_rfc3161_tst_info(der: &[u8]) -> Result<ParsedTstInfo, LedgerForecas
     })
 }
 
-/// Return `true` when `proof_bytes` begins with ASN.1 `SEQUENCE` framing targeting a raw `TSTInfo`
-/// (`INTEGER`), signed envelope (`OCTET STRING`), CMS `ContentInfo` (`OID`), `TimeStampResp`
-/// (`SEQUENCE`), or malformed BER indefinite / >4-byte / reserved `0xff` length headers so mutated
-/// DER/BER tokens fail strict parsing instead of downgrading to legacy substring matching.
-/// Never collides with ASCII hex proofs starting with `'0'` (`0x30`), whose bytes are printable.
+/// Return `true` when `proof_bytes` begins with ASN.1 `SEQUENCE` (`0x30`, `len >= 2`) and carries
+/// at least one non-printable-ASCII byte (`b` outside `\t`, `\n`, `\r`, `0x20..=0x7e`).
+///
+/// This routes genuine DER `TSTInfo` / signed envelopes / `TimeStampResp` tokens and mutated
+/// binary BER/DER tokens (indefinite `0x80`, long-form, reserved `0xff`, high tags, control
+/// lengths, malformed constructed primitives, trailing binary data) into strict RFC 3161 parsing
+/// instead of downgrading to legacy substring matching, while never colliding with pure printable
+/// ASCII/hex proofs starting with `'0'` (`0x30`).
 #[must_use]
 pub fn looks_like_der_rfc3161_token(proof_bytes: &[u8]) -> bool {
-    if proof_bytes.len() < 2 || proof_bytes[0] != TAG_SEQUENCE {
-        return false;
-    }
-    let is_non_printable_ctrl = |b: u8| (b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) || b == 0x7f;
-    let is_der_len_octet = |l: u8| l == 0x00 || l >= 0x80 || is_non_printable_ctrl(l);
-    let b1 = proof_bytes[1];
-    // High-bit length octets (0x80 BER indefinite, 0x81..=0xfe long-form, 0xff reserved) and
-    // non-whitespace control lengths (incl. 0x00 empty SEQUENCE) are never printable ASCII.
-    if is_der_len_octet(b1) {
-        return true;
-    }
-    let is_ascii_text = |b: u8| matches!(b, b'\t' | b'\n' | b'\r' | 0x20..=0x7e);
-    let mut pos = 2usize;
-    while let Some(&tag) = proof_bytes.get(pos) {
-        if is_non_printable_ctrl(tag) || tag >= 0x80 {
-            return true;
-        }
-        // Tags overlapping ASCII whitespace (0x09 REAL, 0x0a ENUMERATED, 0x0d RELATIVE-OID),
-        // high-tag-number constructed universal (0x3f, where byte `pos + 1` is a tag octet, not
-        // length), or APPLICATION-class tags (0x40..=0x7e): classify as DER on non-printable
-        // length octet or when any byte from `pos` onward is non-printable/binary. Pure printable
-        // ASCII/hex proofs (all bytes satisfy `is_ascii_text`) still return `false`.
-        if matches!(tag, 0x09 | 0x0a | 0x0d | 0x3f | 0x40..=0x7e) {
-            return proof_bytes.get(pos + 1).is_some_and(|&l| is_der_len_octet(l))
-                || proof_bytes[pos..].iter().any(|&b| !is_ascii_text(b));
-        }
-        // Nested constructed universal tags (0x20..=0x3e, incl. BIT/OCTET STRING, ObjectDescriptor
-        // 0x27, EXTERNAL, EMBEDDED PDV, UTF8, SEQUENCE 0x30, SET 0x31, character string types, and
-        // malformed BER constructed primitives).
-        if matches!(tag, 0x20..=0x3e) {
-            let Some(&len) = proof_bytes.get(pos + 1) else {
-                return false;
-            };
-            if is_der_len_octet(len) {
-                return true;
-            }
-            pos += 2;
-            continue;
-        }
-        return false;
-    }
-    false
+    proof_bytes.len() >= 2
+        && proof_bytes[0] == TAG_SEQUENCE
+        && proof_bytes[1..]
+            .iter()
+            .any(|&b| !matches!(b, b'\t' | b'\n' | b'\r' | 0x20..=0x7e))
 }
 
 /// Unwrap either raw DER `TSTInfo` (returning empty signature) or a signed envelope

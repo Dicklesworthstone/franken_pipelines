@@ -480,8 +480,9 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
     }
     deep65.extend_from_slice(&[0x04, 0x02, 0xde, 0xad]);
     assert!(fpline_forecast::looks_like_der_rfc3161_token(&deep65), "missed 65-deep DER nesting");
-    // Pure printable ASCII starting with '0' and APPLICATION-range letters must NOT false-positive.
+    // Pure printable ASCII starting with '0' (incl. '?', '\'', '"', spaces, APPLICATION letters) must NOT false-positive.
     assert!(!fpline_forecast::looks_like_der_rfc3161_token(b"0\"@ ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"));
+    assert!(!fpline_forecast::looks_like_der_rfc3161_token(b"0?' !#%&()*+,-./:;<=>?~ \t\r\n0123456789abcdef"));
     for mutated in [trailing_der, ber_indef, long5, reserved_ff, ts_resp] {
         let rcpt = IndependentTimeReceipt {
             commitment_digest: commitment.commitment_digest,
