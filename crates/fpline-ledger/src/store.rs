@@ -281,6 +281,10 @@ type CrossContextEntry = (ContextId, String, String, Vec<DeltaRecord>, Vec<HeadW
 pub struct LedgerStore {
     root_dir: PathBuf,
     _store_lock: fs::File,
+    #[cfg(unix)]
+    pinned_root_id: (u64, u64),
+    #[cfg(unix)]
+    pinned_lock_id: (u64, u64),
     backend_manifest: BackendManifest,
     owners: BTreeMap<ContextId, String>,
     batches: BTreeMap<ContextId, Vec<LedgerBatch>>,
@@ -342,6 +346,19 @@ impl LedgerStore {
     pub fn open(root_dir: impl AsRef<Path>, filesystem_label: impl Into<String>) -> Result<Self, LedgerError> {
         let root_dir = norm_ledger_dir(root_dir.as_ref())?;
         ensure_real_ledger_dir(&root_dir, true)?;
+        #[cfg(unix)]
+        let pinned_root_id = {
+            use std::os::unix::fs::MetadataExt;
+            let rm = fs::symlink_metadata(&root_dir).map_err(|e| LedgerError::Io {
+                detail: format!("failed stating ledger root `{}`: {e}", root_dir.display()),
+            })?;
+            if rm.file_type().is_symlink() || !rm.file_type().is_dir() {
+                return Err(LedgerError::Io {
+                    detail: format!("refusing symlink or non-directory `{}`", root_dir.display()),
+                });
+            }
+            (rm.dev(), rm.ino())
+        };
         let lock_path = root_dir.join(".ledger.lock");
         if let Ok(m) = fs::symlink_metadata(&lock_path)
             && (m.file_type().is_symlink() || !m.file_type().is_file())
@@ -374,8 +391,19 @@ impl LedgerStore {
             path: root_dir.display().to_string(),
         })?;
         #[cfg(unix)]
-        {
+        let pinned_lock_id = {
             use std::os::unix::fs::MetadataExt;
+            let rm_post = fs::symlink_metadata(&root_dir).map_err(|e| LedgerError::Io {
+                detail: format!("post-lock stat ledger root `{}`: {e}", root_dir.display()),
+            })?;
+            if rm_post.file_type().is_symlink()
+                || !rm_post.file_type().is_dir()
+                || (rm_post.dev(), rm_post.ino()) != pinned_root_id
+            {
+                return Err(LedgerError::Io {
+                    detail: format!("ledger root replaced during open `{}`", root_dir.display()),
+                });
+            }
             let sm = fs::symlink_metadata(&lock_path).map_err(|e| LedgerError::Io {
                 detail: format!("post-lock stat `{}`: {e}", lock_path.display()),
             })?;
@@ -387,10 +415,15 @@ impl LedgerStore {
                     detail: format!("ledger lock replaced during open `{}`", lock_path.display()),
                 });
             }
-        }
+            (fm.dev(), fm.ino())
+        };
         let mut store = Self {
             root_dir,
             _store_lock: lock_file,
+            #[cfg(unix)]
+            pinned_root_id,
+            #[cfg(unix)]
+            pinned_lock_id,
             backend_manifest: BackendManifest::current(filesystem_label),
             owners: BTreeMap::new(),
             batches: BTreeMap::new(),
@@ -402,6 +435,41 @@ impl LedgerStore {
         };
         store.load_existing_segments()?;
         Ok(store)
+    }
+
+    fn verify_pinned_root_dir(&self) -> Result<(), LedgerError> {
+        let rm = fs::symlink_metadata(&self.root_dir).map_err(|e| LedgerError::Io {
+            detail: format!("failed stating ledger root `{}`: {e}", self.root_dir.display()),
+        })?;
+        if rm.file_type().is_symlink() || !rm.file_type().is_dir() {
+            return Err(LedgerError::Io {
+                detail: format!("refusing symlink or non-directory `{}`", self.root_dir.display()),
+            });
+        }
+        let lock_path = self.root_dir.join(".ledger.lock");
+        let lm = fs::symlink_metadata(&lock_path).map_err(|e| LedgerError::Io {
+            detail: format!("failed stating ledger lock `{}`: {e}", lock_path.display()),
+        })?;
+        if lm.file_type().is_symlink() || !lm.file_type().is_file() {
+            return Err(LedgerError::Io {
+                detail: format!("refusing symlink or non-regular ledger lock `{}`", lock_path.display()),
+            });
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (rm.dev(), rm.ino()) != self.pinned_root_id {
+                return Err(LedgerError::Io {
+                    detail: format!("ledger root identity changed since open `{}`", self.root_dir.display()),
+                });
+            }
+            if (lm.dev(), lm.ino()) != self.pinned_lock_id {
+                return Err(LedgerError::Io {
+                    detail: format!("ledger lock identity changed since open `{}`", lock_path.display()),
+                });
+            }
+        }
+        Ok(())
     }
 
     pub fn add_commit_law(&mut self, law: Box<dyn CommitLaw>) {
@@ -452,8 +520,10 @@ impl LedgerStore {
         for ctx in ContextId::M0_CONTEXTS {
             out.insert(ctx, self.head(ctx));
         }
-        for &ctx in self.batches.keys() {
-            out.insert(ctx, self.head(ctx));
+        for (&ctx, v) in &self.batches {
+            if !v.is_empty() {
+                out.insert(ctx, self.head(ctx));
+            }
         }
         out
     }
@@ -481,7 +551,7 @@ impl LedgerStore {
         record_time: Option<TimeEvidence>,
     ) -> Result<CommitReceipt, LedgerError> {
         let mut fs = OsDurableFs::new();
-        self.append_batch_with_fs(
+        self.append_batch_inner(
             &mut fs,
             context,
             batch_id,
@@ -493,6 +563,7 @@ impl LedgerStore {
             witnesses,
             record_time,
             None,
+            true,
         )
     }
 
@@ -510,6 +581,38 @@ impl LedgerStore {
         witnesses: Vec<HeadWitness>,
         record_time: Option<TimeEvidence>,
         combiner_tx_id: Option<String>,
+    ) -> Result<CommitReceipt, LedgerError> {
+        self.append_batch_inner(
+            fs,
+            context,
+            batch_id,
+            producer,
+            code_rev,
+            stack_lock_digest,
+            durability,
+            deltas,
+            witnesses,
+            record_time,
+            combiner_tx_id,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_batch_inner<F: DurableFs>(
+        &mut self,
+        fs: &mut F,
+        context: ContextId,
+        batch_id: impl Into<String>,
+        producer: impl Into<String>,
+        code_rev: impl Into<String>,
+        stack_lock_digest: Digest,
+        durability: DurabilityClass,
+        deltas: Vec<DeltaRecord>,
+        witnesses: Vec<HeadWitness>,
+        record_time: Option<TimeEvidence>,
+        combiner_tx_id: Option<String>,
+        verify_os_dirs: bool,
     ) -> Result<CommitReceipt, LedgerError> {
         let batch_id = batch_id.into();
         let producer = producer.into();
@@ -537,6 +640,7 @@ impl LedgerStore {
                     context,
                     deltas,
                     record_time,
+                    verify_os_dirs,
                 )?;
                 return Err(LedgerError::DuplicateWriter {
                     context,
@@ -590,9 +694,11 @@ impl LedgerStore {
         )
         .map_err(LedgerError::Codec)?;
 
-        ensure_real_ledger_dir(&self.root_dir, false)?;
         let dir = self.context_dir(context);
-        ensure_real_ledger_dir(&dir, false)?;
+        if verify_os_dirs {
+            self.verify_pinned_root_dir()?;
+            ensure_real_ledger_dir(&dir, false)?;
+        }
         let seg_name = self.active_segment_name(context);
         let seg_digest = hash::hash(&seg_bytes);
         if let Err(fault) = publish_durable_with_fs(
@@ -768,7 +874,7 @@ impl LedgerStore {
         let mut receipts = Vec::with_capacity(staged.len());
         let mut fs = OsDurableFs::new();
         for batch in staged {
-            let r = self.append_batch_with_fs(
+            let r = self.append_batch_inner(
                 &mut fs,
                 batch.context,
                 batch.batch_id,
@@ -780,6 +886,7 @@ impl LedgerStore {
                 batch.witnesses,
                 Some(batch.record_time),
                 batch.combiner_tx_id,
+                true,
             )?;
             receipts.push(r);
         }
@@ -794,6 +901,7 @@ impl LedgerStore {
         acked_boundary_seq: u64,
         has_staged_cross_context: bool,
     ) -> Result<F2Disposition, LedgerError> {
+        self.verify_pinned_root_dir()?;
         let seg_path = self.active_segment_path(context);
         let bytes = OsDurableFs::new().read_bytes(&seg_path).map_err(|e| LedgerError::Io {
             detail: format!("failed reading segment `{}`: {e}", seg_path.display()),
@@ -879,14 +987,16 @@ impl LedgerStore {
         plan: &RepairPlan,
         approved_digest: Digest,
     ) -> Result<RepairReceipt, LedgerError> {
-        if plan.plan_digest != approved_digest {
+        let canonical_digest = hash::hash(&plan.canonical_bytes());
+        if plan.plan_digest != approved_digest || canonical_digest != approved_digest {
             return Err(LedgerError::InvalidRepairPlan {
                 detail: format!(
-                    "repair digest mismatch: plan {} != approved {}",
-                    plan.plan_digest, approved_digest
+                    "repair digest mismatch: plan {}, canonical {}, approved {}",
+                    plan.plan_digest, canonical_digest, approved_digest
                 ),
             });
         }
+        self.verify_pinned_root_dir()?;
 
         // Check every recorded head AND any newly populated context (e.g. CellGate / CellAud
         // advancing from genesis 0 -> 1) still matches current heads -> else refuse 561 StaleAnchor.
@@ -977,7 +1087,7 @@ impl LedgerStore {
             encode_segment(ctx, &verified_batches, SEG_VERSION_POLICY.current())
                 .map_err(LedgerError::Codec)?;
         let new_digest = hash::hash(&new_bytes);
-        ensure_real_ledger_dir(&self.root_dir, false)?;
+        self.verify_pinned_root_dir()?;
         let ctx_dir = self.context_dir(ctx);
         ensure_real_ledger_dir(&ctx_dir, false)?;
         let mut os_fs = OsDurableFs::new();
@@ -1021,6 +1131,7 @@ impl LedgerStore {
         target_context: ContextId,
         deltas: Vec<DeltaRecord>,
         record_time: TimeEvidence,
+        verify_os_dirs: bool,
     ) -> Result<CommitReceipt, LedgerError> {
         let quar_deltas: Vec<DeltaRecord> = deltas
             .into_iter()
@@ -1033,7 +1144,7 @@ impl LedgerStore {
                 payload: d.payload,
             })
             .collect();
-        self.append_batch_with_fs(
+        self.append_batch_inner(
             fs,
             ContextId::CellQuar,
             format!("quar:{batch_id}"),
@@ -1045,6 +1156,7 @@ impl LedgerStore {
             Vec::new(),
             Some(record_time),
             None,
+            verify_os_dirs,
         )
     }
 
@@ -1120,7 +1232,11 @@ impl LedgerStore {
                 if let Some(digits) = name
                     .strip_prefix("gen-")
                     .and_then(|s| s.strip_suffix(".seg"))
-                    .filter(|s| s.len() >= 6 && s.bytes().all(|b| b.is_ascii_digit()))
+                    .filter(|s| {
+                        s.len() >= 6
+                            && s.bytes().all(|b| b.is_ascii_digit())
+                            && !(s.len() > 6 && s.starts_with('0'))
+                    })
                 {
                     let num = digits.parse::<u64>().map_err(|_| LedgerError::Io {
                         detail: format!("segment generation overflow in `{}`", dir.join(&name).display()),

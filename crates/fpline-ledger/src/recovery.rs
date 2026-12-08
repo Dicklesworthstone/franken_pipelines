@@ -248,7 +248,7 @@ pub fn prepare_recovery_bundle(
                 if name.starts_with('.') {
                     continue;
                 }
-                let Some(seq) = parse_segment_gen(name) else {
+                let Some(seq) = parse_segment_gen(name, &path)? else {
                     continue;
                 };
                 let bytes = read_regular_bytes(&path)?;
@@ -460,11 +460,11 @@ pub fn backup_bundle_to_domain(
     {
         return Err(RecoveryError::SameFailureDomain);
     }
-    if paths_overlap(source_data_dir, backup_dir)? {
-        return Err(RecoveryError::SameFailureDomain);
-    }
     let norm_src = norm_dir_path(source_data_dir)?;
     let norm_backup = norm_dir_path(backup_dir)?;
+    if paths_overlap(&norm_src, &norm_backup)? {
+        return Err(RecoveryError::SameFailureDomain);
+    }
     let (decoded, _) = EvidenceRecoveryBundle::decode_frame(&prepared.frame_bytes)?;
     let canon_id = decoded.erb_id()?;
     let canon_dig_hex = hex32(&decoded.bundle_digest()?);
@@ -637,11 +637,11 @@ pub fn restore_bundle_to_empty_host<F>(
 where
     F: FnOnce(&Path) -> Result<bool, String>,
 {
-    if paths_overlap(backup_dir, target_dir)? {
-        return Err(RecoveryError::SameFailureDomain);
-    }
     let norm_backup = norm_dir_path(backup_dir)?;
     let norm_target = norm_dir_path(target_dir)?;
+    if paths_overlap(&norm_backup, &norm_target)? {
+        return Err(RecoveryError::SameFailureDomain);
+    }
     match fs::symlink_metadata(&norm_target) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
@@ -737,6 +737,9 @@ fn canonical_best_effort(path: &Path) -> Result<PathBuf, RecoveryError> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     use std::path::Component;
+    if path.as_os_str().is_empty() {
+        return Err(RecoveryError::Io("refusing empty path".into()));
+    }
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -825,13 +828,23 @@ fn segment_format_version(bytes: &[u8]) -> Result<u16, CodecError> {
     Ok(ver)
 }
 
-fn parse_segment_gen(filename: &str) -> Option<u64> {
-    let body = filename.strip_prefix("gen-")?.strip_suffix(".seg")?;
-    if body.len() < 6 || !body.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+fn parse_segment_gen(filename: &str, path: &Path) -> Result<Option<u64>, RecoveryError> {
+    let Some(body) = filename
+        .strip_prefix("gen-")
+        .and_then(|s| s.strip_suffix(".seg"))
+    else {
+        return Ok(None);
+    };
+    if body.len() < 6
+        || !body.bytes().all(|b| b.is_ascii_digit())
+        || (body.len() > 6 && body.starts_with('0'))
+    {
+        return Ok(None);
     }
-    let v = body.parse::<u64>().ok()?;
-    (v > 0 && format!("gen-{v:06}.seg") == filename).then_some(v)
+    let v = body.parse::<u64>().map_err(|_| {
+        RecoveryError::Io(format!("segment generation overflow in `{}`", path.display()))
+    })?;
+    Ok((v > 0 && format!("gen-{v:06}.seg") == filename).then_some(v))
 }
 
 fn hex32(dig: &[u8; 32]) -> String {

@@ -716,4 +716,123 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
         let _ = std::fs::remove_dir_all(&sym_bak);
         let _ = std::fs::remove_dir_all(&ext_dir);
     }
+
+    // Wave-12 SD-2/3/4/12/13/15 (cross-platform): empty path, tampered RepairPlan, CellAud 0->1,
+    // prepare_recovery_bundle overflow, leading-zero non-canonical gen ignored, deleted root_dir never recreated.
+    let w12_base = std::env::temp_dir().join(format!("fpline_w12_ledger_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&w12_base);
+    fs::create_dir_all(&w12_base).unwrap();
+    assert!(matches!(fpline_ledger::recovery::paths_overlap(std::path::Path::new(""), &w12_base), Err(RecoveryError::Io(_))));
+    assert!(LedgerStore::open(std::path::Path::new(""), "test").is_err());
+
+    let erb_ovf = w12_base.join("erb_ovf");
+    fs::create_dir_all(erb_ovf.join("ledger").join("CELL-FIL")).unwrap();
+    fs::write(erb_ovf.join("ledger").join("CELL-FIL").join("gen-000000000000000000001.seg"), b"").unwrap();
+    assert!(
+        prepare_recovery_bundle(&erb_ovf, make_input("h-lz", false)).is_ok(),
+        "leading-zero 7+ digit non-canonical segment must be ignored, not overflow"
+    );
+    assert!(LedgerStore::open(erb_ovf.join("ledger"), "test").is_ok());
+    fs::write(erb_ovf.join("ledger").join("CELL-FIL").join("gen-18446744073709551616.seg"), b"").unwrap();
+    assert!(
+        matches!(
+            prepare_recovery_bundle(&erb_ovf, make_input("h-ovf", false)),
+            Err(RecoveryError::Io(ref m)) if m.contains("overflow")
+        ),
+        "prepare_recovery_bundle must fail closed on u64-overflowing segment generation"
+    );
+
+    let aud_dir = w12_base.join("aud_ledger");
+    let mut aud_store = LedgerStore::open(&aud_dir, "test").unwrap();
+    let te = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_200), Some(1)).unwrap();
+    aud_store.register_writer(ContextId::CellFil, "w-fil");
+    aud_store.register_writer(ContextId::CellAud, "w-aud");
+    let fil_r = aud_store
+        .append_batch(
+            ContextId::CellFil,
+            "bat_w12_fil",
+            "w-fil",
+            "rev1",
+            hash(b"lock"),
+            DurabilityClass::Durable,
+            vec![DeltaRecord {
+                subject: "ff_w12".into(),
+                kind: "filing".into(),
+                lane: "public".into(),
+                cas_root: None,
+                refs: Vec::new(),
+                payload: b"{}".to_vec(),
+            }],
+            vec![],
+            Some(te.clone()),
+        )
+        .unwrap();
+    let f_bytes = fs::read(aud_store.active_segment_path(ContextId::CellFil)).unwrap();
+    let disp = fpline_ledger::F2Disposition::StoppedPossiblyCommitted {
+        context: ContextId::CellFil,
+        verified_prefix_seq: fil_r.seq,
+        verified_head_digest: fil_r.digest,
+        damaged_seq: fil_r.seq + 1,
+        source_digest: hash(&f_bytes),
+        reason: "w12".into(),
+    };
+    let plan = aud_store.repair_prepare(ContextId::CellFil, &disp, vec![]).unwrap();
+    let aud_r = aud_store
+        .append_batch(
+            ContextId::CellAud,
+            "bat_w12_aud",
+            "w-aud",
+            "rev1",
+            hash(b"lock"),
+            DurabilityClass::Durable,
+            vec![DeltaRecord {
+                subject: "aud_1".into(),
+                kind: "audit".into(),
+                lane: "internal".into(),
+                cas_root: None,
+                refs: Vec::new(),
+                payload: b"{}".to_vec(),
+            }],
+            vec![],
+            Some(te.clone()),
+        )
+        .unwrap();
+    // Tampering pub RepairPlan.expected_heads while keeping old plan_digest MUST fail InvalidRepairPlan (W11-SD-3).
+    let mut tampered = plan.clone();
+    tampered.expected_heads.insert(
+        ContextId::CellAud,
+        fpline_ledger::ContextHead { seq: aud_r.seq, digest: aud_r.digest },
+    );
+    assert!(matches!(
+        aud_store.repair_run(&tampered, plan.plan_digest),
+        Err(fpline_ledger::store::LedgerError::InvalidRepairPlan { .. })
+    ));
+    // Unmodified plan MUST refuse 561 StaleRepairHeads for CellAud 0 -> 1.
+    assert!(matches!(
+        aud_store.repair_run(&plan, plan.plan_digest),
+        Err(fpline_ledger::store::LedgerError::StaleRepairHeads {
+            code: 561,
+            context: ContextId::CellAud,
+            ..
+        })
+    ));
+    // Deleting root_dir post-open must fail closed WITHOUT recreating root_dir (W11-SD-2).
+    let del_dir = w12_base.join("del_ledger");
+    let mut del_store = LedgerStore::open(&del_dir, "test").unwrap();
+    fs::remove_dir_all(&del_dir).unwrap();
+    assert!(del_store
+        .append_batch(
+            ContextId::CellFil,
+            "bat_after_del",
+            "w-fil",
+            "rev1",
+            hash(b"lock"),
+            DurabilityClass::Durable,
+            vec![],
+            vec![],
+            Some(te),
+        )
+        .is_err());
+    assert!(fs::symlink_metadata(&del_dir).is_err(), "deleted ledger root must NOT be recreated without lock");
+    let _ = fs::remove_dir_all(&w12_base);
 }
