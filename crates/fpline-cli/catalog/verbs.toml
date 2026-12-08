@@ -75,7 +75,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.screen.run:input:1"
 output_schema = "urn:fpline:ratebase.screen.run:output:1"
-refusals = [180, 182, 201, 270, 271, 306, 307, 505, 542, 618]
+refusals = [101, 103, 180, 182, 201, 207, 247, 270, 271, 272, 306, 307, 505, 542, 618]
 idempotency = "none"
 examples = [
   { description = "Calculate a PCT gap from the supplied rates and costs", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct", "--prior-rate-units", "10000", "--proposed-rate-units", "11500", "--earlier-cos-cents", "1000000", "--later-cos-cents", "1020000"] },
@@ -92,7 +92,7 @@ key_family = "rsc"
 modes = ["S", "L"]
 input_schema = "urn:fpline:ratebase.screen.register:input:1"
 output_schema = "urn:fpline:ratebase.screen.register:output:1"
-refusals = [201, 271, 305, 306, 505, 542, 560, 561]
+refusals = [101, 103, 180, 182, 201, 207, 247, 270, 271, 272, 305, 306, 307, 505, 542, 560, 561, 618]
 idempotency = "required"
 examples = [
   { description = "Record the FY2025 ROR screen for C000118 in sho.local.1. Use data.screen_id as SCREEN_ID_2025 in packet prepare after admitting the filing facts.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--operating-income-cents", "10000", "--net-utility-plant-cents", "120000", "--adit-cents", "20000", "--key", "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2025:g0"] },
@@ -436,7 +436,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:question.run:input:1"
 output_schema = "urn:fpline:question.run:output:1"
-refusals = [201, 305, 306, 561]
+refusals = [201, 305, 306, 500, 561]
 idempotency = "none"
 examples = [{ description = "Run Q-RATES-02 stopping at packet.prepare with zero writes", argv = ["fpline", "question", "run", "Q-RATES-02"] }, { description = "Run Q-AGENT-06 evaluating M0 gates at a pinned anchor", argv = ["fpline", "question", "run", "Q-AGENT-06"] }]
 mcp_cluster = "question"
@@ -641,6 +641,19 @@ output_schema = "urn:fpline:replay.bundle.verify:output:1"
 refusals = [201, 305, 306]
 idempotency = "none"
 examples = [{ description = "Verify a sealed recovery bundle on a separate failure-domain destination", argv = ["fpline", "replay", "bundle", "verify", "erb_0123456789abcdef", "--destination-domain", "backup-host-b"] }, { description = "Verify a sealed recovery bundle at an explicit backup path", argv = ["fpline", "replay", "bundle", "verify", "erb_0123456789abcdef", "--destination", "/var/backups/fpline-b", "--destination-domain", "backup-host-b"] }]
+mcp_cluster = "replay"
+tui_view = "replay"
+
+[[verbs]]
+id = "replay.verify"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:replay.verify:input:1"
+output_schema = "urn:fpline:replay.verify:output:1"
+refusals = [201, 306, 500, 542, 561, 614]
+idempotency = "none"
+examples = [{ description = "Verify deterministic replay of ledger segments, CAS digests, and projection rebuild at the latest anchor", argv = ["fpline", "replay", "verify"] }, { description = "Verify deterministic replay pinned to a specific published anchor without mutating live state", argv = ["fpline", "replay", "verify", "--anchor", "anc_0000000000000001"] }]
 mcp_cluster = "replay"
 tui_view = "replay"
 

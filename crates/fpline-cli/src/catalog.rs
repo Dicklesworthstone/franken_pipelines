@@ -159,7 +159,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
-        "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|ror_interval).",
+        "Run an M0 Ratebase screen recipe (ceiling|rm26_6|pct|kahn|keystone|census|page700|rev_cos|ror_interval).",
         vec![
             str_arg("recipe", "Screen recipe name.", false),
             bool_arg("require_complete", "Refuse 270 when required operands are missing."),
@@ -358,8 +358,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("b7_reference_min_bps", "Pinned B7 reference minimum coverage in bps for GATE-SYS-01.", false),
             bool_arg("includes_bd059_witness", "True only when paired with a direct BD-059 bcv_ witness."),
             str_arg("witness_digest", "64-hex BLAKE3 digest of the BD-059 coverage witness.", false),
-            str_arg("policies", "JSON array of pinned FamilyReceiptPolicy entries for GATE-CORE-12 (--policies-file / --policies-json).", false),
-            str_arg("items", "JSON array of M0 submission/receipt items for GATE-CORE-12 (--items-file / --items-json).", false),
+            array_arg("policies", "JSON array of pinned FamilyReceiptPolicy entries for GATE-CORE-12 (--policies-file / --policies-json)."),
+            array_arg("items", "JSON array of M0 submission/receipt items for GATE-CORE-12 (--items-file / --items-json)."),
         ],
         None,
     );
@@ -551,6 +551,16 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("erb_id", "Bundle ID (erb_...) or 64-hex bundle digest.", true),
             str_arg("destination", "Backup directory path to verify.", false),
             str_arg("destination_domain", "Separate failure-domain host identifier.", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "replay.verify",
+        "replay_verify",
+        "Non-mutating deterministic replay verifying all 10 context segments, CAS object digests, and disposable projection rebuild at an anchor cut (G/S/L; mismatch->614).",
+        vec![
+            str_arg("anchor", "Optional published anchor ID cut (anc_...); defaults to latest anchor.", false),
+            str_arg("expected_projection_digest", "Optional expected 64-hex rebuilt projection digest (refuses 614 on mismatch).", false),
         ],
         None,
     );

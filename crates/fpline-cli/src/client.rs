@@ -61,6 +61,10 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["ratebase", "known-answer", rest @ ..] => ("ratebase.known_answer", rest),
         ["forecast", "register", rest @ ..] => ("forecast.register", rest),
         ["forecast", "resolve", rest @ ..] => ("forecast.resolve", rest),
+        ["forecast", "real-lane", "evaluate", rest @ ..]
+        | ["forecast", "real_lane", "evaluate", rest @ ..] => ("forecast.real_lane.evaluate", rest),
+        ["position", "event", "register", rest @ ..] => ("position.event.register", rest),
+        ["position", "event", "list", rest @ ..] => ("position.event.list", rest),
         ["crosswalk", "normalize", rest @ ..] => ("crosswalk.normalize", rest),
         ["packet", "prepare", rest @ ..] => ("packet.prepare", rest),
         ["open", "list", rest @ ..] => ("open.list", rest),
@@ -93,6 +97,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["reg", "show", rest @ ..] => ("reg.show", rest),
         ["reg", "diff", rest @ ..] => ("reg.diff", rest),
         ["reg", "list", rest @ ..] => ("reg.list", rest),
+        ["replay", "verify", rest @ ..] => ("replay.verify", rest),
         ["replay", "bundle", "prepare", rest @ ..] => ("replay.bundle.prepare", rest),
         ["replay", "bundle", "show", rest @ ..] => ("replay.bundle.show", rest),
         ["replay", "bundle", "verify", rest @ ..] => ("replay.bundle.verify", rest),
@@ -325,70 +330,31 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 i += 2;
             }
             "--rows-json" if i + 1 < rest.len() => {
-                let parsed = json::parse(rest[i + 1].as_bytes())
-                    .map_err(|_| "invalid JSON for --rows-json")?;
-                if !matches!(parsed, JsonValue::Array(_)) {
-                    return Err("--rows-json must be a JSON array");
-                }
-                args.insert("rows".into(), parsed);
+                insert_json_arg(&mut args, "rows", rest[i + 1], false, true, "duplicate or conflicting --rows-json / --rows-file", "invalid JSON for --rows-json", "--rows-json must be a JSON array")?;
                 i += 2;
             }
             "--rows-file" if i + 1 < rest.len() => {
-                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES)
-                    .map_err(|_| "cannot safely read regular bounded --rows-file")?;
-                let parsed = json::parse(&bytes).map_err(|_| "invalid JSON in --rows-file")?;
-                if !matches!(parsed, JsonValue::Array(_)) {
-                    return Err("--rows-file must contain a JSON array");
-                }
-                args.insert("rows".into(), parsed);
+                insert_json_arg(&mut args, "rows", rest[i + 1], true, true, "duplicate or conflicting --rows-json / --rows-file", "invalid JSON in --rows-file", "--rows-file must contain a JSON array")?;
                 i += 2;
             }
             "--basis-rows-file" if i + 1 < rest.len() => {
-                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES)
-                    .map_err(|_| "cannot safely read regular bounded --basis-rows-file")?;
-                let parsed = json::parse(&bytes).map_err(|_| "invalid JSON in --basis-rows-file")?;
-                if !matches!(parsed, JsonValue::Array(_)) {
-                    return Err("--basis-rows-file must contain a JSON array");
-                }
-                args.insert("basis_rows".into(), parsed);
+                insert_json_arg(&mut args, "basis_rows", rest[i + 1], true, true, "duplicate --basis-rows-file", "invalid JSON in --basis-rows-file", "--basis-rows-file must contain a JSON array")?;
                 i += 2;
             }
             "--policies-json" if i + 1 < rest.len() => {
-                let parsed = json::parse(rest[i + 1].as_bytes())
-                    .map_err(|_| "invalid JSON for --policies-json")?;
-                if !matches!(parsed, JsonValue::Array(_)) {
-                    return Err("--policies-json must be a JSON array");
-                }
-                args.insert("policies".into(), parsed);
+                insert_json_arg(&mut args, "policies", rest[i + 1], false, true, "duplicate or conflicting --policies-json / --policies-file", "invalid JSON for --policies-json", "--policies-json must be a JSON array")?;
                 i += 2;
             }
             "--policies-file" if i + 1 < rest.len() => {
-                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES)
-                    .map_err(|_| "cannot safely read regular bounded --policies-file")?;
-                let parsed = json::parse(&bytes).map_err(|_| "invalid JSON in --policies-file")?;
-                if !matches!(parsed, JsonValue::Array(_)) {
-                    return Err("--policies-file must contain a JSON array");
-                }
-                args.insert("policies".into(), parsed);
+                insert_json_arg(&mut args, "policies", rest[i + 1], true, true, "duplicate or conflicting --policies-json / --policies-file", "invalid JSON in --policies-file", "--policies-file must contain a JSON array")?;
                 i += 2;
             }
             "--items-json" if i + 1 < rest.len() => {
-                let parsed = json::parse(rest[i + 1].as_bytes())
-                    .map_err(|_| "invalid JSON for --items-json")?;
-                if !matches!(parsed, JsonValue::Array(_)) {
-                    return Err("--items-json must be a JSON array");
-                }
-                args.insert("items".into(), parsed);
+                insert_json_arg(&mut args, "items", rest[i + 1], false, true, "duplicate or conflicting --items-json / --items-file", "invalid JSON for --items-json", "--items-json must be a JSON array")?;
                 i += 2;
             }
             "--items-file" if i + 1 < rest.len() => {
-                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES)
-                    .map_err(|_| "cannot safely read regular bounded --items-file")?;
-                let parsed = json::parse(&bytes).map_err(|_| "invalid JSON in --items-file")?;
-                if !matches!(parsed, JsonValue::Array(_)) {
-                    return Err("--items-file must contain a JSON array");
-                }
-                args.insert("items".into(), parsed);
+                insert_json_arg(&mut args, "items", rest[i + 1], true, true, "duplicate or conflicting --items-json / --items-file", "invalid JSON in --items-file", "--items-file must contain a JSON array")?;
                 i += 2;
             }
             "--question-id" if i + 1 < rest.len() => {
@@ -1052,6 +1018,115 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("venue".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            // Wave-13: complete daemon parity flags (clocks, decoded filing ingest, screens, GATE-RB-05,
+            // real_lane, position_event, replay.verify, business calendar, decision header, forecast correction).
+            "--cards-json" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "cards", rest[i + 1], false, true, "duplicate or conflicting --cards-json / --cards-file", "invalid JSON for --cards-json", "--cards-json must be a JSON array")?;
+                i += 2;
+            }
+            "--cards-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "cards", rest[i + 1], true, true, "duplicate or conflicting --cards-json / --cards-file", "invalid JSON in --cards-file", "--cards-file must contain a JSON array")?;
+                i += 2;
+            }
+            "--exclusions-json" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "exclusions", rest[i + 1], false, true, "duplicate or conflicting --exclusions-json / --exclusions-file", "invalid JSON for --exclusions-json", "--exclusions-json must be a JSON array")?;
+                i += 2;
+            }
+            "--exclusions-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "exclusions", rest[i + 1], true, true, "duplicate or conflicting --exclusions-json / --exclusions-file", "invalid JSON in --exclusions-file", "--exclusions-file must contain a JSON array")?;
+                i += 2;
+            }
+            "--baseline-json" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "baseline", rest[i + 1], false, false, "duplicate or conflicting --baseline-json / --baseline-file", "invalid JSON for --baseline-json", "--baseline-json must be a JSON object")?;
+                i += 2;
+            }
+            "--baseline-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "baseline", rest[i + 1], true, false, "duplicate or conflicting --baseline-json / --baseline-file", "invalid JSON in --baseline-file", "--baseline-file must contain a JSON object")?;
+                i += 2;
+            }
+            "--schedules-json" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "schedules", rest[i + 1], false, true, "duplicate or conflicting --schedules-json / --schedules-file", "invalid JSON for --schedules-json", "--schedules-json must be a JSON array")?;
+                i += 2;
+            }
+            "--schedules-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "schedules", rest[i + 1], true, true, "duplicate or conflicting --schedules-json / --schedules-file", "invalid JSON in --schedules-file", "--schedules-file must contain a JSON array")?;
+                i += 2;
+            }
+            "--business-calendar-json" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "business_calendar", rest[i + 1], false, false, "duplicate or conflicting --business-calendar-json / --business-calendar-file", "invalid JSON for --business-calendar-json", "--business-calendar-json must be a JSON object")?;
+                i += 2;
+            }
+            "--business-calendar-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "business_calendar", rest[i + 1], true, false, "duplicate or conflicting --business-calendar-json / --business-calendar-file", "invalid JSON in --business-calendar-file", "--business-calendar-file must contain a JSON object")?;
+                i += 2;
+            }
+            "--decision-header-json" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "decision_header", rest[i + 1], false, false, "duplicate or conflicting --decision-header-json / --decision-header-file", "invalid JSON for --decision-header-json", "--decision-header-json must be a JSON object")?;
+                i += 2;
+            }
+            "--decision-header-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "decision_header", rest[i + 1], true, false, "duplicate or conflicting --decision-header-json / --decision-header-file", "invalid JSON in --decision-header-file", "--decision-header-file must contain a JSON object")?;
+                i += 2;
+            }
+            "--raw-xml-file" if i + 1 < rest.len() => {
+                if args.contains_key("raw_xml") { return Err("duplicate or conflicting --raw-xml / --raw-xml-file"); }
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES).map_err(|_| "cannot safely read regular bounded --raw-xml-file")?;
+                let txt = String::from_utf8(bytes).map_err(|_| "--raw-xml-file must be valid UTF-8")?;
+                args.insert("raw_xml".into(), JsonValue::string(txt));
+                i += 2;
+            }
+            "--raw-json-file" if i + 1 < rest.len() => {
+                if args.contains_key("raw_json") { return Err("duplicate or conflicting --raw-json / --raw-json-file"); }
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES).map_err(|_| "cannot safely read regular bounded --raw-json-file")?;
+                let txt = String::from_utf8(bytes).map_err(|_| "--raw-json-file must be valid UTF-8")?;
+                args.insert("raw_json".into(), JsonValue::string(txt));
+                i += 2;
+            }
+            "--source-digest" if i + 1 < rest.len() => {
+                push_string_array_arg(&mut args, "source_digests", rest[i + 1]);
+                i += 2;
+            }
+            "--required-right" if i + 1 < rest.len() => {
+                push_string_array_arg(&mut args, "required_rights", rest[i + 1]);
+                i += 2;
+            }
+            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--closure-passed" | "--closure-forbidden" | "--enforce-m0-ingested-inputs") => {
+                let key = flag.trim_start_matches("--").replace('-', "_");
+                if i + 1 < rest.len() && matches!(rest[i + 1], "true" | "false") {
+                    args.insert(key, JsonValue::Bool(rest[i + 1] == "true"));
+                    i += 2;
+                } else {
+                    args.insert(key, JsonValue::Bool(true));
+                    i += 1;
+                }
+            }
+            flag @ (
+                "--record-kind" | "--tariff-id" | "--pipeline-id" | "--section-id" | "--body"
+                | "--effective-utc-ns" | "--raw-xbrl" | "--raw-xml" | "--raw-json" | "--dbf-hex"
+                | "--fpt-hex" | "--series-id" | "--part" | "--edition" | "--expected-sha256"
+                | "--last-verified-date" | "--cadence-days" | "--row-id" | "--cycle" | "--gas-day"
+                | "--nonotice-published-unix" | "--nonotice-available-unix" | "--published-at-unix"
+                | "--quantity-class" | "--evidence-digest" | "--prev-ceiling-hundredths-cent"
+                | "--revenue-currency" | "--cos-currency" | "--revenue-year" | "--cos-year"
+                | "--snapshot-locator" | "--snapshot-vintage" | "--cohort-digest" | "--closure-count"
+                | "--event-id" | "--as-of-unix" | "--coverage-system" | "--event-key" | "--right-id"
+                | "--system-key" | "--index-year-start" | "--route-kind" | "--route-ref"
+                | "--elibrary-accession" | "--source-selection-rule" | "--event-date"
+                | "--legal-fact-id" | "--legal-fact-digest" | "--legal-status"
+                | "--available-at-unix-secs" | "--search-record-digest"
+                | "--expected-projection-digest" | "--correct-disposition" | "--correction-reason"
+            ) if i + 1 < rest.len() => {
+                let key = flag.trim_start_matches("--").replace('-', "_");
+                if matches!(key.as_str(), "raw_xml" | "raw_json") && args.contains_key(&key) {
+                    return Err("duplicate or conflicting raw payload option");
+                }
+                args.insert(key, JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            tok if verb == "replay.verify" && !tok.starts_with('-') && !args.contains_key("anchor") => {
+                args.insert("anchor".into(), JsonValue::string(tok));
+                i += 1;
+            }
             tok if verb == "time.gasday.show" && !tok.starts_with('-') && !args.contains_key("date") => {
                 args.insert("date".into(), JsonValue::string(tok));
                 i += 1;
@@ -1199,11 +1274,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
 
 /// Dispatch `inv` to `fplined` over Unix socket, or enforce §39.11 F1 stopped-daemon rules.
 pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
-    if let Some(ref sock) = inv.socket_path
-        && let Ok(mut stream) = UnixStream::connect(Path::new(sock))
-    {
-        let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
-        let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
+    if let Some(ref sock) = inv.socket_path {
         let wire_req = JsonValue::Object(BTreeMap::from([
             ("credential_id".into(), JsonValue::string(&inv.credential_id)),
             ("token".into(), JsonValue::string(&inv.token)),
@@ -1218,8 +1289,19 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
                     .map_or(JsonValue::Null, JsonValue::string),
             ),
         ]));
-        if let Ok(mut bytes) = json::encode(&wire_req) {
-            bytes.push(b'\n');
+        let Ok(mut bytes) = json::encode(&wire_req) else {
+            return daemon_io_refusal(
+                inv.verb,
+                "encoded daemon request exceeds 1 MiB wire limit (nothing was sent to fplined).",
+                ExitCode::Usage,
+                201,
+                "InvalidRequestPayload",
+            );
+        };
+        bytes.push(b'\n');
+        if let Ok(mut stream) = UnixStream::connect(Path::new(sock)) {
+            let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
+            let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
             if stream.write_all(&bytes).and_then(|()| stream.flush()).is_ok() {
                 let mut line = String::new();
                 if BufReader::new(stream.take((json::MAX_BYTES as u64) + 1))
@@ -1254,14 +1336,14 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
                     }
                 }
             }
+            return daemon_io_refusal(
+                inv.verb,
+                "fplined connection timed out, closed without trailing newline, or returned an invalid FMT-ENV-1 envelope (status indeterminate; query status before retrying).",
+                ExitCode::Indeterminate,
+                505,
+                "Indeterminate",
+            );
         }
-        return daemon_io_refusal(
-            inv.verb,
-            "fplined connection timed out, closed without trailing newline, or returned an invalid FMT-ENV-1 envelope (status indeterminate; query status before retrying).",
-            ExitCode::Indeterminate,
-            505,
-            "Indeterminate",
-        );
     }
 
     // §39.11 F1: When fplined is down, ONLY a pre-exported stale Public-lane regular-file snapshot
@@ -1617,5 +1699,94 @@ mod tests {
         assert_eq!(uc.args.get("from"), Some(&JsonValue::string("Mcf")));
         assert_eq!(uc.args.get("to"), Some(&JsonValue::string("10^3m3")));
         assert_eq!(uc.args.get("same_base"), Some(&JsonValue::Bool(true)));
+
+        // Wave-13 W12-SD-2/3/16 + CLI parity tests (real error strings, conflict detection, file loading, new verbs).
+        let dir = std::env::temp_dir().join(format!("fpline_cli_w13_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pf = dir.join("pol.json");
+        let itf = dir.join("items.json");
+        std::fs::write(&pf, b"[{\"family\":\"early_q1\"}]").unwrap();
+        std::fs::write(&itf, b"[]").unwrap();
+        let ok_c12 = parse_daemon_command(&["gate", "run", "GATE-CORE-12", "--policies-file", pf.to_str().unwrap(), "--items-file", itf.to_str().unwrap(), "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(ok_c12.verb, "gate.run");
+        assert!(matches!(ok_c12.args.get("policies"), Some(JsonValue::Array(a)) if a.len() == 1));
+        assert!(matches!(ok_c12.args.get("items"), Some(JsonValue::Array(a)) if a.is_empty()));
+        assert_eq!(parse_daemon_command(&["gate", "run", "GATE-CORE-12", "--policies-json", "{}"],).unwrap_err(), "--policies-json must be a JSON array");
+        assert_eq!(parse_daemon_command(&["gate", "run", "GATE-CORE-12", "--items-json", "123"]).unwrap_err(), "--items-json must be a JSON array");
+        assert_eq!(parse_daemon_command(&["gate", "run", "GATE-CORE-12", "--policies-json", "   "]).unwrap_err(), "invalid JSON for --policies-json");
+        assert_eq!(parse_daemon_command(&["gate", "run", "GATE-CORE-12", "--policies-json", "[]", "--policies-json", "[]"]).unwrap_err(), "duplicate or conflicting --policies-json / --policies-file");
+        assert_eq!(parse_daemon_command(&["gate", "run", "GATE-CORE-12", "--policies-file", pf.to_str().unwrap(), "--policies-json", "[]"]).unwrap_err(), "duplicate or conflicting --policies-json / --policies-file");
+        assert_eq!(parse_daemon_command(&["gate", "run", "GATE-CORE-12", "--items-file", itf.to_str().unwrap(), "--items-json", "[]"]).unwrap_err(), "duplicate or conflicting --items-json / --items-file");
+        assert_eq!(parse_daemon_command(&["gate", "run", "GATE-CORE-12", "--policies-json"]).unwrap_err(), "unknown or incomplete daemon option");
+        #[cfg(unix)]
+        {
+            let sym = dir.join("sym_pol.json");
+            std::os::unix::fs::symlink(&pf, &sym).unwrap();
+            assert!(parse_daemon_command(&["gate", "run", "GATE-CORE-12", "--policies-file", sym.to_str().unwrap()]).unwrap_err().contains("regular bounded"));
+        }
+        // Combined > 1 MiB wire_req fails with ExitCode::Usage (201) BEFORE connecting (never 505 Indeterminate).
+        let big = "a".repeat(600_000);
+        let big_inv = DaemonInvocation {
+            verb: "gate.run",
+            args: BTreeMap::from([("policies".into(), JsonValue::Array(vec![JsonValue::string(&big)])), ("items".into(), JsonValue::Array(vec![JsonValue::string(&big)]))]),
+            idempotency_key: None,
+            socket_path: Some(dir.join("never_opened.sock").to_string_lossy().into_owned()),
+            credential_id: "c".into(), token: "t".into(), peer_uid: 1000, public_snapshot_path: None,
+        };
+        let big_out = execute_daemon_invocation(&big_inv);
+        assert_eq!(big_out.exit, ExitCode::Usage);
+        assert!(String::from_utf8_lossy(&big_out.envelope_line).contains("201"));
+
+        let rv = parse_daemon_command(&["replay", "verify", "anc_0000000000000001", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(rv.verb, "replay.verify");
+        assert_eq!(rv.args.get("anchor"), Some(&JsonValue::string("anc_0000000000000001")));
+        let rl = parse_daemon_command(&["forecast", "real-lane", "evaluate", "--cards-json", "[]", "--baseline-json", "{}", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(rl.verb, "forecast.real_lane.evaluate");
+        let pe = parse_daemon_command(&["position", "event", "list", "--as-of-unix", "1700000000", "--required-right", "r1", "--required-right", "r2", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(pe.verb, "position.event.list");
+        assert!(matches!(pe.args.get("required_rights"), Some(JsonValue::Array(a)) if a.len() == 2));
+        let sv = parse_daemon_command(&["stack", "verify", "--last-verified-date", "2026-01-01", "--as-of-date", "2026-01-02", "--cadence-days", "30", "--freshness-required", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(sv.args.get("freshness_required"), Some(&JsonValue::Bool(true)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn insert_json_arg(
+    args: &mut BTreeMap<String, JsonValue>,
+    key: &str,
+    raw: &str,
+    is_file: bool,
+    expect_array: bool,
+    err_dup: &'static str,
+    err_json: &'static str,
+    err_kind: &'static str,
+) -> Result<(), &'static str> {
+    if args.contains_key(key) {
+        return Err(err_dup);
+    }
+    let parsed = if is_file {
+        let bytes = read_bounded_regular_file(Path::new(raw), json::MAX_BYTES)
+            .map_err(|_| "cannot safely read regular bounded JSON input file")?;
+        json::parse(&bytes).map_err(|_| err_json)?
+    } else {
+        json::parse(raw.as_bytes()).map_err(|_| err_json)?
+    };
+    let ok_kind = if expect_array {
+        matches!(parsed, JsonValue::Array(_))
+    } else {
+        matches!(parsed, JsonValue::Object(_))
+    };
+    if !ok_kind {
+        return Err(err_kind);
+    }
+    args.insert(key.into(), parsed);
+    Ok(())
+}
+
+fn push_string_array_arg(args: &mut BTreeMap<String, JsonValue>, key: &str, val: &str) {
+    match args.get_mut(key) {
+        Some(JsonValue::Array(arr)) => arr.push(JsonValue::string(val)),
+        _ => { args.insert(key.into(), JsonValue::Array(vec![JsonValue::string(val)])); }
     }
 }

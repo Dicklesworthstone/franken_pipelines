@@ -201,8 +201,28 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
         .args(["gate", "run", "GATE-CORE-12", "--policies-json", "{}"])
         .env_remove("FPLINE_SOCKET")
         .env_remove("FPLINE_CREDENTIAL_FILE")
+        .env_remove("FPLINE_PEER_UID")
+        .env_remove("FPLINE_PUBLIC_SNAPSHOT")
         .output()
         .unwrap();
     assert_eq!(bad_pol.status.code(), Some(2), "non-array --policies-json must refuse exit 2");
     let _ = validate_ndjson(&bad_pol.stdout).unwrap();
+    // Wave-13 W12-SD-1/W12-SD-3: valid --policies-json / --items-json MUST parse and reach F1 exit 4 (not exit 2 unknown flag!),
+    // and robot-docs input_schema must type policies/items as "array".
+    let (ok_c12_f1, _) = call(&["gate", "run", "GATE-CORE-12", "--policies-json", "[]", "--items-json", "[]"], 4);
+    assert_eq!(ok_c12_f1.verb(), "gate.run");
+    let (_, gr_docs) = call(&["robot-docs", "--verb", "gate.run"], 0);
+    let gr_ds = String::from_utf8_lossy(&gr_docs.stdout);
+    assert!(gr_ds.contains("\"policies\":{\"description\":") && gr_ds.contains("\"items\":{\"description\":") || (gr_ds.contains("\"policies\"") && gr_ds.contains("\"type\":\"array\"")), "missing array input_schema for gate.run: {gr_ds}");
+    let gr_doc_val = fpline_verbs::wire::json::parse(&gr_docs.stdout).unwrap();
+    let cat_str = gr_doc_val.get("data").and_then(|d| d.get("catalog")).unwrap();
+    let verbs = cat_str.get("verbs").and_then(|v| match v { JsonValue::Array(a) => Some(a), _ => None }).unwrap();
+    let props = verbs[0].get("input_schema").and_then(|s| s.get("properties")).unwrap();
+    assert_eq!(props.get("policies").and_then(|p| p.get("type")).and_then(|t| t.as_str()), Some("array"));
+    assert_eq!(props.get("items").and_then(|p| p.get("type")).and_then(|t| t.as_str()), Some("array"));
+    // Wave-13: canonical M0 verb `replay verify` works offline for --schema / --help and exits 4 without daemon.
+    let (rv_sch, _) = call(&["replay", "verify", "--schema"], 0);
+    assert_eq!(rv_sch.verb(), "faceplate.schema");
+    let (rv_f1, _) = call(&["replay", "verify", "--anchor", "anc_0000000000000001"], 4);
+    assert_eq!(rv_f1.verb(), "replay.verify");
 }
