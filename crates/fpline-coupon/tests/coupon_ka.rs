@@ -432,6 +432,21 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
             .err()
             .expect("swapped root_dir must fail pin_oracle");
         assert!(format!("{e_sw:?}").contains("identity changed"), "got {e_sw:?}");
+        // Wave-13 W12-SD-4: verify_all_active & verify_and_read must also reject swapped root and unlinked .oracle.lock.
+        let e_va = swap_store.verify_all_active().expect_err("empty verify_all_active must reject swapped root");
+        assert!(format!("{e_va:?}").contains("identity changed"), "got {e_va:?}");
+        let e_vr = swap_store.verify_and_read("OR-SWAP", 1).expect_err("verify_and_read must reject swapped root");
+        assert!(format!("{e_vr:?}").contains("identity changed"), "got {e_vr:?}");
+        let lock_swap = std::env::temp_dir().join(format!("fpline_oracle_lockswap_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&lock_swap);
+        let mut lock_store = OracleStore::open(&lock_swap, DEFAULT_FIXTURE_BUDGET_BYTES).expect("open lockswap");
+        lock_store.pin_oracle(base_capture("OR-LS", 1, true), b"in", b"out").expect("pin");
+        std::fs::remove_file(lock_swap.join(".oracle.lock")).unwrap();
+        std::fs::write(lock_swap.join(".oracle.lock"), b"").unwrap();
+        let e_lvr = lock_store.verify_and_read("OR-LS", 1).expect_err("replaced .oracle.lock must fail verify_and_read");
+        assert!(matches!(e_lvr, OracleError::Cas(_)), "expected Cas error, got {e_lvr:?}");
+        assert!(lock_store.verify_all_active().is_err(), "replaced .oracle.lock must fail verify_all_active");
+        let _ = std::fs::remove_dir_all(&lock_swap);
         let _ = std::fs::remove_dir_all(&swap_root);
         let _ = std::fs::remove_dir_all(&swap_old);
 

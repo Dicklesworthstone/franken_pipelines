@@ -467,6 +467,24 @@ impl OracleStore {
         Ok(())
     }
 
+    fn root_dir_still_pinned(&self) -> bool {
+        let Ok(rm) = fs::symlink_metadata(&self.root_dir) else {
+            return false;
+        };
+        if rm.file_type().is_symlink() || !rm.file_type().is_dir() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            (rm.dev(), rm.ino()) == self.pinned_root_id
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    }
+
     fn index_path(&self) -> PathBuf {
         self.root_dir.join("oracles.fpln")
     }
@@ -545,16 +563,22 @@ impl OracleStore {
         })?;
         if let Err(e) = f.write_all(&framed).and_then(|()| f.sync_all()) {
             drop(f);
-            let _ = fs::remove_file(&tmp);
+            if self.root_dir_still_pinned() {
+                let _ = fs::remove_file(&tmp);
+            }
             return Err(OracleError::Cas(format!("write oracle index staging: {e}")));
         }
         drop(f);
         if let Err(e) = self.verify_pinned_root() {
-            let _ = fs::remove_file(&tmp);
+            if self.root_dir_still_pinned() {
+                let _ = fs::remove_file(&tmp);
+            }
             return Err(e);
         }
         if let Err(e) = fs::rename(&tmp, self.index_path()) {
-            let _ = fs::remove_file(&tmp);
+            if self.root_dir_still_pinned() {
+                let _ = fs::remove_file(&tmp);
+            }
             return Err(OracleError::Cas(format!("rename oracle index: {e}")));
         }
         let mut dir_opts = OpenOptions::new();
@@ -711,6 +735,7 @@ impl OracleStore {
         oracle_id: &str,
         version: u32,
     ) -> Result<VerifiedOracle, OracleError> {
+        self.verify_pinned_root()?;
         let Some(record) = self.records.get(&(oracle_id.to_owned(), version)) else {
             return Err(OracleError::OracleNotFound {
                 oracle_id: oracle_id.to_owned(),
@@ -744,6 +769,7 @@ impl OracleStore {
 
     /// Verify 100% of active pinned oracles (`GATE-COUP-01` fixture coverage check).
     pub fn verify_all_active(&self) -> Result<usize, OracleError> {
+        self.verify_pinned_root()?;
         let mut verified = 0usize;
         for (id, &ver) in &self.active_version {
             let _ = self.verify_and_read(id, ver)?;
