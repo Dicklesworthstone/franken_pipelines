@@ -263,31 +263,94 @@ pub trait DurableFs {
                     &err,
                     PersistFault::WriteError { detail } if {
                         let lc = detail.to_ascii_lowercase();
-                        lc.split([':', ';', ',', '\n']).any(|clause| {
-                            let words: Vec<&str> = clause
+                        let mut clauses: Vec<(&str, Option<char>)> = Vec::new();
+                        let mut start = 0usize;
+                        for (i, ch) in lc.char_indices() {
+                            if matches!(ch, ':' | ';' | ',' | '\n') {
+                                clauses.push((&lc[start..i], Some(ch)));
+                                start = i + ch.len_utf8();
+                            }
+                        }
+                        clauses.push((&lc[start..], None));
+                        fn clean_tok(s: &str) -> &str {
+                            s.trim_matches('\'')
+                                .trim_end_matches('.')
+                                .trim_matches('\'')
+                        }
+                        let is_neg = |w: &str| {
+                            matches!(
+                                w,
+                                "no" | "not"
+                                    | "without"
+                                    | "never"
+                                    | "doesn't"
+                                    | "don't"
+                                    | "isn't"
+                            )
+                        };
+                        let is_false_val = |w: &str| matches!(w, "no" | "false" | "0");
+                        clauses.iter().enumerate().any(|(ci, &(clause, sep))| {
+                            let raw_toks: Vec<&str> = clause
                                 .split(|c: char| {
-                                    !c.is_ascii_alphanumeric() && c != '_' && c != '\''
+                                    c.is_ascii_whitespace()
+                                        || matches!(
+                                            c,
+                                            '(' | ')' | '[' | ']' | '{' | '}' | '"' | '<' | '>' | '!' | '?'
+                                        )
                                 })
                                 .filter(|w| !w.is_empty())
                                 .collect();
-                            let negated = words.iter().any(|&w| {
-                                matches!(
-                                    w,
-                                    "no" | "not"
-                                        | "without"
-                                        | "never"
-                                        | "doesn't"
-                                        | "don't"
-                                        | "isn't"
-                                )
-                            });
-                            let has_exists = words
+                            let words: Vec<&str> = raw_toks
                                 .iter()
-                                .any(|&w| matches!(w, "eexist" | "alreadyexists"))
-                                || words.windows(2).any(|pair| {
-                                    matches!(pair, ["file", "exists"] | ["already", "exists"])
+                                .map(|&t| clean_tok(t))
+                                .filter(|w| !w.is_empty())
+                                .collect();
+                            let next_colon_false = sep == Some(':')
+                                && clauses.get(ci + 1).is_some_and(|&(nxt, _)| {
+                                    let mut it = nxt
+                                        .split_ascii_whitespace()
+                                        .map(clean_tok)
+                                        .filter(|w| !w.is_empty());
+                                    matches!((it.next(), it.next()), (Some(v), None) if is_false_val(v))
                                 });
-                            !negated && has_exists
+                            let match_range = (0..words.len()).find_map(|i| {
+                                let w = words[i];
+                                if matches!(w, "eexist" | "alreadyexists" | "already_exists")
+                                    || w.split_once('=').is_some_and(|(lhs, rhs)| {
+                                        !lhs.is_empty()
+                                            && matches!(
+                                                clean_tok(rhs),
+                                                "eexist" | "alreadyexists" | "already_exists"
+                                            )
+                                    })
+                                {
+                                    return Some((i, i + 1));
+                                }
+                                if i + 1 < words.len()
+                                    && matches!(
+                                        (words[i], words[i + 1]),
+                                        ("file", "exists") | ("already", "exists")
+                                    )
+                                {
+                                    return Some((i, i + 2));
+                                }
+                                None
+                            });
+                            let Some((m_start, m_end)) = match_range else {
+                                return false;
+                            };
+                            let prev_neg = words[m_start.saturating_sub(4)..m_start]
+                                .iter()
+                                .any(|&w| is_neg(w));
+                            let trail_eq_false = words.get(m_end).is_some_and(|&nxt| {
+                                (nxt == "="
+                                    && words.get(m_end + 1).is_some_and(|&v| is_false_val(v)))
+                                    || nxt
+                                        .strip_prefix('=')
+                                        .is_some_and(|v| is_false_val(clean_tok(v)))
+                            });
+                            let trail_colon_false = m_end == words.len() && next_colon_false;
+                            !prev_neg && !trail_eq_false && !trail_colon_false
                         })
                     }
                 );
@@ -335,70 +398,22 @@ impl OsDurableFs {
     }
 
     /// Read a regular file (never following symlinks or blocking on FIFOs via `O_NOFOLLOW | O_NONBLOCK`
-    /// plus `fstat` `(dev, ino)` verification) with an explicit maximum byte cap.
+    /// plus `fstat` `(dev, ino)` verification, and rejecting empty, trailing `/` / `/.`, or `..`
+    /// traversal paths) with an explicit maximum byte cap.
     pub fn read_bytes_bounded(&self, path: &Path, max_bytes: usize) -> Result<Vec<u8>, PersistFault> {
-        let sm = fs::symlink_metadata(path).map_err(|e| PersistFault::VerificationFailed {
-            detail: format!("failed stating file `{}`: {e}", path.display()),
-        })?;
-        if sm.file_type().is_symlink() || !sm.file_type().is_file() {
-            return Err(PersistFault::VerificationFailed {
-                detail: format!("refusing symlink or non-regular file `{}`", path.display()),
-            });
-        }
-        let mut opts = OpenOptions::new();
-        opts.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            let flags = unix_nofollow_nonblock_flags();
-            if flags != 0 {
-                opts.custom_flags(flags);
-            }
-        }
-        let file = opts.open(path).map_err(|e| PersistFault::VerificationFailed {
-            detail: format!("failed opening regular file `{}`: {e}", path.display()),
-        })?;
-        let fm = file.metadata().map_err(|e| PersistFault::VerificationFailed {
-            detail: format!("failed fstat on `{}`: {e}", path.display()),
-        })?;
-        if !fm.file_type().is_file() {
-            return Err(PersistFault::VerificationFailed {
-                detail: format!("refusing non-regular file `{}`", path.display()),
-            });
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if (sm.dev(), sm.ino()) != (fm.dev(), fm.ino()) {
-                return Err(PersistFault::VerificationFailed {
-                    detail: format!("file identity changed during open of `{}`", path.display()),
-                });
-            }
-        }
-        if fm.len() > max_bytes as u64 {
-            return Err(PersistFault::VerificationFailed {
-                detail: format!("file `{}` exceeds {max_bytes}-byte cap", path.display()),
-            });
-        }
-        let mut buf = Vec::new();
-        file.take((max_bytes as u64).saturating_add(1))
-            .read_to_end(&mut buf)
-            .map_err(|e| PersistFault::VerificationFailed {
-                detail: format!("failed reading file `{}`: {e}", path.display()),
-            })?;
-        if buf.len() > max_bytes {
-            return Err(PersistFault::VerificationFailed {
-                detail: format!("file `{}` grew past {max_bytes}-byte cap", path.display()),
-            });
-        }
-        Ok(buf)
+        self.read_bytes_inner(path, Some(max_bytes), false)
+            .and_then(|opt| {
+                opt.ok_or_else(|| PersistFault::VerificationFailed {
+                    detail: format!("failed stating file `{}`: not found", path.display()),
+                })
+            })
     }
 
     /// Read a regular file (rejecting symlinks/FIFOs via `O_NOFOLLOW | O_NONBLOCK` + `(dev, ino)`
     /// and rejecting trailing `/`, `/.`, empty paths, or `..` traversal so dangling symlinks cannot
     /// resolve to `NotFound`), returning `Ok(None)` solely on `symlink_metadata`/`open` `NotFound`.
     pub fn read_bytes_opt(&self, path: &Path) -> Result<Option<Vec<u8>>, PersistFault> {
-        self.read_bytes_opt_inner(path, None)
+        self.read_bytes_inner(path, None, true)
     }
 
     /// Bounded variant of [`Self::read_bytes_opt`] refusing files larger than `max_bytes`.
@@ -407,19 +422,25 @@ impl OsDurableFs {
         path: &Path,
         max_bytes: usize,
     ) -> Result<Option<Vec<u8>>, PersistFault> {
-        self.read_bytes_opt_inner(path, Some(max_bytes))
+        self.read_bytes_inner(path, Some(max_bytes), true)
     }
 
-    fn read_bytes_opt_inner(
+    fn read_bytes_inner(
         &self,
         path: &Path,
         max_bytes: Option<usize>,
+        allow_missing: bool,
     ) -> Result<Option<Vec<u8>>, PersistFault> {
         let raw = path.as_os_str().as_encoded_bytes();
+        #[cfg(windows)]
+        let bad_win_suffix = raw.ends_with(b"\\") || raw.ends_with(b"\\.");
+        #[cfg(not(windows))]
+        let bad_win_suffix = false;
         let bad_syntax = raw.is_empty()
             || raw == b"."
             || raw.ends_with(b"/")
             || raw.ends_with(b"/.")
+            || bad_win_suffix
             || path.file_name().is_none()
             || path
                 .components()
@@ -430,7 +451,7 @@ impl OsDurableFs {
             });
         }
         let sm = match fs::symlink_metadata(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => {
                 return Err(PersistFault::VerificationFailed {
                     detail: format!("failed stating file `{}`: {e}", path.display()),
@@ -454,7 +475,20 @@ impl OsDurableFs {
             }
         }
         let mut file = match opts.open(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => {
+                #[cfg(not(unix))]
+                if let Ok(after) = fs::symlink_metadata(path) {
+                    if after.file_type().is_symlink() || !after.file_type().is_file() {
+                        return Err(PersistFault::VerificationFailed {
+                            detail: format!("refusing symlink or non-regular file `{}`", path.display()),
+                        });
+                    }
+                    return Err(PersistFault::VerificationFailed {
+                        detail: format!("file identity changed during open of `{}`", path.display()),
+                    });
+                }
+                return Ok(None);
+            }
             Err(e) => {
                 return Err(PersistFault::VerificationFailed {
                     detail: format!("failed opening regular file `{}`: {e}", path.display()),
@@ -537,49 +571,11 @@ impl DurableFs for OsDurableFs {
     }
 
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PersistFault> {
-        let sm = fs::symlink_metadata(path).map_err(|e| PersistFault::VerificationFailed {
-            detail: format!("failed stating file `{}`: {e}", path.display()),
-        })?;
-        if sm.file_type().is_symlink() || !sm.file_type().is_file() {
-            return Err(PersistFault::VerificationFailed {
-                detail: format!("refusing symlink or non-regular file `{}`", path.display()),
-            });
-        }
-        let mut opts = OpenOptions::new();
-        opts.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            let flags = unix_nofollow_nonblock_flags();
-            if flags != 0 {
-                opts.custom_flags(flags);
-            }
-        }
-        let mut file = opts.open(path).map_err(|e| PersistFault::VerificationFailed {
-            detail: format!("failed opening regular file `{}`: {e}", path.display()),
-        })?;
-        let fm = file.metadata().map_err(|e| PersistFault::VerificationFailed {
-            detail: format!("failed fstat on `{}`: {e}", path.display()),
-        })?;
-        if !fm.file_type().is_file() {
-            return Err(PersistFault::VerificationFailed {
-                detail: format!("refusing non-regular file `{}`", path.display()),
-            });
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if (sm.dev(), sm.ino()) != (fm.dev(), fm.ino()) {
-                return Err(PersistFault::VerificationFailed {
-                    detail: format!("file identity changed during open of `{}`", path.display()),
-                });
-            }
-        }
-        let mut buf = Vec::new();
-        file.read_to_end(&mut buf).map_err(|e| PersistFault::VerificationFailed {
-            detail: format!("failed reading file `{}`: {e}", path.display()),
-        })?;
-        Ok(buf)
+        self.read_bytes_inner(path, None, false).and_then(|opt| {
+            opt.ok_or_else(|| PersistFault::VerificationFailed {
+                detail: format!("failed stating file `{}`: not found", path.display()),
+            })
+        })
     }
 
     fn write_temp(&mut self, temp_path: &Path, bytes: &[u8]) -> Result<usize, PersistFault> {
@@ -665,9 +661,54 @@ impl DurableFs for OsDurableFs {
     }
 
     fn flush_dir(&mut self, dir: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
-        let handle = File::open(dir).map_err(|e| PersistFault::DirFlushFailed {
+        if dir.as_os_str().is_empty()
+            || dir
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(PersistFault::DirFlushFailed {
+                detail: format!("refusing empty or parent-traversal directory `{}`", dir.display()),
+            });
+        }
+        let norm: PathBuf = dir.components().collect();
+        let sm = fs::symlink_metadata(&norm).map_err(|e| PersistFault::DirFlushFailed {
             detail: e.to_string(),
         })?;
+        if sm.file_type().is_symlink() || !sm.file_type().is_dir() {
+            return Err(PersistFault::DirFlushFailed {
+                detail: format!("refusing symlink or non-directory `{}`", norm.display()),
+            });
+        }
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let flags = unix_nofollow_nonblock_flags();
+            if flags != 0 {
+                opts.custom_flags(flags);
+            }
+        }
+        let handle = opts.open(&norm).map_err(|e| PersistFault::DirFlushFailed {
+            detail: e.to_string(),
+        })?;
+        let fm = handle.metadata().map_err(|e| PersistFault::DirFlushFailed {
+            detail: e.to_string(),
+        })?;
+        if !fm.file_type().is_dir() {
+            return Err(PersistFault::DirFlushFailed {
+                detail: format!("refusing non-directory `{}`", norm.display()),
+            });
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (sm.dev(), sm.ino()) != (fm.dev(), fm.ino()) {
+                return Err(PersistFault::DirFlushFailed {
+                    detail: format!("directory identity changed during open of `{}`", norm.display()),
+                });
+            }
+        }
         handle.sync_all().map_err(|e| PersistFault::DirFlushFailed {
             detail: e.to_string(),
         })
