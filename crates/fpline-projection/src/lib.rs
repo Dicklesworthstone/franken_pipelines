@@ -25,5 +25,5 @@ pub use model::{
     ProjectionCut, ProjectionError, ProjectionEvent, TariffTextRow,
 };
 pub use segments::SegmentsEngine;
-pub use snapshot::{DecodedSnapshot, SnapshotRejectReason};
+pub use snapshot::{DecodedSnapshot, MAX_CHECKPOINT_BYTES, SnapshotRejectReason};
 pub use store::{ProjectionStore, RebuildReceipt, WarmStartDisposition, WarmStartReceipt};

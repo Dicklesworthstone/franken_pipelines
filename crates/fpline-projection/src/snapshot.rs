@@ -158,12 +158,23 @@ pub fn encode_verified_snapshot(
     (frame, digest)
 }
 
+/// Maximum permitted serialized `FMT-PROJ-1` disposable checkpoint frame size (256 MiB).
+pub const MAX_CHECKPOINT_BYTES: usize = 256 * 1024 * 1024;
+
 /// Atomically publish `FMT-PROJ-1` bytes to `dir/filename` via `fpline-runtime` (zero `rm` syscalls).
 pub fn persist_snapshot_bytes(
     dir: &Path,
     filename: &str,
     frame: &[u8],
 ) -> Result<(), ProjectionError> {
+    if frame.len() > MAX_CHECKPOINT_BYTES {
+        return Err(ProjectionError::Backend {
+            detail: format!(
+                "checkpoint frame ({} bytes) exceeds {MAX_CHECKPOINT_BYTES}-byte cap",
+                frame.len()
+            ),
+        });
+    }
     let full_hash = hash(frame);
     let mut fs = OsDurableFs::default();
     publish_durable_with_fs(

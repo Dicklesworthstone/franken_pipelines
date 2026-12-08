@@ -411,3 +411,33 @@ fn wave8_warm_checkpoint_rejects_symlink_even_to_valid_snapshot_and_rebuilds() {
     assert_eq!(receipt.projection_digest, expected.projection_digest);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wave12_oversized_checkpoint_rebuilds_via_shared_cap() {
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).expect("scale");
+    let (batches, cut, hwms) = fixture_batches();
+    let dir = scratch_dir("w12_cap_sparse");
+    let mut producer = ProjectionStore::open_segments(scale.clone());
+    let expected = producer.rebuild_from_log(&batches, cut.clone()).expect("rebuild");
+    let big_path = dir.join("oversized.fproj");
+    let f = std::fs::File::create(&big_path).expect("create sparse");
+    f.set_len((fpline_projection::MAX_CHECKPOINT_BYTES as u64) + 1)
+        .expect("set_len");
+    drop(f);
+
+    let mut consumer = ProjectionStore::open_segments(scale);
+    let receipt = consumer
+        .restore_or_rebuild_from_log(&big_path, &hwms, &batches, cut)
+        .expect("fallback rebuild");
+    assert!(
+        matches!(
+            receipt.disposition,
+            WarmStartDisposition::RebuiltFromLog { reason: SnapshotRejectReason::IoError(ref msg) }
+                if msg.contains("cap")
+        ),
+        "expected IoError mentioning cap, got {:?}",
+        receipt.disposition
+    );
+    assert_eq!(receipt.projection_digest, expected.projection_digest);
+    let _ = std::fs::remove_dir_all(&dir);
+}
