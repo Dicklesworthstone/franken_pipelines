@@ -1103,15 +1103,15 @@ impl ServiceNode {
                 let Ok(hb) = json::encode(hv) else { return self.reply_refusal(verb, 201, "InvalidDecisionHeader", "cannot encode decision_header JSON.", ExitCode::Usage, vec![]); };
                 let hdr = match fpline_formats::decision_header::ManifoldDecisionHeader::from_json_bytes(&hb) {
                     Ok(h) => h,
-                    Err(e) => return self.reply_refusal(verb, 201, "InvalidDecisionHeader", &format!("BD-396 decision_header parse failed: {e}"), ExitCode::DomainLaw, vec![]),
+                    Err(e) => return self.reply_refusal(verb, 201, "InvalidDecisionHeader", &format!("BD-396 decision_header validation failed: {e}"), ExitCode::DomainLaw, vec![]),
                 };
-                if let Err(e) = hdr.validate() {
-                    return self.reply_refusal(verb, 201, "InvalidDecisionHeader", &format!("BD-396 decision_header validation failed: {e}"), ExitCode::DomainLaw, vec![]);
-                }
-                let (Ok(cid_h), Ok(cdig_h)) = (hdr.content_id(), hdr.content_digest()) else {
-                    return self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed computing validated decision_header digest.", ExitCode::Degraded, vec![]);
+                let (Ok(cid_h), Ok(cdig_h), Ok(canon_b)) = (hdr.content_id(), hdr.content_digest(), hdr.to_canonical_json_bytes()) else {
+                    return self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed computing canonical validated decision_header.", ExitCode::Degraded, vec![]);
                 };
-                Some((cid_h, hex_bytes(&cdig_h), hv.clone()))
+                let Ok(canon_v) = json::parse(&canon_b) else {
+                    return self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed parsing canonical decision_header.", ExitCode::Degraded, vec![]);
+                };
+                Some((cid_h, hex_bytes(&cdig_h), canon_v))
             }
             Some(_) => return self.reply_refusal(verb, 201, "InvalidDecisionHeader", "decision_header must be a JSON object.", ExitCode::Usage, vec![]),
         };
@@ -1775,9 +1775,7 @@ impl ServiceNode {
                 let mut bh = fpline_core::hash::Hasher::new();
                 bh.update(b"fpline.real_lane.blinded_bundle.v1\0");
                 bh.update(&self.lane_secret);
-                bh.update(blinded.as_bytes());
-                bh.update(bundle.recipe_digest.as_bytes());
-                if let Ok(aj) = json::encode(&JsonValue::Object(arms_obj.clone())) { bh.update(&aj); }
+                bh.update(bundle.bundle_digest.as_bytes());
                 let blinded_bundle_digest = bh.finalize().to_hex();
                 data.insert("baseline_bundle".into(), JsonValue::Object(BTreeMap::from([("card_id".into(), JsonValue::string(blinded)), ("recipe_digest".into(), JsonValue::string(bundle.recipe_digest.to_hex())), ("bundle_digest".into(), JsonValue::string(blinded_bundle_digest)), ("arms".into(), JsonValue::Object(arms_obj))])));
             }
@@ -2722,21 +2720,27 @@ impl ServiceNode {
                 return self.reply_refusal("forecast.resolve", 201, "InvalidEvidenceDigest", "evidence_digest must be 64 lowercase hex chars.", ExitCode::Usage, vec![]);
             };
             let mut prior_disp = None;
-            let mut prior_dig = stored.resolution_digest;
+            let mut prior_dig = None;
             for b in self.ledger.batches_for(ContextId::CellFcst) {
                 for d in &b.deltas {
-                    if d.subject != reg_id { continue; }
-                    if let Ok(JsonValue::Object(m)) = json::parse(&d.payload) {
-                        if d.kind == "forecast.resolve" && let Some(ds) = m.get("disposition").and_then(JsonValue::as_str) {
-                            let rs = m.get("disposition_reason").and_then(JsonValue::as_str).unwrap_or("").to_owned();
-                            prior_disp = parse_disp(ds, rs);
-                            if let Some(rd) = m.get("resolution_digest").and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s).ok()) { prior_dig = Some(rd); }
-                        } else if d.kind == "forecast.correction" && let Some(ds) = m.get("new_disposition").and_then(JsonValue::as_str) {
-                            let rs = m.get("new_disposition_reason").and_then(JsonValue::as_str).unwrap_or("").to_owned();
-                            prior_disp = parse_disp(ds, rs);
-                            if let Some(cd) = m.get("correction_digest").and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s).ok()) { prior_dig = Some(cd); }
-                        }
-                    }
+                    if d.subject != reg_id || !matches!(d.kind.as_str(), "forecast.resolve" | "forecast.correction") { continue; }
+                    let Ok(JsonValue::Object(m)) = json::parse(&d.payload) else {
+                        return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "LedgerCorrupt", "corrupt forecast resolution/correction delta JSON in CELL-FCST.", ExitCode::Degraded, vec![]);
+                    };
+                    let (dk, rk, gk) = if d.kind == "forecast.resolve" {
+                        ("disposition", "disposition_reason", "resolution_digest")
+                    } else {
+                        ("new_disposition", "new_disposition_reason", "correction_digest")
+                    };
+                    let rs = m.get(rk).and_then(JsonValue::as_str).unwrap_or("").to_owned();
+                    let (Some(disp), Some(dig)) = (
+                        m.get(dk).and_then(JsonValue::as_str).and_then(|s| parse_disp(s, rs)),
+                        m.get(gk).and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s).ok()),
+                    ) else {
+                        return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "LedgerCorrupt", "corrupt forecast resolution/correction disposition or digest in CELL-FCST.", ExitCode::Degraded, vec![]);
+                    };
+                    prior_disp = Some(disp);
+                    prior_dig = Some(dig);
                 }
             }
             let (Some(pdisp), Some(pdig)) = (prior_disp, prior_dig) else {
@@ -3285,15 +3289,13 @@ impl ServiceNode {
             for d in &b.deltas {
                 if d.kind == "forecast.commit" {
                     committed_in_ledger.insert(d.subject.clone());
-                } else if d.kind == "forecast.resolve" {
+                } else if matches!(d.kind.as_str(), "forecast.resolve" | "forecast.correction") {
+                    let key = if d.kind == "forecast.resolve" { "resolution_digest" } else { "correction_digest" };
                     let rd = json::parse(&d.payload)
                         .ok()
-                        .and_then(|v| {
-                            v.get("resolution_digest")
-                                .and_then(JsonValue::as_str)
-                                .and_then(|s| fpline_core::Digest::parse_hex(s).ok())
-                        });
-                    resolved_in_ledger.insert(d.subject.clone(), rd);
+                        .and_then(|v| v.get(key).and_then(JsonValue::as_str).and_then(|s| fpline_core::Digest::parse_hex(s).ok()))
+                        .ok_or_else(|| format!("corrupt {} delta for '{}' at CELL-FCST seq {}: missing valid {key}", d.kind, d.subject, b.seq))?;
+                    resolved_in_ledger.insert(d.subject.clone(), Some(rd));
                 }
             }
         }
@@ -3454,8 +3456,8 @@ impl ServiceNode {
                 .and_then(|s| fpline_core::Digest::parse_hex(s).ok());
             if let Some(ledger_rd) = resolved_in_ledger.get(&reg_id) {
                 resolved = true;
-                if resolution_digest.is_none() {
-                    resolution_digest = *ledger_rd;
+                if let Some(rd) = *ledger_rd {
+                    resolution_digest = Some(rd);
                 }
             }
             let registrar_principal = match item.get("registrar_principal") {

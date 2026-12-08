@@ -319,12 +319,13 @@ pub struct PinnedCurlTransport {
 impl HarvestTransport for PinnedCurlTransport {
     fn get(&self, endpoint: &str, user_agent: &str, max_bytes: usize) -> Result<TransportResponse, String> {
         if user_agent.bytes().any(|b| b == b'\r' || b == b'\n' || b < 0x20 || b == 0x7f) { return Err("invalid control character in user_agent".into()); }
-        let (scheme, _, _, _) = parse_endpoint_parts(endpoint)?;
+        let (scheme, host, port, path_query) = parse_endpoint_parts(endpoint)?;
         if scheme != "https" {
             return Err(format!(
                 "pinned curl transport requires https:// endpoint, got {endpoint}"
             ));
         }
+        let canon_url = crate::daemon::format_http_endpoint(&scheme, &host, port, &path_query);
         if !fs::metadata(&self.curl_bin).is_ok_and(|m| m.file_type().is_file()) {
             return Err(format!("pinned curl binary not found at {}", self.curl_bin.display()));
         }
@@ -336,7 +337,7 @@ impl HarvestTransport for PinnedCurlTransport {
                 "--max-filesize", &max_bytes.to_string(),
                 "-H", "Accept-Encoding: identity",
                 "-H", &format!("User-Agent: {user_agent}"),
-                "--", endpoint,
+                "--", &canon_url,
             ])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1103,11 +1104,34 @@ fn decode_chunked_body(raw: &[u8], max_bytes: usize) -> Result<(Vec<u8>, bool), 
         };
         let size_line = std::str::from_utf8(&raw[pos..pos + rel])
             .map_err(|_| "non-UTF-8 chunk size".to_owned())?;
-        let has_ext = size_line.contains(';');
-        let mut parts = size_line.split(';');
-        let raw_hex = parts.next().unwrap_or("");
-        let hex_part = if has_ext { raw_hex.trim_end_matches(|c| c == ' ' || c == '\t') } else { raw_hex };
-        if parts.any(|ext| ext.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)) { return Ok((out, false)); }
+        let (raw_hex, ext_tail) = match size_line.split_once(';') { Some((h, t)) => (h.trim_end_matches([' ', '\t']), Some(t)), None => (size_line, None) };
+        let hex_part = raw_hex;
+        let is_tchar = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~');
+        if let Some(tail) = ext_tail {
+            let (mut exts, mut start, mut in_q, mut esc) = (Vec::new(), 0usize, false, false);
+            for (idx, b) in tail.bytes().enumerate() {
+                if esc { esc = false; } else if in_q && b == b'\\' { esc = true; } else if b == b'"' { in_q = !in_q; } else if !in_q && b == b';' { exts.push(&tail[start..idx]); start = idx + 1; }
+            }
+            if in_q || esc { return Ok((out, false)); }
+            exts.push(&tail[start..]);
+            if exts.into_iter().any(|ext| {
+                let ext = ext.trim_matches([' ', '\t']);
+                let (name, val) = match ext.split_once('=') { Some((n, v)) => (n.trim_end_matches([' ', '\t']), Some(v.trim_start_matches([' ', '\t']))), None => (ext, None) };
+                if name.is_empty() || !name.bytes().all(is_tchar) { return true; }
+                match val {
+                    None => false,
+                    Some(v) if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') => {
+                        let mut it = v.as_bytes()[1..v.len() - 1].iter().copied();
+                        while let Some(b) = it.next() {
+                            let c = if b == b'\\' { match it.next() { Some(e) => e, None => return true } } else if b == b'"' { return true; } else { b };
+                            if c != b'\t' && !(0x20..=0x7e).contains(&c) { return true; }
+                        }
+                        false
+                    }
+                    Some(v) => v.is_empty() || !v.bytes().all(is_tchar),
+                }
+            }) { return Ok((out, false)); }
+        }
         if hex_part.is_empty() || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) { return Ok((out, false)); }
         let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
             return Ok((out, false));
@@ -1148,4 +1172,21 @@ fn hex_bytes(bytes: &[u8]) -> String {
         let _ = write!(&mut out, "{b:02x}");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_chunked_body;
+
+    #[test]
+    fn chunked_extensions_enforce_rfc9112_tchar_and_quoted_string() {
+        assert!(!decode_chunked_body(b"5   ;\r\nhello\r\n0\r\n\r\n", 64).unwrap().1);
+        assert!(!decode_chunked_body(b"5;;\r\nhello\r\n0\r\n\r\n", 64).unwrap().1);
+        assert!(!decode_chunked_body(b"5;=v\r\nhello\r\n0\r\n\r\n", 64).unwrap().1);
+        assert!(!decode_chunked_body(b"5;a b=1\r\nhello\r\n0\r\n\r\n", 64).unwrap().1);
+        assert!(!decode_chunked_body(b"5;k=\"unterminated\\\r\nhello\r\n0\r\n\r\n", 64).unwrap().1);
+        assert_eq!(decode_chunked_body(b"5;ext=1\r\nhello\r\n0\r\n\r\n", 64).unwrap(), (b"hello".to_vec(), true));
+        assert_eq!(decode_chunked_body(b"5;k=\"a \\\"b\"\r\nhello\r\n0\r\n\r\n", 64).unwrap(), (b"hello".to_vec(), true));
+        assert_eq!(decode_chunked_body(b"5;k=\"a;b\"\r\nhello\r\n0\r\n\r\n", 64).unwrap(), (b"hello".to_vec(), true));
+    }
 }

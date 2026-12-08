@@ -306,12 +306,12 @@ impl ServiceNode {
             let sched = fpline_automata::clocks::schedule_oac_obligation(&day, cyc);
             oac_vintage_key = Some(sched.vintage_key);
         }
-        let bcal = match crate::daemon::parse_business_calendar_arg(args) {
+        let bcal = match crate::daemon::parse_business_calendar_arg(args, "America/Chicago") {
             Ok(v) => v,
             Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidBusinessCalendar", &m, ExitCode::Usage, vec![]),
         };
         let has_pub_u = args.get("published_at_unix").is_some_and(|v| !matches!(v, JsonValue::Null));
-        let mut nonotice_rev_date: Option<String> = None;
+        let mut nonotice_rev: Option<(&'static str, Option<(String, String, Vec<String>)>)> = None;
         if kind == ObligationKind::ObNoNotice && (has_pub_u || bcal.is_some()) {
             let Some(gd) = gas_day_opt else { return self.reply_refusal("obligation.register", 201, "InvalidDate", "OB-NONOTICE deadline evaluation requires gas_day (YYYY-MM-DD).", ExitCode::Usage, vec![]); };
             let (zones, day) = match crate::daemon::resolve_chicago_gas_day(gd) {
@@ -321,8 +321,14 @@ impl ServiceNode {
             };
             let (reg_ref, req_ref) = match &bcal { Some((r, q)) => (Some(r), Some(q)), None => (None, None) };
             let Ok(dl) = fpline_automata::clocks::compute_nonotice_deadlines(&day, &zones, reg_ref, req_ref) else { return self.reply_refusal("obligation.register", 201, "InvalidDate", "unable to compute OB-NONOTICE deadline.", ExitCode::Usage, vec![]); };
-            if let fpline_automata::clocks::MonthlyRevisionDeadline::Resolved(bd) = &dl.monthly_revision {
-                nonotice_rev_date = Some(bd.date().to_string());
+            if bcal.is_some() {
+                nonotice_rev = Some(match &dl.monthly_revision {
+                    fpline_automata::clocks::MonthlyRevisionDeadline::Resolved(bd) => (
+                        "resolved",
+                        Some((bd.date().to_string(), bd.nominal().to_string(), bd.calendars().iter().map(|c| c.digest().to_hex()).collect())),
+                    ),
+                    fpline_automata::clocks::MonthlyRevisionDeadline::Unavailable { reason, .. } => (*reason, None),
+                });
             }
             if has_pub_u {
                 let Some(pub_u) = crate::daemon::parse_strict_i64_field(args, "published_at_unix") else { return self.reply_refusal("obligation.register", 201, "InvalidTimestamp", "published_at_unix must be a canonical integer.", ExitCode::Usage, vec![]); };
@@ -398,7 +404,17 @@ impl ServiceNode {
             pure_ob.insert("nonotice_cutoff_unix".into(), JsonValue::Number(cut_u.to_string()));
             pure_ob.insert("nonotice_timely".into(), JsonValue::Bool(timely));
         }
-        if let Some(ref rd) = nonotice_rev_date { pure_ob.insert("monthly_revision_date".into(), JsonValue::string(rd)); }
+        let insert_rev = |m: &mut BTreeMap<String, JsonValue>| {
+            if let Some((reason, ref det)) = nonotice_rev {
+                m.insert("monthly_revision_reason".into(), JsonValue::string(reason));
+                if let Some((rd, nom, digs)) = det {
+                    m.insert("monthly_revision_date".into(), JsonValue::string(rd));
+                    m.insert("monthly_revision_nominal_date".into(), JsonValue::string(nom));
+                    m.insert("monthly_revision_calendar_digests".into(), JsonValue::Array(digs.iter().map(JsonValue::string).collect()));
+                }
+            }
+        };
+        insert_rev(&mut pure_ob);
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
         let (_, cell_seq, anc) = match self.commit_keyed_cell_batch(session, "obligation.register", ContextId::CellPost, "batch-post", "obligation.transition", "operator", ob_id.to_owned(), pure_ob, scoped_key, req_digest, rec.obligation_id.clone(), |_, _| outcome_summary, fpline_time::TimeSource::DeviceRtc, now_unix) { Ok(v) => v, Err(r) => return r };
         let new_anchor = Some(anc);
@@ -413,7 +429,7 @@ impl ServiceNode {
             data.insert("nonotice_cutoff_unix".into(), JsonValue::Number(cut_u.to_string()));
             data.insert("nonotice_timely".into(), JsonValue::Bool(timely));
         }
-        if let Some(rd) = nonotice_rev_date { data.insert("monthly_revision_date".into(), JsonValue::string(rd)); }
+        insert_rev(&mut data);
         data.insert("cell_post_seq".into(), JsonValue::unsigned(cell_seq));
         data.insert("conservation_verified".into(), JsonValue::Bool(true));
         self.reply_ok("obligation.register", new_anchor, data, format!("obligation {} ({}) -> {} (seq={})", rec.obligation_id, rec.kind.as_str(), rec.state, cell_seq),)
@@ -704,8 +720,9 @@ impl ServiceNode {
             let valid_tok = |s: &str| !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f);
             let Some(source_key) = args.get("source_key").and_then(JsonValue::as_str).filter(|s| valid_tok(s)) else { return self.reply_refusal("survey.source.harvest", 201, "MissingSourceKey", "staging requires trimmed, control-free --source-key.", ExitCode::Usage, vec![]); };
             if source_key.eq_ignore_ascii_case("ebb") || source_key.to_ascii_lowercase().starts_with("ebb.") { return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-EBB-HARVEST default forbids staging EBB harvest plans.", ExitCode::Authorization, vec![]); }
-            let Some(endpoint) = args.get("endpoint").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal("survey.source.harvest", 201, "MissingEndpoint", "staging requires --endpoint.", ExitCode::Usage, vec![]); };
-            if let Err(msg) = crate::daemon::parse_http_endpoint_parts(endpoint) { return self.reply_refusal("survey.source.harvest", 201, "InvalidEndpoint", &msg, ExitCode::Usage, vec![]); }
+            let Some(endpoint_raw) = args.get("endpoint").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal("survey.source.harvest", 201, "MissingEndpoint", "staging requires --endpoint.", ExitCode::Usage, vec![]); };
+            let (ep_scheme, ep_host, ep_port, ep_pq) = match crate::daemon::parse_http_endpoint_parts(endpoint_raw) { Ok(p) => p, Err(msg) => return self.reply_refusal("survey.source.harvest", 201, "InvalidEndpoint", &msg, ExitCode::Usage, vec![]) };
+            let endpoint = crate::daemon::format_http_endpoint(&ep_scheme, &ep_host, ep_port, &ep_pq);
             let host_class = match crate::daemon::optional_str_arg(args, "host_class", "federal_bulk") { Ok(s) => s, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidHostClass", m, ExitCode::Usage, vec![]) };
             if host_class.trim().eq_ignore_ascii_case("ebb") { return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-EBB-HARVEST default forbids staging EBB harvest plans.", ExitCode::Authorization, vec![]); }
             if !matches!(host_class, "sec_edgar" | "eia_api" | "federal_bulk" | "elibrary") { return self.reply_refusal("survey.source.harvest", 201, "InvalidHostClass", "host_class must be sec_edgar|eia_api|federal_bulk|elibrary (ebb refused 340).", ExitCode::Usage, vec![]); }
@@ -734,7 +751,7 @@ impl ServiceNode {
                         ("request_id".into(), JsonValue::string(&req_id)),
                         ("source_key".into(), JsonValue::string(source_key)),
                         ("feed".into(), JsonValue::string(feed)),
-                        ("endpoint".into(), JsonValue::string(endpoint)),
+                        ("endpoint".into(), JsonValue::string(&endpoint)),
                         ("host_class".into(), JsonValue::string(host_class)),
                         ("requires_api_key".into(), JsonValue::Bool(false)),
                         ("terms_resolved".into(), JsonValue::Bool(terms_resolved)),
