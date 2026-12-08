@@ -460,6 +460,19 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
     for tok in [&numstr_c, &trunc_enum, &bad_sib, &hi_app] {
         assert!(fpline_forecast::looks_like_der_rfc3161_token(tok), "missed Wave-9 DER edge {:02x?}", &tok[..5]);
     }
+    // Wave-10 SD-MED #3: high-tag universal 0x3f, BER constructed ObjectDescriptor 0x27,
+    // malformed constructed INTEGER 0x22, and nested printable-first inner binary payload.
+    let mut hi_univ = vec![0x30u8, 0x27, 0x3f, 0x21, 0x22, 0x04, 0x20];
+    hi_univ.extend_from_slice(&[0xaa; 32]);
+    let mut obj_desc = vec![0x30u8, 0x24, 0x27, 0x22, 0x04, 0x20];
+    obj_desc.extend_from_slice(&[0xaa; 32]);
+    let mut cons_int = vec![0x30u8, 0x24, 0x22, 0x22, 0x02, 0x20];
+    cons_int.extend_from_slice(&[0xaa; 32]);
+    let mut inner_bin = vec![0x30u8, 0x22, 0x30, 0x20, 0x20];
+    inner_bin.extend_from_slice(&[0xaa; 31]);
+    for tok in [&hi_univ, &obj_desc, &cons_int, &inner_bin] {
+        assert!(fpline_forecast::looks_like_der_rfc3161_token(tok), "missed Wave-10 DER edge {:02x?}", &tok[..5]);
+    }
     // Wave-8 D-LOW #7: >64-deep nested SEQUENCE headers must still sniff as DER.
     let mut deep65 = Vec::with_capacity(65 * 2 + 4);
     for _ in 0..65 {

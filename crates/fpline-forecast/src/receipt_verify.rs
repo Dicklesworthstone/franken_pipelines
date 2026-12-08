@@ -521,22 +521,19 @@ pub fn looks_like_der_rfc3161_token(proof_bytes: &[u8]) -> bool {
         if is_non_printable_ctrl(tag) || tag >= 0x80 {
             return true;
         }
-        // Tags overlapping ASCII whitespace (0x09 REAL, 0x0a ENUMERATED, 0x0d RELATIVE-OID) or
-        // APPLICATION-class tags (0x40..=0x7e): classify as DER on non-printable length octet
-        // or when any byte from `pos` onward is non-printable/binary (covers clean TLVs, high-tag
-        // 0x5f, truncated sequences, and malformed siblings). Pure printable ASCII/hex proofs
-        // (all bytes satisfy `is_ascii_text`) still return `false`.
-        if matches!(tag, 0x09 | 0x0a | 0x0d | 0x40..=0x7e) {
+        // Tags overlapping ASCII whitespace (0x09 REAL, 0x0a ENUMERATED, 0x0d RELATIVE-OID),
+        // high-tag-number constructed universal (0x3f, where byte `pos + 1` is a tag octet, not
+        // length), or APPLICATION-class tags (0x40..=0x7e): classify as DER on non-printable
+        // length octet or when any byte from `pos` onward is non-printable/binary. Pure printable
+        // ASCII/hex proofs (all bytes satisfy `is_ascii_text`) still return `false`.
+        if matches!(tag, 0x09 | 0x0a | 0x0d | 0x3f | 0x40..=0x7e) {
             return proof_bytes.get(pos + 1).is_some_and(|&l| is_der_len_octet(l))
                 || proof_bytes[pos..].iter().any(|&b| !is_ascii_text(b));
         }
-        // Nested constructed universal tags: BIT/OCTET STRING, EXTERNAL, EMBEDDED PDV, UTF8,
-        // SEQUENCE (0x30), SET (0x31), Numeric/Printable/Teletex/Videotex/IA5/Graphic/Visible/
-        // General/Universal/CHARACTER/BMPString, and high-tag-number constructed (0x3f).
-        if matches!(
-            tag,
-            0x23 | 0x24 | 0x28 | 0x2b | 0x2c | TAG_SEQUENCE | 0x31..=0x3f
-        ) {
+        // Nested constructed universal tags (0x20..=0x3e, incl. BIT/OCTET STRING, ObjectDescriptor
+        // 0x27, EXTERNAL, EMBEDDED PDV, UTF8, SEQUENCE 0x30, SET 0x31, character string types, and
+        // malformed BER constructed primitives).
+        if matches!(tag, 0x20..=0x3e) {
             let Some(&len) = proof_bytes.get(pos + 1) else {
                 return false;
             };
