@@ -718,7 +718,7 @@ impl LedgerStore {
         has_staged_cross_context: bool,
     ) -> Result<F2Disposition, LedgerError> {
         let seg_path = self.active_segment_path(context);
-        let bytes = fs::read(&seg_path).map_err(|e| LedgerError::Io {
+        let bytes = OsDurableFs::new().read_bytes(&seg_path).map_err(|e| LedgerError::Io {
             detail: format!("failed reading segment `{}`: {e}", seg_path.display()),
         })?;
         Ok(verify_segment_bytes(
@@ -818,16 +818,24 @@ impl LedgerStore {
 
         let ctx = plan.context;
         let old_path = self.active_segment_path(ctx);
-        let old_bytes = if old_path.is_file() {
-            fs::read(&old_path).map_err(|e| LedgerError::Io {
+        let old_bytes = match fs::symlink_metadata(&old_path) {
+            Ok(_) => OsDurableFs::new().read_bytes(&old_path).map_err(|e| LedgerError::Io {
                 detail: format!("failed reading old segment `{}`: {e}", old_path.display()),
-            })?
-        } else if plan.verified_prefix_seq == 0 && plan.source_segment_digest == hash::hash(b"") {
-            Vec::new()
-        } else {
-            return Err(LedgerError::Io {
-                detail: format!("missing old segment `{}` for non-empty repair", old_path.display()),
-            });
+            })?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if plan.verified_prefix_seq == 0 && plan.source_segment_digest == hash::hash(b"") {
+                    Vec::new()
+                } else {
+                    return Err(LedgerError::Io {
+                        detail: format!("missing old segment `{}` for non-empty repair", old_path.display()),
+                    });
+                }
+            }
+            Err(e) => {
+                return Err(LedgerError::Io {
+                    detail: format!("failed stating old segment `{}`: {e}", old_path.display()),
+                });
+            }
         };
         let old_digest = hash::hash(&old_bytes);
         if old_digest != plan.source_segment_digest {
@@ -1009,7 +1017,7 @@ impl LedgerStore {
             }
             self.generations.insert(ctx, max_gen);
             let seg_path = dir.join(format!("gen-{max_gen:06}.seg"));
-            let bytes = fs::read(&seg_path).map_err(|e| LedgerError::Io {
+            let bytes = OsDurableFs::new().read_bytes(&seg_path).map_err(|e| LedgerError::Io {
                 detail: e.to_string(),
             })?;
             let disp = verify_segment_bytes(ctx, &bytes, 0, false);

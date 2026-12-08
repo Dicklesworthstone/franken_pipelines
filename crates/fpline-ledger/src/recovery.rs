@@ -17,8 +17,40 @@ use fpline_formats::erb::{
     DestinationInventory, ERB_CURRENT_VERSION, EvidenceRecoveryBundle, RecoveryVerificationReport,
     ReplayClass, evaluate_replay_classes,
 };
+use fpline_runtime::storage::{
+    DurabilityClass, DurableFs as _, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
+};
 
 use crate::batch::ContextId;
+
+fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
+    OsDurableFs::new()
+        .read_bytes(path)
+        .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))
+}
+
+fn is_regular_present(path: &Path) -> Result<bool, RecoveryError> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(RecoveryError::Io(format!("stat {}: {e}", path.display()))),
+        Ok(m) if m.file_type().is_file() => Ok(true),
+        Ok(_) => Err(RecoveryError::Io(format!(
+            "refusing symlink or non-regular file {}",
+            path.display()
+        ))),
+    }
+}
+
+fn sorted_dir_paths(dir: &Path) -> Result<Vec<PathBuf>, RecoveryError> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir)
+        .map_err(|e| RecoveryError::Io(format!("read {}: {e}", dir.display())))?
+    {
+        paths.push(entry.map_err(|e| RecoveryError::Io(e.to_string()))?.path());
+    }
+    paths.sort();
+    Ok(paths)
+}
 
 /// Typed errors for ERB prepare, backup, destination verify, and empty-host restore (`BD-308`).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -112,22 +144,17 @@ pub fn prepare_recovery_bundle(
         if !ctx_dir.is_dir() {
             continue;
         }
-        let entries = fs::read_dir(&ctx_dir)
-            .map_err(|e| RecoveryError::Io(format!("read {}: {e}", ctx_dir.display())))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
+        for path in sorted_dir_paths(&ctx_dir)? {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
+            if name.starts_with('.') {
+                continue;
+            }
             let Some(seq) = parse_segment_gen(name) else {
                 continue;
             };
-            let bytes = fs::read(&path)
-                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))?;
+            let bytes = read_regular_bytes(&path)?;
             let format_version = segment_format_version(&bytes)?;
             let digest = *hash(&bytes).as_bytes();
             let mut lanes = BTreeSet::new();
@@ -149,26 +176,20 @@ pub fn prepare_recovery_bundle(
     let mut external_receipts = Vec::new();
     let chunks_dir = data_dir.join("cas").join("chunks");
     if chunks_dir.is_dir() {
-        for entry in fs::read_dir(&chunks_dir)
-            .map_err(|e| RecoveryError::Io(format!("read {}: {e}", chunks_dir.display())))?
-        {
-            let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
-            let path = entry.path();
-            if !path.is_file() {
+        for path in sorted_dir_paths(&chunks_dir)? {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
                 continue;
             }
-            let Some(stem) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(".chunk"))
-            else {
+            let Some(stem) = name.strip_suffix(".chunk") else {
                 continue;
             };
-            let Some(expected_digest) = parse_hex32(stem) else {
-                continue;
+            let Some(expected_digest) = parse_hex32_lower(stem) else {
+                return Err(RecoveryError::Io(format!("non-canonical chunk filename `{name}`")));
             };
-            let bytes = fs::read(&path)
-                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))?;
+            let bytes = read_regular_bytes(&path)?;
             let actual = *hash(&bytes).as_bytes();
             if actual != expected_digest {
                 return Err(RecoveryError::BundleDigestMismatch {
@@ -186,23 +207,20 @@ pub fn prepare_recovery_bundle(
 
     let roots_dir = data_dir.join("cas").join("roots");
     if roots_dir.is_dir() {
-        for entry in fs::read_dir(&roots_dir)
-            .map_err(|e| RecoveryError::Io(format!("read {}: {e}", roots_dir.display())))?
-        {
-            let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some(stem) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(".root"))
-            else {
+        for path in sorted_dir_paths(&roots_dir)? {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let bytes = fs::read(&path)
-                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))?;
+            if name.starts_with('.') {
+                continue;
+            }
+            let Some(stem) = name.strip_suffix(".root") else {
+                continue;
+            };
+            if parse_hex32_lower(stem).is_none() {
+                return Err(RecoveryError::Io(format!("non-canonical root filename `{name}`")));
+            }
+            let bytes = read_regular_bytes(&path)?;
             external_receipts.push(BundleExternalReceipt {
                 receipt_id: format!("cas_root:{stem}"),
                 digest: *hash(&bytes).as_bytes(),
@@ -211,7 +229,7 @@ pub fn prepare_recovery_bundle(
     }
 
     let vault_path = data_dir.join("ops").join("forecast_vault.json");
-    let blinding_vault_included = input.include_blinding_vault && vault_path.is_file();
+    let blinding_vault_included = input.include_blinding_vault && is_regular_present(&vault_path)?;
 
     let mut absence_list = input.absence_list;
     if segments.is_empty() && cas_objects.is_empty() && absence_list.is_empty() {
@@ -278,11 +296,10 @@ pub fn load_bundle_by_id_or_digest(
             return Err(RecoveryError::BundleNotFound(needle.to_owned()));
         }
         let p = erb_dir.join(format!("{needle}.erb"));
-        if !p.is_file() {
+        if !is_regular_present(&p)? {
             return Err(RecoveryError::BundleNotFound(needle.to_owned()));
         }
-        let frame_bytes = fs::read(&p)
-            .map_err(|e| RecoveryError::Io(format!("read {}: {e}", p.display())))?;
+        let frame_bytes = read_regular_bytes(&p)?;
         let (bundle, _) = EvidenceRecoveryBundle::decode_frame(&frame_bytes)?;
         let erb_id = bundle.erb_id()?;
         if erb_id != needle {
@@ -304,16 +321,15 @@ pub fn load_bundle_by_id_or_digest(
     if parse_hex32(needle).is_none() {
         return Err(RecoveryError::BundleNotFound(needle.to_owned()));
     }
-    for entry in fs::read_dir(&erb_dir)
-        .map_err(|e| RecoveryError::Io(format!("read {}: {e}", erb_dir.display())))?
-    {
-        let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
-        let p = entry.path();
-        if !p.is_file() || p.extension().and_then(|e| e.to_str()) != Some("erb") {
+    for p in sorted_dir_paths(&erb_dir)? {
+        if p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with('.'))
+            || p.extension().and_then(|e| e.to_str()) != Some("erb")
+        {
             continue;
         }
-        let frame_bytes = fs::read(&p)
-            .map_err(|e| RecoveryError::Io(format!("read {}: {e}", p.display())))?;
+        let frame_bytes = read_regular_bytes(&p)?;
         let (bundle, _) = EvidenceRecoveryBundle::decode_frame(&frame_bytes)?;
         let dig_hex = hex32(&bundle.bundle_digest()?);
         if dig_hex.eq_ignore_ascii_case(needle) {
@@ -371,12 +387,11 @@ pub fn backup_bundle_to_domain(
 
     if prepared.bundle.blinding_vault_included {
         let src_vault = source_data_dir.join("ops").join("forecast_vault.json");
-        if src_vault.is_file() {
+        if is_regular_present(&src_vault)? {
             let dst_ops = backup_dir.join("ops");
             fs::create_dir_all(&dst_ops)
                 .map_err(|e| RecoveryError::Io(format!("create {}: {e}", dst_ops.display())))?;
-            let bytes = fs::read(&src_vault)
-                .map_err(|e| RecoveryError::Io(format!("read vault: {e}")))?;
+            let bytes = read_regular_bytes(&src_vault)?;
             write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
         }
     }
@@ -412,20 +427,25 @@ pub fn verify_bundle_at_destination(
         source_domain_id: source_domain_id.to_owned(),
         live_segment_versions: live_segment_versions.clone(),
         available_registry_epochs: available_registry_epochs.clone(),
-        blinding_vault_present: dest_dir.join("ops").join("forecast_vault.json").is_file(),
+        blinding_vault_present: is_regular_present(&dest_dir.join("ops").join("forecast_vault.json"))?,
         projections_rebuilt_from_genesis,
         copied_projections_ignored,
         ..DestinationInventory::default()
     };
 
     for s in &bundle.segments {
+        if !ContextId::parse(&s.context).is_some_and(|c| c.as_str() == s.context) {
+            return Err(RecoveryError::Io(format!(
+                "refusing non-canonical bundle segment context `{}`",
+                s.context
+            )));
+        }
         let p = dest_dir
             .join("ledger")
             .join(&s.context)
             .join(format!("gen-{:06}.seg", s.seq));
-        if p.is_file() {
-            let bytes = fs::read(&p)
-                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", p.display())))?;
+        if is_regular_present(&p)? {
+            let bytes = read_regular_bytes(&p)?;
             inv.segment_digests
                 .insert((s.context.clone(), s.seq), *hash(&bytes).as_bytes());
         }
@@ -436,9 +456,8 @@ pub fn verify_bundle_at_destination(
             .join("cas")
             .join("chunks")
             .join(format!("{}.chunk", hex32(&c.root_digest)));
-        if p.is_file() {
-            let bytes = fs::read(&p)
-                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", p.display())))?;
+        if is_regular_present(&p)? {
+            let bytes = read_regular_bytes(&p)?;
             inv.cas_digests
                 .insert(c.root_digest, *hash(&bytes).as_bytes());
         }
@@ -446,13 +465,18 @@ pub fn verify_bundle_at_destination(
 
     for r in &bundle.external_receipts {
         if let Some(stem) = r.receipt_id.strip_prefix("cas_root:") {
+            if parse_hex32_lower(stem).is_none() {
+                return Err(RecoveryError::Io(format!(
+                    "refusing non-canonical bundle cas_root receipt `{}`",
+                    r.receipt_id
+                )));
+            }
             let p = dest_dir
                 .join("cas")
                 .join("roots")
                 .join(format!("{stem}.root"));
-            if p.is_file() {
-                let bytes = fs::read(&p)
-                    .map_err(|e| RecoveryError::Io(format!("read {}: {e}", p.display())))?;
+            if is_regular_present(&p)? {
+                let bytes = read_regular_bytes(&p)?;
                 inv.receipt_digests
                     .insert(r.receipt_id.clone(), *hash(&bytes).as_bytes());
             }
@@ -531,12 +555,11 @@ where
     )?;
     if bundle.blinding_vault_included {
         let src_vault = backup_dir.join("ops").join("forecast_vault.json");
-        if src_vault.is_file() {
+        if is_regular_present(&src_vault)? {
             let dst_ops = target_dir.join("ops");
             fs::create_dir_all(&dst_ops)
                 .map_err(|e| RecoveryError::Io(format!("create {}: {e}", dst_ops.display())))?;
-            let bytes = fs::read(&src_vault)
-                .map_err(|e| RecoveryError::Io(format!("read vault: {e}")))?;
+            let bytes = read_regular_bytes(&src_vault)?;
             write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
         }
     }
@@ -643,7 +666,7 @@ fn hex32(dig: &[u8; 32]) -> String {
 }
 
 fn parse_hex32(hex: &str) -> Option<[u8; 32]> {
-    if hex.len() != 64 || !hex.is_ascii() {
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0u8; 32];
@@ -654,43 +677,69 @@ fn parse_hex32(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+fn parse_hex32_lower(hex: &str) -> Option<[u8; 32]> {
+    if !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    parse_hex32(hex)
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), RecoveryError> {
-    use std::io::Write as _;
+    let parent = path
+        .parent()
+        .ok_or_else(|| RecoveryError::Io("invalid target parent directory".into()))?;
     let fname = path
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| RecoveryError::Io("invalid target filename".into()))?;
-    let tmp = path.with_file_name(format!("{fname}.tmp.{}", std::process::id()));
-    let mut f = fs::File::create(&tmp)
-        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", tmp.display())))?;
-    f.write_all(bytes)
-        .map_err(|e| RecoveryError::Io(format!("write {}: {e}", tmp.display())))?;
-    f.sync_all()
-        .map_err(|e| RecoveryError::Io(format!("fsync {}: {e}", tmp.display())))?;
-    drop(f);
-    fs::rename(&tmp, path)
-        .map_err(|e| RecoveryError::Io(format!("rename {} -> {}: {e}", tmp.display(), path.display())))?;
+    let mut fs_impl = OsDurableFs::new();
+    publish_durable_with_fs(
+        &mut fs_impl,
+        parent,
+        fname,
+        bytes,
+        IntegrityCheck::Blake3(hash(bytes)),
+        DurabilityClass::Durable,
+        false,
+    )
+    .map_err(|e| RecoveryError::Io(format!("durable write {}: {e}", path.display())))?;
     Ok(())
 }
 
 fn copy_tree_files(src: &Path, dst: &Path) -> Result<(), RecoveryError> {
+    let src_meta = fs::symlink_metadata(src)
+        .map_err(|e| RecoveryError::Io(format!("stat {}: {e}", src.display())))?;
+    if src_meta.file_type().is_symlink() || !src_meta.file_type().is_dir() {
+        return Err(RecoveryError::Io(format!(
+            "refusing symlink or non-directory {}",
+            src.display()
+        )));
+    }
     fs::create_dir_all(dst)
         .map_err(|e| RecoveryError::Io(format!("create {}: {e}", dst.display())))?;
-    for entry in fs::read_dir(src)
-        .map_err(|e| RecoveryError::Io(format!("read {}: {e}", src.display())))?
-    {
-        let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
-        let ty = entry
-            .file_type()
-            .map_err(|e| RecoveryError::Io(e.to_string()))?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        if ty.is_dir() {
+    for from in sorted_dir_paths(src)? {
+        let Some(fname) = from.file_name() else {
+            continue;
+        };
+        let meta = fs::symlink_metadata(&from)
+            .map_err(|e| RecoveryError::Io(format!("stat {}: {e}", from.display())))?;
+        let ty = meta.file_type();
+        let to = dst.join(fname);
+        if ty.is_symlink() {
+            return Err(RecoveryError::Io(format!(
+                "refusing symlink {} during recovery copy",
+                from.display()
+            )));
+        } else if ty.is_dir() {
             copy_tree_files(&from, &to)?;
         } else if ty.is_file() {
-            let bytes = fs::read(&from)
-                .map_err(|e| RecoveryError::Io(format!("read {}: {e}", from.display())))?;
+            let bytes = read_regular_bytes(&from)?;
             write_atomic(&to, &bytes)?;
+        } else {
+            return Err(RecoveryError::Io(format!(
+                "refusing non-regular entry {} during recovery copy",
+                from.display()
+            )));
         }
     }
     Ok(())

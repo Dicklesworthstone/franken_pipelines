@@ -338,4 +338,84 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
     let reprepared = prepare_recovery_bundle(&restore_dir, make_input("backup-host-d", true)).unwrap();
     assert_eq!(reprepared.bundle_digest_hex, prepared.bundle_digest_hex);
     assert_eq!(reprepared.erb_id, prepared.erb_id);
+
+    // 10. Wave-8 hardening: traversal context/cas_root rejected, plus-sign hex rejected, and symlinks fail closed!
+    let mut bad_ctx = prepared.bundle.clone();
+    bad_ctx.segments.push(fpline_formats::erb::BundleSegmentEntry {
+        context: "../../etc".into(),
+        seq: 1,
+        format_version: 1,
+        digest: [0x11; 32],
+        byte_len: 1,
+        lanes: BTreeSet::new(),
+    });
+    assert!(
+        verify_bundle_at_destination(
+            &backup_dir,
+            &bad_ctx.encode_frame(fpline_formats::erb::ERB_CURRENT_VERSION).unwrap(),
+            "primary-host-a",
+            "backup-host-b",
+            &live_vers,
+            &epochs,
+            true,
+            0,
+        )
+        .is_err(),
+        "non-canonical traversal segment context must fail closed"
+    );
+    let mut bad_root = prepared.bundle.clone();
+    bad_root.external_receipts.push(fpline_formats::erb::BundleExternalReceipt {
+        receipt_id: "cas_root:../../secret".into(),
+        digest: [0x22; 32],
+    });
+    assert!(
+        verify_bundle_at_destination(
+            &backup_dir,
+            &bad_root.encode_frame(fpline_formats::erb::ERB_CURRENT_VERSION).unwrap(),
+            "primary-host-a",
+            "backup-host-b",
+            &live_vers,
+            &epochs,
+            true,
+            0,
+        )
+        .is_err(),
+        "traversal cas_root receipt_id must fail closed"
+    );
+    assert!(
+        load_bundle_by_id_or_digest(&backup_dir, &"+a".repeat(32)).is_err(),
+        "plus-sign hex must not parse as 32-byte digest"
+    );
+    #[cfg(unix)]
+    {
+        let sym_dir = std::env::temp_dir().join(format!("fpline_erb_sym_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&sym_dir);
+        let sym_erb = sym_dir.join("erb");
+        std::fs::create_dir_all(&sym_erb).unwrap();
+        let target_erb = backup_dir.join("erb").join(format!("{}.erb", prepared.erb_id));
+        std::os::unix::fs::symlink(&target_erb, sym_erb.join(format!("{}.erb", prepared.erb_id))).unwrap();
+        assert!(
+            matches!(load_bundle_by_id_or_digest(&sym_dir, &prepared.erb_id), Err(RecoveryError::Io(_))),
+            "symlinked .erb file must fail closed with RecoveryError::Io"
+        );
+        let sym_cas = sym_dir.join("cas").join("chunks");
+        std::fs::create_dir_all(&sym_cas).unwrap();
+        let ext = sym_dir.join("outside.bin");
+        std::fs::write(&ext, b"x").unwrap();
+        std::os::unix::fs::symlink(&ext, sym_cas.join(format!("{}.chunk", "c".repeat(64)))).unwrap();
+        assert!(
+            backup_bundle_to_domain(
+                &sym_dir,
+                &prepared,
+                &sym_dir.join("out_bak"),
+                "src-dom",
+                "dst-dom",
+                &live_vers,
+                &epochs,
+            )
+            .is_err(),
+            "backup copy_tree_files must fail closed on planted symlink"
+        );
+        let _ = std::fs::remove_dir_all(&sym_dir);
+    }
 }
