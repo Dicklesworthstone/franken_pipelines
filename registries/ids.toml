@@ -302,7 +302,7 @@ name = "fpline-lab"
 layer = "T"
 subsystem = "Coupon (LabRuntime)"
 milestone = "M0"
-status = "planned"
+status = "active"
 
 [[crate]]
 name = "fpline-ledger"

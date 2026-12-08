@@ -1,0 +1,31 @@
+# §39.9 basic deterministic schedules (BD-029).
+# Pinned seed = 42, code_digest = blake3("fpline-lab:0.0.1:bd-029"),
+# stack_lock_digest = blake3(franken-stack.lock).
+
+schema = "fpline.lab.basic_schedules/1"
+bead = "BD-029"
+seed = 42
+
+[[schedule]]
+id = "writer_restart"
+protocol_id = "basic.writer_restart"
+boundary = "commit"
+fault_class = "crash"
+control = "supervisor_transient_restart"
+pinned_trace_digest = "blake3:378d1ad01528f2e4a91753bf76e41711561837e8dbea02b83fe367330dc4d147"
+
+[[schedule]]
+id = "projection_restart"
+protocol_id = "basic.projection_restart"
+boundary = "publish"
+fault_class = "read_after_recovery"
+control = "fresh_read_after_rebuild"
+pinned_trace_digest = "blake3:016cb850bfb0679c3e9bcb01ec0f503045777614973b923961370752968abc65"
+
+[[schedule]]
+id = "harvest_cancellation"
+protocol_id = "basic.harvest_cancellation"
+boundary = "reserve"
+fault_class = "cancel"
+control = "obligation_abort_on_cancel"
+pinned_trace_digest = "blake3:86c397e77891057a59a7982d42e85e486ec4025e73313a890afdde659ee3347e"

@@ -1,0 +1,23 @@
+# Pinned 12 runtime-fed asupersync lab oracles (BD-029, R2 §1.5, FD-AS-00).
+# Only these 12 oracles are fed directly by asupersync::lab::runtime::LabRuntime.
+# Other entries in ALL_REPORTED_ORACLE_NAMES require manual feeding and are excluded.
+
+schema = "fpline.lab.oracles/1"
+bead = "BD-029"
+asupersync_version = "0.7.0"
+asupersync_checksum = "sha256:dd9be531765145b804069bc42322f736ef5b03e73717f0ff139110126eca7bf2"
+runtime_fed_count = 12
+oracles = [
+  "task_leak",
+  "obligation_leak",
+  "quiescence",
+  "loser_drain",
+  "finalizer",
+  "region_tree",
+  "deadline_monotone",
+  "cancellation_protocol",
+  "cancel_correctness",
+  "down_order",
+  "supervision",
+  "reply_linearity",
+]

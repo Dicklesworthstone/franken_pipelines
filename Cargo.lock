@@ -766,6 +766,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-lab"
+version = "0.0.1"
+dependencies = [
+ "asupersync",
+ "fpline-core",
+ "fpline-formats",
+ "fpline-runtime",
+]
+
+[[package]]
 name = "fpline-ledger"
 version = "0.0.1"
 dependencies = [

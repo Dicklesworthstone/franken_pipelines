@@ -1,0 +1,412 @@
+//! Protocol boundaries, fault recipes, and PO-TRENCH-9 `FaultDurableFs` (`BD-029`).
+
+use fpline_runtime::storage::{DurableFs, FlushMode, PersistFault};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Explicit protocol execution boundary eligible for fault injection (`BD-029`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ProtocolBoundary {
+    Reserve,
+    Commit,
+    Publish,
+}
+
+impl ProtocolBoundary {
+    /// All three mandatory protocol boundaries in execution order.
+    pub const ALL: [Self; 3] = [Self::Reserve, Self::Commit, Self::Publish];
+
+    /// Canonical lowercase name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Reserve => "reserve",
+            Self::Commit => "commit",
+            Self::Publish => "publish",
+        }
+    }
+
+    /// Parse a canonical boundary name.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "reserve" => Some(Self::Reserve),
+            "commit" => Some(Self::Commit),
+            "publish" => Some(Self::Publish),
+            _ => None,
+        }
+    }
+}
+
+/// Fault classes required by `BD-029` (protocol + PO-TRENCH-9 durability model).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum FaultClass {
+    /// Clean no-fault execution.
+    None,
+    /// Structured cancellation requested at the target boundary.
+    Cancel,
+    /// Process/writer crash at the target boundary.
+    Crash,
+    /// Partition/timeout leaving outcome indeterminate (`505 Indeterminate`, exit `9`).
+    Partition,
+    /// Replay of an in-flight/committed step across restart.
+    Replay,
+    /// PO-TRENCH-9: unpersisted eligible write dropped before durability.
+    LostWrite,
+    /// PO-TRENCH-9: eligible writes reordered prior to flush barrier.
+    ReorderedWrite,
+    /// PO-TRENCH-9: truncated/torn segment bytes on stage write (`ShortWrite`).
+    TornSegment,
+    /// PO-TRENCH-9: atomic rename / directory publication failure (`RenameFailed` / `DirFlushFailed`).
+    FailedDirPublish,
+    /// PO-TRENCH-9: file flush failure (`FileFlushFailed`).
+    FlushError,
+    /// Duplicate delivery of an already-committed batch key (idempotent reconciliation).
+    DuplicateApply,
+    /// Fresh read issued immediately after crash recovery.
+    ReadAfterRecovery,
+}
+
+impl FaultClass {
+    /// Canonical lowercase fault class identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Cancel => "cancel",
+            Self::Crash => "crash",
+            Self::Partition => "partition",
+            Self::Replay => "replay",
+            Self::LostWrite => "lost_write",
+            Self::ReorderedWrite => "reordered_write",
+            Self::TornSegment => "torn_segment",
+            Self::FailedDirPublish => "failed_dir_publish",
+            Self::FlushError => "flush_error",
+            Self::DuplicateApply => "duplicate_apply",
+            Self::ReadAfterRecovery => "read_after_recovery",
+        }
+    }
+
+    /// Whether this class injects an active fault requiring boundary observation.
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+/// Declarative fault injection recipe bound to a lab case.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FaultRecipe {
+    pub id: String,
+    pub target_boundary: Option<ProtocolBoundary>,
+    pub class: FaultClass,
+    pub trial: u64,
+    pub library: String,
+    pub expected_control: String,
+}
+
+/// Canonical `blake3:<64hex>` digest of `fixtures/lab/protocol-faults.toml` (`FMT-TESTLOG-1` `fault.library`).
+#[must_use]
+pub fn reference_fault_library_digest() -> String {
+    let d = fpline_core::hash::hash(include_bytes!("../../../fixtures/lab/protocol-faults.toml"));
+    format!("blake3:{}", d.to_hex())
+}
+
+impl FaultRecipe {
+    /// Clean no-fault recipe.
+    #[must_use]
+    pub fn no_fault() -> Self {
+        Self {
+            id: "no-fault".to_owned(),
+            target_boundary: None,
+            class: FaultClass::None,
+            trial: 0,
+            library: reference_fault_library_digest(),
+            expected_control: "none".to_owned(),
+        }
+    }
+
+    /// Construct a boundary fault recipe (0-based `trial` matching `FMT-TESTLOG-1` V-10).
+    #[must_use]
+    pub fn at_boundary(
+        id: impl Into<String>,
+        boundary: ProtocolBoundary,
+        class: FaultClass,
+        expected_control: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            target_boundary: Some(boundary),
+            class,
+            trial: 0,
+            library: reference_fault_library_digest(),
+            expected_control: expected_control.into(),
+        }
+    }
+
+    /// Default CI boundary fault recipes covering all three mandatory boundaries.
+    #[must_use]
+    pub fn ci_boundary_recipes() -> Vec<Self> {
+        vec![
+            Self::no_fault(),
+            Self::at_boundary(
+                "reserve-cancel",
+                ProtocolBoundary::Reserve,
+                FaultClass::Cancel,
+                "obligation_abort_on_cancel",
+            ),
+            Self::at_boundary(
+                "commit-torn-segment",
+                ProtocolBoundary::Commit,
+                FaultClass::TornSegment,
+                "short_write_reject_and_degrade",
+            ),
+            Self::at_boundary(
+                "publish-failed-dir",
+                ProtocolBoundary::Publish,
+                FaultClass::FailedDirPublish,
+                "dir_flush_fault_refusal",
+            ),
+        ]
+    }
+
+    /// Full §39.12 reference catalog including all protocol + PO-TRENCH-9 classes.
+    #[must_use]
+    pub fn full_reference_catalog() -> Vec<Self> {
+        vec![
+            Self::no_fault(),
+            Self::at_boundary("reserve-cancel", ProtocolBoundary::Reserve, FaultClass::Cancel, "obligation_abort_on_cancel"),
+            Self::at_boundary("reserve-crash", ProtocolBoundary::Reserve, FaultClass::Crash, "supervisor_transient_restart"),
+            Self::at_boundary("reserve-partition", ProtocolBoundary::Reserve, FaultClass::Partition, "indeterminate_505_reconcile"),
+            Self::at_boundary("reserve-replay", ProtocolBoundary::Reserve, FaultClass::Replay, "idempotent_reserve_replay"),
+            Self::at_boundary("commit-cancel", ProtocolBoundary::Commit, FaultClass::Cancel, "abort_uncommitted_obligation"),
+            Self::at_boundary("commit-crash", ProtocolBoundary::Commit, FaultClass::Crash, "supervisor_transient_restart"),
+            Self::at_boundary("commit-partition", ProtocolBoundary::Commit, FaultClass::Partition, "indeterminate_505_reconcile"),
+            Self::at_boundary("commit-replay", ProtocolBoundary::Commit, FaultClass::Replay, "idempotent_commit_replay"),
+            Self::at_boundary("commit-lost-write", ProtocolBoundary::Commit, FaultClass::LostWrite, "checksum_mismatch_reject"),
+            Self::at_boundary("commit-reordered-write", ProtocolBoundary::Commit, FaultClass::ReorderedWrite, "flush_barrier_order"),
+            Self::at_boundary("commit-torn-segment", ProtocolBoundary::Commit, FaultClass::TornSegment, "short_write_reject_and_degrade"),
+            Self::at_boundary("commit-flush-error", ProtocolBoundary::Commit, FaultClass::FlushError, "file_flush_fault_degrade"),
+            Self::at_boundary("publish-cancel", ProtocolBoundary::Publish, FaultClass::Cancel, "post_commit_reconcile"),
+            Self::at_boundary("publish-crash", ProtocolBoundary::Publish, FaultClass::Crash, "supervisor_rest_for_one_restart"),
+            Self::at_boundary("publish-partition", ProtocolBoundary::Publish, FaultClass::Partition, "indeterminate_505_reconcile"),
+            Self::at_boundary("publish-replay", ProtocolBoundary::Publish, FaultClass::Replay, "idempotent_publish_replay"),
+            Self::at_boundary("publish-failed-dir", ProtocolBoundary::Publish, FaultClass::FailedDirPublish, "dir_flush_fault_refusal"),
+            Self::at_boundary("publish-duplicate-apply", ProtocolBoundary::Publish, FaultClass::DuplicateApply, "duplicate_batch_dedup"),
+            Self::at_boundary("publish-read-after-recovery", ProtocolBoundary::Publish, FaultClass::ReadAfterRecovery, "fresh_read_after_rebuild"),
+        ]
+    }
+}
+
+/// One-shot PO-TRENCH-9 disk fault mode injected by [`FaultDurableFs`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiskFaultMode {
+    None,
+    /// Return `ShortWrite` writing only half the bytes (torn segment).
+    TornStageWrite,
+    /// Silently drop staged bytes so checksum readback fails (`VerificationFailed`).
+    LostUnflushedWrite,
+    /// Corrupt write ordering across unflushed buffer prior to flush verification.
+    ReorderedUnflushedWrite,
+    /// Fail `flush_file` with `FileFlushFailed`.
+    FileFlushError,
+    /// Fail `rename` with `RenameFailed`.
+    RenameError,
+    /// Fail `flush_dir` with `DirFlushFailed` after rename.
+    DirFlushError,
+}
+
+/// Deterministic in-memory [`DurableFs`] with PO-TRENCH-9 fault injection (`BD-029`/`BD-031`).
+#[derive(Clone, Debug)]
+pub struct FaultDurableFs {
+    mode: FlushMode,
+    files: BTreeMap<PathBuf, Vec<u8>>,
+    pending_fault: DiskFaultMode,
+    fault_fired: bool,
+    write_ops: u64,
+    flush_ops: u64,
+    rename_ops: u64,
+    dir_flush_ops: u64,
+}
+
+impl Default for FaultDurableFs {
+    fn default() -> Self {
+        Self::new(FlushMode::PosixFsyncDir)
+    }
+}
+
+impl FaultDurableFs {
+    /// Create a clean in-memory filesystem with explicit `FlushMode`.
+    #[must_use]
+    pub fn new(mode: FlushMode) -> Self {
+        Self {
+            mode,
+            files: BTreeMap::new(),
+            pending_fault: DiskFaultMode::None,
+            fault_fired: false,
+            write_ops: 0,
+            flush_ops: 0,
+            rename_ops: 0,
+            dir_flush_ops: 0,
+        }
+    }
+
+    /// Arm a one-shot PO-TRENCH-9 fault mode.
+    pub fn arm_fault(&mut self, fault: DiskFaultMode) {
+        self.pending_fault = fault;
+        self.fault_fired = false;
+    }
+
+    /// True if the armed fault actually triggered during an I/O call.
+    #[must_use]
+    pub const fn fault_fired(&self) -> bool {
+        self.fault_fired
+    }
+
+    /// Read-only view of committed/present paths and their bytes (deterministically sorted).
+    #[must_use]
+    pub fn files(&self) -> &BTreeMap<PathBuf, Vec<u8>> {
+        &self.files
+    }
+
+    /// Count of `(write, file_flush, rename, dir_flush)` operations executed.
+    #[must_use]
+    pub const fn counters(&self) -> (u64, u64, u64, u64) {
+        (self.write_ops, self.flush_ops, self.rename_ops, self.dir_flush_ops)
+    }
+
+    fn take_fault(&mut self, expected: DiskFaultMode) -> bool {
+        if self.pending_fault == expected && !self.fault_fired {
+            self.fault_fired = true;
+            self.pending_fault = DiskFaultMode::None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl DurableFs for FaultDurableFs {
+    fn flush_mode(&self) -> FlushMode {
+        self.mode
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
+
+    fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PersistFault> {
+        self.files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| PersistFault::WriteError {
+                detail: format!("missing file {}", path.display()),
+            })
+    }
+
+    fn write_temp(&mut self, temp_path: &Path, bytes: &[u8]) -> Result<usize, PersistFault> {
+        self.write_ops += 1;
+        if self.take_fault(DiskFaultMode::TornStageWrite) {
+            let kept = bytes.len() / 2;
+            self.files.insert(temp_path.to_path_buf(), bytes[..kept].to_vec());
+            return Err(PersistFault::ShortWrite {
+                expected: bytes.len(),
+                written: kept,
+            });
+        }
+        if self.take_fault(DiskFaultMode::LostUnflushedWrite) {
+            // Simulate dropped page write while returning full length so integrity readback catches it,
+            // guaranteeing corruption even on empty or all-zero payloads (W14-A-9).
+            let mut dropped = vec![0u8; bytes.len()];
+            if dropped == bytes {
+                if let Some(first) = dropped.first_mut() {
+                    *first ^= 0xff;
+                } else {
+                    dropped.push(0x00);
+                }
+            }
+            self.files.insert(temp_path.to_path_buf(), dropped);
+            return Ok(bytes.len());
+        }
+        if self.take_fault(DiskFaultMode::ReorderedUnflushedWrite) {
+            let mut reordered = bytes.to_vec();
+            if reordered.len() >= 2 {
+                let last = reordered.len() - 1;
+                reordered.swap(0, last);
+                if reordered == bytes {
+                    reordered[0] ^= 0xff;
+                }
+            } else {
+                reordered.push(0xaa);
+            }
+            self.files.insert(temp_path.to_path_buf(), reordered);
+            return Ok(bytes.len());
+        }
+        self.files.insert(temp_path.to_path_buf(), bytes.to_vec());
+        Ok(bytes.len())
+    }
+
+    fn write_temp_exclusive(
+        &mut self,
+        temp_path: &Path,
+        bytes: &[u8],
+    ) -> Result<Option<usize>, PersistFault> {
+        if self.files.contains_key(temp_path) {
+            return Ok(None);
+        }
+        match self.write_temp(temp_path, bytes) {
+            Ok(n) => Ok(Some(n)),
+            Err(err) => {
+                self.files.remove(temp_path);
+                Err(err)
+            }
+        }
+    }
+
+    fn flush_file(&mut self, temp_path: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
+        self.flush_ops += 1;
+        if !self.files.contains_key(temp_path) {
+            return Err(PersistFault::FileFlushFailed {
+                detail: format!("cannot flush absent temp {}", temp_path.display()),
+            });
+        }
+        if self.take_fault(DiskFaultMode::FileFlushError) {
+            return Err(PersistFault::FileFlushFailed {
+                detail: "injected PO-TRENCH-9 flush error".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn rename(&mut self, from: &Path, to: &Path) -> Result<(), PersistFault> {
+        self.rename_ops += 1;
+        if self.take_fault(DiskFaultMode::RenameError) {
+            return Err(PersistFault::RenameFailed {
+                detail: "injected PO-TRENCH-9 rename failure".to_owned(),
+            });
+        }
+        let data = self
+            .files
+            .remove(from)
+            .ok_or_else(|| PersistFault::RenameFailed {
+                detail: format!("source missing {}", from.display()),
+            })?;
+        self.files.insert(to.to_path_buf(), data);
+        Ok(())
+    }
+
+    fn flush_dir(&mut self, _dir: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
+        self.dir_flush_ops += 1;
+        if self.take_fault(DiskFaultMode::DirFlushError) {
+            return Err(PersistFault::DirFlushFailed {
+                detail: "injected PO-TRENCH-9 directory publication flush error".to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    fn remove_file(&mut self, path: &Path) -> Result<(), PersistFault> {
+        let _ = self.files.remove(path);
+        Ok(())
+    }
+}

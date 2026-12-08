@@ -28,6 +28,7 @@ members = [
     "crates/fpline-regscreen",
     "crates/fpline-ratebase",
     "crates/fpline-crosswalk",
+    "crates/fpline-lab",
     "crates/fpline-coupon",
 ]
 exclude = [
