@@ -745,4 +745,74 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
     assert!(res.is_err(), "publish_durable preserve_existing must fail closed on planted symlink");
     assert!(std::fs::symlink_metadata(&live_link).expect("lstat").file_type().is_symlink());
     assert_eq!(std::fs::read(&regular).expect("target untouched"), b"hello");
+
+    // Wave-8: OsDurableFs::read_bytes_bounded enforces byte cap and rejects symlinks.
+    assert_eq!(osfs.read_bytes_bounded(&regular, 5).expect("exact cap ok"), b"hello");
+    assert!(osfs.read_bytes_bounded(&regular, 4).is_err(), "must reject file exceeding max_bytes");
+    assert!(osfs.read_bytes_bounded(&live_link, 64).is_err(), "read_bytes_bounded must reject symlink");
+
+    // Wave-8 D-HIGH #1: UnlinkFailed after hard_link MUST still call flush_dir before returning Err,
+    // and existing-file verify faults carry EXISTING_DURABLE_FILE_PREFIX.
+    struct UnlinkFailFs {
+        inner: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+        dir_flushes: usize,
+    }
+    impl DurableFs for UnlinkFailFs {
+        fn flush_mode(&self) -> FlushMode { FlushMode::for_current_target() }
+        fn exists(&self, p: &std::path::Path) -> bool { self.inner.contains_key(p) }
+        fn read_bytes(&self, p: &std::path::Path) -> Result<Vec<u8>, PersistFault> {
+            self.inner.get(p).cloned().ok_or_else(|| PersistFault::VerificationFailed { detail: "missing".into() })
+        }
+        fn write_temp(&mut self, p: &std::path::Path, b: &[u8]) -> Result<usize, PersistFault> {
+            self.inner.insert(p.to_path_buf(), b.to_vec());
+            Ok(b.len())
+        }
+        fn flush_file(&mut self, _: &std::path::Path, _: FlushMode) -> Result<(), PersistFault> { Ok(()) }
+        fn rename(&mut self, f: &std::path::Path, t: &std::path::Path) -> Result<(), PersistFault> {
+            let b = self.inner.remove(f).unwrap();
+            self.inner.insert(t.to_path_buf(), b);
+            Ok(())
+        }
+        fn link_exclusive(&mut self, f: &std::path::Path, t: &std::path::Path) -> Result<bool, PersistFault> {
+            let b = self.inner.get(f).cloned().unwrap();
+            self.inner.insert(t.to_path_buf(), b);
+            Err(PersistFault::UnlinkFailed { detail: "injected post-link unlink failure".into() })
+        }
+        fn flush_dir(&mut self, _: &std::path::Path, _: FlushMode) -> Result<(), PersistFault> {
+            self.dir_flushes += 1;
+            Ok(())
+        }
+        fn remove_file(&mut self, p: &std::path::Path) -> Result<(), PersistFault> {
+            self.inner.remove(p);
+            Ok(())
+        }
+    }
+    let mut ufs = UnlinkFailFs { inner: Default::default(), dir_flushes: 0 };
+    let err = publish_durable_with_fs(
+        &mut ufs,
+        &root,
+        "after_link.bin",
+        b"abc",
+        IntegrityCheck::Blake3(fpline_core::hash::hash(b"abc")),
+        DurabilityClass::Durable,
+        true,
+    )
+    .expect_err("must surface UnlinkFailed");
+    assert!(matches!(err, PersistFault::UnlinkFailed { .. }));
+    assert_eq!(ufs.dir_flushes, 1, "flush_dir must run after hard_link succeeded even when staging unlink fails");
+
+    let mismatch = publish_durable_with_fs(
+        &mut ufs,
+        &root,
+        "after_link.bin",
+        b"xyz",
+        IntegrityCheck::Blake3(fpline_core::hash::hash(b"xyz")),
+        DurabilityClass::Durable,
+        true,
+    )
+    .expect_err("digest mismatch on existing file");
+    assert!(matches!(
+        mismatch,
+        PersistFault::VerificationFailed { ref detail } if detail.starts_with(fpline_runtime::storage::EXISTING_DURABLE_FILE_PREFIX)
+    ));
 }

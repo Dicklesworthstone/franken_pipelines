@@ -261,8 +261,13 @@ pub trait DurableFs {
                 // never delete an entry that failed specifically with AlreadyExists.
                 let already_exists = matches!(
                     &err,
-                    PersistFault::WriteError { detail }
-                        if detail.contains("exists") || detail.contains("AlreadyExists")
+                    PersistFault::WriteError { detail } if {
+                        let lc = detail.to_ascii_lowercase();
+                        lc.contains("already exists")
+                            || lc.contains("file exists")
+                            || lc.contains("alreadyexists")
+                            || lc.contains("eexist")
+                    }
                 );
                 if already_exists {
                     return Ok(None);
@@ -298,9 +303,73 @@ pub struct OsDurableFs {
     staged_files: std::collections::BTreeMap<PathBuf, File>,
 }
 
+/// Canonical prefix on `PersistFault::VerificationFailed` when `preserve_existing`
+/// finds an already-published final file that fails `IntegrityCheck` or digest parity.
+pub const EXISTING_DURABLE_FILE_PREFIX: &str = "existing durable file ";
+
 impl OsDurableFs {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Read a regular file (never following symlinks or blocking on FIFOs via `O_NOFOLLOW | O_NONBLOCK`
+    /// plus `fstat` `(dev, ino)` verification) with an explicit maximum byte cap.
+    pub fn read_bytes_bounded(&self, path: &Path, max_bytes: usize) -> Result<Vec<u8>, PersistFault> {
+        let sm = fs::symlink_metadata(path).map_err(|e| PersistFault::VerificationFailed {
+            detail: format!("failed stating file `{}`: {e}", path.display()),
+        })?;
+        if sm.file_type().is_symlink() || !sm.file_type().is_file() {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("refusing symlink or non-regular file `{}`", path.display()),
+            });
+        }
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let flags = unix_nofollow_nonblock_flags();
+            if flags != 0 {
+                opts.custom_flags(flags);
+            }
+        }
+        let file = opts.open(path).map_err(|e| PersistFault::VerificationFailed {
+            detail: format!("failed opening regular file `{}`: {e}", path.display()),
+        })?;
+        let fm = file.metadata().map_err(|e| PersistFault::VerificationFailed {
+            detail: format!("failed fstat on `{}`: {e}", path.display()),
+        })?;
+        if !fm.file_type().is_file() {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("refusing non-regular file `{}`", path.display()),
+            });
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (sm.dev(), sm.ino()) != (fm.dev(), fm.ino()) {
+                return Err(PersistFault::VerificationFailed {
+                    detail: format!("file identity changed during open of `{}`", path.display()),
+                });
+            }
+        }
+        if fm.len() > max_bytes as u64 {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("file `{}` exceeds {max_bytes}-byte cap", path.display()),
+            });
+        }
+        let mut buf = Vec::new();
+        file.take((max_bytes as u64).saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|e| PersistFault::VerificationFailed {
+                detail: format!("failed reading file `{}`: {e}", path.display()),
+            })?;
+        if buf.len() > max_bytes {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("file `{}` grew past {max_bytes}-byte cap", path.display()),
+            });
+        }
+        Ok(buf)
     }
 
     fn classify_io(err: io::Error, default_write: bool) -> PersistFault {
@@ -536,12 +605,12 @@ pub fn publish_durable_with_fs<F: DurableFs>(
     if preserve_existing && fs.path_present(&final_path) {
         let existing = fs.read_bytes(&final_path)?;
         check.verify(&existing).map_err(|e| PersistFault::VerificationFailed {
-            detail: format!("existing durable file `{}` failed check: {e}", final_path.display()),
+            detail: format!("{EXISTING_DURABLE_FILE_PREFIX}`{}` failed check: {e}", final_path.display()),
         })?;
         if hash::hash(&existing) != expected_blake3 {
             return Err(PersistFault::VerificationFailed {
                 detail: format!(
-                    "existing durable file `{}` disagrees with candidate digest",
+                    "{EXISTING_DURABLE_FILE_PREFIX}`{}` disagrees with candidate digest",
                     final_path.display()
                 ),
             });
@@ -629,12 +698,12 @@ pub fn publish_durable_with_fs<F: DurableFs>(
                 let _ = fs.remove_file(&temp_path);
                 let existing = fs.read_bytes(&final_path)?;
                 check.verify(&existing).map_err(|e| PersistFault::VerificationFailed {
-                    detail: format!("existing durable file `{}` failed check: {e}", final_path.display()),
+                    detail: format!("{EXISTING_DURABLE_FILE_PREFIX}`{}` failed check: {e}", final_path.display()),
                 })?;
                 if hash::hash(&existing) != expected_blake3 {
                     return Err(PersistFault::VerificationFailed {
                         detail: format!(
-                            "existing durable file `{}` disagrees with candidate digest",
+                            "{EXISTING_DURABLE_FILE_PREFIX}`{}` disagrees with candidate digest",
                             final_path.display()
                         ),
                     });
@@ -649,8 +718,15 @@ pub fn publish_durable_with_fs<F: DurableFs>(
                     preserved_existing: true,
                 });
             }
-            Err(err @ PersistFault::UnlinkFailed { .. }) => {
-                return Err(err);
+            Err(PersistFault::UnlinkFailed { detail }) => {
+                // `hard_link` already made `final_path` visible in `dir`; flush `dir` before
+                // surfacing the staging unlink error so a crash cannot drop `final_path`.
+                if let Err(flush_err) = fs.flush_dir(dir, flush_mode) {
+                    return Err(PersistFault::UnlinkFailed {
+                        detail: format!("{detail}; additionally dir flush failed: {flush_err}"),
+                    });
+                }
+                return Err(PersistFault::UnlinkFailed { detail });
             }
             Err(err) => {
                 let _ = fs.remove_file(&temp_path);
