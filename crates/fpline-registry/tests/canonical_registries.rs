@@ -214,7 +214,7 @@ fn canonical_replay_classes_validates_embedded_and_rejects_m0_reexecute_and_inde
 
 #[test]
 fn canonical_verbs_rejects_hyphenated_underscore_nonascii_modes_and_pair_owners() {
-    for bad_mode in ["§40 (L-1)", "GATE-S-01", "GATE\u{2010}S\u{2010}01", "G's", "G_foo", "GS-100", "ÄG", "G..", "S.., L.."] {
+    for bad_mode in ["§40 (L-1)", "§40 (L\u{2212}1)", "GATE-S-01", "GATE\u{2010}S\u{2010}01", "GATE\u{2012}S\u{2012}01", "GATE\u{2212}S\u{2212}01", "G's", "G\u{2019}s", "G_foo", "GS-100", "ÄG", "G..", "S.., L.."] {
         let doc = format!(
             "schema = 1\nregistry = \"verbs\"\nversion = \"0.1.0\"\n[[verb]]\ncanonical = \"fpline test run\"\nclass = \"read\"\nmodes = \"{bad_mode}\"\nowner = \"§40\"\n"
         );
@@ -232,7 +232,7 @@ fn canonical_verbs_rejects_hyphenated_underscore_nonascii_modes_and_pair_owners(
             "expected valid modes `{ok_mode}` to succeed"
         );
     }
-    for bad_owner in ["GS", "GL", "SL", "G", "S", "L", "GSL", "G.", "G, S.", "G..", "G .", "(GSL)", "GSL:"] {
+    for bad_owner in ["GS", "GL", "SL", "G", "S", "L", "GSL", "G.", "G, S.", "G..", "G .", "(GSL)", "GSL:", "[GSL]", "\"GSL\"", "'GSL'", "{GSL}", "G\u{2013}S", "G\u{2014}S", "G\u{2212}S"] {
         let doc = format!(
             "schema = 1\nregistry = \"verbs\"\nversion = \"0.1.0\"\n[[verb]]\ncanonical = \"fpline test run\"\nclass = \"read\"\nmodes = \"G/S\"\nowner = \"{bad_owner}\"\n"
         );
