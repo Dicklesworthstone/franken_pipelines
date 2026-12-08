@@ -30,7 +30,8 @@ use fpline_time::{AvailabilityTime, CivilDate, Instant};
 use fpline_units::Rational;
 pub use history::{
     CerCoverageDayState, CerCoverageGap, CerCoverageQuantity, CerCoverageRead, CerCoverageRequest,
-    CerCoverageView, CerCoverageWitness, CerDayCoverage, CerGasHistory, CerLastAvailable,
+    CerCoverageView, CerCoverageWitness, CerDayCoverage, CerSliceDay, CerSliceRead, CerSliceUse,
+    CerValidatedSlice, CerGasHistory, CerLastAvailable,
     CerPublication, CerSeriesSnapshot, CerVintageChange, CerVintageDayDiff, CerVintageDayState,
     CerVintageDiffRequest, CerVintageDiffView, CerVintageEndpoint, CerVintageObservation,
     MAX_CER_COVERAGE_DAYS, MAX_CER_VINTAGE_DIFF_DAYS,
@@ -315,6 +316,8 @@ pub enum CerError {
     Conflicted,
     AvailabilityLookahead,
     NoObservation,
+    NoSourceCard,
+    StaleSource,
     InvalidHeatBasis,
     Arithmetic,
     GrantConditionsExceeded,
@@ -328,6 +331,8 @@ impl CerError {
             Self::Conflicted => Some(207),
             Self::AvailabilityLookahead => Some(208),
             Self::NoObservation => Some(201),
+            Self::NoSourceCard => Some(240),
+            Self::StaleSource => Some(241),
             Self::GrantConditionsExceeded => Some(344),
             Self::Record(error) => error.refusal_code(),
             _ => None,

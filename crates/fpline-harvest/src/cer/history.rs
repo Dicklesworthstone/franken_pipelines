@@ -4,7 +4,8 @@ mod coverage;
 mod diff;
 pub use coverage::{
     CerCoverageDayState, CerCoverageGap, CerCoverageQuantity, CerCoverageRead, CerCoverageRequest,
-    CerCoverageView, CerCoverageWitness, CerDayCoverage, MAX_CER_COVERAGE_DAYS,
+    CerCoverageView, CerCoverageWitness, CerDayCoverage, CerSliceDay, CerSliceRead, CerSliceUse,
+    CerValidatedSlice, MAX_CER_COVERAGE_DAYS,
 };
 pub use diff::{
     CerVintageChange, CerVintageDayDiff, CerVintageDayState, CerVintageDiffRequest,

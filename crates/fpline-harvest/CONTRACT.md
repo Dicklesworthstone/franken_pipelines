@@ -624,8 +624,8 @@ and retain the existing bounded history limits.
 
 This is a completeness calculation over supplied admitted source evidence. It
 does not authenticate that evidence, admit a new schema fingerprint, publish a
-coverage receipt or infer publication from transport. Freshness enforcement
-requires an admitted source latency policy; the generic quarantine registry,
+coverage receipt or infer publication from transport. Decision-facing CER slices
+apply a pinned SourceCard as described below. The generic quarantine registry,
 durable projections and the official Northwest qualification remain unfinished.
 The parser-backed tests exercise latest and exact reads, gaps, quantities,
 duplicates, withdrawals, amendments, repeated captures, schema pins, cut fences
@@ -693,3 +693,30 @@ under the eCollection card. Dispatch shares the existing host governor and
 rechecks access to the RSS fields and text. Replay retains the document URL,
 and response completion checks the selected document's media type. The service
 still owns transport, raw-byte retention and the cohort coverage decision.
+
+### Complete CER slices for decisions and historical replay (BD-051 / BD-058)
+
+`CerGasHistory::project_validated_slice` returns the requested exact quantities,
+units, source tokens and record locators for each civil day in a complete
+series slice. It uses the same guarded selection as the coverage report.
+Decision mode requires `LatestAtCut` and the decision owner's pinned SourceCard
+catalogue. It checks the source's expected publication window and tolerance
+against the original publication of the most recent material complete state.
+Freshness must hold over its entire evidenced publication interval. At exactly
+the allowed age the slice is still usable. One second later it refuses 241.
+A recapture, later private admission or unchanged replacement cannot extend
+the window. A recent incomplete replacement has no usable values (201).
+A complete version reinstated after a withdrawal has its own material vintage.
+
+Historical mode requires an explicit revision and source SHA and returns a
+labelled historical slice. It preserves the original operational cut fences
+and completeness checks. The coverage report remains available to inspect
+withdrawals and gaps. Reprojection checks current source rights and retains
+the original decision cut. A later decision needs a fresh selection. Loading
+a catalogue verifies its contents. Its admission to the decision cut remains
+the registry owner's responsibility.
+
+The focused regression uses the captured two-day Emerson I excerpt and its
+pinned SHA, with synthetic publication, catalogue, admission and rights inputs.
+It also covers reinstatement, uncertain publication, delayed acquisition,
+source-card substitution, historical selection and revoked rights.
