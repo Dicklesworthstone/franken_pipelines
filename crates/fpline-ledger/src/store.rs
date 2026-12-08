@@ -298,6 +298,13 @@ impl LedgerStore {
             detail: format!("failed creating ledger root `{}`: {e}", root_dir.display()),
         })?;
         let lock_path = root_dir.join(".ledger.lock");
+        if let Ok(m) = fs::symlink_metadata(&lock_path)
+            && (m.file_type().is_symlink() || !m.file_type().is_file())
+        {
+            return Err(LedgerError::Io {
+                detail: format!("refusing symlink or non-regular ledger lock `{}`", lock_path.display()),
+            });
+        }
         let lock_file = fs::OpenOptions::new()
             .create(true)
             .read(true)
@@ -730,9 +737,9 @@ impl LedgerStore {
     }
 
     /// `fpline repair prepare`: freezes an immutable `RepairPlan` for an F2(b) context,
-    /// capturing current heads across all contexts so `repair_run` refuses 561 if any head moves.
-    pub fn repair_prepare(
-        &mut self,
+    /// Compute a canonical immutable `RepairPlan` without mutating context degraded state.
+    pub fn compute_repair_plan(
+        &self,
         context: ContextId,
         disposition: &F2Disposition,
         affected_anchors: Vec<String>,
@@ -760,17 +767,6 @@ impl LedgerStore {
                 });
             }
         };
-
-        // Publication stops in affected context while repair is pending.
-        self.degraded.insert(
-            context,
-            RuntimeRefusal::writer_degraded(
-                context.as_str(),
-                prefix_seq,
-                "publication stopped pending reviewed immutable repair",
-            ),
-        );
-
         let mut plan = RepairPlan {
             plan_digest: Digest::from_bytes([0u8; 32]),
             context,
@@ -781,6 +777,27 @@ impl LedgerStore {
             affected_anchors,
         };
         plan.plan_digest = hash::hash(&plan.canonical_bytes());
+        Ok(plan)
+    }
+
+    /// `fpline repair prepare`: freezes a deterministic immutable `RepairPlan` for `context`,
+    /// capturing current heads across all contexts so `repair_run` refuses 561 if any head moves.
+    pub fn repair_prepare(
+        &mut self,
+        context: ContextId,
+        disposition: &F2Disposition,
+        affected_anchors: Vec<String>,
+    ) -> Result<RepairPlan, LedgerError> {
+        let plan = self.compute_repair_plan(context, disposition, affected_anchors)?;
+        // Publication stops in affected context while repair is pending.
+        self.degraded.insert(
+            context,
+            RuntimeRefusal::writer_degraded(
+                context.as_str(),
+                plan.verified_prefix_seq,
+                "publication stopped pending reviewed immutable repair",
+            ),
+        );
         Ok(plan)
     }
 
@@ -993,8 +1010,15 @@ impl LedgerStore {
 
         for ctx in contexts {
             let dir = self.context_dir(ctx);
-            if !dir.is_dir() {
-                continue;
+            match fs::symlink_metadata(&dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(LedgerError::Io { detail: e.to_string() }),
+                Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
+                Ok(_) => {
+                    return Err(LedgerError::Io {
+                        detail: format!("refusing symlink or non-directory context `{}`", dir.display()),
+                    });
+                }
             }
             let mut max_gen = 0u64;
             for entry in fs::read_dir(&dir).map_err(|e| LedgerError::Io {
@@ -1003,11 +1027,17 @@ impl LedgerStore {
                 let entry = entry.map_err(|e| LedgerError::Io {
                     detail: e.to_string(),
                 })?;
-                let name = entry.file_name().to_string_lossy().into_owned();
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    return Err(LedgerError::Io {
+                        detail: format!("non-UTF-8 segment entry in `{}`", dir.display()),
+                    });
+                };
                 if let Some(num) = name
                     .strip_prefix("gen-")
                     .and_then(|s| s.strip_suffix(".seg"))
+                    .filter(|s| s.len() >= 6 && s.bytes().all(|b| b.is_ascii_digit()))
                     .and_then(|s| s.parse::<u64>().ok())
+                    .filter(|&v| v > 0 && format!("gen-{v:06}.seg") == name)
                 {
                     max_gen = max_gen.max(num);
                 }

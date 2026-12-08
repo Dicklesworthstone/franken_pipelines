@@ -382,14 +382,102 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
         .is_err(),
         "traversal cas_root receipt_id must fail closed"
     );
+    // Wave-9 SD-LOW #8: non-vacuous +a hex rejection (pre-scan rejection even with corrupt .erb present,
+    // plus non-canonical chunk filename rejected during prepare_recovery_bundle).
+    let plus_dir = std::env::temp_dir().join(format!("fpline_erb_plus_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&plus_dir);
+    std::fs::create_dir_all(plus_dir.join("erb")).unwrap();
+    std::fs::write(plus_dir.join("erb").join("corrupt.erb"), b"not-a-frame").unwrap();
     assert!(
-        load_bundle_by_id_or_digest(&backup_dir, &"+a".repeat(32)).is_err(),
-        "plus-sign hex must not parse as 32-byte digest"
+        matches!(
+            load_bundle_by_id_or_digest(&plus_dir, &"+a".repeat(32)),
+            Err(RecoveryError::BundleNotFound(_))
+        ),
+        "plus-sign hex must be rejected BEFORE scanning erb/"
     );
+    std::fs::create_dir_all(plus_dir.join("cas").join("chunks")).unwrap();
+    std::fs::write(
+        plus_dir.join("cas").join("chunks").join(format!("{}.chunk", "+a".repeat(32))),
+        b"bad",
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            prepare_recovery_bundle(
+                &plus_dir,
+                PrepareBundleInput {
+                    anchor_id: prepared.bundle.anchor_id.clone(),
+                    anchor_digest: prepared.bundle.anchor_digest,
+                    world_id: prepared.bundle.world_id.clone(),
+                    requested_class: ReplayClass::Decode,
+                    stack_lock_digest: prepared.bundle.stack_lock_digest,
+                    registry_epochs: epochs.clone(),
+                    failure_domain_id: "dom-a".into(),
+                    include_blinding_vault: false,
+                    absence_list: Vec::new(),
+                    extra_lanes: BTreeSet::new(),
+                },
+            ),
+            Err(RecoveryError::Io(ref m)) if m.contains("non-canonical")
+        ),
+        "plus-sign .chunk filename must fail with non-canonical error"
+    );
+    let _ = std::fs::remove_dir_all(&plus_dir);
+
+    // Wave-9 SD-HIGH #1: tampered prepared.erb_id traversal / absolute path refused with BundleDigestMismatch!
+    for evil_id in ["../../pwn", "/tmp/fpline_erb_evil_abs"] {
+        let mut evil = prepared.clone();
+        evil.erb_id = evil_id.into();
+        let evil_bak = std::env::temp_dir().join(format!("fpline_erb_evil_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&evil_bak);
+        let res = backup_bundle_to_domain(&src_dir, &evil, &evil_bak, "src-dom", "dst-dom", &live_vers, &epochs);
+        assert!(matches!(res, Err(RecoveryError::BundleDigestMismatch { .. })), "evil erb_id `{evil_id}` must fail: {res:?}");
+        assert!(!std::path::Path::new("/tmp/fpline_erb_evil_abs.erb").exists());
+        let _ = std::fs::remove_dir_all(&evil_bak);
+    }
+
+    // Wave-9 SD-LOW #10: digest-scan rejects mismatched .erb filename & non-canonical gen-+ / gen-1 segments are ignored.
+    let mis_dir = std::env::temp_dir().join(format!("fpline_erb_mis_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&mis_dir);
+    std::fs::create_dir_all(mis_dir.join("erb")).unwrap();
+    std::fs::write(mis_dir.join("erb").join("spoofed.erb"), &prepared.frame_bytes).unwrap();
+    assert!(
+        matches!(
+            load_bundle_by_id_or_digest(&mis_dir, &prepared.bundle_digest_hex),
+            Err(RecoveryError::BundleDigestMismatch { .. })
+        ),
+        "digest scan must verify filename == <erb_id>.erb"
+    );
+    std::fs::create_dir_all(mis_dir.join("ledger").join("CELL-FIL")).unwrap();
+    std::fs::write(mis_dir.join("ledger").join("CELL-FIL").join("gen-+000001.seg"), b"garbage").unwrap();
+    std::fs::write(mis_dir.join("ledger").join("CELL-FIL").join("gen-1.seg"), b"garbage").unwrap();
+    let prep_mis = prepare_recovery_bundle(
+        &mis_dir,
+        PrepareBundleInput {
+            anchor_id: prepared.bundle.anchor_id.clone(),
+            anchor_digest: prepared.bundle.anchor_digest,
+            world_id: prepared.bundle.world_id.clone(),
+            requested_class: ReplayClass::Decode,
+            stack_lock_digest: prepared.bundle.stack_lock_digest,
+            registry_epochs: epochs.clone(),
+            failure_domain_id: "dom-a".into(),
+            include_blinding_vault: false,
+            absence_list: Vec::new(),
+            extra_lanes: BTreeSet::new(),
+        },
+    )
+    .expect("non-canonical gen-+ / gen-1 ignored");
+    assert!(prep_mis.bundle.segments.is_empty());
+    let _ = std::fs::remove_dir_all(&mis_dir);
+
     #[cfg(unix)]
     {
         let sym_dir = std::env::temp_dir().join(format!("fpline_erb_sym_{}", std::process::id()));
+        let sym_bak = std::env::temp_dir().join(format!("fpline_erb_sym_bak_{}", std::process::id()));
+        let ext_dir = std::env::temp_dir().join(format!("fpline_erb_ext_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sym_dir);
+        let _ = std::fs::remove_dir_all(&sym_bak);
+        let _ = std::fs::remove_dir_all(&ext_dir);
         let sym_erb = sym_dir.join("erb");
         std::fs::create_dir_all(&sym_erb).unwrap();
         let target_erb = backup_dir.join("erb").join(format!("{}.erb", prepared.erb_id));
@@ -398,24 +486,73 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
             matches!(load_bundle_by_id_or_digest(&sym_dir, &prepared.erb_id), Err(RecoveryError::Io(_))),
             "symlinked .erb file must fail closed with RecoveryError::Io"
         );
+        // Sibling backup dir so paths_overlap is false and copy_tree_files actually executes!
         let sym_cas = sym_dir.join("cas").join("chunks");
         std::fs::create_dir_all(&sym_cas).unwrap();
         let ext = sym_dir.join("outside.bin");
         std::fs::write(&ext, b"x").unwrap();
         std::os::unix::fs::symlink(&ext, sym_cas.join(format!("{}.chunk", "c".repeat(64)))).unwrap();
-        assert!(
-            backup_bundle_to_domain(
-                &sym_dir,
-                &prepared,
-                &sym_dir.join("out_bak"),
-                "src-dom",
-                "dst-dom",
-                &live_vers,
-                &epochs,
-            )
-            .is_err(),
-            "backup copy_tree_files must fail closed on planted symlink"
+        let r_sym_copy = backup_bundle_to_domain(
+            &sym_dir,
+            &prepared,
+            &sym_bak,
+            "src-dom",
+            "dst-dom",
+            &live_vers,
+            &epochs,
         );
+        assert!(
+            matches!(r_sym_copy, Err(RecoveryError::Io(ref m)) if m.contains("symlink")),
+            "backup copy_tree_files must fail closed on planted symlink: {r_sym_copy:?}"
+        );
+        // Wave-9 SD-HIGH #2: destination dir symlink write escape (backup_dir/cas -> ext_dir) blocked!
+        let _ = std::fs::remove_dir_all(&sym_bak);
+        std::fs::create_dir_all(&sym_bak).unwrap();
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        std::os::unix::fs::symlink(&ext_dir, sym_bak.join("cas")).unwrap();
+        let r_dst_sym = backup_bundle_to_domain(&src_dir, &prepared, &sym_bak, "src-dom", "dst-dom", &live_vers, &epochs);
+        assert!(
+            matches!(r_dst_sym, Err(RecoveryError::Io(ref m)) if m.contains("symlink")),
+            "destination dir symlink escape must fail closed: {r_dst_sym:?}"
+        );
+        // Wave-9 SD-HIGH #2: symlinked erb/ directory read escape blocked!
         let _ = std::fs::remove_dir_all(&sym_dir);
+        std::fs::create_dir_all(&sym_dir).unwrap();
+        std::os::unix::fs::symlink(backup_dir.join("erb"), sym_dir.join("erb")).unwrap();
+        assert!(
+            matches!(load_bundle_by_id_or_digest(&sym_dir, &prepared.erb_id), Err(RecoveryError::Io(ref m)) if m.contains("symlink")),
+            "symlinked erb/ directory must fail closed"
+        );
+        // Wave-9 SD-HIGH #2: dangling cas symlink on source fails closed (NOT silently skipped!)
+        let _ = std::fs::remove_dir_all(&sym_bak);
+        std::os::unix::fs::symlink(ext_dir.join("missing_target"), sym_dir.join("cas")).unwrap();
+        let r_dang = backup_bundle_to_domain(&sym_dir, &prepared, &sym_bak, "src-dom", "dst-dom", &live_vers, &epochs);
+        assert!(
+            matches!(r_dang, Err(RecoveryError::Io(ref m)) if m.contains("symlink")),
+            "dangling source cas symlink must fail closed: {r_dang:?}"
+        );
+        // Wave-9 SD-HIGH #2: dangling restore target_dir symlink fails closed!
+        let dang_tgt = std::env::temp_dir().join(format!("fpline_erb_dtgt_{}", std::process::id()));
+        let _ = std::fs::remove_file(&dang_tgt);
+        std::os::unix::fs::symlink(ext_dir.join("no_such_dir"), &dang_tgt).unwrap();
+        let r_rt = restore_bundle_to_empty_host(
+            &backup_dir,
+            &prepared.frame_bytes,
+            Some(&prepared.bundle_digest_hex),
+            &dang_tgt,
+            "src-dom",
+            "dst-dom",
+            &live_vers,
+            &epochs,
+            |_| Ok(true),
+        );
+        assert!(
+            matches!(r_rt, Err(RecoveryError::Io(ref m)) if m.contains("symlink")),
+            "dangling restore target symlink must fail closed: {r_rt:?}"
+        );
+        let _ = std::fs::remove_file(&dang_tgt);
+        let _ = std::fs::remove_dir_all(&sym_dir);
+        let _ = std::fs::remove_dir_all(&sym_bak);
+        let _ = std::fs::remove_dir_all(&ext_dir);
     }
 }

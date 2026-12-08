@@ -41,6 +41,61 @@ fn is_regular_present(path: &Path) -> Result<bool, RecoveryError> {
     }
 }
 
+fn is_real_dir_present(path: &Path) -> Result<bool, RecoveryError> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(RecoveryError::Io(format!("stat {}: {e}", path.display()))),
+        Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(true),
+        Ok(_) => Err(RecoveryError::Io(format!(
+            "refusing symlink or non-directory {}",
+            path.display()
+        ))),
+    }
+}
+
+fn check_real_subdir_chain(root: &Path, parts: &[&str]) -> Result<Option<PathBuf>, RecoveryError> {
+    if !is_real_dir_present(root)? {
+        return Ok(None);
+    }
+    let mut cur = root.to_path_buf();
+    for part in parts {
+        cur.push(part);
+        if !is_real_dir_present(&cur)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(cur))
+}
+
+fn ensure_real_dir(path: &Path) -> Result<(), RecoveryError> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(RecoveryError::Io(format!(
+            "refusing symlink or non-directory {}",
+            path.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::create_dir_all(path)
+            .map_err(|ce| RecoveryError::Io(format!("create {}: {ce}", path.display()))),
+        Err(e) => Err(RecoveryError::Io(format!("stat {}: {e}", path.display()))),
+    }
+}
+
+fn ensure_real_subdir(root: &Path, parts: &[&str]) -> Result<PathBuf, RecoveryError> {
+    ensure_real_dir(root)?;
+    let mut cur = root.to_path_buf();
+    for part in parts {
+        cur.push(part);
+        ensure_real_dir(&cur)?;
+    }
+    Ok(cur)
+}
+
+fn entry_utf8_name(path: &Path) -> Result<&str, RecoveryError> {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| RecoveryError::Io(format!("non-UTF-8 directory entry {}", path.display())))
+}
+
 fn sorted_dir_paths(dir: &Path) -> Result<Vec<PathBuf>, RecoveryError> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(dir)
@@ -138,48 +193,44 @@ pub fn prepare_recovery_bundle(
         ContextId::CellAud,
     ];
     let mut segments = Vec::new();
-    let ledger_root = data_dir.join("ledger");
-    for ctx in ALL_CONTEXTS {
-        let ctx_dir = ledger_root.join(ctx.as_str());
-        if !ctx_dir.is_dir() {
-            continue;
-        }
-        for path in sorted_dir_paths(&ctx_dir)? {
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if name.starts_with('.') {
+    if let Some(ledger_root) = check_real_subdir_chain(data_dir, &["ledger"])? {
+        for ctx in ALL_CONTEXTS {
+            let ctx_dir = ledger_root.join(ctx.as_str());
+            if !is_real_dir_present(&ctx_dir)? {
                 continue;
             }
-            let Some(seq) = parse_segment_gen(name) else {
-                continue;
-            };
-            let bytes = read_regular_bytes(&path)?;
-            let format_version = segment_format_version(&bytes)?;
-            let digest = *hash(&bytes).as_bytes();
-            let mut lanes = BTreeSet::new();
-            if matches!(ctx, ContextId::CellFcst | ContextId::CellDec | ContextId::CellAud) {
-                lanes.insert("internal".into());
+            for path in sorted_dir_paths(&ctx_dir)? {
+                let name = entry_utf8_name(&path)?;
+                if name.starts_with('.') {
+                    continue;
+                }
+                let Some(seq) = parse_segment_gen(name) else {
+                    continue;
+                };
+                let bytes = read_regular_bytes(&path)?;
+                let format_version = segment_format_version(&bytes)?;
+                let digest = *hash(&bytes).as_bytes();
+                let mut lanes = BTreeSet::new();
+                if matches!(ctx, ContextId::CellFcst | ContextId::CellDec | ContextId::CellAud) {
+                    lanes.insert("internal".into());
+                }
+                segments.push(BundleSegmentEntry {
+                    context: ctx.as_str().to_owned(),
+                    seq,
+                    format_version,
+                    digest,
+                    byte_len: bytes.len() as u64,
+                    lanes,
+                });
             }
-            segments.push(BundleSegmentEntry {
-                context: ctx.as_str().to_owned(),
-                seq,
-                format_version,
-                digest,
-                byte_len: bytes.len() as u64,
-                lanes,
-            });
         }
     }
 
     let mut cas_objects = Vec::new();
     let mut external_receipts = Vec::new();
-    let chunks_dir = data_dir.join("cas").join("chunks");
-    if chunks_dir.is_dir() {
+    if let Some(chunks_dir) = check_real_subdir_chain(data_dir, &["cas", "chunks"])? {
         for path in sorted_dir_paths(&chunks_dir)? {
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
+            let name = entry_utf8_name(&path)?;
             if name.starts_with('.') {
                 continue;
             }
@@ -205,12 +256,9 @@ pub fn prepare_recovery_bundle(
         }
     }
 
-    let roots_dir = data_dir.join("cas").join("roots");
-    if roots_dir.is_dir() {
+    if let Some(roots_dir) = check_real_subdir_chain(data_dir, &["cas", "roots"])? {
         for path in sorted_dir_paths(&roots_dir)? {
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
+            let name = entry_utf8_name(&path)?;
             if name.starts_with('.') {
                 continue;
             }
@@ -228,8 +276,11 @@ pub fn prepare_recovery_bundle(
         }
     }
 
-    let vault_path = data_dir.join("ops").join("forecast_vault.json");
-    let blinding_vault_included = input.include_blinding_vault && is_regular_present(&vault_path)?;
+    let blinding_vault_included = input.include_blinding_vault
+        && match check_real_subdir_chain(data_dir, &["ops"])? {
+            Some(ops_dir) => is_regular_present(&ops_dir.join("forecast_vault.json"))?,
+            None => false,
+        };
 
     let mut absence_list = input.absence_list;
     if segments.is_empty() && cas_objects.is_empty() && absence_list.is_empty() {
@@ -262,9 +313,7 @@ pub fn prepare_recovery_bundle(
     let erb_id = bundle.erb_id()?;
     let frame_bytes = bundle.encode_frame(ERB_CURRENT_VERSION)?;
 
-    let erb_dir = data_dir.join("erb");
-    fs::create_dir_all(&erb_dir)
-        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", erb_dir.display())))?;
+    let erb_dir = ensure_real_subdir(data_dir, &["erb"])?;
     let bundle_path = erb_dir.join(format!("{erb_id}.erb"));
     write_atomic(&bundle_path, &frame_bytes)?;
 
@@ -283,10 +332,9 @@ pub fn load_bundle_by_id_or_digest(
     id_or_digest: &str,
 ) -> Result<PreparedErbArtifact, RecoveryError> {
     let needle = id_or_digest.trim();
-    let erb_dir = root_dir.join("erb");
-    if !erb_dir.is_dir() {
+    let Some(erb_dir) = check_real_subdir_chain(root_dir, &["erb"])? else {
         return Err(RecoveryError::BundleNotFound(needle.to_owned()));
-    }
+    };
     if needle.starts_with("erb_") {
         if needle.len() != 20
             || !needle[4..]
@@ -322,18 +370,21 @@ pub fn load_bundle_by_id_or_digest(
         return Err(RecoveryError::BundleNotFound(needle.to_owned()));
     }
     for p in sorted_dir_paths(&erb_dir)? {
-        if p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with('.'))
-            || p.extension().and_then(|e| e.to_str()) != Some("erb")
-        {
+        let name = entry_utf8_name(&p)?;
+        if name.starts_with('.') || !name.ends_with(".erb") {
             continue;
         }
         let frame_bytes = read_regular_bytes(&p)?;
         let (bundle, _) = EvidenceRecoveryBundle::decode_frame(&frame_bytes)?;
+        let erb_id = bundle.erb_id()?;
+        if name != format!("{erb_id}.erb") {
+            return Err(RecoveryError::BundleDigestMismatch {
+                expected: format!("{erb_id}.erb"),
+                observed: name.to_owned(),
+            });
+        }
         let dig_hex = hex32(&bundle.bundle_digest()?);
         if dig_hex.eq_ignore_ascii_case(needle) {
-            let erb_id = bundle.erb_id()?;
             return Ok(PreparedErbArtifact {
                 erb_id,
                 bundle_digest_hex: dig_hex,
@@ -368,29 +419,34 @@ pub fn backup_bundle_to_domain(
     if paths_overlap(source_data_dir, backup_dir)? {
         return Err(RecoveryError::SameFailureDomain);
     }
-    fs::create_dir_all(backup_dir)
-        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", backup_dir.display())))?;
+    let (decoded, _) = EvidenceRecoveryBundle::decode_frame(&prepared.frame_bytes)?;
+    let canon_id = decoded.erb_id()?;
+    if prepared.erb_id != canon_id {
+        return Err(RecoveryError::BundleDigestMismatch {
+            expected: canon_id,
+            observed: prepared.erb_id.clone(),
+        });
+    }
+    ensure_real_dir(backup_dir)?;
 
-    if source_data_dir.join("ledger").is_dir() {
-        copy_tree_files(&source_data_dir.join("ledger"), &backup_dir.join("ledger"))?;
+    if let Some(src_ledger) = check_real_subdir_chain(source_data_dir, &["ledger"])? {
+        copy_tree_files(&src_ledger, &backup_dir.join("ledger"))?;
     }
-    if source_data_dir.join("cas").is_dir() {
-        copy_tree_files(&source_data_dir.join("cas"), &backup_dir.join("cas"))?;
+    if let Some(src_cas) = check_real_subdir_chain(source_data_dir, &["cas"])? {
+        copy_tree_files(&src_cas, &backup_dir.join("cas"))?;
     }
-    let dst_erb_dir = backup_dir.join("erb");
-    fs::create_dir_all(&dst_erb_dir)
-        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", dst_erb_dir.display())))?;
+    let dst_erb_dir = ensure_real_subdir(backup_dir, &["erb"])?;
     write_atomic(
-        &dst_erb_dir.join(format!("{}.erb", prepared.erb_id)),
+        &dst_erb_dir.join(format!("{canon_id}.erb")),
         &prepared.frame_bytes,
     )?;
 
-    if prepared.bundle.blinding_vault_included {
-        let src_vault = source_data_dir.join("ops").join("forecast_vault.json");
+    if decoded.blinding_vault_included
+        && let Some(src_ops) = check_real_subdir_chain(source_data_dir, &["ops"])?
+    {
+        let src_vault = src_ops.join("forecast_vault.json");
         if is_regular_present(&src_vault)? {
-            let dst_ops = backup_dir.join("ops");
-            fs::create_dir_all(&dst_ops)
-                .map_err(|e| RecoveryError::Io(format!("create {}: {e}", dst_ops.display())))?;
+            let dst_ops = ensure_real_subdir(backup_dir, &["ops"])?;
             let bytes = read_regular_bytes(&src_vault)?;
             write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
         }
@@ -422,17 +478,22 @@ pub fn verify_bundle_at_destination(
 ) -> Result<RecoveryVerificationReport, RecoveryError> {
     let (bundle, _) = EvidenceRecoveryBundle::decode_frame(frame_bytes)?;
 
+    let vault_present = match check_real_subdir_chain(dest_dir, &["ops"])? {
+        Some(ops_dir) => is_regular_present(&ops_dir.join("forecast_vault.json"))?,
+        None => false,
+    };
     let mut inv = DestinationInventory {
         destination_domain_id: dest_domain_id.to_owned(),
         source_domain_id: source_domain_id.to_owned(),
         live_segment_versions: live_segment_versions.clone(),
         available_registry_epochs: available_registry_epochs.clone(),
-        blinding_vault_present: is_regular_present(&dest_dir.join("ops").join("forecast_vault.json"))?,
+        blinding_vault_present: vault_present,
         projections_rebuilt_from_genesis,
         copied_projections_ignored,
         ..DestinationInventory::default()
     };
 
+    let ledger_dir = check_real_subdir_chain(dest_dir, &["ledger"])?;
     for s in &bundle.segments {
         if !ContextId::parse(&s.context).is_some_and(|c| c.as_str() == s.context) {
             return Err(RecoveryError::Io(format!(
@@ -440,29 +501,31 @@ pub fn verify_bundle_at_destination(
                 s.context
             )));
         }
-        let p = dest_dir
-            .join("ledger")
-            .join(&s.context)
-            .join(format!("gen-{:06}.seg", s.seq));
-        if is_regular_present(&p)? {
-            let bytes = read_regular_bytes(&p)?;
-            inv.segment_digests
-                .insert((s.context.clone(), s.seq), *hash(&bytes).as_bytes());
+        if let Some(ref ldir) = ledger_dir
+            && let Some(cdir) = check_real_subdir_chain(ldir, &[&s.context])?
+        {
+            let p = cdir.join(format!("gen-{:06}.seg", s.seq));
+            if is_regular_present(&p)? {
+                let bytes = read_regular_bytes(&p)?;
+                inv.segment_digests
+                    .insert((s.context.clone(), s.seq), *hash(&bytes).as_bytes());
+            }
         }
     }
 
+    let chunks_dir = check_real_subdir_chain(dest_dir, &["cas", "chunks"])?;
     for c in &bundle.cas_objects {
-        let p = dest_dir
-            .join("cas")
-            .join("chunks")
-            .join(format!("{}.chunk", hex32(&c.root_digest)));
-        if is_regular_present(&p)? {
-            let bytes = read_regular_bytes(&p)?;
-            inv.cas_digests
-                .insert(c.root_digest, *hash(&bytes).as_bytes());
+        if let Some(ref cdir) = chunks_dir {
+            let p = cdir.join(format!("{}.chunk", hex32(&c.root_digest)));
+            if is_regular_present(&p)? {
+                let bytes = read_regular_bytes(&p)?;
+                inv.cas_digests
+                    .insert(c.root_digest, *hash(&bytes).as_bytes());
+            }
         }
     }
 
+    let roots_dir = check_real_subdir_chain(dest_dir, &["cas", "roots"])?;
     for r in &bundle.external_receipts {
         if let Some(stem) = r.receipt_id.strip_prefix("cas_root:") {
             if parse_hex32_lower(stem).is_none() {
@@ -471,14 +534,13 @@ pub fn verify_bundle_at_destination(
                     r.receipt_id
                 )));
             }
-            let p = dest_dir
-                .join("cas")
-                .join("roots")
-                .join(format!("{stem}.root"));
-            if is_regular_present(&p)? {
-                let bytes = read_regular_bytes(&p)?;
-                inv.receipt_digests
-                    .insert(r.receipt_id.clone(), *hash(&bytes).as_bytes());
+            if let Some(ref rdir) = roots_dir {
+                let p = rdir.join(format!("{stem}.root"));
+                if is_regular_present(&p)? {
+                    let bytes = read_regular_bytes(&p)?;
+                    inv.receipt_digests
+                        .insert(r.receipt_id.clone(), *hash(&bytes).as_bytes());
+                }
             }
         }
     }
@@ -511,14 +573,28 @@ where
     if paths_overlap(backup_dir, target_dir)? {
         return Err(RecoveryError::SameFailureDomain);
     }
-    if target_dir.exists() {
-        if !target_dir.is_dir() {
-            return Err(RecoveryError::TargetNotEmpty);
+    match fs::symlink_metadata(target_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(RecoveryError::Io(format!(
+                "stat target {}: {e}",
+                target_dir.display()
+            )));
         }
-        let mut iter = fs::read_dir(target_dir)
-            .map_err(|e| RecoveryError::Io(format!("read target {}: {e}", target_dir.display())))?;
-        if iter.next().is_some() {
-            return Err(RecoveryError::TargetNotEmpty);
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(RecoveryError::Io(format!(
+                "refusing symlink restore target {}",
+                target_dir.display()
+            )));
+        }
+        Ok(m) if !m.file_type().is_dir() => return Err(RecoveryError::TargetNotEmpty),
+        Ok(_) => {
+            let mut iter = fs::read_dir(target_dir).map_err(|e| {
+                RecoveryError::Io(format!("read target {}: {e}", target_dir.display()))
+            })?;
+            if iter.next().is_some() {
+                return Err(RecoveryError::TargetNotEmpty);
+            }
         }
     }
 
@@ -537,28 +613,28 @@ where
 
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).
-    fs::create_dir_all(target_dir)
-        .map_err(|e| RecoveryError::Io(format!("create target {}: {e}", target_dir.display())))?;
-    let copied_projections_ignored = count_files_recursive(&backup_dir.join("projection"))?;
-    if backup_dir.join("ledger").is_dir() {
-        copy_tree_files(&backup_dir.join("ledger"), &target_dir.join("ledger"))?;
+    ensure_real_dir(target_dir)?;
+    let copied_projections_ignored = match check_real_subdir_chain(backup_dir, &["projection"])? {
+        Some(pdir) => count_files_recursive(&pdir)?,
+        None => 0,
+    };
+    if let Some(src_ledger) = check_real_subdir_chain(backup_dir, &["ledger"])? {
+        copy_tree_files(&src_ledger, &target_dir.join("ledger"))?;
     }
-    if backup_dir.join("cas").is_dir() {
-        copy_tree_files(&backup_dir.join("cas"), &target_dir.join("cas"))?;
+    if let Some(src_cas) = check_real_subdir_chain(backup_dir, &["cas"])? {
+        copy_tree_files(&src_cas, &target_dir.join("cas"))?;
     }
-    let tgt_erb = target_dir.join("erb");
-    fs::create_dir_all(&tgt_erb)
-        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", tgt_erb.display())))?;
+    let tgt_erb = ensure_real_subdir(target_dir, &["erb"])?;
     write_atomic(
         &tgt_erb.join(format!("{}.erb", bundle.erb_id()?)),
         bundle_frame_bytes,
     )?;
-    if bundle.blinding_vault_included {
-        let src_vault = backup_dir.join("ops").join("forecast_vault.json");
+    if bundle.blinding_vault_included
+        && let Some(src_ops) = check_real_subdir_chain(backup_dir, &["ops"])?
+    {
+        let src_vault = src_ops.join("forecast_vault.json");
         if is_regular_present(&src_vault)? {
-            let dst_ops = target_dir.join("ops");
-            fs::create_dir_all(&dst_ops)
-                .map_err(|e| RecoveryError::Io(format!("create {}: {e}", dst_ops.display())))?;
+            let dst_ops = ensure_real_subdir(target_dir, &["ops"])?;
             let bytes = read_regular_bytes(&src_vault)?;
             write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
         }
@@ -652,8 +728,11 @@ fn segment_format_version(bytes: &[u8]) -> Result<u16, CodecError> {
 
 fn parse_segment_gen(filename: &str) -> Option<u64> {
     let body = filename.strip_prefix("gen-")?.strip_suffix(".seg")?;
+    if body.len() < 6 || !body.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let v = body.parse::<u64>().ok()?;
-    (v > 0).then_some(v)
+    (v > 0 && format!("gen-{v:06}.seg") == filename).then_some(v)
 }
 
 fn hex32(dig: &[u8; 32]) -> String {
@@ -715,8 +794,7 @@ fn copy_tree_files(src: &Path, dst: &Path) -> Result<(), RecoveryError> {
             src.display()
         )));
     }
-    fs::create_dir_all(dst)
-        .map_err(|e| RecoveryError::Io(format!("create {}: {e}", dst.display())))?;
+    ensure_real_dir(dst)?;
     for from in sorted_dir_paths(src)? {
         let Some(fname) = from.file_name() else {
             continue;
@@ -746,19 +824,21 @@ fn copy_tree_files(src: &Path, dst: &Path) -> Result<(), RecoveryError> {
 }
 
 fn count_files_recursive(dir: &Path) -> Result<usize, RecoveryError> {
-    if !dir.is_dir() {
+    if !is_real_dir_present(dir)? {
         return Ok(0);
     }
     let mut count = 0usize;
-    for entry in fs::read_dir(dir)
-        .map_err(|e| RecoveryError::Io(format!("read {}: {e}", dir.display())))?
-    {
-        let entry = entry.map_err(|e| RecoveryError::Io(e.to_string()))?;
-        let ty = entry
-            .file_type()
-            .map_err(|e| RecoveryError::Io(e.to_string()))?;
-        if ty.is_dir() {
-            count += count_files_recursive(&entry.path())?;
+    for path in sorted_dir_paths(dir)? {
+        let ty = fs::symlink_metadata(&path)
+            .map_err(|e| RecoveryError::Io(format!("stat {}: {e}", path.display())))?
+            .file_type();
+        if ty.is_symlink() {
+            return Err(RecoveryError::Io(format!(
+                "refusing symlink {} under projection/",
+                path.display()
+            )));
+        } else if ty.is_dir() {
+            count += count_files_recursive(&path)?;
         } else if ty.is_file() {
             count += 1;
         }
