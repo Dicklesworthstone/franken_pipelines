@@ -31,6 +31,12 @@ pub mod fuel_inputs;
 #[cfg(feature = "m0")]
 pub mod fuel_cer;
 #[cfg(feature = "m0")]
+pub mod keystone_inputs;
+#[cfg(feature = "m0")]
+mod keystone_compute;
+#[cfg(feature = "m0")]
+mod keystone_wire;
+#[cfg(feature = "m0")]
 mod fuel_cer_wire;
 #[cfg(feature = "m0")]
 mod fuel_compute;
@@ -59,6 +65,8 @@ pub use cos_compute::{Page700InputSet, Page700MappingSelector};
 pub use ror_compute::{ReturnPopulationInput, ReturnPopulationSelector};
 #[cfg(feature = "m0")]
 pub use fuel_inputs::{CrossScheduleInput, CrossScheduleSource, FuelInputError, ResolvedCrossSchedule};
+#[cfg(feature = "m0")]
+pub use keystone_inputs::{KeystoneInput, KeystoneInputError, KeystoneSpec, KeystoneYearSpec};
 pub use idempotency::{IdempotencyDecision, IdempotencyTable, StoredIdempotencyRecord};
 pub use session::{
     AuthError, CallerSurface, ServiceRoleCap, SessionAuthority, SessionCredential, VerifiedSession,

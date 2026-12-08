@@ -34,7 +34,7 @@ impl ServiceNode {
         match args.get("purpose") {
             None | Some(JsonValue::Null) => {},
             Some(JsonValue::String(value)) if value == "reported-arithmetic" => {},
-            Some(JsonValue::String(value)) if matches!(value.as_str(), "meter-bias" | "lauf-behavior" | "physical-capacity") => {
+            Some(JsonValue::String(value)) if matches!(value.as_str(), "meter-bias" | "lauf-behavior" | "measurement-quality" | "physical-capacity" | "hydraulics") => {
                 return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb,
                     104, "NonIdentifiable", "Reported cross-schedule numbers do not identify physical causes or pipeline capacity.",
                     ExitCode::DomainLaw, vec![]);
@@ -123,6 +123,7 @@ impl ServiceNode {
 
     pub(crate) fn source_screen_unavailable(&self, session: &VerifiedSession, verb: &str, recipe: &str) -> ServiceReply {
         if recipe == "ror_interval" { self.return_unavailable(session, verb) }
+        else if recipe == "keystone" { self.keystone_unavailable(session, verb) }
         else { self.fuel_unavailable(session, verb) }
     }
 
@@ -162,6 +163,7 @@ impl ServiceNode {
         match data.get("recipe")?.as_str()? {
             "ror_interval" => self.reproject_return_archive(session, data, archive),
             "cross_schedule_fuel" => self.reproject_cross_schedule_archive(session, data, archive),
+            "keystone" => self.reproject_keystone_archive(session, data, archive),
             _ => None,
         }
     }

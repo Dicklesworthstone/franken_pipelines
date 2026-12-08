@@ -138,8 +138,11 @@ fn cer_panel_and_capture_provenance_reach_owner_config_rpc_screen_and_replayed_p
     assert_eq!(replay.envelope.data()["cases"], archives.screen["cases"]);
     assert_eq!(replay.envelope.data()["evidence_refs"], archives.screen["evidence_refs"]);
     let replay = call(&mut rig, "packet.prepare", packet_args(&archives.screen_id), Some(&archives.packet_key)); ok(&replay);
-    assert_eq!(replay.envelope.data()["packet_id"], JsonValue::string(&archives.packet_id));
-    assert_eq!(replay.envelope.data()["cas_blake3"], JsonValue::string(archives.packet_root.to_hex()));
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(replay.envelope.data()["status_ref"], JsonValue::string(&archives.packet_id));
+    let outcome = json::parse(replay.envelope.data()["outcome_json"].as_str().unwrap().as_bytes()).unwrap();
+    assert_eq!(outcome.get("packet_id"), Some(&JsonValue::string(&archives.packet_id)));
+    assert_eq!(outcome.get("cas_blake3"), Some(&JsonValue::string(archives.packet_root.to_hex())));
     ok(&call(&mut rig, "explain.id", explain_args(&archives.packet_id), None));
     assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
     assert_eq!(json::parse(&rig.node.cas().get_verified(archives.screen_root).unwrap().1).unwrap(), JsonValue::Object(archives.screen));

@@ -2600,7 +2600,8 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         assert_eq!(exact_pct.envelope.data()["gap_pp_exact"], JsonValue::string("13/1"));
         assert_eq!(exact_pct.envelope.data()["disposition"], JsonValue::string("above_threshold"));
 
-        // Keystone compute still requires pins. Caller operands and pins cannot certify KA-RB-03.
+        // Keystone now resolves captured source bytes and selected filings.
+        // Supplying numbers and plausible pins cannot bypass that source path.
         let mut cer_flows = Vec::with_capacity(24);
         let mut rec = 1u64;
         for month in 1u64..=12 {
@@ -2641,8 +2642,9 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
                 ("cer_flows".into(), JsonValue::Array(cer_flows)),
         ]);
         let ka3 = node.dispatch(invoke("ratebase.screen", keystone_inputs.clone(), None));
-        assert_eq!(ka3.exit, ExitCode::Ok, "KA-RB-03 failed: {}", ka3.human);
-        assert_eq!(ka3.envelope.data()["within_one_percent"], JsonValue::Bool(true));
+        assert_eq!(ka3.exit, ExitCode::Usage);
+        assert_eq!(ka3.envelope.refusal().unwrap().code(), 201);
+        assert!(!ka3.envelope.data().contains_key("within_one_percent"));
         assert!(!ka3.envelope.data().contains_key("ka_id"));
         keystone_inputs.insert("ka_id".into(), JsonValue::string("KA-RB-03"));
         let blocked = node.dispatch(invoke("ratebase.known_answer", keystone_inputs, None));

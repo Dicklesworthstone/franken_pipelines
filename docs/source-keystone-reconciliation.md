@@ -1,0 +1,135 @@
+# Captured Keystone reconciliation
+
+The `keystone` Ratebase screen compares monthly CER Haskett export observations
+with source-extracted Form 6 Page 700 line 11. It always retains the complete
+2020–2025 panel: six annual comparisons, twelve calendar months per year and two
+product rows per month. The selected `year` identifies the screen and packet
+subject; it does not reduce that panel or its required denominators.
+
+```sh
+fpline ratebase screen run --recipe keystone --cid C001060 --year 2025 \
+  --vintage latest-at-cut --as-of anc_RETAINED
+```
+
+The RPC accepts `recipe`, `company_id`, `year`, `vintage`, `as_of`,
+`allow_older_cut` and `purpose=reported-arithmetic`, plus the normal screen
+recording fields. Caller-supplied `cer_flows`, `filed_barrels`, publication
+timestamps, receipt hashes or source grants are rejected. The service selects
+the amounts from retained capture and filing authority.
+
+## Installing an owner declaration
+
+`KeystoneInput::from_captured` takes a complete `KeystoneSpec`, the owner's
+sender label, the actual captured mapping, one or more `KeystoneCapture`
+revisions and retained supporting captures. The spec contains no extracted
+flow or filed amount. It binds:
+
+- The original CELL-FIL decision scope, cut, vintage policy and owner admission.
+- The captured mapping and exact CER header/date schema.
+- The complete filed barrel basis, including its source citation, and the
+  reporting calendar offset.
+- Exact published heavy/light series keys for each year, including company,
+  pipeline, Haskett point, South direction, Export trade type and optional
+  commodity/service dimensions. Only the declared Heavy and Light products
+  enter this comparison; other source dimensions are never merged.
+- Each annual source-only filing selector and its declared coordinate. An
+  absent selector stays an explicit missing year. Supplied selected facts or
+  quantities are refused.
+
+The filing coordinates are `f6_annual_cost_serv`, respondent 286, printed row
+110, current-year column for 2020, and the exact admitted taxonomy's
+`NumberOfBarrelsReceivedAndDeliveredOutInterstate` concept for 2021–2025. The
+actual selected fact must belong to CID C001060, Form 6, the correct annual
+period and that complete barrel basis.
+
+Use `FilingDeploymentConfig::quantity_registry()` to construct the declaration
+from the same complete basis rows used by the standalone daemon. A matching
+basis identifier alone is insufficient when its definition or source differs.
+
+`encode_keystone_input` emits canonical `fpline.keystone-input/1` JSON with a
+payload checksum. `decode_keystone_input` requires exact canonical bytes,
+bounded arrays and text, all required fields, unique years and capture
+coordinates, and source-only selectors. It restores original private capture
+handles and material-permission audits. Neither decoding nor a checksum grants
+source rights or qualifies the owner's interpretation.
+
+Standalone startup accepts these complete declaration objects in the required
+`keystone_inputs` array of `fpline.filing-deployment/4`. Version 4 also requires
+the existing `/3` fields. The full declarations participate in the durable
+authorization digest: changing a declaration requires the appropriate policy
+epoch advance. Versions `/1` through `/3` retain their prior digest spelling
+and behavior. See [filing-deployment-config.md](filing-deployment-config.md).
+
+## Selecting source bytes and filing vintages
+
+The resolver first checks current source metadata, typed-value and free-text
+permission for `cer.oil.series`, and the complete filing scope. These checks
+precede CAS reads, parsing, source-dependent errors and revision conflicts.
+Historical cuts never restore expired or revoked disclosure grants.
+
+At the served retained anchor, the resolver verifies the actual captured bytes,
+hashes, material permissions and acquisition references. It opens only CER
+captures whose acquisition, material audit and declared publication are
+available at that cut. An unpublished later capture cannot change an earlier
+result through malformed source bytes. Mapping and supporting evidence must
+also be operationally available at the cut.
+
+`CerOilHistory` selects one whole eligible issuer revision before filtering
+exact series keys. Missing products, missing months, blank observations and
+complete withdrawals are preserved. Older revisions supply publication and
+withdrawal lineage; they never fill gaps in the selected revision. Conflicting
+bytes for one issuer revision refuse. Every actual raw capture reference
+remains a CELL-SRC reference, separate from the owner's CELL-FIL interpretation.
+
+The same guarded filing history supplies the annual Form 6 selections. The
+resolver verifies their source pins, parser identity and actual retained
+admissions. A hidden filing is not reinterpreted as an absent filing. A selected
+fact from another source, year, entity or basis cannot stand in for the declared
+operand.
+
+## Exact arithmetic and complete evidence
+
+The shared `fpline-regscreen::keystone::reconcile_year` engine integrates each
+reported monthly rate using the number of days in that calendar month and the
+exact barrel conversion from `fpline-units`. Leap years are preserved. Quoted
+or scientific decimal CSV fields are normalized exactly for the calculation;
+their original source spelling, byte span and row locator remain in the result.
+No floating-point conversion is used.
+
+Every annual result retains its selected filing, matching coordinate, source
+rows, integrated monthly volumes, annual CER and filed barrels, signed and
+absolute relative residuals and inclusive one-percent comparison. A missing
+required month, product or filing produces an explicit refused year with the
+required period and denominator. An out-of-tolerance complete year remains an
+issuer discrepancy alongside the other five results.
+
+The `fpline.keystone-source/1` response includes all six `years`, fixed and
+observed `denominators`, selected CER revision, original capture references,
+publication and schema evidence, actual filing inputs, owner interpretation
+witnesses, a declaration digest and a calculation digest. Source rows retain
+their original numeric tokens and locators. The response is bounded; an
+oversized complete evidence body is refused instead of silently truncated.
+
+## Screens, packets and restart
+
+`ratebase screen register` records a successful complete source-backed result
+in CAS and CELL-SCR. A missing-input refusal cannot be recorded as a successful
+screen. The result can also be a complete issuer-discrepancy screen.
+
+`packet prepare --kind ratebase` retains the complete six-year result and its
+source evidence as an internal draft. Recording either artifact requires
+current artifact permission for its exact complete body, in addition to the
+underlying typed/text source rights. Neither recipe nor archive metadata can
+grant those permissions.
+
+After restart, screen replay, packet replay and packet explanation recompute
+the original cut from the retained declaration under current policy. The
+declaration and calculation digests must match. A changed declaration or
+revoked underlying source right withholds the old artifact before archive CAS
+is opened. Replaying an authorized identical key does not append a second
+record; a changed authorized payload remains a key conflict.
+
+These outputs reconcile issuer reports. `assured`, `slot_promoted` and
+`known_answer_qualified` remain false. `ratebase known-answer run KA-RB-03`
+continues to require the independently bound producer evidence; successful
+arithmetic does not supply that evidence, a SYS slot or a hydraulic claim.

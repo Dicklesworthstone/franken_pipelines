@@ -1498,7 +1498,7 @@ impl ServiceNode {
                     metadata.retain(|key, _| !key.starts_with("_idem_"));
                     let encoded = json::encode(&JsonValue::Object(metadata.clone())).ok()?;
                     let source_screen = matches!(metadata.get("recipe").and_then(JsonValue::as_str),
-                        Some("ror_interval" | "cross_schedule_fuel"));
+                        Some("ror_interval" | "cross_schedule_fuel" | "keystone"));
                     // Legacy calculations have no per-source disclosure manifest.
                     if !source_screen && !is_originator { return None; }
                     #[cfg(feature = "m0")]
@@ -1729,7 +1729,7 @@ impl ServiceNode {
         {
             return cut_error();
         }
-        if !matches!(screen.get("recipe").and_then(JsonValue::as_str), Some("ror_interval" | "cross_schedule_fuel")) {
+        if !matches!(screen.get("recipe").and_then(JsonValue::as_str), Some("ror_interval" | "cross_schedule_fuel" | "keystone")) {
             return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 272, "RateBasisJoinMissing",
                 "This packet needs an admitted RateBasis join at the screen cut or BD-081's frozen Keystone known-basis fixture.", ExitCode::DomainLaw, vec![]);
         }
@@ -1743,11 +1743,14 @@ impl ServiceNode {
                 "Refresh the CELL-SCR write witness from a retained current anchor.", ExitCode::Conflict, vec![]);
         }
         // Source-derived packets inherit the complete guarded evidence:
-        // the return population or every declared fuel system/comparison.
+        // the return population, every fuel comparison or all Keystone years.
         // Scalar projection rows cannot supply this source chain.
         let fuel = screen.get("recipe").and_then(JsonValue::as_str) == Some("cross_schedule_fuel");
-        let source_schema = if fuel { "fpline.cross-schedule-fuel-source/1" } else { "fpline.ror-source/1" };
-        let fact_scope = if fuel { "declared_cross_schedule_systems" } else { "declared_return_population" };
+        let keystone = screen.get("recipe").and_then(JsonValue::as_str) == Some("keystone");
+        let source_schema = if fuel { "fpline.cross-schedule-fuel-source/1" }
+            else if keystone { "fpline.keystone-source/1" } else { "fpline.ror-source/1" };
+        let fact_scope = if fuel { "declared_cross_schedule_systems" }
+            else if keystone { "declared_keystone_six_year_panel" } else { "declared_return_population" };
         let Some(JsonValue::Array(facts)) = screen.get("filing_inputs") else {
             return cut_error();
         };
@@ -1780,6 +1783,15 @@ impl ServiceNode {
                 packet_map.insert(name.into(), value.clone());
             }
             packet_map.insert("recipe".into(), JsonValue::string("cross_schedule_fuel"));
+        }
+        if keystone {
+            for name in ["state", "years", "denominators", "provenance", "declaration_digest", "calculation_digest",
+                "all_within_one_percent", "mapping_source_sha256", "filed_basis", "reporting_utc_offset_seconds",
+                "evidence_digests", "owner_interpretation_witnesses", "assured", "slot_promoted", "known_answer_qualified"] {
+                let Some(value) = screen.get(name) else { return cut_error(); };
+                packet_map.insert(name.into(), value.clone());
+            }
+            packet_map.insert("recipe".into(), JsonValue::string("keystone"));
         }
         if let Some(ref title) = title_opt {
             packet_map.insert("title".into(), JsonValue::string(title));
@@ -2229,7 +2241,7 @@ impl ServiceNode {
                 let anchor = self.latest_anchor_id.clone();
                 self.reply_ok("ratebase.screen", anchor, data, inner.human)
             }
-            "keystone" => self.run_keystone_screen(args, "ratebase.screen"),
+            "keystone" => self.run_keystone_screen(session, args, "ratebase.screen"),
             "census" => self.run_page520_census_screen(args, "ratebase.screen"),
             "rev_cos" | "rev-cos" => self.run_rev_cos_screen(session, args, "ratebase.screen"),
             "ror_interval" | "ror-interval" => {
@@ -2304,11 +2316,11 @@ impl ServiceNode {
                     data.insert("screen_cas_blake3".into(), JsonValue::string(root.to_hex()));
                     return self.reply_ok(verb, anchor, data, format!("screen record replay for {}", rec.status_ref));
                 }
-                if matches!(recipe, "ror_interval" | "cross_schedule_fuel") { return self.source_screen_unavailable(session, verb, recipe); }
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone") { return self.source_screen_unavailable(session, verb, recipe); }
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", "Committed screen receipt is unavailable.", ExitCode::Indeterminate, vec![]);
             }
             IdempotencyDecision::Conflict { existing_digest, .. } => {
-                if matches!(recipe, "ror_interval" | "cross_schedule_fuel") {
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone") {
                     let visible = match self.idempotency.check(&key, &existing_digest) {
                         IdempotencyDecision::Replay(record) => self.find_committed_screen(session, &record.status_ref).is_some(),
                         _ => false,
@@ -2350,7 +2362,7 @@ impl ServiceNode {
         data.insert("cut_anchor_digest".into(), JsonValue::string(cut_digest));
         data.insert("write_key_digest".into(), JsonValue::string(hash(key.as_bytes()).to_hex()));
         data.insert("cell_fil_seq".into(), JsonValue::unsigned(filing_head.map_or(0, |head| head.seq)));
-        if matches!(recipe, "ror_interval" | "cross_schedule_fuel") {
+        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone") {
             // The archive commits immutable calculation evidence. Current
             // disclosure metadata belongs to the response, not its identity.
             data.remove("disclosure_policy_epoch");
@@ -2366,7 +2378,7 @@ impl ServiceNode {
             Ok(evidence) => evidence,
             Err(reply) => return *reply,
         };
-        if matches!(recipe, "ror_interval" | "cross_schedule_fuel")
+        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone")
             && self.reproject_source_screen_archive(session, &data, &screen_bytes).is_none()
         {
             return self.source_screen_unavailable(session, verb, recipe);
@@ -2387,7 +2399,7 @@ impl ServiceNode {
             Ok(bytes) => bytes,
             Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]),
         };
-        let refs = if matches!(recipe, "ror_interval" | "cross_schedule_fuel") {
+        let refs = if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone") {
             let Some(refs) = crate::ror_compute::return_evidence_refs(&data) else {
                 return self.source_screen_unavailable(session, verb, recipe);
             };
@@ -2572,219 +2584,6 @@ impl ServiceNode {
         self.reply_refusal(
             verb, 201, "UnknownKnownAnswer", &format!("Choose an installed M0 known answer: {installed}."),
             ExitCode::Usage, vec![],
-        )
-    }
-
-    #[cfg(feature = "m0")]
-    fn run_keystone_screen(
-        &self,
-        args: &BTreeMap<String, JsonValue>,
-        verb: &str,
-    ) -> ServiceReply {
-        use fpline_regscreen::keystone::{
-            BorderDirection, CerFlow, FlowUnit, HASKETT, Product, compare_volumes,
-        };
-        use fpline_regscreen::multiplier::{SourcePin, SourcePinSpec};
-        use fpline_time::{AvailabilityTime, Month, SupportedTime};
-
-        let year_u = match args.get("year").and_then(json_u64) {
-            Some(y) if (2020..=2025).contains(&y) => y as i32,
-            _ => {
-                return self.reply_refusal(
-                    verb,
-                    201,
-                    "InvalidYear",
-                    "keystone screen requires year in 2020..=2025.",
-                    ExitCode::Usage,
-                    vec![],
-                );
-            }
-        };
-        let company = match optional_str_arg(args, "company", "TransCanada Keystone Pipeline, LP") {
-            Ok(s) if !s.trim().is_empty() => s,
-            _ => {
-                return self.reply_refusal(verb, 201, "InvalidCompany", "company must be a non-empty string.", ExitCode::Usage, vec![]);
-            }
-        };
-        let Some(filed_str) = args.get("filed_barrels").and_then(JsonValue::as_str) else {
-            return self.reply_refusal(verb, 201, "MissingFiledBarrels", "keystone screen requires filed_barrels rational string.", ExitCode::Usage, vec![]);
-        };
-        let Ok(filed_barrels) = parse_rational_str(filed_str) else {
-            return self.reply_refusal(verb, 201, "InvalidFiledBarrels", "filed_barrels must be an exact integer or num/den rational.", ExitCode::Usage, vec![]);
-        };
-        let Some(JsonValue::Array(raw_flows)) = args.get("cer_flows") else {
-            return self.reply_refusal(verb, 270, "FilingIncomplete", "keystone screen requires cer_flows array (24 Heavy/Light monthly records).", ExitCode::DomainLaw, vec![]);
-        };
-        let locator = args
-            .get("snapshot_locator")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("cer:open-canada:crude-oil-exports-haskett");
-        let vintage = args
-            .get("snapshot_vintage")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("2025-12-31");
-        let sha_digest = match parse_nonzero_hex_pin(args, "source_sha256") {
-            Ok(d) => d,
-            Err(m) => {
-                return self.reply_refusal(verb, 201, "MissingSourcePin", &m, ExitCode::Usage, vec![]);
-            }
-        };
-        let receipt_digest = match parse_nonzero_hex_pin(args, "receipt_digest") {
-            Ok(d) => d,
-            Err(m) => {
-                return self.reply_refusal(verb, 201, "MissingSourcePin", &m, ExitCode::Usage, vec![]);
-            }
-        };
-        let Ok(receipt_id) = fpline_units::RuntimeId::parse("rcpt_m0_keystone") else {
-            return self.reply_refusal(verb, 542, "InternalReceiptId", "invalid internal receipt id", ExitCode::Degraded, vec![]);
-        };
-        let pub_ts = Instant::from_unix_seconds(1_751_328_000);
-        let snapshot = match SourcePin::from_supplied(SourcePinSpec {
-            world: self.sessions.active_world().clone(),
-            receipt: receipt_id,
-            receipt_digest,
-            source_sha256: *sha_digest.as_bytes(),
-            locator: locator.to_owned(),
-            vintage: vintage.to_owned(),
-            publication_time: SupportedTime::at(pub_ts),
-            available_to_decider: AvailabilityTime::at(pub_ts),
-            sequence: 1,
-        }) {
-            Ok(s) => s,
-            Err(e) => {
-                return self.reply_refusal(verb, e.refusal_code().unwrap_or(201), "InvalidSourcePin", &e.to_string(), ExitCode::DomainLaw, vec![]);
-            }
-        };
-
-        let mut flows = Vec::with_capacity(raw_flows.len());
-        for (idx, item) in raw_flows.iter().enumerate() {
-            let record = item.get("record").and_then(json_u64).unwrap_or((idx + 1) as u64);
-            let Some(month_u) = item.get("month").and_then(json_u64).and_then(|m| u8::try_from(m).ok()) else {
-                return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry missing month 1..=12.", ExitCode::Usage, vec![]);
-            };
-            let row_year = item
-                .get("year")
-                .and_then(json_u64)
-                .map_or(year_u, |y| y as i32);
-            let Ok(period) = Month::new(row_year, month_u) else {
-                return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry has invalid year/month.", ExitCode::Usage, vec![]);
-            };
-            let product = match item.get("product").and_then(JsonValue::as_str) {
-                Some("heavy" | "Heavy") => Product::Heavy,
-                Some("light" | "Light") => Product::Light,
-                _ => {
-                    return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows product must be heavy|light.", ExitCode::Usage, vec![]);
-                }
-            };
-            let row_company = item
-                .get("company")
-                .and_then(JsonValue::as_str)
-                .unwrap_or(company);
-            let point = item
-                .get("point")
-                .and_then(JsonValue::as_str)
-                .unwrap_or(HASKETT);
-            let trade_type = item
-                .get("trade_type")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("Export");
-            let direction = match item
-                .get("direction")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("into_us")
-            {
-                "into_us" | "IntoUnitedStates" => BorderDirection::IntoUnitedStates,
-                "into_canada" | "IntoCanada" => BorderDirection::IntoCanada,
-                _ => {
-                    return self.reply_refusal(verb, 201, "InvalidCerFlow", "direction must be into_us|into_canada.", ExitCode::Usage, vec![]);
-                }
-            };
-            let unit = match item
-                .get("unit")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("thousand_m3_per_day")
-            {
-                "thousand_m3_per_day" | "ThousandCubicMetresPerDay" => {
-                    FlowUnit::ThousandCubicMetresPerDay
-                }
-                "m3_per_day" | "CubicMetresPerDay" => FlowUnit::CubicMetresPerDay,
-                _ => {
-                    return self.reply_refusal(verb, 201, "InvalidCerFlow", "unit must be thousand_m3_per_day|m3_per_day.", ExitCode::Usage, vec![]);
-                }
-            };
-            let Some(daily_token) = item.get("daily_token").and_then(JsonValue::as_str) else {
-                return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry missing daily_token decimal string.", ExitCode::Usage, vec![]);
-            };
-            flows.push(CerFlow {
-                source: snapshot.fingerprint(),
-                record,
-                period,
-                product,
-                company: row_company.to_owned(),
-                point: point.to_owned(),
-                trade_type: trade_type.to_owned(),
-                direction,
-                unit,
-                daily_token: daily_token.to_owned(),
-            });
-        }
-
-        let cmp = match compare_volumes(year_u, company, &snapshot, &flows, filed_barrels) {
-            Ok(c) => c,
-            Err(e) => {
-                let code = e.refusal_code().unwrap_or(101);
-                let exit = if code == 380 {
-                    ExitCode::Authorization
-                } else {
-                    ExitCode::DomainLaw
-                };
-                return self.reply_refusal(verb, code, "KeystoneCheckRefused", &e.to_string(), exit, vec![]);
-            }
-        };
-
-        let (abs_num, abs_den) = cmp.absolute_relative_residual();
-        let mut data = BTreeMap::new();
-        data.insert("recipe".into(), JsonValue::string("keystone"));
-        data.insert("engine".into(), JsonValue::string("fpline-regscreen::keystone"));
-        data.insert("year".into(), JsonValue::unsigned(year_u as u64));
-        data.insert("row_count".into(), JsonValue::unsigned(cmp.rows.len() as u64));
-        data.insert(
-            "cubic_metres_exact".into(),
-            JsonValue::string(format!("{}/{}", cmp.cubic_metres.numerator(), cmp.cubic_metres.denominator())),
-        );
-        data.insert(
-            "cer_barrels_exact".into(),
-            JsonValue::string(format!("{}/{}", cmp.cer_barrels.numerator(), cmp.cer_barrels.denominator())),
-        );
-        data.insert(
-            "filed_barrels_exact".into(),
-            JsonValue::string(format!("{}/{}", cmp.filed_barrels.numerator(), cmp.filed_barrels.denominator())),
-        );
-        data.insert(
-            "signed_relative_residual_exact".into(),
-            JsonValue::string(format!(
-                "{}/{}",
-                cmp.signed_relative_residual.numerator(),
-                cmp.signed_relative_residual.denominator()
-            )),
-        );
-        data.insert(
-            "abs_relative_residual_exact".into(),
-            JsonValue::string(format!("{abs_num}/{abs_den}")),
-        );
-        data.insert(
-            "within_one_percent".into(),
-            JsonValue::Bool(cmp.within_one_percent),
-        );
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            verb,
-            anchor,
-            data,
-            format!(
-                "keystone volume reconciliation {year_u}: within_one_percent={}",
-                cmp.within_one_percent
-            ),
         )
     }
 

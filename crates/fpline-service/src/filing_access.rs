@@ -19,6 +19,7 @@ use crate::daemon::{ServiceNode, ServiceReply};
 use crate::cos_compute::{Page700InputSet, Page700MappingSelector};
 use crate::ror_compute::{ReturnPopulationInput, ReturnPopulationSelector};
 use crate::fuel_inputs::CrossScheduleInput;
+use crate::keystone_inputs::KeystoneInput;
 use crate::filing_store::{FilingStoreError, StoredFilingView, read_fact};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
@@ -43,6 +44,7 @@ pub struct FilingReadConfig {
     return_populations: Vec<ReturnPopulationInput>,
     return_mappings: Vec<ReturnPopulationSelector>,
     cross_schedule_inputs: Vec<CrossScheduleInput>,
+    keystone_inputs: Vec<KeystoneInput>,
 }
 
 impl FilingReadConfig {
@@ -65,7 +67,8 @@ impl FilingReadConfig {
             return Err("filing get requires a frozen CELL-FIL scope and internal typed-value disclosure use");
         }
         Ok(Self { registry, policy, readers, page700_inputs: Vec::new(), page700_mappings: Vec::new(),
-            return_populations: Vec::new(), return_mappings: Vec::new(), cross_schedule_inputs: Vec::new() })
+            return_populations: Vec::new(), return_mappings: Vec::new(), cross_schedule_inputs: Vec::new(),
+            keystone_inputs: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -119,6 +122,17 @@ impl FilingReadConfig {
     }
 
     pub(crate) fn cross_schedule_inputs(&self) -> &[CrossScheduleInput] { &self.cross_schedule_inputs }
+
+    /// Install source-only declarations for the fixed 2020–2025 Keystone panel.
+    /// The original owner scope has one unambiguous declaration. Values and
+    /// filing selections are recovered at the requested cut under current rights.
+    pub fn with_keystone_inputs(mut self, inputs: Vec<KeystoneInput>) -> Result<Self, &'static str> {
+        crate::keystone_inputs::validate_keystone_inputs(&inputs, &self.readers)?;
+        self.keystone_inputs = inputs;
+        Ok(self)
+    }
+
+    pub(crate) fn keystone_inputs(&self) -> &[KeystoneInput] { &self.keystone_inputs }
 }
 
 /// Content-addressed source records have the canonical 256-bit `ff_` identity.
