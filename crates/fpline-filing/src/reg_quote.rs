@@ -663,6 +663,16 @@ impl RegCitationCatalog {
             }
             Ok(buf)
         };
+        if repo_root.as_os_str().is_empty()
+            || repo_root
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err(RegQuoteError::IoError(format!(
+                "refusing empty or parent-traversal repo root {}",
+                repo_root.display()
+            )));
+        }
         let norm_root: std::path::PathBuf = repo_root.components().collect();
         check_real_dir(&norm_root)?;
         check_real_dir(&norm_root.join("registries"))?;
@@ -672,7 +682,10 @@ impl RegCitationCatalog {
             RegQuoteError::IoError(format!("non-UTF-8 {}: {e}", reg_path.display()))
         })?;
         Self::from_toml_str_with_loader(&toml_text, |rel| {
-            if rel.contains('\\') || rel.contains('\0') {
+            if rel.contains('\\')
+                || rel.contains('\0')
+                || rel.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+            {
                 return Err(RegQuoteError::IoError(format!(
                     "refusing non-canonical citation path `{rel}`"
                 )));

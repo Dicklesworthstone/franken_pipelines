@@ -393,6 +393,20 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
             panic!("symlinked .oracle.lock must fail closed");
         };
         assert!(format!("{e_lock:?}").contains("symlink"), "symlinked .oracle.lock must fail closed: {e_lock:?}");
+        // Wave-11 SD-3/SD-7: trailing-slash symlink root and parent-traversal root fail closed.
+        let sym_root = std::env::temp_dir().join(format!("fpline_oracle_sroot_{}", std::process::id()));
+        let _ = std::fs::remove_file(&sym_root);
+        std::os::unix::fs::symlink(&base, &sym_root).unwrap();
+        let sym_slash = std::path::PathBuf::from(format!("{}/", sym_root.display()));
+        let Err(e_sr) = OracleStore::open(&sym_slash, DEFAULT_FIXTURE_BUDGET_BYTES) else {
+            panic!("trailing-slash symlink oracle root must fail closed");
+        };
+        assert!(format!("{e_sr:?}").contains("symlink"), "got {e_sr:?}");
+        let Err(e_dd) = OracleStore::open(&sym_root.join("sub").join(".."), DEFAULT_FIXTURE_BUDGET_BYTES) else {
+            panic!("parent-traversal oracle root must fail closed");
+        };
+        assert!(format!("{e_dd:?}").contains("parent-traversal"), "got {e_dd:?}");
+        let _ = std::fs::remove_file(&sym_root);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

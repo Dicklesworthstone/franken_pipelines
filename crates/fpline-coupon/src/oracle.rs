@@ -295,8 +295,19 @@ pub struct OracleStore {
 
 impl OracleStore {
     pub fn open(cas_root: &Path, fixture_budget_bytes: u64) -> Result<Self, OracleError> {
-        let cas = CasStore::open(cas_root)?;
-        let lock_path = cas_root.join(".oracle.lock");
+        if cas_root.as_os_str().is_empty()
+            || cas_root
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(OracleError::Cas(format!(
+                "refusing empty or parent-traversal oracle root `{}`",
+                cas_root.display()
+            )));
+        }
+        let root_dir: PathBuf = cas_root.components().collect();
+        let cas = CasStore::open(&root_dir)?;
+        let lock_path = root_dir.join(".oracle.lock");
         if let Ok(m) = fs::symlink_metadata(&lock_path)
             && (m.file_type().is_symlink() || !m.file_type().is_file())
         {
@@ -325,7 +336,7 @@ impl OracleStore {
             )));
         }
         lock_file.try_lock().map_err(|_| OracleError::StoreLocked {
-            path: cas_root.display().to_string(),
+            path: root_dir.display().to_string(),
         })?;
         #[cfg(unix)]
         {
@@ -343,7 +354,7 @@ impl OracleStore {
             }
         }
         let mut store = Self {
-            root_dir: cas_root.components().collect(),
+            root_dir,
             _store_lock: lock_file,
             cas,
             records: BTreeMap::new(),
@@ -457,16 +468,24 @@ impl OracleStore {
         let dir = dir_opts
             .open(&self.root_dir)
             .map_err(|e| OracleError::Cas(format!("open oracle dir for sync: {e}")))?;
-        if !dir
+        let dir_meta = dir
             .metadata()
-            .map_err(|e| OracleError::Cas(format!("fstat oracle dir: {e}")))?
-            .file_type()
-            .is_dir()
-        {
+            .map_err(|e| OracleError::Cas(format!("fstat oracle dir: {e}")))?;
+        if !dir_meta.file_type().is_dir() {
             return Err(OracleError::Cas(format!(
                 "refusing non-directory oracle root `{}`",
                 self.root_dir.display()
             )));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (root_sm.dev(), root_sm.ino()) != (dir_meta.dev(), dir_meta.ino()) {
+                return Err(OracleError::Cas(format!(
+                    "oracle root directory identity changed before sync `{}`",
+                    self.root_dir.display()
+                )));
+            }
         }
         dir.sync_all()
             .map_err(|e| OracleError::Cas(format!("sync oracle dir: {e}")))?;

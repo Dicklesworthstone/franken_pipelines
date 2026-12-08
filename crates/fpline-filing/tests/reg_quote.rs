@@ -467,13 +467,33 @@ quoted_span = "refund"
         let sym_root = std::env::temp_dir().join(format!("fpline_regq_sroot_{}", std::process::id()));
         let _ = std::fs::remove_file(&sym_root);
         std::os::unix::fs::symlink(&base, &sym_root).unwrap();
-        let Err(e3) = RegCitationCatalog::load_from_repo_root(&sym_root) else {
-            panic!("symlinked repo_root must fail closed");
+        let sym_slash = std::path::PathBuf::from(format!("{}/", sym_root.display()));
+        for bad_root in [&sym_root, &sym_slash] {
+            let Err(e3) = RegCitationCatalog::load_from_repo_root(bad_root) else {
+                panic!("symlinked repo_root `{}` must fail closed", bad_root.display());
+            };
+            assert!(format!("{e3}").contains("symlink"), "got {e3}");
+        }
+        let Err(e_dd) = RegCitationCatalog::load_from_repo_root(&sym_root.join("registries").join("..")) else {
+            panic!("parent-traversal repo_root must fail closed");
         };
-        assert!(format!("{e3}").contains("symlink"), "got {e3}");
+        assert!(format!("{e_dd}").contains("parent-traversal"), "got {e_dd}");
+        // Wave-11 SD-7/SD-10: create literal backslash file so test proves non-canonical guard, not ENOENT.
+        std::fs::write(base.join("escape\\sec.xml"), b"<sec>x</sec>").unwrap();
         let bs_toml = toml.replace("escape/sec.xml", "escape\\\\sec.xml");
         std::fs::write(base.join("registries").join("reg_citations.toml"), bs_toml).unwrap();
-        assert!(RegCitationCatalog::load_from_repo_root(&base).is_err(), "backslash path must fail closed");
+        let Err(e_bs) = RegCitationCatalog::load_from_repo_root(&base) else {
+            panic!("backslash path must fail closed");
+        };
+        assert!(format!("{e_bs}").contains("non-canonical"), "got {e_bs}");
+        for non_canon in ["escape/./sec.xml", "escape//sec.xml", "escape/sec.xml/", "escape/sec.xml/."] {
+            let nc_toml = toml.replace("escape/sec.xml", non_canon);
+            std::fs::write(base.join("registries").join("reg_citations.toml"), nc_toml).unwrap();
+            let Err(e_nc) = RegCitationCatalog::load_from_repo_root(&base) else {
+                panic!("non-canonical path `{non_canon}` must fail closed");
+            };
+            assert!(format!("{e_nc}").contains("non-canonical"), "{non_canon}: {e_nc}");
+        }
         let _ = std::fs::remove_file(&sym_root);
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&ext);
