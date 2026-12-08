@@ -1086,8 +1086,8 @@ impl ServiceNode {
             return self.reply_refusal("gate.register", 201, "InvalidOutcome", "outcome must be PASS|FAIL|NOT-RUN|KILL-TRIGGERED.", ExitCode::Usage, vec![]);
         }
         let claim_kind = args.get("claim_kind").and_then(JsonValue::as_str).unwrap_or("K");
-        if ClaimKind::parse(claim_kind).is_none() {
-            return self.reply_refusal("gate.register", 201, "InvalidClaimKind", "claim_kind must be K|R|D|P|F.", ExitCode::Usage, vec![]);
+        if ClaimKind::parse(claim_kind).filter(|ck| ck.as_str() == claim_kind).is_none() {
+            return self.reply_refusal("gate.register", 201, "InvalidClaimKind", "claim_kind must be exact canonical K|R|D|P|F (no surrounding whitespace).", ExitCode::Usage, vec![]);
         }
         let commit = args.get("commit").and_then(JsonValue::as_str).unwrap_or("HEAD");
         let build_profile = args.get("profile").and_then(JsonValue::as_str).unwrap_or("m0");

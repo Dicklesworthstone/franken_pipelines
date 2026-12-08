@@ -475,25 +475,20 @@ impl HarvesterEngine {
         self.ledger.as_ref()
     }
 
-    fn persist_governor_checkpoint(&mut self) -> Result<Digest, String> {
+    fn persist_governor_checkpoint_raw(&self) -> Result<Digest, fpline_runtime::storage::PersistFault> {
         let bytes = self
             .governor
             .checkpoint()
-            .map_err(|e| format!("encode governor checkpoint: {e}"))?;
+            .map_err(|e| fpline_runtime::storage::PersistFault::VerificationFailed { detail: format!("encode governor checkpoint: {e}") })?;
         let digest = hash(&bytes);
         let harv_dir = self.config.data_dir.join("harvester");
         let mut fs_impl = OsDurableFs::default();
-        publish_durable_with_fs(
-            &mut fs_impl,
-            &harv_dir,
-            "governor.chk",
-            &bytes,
-            IntegrityCheck::Blake3(digest),
-            DurabilityClass::Checkpoint,
-            false,
-        )
-        .map_err(|e| format!("persist governor checkpoint: {e}"))?;
+        publish_durable_with_fs(&mut fs_impl, &harv_dir, "governor.chk", &bytes, IntegrityCheck::Blake3(digest), DurabilityClass::Checkpoint, false)?;
         Ok(digest)
+    }
+
+    fn persist_governor_checkpoint(&mut self) -> Result<Digest, String> {
+        self.persist_governor_checkpoint_raw().map_err(|e| format!("persist governor checkpoint: {e}"))
     }
 
     /// Execute one batch of planned work items strictly under admission, terms, robots, and governor walls.
@@ -624,11 +619,14 @@ impl HarvesterEngine {
         };
         let (mut matched, mut conflicting, mut first_scan_err) = (false, false, None::<String>);
         if let Some(ref l) = self.ledger {
-            for v in l.batches_for(ContextId::CellSrc).into_iter().flat_map(|b| b.deltas.iter())
-                .filter(|d| d.kind == "harvest.run").filter_map(|d| json::parse(&d.payload).ok())
-            {
-                if v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str()) {
-                    if same_binding(&v) { matched = true; } else { conflicting = true; break; }
+            for d in l.batches_for(ContextId::CellSrc).into_iter().flat_map(|b| b.deltas.iter()).filter(|d| d.kind == "harvest.run") {
+                match json::parse(&d.payload) {
+                    Ok(v) if v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str()) => {
+                        if same_binding(&v) { matched = true; } else { conflicting = true; break; }
+                    }
+                    Ok(_) => {}
+                    Err(e) if first_scan_err.is_none() => { first_scan_err = Some(format!("corrupt CELL-SRC harvest.run delta: {e}")); }
+                    Err(_) => {}
                 }
             }
         }
@@ -680,8 +678,10 @@ impl HarvesterEngine {
         if matched {
             return Ok(HarvestItemOutcome::AlreadyCompleted { request_id: item.request_id.clone(), source_key: item.source_key.clone() });
         }
+        if let Some(e) = first_scan_err {
+            return Err(e);
+        }
         if gov_completed {
-            if let Some(e) = first_scan_err { return Err(e); }
             return Ok(HarvestItemOutcome::Refused { request_id: item.request_id.clone(), source_key: item.source_key.clone(), code: 560, title: "KeyConflict".into(), detail: "request_id already consumed governor budget without a durable receipt; allocate a fresh request_id to retry".into(), network_attempted: false });
         }
 
@@ -700,6 +700,7 @@ impl HarvesterEngine {
             feed: item.feed.clone(),
             pipeline_day: None,
         };
+        let prev_governor = self.governor.clone();
         let reservation = match self.governor.reserve(budget_req, now) {
             Ok(r) => r,
             Err(err) => {
@@ -719,9 +720,15 @@ impl HarvesterEngine {
                 });
             }
         };
-        if let Err(err) = self.persist_governor_checkpoint() {
-            let _ = self.governor.complete(&reservation, TransportOutcome::Failure, None, now);
-            return Err(err);
+        if let Err(fault) = self.persist_governor_checkpoint_raw() {
+            if matches!(fault, fpline_runtime::storage::PersistFault::DirFlushFailed { .. }) {
+                let _ = self.governor.complete(&reservation, TransportOutcome::Failure, None, now);
+                let _ = self.persist_governor_checkpoint();
+            } else {
+                // Pre-rename failure: zero network I/O occurred and governor.chk was untouched; roll back cleanly.
+                self.governor = prev_governor;
+            }
+            return Err(format!("persist governor checkpoint: {fault}"));
         }
 
         // 8. Dispatch bounded, non-redirecting HTTP GET.

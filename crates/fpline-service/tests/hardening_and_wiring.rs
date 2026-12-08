@@ -1334,6 +1334,18 @@ fn wave6_time_units_verbs_real_tzif_and_archive_dest() {
     assert_eq!(gh.get("is_offset_transition"), Some(&JsonValue::Bool(true)));
     assert_eq!(gh.get("is_dst_transition"), Some(&JsonValue::Bool(false)));
 
+    // Wave-8 S-LOW #9: non-DST whole-hour standard-offset shifts (1936-02-29 CST->EST 23h, 1936-11-14 EST->CST 25h)
+    // must report is_offset_transition=true and is_dst_transition=false (using real TZif tt_isdst).
+    for (dt_s, exp_h, exp_dur) in [("1936-02-29", "23", "82800"), ("1936-11-14", "25", "90000")] {
+        let (ex, env) = call(&mut node, &pub_cred, "time.gasday.show", BTreeMap::from([("date".into(), JsonValue::string(dt_s))]), None);
+        assert_eq!(ex, ExitCode::Ok, "{dt_s}: {env:?}");
+        let d = env.get("data").unwrap();
+        assert_eq!(d.get("hours"), Some(&JsonValue::Number(exp_h.into())));
+        assert_eq!(d.get("duration_seconds"), Some(&JsonValue::Number(exp_dur.into())));
+        assert_eq!(d.get("is_offset_transition"), Some(&JsonValue::Bool(true)));
+        assert_eq!(d.get("is_dst_transition"), Some(&JsonValue::Bool(false)), "{dt_s} is standard-offset shift, not DST");
+    }
+
     let (gz_e, gz_env) = call(&mut node, &pub_cred, "time.gasday.show", BTreeMap::from([("date".into(), JsonValue::string("2026-01-15")), ("zone".into(), JsonValue::string("America/New_York"))]), None);
     assert_eq!(gz_e, ExitCode::DomainLaw);
     assert_eq!(gz_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-184")));
@@ -1474,21 +1486,44 @@ fn wave6_time_units_verbs_real_tzif_and_archive_dest() {
     );
     assert_eq!(grm_e, ExitCode::Authorization, "{grm_env:?}");
     assert_eq!(grm_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-614")));
+    // Wave-8 S-MED #3: whitespace-padded claim_kind (" K ") must be refused at gate.register (never commit a 614-poisoned record).
+    let (gp_e, gp_env) = call(
+        &mut node,
+        &ci_cred,
+        "gate.register",
+        BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("KA-RB-03")),
+            ("stage".into(), JsonValue::string("M0")),
+            ("outcome".into(), JsonValue::string("PASS")),
+            ("claim_kind".into(), JsonValue::string(" K ")),
+            ("commit".into(), JsonValue::string("abc1234")),
+        ]),
+        Some("fpline1:sho.deplocal.1:gate:KA-RB-03:M0:W8PAD:g0"),
+    );
+    assert_eq!(gp_e, ExitCode::Usage, "{gp_env:?}");
+    assert_eq!(gp_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
 
-    // 8. Wave-7 symlink hardening: planted symlink at projection/snapshot.fproj triggers safe rebuild from log.
+    // 8. Wave-7/8 symlink hardening (S-MED #8): symlink pointing to a VALID exported snapshot.fproj must STILL be rejected
+    //    (not warm-loaded!) with projection_warm_status() naming `symlink` and safely rebuilt from ledger.
     #[cfg(unix)]
     {
+        let valid_snap_bytes = node.projection().export_verified_snapshot().expect("export valid snapshot");
         drop(node);
         let snap = dir.join("projection").join("snapshot.fproj");
         std::fs::create_dir_all(snap.parent().unwrap()).expect("mkdir projection");
         if snap.exists() {
             std::fs::rename(&snap, dir.join("projection").join("snapshot.fproj.bak")).expect("move snap");
         }
-        let ext = dir.join("outside_secret.bin");
-        std::fs::write(&ext, b"not-a-valid-snapshot-and-symlinked").expect("write ext");
+        let ext = dir.join("valid_outside.fproj");
+        std::fs::write(&ext, &valid_snap_bytes).expect("write valid external snap");
         std::os::unix::fs::symlink(&ext, &snap).expect("plant snapshot symlink");
         let mut rebuilt = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x66; 32], None)
-            .expect("daemon must ignore symlinked snapshot and rebuild from ledger");
+            .expect("daemon must reject symlinked valid snapshot and rebuild from ledger");
+        assert!(
+            rebuilt.projection_warm_status().contains("symlink"),
+            "expected symlink reject in warm status, got: {}",
+            rebuilt.projection_warm_status()
+        );
         let p2 = rebuilt.sessions_mut().issue("op-w7", [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead].into_iter().collect(), CallerSurface::InteractiveHuman, "fplined", 1000);
         let (de, denv) = call(&mut rebuilt, &p2, "doctor.run", BTreeMap::new(), None);
         assert_eq!(de, ExitCode::Ok, "{denv:?}");
@@ -1605,15 +1640,46 @@ fn wave6_harvester_bindings_and_retry_after_hardening() {
     drop(eng_obs);
     let obs_chk = hdir_obs.join("harvester").join("governor.chk");
     std::fs::rename(&obs_chk, hdir_obs.join("harvester").join("governor.chk.bak")).expect("move obs governor.chk");
-    let mut cfg_obs2 = HarvesterConfig::new(hdir_obs);
+    let mut cfg_obs2 = HarvesterConfig::new(hdir_obs.clone());
     cfg_obs2.allow_loopback = true;
     cfg_obs2.outbox_mode = true;
-    let mut eng_obs2 = HarvesterEngine::open(cfg_obs2, vec![host], 1_751_328_200).expect("reopen obs without governor.chk");
+    let mut eng_obs2 = HarvesterEngine::open(cfg_obs2, vec![host.clone()], 1_751_328_200).expect("reopen obs without governor.chk");
     let obs_conf = eng_obs2.execute_batch(&[mk_item("req_obs_1", "tampered.csv")], &tr_ok, 1_751_328_200).expect("obs conflict");
     assert!(matches!(obs_conf.items[0], HarvestItemOutcome::Refused { code: 560, network_attempted: false, .. }), "expected 560 from outbox scan: {obs_conf:?}");
     let obs_rep = eng_obs2.execute_batch(&[mk_item("req_obs_1", "x.csv")], &tr_ok, 1_751_328_200).expect("obs replay");
     assert!(matches!(obs_rep.items[0], HarvestItemOutcome::AlreadyCompleted { .. }), "expected AlreadyCompleted from outbox scan: {obs_rep:?}");
     assert_eq!(tr_ok.calls.load(Ordering::SeqCst), 1, "no network calls allowed on outbox dedup");
+
+    // Wave-8 S-HIGH #2: corrupt outbox receipt with absent governor.chk (gov_completed == false) MUST fail closed (Err, 0 HTTP calls)!
+    let outbox_dir = hdir_obs.join("harvester").join("outbox");
+    std::fs::write(outbox_dir.join("aaa_corrupt.receipt.json"), b"{bad-json").expect("plant corrupt receipt");
+    let err_scan = eng_obs2.execute_batch(&[mk_item("req_obs_fresh", "z.csv")], &tr_ok, 1_751_328_205);
+    assert!(err_scan.is_err(), "corrupt outbox receipt with missing governor.chk must return Err, not issue HTTP GET");
+    assert_eq!(tr_ok.calls.load(Ordering::SeqCst), 1, "no HTTP call allowed on corrupt outbox scan");
+
+    // Wave-8 S-MED #7: pre-rename write-ahead checkpoint failure (EISDIR at governor.chk) rolls back governor cleanly
+    // so retrying the SAME request_id after clearing the obstacle succeeds (no 560 burn, no failure backoff)!
+    let hdir_rb = temp_dir("w8_harv_rollback");
+    let mut cfg_rb = HarvesterConfig::new(hdir_rb.clone());
+    cfg_rb.allow_loopback = true;
+    cfg_rb.outbox_mode = true;
+    let mut eng_rb = HarvesterEngine::open(cfg_rb, vec![host], 1_751_328_000).expect("open rb");
+    let chk_dir = hdir_rb.join("harvester").join("governor.chk");
+    let chk_orig = hdir_rb.join("harvester").join("governor.chk.orig");
+    if chk_dir.exists() {
+        std::fs::rename(&chk_dir, &chk_orig).expect("move initial governor.chk aside");
+    }
+    std::fs::create_dir_all(&chk_dir).expect("seed EISDIR at governor.chk");
+    let tr_rb = CountingMultiRetryTransport { calls: AtomicUsize::new(0) };
+    assert!(eng_rb.execute_batch(&[mk_item("req_rb_1", "ok.csv")], &tr_rb, 1_751_328_000).is_err());
+    assert_eq!(tr_rb.calls.load(Ordering::SeqCst), 0, "pre-rename failure must never dispatch network");
+    std::fs::rename(&chk_dir, hdir_rb.join("harvester").join("governor.chk.eisdir")).expect("clear EISDIR");
+    if chk_orig.exists() {
+        std::fs::rename(&chk_orig, &chk_dir).expect("restore initial governor.chk");
+    }
+    let rb_retry = eng_rb.execute_batch(&[mk_item("req_rb_1", "ok.csv")], &tr_rb, 1_751_328_000).expect("clean retry same id/ts");
+    assert!(matches!(rb_retry.items[0], HarvestItemOutcome::Stored { .. }), "rollback should avoid 560/backoff: {rb_retry:?}");
+    assert_eq!(tr_rb.calls.load(Ordering::SeqCst), 1);
 }
 
 #[cfg(feature = "m0")]
@@ -1628,6 +1694,7 @@ fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
     let op_cred = node.sessions_mut().issue("op-u", [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead].into_iter().collect(), CallerSurface::InteractiveHuman, "fplined", 1000);
     let mut adm_roles = all_roles();
     adm_roles.insert(ServiceRoleCap::Harvester);
+    adm_roles.insert(ServiceRoleCap::CiGateRunner);
     let admin_cred = node.sessions_mut().issue("adm-u", adm_roles, CallerSurface::InteractiveHuman, "fplined", 1000);
 
     // 1. Named lane descriptors backed by real fpline-claim::Label + request_declassification_m0().
@@ -1652,8 +1719,18 @@ fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
     assert_eq!(bs_e, ExitCode::Usage);
     assert_eq!(bs_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
 
-    // 2. Controller-facing wall (Q-CTRL-02 / D-04): FPLINE-REF-408 ControllerFacingLive (exit 7).
-    for (id, venue) in [("controller", None), ("SCADA", None), ("public", Some("controller"))] {
+    // 2. Controller-facing wall (Q-CTRL-02 / D-04, Wave-8 S-MED #6): exact, scoped, compound, and empty-id + controller venue -> 408.
+    for (id, venue) in [
+        ("controller", None),
+        ("SCADA", None),
+        ("public", Some("controller")),
+        ("restricted:controller", None),
+        ("ceii:scada", None),
+        ("control room", None),
+        ("controller-facing", None),
+        ("", Some("controller")),
+        ("public", Some("scada-1")),
+    ] {
         let mut a = BTreeMap::from([("id".into(), JsonValue::string(id))]);
         if let Some(v) = venue { a.insert("venue".into(), JsonValue::string(v)); }
         let (ex, env) = call(&mut node, &op_cred, "lane.show", a, None);
@@ -1696,29 +1773,62 @@ fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
     let sys_id = senv.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
     let anc_id = senv.get("data").unwrap().get("cut_anchor_id").unwrap().as_str().unwrap().to_owned();
 
-    // Public anchor visible to PublicRead.
-    let (ae, aenv) = call(&mut node, &pub_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(&anc_id))]), None);
-    assert_eq!(ae, ExitCode::Ok, "{aenv:?}");
-    assert_eq!(aenv.get("data").unwrap().get("projection"), Some(&JsonValue::string("visible")));
-    assert_eq!(aenv.get("data").unwrap().get("lane"), Some(&JsonValue::string("public")));
+    // Register live gtr_ (CELL-GATE) and erb_ (recovery bundle) too.
+    let (ge, genv) = call(&mut node, &admin_cred, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("KA-RB-03")),
+        ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")),
+        ("commit".into(), JsonValue::string("lane01")),
+    ]), Some("fpline1:sho.deplocal.1:gate:KA-RB-03:M0:LANE:g0"));
+    assert_eq!(ge, ExitCode::Ok, "{genv:?}");
+    let gtr_id = genv.get("record_id").or_else(|| genv.get("data").and_then(|d| d.get("record_id"))).unwrap().as_str().unwrap().to_owned();
+    let latest_anc = genv.get("anchor").unwrap().as_str().unwrap().to_owned();
+    let (ee, eenv) = call(&mut node, &admin_cred, "replay.bundle.prepare", BTreeMap::from([
+        ("anchor".into(), JsonValue::string(&latest_anc)),
+        ("class".into(), JsonValue::string("decode")),
+    ]), Some("fpline1:sho.deplocal.1:erb:m0:decode:lane:g0"));
+    assert_eq!(ee, ExitCode::Ok, "{eenv:?}");
+    let erb_id = eenv.get("data").unwrap().get("erb_id").unwrap().as_str().unwrap().to_owned();
+    let erb_dig = eenv.get("data").unwrap().get("bundle_digest").unwrap().as_str().unwrap().to_owned();
 
-    // Zero existence oracle: PublicRead on live raw_ and sys_ is BYTE-IDENTICAL to nonexistent id!
-    let (me, menv) = call(&mut node, &pub_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string("sys_nonexistent0000"))]), None);
-    assert_eq!(me, ExitCode::Ok);
-    for hidden_id in [&raw_id, &sys_id] {
-        let (he, henv) = call(&mut node, &pub_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(hidden_id))]), None);
-        assert_eq!(he, ExitCode::Ok);
-        assert_eq!(henv.get("data"), menv.get("data"), "existence oracle leak on {hidden_id}");
-        assert_eq!(henv.get("human"), menv.get("human"), "human-text oracle leak on {hidden_id}");
-        assert_eq!(henv.get("data").unwrap().get("projection"), Some(&JsonValue::string("not_found")));
-        // Operator previewing --venue public gets the exact same suppressed NotFound!
-        let (ve, venv) = call(&mut node, &op_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(hidden_id)), ("venue".into(), JsonValue::string("public"))]), None);
-        assert_eq!(ve, ExitCode::Ok);
-        assert_eq!(venv.get("data"), menv.get("data"), "public venue preview leaked {hidden_id}");
+    // Public anchor & gtr_ visible to PublicRead (both default and --venue external).
+    for pub_id in [&anc_id, &gtr_id] {
+        for v in [None, Some("external")] {
+            let mut a = BTreeMap::from([("id".into(), JsonValue::string(pub_id))]);
+            if let Some(vn) = v { a.insert("venue".into(), JsonValue::string(vn)); }
+            let (ae, aenv) = call(&mut node, &pub_cred, "lane.show", a, None);
+            assert_eq!(ae, ExitCode::Ok, "{pub_id}/{v:?}: {aenv:?}");
+            assert_eq!(aenv.get("data").unwrap().get("projection"), Some(&JsonValue::string("visible")));
+            assert_eq!(aenv.get("data").unwrap().get("lane"), Some(&JsonValue::string("public")));
+        }
     }
 
-    // OperatorRead default venue sees both internal objects via guard_lane_show.
-    for (oid, expected_kind) in [(&raw_id, "raw_object"), (&sys_id, "sys_slot")] {
+    // Zero existence oracle (Wave-8 S-MED #8): compare FULL encoded FMT-ENV-1 line AND real `reply.human` via dispatch!
+    let disp_lane = |n: &mut ServiceNode, cred: &SessionCredential, id: &str, venue: Option<&str>| {
+        let mut args = BTreeMap::from([("id".into(), JsonValue::string(id))]);
+        if let Some(v) = venue { args.insert("venue".into(), JsonValue::string(v)); }
+        n.dispatch(ServiceRequest { credential: cred.clone(), peer_uid: 1000, audience: "fplined".into(), verb: "lane.show".into(), args, idempotency_key: None })
+    };
+    let m_rep = disp_lane(&mut node, &pub_cred, "sys_nonexistent0000", None);
+    assert_eq!(m_rep.exit, ExitCode::Ok);
+    assert_eq!(m_rep.human, "lane: not_found");
+    let m_line = m_rep.envelope.encode_line().unwrap();
+    for hidden_id in [&raw_id, &sys_id, &erb_id] {
+        let h_rep = disp_lane(&mut node, &pub_cred, hidden_id, None);
+        assert_eq!(h_rep.exit, ExitCode::Ok);
+        assert_eq!(h_rep.envelope.encode_line().unwrap(), m_line, "full-envelope oracle leak on {hidden_id}");
+        assert_eq!(h_rep.human, m_rep.human, "human-text oracle leak on {hidden_id}");
+        // Wave-8 S-HIGH #1: BOTH --venue public AND --venue external suppress internal entitlements to NotFound!
+        for v in ["public", "external"] {
+            let v_rep = disp_lane(&mut node, &op_cred, hidden_id, Some(v));
+            assert_eq!(v_rep.exit, ExitCode::Ok);
+            assert_eq!(v_rep.envelope.encode_line().unwrap(), m_line, "--venue {v} leaked {hidden_id}");
+            assert_eq!(v_rep.human, m_rep.human);
+        }
+    }
+
+    // OperatorRead default venue sees internal raw_, sys_, and erb_ (with exact un-double-hashed bundle_digest, S-MED #4!).
+    for (oid, expected_kind) in [(&raw_id, "raw_object"), (&sys_id, "sys_slot"), (&erb_id, "replay_bundle")] {
         let (oe, oenv) = call(&mut node, &op_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(oid))]), None);
         assert_eq!(oe, ExitCode::Ok, "{oenv:?}");
         let od = oenv.get("data").unwrap();
@@ -1726,13 +1836,26 @@ fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
         assert_eq!(od.get("object_kind"), Some(&JsonValue::string(expected_kind)));
         assert_eq!(od.get("lane"), Some(&JsonValue::string("internal")));
         assert_eq!(od.get("policy_digest").and_then(JsonValue::as_str).map(str::len), Some(64));
+        if oid == &erb_id {
+            assert_eq!(od.get("object_digest").and_then(JsonValue::as_str), Some(erb_dig.as_str()));
+        }
     }
 
-    // Least-privilege compartment isolation: Owner (without OperatorRead/Harvester) sees sys_ but NOT raw_!
+    // Wave-8 S-MED #4: foreign-world .erb planted on disk returns NotFound even for OperatorRead!
+    let loaded_erb = fpline_ledger::recovery::load_bundle_by_id_or_digest(&dir, &erb_id).expect("load erb");
+    let mut foreign = loaded_erb.bundle;
+    foreign.world_id = "sim:foreign01:01020304".into();
+    let foreign_id = foreign.erb_id().expect("foreign id");
+    std::fs::write(dir.join("erb").join(format!("{foreign_id}.erb")), foreign.encode_frame(fpline_formats::erb::ERB_CURRENT_VERSION).unwrap()).unwrap();
+    let f_rep = disp_lane(&mut node, &op_cred, &foreign_id, None);
+    assert_eq!(f_rep.envelope.encode_line().unwrap(), m_line, "foreign-world erb must return NotFound");
+
+    // Least-privilege compartment isolation: Owner (without OperatorRead/Harvester) sees sys_ but NOT raw_ or erb_!
     let (os_e, os_env) = call(&mut node, &own_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(&sys_id))]), None);
     assert_eq!(os_e, ExitCode::Ok);
     assert_eq!(os_env.get("data").unwrap().get("projection"), Some(&JsonValue::string("visible")));
-    let (or_e, or_env) = call(&mut node, &own_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(&raw_id))]), None);
-    assert_eq!(or_e, ExitCode::Ok);
-    assert_eq!(or_env.get("data"), menv.get("data"), "Owner-only must not probe raw_ existence");
+    for denied in [&raw_id, &erb_id] {
+        let d_rep = disp_lane(&mut node, &own_cred, denied, None);
+        assert_eq!(d_rep.envelope.encode_line().unwrap(), m_line, "Owner-only must not probe {denied}");
+    }
 }

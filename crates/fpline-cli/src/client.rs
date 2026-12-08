@@ -4,7 +4,6 @@
 //! requests cross the local Unix domain socket with one NDJSON line per call.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -1270,19 +1269,9 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
 }
 
 fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, ()> {
-    let meta = fs::symlink_metadata(path).map_err(|_| ())?;
-    if !meta.file_type().is_file() {
-        return Err(());
-    }
-    let file = File::open(path).map_err(|_| ())?;
-    let mut buf = Vec::new();
-    file.take((max_bytes as u64) + 1)
-        .read_to_end(&mut buf)
-        .map_err(|_| ())?;
-    if buf.len() > max_bytes {
-        return Err(());
-    }
-    Ok(buf)
+    fpline_runtime::storage::OsDurableFs::new()
+        .read_bytes_bounded(path, max_bytes)
+        .map_err(|_| ())
 }
 
 fn daemon_io_refusal(
@@ -1313,7 +1302,7 @@ mod tests {
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let rows_file = std::env::temp_dir().join(format!("fpline-basis-{}-{timestamp}.json", std::process::id()));
         let rows = br#"[{"cid":"C000118","period":"FY2025"}]"#;
-        fs::write(&rows_file, rows).unwrap();
+        std::fs::write(&rows_file, rows).unwrap();
         let compute = parse_daemon_command(&[
             "ratebase", "screen", "run", "--recipe", "rev_cos", "--basis-rows-file",
             rows_file.to_str().unwrap(),

@@ -151,6 +151,8 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
     assert_eq!(bad_uid_out.status.code(), Some(2), "invalid FPLINE_PEER_UID must fail on stack verify even when FPLINE_PUBLIC_SNAPSHOT is set");
     let empty_snap = Command::new(env!("CARGO_BIN_EXE_fpline"))
         .args(["anchor", "show"])
+        .env_remove("FPLINE_SOCKET")
+        .env_remove("FPLINE_CREDENTIAL_FILE")
         .env("FPLINE_PUBLIC_SNAPSHOT", "")
         .env("FPLINE_PEER_UID", "4294967295")
         .output()
@@ -158,6 +160,7 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
     assert_eq!(empty_snap.status.code(), Some(2), "empty FPLINE_PUBLIC_SNAPSHOT must not bypass FPLINE_PEER_UID");
     let sock_and_snap = Command::new(env!("CARGO_BIN_EXE_fpline"))
         .args(["anchor", "show"])
+        .env_remove("FPLINE_CREDENTIAL_FILE")
         .env("FPLINE_PUBLIC_SNAPSHOT", "/tmp/nonexistent_pub_snap.json")
         .env("FPLINE_SOCKET", "/tmp/nonexistent_fpline.sock")
         .env("FPLINE_PEER_UID", "4294967295")

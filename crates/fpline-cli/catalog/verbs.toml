@@ -92,7 +92,7 @@ key_family = "rsc"
 modes = ["S", "L"]
 input_schema = "urn:fpline:ratebase.screen.register:input:1"
 output_schema = "urn:fpline:ratebase.screen.register:output:1"
-refusals = [271, 561]
+refusals = [201, 271, 306, 505, 542, 560, 561]
 idempotency = "required"
 examples = [
   { description = "Record the FY2025 ROR screen for C000118 in sho.local.1. Use data.screen_id as SCREEN_ID_2025 in packet prepare after admitting the filing facts.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--operating-income-cents", "10000", "--net-utility-plant-cents", "120000", "--adit-cents", "20000", "--key", "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2025:g0"] },
@@ -122,7 +122,7 @@ key_family = "pkt"
 modes = ["S", "L"]
 input_schema = "urn:fpline:packet.prepare:input:1"
 output_schema = "urn:fpline:packet.prepare:output:1"
-refusals = [561]
+refusals = [201, 306, 505, 542, 560, 561]
 idempotency = "required"
 examples = [
   { description = "Prepare the FY2025 packet. Replace SCREEN_ID_2025 in both positions with data.screen_id returned by the FY2025 screen register example.", argv = ["fpline", "packet", "prepare", "--kind", "ratebase", "--cid", "C000118", "--screen", "SCREEN_ID_2025", "--key", "fpline1:sho.local.1:pkt:C000118:SCREEN_ID_2025:FY2025:g0"] },
@@ -165,7 +165,7 @@ key_family = "odr"
 modes = ["S", "L"]
 input_schema = "urn:fpline:open.resolve:input:1"
 output_schema = "urn:fpline:open.resolve:output:1"
-refusals = []
+refusals = [201, 305, 306, 309, 505, 542, 560]
 idempotency = "required"
 examples = [{ description = "Record an unconditional owner decision (odr_) into CELL-DEC", argv = ["fpline", "open", "resolve", "OPEN-001", "--decision", "Approve"] }, { description = "Record a scoped owner decision with expiry date", argv = ["fpline", "open", "resolve", "OPEN-001", "--scope", "M0-covered-roster", "--expires-at", "2027-06-01"] }]
 mcp_cluster = "none"
@@ -232,7 +232,7 @@ key_family = "rep"
 modes = ["S", "L"]
 input_schema = "urn:fpline:repair.prepare:input:1"
 output_schema = "urn:fpline:repair.prepare:output:1"
-refusals = []
+refusals = [201, 306, 505, 542, 560]
 idempotency = "required"
 examples = [{ description = "Prepare a non-mutating F2 repair plan for CELL-FIL", argv = ["fpline", "repair", "prepare", "--context", "CELL-FIL"] }, { description = "Prepare a non-mutating F2 repair plan for CELL-SCR", argv = ["fpline", "repair", "prepare", "--context", "CELL-SCR"] }]
 mcp_cluster = "ops"
@@ -246,7 +246,7 @@ key_family = "rep"
 modes = ["S", "L"]
 input_schema = "urn:fpline:repair.run:input:1"
 output_schema = "urn:fpline:repair.run:output:1"
-refusals = []
+refusals = [201, 306, 309, 505, 541, 542, 560, 561]
 idempotency = "required"
 examples = [{ description = "Apply an approved repair plan digest (interactive admin only)", argv = ["fpline", "repair", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }, { description = "Apply a second reviewed repair plan digest", argv = ["fpline", "repair", "run", "--digest", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] }]
 mcp_cluster = "none"
@@ -261,7 +261,7 @@ key_family = "fc"
 modes = ["S", "L"]
 input_schema = "urn:fpline:forecast.register:input:1"
 output_schema = "urn:fpline:forecast.register:output:1"
-refusals = []
+refusals = [201, 306, 505, 542, 560, 608]
 idempotency = "required"
 examples = [{ description = "Register a blinded probabilistic forecast in CELL-FCST", argv = ["fpline", "forecast", "register", "--question-id", "Q1"] }, { description = "Register a blinded interval forecast", argv = ["fpline", "forecast", "register", "--question-id", "Q2", "--respondent-id", "C000118"] }]
 mcp_cluster = "forecast"
@@ -652,7 +652,7 @@ key_family = "erb"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:replay.restore.run:input:1"
 output_schema = "urn:fpline:replay.restore.run:output:1"
-refusals = [201, 305, 309, 560, 561]
+refusals = [201, 305, 306, 309, 505, 560, 561]
 idempotency = "required"
 examples = [{ description = "Restore a sealed recovery bundle onto an empty host and rebuild projections from genesis (interactive admin only)", argv = ["fpline", "replay", "restore", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--target", "/var/lib/fpline-restored"] }, { description = "Restore from a named separate-failure-domain backup directory onto an empty host", argv = ["fpline", "replay", "restore", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--source-dir", "/var/backups/fpline-b", "--target", "/var/lib/fpline-restored", "--destination-domain", "recovery-host-c"] }]
 mcp_cluster = "none"

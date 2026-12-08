@@ -1411,13 +1411,10 @@ impl ServiceNode {
         let plan_hex = plan.plan_digest.to_hex();
         self.prepared_repairs.insert(plan_hex.clone(), plan.clone());
         if let Some((sk, rd)) = scoped_opt {
-            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
-                key: sk,
-                request_digest: rd,
-                origin_principal: session.principal_id.clone(),
-                status_ref: plan_hex.clone(),
-                outcome_json: format!("{{\"plan_digest\":\"{plan_hex}\"}}"),
-            });
+            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: sk, request_digest: rd, origin_principal: session.principal_id.clone(), status_ref: plan_hex.clone(), outcome_json: format!("{{\"plan_digest\":\"{plan_hex}\"}}") });
+            if let Err(e) = self.idempotency.persist() {
+                return self.reply_refusal_for(Some(session), None, "repair.prepare", 505, "Indeterminate", &format!("repair plan {plan_hex} prepared but idempotency persist failed: {e}"), ExitCode::Indeterminate, vec![]);
+            }
         }
         let mut data = BTreeMap::new();
         data.insert("plan_digest".into(), JsonValue::string(&plan_hex));
@@ -1464,7 +1461,13 @@ impl ServiceNode {
         if let Some(ref key) = scoped_key {
             match self.idempotency.check(key, &req_digest) {
                 IdempotencyDecision::Replay(rec) => {
-                    let anchor = match self.flush_replay_durability(session, None, "repair.run") { Ok(a) => a, Err(r) => return r };
+                    let mut anchor = match self.flush_replay_durability(session, None, "repair.run") { Ok(a) => a, Err(r) => return r };
+                    if anchor.as_deref().is_none_or(|id| self.anchor_at(id).is_none()) || [ContextId::CellSrc, ContextId::CellFil, ContextId::CellReg, ContextId::CellScr, ContextId::CellFcst, ContextId::CellPost, ContextId::CellQuar, ContextId::CellDec, ContextId::CellGate, ContextId::CellAud].into_iter().any(|c| self.anchor_lags_context(c)) {
+                        anchor = match self.publish_current_anchor() { Ok(a) => Some(a), Err(e) => return self.reply_refusal_for(Some(session), None, "repair.run", 505, "Indeterminate", &format!("replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]) };
+                        if let Err(e) = self.rebuild_projection_from_ledger() { return self.reply_refusal_for(Some(session), None, "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]); }
+                    } else if self.projection.is_rebuilding() && let Err(e) = self.rebuild_projection_from_ledger() {
+                        return self.reply_refusal_for(Some(session), None, "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]);
+                    }
                     let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
                     return self.reply_ok("repair.run", anchor, data, format!("repair run replay (already_prepared) for {digest_hex}"));
                 }
@@ -1476,13 +1479,13 @@ impl ServiceNode {
         }
 
         // Idempotent replay of an already-executed repair plan digest never switches generation twice!
-        if let Some(prev) = self.executed_repairs.get(digest_hex) {
-            let mut data = BTreeMap::new();
-            data.insert("already_prepared".into(), JsonValue::Bool(true));
-            data.insert("plan_digest".into(), JsonValue::string(digest_hex));
-            data.insert("previous_receipt".into(), prev.clone());
-            let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok("repair.run", anchor, data, format!("repair plan {digest_hex} already applied (no second switch)"));
+        if let Some(prev) = self.executed_repairs.get(digest_hex).cloned() {
+            if self.latest_anchor_id.as_deref().is_none_or(|id| self.anchor_at(id).is_none()) || [ContextId::CellSrc, ContextId::CellFil, ContextId::CellReg, ContextId::CellScr, ContextId::CellFcst, ContextId::CellPost, ContextId::CellQuar, ContextId::CellDec, ContextId::CellGate, ContextId::CellAud].into_iter().any(|c| self.anchor_lags_context(c)) {
+                if let Err(e) = self.publish_current_anchor() { return self.reply_refusal_for(Some(session), None, "repair.run", 505, "Indeterminate", &format!("replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]); }
+                if let Err(e) = self.rebuild_projection_from_ledger() { return self.reply_refusal_for(Some(session), None, "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]); }
+            }
+            let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("plan_digest".into(), JsonValue::string(digest_hex)), ("previous_receipt".into(), prev)]);
+            return self.reply_ok("repair.run", self.latest_anchor_id.clone(), data, format!("repair plan {digest_hex} already applied (no second switch)"));
         }
 
         let Some(plan) = self.prepared_repairs.get(digest_hex).cloned() else {
@@ -1578,6 +1581,9 @@ impl ServiceNode {
             match self.idempotency.check(key, &req_digest) {
                 IdempotencyDecision::Replay(rec) => {
                     let anchor = match self.flush_replay_durability(session, Some("CELL-FIL"), "filing.ingest") { Ok(a) => a, Err(r) => return r };
+                    if self.projection.is_rebuilding() && let Err(e) = self.rebuild_projection_from_ledger() {
+                        return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]);
+                    }
                     let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
                     return self.reply_ok("filing.ingest", anchor, data, format!("filing ingest replay (already_prepared) for key {key}"));
                 }
@@ -2602,7 +2608,8 @@ impl ServiceNode {
         let Ok(day) = cal.day(date, &zones) else { return self.reply_refusal("time.gasday.show", 201, "InvalidDate", "gas day could not be resolved for the requested date.", ExitCode::Usage, vec![]); };
         let dur = day.duration_seconds();
         let whole_hours = day.hours().ok();
-        let data = BTreeMap::from([("date".into(), JsonValue::string(date_str.trim())), ("zone".into(), JsonValue::string(zone)), ("calendar_id".into(), JsonValue::string("CAL-NAESB-CCT")), ("local_start".into(), JsonValue::string("09:00:00")), ("tz_version".into(), JsonValue::string("2026c")), ("tz_snapshot_digest".into(), JsonValue::string(zones.snapshot().digest().to_hex())), ("start_unix_secs".into(), JsonValue::Number(day.span().start().unix_seconds().to_string())), ("end_unix_secs".into(), JsonValue::Number(day.span().end().unix_seconds().to_string())), ("duration_seconds".into(), JsonValue::Number(dur.to_string())), ("hours".into(), whole_hours.map_or(JsonValue::Null, |h| JsonValue::unsigned(u64::from(h)))), ("is_offset_transition".into(), JsonValue::Bool(dur != 86_400)), ("is_dst_transition".into(), JsonValue::Bool(whole_hours.is_some_and(|h| h != 24))), ("qualified_tariff".into(), JsonValue::Bool(false)), ("evidence_origin".into(), JsonValue::string("synthetic_reference_not_tariff_admitted"))]);
+        let is_dst_tr = zones.is_dst_at(zone, day.span().start()).ok().zip(zones.is_dst_at(zone, day.span().end()).ok()).is_some_and(|(a, b)| a != b);
+        let data = BTreeMap::from([("date".into(), JsonValue::string(date_str.trim())), ("zone".into(), JsonValue::string(zone)), ("calendar_id".into(), JsonValue::string("CAL-NAESB-CCT")), ("local_start".into(), JsonValue::string("09:00:00")), ("tz_version".into(), JsonValue::string("2026c")), ("tz_snapshot_digest".into(), JsonValue::string(zones.snapshot().digest().to_hex())), ("start_unix_secs".into(), JsonValue::Number(day.span().start().unix_seconds().to_string())), ("end_unix_secs".into(), JsonValue::Number(day.span().end().unix_seconds().to_string())), ("duration_seconds".into(), JsonValue::Number(dur.to_string())), ("hours".into(), whole_hours.map_or(JsonValue::Null, |h| JsonValue::unsigned(u64::from(h)))), ("is_offset_transition".into(), JsonValue::Bool(dur != 86_400)), ("is_dst_transition".into(), JsonValue::Bool(is_dst_tr)), ("qualified_tariff".into(), JsonValue::Bool(false)), ("evidence_origin".into(), JsonValue::string("synthetic_reference_not_tariff_admitted"))]);
         let human = match whole_hours { Some(h) => format!("gas day {} ({zone}): {h}h ({dur}s)", date_str.trim()), None => format!("gas day {} ({zone}): {dur}s (non-integral offset transition)", date_str.trim()) };
         self.reply_ok("time.gasday.show", self.latest_anchor_id.clone(), data, human)
     }
@@ -2643,10 +2650,14 @@ impl ServiceNode {
         use fpline_claim::{DisclosureForm, DisclosurePolicy, DisclosureUse, DisclosureVenue, EntitlementAccess, EntitlementGrant, Existence, GuardedOutput, Label, LabelInput, LaneExplanation, Projected, ProjectionTimingClass, Recipient, Restriction, RightsManifest, ScopeId, ViewContext, ViewerContext, guard_lane_show, request_declassification_m0};
         let verb = "lane.show";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err(verb, &e); }
-        let Some(id) = args.get("id").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingId", "lane show requires a non-empty <id> (named lane or live object id).", ExitCode::Usage, vec![]); };
         let venue_raw = match args.get("venue") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) => Some(s.trim()), Some(_) => return self.reply_refusal(verb, 201, "InvalidVenue", "venue must be a string (public|internal|external).", ExitCode::Usage, vec![]) };
-        let is_ctrl = |s: &str| matches!(s.to_ascii_lowercase().as_str(), "controller" | "console" | "scada" | "ctrl" | "control-room" | "control_room");
-        if is_ctrl(id) || venue_raw.is_some_and(is_ctrl) { return self.reply_refusal_for(Some(session), None, verb, 408, "ControllerFacingLive", "Controller-facing outputs are refused in Live/M0 builds (D-04/Q-CTRL-02; execution_authorized=false).", ExitCode::Authorization, vec![]); }
+        let is_ctrl = |s: &str| {
+            let t: Vec<String> = s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_ascii_lowercase).collect();
+            t.iter().any(|w| matches!(w.as_str(), "controller" | "console" | "scada" | "ctrl" | "controlroom")) || t.windows(2).any(|w| w[0] == "control" && w[1] == "room")
+        };
+        if venue_raw.is_some_and(is_ctrl) { return self.reply_refusal_for(Some(session), None, verb, 408, "ControllerFacingLive", "Controller-facing outputs are refused in Live/M0 builds (D-04/Q-CTRL-02; execution_authorized=false).", ExitCode::Authorization, vec![]); }
+        let Some(id) = args.get("id").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingId", "lane show requires a non-empty <id> (named lane or live object id).", ExitCode::Usage, vec![]); };
+        if is_ctrl(id) { return self.reply_refusal_for(Some(session), None, verb, 408, "ControllerFacingLive", "Controller-facing outputs are refused in Live/M0 builds (D-04/Q-CTRL-02; execution_authorized=false).", ExitCode::Authorization, vec![]); }
         let scope = |s: &str| ScopeId::parse(s).expect("canonical static scope id");
         let has_role = |r: ServiceRoleCap| session.roles.contains(&r);
         let venue = match venue_raw.map(str::to_ascii_lowercase).as_deref() {
@@ -2695,7 +2706,7 @@ impl ServiceNode {
             _ if id.starts_with("anc_") => self.anchor_at(id).map(|a| ("anchor", "CELL-ALL", a.digest(), Label::public(), "public")),
             _ if id.starts_with("gtr_") => self.replay_gate_records(None).into_iter().find(|r| r.record_id == id).map(|r| ("gate_record", "CELL-GATE", hash(format!("gtr:{}:{}", r.seq, r.record_id).as_bytes()), Label::public(), "public")),
             _ if id.starts_with("dec_") => self.replay_gate_decisions(None).into_iter().find(|d| d.decision_id == id).map(|d| ("gate_decision", "CELL-DEC", hash(format!("dec:{}:{}", d.seq, d.decision_id).as_bytes()), Label::public(), "public")),
-            _ if id.starts_with("cert_") => self.certificates.get(id).map(|c| ("certificate", "CELL-GATE", hash(c.digest_hex.as_bytes()), role_lbl("role.cert_read"), "internal")),
+            _ if id.starts_with("cert_") => self.certificates.get(id).map(|c| ("certificate", "CELL-GATE", Digest::parse_hex(&c.digest_hex).unwrap_or_else(|_| hash(c.digest_hex.as_bytes())), role_lbl("role.cert_read"), "internal")),
             _ if id.starts_with("raw_") && id.len() == 20 && id[4..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) => self.ledger.batches_for(ContextId::CellSrc).iter().flat_map(|b| &b.deltas).find(|d| matches!(d.kind.as_str(), "raw.register" | "harvest.run") && d.cas_root.is_some_and(|r| r.to_hex().starts_with(&id[4..]))).and_then(|d| d.cas_root).map(|r| ("raw_object", "CELL-SRC", r, role_lbl("role.raw_read"), "internal")),
             _ if id.starts_with("sys_") => find_delta(ContextId::CellDec, "sys.slot").map(|d| ("sys_slot", "CELL-DEC", d, role_lbl("role.sys_read"), "internal")),
             _ if id.starts_with("odr_") => self.find_committed_odr(id, None).map(|(s, r, _)| ("owner_decision", "CELL-DEC", r.unwrap_or_else(|| hash(format!("odr:{s}:{id}").as_bytes())), role_lbl("role.odr_read"), "internal")),
@@ -2703,7 +2714,7 @@ impl ServiceNode {
             _ if id.starts_with("rsc_") => find_delta(ContextId::CellScr, "screen.ratebase").map(|d| ("ratebase_screen", "CELL-SCR", d, mk_label(&[Restriction::Internal]), "internal")),
             _ if id.starts_with("ff_") => self.projection.query_filing_facts(&FilingQuery::default()).ok().and_then(|a| a.value.into_iter().find(|r| r.fact_id == id)).map(|r| ("filing_fact", "CELL-FIL", hash(r.fact_id.as_bytes()), mk_label(&[Restriction::Internal]), "internal")),
             _ if id.starts_with("fc_") => self.forecasts.get(id).map(|fc| { let sc = ScopeId::parse(&format!("fc.{}", &hash(fc.registration.author_principal.as_bytes()).to_hex()[..32])).expect("hex scope"); fc_author = Some((sc.clone(), fc.registration.author_principal == session.principal_id || has_role(ServiceRoleCap::RepairAdmin))); ("forecast_registration", "CELL-FCST", fc.commitment.commitment_digest, mk_label(&[Restriction::Internal, Restriction::Restricted(sc)]), "internal") }),
-            _ if id.starts_with("erb_") => fpline_ledger::recovery::load_bundle_by_id_or_digest(&self.data_dir, id).ok().map(|l| ("replay_bundle", "CELL-ALL", hash(l.bundle_digest_hex.as_bytes()), role_lbl("role.erb_read"), "internal")),
+            _ if id.starts_with("erb_") && (has_role(ServiceRoleCap::OperatorRead) || has_role(ServiceRoleCap::RepairAdmin)) && matches!(venue, DisclosureVenue::Internal(_)) => fpline_ledger::recovery::load_bundle_by_id_or_digest(&self.data_dir, id).ok().filter(|l| l.bundle.world_id == session.world.to_string()).map(|l| ("replay_bundle", "CELL-ALL", Digest::parse_hex(&l.bundle_digest_hex).unwrap_or_else(|_| hash(l.bundle_digest_hex.as_bytes())), role_lbl("role.erb_read"), "internal")),
             _ => None,
         };
         let mut granted = Vec::new();
@@ -2715,7 +2726,8 @@ impl ServiceNode {
         if let Some((sc, true)) = fc_author { granted.push(Restriction::Restricted(sc)); }
         let at_s = wall_clock_seconds().unwrap_or(1_751_328_000).min(i64::MAX - 60);
         let (at, purpose) = (Instant::from_unix_seconds(at_s), scope("lane.show"));
-        let (recipient, grants) = if granted.is_empty() { (Recipient::Public, Vec::new()) } else {
+        // External venue has no M0 RightsGrant rows, so suppress internal entitlements (mirrors guard_world_challenge).
+        let (recipient, grants) = if granted.is_empty() || matches!(venue, DisclosureVenue::External(_)) { (Recipient::Public, Vec::new()) } else {
             let p = ScopeId::parse(&format!("p.{}", &hash(session.principal_id.as_bytes()).to_hex()[..32])).expect("hex scope");
             (Recipient::Principal(p.clone()), vec![EntitlementGrant { id: scope("grant.session"), principal: p, world: session.world.clone(), compartments: mk_label(&granted), purposes: BTreeSet::from([purpose.clone()]), access: EntitlementAccess::Content, validity: fpline_time::TimeInterval::new(at, Instant::from_unix_seconds(at_s + 60)).expect("valid interval") }])
         };
@@ -3271,21 +3283,7 @@ pub fn unique_archive_dest(dir: &Path, name: &std::ffi::OsStr, content: &[u8]) -
 }
 
 pub fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
-    use std::os::unix::fs::MetadataExt as _;
-    let sm = fs::symlink_metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
-    if sm.file_type().is_symlink() || !sm.file_type().is_file() {
-        return Err(format!("refusing non-regular file {}", path.display()));
-    }
-    let file = fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
-    let fm = file.metadata().map_err(|e| format!("fstat {}: {e}", path.display()))?;
-    if !fm.file_type().is_file() || (sm.dev(), sm.ino()) != (fm.dev(), fm.ino()) || fm.len() > max_bytes as u64 {
-        return Err(format!("file swapped, non-regular, or exceeds {max_bytes}-byte cap: {}", path.display()));
-    }
-    let mut buf = Vec::new();
-    file.take((max_bytes as u64).saturating_add(1)).read_to_end(&mut buf).map_err(|e| format!("read {}: {e}", path.display()))?;
-    if buf.len() > max_bytes { return Err(format!("file grew past {max_bytes}-byte cap: {}", path.display())); }
-    Ok(buf)
+    OsDurableFs::new().read_bytes_bounded(path, max_bytes).map_err(|e| e.to_string())
 }
 
 pub(crate) fn decode_tariff_delta(seq: u64, delta: &DeltaRecord) -> Option<fpline_projection::TariffTextRow> {
