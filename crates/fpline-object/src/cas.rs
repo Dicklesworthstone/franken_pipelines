@@ -432,8 +432,22 @@ impl CasStore {
                 detail: "CAS chunk_size must be positive".into(),
             });
         }
-        // Strip trailing `/` and `/.` so POSIX `lstat` never follows a directory symlink.
-        let root_dir: PathBuf = root_dir.as_ref().components().collect();
+        // Strip trailing `/` and `/.` and reject empty/`..` paths so POSIX `lstat` cannot traverse
+        // through a symlinked root directory (e.g. `sym/` or `sym/sub/..`).
+        let raw_root = root_dir.as_ref();
+        if raw_root.as_os_str().is_empty()
+            || raw_root
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(CasError::Io {
+                detail: format!(
+                    "refusing empty or parent-traversal CAS root `{}`",
+                    raw_root.display()
+                ),
+            });
+        }
+        let root_dir: PathBuf = raw_root.components().collect();
         let chunks_dir = root_dir.join("chunks");
         let roots_dir = root_dir.join("roots");
         let journal_dir = root_dir.join("journal");

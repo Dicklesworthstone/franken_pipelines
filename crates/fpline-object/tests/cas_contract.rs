@@ -552,7 +552,15 @@ fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
         std::fs::create_dir_all(&d_real).unwrap();
         std::os::unix::fs::symlink(&d_real, &d_link).unwrap();
         let trailing = std::path::PathBuf::from(format!("{}/", d_link.display()));
-        assert!(CasStore::open_with_chunk_size(&trailing, 64).is_err(), "trailing-slash symlink root must fail closed");
+        let e_tr = CasStore::open_with_chunk_size(&trailing, 64).err().expect("trailing-slash symlink root must fail closed");
+        assert!(format!("{e_tr:?}").contains("symlink"), "got {e_tr:?}");
+        let dot_sym = std::path::PathBuf::from(format!("{}/.", d_link.display()));
+        let e_dot = CasStore::open_with_chunk_size(&dot_sym, 64).err().expect("symlink/. root must fail closed");
+        assert!(format!("{e_dot:?}").contains("symlink"), "got {e_dot:?}");
+        // Wave-11 SD-3: trailing `..` via symlink/sub/.. must fail closed.
+        let dotdot = d_link.join("sub").join("..");
+        let e_dd = CasStore::open_with_chunk_size(&dotdot, 64).err().expect("parent-traversal CAS root must fail closed");
+        assert!(format!("{e_dd:?}").contains("parent-traversal"), "got {e_dd:?}");
     }
     let d_ovf = temp_cas_dir("w10-obseal-ovf");
     let _ = CasStore::open_with_chunk_size(&d_ovf, 64).expect("open ovf");
@@ -564,5 +572,6 @@ fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
         status: fpline_object::ObSealStatus::Committed,
     };
     std::fs::write(d_ovf.join("journal").join(format!("{ovf_id}.obseal")), ovf_rec.encode_frame().unwrap()).unwrap();
-    assert!(CasStore::open_with_chunk_size(&d_ovf, 64).is_err(), "u64::MAX+1 obseal suffix must fail closed");
+    let e_ovf = CasStore::open_with_chunk_size(&d_ovf, 64).err().expect("u64::MAX+1 obseal suffix must fail closed");
+    assert!(format!("{e_ovf:?}").contains("overflow"), "got {e_ovf:?}");
 }
