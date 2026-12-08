@@ -570,7 +570,10 @@ impl ProjectionStore {
         batches: &[ProjectionBatch],
         target_cut: ProjectionCut,
     ) -> Result<WarmStartReceipt, ProjectionError> {
-        let reject_reason = match fpline_runtime::storage::OsDurableFs::new().read_bytes_opt(checkpoint_path) {
+        const MAX_CHECKPOINT_BYTES: usize = 256 * 1024 * 1024;
+        let reject_reason = match fpline_runtime::storage::OsDurableFs::new()
+            .read_bytes_bounded_opt(checkpoint_path, MAX_CHECKPOINT_BYTES)
+        {
             Ok(None) => SnapshotRejectReason::Missing,
             Err(e) => SnapshotRejectReason::IoError(e.to_string()),
             Ok(Some(bytes)) => match self.try_load_verified_snapshot_detailed(
