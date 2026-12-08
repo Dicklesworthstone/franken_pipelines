@@ -24,4 +24,4 @@ pub use model::{
     ProjectionCut, ProjectionError, ProjectionEvent, TariffTextRow,
 };
 pub use segments::SegmentsEngine;
-pub use store::{ProjectionStore, RebuildReceipt};
+pub use store::{ProjectionStore, RebuildReceipt, RecoveryOrigin, SegmentCheckpoint, SegmentRecoveryReceipt};

@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 
 use fpline_core::OutputClass;
 use fpline_core::hash::Hasher;
+use fpline_runtime::storage::{DurableFs, OsDurableFs};
 use fpline_projection::{
     DEFAULT_AMOUNT_SCALE, FilingFactRow, FilingQuery, KeyError, OrderedDecimalKey,
     ProjectionBackendKind, ProjectionBatch, ProjectionCut, ProjectionEvent,
-    ProjectionStore, RegisteredScale, TariffTextRow, checked_aggregate_i128, rescale_exact,
+    ProjectionError, ProjectionStore, RecoveryOrigin, RegisteredScale, SegmentCheckpoint,
+    SegmentsEngine, TariffTextRow, checked_aggregate_i128, rescale_exact,
 };
 
 fn digest_of(tag: &[u8]) -> [u8; 32] {
@@ -486,4 +488,178 @@ fn mixed_unit_aggregation_refuses_101_across_backends() {
             fpline_projection::ProjectionError::MixedUnits { .. }
         ));
     }
+}
+
+fn segment_store() -> ProjectionStore {
+    ProjectionStore::open_segments(RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).unwrap())
+}
+
+fn cut_at(filing_head: u64, tariff_head: u64) -> ProjectionCut {
+    ProjectionCut::from_heads(
+        format!("anc_{filing_head}_{tariff_head}"),
+        BTreeMap::from([("CELL-FIL".into(), filing_head), ("CELL-REG".into(), tariff_head)]),
+    )
+}
+
+#[test]
+fn persisted_checkpoint_restores_both_indexes_and_replays_only_suffix() {
+    let (mut batches, _) = sample_batches();
+    batches.swap(1, 2);
+    let mut correction = batches[1].clone();
+    correction.seq = 2;
+    correction.batch_digest = digest_of(b"tariff correction");
+    let ProjectionEvent::UpsertTariffText(row) = &mut correction.events[0] else {
+        panic!("fixture needs a tariff")
+    };
+    row.seq = 2;
+    row.title = "Negotiated rate".into();
+    row.body = "winter service agreement".into();
+    batches.push(correction);
+    let ProjectionEvent::UpsertFilingFact(mut revised) = batches[0].events[1].clone() else {
+        panic!("fixture needs a filing")
+    };
+    revised.seq = 2;
+    revised.amount_mantissa = 123_456;
+    batches[2].events.push(ProjectionEvent::UpsertFilingFact(revised));
+
+    let base = cut_at(1, 1);
+    let target = cut_at(2, 2);
+    let mut writer = segment_store();
+    let root = writer.rebuild_from_log(&batches[..2], base.clone()).unwrap().projection_digest;
+    let dir = std::env::temp_dir().join(format!("fpline-snapshot-restart-{}-{}",
+        std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    std::fs::create_dir(&dir).unwrap();
+    assert_eq!(writer.persist_segments_snapshot(&dir).unwrap(), root);
+    let stored = OsDurableFs::new()
+        .read_bytes_bounded(&dir.join("projection.seg"), 64 * 1024)
+        .unwrap();
+    assert_eq!(stored, writer.segments_snapshot_bytes().unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+
+    let mut fresh = segment_store();
+    let checkpoint = |suffix| SegmentCheckpoint {
+        bytes: &stored, cut: &base, projection_digest: root, suffix,
+    };
+    let no_genesis = || -> Result<Vec<ProjectionBatch>, ProjectionError> {
+        panic!("a valid snapshot must not read the prefix")
+    };
+    let receipt = fresh.recover_segments(Some(checkpoint(&[])), base.clone(), root, no_genesis).unwrap();
+    assert_eq!(receipt.origin, RecoveryOrigin::Snapshot);
+    assert_eq!(receipt.rebuild.batches_replayed, 0);
+    assert_eq!(fresh.search_tariffs("CEILING 342", None, false).unwrap().value.len(), 1);
+    assert_eq!(fresh.segments_snapshot_bytes().unwrap(), stored);
+
+    let mut oracle = segment_store();
+    let expected = oracle.rebuild_from_log(&batches, target.clone()).unwrap().projection_digest;
+    let receipt = fresh.recover_segments(Some(checkpoint(&batches[2..])), target.clone(), expected, no_genesis).unwrap();
+    assert_eq!(receipt.origin, RecoveryOrigin::Snapshot);
+    assert_eq!(receipt.rebuild.anchor, target);
+    assert_eq!(receipt.rebuild.batches_replayed, 2);
+    let query = FilingQuery::default();
+    assert_eq!(fresh.query_filing_facts(&query).unwrap(), oracle.query_filing_facts(&query).unwrap());
+    assert_eq!(fresh.aggregate_filing_amounts(&query).unwrap(), oracle.aggregate_filing_amounts(&query).unwrap());
+    assert!(fresh.search_tariffs("ceiling", None, false).unwrap().value.is_empty());
+    assert_eq!(fresh.search_tariffs("winter negotiated", None, false).unwrap().value.len(), 1);
+    assert_eq!(fresh.segments_snapshot_bytes().unwrap(), oracle.segments_snapshot_bytes().unwrap());
+}
+
+fn reseal_frame(frame: &mut [u8]) {
+    let crc_at = frame.len() - 36;
+    let hash_at = frame.len() - 32;
+    let crc = fpline_runtime::storage::crc32c_portable(&frame[..crc_at]);
+    frame[crc_at..hash_at].copy_from_slice(&crc.to_le_bytes());
+    let hash = digest_of(&frame[..hash_at]);
+    frame[hash_at..].copy_from_slice(&hash);
+}
+
+#[test]
+fn decoder_rejects_truncation_forged_counts_and_correctly_checksummed_state_drift() {
+    let (batches, cut) = sample_batches();
+    let mut writer = segment_store();
+    let root = writer.rebuild_from_log(&batches, cut.clone()).unwrap().projection_digest;
+    let bytes = writer.segments_snapshot_bytes().unwrap();
+    // Independently encoded original v1 layout, including the signed decimal keys and Unicode section.
+    assert_eq!(fpline_core::Digest::from_bytes(root).to_hex(), "de3ff48ef9f28c43281426e348e2e6452b46b9d9f6b26b48e1fd81ba84fbb124");
+    assert_eq!(fpline_core::hash::hash(&bytes).to_hex(), "5aaec43b644dd57e23ad4eb8520e8eac8906763f69ce29ba11bd4b665aa64899");
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).unwrap();
+    let decode = |input: &[u8]| SegmentsEngine::from_snapshot(scale.clone(), input, &cut, root);
+    for end in 0..bytes.len() {
+        assert!(decode(&bytes[..end]).is_err(), "accepted prefix of {end} bytes");
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(decode(&trailing).is_err());
+    let mut forged = bytes.clone();
+    forged[8..16].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert!(decode(&forged).is_err());
+    let mut bad_count = bytes.clone();
+    let count_at = 16 + 32 + 4 + cut.anchor_id.len() + 32;
+    bad_count[count_at..count_at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    reseal_frame(&mut bad_count);
+    assert!(decode(&bad_count).is_err());
+    let mut duplicate_head = bytes.clone();
+    let first_context = count_at + 8;
+    let second_context = first_context + "CELL-FIL".len() + 8 + 32 + 4;
+    duplicate_head[second_context..second_context + 8].copy_from_slice(b"CELL-FIL");
+    reseal_frame(&mut duplicate_head);
+    assert!(decode(&duplicate_head).is_err());
+    let mut invalid_text = bytes.clone();
+    invalid_text[first_context] = 0xff;
+    reseal_frame(&mut invalid_text);
+    assert!(decode(&invalid_text).is_err());
+    let mut wrong_key = bytes.clone();
+    let id_pos = bytes.windows(b"fact-neg-huge".len()).position(|w| w == b"fact-neg-huge").unwrap();
+    wrong_key[id_pos - 4 - 16] ^= 1;
+    reseal_frame(&mut wrong_key);
+    assert!(decode(&wrong_key).is_err());
+    let mut wrong_data = bytes.clone();
+    let p = bytes.windows(b"PIPE-ALPHA".len()).position(|w| w == b"PIPE-ALPHA").unwrap();
+    wrong_data[p] = b'X';
+    reseal_frame(&mut wrong_data);
+    assert!(matches!(decode(&wrong_data), Err(ProjectionError::DriftDetected { .. })));
+    assert!(SegmentsEngine::from_snapshot(scale.clone(), &bytes, &cut_at(1, 1), root).is_err());
+    assert!(SegmentsEngine::from_snapshot(RegisteredScale::new("other-column", 6).unwrap(), &bytes, &cut, root).is_err());
+}
+
+#[test]
+fn unusable_checkpoint_falls_back_and_bad_genesis_keeps_every_read_gated() {
+    let (batches, target) = sample_batches();
+    let base = cut_at(1, 0);
+    let mut store = segment_store();
+    let root = store.rebuild_from_log(&batches[..1], base.clone()).unwrap().projection_digest;
+    let bytes = store.segments_snapshot_bytes().unwrap();
+    let expected = store.rebuild_from_log(&batches, target.clone()).unwrap().projection_digest;
+    let mut drifted = batches.clone();
+    drifted[2].batch_digest = digest_of(b"other log branch");
+    // A replay can reach the right sequence at a different state root; it still must discard.
+    for (frame, suffix) in [
+        (&bytes[..], &drifted[1..]),
+        (&bytes[..bytes.len() - 1], &batches[1..]),
+        (&bytes[..], &batches[2..]),
+    ] {
+        let candidate = SegmentCheckpoint { bytes: frame, cut: &base, projection_digest: root, suffix };
+        let rec = store.recover_segments(Some(candidate), target.clone(), expected, || Ok(&batches)).unwrap();
+        assert!(matches!(rec.origin, RecoveryOrigin::GenesisAfterDiscard(_)));
+        assert_eq!(rec.rebuild.batches_replayed, batches.len() as u64);
+        assert_eq!(rec.rebuild.projection_digest, expected);
+    }
+    let error = store.recover_segments(None, target.clone(), expected, || Ok(&drifted)).unwrap_err();
+    assert!(matches!(error, ProjectionError::DriftDetected { .. }));
+    assert_eq!(store.query_filing_facts(&FilingQuery::default()).unwrap_err().refusal_code(), Some("FPLINE-REF-541"));
+    assert!(store.segments_snapshot_bytes().is_err());
+    let rec = store.recover_segments(None, target, expected, || Ok(&batches)).unwrap();
+    assert_eq!(rec.origin, RecoveryOrigin::Genesis);
+    assert!(!store.is_rebuilding());
+}
+
+#[test]
+fn unsealed_or_rebuilding_projection_cannot_publish_a_checkpoint() {
+    let (batches, _) = sample_batches();
+    let mut store = segment_store();
+    store.apply_batch(&batches[0]).unwrap();
+    assert!(store.segments_snapshot_bytes().is_err());
+    store.seal_cut(cut_at(1, 0)).unwrap();
+    assert!(store.segments_snapshot_bytes().is_ok());
+    store.begin_rebuild("drift");
+    assert_eq!(store.segments_snapshot_bytes().unwrap_err().refusal_code(), Some("FPLINE-REF-541"));
 }

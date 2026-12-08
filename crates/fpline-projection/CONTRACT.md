@@ -24,7 +24,26 @@ Authoritative committed `ProjectionBatch` records (per-context monotonic `seq`,
 `ProjectedAnswer<T>` carrying the query result, the exact `ProjectionCut` anchor
 at which it was served, the canonical portable BLAKE3 `projection_digest`, the
 active `ProjectionBackendKind`, and `ClassifiedOutput::DisplayOnly`. Rebuilds
-return a `RebuildReceipt`.
+return a `RebuildReceipt`. `recover_segments` also reports the recovery origin,
+the number of batches replayed, and the reason for discarding a bad checkpoint.
+
+## Segment recovery
+
+A sealed `segments_snapshot_bytes` export is byte-identical to the durable
+`projection.seg` file. The storage caller supplies bytes from a bounded read,
+the independently pinned checkpoint cut and projection digest, the committed
+suffix, and the target cut with its projection digest. The reader checks the
+v1 framing, CRC32C, BLAKE3 trailer, canonical row order, exact decimal keys,
+context heads and full reconstructed state digest. Tariff postings are rebuilt
+after the checkpoint state digest matches. Zero-head contexts come from the
+pinned cut because the v1 writer records only contexts with committed batches.
+
+A successful suffix replay must match the target digest. Missing checkpoints,
+unusable snapshots and divergent suffixes trigger the supplied genesis reader.
+The genesis replay must meet the same cut and digest. A failed recovery keeps
+reads behind `FPLINE-REF-541` and prevents snapshot export until recovery
+succeeds. CAS lookup, budgeted input acquisition and authoritative anchor
+resolution belong to the caller.
 
 ## Invariants
 
