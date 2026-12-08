@@ -437,9 +437,24 @@ impl CasStore {
         let roots_dir = root_dir.join("roots");
         let journal_dir = root_dir.join("journal");
         for dir in [&root_dir, &chunks_dir, &roots_dir, &journal_dir] {
-            fs::create_dir_all(dir).map_err(|e| CasError::Io {
-                detail: format!("failed creating `{}`: {e}", dir.display()),
-            })?;
+            match fs::symlink_metadata(dir) {
+                Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
+                Ok(_) => {
+                    return Err(CasError::Io {
+                        detail: format!("refusing symlink or non-directory `{}`", dir.display()),
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    fs::create_dir_all(dir).map_err(|ce| CasError::Io {
+                        detail: format!("failed creating `{}`: {ce}", dir.display()),
+                    })?;
+                }
+                Err(e) => {
+                    return Err(CasError::Io {
+                        detail: format!("failed stating `{}`: {e}", dir.display()),
+                    });
+                }
+            }
         }
 
         let mut store = Self {
@@ -468,7 +483,11 @@ impl CasStore {
             let name = entry
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or_default()
+                .ok_or_else(|| {
+                    CasError::Persist(PersistFault::VerificationFailed {
+                        detail: format!("non-UTF-8 chunk entry `{}`", entry.display()),
+                    })
+                })?
                 .to_owned();
             if name.starts_with('.') {
                 continue;
@@ -497,7 +516,11 @@ impl CasStore {
             let name = entry
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or_default()
+                .ok_or_else(|| {
+                    CasError::Persist(PersistFault::VerificationFailed {
+                        detail: format!("non-UTF-8 root entry `{}`", entry.display()),
+                    })
+                })?
                 .to_owned();
             if name.starts_with('.') {
                 continue;
@@ -525,7 +548,11 @@ impl CasStore {
             let name = entry
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or_default()
+                .ok_or_else(|| {
+                    CasError::Persist(PersistFault::VerificationFailed {
+                        detail: format!("non-UTF-8 journal entry `{}`", entry.display()),
+                    })
+                })?
                 .to_owned();
             if name.starts_with('.') || !name.ends_with(".obseal") {
                 continue;
@@ -543,6 +570,7 @@ impl CasStore {
             if let Some(num) = rec
                 .obligation_id
                 .strip_prefix("obseal_")
+                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
                 .and_then(|s| s.parse::<u64>().ok())
             {
                 max_seq = max_seq.max(num);

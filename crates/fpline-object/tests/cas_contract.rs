@@ -458,33 +458,37 @@ fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
     let mut s_max2 = CasStore::open_with_chunk_size(&d_max, 64).expect("reload u64::MAX - 1");
     assert!(s_max2.put_bytes(b"overflow-check").is_err(), "next stage at u64::MAX must fail cleanly via checked_add");
 
-    // Wave-8 D-MED #2: identical-frame peer race returning preserved_existing=true flushes roots_dir!
+    // Wave-8 D-MED #2 / Wave-9 SD-LOW #7: race appearing between cas.rs:786 and storage.rs:605
+    // (2nd path_present probe) hits publish_durable_with_fs fast-path (preserved_existing=true, 0 internal
+    // dir flushes), proving cas.rs:800-802 itself performs the exact single roots_dir flush!
     struct RacingRootFs {
         files: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
         root_path: std::path::PathBuf,
         root_frame: Vec<u8>,
-        injected: bool,
+        root_probes: std::cell::Cell<usize>,
         root_dir: std::path::PathBuf,
         root_dir_flushes: usize,
     }
     impl DurableFs for RacingRootFs {
         fn flush_mode(&self) -> FlushMode { FlushMode::for_current_target() }
         fn exists(&self, p: &Path) -> bool { self.files.contains_key(p) }
-        fn path_present(&self, p: &Path) -> bool { self.files.contains_key(p) }
+        fn path_present(&self, p: &Path) -> bool {
+            if !self.root_path.as_os_str().is_empty() && p == self.root_path {
+                let n = self.root_probes.get() + 1;
+                self.root_probes.set(n);
+                return n >= 2;
+            }
+            self.files.contains_key(p)
+        }
         fn read_bytes(&self, p: &Path) -> Result<Vec<u8>, PersistFault> {
+            if !self.root_path.as_os_str().is_empty() && p == self.root_path && self.root_probes.get() >= 2 {
+                return Ok(self.root_frame.clone());
+            }
             self.files.get(p).cloned().ok_or_else(|| PersistFault::VerificationFailed { detail: "missing".into() })
         }
         fn write_temp(&mut self, p: &Path, b: &[u8]) -> Result<usize, PersistFault> {
             self.files.insert(p.to_path_buf(), b.to_vec());
             Ok(b.len())
-        }
-        fn write_temp_exclusive(&mut self, p: &Path, b: &[u8]) -> Result<Option<usize>, PersistFault> {
-            if !self.injected && p.parent() == Some(self.root_dir.as_path()) {
-                self.injected = true;
-                self.files.insert(self.root_path.clone(), self.root_frame.clone());
-            }
-            self.files.insert(p.to_path_buf(), b.to_vec());
-            Ok(Some(b.len()))
         }
         fn flush_file(&mut self, _: &Path, _: FlushMode) -> Result<(), PersistFault> { Ok(()) }
         fn rename(&mut self, f: &Path, t: &Path) -> Result<(), PersistFault> {
@@ -507,7 +511,7 @@ fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
         files: Default::default(),
         root_path: std::path::PathBuf::new(),
         root_frame: Vec::new(),
-        injected: false,
+        root_probes: std::cell::Cell::new(0),
         root_dir: d_race.join("roots"),
         root_dir_flushes: 0,
     };
@@ -515,5 +519,28 @@ fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
     rfs.root_path = d_race.join("roots").join(format!("{}.root", mr.root.to_hex()));
     rfs.root_frame = mr.encode_frame().unwrap();
     s_race.commit_root_with_fs(&mut rfs, &mr, &obr).expect("commit identical peer race");
-    assert!(rfs.root_dir_flushes >= 1, "roots_dir must be flushed on preserved_existing race");
+    assert_eq!(rfs.root_probes.get(), 2, "must hit pre-staging preserved_existing race");
+    assert_eq!(rfs.root_dir_flushes, 1, "cas.rs must flush roots_dir exactly once on fast-path preserved_existing");
+
+    // Wave-9 SD-LOW #10: symlinked chunks/ directory fails closed on open, and obseal_+<MAX> does not parse as u64::MAX.
+    #[cfg(unix)]
+    {
+        let d_sym = temp_cas_dir("w9-cas-symdir");
+        let ext_dir = temp_cas_dir("w9-cas-extdir");
+        std::fs::create_dir_all(&d_sym).unwrap();
+        std::fs::create_dir_all(&ext_dir).unwrap();
+        std::os::unix::fs::symlink(&ext_dir, d_sym.join("chunks")).unwrap();
+        assert!(CasStore::open_with_chunk_size(&d_sym, 64).is_err(), "symlinked chunks/ must fail closed");
+    }
+    let d_plus = temp_cas_dir("w9-obseal-plus");
+    let _ = CasStore::open_with_chunk_size(&d_plus, 64).expect("open plus");
+    let plus_id = format!("obseal_+{}", u64::MAX);
+    let plus_rec = fpline_object::ObSealRecord {
+        obligation_id: plus_id.clone(),
+        root: mr.root,
+        chunks: Vec::new(),
+        status: fpline_object::ObSealStatus::Committed,
+    };
+    std::fs::write(d_plus.join("journal").join(format!("{plus_id}.obseal")), plus_rec.encode_frame().unwrap()).unwrap();
+    assert!(CasStore::open_with_chunk_size(&d_plus, 64).is_ok(), "non-digit +u64::MAX obseal suffix must not overflow seq");
 }
