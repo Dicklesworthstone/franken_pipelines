@@ -82,11 +82,12 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.screen.run:input:1"
 output_schema = "urn:fpline:ratebase.screen.run:output:1"
-refusals = [208, 221, 270, 271]
+refusals = [104, 208, 221, 270, 271]
 idempotency = "none"
 examples = [
   { description = "Calculate a PCT gap from the supplied rates and costs", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct", "--prior-rate-units", "10000", "--proposed-rate-units", "11500", "--earlier-cos-cents", "1000000", "--later-cos-cents", "1020000"] },
   { description = "Compute a return interval from an owner-installed filing population. Substitute its retained anchor; source amounts and comparison medians are not RPC inputs.", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut"] },
+  { description = "Compare station fuel, annual/quarterly filings and reported peak-day values using an owner-installed captured declaration.", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "cross-schedule-fuel", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut"] },
 ]
 mcp_cluster = "ratebase"
 tui_view = "ratebase"
@@ -99,11 +100,12 @@ key_family = "rsc"
 modes = ["S", "L"]
 input_schema = "urn:fpline:ratebase.screen.register:input:1"
 output_schema = "urn:fpline:ratebase.screen.register:output:1"
-refusals = [208, 221, 270, 271, 561]
+refusals = [104, 208, 221, 270, 271, 561]
 idempotency = "required"
 examples = [
   { description = "Record a source-derived FY2025 return screen. Substitute the owner-installed input anchor and current write witness; the complete body also needs Artifact permission.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut", "--expect-anchor", "WRITE_ANCHOR", "--key", "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2025:g0"] },
   { description = "Record a source-derived FY2024 return screen using the corresponding admitted population. Substitute both anchors and use data.screen_id for a later packet.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2024", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut", "--expect-anchor", "WRITE_ANCHOR", "--key", "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2024:g0"] },
+  { description = "Record a source-derived fuel screen under typed-value and Artifact grants. Substitute the retained input and current write anchors.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "cross-schedule-fuel", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut", "--expect-anchor", "WRITE_ANCHOR", "--key", "fpline1:sho.local.1:rsc:C000118:cross_schedule_fuel:FY2025:g0"] },
 ]
 mcp_cluster = "ratebase"
 tui_view = "ratebase"

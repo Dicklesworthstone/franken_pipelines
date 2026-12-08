@@ -264,16 +264,26 @@ fn population(rig: &Rig, filings: &[&Filing], anchor: &str, seconds: i64) -> Ret
         witness: hash(REVIEW), restrictions };
     let members = filings.iter().map(|filing| {
         let cells = filing.facts.iter().enumerate().map(|(index, extraction)| {
-            let fact = extraction.fact();
+            let fact = visible(extraction.fact().project(&rig.fixture.context()).unwrap()).unwrap();
             let selected = rig.node.read_admitted_filing(&rig.credential, 501, &rig.scope, &FilingRead {
                 anchor: anchor.into(), cell: fact.key().cell.clone(), parser: fact.extraction().clone(),
                 policy: Some(FilingVintagePolicy::LatestAsKnownAt(at(seconds))), decided_at: at(seconds),
                 mode: FilingReadMode::Operational, require_fact: None,
             }, &registry(), &rig.fixture.context()).unwrap();
-            let sources = match visible(selected) {
-                Ok(selected) => selected.material_source_sha256s().clone(),
-                Err(FilingQueryError::NoFactInDomain) => BTreeSet::from([sha(filing.xml.as_bytes())]),
-                Err(error) => panic!("synthetic population selection: {error}"),
+            let sources = match selected {
+                Projected::Visible(Ok(selected)) => selected.material_source_sha256s().clone(),
+                Projected::Visible(Err(FilingQueryError::NoFactInDomain)) => BTreeSet::from([sha(filing.xml.as_bytes())]),
+                Projected::NotFound => {
+                    // These synthetic fixtures deliberately capture some
+                    // filers without admitting their facts. No hidden
+                    // committed fixture is allowed to masquerade as absent.
+                    assert!(!rig.node.ledger().batches_for(ContextId::CellFil).iter()
+                        .flat_map(|batch| &batch.deltas).any(|delta|
+                            delta.kind == "filing.admitted" && delta.subject == fact.id().as_str()));
+                    BTreeSet::from([sha(filing.xml.as_bytes())])
+                },
+                Projected::Visible(Err(error)) => panic!("synthetic population selection: {error}"),
+                Projected::Redacted { .. } => panic!("synthetic population fixture must not hide an admitted cell"),
             };
             let mut binding = ReturnCellBinding { id: id(&format!("slot{index}")), term: term_at(index),
                 position: if index == 0 { CellPosition::Annual } else { CellPosition::Closing },
@@ -534,11 +544,11 @@ fn a_missing_declared_filer_does_not_shrink_rank_coverage_or_disappear() {
     let second = Filing::new("C000102", values, None, -20, FilingVintage::OriginallyFiled);
     let missing = Filing::new("C000103", VALUES, None, -20, FilingVintage::OriginallyFiled);
     let mut rig = Rig::new(&[&first, &second, &missing]);
-    let one = rig.inputs(&first, 0); let two = rig.inputs(&second, 40); let _three = rig.inputs(&missing, 80);
+    let one = rig.inputs(&first, 0); let two = rig.inputs(&second, 40); let three = rig.inputs(&missing, 80);
     rig.admit_all(&first, &one, 400, None);
     let cut = rig.admit_all(&second, &two, 410, None);
     let population = population(&rig, &[&first, &second, &missing], &cut, 416);
-    rig.time(417); configure(&mut rig, &[population]);
+    rig.time(417); configure(&mut rig, std::slice::from_ref(&population));
     let result = run(&mut rig, &second.cid, &cut); ok(&result);
     assert_eq!(result.envelope.data()["declared_population"], JsonValue::unsigned(3));
     assert_eq!(result.envelope.data()["population_n"], JsonValue::unsigned(2));
@@ -547,6 +557,31 @@ fn a_missing_declared_filer_does_not_shrink_rank_coverage_or_disappear() {
         Some(&JsonValue::string("incomplete_population")));
     let absent = run(&mut rig, &missing.cid, &cut); refused(&absent, 270);
     assert_eq!(absent.envelope.data()["interval"], JsonValue::Null);
+
+    // The same absent filer must survive actual declaration admission and
+    // restart. Its source bytes remain mandatory even without a FilingFact.
+    let archive = capture_population(&mut rig, &population, 600);
+    let commit = admit_population(&mut rig, &[one, two, three], &archive, "cohort-with-unadmitted-filer");
+    let selector = population_selector(&rig, &commit);
+    configure_mappings(&mut rig, std::slice::from_ref(&selector));
+    let durable = run(&mut rig, &second.cid, &commit.anchor); ok(&durable);
+    assert_eq!(durable.envelope.data()["declared_population"], JsonValue::unsigned(3));
+    assert_eq!(durable.envelope.data()["population_n"], JsonValue::unsigned(2));
+    assert_eq!(durable.envelope.data()["unavailable_population"], JsonValue::unsigned(1));
+    assert_eq!(durable.envelope.data()["rank_refusal"].get("detail").unwrap().get("reason"),
+        Some(&JsonValue::string("incomplete_population")));
+    assert_eq!(array(&durable.envelope.data()["filing_inputs"]).len(), 14);
+    let mut rig = rig.reopen(); configure_mappings(&mut rig, std::slice::from_ref(&selector));
+    let reread = run(&mut rig, &second.cid, &commit.anchor); ok(&reread);
+    assert_eq!(reread.envelope.data()["calculation_digest"], durable.envelope.data()["calculation_digest"]);
+    assert_eq!(reread.envelope.data()["declared_population"], JsonValue::unsigned(3));
+    let absent = run(&mut rig, &missing.cid, &commit.anchor); refused(&absent, 270);
+    assert_eq!(absent.envelope.data()["interval"], JsonValue::Null);
+    rig.fixture.current_rights.retain(|grant| grant.source.source.as_bytes() != sha(missing.xml.as_bytes()).as_bytes());
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    configure_mappings(&mut rig, &[selector]);
+    hidden(&run(&mut rig, &second.cid, &commit.anchor));
+    hidden(&run(&mut rig, &missing.cid, &commit.anchor));
 }
 
 #[test]

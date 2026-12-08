@@ -13,6 +13,17 @@ schema_version = 1
 epoch = 1
 
 [[refusals]]
+code = 104
+family = "evidence"
+exit = 3
+title = "NonIdentifiable"
+why = "Reported cross-schedule arithmetic does not identify physical causes, LAUF behavior or pipeline capacity."
+disposition = "terminal"
+fix = [{ verb = "explain.id", arguments = [{ name = "id", kind = "literal", value = "FPLINE-REF-104" }] }]
+retryable = false
+docs = "spec:19.8.5"
+
+[[refusals]]
 code = 208
 family = "evidence"
 exit = 3
@@ -28,7 +39,7 @@ code = 221
 family = "evidence"
 exit = 3
 title = "VintageUnspecified"
-why = "Source-derived Page 700 and return calculations require an explicit latest-at-cut vintage policy."
+why = "Source-extracted filing reads require an explicit vintage policy; source-derived Page 700, return and fuel calculations require latest-at-cut."
 disposition = "read_or_compute"
 fix = [{ verb = "explain.id", arguments = [{ name = "id", kind = "literal", value = "FPLINE-REF-221" }] }]
 retryable = false
@@ -300,13 +311,14 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
-        "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|ror_interval).",
+        "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|ror_interval|cross-schedule-fuel).",
         vec![
-            str_arg("recipe", "Screen recipe name. ror_interval uses an owner-admitted filing population.", false),
-            str_arg("company_id", "Canonical FERC CID; required for ror_interval.", false),
-            number_arg("year", "Annual reporting year; required for ror_interval (1900 through 9998)."),
-            str_arg("as_of", "Retained input anchor. The return population must be installed at this exact cut.", false),
-            choice_arg("vintage", "Required for ror_interval; select retained operational filing evidence.", &["latest-at-cut"]),
+            str_arg("recipe", "Screen recipe name. ror_interval and cross-schedule-fuel resolve actual filing operands from owner-installed declarations.", false),
+            str_arg("company_id", "Canonical FERC CID; required for return and fuel screens.", false),
+            number_arg("year", "Annual reporting year; required for return and fuel screens (1900 through 9998)."),
+            str_arg("as_of", "Retained input anchor. Actual captures and filing admissions must be available at this cut.", false),
+            choice_arg("vintage", "Required for source-derived return and fuel screens.", &["latest-at-cut"]),
+            choice_arg("purpose", "Fuel screening supports reported arithmetic; physical attribution requests refuse 104.", &["reported-arithmetic", "meter-bias", "lauf-behavior", "physical-capacity"]),
             bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
             choice_arg("metric", "The return screen measures total-capital return, not equity ROE.", &["return_on_rate_base"]),
             bool_arg("require_complete", "Other recipes may request completeness; ror_interval always checks its documented minimum constructions."),
@@ -319,11 +331,12 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "ratebase_screen_register",
         "Record a screen result at an anchor cut in CAS and CELL-SCR.",
         vec![
-            str_arg("recipe", "Screen recipe name. Source-derived ror_interval requires typed-value and whole-body artifact permission.", false),
+            str_arg("recipe", "Screen recipe name. Source-derived return and fuel screens require typed-value and whole-body artifact permission.", false),
             str_arg("company_id", "Company CID.", true),
             Argument { required: true, ..number_arg("year", "Screen filing year.") },
             str_arg("as_of", "Retained input anchor; independent of the current write witness.", false),
-            choice_arg("vintage", "Required for ror_interval; select retained operational filing evidence.", &["latest-at-cut"]),
+            choice_arg("vintage", "Required for source-derived return and fuel screens.", &["latest-at-cut"]),
+            choice_arg("purpose", "Fuel screen purpose.", &["reported-arithmetic", "meter-bias", "lauf-behavior", "physical-capacity"]),
             bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
             bool_arg("rank", "Require a supported population rank before recording."),
             choice_arg("metric", "ROR computes total-capital return_on_rate_base.", &["return_on_rate_base"]),

@@ -18,6 +18,7 @@ use fpline_units::Registry;
 use crate::daemon::{ServiceNode, ServiceReply};
 use crate::cos_compute::{Page700InputSet, Page700MappingSelector};
 use crate::ror_compute::{ReturnPopulationInput, ReturnPopulationSelector};
+use crate::fuel_inputs::CrossScheduleInput;
 use crate::filing_store::{FilingStoreError, StoredFilingView, read_fact};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
@@ -41,6 +42,7 @@ pub struct FilingReadConfig {
     page700_mappings: Vec<Page700MappingSelector>,
     return_populations: Vec<ReturnPopulationInput>,
     return_mappings: Vec<ReturnPopulationSelector>,
+    cross_schedule_inputs: Vec<CrossScheduleInput>,
 }
 
 impl FilingReadConfig {
@@ -61,7 +63,7 @@ impl FilingReadConfig {
             return Err("filing get requires a frozen CELL-FIL scope and internal typed-value disclosure use");
         }
         Ok(Self { registry, policy, readers, page700_inputs: Vec::new(), page700_mappings: Vec::new(),
-            return_populations: Vec::new(), return_mappings: Vec::new() })
+            return_populations: Vec::new(), return_mappings: Vec::new(), cross_schedule_inputs: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -104,6 +106,17 @@ impl FilingReadConfig {
     }
 
     pub(crate) fn return_mappings(&self) -> &[ReturnPopulationSelector] { &self.return_mappings }
+
+    /// Install bounded source-owner interpretations for gas cross-schedule
+    /// comparisons. Every mapping, tolerance and operand remains bound to
+    /// verified captures; this configuration supplies no numeric values.
+    pub fn with_cross_schedule_inputs(mut self, inputs: Vec<CrossScheduleInput>) -> Result<Self, &'static str> {
+        crate::fuel_inputs::validate_cross_schedule_inputs(&inputs, &self.readers)?;
+        self.cross_schedule_inputs = inputs;
+        Ok(self)
+    }
+
+    pub(crate) fn cross_schedule_inputs(&self) -> &[CrossScheduleInput] { &self.cross_schedule_inputs }
 }
 
 /// Content-addressed source records have the canonical 256-bit `ff_` identity.

@@ -224,6 +224,14 @@ impl ServiceNode {
                         selections.insert(binding.id.clone(), selected);
                     },
                     Ok(Projected::Visible(Err(FilingQueryError::NoFactInDomain))) => {},
+                    // Complete-scope authorization already succeeded. A
+                    // genuinely unadmitted cell is missing evidence, not a
+                    // reason to drop its filer from the declared population.
+                    // An existing cell can still be hidden by selection or
+                    // unavailable at this cutoff; never reinterpret that as
+                    // absence, even when its parser differs from this binding.
+                    Ok(Projected::NotFound) if !state.facts.values().any(|record|
+                        record.fact.key().cell == binding.cell) => {},
                     Ok(Projected::Visible(Err(error))) => { query_error.get_or_insert(error); },
                     _ => return Err(unavailable()),
                 }

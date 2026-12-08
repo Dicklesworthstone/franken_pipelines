@@ -677,6 +677,11 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("recipe".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--purpose" if matches!(verb, "ratebase.screen" | "ratebase.screen.register") && i + 1 < rest.len() => {
+                if args.contains_key("purpose") { return Err("duplicate --purpose"); }
+                args.insert("purpose".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             "--require-complete" => {
                 args.insert("require_complete".into(), JsonValue::Bool(true));
                 i += 1;
@@ -1042,6 +1047,31 @@ mod tests {
             assert!(parse_daemon_command(&words).is_err());
         }
         assert!(parse_daemon_command(&["filing", "get", "ff_example", "--source", "extracted"]).is_err());
+    }
+
+    #[test]
+    fn fuel_screen_compute_and_registration_share_the_typed_cli_route() {
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        for action in ["run", "register"] {
+            let mut words = vec!["ratebase", "screen", action, "--recipe", "cross-schedule-fuel",
+                "--company-id", "C000118", "--year", "2025", "--vintage", "latest-at-cut",
+                "--purpose", "reported-arithmetic", "--as-of", "anc_0000000000000001"];
+            if action == "register" {
+                words.extend(["--key", "fpline1:sho.local.1:rsc:C000118:cross_schedule_fuel:FY2025:g0"]);
+            }
+            let invocation = parse_daemon_command(&words).unwrap().unwrap();
+            let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+            let parsed = catalog.parse_cli(&argv).unwrap();
+            let mut parsed_args = parsed.into_arguments();
+            let key = parsed_args.remove("key");
+            assert_eq!(key.as_ref().and_then(JsonValue::as_str), invocation.idempotency_key.as_deref());
+            assert_eq!(parsed_args, invocation.args);
+            assert_eq!(invocation.args["recipe"], JsonValue::string("cross-schedule-fuel"));
+            assert_eq!(invocation.args["purpose"], JsonValue::string("reported-arithmetic"));
+            assert_eq!(invocation.verb, if action == "run" { "ratebase.screen" } else { "ratebase.screen.register" });
+            assert_eq!(invocation.idempotency_key.is_some(), action == "register");
+        }
     }
 
 

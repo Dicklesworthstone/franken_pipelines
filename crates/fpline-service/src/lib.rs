@@ -27,6 +27,12 @@ pub mod ror_compute;
 #[cfg(feature = "m0")]
 pub mod ror_store;
 #[cfg(feature = "m0")]
+pub mod fuel_inputs;
+#[cfg(feature = "m0")]
+mod fuel_compute;
+#[cfg(feature = "m0")]
+mod fuel_wire;
+#[cfg(feature = "m0")]
 mod filing_wire;
 #[cfg(feature = "m0")]
 pub mod harvest_store;
@@ -47,6 +53,8 @@ pub use filing_config::{FilingConfigError, FilingDeploymentConfig};
 pub use cos_compute::{Page700InputSet, Page700MappingSelector};
 #[cfg(feature = "m0")]
 pub use ror_compute::{ReturnPopulationInput, ReturnPopulationSelector};
+#[cfg(feature = "m0")]
+pub use fuel_inputs::{CrossScheduleInput, CrossScheduleSource, FuelInputError, ResolvedCrossSchedule};
 pub use idempotency::{IdempotencyDecision, IdempotencyTable, StoredIdempotencyRecord};
 pub use session::{
     AuthError, CallerSurface, ServiceRoleCap, SessionAuthority, SessionCredential, VerifiedSession,

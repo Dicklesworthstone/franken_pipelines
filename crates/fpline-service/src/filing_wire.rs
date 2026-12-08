@@ -28,14 +28,14 @@ fn range(value: &std::ops::Range<usize>) -> JsonValue {
 fn name(value: &FilingQName) -> JsonValue {
     object([("namespace", JsonValue::string(&value.namespace)), ("local_name", JsonValue::string(&value.local_name))])
 }
-fn form(value: &FilingForm) -> JsonValue {
+pub(crate) fn form(value: &FilingForm) -> JsonValue {
     JsonValue::string(match value {
         FilingForm::Form2 => "FORM-2", FilingForm::Form2A => "FORM-2A",
         FilingForm::Form3Q => "FORM-3Q", FilingForm::Form6 => "FORM-6", FilingForm::Form6Q => "FORM-6Q",
         FilingForm::Cer(id) | FilingForm::Other(id) => id.as_str(),
     })
 }
-fn vintage(value: FilingVintage) -> JsonValue {
+pub(crate) fn vintage(value: FilingVintage) -> JsonValue {
     let (kind, revision) = match value {
         FilingVintage::OriginallyFiled => ("originally_filed", JsonValue::Null),
         FilingVintage::Amended(revision) => ("amended", JsonValue::unsigned(u64::from(revision))),
@@ -43,7 +43,7 @@ fn vintage(value: FilingVintage) -> JsonValue {
     };
     object([("kind", JsonValue::string(kind)), ("revision", revision)])
 }
-fn locator(value: &FilingLocator) -> JsonValue {
+pub(crate) fn locator(value: &FilingLocator) -> JsonValue {
     match value {
         FilingLocator::PageLine { page, line, column } => object([
             ("kind", JsonValue::string("page_line")), ("page", JsonValue::string(page)),

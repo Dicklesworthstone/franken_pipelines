@@ -636,6 +636,38 @@ loading, independent restart floors, incomplete fence recovery refusal, fixed-
 secret credential invalidation, and actual binary startup/restart boundaries.
 These fixtures are synthetic and carry no source or persistence qualification.
 
+## Source-derived gas cross-schedule screens (BD-084 / BD-092)
+
+`ratebase.screen` and `ratebase.screen.register` route
+`cross-schedule-fuel` / `cross_schedule_fuel` to the shared typed fuel engine.
+The request names a CID, year, retained anchor and explicit `latest-at-cut`
+vintage. The owner installs `CrossScheduleInput` through
+`FilingReadConfig::with_cross_schedule_inputs`; mapping and tolerance documents
+and any additional explanatory evidence must be genuine retained captures.
+Every declared operand is an unresolved filing selector. Actual operational
+selections are reconstructed from the retained filing authority at each read.
+
+The route supports station fuel against Page 520, annual values against direct
+or compatible YTD-derived quarters, and the Page 518 reported peak diagnostic.
+It preserves raw and adjusted sums, cited subtotals, exact rationals, selected
+fact IDs, extraction provenance and comparison-level dispositions. An annual
+remainder used as Q4 remains unsupported as independent evidence. The peak
+diagnostic retains its fixed 365-day divisor and unsupported physical-capacity
+inference. CER comparison remains explicitly `no_matched_series` because this
+adapter does not install a boundary-series handoff. No physical-cause or gate
+qualification follows from reported arithmetic.
+
+All captured material and complete filing-scope authorization precede source
+reads. Missing required inputs refuse 270 with the available comparison
+diagnostics. Hidden input scopes disclose no source details. Screen registration
+and packet preparation reproject the original declaration and cut under current
+rights and separately require whole-body Artifact permission. A changed owner
+declaration cannot rewrite a recorded screen. Packet evidence retains every
+declared system and comparison, with exact source-derived facts and dispositions.
+The captured sources and recorded screens survive reopening; the owner must
+reinstall the same input declaration and current policy. Standalone deployment
+file schemas `/1` and `/2` do not yet carry these declarations.
+
 ## Source-derived return intervals and evidence packets (BD-085)
 
 `ratebase.screen` with `recipe = ror_interval` resolves a trusted

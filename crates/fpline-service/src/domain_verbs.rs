@@ -302,7 +302,7 @@ impl ServiceNode {
                 for b in self.ledger.batches_for(ContextId::CellScr) {
                     for d in &b.deltas {
                         if d.kind == "packet.ratebase" && d.subject == id {
-                            if !self.return_packet_visible(session, id) { continue; }
+                            if !self.source_packet_visible(session, id) { continue; }
                             data.insert("kind".into(), JsonValue::string("evidence_packet"));
                             data.insert("owning_context".into(), JsonValue::string("CELL-SCR (BD-092)"));
                             data.insert("cell_scr_seq".into(), JsonValue::unsigned(b.seq));
@@ -1534,15 +1534,16 @@ impl ServiceNode {
                     let JsonValue::Object(mut metadata) = json::parse(&delta.payload).ok()? else { return None; };
                     metadata.retain(|key, _| !key.starts_with("_idem_"));
                     let encoded = json::encode(&JsonValue::Object(metadata.clone())).ok()?;
-                    let source_return = metadata.get("recipe").and_then(JsonValue::as_str) == Some("ror_interval");
+                    let source_screen = matches!(metadata.get("recipe").and_then(JsonValue::as_str),
+                        Some("ror_interval" | "cross_schedule_fuel"));
                     #[cfg(feature = "m0")]
-                    let fresh = if source_return {
+                    let fresh = if source_screen {
                         // Verify the entire current source/owner scope and
                         // whole-body rights before opening the stored CAS.
-                        Some(self.reproject_return_archive(session, &metadata, &encoded)?)
+                        Some(self.reproject_source_screen_archive(session, &metadata, &encoded)?)
                     } else { None };
                     #[cfg(not(feature = "m0"))]
-                    if source_return { return None; }
+                    if source_screen { return None; }
                     let (_, bytes) = self.cas.get_verified(root).ok()?;
                     if bytes != encoded { return None; }
                     if let Ok(JsonValue::Object(mut data)) = json::parse(&bytes) {
@@ -1561,7 +1562,7 @@ impl ServiceNode {
     /// Packet existence and replay inherit the original screen's current
     /// source permissions, plus whole-body permission for the packet itself.
     #[cfg(feature = "m0")]
-    fn return_packet_visible(&self, session: &VerifiedSession, packet_id: &str) -> bool {
+    fn source_packet_visible(&self, session: &VerifiedSession, packet_id: &str) -> bool {
         for batch in self.ledger.batches_for(ContextId::CellScr) {
             for delta in &batch.deltas {
                 if delta.kind != "packet.ratebase" || delta.subject != packet_id { continue; }
@@ -1570,7 +1571,7 @@ impl ServiceNode {
                 let Some(screen_id) = data.get("screen_ref").and_then(JsonValue::as_str) else { return false; };
                 let Some((_, _, screen)) = self.find_committed_screen(session, screen_id) else { return false; };
                 let Ok(bytes) = json::encode(&JsonValue::Object(data)) else { return false; };
-                if self.reproject_return_archive(session, &screen, &bytes).is_none() { return false; }
+                if self.reproject_source_screen_archive(session, &screen, &bytes).is_none() { return false; }
                 let Some(root) = delta.cas_root else { return false; };
                 return self.cas.get_verified(root).is_ok_and(|(_, stored)| stored == bytes);
             }
@@ -1579,7 +1580,7 @@ impl ServiceNode {
     }
 
     #[cfg(not(feature = "m0"))]
-    fn return_packet_visible(&self, _session: &VerifiedSession, _packet_id: &str) -> bool { false }
+    fn source_packet_visible(&self, _session: &VerifiedSession, _packet_id: &str) -> bool { false }
 
     fn screen_head_witness(
         &self,
@@ -1735,7 +1736,7 @@ impl ServiceNode {
         let cut_id = screen.get("cut_anchor_id").and_then(JsonValue::as_str);
         match self.idempotency.check(&scoped_key, &req_digest) {
             IdempotencyDecision::Replay(rec) => {
-                if !self.return_packet_visible(session, &rec.status_ref) {
+                if !self.source_packet_visible(session, &rec.status_ref) {
                     return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
                         201, "RecordNotFound", "The packet is unavailable under current source and archive permissions.",
                         ExitCode::DomainLaw, vec![]);
@@ -1749,7 +1750,7 @@ impl ServiceNode {
             }
             IdempotencyDecision::Conflict { existing_digest, .. } => {
                 let visible = match self.idempotency.check(&scoped_key, &existing_digest) {
-                    IdempotencyDecision::Replay(record) => self.return_packet_visible(session, &record.status_ref),
+                    IdempotencyDecision::Replay(record) => self.source_packet_visible(session, &record.status_ref),
                     _ => false,
                 };
                 if !visible {
@@ -1782,7 +1783,7 @@ impl ServiceNode {
         {
             return cut_error();
         }
-        if screen.get("recipe").and_then(JsonValue::as_str) != Some("ror_interval") {
+        if !matches!(screen.get("recipe").and_then(JsonValue::as_str), Some("ror_interval" | "cross_schedule_fuel")) {
             return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 272, "RateBasisJoinMissing",
                 "This packet needs an admitted RateBasis join at the screen cut or BD-081's frozen Keystone known-basis fixture.", ExitCode::DomainLaw, vec![]);
         }
@@ -1795,17 +1796,20 @@ impl ServiceNode {
             return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 561, "StaleAnchor",
                 "Refresh the CELL-SCR write witness from a retained current anchor.", ExitCode::Conflict, vec![]);
         }
-        // A return packet inherits the actual complete population evidence
-        // from the guarded screen, including other members that determine its
-        // medians. Legacy operator scalar rows cannot supply this chain.
+        // Source-derived packets inherit the complete guarded evidence:
+        // the return population or every declared fuel system/comparison.
+        // Scalar projection rows cannot supply this source chain.
+        let fuel = screen.get("recipe").and_then(JsonValue::as_str) == Some("cross_schedule_fuel");
+        let source_schema = if fuel { "fpline.cross-schedule-fuel-source/1" } else { "fpline.ror-source/1" };
+        let fact_scope = if fuel { "declared_cross_schedule_systems" } else { "declared_return_population" };
         let Some(JsonValue::Array(facts)) = screen.get("filing_inputs") else {
             return cut_error();
         };
         if facts.is_empty()
-            || screen.get("source_evidence_schema").and_then(JsonValue::as_str) != Some("fpline.ror-source/1")
+            || screen.get("source_evidence_schema").and_then(JsonValue::as_str) != Some(source_schema)
         {
             return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270,
-                "FilingIncomplete", "The screen has no retained source-derived population evidence.",
+                "FilingIncomplete", "The screen has no retained source-derived filing evidence.",
                 ExitCode::DomainLaw, vec![]);
         }
         let fact_refs = facts.clone();
@@ -1821,9 +1825,16 @@ impl ServiceNode {
             ("summary_note".into(), JsonValue::string(summary_note)),
             ("fact_count".into(), JsonValue::unsigned(fact_refs.len() as u64)),
             ("facts".into(), JsonValue::Array(fact_refs)),
-            ("fact_scope".into(), JsonValue::string("declared_return_population")),
-            ("source_evidence_schema".into(), JsonValue::string("fpline.ror-source/1")),
+            ("fact_scope".into(), JsonValue::string(fact_scope)),
+            ("source_evidence_schema".into(), JsonValue::string(source_schema)),
         ]);
+        if fuel {
+            for name in ["state", "cases", "comparison_counts", "declaration_digest", "calculation_digest"] {
+                let Some(value) = screen.get(name) else { return cut_error(); };
+                packet_map.insert(name.into(), value.clone());
+            }
+            packet_map.insert("recipe".into(), JsonValue::string("cross_schedule_fuel"));
+        }
         if let Some(ref title) = title_opt {
             packet_map.insert("title".into(), JsonValue::string(title));
         }
@@ -1852,7 +1863,7 @@ impl ServiceNode {
         };
         let archive_permitted = {
             #[cfg(feature = "m0")]
-            { self.reproject_return_archive(session, &screen, &packet_bytes).is_some() }
+            { self.reproject_source_screen_archive(session, &screen, &packet_bytes).is_some() }
             #[cfg(not(feature = "m0"))]
             { false }
         };
@@ -2278,6 +2289,9 @@ impl ServiceNode {
             "ror_interval" | "ror-interval" => {
                 self.run_ror_interval_screen(session, args, "ratebase.screen")
             }
+            "cross_schedule_fuel" | "cross-schedule-fuel" => {
+                self.run_cross_schedule_fuel_screen(session, args, "ratebase.screen")
+            }
             _ => {
                 return self.reply_refusal_for(
                     Some(session),
@@ -2285,7 +2299,7 @@ impl ServiceNode {
                     "ratebase.screen",
                     201,
                     "UnknownScreenRecipe",
-                    "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|ror_interval.",
+                    "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|ror_interval|cross-schedule-fuel.",
                     ExitCode::Usage,
                     vec![],
                 );
@@ -2322,6 +2336,7 @@ impl ServiceNode {
         let recipe = match optional_str_arg(args, "recipe", "pct") {
             Ok("rev-cos") => "rev_cos",
             Ok("ror-interval") => "ror_interval",
+            Ok("cross-schedule-fuel") => "cross_schedule_fuel",
             Ok(recipe) => recipe,
             Err(m) => return self.reply_refusal(verb, 201, "InvalidRecipe", m, ExitCode::Usage, vec![]),
         };
@@ -2343,16 +2358,16 @@ impl ServiceNode {
                     data.insert("screen_cas_blake3".into(), JsonValue::string(root.to_hex()));
                     return self.reply_ok(verb, anchor, data, format!("screen record replay for {}", rec.status_ref));
                 }
-                if recipe == "ror_interval" { return self.return_unavailable(session, verb); }
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel") { return self.source_screen_unavailable(session, verb, recipe); }
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", "Committed screen receipt is unavailable.", ExitCode::Indeterminate, vec![]);
             }
             IdempotencyDecision::Conflict { existing_digest, .. } => {
-                if recipe == "ror_interval" {
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel") {
                     let visible = match self.idempotency.check(&key, &existing_digest) {
                         IdempotencyDecision::Replay(record) => self.find_committed_screen(session, &record.status_ref).is_some(),
                         _ => false,
                     };
-                    if !visible { return self.return_unavailable(session, verb); }
+                    if !visible { return self.source_screen_unavailable(session, verb, recipe); }
                 }
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 560, "KeyConflict", "Idempotency key already committed with a different screen payload.", ExitCode::Conflict, vec![]);
             }
@@ -2389,7 +2404,7 @@ impl ServiceNode {
         data.insert("cut_anchor_digest".into(), JsonValue::string(cut_digest));
         data.insert("write_key_digest".into(), JsonValue::string(hash(key.as_bytes()).to_hex()));
         data.insert("cell_fil_seq".into(), JsonValue::unsigned(filing_head.map_or(0, |head| head.seq)));
-        if recipe == "ror_interval" {
+        if matches!(recipe, "ror_interval" | "cross_schedule_fuel") {
             // The archive commits immutable calculation evidence. Current
             // disclosure metadata belongs to the response, not its identity.
             data.remove("disclosure_policy_epoch");
@@ -2405,10 +2420,10 @@ impl ServiceNode {
             Ok(evidence) => evidence,
             Err(reply) => return *reply,
         };
-        if recipe == "ror_interval"
-            && self.reproject_return_archive(session, &data, &screen_bytes).is_none()
+        if matches!(recipe, "ror_interval" | "cross_schedule_fuel")
+            && self.reproject_source_screen_archive(session, &data, &screen_bytes).is_none()
         {
-            return self.return_unavailable(session, verb);
+            return self.source_screen_unavailable(session, verb, recipe);
         }
         let (cas_manifest, _) = match self.cas.put_bytes(&screen_bytes) {
             Ok(m) => m,
@@ -2426,9 +2441,9 @@ impl ServiceNode {
             Ok(bytes) => bytes,
             Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]),
         };
-        let refs = if recipe == "ror_interval" {
+        let refs = if matches!(recipe, "ror_interval" | "cross_schedule_fuel") {
             let Some(refs) = crate::ror_compute::return_evidence_refs(&data) else {
-                return self.return_unavailable(session, verb);
+                return self.source_screen_unavailable(session, verb, recipe);
             };
             refs
         } else {

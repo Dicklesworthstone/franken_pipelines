@@ -256,11 +256,16 @@ fn verify_seed_bindings(input: &ReturnPopulationInput, state: &FilingConsumerSta
         let selected = state.history.project(&FilingQuery { cell: binding.cell.clone(), parser: binding.extraction.clone(),
             policy: Some(spec.vintage_policy.clone()), cut: spec.cut.clone(), mode: FilingReadMode::Operational,
             require_fact: None }, context)?;
-        let Projected::Visible(selected) = selected else { return Ok(Projected::NotFound); };
         let selected = match selected {
-            Ok(selected) => selected,
-            Err(FilingQueryError::NoFactInDomain) => continue,
-            Err(error) => return Err(error.into()),
+            Projected::Visible(Ok(selected)) => selected,
+            Projected::Visible(Err(FilingQueryError::NoFactInDomain)) => continue,
+            // The guarded complete scope proves no record for this logical
+            // cell was admitted. Keep its declared member and source pins;
+            // later calculation must retain the incomplete denominator.
+            Projected::NotFound if !state.facts.values().any(|record|
+                record.fact.key().cell == binding.cell) => continue,
+            Projected::Visible(Err(error)) => return Err(error.into()),
+            _ => return Ok(Projected::NotFound),
         };
         let record = state.facts.get(selected.fact().id())
             .ok_or(RorStoreError::Integrity("return seed has no retained extraction provenance"))?;
