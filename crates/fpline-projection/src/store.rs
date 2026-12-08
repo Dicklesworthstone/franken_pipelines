@@ -573,6 +573,10 @@ impl ProjectionStore {
         let reject_reason = match std::fs::symlink_metadata(checkpoint_path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => SnapshotRejectReason::Missing,
             Err(e) => SnapshotRejectReason::IoError(e.to_string()),
+            Ok(sm) if !sm.file_type().is_file() => SnapshotRejectReason::IoError(format!(
+                "refusing symlink or non-regular snapshot `{}`",
+                checkpoint_path.display()
+            )),
             Ok(_) => match <fpline_runtime::storage::OsDurableFs as fpline_runtime::storage::DurableFs>::read_bytes(
                 &fpline_runtime::storage::OsDurableFs::new(),
                 checkpoint_path,
@@ -593,7 +597,11 @@ impl ProjectionStore {
                     }
                     Err(reason) => reason,
                 },
-                Err(_) if matches!(std::fs::symlink_metadata(checkpoint_path), Err(ref se) if se.kind() == std::io::ErrorKind::NotFound) => {
+                Err(e) if {
+                    let msg = e.to_string();
+                    (msg.contains("failed stating file") || msg.contains("failed opening regular file"))
+                        && matches!(std::fs::symlink_metadata(checkpoint_path), Err(ref se) if se.kind() == std::io::ErrorKind::NotFound)
+                } => {
                     SnapshotRejectReason::Missing
                 }
                 Err(e) => SnapshotRejectReason::IoError(e.to_string()),
