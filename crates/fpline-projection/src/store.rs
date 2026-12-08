@@ -593,6 +593,9 @@ impl ProjectionStore {
                     }
                     Err(reason) => reason,
                 },
+                Err(_) if matches!(std::fs::symlink_metadata(checkpoint_path), Err(ref se) if se.kind() == std::io::ErrorKind::NotFound) => {
+                    SnapshotRejectReason::Missing
+                }
                 Err(e) => SnapshotRejectReason::IoError(e.to_string()),
             },
         };

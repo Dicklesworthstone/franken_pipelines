@@ -378,3 +378,36 @@ fn fsqlite_and_segments_warm_checkpoint_cross_backend_bit_parity() {
             .value
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn wave8_warm_checkpoint_rejects_symlink_even_to_valid_snapshot_and_rebuilds() {
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).expect("scale");
+    let (batches, cut, hwms) = fixture_batches();
+    let dir = std::env::temp_dir().join(format!("fpline_proj_sym_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let mut producer = ProjectionStore::open_segments(scale.clone());
+    let expected = producer.rebuild_from_log(&batches, cut.clone()).expect("rebuild");
+    let valid_bytes = producer.export_verified_snapshot().expect("export");
+    let real_snap = dir.join("real_valid.fproj");
+    let sym_snap = dir.join("snapshot.fproj");
+    std::fs::write(&real_snap, &valid_bytes).expect("write valid snap");
+    std::os::unix::fs::symlink(&real_snap, &sym_snap).expect("symlink snap");
+
+    let mut consumer = ProjectionStore::open_segments(scale);
+    let receipt = consumer
+        .restore_or_rebuild_from_log(&sym_snap, &hwms, &batches, cut)
+        .expect("fallback rebuild");
+    assert!(
+        matches!(
+            receipt.disposition,
+            WarmStartDisposition::RebuiltFromLog { reason: SnapshotRejectReason::IoError(ref msg) }
+                if msg.contains("symlink")
+        ),
+        "expected IoError mentioning symlink, got {:?}",
+        receipt.disposition
+    );
+    assert_eq!(receipt.projection_digest, expected.projection_digest);
+    let _ = std::fs::remove_dir_all(&dir);
+}
