@@ -340,9 +340,9 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "gate.run",
         "gate_run",
-        "Offline deterministic rerun of a pinned CELL-GATE witness record or GATE-RB-01/GATE-RB-05/GATE-SYS-01 evaluator (G/S only; L->305; mismatch->614).",
+        "Offline deterministic rerun of a pinned CELL-GATE witness record or GATE-RB-01/GATE-RB-05/GATE-SYS-01/GATE-CORE-12 evaluator (G/S only; L->305; mismatch->614).",
         vec![
-            str_arg("gate_id", "Optional canonical gate ID for evaluator runs (GATE-RB-01|GATE-RB-05|GATE-SYS-01).", false),
+            str_arg("gate_id", "Optional canonical gate ID for evaluator runs (GATE-RB-01|GATE-RB-05|GATE-SYS-01|GATE-CORE-12).", false),
             str_arg("from_record", "Pinned CELL-GATE record ID (gtr_...) when replaying a witness record.", false),
             str_arg("expected_digest", "Optional expected 64-hex witness or CAS digest.", false),
             str_arg("commit", "Optional pinned commit SHA assertion.", false),
@@ -358,6 +358,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("b7_reference_min_bps", "Pinned B7 reference minimum coverage in bps for GATE-SYS-01.", false),
             bool_arg("includes_bd059_witness", "True only when paired with a direct BD-059 bcv_ witness."),
             str_arg("witness_digest", "64-hex BLAKE3 digest of the BD-059 coverage witness.", false),
+            str_arg("policies", "JSON array of pinned FamilyReceiptPolicy entries for GATE-CORE-12 (--policies-file / --policies-json).", false),
+            str_arg("items", "JSON array of M0 submission/receipt items for GATE-CORE-12 (--items-file / --items-json).", false),
         ],
         None,
     );

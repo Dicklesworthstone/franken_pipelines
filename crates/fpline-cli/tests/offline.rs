@@ -188,4 +188,21 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
     assert_eq!(ls_sch.verb(), "faceplate.schema");
     let (ls_hlp, _) = call(&["lane", "show", "--help"], 0);
     assert_eq!(ls_hlp.verb(), "faceplate.help");
+
+    // Wave-12: gate run schema includes GATE-CORE-12 and --help exposes policies/items; invalid --policies-json refuses exit 2.
+    let (gr_sch, gr_out) = call(&["gate", "run", "--schema"], 0);
+    assert_eq!(gr_sch.verb(), "faceplate.schema");
+    assert!(String::from_utf8_lossy(&gr_out.stdout).contains("GATE-CORE-12"), "missing GATE-CORE-12 in schema");
+    let (gr_hlp, gr_hout) = call(&["gate", "run", "--help"], 0);
+    assert_eq!(gr_hlp.verb(), "faceplate.help");
+    let gr_hraw = String::from_utf8_lossy(&gr_hout.stdout);
+    assert!(gr_hraw.contains("GATE-CORE-12") && gr_hraw.contains("policies") && gr_hraw.contains("items"), "missing GATE-CORE-12 help args: {gr_hraw}");
+    let bad_pol = Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(["gate", "run", "GATE-CORE-12", "--policies-json", "{}"])
+        .env_remove("FPLINE_SOCKET")
+        .env_remove("FPLINE_CREDENTIAL_FILE")
+        .output()
+        .unwrap();
+    assert_eq!(bad_pol.status.code(), Some(2), "non-array --policies-json must refuse exit 2");
+    let _ = validate_ndjson(&bad_pol.stdout).unwrap();
 }

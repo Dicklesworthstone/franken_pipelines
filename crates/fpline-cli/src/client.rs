@@ -353,6 +353,44 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("basis_rows".into(), parsed);
                 i += 2;
             }
+            "--policies-json" if i + 1 < rest.len() => {
+                let parsed = json::parse(rest[i + 1].as_bytes())
+                    .map_err(|_| "invalid JSON for --policies-json")?;
+                if !matches!(parsed, JsonValue::Array(_)) {
+                    return Err("--policies-json must be a JSON array");
+                }
+                args.insert("policies".into(), parsed);
+                i += 2;
+            }
+            "--policies-file" if i + 1 < rest.len() => {
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES)
+                    .map_err(|_| "cannot safely read regular bounded --policies-file")?;
+                let parsed = json::parse(&bytes).map_err(|_| "invalid JSON in --policies-file")?;
+                if !matches!(parsed, JsonValue::Array(_)) {
+                    return Err("--policies-file must contain a JSON array");
+                }
+                args.insert("policies".into(), parsed);
+                i += 2;
+            }
+            "--items-json" if i + 1 < rest.len() => {
+                let parsed = json::parse(rest[i + 1].as_bytes())
+                    .map_err(|_| "invalid JSON for --items-json")?;
+                if !matches!(parsed, JsonValue::Array(_)) {
+                    return Err("--items-json must be a JSON array");
+                }
+                args.insert("items".into(), parsed);
+                i += 2;
+            }
+            "--items-file" if i + 1 < rest.len() => {
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES)
+                    .map_err(|_| "cannot safely read regular bounded --items-file")?;
+                let parsed = json::parse(&bytes).map_err(|_| "invalid JSON in --items-file")?;
+                if !matches!(parsed, JsonValue::Array(_)) {
+                    return Err("--items-file must contain a JSON array");
+                }
+                args.insert("items".into(), parsed);
+                i += 2;
+            }
             "--question-id" if i + 1 < rest.len() => {
                 args.insert("question_id".into(), JsonValue::string(rest[i + 1]));
                 i += 2;

@@ -36,7 +36,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:stack.verify:input:1"
 output_schema = "urn:fpline:stack.verify:output:1"
-refusals = [201, 306, 614]
+refusals = [201, 306, 507, 614]
 idempotency = "none"
 examples = [{ description = "Verify the embedded franken-stack.lock digest against the daemon stack lock", argv = ["fpline", "stack", "verify"] }, { description = "Verify franken-stack.lock against an explicit pinned BLAKE3 digest", argv = ["fpline", "stack", "verify", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
 mcp_cluster = "stack"
@@ -49,7 +49,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:filing.get:input:1"
 output_schema = "urn:fpline:filing.get:output:1"
-refusals = [101, 201, 208, 306, 540, 541, 542]
+refusals = [101, 201, 208, 221, 306, 540, 541, 542]
 idempotency = "none"
 examples = [{ description = "Look up a filing fact at a CELL-FIL vintage", argv = ["fpline", "filing", "get", "ff_rb_001", "--vintage", "1"] }, { description = "Look up a filing fact at a pinned anchor cut", argv = ["fpline", "filing", "get", "ff_rb_001", "--as-of", "anc_0000000000000001"] }]
 mcp_cluster = "ratebase"
@@ -75,7 +75,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.screen.run:input:1"
 output_schema = "urn:fpline:ratebase.screen.run:output:1"
-refusals = [201, 271, 306]
+refusals = [180, 182, 201, 270, 271, 306, 307, 505, 542, 618]
 idempotency = "none"
 examples = [
   { description = "Calculate a PCT gap from the supplied rates and costs", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct", "--prior-rate-units", "10000", "--proposed-rate-units", "11500", "--earlier-cos-cents", "1000000", "--later-cos-cents", "1020000"] },
@@ -108,7 +108,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.known-answer.run:input:1"
 output_schema = "urn:fpline:ratebase.known-answer.run:output:1"
-refusals = [306]
+refusals = [201, 270, 306]
 idempotency = "none"
 examples = [{ description = "Run KA-RB-02 ceiling and PCT check for index year 2026", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-02", "--index-year", "2026"] }, { description = "Run KA-RB-01 Kahn cohort check with oracle identifier", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-01", "--oracle", "rm26-6"] }]
 mcp_cluster = "ratebase"
@@ -301,7 +301,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:gate.list:input:1"
 output_schema = "urn:fpline:gate.list:output:1"
-refusals = [201, 306]
+refusals = [201, 306, 561]
 idempotency = "none"
 examples = [{ description = "List M0 gates and their latest CELL-GATE outcomes", argv = ["fpline", "gate", "list", "--milestone", "M0"] }, { description = "List all registered gates across milestones", argv = ["fpline", "gate", "list"] }]
 mcp_cluster = "gate"
@@ -314,7 +314,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:gate.show:input:1"
 output_schema = "urn:fpline:gate.show:output:1"
-refusals = [201, 306]
+refusals = [201, 306, 561]
 idempotency = "none"
 examples = [{ description = "Inspect GATE-CORE-02 specification and committed records", argv = ["fpline", "gate", "show", "GATE-CORE-02"] }, { description = "Inspect GATE-RB-01 composite gate and records", argv = ["fpline", "gate", "show", "GATE-RB-01"] }]
 mcp_cluster = "gate"
@@ -383,7 +383,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:obligation.list:input:1"
 output_schema = "urn:fpline:obligation.list:output:1"
-refusals = [201, 306]
+refusals = [201, 306, 561]
 idempotency = "none"
 examples = [{ description = "List live open durable obligations", argv = ["fpline", "obligation", "list", "--live"] }, { description = "List all obligations including discharged records", argv = ["fpline", "obligation", "list"] }]
 mcp_cluster = "obligation"
@@ -397,7 +397,7 @@ key_family = "post"
 modes = ["S", "L"]
 input_schema = "urn:fpline:obligation.register:input:1"
 output_schema = "urn:fpline:obligation.register:output:1"
-refusals = [201, 305, 306, 500, 505, 542, 560]
+refusals = [201, 245, 305, 306, 500, 505, 542, 560, 748]
 idempotency = "required"
 examples = [{ description = "Reserve an OB-OAC per-cycle obligation in CELL-POST", argv = ["fpline", "obligation", "register", "--id", "ob_oac_1", "--kind", "OB-OAC", "--event", "reserve"] }, { description = "Commit an open OB-OAC obligation in CELL-POST", argv = ["fpline", "obligation", "register", "--id", "ob_oac_1", "--kind", "OB-OAC", "--event", "post"] }]
 mcp_cluster = "obligation"
@@ -519,7 +519,7 @@ key_family = "harvest"
 modes = ["S", "L"]
 input_schema = "urn:fpline:survey.source.harvest:input:1"
 output_schema = "urn:fpline:survey.source.harvest:output:1"
-refusals = [201, 306, 340, 500, 542, 560]
+refusals = [201, 305, 306, 340, 500, 542, 560]
 idempotency = "required"
 examples = [{ description = "Inspect committed CELL-SRC HarvestRun receipts without daemon network I/O", argv = ["fpline", "survey", "source", "harvest"] }, { description = "Stage a validated harvest plan for fplined --role harvester", argv = ["fpline", "survey", "source", "harvest", "--source-key", "cer.throughput"] }]
 mcp_cluster = "none"
