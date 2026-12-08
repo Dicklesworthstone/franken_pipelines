@@ -1,5 +1,5 @@
 //! Exact, bounded parsing of CER gas and monthly oil/apportionment CSV captures,
-//! with immutable as-of selection for gas history.
+//! with immutable as-of selection for gas and monthly oil history.
 //!
 //! Inputs are already acquired bytes and source-owner admissions. These pure
 //! constructors do not fetch, authenticate publication, grant rights, or admit
@@ -17,7 +17,10 @@ pub use apportionment::{
     CerApportionmentSnapshot,
 };
 pub use monthly::{CerMonthlyDateConvention, CerMonthlySeriesKey};
-pub use oil::{CER_OIL_PARSER_ID, CerOilRow, CerOilSchema, CerOilSnapshot};
+pub use oil::{
+    CER_OIL_PARSER_ID, CER_OIL_SERIES_FIELD, CerOilHistory, CerOilRow, CerOilSchema,
+    CerOilSeriesSnapshot, CerOilSnapshot, MAX_CER_OIL_SERIES_KEYS,
+};
 
 use fpline_claim::{
     ClaimError, FilingAdmission, FilingDecisionScope, RecordError, ScopeId, SourceSha256,
