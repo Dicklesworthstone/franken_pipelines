@@ -357,7 +357,12 @@ fn write_0600_credential(
         return Err(e.to_string());
     }
     let dir = parent_dir.unwrap_or(std::path::Path::new("."));
-    File::open(dir).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
+    fpline_runtime::storage::DurableFs::flush_dir(
+        &mut fpline_runtime::storage::OsDurableFs::new(),
+        dir,
+        fpline_runtime::storage::FlushMode::for_current_target(),
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -491,8 +496,11 @@ fn run_harvester_role(
                 eprintln!("fplined harvester archive plan error ({}): {e}", pf.display());
                 return process::ExitCode::from(5);
             }
-            if let Ok(d) = File::open(&archived_dir) { let _ = d.sync_all(); }
-            if let Some(par) = pf.parent() && let Ok(d) = File::open(par) { let _ = d.sync_all(); }
+            let mut osfs = fpline_runtime::storage::OsDurableFs::new();
+            let _ = fpline_runtime::storage::DurableFs::flush_dir(&mut osfs, &archived_dir, fpline_runtime::storage::FlushMode::for_current_target());
+            if let Some(par) = pf.parent() {
+                let _ = fpline_runtime::storage::DurableFs::flush_dir(&mut osfs, par, fpline_runtime::storage::FlushMode::for_current_target());
+            }
         }
         if once {
             break;

@@ -77,11 +77,16 @@ fn is_safe_request_id(s: &str) -> bool {
 
 impl ServiceNode {
     pub(crate) fn replay_cell_post_obligations(&self) -> (ObligationLedger, Vec<JsonValue>, bool) {
+        self.replay_cell_post_obligations_at(None)
+    }
+
+    pub(crate) fn replay_cell_post_obligations_at(&self, max_seq: Option<u64>) -> (ObligationLedger, Vec<JsonValue>, bool) {
         let mut ledger = ObligationLedger::new();
         let mut legacy_rows = Vec::new();
         let mut all_valid = true;
         let bundle = verify_embedded_automata().ok();
         for batch in self.ledger.batches_for(ContextId::CellPost) {
+            if max_seq.is_some_and(|m| batch.seq > m) { continue; }
             for delta in &batch.deltas {
                 let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) else {
                     all_valid = false;
@@ -95,17 +100,35 @@ impl ServiceNode {
                         map.get("transition_id").and_then(JsonValue::as_str),
                         map.get("event").and_then(JsonValue::as_str),
                     ) else { all_valid = false; continue; };
-                    let auto_name = map.get("automaton").and_then(JsonValue::as_str).unwrap_or("posting");
+                    let auto_name = match map.get("automaton") {
+                        None => "posting",
+                        Some(JsonValue::String(s)) => s.as_str(),
+                        Some(_) => { all_valid = false; continue; }
+                    };
+                    if b.catalog.get(kind).is_some_and(|row| row.automaton != auto_name) {
+                        all_valid = false;
+                        continue;
+                    }
                     let Some(table) = b.tables.get(auto_name) else { all_valid = false; continue; };
                     let Some(ev_dig) = map.get("evidence_digest").and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s).ok()).filter(|d| d.as_bytes() != &[0u8; 32]) else {
                         all_valid = false;
                         continue;
                     };
+                    let subject = match map.get("subject") {
+                        None => delta.subject.as_str(),
+                        Some(JsonValue::String(s)) => s.as_str(),
+                        Some(_) => { all_valid = false; continue; }
+                    };
+                    let due_label = match map.get("due_label") {
+                        None | Some(JsonValue::Null) => None,
+                        Some(JsonValue::String(s)) => Some(s.clone()),
+                        Some(_) => { all_valid = false; continue; }
+                    };
                     let tx = ObligationTransition {
                         transition_id: tx_id.to_owned(), batch_id: batch.seq, obligation_id: ob_id.to_owned(),
                         kind, event: event.to_owned(),
-                        subject: map.get("subject").and_then(JsonValue::as_str).unwrap_or(&delta.subject).to_owned(),
-                        due_label: map.get("due_label").and_then(JsonValue::as_str).map(ToOwned::to_owned),
+                        subject: subject.to_owned(),
+                        due_label,
                         evidence_digest: ev_dig,
                     };
                     if ledger.apply_transition(table, &tx).is_err() { all_valid = false; }
@@ -121,22 +144,31 @@ impl ServiceNode {
     }
 
     /// `fpline obligation list [--live]` (`BD-028`, `BD-310`).
-    pub(crate) fn handle_obligation_list(
-        &self,
-        session: &VerifiedSession,
-        args: &BTreeMap<String, JsonValue>,
-    ) -> ServiceReply {
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
-            return self.reply_auth_err("obligation.list", &e);
-        }
-        let live_only = match optional_bool_arg(args, "live", false) {
-            Ok(b) => b,
-            Err(msg) => return self.reply_refusal("obligation.list", 201, "InvalidLiveFlag", msg, ExitCode::Usage, vec![]),
+    pub(crate) fn handle_obligation_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("obligation.list", &e); }
+        let live_only = match optional_bool_arg(args, "live", false) { Ok(v) => v, Err(msg) => return self.reply_refusal("obligation.list", 201, "InvalidLiveFlag", msg, ExitCode::Usage, vec![]) };
+        let as_of_opt = match optional_opt_str_arg(args, "as_of") {
+            Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal("obligation.list", 201, "InvalidAnchor", "as_of must be non-empty.", ExitCode::Usage, vec![]),
+            Ok(o) => o.map(|s| s.trim().to_owned()),
+            Err(m) => return self.reply_refusal("obligation.list", 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
+        };
+        let (max_gate_seq, max_dec_seq, max_post_seq, anchor) = if let Some(ref explicit) = as_of_opt {
+            let Some(anc) = self.anchor_at(explicit) else {
+                return self.reply_refusal("obligation.list", 561, "StaleAnchor", &format!("Unknown or retired anchor '{explicit}'."), ExitCode::Conflict, vec![]);
+            };
+            (
+                Some(anc.contexts.get(&ContextId::CellGate).map_or(0, |h| h.seq)),
+                Some(anc.contexts.get(&ContextId::CellDec).map_or(0, |h| h.seq)),
+                Some(anc.contexts.get(&ContextId::CellPost).map_or(0, |h| h.seq)),
+                Some(explicit.clone()),
+            )
+        } else {
+            (None, None, None, self.latest_anchor_id.clone())
         };
         let mut items = Vec::new();
 
         // 1. OB-M0-STOP derived from CELL-GATE adverse hard stops & CELL-DEC stop records.
-        let stop = self.compute_stop_obligation();
+        let stop = self.compute_stop_obligation_at(max_gate_seq, max_dec_seq);
         if stop.open || !live_only {
             let latest_dec_json = stop.latest_decision.as_ref().map_or(JsonValue::Null, |d| {
                 JsonValue::Object(BTreeMap::from([
@@ -163,7 +195,12 @@ impl ServiceNode {
         }
 
         // 2. CELL-POST automaton-verified obligations (BD-028) + legacy CELL-POST rows.
-        let (ob_ledger, legacy_rows, conservation_verified) = self.replay_cell_post_obligations();
+        let (ob_ledger, legacy_rows, conservation_verified) = self.replay_cell_post_obligations_at(max_post_seq);
+        let persisted_ids = self.persisted_obligation_ids(&ob_ledger, max_post_seq);
+        let (quiescent, unpersisted_live_ids) = match ob_ledger.check_quiescence(&persisted_ids) {
+            Ok(()) => (true, Vec::new()),
+            Err(r) => (false, r.unpersisted_live_ids.into_iter().map(JsonValue::string).collect()),
+        };
         for rec in ob_ledger.list(live_only) {
             items.push(JsonValue::Object(BTreeMap::from([
                 ("id".into(), JsonValue::string(&rec.obligation_id)),
@@ -180,9 +217,7 @@ impl ServiceNode {
         }
         for row in legacy_rows {
             let st = row.get("state").and_then(JsonValue::as_str).unwrap_or("open");
-            if live_only && st != "open" {
-                continue;
-            }
+            if live_only && st != "open" { continue; }
             items.push(row);
         }
 
@@ -205,25 +240,19 @@ impl ServiceNode {
         data.insert("open_count".into(), JsonValue::unsigned(open_count as u64));
         data.insert("count".into(), JsonValue::unsigned(items.len() as u64));
         data.insert("conservation_verified".into(), JsonValue::Bool(conservation_verified));
+        data.insert("quiescent".into(), JsonValue::Bool(quiescent));
+        data.insert("unpersisted_live_ids".into(), JsonValue::Array(unpersisted_live_ids));
         data.insert("conservation".into(), JsonValue::Object(conservation));
         data.insert("obligations".into(), JsonValue::Array(items));
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok("obligation.list", anchor, data, format!("obligations: open={open_count} conserved={conservation_verified} (live_only={live_only})"),)
+        self.reply_ok("obligation.list", anchor, data, format!("obligations: open={open_count} conserved={conservation_verified} quiescent={quiescent} (live_only={live_only})"),)
     }
 
     /// `fpline obligation register` (`BD-028`): keyed automaton-validated transition into `CELL-POST`.
-    pub(crate) fn handle_obligation_register(
-        &mut self,
-        session: &VerifiedSession,
-        args: &BTreeMap<String, JsonValue>,
-        idem_key: Option<&str>,
-    ) -> ServiceReply {
+    pub(crate) fn handle_obligation_register(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         if matches!(session.world, WorldId::Sim { .. }) {
             return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 305, "WorldMismatch", "obligation register is refused in gym/sim worlds.", ExitCode::Authorization, vec![]);
         }
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) {
-            return self.reply_auth_err("obligation.register", &e);
-        }
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) { return self.reply_auth_err("obligation.register", &e); }
         let (canonical_key, scoped_key, req_digest) = match self.begin_keyed_write(
             session, Some("CELL-POST"), "obligation.register", "post", "obligation_id", args, idem_key,
         ) {
@@ -231,21 +260,11 @@ impl ServiceNode {
             Err(r) => return r,
         };
 
-        let Some(ob_id) = args.get("id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
-            return self.reply_refusal("obligation.register", 201, "MissingObligationId", "obligation register requires --id <obligation-id>.", ExitCode::Usage, vec![]);
-        };
-        let Some(kind_s) = args.get("kind").and_then(JsonValue::as_str) else {
-            return self.reply_refusal("obligation.register", 201, "MissingKind", "obligation register requires --kind OB-PIN|OB-OAC|OB-NONOTICE|OB-SEAL.", ExitCode::Usage, vec![]);
-        };
-        let Some(kind) = ObligationKind::parse(kind_s) else {
-            return self.reply_refusal("obligation.register", 201, "InvalidKind", "Unknown obligation kind.", ExitCode::Usage, vec![]);
-        };
-        if kind == ObligationKind::ObM0Stop {
-            return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 306, "RoleNotHeld", "OB-M0-STOP is managed exclusively by CELL-GATE and gate.decision.register (BD-310), not obligation.register.", ExitCode::Authorization, vec![]);
-        }
-        let Some(event) = args.get("event").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
-            return self.reply_refusal("obligation.register", 201, "MissingEvent", "obligation register requires --event <automaton-event>.", ExitCode::Usage, vec![]);
-        };
+        let Some(ob_id) = args.get("id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal("obligation.register", 201, "MissingObligationId", "obligation register requires --id <obligation-id>.", ExitCode::Usage, vec![]); };
+        let Some(kind_s) = args.get("kind").and_then(JsonValue::as_str) else { return self.reply_refusal("obligation.register", 201, "MissingKind", "obligation register requires --kind OB-PIN|OB-OAC|OB-NONOTICE|OB-SEAL.", ExitCode::Usage, vec![]); };
+        let Some(kind) = ObligationKind::parse(kind_s) else { return self.reply_refusal("obligation.register", 201, "InvalidKind", "Unknown obligation kind.", ExitCode::Usage, vec![]); };
+        if kind == ObligationKind::ObM0Stop { return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 306, "RoleNotHeld", "OB-M0-STOP is managed exclusively by CELL-GATE and gate.decision.register (BD-310), not obligation.register.", ExitCode::Authorization, vec![]); }
+        let Some(event) = args.get("event").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal("obligation.register", 201, "MissingEvent", "obligation register requires --event <automaton-event>.", ExitCode::Usage, vec![]); };
         let subject = match crate::daemon::optional_str_arg(args, "subject", ob_id) { Ok(s) => s, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidSubject", m, ExitCode::Usage, vec![]) };
         let due_label = match optional_opt_str_arg(args, "due_label") { Ok(v) => v, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidDueLabel", m, ExitCode::Usage, vec![]) };
         let ev_digest = match optional_opt_str_arg(args, "evidence_digest") {
@@ -261,23 +280,59 @@ impl ServiceNode {
         {
             return self.reply_refusal("obligation.register", 201, "DPlus3ForbiddenForOac", "§9.3 / MOR C079: OB-OAC posts per NAESB cycle and cannot attach a D+3 clock.", ExitCode::DomainLaw, vec![]);
         }
-
-        let bundle = match verify_embedded_automata() {
-            Ok(b) => b,
-            Err(e) => return self.reply_refusal("obligation.register", 500, "AutomataLoadFailed", &e, ExitCode::FoundationIo, vec![]),
+        let mut oac_vintage_key: Option<String> = None;
+        let mut nonotice_meta: Option<(i64, bool)> = None;
+        let gas_day_opt = match optional_opt_str_arg(args, "gas_day") {
+            Ok(Some(s)) => match s.trim().parse::<fpline_time::CivilDate>() {
+                Ok(d) => Some(d),
+                Err(_) => return self.reply_refusal("obligation.register", 201, "InvalidDate", "gas_day must be YYYY-MM-DD.", ExitCode::Usage, vec![]),
+            },
+            Ok(None) => None,
+            Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidDate", m, ExitCode::Usage, vec![]),
         };
+        let attach_d3 = match optional_bool_arg(args, "attach_d_plus_3", false) { Ok(b) => b, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        if kind == ObligationKind::ObOac && let Some(gd) = gas_day_opt && let Some(cv) = args.get("cycle").filter(|v| !matches!(v, JsonValue::Null)) {
+            let Some(cyc) = cv.as_str().and_then(crate::daemon::parse_naesb_cycle) else { return self.reply_refusal("obligation.register", 201, "InvalidCycle", "cycle must be timely|evening|intraday1|intraday2|intraday3.", ExitCode::Usage, vec![]); };
+            let Ok((_, day)) = crate::daemon::resolve_chicago_gas_day(gd) else { return self.reply_refusal("obligation.register", 542, "WriterDegraded", "failed resolving America/Chicago gas day.", ExitCode::Degraded, vec![]); };
+            let sched = fpline_automata::clocks::schedule_oac_obligation(&day, cyc);
+            if attach_d3 && let Err(e) = sched.attach_d_plus_3_deadline(day.span().end()) { return self.reply_refusal("obligation.register", 201, "DPlus3ForbiddenForOac", &e.to_string(), ExitCode::DomainLaw, vec![]); }
+            oac_vintage_key = Some(sched.vintage_key);
+        }
+        if kind == ObligationKind::ObNoNotice && let Some(gd) = gas_day_opt && args.get("published_at_unix").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+            let Some(pub_u) = crate::daemon::parse_strict_i64_field(args, "published_at_unix") else { return self.reply_refusal("obligation.register", 201, "InvalidTimestamp", "published_at_unix must be a canonical integer.", ExitCode::Usage, vec![]); };
+            let Ok((zones, day)) = crate::daemon::resolve_chicago_gas_day(gd) else { return self.reply_refusal("obligation.register", 542, "WriterDegraded", "failed resolving America/Chicago gas day.", ExitCode::Degraded, vec![]); };
+            let Ok(dl) = fpline_automata::clocks::compute_nonotice_deadlines(&day, &zones, None, None) else { return self.reply_refusal("obligation.register", 201, "InvalidDate", "unable to compute OB-NONOTICE deadline.", ExitCode::Usage, vec![]); };
+            let pub_inst = fpline_time::Instant::from_unix_seconds(pub_u);
+            let tim = fpline_automata::clocks::evaluate_nonotice_timeliness(pub_inst, pub_inst, dl.estimate_cutoff_exclusive, ev_digest);
+            if event == "post_timely" && !tim.timely {
+                let miss = fpline_automata::clocks::PostingMissedRefusal { obligation_id: ob_id.to_owned(), cutoff: dl.estimate_cutoff_exclusive, observed_at: pub_inst };
+                return self.reply_refusal("obligation.register", miss.refusal_code(), miss.refusal_title(), &format!("OB-NONOTICE '{}' published at {} is not strictly before D+3 11:30 CCT cutoff {}.", miss.obligation_id, pub_u, miss.cutoff.unix_seconds()), ExitCode::DomainLaw, vec![]);
+            }
+            nonotice_meta = Some((dl.estimate_cutoff_exclusive.unix_seconds(), tim.timely));
+        }
+        let req_meas = match optional_bool_arg(args, "require_measured", false) { Ok(b) => b, Err(m) => return self.reply_refusal("obligation.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        if let Some(qcv) = args.get("quantity_class").filter(|v| !matches!(v, JsonValue::Null)) {
+            use fpline_automata::clocks::{PostingFact, QuantityClass};
+            let qc = match qcv.as_str().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                Some("capacity") => QuantityClass::Capacity, Some("scheduled") => QuantityClass::Scheduled,
+                Some("nonotice") => QuantityClass::NoNotice, Some("measured") => QuantityClass::Measured,
+                _ => return self.reply_refusal("obligation.register", 201, "InvalidQuantityClass", "quantity_class must be capacity|scheduled|nonotice|measured.", ExitCode::Usage, vec![]),
+            };
+            let fact = PostingFact { fact_id: ob_id.to_owned(), gas_day: gas_day_opt.unwrap_or_else(|| "2026-01-01".parse().expect("const date")), vintage_key: oac_vintage_key.clone().unwrap_or_else(|| ob_id.to_owned()), quantity_class: qc, availability_time: fpline_time::Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), source_digest: ev_digest };
+            if req_meas && let Err(r) = fact.require_measured() {
+                return self.reply_refusal("obligation.register", r.refusal_code(), r.refusal_title(), &format!("B7 D-10: posting '{}' has quantity_class {:?}, not Measured.", r.fact_id, r.actual_class), ExitCode::DomainLaw, vec![]);
+            }
+        }
+
+        let bundle = match verify_embedded_automata() { Ok(v) => v, Err(e) => return self.reply_refusal("obligation.register", 500, "AutomataLoadFailed", &e, ExitCode::FoundationIo, vec![]) };
         let auto_name = bundle
             .catalog
             .get(kind)
             .map(|r| r.automaton.as_str())
             .unwrap_or("posting");
-        let Some(table) = bundle.tables.get(auto_name) else {
-            return self.reply_refusal("obligation.register", 500, "AutomatonMissing", "Automaton table missing.", ExitCode::FoundationIo, vec![]);
-        };
+        let Some(table) = bundle.tables.get(auto_name) else { return self.reply_refusal("obligation.register", 500, "AutomatonMissing", "Automaton table missing.", ExitCode::FoundationIo, vec![]); };
         let (mut ob_ledger, _, post_ok) = self.replay_cell_post_obligations();
-        if !post_ok {
-            return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 542, "LedgerCorrupt", "CELL-POST contains corrupt or illegal obligation transition; repair required.", ExitCode::Degraded, vec![]);
-        }
+        if !post_ok { return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 542, "LedgerCorrupt", "CELL-POST contains corrupt or illegal obligation transition; repair required.", ExitCode::Degraded, vec![]); }
         let tx = ObligationTransition {
             transition_id: canonical_key.clone(),
             batch_id: self.ledger.head(ContextId::CellPost).seq + 1,
@@ -293,15 +348,13 @@ impl ServiceNode {
             let exit = if code == 560 { ExitCode::Conflict } else { ExitCode::DomainLaw };
             return self.reply_refusal("obligation.register", code, "IllegalObligationTransition", &e.to_string(), exit, vec![]);
         }
-        if let Err(e) = ob_ledger.verify_conservation() {
-            return self.reply_refusal("obligation.register", 500, "ConservationViolation", &e.to_string(), ExitCode::FoundationIo, vec![]);
-        }
+        if let Err(e) = ob_ledger.verify_conservation() { return self.reply_refusal("obligation.register", 500, "ConservationViolation", &e.to_string(), ExitCode::FoundationIo, vec![]); }
         let rec = ob_ledger.get(ob_id).expect("applied obligation record");
         let outcome_summary = json::encode(&JsonValue::Object(BTreeMap::from([("obligation_id".into(), JsonValue::string(&rec.obligation_id)), ("kind".into(), JsonValue::string(rec.kind.as_str())), ("state".into(), JsonValue::string(&rec.state)), ("status".into(), JsonValue::string(rec.status.as_str())),])))
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
 
-        let pure_ob = BTreeMap::from([
+        let mut pure_ob = BTreeMap::from([
             ("transition_id".into(), JsonValue::string(&tx.transition_id)),
             ("obligation_id".into(), JsonValue::string(&rec.obligation_id)),
             ("kind".into(), JsonValue::string(rec.kind.as_str())),
@@ -313,11 +366,13 @@ impl ServiceNode {
             ("due_label".into(), due_label.as_ref().map_or(JsonValue::Null, JsonValue::string)),
             ("evidence_digest".into(), JsonValue::string(tx.evidence_digest.to_hex())),
         ]);
+        if let Some(ref vk) = oac_vintage_key { pure_ob.insert("oac_vintage_key".into(), JsonValue::string(vk)); }
+        if let Some((cut_u, timely)) = nonotice_meta {
+            pure_ob.insert("nonotice_cutoff_unix".into(), JsonValue::Number(cut_u.to_string()));
+            pure_ob.insert("nonotice_timely".into(), JsonValue::Bool(timely));
+        }
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
-        let (_, cell_seq, anc) = match self.commit_keyed_cell_batch(session, "obligation.register", ContextId::CellPost, "batch-post", "obligation.transition", "operator", ob_id.to_owned(), pure_ob, scoped_key, req_digest, rec.obligation_id.clone(), outcome_summary, now_unix) {
-            Ok(v) => v,
-            Err(r) => return r,
-        };
+        let (_, cell_seq, anc) = match self.commit_keyed_cell_batch(session, "obligation.register", ContextId::CellPost, "batch-post", "obligation.transition", "operator", ob_id.to_owned(), pure_ob, scoped_key, req_digest, rec.obligation_id.clone(), |_, _| outcome_summary, fpline_time::TimeSource::DeviceRtc, now_unix) { Ok(v) => v, Err(r) => return r };
         let new_anchor = Some(anc);
         let mut data = BTreeMap::new();
         data.insert("already_prepared".into(), JsonValue::Bool(false));
@@ -325,32 +380,22 @@ impl ServiceNode {
         data.insert("kind".into(), JsonValue::string(rec.kind.as_str()));
         data.insert("automaton_state".into(), JsonValue::string(&rec.state));
         data.insert("status".into(), JsonValue::string(rec.status.as_str()));
+        if let Some(vk) = oac_vintage_key { data.insert("oac_vintage_key".into(), JsonValue::string(vk)); }
+        if let Some((cut_u, timely)) = nonotice_meta {
+            data.insert("nonotice_cutoff_unix".into(), JsonValue::Number(cut_u.to_string()));
+            data.insert("nonotice_timely".into(), JsonValue::Bool(timely));
+        }
         data.insert("cell_post_seq".into(), JsonValue::unsigned(cell_seq));
         data.insert("conservation_verified".into(), JsonValue::Bool(true));
         self.reply_ok("obligation.register", new_anchor, data, format!("obligation {} ({}) -> {} (seq={})", rec.obligation_id, rec.kind.as_str(), rec.state, cell_seq),)
     }
 
     /// `fpline question list [--reader R] [--milestone M] [--match TEXT]` (`BD-048`).
-    pub(crate) fn handle_question_list(
-        &self,
-        session: &VerifiedSession,
-        args: &BTreeMap<String, JsonValue>,
-    ) -> ServiceReply {
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
-            return self.reply_auth_err("question.list", &e);
-        }
-        let reader = match optional_opt_str_arg(args, "reader") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal("question.list", 201, "InvalidReader", m, ExitCode::Usage, vec![]),
-        };
-        let milestone = match optional_opt_str_arg(args, "milestone") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal("question.list", 201, "InvalidMilestone", m, ExitCode::Usage, vec![]),
-        };
-        let match_text = match optional_opt_str_arg(args, "match") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal("question.list", 201, "InvalidMatch", m, ExitCode::Usage, vec![]),
-        };
+    pub(crate) fn handle_question_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("question.list", &e); }
+        let reader = match optional_opt_str_arg(args, "reader") { Ok(v) => v, Err(m) => return self.reply_refusal("question.list", 201, "InvalidReader", m, ExitCode::Usage, vec![]) };
+        let milestone = match optional_opt_str_arg(args, "milestone") { Ok(v) => v, Err(m) => return self.reply_refusal("question.list", 201, "InvalidMilestone", m, ExitCode::Usage, vec![]) };
+        let match_text = match optional_opt_str_arg(args, "match") { Ok(v) => v, Err(m) => return self.reply_refusal("question.list", 201, "InvalidMatch", m, ExitCode::Usage, vec![]) };
         let qs = CanonicalQuestions::embedded();
         let cards = qs.list(reader.as_deref(), milestone.as_deref(), match_text.as_deref());
         let rows: Vec<JsonValue> = cards.iter().map(|c| question_card_summary(c)).collect();
@@ -363,21 +408,11 @@ impl ServiceNode {
     }
 
     /// `fpline question show <Q-id>` (`BD-048`).
-    pub(crate) fn handle_question_show(
-        &self,
-        session: &VerifiedSession,
-        args: &BTreeMap<String, JsonValue>,
-    ) -> ServiceReply {
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
-            return self.reply_auth_err("question.show", &e);
-        }
-        let Some(qid) = args.get("question_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
-            return self.reply_refusal("question.show", 201, "MissingQuestionId", "question show requires --question-id <Q-id>.", ExitCode::Usage, vec![]);
-        };
+    pub(crate) fn handle_question_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("question.show", &e); }
+        let Some(qid) = args.get("question_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal("question.show", 201, "MissingQuestionId", "question show requires --question-id <Q-id>.", ExitCode::Usage, vec![]); };
         let qs = CanonicalQuestions::embedded();
-        let Some(card) = qs.get(qid) else {
-            return self.reply_refusal("question.show", 201, "QuestionNotFound", &format!("Unknown question card '{qid}'."), ExitCode::DomainLaw, vec![]);
-        };
+        let Some(card) = qs.get(qid) else { return self.reply_refusal("question.show", 201, "QuestionNotFound", &format!("Unknown question card '{qid}'."), ExitCode::DomainLaw, vec![]); };
         let mut data = BTreeMap::new();
         data.insert("card".into(), question_card_full(card));
         let anchor = self.latest_anchor_id.clone();
@@ -387,32 +422,18 @@ impl ServiceNode {
     /// `fpline question run <Q-id>` (`BD-048`, `BD-096`, `GATE-QST-01`):
     /// Pins ONE anchor cut, executes strictly `read` and `compute` steps, NEVER mutates authority,
     /// and stops at the VERY FIRST `prepare` or `record` step returning it as ONE typed `next_action`.
-    pub(crate) fn handle_question_run(
-        &mut self,
-        session: &VerifiedSession,
-        args: &BTreeMap<String, JsonValue>,
-    ) -> ServiceReply {
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
-            return self.reply_auth_err("question.run", &e);
-        }
-        let Some(qid) = args.get("question_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
-            return self.reply_refusal("question.run", 201, "MissingQuestionId", "question run requires --question-id <Q-id>.", ExitCode::Usage, vec![]);
-        };
+    pub(crate) fn handle_question_run(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("question.run", &e); }
+        let Some(qid) = args.get("question_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal("question.run", 201, "MissingQuestionId", "question run requires --question-id <Q-id>.", ExitCode::Usage, vec![]); };
         let qs = CanonicalQuestions::embedded();
-        let Some(card) = qs.get(qid) else {
-            return self.reply_refusal("question.run", 201, "QuestionNotFound", &format!("Unknown question card '{qid}'."), ExitCode::DomainLaw, vec![]);
-        };
+        let Some(card) = qs.get(qid) else { return self.reply_refusal("question.run", 201, "QuestionNotFound", &format!("Unknown question card '{qid}'."), ExitCode::DomainLaw, vec![]); };
         let mode_letter = match self.mode {
             Mode::Gym => "G",
             Mode::Shadow => "S",
             Mode::LiveAdvisory => "L",
         };
-        if !card.modes.iter().any(|m| m == mode_letter) {
-            return self.reply_refusal("question.run", 305, "WorldMismatch", &format!("Question '{}' is not permitted in mode {mode_letter}.", card.id), ExitCode::Authorization, vec![]);
-        }
-        if card.status != "active" {
-            return self.reply_refusal("question.run", 201, "QuestionNotActiveInM0", &format!("Question '{}' is declared for milestone {} and not runnable in M0.", card.id, card.milestone), ExitCode::DomainLaw, vec![],);
-        }
+        if !card.modes.iter().any(|m| m == mode_letter) { return self.reply_refusal("question.run", 305, "WorldMismatch", &format!("Question '{}' is not permitted in mode {mode_letter}.", card.id), ExitCode::Authorization, vec![]); }
+        if card.status != "active" { return self.reply_refusal("question.run", 201, "QuestionNotActiveInM0", &format!("Question '{}' is declared for milestone {} and not runnable in M0.", card.id, card.milestone), ExitCode::DomainLaw, vec![],); }
 
         // Resolve typed slots against explicit caller overrides (strings, numbers, or bools) + defaults.
         let mut slot_values: BTreeMap<String, String> = BTreeMap::new();
@@ -431,9 +452,7 @@ impl ServiceNode {
             Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal("question.run", 201, "InvalidAnchor", "as_of must be non-empty.", ExitCode::Usage, vec![]),
             Ok(Some(s)) => {
                 let t = s.trim().to_owned();
-                if self.anchor_at(&t).is_none() {
-                    return self.reply_refusal("question.run", 561, "StaleAnchor", &format!("Unknown or retired anchor '{t}'."), ExitCode::Conflict, vec![]);
-                }
+                if self.anchor_at(&t).is_none() { return self.reply_refusal("question.run", 561, "StaleAnchor", &format!("Unknown or retired anchor '{t}'."), ExitCode::Conflict, vec![]); }
                 Some(t)
             }
             Ok(None) => None,
@@ -450,7 +469,8 @@ impl ServiceNode {
             // Single-pass `{slot}` expansion prevents cross-slot second-pass substitution and keeps literal `{` inside values.
             let mut step_args = BTreeMap::new();
             for (k, template) in &step.args {
-                let Some(val) = expand_slot_template(template, &slot_values).filter(|s| !s.is_empty()) else { continue };
+                let expanded = match expand_slot_template(template, &slot_values) { Ok(v) => v, Err(e) => return self.reply_refusal("question.run", 500, "MalformedQuestionTemplate", e, ExitCode::FoundationIo, vec![]) };
+                let Some(val) = expanded.filter(|s| !s.is_empty()) else { continue };
                 if val == "true" {
                     step_args.insert(k.clone(), JsonValue::Bool(true));
                 } else if val == "false" {
@@ -507,9 +527,7 @@ impl ServiceNode {
                 ("exit_code".into(), JsonValue::unsigned(step_reply.exit as u64)),
                 ("envelope".into(), step_env_json),
             ])));
-            if !step_ok {
-                break;
-            }
+            if !step_ok { break; }
         }
 
         // Verify INV-BD-048: zero authority ledger mutation occurred during question.run!
@@ -530,12 +548,7 @@ impl ServiceNode {
         self.reply_ok("question.run", pinned_anchor, data, format!("question run {}: authority_unchanged={authority_unchanged}", card.id),)
     }
 
-    fn dispatch_read_or_compute_step(
-        &mut self,
-        session: &VerifiedSession,
-        verb: &str,
-        args: &BTreeMap<String, JsonValue>,
-    ) -> ServiceReply {
+    fn dispatch_read_or_compute_step(&mut self, session: &VerifiedSession, verb: &str, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         match verb {
             "anchor.show" => self.handle_anchor_show(session, args),
             "anchor.diff" => self.handle_anchor_diff(session, args),
@@ -577,9 +590,7 @@ impl ServiceNode {
 
     /// NS-10 bare `fpline` orientation (`BD-048`): compact status + open obligations + top 3 eligible `question run` actions.
     pub(crate) fn handle_orient(&self, session: &VerifiedSession) -> ServiceReply {
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) {
-            return self.reply_auth_err("world.show", &e);
-        }
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("world.show", &e); }
         let stop = self.compute_stop_obligation();
         let (ob_ledger, legacy_rows, conservation_verified) = self.replay_cell_post_obligations();
         let post_open = ob_ledger.list(true).len()
@@ -643,60 +654,39 @@ impl ServiceNode {
     /// Daemon-side `survey.source.harvest` (`BD-953`): strictly ZERO outbound network I/O in `ProcessRole::Daemon`.
     /// Inspects committed `CELL-SRC` `HarvestRun` receipts (`OperatorRead`) or stages a validated harvest plan
     /// for `fplined --role harvester` (`Harvester` role).
-    pub(crate) fn handle_survey_source_harvest(
-        &mut self,
-        session: &VerifiedSession,
-        args: &BTreeMap<String, JsonValue>,
-    ) -> ServiceReply {
-        let stage_flag = match optional_bool_arg(args, "stage_plan", false) {
-            Ok(b) => b,
-            Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidStageFlag", m, ExitCode::Usage, vec![]),
-        };
-        let legacy_stage_flag = match optional_bool_arg(args, "stage", false) {
-            Ok(b) => b,
-            Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidStageFlag", m, ExitCode::Usage, vec![]),
-        };
+    pub(crate) fn handle_survey_source_harvest(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
+        let stage_flag = match optional_bool_arg(args, "stage_plan", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidStageFlag", m, ExitCode::Usage, vec![]) };
+        let legacy_stage_flag = match optional_bool_arg(args, "stage", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidStageFlag", m, ExitCode::Usage, vec![]) };
         let stage_mode = stage_flag
             || legacy_stage_flag
             || args.get("endpoint").is_some_and(|v| !matches!(v, JsonValue::Null));
 
         if stage_mode {
-            if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Harvester) {
-                return self.reply_auth_err("survey.source.harvest", &e);
+            if matches!(session.world, WorldId::Sim { .. }) || self.mode == fpline_envelope::Mode::Gym {
+                return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.source.harvest", 305, "WorldMismatch", "staging harvest plans is refused in Gym mode (S, L; G->305).", ExitCode::Authorization, vec![]);
+            }
+            if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Harvester) { return self.reply_auth_err("survey.source.harvest", &e); }
+            if let Some(raw_k) = idem_key.map(str::trim).filter(|s| !s.is_empty())
+                && let Some(refusal) = self.check_optional_idem_key_world(session, "survey.source.harvest", raw_k)
+            {
+                return refusal;
             }
             let valid_tok = |s: &str| !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f);
-            let Some(source_key) = args.get("source_key").and_then(JsonValue::as_str).filter(|s| valid_tok(s)) else {
-                return self.reply_refusal("survey.source.harvest", 201, "MissingSourceKey", "staging requires trimmed, control-free --source-key.", ExitCode::Usage, vec![]);
-            };
-            let Some(endpoint) = args.get("endpoint").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
-                return self.reply_refusal("survey.source.harvest", 201, "MissingEndpoint", "staging requires --endpoint.", ExitCode::Usage, vec![]);
-            };
-            if let Err(msg) = crate::daemon::parse_http_endpoint_parts(endpoint) {
-                return self.reply_refusal("survey.source.harvest", 201, "InvalidEndpoint", &msg, ExitCode::Usage, vec![]);
-            }
+            let Some(source_key) = args.get("source_key").and_then(JsonValue::as_str).filter(|s| valid_tok(s)) else { return self.reply_refusal("survey.source.harvest", 201, "MissingSourceKey", "staging requires trimmed, control-free --source-key.", ExitCode::Usage, vec![]); };
+            if source_key.eq_ignore_ascii_case("ebb") || source_key.to_ascii_lowercase().starts_with("ebb.") { return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-EBB-HARVEST default forbids staging EBB harvest plans.", ExitCode::Authorization, vec![]); }
+            let Some(endpoint) = args.get("endpoint").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal("survey.source.harvest", 201, "MissingEndpoint", "staging requires --endpoint.", ExitCode::Usage, vec![]); };
+            if let Err(msg) = crate::daemon::parse_http_endpoint_parts(endpoint) { return self.reply_refusal("survey.source.harvest", 201, "InvalidEndpoint", &msg, ExitCode::Usage, vec![]); }
             let host_class = match crate::daemon::optional_str_arg(args, "host_class", "federal_bulk") { Ok(s) => s, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidHostClass", m, ExitCode::Usage, vec![]) };
-            if host_class.trim().eq_ignore_ascii_case("ebb") {
-                return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-EBB-HARVEST default forbids staging EBB harvest plans.", ExitCode::Authorization, vec![]);
-            }
-            if !matches!(host_class, "sec_edgar" | "eia_api" | "federal_bulk" | "elibrary") {
-                return self.reply_refusal("survey.source.harvest", 201, "InvalidHostClass", "host_class must be sec_edgar|eia_api|federal_bulk|elibrary (ebb refused 340).", ExitCode::Usage, vec![]);
-            }
+            if host_class.trim().eq_ignore_ascii_case("ebb") { return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-EBB-HARVEST default forbids staging EBB harvest plans.", ExitCode::Authorization, vec![]); }
+            if !matches!(host_class, "sec_edgar" | "eia_api" | "federal_bulk" | "elibrary") { return self.reply_refusal("survey.source.harvest", 201, "InvalidHostClass", "host_class must be sec_edgar|eia_api|federal_bulk|elibrary (ebb refused 340).", ExitCode::Usage, vec![]); }
             let feed = match crate::daemon::optional_str_arg(args, "feed", "public.feed") {
                 Ok(s) if valid_tok(s) => s,
                 Ok(_) => return self.reply_refusal("survey.source.harvest", 201, "InvalidFeed", "feed must be a non-empty trimmed string without control characters.", ExitCode::Usage, vec![]),
                 Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidFeed", m, ExitCode::Usage, vec![]),
             };
-            let requires_api_key = match optional_bool_arg(args, "requires_api_key", false) {
-                Ok(b) => b,
-                Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidApiKeyFlag", m, ExitCode::Usage, vec![]),
-            };
-            if requires_api_key {
-                return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-DATA-KEY default forbids staging keyed sources.", ExitCode::Authorization, vec![]);
-            }
-            let terms_resolved = match optional_bool_arg(args, "terms_resolved", false) {
-                Ok(b) => b,
-                Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidTermsFlag", m, ExitCode::Usage, vec![]),
-            };
+            let requires_api_key = match optional_bool_arg(args, "requires_api_key", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidApiKeyFlag", m, ExitCode::Usage, vec![]) };
+            if requires_api_key { return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-DATA-KEY default forbids staging keyed sources.", ExitCode::Authorization, vec![]); }
+            let terms_resolved = match optional_bool_arg(args, "terms_resolved", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidTermsFlag", m, ExitCode::Usage, vec![]) };
             let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
             let req_id = match args.get("request_id") {
                 None | Some(JsonValue::Null) => {
@@ -723,10 +713,7 @@ impl ServiceNode {
                     ]))]),
                 ),
             ]));
-            let bytes = match json::encode(&plan) {
-                Ok(b) => b,
-                Err(e) => return self.reply_refusal("survey.source.harvest", 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]),
-            };
+            let bytes = match json::encode(&plan) { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.harvest", 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]) };
             let pending_dir = match crate::daemon::ensure_harvester_dir(&self.data_dir, Some("pending_plans"), true) {
                 Ok(Some(d)) => d,
                 Ok(None) => return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", "missing harvester pending_plans directory.", ExitCode::FoundationIo, vec![]),
@@ -754,9 +741,7 @@ impl ServiceNode {
             return self.reply_ok("survey.source.harvest", anchor, data, format!("staged harvest plan {req_id} for fplined --role harvester (zero daemon outbound network)"),);
         }
 
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
-            return self.reply_auth_err("survey.source.harvest", &e);
-        }
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("survey.source.harvest", &e); }
         if let Err(e) = self.drain_harvester_outbox_typed() {
             let (code, name, exit, msg) = match e {
                 crate::daemon::OutboxDrainError::KeyConflict(m) => (560, "KeyConflict", ExitCode::Conflict, m),
@@ -764,19 +749,12 @@ impl ServiceNode {
             };
             return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.source.harvest", code, name, &msg, exit, vec![]);
         }
-        let filter_source = match optional_opt_str_arg(args, "source_key") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidSourceKey", m, ExitCode::Usage, vec![]),
-        };
+        let filter_source = match optional_opt_str_arg(args, "source_key") { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidSourceKey", m, ExitCode::Usage, vec![]) };
         let mut receipts = Vec::new();
         for batch in self.ledger.batches_for(ContextId::CellSrc) {
             for delta in &batch.deltas {
-                if delta.kind != "harvest.run" {
-                    continue;
-                }
-                if filter_source.as_deref().is_some_and(|s| delta.subject != s) {
-                    continue;
-                }
+                if delta.kind != "harvest.run" { continue; }
+                if filter_source.as_deref().is_some_and(|s| delta.subject != s) { continue; }
                 if let Ok(JsonValue::Object(mut map)) = json::parse(&delta.payload) {
                     map.insert("cell_src_seq".into(), JsonValue::unsigned(batch.seq));
                     receipts.push(JsonValue::Object(map));
@@ -797,18 +775,13 @@ impl ServiceNode {
             return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 305, "WorldMismatch", "survey raw register is refused in Gym mode (§47.3 S, L; G->305).", ExitCode::Authorization, vec![]);
         }
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Harvester) { return self.reply_auth_err("survey.raw.register", &e); }
-        let (_canon_key, scoped_key, req_digest) = match self.begin_keyed_write(session, Some("CELL-SRC"), "survey.raw.register", "raw", "status_ref", args, idem_key) {
-            Ok(v) => v,
-            Err(r) => return r,
-        };
+        let (_canon_key, scoped_key, req_digest) = match self.begin_keyed_write(session, Some("CELL-SRC"), "survey.raw.register", "raw", "status_ref", args, idem_key) { Ok(v) => v, Err(r) => return r };
         let Some(source_key) = args.get("source_key").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("survey.raw.register", 201, "MissingSourceKey", "survey raw register requires --source-key.", ExitCode::Usage, vec![]); };
         let Some(locator) = args.get("locator").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("survey.raw.register", 201, "MissingLocator", "survey raw register requires --locator.", ExitCode::Usage, vec![]); };
         let host_class = match optional_opt_str_arg(args, "host_class") {
             Ok(Some(v)) => {
                 let norm = v.trim().to_ascii_lowercase();
-                if !matches!(norm.as_str(), "ebb" | "sec_edgar" | "eia_api" | "federal_bulk" | "elibrary") {
-                    return self.reply_refusal("survey.raw.register", 201, "InvalidHostClass", "host_class must be ebb|sec_edgar|eia_api|federal_bulk|elibrary.", ExitCode::Usage, vec![]);
-                }
+                if !matches!(norm.as_str(), "ebb" | "sec_edgar" | "eia_api" | "federal_bulk" | "elibrary") { return self.reply_refusal("survey.raw.register", 201, "InvalidHostClass", "host_class must be ebb|sec_edgar|eia_api|federal_bulk|elibrary.", ExitCode::Usage, vec![]); }
                 norm
             }
             Ok(None) => "federal_bulk".to_owned(),
@@ -838,10 +811,7 @@ impl ServiceNode {
         };
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
         let prov = RawProvenance { source_key: source_key.to_owned(), parser_id: "manual.intake".into(), parser_version: "0.1.0".into(), locator: locator.to_owned(), retrieved_at_utc: format!("unix:{now_unix}") };
-        let cas_r = match self.cas.put_raw_object(&raw_bytes, prov) {
-            Ok(r) => r,
-            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]),
-        };
+        let cas_r = match self.cas.put_raw_object(&raw_bytes, prov) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let sha_hex = hex_bytes(&sha256_bytes(&raw_bytes));
         let raw_id = format!("raw_{}", &cas_r.root.to_hex()[..16]);
         let head = self.ledger.head(ContextId::CellSrc);
@@ -900,17 +870,19 @@ fn question_card_full(c: &QuestionCard) -> JsonValue {
 
 /// Single-pass `{slot}` expander: never re-expands `{...}` inside bound values, preserves literal
 /// `{` in caller values, and returns `None` if any template `{placeholder}` is unbound or unclosed.
-fn expand_slot_template(template: &str, slots: &BTreeMap<String, String>) -> Option<String> {
+fn expand_slot_template(template: &str, slots: &BTreeMap<String, String>) -> Result<Option<String>, &'static str> {
     let mut out = String::with_capacity(template.len());
     let mut rest = template;
     while let Some(open) = rest.find('{') {
         out.push_str(&rest[..open]);
         let after = &rest[open + 1..];
-        let close = after.find('}')?;
+        let Some(close) = after.find('}') else { return Err("unclosed '{' in question recipe template"); };
         let key = &after[..close];
-        out.push_str(slots.get(key)?);
+        if key.is_empty() || key.contains('{') { return Err("malformed placeholder in question recipe template"); }
+        let Some(val) = slots.get(key) else { return Ok(None); };
+        out.push_str(val);
         rest = &after[close + 1..];
     }
     out.push_str(rest);
-    Some(out)
+    Ok(Some(out))
 }

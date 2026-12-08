@@ -270,15 +270,8 @@ impl HarvestRunReport {
 pub struct LoopbackHttpTransport;
 
 impl HarvestTransport for LoopbackHttpTransport {
-    fn get(
-        &self,
-        endpoint: &str,
-        user_agent: &str,
-        max_bytes: usize,
-    ) -> Result<TransportResponse, String> {
-        if user_agent.bytes().any(|b| b == b'\r' || b == b'\n' || b < 0x20 || b == 0x7f) {
-            return Err("invalid control character in user_agent".into());
-        }
+    fn get(&self, endpoint: &str, user_agent: &str, max_bytes: usize) -> Result<TransportResponse, String> {
+        if user_agent.bytes().any(|b| b == b'\r' || b == b'\n' || b < 0x20 || b == 0x7f) { return Err("invalid control character in user_agent".into()); }
         let (scheme, host, port, path_query) = parse_endpoint_parts(endpoint)?;
         if scheme != "http" || (host != "127.0.0.1" && host != "localhost") {
             return Err(format!(
@@ -307,9 +300,7 @@ impl HarvestTransport for LoopbackHttpTransport {
         let mut buf = [0u8; 8192];
         loop {
             let n = stream.read(&mut buf).map_err(|e| format!("read response: {e}"))?;
-            if n == 0 {
-                break;
-            }
+            if n == 0 { break; }
             if raw.len().saturating_add(n) > cap {
                 return Err(format!("response exceeded {max_bytes} byte limit"));
             }
@@ -326,15 +317,8 @@ pub struct PinnedCurlTransport {
 }
 
 impl HarvestTransport for PinnedCurlTransport {
-    fn get(
-        &self,
-        endpoint: &str,
-        user_agent: &str,
-        max_bytes: usize,
-    ) -> Result<TransportResponse, String> {
-        if user_agent.bytes().any(|b| b == b'\r' || b == b'\n' || b < 0x20 || b == 0x7f) {
-            return Err("invalid control character in user_agent".into());
-        }
+    fn get(&self, endpoint: &str, user_agent: &str, max_bytes: usize) -> Result<TransportResponse, String> {
+        if user_agent.bytes().any(|b| b == b'\r' || b == b'\n' || b < 0x20 || b == 0x7f) { return Err("invalid control character in user_agent".into()); }
         let (scheme, _, _, _) = parse_endpoint_parts(endpoint)?;
         if scheme != "https" {
             return Err(format!(
@@ -366,16 +350,27 @@ impl HarvestTransport for PinnedCurlTransport {
         });
         let stdout_cap = max_bytes.saturating_add(64 * 1024);
         let mut stdout = Vec::new();
-        if let Some(out_pipe) = child.stdout.take() {
-            out_pipe.take((stdout_cap as u64).saturating_add(1)).read_to_end(&mut stdout).map_err(|e| format!("read curl stdout: {e}"))?;
-        }
-        if stdout.len() > stdout_cap {
+        let read_res = if let Some(out_pipe) = child.stdout.take() {
+            out_pipe.take((stdout_cap as u64).saturating_add(1)).read_to_end(&mut stdout).map(|_| ())
+        } else {
+            Ok(())
+        };
+        if read_res.is_err() || stdout.len() > stdout_cap {
             let _ = child.kill();
             let _ = child.wait();
             let _ = stderr_thr.join();
-            return Err(format!("curl HTTP response exceeded {stdout_cap}-byte cap"));
+            return match read_res {
+                Err(e) => Err(format!("read curl stdout: {e}")),
+                Ok(()) => Err(format!("curl HTTP response exceeded {stdout_cap}-byte cap")),
+            };
         }
-        let status = child.wait().map_err(|e| format!("wait curl: {e}"))?;
+        let status = match child.wait() {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = stderr_thr.join();
+                return Err(format!("wait curl: {e}"));
+            }
+        };
         let stderr_buf = stderr_thr.join().unwrap_or_default();
         if !status.success() {
             let err = String::from_utf8_lossy(&stderr_buf).trim().to_owned();
@@ -392,12 +387,7 @@ pub struct DefaultHarvesterTransport {
 }
 
 impl HarvestTransport for DefaultHarvesterTransport {
-    fn get(
-        &self,
-        endpoint: &str,
-        user_agent: &str,
-        max_bytes: usize,
-    ) -> Result<TransportResponse, String> {
+    fn get(&self, endpoint: &str, user_agent: &str, max_bytes: usize) -> Result<TransportResponse, String> {
         let (scheme, host, _, _) = parse_endpoint_parts(endpoint)?;
         if scheme == "http" {
             if !self.allow_loopback || (host != "127.0.0.1" && host != "localhost") {
@@ -428,11 +418,7 @@ pub struct HarvesterEngine {
 
 impl HarvesterEngine {
     /// Open `CasStore`, optional `LedgerStore`, and restore or initialize persistent `Governor` state.
-    pub fn open(
-        config: HarvesterConfig,
-        hosts: Vec<HostConfig>,
-        now_unix: i64,
-    ) -> Result<Self, String> {
+    pub fn open(config: HarvesterConfig, hosts: Vec<HostConfig>, now_unix: i64) -> Result<Self, String> {
         let harv_dir = crate::daemon::ensure_harvester_dir(&config.data_dir, None, true)?
             .ok_or_else(|| "missing harvester dir".to_owned())?;
         let cas = CasStore::open(config.data_dir.join("cas")).map_err(|e| format!("open cas: {e}"))?;
@@ -498,12 +484,7 @@ impl HarvesterEngine {
     }
 
     /// Execute one batch of planned work items strictly under admission, terms, robots, and governor walls.
-    pub fn execute_batch<T: HarvestTransport>(
-        &mut self,
-        items: &[HarvestWorkItem],
-        transport: &T,
-        now_unix: i64,
-    ) -> Result<HarvestRunReport, String> {
+    pub fn execute_batch<T: HarvestTransport>(&mut self, items: &[HarvestWorkItem], transport: &T, now_unix: i64) -> Result<HarvestRunReport, String> {
         let now = Instant::from_unix_seconds(now_unix);
         let mut outcomes = Vec::with_capacity(items.len());
         let mut stored_count = 0usize;
@@ -535,16 +516,9 @@ impl HarvesterEngine {
         })
     }
 
-    fn execute_item<T: HarvestTransport>(
-        &mut self,
-        item: &HarvestWorkItem,
-        transport: &T,
-        now: Instant,
-    ) -> Result<HarvestItemOutcome, String> {
+    fn execute_item<T: HarvestTransport>(&mut self, item: &HarvestWorkItem, transport: &T, now: Instant) -> Result<HarvestItemOutcome, String> {
         let valid_tok = |s: &str| !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f);
-        if !valid_tok(&item.request_id) || !valid_tok(&item.source_key) || !valid_tok(&item.feed) {
-            return Err("harvest work item requires trimmed, control-free, non-empty request_id, source_key, and feed".into());
-        }
+        if !valid_tok(&item.request_id) || !valid_tok(&item.source_key) || !valid_tok(&item.feed) { return Err("harvest work item requires trimmed, control-free, non-empty request_id, source_key, and feed".into()); }
         // 1. OPEN-EBB-HARVEST default wall (zero network bytes, zero budget spent).
         if item.host_class == HostClass::Ebb && !self.config.allow_ebb {
             return Ok(HarvestItemOutcome::Refused {
@@ -693,9 +667,7 @@ impl HarvesterEngine {
         if conflicting {
             return Ok(HarvestItemOutcome::Refused { request_id: item.request_id.clone(), source_key: item.source_key.clone(), code: 560, title: "KeyConflict".into(), detail: "request_id already committed for a different source_key, feed, or endpoint".into(), network_attempted: false });
         }
-        if let Some(e) = first_scan_err {
-            return Err(e);
-        }
+        if let Some(e) = first_scan_err { return Err(e); }
         if matched {
             return Ok(HarvestItemOutcome::AlreadyCompleted { request_id: item.request_id.clone(), source_key: item.source_key.clone() });
         }
@@ -978,9 +950,7 @@ pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkIt
         }
         items.push(item);
     }
-    if hosts.is_empty() {
-        return Err("harvest plan requires at least one host configuration".into());
-    }
+    if hosts.is_empty() { return Err("harvest plan requires at least one host configuration".into()); }
     Ok((hosts, items))
 }
 
@@ -996,18 +966,18 @@ pub fn parse_host_class(s: &str) -> Result<HostClass, String> {
 }
 
 fn req_str(m: &BTreeMap<String, JsonValue>, key: &str) -> Result<String, String> {
-    m.get(key)
-        .and_then(JsonValue::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| format!("missing required string field '{key}'"))
+    match m.get(key) {
+        Some(JsonValue::String(s)) if !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f) => Ok(s.clone()),
+        Some(JsonValue::String(_)) => Err(format!("field '{key}' must be a non-empty trimmed control-free string")),
+        _ => Err(format!("missing required string field '{key}'")),
+    }
 }
 
 fn opt_str<'a>(m: &'a BTreeMap<String, JsonValue>, key: &str, default: &'a str) -> Result<&'a str, String> {
     match m.get(key) {
-        None | Some(JsonValue::Null) => Ok(default),
-        Some(JsonValue::String(s)) if !s.trim().is_empty() && s == s.trim() => Ok(s.as_str()),
-        Some(JsonValue::String(_)) => Err(format!("field '{key}' must be a non-empty trimmed string")),
+        None => Ok(default),
+        Some(JsonValue::String(s)) if !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f) => Ok(s.as_str()),
+        Some(JsonValue::String(_)) => Err(format!("field '{key}' must be a non-empty trimmed control-free string")),
         Some(_) => Err(format!("field '{key}' must be a string")),
     }
 }
@@ -1103,9 +1073,7 @@ fn parse_http_response(raw: &[u8], max_bytes: usize) -> Result<TransportResponse
         }
         break (status, headers, expected_len, is_chunked, rest);
     };
-    if is_chunked && expected_len.is_some() {
-        return Err("ambiguous HTTP response: both Content-Length and Transfer-Encoding: chunked present".into());
-    }
+    if is_chunked && expected_len.is_some() { return Err("ambiguous HTTP response: both Content-Length and Transfer-Encoding: chunked present".into()); }
     let (body, transfer_complete) = if is_chunked {
         decode_chunked_body(body_raw, max_bytes)?
     } else {
@@ -1135,10 +1103,10 @@ fn decode_chunked_body(raw: &[u8], max_bytes: usize) -> Result<(Vec<u8>, bool), 
         };
         let size_line = std::str::from_utf8(&raw[pos..pos + rel])
             .map_err(|_| "non-UTF-8 chunk size".to_owned())?;
-        let hex_part = size_line.split(';').next().unwrap_or("").trim();
-        if hex_part.is_empty() || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Ok((out, false));
-        }
+        let mut parts = size_line.split(';');
+        let hex_part = parts.next().unwrap_or("").trim_matches(|c| c == ' ' || c == '\t');
+        if parts.any(|ext| ext.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f)) { return Ok((out, false)); }
+        if hex_part.is_empty() || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) { return Ok((out, false)); }
         let Ok(chunk_len) = usize::from_str_radix(hex_part, 16) else {
             return Ok((out, false));
         };
@@ -1149,8 +1117,10 @@ fn decode_chunked_body(raw: &[u8], max_bytes: usize) -> Result<(Vec<u8>, bool), 
                 || trailer.strip_suffix(b"\r\n\r\n").is_some_and(|hdrs| {
                     std::str::from_utf8(hdrs).is_ok_and(|s| {
                         s.split("\r\n").all(|ln| {
-                            ln.split_once(':').is_some_and(|(k, _)| {
-                                !k.is_empty() && k.bytes().all(|b| b > 0x20 && b < 0x7f)
+                            ln.split_once(':').is_some_and(|(k, v)| {
+                                !k.is_empty()
+                                    && k.bytes().all(|b| b > 0x20 && b < 0x7f)
+                                    && v.bytes().all(|b| b == b'\t' || (0x20..0x7f).contains(&b))
                             })
                         })
                     })
@@ -1160,14 +1130,10 @@ fn decode_chunked_body(raw: &[u8], max_bytes: usize) -> Result<(Vec<u8>, bool), 
         if out.len().saturating_add(chunk_len) > max_bytes {
             return Err(format!("chunked HTTP body exceeds max_bytes {max_bytes}"));
         }
-        if pos.saturating_add(chunk_len).saturating_add(2) > raw.len() {
-            return Ok((out, false));
-        }
+        if pos.saturating_add(chunk_len).saturating_add(2) > raw.len() { return Ok((out, false)); }
         out.extend_from_slice(&raw[pos..pos + chunk_len]);
         pos += chunk_len;
-        if &raw[pos..pos + 2] != b"\r\n" {
-            return Ok((out, false));
-        }
+        if &raw[pos..pos + 2] != b"\r\n" { return Ok((out, false)); }
         pos += 2;
     }
     Ok((out, false))
