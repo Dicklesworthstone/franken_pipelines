@@ -266,12 +266,17 @@ pub trait DurableFs {
                         let negated = lc.contains("no such ")
                             || lc.contains("no file exists")
                             || lc.contains("not exist")
-                            || lc.contains("does not");
+                            || lc.contains("does not exist")
+                            || lc.contains("doesn't exist")
+                            || lc.starts_with("no ") && lc.contains("file exists");
+                        let has_eexist_word = lc
+                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                            .any(|w| w == "eexist");
                         !negated
                             && (lc.contains("already exists")
                                 || lc.contains("file exists")
                                 || lc.contains("alreadyexists")
-                                || lc.contains("eexist"))
+                                || has_eexist_word)
                     }
                 );
                 if already_exists {
@@ -375,6 +380,67 @@ impl OsDurableFs {
             });
         }
         Ok(buf)
+    }
+
+    /// Read a regular file (rejecting symlinks/FIFOs via `O_NOFOLLOW | O_NONBLOCK` + `(dev, ino)`),
+    /// returning `Ok(None)` solely when `symlink_metadata` or `open` returns `ErrorKind::NotFound`.
+    pub fn read_bytes_opt(&self, path: &Path) -> Result<Option<Vec<u8>>, PersistFault> {
+        let sm = match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(PersistFault::VerificationFailed {
+                    detail: format!("failed stating file `{}`: {e}", path.display()),
+                });
+            }
+            Ok(m) => m,
+        };
+        if sm.file_type().is_symlink() || !sm.file_type().is_file() {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("refusing symlink or non-regular file `{}`", path.display()),
+            });
+        }
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let flags = unix_nofollow_nonblock_flags();
+            if flags != 0 {
+                opts.custom_flags(flags);
+            }
+        }
+        let mut file = match opts.open(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(PersistFault::VerificationFailed {
+                    detail: format!("failed opening regular file `{}`: {e}", path.display()),
+                });
+            }
+            Ok(f) => f,
+        };
+        let fm = file.metadata().map_err(|e| PersistFault::VerificationFailed {
+            detail: format!("failed fstat on `{}`: {e}", path.display()),
+        })?;
+        if !fm.file_type().is_file() {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("refusing non-regular file `{}`", path.display()),
+            });
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (sm.dev(), sm.ino()) != (fm.dev(), fm.ino()) {
+                return Err(PersistFault::VerificationFailed {
+                    detail: format!("file identity changed during open of `{}`", path.display()),
+                });
+            }
+        }
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf)
+            .map_err(|e| PersistFault::VerificationFailed {
+                detail: format!("failed reading file `{}`: {e}", path.display()),
+            })?;
+        Ok(Some(buf))
     }
 
     fn classify_io(err: io::Error, default_write: bool) -> PersistFault {
@@ -757,7 +823,7 @@ pub fn publish_durable_with_fs<F: DurableFs>(
 }
 
 #[cfg(unix)]
-const fn unix_nofollow_nonblock_flags() -> i32 {
+pub const fn unix_nofollow_nonblock_flags() -> i32 {
     #[cfg(any(
         target_os = "macos",
         target_os = "ios",

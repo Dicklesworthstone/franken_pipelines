@@ -847,4 +847,31 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
     .expect_err("must surface WriteError immediately");
     assert!(matches!(nerr, PersistFault::WriteError { .. }), "got {nerr:?}");
     assert_eq!(nfs.calls, 1, "must not retry 64 nonces on negated phrase");
+
+    // Wave-10 SD-LOW #13 + SD-MED #10: "does not allow overwrite: file exists" preserves colliding
+    // temp file (NOT deleted); "preexisting" does not match word-boundary "eexist"; read_bytes_opt
+    // returns Ok(None) strictly on NotFound and Err on symlink.
+    struct PhraseFs { msg: &'static str, removed: bool, calls: usize }
+    impl DurableFs for PhraseFs {
+        fn flush_mode(&self) -> FlushMode { FlushMode::for_current_target() }
+        fn exists(&self, _: &std::path::Path) -> bool { false }
+        fn path_present(&self, _: &std::path::Path) -> bool { self.calls > 0 }
+        fn read_bytes(&self, _: &std::path::Path) -> Result<Vec<u8>, PersistFault> {
+            Err(PersistFault::VerificationFailed { detail: "missing".into() })
+        }
+        fn write_temp(&mut self, _: &std::path::Path, _: &[u8]) -> Result<usize, PersistFault> {
+            self.calls += 1;
+            Err(PersistFault::WriteError { detail: self.msg.into() })
+        }
+        fn flush_file(&mut self, _: &std::path::Path, _: FlushMode) -> Result<(), PersistFault> { Ok(()) }
+        fn rename(&mut self, _: &std::path::Path, _: &std::path::Path) -> Result<(), PersistFault> { Ok(()) }
+        fn flush_dir(&mut self, _: &std::path::Path, _: FlushMode) -> Result<(), PersistFault> { Ok(()) }
+        fn remove_file(&mut self, _: &std::path::Path) -> Result<(), PersistFault> { self.removed = true; Ok(()) }
+    }
+    let mut allow_fs = PhraseFs { msg: "O_EXCL does not allow overwrite: file exists", removed: false, calls: 0 };
+    assert_eq!(allow_fs.write_temp_exclusive(&root.join("p.tmp"), b"x").unwrap(), None);
+    assert!(!allow_fs.removed, "colliding file must NOT be removed on 'does not allow overwrite: file exists'");
+    let mut pre_fs = PhraseFs { msg: "corrupt preexisting header", removed: false, calls: 0 };
+    assert!(matches!(pre_fs.write_temp_exclusive(&root.join("p2.tmp"), b"x"), Err(PersistFault::WriteError { .. })));
+    assert_eq!(OsDurableFs::new().read_bytes_opt(&root.join("definitely_absent.bin")).unwrap(), None);
 }
