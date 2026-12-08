@@ -3,10 +3,11 @@
 //! Neither a checksum nor a decoded capture handle grants source authority. The
 //! resolver still verifies the real retained captures, complete filing scope,
 //! current permissions and the requested cut before selecting any operand.
-mod atoms;
+pub(crate) mod atoms;
 use atoms::*;
 use super::{CrossScheduleInput, FuelInputError, MAX_CAPTURE_INPUTS, validate_input};
 use crate::harvest_store::{decode_source_input, encode_source_input};
+use crate::fuel_cer::FuelCerInput;
 use fpline_claim::{
     FilingCell, FilingExtraction, FilingFactId, FilingForm, FilingLocator,
     FilingPeriod, FilingRespondent, FilingVintage,
@@ -24,7 +25,8 @@ use fpline_regscreen::cross_schedule_fuel::{
 use fpline_time::Instant;
 use std::collections::{BTreeMap, BTreeSet};
 
-const SCHEMA: &str = "fpline.cross-schedule-input/1";
+const SCHEMA_V1: &str = "fpline.cross-schedule-input/1";
+const SCHEMA_V2: &str = "fpline.cross-schedule-input/2";
 /// Maximum canonical declaration size, including its complete material audits.
 pub const MAX_CROSS_SCHEDULE_DECLARATION_BYTES: usize = json::MAX_BYTES;
 
@@ -163,7 +165,7 @@ fn read_cell(value: &JsonValue) -> Result<FilingCell, FuelInputError> {
     Ok(FilingCell { respondent: read_respondent(get(value, "respondent")?)?, form: read_form(get(value, "form")?)?,
         period, locator: read_locator(get(value, "locator")?)? })
 }
-fn selector(value: &FilingQuarterSource) -> Result<JsonValue, FuelInputError> {
+pub(crate) fn selector(value: &FilingQuarterSource) -> Result<JsonValue, FuelInputError> {
     if value.selected.is_some() || !value.source_pins_are_valid() { return Err(bad()); }
     let binding = &value.binding;
     Ok(object([("binding", object([("cell", cell(&binding.cell)?),
@@ -172,7 +174,7 @@ fn selector(value: &FilingQuarterSource) -> Result<JsonValue, FuelInputError> {
         ("source_sha256s", rows(&binding.source_sha256s, MAX_QUARTER_SOURCE_PINS, |value| Ok(text(value.to_hex())))?),
         ("expected_fact", binding.expected_fact.as_ref().map_or(JsonValue::Null, text))]))]))
 }
-fn read_selector(value: &JsonValue) -> Result<FilingQuarterSource, FuelInputError> {
+pub(crate) fn read_selector(value: &JsonValue) -> Result<FilingQuarterSource, FuelInputError> {
     // No selected/value field, even null, belongs in a source declaration.
     fields(value, &["binding"])?;
     let value = get(value, "binding")?;
@@ -205,7 +207,7 @@ fn read_contract(value: &JsonValue) -> Result<FilingQuarterContract, FuelInputEr
         family: read_family(get(value, "family")?)?, vintage: read_vintage(get(value, "vintage")?)?,
         coordinate: read_coordinate(get(value, "coordinate")?)?, basis: read_basis(get(value, "basis")?)? })
 }
-fn quarter(value: &FilingQuarterRequest) -> Result<JsonValue, FuelInputError> {
+pub(crate) fn quarter(value: &FilingQuarterRequest) -> Result<JsonValue, FuelInputError> {
     if !(1..=4).contains(&value.quarter) { return Err(bad()); }
     let inputs = match &value.inputs {
         FilingQuarterInputs::Direct(source) => object([("kind", text("direct")), ("source", selector(source)?)]),
@@ -216,7 +218,7 @@ fn quarter(value: &FilingQuarterRequest) -> Result<JsonValue, FuelInputError> {
     };
     Ok(object([("contract", contract(&value.contract)?), ("quarter", number(value.quarter)), ("inputs", inputs)]))
 }
-fn read_quarter(value: &JsonValue) -> Result<FilingQuarterRequest, FuelInputError> {
+pub(crate) fn read_quarter(value: &JsonValue) -> Result<FilingQuarterRequest, FuelInputError> {
     fields(value, &["contract", "quarter", "inputs"])?;
     let quarter = u8::try_from(unsigned(get(value, "quarter")?)?).map_err(|_| bad())?;
     if !(1..=4).contains(&quarter) { return Err(bad()); }
@@ -336,20 +338,45 @@ fn read_snapshot(value: &JsonValue) -> Result<CrossScheduleSnapshot, FuelInputEr
         reporting_utc_offset_seconds: i32_value(get(value, "reporting_utc_offset_seconds")?)?, energy_basis: read_basis(get(value, "energy_basis")?)?,
         cases: array(get(value, "cases")?, MAX_FUEL_CASES)?.iter().map(read_case).collect::<Result<Vec<_>, _>>()? })
 }
+/// Complete CER owner input identity, shared with the declaration fingerprint.
+/// Canonical case order is independent of the original owner's insertion order.
+pub(crate) fn cer_declarations(values: &BTreeMap<FuelCaseKey, FuelCerInput>) -> Result<JsonValue, FuelInputError> {
+    rows(values, MAX_FUEL_CASES, |(key, input)| Ok(object([
+        ("key", object([("cid", text(key.cid.as_str())), ("year", number(key.year)), ("system", text(key.system.as_str()))])),
+        ("input", crate::fuel_cer::codec::encode_input(input)?),
+    ])))
+}
+fn read_cer_declarations(value: &JsonValue) -> Result<BTreeMap<FuelCaseKey, FuelCerInput>, FuelInputError> {
+    let mut result = BTreeMap::new();
+    for row in array(value, MAX_FUEL_CASES)? {
+        fields(row, &["key", "input"])?;
+        let key = get(row, "key")?;
+        fields(key, &["cid", "year", "system"])?;
+        let key = FuelCaseKey { cid: id(get(key, "cid")?)?, year: i32_value(get(key, "year")?)?, system: id(get(key, "system")?)? };
+        if result.insert(key, crate::fuel_cer::codec::decode_input(get(row, "input")?)?).is_some() { return Err(bad()); }
+    }
+    // Empty CER maps have exactly the existing /1 spelling and identity.
+    if result.is_empty() { return Err(bad()); }
+    Ok(result)
+}
 fn payload(value: &CrossScheduleInput) -> Result<JsonValue, FuelInputError> {
     validate_input(value).map_err(FuelInputError::Invalid)?;
-    Ok(object([("snapshot", snapshot(&value.snapshot)?), ("sender_taint", label(&value.sender_taint)?),
+    let mut values: BTreeMap<_, _> = [("snapshot", snapshot(&value.snapshot)?), ("sender_taint", label(&value.sender_taint)?),
         ("mapping_capture", encode_source_input(&value.mapping)?), ("tolerance_capture", encode_source_input(&value.tolerance)?),
         ("evidence", rows(sorted(&value.evidence, MAX_CAPTURE_INPUTS - 2,
             |source| (source.raw.source_sha256, source.committed))?, MAX_CAPTURE_INPUTS - 2,
             |source| encode_source_input(source).map_err(Into::into))?),
-        ("fingerprint", text(value.fingerprint()?))]))
+        ("fingerprint", text(value.fingerprint()?))].into_iter().map(|(key, value)| (key.into(), value)).collect();
+    if !value.cer.is_empty() { values.insert("cer".into(), cer_declarations(&value.cer)?); }
+    Ok(JsonValue::Object(values))
 }
-fn read_payload(value: &JsonValue) -> Result<CrossScheduleInput, FuelInputError> {
-    fields(value, &["snapshot", "sender_taint", "mapping_capture", "tolerance_capture", "evidence", "fingerprint"])?;
+fn read_payload(value: &JsonValue, with_cer: bool) -> Result<CrossScheduleInput, FuelInputError> {
+    fields(value, if with_cer { &["snapshot", "sender_taint", "mapping_capture", "tolerance_capture", "evidence", "fingerprint", "cer"] }
+        else { &["snapshot", "sender_taint", "mapping_capture", "tolerance_capture", "evidence", "fingerprint"] })?;
     let restored = CrossScheduleInput { snapshot: read_snapshot(get(value, "snapshot")?)?, sender_taint: read_label(get(value, "sender_taint")?)?,
         mapping: decode_source_input(get(value, "mapping_capture")?)?, tolerance: decode_source_input(get(value, "tolerance_capture")?)?,
-        evidence: array(get(value, "evidence")?, MAX_CAPTURE_INPUTS - 2)?.iter().map(decode_source_input).collect::<Result<Vec<_>, _>>()? };
+        evidence: array(get(value, "evidence")?, MAX_CAPTURE_INPUTS - 2)?.iter().map(decode_source_input).collect::<Result<Vec<_>, _>>()?,
+        cer: if with_cer { read_cer_declarations(get(value, "cer")?)? } else { BTreeMap::new() } };
     if restored.fingerprint()? != digest(get(value, "fingerprint")?)? { return Err(bad()); }
     Ok(restored)
 }
@@ -361,10 +388,11 @@ pub fn encode_cross_schedule_input(value: &CrossScheduleInput) -> Result<Vec<u8>
     let payload = payload(value)?;
     // Round-trip every public typed field through the same bounded boundary.
     // The complete fingerprint permits order normalization without losing data.
-    let restored = read_payload(&payload)?;
+    let restored = read_payload(&payload, !value.cer.is_empty())?;
     if restored.fingerprint()? != value.fingerprint()? { return Err(bad()); }
     let checksum = hash(&json::encode(&payload).map_err(|_| bad())?);
-    json::encode(&object([("schema", text(SCHEMA)), ("checksum", text(checksum)), ("payload", payload)])).map_err(|_| bad())
+    let schema = if value.cer.is_empty() { SCHEMA_V1 } else { SCHEMA_V2 };
+    json::encode(&object([("schema", text(schema)), ("checksum", text(checksum)), ("payload", payload)])).map_err(|_| bad())
 }
 
 /// Restore canonical declaration data only. Source, admission, material and
@@ -374,10 +402,10 @@ pub fn decode_cross_schedule_input(bytes: &[u8]) -> Result<CrossScheduleInput, F
     if bytes.len() > MAX_CROSS_SCHEDULE_DECLARATION_BYTES { return Err(bad()); }
     let value = json::parse(bytes).map_err(|_| bad())?;
     fields(&value, &["schema", "checksum", "payload"])?;
-    if field(&value, "schema")? != SCHEMA { return Err(bad()); }
+    let with_cer = match field(&value, "schema")? { SCHEMA_V1 => false, SCHEMA_V2 => true, _ => return Err(bad()) };
     let payload = get(&value, "payload")?;
     if hash(&json::encode(payload).map_err(|_| bad())?) != digest(get(&value, "checksum")?)? { return Err(bad()); }
-    let restored = read_payload(payload)?;
+    let restored = read_payload(payload, with_cer)?;
     if encode_cross_schedule_input(&restored)? != bytes { return Err(bad()); }
     Ok(restored)
 }

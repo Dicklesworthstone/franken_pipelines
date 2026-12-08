@@ -44,7 +44,7 @@ filing identity, issuer vintage and source selectors:
 | Page 508 station fuel against Page 520 fuel | Raw and adjusted station sums, signed differences, relative differences, tolerance, subtotal candidates and the cited excluded subtotal. Equality alone does not declare a subtotal. |
 | Annual Page 520 against quarters | Each direct or compatible YTD-derived quarter, exact quarter sum, difference and disposition. An annual-minus-YTD Q4 remains `unsupported` with `construction_identity`. |
 | Page 518 reported peak diagnostic | Annual deliveries including fuel divided by 365, alongside the reported peak. Physical-capacity inference remains `unsupported` with `reported_numbers_only`. |
-| CER receipts comparison | Explicitly `unsupported` with `no_matched_series`. This service adapter has no admitted boundary-series input. |
+| CER receipts comparison | Captured daily CER energy against actual Page 520 receipts through the shared boundary-coverage owner. The output preserves the full three-year panel and this case's annual/four-quarter comparisons. Without an owner-installed series it remains `unsupported` with `no_matched_series`. |
 
 Amounts use exact rational strings. Missing, nil, withdrawn, unknown-accuracy
 and non-fuel observations remain distinct. Missing required operands yield a
@@ -64,6 +64,66 @@ listed separately from actual committed `evidence_refs`. `assured` stays false
 and the independent roster remains unevaluated. The route makes no physical
 attribution or legal-effect claim. Requests with `--purpose meter-bias`,
 `lauf-behavior` or `physical-capacity` refuse with 104.
+
+## Match captured CER receipts
+
+Use `FuelCerInput::from_captured` with a `FuelCerSpec`, actual `CapturedBytes`
+CSV captures, and captured supporting documents. The specification declares the
+exact CER company, pipeline, point, direction, trade type and optional
+commodity/product; the pinned CSV schema; reporting heat convention; and
+unresolved annual and quarterly filing selectors. Each capture retains explicit
+issuer revision and publication interpretations with their source pins. Attach
+the result to its existing `FuelCaseKey` using
+`CrossScheduleInput::with_cer_inputs`.
+
+This extension serializes as `fpline.cross-schedule-input/2` and works in the
+same deployment `/3` bundle. Declarations without CER retain their exact `/1`
+encoding and fingerprint. Neither format accepts daily observations, already
+computed coverage ratios or selected filing operands. The service recovers the
+governed source bytes, verifies their SHA and committed capture evidence, parses
+the CSV with the existing CER reader, and resolves every filing selector from the
+same retained filing scope as the other fuel comparisons.
+
+The required panel is the latest three complete reporting-calendar years at the
+served cut: three annual windows and twelve quarters. An incomplete future year
+refuses with 208; a stale panel cannot substitute for the latest required years.
+Missing annual or quarterly selectors remain explicit refused windows. Missing,
+blank, withdrawn and duplicate daily observations retain their source
+dispositions. A newer revision's missing day is never filled from an older
+capture. A missing required window, including one outside the screen's selected
+year, yields 270 with the authorized full panel; the denominator never shrinks.
+
+`cer_comparison.coverage` contains all fifteen windows, their expected periods,
+exact numerator and receipts quantities, ratios and lower ratios, missing and
+duplicate dates, conversion registry ID and heat margin.
+`cer_comparison.source_slots` retains the annual and quarterly receipt selectors;
+`cer_comparison.windows` contains this case's five comparison-C results.
+Acquisition evidence names actual CELL-SRC references, source keys, hashes,
+retrieval times and row locators. Owner interpretation witnesses remain separate
+from those committed records.
+
+The shared engine distinguishes partial border coverage (`ratio <= 1`) from an
+issuer discrepancy. An excess within an independently supported adverse heat
+bound remains `within_heat_bound`. A larger excess is an issuer discrepancy.
+Without an independent bound, excess daily-heat values remain `undecidable`;
+an excess using a posted fixed factor remains explicitly
+`explained_unbounded_fixed_heat` and does not establish a complete comparison.
+A `FuelCerHeatBound` must name the exact captured series SHA, revision, reporting
+period, independent evidence source and locator. A new series revision cannot
+inherit a prior bound silently.
+
+The numerical `coverage_rule_state` is distinct from the comparison result and
+from system designation. A low border share may be a valid partial-coverage
+comparison while failing the coverage rule. Even a numerical `qualified` result
+keeps `assured: false` and `system_slot_promoted: false`; this route writes no
+system-slot or gate record. Captured publication, revision, heat and entity
+interpretations remain owner-declared.
+
+Current CER source rights must allow both `typed_value` and `free_text`, and the
+reader's source use must name `cer.gas.series`. All CER, base-declaration and
+filing-scope permissions are checked before any source CAS object is opened.
+Revocation hides source-derived diagnostics and archived packets as well as
+new calculations.
 
 ## Record and prepare an internal packet
 

@@ -401,8 +401,10 @@ admission procedure, provenance fields, retained cuts and packet replay.
 
 ## Cross-schedule fuel declarations
 
-Version 3 loads complete `fpline.cross-schedule-input/1` declaration objects in
-`cross_schedule_inputs`. The owner constructs each `CrossScheduleInput` from
+Version 3 loads complete `fpline.cross-schedule-input/1` or `/2` declaration
+objects in `cross_schedule_inputs`. Version `/2` adds a nonempty matched CER
+capture/receipts declaration; inputs without CER keep their exact `/1` identity.
+The owner constructs each `CrossScheduleInput` from
 actual `CapturedBytes` mapping, tolerance and supporting evidence, with unresolved
 filing selectors, and serializes it using
 `fuel_inputs::encode_cross_schedule_input`. Embed the parsed JSON object itself;

@@ -147,7 +147,10 @@ impl Encoder {
 }
 
 pub(super) fn fingerprint(input: &CrossScheduleInput) -> Result<Digest, FuelInputError> {
-    let mut out = Encoder(b"fpline.cross-schedule-declaration/1\0".to_vec());
+    // Retain the exact existing identity for declarations without CER. Adding
+    // a series binds its complete captured-source declaration under a new domain.
+    let mut out = Encoder(if input.cer.is_empty() { b"fpline.cross-schedule-declaration/1\0" }
+        else { b"fpline.cross-schedule-declaration/2\0" }.to_vec());
     let snapshot = &input.snapshot;
     out.text(snapshot.id.as_str()); out.source(snapshot.mapping_source); out.source(snapshot.tolerance_source);
     out.digest(snapshot.admission.fingerprint()?); out.scope(&snapshot.decision);
@@ -205,6 +208,10 @@ pub(super) fn fingerprint(input: &CrossScheduleInput) -> Result<Digest, FuelInpu
     for source in sources {
         let value = crate::harvest_store::encode_source_input(source)?;
         out.bytes(&json::encode(&value).map_err(|_| FuelInputError::Invalid("cross-schedule source identity encoding"))?);
+    }
+    if !input.cer.is_empty() {
+        out.bytes(&json::encode(&super::codec::cer_declarations(&input.cer)?)
+            .map_err(|_| FuelInputError::Invalid("cross-schedule CER declaration identity encoding"))?);
     }
     Ok(hash(&out.0))
 }

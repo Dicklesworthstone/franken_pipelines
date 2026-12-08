@@ -8,6 +8,7 @@
 #[path = "filing_fuel/codec.rs"] mod codec;
 #[path = "filing_fuel/completeness.rs"] mod completeness;
 #[path = "filing_fuel/deployment.rs"] mod deployment;
+#[path = "filing_fuel/cer.rs"] mod cer;
 
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicI64, AtomicU64, Ordering}}, time::{SystemTime, UNIX_EPOCH}};

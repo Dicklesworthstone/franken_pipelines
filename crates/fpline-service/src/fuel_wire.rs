@@ -5,7 +5,7 @@ use fpline_core::{Digest, hash::hash};
 use fpline_envelope::{JsonValue, json};
 use fpline_ledger::ContextRef;
 use fpline_regscreen::cross_schedule_fuel::{
-    AnnualQuarterView, CerComparison, CrossScheduleError, FuelObservation, FuelScreenClass,
+    AnnualQuarterView, CerComparison, CerWindowClass, CrossScheduleError, FuelObservation, FuelScreenClass,
     FuelUnsupported, Page520Line, PeakDayView, StationFuelView, StationRowRole,
 };
 use fpline_units::Rational;
@@ -38,6 +38,39 @@ impl Counts {
     fn error(&mut self, error: &CrossScheduleError) {
         self.declared += 1; self.refused += 1;
         self.refusal.get_or_insert(error.refusal_code().unwrap_or(201));
+    }
+    fn cer(&mut self, comparison: &CerComparison) {
+        match comparison {
+            CerComparison::NoMatchedSeries => { self.declared += 1; self.unsupported += 1; },
+            CerComparison::Refused(error) => self.error(error),
+            CerComparison::Compared(view) => {
+                self.declared += 1;
+                // Comparison C depends on the shared, fixed fifteen-window
+                // panel. A missing earlier quarter cannot disappear merely
+                // because this case's five windows happen to be complete.
+                let refused = view.coverage.windows().values().find_map(|window| window.refusal())
+                    .or_else(|| view.windows.values().find_map(|window| match &window.class {
+                        CerWindowClass::Refused(error) => Some(error), _ => None,
+                    }));
+                if let Some(error) = refused {
+                    let code = error.refusal_code().unwrap_or(201);
+                    if code == 270 { self.missing += 1; } else { self.refused += 1; }
+                    self.refusal.get_or_insert(code);
+                } else if view.windows.values().any(|window| matches!(window.class, CerWindowClass::IssuerDiscrepancy)) {
+                    self.complete += 1; self.discrepancy += 1;
+                } else if view.windows.values().any(|window| matches!(window.class,
+                    CerWindowClass::ExplainedUnboundedFixedHeat | CerWindowClass::UndecidableHeatBasis)) {
+                    // A posted conversion factor is not an independent bound
+                    // on its error. Keep this explicitly unsupported even when
+                    // another window is a valid partial-coverage observation.
+                    self.unsupported += 1;
+                } else if view.windows.values().any(|window| matches!(window.class, CerWindowClass::Explained(_))) {
+                    self.complete += 1; self.explained += 1;
+                } else {
+                    self.complete += 1; self.consistent += 1;
+                }
+            },
+        }
     }
     fn state(&self) -> &'static str {
         if self.refusal.is_some() { "refused" }
@@ -209,10 +242,9 @@ pub(crate) fn fuel_data(
             None => JsonValue::Null, Some(Ok(view)) => peak(view, &mut counts),
             Some(Err(e)) => { counts.error(e); error(e) },
         };
-        // This adapter has no CER handoff. Retain the engine's independently
-        // unsupported result; do not synthesize a border series or heat bound.
-        if !matches!(view.cer_comparison, CerComparison::NoMatchedSeries) { return None; }
-        counts.declared += 1; counts.unsupported += 1;
+        counts.cer(&view.cer_comparison);
+        let cer = crate::fuel_cer_wire::comparison(&view.cer_comparison,
+            resolved.cer_provenance.get(&case.key), &mut evidence, &mut owner_witnesses)?;
         let mut slots = BTreeMap::new();
         if let Some(stations) = &case.station_fuel {
             slots.insert("station_fuel".into(), object([
@@ -242,7 +274,7 @@ pub(crate) fn fuel_data(
             ("system", text(case.key.system.as_str())), ("annual_filing_id", text(case.annual_filing_id.as_str())),
             ("annual_source_sha256", text(case.annual_source.to_hex())), ("issuer_vintage", crate::filing_wire::vintage(case.vintage)),
             ("station_fuel", stations), ("annual_quarters", quarters), ("peak_day", peak),
-            ("cer_comparison", object([("state", text("unsupported")), ("reason", text("no_matched_series"))])),
+            ("cer_comparison", cer),
             ("source_slots", JsonValue::Object(slots)),
         ]));
     }

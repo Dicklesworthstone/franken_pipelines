@@ -29,6 +29,10 @@ pub mod ror_store;
 #[cfg(feature = "m0")]
 pub mod fuel_inputs;
 #[cfg(feature = "m0")]
+pub mod fuel_cer;
+#[cfg(feature = "m0")]
+mod fuel_cer_wire;
+#[cfg(feature = "m0")]
 mod fuel_compute;
 #[cfg(feature = "m0")]
 mod fuel_wire;

@@ -5,7 +5,7 @@
 //! the real filing authority at the served operational cut. This handoff is not
 //! an independently qualified exception roster, physical model or oracle gate.
 
-mod codec;
+pub(crate) mod codec;
 mod identity;
 
 pub use codec::{decode_cross_schedule_input, encode_cross_schedule_input, MAX_CROSS_SCHEDULE_DECLARATION_BYTES};
@@ -25,7 +25,7 @@ use fpline_ledger::{Anchor, ContextId, ContextRef, LedgerStore};
 use fpline_object::CasStore;
 use fpline_regscreen::cross_schedule_fuel::{
     CrossScheduleError, CrossScheduleSnapshot, CrossScheduleView, MAX_FUEL_CASES,
-    MAX_QUARTER_LINES, MAX_SOURCE_SLOTS, MAX_STATION_ROWS, StationRowRole,
+    FuelCaseKey, MAX_QUARTER_LINES, MAX_SOURCE_SLOTS, MAX_STATION_ROWS, StationRowRole,
 };
 use fpline_units::{Registry, RuntimeId};
 
@@ -40,6 +40,8 @@ use crate::harvest_store::{
     project_source_inputs, retain_source_input,
 };
 use crate::session::AuthError;
+use crate::fuel_cer::{FuelCerError, FuelCerInput, FuelCerProvenance,
+    MAX_FUEL_CER_CAPTURES, guard_cer_input, resolve_cer_input};
 
 const MAX_INPUTS: usize = 64;
 const MAX_REFS: usize = 32_768;
@@ -60,6 +62,7 @@ pub struct CrossScheduleInput {
     mapping: RetainedSourceInput,
     tolerance: RetainedSourceInput,
     evidence: Vec<RetainedSourceInput>,
+    pub(crate) cer: BTreeMap<FuelCaseKey, FuelCerInput>,
 }
 
 impl CrossScheduleInput {
@@ -68,7 +71,8 @@ impl CrossScheduleInput {
         mapping: &CapturedBytes, tolerance: &CapturedBytes,
     ) -> Result<Self, FuelInputError> {
         let input = Self { snapshot, sender_taint,
-            mapping: retain_source_input(mapping)?, tolerance: retain_source_input(tolerance)?, evidence: Vec::new() };
+            mapping: retain_source_input(mapping)?, tolerance: retain_source_input(tolerance)?, evidence: Vec::new(),
+            cer: BTreeMap::new() };
         validate_input(&input).map_err(FuelInputError::Invalid)?;
         Ok(input)
     }
@@ -97,6 +101,17 @@ impl CrossScheduleInput {
         identity::fingerprint(self)
     }
 
+    /// Match declared systems to actual retained CER CSV captures and source
+    /// selectors for the shared three-year boundary-coverage panel. No daily
+    /// values or computed coverage ratios can be installed through this API.
+    pub fn with_cer_inputs(mut self, cer: BTreeMap<FuelCaseKey, FuelCerInput>) -> Result<Self, FuelInputError> {
+        self.cer = cer;
+        validate_input(&self).map_err(FuelInputError::Invalid)?;
+        Ok(self)
+    }
+
+    pub fn cer_inputs(&self) -> &BTreeMap<FuelCaseKey, FuelCerInput> { &self.cer }
+
     pub fn mapping_capture(&self) -> RetainedFilingSource {
         RetainedFilingSource { raw: self.mapping.raw.clone(), committed: self.mapping.committed }
     }
@@ -122,13 +137,14 @@ pub struct ResolvedCrossSchedule {
     pub sources: BTreeMap<FilingFactId, CrossScheduleSource>,
     pub evidence_refs: Vec<ContextRef>,
     pub input_anchor_digest: Digest,
+    pub cer_provenance: BTreeMap<FuelCaseKey, FuelCerProvenance>,
 }
 
 #[derive(Debug)]
 pub enum FuelInputError {
     Invalid(&'static str), Authorization(AuthError), Claim(ClaimError),
     Record(RecordError), Capture(CaptureError), Store(FilingStoreError),
-    Query(FilingQueryError), Screen(CrossScheduleError),
+    Query(FilingQueryError), Screen(CrossScheduleError), Cer(FuelCerError),
 }
 impl FuelInputError {
     pub fn refusal_code(&self) -> Option<u16> {
@@ -138,6 +154,7 @@ impl FuelInputError {
             Self::Record(error) => error.refusal_code(),
             Self::Query(error) => error.refusal_code(),
             Self::Screen(error) => error.refusal_code(),
+            Self::Cer(error) => error.refusal_code(),
             Self::Capture(CaptureError::AvailabilityLookahead) => Some(208),
             _ => None,
         }
@@ -154,6 +171,7 @@ impl fmt::Display for FuelInputError {
             Self::Store(error) => error.fmt(formatter),
             Self::Query(error) => error.fmt(formatter),
             Self::Screen(error) => error.fmt(formatter),
+            Self::Cer(error) => error.fmt(formatter),
         }
     }
 }
@@ -170,6 +188,7 @@ from_error!(CaptureError, Capture);
 from_error!(FilingStoreError, Store);
 from_error!(FilingQueryError, Query);
 from_error!(CrossScheduleError, Screen);
+from_error!(FuelCerError, Cer);
 
 /// Validate bounded, unambiguous owner routes when installing disclosure
 /// configuration. This grants no rights and reads no retained source bytes.
@@ -234,6 +253,14 @@ fn validate_input(input: &CrossScheduleInput) -> Result<(), &'static str> {
             }
         }
     }
+    for (key, cer) in &input.cer {
+        let case = snapshot.cases.iter().find(|case| &case.key == key)
+            .ok_or("CER inputs must name an existing cross-schedule case")?;
+        cer.validate_for(snapshot, case)
+            .map_err(|_| "CER inputs require captured sources and receipt selectors for the same original scope and cut")?;
+        count = count.checked_add(cer.filing_sources().len()).ok_or("cross-schedule source slot overflow")?;
+        if count > MAX_SOURCE_SLOTS { return Err("cross-schedule receipt selectors exceed their bound"); }
+    }
     Ok(())
 }
 
@@ -272,6 +299,13 @@ pub(crate) fn resolve_cross_schedule(
     if !within_bounds(input) { return Ok(Projected::NotFound); }
     let Some(mut restrictions) = declared_restrictions(input) else { return Ok(Projected::NotFound); };
     if !permitted(scope, &restrictions, context) { return Ok(Projected::NotFound); }
+    // Complete every CER text/typed/source-field guard before revealing input
+    // diagnostics or opening any of the base, filing or CER CAS objects.
+    for cer in input.cer.values() {
+        if !matches!(guard_cer_input(ledger, cer, &input.snapshot, &input.sender_taint, context)?, Projected::Visible(())) {
+            return Ok(Projected::NotFound);
+        }
+    }
     validate_input(input).map_err(FuelInputError::Invalid)?;
     if &input.snapshot.decision != scope { return Err(CrossScheduleError::SourceMismatch.into()); }
     let at = anchor.record_time.observed_at();
@@ -354,9 +388,26 @@ pub(crate) fn resolve_cross_schedule(
             }))
         { return Err(CrossScheduleError::SourceMismatch.into()); }
     }
-    match snapshot.project(&input.sender_taint, context)? {
+    let mut comparisons = BTreeMap::new();
+    let mut cer_provenance = BTreeMap::new();
+    for (key, cer) in &input.cer {
+        let case = snapshot.cases.iter().find(|case| &case.key == key)
+            .ok_or(FuelInputError::Invalid("CER input has no cross-schedule case"))?;
+        let Projected::Visible(resolved) = resolve_cer_input(ledger, cas, cer, &snapshot, case,
+            &state, &material_sources, anchor, &input.sender_taint, context)?
+            else { return Ok(Projected::NotFound); };
+        restrictions = join(&restrictions, &resolved.restrictions)?;
+        refs.extend(resolved.evidence_refs);
+        sources.extend(resolved.filing_sources);
+        comparisons.insert(key.clone(), resolved.comparison);
+        cer_provenance.insert(key.clone(), resolved.provenance);
+    }
+    if refs.len() > MAX_REFS { return Err(FuelInputError::Invalid("cross-schedule evidence exceeds its reference bound")); }
+    if !permitted(scope, &restrictions, context) { return Ok(Projected::NotFound); }
+    match snapshot.project_with_cer(&comparisons, &input.sender_taint, context)? {
         Projected::Visible(Ok(view)) => Ok(Projected::Visible(ResolvedCrossSchedule {
             view, restrictions, sources, evidence_refs: refs.into_iter().collect(), input_anchor_digest: anchor.digest(),
+            cer_provenance,
         })),
         Projected::Visible(Err(error)) => Err(error.into()),
         _ => Ok(Projected::NotFound),
@@ -364,7 +415,8 @@ pub(crate) fn resolve_cross_schedule(
 }
 
 fn within_bounds(input: &CrossScheduleInput) -> bool {
-    if input.snapshot.cases.len() > MAX_FUEL_CASES || input.evidence.len() > MAX_CAPTURE_INPUTS - 2 { return false; }
+    if input.snapshot.cases.len() > MAX_FUEL_CASES || input.evidence.len() > MAX_CAPTURE_INPUTS - 2
+        || input.cer.len() > MAX_FUEL_CASES { return false; }
     let mut slots = 0usize;
     for case in &input.snapshot.cases {
         if case.annual_quarters.len() > MAX_QUARTER_LINES { return false; }
@@ -373,6 +425,13 @@ fn within_bounds(input: &CrossScheduleInput) -> bool {
             slots += stations.stations.len() + 1;
         }
         slots += case.annual_quarters.len() * 9 + usize::from(case.peak_day.is_some()) * 2;
+        if slots > MAX_SOURCE_SLOTS { return false; }
+    }
+    for cer in input.cer.values() {
+        if cer.captures.len().saturating_add(cer.supporting.len()) > MAX_FUEL_CER_CAPTURES
+            || cer.spec.annual_receipts.len() > 3 || cer.spec.quarterly_receipts.len() > 12
+        { return false; }
+        slots += cer.spec.annual_receipts.len() + cer.spec.quarterly_receipts.len() * 2;
         if slots > MAX_SOURCE_SLOTS { return false; }
     }
     true
@@ -393,6 +452,12 @@ fn declared_restrictions(input: &CrossScheduleInput) -> Option<SourceRestriction
             }
         }
     }
+    for cer in input.cer.values() {
+        restrictions = join(&restrictions, &cer.restrictions(&input.sender_taint).ok()?).ok()?;
+        for quarter in cer.spec.quarterly_receipts.values() {
+            restrictions = join(&restrictions, &quarter.contract.admission.restrictions).ok()?;
+        }
+    }
     let covered = |sha: &fpline_claim::SourceSha256| sha.as_bytes() != &[0; 32]
         && restrictions.rights.sources().iter().any(|right| right.source.as_bytes() == sha.as_bytes());
     if !covered(&snapshot.mapping_source) || !covered(&snapshot.tolerance_source) { return None; }
@@ -404,6 +469,10 @@ fn declared_restrictions(input: &CrossScheduleInput) -> Option<SourceRestriction
             StationRowRole::Fuel => false,
             StationRowRole::DeclaredSubtotal(citation) | StationRowRole::NonFuel(citation) => !covered(&citation.source),
         })) { return None; }
+    }
+    for cer in input.cer.values() {
+        if cer.filing_sources().iter().any(|source| !source.source_pins_are_valid()
+            || !source.binding.source_sha256s.iter().all(covered)) { return None; }
     }
     Some(restrictions)
 }
