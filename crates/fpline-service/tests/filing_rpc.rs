@@ -298,3 +298,44 @@ fn correction_args(registration: &str, predecessor: &str) -> Args {
         ("expect_predecessor".into(), JsonValue::string(predecessor)),
     ])
 }
+
+
+#[test]
+fn explain_source_filing_returns_verified_lineage_and_obeys_cut_and_current_grants() {
+    use fpline_service::{CallerSurface, ServiceRoleCap};
+    let filing = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
+    let mut rig = Rig::new(&[&filing]);
+    let (raw, witness) = rig.input(&filing, 0);
+    let before = call(&mut rig, "doctor.run", BTreeMap::new(), None).envelope.anchor().unwrap().to_owned();
+    let admitted = rig.admit(&filing, &raw, &witness, "explain-original", 100,
+        AvailabilityTime::at(at(20)), None);
+    configure(&mut rig);
+    let credential = rig.node.sessions_mut().issue("reader",
+        [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead].into_iter().collect(),
+        CallerSurface::Service, "fplined", 501);
+    let lookup = |node: &mut fpline_service::ServiceNode, id: &str, anchor: &str| {
+        node.dispatch(ServiceRequest {
+            credential: credential.clone(), peer_uid: 501, audience: "fplined".into(),
+            verb: "explain.id".into(), idempotency_key: None,
+            args: BTreeMap::from([("id".into(), JsonValue::string(id)), ("as_of".into(), JsonValue::string(anchor))]),
+        })
+    };
+    let id = filing.extracted.fact().id().as_str();
+    let known = lookup(&mut rig.node, id, &admitted.anchor);
+    assert_ok(&known);
+    assert_eq!(known.envelope.verb(), "explain.id");
+    assert_eq!(known.envelope.anchor(), Some(admitted.anchor.as_str()));
+    assert_eq!(known.envelope.data()["source_sha256"], JsonValue::string(sha(filing.xml.as_bytes()).to_hex()));
+    assert_eq!(known.envelope.data()["cell_src_seq"], JsonValue::unsigned(raw.committed.seq));
+    assert_eq!(known.envelope.data()["availability_witness_cas_digest"], JsonValue::string(witness.raw.cas_root.to_hex()));
+    assert!(!known.envelope.data().contains_key("raw_token"));
+
+    let absent = format!("ff_{}", "ab".repeat(32));
+    assert_eq!(lookup(&mut rig.node, id, &before).envelope, lookup(&mut rig.node, &absent, &before).envelope);
+    rig.fixture.current_rights.clear();
+    rig.fixture.refresh_disclosure(2);
+    configure(&mut rig);
+    let revoked = lookup(&mut rig.node, id, &admitted.anchor);
+    assert_eq!(revoked.envelope.refusal().unwrap().title(), "RecordNotFound");
+    assert_eq!(revoked.envelope, lookup(&mut rig.node, &absent, &admitted.anchor).envelope);
+}

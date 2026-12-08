@@ -77,6 +77,7 @@ fn malformed_or_uninstalled_invocations_never_echo_user_arguments() {
 fn daemon_command_discovery_uses_the_installed_catalog_without_credentials() {
     for (path, verb, option) in [
         (&["forecast", "show"][..], "forecast.show", "--as-of"),
+        (&["explain"][..], "explain.id", "--as-of"),
         (&["filing", "query"][..], "filing.query", "--cursor"),
         (&["ratebase", "screen", "register"][..], "ratebase.screen.register", "--company-id"),
     ] {

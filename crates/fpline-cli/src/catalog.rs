@@ -245,6 +245,17 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     };
 
     add_daemon(
+        "explain.id",
+        "explain_id",
+        "Resolve a record or refusal. Filing, screen and packet evidence is checked at the requested anchor under current read permissions.",
+        vec![
+            Argument { position: Some(0), ..str_arg("id", "Record ID, registered OPEN item or refusal code.", true) },
+            str_arg("as_of", "Retained anchor for historical evidence.", false),
+            str_arg("as_of_date", "Optional civil date for OPEN decision expiry.", false),
+        ],
+        None,
+    );
+    add_daemon(
         "filing.get",
         "filing_get",
         "Read a filing fact at a retained cut. Canonical ff_ digests resolve verified source extraction archives under current disclosure rights.",
@@ -542,7 +553,9 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     );
 
     for output in &mut outputs {
-        if output.id == "urn:fpline:forecast.show:output:1" {
+        if output.id == "urn:fpline:explain.id:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/explain.schema.json"))?;
+        } else if output.id == "urn:fpline:forecast.show:output:1" {
             output.document = json::parse(FORECAST_SHOW_SCHEMA)?;
         } else if output.id == "urn:fpline:filing.query:output:1" {
             output.document = json::parse(include_bytes!("../catalog/filing-query.schema.json"))?;

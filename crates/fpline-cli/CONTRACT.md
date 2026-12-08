@@ -45,6 +45,14 @@ screen-only, with production and row-oracle qualification explicitly not
 evaluated. Guarded missing-component refusals contain no fabricated amounts.
 This command has no record effect or idempotency key; it takes no money inputs.
 
+`fpline explain <id> [--as-of <anchor>]` follows a packet to its recorded
+screen and lists the source FilingFact IDs for source-backed screens and packets.
+The envelope anchor identifies the lookup cut. The separate `cut_anchor_id`
+identifies the archived calculation's input cut. A filing ID resolves to its
+verified capture and admission evidence under the reader's current permissions.
+Older scalar filing IDs select their last revision at the served cut. Hidden
+or future records produce the same missing-record response.
+
 ## Invariants
 
 - Offline discovery reads no ambient files, session, wall clock, or network.

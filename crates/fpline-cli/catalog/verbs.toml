@@ -318,3 +318,19 @@ idempotency = "none"
 examples = [{ description = "Inspect an admitted M0 verification certificate", argv = ["fpline", "cert", "show", "--cert-id", "cert_001"] }, { description = "Inspect a second M0 certificate", argv = ["fpline", "cert", "show", "--cert-id", "cert_002"] }]
 mcp_cluster = "ops"
 tui_view = "cert"
+
+[[verbs]]
+id = "explain.id"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:explain.id:input:1"
+output_schema = "urn:fpline:explain.id:output:1"
+refusals = []
+idempotency = "none"
+examples = [
+  { description = "Follow a filing, screen or packet ID from a response at its retained anchor.", argv = ["fpline", "explain", "rsc_0123456789abcdef", "--as-of", "anc_0000000000000001"] },
+  { description = "Look up a filing refusal.", argv = ["fpline", "explain", "FPLINE-REF-270"] },
+]
+mcp_cluster = "ops"
+tui_view = "explain"

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:explain.id:output:1",
+  "title": "Identifier resolution at the served anchor",
+  "type": "object",
+  "oneOf": [
+    {
+      "required": ["visibility", "digest", "lane"],
+      "properties": {
+        "visibility": {"const": "redacted"},
+        "digest": {"$ref": "#/$defs/digest"},
+        "lane": {"$ref": "#/$defs/digest"},
+        "untrusted": {"type": "array", "maxItems": 0}
+      },
+      "additionalProperties": false
+    },
+    {
+      "required": ["id", "kind", "found_live", "cell_fil_seq", "source_cas_digest"],
+      "properties": {
+        "kind": {"const": "filing_fact"},
+        "found_live": {"const": true},
+        "cell_fil_seq": {"type": "integer", "minimum": 1},
+        "source_cas_digest": {"$ref": "#/$defs/digest"},
+        "source_sha256": {"$ref": "#/$defs/digest"}
+      },
+      "if": {"required": ["record_kind"]},
+      "then": {
+        "required": ["filing_id", "filing_act", "issuer_vintage", "cell_src_seq", "source_sha256", "fact_cas_digest", "admission_cas_digest", "availability_witness_cas_digest"],
+        "properties": {"record_kind": {"const": "source_extracted_filing"}}
+      }
+    },
+    {
+      "required": ["id", "kind", "found_live", "cell_scr_seq", "batch_digest", "cas_blake3"],
+      "properties": {
+        "kind": {"enum": ["evidence_packet", "ratebase_screen"]},
+        "found_live": {"const": true},
+        "cell_scr_seq": {"type": "integer", "minimum": 1},
+        "batch_digest": {"$ref": "#/$defs/digest"},
+        "cas_blake3": {"$ref": "#/$defs/digest"},
+        "cut_anchor_digest": {"$ref": "#/$defs/digest"},
+        "filing_fact_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^ff_[0-9a-f]{64}$"}}
+      },
+      "if": {"properties": {"kind": {"const": "evidence_packet"}}},
+      "then": {"required": ["cut_anchor_id", "cut_anchor_digest", "screen_ref", "screen_cell_scr_seq", "screen_cas_blake3", "filing_fact_ids"]}
+    },
+    {
+      "required": ["kind"],
+      "properties": {"kind": {"enum": ["refusal_code", "open_item", "owner_decision", "anchor", "certificate", "forecast_registration"]}}
+    }
+  ],
+  "$defs": {"digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+}

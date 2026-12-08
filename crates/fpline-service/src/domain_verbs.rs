@@ -39,6 +39,9 @@ use crate::daemon::{
 use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
+#[path = "explain_evidence.rs"]
+mod explain_evidence;
+
 #[cfg(feature = "m0")]
 #[path = "forecast_record.rs"]
 mod forecast_record;
@@ -297,38 +300,8 @@ impl ServiceNode {
             return self.reply_ok("explain.id", anchor, data, format!("explain {id} (anchor)"));
         }
 
-        if id.starts_with("pkt_") {
-            if session.roles.contains(&ServiceRoleCap::OperatorRead) {
-                for b in self.ledger.batches_for(ContextId::CellScr) {
-                    for d in &b.deltas {
-                        if d.kind == "packet.ratebase" && d.subject == id {
-                            if !self.source_packet_visible(session, id) { continue; }
-                            data.insert("kind".into(), JsonValue::string("evidence_packet"));
-                            data.insert("owning_context".into(), JsonValue::string("CELL-SCR (BD-092)"));
-                            data.insert("cell_scr_seq".into(), JsonValue::unsigned(b.seq));
-                            if let Some(root) = d.cas_root {
-                                data.insert("cas_blake3".into(), JsonValue::string(root.to_hex()));
-                            }
-                            data.insert("found_live".into(), JsonValue::Bool(true));
-                            let anchor = self.latest_anchor_id.clone();
-                            return self.reply_ok(
-                                "explain.id",
-                                anchor,
-                                data,
-                                format!("explain {id} (evidence_packet)"),
-                            );
-                        }
-                    }
-                }
-            }
-            return self.reply_refusal(
-                "explain.id",
-                201,
-                "RecordNotFound",
-                "Requested record was not found or is not visible at the caller's authority level.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+        if id.starts_with("pkt_") || id.starts_with("rsc_") {
+            return self.explain_screen_evidence(session, args, id);
         }
 
         if id.starts_with("cert_") {
@@ -354,28 +327,7 @@ impl ServiceNode {
         }
 
         if id.starts_with("ff_") {
-            if session.roles.contains(&ServiceRoleCap::OperatorRead)
-                && let Ok(ans) = self.projection.query_filing_facts(&FilingQuery::default())
-                && let Some(row) = ans.value.iter().find(|r| r.fact_id == id)
-            {
-                data.insert("kind".into(), JsonValue::string("filing_fact"));
-                data.insert("owning_context".into(), JsonValue::string("CELL-FIL (BD-035)"));
-                data.insert("found_live".into(), JsonValue::Bool(true));
-                data.insert("company_id".into(), JsonValue::string(&row.company_id));
-                data.insert("form_kind".into(), JsonValue::string(&row.form_kind));
-                data.insert("report_year".into(), JsonValue::unsigned(u64::from(row.report_year)));
-                data.insert("amount_unit".into(), JsonValue::string(&row.amount_unit));
-                let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok("explain.id", anchor, data, format!("explain {id} (filing_fact)"));
-            }
-            return self.reply_refusal(
-                "explain.id",
-                201,
-                "RecordNotFound",
-                "Requested record was not found or is not visible at the caller's authority level.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
+            return self.explain_filing_evidence(session, args, id);
         }
 
         if id.starts_with("fc_") {
@@ -400,7 +352,7 @@ impl ServiceNode {
             "explain.id",
             201,
             "UnknownIdPrefix",
-            "Unrecognized identifier prefix; expected FPLINE-REF-nnn, OPEN-*, or registered runtime prefix (odr_, anc_, pkt_, fc_, cert_, ff_).",
+            "Unrecognized identifier prefix; expected FPLINE-REF-nnn, OPEN-*, or registered runtime prefix (odr_, anc_, rsc_, pkt_, fc_, cert_, ff_).",
             ExitCode::DomainLaw,
             vec![],
         )
@@ -1524,18 +1476,31 @@ impl ServiceNode {
     }
 
     fn find_committed_screen(&self, session: &VerifiedSession, screen_id: &str) -> Option<(ContextRef, Digest, BTreeMap<String, JsonValue>)> {
+        self.find_committed_screen_at(session, screen_id, self.ledger.head(ContextId::CellScr).seq)
+    }
+
+    fn find_committed_screen_at(
+        &self,
+        session: &VerifiedSession,
+        screen_id: &str,
+        max_seq: u64,
+    ) -> Option<(ContextRef, Digest, BTreeMap<String, JsonValue>)> {
         let suffix = screen_id.strip_prefix("rsc_")?;
         if suffix.len() != 16 { return None; }
-        for batch in self.ledger.batches_for(ContextId::CellScr) {
+        for batch in self.ledger.batches_for(ContextId::CellScr).iter().take_while(|batch| batch.seq <= max_seq) {
             for delta in &batch.deltas {
                 if delta.kind == "screen.ratebase" && delta.subject == screen_id {
                     let root = delta.cas_root?;
                     if !root.to_hex().starts_with(suffix) { return None; }
                     let JsonValue::Object(mut metadata) = json::parse(&delta.payload).ok()? else { return None; };
+                    let is_originator = metadata.get("_idem_principal").and_then(JsonValue::as_str)
+                        == Some(session.principal_id.as_str());
                     metadata.retain(|key, _| !key.starts_with("_idem_"));
                     let encoded = json::encode(&JsonValue::Object(metadata.clone())).ok()?;
                     let source_screen = matches!(metadata.get("recipe").and_then(JsonValue::as_str),
                         Some("ror_interval" | "cross_schedule_fuel"));
+                    // Legacy calculations have no per-source disclosure manifest.
+                    if !source_screen && !is_originator { return None; }
                     #[cfg(feature = "m0")]
                     let fresh = if source_screen {
                         // Verify the entire current source/owner scope and
@@ -1559,28 +1524,9 @@ impl ServiceNode {
         None
     }
 
-    /// Packet existence and replay inherit the original screen's current
-    /// source permissions, plus whole-body permission for the packet itself.
-    #[cfg(feature = "m0")]
     fn source_packet_visible(&self, session: &VerifiedSession, packet_id: &str) -> bool {
-        for batch in self.ledger.batches_for(ContextId::CellScr) {
-            for delta in &batch.deltas {
-                if delta.kind != "packet.ratebase" || delta.subject != packet_id { continue; }
-                let Ok(JsonValue::Object(mut data)) = json::parse(&delta.payload) else { return false; };
-                data.retain(|key, _| !key.starts_with("_idem_"));
-                let Some(screen_id) = data.get("screen_ref").and_then(JsonValue::as_str) else { return false; };
-                let Some((_, _, screen)) = self.find_committed_screen(session, screen_id) else { return false; };
-                let Ok(bytes) = json::encode(&JsonValue::Object(data)) else { return false; };
-                if self.reproject_source_screen_archive(session, &screen, &bytes).is_none() { return false; }
-                let Some(root) = delta.cas_root else { return false; };
-                return self.cas.get_verified(root).is_ok_and(|(_, stored)| stored == bytes);
-            }
-        }
-        false
+        self.find_committed_packet_at(session, packet_id, self.ledger.head(ContextId::CellScr).seq).is_some()
     }
-
-    #[cfg(not(feature = "m0"))]
-    fn source_packet_visible(&self, _session: &VerifiedSession, _packet_id: &str) -> bool { false }
 
     fn screen_head_witness(
         &self,

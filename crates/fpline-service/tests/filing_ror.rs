@@ -651,6 +651,24 @@ fn screen_and_packet_require_whole_body_rights_and_replay_actual_population_evid
     assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
     let explain = call(&mut rig, "explain.id", BTreeMap::from([("id".into(), JsonValue::string(&packet_id))]), None);
     ok(&explain); assert_eq!(explain.envelope.data()["kind"], JsonValue::string("evidence_packet"));
+    assert_eq!(explain.envelope.data()["screen_ref"], JsonValue::string(&screen_id));
+    assert_eq!(explain.envelope.data()["cut_anchor_id"], JsonValue::string(&cut));
+    let packet_anchor = explain.envelope.anchor().unwrap().to_owned();
+    let lookup = |id: &str, at: &str| BTreeMap::from([
+        ("id".into(), JsonValue::string(id)), ("as_of".into(), JsonValue::string(at)),
+    ]);
+    let screen = call(&mut rig, "explain.id", lookup(&screen_id, &packet_anchor), None);
+    ok(&screen);
+    assert_eq!(screen.envelope.data()["cas_blake3"], JsonValue::string(screen_root.to_hex()));
+    assert_eq!(screen.envelope.data()["cut_anchor_id"], JsonValue::string(&cut));
+    let fact_ids = &screen.envelope.data()["filing_fact_ids"];
+    assert_eq!(array(fact_ids).len(), 7);
+    assert_eq!(explain.envelope.data().get("filing_fact_ids"), Some(fact_ids));
+    for id in [&packet_id, &screen_id] {
+        let before_commit = call(&mut rig, "explain.id", lookup(id, &cut), None);
+        assert_eq!(before_commit.envelope.refusal().unwrap().title(), "RecordNotFound");
+        assert_eq!(before_commit.envelope.anchor(), Some(cut.as_str()));
+    }
     assert_eq!(rig.node.ledger().all_heads(), packet_heads);
 
     let mut rig = rig.reopen();
@@ -667,6 +685,11 @@ fn screen_and_packet_require_whole_body_rights_and_replay_actual_population_evid
     hidden(&call(&mut rig, "ratebase.screen.register", args(&filing.cid, &cut), Some(&screen_key)));
     hidden(&call(&mut rig, "packet.prepare", packet_request, Some(&packet_key)));
     hidden(&call(&mut rig, "explain.id", BTreeMap::from([("id".into(), JsonValue::string(&packet_id))]), None));
+    for id in [&screen_id, &packet_id] {
+        let denied = call(&mut rig, "explain.id", lookup(id, &packet_anchor), None);
+        let absent = call(&mut rig, "explain.id", lookup("rsc_0000000000000000", &packet_anchor), None);
+        assert_eq!(denied.envelope, absent.envelope);
+    }
     assert_eq!(rig.node.ledger().all_heads(), before); assert_eq!(rig.node.cas().published_roots(), &roots);
 }
 

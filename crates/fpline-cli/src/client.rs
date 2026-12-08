@@ -79,6 +79,8 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
     // including the --flag=value form emitted by typed read actions.
     let normalized = if verb == "anchor.diff" {
         Some(normalize_anchor_diff_options(rest)?)
+    } else if verb == "explain.id" {
+        Some(normalize_explain_options(rest)?)
     } else {
         None
     };
@@ -812,6 +814,41 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
     }))
 }
 
+/// Accept the catalog's named options and positional delimiter as well as the
+/// older named-ID spelling used by previously issued refusal actions.
+fn normalize_explain_options(mut words: &[&str]) -> Result<Vec<String>, &'static str> {
+    if let ["id", "--id", ..] = words {
+        words = &words[1..];
+    }
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some((&word, rest)) = words.split_first() {
+        let (name, value, remaining) = if word == "--" {
+            let [id] = rest else { return Err("explain requires exactly one ID after --"); };
+            ("--id", *id, &rest[1..])
+        } else if !word.starts_with('-') {
+            ("--id", word, rest)
+        } else if let Some((name, value)) = word.split_once('=') {
+            (name, value, rest)
+        } else {
+            let Some((&value, tail)) = rest.split_first() else { return Err("missing explain option value"); };
+            if value.starts_with("--") { return Err("missing explain option value"); }
+            (word, value, tail)
+        };
+        if !matches!(name, "--id" | "--as-of" | "--as-of-date" | "--socket" | "--credential-file"
+            | "--credential-id" | "--token" | "--peer-uid" | "--public-snapshot")
+            || !seen.insert(name) || value.is_empty() || value.chars().any(char::is_control)
+        {
+            return Err("invalid or duplicate explain argument");
+        }
+        out.push(name.to_owned());
+        out.push(value.to_owned());
+        words = remaining;
+    }
+    if !seen.contains("--id") { return Err("explain requires a record ID"); }
+    Ok(out)
+}
+
 /// A diff is a bounded read. Reject ambiguous or unrelated arguments before
 /// opening a credential file or attempting socket I/O.
 fn normalize_anchor_diff_options(words: &[&str]) -> Result<Vec<String>, &'static str> {
@@ -1013,6 +1050,23 @@ fn daemon_io_refusal(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn explain_actions_round_trip_through_the_executable_parser() {
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        let args = BTreeMap::from([
+            ("id".into(), JsonValue::string("ff_source")),
+            ("as_of".into(), JsonValue::string("anc_0000000000000001")),
+        ]);
+        let parsed = catalog.validate_input("explain.id", args.clone()).unwrap();
+        let argv = catalog.render_argv(&parsed).unwrap();
+        let rendered: Vec<_> = argv[1..].iter().map(String::as_str).collect();
+        assert_eq!(parse_daemon_command(&rendered).unwrap().unwrap().args, args);
+        let legacy = parse_daemon_command(&["explain", "id", "--id", "ff_source"]).unwrap().unwrap();
+        assert_eq!(legacy.args["id"], args["id"]);
+        assert!(parse_daemon_command(&["explain", "ff_first", "--id", "ff_other"]).is_err());
+    }
 
     #[test]
     fn extracted_filing_query_preserves_selection_policy_and_parser_pins() {

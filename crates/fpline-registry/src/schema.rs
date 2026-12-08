@@ -1093,7 +1093,7 @@ pub(crate) fn verb(r: Reader<'_>) -> Result<VerbRow, RegistryError> {
         .map(|e| {
             e.fields(&["description", "argv"])?;
             let argv = e.strings("argv")?;
-            let words: Vec<_> = verb_id.split('.').collect();
+            let words: Vec<_> = cli_command_words(&verb_id).collect();
             if argv.len() < words.len() + 1
                 || argv[0] != "fpline"
                 || !words

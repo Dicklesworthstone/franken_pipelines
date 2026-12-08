@@ -279,7 +279,7 @@ pub fn render_next_actions(
     for fix in fixes {
         let mut args = BTreeMap::new();
         let mut cli_parts = vec!["fpline".to_owned()];
-        for token in fix.verb.split('.') {
+        for token in crate::cli_command_words(&fix.verb) {
             cli_parts.push(token.to_owned());
         }
         for ActionArgument { name, value } in &fix.arguments {
