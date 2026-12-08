@@ -1080,20 +1080,27 @@ impl ServiceNode {
         let Some(canon_gate) = gates.canonical_gate_id(raw_gate) else {
             return self.reply_refusal("gate.register", 201, "UnregisteredGate", &format!("Unregistered gate '{raw_gate}'."), ExitCode::DomainLaw, vec![]);
         };
-        let stage = args.get("stage").and_then(JsonValue::as_str).unwrap_or("M0");
-        let outcome = args.get("outcome").and_then(JsonValue::as_str).unwrap_or("PASS").to_ascii_uppercase();
+        let opt_s = |k: &str, d: &'static str| -> Result<&str, ServiceReply> {
+            match args.get(k) {
+                None | Some(JsonValue::Null) => Ok(d),
+                Some(JsonValue::String(s)) => Ok(s.as_str()),
+                Some(_) => Err(self.reply_refusal("gate.register", 201, "InvalidArgument", &format!("{k} must be a string."), ExitCode::Usage, vec![])),
+            }
+        };
+        let stage = match opt_s("stage", "M0") { Ok(s) if !s.is_empty() && s == s.trim() => s, Ok(_) => return self.reply_refusal("gate.register", 201, "InvalidStage", "stage must be non-empty without surrounding whitespace.", ExitCode::Usage, vec![]), Err(r) => return r };
+        let outcome = match opt_s("outcome", "PASS") { Ok(s) => s.to_ascii_uppercase(), Err(r) => return r };
         if !matches!(outcome.as_str(), "PASS" | "FAIL" | "NOT-RUN" | "KILL-TRIGGERED") {
             return self.reply_refusal("gate.register", 201, "InvalidOutcome", "outcome must be PASS|FAIL|NOT-RUN|KILL-TRIGGERED.", ExitCode::Usage, vec![]);
         }
-        let claim_kind = args.get("claim_kind").and_then(JsonValue::as_str).unwrap_or("K");
+        let claim_kind = match opt_s("claim_kind", "K") { Ok(s) => s, Err(r) => return r };
         if ClaimKind::parse(claim_kind).filter(|ck| ck.as_str() == claim_kind).is_none() {
             return self.reply_refusal("gate.register", 201, "InvalidClaimKind", "claim_kind must be exact canonical K|R|D|P|F (no surrounding whitespace).", ExitCode::Usage, vec![]);
         }
-        let commit = args.get("commit").and_then(JsonValue::as_str).unwrap_or("HEAD");
-        let build_profile = args.get("profile").and_then(JsonValue::as_str).unwrap_or("m0");
-        let subject = args.get("subject").and_then(JsonValue::as_str).map(ToOwned::to_owned).unwrap_or_else(|| format!("subject:{canon_gate}/{stage}"));
-        let scope = args.get("scope").and_then(JsonValue::as_str).unwrap_or("m0");
-        let reason = args.get("reason").and_then(JsonValue::as_str).unwrap_or("");
+        let commit = match opt_s("commit", "HEAD") { Ok(s) if !s.is_empty() && s == s.trim() => s, Ok(_) => return self.reply_refusal("gate.register", 201, "InvalidCommit", "commit must be non-empty without surrounding whitespace.", ExitCode::Usage, vec![]), Err(r) => return r };
+        let build_profile = match opt_s("profile", "m0") { Ok(s) if !s.is_empty() && s == s.trim() => s, Ok(_) => return self.reply_refusal("gate.register", 201, "InvalidProfile", "profile must be non-empty without surrounding whitespace.", ExitCode::Usage, vec![]), Err(r) => return r };
+        let subject = match args.get("subject") { None | Some(JsonValue::Null) => format!("subject:{canon_gate}/{stage}"), Some(JsonValue::String(s)) => s.clone(), Some(_) => return self.reply_refusal("gate.register", 201, "InvalidArgument", "subject must be a string.", ExitCode::Usage, vec![]) };
+        let scope = match opt_s("scope", "m0") { Ok(s) => s, Err(r) => return r };
+        let reason = match opt_s("reason", "") { Ok(s) => s, Err(r) => return r };
         let log_digest = match parse_opt_nonzero_digest_arg(args, "log_digest") {
             Ok(Some(d)) => d,
             Ok(None) => hash(format!("fpline.testlog.v1:{canon_gate}:{stage}:{commit}:{outcome}").as_bytes()),

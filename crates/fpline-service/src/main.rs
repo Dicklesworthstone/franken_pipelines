@@ -354,9 +354,8 @@ fn write_0600_credential(
     std::fs::rename(&staging, path).map_err(|e| e.to_string())?;
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
-        && let Ok(dir) = File::open(parent)
     {
-        let _ = dir.sync_all();
+        File::open(parent).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -397,14 +396,19 @@ fn run_harvester_role(
         plan_files.push(p.to_path_buf());
     } else {
         let pending_dir = data_dir.join("harvester").join("pending_plans");
-        if let Ok(entries) = std::fs::read_dir(&pending_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.extension().and_then(|e| e.to_str()) == Some("json") {
-                    plan_files.push(p);
+        match std::fs::read_dir(&pending_dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let p = match entry {
+                        Ok(e) => e.path(),
+                        Err(e) => { eprintln!("fplined harvester error: read pending_plans entry: {e}"); return process::ExitCode::from(4); }
+                    };
+                    if p.extension().and_then(|e| e.to_str()) == Some("json") { plan_files.push(p); }
                 }
+                plan_files.sort();
             }
-            plan_files.sort();
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => { eprintln!("fplined harvester error: read pending_plans {}: {e}", pending_dir.display()); return process::ExitCode::from(4); }
         }
     }
 

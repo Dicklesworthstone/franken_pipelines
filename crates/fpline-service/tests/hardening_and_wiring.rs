@@ -1650,11 +1650,21 @@ fn wave6_harvester_bindings_and_retry_after_hardening() {
     assert!(matches!(obs_rep.items[0], HarvestItemOutcome::AlreadyCompleted { .. }), "expected AlreadyCompleted from outbox scan: {obs_rep:?}");
     assert_eq!(tr_ok.calls.load(Ordering::SeqCst), 1, "no network calls allowed on outbox dedup");
 
-    // Wave-8 S-HIGH #2: corrupt outbox receipt with absent governor.chk (gov_completed == false) MUST fail closed (Err, 0 HTTP calls)!
+    // Wave-8 S-HIGH #2 / Wave-9 S-MED #6: corrupt outbox receipt with absent governor.chk (gov_completed == false)
+    // MUST fail closed (Err, 0 HTTP calls) BOTH for fresh request_id AND even when another receipt matches!
     let outbox_dir = hdir_obs.join("harvester").join("outbox");
+    // Valid checksummed JSON envelope whose inner payload lacks `request_id` also fails closed!
+    let no_rid_p = "{}";
+    let no_rid_env = format!("{{\"payload_blake3\":\"{}\",\"payload_json\":\"{{}}\"}}", fpline_core::hash::hash(no_rid_p.as_bytes()).to_hex());
+    let no_rid_path = outbox_dir.join("aaa_missing_rid.receipt.json");
+    std::fs::write(&no_rid_path, no_rid_env.as_bytes()).expect("plant missing-rid receipt");
+    assert!(eng_obs2.execute_batch(&[mk_item("req_obs_fresh", "z.csv")], &tr_ok, 1_751_328_204).is_err(), "missing request_id in outbox must fail closed");
+    assert!(eng_obs2.execute_batch(&[mk_item("req_obs_1", "x.csv")], &tr_ok, 1_751_328_204).is_err(), "missing request_id must not be swallowed by matching replay");
+    std::fs::rename(&no_rid_path, hdir_obs.join("harvester").join("no_rid.aside")).expect("move aside");
     std::fs::write(outbox_dir.join("aaa_corrupt.receipt.json"), b"{bad-json").expect("plant corrupt receipt");
     let err_scan = eng_obs2.execute_batch(&[mk_item("req_obs_fresh", "z.csv")], &tr_ok, 1_751_328_205);
     assert!(err_scan.is_err(), "corrupt outbox receipt with missing governor.chk must return Err, not issue HTTP GET");
+    assert!(eng_obs2.execute_batch(&[mk_item("req_obs_1", "x.csv")], &tr_ok, 1_751_328_205).is_err(), "corrupt outbox must not be swallowed by matching replay");
     assert_eq!(tr_ok.calls.load(Ordering::SeqCst), 1, "no HTTP call allowed on corrupt outbox scan");
 
     // Wave-8 S-MED #7: pre-rename write-ahead checkpoint failure (EISDIR at governor.chk) rolls back governor cleanly
@@ -1730,6 +1740,13 @@ fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
         ("controller-facing", None),
         ("", Some("controller")),
         ("public", Some("scada-1")),
+        ("restricted:scada1", None),
+        ("ceii:ctrl0", None),
+        ("restricted:controller2", None),
+        ("operator_confidential:console1", None),
+        ("restricted:control_room1", None),
+        ("1scada", None),
+        ("public", Some("scada1")),
     ] {
         let mut a = BTreeMap::from([("id".into(), JsonValue::string(id))]);
         if let Some(v) = venue { a.insert("venue".into(), JsonValue::string(v)); }
@@ -1737,6 +1754,10 @@ fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
         assert_eq!(ex, ExitCode::Authorization, "{id}/{venue:?}: {env:?}");
         assert_eq!(env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-408")));
     }
+    // Wave-9 S-MED #2: non-string venue must not mask controller-facing id (still 408).
+    let (nv_e, nv_env) = call(&mut node, &op_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string("controller")), ("venue".into(), JsonValue::unsigned(123))]), None);
+    assert_eq!(nv_e, ExitCode::Authorization, "{nv_env:?}");
+    assert_eq!(nv_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-408")));
 
     // 3. Register live raw_ (CELL-SRC), sys_ (CELL-DEC), gtr_ (CELL-GATE).
     let (re, renv) = call(&mut node, &admin_cred, "survey.raw.register", BTreeMap::from([
@@ -1847,6 +1868,7 @@ fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
     foreign.world_id = "sim:foreign01:01020304".into();
     let foreign_id = foreign.erb_id().expect("foreign id");
     std::fs::write(dir.join("erb").join(format!("{foreign_id}.erb")), foreign.encode_frame(fpline_formats::erb::ERB_CURRENT_VERSION).unwrap()).unwrap();
+    assert!(fpline_ledger::recovery::load_bundle_by_id_or_digest(&dir, &foreign_id).is_ok(), "foreign erb fixture must actually load from disk");
     let f_rep = disp_lane(&mut node, &op_cred, &foreign_id, None);
     assert_eq!(f_rep.envelope.encode_line().unwrap(), m_line, "foreign-world erb must return NotFound");
 
@@ -1858,4 +1880,94 @@ fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
         let d_rep = disp_lane(&mut node, &own_cred, denied, None);
         assert_eq!(d_rep.envelope.encode_line().unwrap(), m_line, "Owner-only must not probe {denied}");
     }
+
+    // Wave-9 S-LOW #7: cert_ reports CELL-DEC owning_context and uppercase digest_hex parses without double-hashing.
+    let cert_dig_lower = hash(b"w9-cert-upper").to_hex();
+    node.try_register_certificate(fpline_service::CertificateRecord {
+        cert_id: "cert_w9_upper".into(),
+        subject: "M0".into(),
+        anchor_id: latest_anc.clone(),
+        gate_id: "KA-RB-03".into(),
+        digest_hex: cert_dig_lower.to_ascii_uppercase(),
+        durability_claim: "durable".into(),
+    }).expect("register cert");
+    let (ce_c, cenv_c) = call(&mut node, &admin_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string("cert_w9_upper"))]), None);
+    assert_eq!(ce_c, ExitCode::Ok, "{cenv_c:?}");
+    let cd = cenv_c.get("data").unwrap();
+    assert_eq!(cd.get("owning_context"), Some(&JsonValue::string("CELL-DEC")));
+    assert_eq!(cd.get("object_digest").and_then(JsonValue::as_str), Some(cert_dig_lower.as_str()));
+}
+
+#[cfg(feature = "m0")]
+#[test]
+fn wave9_repair_restart_replay_unkeyed_durability_and_gate_register_strict_args() {
+    let dir = temp_dir("w9_repair_gate");
+    let mut roles = all_roles();
+    roles.insert(ServiceRoleCap::CiGateRunner);
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x99; 32], None).expect("open");
+    let cred = node.sessions_mut().issue("adm-w9", roles.clone(), CallerSurface::InteractiveHuman, "fplined", 1000);
+
+    // 1. Wave-9 S-MED #5: gate.register rejects non-string args (never coerces outcome:false -> PASS or claim_kind:123 -> K)
+    // and rejects leading/trailing whitespace on stage/commit/profile.
+    for (idx, extra) in [
+        ("outcome", JsonValue::Bool(false)),
+        ("claim_kind", JsonValue::unsigned(123)),
+        ("stage", JsonValue::string(" M0 ")),
+        ("commit", JsonValue::string(" abc123 ")),
+        ("profile", JsonValue::string(" m0 ")),
+        ("subject", JsonValue::Bool(true)),
+    ].into_iter().enumerate() {
+        let mut a = BTreeMap::from([("gate_id".into(), JsonValue::string("KA-RB-03"))]);
+        a.insert(extra.0.into(), extra.1);
+        let key = format!("fpline1:sho.deplocal.1:gate:KA-RB-03:M0:W9BAD{idx}:g0");
+        let (ex, env) = call(&mut node, &cred, "gate.register", a, Some(&key));
+        assert_eq!(ex, ExitCode::Usage, "field {} must refuse 201: {env:?}", extra.0);
+        assert_eq!(env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
+    }
+
+    // 2. Wave-9 S-MED #3: repair.prepare keyed write persists across daemon restart AND replay re-hydrates
+    // an executable plan for repair.run; once head advances, restart replay returns 561 StaleAnchor without degrading CELL-FIL!
+    let k1 = "fpline1:sho.deplocal.1:rep:CELL-FIL:w9:p1:g0";
+    let (p1e, p1env) = call(&mut node, &cred, "repair.prepare", BTreeMap::from([("context".into(), JsonValue::string("CELL-FIL"))]), Some(k1));
+    assert_eq!(p1e, ExitCode::Ok, "{p1env:?}");
+    let p1_dig = p1env.get("data").unwrap().get("plan_digest").unwrap().as_str().unwrap().to_owned();
+    drop(node);
+
+    let mut node2 = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x99; 32], None).expect("reopen");
+    let cred2 = node2.sessions_mut().issue("adm-w9", roles.clone(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (rpe, rpenv) = call(&mut node2, &cred2, "repair.prepare", BTreeMap::from([("context".into(), JsonValue::string("CELL-FIL"))]), Some(k1));
+    assert_eq!(rpe, ExitCode::Ok, "restart replay of reproducible repair.prepare must succeed: {rpenv:?}");
+    assert_eq!(rpenv.get("data").unwrap().get("plan_digest").and_then(JsonValue::as_str), Some(p1_dig.as_str()));
+
+    // 3. Wave-9 S-HIGH #1: keyed repair.run failing idempotency.persist() (505) followed by UNKEYED repair.run replay
+    // runs finish_repair_replay (flush_replay_durability -> 505 while EISDIR persists, then Ok once cleared)!
+    let idem_path = dir.join("idempotency").join("idempotency.json");
+    let idem_orig = dir.join("idempotency").join("idempotency.json.orig");
+    std::fs::rename(&idem_path, &idem_orig).expect("move idem aside");
+    std::fs::create_dir_all(&idem_path).expect("seed EISDIR at idempotency.json");
+    let rk1 = "fpline1:sho.deplocal.1:rep:CELL-FIL:w9:r1:g0";
+    let (rr_fail, rr_fenv) = call(&mut node2, &cred2, "repair.run", BTreeMap::from([("digest".into(), JsonValue::string(&p1_dig))]), Some(rk1));
+    assert_eq!(rr_fail, ExitCode::Indeterminate, "{rr_fenv:?}");
+    let (rr_unkey_fail, _) = call(&mut node2, &cred2, "repair.run", BTreeMap::from([("digest".into(), JsonValue::string(&p1_dig))]), None);
+    assert_eq!(rr_unkey_fail, ExitCode::Indeterminate, "unkeyed repair.run replay must flush dirty idempotency -> 505");
+    std::fs::rename(&idem_path, dir.join("idempotency").join("idempotency.json.eisdir")).expect("clear EISDIR");
+    std::fs::rename(&idem_orig, &idem_path).expect("restore idem");
+    let (rr_unkey_ok, rr_uenv) = call(&mut node2, &cred2, "repair.run", BTreeMap::from([("digest".into(), JsonValue::string(&p1_dig))]), None);
+    assert_eq!(rr_unkey_ok, ExitCode::Ok, "unkeyed replay heals durability cleanly: {rr_uenv:?}");
+    assert_eq!(rr_uenv.get("data").unwrap().get("already_prepared"), Some(&JsonValue::Bool(true)));
+
+    // 4. Stale repair.prepare restart replay -> 561 StaleAnchor WITHOUT degrading CELL-FIL!
+    let k2 = "fpline1:sho.deplocal.1:rep:CELL-FIL:w9:p2:g0";
+    let (p2e, _) = call(&mut node2, &cred2, "repair.prepare", BTreeMap::from([("context".into(), JsonValue::string("CELL-FIL"))]), Some(k2));
+    assert_eq!(p2e, ExitCode::Ok);
+    let (ge, _) = call(&mut node2, &cred2, "gate.register", BTreeMap::from([("gate_id".into(), JsonValue::string("KA-RB-03")), ("stage".into(), JsonValue::string("M0")), ("outcome".into(), JsonValue::string("PASS")), ("commit".into(), JsonValue::string("adv01"))]), Some("fpline1:sho.deplocal.1:gate:KA-RB-03:M0:ADV01:g0"));
+    assert_eq!(ge, ExitCode::Ok);
+    drop(node2);
+
+    let mut node3 = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x99; 32], None).expect("reopen3");
+    let cred3 = node3.sessions_mut().issue("adm-w9", roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (st_e, st_env) = call(&mut node3, &cred3, "repair.prepare", BTreeMap::from([("context".into(), JsonValue::string("CELL-FIL"))]), Some(k2));
+    assert_eq!(st_e, ExitCode::Conflict, "stale restart replay must return 561: {st_env:?}");
+    assert_eq!(st_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-561")));
+    assert!(node3.ledger().is_degraded(fpline_ledger::ContextId::CellFil).is_none(), "stale repair.prepare replay must NOT degrade healthy CELL-FIL");
 }

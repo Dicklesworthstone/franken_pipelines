@@ -92,7 +92,7 @@ key_family = "rsc"
 modes = ["S", "L"]
 input_schema = "urn:fpline:ratebase.screen.register:input:1"
 output_schema = "urn:fpline:ratebase.screen.register:output:1"
-refusals = [201, 271, 306, 505, 542, 560, 561]
+refusals = [201, 271, 305, 306, 505, 542, 560, 561]
 idempotency = "required"
 examples = [
   { description = "Record the FY2025 ROR screen for C000118 in sho.local.1. Use data.screen_id as SCREEN_ID_2025 in packet prepare after admitting the filing facts.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--operating-income-cents", "10000", "--net-utility-plant-cents", "120000", "--adit-cents", "20000", "--key", "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2025:g0"] },
@@ -122,7 +122,7 @@ key_family = "pkt"
 modes = ["S", "L"]
 input_schema = "urn:fpline:packet.prepare:input:1"
 output_schema = "urn:fpline:packet.prepare:output:1"
-refusals = [201, 306, 505, 542, 560, 561]
+refusals = [201, 272, 305, 306, 307, 505, 542, 560, 561, 618]
 idempotency = "required"
 examples = [
   { description = "Prepare the FY2025 packet. Replace SCREEN_ID_2025 in both positions with data.screen_id returned by the FY2025 screen register example.", argv = ["fpline", "packet", "prepare", "--kind", "ratebase", "--cid", "C000118", "--screen", "SCREEN_ID_2025", "--key", "fpline1:sho.local.1:pkt:C000118:SCREEN_ID_2025:FY2025:g0"] },
@@ -232,7 +232,7 @@ key_family = "rep"
 modes = ["S", "L"]
 input_schema = "urn:fpline:repair.prepare:input:1"
 output_schema = "urn:fpline:repair.prepare:output:1"
-refusals = [201, 306, 505, 542, 560]
+refusals = [201, 305, 306, 309, 505, 542, 560, 561]
 idempotency = "required"
 examples = [{ description = "Prepare a non-mutating F2 repair plan for CELL-FIL", argv = ["fpline", "repair", "prepare", "--context", "CELL-FIL"] }, { description = "Prepare a non-mutating F2 repair plan for CELL-SCR", argv = ["fpline", "repair", "prepare", "--context", "CELL-SCR"] }]
 mcp_cluster = "ops"
@@ -246,7 +246,7 @@ key_family = "rep"
 modes = ["S", "L"]
 input_schema = "urn:fpline:repair.run:input:1"
 output_schema = "urn:fpline:repair.run:output:1"
-refusals = [201, 306, 309, 505, 541, 542, 560, 561]
+refusals = [201, 305, 306, 309, 505, 541, 542, 560, 561]
 idempotency = "required"
 examples = [{ description = "Apply an approved repair plan digest (interactive admin only)", argv = ["fpline", "repair", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }, { description = "Apply a second reviewed repair plan digest", argv = ["fpline", "repair", "run", "--digest", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] }]
 mcp_cluster = "none"
@@ -261,7 +261,7 @@ key_family = "fc"
 modes = ["S", "L"]
 input_schema = "urn:fpline:forecast.register:input:1"
 output_schema = "urn:fpline:forecast.register:output:1"
-refusals = [201, 306, 505, 542, 560, 608]
+refusals = [201, 305, 306, 505, 542, 560, 608, 617]
 idempotency = "required"
 examples = [{ description = "Register a blinded probabilistic forecast in CELL-FCST", argv = ["fpline", "forecast", "register", "--question-id", "Q1"] }, { description = "Register a blinded interval forecast", argv = ["fpline", "forecast", "register", "--question-id", "Q2", "--respondent-id", "C000118"] }]
 mcp_cluster = "forecast"
@@ -275,7 +275,7 @@ key_family = "fc"
 modes = ["S", "L"]
 input_schema = "urn:fpline:forecast.resolve:input:1"
 output_schema = "urn:fpline:forecast.resolve:output:1"
-refusals = [201, 306, 505, 542, 560, 608, 617]
+refusals = [201, 305, 306, 505, 542, 560, 608, 617]
 idempotency = "required"
 examples = [{ description = "Open and score a registered forecast against independent time evidence", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_0123456789abcdef"] }, { description = "Void a registered forecast with reason", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_fedcba9876543210"] }]
 mcp_cluster = "forecast"
@@ -354,7 +354,7 @@ key_family = "gate"
 modes = ["S", "L"]
 input_schema = "urn:fpline:gate.register:input:1"
 output_schema = "urn:fpline:gate.register:output:1"
-refusals = [201, 305, 306, 505, 542, 560]
+refusals = [201, 305, 306, 500, 505, 542, 560]
 idempotency = "required"
 examples = [{ description = "Register a CI PASS witness for GATE-CORE-02 in CELL-GATE", argv = ["fpline", "gate", "register", "--gate-id", "GATE-CORE-02", "--outcome", "PASS"] }, { description = "Register an adverse GATE-RB-01 witness opening OB-M0-STOP", argv = ["fpline", "gate", "register", "--gate-id", "GATE-RB-01", "--outcome", "FAIL"] }]
 mcp_cluster = "none"
@@ -369,7 +369,7 @@ key_family = "dec"
 modes = ["S", "L"]
 input_schema = "urn:fpline:gate.decision.register:input:1"
 output_schema = "urn:fpline:gate.decision.register:output:1"
-refusals = [201, 206, 305, 306, 309, 505, 542, 560]
+refusals = [201, 206, 305, 306, 309, 500, 505, 542, 560]
 idempotency = "required"
 examples = [{ description = "Record a lead stop decision discharging OB-M0-STOP", argv = ["fpline", "gate", "decision", "register", "--decision", "stop", "--cite", "gtr_0123456789abcdef"] }, { description = "Record a diagnosis resume decision citing an adverse gtr_", argv = ["fpline", "gate", "decision", "register", "--decision", "resume", "--cite", "gtr_0123456789abcdef"] }]
 mcp_cluster = "none"
@@ -612,7 +612,7 @@ key_family = "erb"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:replay.bundle.prepare:input:1"
 output_schema = "urn:fpline:replay.bundle.prepare:output:1"
-refusals = [201, 305, 505, 560, 561]
+refusals = [201, 305, 306, 505, 560, 561]
 idempotency = "required"
 examples = [{ description = "Prepare a sealed FMT-ERB-1 recovery bundle at a published anchor for M0 decode class", argv = ["fpline", "replay", "bundle", "prepare", "--anchor", "anc_0000000000000001", "--class", "decode"] }, { description = "Prepare and copy a recovery bundle to a separate failure-domain backup directory", argv = ["fpline", "replay", "bundle", "prepare", "--anchor", "anc_0000000000000001", "--class", "integrity", "--destination-domain", "backup-host-b"] }]
 mcp_cluster = "replay"

@@ -3,7 +3,12 @@ use fpline_verbs::wire::{Envelope, JsonValue, Mode, validate_ndjson};
 use std::process::{Command, Output};
 
 fn call(args: &[&str], status: i32) -> (Envelope, Output) {
-    let output = Command::new(env!("CARGO_BIN_EXE_fpline")).args(args).output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(args)
+        .env_remove("FPLINE_SOCKET")
+        .env_remove("FPLINE_CREDENTIAL_FILE")
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(status), "{output:?}");
     assert_eq!(output.stdout.iter().filter(|b| **b == b'\n').count(), 1);
     (validate_ndjson(&output.stdout).unwrap(), output)
@@ -144,6 +149,8 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
     // empty FPLINE_PUBLIC_SNAPSHOT, or when FPLINE_SOCKET is also set on anchor show!
     let bad_uid_out = Command::new(env!("CARGO_BIN_EXE_fpline"))
         .args(["stack", "verify"])
+        .env_remove("FPLINE_SOCKET")
+        .env_remove("FPLINE_CREDENTIAL_FILE")
         .env("FPLINE_PUBLIC_SNAPSHOT", "/nonexistent/snapshot.json")
         .env("FPLINE_PEER_UID", "4294967295")
         .output()

@@ -668,7 +668,9 @@ impl ServiceNode {
         for b in self.ledger.batches_for(ContextId::CellSrc) {
             for d in &b.deltas {
                 if d.kind != "harvest.run" { continue; }
-                if let Ok(v) = json::parse(&d.payload) && v.get("request_id").and_then(JsonValue::as_str) == Some(req_id.as_str()) {
+                let v = match json::parse(&d.payload) { Ok(v) => v, Err(e) => return other(format!("corrupt CELL-SRC harvest.run delta: {e}")) };
+                let Some(erid) = v.get("request_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return other("missing request_id in CELL-SRC harvest.run delta".into()); };
+                if erid == req_id.as_str() {
                     let feed_matches = match (feed, v.get("feed")) {
                         (None, None | Some(JsonValue::Null)) => true,
                         (Some(f), Some(JsonValue::String(ef))) => f == ef.as_str(),
@@ -1352,6 +1354,18 @@ impl ServiceNode {
             match self.idempotency.check(&sk, &rd) {
                 IdempotencyDecision::Replay(rec) => {
                     let anchor = match self.flush_replay_durability(session, None, "repair.prepare") { Ok(a) => a, Err(r) => return r };
+                    if !self.prepared_repairs.contains_key(&rec.status_ref) && !self.executed_repairs.contains_key(&rec.status_ref) {
+                        let affected = json::parse(rec.outcome_json.as_bytes()).ok().and_then(|v| match v.get("affected_anchors") { Some(JsonValue::Array(a)) => Some(a.iter().filter_map(JsonValue::as_str).map(ToOwned::to_owned).collect::<Vec<_>>()), _ => None }).unwrap_or_else(|| self.anchors.keys().cloned().collect());
+                        let (ctx, eff, cand) = match self.compute_repair_candidate(args, affected) { Ok(v) => v, Err(r) => return r };
+                        if cand.plan_digest.to_hex() != rec.status_ref {
+                            return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Prepared repair plan is no longer reproducible after restart or head advance; prepare with a fresh key.", ExitCode::Conflict, vec![]);
+                        }
+                        if let Err(e) = self.ledger.repair_prepare(ctx, &eff, cand.affected_anchors.clone()) {
+                            return self.reply_refusal("repair.prepare", 542, "RepairPrepareFailed", &e.to_string(), ExitCode::Degraded, vec![]);
+                        }
+                        let _ = self.supervisor.report_writer_failure(ctx.as_str(), 0, ChildFailure::PersistenceFault { detail: "publication stopped pending reviewed immutable repair".into() });
+                        self.prepared_repairs.insert(rec.status_ref.clone(), cand);
+                    }
                     let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("plan_digest".into(), JsonValue::string(&rec.status_ref))]);
                     return self.reply_ok("repair.prepare", anchor, data, format!("repair prepare replay {}", rec.status_ref));
                 }
@@ -1361,57 +1375,19 @@ impl ServiceNode {
                 IdempotencyDecision::Fresh => scoped_opt = Some((sk, rd)),
             }
         }
-        let ctx_str = match optional_str_arg(args, "context", "CELL-FIL") {
-            Ok(s) => s,
-            Err(msg) => {
-                return self.reply_refusal("repair.prepare", 201, "InvalidContext", msg, ExitCode::Usage, vec![]);
-            }
-        };
-        let Some(ctx) = parse_context(ctx_str) else {
-            return self.reply_refusal("repair.prepare", 201, "InvalidContext", "Unknown context for repair prepare.", ExitCode::Usage, vec![]);
-        };
-        let (disp, _) = match self.inspect_context_segment(ctx) {
-            Ok(p) => p,
-            Err(e) => {
-                return self.reply_refusal("repair.prepare", 542, "RepairInspectFailed", &e, ExitCode::Degraded, vec![]);
-            }
-        };
-        // If segment is healthy (e.g. operator-requested generation roll), synthesize an explicit F2(b) plan over current head.
-        let effective_disp = match disp {
-            F2Disposition::Healthy {
-                context,
-                last_seq,
-                head_digest,
-                source_digest,
-                ..
-            } => F2Disposition::StoppedPossiblyCommitted {
-                context,
-                verified_prefix_seq: last_seq,
-                verified_head_digest: head_digest,
-                damaged_seq: last_seq + 1,
-                source_digest,
-                reason: "operator-reviewed segment generation roll".into(),
-            },
-            other => other,
-        };
         let affected: Vec<String> = self.anchors.keys().cloned().collect();
+        let (ctx, effective_disp, _) = match self.compute_repair_candidate(args, affected.clone()) { Ok(v) => v, Err(r) => return r };
         let plan = match self.ledger.repair_prepare(ctx, &effective_disp, affected) {
             Ok(p) => p,
-            Err(e) => {
-                return self.reply_refusal("repair.prepare", 542, "RepairPrepareFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
+            Err(e) => return self.reply_refusal("repair.prepare", 542, "RepairPrepareFailed", &e.to_string(), ExitCode::Degraded, vec![]),
         };
-        let _ = self.supervisor.report_writer_failure(
-            ctx.as_str(),
-            0,
-            ChildFailure::PersistenceFault {
-                detail: "publication stopped pending reviewed immutable repair".into(),
-            },
-        );
+        let _ = self.supervisor.report_writer_failure(ctx.as_str(), 0, ChildFailure::PersistenceFault { detail: "publication stopped pending reviewed immutable repair".into() });
         let plan_hex = plan.plan_digest.to_hex();
         self.prepared_repairs.insert(plan_hex.clone(), plan.clone());
         if let Some((sk, rd)) = scoped_opt {
-            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: sk, request_digest: rd, origin_principal: session.principal_id.clone(), status_ref: plan_hex.clone(), outcome_json: format!("{{\"plan_digest\":\"{plan_hex}\"}}") });
+            let outcome_val = JsonValue::Object(BTreeMap::from([("plan_digest".into(), JsonValue::string(&plan_hex)), ("affected_anchors".into(), JsonValue::Array(plan.affected_anchors.iter().map(JsonValue::string).collect()))]));
+            let outcome_json = String::from_utf8(json::encode(&outcome_val).unwrap_or_default()).unwrap_or_default();
+            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: sk, request_digest: rd, origin_principal: session.principal_id.clone(), status_ref: plan_hex.clone(), outcome_json });
             if let Err(e) = self.idempotency.persist() {
                 return self.reply_refusal_for(Some(session), None, "repair.prepare", 505, "Indeterminate", &format!("repair plan {plan_hex} prepared but idempotency persist failed: {e}"), ExitCode::Indeterminate, vec![]);
             }
@@ -1423,6 +1399,30 @@ impl ServiceNode {
         data.insert("next_command".into(), JsonValue::string(format!("fpline repair run --digest {plan_hex}")));
         let anchor = self.latest_anchor_id.clone();
         self.reply_ok("repair.prepare", anchor, data, format!("prepared repair plan {plan_hex}"))
+    }
+
+    fn compute_repair_candidate(&self, args: &BTreeMap<String, JsonValue>, affected: Vec<String>) -> Result<(ContextId, F2Disposition, RepairPlan), ServiceReply> {
+        let ctx_str = optional_str_arg(args, "context", "CELL-FIL").map_err(|m| self.reply_refusal("repair.prepare", 201, "InvalidContext", m, ExitCode::Usage, vec![]))?;
+        let Some(ctx) = parse_context(ctx_str) else { return Err(self.reply_refusal("repair.prepare", 201, "InvalidContext", "Unknown context for repair prepare.", ExitCode::Usage, vec![])); };
+        let (disp, _) = self.inspect_context_segment(ctx).map_err(|e| self.reply_refusal("repair.prepare", 542, "RepairInspectFailed", &e, ExitCode::Degraded, vec![]))?;
+        let eff = match disp {
+            F2Disposition::Healthy { context, last_seq, head_digest, source_digest, .. } => F2Disposition::StoppedPossiblyCommitted { context, verified_prefix_seq: last_seq, verified_head_digest: head_digest, damaged_seq: last_seq + 1, source_digest, reason: "operator-reviewed segment generation roll".into() },
+            other => other,
+        };
+        let plan = self.ledger.compute_repair_plan(ctx, &eff, affected).map_err(|e| self.reply_refusal("repair.prepare", 542, "RepairPrepareFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
+        Ok((ctx, eff, plan))
+    }
+
+    fn finish_repair_replay(&mut self, session: &VerifiedSession) -> Result<Option<String>, ServiceReply> {
+        const ALL: [ContextId; 10] = [ContextId::CellSrc, ContextId::CellFil, ContextId::CellReg, ContextId::CellScr, ContextId::CellFcst, ContextId::CellPost, ContextId::CellQuar, ContextId::CellDec, ContextId::CellGate, ContextId::CellAud];
+        let mut anchor = self.flush_replay_durability(session, None, "repair.run")?;
+        if anchor.as_deref().is_none_or(|id| self.anchor_at(id).is_none()) || ALL.into_iter().any(|c| self.anchor_lags_context(c)) {
+            anchor = Some(self.publish_current_anchor().map_err(|e| self.reply_refusal_for(Some(session), None, "repair.run", 505, "Indeterminate", &format!("replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]))?);
+            self.rebuild_projection_from_ledger().map_err(|e| self.reply_refusal_for(Some(session), None, "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]))?;
+        } else if self.projection.is_rebuilding() {
+            self.rebuild_projection_from_ledger().map_err(|e| self.reply_refusal_for(Some(session), None, "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]))?;
+        }
+        Ok(anchor)
     }
 
     /// `fpline repair run <digest>`: interactive-human-only reviewed repair.
@@ -1461,13 +1461,7 @@ impl ServiceNode {
         if let Some(ref key) = scoped_key {
             match self.idempotency.check(key, &req_digest) {
                 IdempotencyDecision::Replay(rec) => {
-                    let mut anchor = match self.flush_replay_durability(session, None, "repair.run") { Ok(a) => a, Err(r) => return r };
-                    if anchor.as_deref().is_none_or(|id| self.anchor_at(id).is_none()) || [ContextId::CellSrc, ContextId::CellFil, ContextId::CellReg, ContextId::CellScr, ContextId::CellFcst, ContextId::CellPost, ContextId::CellQuar, ContextId::CellDec, ContextId::CellGate, ContextId::CellAud].into_iter().any(|c| self.anchor_lags_context(c)) {
-                        anchor = match self.publish_current_anchor() { Ok(a) => Some(a), Err(e) => return self.reply_refusal_for(Some(session), None, "repair.run", 505, "Indeterminate", &format!("replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]) };
-                        if let Err(e) = self.rebuild_projection_from_ledger() { return self.reply_refusal_for(Some(session), None, "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]); }
-                    } else if self.projection.is_rebuilding() && let Err(e) = self.rebuild_projection_from_ledger() {
-                        return self.reply_refusal_for(Some(session), None, "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]);
-                    }
+                    let anchor = match self.finish_repair_replay(session) { Ok(a) => a, Err(r) => return r };
                     let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
                     return self.reply_ok("repair.run", anchor, data, format!("repair run replay (already_prepared) for {digest_hex}"));
                 }
@@ -1480,12 +1474,9 @@ impl ServiceNode {
 
         // Idempotent replay of an already-executed repair plan digest never switches generation twice!
         if let Some(prev) = self.executed_repairs.get(digest_hex).cloned() {
-            if self.latest_anchor_id.as_deref().is_none_or(|id| self.anchor_at(id).is_none()) || [ContextId::CellSrc, ContextId::CellFil, ContextId::CellReg, ContextId::CellScr, ContextId::CellFcst, ContextId::CellPost, ContextId::CellQuar, ContextId::CellDec, ContextId::CellGate, ContextId::CellAud].into_iter().any(|c| self.anchor_lags_context(c)) {
-                if let Err(e) = self.publish_current_anchor() { return self.reply_refusal_for(Some(session), None, "repair.run", 505, "Indeterminate", &format!("replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]); }
-                if let Err(e) = self.rebuild_projection_from_ledger() { return self.reply_refusal_for(Some(session), None, "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]); }
-            }
+            let anchor = match self.finish_repair_replay(session) { Ok(a) => a, Err(r) => return r };
             let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("plan_digest".into(), JsonValue::string(digest_hex)), ("previous_receipt".into(), prev)]);
-            return self.reply_ok("repair.run", self.latest_anchor_id.clone(), data, format!("repair plan {digest_hex} already applied (no second switch)"));
+            return self.reply_ok("repair.run", anchor, data, format!("repair plan {digest_hex} already applied (no second switch)"));
         }
 
         let Some(plan) = self.prepared_repairs.get(digest_hex).cloned() else {
@@ -2650,14 +2641,13 @@ impl ServiceNode {
         use fpline_claim::{DisclosureForm, DisclosurePolicy, DisclosureUse, DisclosureVenue, EntitlementAccess, EntitlementGrant, Existence, GuardedOutput, Label, LabelInput, LaneExplanation, Projected, ProjectionTimingClass, Recipient, Restriction, RightsManifest, ScopeId, ViewContext, ViewerContext, guard_lane_show, request_declassification_m0};
         let verb = "lane.show";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err(verb, &e); }
-        let venue_raw = match args.get("venue") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) => Some(s.trim()), Some(_) => return self.reply_refusal(verb, 201, "InvalidVenue", "venue must be a string (public|internal|external).", ExitCode::Usage, vec![]) };
         let is_ctrl = |s: &str| {
-            let t: Vec<String> = s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_ascii_lowercase).collect();
+            let t: Vec<String> = s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.trim_matches(|c: char| c.is_ascii_digit()).to_ascii_lowercase()).collect();
             t.iter().any(|w| matches!(w.as_str(), "controller" | "console" | "scada" | "ctrl" | "controlroom")) || t.windows(2).any(|w| w[0] == "control" && w[1] == "room")
         };
-        if venue_raw.is_some_and(is_ctrl) { return self.reply_refusal_for(Some(session), None, verb, 408, "ControllerFacingLive", "Controller-facing outputs are refused in Live/M0 builds (D-04/Q-CTRL-02; execution_authorized=false).", ExitCode::Authorization, vec![]); }
+        if [args.get("venue"), args.get("id")].into_iter().flatten().filter_map(JsonValue::as_str).any(is_ctrl) { return self.reply_refusal_for(Some(session), None, verb, 408, "ControllerFacingLive", "Controller-facing outputs are refused in Live/M0 builds (D-04/Q-CTRL-02; execution_authorized=false).", ExitCode::Authorization, vec![]); }
+        let venue_raw = match args.get("venue") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) => Some(s.trim()), Some(_) => return self.reply_refusal(verb, 201, "InvalidVenue", "venue must be a string (public|internal|external).", ExitCode::Usage, vec![]) };
         let Some(id) = args.get("id").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingId", "lane show requires a non-empty <id> (named lane or live object id).", ExitCode::Usage, vec![]); };
-        if is_ctrl(id) { return self.reply_refusal_for(Some(session), None, verb, 408, "ControllerFacingLive", "Controller-facing outputs are refused in Live/M0 builds (D-04/Q-CTRL-02; execution_authorized=false).", ExitCode::Authorization, vec![]); }
         let scope = |s: &str| ScopeId::parse(s).expect("canonical static scope id");
         let has_role = |r: ServiceRoleCap| session.roles.contains(&r);
         let venue = match venue_raw.map(str::to_ascii_lowercase).as_deref() {
@@ -2706,7 +2696,7 @@ impl ServiceNode {
             _ if id.starts_with("anc_") => self.anchor_at(id).map(|a| ("anchor", "CELL-ALL", a.digest(), Label::public(), "public")),
             _ if id.starts_with("gtr_") => self.replay_gate_records(None).into_iter().find(|r| r.record_id == id).map(|r| ("gate_record", "CELL-GATE", hash(format!("gtr:{}:{}", r.seq, r.record_id).as_bytes()), Label::public(), "public")),
             _ if id.starts_with("dec_") => self.replay_gate_decisions(None).into_iter().find(|d| d.decision_id == id).map(|d| ("gate_decision", "CELL-DEC", hash(format!("dec:{}:{}", d.seq, d.decision_id).as_bytes()), Label::public(), "public")),
-            _ if id.starts_with("cert_") => self.certificates.get(id).map(|c| ("certificate", "CELL-GATE", Digest::parse_hex(&c.digest_hex).unwrap_or_else(|_| hash(c.digest_hex.as_bytes())), role_lbl("role.cert_read"), "internal")),
+            _ if id.starts_with("cert_") => self.certificates.get(id).map(|c| ("certificate", "CELL-DEC", Digest::parse_hex(&c.digest_hex.to_ascii_lowercase()).unwrap_or_else(|_| hash(c.digest_hex.as_bytes())), role_lbl("role.cert_read"), "internal")),
             _ if id.starts_with("raw_") && id.len() == 20 && id[4..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) => self.ledger.batches_for(ContextId::CellSrc).iter().flat_map(|b| &b.deltas).find(|d| matches!(d.kind.as_str(), "raw.register" | "harvest.run") && d.cas_root.is_some_and(|r| r.to_hex().starts_with(&id[4..]))).and_then(|d| d.cas_root).map(|r| ("raw_object", "CELL-SRC", r, role_lbl("role.raw_read"), "internal")),
             _ if id.starts_with("sys_") => find_delta(ContextId::CellDec, "sys.slot").map(|d| ("sys_slot", "CELL-DEC", d, role_lbl("role.sys_read"), "internal")),
             _ if id.starts_with("odr_") => self.find_committed_odr(id, None).map(|(s, r, _)| ("owner_decision", "CELL-DEC", r.unwrap_or_else(|| hash(format!("odr:{s}:{id}").as_bytes())), role_lbl("role.odr_read"), "internal")),

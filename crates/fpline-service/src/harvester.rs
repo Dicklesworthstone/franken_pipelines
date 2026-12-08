@@ -25,7 +25,7 @@ use fpline_harvest::governor::{
 use fpline_ledger::{ContextId, DeltaRecord, HeadWitness, LedgerStore};
 use fpline_object::{CasStore, RawProvenance};
 use fpline_runtime::storage::{
-    DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
+    DurabilityClass, DurableFs, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
@@ -621,10 +621,12 @@ impl HarvesterEngine {
         if let Some(ref l) = self.ledger {
             for d in l.batches_for(ContextId::CellSrc).into_iter().flat_map(|b| b.deltas.iter()).filter(|d| d.kind == "harvest.run") {
                 match json::parse(&d.payload) {
-                    Ok(v) if v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str()) => {
-                        if same_binding(&v) { matched = true; } else { conflicting = true; break; }
-                    }
-                    Ok(_) => {}
+                    Ok(v) => match v.get("request_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) {
+                        Some(rid) if rid == item.request_id.as_str() => { if same_binding(&v) { matched = true; } else { conflicting = true; break; } }
+                        Some(_) => {}
+                        None if first_scan_err.is_none() => { first_scan_err = Some("missing request_id in CELL-SRC harvest.run delta".into()); }
+                        None => {}
+                    },
                     Err(e) if first_scan_err.is_none() => { first_scan_err = Some(format!("corrupt CELL-SRC harvest.run delta: {e}")); }
                     Err(_) => {}
                 }
@@ -653,10 +655,12 @@ impl HarvesterEngine {
                         json::parse(ps.as_bytes()).map_err(|e| format!("corrupt payload in {}: {e}", p.display()))
                     });
                     match parsed {
-                        Ok(v) if v.get("request_id").and_then(JsonValue::as_str) == Some(item.request_id.as_str()) => {
-                            if same_binding(&v) { matched = true; } else { conflicting = true; break; }
-                        }
-                        Ok(_) => {}
+                        Ok(v) => match v.get("request_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) {
+                            Some(rid) if rid == item.request_id.as_str() => { if same_binding(&v) { matched = true; } else { conflicting = true; break; } }
+                            Some(_) => {}
+                            None if first_scan_err.is_none() => { first_scan_err = Some(format!("missing request_id in {sub} {}", p.display())); }
+                            None => {}
+                        },
                         Err(e) if first_scan_err.is_none() => { first_scan_err = Some(e); }
                         Err(_) => {}
                     }
@@ -675,11 +679,11 @@ impl HarvesterEngine {
         if conflicting {
             return Ok(HarvestItemOutcome::Refused { request_id: item.request_id.clone(), source_key: item.source_key.clone(), code: 560, title: "KeyConflict".into(), detail: "request_id already committed for a different source_key, feed, or endpoint".into(), network_attempted: false });
         }
-        if matched {
-            return Ok(HarvestItemOutcome::AlreadyCompleted { request_id: item.request_id.clone(), source_key: item.source_key.clone() });
-        }
         if let Some(e) = first_scan_err {
             return Err(e);
+        }
+        if matched {
+            return Ok(HarvestItemOutcome::AlreadyCompleted { request_id: item.request_id.clone(), source_key: item.source_key.clone() });
         }
         if gov_completed {
             return Ok(HarvestItemOutcome::Refused { request_id: item.request_id.clone(), source_key: item.source_key.clone(), code: 560, title: "KeyConflict".into(), detail: "request_id already consumed governor budget without a durable receipt; allocate a fresh request_id to retry".into(), network_attempted: false });
@@ -721,7 +725,7 @@ impl HarvesterEngine {
             }
         };
         if let Err(fault) = self.persist_governor_checkpoint_raw() {
-            if matches!(fault, fpline_runtime::storage::PersistFault::DirFlushFailed { .. }) {
+            if matches!(fault, fpline_runtime::storage::PersistFault::DirFlushFailed { .. } | fpline_runtime::storage::PersistFault::UnlinkFailed { .. }) {
                 let _ = self.governor.complete(&reservation, TransportOutcome::Failure, None, now);
                 let _ = self.persist_governor_checkpoint();
             } else {
@@ -831,7 +835,8 @@ impl HarvesterEngine {
                 let fname = format!("{prefix}_{}.receipt.json", &p_dig[..32]);
                 let out_dir = self.config.data_dir.join("harvester").join("outbox");
                 let mut fs_impl = OsDurableFs::default();
-                publish_durable_with_fs(&mut fs_impl, &out_dir, &fname, &out_bytes, IntegrityCheck::Blake3(hash(&out_bytes)), DurabilityClass::Durable, true).map_err(|e| format!("publish outbox receipt: {e}"))?;
+                let dur = publish_durable_with_fs(&mut fs_impl, &out_dir, &fname, &out_bytes, IntegrityCheck::Blake3(hash(&out_bytes)), DurabilityClass::Durable, true).map_err(|e| format!("publish outbox receipt: {e}"))?;
+                if dur.preserved_existing { fs_impl.flush_dir(&out_dir, fs_impl.flush_mode()).map_err(|e| format!("flush outbox dir: {e}"))?; }
                 (0, p_dig)
             };
             Ok((cas_receipt, sha256_hex, cell_src_seq, receipt_digest))
@@ -853,7 +858,8 @@ impl HarvesterEngine {
             let bp_str = String::from_utf8(json::encode(&JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&item.endpoint))]))).map_err(|e| format!("encode binding payload: {e}"))?).map_err(|e| format!("utf8 binding: {e}"))?;
             let benv = json::encode(&JsonValue::Object(BTreeMap::from([("payload_blake3".into(), JsonValue::string(hash(bp_str.as_bytes()).to_hex())), ("payload_json".into(), JsonValue::string(&bp_str))]))).map_err(|e| format!("encode binding env: {e}"))?;
             let mut fs_idx = OsDurableFs::default();
-            publish_durable_with_fs(&mut fs_idx, &b_dir, &format!("{}.json", req_digest.to_hex()), &benv, IntegrityCheck::Blake3(hash(&benv)), DurabilityClass::Durable, true).map_err(|e| format!("publish harvester binding: {e}"))?;
+            let dur = publish_durable_with_fs(&mut fs_idx, &b_dir, &format!("{}.json", req_digest.to_hex()), &benv, IntegrityCheck::Blake3(hash(&benv)), DurabilityClass::Durable, true).map_err(|e| format!("publish harvester binding: {e}"))?;
+            if dur.preserved_existing { fs_idx.flush_dir(&b_dir, fs_idx.flush_mode()).map_err(|e| format!("flush harvester bindings dir: {e}"))?; }
             Ok(())
         })();
         let gov_res = self.governor.complete(&reservation, TransportOutcome::Http(200), retry_after, now)
