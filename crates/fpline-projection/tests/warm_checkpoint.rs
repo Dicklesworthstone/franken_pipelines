@@ -439,5 +439,16 @@ fn wave12_oversized_checkpoint_rebuilds_via_shared_cap() {
         receipt.disposition
     );
     assert_eq!(receipt.projection_digest, expected.projection_digest);
+    // Wave-13 W12-SD-9: save-side cap refuses frames exceeding bound without writing a file.
+    let small_path = dir.join("capped_save.fproj");
+    let save_err = fpline_projection::snapshot::persist_snapshot_bytes_bounded(
+        &dir,
+        "capped_save.fproj",
+        b"0123456789",
+        8,
+    )
+    .expect_err("oversized save frame must fail cap");
+    assert!(save_err.to_string().contains("cap"), "got {save_err}");
+    assert!(std::fs::symlink_metadata(&small_path).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
