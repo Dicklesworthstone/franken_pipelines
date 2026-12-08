@@ -446,6 +446,20 @@ fn rejects_malformed_tst_info_serial_alg_params_and_optional_tail_garbage() {
     for tok in [&enum_printable, &bitstr_c, &app_prim, &app_cons] {
         assert!(fpline_forecast::looks_like_der_rfc3161_token(tok), "missed printable-length DER {:02x?}", &tok[..6]);
     }
+    // Wave-9 SD-MED #3: constructed Numeric/Teletex/VideotexString (0x32/0x34/0x35), truncated ENUMERATED,
+    // malformed trailing sibling under APPLICATION tag, and high-tag-number APPLICATION 0x5f.
+    let mut numstr_c = vec![0x30u8, 0x24, 0x32, 0x22, 0x12, 0x20];
+    numstr_c.extend_from_slice(&[0xaa; 32]);
+    let mut trunc_enum = vec![0x30u8, 0x26, 0x0a, 0x20];
+    trunc_enum.extend_from_slice(&[0xaa; 32]);
+    let mut bad_sib = vec![0x30u8, 0x25, 0x40, 0x20];
+    bad_sib.extend_from_slice(&[0xaa; 32]);
+    bad_sib.extend_from_slice(&[0xff, 0xff, 0xff]);
+    let mut hi_app = vec![0x30u8, 0x23, 0x5f, 0x21, 0x20];
+    hi_app.extend_from_slice(&[0xaa; 32]);
+    for tok in [&numstr_c, &trunc_enum, &bad_sib, &hi_app] {
+        assert!(fpline_forecast::looks_like_der_rfc3161_token(tok), "missed Wave-9 DER edge {:02x?}", &tok[..5]);
+    }
     // Wave-8 D-LOW #7: >64-deep nested SEQUENCE headers must still sniff as DER.
     let mut deep65 = Vec::with_capacity(65 * 2 + 4);
     for _ in 0..65 {
