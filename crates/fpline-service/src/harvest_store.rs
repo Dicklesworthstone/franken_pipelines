@@ -1032,6 +1032,45 @@ pub(crate) fn verify_captured_source(
         metadata: raw.metadata.clone(), label: raw.admission.label.clone(), rights: raw.admission.rights.clone(), refs })
 }
 
+/// Project the SourceCard registry from committed policy metadata. Every
+/// capture transition includes the active pin. The identity and private CAS of
+/// the event carrying that policy are outside this projection.
+pub(crate) fn decision_catalog_pin(
+    ledger: &LedgerStore, world: &WorldId, head: &fpline_ledger::ContextHead, at: Instant,
+) -> Result<Option<fpline_harvest::CatalogPin>, CaptureError> {
+    let context = ContextId::CellSrc;
+    let batches = ledger.batches_for(context);
+    if head.seq == 0 { return Ok(None); }
+    let end = batches.binary_search_by_key(&head.seq, |batch| batch.seq)
+        .map_err(|_| CaptureError::Integrity("source catalog head is outside retained history"))?;
+    if batches[end].digest() != head.digest {
+        return Err(CaptureError::Integrity("source catalog head digest differs from retained history"));
+    }
+    let mut ready = BTreeMap::new();
+    let mut uncertain = None;
+    for batch in batches[..=end].iter().rev() {
+        if batch.record_time.supported().earliest() > at { continue; }
+        let mut events = batch.deltas.iter().filter(|delta| delta.kind == EVENT_KIND);
+        let Some(delta) = events.next() else { continue; };
+        if events.next().is_some() || delta.lane != LANE { return Ok(None); }
+        let Some(pin) = codec::catalog_metadata(
+            &delta.payload, world, &batch.producer, batch.record_time.observed_at(),
+        ) else { return Ok(None); };
+        if uncertain.is_some_and(|possible| possible != pin) {
+            return Err(CaptureError::AvailabilityLookahead);
+        }
+        let reference = ContextRef { context, seq: batch.seq, digest: batch.digest() };
+        if crate::filing_store::operationally_available(ledger, reference, at, &mut ready) {
+            return Ok(Some(pin));
+        }
+        // A straddling observation is immaterial when its possible registry
+        // is identical to the last definitely knowable one.
+        uncertain = Some(pin);
+    }
+    if uncertain.is_some() { return Err(CaptureError::AvailabilityLookahead); }
+    Ok(None)
+}
+
 fn retained_capture_event(ledger: &LedgerStore, cas: &CasStore, reference: ContextRef) -> Result<Event, CaptureError> {
     if reference.context != ContextId::CellSrc { return Err(CaptureError::Integrity("source reference has the wrong authority context")); }
     let batch = ledger.batches_for(ContextId::CellSrc).iter().find(|batch| batch.seq == reference.seq)

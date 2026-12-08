@@ -181,7 +181,7 @@ fn read_heat_bound(value: &JsonValue) -> Result<FuelCerHeatBound, FuelInputError
 pub(crate) fn encode_input(input: &FuelCerInput) -> Result<JsonValue, FuelInputError> {
     input.validate().map_err(|_| bad())?;
     let spec = &input.spec;
-    Ok(object([
+    let mut encoded = object([
         ("schema", schema(&spec.schema)?),
         ("series_key", series_key(&spec.series_key)?),
         ("last_complete_year", number(spec.last_complete_year)),
@@ -252,13 +252,15 @@ pub(crate) fn encode_input(input: &FuelCerInput) -> Result<JsonValue, FuelInputE
                 |source| encode_source_input(source).map_err(Into::into),
             )?,
         ),
-    ]))
+    ]);
+    if let (Some(registry), JsonValue::Object(row)) = (&input.decision_catalog, &mut encoded) {
+        row.insert("decision_catalog".into(), text(&registry.source));
+    }
+    Ok(encoded)
 }
 
 pub(crate) fn decode_input(value: &JsonValue) -> Result<FuelCerInput, FuelInputError> {
-    fields(
-        value,
-        &[
+    let mut allowed = vec![
             "schema",
             "series_key",
             "last_complete_year",
@@ -269,8 +271,10 @@ pub(crate) fn decode_input(value: &JsonValue) -> Result<FuelCerInput, FuelInputE
             "adverse_heat",
             "captures",
             "supporting",
-        ],
-    )?;
+        ];
+    let decision_catalog = value.get("decision_catalog");
+    if decision_catalog.is_some() { allowed.push("decision_catalog"); }
+    fields(value, &allowed)?;
     let mut annual_receipts = BTreeMap::new();
     for row in array(get(value, "annual_receipts")?, 3)? {
         fields(row, &["year", "source"])?;
@@ -343,6 +347,11 @@ pub(crate) fn decode_input(value: &JsonValue) -> Result<FuelCerInput, FuelInputE
         spec,
         captures,
         supporting,
+        decision_catalog: None,
+    };
+    let input = match decision_catalog {
+        Some(value) => input.with_decision_catalog(value.as_str().ok_or_else(bad)?.to_owned()).map_err(|_| bad())?,
+        None => input,
     };
     input.validate().map_err(|_| bad())?;
     Ok(input)

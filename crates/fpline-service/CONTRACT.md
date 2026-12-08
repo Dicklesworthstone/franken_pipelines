@@ -653,8 +653,21 @@ It preserves raw and adjusted sums, cited subtotals, exact rationals, selected
 fact IDs, extraction provenance and comparison-level dispositions. An annual
 remainder used as Q4 remains unsupported as independent evidence. The peak
 diagnostic retains its fixed 365-day divisor and unsupported physical-capacity
-inference. CER comparison remains explicitly `no_matched_series` because this
-adapter does not install a boundary-series handoff. No physical-cause or gate
+inference. A case with governed CER gas captures can compare its three-year
+reported daily energy panel with the filing receipts. A case without a matched
+series returns `no_matched_series`.
+
+To check freshness for a decision, install the SourceCard registry TOML with
+`FuelCerInput::with_decision_catalog` or the CER declaration's
+`decision_catalog` string. At the requested anchor the service verifies the
+registry against the last applicable CELL-SRC capture or policy fence. The
+selected vintage must contain one reported energy value per day across all three
+calendar years. The publisher time for the last material complete vintage drives
+the SourceCard latency check. Stale data refuses 241 and a different registry
+refuses 247. Successful screens and packets expose the historical catalog pin,
+publication interval, latency and complete day count in
+`cer_comparison.provenance.decision_slice`. Earlier declarations retain their
+historical evidence format and carry no decision freshness result. No physical-cause or gate
 qualification follows from reported arithmetic.
 
 All captured material and complete filing-scope authorization precede source

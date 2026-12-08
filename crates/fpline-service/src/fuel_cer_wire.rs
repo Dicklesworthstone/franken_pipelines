@@ -222,7 +222,7 @@ fn provenance(value: &FuelCerProvenance, panel: Option<(i32, i32)>, evidence: &m
         .filter(|row| (first..=last).contains(&row.date.year())).map(|row| object([
             ("date", text(row.date)), ("record", number(row.record)), ("locator", text(&row.locator)),
         ])).collect()));
-    Some(object([
+    let mut payload = object([
         ("series_key", object([
             ("company", text(&key.company)), ("pipeline", text(&key.pipeline)), ("point", text(&key.point)),
             ("direction", text(&key.direction)), ("trade_type", text(&key.trade_type)),
@@ -250,7 +250,27 @@ fn provenance(value: &FuelCerProvenance, panel: Option<(i32, i32)>, evidence: &m
         ("withdrawn_dates", JsonValue::Array(series.withdrawn_dates().iter().map(text).collect())),
         ("panel_row_locators", panel_rows),
         ("captures", JsonValue::Array(value.captures.iter().map(|value| capture(value, evidence)).collect())),
-    ]))
+    ]);
+    if let Some(slice) = &value.decision_slice {
+        use fpline_harvest::cer::CerSliceUse;
+        let CerSliceUse::Decision { catalog, expected_seconds, tolerance_seconds, published } = slice.usage() else {
+            return None;
+        };
+        let JsonValue::Object(row) = &mut payload else { return None; };
+        evidence.extend([slice.fingerprint(), slice.coverage().fingerprint(), catalog.digest]);
+        let origin = slice.coverage().last_complete()?;
+        row.insert("decision_slice".into(), object([
+            ("slice_digest", text(slice.fingerprint())),
+            ("coverage_digest", text(slice.coverage().fingerprint())),
+            ("catalog_epoch", number(catalog.epoch)), ("catalog_digest", text(catalog.digest)),
+            ("complete_energy_days", number(slice.coverage().complete_count())),
+            ("expected_seconds", number(expected_seconds)), ("tolerance_seconds", number(tolerance_seconds)),
+            ("last_material_revision", number(origin.revision)),
+            ("last_material_source_sha256", text(origin.source_sha256.to_hex())),
+            ("last_material_publication", availability(AvailabilityTime::Supported(published))),
+        ]));
+    }
+    Some(payload)
 }
 
 pub(crate) fn comparison(

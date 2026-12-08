@@ -394,6 +394,24 @@ fn event(value: &Event) -> JsonValue {
 pub(super) fn encode(value: &Event) -> Result<Vec<u8>, CaptureError> {
     json::encode(&event(value)).map_err(|_| CaptureError::Invalid("capture metadata exceeds its bounded canonical schema"))
 }
+/// Policy metadata from a committed authority delta. A consumer of the
+/// SourceCard pin does not need the carrier's request, response or CAS objects.
+pub(super) fn catalog_metadata(bytes: &[u8], expected_world: &WorldId, producer: &str, observed: Instant)
+    -> Option<fpline_harvest::CatalogPin>
+{
+    let value = json::parse(bytes).ok()?;
+    if field(&value, "schema").ok()? != SCHEMA
+        || &world(get(&value, "world").ok()?).ok()? != expected_world
+        || field(&value, "producer").ok()? != producer
+        || timestamp(get(&value, "at").ok()?).ok()? != observed {
+        return None;
+    }
+    let policy = get(&value, "policy").ok()?;
+    Some(fpline_harvest::CatalogPin {
+        epoch: uint(policy, "catalog_epoch").ok()?, digest: dig(policy, "catalog").ok()?,
+    })
+}
+
 pub(super) fn decode(bytes: &[u8]) -> Result<Event, CaptureError> {
     let value = json::parse(bytes).map_err(|_| bad())?;
     if field(&value, "schema")? != SCHEMA { return Err(bad()); }

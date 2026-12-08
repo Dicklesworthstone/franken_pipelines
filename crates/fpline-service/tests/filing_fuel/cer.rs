@@ -263,12 +263,13 @@ fn csv(omit: Option<CivilDate>, duplicate: Option<CivilDate>, excessive: bool) -
     text.into_bytes()
 }
 
-fn rig_for_cer(filings: &[Filing], csvs: &[Vec<u8>]) -> Rig {
-    let mut fixture = Fixture::from_text(
-        source_common::registry(&["cer.throughput.synthetic"], source_common::ROBOTS)
-            .replace("format = \"csv\"", "format = \"txt\""),
-        source_common::ROBOTS,
-    );
+fn cer_catalog() -> String {
+    source_common::registry(&["cer.throughput.synthetic"], source_common::ROBOTS)
+        .replace("format = \"csv\"", "format = \"txt\"")
+}
+
+fn rig_for_cer(filings: &[Filing], csvs: &[Vec<u8>], catalog: &str) -> Rig {
+    let mut fixture = Fixture::from_text(catalog.to_owned(), source_common::ROBOTS);
     let objects: Vec<_> = [MAPPING, TOLERANCE, CER_METADATA, HEAT_BOUND]
         .into_iter()
         .map(hash)
@@ -355,6 +356,10 @@ fn rig_for_cer(filings: &[Filing], csvs: &[Vec<u8>]) -> Rig {
 }
 
 fn setup_cer(csvs: Vec<Vec<u8>>, bound: bool) -> (Rig, CrossScheduleInput, String) {
+    setup_cer_with_catalog(csvs, bound, &cer_catalog())
+}
+
+fn setup_cer_with_catalog(csvs: Vec<Vec<u8>>, bound: bool, catalog: &str) -> (Rig, CrossScheduleInput, String) {
     let filings: Vec<_> = (2023..=2025)
         .flat_map(|year| {
             [None, Some(1), Some(2), Some(3)]
@@ -362,7 +367,7 @@ fn setup_cer(csvs: Vec<Vec<u8>>, bound: bool) -> (Rig, CrossScheduleInput, Strin
                 .map(move |quarter| receipt_filing(year, quarter))
         })
         .collect();
-    let mut rig = rig_for_cer(&filings, &csvs);
+    let mut rig = rig_for_cer(&filings, &csvs, catalog);
     let mapping = rig.capture(MAPPING, 0);
     let tolerance = rig.capture(TOLERANCE, 10);
     let metadata = rig.capture(CER_METADATA, 20);
@@ -540,6 +545,13 @@ fn setup_cer(csvs: Vec<Vec<u8>>, bound: bool) -> (Rig, CrossScheduleInput, Strin
             .unwrap();
     rig.time(seconds + 10);
     (rig, input, anchor)
+}
+
+fn decision_input(input: CrossScheduleInput, catalog: &str) -> CrossScheduleInput {
+    let cer = input.cer_inputs().iter().map(|(key, declaration)| {
+        (key.clone(), declaration.clone().with_decision_catalog(catalog.to_owned()).unwrap())
+    }).collect();
+    input.with_cer_inputs(cer).unwrap()
 }
 
 fn comparison(result: &ResolvedCrossSchedule) -> &CerComparisonView {

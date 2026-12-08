@@ -7,6 +7,7 @@
 //! uncertainty bound, exception roster, or system-slot promotion.
 
 pub(crate) mod codec;
+mod decision;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -104,6 +105,23 @@ pub struct FuelCerInput {
     pub spec: FuelCerSpec,
     pub(crate) captures: Vec<RetainedCerCapture>,
     pub(crate) supporting: Vec<RetainedSourceInput>,
+    decision_catalog: Option<DecisionCatalog>,
+}
+
+#[derive(Clone)]
+struct DecisionCatalog {
+    source: String,
+    parsed: fpline_harvest::SourceCatalog,
+}
+
+impl PartialEq for DecisionCatalog {
+    fn eq(&self, other: &Self) -> bool { self.source == other.source }
+}
+impl Eq for DecisionCatalog {}
+impl fmt::Debug for DecisionCatalog {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.parsed, formatter)
+    }
 }
 
 impl FuelCerInput {
@@ -148,9 +166,21 @@ impl FuelCerInput {
             spec,
             captures,
             supporting,
+            decision_catalog: None,
         };
         input.validate()?;
         Ok(input)
+    }
+
+    /// Supply the actual SourceCard registry for decision-time validation.
+    /// The immutable selection still has to match the source authority's
+    /// retained registry at the requested anchor and decision time.
+    pub fn with_decision_catalog(mut self, registry: String) -> Result<Self, FuelCerError> {
+        let parsed = fpline_harvest::SourceCatalog::load(&registry).map_err(|_| {
+            FuelCerError::Invalid("invalid SourceCard registry for the CER decision")
+        })?;
+        self.decision_catalog = Some(DecisionCatalog { source: registry, parsed });
+        Ok(self)
     }
 
     /// Validate only declaration structure and retained source pins. This does
@@ -350,6 +380,7 @@ pub struct FuelCerCaptureEvidence {
 pub struct FuelCerProvenance {
     pub series: CerSeriesSnapshot,
     pub captures: Vec<FuelCerCaptureEvidence>,
+    pub decision_slice: Option<fpline_harvest::cer::CerValidatedSlice>,
 }
 
 pub(crate) struct ResolvedFuelCer {
@@ -623,6 +654,15 @@ pub(crate) fn resolve_cer_input(
             Projected::Visible(Err(error)) => return Err(error.into()),
             _ => return Ok(Projected::NotFound),
         };
+    let decision_slice = if let Some(registry) = &input.decision_catalog {
+        match decision::validate_slice(&registry.parsed, &history, &series, input, ledger,
+            snapshot, anchor, sender, context)? {
+            Projected::Visible(slice) => Some(slice),
+            _ => return Ok(Projected::NotFound),
+        }
+    } else {
+        None
+    };
     let boundary_series = match project_cer_series(
         &series,
         input.spec.last_complete_year,
@@ -762,7 +802,7 @@ pub(crate) fn resolve_cer_input(
             boundary,
             explanations: BTreeMap::new(),
         },
-        provenance: FuelCerProvenance { series, captures },
+        provenance: FuelCerProvenance { series, captures, decision_slice },
         restrictions,
         filing_sources,
         evidence_refs: refs.into_iter().collect(),

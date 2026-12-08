@@ -70,10 +70,18 @@ fn archive(rig: Rig, input: &CrossScheduleInput, anchor: &str, computed: &Servic
 #[test]
 fn cer_panel_and_capture_provenance_reach_owner_config_rpc_screen_and_replayed_packet() {
     let (rig, input, anchor) = setup_cer(vec![csv(None, None, false)], true);
+    let input = decision_input(input, &cer_catalog());
+    let catalog_pin = rig.fixture.catalog.pin();
     let expected = visible(rig.compute(&input, &anchor).unwrap());
     let mut rig = deploy(rig, &input);
     let computed = call(&mut rig, "ratebase.screen", args(&anchor), None); ok(&computed);
     let data = computed.envelope.data();
+    let decision = comparison_data(data).get("provenance").unwrap().get("decision_slice").unwrap();
+    assert_eq!(decision.get("catalog_digest"), Some(&JsonValue::string(catalog_pin.digest.to_hex())));
+    assert_eq!(decision.get("catalog_epoch"), Some(&JsonValue::unsigned(catalog_pin.epoch)));
+    assert_eq!(decision.get("complete_energy_days"), Some(&JsonValue::unsigned(1096)));
+    assert_eq!(decision.get("expected_seconds"), Some(&JsonValue::unsigned(86_400)));
+    assert_eq!(decision.get("tolerance_seconds"), Some(&JsonValue::unsigned(3_600)));
     assert_eq!(data["state"], JsonValue::string("consistent"));
     assert_eq!(data["assured"], JsonValue::Bool(false));
     assert_eq!(data["declaration_digest"], JsonValue::string(input.fingerprint().unwrap().to_hex()));
@@ -116,6 +124,7 @@ fn cer_panel_and_capture_provenance_reach_owner_config_rpc_screen_and_replayed_p
     assert_eq!(archives.screen["evidence_refs"], data["evidence_refs"]);
     for body in [&archives.screen, &archives.packet] {
         let retained = comparison_data(body);
+        assert_eq!(retained.get("provenance").unwrap().get("decision_slice"), Some(decision));
         assert_eq!(retained.get("assured"), Some(&JsonValue::Bool(false)));
         assert_eq!(retained.get("system_slot_promoted"), Some(&JsonValue::Bool(false)));
         assert_eq!(array(retained.get("coverage").unwrap().get("windows").unwrap()).len(), 15);
@@ -240,4 +249,99 @@ fn revoked_cer_text_or_series_field_hides_old_screen_packet_and_explanations_eve
         for reply in archived_reads(&mut rig, &anchor, &archives) { hidden(&reply); }
         assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
     }
+}
+
+
+#[test]
+fn decision_panel_refuses_stale_publication_and_substituted_latency_without_writing() {
+    let normal = cer_catalog();
+    let fast = normal.replace("expected_seconds = 86400, tolerance_seconds = 3600",
+        "expected_seconds = 1, tolerance_seconds = 1");
+    let (rig, input, anchor) = setup_cer_with_catalog(vec![csv(None, None, false)], true, &fast);
+    let stale = decision_input(input.clone(), &fast);
+    let substituted = decision_input(input, &normal);
+    assert_eq!(rig.compute(&substituted, &anchor).unwrap_err().refusal_code(), Some(247));
+    let mut rig = deploy(rig, &stale);
+    let heads = rig.node.ledger().all_heads();
+    let roots = rig.node.cas().published_roots().clone();
+    refused(&call(&mut rig, "ratebase.screen", args(&anchor), None), 241);
+    assert_eq!(rig.node.ledger().all_heads(), heads);
+    assert_eq!(rig.node.cas().published_roots(), &roots);
+}
+
+
+#[test]
+fn later_catalog_fence_changes_new_cut_and_preserves_the_earlier_screen() {
+    let normal = cer_catalog();
+    let revised = normal.replace("epoch = 1", "epoch = 2")
+        .replace("expected_seconds = 86400, tolerance_seconds = 3600",
+            "expected_seconds = 1, tolerance_seconds = 1");
+    let (mut rig, input, before) = setup_cer(vec![csv(None, None, false)], true);
+    let old = decision_input(input.clone(), &normal);
+    let new = decision_input(input, &revised);
+    let mut successor = Fixture::from_text(revised, source_common::ROBOTS);
+    successor.spec.epoch = rig.fixture.spec.epoch + 1;
+    rig.time(1600);
+    let principal = id("reader");
+    let context = rig.fixture.context();
+    rig.node.with_governed_capture(principal, config(), at(0), |store| {
+        store.record_policy_fence(&successor.catalog, &successor.policy(), &context, evidence(1600))
+    }).unwrap();
+    let anchor = call(&mut rig, "anchor.show", Args::new(), None);
+    ok(&anchor);
+    let after = anchor.envelope.anchor().unwrap();
+    assert_ne!(after, before);
+    assert!(matches!(rig.compute(&old, &before).unwrap(), Projected::Visible(_)));
+    assert_eq!(rig.compute(&new, &before).unwrap_err().refusal_code(), Some(247));
+    assert_eq!(rig.compute(&old, after).unwrap_err().refusal_code(), Some(247));
+    assert_eq!(rig.compute(&new, after).unwrap_err().refusal_code(), Some(241));
+}
+
+
+#[test]
+fn unrelated_private_capture_and_corrupt_event_cas_do_not_change_the_decision_evidence() {
+    let (mut rig, input, _) = setup_cer(vec![csv(None, None, false)], true);
+    let input = decision_input(input, &cer_catalog());
+    let private = b"Synthetic unrelated restricted response";
+    let private_digest = hash(private);
+    for grant in &mut rig.fixture.current_rights { grant.byte_objects.insert(private_digest); }
+    for permission in &mut rig.fixture.spec.permissions { permission.rights.byte_objects.insert(private_digest); }
+    rig.fixture.spec.epoch += 1;
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    let hidden = rig.capture(private, 1600);
+    for grant in &mut rig.fixture.current_rights { grant.byte_objects.remove(&private_digest); }
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    rig.time(1610);
+
+    // Demonstrate actual denial of this exact body under the reader's current rights.
+    let fixture = &rig.fixture;
+    let mut usage = fixture.usage.clone(); usage.form = DisclosureForm::Artifact;
+    let context = ViewContext { viewer: &fixture.viewer, policy: &fixture.disclosure, usage: &usage };
+    let denied = rig.node.with_governed_capture(id("reader"), config(), at(0), |store| {
+        store.read_raw(hidden.raw.as_ref().unwrap(), &fixture.request().replay_open().unwrap(),
+            &fixture.catalog, &fixture.policy(), &context)
+    });
+    assert!(matches!(denied,
+        Err(fpline_service::harvest_store::CaptureError::Claim(ClaimError::Refused(ref refusal)))
+            if refusal.code == RefusalCode::GrantConditionsExceeded));
+    let head = call(&mut rig, "anchor.show", Args::new(), None);
+    ok(&head);
+    let anchor = head.envelope.anchor().unwrap().to_owned();
+    let carrier = rig.node.ledger().batches_for(ContextId::CellSrc).iter()
+        .find(|batch| batch.seq == hidden.committed.seq).unwrap();
+    let private_event = carrier.deltas.iter().find(|delta| delta.kind == "harvest.store.event")
+        .unwrap().cas_root.unwrap();
+    let mut rig = deploy(rig, &input);
+    let before = call(&mut rig, "ratebase.screen", args(&anchor), None);
+    ok(&before);
+    let refs = array(&before.envelope.data()["evidence_refs"]);
+    assert!(refs.iter().all(|row| row.get("digest") != Some(&JsonValue::string(hidden.committed.digest.to_hex()))));
+    let roots = [private_event, hidden.raw.as_ref().unwrap().cas_root];
+    for root in roots {
+        std::fs::write(rig.node.cas().root_path(root), b"damaged unrelated private object").unwrap();
+        assert!(rig.node.cas().get_verified(root).is_err());
+    }
+    let after = call(&mut rig, "ratebase.screen", args(&anchor), None);
+    ok(&after);
+    assert_eq!(after.envelope.data(), before.envelope.data());
 }
