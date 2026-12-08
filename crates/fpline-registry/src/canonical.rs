@@ -180,7 +180,7 @@ impl CanonicalVerbs {
                 return Err(cerr("verbs", &canonical, "modes", ErrorKind::InvalidValue, format!("modes `{modes}` must name standalone mode token G, S, L, GS, GL, SL, or GSL")));
             }
             let owner = req_str("verbs", &canonical, t, "owner")?;
-            let mut ow = owner.split(|c: char| c.is_whitespace() || matches!(c, ',' | '/' | ';' | '|' | '-' | '\u{2010}'..='\u{2015}' | '\u{2212}')).map(|w| w.trim_matches(|c: char| matches!(c, '.' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | '`'))).filter(|p| !p.is_empty());
+            let mut ow = owner.split(|c: char| c.is_whitespace() || matches!(c, ',' | '/' | ';' | '|' | '-' | '\u{2010}'..='\u{2015}' | '\u{2212}')).map(|w| w.trim_matches(|c: char| matches!(c, '.' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | '`' | '\u{2018}' | '\u{2019}' | '\u{201c}' | '\u{201d}'))).filter(|p| !p.is_empty());
             if ow.next().is_some_and(|w| matches!(w, "G" | "S" | "L" | "GS" | "GL" | "SL" | "GSL")) && ow.all(|w| matches!(w, "G" | "S" | "L" | "GS" | "GL" | "SL" | "GSL")) {
                 return Err(cerr("verbs", &canonical, "owner", ErrorKind::InvalidValue, "owner contains mode token (possible column shift)"));
             }
