@@ -570,41 +570,24 @@ impl ProjectionStore {
         batches: &[ProjectionBatch],
         target_cut: ProjectionCut,
     ) -> Result<WarmStartReceipt, ProjectionError> {
-        let reject_reason = match std::fs::symlink_metadata(checkpoint_path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SnapshotRejectReason::Missing,
+        let reject_reason = match fpline_runtime::storage::OsDurableFs::new().read_bytes_opt(checkpoint_path) {
+            Ok(None) => SnapshotRejectReason::Missing,
             Err(e) => SnapshotRejectReason::IoError(e.to_string()),
-            Ok(sm) if !sm.file_type().is_file() => SnapshotRejectReason::IoError(format!(
-                "refusing symlink or non-regular snapshot `{}`",
-                checkpoint_path.display()
-            )),
-            Ok(_) => match <fpline_runtime::storage::OsDurableFs as fpline_runtime::storage::DurableFs>::read_bytes(
-                &fpline_runtime::storage::OsDurableFs::new(),
-                checkpoint_path,
-            ) {
-                Ok(bytes) => match self.try_load_verified_snapshot_detailed(
-                    &bytes,
-                    expected_hwms,
-                    Some(&target_cut),
-                )? {
-                    Ok(digest) => {
-                        return Ok(WarmStartReceipt {
-                            disposition: WarmStartDisposition::WarmSnapshot,
-                            backend: self.backend_kind,
-                            batches_replayed: 0,
-                            anchor: target_cut,
-                            projection_digest: digest,
-                        });
-                    }
-                    Err(reason) => reason,
-                },
-                Err(e) if {
-                    let msg = e.to_string();
-                    (msg.contains("failed stating file") || msg.contains("failed opening regular file"))
-                        && matches!(std::fs::symlink_metadata(checkpoint_path), Err(ref se) if se.kind() == std::io::ErrorKind::NotFound)
-                } => {
-                    SnapshotRejectReason::Missing
+            Ok(Some(bytes)) => match self.try_load_verified_snapshot_detailed(
+                &bytes,
+                expected_hwms,
+                Some(&target_cut),
+            )? {
+                Ok(digest) => {
+                    return Ok(WarmStartReceipt {
+                        disposition: WarmStartDisposition::WarmSnapshot,
+                        backend: self.backend_kind,
+                        batches_replayed: 0,
+                        anchor: target_cut,
+                        projection_digest: digest,
+                    });
                 }
-                Err(e) => SnapshotRejectReason::IoError(e.to_string()),
+                Err(reason) => reason,
             },
         };
 
