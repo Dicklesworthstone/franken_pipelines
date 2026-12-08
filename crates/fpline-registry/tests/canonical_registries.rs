@@ -232,14 +232,12 @@ fn canonical_verbs_rejects_hyphenated_underscore_nonascii_modes_and_pair_owners(
             "expected valid modes `{ok_mode}` to succeed"
         );
     }
-    for bad_owner in ["GS", "GL", "SL", "G", "S", "L", "GSL", "G.", "G, S.", "G..", "G .", "(GSL)", "GSL:", "[GSL]", "\"GSL\"", "'GSL'", "{GSL}", "G\u{2013}S", "G\u{2014}S", "G\u{2212}S", "\u{201c}GSL\u{201d}", "\u{2018}GSL\u{2019}"] {
+    for bad_owner in ["GS", "GL", "SL", "G", "S", "L", "GSL", "G.", "G, S.", "G..", "G .", "(GSL)", "GSL:", "[GSL]", "\\\"GSL\\\"", "'GSL'", "{GSL}", "G\u{2013}S", "G\u{2014}S", "G\u{2212}S", "\u{201c}GSL\u{201d}", "\u{2018}GSL\u{2019}", "\u{00ab}GSL\u{00bb}"] {
         let doc = format!(
             "schema = 1\nregistry = \"verbs\"\nversion = \"0.1.0\"\n[[verb]]\ncanonical = \"fpline test run\"\nclass = \"read\"\nmodes = \"G/S\"\nowner = \"{bad_owner}\"\n"
         );
-        assert!(
-            CanonicalVerbs::load(&doc).is_err(),
-            "expected mode-token owner `{bad_owner}` to fail"
-        );
+        let err = CanonicalVerbs::load(&doc).expect_err(&format!("expected mode-token owner `{bad_owner}` to fail"));
+        assert!(format!("{err:?}").contains("InvalidValue"), "owner `{bad_owner}` must fail with InvalidValue, not parse error: {err:?}");
     }
     for ok_owner in ["/", "."] {
         let doc = format!("schema = 1\nregistry = \"verbs\"\nversion = \"0.1.0\"\n[[verb]]\ncanonical = \"fpline test run\"\nclass = \"read\"\nmodes = \"G/S\"\nowner = \"{ok_owner}\"\n");
