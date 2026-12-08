@@ -486,7 +486,19 @@ quoted_span = "refund"
             panic!("backslash path must fail closed");
         };
         assert!(format!("{e_bs}").contains("non-canonical"), "got {e_bs}");
-        for non_canon in ["escape/./sec.xml", "escape//sec.xml", "escape/sec.xml/", "escape/sec.xml/.", "escape/sec\t.xml"] {
+        for non_canon in [
+            "escape/./sec.xml",
+            "escape//sec.xml",
+            "escape/sec.xml/",
+            "escape/sec.xml/.",
+            "escape/sec\t.xml",
+            "escape/sec.xml:ads",
+            "C:/escape/sec.xml",
+            "escape/sec\u{202e}lmx.xml",
+            "escape/sec\u{200b}.xml",
+            "escape/sec.xml ",
+            "escape/sec.xml.",
+        ] {
             let nc_toml = toml.replace("escape/sec.xml", non_canon);
             std::fs::write(base.join("registries").join("reg_citations.toml"), nc_toml).unwrap();
             let Err(e_nc) = RegCitationCatalog::load_from_repo_root(&base) else {

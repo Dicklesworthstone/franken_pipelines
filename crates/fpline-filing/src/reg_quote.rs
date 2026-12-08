@@ -682,10 +682,22 @@ impl RegCitationCatalog {
             RegQuoteError::IoError(format!("non-UTF-8 {}: {e}", reg_path.display()))
         })?;
         Self::from_toml_str_with_loader(&toml_text, |rel| {
-            if rel.contains('\\')
-                || rel.contains('\0')
-                || rel.chars().any(char::is_control)
-                || rel.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+            let has_bad_char = |c: char| {
+                c.is_control()
+                    || matches!(
+                        c,
+                        '\\' | ':'
+                            | '\u{061c}'
+                            | '\u{200b}'..='\u{200f}'
+                            | '\u{2028}'..='\u{202e}'
+                            | '\u{2060}'..='\u{2069}'
+                            | '\u{feff}'
+                    )
+            };
+            if rel.chars().any(has_bad_char)
+                || rel.split('/').any(|s| {
+                    s.is_empty() || s == "." || s == ".." || s != s.trim() || s.ends_with('.')
+                })
             {
                 return Err(RegQuoteError::IoError(format!(
                     "refusing non-canonical citation path `{rel}`"
