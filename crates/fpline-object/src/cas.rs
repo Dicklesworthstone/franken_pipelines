@@ -409,6 +409,8 @@ pub struct CasStore {
     chunks_dir: PathBuf,
     roots_dir: PathBuf,
     journal_dir: PathBuf,
+    #[cfg(unix)]
+    pinned_dirs: [(u64, u64); 4],
     chunk_size: usize,
     obligations: BTreeMap<String, ObSealRecord>,
     published_roots: BTreeSet<Digest>,
@@ -451,7 +453,7 @@ impl CasStore {
         let chunks_dir = root_dir.join("chunks");
         let roots_dir = root_dir.join("roots");
         let journal_dir = root_dir.join("journal");
-        let verify_real_dir = |dir: &Path| -> Result<(), CasError> {
+        let verify_real_dir = |dir: &Path| -> Result<fs::Metadata, CasError> {
             let m = fs::symlink_metadata(dir).map_err(|e| CasError::Io {
                 detail: format!("failed stating `{}`: {e}", dir.display()),
             })?;
@@ -460,11 +462,13 @@ impl CasStore {
                     detail: format!("refusing symlink or non-directory `{}`", dir.display()),
                 });
             }
-            Ok(())
+            Ok(m)
         };
+        #[cfg(unix)]
+        let mut pinned_dirs = [(0u64, 0u64); 4];
         for (idx, dir) in [&root_dir, &chunks_dir, &roots_dir, &journal_dir].into_iter().enumerate() {
-            match fs::symlink_metadata(dir) {
-                Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
+            let meta = match fs::symlink_metadata(dir) {
+                Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => m,
                 Ok(_) => {
                     return Err(CasError::Io {
                         detail: format!("refusing symlink or non-directory `{}`", dir.display()),
@@ -481,14 +485,21 @@ impl CasStore {
                             });
                         }
                     }
-                    verify_real_dir(dir)?;
+                    verify_real_dir(dir)?
                 }
                 Err(e) => {
                     return Err(CasError::Io {
                         detail: format!("failed stating `{}`: {e}", dir.display()),
                     });
                 }
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                pinned_dirs[idx] = (meta.dev(), meta.ino());
             }
+            #[cfg(not(unix))]
+            let _ = meta;
         }
 
         let mut store = Self {
@@ -496,6 +507,8 @@ impl CasStore {
             chunks_dir,
             roots_dir,
             journal_dir,
+            #[cfg(unix)]
+            pinned_dirs,
             chunk_size,
             obligations: BTreeMap::new(),
             published_roots: BTreeSet::new(),
@@ -506,10 +519,9 @@ impl CasStore {
         Ok(store)
     }
 
-    /// Scan durable chunks, published roots, and OB-SEAL journal records from disk.
-    /// Any incomplete staged temporary files (`.staging.*.tmp`) remain invisible.
-    pub fn reload_from_disk(&mut self) -> Result<(), CasError> {
-        for dir in [&self.root_dir, &self.chunks_dir, &self.roots_dir, &self.journal_dir] {
+    fn verify_pinned_dirs(&self) -> Result<(), CasError> {
+        let dirs = [&self.root_dir, &self.chunks_dir, &self.roots_dir, &self.journal_dir];
+        for (idx, dir) in dirs.into_iter().enumerate() {
             let m = fs::symlink_metadata(dir).map_err(|e| CasError::Io {
                 detail: format!("failed stating `{}`: {e}", dir.display()),
             })?;
@@ -518,7 +530,28 @@ impl CasStore {
                     detail: format!("refusing symlink or non-directory `{}`", dir.display()),
                 });
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if (m.dev(), m.ino()) != self.pinned_dirs[idx] {
+                    return Err(CasError::Io {
+                        detail: format!(
+                            "CAS directory identity changed since open `{}`",
+                            dir.display()
+                        ),
+                    });
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = idx;
         }
+        Ok(())
+    }
+
+    /// Scan durable chunks, published roots, and OB-SEAL journal records from disk.
+    /// Any incomplete staged temporary files (`.staging.*.tmp`) remain invisible.
+    pub fn reload_from_disk(&mut self) -> Result<(), CasError> {
+        self.verify_pinned_dirs()?;
         self.published_chunks.clear();
         self.published_roots.clear();
         self.obligations.clear();
@@ -681,6 +714,7 @@ impl CasStore {
 
     /// Store canonical bytes with root-last publication using the real OS filesystem.
     pub fn put_bytes(&mut self, bytes: &[u8]) -> Result<(CasManifest, String), CasError> {
+        self.verify_pinned_dirs()?;
         let mut fs = OsDurableFs::new();
         self.put_bytes_with_fs(&mut fs, bytes, None)
     }
@@ -691,6 +725,7 @@ impl CasStore {
         bytes: &[u8],
         provenance: RawProvenance,
     ) -> Result<RawObjectReceipt, CasError> {
+        self.verify_pinned_dirs()?;
         let mut fs = OsDurableFs::new();
         let (manifest, obligation_id) =
             self.put_bytes_with_fs(&mut fs, bytes, Some(provenance.clone()))?;
@@ -916,6 +951,7 @@ impl CasStore {
 
     /// Abort a live `OB-SEAL` staged set exactly once so its uncommitted root remains invisible.
     pub fn abort_seal(&mut self, obligation_id: &str) -> Result<(), CasError> {
+        self.verify_pinned_dirs()?;
         let mut fs = OsDurableFs::new();
         self.abort_seal_with_fs(&mut fs, obligation_id)
     }
@@ -948,6 +984,7 @@ impl CasStore {
     /// Read and cryptographically verify a published manifest and all its chunk bytes
     /// (verifying BOTH every chunk BLAKE3, the Merkle root, AND the complete raw SHA-256).
     pub fn get_verified(&self, root: Digest) -> Result<(CasManifest, Vec<u8>), CasError> {
+        self.verify_pinned_dirs()?;
         let fs = OsDurableFs::new();
         self.get_verified_with_fs(&fs, root)
     }
@@ -1032,6 +1069,7 @@ impl CasStore {
         &mut self,
         anchors: &[AnchorRetention],
     ) -> Result<GcReport, CasError> {
+        self.verify_pinned_dirs()?;
         let mut fs = OsDurableFs::new();
         self.gc_by_reachability_with_fs(&mut fs, anchors)
     }

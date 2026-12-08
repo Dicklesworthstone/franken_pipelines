@@ -574,4 +574,20 @@ fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
     std::fs::write(d_ovf.join("journal").join(format!("{ovf_id}.obseal")), ovf_rec.encode_frame().unwrap()).unwrap();
     let e_ovf = CasStore::open_with_chunk_size(&d_ovf, 64).err().expect("u64::MAX+1 obseal suffix must fail closed");
     assert!(format!("{e_ovf:?}").contains("overflow"), "got {e_ovf:?}");
+    let e_empty = CasStore::open_with_chunk_size(std::path::Path::new(""), 64)
+        .err()
+        .expect("empty CAS root must fail closed");
+    assert!(format!("{e_empty:?}").contains("empty"), "got {e_empty:?}");
+    #[cfg(unix)]
+    {
+        let d_swap = temp_cas_dir("w12-cas-swap");
+        let mut cas_swap = CasStore::open_with_chunk_size(&d_swap, 64).expect("open swap");
+        let (m, _) = cas_swap.put_bytes(b"pinned-dir-payload").expect("put before swap");
+        std::fs::rename(d_swap.join("chunks"), d_swap.join("chunks_moved")).unwrap();
+        std::fs::create_dir(d_swap.join("chunks")).unwrap();
+        let e_get = cas_swap.get_verified(m.root).err().expect("swapped chunks dir must fail get_verified");
+        assert!(format!("{e_get:?}").contains("identity changed"), "got {e_get:?}");
+        let e_put = cas_swap.put_bytes(b"after-swap").err().expect("swapped chunks dir must fail put_bytes");
+        assert!(format!("{e_put:?}").contains("identity changed"), "got {e_put:?}");
+    }
 }
