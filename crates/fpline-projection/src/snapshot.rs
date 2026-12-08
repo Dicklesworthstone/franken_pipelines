@@ -177,10 +177,11 @@ pub fn persist_snapshot_bytes_bounded(
     frame: &[u8],
     max_bytes: usize,
 ) -> Result<(), ProjectionError> {
-    if frame.len() > max_bytes {
+    let cap = max_bytes.min(MAX_CHECKPOINT_BYTES);
+    if frame.len() > cap {
         return Err(ProjectionError::Backend {
             detail: format!(
-                "checkpoint frame ({} bytes) exceeds {max_bytes}-byte cap",
+                "checkpoint frame ({} bytes) exceeds {cap}-byte cap",
                 frame.len()
             ),
         });
@@ -210,9 +211,20 @@ pub fn decode_verified_snapshot(
     expected_scale: &RegisteredScale,
     expected_hwms: &BTreeMap<String, (u64, [u8; 32])>,
 ) -> Result<DecodedSnapshot, SnapshotRejectReason> {
-    if bytes.len() > MAX_CHECKPOINT_BYTES {
+    decode_verified_snapshot_bounded(bytes, expected_scale, expected_hwms, MAX_CHECKPOINT_BYTES)
+}
+
+#[doc(hidden)]
+pub fn decode_verified_snapshot_bounded(
+    bytes: &[u8],
+    expected_scale: &RegisteredScale,
+    expected_hwms: &BTreeMap<String, (u64, [u8; 32])>,
+    max_bytes: usize,
+) -> Result<DecodedSnapshot, SnapshotRejectReason> {
+    let cap = max_bytes.min(MAX_CHECKPOINT_BYTES);
+    if bytes.len() > cap {
         return Err(SnapshotRejectReason::CorruptFrame(format!(
-            "frame ({} bytes) exceeds {MAX_CHECKPOINT_BYTES}-byte cap",
+            "frame ({} bytes) exceeds {cap}-byte cap",
             bytes.len()
         )));
     }

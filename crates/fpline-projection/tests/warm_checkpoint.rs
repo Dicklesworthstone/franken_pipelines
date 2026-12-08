@@ -425,7 +425,7 @@ fn wave12_oversized_checkpoint_rebuilds_via_shared_cap() {
         .expect("set_len");
     drop(f);
 
-    let mut consumer = ProjectionStore::open_segments(scale);
+    let mut consumer = ProjectionStore::open_segments(scale.clone());
     let receipt = consumer
         .restore_or_rebuild_from_log(&big_path, &hwms, &batches, cut)
         .expect("fallback rebuild");
@@ -439,7 +439,7 @@ fn wave12_oversized_checkpoint_rebuilds_via_shared_cap() {
         receipt.disposition
     );
     assert_eq!(receipt.projection_digest, expected.projection_digest);
-    // Wave-13 W12-SD-9: save-side cap refuses frames exceeding bound without writing a file.
+    // Wave-13/14 W12-SD-9 + W13-SC-8: save-side & decode-side bounded caps refuse oversized frames.
     let small_path = dir.join("capped_save.fproj");
     let save_err = fpline_projection::snapshot::persist_snapshot_bytes_bounded(
         &dir,
@@ -450,5 +450,16 @@ fn wave12_oversized_checkpoint_rebuilds_via_shared_cap() {
     .expect_err("oversized save frame must fail cap");
     assert!(save_err.to_string().contains("cap"), "got {save_err}");
     assert!(std::fs::symlink_metadata(&small_path).is_err());
+    let dec_err = fpline_projection::snapshot::decode_verified_snapshot_bounded(
+        b"0123456789",
+        &scale,
+        &hwms,
+        8,
+    )
+    .expect_err("oversized decode frame must fail with CorruptFrame");
+    assert!(
+        matches!(dec_err, SnapshotRejectReason::CorruptFrame(ref msg) if msg.contains("cap")),
+        "expected CorruptFrame mentioning cap, got {dec_err:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
