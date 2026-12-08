@@ -272,9 +272,16 @@ pub trait DurableFs {
                             }
                         }
                         clauses.push((&lc[start..], None));
+                        fn is_delim(c: char) -> bool {
+                            c.is_ascii_whitespace()
+                                || matches!(
+                                    c,
+                                    '(' | ')' | '[' | ']' | '{' | '}' | '"' | '<' | '>' | '?'
+                                )
+                        }
                         fn clean_tok(s: &str) -> &str {
                             s.trim_matches('\'')
-                                .trim_end_matches('.')
+                                .trim_end_matches(|c| matches!(c, '.' | '!' | '?'))
                                 .trim_matches('\'')
                         }
                         let is_neg = |w: &str| {
@@ -286,71 +293,80 @@ pub trait DurableFs {
                                     | "doesn't"
                                     | "don't"
                                     | "isn't"
+                                    | "!="
                             )
                         };
                         let is_false_val = |w: &str| matches!(w, "no" | "false" | "0");
                         clauses.iter().enumerate().any(|(ci, &(clause, sep))| {
-                            let raw_toks: Vec<&str> = clause
-                                .split(|c: char| {
-                                    c.is_ascii_whitespace()
-                                        || matches!(
-                                            c,
-                                            '(' | ')' | '[' | ']' | '{' | '}' | '"' | '<' | '>' | '!' | '?'
-                                        )
+                            let toks: Vec<(&str, bool)> = clause
+                                .split(is_delim)
+                                .filter(|w| !w.is_empty())
+                                .filter_map(|t| {
+                                    let trimmed = t.trim_matches('\'');
+                                    let ends_sent = trimmed.ends_with('.');
+                                    let w = clean_tok(t);
+                                    (!w.is_empty()).then_some((w, ends_sent))
                                 })
-                                .filter(|w| !w.is_empty())
-                                .collect();
-                            let words: Vec<&str> = raw_toks
-                                .iter()
-                                .map(|&t| clean_tok(t))
-                                .filter(|w| !w.is_empty())
                                 .collect();
                             let next_colon_false = sep == Some(':')
                                 && clauses.get(ci + 1).is_some_and(|&(nxt, _)| {
                                     let mut it = nxt
-                                        .split_ascii_whitespace()
+                                        .split(is_delim)
                                         .map(clean_tok)
                                         .filter(|w| !w.is_empty());
                                     matches!((it.next(), it.next()), (Some(v), None) if is_false_val(v))
                                 });
-                            let match_range = (0..words.len()).find_map(|i| {
-                                let w = words[i];
-                                if matches!(w, "eexist" | "alreadyexists" | "already_exists")
-                                    || w.split_once('=').is_some_and(|(lhs, rhs)| {
-                                        !lhs.is_empty()
-                                            && matches!(
-                                                clean_tok(rhs),
-                                                "eexist" | "alreadyexists" | "already_exists"
-                                            )
-                                    })
-                                {
-                                    return Some((i, i + 1));
-                                }
-                                if i + 1 < words.len()
+                            (0..toks.len()).any(|i| {
+                                let (w, ends_sent) = toks[i];
+                                let m_end = if matches!(
+                                    w,
+                                    "eexist" | "alreadyexists" | "already_exists"
+                                ) || w.split_once('=').is_some_and(|(lhs_raw, rhs)| {
+                                    let negated = lhs_raw.trim_matches('\'').ends_with('!');
+                                    let lhs = clean_tok(lhs_raw);
+                                    let rhs = rhs.trim_start_matches('=');
+                                    !negated
+                                        && !lhs.is_empty()
+                                        && matches!(
+                                            clean_tok(rhs),
+                                            "eexist" | "alreadyexists" | "already_exists"
+                                        )
+                                }) {
+                                    i + 1
+                                } else if !ends_sent
+                                    && i + 1 < toks.len()
                                     && matches!(
-                                        (words[i], words[i + 1]),
+                                        (w, toks[i + 1].0),
                                         ("file", "exists") | ("already", "exists")
                                     )
                                 {
-                                    return Some((i, i + 2));
+                                    i + 2
+                                } else {
+                                    return false;
+                                };
+                                let mut prev_neg = false;
+                                for k in (i.saturating_sub(3)..i).rev() {
+                                    if toks[k].1 {
+                                        break;
+                                    }
+                                    if is_neg(toks[k].0) {
+                                        prev_neg = true;
+                                        break;
+                                    }
                                 }
-                                None
-                            });
-                            let Some((m_start, m_end)) = match_range else {
-                                return false;
-                            };
-                            let prev_neg = words[m_start.saturating_sub(4)..m_start]
-                                .iter()
-                                .any(|&w| is_neg(w));
-                            let trail_eq_false = words.get(m_end).is_some_and(|&nxt| {
-                                (nxt == "="
-                                    && words.get(m_end + 1).is_some_and(|&v| is_false_val(v)))
-                                    || nxt
-                                        .strip_prefix('=')
-                                        .is_some_and(|v| is_false_val(clean_tok(v)))
-                            });
-                            let trail_colon_false = m_end == words.len() && next_colon_false;
-                            !prev_neg && !trail_eq_false && !trail_colon_false
+                                let trail_eq_false = toks.get(m_end).is_some_and(|&(nxt, _)| {
+                                    (matches!(nxt, "=" | "==")
+                                        && toks
+                                            .get(m_end + 1)
+                                            .is_some_and(|&(v, _)| is_false_val(v)))
+                                        || nxt
+                                            .strip_prefix("==")
+                                            .or_else(|| nxt.strip_prefix('='))
+                                            .is_some_and(|v| is_false_val(clean_tok(v)))
+                                });
+                                let trail_colon_false = m_end == toks.len() && next_colon_false;
+                                !prev_neg && !trail_eq_false && !trail_colon_false
+                            })
                         })
                     }
                 );
@@ -363,6 +379,12 @@ pub trait DurableFs {
                 Err(err)
             }
         }
+    }
+    /// Optional preflight validating `dir` before staging/renaming/unlinking.
+    /// Virtual test `DurableFs` implementations inherit the no-op default; `OsDurableFs`
+    /// rejects empty, parent-traversal (`..`), symlink, and non-directory targets upfront.
+    fn check_dir(&self, _dir: &Path) -> Result<(), PersistFault> {
+        Ok(())
     }
     fn flush_file(&mut self, temp_path: &Path, mode: FlushMode) -> Result<(), PersistFault>;
     fn rename(&mut self, from: &Path, to: &Path) -> Result<(), PersistFault>;
@@ -660,6 +682,29 @@ impl DurableFs for OsDurableFs {
         }
     }
 
+    fn check_dir(&self, dir: &Path) -> Result<(), PersistFault> {
+        if dir.as_os_str().is_empty()
+            || dir
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(PersistFault::InvalidPath {
+                detail: format!("refusing empty or parent-traversal directory `{}`", dir.display()),
+            });
+        }
+        let norm: PathBuf = dir.components().collect();
+        match fs::symlink_metadata(&norm) {
+            Ok(sm) if !sm.file_type().is_symlink() && sm.file_type().is_dir() => Ok(()),
+            Ok(_) => Err(PersistFault::InvalidPath {
+                detail: format!("refusing symlink or non-directory `{}`", norm.display()),
+            }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(PersistFault::InvalidPath {
+                detail: format!("stat directory `{}`: {e}", norm.display()),
+            }),
+        }
+    }
+
     fn flush_dir(&mut self, dir: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
         if dir.as_os_str().is_empty()
             || dir
@@ -772,6 +817,7 @@ pub fn publish_durable_with_fs<F: DurableFs>(
     preserve_existing: bool,
 ) -> Result<DurableName, PersistFault> {
     validate_final_name(final_name)?;
+    fs.check_dir(dir)?;
     let final_path = dir.join(final_name);
     let expected_blake3 = hash::hash(bytes);
     let flush_mode = fs.flush_mode();
@@ -1036,6 +1082,7 @@ pub fn unlink_durable_with_fs<F: DurableFs>(
     file_name: &str,
 ) -> Result<(), PersistFault> {
     validate_final_name(file_name)?;
+    fs.check_dir(dir)?;
     let path = dir.join(file_name);
     let mode = fs.flush_mode();
     fs.remove_file(&path)?;

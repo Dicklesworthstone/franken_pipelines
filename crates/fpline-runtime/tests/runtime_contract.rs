@@ -886,6 +886,16 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
         "file exists: false",
         "eexist=false",
         "file exists = false",
+        "(file exists: false)",
+        "{\"already_exists\": false}",
+        "[eexist: 0]",
+        "file exists: \"no\"",
+        "file exists: false!",
+        "errno != eexist",
+        "errno!=eexist",
+        "!eexist",
+        "file exists == false",
+        "cannot open file. exists in cache",
     ] {
         let mut pfs = PhraseFs { msg: non_exists, removed: false, calls: 0 };
         assert!(
@@ -901,6 +911,10 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
         "/tmp/no/stage.tmp (File exists)",
         "File exists.",
         "file exists (no overwrite)",
+        "file exists: no overwrite",
+        "did not overwrite. file exists.",
+        "no lock file exists (eexist)",
+        "errno==eexist",
     ] {
         let mut efs = PhraseFs { msg: real_exists, removed: false, calls: 0 };
         assert_eq!(
@@ -933,6 +947,20 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
         assert!(os_fs.read_bytes_opt(&live_sym).is_err(), "live symlink must fail closed, not Ok(None)");
         assert!(os_fs.read_bytes_opt(&dang_sym).is_err(), "dangling symlink must fail closed, not Ok(None)");
         assert!(os_fs.flush_dir(&sym_dir, FlushMode::for_current_target()).is_err(), "flush_dir on symlink dir must fail closed");
+        // Wave-13 W12-SD-8: publish_durable / unlink_durable MUST fail before mutating inside a symlinked dir.
+        let sym_pub_err = fpline_runtime::publish_durable(
+            &sym_dir,
+            "should_not_create.bin",
+            b"nope",
+            IntegrityCheck::Blake3(hash::hash(b"nope")),
+            DurabilityClass::Durable,
+            false,
+        );
+        assert!(matches!(sym_pub_err, Err(PersistFault::InvalidPath { .. })), "got {sym_pub_err:?}");
+        assert!(std::fs::symlink_metadata(root.join("should_not_create.bin")).is_err(), "symlink publish mutated target dir");
+        let sym_un_err = fpline_runtime::unlink_durable(&sym_dir, "opt_real.bin");
+        assert!(matches!(sym_un_err, Err(PersistFault::InvalidPath { .. })), "got {sym_un_err:?}");
+        assert!(std::fs::symlink_metadata(&real_f).is_ok(), "symlink unlink deleted target file");
         let dang_slash = std::path::PathBuf::from(format!("{}/", dang_sym.display()));
         let dang_dot = std::path::PathBuf::from(format!("{}/.", dang_sym.display()));
         assert!(os_fs.read_bytes_opt(&dang_slash).is_err(), "dangling symlink/ must fail closed");
