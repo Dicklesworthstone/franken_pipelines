@@ -887,6 +887,11 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
             Some(te),
         )
         .is_err());
+    assert_eq!(
+        del_store.writer_owner(ContextId::CellFil),
+        None,
+        "failed pre-publish append must not leak first-writer ownership (W13-SC-7)"
+    );
     assert!(fs::symlink_metadata(&del_dir).is_err(), "deleted ledger root must NOT be recreated without lock");
     let _ = fs::remove_dir_all(&w12_base);
 }
