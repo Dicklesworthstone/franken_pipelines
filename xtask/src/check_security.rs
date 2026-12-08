@@ -4124,8 +4124,15 @@ mod tests {
 
     #[test]
     fn git_free_tool_state_candidate_cannot_borrow_parent_index() {
+        struct TempCleanup(PathBuf);
+        impl Drop for TempCleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let parent = std::env::temp_dir().join(format!("bd011-parent-index-{}-{stamp}", std::process::id()));
+        let _cleanup = TempCleanup(parent.clone());
         let child = parent.join("candidate");
         fs::create_dir_all(child.join(CARGO_TARGET_TOOL_STATE)).unwrap();
         fs::write(child.join(CARGO_TARGET_TOOL_STATE).join("candidate.txt"), "untracked candidate").unwrap();
