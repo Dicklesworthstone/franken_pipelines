@@ -144,6 +144,10 @@ impl ZoneDatabase {
     pub fn offset_at(&self, zone: &str, instant: Instant) -> Result<i32, TimeError> {
         self.zone(zone)?.offset_at(instant)
     }
+    /// Return whether daylight saving time (`tt_isdst == 1`, or POSIX DST window) is active at `instant`.
+    pub fn is_dst_at(&self, zone: &str, instant: Instant) -> Result<bool, TimeError> {
+        self.zone(zone)?.is_dst_at(instant)
+    }
     pub fn local_at(&self, zone: &str, instant: Instant) -> Result<LocalDateTime, TimeError> {
         instant
             .checked_add_seconds(i64::from(self.offset_at(zone, instant)?))?
@@ -222,7 +226,7 @@ fn validate_zone_name(name: &str) -> Result<(), TimeError> {
 #[derive(Clone, Debug)]
 struct Zone {
     transitions: Vec<(i64, u8)>,
-    types: Vec<i32>,
+    types: Vec<(i32, bool)>,
     future: Option<PosixRule>,
 }
 impl Zone {
@@ -256,7 +260,7 @@ impl Zone {
             let future = PosixRule::parse(text, first.version)?;
             if let Some(&(last, index)) = zone.transitions.last()
                 && future.offset_at(Instant::from_unix_seconds(last))?
-                    != zone.types[usize::from(index)]
+                    != zone.types[usize::from(index)].0
             {
                 return Err(TimeError::Invalid("TZif footer transition continuity"));
             }
@@ -298,11 +302,12 @@ impl Zone {
             if !(-89_999..=93_599).contains(&offset) {
                 return Err(TimeError::Invalid("TZif UTC offset"));
             }
-            if reader.byte()? > 1 {
+            let dst_flag = reader.byte()?;
+            if dst_flag > 1 {
                 return Err(TimeError::Invalid("TZif daylight indicator"));
             }
             abbreviation_indices.push(usize::from(reader.byte()?));
-            types.push(offset);
+            types.push((offset, dst_flag == 1));
         }
         let abbreviations = reader.take(header.char_count)?;
         if abbreviations
@@ -334,11 +339,11 @@ impl Zone {
             future: None,
         })
     }
-    fn offset_at(&self, instant: Instant) -> Result<i32, TimeError> {
+    fn type_at(&self, instant: Instant) -> Result<(i32, bool), TimeError> {
         let seconds = instant.unix_seconds();
         if self.transitions.last().is_none_or(|last| seconds > last.0) {
             if let Some(future) = &self.future {
-                return future.offset_at(instant);
+                return future.type_at(instant);
             }
             if !self.transitions.is_empty() {
                 return Err(TimeError::UnsupportedZone(
@@ -354,8 +359,14 @@ impl Zone {
         };
         Ok(self.types[index])
     }
+    fn offset_at(&self, instant: Instant) -> Result<i32, TimeError> {
+        Ok(self.type_at(instant)?.0)
+    }
+    fn is_dst_at(&self, instant: Instant) -> Result<bool, TimeError> {
+        Ok(self.type_at(instant)?.1)
+    }
     fn offsets(&self) -> BTreeSet<i32> {
-        let mut offsets: BTreeSet<_> = self.types.iter().copied().collect();
+        let mut offsets: BTreeSet<_> = self.types.iter().map(|&(off, _)| off).collect();
         if let Some(future) = &self.future {
             offsets.insert(future.standard);
             if let Some(daylight) = &future.daylight {
@@ -517,28 +528,31 @@ impl PosixRule {
             daylight: Some(Daylight { offset, start, end }),
         })
     }
-    fn offset_at(&self, instant: Instant) -> Result<i32, TimeError> {
+    fn type_at(&self, instant: Instant) -> Result<(i32, bool), TimeError> {
         let Some(daylight) = &self.daylight else {
-            return Ok(self.standard);
+            return Ok((self.standard, false));
         };
         let year = instant.to_utc()?.date().year();
         // Adjacent years handle southern hemispheres, signed transition hours
         // and events whose UTC day lies across the civil-year boundary.
-        let mut latest: Option<(i64, i32)> = None;
+        let mut latest: Option<(i64, i32, bool)> = None;
         for candidate_year in year - 1..=year + 1 {
-            for (rule, before, after) in [
-                (daylight.start, self.standard, daylight.offset),
-                (daylight.end, daylight.offset, self.standard),
+            for (rule, before, after, is_dst) in [
+                (daylight.start, self.standard, daylight.offset, true),
+                (daylight.end, daylight.offset, self.standard, false),
             ] {
                 let event = rule.utc_seconds(candidate_year, before)?;
                 if event <= instant.unix_seconds() && latest.is_none_or(|prior| event > prior.0) {
-                    latest = Some((event, after));
+                    latest = Some((event, after, is_dst));
                 }
             }
         }
         latest
-            .map(|(_, offset)| offset)
+            .map(|(_, offset, is_dst)| (offset, is_dst))
             .ok_or(TimeError::Invalid("POSIX event range"))
+    }
+    fn offset_at(&self, instant: Instant) -> Result<i32, TimeError> {
+        Ok(self.type_at(instant)?.0)
     }
 }
 impl MonthRule {
