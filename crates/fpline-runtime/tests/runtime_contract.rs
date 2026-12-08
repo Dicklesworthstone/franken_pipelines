@@ -815,4 +815,36 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
         mismatch,
         PersistFault::VerificationFailed { ref detail } if detail.starts_with(fpline_runtime::storage::EXISTING_DURABLE_FILE_PREFIX)
     ));
+
+    // Wave-9 SD-LOW #13: default DurableFs::write_temp_exclusive must NOT treat negated "no such file exists"
+    // as AlreadyExists (must return WriteError on the first attempt, not collide 64 times).
+    struct NegatedErrFs { calls: usize }
+    impl DurableFs for NegatedErrFs {
+        fn flush_mode(&self) -> FlushMode { FlushMode::for_current_target() }
+        fn exists(&self, _: &std::path::Path) -> bool { false }
+        fn read_bytes(&self, _: &std::path::Path) -> Result<Vec<u8>, PersistFault> {
+            Err(PersistFault::VerificationFailed { detail: "missing".into() })
+        }
+        fn write_temp(&mut self, _: &std::path::Path, _: &[u8]) -> Result<usize, PersistFault> {
+            self.calls += 1;
+            Err(PersistFault::WriteError { detail: "no such file exists".into() })
+        }
+        fn flush_file(&mut self, _: &std::path::Path, _: FlushMode) -> Result<(), PersistFault> { Ok(()) }
+        fn rename(&mut self, _: &std::path::Path, _: &std::path::Path) -> Result<(), PersistFault> { Ok(()) }
+        fn flush_dir(&mut self, _: &std::path::Path, _: FlushMode) -> Result<(), PersistFault> { Ok(()) }
+        fn remove_file(&mut self, _: &std::path::Path) -> Result<(), PersistFault> { Ok(()) }
+    }
+    let mut nfs = NegatedErrFs { calls: 0 };
+    let nerr = publish_durable_with_fs(
+        &mut nfs,
+        &root,
+        "neg.bin",
+        b"1",
+        IntegrityCheck::Blake3(fpline_core::hash::hash(b"1")),
+        DurabilityClass::Durable,
+        false,
+    )
+    .expect_err("must surface WriteError immediately");
+    assert!(matches!(nerr, PersistFault::WriteError { .. }), "got {nerr:?}");
+    assert_eq!(nfs.calls, 1, "must not retry 64 nonces on negated phrase");
 }

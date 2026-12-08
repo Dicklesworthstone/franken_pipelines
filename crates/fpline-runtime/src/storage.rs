@@ -263,10 +263,15 @@ pub trait DurableFs {
                     &err,
                     PersistFault::WriteError { detail } if {
                         let lc = detail.to_ascii_lowercase();
-                        lc.contains("already exists")
-                            || lc.contains("file exists")
-                            || lc.contains("alreadyexists")
-                            || lc.contains("eexist")
+                        let negated = lc.contains("no such ")
+                            || lc.contains("no file exists")
+                            || lc.contains("not exist")
+                            || lc.contains("does not");
+                        !negated
+                            && (lc.contains("already exists")
+                                || lc.contains("file exists")
+                                || lc.contains("alreadyexists")
+                                || lc.contains("eexist"))
                     }
                 );
                 if already_exists {
