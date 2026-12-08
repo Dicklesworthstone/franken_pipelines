@@ -463,6 +463,18 @@ quoted_span = "refund"
             panic!("intermediate symlink dir must fail closed");
         };
         assert!(format!("{e2}").contains("symlink"), "intermediate symlink dir must fail closed: {e2}");
+        // Wave-10 SD-MED #6 & SD-LOW #16: symlinked repo_root itself and backslash in source_fixture refused!
+        let sym_root = std::env::temp_dir().join(format!("fpline_regq_sroot_{}", std::process::id()));
+        let _ = std::fs::remove_file(&sym_root);
+        std::os::unix::fs::symlink(&base, &sym_root).unwrap();
+        let Err(e3) = RegCitationCatalog::load_from_repo_root(&sym_root) else {
+            panic!("symlinked repo_root must fail closed");
+        };
+        assert!(format!("{e3}").contains("symlink"), "got {e3}");
+        let bs_toml = toml.replace("escape/sec.xml", "escape\\\\sec.xml");
+        std::fs::write(base.join("registries").join("reg_citations.toml"), bs_toml).unwrap();
+        assert!(RegCitationCatalog::load_from_repo_root(&base).is_err(), "backslash path must fail closed");
+        let _ = std::fs::remove_file(&sym_root);
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&ext);
     }

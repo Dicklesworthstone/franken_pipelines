@@ -663,13 +663,20 @@ impl RegCitationCatalog {
             }
             Ok(buf)
         };
-        check_real_dir(&repo_root.join("registries"))?;
-        let reg_path = repo_root.join("registries").join("reg_citations.toml");
+        let norm_root: std::path::PathBuf = repo_root.components().collect();
+        check_real_dir(&norm_root)?;
+        check_real_dir(&norm_root.join("registries"))?;
+        let reg_path = norm_root.join("registries").join("reg_citations.toml");
         let toml_bytes = read_regular_bounded(&reg_path, MAX_REG_TOML_BYTES)?;
         let toml_text = String::from_utf8(toml_bytes).map_err(|e| {
             RegQuoteError::IoError(format!("non-UTF-8 {}: {e}", reg_path.display()))
         })?;
         Self::from_toml_str_with_loader(&toml_text, |rel| {
+            if rel.contains('\\') || rel.contains('\0') {
+                return Err(RegQuoteError::IoError(format!(
+                    "refusing non-canonical citation path `{rel}`"
+                )));
+            }
             let rel_path = Path::new(rel);
             let mut normals = Vec::new();
             for comp in rel_path.components() {
@@ -687,7 +694,7 @@ impl RegCitationCatalog {
                     "refusing empty citation path `{rel}`"
                 )));
             }
-            let mut cur = repo_root.to_path_buf();
+            let mut cur = norm_root.clone();
             for dir_seg in &normals[..normals.len() - 1] {
                 cur.push(dir_seg);
                 check_real_dir(&cur)?;

@@ -315,12 +315,10 @@ impl OracleStore {
         let lock_file = lock_opts
             .open(&lock_path)
             .map_err(|e| OracleError::Cas(format!("open oracle lock: {e}")))?;
-        if !lock_file
+        let fm = lock_file
             .metadata()
-            .map_err(|e| OracleError::Cas(format!("fstat oracle lock: {e}")))?
-            .file_type()
-            .is_file()
-        {
+            .map_err(|e| OracleError::Cas(format!("fstat oracle lock: {e}")))?;
+        if !fm.file_type().is_file() {
             return Err(OracleError::Cas(format!(
                 "refusing non-regular oracle lock `{}`",
                 lock_path.display()
@@ -329,8 +327,23 @@ impl OracleStore {
         lock_file.try_lock().map_err(|_| OracleError::StoreLocked {
             path: cas_root.display().to_string(),
         })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let sm = fs::symlink_metadata(&lock_path)
+                .map_err(|e| OracleError::Cas(format!("post-lock stat oracle lock: {e}")))?;
+            if sm.file_type().is_symlink()
+                || !sm.file_type().is_file()
+                || (sm.dev(), sm.ino()) != (fm.dev(), fm.ino())
+            {
+                return Err(OracleError::Cas(format!(
+                    "oracle lock replaced during open `{}`",
+                    lock_path.display()
+                )));
+            }
+        }
         let mut store = Self {
-            root_dir: cas_root.to_path_buf(),
+            root_dir: cas_root.components().collect(),
             _store_lock: lock_file,
             cas,
             records: BTreeMap::new(),
@@ -389,6 +402,14 @@ impl OracleStore {
             MAX_ORACLE_INDEX_BYTES,
         )
         .map_err(|e| OracleError::Cas(format!("encode oracle index: {e}")))?;
+        let root_sm = fs::symlink_metadata(&self.root_dir)
+            .map_err(|e| OracleError::Cas(format!("stat oracle dir: {e}")))?;
+        if root_sm.file_type().is_symlink() || !root_sm.file_type().is_dir() {
+            return Err(OracleError::Cas(format!(
+                "refusing symlink or non-directory oracle root `{}`",
+                self.root_dir.display()
+            )));
+        }
         let mut staged = None;
         for _ in 0..64 {
             let nonce = ORACLE_STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
@@ -426,8 +447,27 @@ impl OracleStore {
             let _ = fs::remove_file(&tmp);
             return Err(OracleError::Cas(format!("rename oracle index: {e}")));
         }
-        let dir = File::open(&self.root_dir)
+        let mut dir_opts = OpenOptions::new();
+        dir_opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            dir_opts.custom_flags(unix_nofollow_nonblock_flags());
+        }
+        let dir = dir_opts
+            .open(&self.root_dir)
             .map_err(|e| OracleError::Cas(format!("open oracle dir for sync: {e}")))?;
+        if !dir
+            .metadata()
+            .map_err(|e| OracleError::Cas(format!("fstat oracle dir: {e}")))?
+            .file_type()
+            .is_dir()
+        {
+            return Err(OracleError::Cas(format!(
+                "refusing non-directory oracle root `{}`",
+                self.root_dir.display()
+            )));
+        }
         dir.sync_all()
             .map_err(|e| OracleError::Cas(format!("sync oracle dir: {e}")))?;
         Ok(())
