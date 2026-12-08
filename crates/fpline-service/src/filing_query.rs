@@ -3,7 +3,7 @@
 //! The scalar projection remains a separate wire mode. This path requires the
 //! complete retained extraction scope's current source authorization before it
 //! filters, selects or paginates. Hiding one vintage must never revive another.
-use std::collections::BTreeMap;
+use std::{collections::{BTreeMap, BTreeSet}, io::Read};
 
 use fpline_claim::{
     ClaimError, DisclosureVenue, FilingExtraction, FilingFactView, FilingForm,
@@ -12,7 +12,9 @@ use fpline_claim::{
 };
 use fpline_core::{Digest, hash::Hasher};
 use fpline_envelope::{ExitCode, JsonValue, PageScope, PageTokenCodec, json};
-use fpline_filing::admission::{ExtractionProvenance, PeriodConvention};
+use fpline_filing::admission::{ExtractionCoordinate, ExtractionProvenance, PeriodConvention, dbf_reporting_year, xbrl_reporting_year};
+use fpline_object::CasStore;
+use fpline_xbrl::xbrl::RetainedPeriods;
 use fpline_projection::ProjectionCut;
 use fpline_time::Instant;
 use fpline_units::Registry;
@@ -78,48 +80,91 @@ impl Filters {
         Ok(Self { company: text(args, "company_id")?, form: text(args, "form_kind")?,
             schedule: text(args, "schedule")?, concept, year_min, year_max })
     }
-    fn matches(&self, fact: &FilingFactView, provenance: &ExtractionProvenance) -> Result<bool, &'static str> {
+    fn matches(&self, fact: &FilingFactView, provenance: &ExtractionProvenance) -> bool {
         let cell = &fact.key().cell;
         if self.company.as_ref().is_some_and(|expected| match &cell.respondent {
             FilingRespondent::Cid(id) => id.as_str() != expected,
             FilingRespondent::Opid(id) => id.to_string() != *expected,
         }) || self.form.as_ref().is_some_and(|expected| form(&cell.form) != expected)
             || self.schedule.as_ref().is_some_and(|expected| &provenance.address.page != expected) {
-            return Ok(false);
+            return false;
         }
         if let Some((namespace, local)) = &self.concept {
             match &cell.locator {
                 FilingLocator::Xbrl { element, .. } | FilingLocator::XbrlText { element, .. }
                     if &element.namespace == namespace && &element.local_name == local => {},
-                _ => return Ok(false),
+                _ => return false,
             }
         }
-        if self.year_min.is_none() && self.year_max.is_none() { return Ok(true); }
-        let year = reporting_year(cell.period, provenance.period_convention)?;
-        Ok(self.year_min.is_none_or(|min| year >= min) && self.year_max.is_none_or(|max| year <= max))
+        true
+    }
+
+    /// Resolve original periods after authorization and issuer selection. Each
+    /// distinct source is opened once, even when many selected cells use it.
+    fn by_reporting_year(&self, cas: &CasStore, facts: Vec<StoredFilingView>)
+        -> Result<Vec<StoredFilingView>, FilingStoreError>
+    {
+        if self.year_min.is_none() && self.year_max.is_none() { return Ok(facts); }
+        let includes = |year| self.year_min.is_none_or(|min| year >= min)
+            && self.year_max.is_none_or(|max| year <= max);
+        let mut by_source = BTreeMap::<Digest, Vec<usize>>::new();
+        let mut keep = BTreeSet::new();
+        for (index, view) in facts.iter().enumerate() {
+            match (&view.provenance.coordinate, &view.fact.key().cell.locator) {
+                (ExtractionCoordinate::Dbf { .. }, FilingLocator::PageLine { .. }) => {
+                    let year = reporting_year(view.fact.key().cell.period, view.provenance.period_convention)
+                        .map_err(FilingStoreError::Invalid)?;
+                    if includes(year) { keep.insert(index); }
+                }
+                (ExtractionCoordinate::Xbrl { .. }, FilingLocator::Xbrl { .. } | FilingLocator::XbrlText { .. }) => {
+                    by_source.entry(view.raw_cas_root).or_default().push(index);
+                }
+                _ => return Err(FilingStoreError::Integrity("retained filing source coordinate differs from its cell")),
+            }
+        }
+        for (root, indices) in by_source {
+            let expected = *facts[indices[0]].fact.source_sha256().as_bytes();
+            let mut reader = cas.open_verified(root)?;
+            let limit = fpline_xbrl::xbrl::XbrlLimits::default().xml.max_input_bytes;
+            let size = usize::try_from(reader.manifest().total_bytes)
+                .ok().filter(|size| *size <= limit)
+                .ok_or(FilingStoreError::Integrity("retained XBRL source exceeds the supported period-reader bound"))?;
+            if reader.manifest().raw_sha256 != expected {
+                return Err(FilingStoreError::Integrity("XBRL CAS manifest differs from its admitted source"));
+            }
+            let mut bytes = Vec::with_capacity(size);
+            reader.read_to_end(&mut bytes).map_err(|_| FilingStoreError::Integrity("cannot read the retained XBRL source"))?;
+            let periods = RetainedPeriods::read(&bytes, expected)
+                .map_err(|_| FilingStoreError::Integrity("cannot recover contexts from the retained XBRL instance"))?;
+            for index in indices {
+                let view = &facts[index];
+                let cell = &view.fact.key().cell;
+                let ExtractionCoordinate::Xbrl { locator, context, .. } = &view.provenance.coordinate
+                    else { return Err(FilingStoreError::Integrity("missing XBRL source locator")); };
+                let (FilingLocator::Xbrl { element, context: issued_context, .. }
+                    | FilingLocator::XbrlText { element, context: issued_context, .. }) = &cell.locator
+                    else { return Err(FilingStoreError::Integrity("missing XBRL cell locator")); };
+                if view.fact.source_sha256().as_bytes() != &expected || context != issued_context {
+                    return Err(FilingStoreError::Integrity("source or context differs from the selected filing"));
+                }
+                let source = periods.for_fact(locator, context, &element.namespace, &element.local_name)
+                    .ok_or(FilingStoreError::Integrity("XBRL source fact cannot resolve its retained context"))?;
+                let year = xbrl_reporting_year(source, cell.period, view.provenance.period_convention)
+                    .map_err(|error| match error {
+                        fpline_filing::admission::AdmissionError::UnsupportedPeriod =>
+                            FilingStoreError::Invalid("Reporting-year filtering requires an instant, calendar quarter, year-to-date or annual duration. Remove year bounds to inspect other periods."),
+                        _ => FilingStoreError::Integrity("XBRL source period differs from its issued filing period"),
+                    })?;
+                if includes(year) { keep.insert(index); }
+            }
+        }
+        Ok(facts.into_iter().enumerate().filter_map(|(index, fact)| keep.contains(&index).then_some(fact)).collect())
     }
 }
 
 fn reporting_year(period: FilingPeriod, convention: PeriodConvention) -> Result<i32, &'static str> {
     const UNSUPPORTED: &str = "Exact reporting-year filtering requires calendar annual, quarter or year-to-date duration support and a retained fixed-offset reporting convention. Remove year filters to inspect this fact's exact period.";
-    let FilingPeriod::Duration(period) = period else { return Err(UNSUPPORTED); };
-    let PeriodConvention::FixedOffset { minutes_east_of_utc, .. } = convention else { return Err(UNSUPPORTED); };
-    let offset = i64::from(minutes_east_of_utc) * 60;
-    let start = period.start().checked_add_seconds(offset).map_err(|_| UNSUPPORTED)?;
-    let end = period.end().checked_add_seconds(offset).map_err(|_| UNSUPPORTED)?;
-    if start.unix_seconds().rem_euclid(86_400) != 0 || end.unix_seconds().rem_euclid(86_400) != 0 {
-        return Err(UNSUPPORTED);
-    }
-    let start_date = start.to_utc().map_err(|_| UNSUPPORTED)?.date();
-    let end_date = end.to_utc().map_err(|_| UNSUPPORTED)?.date();
-    let months = (i64::from(end_date.year()) - i64::from(start_date.year())) * 12
-        + i64::from(end_date.month()) - i64::from(start_date.month());
-    if start_date.day() != 1 || end_date.day() != 1
-        || !matches!(start_date.month(), 1 | 4 | 7 | 10) || !matches!(end_date.month(), 1 | 4 | 7 | 10)
-        || !(months == 3 || (start_date.month() == 1 && matches!(months, 6 | 9 | 12))) {
-        return Err(UNSUPPORTED);
-    }
-    end.checked_add_seconds(-1).and_then(Instant::to_utc).map(|date| date.date().year()).map_err(|_| UNSUPPORTED)
+    dbf_reporting_year(period, convention).map_err(|_| UNSUPPORTED)
 }
 
 /// Bind every owner choice that can alter selection, rendering or permission.
@@ -154,6 +199,9 @@ fn fingerprint(args: &Args, session: &VerifiedSession, registry: &Registry,
     ]);
     let mut hash = Hasher::new();
     hash.update(b"fpline.service.filing.query.extracted/1\0");
+    if filters.contains_key("report_year_min") || filters.contains_key("report_year_max") {
+        hash.update(b"source-civil-reporting-year/1\0");
+    }
     for value in [JsonValue::Object(filters), authority] {
         let bytes = json::encode(&value).map_err(|_| "The extracted query exceeds its supported encoding bound.")?;
         hash.update(&(bytes.len() as u64).to_le_bytes()); hash.update(&bytes);
@@ -275,7 +323,10 @@ impl ServiceNode {
             let query = FilingDiscovery { at, parser: FilingExtraction { parser, parser_version }, policy };
             let facts = match query_facts(&self.ledger, &self.cas, &reader.scope, registry, context, anchor,
                 &query, |fact, provenance| filters.matches(fact, provenance)) {
-                Ok(Projected::Visible(facts)) => facts,
+                Ok(Projected::Visible(facts)) => match filters.by_reporting_year(&self.cas, facts) {
+                    Ok(facts) => facts,
+                    Err(error) => return self.filing_reply_at_cut(self.extracted_query_error(session, error), &page.cut),
+                },
                 Ok(_) => return self.filing_reply_at_cut(self.extracted_query_refusal(session, 270, "FilingIncomplete",
                     "The complete retained filing scope is unavailable under current authorization.", ExitCode::DomainLaw), &page.cut),
                 Err(error) => return self.filing_reply_at_cut(self.extracted_query_error(session, error), &page.cut),

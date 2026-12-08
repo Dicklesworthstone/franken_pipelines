@@ -19,7 +19,7 @@ pub(crate) fn query_facts(
     ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
     registry: &Registry, context: &ViewContext<'_>, anchor: &Anchor,
     query: &FilingDiscovery,
-    matches: impl Fn(&FilingFactView, &ExtractionProvenance) -> Result<bool, &'static str>,
+    matches: impl Fn(&FilingFactView, &ExtractionProvenance) -> bool,
 ) -> Result<Projected<Vec<StoredFilingView>>, FilingStoreError> {
     let Projected::Visible(state) = filing_consumer_state(
         ledger, cas, scope, registry, context, anchor, query.at,
@@ -31,10 +31,9 @@ pub(crate) fn query_facts(
     let mut provenance = BTreeMap::new();
     for (id, record) in &state.facts {
         let decoded = read::provenance::decode(&record.provenance)?;
-        // Defer unsupported calendar diagnostics until the actual selected
-        // record is known. An unavailable or superseded payload cannot refuse
-        // an otherwise valid query merely through its former representation.
-        if matches(&record.fact, &decoded) != Ok(false) { cells.insert(record.fact.key().cell.clone()); }
+        // Source periods are resolved only after issuer selection. A former
+        // representation cannot produce year-filter diagnostics.
+        if matches(&record.fact, &decoded) { cells.insert(record.fact.key().cell.clone()); }
         provenance.insert(id.clone(), decoded);
     }
     let mut selected = BTreeMap::new();
@@ -55,7 +54,7 @@ pub(crate) fn query_facts(
             .ok_or(FilingStoreError::Integrity("selected filing has no retained provenance"))?;
         // A mapping/schedule selector never chooses an earlier issuer version
         // merely because the selected newer version does not match the filter.
-        if !matches(selection.fact(), provenance).map_err(FilingStoreError::Invalid)? { continue; }
+        if !matches(selection.fact(), provenance) { continue; }
         let batches = ledger.batches_for(ContextId::CellFil);
         let batch = batches.binary_search_by_key(&record.committed.seq, |batch| batch.seq)
             .ok().map(|index| &batches[index])

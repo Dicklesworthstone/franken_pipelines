@@ -14,6 +14,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
 
+#[path = "retained_periods.rs"]
+mod retained_periods;
+pub use retained_periods::RetainedPeriods;
+
 pub const XBRL_PARSER_ID: &str = "fpline-xbrl.xbrl";
 pub const XBRL_PARSER_VERSION: &str = "2";
 

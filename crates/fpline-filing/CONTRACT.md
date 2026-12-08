@@ -400,3 +400,16 @@ the response. Each carries its decimal token and versioned JSON row
 locator. Coupon binds these rows to the supplied capture and replays RegScreen's notice.
 Annual observations (M13) cannot fill a missing month. An unmarked observation remains
 unmarked. Release time, admission and availability come from the capture owner.
+
+Extracted filing queries with reporting-year bounds use the original finite
+XBRL period. Each selected occurrence must resolve to its retained source
+SHA-256, XML locator, expanded concept and context reference. The source
+period must reproduce the issued FilingFact support under its original
+timezone convention. A date-only instant reports its stated civil year. An
+exact dateTime instant reports the year at that local point. A duration
+qualifies when its source-local boundaries describe a calendar quarter,
+January-to-June or January-to-September year-to-date period, or a January-to-December
+calendar year. A date-only end includes its printed day. An exact dateTime end
+is the exclusive endpoint. Other durations stay available without year bounds. The original CAS instance and existing
+provenance support this lookup for older admissions. A missing or inconsistent
+source binding refuses the query.

@@ -252,3 +252,51 @@ fn discovery_requires_typed_selection_and_preserves_explicit_legacy_query_mode()
     assert!(rows(&legacy).is_empty(), "typed source records are never synthetic scalar rows");
     assert!(legacy.envelope.data().contains_key("projection_digest"));
 }
+
+#[test]
+fn year_filters_read_the_source_instant_when_two_facts_normalize_to_the_same_utc_midnight() {
+    use fpline_filing::admission::PeriodConvention;
+    use fpline_xbrl::xbrl::{PeriodDate, PeriodDateKind, XbrlPeriod};
+    let make = |token, company, published, lexical: &str, kind| filing_rpc_common::filing_with_period(
+        token, FilingVintage::OriginallyFiled, published, "v1", None, Label::public(), company,
+        XbrlPeriod::Instant(PeriodDate { lexical: lexical.into(), kind }), PeriodConvention::RequireTimezone);
+    let day = make("12", "C001060", -20, "2025-12-31Z", PeriodDateKind::Date);
+    let point = make("7", "C000581", -10, "2026-01-01T01:00:00+01:00", PeriodDateKind::DateTime);
+    let mut rig = Rig::new(&[&day, &point]);
+    let (raw, witness) = rig.input(&day, 0);
+    rig.admit(&day, &raw, &witness, "year-printed-date", 100, AvailabilityTime::at(at(20)), None);
+    let (raw, witness) = rig.input(&point, 110);
+    let cut = rig.admit(&point, &raw, &witness, "year-exact-instant", 140, AvailabilityTime::at(at(120)), None);
+    let mut rig = rig.reopen();
+    configure(&mut rig);
+    let base = args(&day, &cut.anchor, 140, "latest-as-known-at");
+    let unfiltered = query(&mut rig, base.clone());
+    let both = rows(&unfiltered);
+    assert_eq!(both.len(), 2);
+    assert_eq!(both[0].get("period"), both[1].get("period"));
+    for (year, expected) in [(2025, day.extracted.fact().id()), (2026, point.extracted.fact().id())] {
+        let mut request = base.clone();
+        request.insert("report_year_min".into(), JsonValue::unsigned(year));
+        request.insert("report_year_max".into(), JsonValue::unsigned(year));
+        assert_eq!(ids(&query(&mut rig, request)), BTreeSet::from([expected.as_str().to_owned()]));
+    }
+}
+
+#[test]
+fn one_day_duration_stays_readable_but_cannot_supply_a_reporting_year() {
+    use fpline_filing::admission::PeriodConvention;
+    use fpline_xbrl::xbrl::{PeriodDate, PeriodDateKind, XbrlPeriod};
+    let date = PeriodDate { lexical: "2025-12-31+14:00".into(), kind: PeriodDateKind::Date };
+    let filing = filing_rpc_common::filing_with_period("19", FilingVintage::OriginallyFiled, -20,
+        "v1", None, Label::public(), "C001060", XbrlPeriod::Duration {
+            start: date.clone(), end: date,
+        }, PeriodConvention::RequireTimezone);
+    let mut rig = Rig::new(&[&filing]);
+    let (raw, witness) = rig.input(&filing, 0);
+    let cut = rig.admit(&filing, &raw, &witness, "one-day", 100, AvailabilityTime::at(at(20)), None);
+    configure(&mut rig);
+    let mut request = args(&filing, &cut.anchor, 100, "latest-as-known-at");
+    assert_eq!(ids(&query(&mut rig, request.clone())), BTreeSet::from([filing.extracted.fact().id().as_str().to_owned()]));
+    request.insert("report_year_min".into(), JsonValue::unsigned(2025));
+    refused(&query(&mut rig, request), 201);
+}

@@ -465,7 +465,67 @@ pub fn filing_period(period: &XbrlPeriod, convention: PeriodConvention) -> Resul
         XbrlPeriod::Forever => Err(AdmissionError::UnsupportedPeriod),
     }
 }
+/// Civil year of an XBRL instant or a supported calendar reporting duration.
+/// Endpoints use their own source timezone before calendar classification.
+pub fn xbrl_reporting_year(
+    source: &XbrlPeriod, issued: FilingPeriod, convention: PeriodConvention,
+) -> Result<i32, AdmissionError> {
+    if filing_period(source, convention)? != issued { return Err(AdmissionError::MappingMismatch); }
+    match source {
+        XbrlPeriod::Instant(value) => {
+            let (_, local) = period_endpoints(value, true, convention)?;
+            // The date-only instant denotes the end of its printed day. A
+            // dateTime denotes the exact local point, including 24:00:00.
+            let at = if value.kind == PeriodDateKind::Date {
+                local.checked_add_seconds(-1).map_err(|_| AdmissionError::UnsupportedPeriod)?
+            } else { local };
+            at.to_utc().map(|date| date.date().year()).map_err(|_| AdmissionError::UnsupportedPeriod)
+        }
+        XbrlPeriod::Duration { start, end } => {
+            let (_, local_start) = period_endpoints(start, false, convention)?;
+            let (_, local_end) = period_endpoints(end, true, convention)?;
+            calendar_duration_year(local_start, local_end)
+        }
+        XbrlPeriod::Forever => Err(AdmissionError::UnsupportedPeriod),
+    }
+}
+
+/// Legacy DBF schedule periods were constructed from the admitted reporting
+/// year under this fixed offset. Apply the same bounded calendar semantics.
+pub fn dbf_reporting_year(period: FilingPeriod, convention: PeriodConvention) -> Result<i32, AdmissionError> {
+    let FilingPeriod::Duration(interval) = period else { return Err(AdmissionError::UnsupportedPeriod); };
+    let PeriodConvention::FixedOffset { minutes_east_of_utc, .. } = convention
+        else { return Err(AdmissionError::MissingTimezone); };
+    validate_offset(minutes_east_of_utc)?;
+    let offset = i64::from(minutes_east_of_utc) * 60;
+    let start = interval.start().checked_add_seconds(offset).map_err(|_| AdmissionError::UnsupportedPeriod)?;
+    let end = interval.end().checked_add_seconds(offset).map_err(|_| AdmissionError::UnsupportedPeriod)?;
+    calendar_duration_year(start, end)
+}
+
+// Inputs encode source-local wall coordinates. Both are half-open boundaries.
+fn calendar_duration_year(start: Instant, end: Instant) -> Result<i32, AdmissionError> {
+    let unsupported = AdmissionError::UnsupportedPeriod;
+    if start.unix_seconds().rem_euclid(86_400) != 0 || end.unix_seconds().rem_euclid(86_400) != 0 {
+        return Err(unsupported);
+    }
+    let first = start.to_utc().map_err(|_| AdmissionError::UnsupportedPeriod)?.date();
+    let after = end.to_utc().map_err(|_| AdmissionError::UnsupportedPeriod)?.date();
+    let months = (i64::from(after.year()) - i64::from(first.year())) * 12
+        + i64::from(after.month()) - i64::from(first.month());
+    if first.day() != 1 || after.day() != 1
+        || !matches!(first.month(), 1 | 4 | 7 | 10) || !matches!(after.month(), 1 | 4 | 7 | 10)
+        || !(months == 3 || (first.month() == 1 && matches!(months, 6 | 9 | 12))) {
+        return Err(unsupported);
+    }
+    Ok(first.year())
+}
+
 fn period_instant(value: &PeriodDate, end: bool, convention: PeriodConvention) -> Result<Instant, AdmissionError> {
+    period_endpoints(value, end, convention).map(|(utc, _)| utc)
+}
+
+fn period_endpoints(value: &PeriodDate, end: bool, convention: PeriodConvention) -> Result<(Instant, Instant), AdmissionError> {
     let raw = value.lexical.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
     if !raw.is_ascii() || raw.len() < 10 || raw.len() > 128 { return Err(AdmissionError::UnsupportedPeriod); }
     let mut date: CivilDate = raw[..10].parse().map_err(|_| AdmissionError::UnsupportedPeriod)?;
@@ -506,8 +566,9 @@ fn period_instant(value: &PeriodDate, end: bool, convention: PeriodConvention) -
         if rest.starts_with('-') { -absolute } else { absolute }
     };
     validate_offset(offset)?;
-    Instant::from_utc(date, hour, minute, second).and_then(|at| at.checked_add_seconds(-i64::from(offset) * 60))
-        .map_err(|_| AdmissionError::UnsupportedPeriod)
+    let local = Instant::from_utc(date, hour, minute, second).map_err(|_| AdmissionError::UnsupportedPeriod)?;
+    let utc = local.checked_add_seconds(-i64::from(offset) * 60).map_err(|_| AdmissionError::UnsupportedPeriod)?;
+    Ok((utc, local))
 }
 fn validate_offset(offset: i16) -> Result<(), AdmissionError> {
     if (-840..=840).contains(&offset) { Ok(()) } else { Err(AdmissionError::InvalidTimezone) }
