@@ -17,7 +17,7 @@ use fpline_units::Registry;
 
 use crate::daemon::{ServiceNode, ServiceReply};
 use crate::cos_compute::{Page700InputSet, Page700MappingSelector};
-use crate::ror_compute::ReturnPopulationInput;
+use crate::ror_compute::{ReturnPopulationInput, ReturnPopulationSelector};
 use crate::filing_store::{FilingStoreError, StoredFilingView, read_fact};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
@@ -40,6 +40,7 @@ pub struct FilingReadConfig {
     page700_inputs: Vec<Page700InputSet>,
     page700_mappings: Vec<Page700MappingSelector>,
     return_populations: Vec<ReturnPopulationInput>,
+    return_mappings: Vec<ReturnPopulationSelector>,
 }
 
 impl FilingReadConfig {
@@ -59,7 +60,8 @@ impl FilingReadConfig {
         }) {
             return Err("filing get requires a frozen CELL-FIL scope and internal typed-value disclosure use");
         }
-        Ok(Self { registry, policy, readers, page700_inputs: Vec::new(), page700_mappings: Vec::new(), return_populations: Vec::new() })
+        Ok(Self { registry, policy, readers, page700_inputs: Vec::new(), page700_mappings: Vec::new(),
+            return_populations: Vec::new(), return_mappings: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -85,11 +87,23 @@ impl FilingReadConfig {
     /// from retained filing authority; this grants no source or archive right.
     pub fn with_return_populations(mut self, populations: Vec<ReturnPopulationInput>) -> Result<Self, &'static str> {
         crate::ror_compute::validate_return_populations(&populations, &self.readers)?;
+        crate::ror_compute::validate_return_mappings(&self.return_mappings, &populations, &self.readers)?;
         self.return_populations = populations;
         Ok(self)
     }
 
     pub(crate) fn return_populations(&self) -> &[ReturnPopulationInput] { &self.return_populations }
+
+    /// Select previously admitted complete annual return populations. Their
+    /// captured declarations and actual source authority are recovered for
+    /// each retained cut, including after reopening the service.
+    pub fn with_return_mappings(mut self, mappings: Vec<ReturnPopulationSelector>) -> Result<Self, &'static str> {
+        crate::ror_compute::validate_return_mappings(&mappings, &self.return_populations, &self.readers)?;
+        self.return_mappings = mappings;
+        Ok(self)
+    }
+
+    pub(crate) fn return_mappings(&self) -> &[ReturnPopulationSelector] { &self.return_mappings }
 }
 
 /// Content-addressed source records have the canonical 256-bit `ff_` identity.

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_claim::{
-    Existence, FilingQuery, FilingQueryError, FilingReadMode, FilingRespondent,
+    Existence, FilingDecisionScope, FilingQuery, FilingQueryError, FilingReadMode, FilingRespondent,
     FilingVintagePolicy, GuardedOutput, Label, Projected, RecordError, Restriction,
     ScopeId, SourceRestrictions, ViewContext, guard, project_filing_calculation,
 };
@@ -23,6 +23,7 @@ use fpline_units::{Rational, Registry};
 use crate::daemon::{ServiceNode, ServiceReply, json_u64};
 use crate::filing_access::FilingReader;
 use crate::filing_store::{FilingConsumerState, filing_consumer_state};
+use crate::ror_store::{ReturnPopulationLoaded, ReturnPopulationRequest};
 use crate::session::VerifiedSession;
 
 const MAX_POPULATIONS: usize = 64;
@@ -38,6 +39,43 @@ const SOURCE_SCHEMA: &str = "fpline.ror-source/1";
 pub struct ReturnPopulationInput {
     pub mapping: ReturnPopulationMapping,
     pub sender_taint: Label,
+}
+
+/// Select one complete, durably admitted annual population. The service checks
+/// the real CELL-FIL admission and its captured source material at each served
+/// cut. A selector supplies neither a cohort subset nor monetary operands.
+#[derive(Clone, Debug)]
+pub struct ReturnPopulationSelector {
+    pub scope: FilingDecisionScope,
+    pub calendar_year: i32,
+    pub mapping: ContextRef,
+    pub sender_taint: Label,
+}
+
+pub(crate) fn validate_return_mappings(
+    mappings: &[ReturnPopulationSelector], inputs: &[ReturnPopulationInput],
+    readers: &BTreeMap<ScopeId, FilingReader>,
+) -> Result<(), &'static str> {
+    if mappings.len() + inputs.len() > MAX_POPULATIONS {
+        return Err("return population configuration exceeds its bound");
+    }
+    for (index, mapping) in mappings.iter().enumerate() {
+        if !(1900..=9998).contains(&mapping.calendar_year)
+            || mapping.mapping.context != ContextId::CellFil || mapping.mapping.seq == 0
+            || mapping.mapping.digest == Digest::from_bytes([0; 32])
+            || !readers.values().any(|reader| reader.scope == mapping.scope)
+        {
+            return Err("return population selector requires a configured scope, annual year and retained CELL-FIL reference");
+        }
+        if mappings[..index].iter().any(|previous| previous.scope == mapping.scope
+            && previous.calendar_year == mapping.calendar_year)
+            || inputs.iter().any(|input| input.mapping.spec().scope == mapping.scope
+                && input.mapping.spec().calendar_year == mapping.calendar_year)
+        {
+            return Err("ambiguous return population for one reader scope and year");
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_return_populations(
@@ -109,7 +147,7 @@ impl ServiceNode {
         };
         let Some(anchor) = self.anchor_at(&cut.anchor_id) else { return self.return_unavailable(session, verb); };
         let result = self.with_filing_read_context(session, verb, |registry, reader, context, _, _| {
-            self.prepare_return(session, verb, cid, year as i32, anchor, registry, reader, context)
+            self.prepare_return(session, verb, cid, year as i32, anchor, registry, reader, context, None)
                 .map(|prepared| self.return_reply(session, verb, prepared.data, rank))
         });
         pin_reply(match result {
@@ -121,9 +159,28 @@ impl ServiceNode {
     fn prepare_return(
         &self, session: &VerifiedSession, verb: &str, cid: &str, year: i32,
         anchor: &Anchor, registry: &Registry, reader: &FilingReader, context: &ViewContext<'_>,
+        retained_mapping: Option<&ReturnPopulationSelector>,
     ) -> Result<PreparedReturn, Box<ServiceReply>> {
         let unavailable = || Box::new(self.return_unavailable(session, verb));
-        let input = self.filing_reads.as_ref().and_then(|config| config.return_populations().iter().find(|input| {
+        let config = self.filing_reads.as_ref().ok_or_else(unavailable)?;
+        let selector = retained_mapping.or_else(|| config.return_mappings().iter().find(|mapping|
+            mapping.scope == reader.scope && mapping.calendar_year == year));
+        let retained = if let Some(selector) = selector {
+            if selector.scope != reader.scope || selector.calendar_year != year { return Err(unavailable()); }
+            if !matches!(project_filing_calculation(&reader.scope.world, &[], &[],
+                &selector.sender_taint, context, || Ok::<(), RecordError>(())), Ok(Projected::Visible(Ok(()))))
+            { return Err(unavailable()); }
+            let request = ReturnPopulationRequest { mapping: selector.mapping,
+                anchor: anchor.anchor_id.clone(), decided_at: anchor.record_time.observed_at() };
+            let mut loaded = match self.load_return_population_for_session(session, &reader.scope,
+                &request, registry, context) {
+                Ok(Projected::Visible(loaded)) => loaded, _ => return Err(unavailable()),
+            };
+            loaded.input.sender_taint = loaded.input.sender_taint.join(&selector.sender_taint)
+                .map_err(|_| unavailable())?;
+            Some(loaded)
+        } else { None };
+        let input = retained.as_ref().map(|loaded| &loaded.input).or_else(|| config.return_populations().iter().find(|input| {
             let spec = input.mapping.spec();
             spec.scope == reader.scope && spec.calendar_year == year
                 && spec.cut.anchor().as_str() == anchor.anchor_id
@@ -135,11 +192,17 @@ impl ServiceNode {
         // independent concept checks, is protected before any CAS or domain
         // diagnostic. A missing member cannot remove its source permissions.
         let mut restrictions = mapping_restrictions(input).ok_or_else(unavailable)?;
+        if let Some(loaded) = &retained {
+            restrictions = join(&restrictions, &loaded.restrictions).ok_or_else(unavailable)?;
+        }
         if !matches!(project_filing_calculation(&spec.scope.world, &[], &[&restrictions],
             &Label::public(), context, || Ok::<(), RecordError>(())), Ok(Projected::Visible(Ok(()))))
         { return Err(unavailable()); }
         let at = anchor.record_time.observed_at();
-        if spec.cut.sequence() != anchor.contexts.get(&ContextId::CellFil).map_or(0, |head| head.seq)
+        if spec.scope != reader.scope || spec.calendar_year != year
+            || !spec.members.iter().any(|member| matches!(&member.respondent,
+                FilingRespondent::Cid(value) if value.as_str() == cid))
+            || spec.cut.sequence() != anchor.contexts.get(&ContextId::CellFil).map_or(0, |head| head.seq)
             || spec.cut.at() != at || spec.vintage_policy != FilingVintagePolicy::LatestAsKnownAt(at)
             || at > context.viewer.at()
         { return Err(unavailable()); }
@@ -180,6 +243,9 @@ impl ServiceNode {
         };
         let mut data = return_data(&view, &inputs, &state, cid, context).ok_or_else(unavailable)?;
         data.insert("input_anchor_digest".into(), JsonValue::string(anchor.digest().to_hex()));
+        if let Some(loaded) = &retained {
+            retain_population_provenance(&mut data, loaded).ok_or_else(unavailable)?;
+        }
         if json::encode_object(&data).map_or(true, |bytes| bytes.len() > MAX_REPLY_BYTES) {
             return Err(Box::new(self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb,
                 201, "ReturnViewTooLarge", "The complete population evidence exceeds the bounded response size.",
@@ -231,9 +297,19 @@ impl ServiceNode {
         let year = i32::try_from(json_u64(data.get("year")?)?).ok()?;
         let anchor = self.anchor_at(data.get("input_anchor")?.as_str()?)?;
         self.with_filing_read_context(session, "ratebase.screen", |registry, reader, context, _, _| {
-            let prepared = self.prepare_return(session, "ratebase.screen", cid, year, anchor, registry, reader, context).ok()?;
+            let retained = archived_population_selector(data, reader)?;
+            let prepared = self.prepare_return(session, "ratebase.screen", cid, year, anchor, registry, reader, context,
+                retained.as_ref()).ok()?;
             if prepared.data.get("calculation_digest") != data.get("calculation_digest")
-                || prepared.data.get("mapping_digest") != data.get("mapping_digest") { return None; }
+                || prepared.data.get("mapping_digest") != data.get("mapping_digest")
+                || prepared.data.get("mapping_admission") != data.get("mapping_admission")
+                || prepared.data.get("population_declaration_digest") != data.get("population_declaration_digest")
+                || prepared.data.get("population_archive_digest") != data.get("population_archive_digest")
+                || prepared.data.get("population_admission_input_digest") != data.get("population_admission_input_digest")
+                || prepared.data.get("population_declaration_cut") != data.get("population_declaration_cut")
+                || prepared.data.get("population_sender_taint") != data.get("population_sender_taint")
+                || prepared.data.get("population_declaration_cards") != data.get("population_declaration_cards")
+            { return None; }
             let digest = hash(archive);
             let mut usage = context.usage.clone();
             usage.form = fpline_claim::DisclosureForm::Artifact;
@@ -248,6 +324,92 @@ impl ServiceNode {
             Some(prepared.data)
         }).ok()?
     }
+}
+
+/// A stored screen selects its original committed population. This parser is
+/// used only on authenticated ledger metadata, never on RPC arguments. The
+/// complete original sender taint is reapplied before opening captured bytes.
+fn archived_population_selector(
+    data: &BTreeMap<String, JsonValue>, reader: &FilingReader,
+) -> Option<Option<ReturnPopulationSelector>> {
+    let Some(value) = data.get("mapping_admission") else {
+        return (!data.keys().any(|key| matches!(key.as_str(), "population_declaration_digest"
+            | "population_archive_digest" | "population_admission_input_digest"
+            | "population_declaration_cut" | "population_sender_taint" | "population_declaration_cards")))
+            .then_some(None);
+    };
+    let JsonValue::Object(fields) = value else { return None; };
+    if fields.len() != 3 { return None; }
+    let mapping = ContextRef {
+        context: ContextId::parse(value.get("context")?.as_str()?)?,
+        seq: json_u64(value.get("seq")?)?,
+        digest: Digest::parse_hex(value.get("digest")?.as_str()?).ok()?,
+    };
+    if mapping.context != ContextId::CellFil || mapping.seq == 0
+        || mapping.digest == Digest::from_bytes([0; 32]) { return None; }
+    let JsonValue::Array(labels) = data.get("population_sender_taint")? else { return None; };
+    if labels.len() > 1024 { return None; }
+    let mut restrictions = BTreeSet::new();
+    for value in labels {
+        let JsonValue::Object(fields) = value else { return None; };
+        if fields.len() != 2 { return None; }
+        let scope = match value.get("scope")? {
+            JsonValue::Null => None, value => Some(ScopeId::parse(value.as_str()?).ok()?),
+        };
+        let restriction = match (value.get("kind")?.as_str()?, scope) {
+            ("internal", None) => Restriction::Internal,
+            ("non_public_tf", None) => Restriction::NonPublicTf,
+            ("ssi", None) => Restriction::Ssi,
+            ("shipper", Some(scope)) => Restriction::ShipperConfidential(scope),
+            ("operator", Some(scope)) => Restriction::OperatorConfidential(scope),
+            ("ceii", Some(scope)) => Restriction::Ceii(scope),
+            ("restricted", Some(scope)) => Restriction::Restricted(scope),
+            _ => return None,
+        };
+        if !restrictions.insert(restriction) { return None; }
+    }
+    Some(Some(ReturnPopulationSelector {
+        scope: reader.scope.clone(), calendar_year: i32::try_from(json_u64(data.get("year")?)?).ok()?,
+        mapping, sender_taint: Label::new(restrictions).ok()?,
+    }))
+}
+
+fn retain_population_provenance(
+    data: &mut BTreeMap<String, JsonValue>, loaded: &ReturnPopulationLoaded,
+) -> Option<()> {
+    let refs: BTreeSet<_> = return_evidence_refs(data)?.into_iter()
+        .chain(loaded.evidence_refs.iter().copied()).chain([loaded.receipt.committed]).collect();
+    if refs.len() > 32_768 { return None; }
+    let JsonValue::Array(digests) = data.get("evidence_digests")? else { return None; };
+    let mut digests = digests.iter().map(|value| Digest::parse_hex(value.as_str()?).ok())
+        .collect::<Option<BTreeSet<_>>>()?;
+    digests.extend([loaded.receipt.input_digest, loaded.receipt.population_digest, loaded.archive_digest]);
+    digests.extend(loaded.declaration_card_digests.values().copied());
+    data.extend([
+        ("mapping_admission".into(), reference(loaded.receipt.committed)),
+        ("population_declaration_digest".into(), JsonValue::string(loaded.receipt.population_digest.to_hex())),
+        ("population_archive_digest".into(), JsonValue::string(loaded.archive_digest.to_hex())),
+        ("population_admission_input_digest".into(), JsonValue::string(loaded.receipt.input_digest.to_hex())),
+        ("population_declaration_cut".into(), object([
+            ("anchor", JsonValue::string(loaded.declaration_cut.anchor().as_str())),
+            ("cell_fil_seq", JsonValue::unsigned(loaded.declaration_cut.sequence())),
+            ("decision_unix_seconds", integer(loaded.declaration_cut.at().unix_seconds())),
+        ])),
+        ("population_declaration_cards".into(), JsonValue::Object(loaded.declaration_card_digests.iter()
+            .map(|(kind, digest)| (construction(*kind).into(), JsonValue::string(digest.to_hex()))).collect())),
+        ("population_sender_taint".into(), JsonValue::Array(loaded.input.sender_taint.restrictions().iter().map(|value| {
+            let (kind, scope) = match value {
+                Restriction::Internal => ("internal", None), Restriction::NonPublicTf => ("non_public_tf", None),
+                Restriction::Ssi => ("ssi", None), Restriction::ShipperConfidential(scope) => ("shipper", Some(scope)),
+                Restriction::OperatorConfidential(scope) => ("operator", Some(scope)), Restriction::Ceii(scope) => ("ceii", Some(scope)),
+                Restriction::Restricted(scope) => ("restricted", Some(scope)),
+            };
+            object([("kind", JsonValue::string(kind)), ("scope", scope.map_or(JsonValue::Null, |scope| JsonValue::string(scope.as_str())))])
+        }).collect())),
+        ("evidence_refs".into(), JsonValue::Array(refs.into_iter().map(reference).collect())),
+        ("evidence_digests".into(), JsonValue::Array(digests.into_iter().map(|digest| JsonValue::string(digest.to_hex())).collect())),
+    ]);
+    Some(())
 }
 
 /// Exact retained causal references carried by the verified population view.

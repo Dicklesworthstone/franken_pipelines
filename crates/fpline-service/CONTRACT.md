@@ -666,9 +666,37 @@ tests use the existing PCT recipe rather than unsupported caller-amount ROR
 fixtures. CLI/MCP discovery exposes the required selectors and no longer
 advertises a caller comparison median.
 
-**Owner integration boundary:** return populations currently use the typed
-owner API. The standalone `fpline.filing-deployment/1` JSON bundle installs Page
-700 selectors but has no return-population codec or durable admission resolver.
-That deployment path remains incomplete; a missing owner population refuses
-270. This implementation does not manufacture official source mappings or claim
-completion of BD-085's independent source, oracle or comparability gates.
+### Durable return population admissions
+
+`ror_store::encode_return_population` serializes the exact owner declaration as
+a bounded canonical archive with its mapping fingerprint and payload checksum.
+Every original scope, cut, card, coefficient, source pin, admission and concept
+receipt survives decoding; typed constructors validate the restored declaration.
+Missing or mismatched concept receipts remain unqualified inputs.
+
+`ServiceNode::admit_return_population` accepts the actual governed capture of
+that archive and captured evidence for every declared filing, card and
+independent-review source. It verifies seed cells against retained filing
+authority, guards the complete source set before opening any protected CAS
+object, and appends one durable CELL-FIL event with its exact causal references.
+The archive capture can follow its original seed filing cut. Duplicate keys
+reconcile the original admission across restart; changed inputs refuse 560.
+
+`FilingReadConfig::with_return_mappings` selects one complete admitted population
+per original-decider scope and year. Each screen recovers that admission at its
+retained cut; all dependencies and the actual admission must be available there.
+The bound mapping uses actual committed admission evidence and conservative
+availability while preserving original declarations as separate provenance.
+Rebinding never changes card formulas, concept receipts or filing-source pins.
+Later amendments outside the admitted pins require another declaration.
+
+Durable results cite `mapping_admission`, the original declaration, archive and
+card digests, original declaration cut, and effective mapping/calculation digests.
+Their source references become dependencies of recorded screens and packets.
+Archive replay resolves the originally committed population and its sender taint
+under current rights even when the owner's current selector has changed.
+
+The standalone `fpline.filing-deployment/1` JSON bundle installs Page 700
+selectors; durable return selectors use the typed owner API. Missing authority
+refuses 270. This implementation does not manufacture official source mappings
+or claim completion of independent source, oracle or comparability gates.

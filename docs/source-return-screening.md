@@ -7,23 +7,53 @@ and population-based rank evidence.
 
 ## Owner integration
 
-An embedding service owner installs a current `FilingReadConfig` with
-`with_return_populations(Vec<ReturnPopulationInput>)`. Each input contains a
-validated `fpline_regscreen::ror_interval::ReturnPopulationMapping` and explicit
-sender taint. The mapping selects a complete original-decider scope, retained
-cut, reporting year, source-bound member cells, construction cards and independent
-concept-review receipts. Monetary values are selected from retained FilingFacts.
+The owner can retain a complete population declaration through
+`fpline_service::ror_store`, then install its actual admission reference with
+`FilingReadConfig::with_return_mappings(Vec<ReturnPopulationSelector>)`. A selector
+contains the reader's original-decider scope, reporting year, exact CELL-FIL
+`ContextRef` and additional sender taint. One complete cohort is selected per
+scope and year; a selector cannot omit members or supply monetary values.
 
-The mapping must have been admitted through the existing typed population
-constructors using actual owner-resolved evidence. This adapter creates no
-official Form 2 line map, source right, concept-check receipt or source admission.
+The admission path uses actual governed captures:
 
-The standalone `--filing-config` file currently supplies current policy, reader
-bindings, physical bases and durable Page 700 selectors. It does **not** contain a
-return-population loader. Until a durable return-population codec and resolver
-are integrated, the ROR handoff is an embedding-owner API and must be reinstalled
-after reopening the node. A stock daemon without that handoff returns
-`FilingIncomplete` (270).
+1. Build the validated `ReturnPopulationInput` from the owner's explicit
+   `ReturnPopulationMapping`, original retained filing cut, source-bound member
+   cells, construction cards and independent concept-review receipts.
+2. Serialize it with `ror_store::encode_return_population` and capture those exact
+   bytes through the governed source path. The canonical, checksummed archive
+   preserves the complete declaration, including its original cut and admissions.
+3. Supply that `CapturedBytes` value as `ReturnPopulationWrite.source`, together
+   with captured evidence for every filing-source pin, construction-card source
+   and independent concept-check source. A digest string alone cannot satisfy
+   this handoff, including for a currently missing filing operand.
+4. Call `ServiceNode::admit_return_population` as the authenticated harvester
+   owner. The write's anchor must include the captured declaration and its
+   dependencies; it may be later than the declaration's original filing cut.
+   The service verifies actual retained seed selections, preserves the archive
+   and appends a durable CELL-FIL admission. Repeating an identical key returns
+   the original receipt; changed admitted inputs conflict.
+5. Copy `ReturnPopulationCommit.receipt.committed` into the owner selector.
+   After reopening, install the current policy and that same selector. The loader
+   reconstructs the population from retained authority and captured bytes.
+
+The served cut must contain the population admission and every causal dependency
+with supported availability. The original filing cut cannot serve a population
+admitted later. Effective mapping and card admissions use the actual durable
+commit; their original declarations remain available as separate provenance.
+Changing the served cut changes neither formulas nor source pins. A later issuer
+revision outside those pins requires a newly admitted declaration; it cannot be
+silently substituted into the old cohort.
+
+`with_return_populations(Vec<ReturnPopulationInput>)` remains available for an
+embedding owner that supplies an explicit, cut-specific handoff. It cannot
+overlap a durable selector for the same scope and year. The standalone
+`fpline.filing-deployment/1` file supplies policy, readers, bases and Page 700
+selectors; durable return selectors currently use the typed owner API. A missing
+owner population returns `FilingIncomplete` (270).
+
+Retention proves which source bytes were used. It does not establish an official
+Form 2 line map, verify a reviewer's independence, or qualify a concept or oracle
+gate. The source owner must supply those interpretations and evidence.
 
 ## Compute a retained population
 
@@ -76,6 +106,14 @@ cell and concept-review bindings, construction-card coefficients and effective
 periods, causal references, and mapping/recipe/calculation digests. It covers the
 whole cohort needed to justify the population statistics.
 
+For durable populations, `mapping_admission` identifies the actual CELL-FIL
+commit. `population_declaration_digest`, `population_declaration_cut` and
+`population_declaration_cards` identify the immutable original interpretation;
+`population_archive_digest` commits to its captured canonical bytes.
+`mapping_digest` identifies the mapping bound to the served cut, while
+`calculation_digest` also binds the actual selected operands and sender taint.
+The source and admission references are included in the screen's causal evidence.
+
 The result remains `screen-only`. The service does not independently qualify a
 concept mapping, source, oracle or staff-comparability gate.
 
@@ -108,5 +146,8 @@ screen's evidence or an old-cut packet assembled after restart.
 Replays preserve the original outcome without another append, but first recheck
 the original source calculation and whole-body archive permissions under current
 policy. Revocation can make a previously recorded screen or packet unavailable.
+An archived screen resolves its original durable population admission even when
+the current configuration selects a newer population. It reapplies the original
+sender taint and current disclosure rights before opening protected source bytes.
 Changed payloads or explicit cuts under a used key retain conflict 560; an
 outdated write witness retains refusal 561 before an artifact is published.

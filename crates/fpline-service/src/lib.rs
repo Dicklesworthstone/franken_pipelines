@@ -23,6 +23,8 @@ pub mod cos_compute;
 #[cfg(feature = "m0")]
 pub mod ror_compute;
 #[cfg(feature = "m0")]
+pub mod ror_store;
+#[cfg(feature = "m0")]
 mod filing_wire;
 #[cfg(feature = "m0")]
 pub mod harvest_store;
@@ -42,7 +44,7 @@ pub use filing_config::{FilingConfigError, FilingDeploymentConfig};
 #[cfg(feature = "m0")]
 pub use cos_compute::{Page700InputSet, Page700MappingSelector};
 #[cfg(feature = "m0")]
-pub use ror_compute::ReturnPopulationInput;
+pub use ror_compute::{ReturnPopulationInput, ReturnPopulationSelector};
 pub use idempotency::{IdempotencyDecision, IdempotencyTable, StoredIdempotencyRecord};
 pub use session::{
     AuthError, CallerSurface, ServiceRoleCap, SessionAuthority, SessionCredential, VerifiedSession,

@@ -1747,7 +1747,16 @@ impl ServiceNode {
                 ]);
                 return self.reply_ok(verb, cut_id.map(str::to_owned), data, format!("packet prepare replay for {}", rec.status_ref));
             }
-            IdempotencyDecision::Conflict { .. } => {
+            IdempotencyDecision::Conflict { existing_digest, .. } => {
+                let visible = match self.idempotency.check(&scoped_key, &existing_digest) {
+                    IdempotencyDecision::Replay(record) => self.return_packet_visible(session, &record.status_ref),
+                    _ => false,
+                };
+                if !visible {
+                    return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
+                        201, "RecordNotFound", "The packet is unavailable under current source and archive permissions.",
+                        ExitCode::DomainLaw, vec![]);
+                }
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 560, "KeyConflict", "Idempotency key already committed with a different packet payload.", ExitCode::Conflict, vec![]);
             }
             IdempotencyDecision::Fresh => {}
@@ -2334,9 +2343,17 @@ impl ServiceNode {
                     data.insert("screen_cas_blake3".into(), JsonValue::string(root.to_hex()));
                     return self.reply_ok(verb, anchor, data, format!("screen record replay for {}", rec.status_ref));
                 }
+                if recipe == "ror_interval" { return self.return_unavailable(session, verb); }
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", "Committed screen receipt is unavailable.", ExitCode::Indeterminate, vec![]);
             }
-            IdempotencyDecision::Conflict { .. } => {
+            IdempotencyDecision::Conflict { existing_digest, .. } => {
+                if recipe == "ror_interval" {
+                    let visible = match self.idempotency.check(&key, &existing_digest) {
+                        IdempotencyDecision::Replay(record) => self.find_committed_screen(session, &record.status_ref).is_some(),
+                        _ => false,
+                    };
+                    if !visible { return self.return_unavailable(session, verb); }
+                }
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 560, "KeyConflict", "Idempotency key already committed with a different screen payload.", ExitCode::Conflict, vec![]);
             }
             IdempotencyDecision::Fresh => {}

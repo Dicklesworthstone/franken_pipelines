@@ -18,7 +18,8 @@ use fpline_ledger::ContextId;
 use fpline_regscreen::ror_interval::*;
 use fpline_service::{CallerSurface, ProcessRole, ServiceNode, ServiceRoleCap, SessionCredential,
     clock::RecordClock, filing_store::*, harvest_store::{CapturedBytes, CaptureReceipt, PrepareOutcome},
-    FilingReadConfig, FilingReader, ServiceReply, ServiceRequest, ror_compute::ReturnPopulationInput};
+    FilingReadConfig, FilingReader, ServiceReply, ServiceRequest,
+    ror_compute::{ReturnPopulationInput, ReturnPopulationSelector}, ror_store::*};
 use fpline_time::{AvailabilityTime, CivilDate, LegalTime, SupportedTime, TimeEvidence, TimeInterval, TimeSource};
 use fpline_units::{Rational, Registry, RuntimeId};
 use fpline_xbrl::{taxonomy::{PinnedResource, PinnedTaxonomyPackage, TaxonomyLimits, TaxonomySet, package_manifest_sha256},
@@ -377,6 +378,59 @@ fn packet_body(screen: &ServiceReply, key: &str) -> Args {
     ])
 }
 
+struct PopulationCapture { source: CapturedBytes, anchor: String, decided_at: i64 }
+fn latest_anchor(rig: &mut Rig) -> String {
+    let reply = call(rig, "doctor.run", BTreeMap::new(), None); ok(&reply);
+    reply.envelope.anchor().unwrap().to_owned()
+}
+fn capture_population(rig: &mut Rig, input: &ReturnPopulationInput, start: i64) -> PopulationCapture {
+    let bytes = encode_return_population(input).unwrap();
+    let digest = hash(&bytes);
+    for grant in &mut rig.fixture.current_rights { grant.byte_objects.insert(digest); }
+    for permission in &mut rig.fixture.spec.permissions { permission.rights.byte_objects.insert(digest); }
+    rig.fixture.spec.epoch += 1;
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    rig.time(start - 1); rig.fixture.usage.form = DisclosureForm::Artifact;
+    let fixture = &rig.fixture;
+    rig.node.with_governed_capture(id("reader"), config(), at(0), |store|
+        store.record_policy_fence(&fixture.catalog, &fixture.policy(), &fixture.context(), evidence(start - 1, 0))).unwrap();
+    let receipt = rig.capture(&bytes, start);
+    let source = rig.material(&[&receipt], start + 10).pop().unwrap();
+    rig.time(start + 12);
+    PopulationCapture { source, anchor: latest_anchor(rig), decided_at: start + 12 }
+}
+fn population_write<'a>(capture: &'a PopulationCapture, inputs: &'a [Inputs], key: &'a str) -> ReturnPopulationWrite<'a> {
+    ReturnPopulationWrite { key, source: &capture.source,
+        evidence: inputs.iter().flat_map(|input| [&input.source, &input.proof, &input._review]).collect(),
+        anchor: &capture.anchor, decided_at: at(capture.decided_at),
+        available_to_decider: AvailabilityTime::at(at(capture.decided_at)) }
+}
+fn admit_population(rig: &mut Rig, inputs: &[Inputs], capture: &PopulationCapture, key: &str) -> ReturnPopulationCommit {
+    let write = population_write(capture, inputs, key);
+    visible(rig.node.admit_return_population(&rig.credential, 501, &rig.scope, &write,
+        &registry(), &rig.fixture.context()).unwrap())
+}
+fn population_selector(rig: &Rig, commit: &ReturnPopulationCommit) -> ReturnPopulationSelector {
+    ReturnPopulationSelector { scope: rig.scope.clone(), calendar_year: 2025,
+        mapping: commit.receipt.committed, sender_taint: Label::public() }
+}
+fn configure_mappings(rig: &mut Rig, mappings: &[ReturnPopulationSelector]) {
+    let config = FilingReadConfig::new(registry(), rig.fixture.disclosure.clone(), BTreeMap::from([(
+        id("reader"), FilingReader { scope: rig.scope.clone(), purpose: id("analysis"), usage: rig.fixture.usage.clone() },
+    )])).unwrap().with_return_mappings(mappings.to_vec()).unwrap();
+    rig.node.configure_filing_reads(config).unwrap();
+}
+fn permit_mapping_body(rig: &mut Rig, mappings: &[ReturnPopulationSelector], body: &Args) {
+    let digest = hash(&json::encode(&JsonValue::Object(body.clone())).unwrap());
+    for grant in &mut rig.fixture.current_rights { grant.byte_objects.insert(digest); }
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    configure_mappings(rig, mappings);
+}
+fn population_request(commit: &ReturnPopulationCommit) -> ReturnPopulationRequest {
+    ReturnPopulationRequest { mapping: commit.receipt.committed, anchor: commit.anchor.clone(),
+        decided_at: commit.receipt.record_time.observed_at() }
+}
+
 #[test]
 fn captured_form2_population_drives_exact_constructions_medians_and_ranks_without_writing() {
     let middle = Filing::new("C000101", VALUES, None, -20, FilingVintage::OriginallyFiled);
@@ -684,4 +738,281 @@ fn retained_cuts_survive_amendments_and_restart_without_mixing_issuer_vintages()
     let replay = call(&mut rig, "packet.prepare", request, Some(&packet_key)); ok(&replay);
     assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
     assert_eq!(rig.node.ledger().all_heads(), heads);
+}
+
+#[test]
+fn durable_population_retains_full_cohort_optional_cards_and_real_admission_after_restart() {
+    let middle = Filing::new("C000101", VALUES, None, -20, FilingVintage::OriginallyFiled);
+    let mut low_values = VALUES; low_values[0] = "5000000";
+    let low = Filing::new("C000102", low_values, None, -20, FilingVintage::OriginallyFiled);
+    let mut high_values = VALUES; high_values[0] = "20000000";
+    let high = Filing::new("C000103", high_values, None, -20, FilingVintage::OriginallyFiled);
+    let (mut rig, inputs, mut original, seed_cut) = setup(&[&middle, &low, &high]);
+    let mut spec = original.mapping.spec().clone();
+    let mut optional = spec.cards[2].clone();
+    optional.construction = Construction::C5; optional.method = id("synthetic-optional-tax-construction");
+    optional.rate_base = BTreeMap::from([(ReturnTerm::NetUtilityPlant, Rational::ONE),
+        (ReturnTerm::AdIt, Rational::from_integer(-1)), (ReturnTerm::WorkingCapital, Rational::ONE)]);
+    spec.cards.push(optional);
+    original.mapping = ReturnPopulationMapping::from_admitted(spec).unwrap();
+    let archive = capture_population(&mut rig, &original, 600);
+    assert_ne!(archive.anchor, seed_cut, "the declaration is captured after its source filing cut");
+    let before = rig.node.ledger().head(ContextId::CellFil);
+    let commit = admit_population(&mut rig, &inputs, &archive, "complete-cohort");
+    assert!(!commit.already_prepared); assert_eq!(commit.receipt.committed.seq, before.seq + 1);
+    assert_eq!(commit.receipt.population_digest, original.mapping.fingerprint());
+    let request = population_request(&commit);
+    let loaded = visible(rig.node.load_return_population(&rig.credential, 501, &rig.scope, &request,
+        &registry(), &rig.fixture.context()).unwrap());
+    assert_eq!(loaded.declaration_cut, original.mapping.spec().cut);
+    assert_eq!(loaded.archive_digest, hash(archive.source.bytes()));
+    assert_eq!(loaded.input.mapping.spec().members, original.mapping.spec().members);
+    assert_eq!(loaded.input.mapping.spec().cards.len(), 4);
+    assert_eq!(loaded.input.mapping.spec().admission.sequence, commit.receipt.committed.seq);
+    assert_eq!(loaded.input.mapping.spec().admission.witness, commit.receipt.committed.digest);
+    assert_eq!(loaded.input.mapping.spec().cut.anchor().as_str(), commit.anchor);
+    assert_ne!(loaded.input.mapping.fingerprint(), original.mapping.fingerprint());
+    for card in &original.mapping.spec().cards {
+        assert_eq!(loaded.declaration_card_digests[&card.construction], card.fingerprint().unwrap());
+        let bound = loaded.input.mapping.spec().cards.iter().find(|bound| bound.construction == card.construction).unwrap();
+        assert_eq!(bound.rate_base, card.rate_base); assert_eq!(bound.operating_income, card.operating_income);
+        assert_eq!(bound.source_sha256, card.source_sha256);
+        assert_eq!(bound.admission.witness, commit.receipt.committed.digest);
+    }
+    assert!(loaded.evidence_refs.contains(&commit.receipt.committed));
+    for input in &inputs {
+        for capture in [&input.source, &input.proof, &input._review] {
+            assert!(loaded.evidence_refs.contains(&capture.receipt().committed));
+        }
+    }
+    let mapping = population_selector(&rig, &commit);
+    configure_mappings(&mut rig, std::slice::from_ref(&mapping));
+    let computed = run(&mut rig, &middle.cid, &commit.anchor); ok(&computed);
+    assert_eq!(computed.envelope.data()["declared_population"], JsonValue::unsigned(3));
+    assert_eq!(computed.envelope.data()["max_return_exact"], JsonValue::string("1/10"));
+    assert_eq!(computed.envelope.data()["min_return_exact"], JsonValue::string("1/11"));
+    assert_eq!(array(&computed.envelope.data()["filing_inputs"]).len(), 21);
+    assert_eq!(computed.envelope.data()["population_declaration_digest"], JsonValue::string(original.mapping.fingerprint().to_hex()));
+    assert_eq!(computed.envelope.data()["population_archive_digest"], JsonValue::string(hash(archive.source.bytes()).to_hex()));
+    assert_eq!(computed.envelope.data()["concept_gate"], JsonValue::string("not-evaluated"));
+    let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    rig.clock.fail.store(true, Ordering::SeqCst);
+    let replay = admit_population(&mut rig, &inputs, &archive, "complete-cohort");
+    assert!(replay.already_prepared); assert_eq!(replay.receipt, commit.receipt);
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+    rig.clock.fail.store(false, Ordering::SeqCst);
+    let mut rig = rig.reopen();
+    configure_mappings(&mut rig, std::slice::from_ref(&mapping));
+    let reread = run(&mut rig, &middle.cid, &commit.anchor); ok(&reread);
+    assert_eq!(reread.envelope.data()["calculation_digest"], computed.envelope.data()["calculation_digest"]);
+    assert_eq!(reread.envelope.data()["filing_inputs"], computed.envelope.data()["filing_inputs"]);
+    assert_eq!(reread.envelope.data()["population_declaration_cards"], computed.envelope.data()["population_declaration_cards"]);
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+    let replay = admit_population(&mut rig, &inputs, &archive, "complete-cohort");
+    assert!(replay.already_prepared); assert_eq!(replay.receipt, commit.receipt);
+}
+
+#[test]
+fn durable_population_refuses_digest_only_proofs_forged_cuts_and_preadmission_reads_without_writing() {
+    let filing = Filing::new("C000101", VALUES, None, -20, FilingVintage::OriginallyFiled);
+    let (mut rig, inputs, original, seed_cut) = setup(&[&filing]);
+    let archive = capture_population(&mut rig, &original, 600);
+    let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    let mut missing_review = population_write(&archive, &inputs, "missing-review");
+    missing_review.evidence.retain(|capture| capture.metadata().source_sha256 != sha(REVIEW));
+    assert!(matches!(rig.node.admit_return_population(&rig.credential, 501, &rig.scope, &missing_review,
+        &registry(), &rig.fixture.context()), Err(RorStoreError::Invalid(_))));
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+    let commit = admit_population(&mut rig, &inputs, &archive, "real-population");
+    let before_admission = ReturnPopulationRequest { mapping: commit.receipt.committed, anchor: seed_cut,
+        decided_at: original.mapping.spec().cut.at() };
+    let error = rig.node.load_return_population(&rig.credential, 501, &rig.scope, &before_admission,
+        &registry(), &rig.fixture.context()).unwrap_err();
+    assert_eq!(error.refusal_code(), Some(208));
+    let mut forged = population_request(&commit); forged.mapping.digest = hash(b"unretained population receipt");
+    assert!(matches!(rig.node.load_return_population(&rig.credential, 501, &rig.scope, &forged,
+        &registry(), &rig.fixture.context()).unwrap(), Projected::NotFound));
+    let mut wrong_time = population_request(&commit); wrong_time.decided_at = at(611);
+    assert!(matches!(rig.node.load_return_population(&rig.credential, 501, &rig.scope, &wrong_time,
+        &registry(), &rig.fixture.context()), Err(RorStoreError::Invalid(_))));
+    let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    let mut changed = population_write(&archive, &inputs, "real-population");
+    changed.anchor = &commit.anchor;
+    assert_eq!(rig.node.admit_return_population(&rig.credential, 501, &rig.scope, &changed,
+        &registry(), &rig.fixture.context()).unwrap_err().refusal_code(), Some(560));
+    let stale = population_write(&archive, &inputs, "new-key-stale-cut");
+    assert_eq!(rig.node.admit_return_population(&rig.credential, 501, &rig.scope, &stale,
+        &registry(), &rig.fixture.context()).unwrap_err().refusal_code(), Some(561));
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+
+    for (index, mutation) in ["seed-time", "seed-sequence", "uncaptured-pin"].into_iter().enumerate() {
+        let mut spec = original.mapping.spec().clone();
+        match mutation {
+            "seed-time" => {
+                spec.cut = QueryCut::new(spec.cut.anchor().clone(), spec.cut.sequence(), at(407)).unwrap();
+                spec.vintage_policy = FilingVintagePolicy::LatestAsKnownAt(at(407));
+            }
+            "seed-sequence" => spec.cut = QueryCut::new(spec.cut.anchor().clone(), spec.cut.sequence() + 1, spec.cut.at()).unwrap(),
+            "uncaptured-pin" => { spec.members[0].cells[0].source_sha256s.insert(sha(b"no such retained source capture")); },
+            _ => unreachable!(),
+        }
+        let altered = ReturnPopulationInput { mapping: ReturnPopulationMapping::from_admitted(spec).unwrap(), sender_taint: Label::public() };
+        let captured = capture_population(&mut rig, &altered, 700 + index as i64 * 100);
+        let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+        let write = population_write(&captured, &inputs, mutation);
+        assert!(matches!(rig.node.admit_return_population(&rig.credential, 501, &rig.scope, &write,
+            &registry(), &rig.fixture.context()), Err(RorStoreError::Invalid(_))));
+        assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+    }
+}
+
+#[test]
+fn durable_population_preserves_unknown_and_late_owner_availability() {
+    for available in [AvailabilityTime::Unknown, AvailabilityTime::at(at(900))] {
+        let filing = Filing::new("C000101", VALUES, None, -20, FilingVintage::OriginallyFiled);
+        let (mut rig, inputs, mut original, _) = setup(&[&filing]);
+        let mut spec = original.mapping.spec().clone();
+        spec.cards[2].admission.available_to_decider = available;
+        original.mapping = ReturnPopulationMapping::from_admitted(spec).unwrap();
+        let archive = capture_population(&mut rig, &original, 600);
+        let commit = admit_population(&mut rig, &inputs, &archive, "availability");
+        let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+        assert_eq!(rig.node.load_return_population(&rig.credential, 501, &rig.scope, &population_request(&commit),
+            &registry(), &rig.fixture.context()).unwrap_err().refusal_code(), Some(208));
+        assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+    }
+}
+
+#[test]
+fn durable_population_guards_all_capture_chunks_before_damaged_archives_and_replay_conflicts() {
+    let filings: Vec<_> = (101..110).map(|cid| Filing::new(&format!("C{cid:06}"), VALUES,
+        None, -20, FilingVintage::OriginallyFiled)).collect();
+    let refs: Vec<_> = filings.iter().collect();
+    let (mut rig, inputs, original, _) = setup(&refs);
+    let archive = capture_population(&mut rig, &original, 600);
+    let commit = admit_population(&mut rig, &inputs, &archive, "guarded-population");
+    let request = population_request(&commit);
+    let stored = rig.node.ledger().batches_for(ContextId::CellFil).last().unwrap().deltas.iter()
+        .find(|row| row.kind == "ror.population.admission").unwrap();
+    let metadata = json::parse(&stored.payload).unwrap();
+    let captured = array(metadata.get("evidence").unwrap());
+    assert!(captured.len() + 1 > 16);
+    let unique_sources: BTreeSet<_> = captured.iter().map(|item| item.get("sha256").unwrap().as_str().unwrap()).collect();
+    assert!(unique_sources.len() > 16);
+    // Source archive occupies slot zero; find a source wholly in a later chunk.
+    let earlier: BTreeSet<_> = captured[..15].iter().map(|item| item.get("sha256").unwrap().as_str().unwrap()).collect();
+    let hidden_sha = captured[15..].iter().map(|item| item.get("sha256").unwrap().as_str().unwrap())
+        .find(|sha| !earlier.contains(sha)).unwrap().to_owned();
+    let root = rig.node.cas().root_path(archive.source.receipt().raw.as_ref().unwrap().cas_root);
+    let saved_rights = rig.fixture.current_rights.clone();
+    rig.fixture.current_rights.retain(|grant| grant.source.source.to_hex() != hidden_sha);
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    fs::rename(&root, root.with_extension("withheld")).unwrap();
+    let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    assert!(matches!(rig.node.load_return_population(&rig.credential, 501, &rig.scope, &request,
+        &registry(), &rig.fixture.context()).unwrap(), Projected::NotFound));
+    let mut unknown = request.clone(); unknown.mapping.seq += 1000;
+    assert!(matches!(rig.node.load_return_population(&rig.credential, 501, &rig.scope, &unknown,
+        &registry(), &rig.fixture.context()).unwrap(), Projected::NotFound));
+    for changed in [false, true] {
+        let mut write = population_write(&archive, &inputs, "guarded-population");
+        if changed { write.available_to_decider = AvailabilityTime::Unknown; }
+        assert!(matches!(rig.node.admit_return_population(&rig.credential, 501, &rig.scope, &write,
+            &registry(), &rig.fixture.context()).unwrap(), Projected::NotFound));
+    }
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+    rig.fixture.current_rights = saved_rights;
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    assert!(matches!(rig.node.load_return_population(&rig.credential, 501, &rig.scope, &request,
+        &registry(), &rig.fixture.context()), Err(RorStoreError::Cas(_))));
+    fs::rename(root.with_extension("withheld"), root).unwrap();
+    let recovered = visible(rig.node.load_return_population(&rig.credential, 501, &rig.scope, &request,
+        &registry(), &rig.fixture.context()).unwrap());
+    assert_eq!(recovered.receipt, commit.receipt);
+}
+
+#[test]
+fn durable_population_amendments_need_new_pins_but_old_packets_keep_their_original_admission() {
+    let old = Filing::new("C000101", VALUES, None, -20, FilingVintage::OriginallyFiled);
+    let mut values = VALUES; values[0] = "20000000";
+    let amended = Filing::new("C000101", values, None, 650, FilingVintage::Amended(1));
+    let mut rig = Rig::new(&[&old, &amended]);
+    let old_inputs = rig.inputs(&old, 0);
+    let seed = rig.admit_all(&old, &old_inputs, 400, None);
+    let original = population(&rig, &[&old], &seed, 406);
+    let old_archive = capture_population(&mut rig, &original, 600);
+    let mut inputs = vec![old_inputs];
+    let old_commit = admit_population(&mut rig, &inputs, &old_archive, "original-population");
+    let old_selector = population_selector(&rig, &old_commit);
+    configure_mappings(&mut rig, std::slice::from_ref(&old_selector));
+    let computed = run(&mut rig, &old.cid, &old_commit.anchor); ok(&computed);
+    let screen_key = key("rsc", &old.cid, "ror_interval");
+    permit_mapping_body(&mut rig, std::slice::from_ref(&old_selector), &screen_body(&computed, &screen_key));
+    let registered = call(&mut rig, "ratebase.screen.register", args(&old.cid, &old_commit.anchor), Some(&screen_key)); ok(&registered);
+    let screen_id = registered.envelope.data()["screen_id"].as_str().unwrap().to_owned();
+
+    let amended_inputs = rig.inputs(&amended, 660);
+    let revised_cut = rig.admit_all(&amended, &amended_inputs, 700, Some(&old));
+    rig.time(707); configure_mappings(&mut rig, std::slice::from_ref(&old_selector));
+    let not_rebound = run(&mut rig, &old.cid, &revised_cut); refused(&not_rebound, 270);
+    hidden(&not_rebound);
+    let original_again = run(&mut rig, &old.cid, &old_commit.anchor); ok(&original_again);
+    assert_eq!(original_again.envelope.data()["calculation_digest"], computed.envelope.data()["calculation_digest"]);
+    let updated = population(&rig, &[&amended], &revised_cut, 706);
+    inputs.push(amended_inputs);
+    let new_archive = capture_population(&mut rig, &updated, 800);
+    let new_commit = admit_population(&mut rig, &inputs, &new_archive, "updated-population");
+    let new_selector = population_selector(&rig, &new_commit);
+    configure_mappings(&mut rig, std::slice::from_ref(&new_selector));
+    let current = run(&mut rig, &old.cid, &new_commit.anchor); ok(&current);
+    assert_eq!(current.envelope.data()["max_return_exact"], JsonValue::string("1/5"));
+    assert_eq!(current.envelope.data()["min_return_exact"], JsonValue::string("2/11"));
+    assert_ne!(current.envelope.data()["population_declaration_digest"], computed.envelope.data()["population_declaration_digest"]);
+    // A direct read follows the current selector and cannot backdate its later
+    // admission into the original served cut.
+    hidden(&run(&mut rig, &old.cid, &old_commit.anchor));
+    let mut rig = rig.reopen(); configure_mappings(&mut rig, std::slice::from_ref(&new_selector));
+    let before = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    let replay = call(&mut rig, "ratebase.screen.register", args(&old.cid, &old_commit.anchor), Some(&screen_key)); ok(&replay);
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(replay.envelope.data()["screen_id"], registered.envelope.data()["screen_id"]);
+    assert_eq!(rig.node.ledger().all_heads(), before); assert_eq!(rig.node.cas().published_roots(), &roots);
+    let mut changed = args(&old.cid, &old_commit.anchor);
+    changed.insert("as_of".into(), JsonValue::string(&new_commit.anchor));
+    refused(&call(&mut rig, "ratebase.screen.register", changed.clone(), Some(&screen_key)), 560);
+
+    // Preparing a NEW packet after changing the configured mapping and
+    // reopening must still follow the registered screen's exact old admission.
+    let packet_key = key("pkt", &old.cid, &screen_id);
+    let expected = packet_body(&registered, &packet_key);
+    permit_mapping_body(&mut rig, std::slice::from_ref(&new_selector), &expected);
+    let request = packet_args(&old.cid, &screen_id);
+    let packet = call(&mut rig, "packet.prepare", request.clone(), Some(&packet_key)); ok(&packet);
+    let root = Digest::parse_hex(packet.envelope.data()["cas_blake3"].as_str().unwrap()).unwrap();
+    let body = json::parse(&rig.node.cas().get_verified(root).unwrap().1).unwrap();
+    assert_eq!(body, JsonValue::Object(expected));
+    let facts = array(body.get("facts").unwrap());
+    assert_eq!(facts.len(), 7);
+    let ids: BTreeSet<_> = facts.iter().map(|fact| fact.get("fact_id").unwrap().as_str().unwrap()).collect();
+    let old_ids: BTreeSet<_> = old.facts.iter().map(|fact| fact.fact().id().as_str()).collect();
+    assert_eq!(ids, old_ids);
+    assert!(facts.iter().all(|fact| !amended.facts.iter().any(|updated|
+        fact.get("fact_id").unwrap().as_str() == Some(updated.fact().id().as_str()))));
+    let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    let replay = call(&mut rig, "packet.prepare", request.clone(), Some(&packet_key)); ok(&replay);
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+
+    rig.fixture.current_rights.retain(|grant| grant.source.source.as_bytes() != sha(REVIEW).as_bytes());
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    configure_mappings(&mut rig, std::slice::from_ref(&new_selector));
+    let denied = call(&mut rig, "ratebase.screen.register", changed, Some(&screen_key));
+    hidden(&denied); refused(&denied, 270);
+    let unchanged_denied = call(&mut rig, "packet.prepare", request.clone(), Some(&packet_key));
+    hidden(&unchanged_denied); refused(&unchanged_denied, 201);
+    let mut changed_packet = request; changed_packet.insert("as_of".into(), JsonValue::string(&new_commit.anchor));
+    let denied = call(&mut rig, "packet.prepare", changed_packet, Some(&packet_key));
+    hidden(&denied); refused(&denied, 201);
+    assert_eq!(denied.envelope.encode_line().unwrap(), unchanged_denied.envelope.encode_line().unwrap());
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
 }
