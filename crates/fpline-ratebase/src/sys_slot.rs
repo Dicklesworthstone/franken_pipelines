@@ -376,6 +376,20 @@ fn validate_sys_slot_stateless(rec: &SysSlotRecord) -> Result<(), SysSlotError> 
     if rec.slot == Some(SlotCode::SysHyd1) && !matches!(&rec.evidence, SlotEvidence::ManufacturedHydraulic { gaslib_excluded: true, gaslib_open_id, .. } if gaslib_open_id == "OPEN-017") {
         return Err(SysSlotError::TermsUnresolved("SYS-HYD-1 must record GasLib excluded pending OPEN-017"));
     }
+    let valid_sup = |s: &str| s.len() == 20 && s.starts_with("sys_") && s[4..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if (rec.version == 1 && rec.supersedes.is_some()) || (rec.version >= 2 && !rec.supersedes.as_deref().is_some_and(valid_sup)) {
+        return Err(SysSlotError::InvalidRecord("version 1 forbids supersedes; version >= 2 requires canonical sys_<16 lower hex> predecessor"));
+    }
+    if rec.slot == Some(SlotCode::SysGas2) {
+        let has_heat = rec.attached_opens.iter().any(|o| o == "OPEN-VIKING-HEAT");
+        let has_fb = rec.attached_opens.iter().any(|o| o == "OPEN-SYS-GAS-2-FALLBACK");
+        match rec.state {
+            SlotState::Provisional if has_heat && has_fb => {}
+            SlotState::Active if rec.version >= 2 && !has_heat && !has_fb => {}
+            SlotState::Demoted => {}
+            _ => return Err(SysSlotError::InvalidRecord("SYS-GAS-2 requires Provisional with OPEN-VIKING-HEAT and OPEN-SYS-GAS-2-FALLBACK (or v>=2 Active promoted from Provisional once both are resolved)")),
+        }
+    }
     Ok(())
 }
 
@@ -387,8 +401,8 @@ impl SysSlotTable {
 
     pub fn register(&mut self, mut rec: SysSlotRecord) -> Result<SysSlotRecord, SysSlotError> {
         let ok_tok = |s: &str| !s.trim().is_empty() && s == s.trim();
-        if !ok_tok(&rec.key) || !ok_tok(&rec.internal_name) || !ok_tok(&rec.cut_anchor_id) || !ok_tok(&rec.decision_class) || rec.version == 0 {
-            return Err(SysSlotError::InvalidRecord("trimmed key, internal_name, cut_anchor_id, decision_class, and positive version required"));
+        if !ok_tok(&rec.key) || rec.version == 0 {
+            return Err(SysSlotError::InvalidRecord("trimmed key and positive version required"));
         }
         if let Some(prev) = self.history.get(&rec.key).and_then(|c| c.last())
             && rec.version <= prev.version
@@ -397,9 +411,6 @@ impl SysSlotTable {
         }
         validate_sys_slot_stateless(&rec)?;
         let prev_state = if let Some(prev) = self.history.get(&rec.key).and_then(|c| c.last()) {
-            if rec.version <= prev.version {
-                return Err(SysSlotError::EditNotSupersede { key: rec.key, existing_version: prev.version, attempted_version: rec.version });
-            }
             if prev.version.checked_add(1) != Some(rec.version) {
                 return Err(SysSlotError::InvalidRecord("superseding slot version must increment by exactly 1"));
             }
@@ -410,20 +421,16 @@ impl SysSlotTable {
                 return Err(SysSlotError::InvalidRecord("superseding slot record must cite exact predecessor sys_ id"));
             }
             Some(prev.state)
-        } else if rec.version != 1 || rec.supersedes.is_some() {
+        } else if rec.version != 1 {
             return Err(SysSlotError::InvalidRecord("initial slot record must have version 1 and no predecessor"));
         } else {
             None
         };
-        if rec.slot == Some(SlotCode::SysGas2) {
-            let has_heat = rec.attached_opens.iter().any(|o| o == "OPEN-VIKING-HEAT");
-            let has_fb = rec.attached_opens.iter().any(|o| o == "OPEN-SYS-GAS-2-FALLBACK");
-            match rec.state {
-                SlotState::Provisional if has_heat && has_fb => {}
-                SlotState::Active if rec.version >= 2 && matches!(prev_state, Some(SlotState::Provisional | SlotState::Active)) && !has_heat && !has_fb => {}
-                SlotState::Demoted => {}
-                _ => return Err(SysSlotError::InvalidRecord("SYS-GAS-2 requires Provisional with OPEN-VIKING-HEAT and OPEN-SYS-GAS-2-FALLBACK (or v>=2 Active promoted from Provisional once both are resolved)")),
-            }
+        if rec.slot == Some(SlotCode::SysGas2)
+            && rec.state == SlotState::Active
+            && !matches!(prev_state, Some(SlotState::Provisional | SlotState::Active))
+        {
+            return Err(SysSlotError::InvalidRecord("SYS-GAS-2 Active promotion requires a Provisional or Active predecessor"));
         }
         if let Some(code) = rec.slot
             && matches!(rec.state, SlotState::Active | SlotState::Provisional | SlotState::Designated)

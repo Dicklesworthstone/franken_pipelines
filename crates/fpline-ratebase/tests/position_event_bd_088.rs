@@ -567,4 +567,67 @@ fn enforces_inv_trf_04_legal_status_222_and_edit_not_supersede_108() {
         }).unwrap();
     }
     mirror.check_inv_trf_04(&BTreeSet::from(["rgt_sym".to_owned()]), 1_760_000_000).expect("symmetric exact mirror passes");
+
+    // Wave-8 D-LOW #8: conflicting moratorium aliases (same legal_fact_id w/ altered digest or shifted date)
+    // and cross-kind same legal_fact_id w/ disagreeing digest fail with 151 OrphanRight, while one order ID
+    // with the SAME digest governing both moratorium & comeback passes.
+    let mut mor_conflict = PositionEventCalendar::new();
+    for (k, dt_day, dig) in [("m1", 1, b"ord-a".as_slice()), ("m2", 1, b"ord-b".as_slice())] {
+        mor_conflict.append_event(PositionEvent {
+            event_id: String::new(), event_key: format!("MC:{k}"), version: 1, supersedes: None,
+            right_id: "rgt_mc".into(), system_key: "SYS-MC".into(),
+            kind: PositionEventKind::SettlementMoratoriumEnd { elibrary_accession: "2025-1".into() },
+            event_date: Some(d(2028, 1, dt_day)), legal_fact_id: "lfc_ord".into(),
+            legal_fact_digest: hash(dig), legal_status: LegalStatusKind::Final,
+            available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
+        }).unwrap();
+    }
+    for k in ["c1", "c2"] {
+        mor_conflict.append_event(PositionEvent {
+            event_id: String::new(), event_key: format!("MC:{k}"), version: 1, supersedes: None,
+            right_id: "rgt_mc".into(), system_key: "SYS-MC".into(),
+            kind: PositionEventKind::SettlementComeback { elibrary_accession: "2025-1".into() },
+            event_date: Some(d(2028, 1, 2)), legal_fact_id: format!("lfc_{k}"),
+            legal_fact_digest: hash(k.as_bytes()), legal_status: LegalStatusKind::Final,
+            available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
+        }).unwrap();
+    }
+    assert_eq!(mor_conflict.check_inv_trf_04(&BTreeSet::from(["rgt_mc".to_owned()]), 1_760_000_000).unwrap_err().refusal_code(), 151);
+
+    let mut shared_ord = PositionEventCalendar::new();
+    shared_ord.append_event(PositionEvent {
+        event_id: String::new(), event_key: "SO:m".into(), version: 1, supersedes: None,
+        right_id: "rgt_so".into(), system_key: "SYS-SO".into(),
+        kind: PositionEventKind::SettlementMoratoriumEnd { elibrary_accession: "2025-9".into() },
+        event_date: Some(d(2028, 1, 1)), legal_fact_id: "lfc_shared".into(),
+        legal_fact_digest: hash(b"shared-order"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
+    }).unwrap();
+    shared_ord.append_event(PositionEvent {
+        event_id: String::new(), event_key: "SO:c".into(), version: 1, supersedes: None,
+        right_id: "rgt_so".into(), system_key: "SYS-SO".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2025-9".into() },
+        event_date: Some(d(2028, 6, 1)), legal_fact_id: "lfc_shared".into(),
+        legal_fact_digest: hash(b"shared-order"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
+    }).unwrap();
+    shared_ord.check_inv_trf_04(&BTreeSet::from(["rgt_so".to_owned()]), 1_760_000_000).expect("shared order with matching digest passes");
+    let mut bad_xkind = PositionEventCalendar::new();
+    bad_xkind.append_event(PositionEvent {
+        event_id: String::new(), event_key: "XK:m".into(), version: 1, supersedes: None,
+        right_id: "rgt_xk".into(), system_key: "SYS-XK".into(),
+        kind: PositionEventKind::SettlementMoratoriumEnd { elibrary_accession: "2025-9".into() },
+        event_date: Some(d(2028, 1, 1)), legal_fact_id: "lfc_shared".into(),
+        legal_fact_digest: hash(b"shared-order"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
+    }).unwrap();
+    bad_xkind.append_event(PositionEvent {
+        event_id: String::new(), event_key: "XK:c".into(), version: 1, supersedes: None,
+        right_id: "rgt_xk".into(), system_key: "SYS-XK".into(),
+        kind: PositionEventKind::SettlementComeback { elibrary_accession: "2025-9".into() },
+        event_date: Some(d(2028, 6, 1)), legal_fact_id: "lfc_shared".into(),
+        legal_fact_digest: hash(b"tampered-order"), legal_status: LegalStatusKind::Final,
+        available_at_unix_secs: 1_759_000_000, digest: zero_digest(),
+    }).unwrap();
+    assert_eq!(bad_xkind.check_inv_trf_04(&BTreeSet::from(["rgt_xk".to_owned()]), 1_760_000_000).unwrap_err().refusal_code(), 151);
 }

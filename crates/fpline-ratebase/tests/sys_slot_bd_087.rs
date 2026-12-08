@@ -450,7 +450,7 @@ fn enforces_sys_gas_2_opens_sys_hyd_1_gaslib_exclusion_and_append_only_supersess
     g2e_a2_edit.state = SlotState::Active;
     assert_eq!(t_g2_edit.register(g2e_a2_edit).unwrap_err().refusal_code(), 108);
 
-    // Wave-7 M-9: in-place v1 edit with lowered 7900 bps coverage (or Provisional without opens) returns 108, not 254/201!
+    // Wave-7/8 M-9 & D-LOW #9: in-place v1 edit (lowered 7900 bps, Provisional on SYS-GAS-1, or empty internal_name) returns 108!
     let mut t_g1_edit = SysSlotTable::new();
     t_g1_edit.register(make_sys_gas_1(1, None, "anc_g1")).expect("sys-gas-1 v1");
     let mut lowered_v1 = make_sys_gas_1(1, None, "anc_g1b");
@@ -462,9 +462,12 @@ fn enforces_sys_gas_2_opens_sys_hyd_1_gaslib_exclusion_and_append_only_supersess
     let mut prov_v1 = make_sys_gas_1(1, None, "anc_g1c");
     prov_v1.state = SlotState::Provisional;
     assert_eq!(t_g1_edit.register(prov_v1).unwrap_err().refusal_code(), 108);
+    let mut empty_name_v1 = make_sys_gas_1(1, None, "anc_g1d");
+    empty_name_v1.internal_name = String::new();
+    assert_eq!(t_g1_edit.register(empty_name_v1).unwrap_err().refusal_code(), 108);
 
-    // Wave-6/7 M-2 & L-4: non-constant blinding key proves forged record_id fails canonical digest check
-    // and stateless validation runs inside public_render.
+    // Wave-6/7/8 M-2, L-4 & D-MED #5: non-constant key proves forged record_id fails canonical digest check,
+    // and stateless validation (incl. SYS-GAS-2 opens and v1/v2 supersedes) runs inside public_render.
     let mut key = [0x42u8; 32];
     key[0] = 0x43;
     assert!(v1.public_render(&key).is_ok(), "unforged v1 must render with non-constant key");
@@ -478,6 +481,17 @@ fn enforces_sys_gas_2_opens_sys_hyd_1_gaslib_exclusion_and_append_only_supersess
     let dc_err = bad_dc.public_render(&key).unwrap_err();
     assert_eq!(dc_err.refusal_code(), 201);
     assert!(!format!("{dc_err:?}").contains("canonical digest"), "stateless validation must run first: {dc_err:?}");
+    let mut bad_g2_opens = v1.clone();
+    bad_g2_opens.key = "SYS-GAS-2".into();
+    bad_g2_opens.slot = Some(SlotCode::SysGas2);
+    bad_g2_opens.state = SlotState::Provisional;
+    bad_g2_opens.attached_opens.clear();
+    let g2_err = bad_g2_opens.public_render(&key).unwrap_err();
+    assert!(!format!("{g2_err:?}").contains("canonical digest"), "SYS-GAS-2 opens must run in stateless check: {g2_err:?}");
+    let mut bad_sup = v1.clone();
+    bad_sup.supersedes = Some("sys_0123456789abcdef".into());
+    let sup_err = bad_sup.public_render(&key).unwrap_err();
+    assert!(!format!("{sup_err:?}").contains("canonical digest"), "v1 supersedes must run in stateless check: {sup_err:?}");
 }
 
 #[test]

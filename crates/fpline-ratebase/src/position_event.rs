@@ -424,17 +424,32 @@ impl PositionEventCalendar {
                 return Err(PositionEventError::OrphanRight { right_id: rid.clone() });
             }
         }
+        let mut mor_by_id: BTreeMap<(&str, &str, &str), ((u16, u8, u8), Digest)> = BTreeMap::new();
+        let mut mor_by_dig: BTreeMap<(&str, &str, Digest), ((u16, u8, u8), &str)> = BTreeMap::new();
         let mut moratoria: BTreeMap<(&str, &str), BTreeSet<((u16, u8, u8), &str, Digest)>> = BTreeMap::new();
         let mut cb_by_id: BTreeMap<(&str, &str, &str), ((u16, u8, u8), Digest)> = BTreeMap::new();
         let mut cb_by_dig: BTreeMap<(&str, &str, Digest), ((u16, u8, u8), &str)> = BTreeMap::new();
         let mut comebacks: BTreeMap<(&str, &str), BTreeSet<((u16, u8, u8), &str, Digest)>> = BTreeMap::new();
+        let mut order_digest: BTreeMap<(&str, &str, &str), Digest> = BTreeMap::new();
         for ev in &visible {
             if !required_right_ids.contains(ev.right_id.as_str()) { continue; }
             let key = (ev.system_key.as_str(), ev.right_id.as_str());
             match ev.kind {
                 PositionEventKind::SettlementMoratoriumEnd { .. } => {
                     let Some(dt) = ev.event_date else { return Err(PositionEventError::OrphanRight { right_id: ev.right_id.clone() }); };
-                    moratoria.entry(key).or_default().insert(((dt.year, dt.month, dt.day), ev.legal_fact_id.as_str(), ev.legal_fact_digest));
+                    let d_tup = (dt.year, dt.month, dt.day);
+                    let id_k = (key.0, key.1, ev.legal_fact_id.as_str());
+                    let dig_k = (key.0, key.1, ev.legal_fact_digest);
+                    if mor_by_id.get(&id_k).is_some_and(|prev| *prev != (d_tup, ev.legal_fact_digest))
+                        || mor_by_dig.get(&dig_k).is_some_and(|prev| *prev != (d_tup, ev.legal_fact_id.as_str()))
+                        || order_digest.get(&id_k).is_some_and(|prev| *prev != ev.legal_fact_digest)
+                    {
+                        return Err(PositionEventError::OrphanRight { right_id: ev.right_id.clone() });
+                    }
+                    mor_by_id.insert(id_k, (d_tup, ev.legal_fact_digest));
+                    mor_by_dig.insert(dig_k, (d_tup, ev.legal_fact_id.as_str()));
+                    order_digest.insert(id_k, ev.legal_fact_digest);
+                    moratoria.entry(key).or_default().insert((d_tup, ev.legal_fact_id.as_str(), ev.legal_fact_digest));
                 }
                 PositionEventKind::SettlementComeback { .. } => {
                     if let Some(dt) = ev.event_date {
@@ -443,11 +458,13 @@ impl PositionEventCalendar {
                         let dig_k = (key.0, key.1, ev.legal_fact_digest);
                         if cb_by_id.get(&id_k).is_some_and(|prev| *prev != (d_tup, ev.legal_fact_digest))
                             || cb_by_dig.get(&dig_k).is_some_and(|prev| *prev != (d_tup, ev.legal_fact_id.as_str()))
+                            || order_digest.get(&id_k).is_some_and(|prev| *prev != ev.legal_fact_digest)
                         {
                             return Err(PositionEventError::OrphanRight { right_id: ev.right_id.clone() });
                         }
                         cb_by_id.insert(id_k, (d_tup, ev.legal_fact_digest));
                         cb_by_dig.insert(dig_k, (d_tup, ev.legal_fact_id.as_str()));
+                        order_digest.insert(id_k, ev.legal_fact_digest);
                         comebacks.entry(key).or_default().insert((d_tup, ev.legal_fact_id.as_str(), ev.legal_fact_digest));
                     }
                 }
