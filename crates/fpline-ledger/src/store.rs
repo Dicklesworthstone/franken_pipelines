@@ -567,6 +567,9 @@ impl LedgerStore {
         )
     }
 
+    /// Virtual/fault-injection variant of `append_batch` that skips OS directory pinning and
+    /// directory creation (`verify_os_dirs = false`); callers must pass either a virtual
+    /// `DurableFs` or pre-verified, pre-created context directories.
     #[allow(clippy::too_many_arguments)]
     pub fn append_batch_with_fs<F: DurableFs>(
         &mut self,
@@ -628,7 +631,13 @@ impl LedgerStore {
             return Err(LedgerError::MissingTimeEvidence);
         };
 
+        // 2b. Verify pinned root/lock before mutating in-memory owner state or running quarantine writes.
+        if verify_os_dirs {
+            self.verify_pinned_root_dir()?;
+        }
+
         // 3. Enforce single-writer scope (INV-SUB-08). A second writer's delta goes to CELL-QUAR.
+        let mut new_owner: Option<String> = None;
         if let Some(owner) = self.owners.get(&context).cloned() {
             if owner != producer && context != ContextId::CellQuar {
                 let quar_receipt = self.append_quarantine_correction(
@@ -650,7 +659,7 @@ impl LedgerStore {
                 });
             }
         } else {
-            self.owners.insert(context, producer.clone());
+            new_owner = Some(producer.clone());
         }
 
         // 4. Validate all optimistic witnesses BEFORE consuming any sequence number.
@@ -729,7 +738,10 @@ impl LedgerStore {
             });
         }
 
-        // 7. Commit in-memory heads only AFTER durable publish succeeded.
+        // 7. Commit in-memory heads and first-writer ownership only AFTER durable publish succeeded.
+        if let Some(owner) = new_owner {
+            self.owners.insert(context, owner);
+        }
         let digest = batch.digest();
         let new_head = ContextHead {
             seq: next_seq,
@@ -893,6 +905,30 @@ impl LedgerStore {
         Ok(receipts)
     }
 
+    fn check_real_context_dir(dir: &Path, allow_missing: bool) -> Result<(), LedgerError> {
+        match fs::symlink_metadata(dir) {
+            Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(()),
+            Ok(_) => Err(LedgerError::Io {
+                detail: format!("refusing symlink or non-directory context `{}`", dir.display()),
+            }),
+            Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(LedgerError::Io {
+                detail: format!("failed stating context dir `{}`: {e}", dir.display()),
+            }),
+        }
+    }
+
+    fn validate_affected_anchors(anchors: &[String]) -> Result<(), LedgerError> {
+        for anc in anchors {
+            if anc.contains('\n') || anc.contains('\r') || anc.contains('\0') {
+                return Err(LedgerError::InvalidRepairPlan {
+                    detail: "affected_anchors must not contain newline or NUL bytes".to_owned(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Non-mutating §39.11 F2 verifier: inspects segment bytes on disk without EVER modifying
     /// them and classifies exact damage into Healthy / F2(a) / F2(b) / F2(c).
     pub fn log_verify_segment(
@@ -902,6 +938,7 @@ impl LedgerStore {
         has_staged_cross_context: bool,
     ) -> Result<F2Disposition, LedgerError> {
         self.verify_pinned_root_dir()?;
+        Self::check_real_context_dir(&self.context_dir(context), false)?;
         let seg_path = self.active_segment_path(context);
         let bytes = OsDurableFs::new().read_bytes(&seg_path).map_err(|e| LedgerError::Io {
             detail: format!("failed reading segment `{}`: {e}", seg_path.display()),
@@ -945,6 +982,7 @@ impl LedgerStore {
                 });
             }
         };
+        Self::validate_affected_anchors(&affected_anchors)?;
         let mut plan = RepairPlan {
             plan_digest: Digest::from_bytes([0u8; 32]),
             context,
@@ -987,6 +1025,7 @@ impl LedgerStore {
         plan: &RepairPlan,
         approved_digest: Digest,
     ) -> Result<RepairReceipt, LedgerError> {
+        Self::validate_affected_anchors(&plan.affected_anchors)?;
         let canonical_digest = hash::hash(&plan.canonical_bytes());
         if plan.plan_digest != approved_digest || canonical_digest != approved_digest {
             return Err(LedgerError::InvalidRepairPlan {
@@ -1022,6 +1061,9 @@ impl LedgerStore {
         }
 
         let ctx = plan.context;
+        let allow_empty_missing =
+            plan.verified_prefix_seq == 0 && plan.source_segment_digest == hash::hash(b"");
+        Self::check_real_context_dir(&self.context_dir(ctx), allow_empty_missing)?;
         let old_path = self.active_segment_path(ctx);
         let old_bytes = match fs::symlink_metadata(&old_path) {
             Ok(_) => OsDurableFs::new().read_bytes(&old_path).map_err(|e| LedgerError::Io {

@@ -728,6 +728,8 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
     let erb_ovf = w12_base.join("erb_ovf");
     fs::create_dir_all(erb_ovf.join("ledger").join("CELL-FIL")).unwrap();
     fs::write(erb_ovf.join("ledger").join("CELL-FIL").join("gen-000000000000000000001.seg"), b"").unwrap();
+    // Wave-13 W12-SD-11: leading '0' + value > u64::MAX proves guard skips before parse::<u64>() PosOverflow.
+    fs::write(erb_ovf.join("ledger").join("CELL-FIL").join("gen-018446744073709551616.seg"), b"").unwrap();
     assert!(
         prepare_recovery_bundle(&erb_ovf, make_input("h-lz", false)).is_ok(),
         "leading-zero 7+ digit non-canonical segment must be ignored, not overflow"
@@ -816,7 +818,59 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
             ..
         })
     ));
-    // Deleting root_dir post-open must fail closed WITHOUT recreating root_dir (W11-SD-2).
+    // Wave-13 W12-SD-12: newline/CR/NUL in affected_anchors rejected in compute_repair_plan & repair_run.
+    assert!(matches!(
+        aud_store.compute_repair_plan(ContextId::CellFil, &disp, vec!["anc_1\nanchor:anc_2".into()]),
+        Err(fpline_ledger::store::LedgerError::InvalidRepairPlan { .. })
+    ));
+    let mut inj_plan = plan.clone();
+    inj_plan.affected_anchors = vec!["anc_1\nanchor:anc_2".into()];
+    inj_plan.plan_digest = hash(&inj_plan.canonical_bytes());
+    assert!(matches!(
+        aud_store.repair_run(&inj_plan, inj_plan.plan_digest),
+        Err(fpline_ledger::store::LedgerError::InvalidRepairPlan { .. })
+    ));
+    // Wave-13 W12-SD-6: post-open symlinked context dir refused by log_verify_segment and repair_run.
+    #[cfg(unix)]
+    {
+        let outside_ctx = w12_base.join("outside_ctx");
+        fs::create_dir_all(&outside_ctx).unwrap();
+        let sym_ledger = w12_base.join("sym_ctx_ledger");
+        let mut sym_store = LedgerStore::open(&sym_ledger, "test").unwrap();
+        sym_store
+            .append_batch(
+                ContextId::CellFil,
+                "bat_sym_1",
+                "w-fil",
+                "rev1",
+                hash(b"lock"),
+                DurabilityClass::Durable,
+                vec![],
+                vec![],
+                Some(te.clone()),
+            )
+            .unwrap();
+        let real_ctx = sym_ledger.join("CELL-FIL");
+        let seg_bytes = fs::read(real_ctx.join("gen-000001.seg")).unwrap();
+        fs::write(outside_ctx.join("gen-000001.seg"), &seg_bytes).unwrap();
+        let sym_disp = fpline_ledger::F2Disposition::StoppedPossiblyCommitted {
+            context: ContextId::CellFil,
+            verified_prefix_seq: 1,
+            verified_head_digest: sym_store.head(ContextId::CellFil).digest,
+            damaged_seq: 2,
+            source_digest: hash(&seg_bytes),
+            reason: "sym".into(),
+        };
+        let sym_plan = sym_store.compute_repair_plan(ContextId::CellFil, &sym_disp, vec![]).unwrap();
+        fs::remove_dir_all(&real_ctx).unwrap();
+        std::os::unix::fs::symlink(&outside_ctx, &real_ctx).unwrap();
+        let err_lv = sym_store.log_verify_segment(ContextId::CellFil, 1, false).unwrap_err();
+        assert!(format!("{err_lv}").contains("symlink"), "got {err_lv}");
+        let err_rr = sym_store.repair_run(&sym_plan, sym_plan.plan_digest).unwrap_err();
+        assert!(format!("{err_rr}").contains("symlink"), "got {err_rr}");
+    }
+    // Deleting root_dir post-open must fail closed WITHOUT recreating root_dir (W11-SD-2)
+    // and without leaking first-writer ownership (W12-SD-13).
     let del_dir = w12_base.join("del_ledger");
     let mut del_store = LedgerStore::open(&del_dir, "test").unwrap();
     fs::remove_dir_all(&del_dir).unwrap();
