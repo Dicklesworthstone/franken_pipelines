@@ -406,7 +406,40 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
             panic!("parent-traversal oracle root must fail closed");
         };
         assert!(format!("{e_dd:?}").contains("parent-traversal"), "got {e_dd:?}");
+        // Wave-12 SD-1: symlinked .oracle.lock must fail closed BEFORE CasStore creates subdirs.
+        let lock_first = std::env::temp_dir().join(format!("fpline_oracle_lockfirst_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&lock_first);
+        std::fs::create_dir_all(&lock_first).unwrap();
+        std::os::unix::fs::symlink(&target, lock_first.join(".oracle.lock")).unwrap();
+        let Err(e_lf) = OracleStore::open(&lock_first, DEFAULT_FIXTURE_BUDGET_BYTES) else {
+            panic!("symlinked .oracle.lock must fail before CAS init");
+        };
+        assert!(format!("{e_lf:?}").contains("symlink"), "got {e_lf:?}");
+        assert!(std::fs::symlink_metadata(lock_first.join("chunks")).is_err(), "CAS subdirs must not be created before .oracle.lock");
+        let _ = std::fs::remove_dir_all(&lock_first);
+
+        // Wave-12 SD-5: post-open swapped oracle root_dir fails pin_oracle with identity mismatch.
+        let swap_root = std::env::temp_dir().join(format!("fpline_oracle_swap_{}", std::process::id()));
+        let swap_old = std::env::temp_dir().join(format!("fpline_oracle_swap_old_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&swap_root);
+        let _ = std::fs::remove_dir_all(&swap_old);
+        let mut swap_store = OracleStore::open(&swap_root, DEFAULT_FIXTURE_BUDGET_BYTES).expect("open swap");
+        std::fs::rename(&swap_root, &swap_old).unwrap();
+        std::fs::create_dir_all(&swap_root).unwrap();
+        std::fs::write(swap_root.join(".oracle.lock"), b"").unwrap();
+        let e_sw = swap_store
+            .pin_oracle(base_capture("OR-SWAP", 1, true), b"in", b"out")
+            .err()
+            .expect("swapped root_dir must fail pin_oracle");
+        assert!(format!("{e_sw:?}").contains("identity changed"), "got {e_sw:?}");
+        let _ = std::fs::remove_dir_all(&swap_root);
+        let _ = std::fs::remove_dir_all(&swap_old);
+
         let _ = std::fs::remove_file(&sym_root);
         let _ = std::fs::remove_dir_all(&base);
     }
+    let Err(e_empty) = OracleStore::open(std::path::Path::new(""), DEFAULT_FIXTURE_BUDGET_BYTES) else {
+        panic!("empty oracle root must fail closed");
+    };
+    assert!(format!("{e_empty:?}").contains("empty"), "got {e_empty:?}");
 }
