@@ -706,10 +706,11 @@ impl ServiceNode {
             let Some(endpoint) = args.get("endpoint").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
                 return self.reply_refusal("survey.source.harvest", 201, "MissingEndpoint", "staging requires --endpoint.", ExitCode::Usage, vec![]);
             };
-            let host_class = args.get("host_class").and_then(JsonValue::as_str).unwrap_or("federal_bulk");
-            if host_class == "ebb" {
+            let host_class = match crate::daemon::optional_str_arg(args, "host_class", "federal_bulk") { Ok(s) => s, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidHostClass", m, ExitCode::Usage, vec![]) };
+            if host_class.trim().eq_ignore_ascii_case("ebb") {
                 return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-EBB-HARVEST default forbids staging EBB harvest plans.", ExitCode::Authorization, vec![]);
             }
+            let feed = match crate::daemon::optional_str_arg(args, "feed", "public.feed") { Ok(s) => s, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidFeed", m, ExitCode::Usage, vec![]) };
             let requires_api_key = match optional_bool_arg(args, "requires_api_key", false) {
                 Ok(b) => b,
                 Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidApiKeyFlag", m, ExitCode::Usage, vec![]),
@@ -737,7 +738,7 @@ impl ServiceNode {
                     JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
                         ("request_id".into(), JsonValue::string(&req_id)),
                         ("source_key".into(), JsonValue::string(source_key)),
-                        ("feed".into(), JsonValue::string(args.get("feed").and_then(JsonValue::as_str).unwrap_or("public.feed"))),
+                        ("feed".into(), JsonValue::string(feed)),
                         ("endpoint".into(), JsonValue::string(endpoint)),
                         ("host_class".into(), JsonValue::string(host_class)),
                         ("requires_api_key".into(), JsonValue::Bool(false)),

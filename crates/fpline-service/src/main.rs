@@ -352,11 +352,8 @@ fn write_0600_credential(
         .map_err(|e| e.to_string())?;
     drop(f);
     std::fs::rename(&staging, path).map_err(|e| e.to_string())?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        File::open(parent).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
-    }
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    File::open(dir).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -396,6 +393,10 @@ fn run_harvester_role(
         plan_files.push(p.to_path_buf());
     } else {
         let pending_dir = data_dir.join("harvester").join("pending_plans");
+        if let Ok(m) = std::fs::symlink_metadata(&pending_dir) && (m.file_type().is_symlink() || !m.file_type().is_dir()) {
+            eprintln!("fplined harvester error: refusing symlink or non-directory {}", pending_dir.display());
+            return process::ExitCode::from(4);
+        }
         match std::fs::read_dir(&pending_dir) {
             Ok(entries) => {
                 for entry in entries {

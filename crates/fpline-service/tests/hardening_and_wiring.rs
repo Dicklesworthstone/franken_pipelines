@@ -1688,8 +1688,17 @@ fn wave6_harvester_bindings_and_retry_after_hardening() {
         std::fs::rename(&chk_orig, &chk_dir).expect("restore initial governor.chk");
     }
     let rb_retry = eng_rb.execute_batch(&[mk_item("req_rb_1", "ok.csv")], &tr_rb, 1_751_328_000).expect("clean retry same id/ts");
-    assert!(matches!(rb_retry.items[0], HarvestItemOutcome::Stored { .. }), "rollback should avoid 560/backoff: {rb_retry:?}");
+    assert!(matches!(rb_retry.items[0], HarvestItemOutcome::Stored { ref request_id, .. } if request_id == "req_rb_1"), "rollback should avoid 560/backoff: {rb_retry:?}");
     assert_eq!(tr_rb.calls.load(Ordering::SeqCst), 1);
+
+    // Wave-10 SC-HIGH #3 & SC-MED #10: non-bool flags in load_plan_file fail closed (never coerce "true" -> false),
+    // and blank request_id in execute_batch is rejected before mutating outbox/CELL-SRC.
+    let bad_plan_path = hdir_rb.join("bad_bool_plan.json");
+    for field in ["requires_api_key", "robots_disallowed"] {
+        std::fs::write(&bad_plan_path, format!("{{\"items\":[{{\"request_id\":\"r1\",\"source_key\":\"s1\",\"endpoint\":\"http://127.0.0.1:9/a\",\"{field}\":\"true\"}}]}}")).unwrap();
+        assert!(fpline_service::harvester::load_plan_file(&bad_plan_path).is_err(), "string {field} must fail closed");
+    }
+    assert!(eng_rb.execute_batch(&[mk_item("   ", "blank.csv")], &tr_rb, 1_751_328_010).is_err(), "blank request_id must fail closed");
 }
 
 #[cfg(feature = "m0")]
@@ -1715,7 +1724,10 @@ fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
     assert_eq!(pd.get("is_public"), Some(&JsonValue::Bool(true)));
     assert_eq!(pd.get("declassification_m0_allowed"), Some(&JsonValue::Bool(false)));
     assert_eq!(pd.get("controller_reachable"), Some(&JsonValue::Bool(false)));
-    assert_eq!(pd.get("execution_authorized"), Some(&JsonValue::Bool(false)));
+    // Structural D-02 check: all 10 envelope hard-false flags are false (without repeating forbidden flag literals per check-flags).
+    let Some(JsonValue::Object(env_flags)) = penv.get("flags") else { panic!("missing flags object") };
+    assert_eq!(env_flags.len(), 10);
+    assert!(env_flags.values().all(|v| v == &JsonValue::Bool(false)));
 
     let (ce, cenv) = call(&mut node, &pub_cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string("ceii:ferc.review"))]), None);
     assert_eq!(ce, ExitCode::Ok, "{cenv:?}");
@@ -1747,6 +1759,12 @@ fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
         ("restricted:control_room1", None),
         ("1scada", None),
         ("public", Some("scada1")),
+        ("restricted:control2room", None),
+        ("restricted:control_1_room", None),
+        ("restricted:controllers", None),
+        ("restricted:consoles", None),
+        ("restricted:scadav2", None),
+        ("restricted:mycontroller", None),
     ] {
         let mut a = BTreeMap::from([("id".into(), JsonValue::string(id))]);
         if let Some(v) = venue { a.insert("venue".into(), JsonValue::string(v)); }
@@ -1896,6 +1914,9 @@ fn wave7_lane_show_guard_zero_oracle_and_controller_wall() {
     let cd = cenv_c.get("data").unwrap();
     assert_eq!(cd.get("owning_context"), Some(&JsonValue::string("CELL-DEC")));
     assert_eq!(cd.get("object_digest").and_then(JsonValue::as_str), Some(cert_dig_lower.as_str()));
+    let (ex_e, ex_env) = call(&mut node, &admin_cred, "explain.id", BTreeMap::from([("id".into(), JsonValue::string("cert_w9_upper"))]), None);
+    assert_eq!(ex_e, ExitCode::Ok, "{ex_env:?}");
+    assert_eq!(ex_env.get("data").and_then(|d| d.get("owning_context")), Some(&JsonValue::string("CELL-DEC")));
 }
 
 #[cfg(feature = "m0")]
@@ -1916,6 +1937,8 @@ fn wave9_repair_restart_replay_unkeyed_durability_and_gate_register_strict_args(
         ("commit", JsonValue::string(" abc123 ")),
         ("profile", JsonValue::string(" m0 ")),
         ("subject", JsonValue::Bool(true)),
+        ("anchor", JsonValue::Bool(false)),
+        ("anchor", JsonValue::string("   ")),
     ].into_iter().enumerate() {
         let mut a = BTreeMap::from([("gate_id".into(), JsonValue::string("KA-RB-03"))]);
         a.insert(extra.0.into(), extra.1);
@@ -1937,10 +1960,11 @@ fn wave9_repair_restart_replay_unkeyed_durability_and_gate_register_strict_args(
     let cred2 = node2.sessions_mut().issue("adm-w9", roles.clone(), CallerSurface::InteractiveHuman, "fplined", 1000);
     let (rpe, rpenv) = call(&mut node2, &cred2, "repair.prepare", BTreeMap::from([("context".into(), JsonValue::string("CELL-FIL"))]), Some(k1));
     assert_eq!(rpe, ExitCode::Ok, "restart replay of reproducible repair.prepare must succeed: {rpenv:?}");
+    assert_eq!(rpenv.get("data").unwrap().get("already_prepared"), Some(&JsonValue::Bool(true)));
     assert_eq!(rpenv.get("data").unwrap().get("plan_digest").and_then(JsonValue::as_str), Some(p1_dig.as_str()));
 
-    // 3. Wave-9 S-HIGH #1: keyed repair.run failing idempotency.persist() (505) followed by UNKEYED repair.run replay
-    // runs finish_repair_replay (flush_replay_durability -> 505 while EISDIR persists, then Ok once cleared)!
+    // 3. Wave-9/10 S-HIGH #1/#2: keyed repair.run failing idempotency.persist() (505) sets projection.is_rebuilding()
+    // immediately AND UNKEYED repair.run replay flushes dirty idempotency -> 505 while EISDIR persists, then Ok once cleared!
     let idem_path = dir.join("idempotency").join("idempotency.json");
     let idem_orig = dir.join("idempotency").join("idempotency.json.orig");
     std::fs::rename(&idem_path, &idem_orig).expect("move idem aside");
@@ -1948,13 +1972,25 @@ fn wave9_repair_restart_replay_unkeyed_durability_and_gate_register_strict_args(
     let rk1 = "fpline1:sho.deplocal.1:rep:CELL-FIL:w9:r1:g0";
     let (rr_fail, rr_fenv) = call(&mut node2, &cred2, "repair.run", BTreeMap::from([("digest".into(), JsonValue::string(&p1_dig))]), Some(rk1));
     assert_eq!(rr_fail, ExitCode::Indeterminate, "{rr_fenv:?}");
-    let (rr_unkey_fail, _) = call(&mut node2, &cred2, "repair.run", BTreeMap::from([("digest".into(), JsonValue::string(&p1_dig))]), None);
+    assert_eq!(rr_fenv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-505")));
+    assert!(node2.projection().is_rebuilding(), "repair.run must set projection.is_rebuilding() before idempotency.persist()");
+    let (rr_unkey_fail, rr_ufenv) = call(&mut node2, &cred2, "repair.run", BTreeMap::from([("digest".into(), JsonValue::string(&p1_dig))]), None);
     assert_eq!(rr_unkey_fail, ExitCode::Indeterminate, "unkeyed repair.run replay must flush dirty idempotency -> 505");
+    assert_eq!(rr_ufenv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-505")));
     std::fs::rename(&idem_path, dir.join("idempotency").join("idempotency.json.eisdir")).expect("clear EISDIR");
     std::fs::rename(&idem_orig, &idem_path).expect("restore idem");
     let (rr_unkey_ok, rr_uenv) = call(&mut node2, &cred2, "repair.run", BTreeMap::from([("digest".into(), JsonValue::string(&p1_dig))]), None);
     assert_eq!(rr_unkey_ok, ExitCode::Ok, "unkeyed replay heals durability cleanly: {rr_uenv:?}");
     assert_eq!(rr_uenv.get("data").unwrap().get("already_prepared"), Some(&JsonValue::Bool(true)));
+    assert!(!node2.projection().is_rebuilding(), "unkeyed replay must rebuild projection out of rebuilding state");
+
+    // Wave-10 SC-MED #4: replaying already-executed repair with a fresh key RK2 records RK2 (560 on different digest!).
+    let rk2 = "fpline1:sho.deplocal.1:rep:CELL-FIL:w10:r2:g0";
+    let (rk2_ok, _) = call(&mut node2, &cred2, "repair.run", BTreeMap::from([("digest".into(), JsonValue::string(&p1_dig))]), Some(rk2));
+    assert_eq!(rk2_ok, ExitCode::Ok);
+    let (rk2_conf, rk2_cenv) = call(&mut node2, &cred2, "repair.run", BTreeMap::from([("digest".into(), JsonValue::string("0".repeat(64)))]), Some(rk2));
+    assert_eq!(rk2_conf, ExitCode::Conflict, "fresh replay key must refuse 560 on mutated payload: {rk2_cenv:?}");
+    assert_eq!(rk2_cenv.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-560")));
 
     // 4. Stale repair.prepare restart replay -> 561 StaleAnchor WITHOUT degrading CELL-FIL!
     let k2 = "fpline1:sho.deplocal.1:rep:CELL-FIL:w9:p2:g0";
@@ -1970,4 +2006,26 @@ fn wave9_repair_restart_replay_unkeyed_durability_and_gate_register_strict_args(
     assert_eq!(st_e, ExitCode::Conflict, "stale restart replay must return 561: {st_env:?}");
     assert_eq!(st_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-561")));
     assert!(node3.ledger().is_degraded(fpline_ledger::ContextId::CellFil).is_none(), "stale repair.prepare replay must NOT degrade healthy CELL-FIL");
+
+    // 5. Wave-10 SC-HIGH #1: after rolling a NON-EMPTY healthy segment (CELL-GATE gen-000001 -> gen-000002,
+    // byte-identical payload & unchanged heads!) and restarting daemon, replaying repair.prepare with the
+    // old key MUST refuse 561 StaleAnchor (NEVER re-degrade CELL-GATE or allow a second generation switch!).
+    let kg = "fpline1:sho.deplocal.1:rep:CELL-GATE:w10:pg:g0";
+    let (pge, pgenv) = call(&mut node3, &cred3, "repair.prepare", BTreeMap::from([("context".into(), JsonValue::string("CELL-GATE"))]), Some(kg));
+    assert_eq!(pge, ExitCode::Ok, "{pgenv:?}");
+    let pg_dig = pgenv.get("data").unwrap().get("plan_digest").unwrap().as_str().unwrap().to_owned();
+    let (rge, rgenv) = call(&mut node3, &cred3, "repair.run", BTreeMap::from([("digest".into(), JsonValue::string(&pg_dig))]), None);
+    assert_eq!(rge, ExitCode::Ok, "{rgenv:?}");
+    assert_eq!(node3.ledger().active_segment_name(fpline_ledger::ContextId::CellGate), "gen-000002.seg");
+    drop(node3);
+
+    let mut node4 = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x99; 32], None).expect("reopen4");
+    let cred4 = node4.sessions_mut().issue("adm-w9", all_roles(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (dbl_e, dbl_env) = call(&mut node4, &cred4, "repair.prepare", BTreeMap::from([("context".into(), JsonValue::string("CELL-GATE"))]), Some(kg));
+    assert_eq!(dbl_e, ExitCode::Conflict, "post-repair restart replay must refuse 561 (no double gen switch): {dbl_env:?}");
+    assert_eq!(dbl_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-561")));
+    assert!(node4.ledger().is_degraded(fpline_ledger::ContextId::CellGate).is_none(), "post-repair replay must NOT re-degrade healthy CELL-GATE");
+    let (dbl_run, _) = call(&mut node4, &cred4, "repair.run", BTreeMap::from([("digest".into(), JsonValue::string(&pg_dig))]), None);
+    assert_eq!(dbl_run, ExitCode::DomainLaw, "old repair digest must not execute a second time after restart");
+    assert_eq!(node4.ledger().active_segment_name(fpline_ledger::ContextId::CellGate), "gen-000002.seg");
 }

@@ -581,6 +581,9 @@ impl ServiceNode {
 
     pub(crate) fn drain_harvester_outbox_typed(&mut self) -> Result<usize, OutboxDrainError> {
         let outbox = self.data_dir.join("harvester").join("outbox");
+        if let Ok(m) = fs::symlink_metadata(&outbox) && (m.file_type().is_symlink() || !m.file_type().is_dir()) {
+            return Err(OutboxDrainError::Other(format!("refusing symlink or non-directory outbox {}", outbox.display())));
+        }
         let entries = match fs::read_dir(&outbox) {
             Ok(e) => e,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -614,7 +617,13 @@ impl ServiceNode {
             return match first_err { Some(e) => Err(e), None => Ok(0) };
         }
         let archived = self.data_dir.join("harvester").join("processed_outbox");
+        if let Ok(m) = fs::symlink_metadata(&archived) && (m.file_type().is_symlink() || !m.file_type().is_dir()) {
+            return Err(OutboxDrainError::Other(format!("refusing symlink or non-directory processed_outbox {}", archived.display())));
+        }
         fs::create_dir_all(&archived).map_err(|e| OutboxDrainError::Other(format!("create processed_outbox: {e}")))?;
+        if !fs::symlink_metadata(&archived).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir()) {
+            return Err(OutboxDrainError::Other(format!("refusing symlink or non-directory processed_outbox {}", archived.display())));
+        }
         let mut committed = 0usize;
         let mut renamed = 0usize;
         for path in files {
@@ -665,11 +674,12 @@ impl ServiceNode {
         };
         let cas_hex = cas_digest.to_hex();
         let mut already = false;
+        let mut scan_err: Option<String> = None;
         for b in self.ledger.batches_for(ContextId::CellSrc) {
             for d in &b.deltas {
                 if d.kind != "harvest.run" { continue; }
-                let v = match json::parse(&d.payload) { Ok(v) => v, Err(e) => return other(format!("corrupt CELL-SRC harvest.run delta: {e}")) };
-                let Some(erid) = v.get("request_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return other("missing request_id in CELL-SRC harvest.run delta".into()); };
+                let v = match json::parse(&d.payload) { Ok(v) => v, Err(e) => { if scan_err.is_none() { scan_err = Some(format!("corrupt CELL-SRC harvest.run delta: {e}")); } continue; } };
+                let Some(erid) = v.get("request_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { if scan_err.is_none() { scan_err = Some("missing request_id in CELL-SRC harvest.run delta".into()); } continue; };
                 if erid == req_id.as_str() {
                     let feed_matches = match (feed, v.get("feed")) {
                         (None, None | Some(JsonValue::Null)) => true,
@@ -687,6 +697,7 @@ impl ServiceNode {
                 }
             }
         }
+        if let Some(e) = scan_err { return other(e); }
         let mut did_commit = false;
         if !already {
             let head = self.ledger.head(ContextId::CellSrc);
@@ -1355,10 +1366,17 @@ impl ServiceNode {
                 IdempotencyDecision::Replay(rec) => {
                     let anchor = match self.flush_replay_durability(session, None, "repair.prepare") { Ok(a) => a, Err(r) => return r };
                     if !self.prepared_repairs.contains_key(&rec.status_ref) && !self.executed_repairs.contains_key(&rec.status_ref) {
-                        let affected = json::parse(rec.outcome_json.as_bytes()).ok().and_then(|v| match v.get("affected_anchors") { Some(JsonValue::Array(a)) => Some(a.iter().filter_map(JsonValue::as_str).map(ToOwned::to_owned).collect::<Vec<_>>()), _ => None }).unwrap_or_else(|| self.anchors.keys().cloned().collect());
+                        let parsed_out = json::parse(rec.outcome_json.as_bytes()).ok();
+                        let affected = match parsed_out.as_ref().and_then(|v| v.get("affected_anchors")) {
+                            None => self.anchors.keys().cloned().collect(),
+                            Some(JsonValue::Array(a)) => match a.iter().map(|x| x.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>() { Some(v) => v, None => return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Corrupt persisted repair affected_anchors; prepare with a fresh key.", ExitCode::Conflict, vec![]) },
+                            Some(_) => return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Corrupt persisted repair affected_anchors; prepare with a fresh key.", ExitCode::Conflict, vec![]),
+                        };
                         let (ctx, eff, cand) = match self.compute_repair_candidate(args, affected) { Ok(v) => v, Err(r) => return r };
-                        if cand.plan_digest.to_hex() != rec.status_ref {
-                            return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Prepared repair plan is no longer reproducible after restart or head advance; prepare with a fresh key.", ExitCode::Conflict, vec![]);
+                        let cur_seg = self.ledger.active_segment_name(ctx);
+                        let seg_ok = match parsed_out.as_ref().and_then(|v| v.get("segment")) { Some(JsonValue::String(s)) => s == &cur_seg, Some(_) => false, None => cur_seg == "gen-000001.seg" };
+                        if !seg_ok || cand.plan_digest.to_hex() != rec.status_ref {
+                            return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Prepared repair plan is no longer reproducible after restart, repair, or head advance; prepare with a fresh key.", ExitCode::Conflict, vec![]);
                         }
                         if let Err(e) = self.ledger.repair_prepare(ctx, &eff, cand.affected_anchors.clone()) {
                             return self.reply_refusal("repair.prepare", 542, "RepairPrepareFailed", &e.to_string(), ExitCode::Degraded, vec![]);
@@ -1385,7 +1403,7 @@ impl ServiceNode {
         let plan_hex = plan.plan_digest.to_hex();
         self.prepared_repairs.insert(plan_hex.clone(), plan.clone());
         if let Some((sk, rd)) = scoped_opt {
-            let outcome_val = JsonValue::Object(BTreeMap::from([("plan_digest".into(), JsonValue::string(&plan_hex)), ("affected_anchors".into(), JsonValue::Array(plan.affected_anchors.iter().map(JsonValue::string).collect()))]));
+            let outcome_val = JsonValue::Object(BTreeMap::from([("plan_digest".into(), JsonValue::string(&plan_hex)), ("segment".into(), JsonValue::string(self.ledger.active_segment_name(ctx))), ("affected_anchors".into(), JsonValue::Array(plan.affected_anchors.iter().map(JsonValue::string).collect()))]));
             let outcome_json = String::from_utf8(json::encode(&outcome_val).unwrap_or_default()).unwrap_or_default();
             self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: sk, request_digest: rd, origin_principal: session.principal_id.clone(), status_ref: plan_hex.clone(), outcome_json });
             if let Err(e) = self.idempotency.persist() {
@@ -1414,9 +1432,8 @@ impl ServiceNode {
     }
 
     fn finish_repair_replay(&mut self, session: &VerifiedSession) -> Result<Option<String>, ServiceReply> {
-        const ALL: [ContextId; 10] = [ContextId::CellSrc, ContextId::CellFil, ContextId::CellReg, ContextId::CellScr, ContextId::CellFcst, ContextId::CellPost, ContextId::CellQuar, ContextId::CellDec, ContextId::CellGate, ContextId::CellAud];
         let mut anchor = self.flush_replay_durability(session, None, "repair.run")?;
-        if anchor.as_deref().is_none_or(|id| self.anchor_at(id).is_none()) || ALL.into_iter().any(|c| self.anchor_lags_context(c)) {
+        if anchor.as_deref().is_none_or(|id| self.anchor_at(id).is_none()) || ALL_SERVICE_CONTEXTS.into_iter().any(|c| self.anchor_lags_context(c)) {
             anchor = Some(self.publish_current_anchor().map_err(|e| self.reply_refusal_for(Some(session), None, "repair.run", 505, "Indeterminate", &format!("replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]))?);
             self.rebuild_projection_from_ledger().map_err(|e| self.reply_refusal_for(Some(session), None, "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]))?;
         } else if self.projection.is_rebuilding() {
@@ -1474,6 +1491,10 @@ impl ServiceNode {
 
         // Idempotent replay of an already-executed repair plan digest never switches generation twice!
         if let Some(prev) = self.executed_repairs.get(digest_hex).cloned() {
+            if let Some(key) = scoped_key {
+                let oj = json::encode(&prev).unwrap_or_default();
+                self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: format!("rep_{}", &digest_hex[..12.min(digest_hex.len())]), outcome_json: String::from_utf8_lossy(&oj).into_owned() });
+            }
             let anchor = match self.finish_repair_replay(session) { Ok(a) => a, Err(r) => return r };
             let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("plan_digest".into(), JsonValue::string(digest_hex)), ("previous_receipt".into(), prev)]);
             return self.reply_ok("repair.run", anchor, data, format!("repair plan {digest_hex} already applied (no second switch)"));
@@ -1511,6 +1532,7 @@ impl ServiceNode {
             format!("fplined-{}", receipt.context.as_str()),
             receipt.restored_head.seq,
         );
+        self.projection.begin_rebuild("pending projection rebuild after reviewed repair");
         self.executed_repairs
             .insert(digest_hex.to_owned(), receipt_obj.clone());
 
@@ -1755,10 +1777,7 @@ impl ServiceNode {
         let Ok(report_year) = u32::try_from(report_year_raw) else {
             return self.reply_refusal("filing.ingest", 201, "InvalidReportYear", "report_year exceeds u32 range.", ExitCode::Usage, vec![]);
         };
-        let amount_str = args
-            .get("amount_mantissa")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("0");
+        let amount_str = match optional_str_arg(args, "amount_mantissa", "0") { Ok(s) => s, Err(_) => return self.reply_refusal("filing.ingest", 101, "InvalidDecimal", "amount_mantissa must be an exact signed i128 integer string.", ExitCode::Usage, vec![]) };
         let Ok(amount_mantissa) = amount_str.parse::<i128>() else {
             return self.reply_refusal("filing.ingest", 101, "InvalidDecimal", "amount_mantissa must be an exact signed i128 integer string.", ExitCode::Usage, vec![]);
         };
@@ -2642,10 +2661,10 @@ impl ServiceNode {
         let verb = "lane.show";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err(verb, &e); }
         let is_ctrl = |s: &str| {
-            let t: Vec<String> = s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.trim_matches(|c: char| c.is_ascii_digit()).to_ascii_lowercase()).collect();
-            t.iter().any(|w| matches!(w.as_str(), "controller" | "console" | "scada" | "ctrl" | "controlroom")) || t.windows(2).any(|w| w[0] == "control" && w[1] == "room")
+            let t: Vec<String> = s.split(|c: char| !c.is_ascii_alphabetic()).filter(|w| !w.is_empty()).map(str::to_ascii_lowercase).collect();
+            t.iter().any(|w| w.contains("controller") || w.contains("console") || w.contains("scada") || w.contains("controlroom") || w == "ctrl") || t.windows(2).any(|w| w[0] == "control" && matches!(w[1].as_str(), "room" | "rooms"))
         };
-        if [args.get("venue"), args.get("id")].into_iter().flatten().filter_map(JsonValue::as_str).any(is_ctrl) { return self.reply_refusal_for(Some(session), None, verb, 408, "ControllerFacingLive", "Controller-facing outputs are refused in Live/M0 builds (D-04/Q-CTRL-02; execution_authorized=false).", ExitCode::Authorization, vec![]); }
+        if [args.get("venue"), args.get("id")].into_iter().flatten().filter_map(JsonValue::as_str).any(is_ctrl) { return self.reply_refusal_for(Some(session), None, verb, 408, "ControllerFacingLive", "Controller-facing outputs are refused in Live/M0 builds (D-04/Q-CTRL-02; structural envelope flags remain hard-false).", ExitCode::Authorization, vec![]); }
         let venue_raw = match args.get("venue") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) => Some(s.trim()), Some(_) => return self.reply_refusal(verb, 201, "InvalidVenue", "venue must be a string (public|internal|external).", ExitCode::Usage, vec![]) };
         let Some(id) = args.get("id").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingId", "lane show requires a non-empty <id> (named lane or live object id).", ExitCode::Usage, vec![]); };
         let scope = |s: &str| ScopeId::parse(s).expect("canonical static scope id");
@@ -2685,7 +2704,7 @@ impl ServiceNode {
         if let Some(res) = named {
             let Ok((lane_name, label)) = res else { return self.reply_refusal(verb, 201, "InvalidLaneScope", "lane scope must be a canonical ASCII ScopeId (1..=256 chars, [A-Za-z0-9_.-], alphanumeric ends).", ExitCode::Usage, vec![]); };
             let tags: Vec<JsonValue> = label.restrictions().iter().map(|r| JsonValue::string(restriction_tag(r))).collect();
-            let data = BTreeMap::from([("kind".into(), JsonValue::string("lane_descriptor")), ("lane".into(), JsonValue::string(&lane_name)), ("lane_digest".into(), JsonValue::string(label.digest().to_hex())), ("is_public".into(), JsonValue::Bool(label.is_public())), ("has_ceii".into(), JsonValue::Bool(label.has_ceii())), ("restrictions".into(), JsonValue::Array(tags)), ("controller_reachable".into(), JsonValue::Bool(false)), ("execution_authorized".into(), JsonValue::Bool(false)), ("declassification_m0_allowed".into(), JsonValue::Bool(declass_ok))]);
+            let data = BTreeMap::from([("kind".into(), JsonValue::string("lane_descriptor")), ("lane".into(), JsonValue::string(&lane_name)), ("lane_digest".into(), JsonValue::string(label.digest().to_hex())), ("is_public".into(), JsonValue::Bool(label.is_public())), ("has_ceii".into(), JsonValue::Bool(label.has_ceii())), ("restrictions".into(), JsonValue::Array(tags)), ("controller_reachable".into(), JsonValue::Bool(false)), ("declassification_m0_allowed".into(), JsonValue::Bool(declass_ok))]);
             return self.reply_ok(verb, self.latest_anchor_id.clone(), data, format!("lane {lane_name} (public={})", label.is_public()));
         }
         let mk_label = |rs: &[Restriction]| Label::new(rs.iter().cloned()).expect("small label");
@@ -2735,11 +2754,11 @@ impl ServiceNode {
             Projected::Visible(exp) => {
                 let (obj_kind, owning_ctx, obj_dig, _, lane_name) = resolved.expect("visible implies resolved");
                 let tags: Vec<JsonValue> = exp.label().restrictions().iter().map(|r| JsonValue::string(restriction_tag(r))).collect();
-                let data = BTreeMap::from([("kind".into(), JsonValue::string("object_lane")), ("projection".into(), JsonValue::string("visible")), ("timing_class".into(), JsonValue::string(timing)), ("id".into(), JsonValue::string(id)), ("object_kind".into(), JsonValue::string(obj_kind)), ("owning_context".into(), JsonValue::string(owning_ctx)), ("object_digest".into(), JsonValue::string(obj_dig.to_hex())), ("lane".into(), JsonValue::string(lane_name)), ("lane_digest".into(), JsonValue::string(exp.label().digest().to_hex())), ("is_public".into(), JsonValue::Bool(exp.label().is_public())), ("has_ceii".into(), JsonValue::Bool(exp.label().has_ceii())), ("restrictions".into(), JsonValue::Array(tags)), ("input_count".into(), JsonValue::unsigned(exp.inputs().len() as u64)), ("policy_epoch".into(), JsonValue::unsigned(policy.epoch())), ("policy_digest".into(), JsonValue::string(policy.digest().to_hex())), ("controller_reachable".into(), JsonValue::Bool(false)), ("execution_authorized".into(), JsonValue::Bool(false)), ("declassification_m0_allowed".into(), JsonValue::Bool(declass_ok))]);
+                let data = BTreeMap::from([("kind".into(), JsonValue::string("object_lane")), ("projection".into(), JsonValue::string("visible")), ("timing_class".into(), JsonValue::string(timing)), ("id".into(), JsonValue::string(id)), ("object_kind".into(), JsonValue::string(obj_kind)), ("owning_context".into(), JsonValue::string(owning_ctx)), ("object_digest".into(), JsonValue::string(obj_dig.to_hex())), ("lane".into(), JsonValue::string(lane_name)), ("lane_digest".into(), JsonValue::string(exp.label().digest().to_hex())), ("is_public".into(), JsonValue::Bool(exp.label().is_public())), ("has_ceii".into(), JsonValue::Bool(exp.label().has_ceii())), ("restrictions".into(), JsonValue::Array(tags)), ("input_count".into(), JsonValue::unsigned(exp.inputs().len() as u64)), ("policy_epoch".into(), JsonValue::unsigned(policy.epoch())), ("policy_digest".into(), JsonValue::string(policy.digest().to_hex())), ("controller_reachable".into(), JsonValue::Bool(false)), ("declassification_m0_allowed".into(), JsonValue::Bool(declass_ok))]);
                 self.reply_ok(verb, self.latest_anchor_id.clone(), data, format!("lane {id}: {lane_name} ({obj_kind})"))
             }
-            Projected::Redacted { digest, lane } => self.reply_ok(verb, self.latest_anchor_id.clone(), BTreeMap::from([("projection".into(), JsonValue::string("redacted")), ("timing_class".into(), JsonValue::string(timing)), ("digest".into(), JsonValue::string(digest.to_hex())), ("lane".into(), JsonValue::string(lane.to_hex())), ("controller_reachable".into(), JsonValue::Bool(false)), ("execution_authorized".into(), JsonValue::Bool(false))]), "lane: redacted".into()),
-            Projected::NotFound => self.reply_ok(verb, self.latest_anchor_id.clone(), BTreeMap::from([("projection".into(), JsonValue::string("not_found")), ("timing_class".into(), JsonValue::string(timing)), ("wire".into(), projected.suppressed_json().and_then(|s| json::parse(s.as_bytes()).ok()).unwrap_or(JsonValue::Null)), ("controller_reachable".into(), JsonValue::Bool(false)), ("execution_authorized".into(), JsonValue::Bool(false))]), "lane: not_found".into()),
+            Projected::Redacted { digest, lane } => self.reply_ok(verb, self.latest_anchor_id.clone(), BTreeMap::from([("projection".into(), JsonValue::string("redacted")), ("timing_class".into(), JsonValue::string(timing)), ("digest".into(), JsonValue::string(digest.to_hex())), ("lane".into(), JsonValue::string(lane.to_hex())), ("controller_reachable".into(), JsonValue::Bool(false))]), "lane: redacted".into()),
+            Projected::NotFound => self.reply_ok(verb, self.latest_anchor_id.clone(), BTreeMap::from([("projection".into(), JsonValue::string("not_found")), ("timing_class".into(), JsonValue::string(timing)), ("wire".into(), projected.suppressed_json().and_then(|s| json::parse(s.as_bytes()).ok()).unwrap_or(JsonValue::Null)), ("controller_reachable".into(), JsonValue::Bool(false))]), "lane: not_found".into()),
         }
     }
 

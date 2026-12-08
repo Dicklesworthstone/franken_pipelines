@@ -424,20 +424,10 @@ impl ServiceNode {
             Err(msg) => return self.reply_refusal("gate.check", 201, "InvalidMilestone", msg, ExitCode::Usage, vec![]),
         };
         let milestone = milestone_owned.as_deref().unwrap_or("M0");
-        let commit = args
-            .get("commit")
-            .and_then(JsonValue::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("HEAD");
-        let profile = args
-            .get("profile")
-            .and_then(JsonValue::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("m0");
-        let filter_gate = args
-            .get("gate_id")
-            .and_then(JsonValue::as_str)
-            .filter(|s| !s.trim().is_empty());
+        let commit = match crate::daemon::optional_str_arg(args, "commit", "HEAD") { Ok(s) if !s.trim().is_empty() => s, Ok(_) => "HEAD", Err(m) => return self.reply_refusal("gate.check", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
+        let profile = match crate::daemon::optional_str_arg(args, "profile", "m0") { Ok(s) if !s.trim().is_empty() => s, Ok(_) => "m0", Err(m) => return self.reply_refusal("gate.check", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
+        let filter_gate_owned = match crate::daemon::optional_opt_str_arg(args, "gate_id") { Ok(o) => o.filter(|s| !s.trim().is_empty()), Err(m) => return self.reply_refusal("gate.check", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
+        let filter_gate = filter_gate_owned.as_deref();
 
         let gates = CanonicalGates::embedded();
         let catalogue = match gates.build_stage_catalogue(Some(milestone)) {
@@ -463,12 +453,7 @@ impl ServiceNode {
             .unwrap_or_else(|| hash(anchor_id.as_bytes()));
         let cut_seq = self.ledger.head(ContextId::CellGate).seq;
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
-        let subject = args
-            .get("subject")
-            .and_then(JsonValue::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("*")
-            .to_owned();
+        let subject = match crate::daemon::optional_str_arg(args, "subject", "*") { Ok(s) if !s.trim().is_empty() => s.to_owned(), Ok(_) => "*".into(), Err(m) => return self.reply_refusal("gate.check", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
 
         let cut = CandidateCut {
             commit: commit.to_owned(),
@@ -740,15 +725,11 @@ impl ServiceNode {
         };
         let head_before = self.ledger.head(ContextId::CellGate);
         let commit = match opt_alias_str(args, "commit", "candidate_commit") { Ok(Some(v)) => v.trim().to_owned(), Ok(None) => "HEAD".into(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
-        let profile = args.get("profile").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
-        let subject = args.get("subject").and_then(JsonValue::as_str).unwrap_or("M0").trim().to_owned();
-        let scope = args.get("scope").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
-        let (anchor_id, anchor_digest) = if let Some(explicit) = args
-            .get("anchor")
-            .and_then(JsonValue::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        let profile = match crate::daemon::optional_str_arg(args, "profile", "m0") { Ok(s) => s.trim().to_owned(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let subject = match crate::daemon::optional_str_arg(args, "subject", "M0") { Ok(s) => s.trim().to_owned(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let scope = match crate::daemon::optional_str_arg(args, "scope", "m0") { Ok(s) => s.trim().to_owned(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let anchor_opt = match crate::daemon::optional_opt_str_arg(args, "anchor") { Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal("gate.run", 201, "InvalidAnchor", "anchor must be non-empty.", ExitCode::Usage, vec![]), Ok(o) => o, Err(m) => return self.reply_refusal("gate.run", 201, "InvalidAnchor", m, ExitCode::Usage, vec![]) };
+        let (anchor_id, anchor_digest) = if let Some(explicit) = anchor_opt.as_deref().map(str::trim) {
             let Some(anc) = self.anchor_at(explicit) else {
                 return self.reply_refusal("gate.run", 201, "UnknownAnchor", &format!("Unknown cut anchor '{explicit}'."), ExitCode::DomainLaw, vec![]);
             };
@@ -888,12 +869,13 @@ impl ServiceNode {
         use fpline_ratebase::gate_rb01::{ChildEvidenceDetail, ChildOutcome, ChildWitness, GateRb01Cut};
         use fpline_ratebase::gate_rb05::{ClosureCheckResult, RatebaseCapability, ReleaseWitness, attends, evaluate_gate_rb05, publishable};
         let head_before = self.ledger.head(ContextId::CellGate);
-        let release_id = args.get("release").and_then(JsonValue::as_str).unwrap_or("m0-candidate").trim().to_owned();
+        let release_id = match crate::daemon::optional_str_arg(args, "release", "m0-candidate") { Ok(s) => s.trim().to_owned(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         let commit = match opt_alias_str(args, "commit", "candidate_commit") { Ok(Some(v)) => v.trim().to_owned(), Ok(None) => "HEAD".into(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
-        let profile = args.get("profile").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
-        let subject = args.get("subject").and_then(JsonValue::as_str).unwrap_or("M0").trim().to_owned();
-        let scope = args.get("scope").and_then(JsonValue::as_str).unwrap_or("m0").trim().to_owned();
-        let (anchor_id, anchor_digest) = if let Some(explicit) = args.get("anchor").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        let profile = match crate::daemon::optional_str_arg(args, "profile", "m0") { Ok(s) => s.trim().to_owned(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let subject = match crate::daemon::optional_str_arg(args, "subject", "M0") { Ok(s) => s.trim().to_owned(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let scope = match crate::daemon::optional_str_arg(args, "scope", "m0") { Ok(s) => s.trim().to_owned(), Err(m) => return self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let anchor_opt = match crate::daemon::optional_opt_str_arg(args, "anchor") { Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal("gate.run", 201, "InvalidAnchor", "anchor must be non-empty.", ExitCode::Usage, vec![]), Ok(o) => o, Err(m) => return self.reply_refusal("gate.run", 201, "InvalidAnchor", m, ExitCode::Usage, vec![]) };
+        let (anchor_id, anchor_digest) = if let Some(explicit) = anchor_opt.as_deref().map(str::trim) {
             let Some(anc) = self.anchor_at(explicit) else {
                 return self.reply_refusal("gate.run", 201, "UnknownAnchor", &format!("Unknown cut anchor '{explicit}'."), ExitCode::DomainLaw, vec![]);
             };
@@ -1080,27 +1062,20 @@ impl ServiceNode {
         let Some(canon_gate) = gates.canonical_gate_id(raw_gate) else {
             return self.reply_refusal("gate.register", 201, "UnregisteredGate", &format!("Unregistered gate '{raw_gate}'."), ExitCode::DomainLaw, vec![]);
         };
-        let opt_s = |k: &str, d: &'static str| -> Result<&str, ServiceReply> {
-            match args.get(k) {
-                None | Some(JsonValue::Null) => Ok(d),
-                Some(JsonValue::String(s)) => Ok(s.as_str()),
-                Some(_) => Err(self.reply_refusal("gate.register", 201, "InvalidArgument", &format!("{k} must be a string."), ExitCode::Usage, vec![])),
-            }
-        };
-        let stage = match opt_s("stage", "M0") { Ok(s) if !s.is_empty() && s == s.trim() => s, Ok(_) => return self.reply_refusal("gate.register", 201, "InvalidStage", "stage must be non-empty without surrounding whitespace.", ExitCode::Usage, vec![]), Err(r) => return r };
-        let outcome = match opt_s("outcome", "PASS") { Ok(s) => s.to_ascii_uppercase(), Err(r) => return r };
+        let stage = match crate::daemon::optional_str_arg(args, "stage", "M0") { Ok(s) if !s.is_empty() && s == s.trim() => s, Ok(_) => return self.reply_refusal("gate.register", 201, "InvalidStage", "stage must be non-empty without surrounding whitespace.", ExitCode::Usage, vec![]), Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
+        let outcome = match crate::daemon::optional_str_arg(args, "outcome", "PASS") { Ok(s) => s.to_ascii_uppercase(), Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
         if !matches!(outcome.as_str(), "PASS" | "FAIL" | "NOT-RUN" | "KILL-TRIGGERED") {
             return self.reply_refusal("gate.register", 201, "InvalidOutcome", "outcome must be PASS|FAIL|NOT-RUN|KILL-TRIGGERED.", ExitCode::Usage, vec![]);
         }
-        let claim_kind = match opt_s("claim_kind", "K") { Ok(s) => s, Err(r) => return r };
+        let claim_kind = match crate::daemon::optional_str_arg(args, "claim_kind", "K") { Ok(s) => s, Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
         if ClaimKind::parse(claim_kind).filter(|ck| ck.as_str() == claim_kind).is_none() {
             return self.reply_refusal("gate.register", 201, "InvalidClaimKind", "claim_kind must be exact canonical K|R|D|P|F (no surrounding whitespace).", ExitCode::Usage, vec![]);
         }
-        let commit = match opt_s("commit", "HEAD") { Ok(s) if !s.is_empty() && s == s.trim() => s, Ok(_) => return self.reply_refusal("gate.register", 201, "InvalidCommit", "commit must be non-empty without surrounding whitespace.", ExitCode::Usage, vec![]), Err(r) => return r };
-        let build_profile = match opt_s("profile", "m0") { Ok(s) if !s.is_empty() && s == s.trim() => s, Ok(_) => return self.reply_refusal("gate.register", 201, "InvalidProfile", "profile must be non-empty without surrounding whitespace.", ExitCode::Usage, vec![]), Err(r) => return r };
-        let subject = match args.get("subject") { None | Some(JsonValue::Null) => format!("subject:{canon_gate}/{stage}"), Some(JsonValue::String(s)) => s.clone(), Some(_) => return self.reply_refusal("gate.register", 201, "InvalidArgument", "subject must be a string.", ExitCode::Usage, vec![]) };
-        let scope = match opt_s("scope", "m0") { Ok(s) => s, Err(r) => return r };
-        let reason = match opt_s("reason", "") { Ok(s) => s, Err(r) => return r };
+        let commit = match crate::daemon::optional_str_arg(args, "commit", "HEAD") { Ok(s) if !s.is_empty() && s == s.trim() => s, Ok(_) => return self.reply_refusal("gate.register", 201, "InvalidCommit", "commit must be non-empty without surrounding whitespace.", ExitCode::Usage, vec![]), Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
+        let build_profile = match crate::daemon::optional_str_arg(args, "profile", "m0") { Ok(s) if !s.is_empty() && s == s.trim() => s, Ok(_) => return self.reply_refusal("gate.register", 201, "InvalidProfile", "profile must be non-empty without surrounding whitespace.", ExitCode::Usage, vec![]), Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
+        let subject = match crate::daemon::optional_opt_str_arg(args, "subject") { Ok(Some(s)) => s, Ok(None) => format!("subject:{canon_gate}/{stage}"), Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
+        let scope = match crate::daemon::optional_str_arg(args, "scope", "m0") { Ok(s) => s, Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
+        let reason = match crate::daemon::optional_str_arg(args, "reason", "") { Ok(s) => s, Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
         let log_digest = match parse_opt_nonzero_digest_arg(args, "log_digest") {
             Ok(Some(d)) => d,
             Ok(None) => hash(format!("fpline.testlog.v1:{canon_gate}:{stage}:{commit}:{outcome}").as_bytes()),
@@ -1120,12 +1095,8 @@ impl ServiceNode {
             Err(_) => return self.reply_refusal("gate.register", 201, "InvalidTraceDigest", "trace_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
         };
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
-        let (anchor_id, anchor_digest) = if let Some(explicit) = args
-            .get("anchor")
-            .and_then(JsonValue::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        let anchor_opt = match crate::daemon::optional_opt_str_arg(args, "anchor") { Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal("gate.register", 201, "InvalidAnchor", "anchor must be non-empty.", ExitCode::Usage, vec![]), Ok(o) => o, Err(m) => return self.reply_refusal("gate.register", 201, "InvalidAnchor", m, ExitCode::Usage, vec![]) };
+        let (anchor_id, anchor_digest) = if let Some(explicit) = anchor_opt.as_deref().map(str::trim) {
             let Some(anc) = self.anchor_at(explicit) else {
                 return self.reply_refusal("gate.register", 201, "UnknownAnchor", &format!("Unknown anchor '{explicit}'."), ExitCode::DomainLaw, vec![]);
             };

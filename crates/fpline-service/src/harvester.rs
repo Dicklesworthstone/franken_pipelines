@@ -535,6 +535,9 @@ impl HarvesterEngine {
         transport: &T,
         now: Instant,
     ) -> Result<HarvestItemOutcome, String> {
+        if item.request_id.trim().is_empty() || item.source_key.trim().is_empty() {
+            return Err("harvest work item requires non-empty request_id and source_key".into());
+        }
         // 1. OPEN-EBB-HARVEST default wall (zero network bytes, zero budget spent).
         if item.host_class == HostClass::Ebb && !self.config.allow_ebb {
             return Ok(HarvestItemOutcome::Refused {
@@ -635,6 +638,12 @@ impl HarvesterEngine {
         if !conflicting {
             for sub in ["outbox", "processed_outbox"] {
                 let dir = self.config.data_dir.join("harvester").join(sub);
+                match fs::symlink_metadata(&dir) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => { if first_scan_err.is_none() { first_scan_err = Some(format!("stat harvester {sub}: {e}")); } continue; }
+                    Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
+                    Ok(_) => { if first_scan_err.is_none() { first_scan_err = Some(format!("refusing symlink or non-directory harvester {sub}")); } continue; }
+                }
                 let entries = match fs::read_dir(&dir) {
                     Ok(e) => e,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -854,7 +863,9 @@ impl HarvesterEngine {
         // always settle the pending governor reservation first if binding publish fails so the feed never wedges (345).
         let bind_res = (|| -> Result<(), String> {
             let b_dir = self.config.data_dir.join("harvester").join("bindings");
+            if let Ok(m) = fs::symlink_metadata(&b_dir) && (m.file_type().is_symlink() || !m.file_type().is_dir()) { return Err("refusing symlink or non-directory harvester bindings".into()); }
             fs::create_dir_all(&b_dir).map_err(|e| format!("create harvester bindings dir: {e}"))?;
+            if !fs::symlink_metadata(&b_dir).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir()) { return Err("refusing symlink or non-directory harvester bindings".into()); }
             let bp_str = String::from_utf8(json::encode(&JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&item.endpoint))]))).map_err(|e| format!("encode binding payload: {e}"))?).map_err(|e| format!("utf8 binding: {e}"))?;
             let benv = json::encode(&JsonValue::Object(BTreeMap::from([("payload_blake3".into(), JsonValue::string(hash(bp_str.as_bytes()).to_hex())), ("payload_json".into(), JsonValue::string(&bp_str))]))).map_err(|e| format!("encode binding env: {e}"))?;
             let mut fs_idx = OsDurableFs::default();
@@ -885,7 +896,9 @@ impl HarvesterEngine {
     }
 
     fn check_binding_file(data_dir: &Path, req_digest: Digest, item: &HarvestWorkItem) -> Result<Option<bool>, String> {
-        let b_path = data_dir.join("harvester").join("bindings").join(format!("{}.json", req_digest.to_hex()));
+        let b_dir = data_dir.join("harvester").join("bindings");
+        match fs::symlink_metadata(&b_dir) { Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(format!("stat harvester bindings: {e}")), Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {} Ok(_) => return Err("refusing symlink or non-directory harvester bindings".into()) }
+        let b_path = b_dir.join(format!("{}.json", req_digest.to_hex()));
         if matches!(fs::symlink_metadata(&b_path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Ok(None); }
         let raw = crate::daemon::read_bounded_regular_file(&b_path, json::MAX_BYTES)?;
         let env = json::parse(&raw).map_err(|e| format!("corrupt binding JSON {}: {e}", b_path.display()))?;
@@ -918,11 +931,7 @@ pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkIt
                 return Err("host entry must be a JSON object".into());
             };
             let host = req_str(hm, "host")?;
-            let class = parse_host_class(
-                hm.get("class")
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or("federal_bulk"),
-            )?;
+            let class = parse_host_class(opt_str(hm, "class", "federal_bulk")?)?;
             let initial = json_u64(hm.get("initial_backoff_seconds")).unwrap_or(2) as u32;
             let max = json_u64(hm.get("maximum_backoff_seconds")).unwrap_or(60) as u32;
             hosts.push(HostConfig {
@@ -943,30 +952,18 @@ pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkIt
             return Err("harvest item must be a JSON object".into());
         };
         let endpoint = req_str(im, "endpoint")?;
-        let host_class = parse_host_class(
-            im.get("host_class")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("federal_bulk"),
-        )?;
+        let host_class = parse_host_class(opt_str(im, "host_class", "federal_bulk")?)?;
         let item = HarvestWorkItem {
             request_id: req_str(im, "request_id")?,
             source_key: req_str(im, "source_key")?,
-            feed: im
-                .get("feed")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("public.feed")
-                .to_owned(),
+            feed: opt_str(im, "feed", "public.feed")?.to_owned(),
             endpoint: endpoint.clone(),
             host_class,
-            requires_api_key: json_bool(im.get("requires_api_key")).unwrap_or(false),
-            terms_resolved: json_bool(im.get("terms_resolved")).unwrap_or(false),
+            requires_api_key: json_bool(im, "requires_api_key", false)?,
+            terms_resolved: json_bool(im, "terms_resolved", false)?,
             terms_reviewed_at_unix: json_i64(im.get("terms_reviewed_at_unix")).unwrap_or(0),
-            robots_disallowed: json_bool(im.get("robots_disallowed")).unwrap_or(false),
-            expected_format: im
-                .get("expected_format")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("application/octet-stream")
-                .to_owned(),
+            robots_disallowed: json_bool(im, "robots_disallowed", false)?,
+            expected_format: opt_str(im, "expected_format", "application/octet-stream")?.to_owned(),
         };
         if infer_hosts
             && let Ok((_, host, _, _)) = parse_endpoint_parts(&endpoint)
@@ -1006,11 +1003,12 @@ fn req_str(m: &BTreeMap<String, JsonValue>, key: &str) -> Result<String, String>
         .ok_or_else(|| format!("missing required string field '{key}'"))
 }
 
-fn json_bool(v: Option<&JsonValue>) -> Option<bool> {
-    match v {
-        Some(JsonValue::Bool(b)) => Some(*b),
-        _ => None,
-    }
+fn opt_str<'a>(m: &'a BTreeMap<String, JsonValue>, key: &str, default: &'a str) -> Result<&'a str, String> {
+    match m.get(key) { None | Some(JsonValue::Null) => Ok(default), Some(JsonValue::String(s)) => Ok(s.as_str()), Some(_) => Err(format!("field '{key}' must be a string")) }
+}
+
+fn json_bool(m: &BTreeMap<String, JsonValue>, key: &str, default: bool) -> Result<bool, String> {
+    match m.get(key) { None | Some(JsonValue::Null) => Ok(default), Some(JsonValue::Bool(b)) => Ok(*b), Some(_) => Err(format!("field '{key}' must be a boolean")) }
 }
 
 fn json_u64(v: Option<&JsonValue>) -> Option<u64> {

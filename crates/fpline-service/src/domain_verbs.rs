@@ -243,7 +243,7 @@ impl ServiceNode {
                 && let Some(cert) = self.certificates.get(id)
             {
                 data.insert("kind".into(), JsonValue::string("certificate"));
-                data.insert("owning_context".into(), JsonValue::string("CELL-GATE"));
+                data.insert("owning_context".into(), JsonValue::string("CELL-DEC"));
                 data.insert("found_live".into(), JsonValue::Bool(true));
                 data.insert("gate_id".into(), JsonValue::string(&cert.gate_id));
                 data.insert("subject".into(), JsonValue::string(&cert.subject));

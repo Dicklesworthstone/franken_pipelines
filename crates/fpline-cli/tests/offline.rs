@@ -7,6 +7,8 @@ fn call(args: &[&str], status: i32) -> (Envelope, Output) {
         .args(args)
         .env_remove("FPLINE_SOCKET")
         .env_remove("FPLINE_CREDENTIAL_FILE")
+        .env_remove("FPLINE_PUBLIC_SNAPSHOT")
+        .env_remove("FPLINE_PEER_UID")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(status), "{output:?}");
