@@ -543,4 +543,26 @@ fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
     };
     std::fs::write(d_plus.join("journal").join(format!("{plus_id}.obseal")), plus_rec.encode_frame().unwrap()).unwrap();
     assert!(CasStore::open_with_chunk_size(&d_plus, 64).is_ok(), "non-digit +u64::MAX obseal suffix must not overflow seq");
+
+    // Wave-10 SD-MED #5 & SD-LOW #11: trailing-slash symlink root fails closed, and u64::MAX+1 obseal fails closed.
+    #[cfg(unix)]
+    {
+        let d_real = temp_cas_dir("w10-cas-real");
+        let d_link = temp_cas_dir("w10-cas-link-p").join("sym");
+        std::fs::create_dir_all(&d_real).unwrap();
+        std::os::unix::fs::symlink(&d_real, &d_link).unwrap();
+        let trailing = std::path::PathBuf::from(format!("{}/", d_link.display()));
+        assert!(CasStore::open_with_chunk_size(&trailing, 64).is_err(), "trailing-slash symlink root must fail closed");
+    }
+    let d_ovf = temp_cas_dir("w10-obseal-ovf");
+    let _ = CasStore::open_with_chunk_size(&d_ovf, 64).expect("open ovf");
+    let ovf_id = "obseal_18446744073709551616".to_owned();
+    let ovf_rec = fpline_object::ObSealRecord {
+        obligation_id: ovf_id.clone(),
+        root: mr.root,
+        chunks: Vec::new(),
+        status: fpline_object::ObSealStatus::Committed,
+    };
+    std::fs::write(d_ovf.join("journal").join(format!("{ovf_id}.obseal")), ovf_rec.encode_frame().unwrap()).unwrap();
+    assert!(CasStore::open_with_chunk_size(&d_ovf, 64).is_err(), "u64::MAX+1 obseal suffix must fail closed");
 }

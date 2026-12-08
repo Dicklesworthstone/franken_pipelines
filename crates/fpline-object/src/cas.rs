@@ -432,11 +432,23 @@ impl CasStore {
                 detail: "CAS chunk_size must be positive".into(),
             });
         }
-        let root_dir = root_dir.as_ref().to_path_buf();
+        // Strip trailing `/` and `/.` so POSIX `lstat` never follows a directory symlink.
+        let root_dir: PathBuf = root_dir.as_ref().components().collect();
         let chunks_dir = root_dir.join("chunks");
         let roots_dir = root_dir.join("roots");
         let journal_dir = root_dir.join("journal");
-        for dir in [&root_dir, &chunks_dir, &roots_dir, &journal_dir] {
+        let verify_real_dir = |dir: &Path| -> Result<(), CasError> {
+            let m = fs::symlink_metadata(dir).map_err(|e| CasError::Io {
+                detail: format!("failed stating `{}`: {e}", dir.display()),
+            })?;
+            if m.file_type().is_symlink() || !m.file_type().is_dir() {
+                return Err(CasError::Io {
+                    detail: format!("refusing symlink or non-directory `{}`", dir.display()),
+                });
+            }
+            Ok(())
+        };
+        for (idx, dir) in [&root_dir, &chunks_dir, &roots_dir, &journal_dir].into_iter().enumerate() {
             match fs::symlink_metadata(dir) {
                 Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
                 Ok(_) => {
@@ -445,9 +457,17 @@ impl CasStore {
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    fs::create_dir_all(dir).map_err(|ce| CasError::Io {
-                        detail: format!("failed creating `{}`: {ce}", dir.display()),
-                    })?;
+                    let cres = if idx == 0 { fs::create_dir_all(dir) } else { fs::create_dir(dir) };
+                    match cres {
+                        Ok(()) => {}
+                        Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {}
+                        Err(ce) => {
+                            return Err(CasError::Io {
+                                detail: format!("failed creating `{}`: {ce}", dir.display()),
+                            });
+                        }
+                    }
+                    verify_real_dir(dir)?;
                 }
                 Err(e) => {
                     return Err(CasError::Io {
@@ -475,6 +495,16 @@ impl CasStore {
     /// Scan durable chunks, published roots, and OB-SEAL journal records from disk.
     /// Any incomplete staged temporary files (`.staging.*.tmp`) remain invisible.
     pub fn reload_from_disk(&mut self) -> Result<(), CasError> {
+        for dir in [&self.root_dir, &self.chunks_dir, &self.roots_dir, &self.journal_dir] {
+            let m = fs::symlink_metadata(dir).map_err(|e| CasError::Io {
+                detail: format!("failed stating `{}`: {e}", dir.display()),
+            })?;
+            if m.file_type().is_symlink() || !m.file_type().is_dir() {
+                return Err(CasError::Io {
+                    detail: format!("refusing symlink or non-directory `{}`", dir.display()),
+                });
+            }
+        }
         self.published_chunks.clear();
         self.published_roots.clear();
         self.obligations.clear();
@@ -567,12 +597,15 @@ impl CasStore {
                     ),
                 }));
             }
-            if let Some(num) = rec
-                .obligation_id
-                .strip_prefix("obseal_")
-                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|s| s.parse::<u64>().ok())
+            if let Some(suffix) = rec.obligation_id.strip_prefix("obseal_")
+                && !suffix.is_empty()
+                && suffix.bytes().all(|b| b.is_ascii_digit())
             {
+                let num = suffix.parse::<u64>().map_err(|_| {
+                    CasError::Persist(PersistFault::VerificationFailed {
+                        detail: format!("obseal sequence counter overflowed u64::MAX in `{name}`"),
+                    })
+                })?;
                 max_seq = max_seq.max(num);
             }
             self.obligations.insert(rec.obligation_id.clone(), rec);
