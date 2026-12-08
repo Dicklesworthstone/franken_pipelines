@@ -42,7 +42,10 @@ impl Counts {
     fn state(&self) -> &'static str {
         if self.refusal.is_some() { "refused" }
         else if self.discrepancy > 0 { "issuer_discrepancy" }
-        else if self.complete == 0 { "undecidable" }
+        // A supported sub-comparison cannot resolve a separately unsupported
+        // comparison. Keep established discrepancies, but do not let partial
+        // consistency or a subtotal explanation certify the whole packet.
+        else if self.unsupported > 0 || self.complete == 0 { "undecidable" }
         else if self.explained > 0 { "explained" }
         else { "consistent" }
     }

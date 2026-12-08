@@ -5,6 +5,9 @@
 #[path = "../../fpline-claim/tests/common/mod.rs"] mod common;
 #[path = "../../fpline-claim/tests/records_common/mod.rs"] mod records_common;
 #[path = "../../fpline-harvest/tests/source_common/mod.rs"] mod source_common;
+#[path = "filing_fuel/codec.rs"] mod codec;
+#[path = "filing_fuel/completeness.rs"] mod completeness;
+#[path = "filing_fuel/deployment.rs"] mod deployment;
 
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicI64, AtomicU64, Ordering}}, time::{SystemTime, UNIX_EPOCH}};
@@ -33,7 +36,22 @@ const MAPPING: &[u8] = b"Synthetic owner interpretation: Form 2 station rows Nor
 const TOLERANCE: &[u8] = b"Synthetic tolerance registry row: abs(a-b) <= max(1 Dth, 1e-6 * abs(reference)); no caller override.";
 
 fn sha(bytes: &[u8]) -> SourceSha256 { SourceSha256::parse_hex(&Digest::from_bytes(sha256_bytes(bytes)).to_hex()).unwrap() }
-fn registry() -> Registry { Registry::new([common::energy(1).basis_row().clone()], []).unwrap() }
+fn energy_basis() -> fpline_units::BasisRow {
+    // Use the exact canonical owner registry interpretation from admission
+    // onward, including its source citation, so a standalone daemon can reopen
+    // these facts without silently substituting a different basis definition.
+    let mut owner = json::parse(include_bytes!("fixtures/filing-deployment-deny-all.json")).unwrap();
+    let JsonValue::Object(fields) = &mut owner else { panic!("owner fixture object"); };
+    fields.insert("registry".into(), JsonValue::Object(BTreeMap::from([
+        ("bases_toml".into(), JsonValue::string(include_str!("../../../fixtures/golden/registry/bases/input.toml"))),
+        ("bindings".into(), JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
+            ("basis".into(), JsonValue::string("BTU-IT")), ("unit".into(), JsonValue::string("Dth")),
+        ]))])),
+    ])));
+    fpline_service::FilingDeploymentConfig::parse(&json::encode(&owner).unwrap()).unwrap()
+        .quantity_registry().basis::<fpline_units::EnergyKind>(&fpline_core::BasisId::parse("BTU-IT").unwrap()).unwrap().clone()
+}
+fn registry() -> Registry { Registry::new([energy_basis()], []).unwrap() }
 fn visible<T>(value: Projected<T>) -> T { match value { Projected::Visible(value) => value, _ => panic!("expected visible synthetic fuel evidence") } }
 fn evidence(seconds: i64) -> TimeEvidence { TimeEvidence::new(TimeSource::Ntp, at(seconds), Some(0)).unwrap() }
 fn qname(name: &str) -> FilingQName { FilingQName { namespace: NS.into(), local_name: name.into() } }
@@ -295,7 +313,7 @@ fn setup_with_unavailable(nil: bool, missing: Option<&str>, unavailable: Option<
     let contract = FilingQuarterContract { mapping_source: sha(MAPPING), admission: admission.clone(), scope: rig.scope.clone(), cut: cut.clone(),
         policy: FilingVintagePolicy::LatestAsKnownAt(at(seconds)), respondent: FilingRespondent::Cid(id("C001060")), year: 2025,
         reporting_utc_offset_seconds: 0, family: FilingQuarterFamily::GasForm2, vintage: FilingVintage::OriginallyFiled,
-        coordinate, basis: common::energy(1).basis_row().clone() };
+        coordinate, basis: energy_basis() };
     let q1 = rig.slot(&filings[1], "fuel", &anchor, seconds);
     let q2 = rig.slot(&filings[2], "fuel", &anchor, seconds);
     let q3 = rig.slot(&filings[3], "fuel", &anchor, seconds);
@@ -307,7 +325,7 @@ fn setup_with_unavailable(nil: bool, missing: Option<&str>, unavailable: Option<
     ];
     let snapshot = CrossScheduleSnapshot { id: id("synthetic-fuel-owner-declaration"), mapping_source: sha(MAPPING), tolerance_source: sha(TOLERANCE), admission,
         decision: rig.scope.clone(), cut, policy: FilingVintagePolicy::LatestAsKnownAt(at(seconds)), reporting_utc_offset_seconds: 0,
-        energy_basis: common::energy(1).basis_row().clone(), cases: vec![CrossScheduleCase {
+        energy_basis: energy_basis(), cases: vec![CrossScheduleCase {
             key: FuelCaseKey { cid: id("C001060"), year: 2025, system: id("main") },
             system: FuelSystemScope::Xbrl { system_axis: qname("SystemAxis"), system_member: FilingDimensionValue::Explicit(qname("Main")), station_axis: qname("StationAxis") },
             family: FilingQuarterFamily::GasForm2, vintage: FilingVintage::OriginallyFiled,

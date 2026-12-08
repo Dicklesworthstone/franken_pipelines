@@ -17,6 +17,7 @@ use fpline_envelope::{JsonValue, json};
 use fpline_ledger::{ContextId, ContextRef};
 
 use crate::{FilingReadConfig, FilingReader, Page700MappingSelector, ReturnPopulationSelector};
+use crate::fuel_inputs::decode_cross_schedule_input;
 
 pub const MAX_FILING_CONFIG_BYTES: usize = json::MAX_BYTES;
 const MAX_ROWS: usize = 4096;
@@ -48,22 +49,27 @@ pub struct FilingDeploymentConfig {
 }
 
 impl FilingDeploymentConfig {
-    /// Parse fpline.filing-deployment/1 or /2. Version 2 additionally requires
-    /// return_mappings, selecting retained complete annual populations. All
+    /// Parse fpline.filing-deployment/1, /2 or /3. Version 2 additionally requires
+    /// return_mappings, selecting retained complete annual populations. Version
+    /// 3 also requires canonical cross_schedule_inputs owner declarations. All
     /// fields are required, unknown
     /// fields and duplicate identities are rejected, and every nested world
     /// must equal the deployment world. Grant validity is half-open; no field
     /// can select the current disclosure time.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value = json::parse(bytes).map_err(|_| bad("configuration must be bounded valid JSON"))?;
-        let has_return_mappings = match text(get(&value, "schema")?)? {
+        let (has_return_mappings, has_cross_schedule_inputs) = match text(get(&value, "schema")?)? {
             "fpline.filing-deployment/1" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
-                false
+                (false, false)
             },
             "fpline.filing-deployment/2" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings"])?;
-                true
+                (true, false)
+            },
+            "fpline.filing-deployment/3" => {
+                keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs"])?;
+                (true, true)
             },
             _ => return Err(bad("unsupported filing deployment schema")),
         };
@@ -130,6 +136,20 @@ impl FilingDeploymentConfig {
                 });
             }
         }
+        let mut cross_schedule_inputs = Vec::new();
+        if has_cross_schedule_inputs {
+            for declaration in array(get(&value, "cross_schedule_inputs")?, 64)? {
+                // Decode the complete canonical owner declaration, including
+                // private retained capture handles. Neither this decoder nor
+                // configuration installation opens CAS or grants source rights.
+                // Runtime resolution verifies every capture and resolves every
+                // filing operand again at the retained cut under current policy.
+                let bytes = json::encode(declaration)
+                    .map_err(|_| bad("cross-schedule declaration exceeds its encoding bound"))?;
+                cross_schedule_inputs.push(decode_cross_schedule_input(&bytes)
+                    .map_err(|_| bad("invalid canonical cross-schedule declaration"))?);
+            }
+        }
         let policy_epoch = policy.epoch();
         let policy_digest = policy.digest();
         // Bind the full owner authority selection, including which authenticated
@@ -138,13 +158,15 @@ impl FilingDeploymentConfig {
         // explicit. Bases have their own epoch/digest fence.
         let authorization = JsonValue::Object(["schema", "world", "policy", "readers", "page700_mappings"]
             .into_iter().chain(has_return_mappings.then_some("return_mappings"))
+            .chain(has_cross_schedule_inputs.then_some("cross_schedule_inputs"))
             .map(|key| Ok((key.to_owned(), get(&value, key)?.clone())))
             .collect::<Result<BTreeMap<_, _>>>()?);
         let authorization_digest = hash(&json::encode(&authorization)
             .map_err(|_| bad("authorization configuration exceeds its encoding bound"))?);
         let reads = FilingReadConfig::new(registry.registry, policy, readers)
             .map_err(bad)?.with_page700_mappings(mappings).map_err(bad)?
-            .with_return_mappings(return_mappings).map_err(bad)?;
+            .with_return_mappings(return_mappings).map_err(bad)?
+            .with_cross_schedule_inputs(cross_schedule_inputs).map_err(bad)?;
         Ok(Self { world, policy_epoch, policy_digest, authorization_digest,
             bases_epoch: registry.epoch, bases_digest: registry.bases_digest,
             registry_digest: registry.digest, reads })
@@ -154,13 +176,19 @@ impl FilingDeploymentConfig {
     pub const fn policy_epoch(&self) -> u64 { self.policy_epoch }
     pub const fn policy_digest(&self) -> Digest { self.policy_digest }
     /// Complete authority binding for same-policy-epoch restart fencing. This
-    /// also binds reader scopes, source uses and durable mapping selectors.
+    /// also binds reader scopes, source uses, durable mapping selectors and
+    /// complete cross-schedule owner declarations.
     pub const fn authorization_digest(&self) -> Digest { self.authorization_digest }
     pub const fn bases_epoch(&self) -> u64 { self.bases_epoch }
     pub const fn bases_digest(&self) -> Digest { self.bases_digest }
     /// Binds both the canonical bases artifact and explicit unit assignments.
     /// A quantity's persisted kind/basis alone does not identify its unit.
     pub const fn registry_digest(&self) -> Digest { self.registry_digest }
+    /// Exact declared quantity bases, including their complete source citation.
+    /// Owners constructing cross-schedule declarations must use these rows:
+    /// a shared basis name alone cannot establish an identical interpretation.
+    /// Reading this registry grants no source rights or filing authority.
+    pub fn quantity_registry(&self) -> &fpline_units::Registry { self.reads.registry() }
     pub fn into_read_config(self) -> FilingReadConfig { self.reads }
 }
 

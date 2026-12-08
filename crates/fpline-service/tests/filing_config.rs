@@ -391,3 +391,29 @@ fn population_authority_changes_are_fenced_and_version_one_fingerprints_remain_i
         assert_ne!(original.authorization_digest(), changed.authorization_digest(), "unbound {coordinate:?}");
     }
 }
+
+#[test]
+fn version_three_requires_explicit_declarations_and_preserves_earlier_epoch_fingerprints() {
+    for old in [minimal(), return_configuration()] {
+        let mut names = vec!["schema", "world", "policy", "readers", "page700_mappings"];
+        if old.get("return_mappings").is_some() { names.push("return_mappings"); }
+        let original = JsonValue::Object(names.into_iter()
+            .map(|name| (name.to_owned(), old.get(name).unwrap().clone())).collect());
+        assert_eq!(parse(&old).authorization_digest(), hash(&json::encode(&original).unwrap()),
+            "existing version one and two fences must remain byte-identical");
+    }
+    let mut value = return_configuration();
+    let old_digest = parse(&value).authorization_digest();
+    *path(&mut value, &["schema"]) = text("fpline.filing-deployment/3");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&value).unwrap()).is_err());
+    map(&mut value).insert("cross_schedule_inputs".into(), JsonValue::Array(vec![]));
+    let parsed = parse(&value);
+    assert_ne!(parsed.authorization_digest(), old_digest);
+    assert!(parsed.quantity_registry().basis::<fpline_units::EnergyKind>(
+        &fpline_core::BasisId::parse("BTU-IT").unwrap()).is_ok());
+    for invalid in [JsonValue::Null, text("path-to-implicit-input.json"), JsonValue::Array(vec![object([])])] {
+        let mut changed = value.clone();
+        *path(&mut changed, &["cross_schedule_inputs"]) = invalid;
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err());
+    }
+}

@@ -1,11 +1,13 @@
 # Filing deployment configuration
 
 The daemon can serve source-extracted `filing.get` reads, source-derived
-`tariff.cos` calculations and `ror_interval` return screens from retained filing
+`tariff.cos` calculations, `ror_interval` return screens and
+`cross_schedule_fuel` comparisons from retained filing
 records when its owner supplies an
 explicit current configuration. The configuration selects the deployment world,
 physical basis registry, disclosure policy, authenticated readers and previously
-admitted Page 700 mappings and complete annual return populations.
+admitted Page 700 mappings, complete annual return populations and explicit
+cross-schedule owner declarations.
 
 Loading a configuration does not grant a source permission, admit a filing or
 mapping, establish publication time, qualify an oracle, or supply calculated
@@ -66,20 +68,22 @@ grant or reader.
 ## Top-level schema
 
 Version 1 requires the six base fields below. Version 2 additionally requires
-`return_mappings`; use an empty array when no annual population is selected.
+`return_mappings`. Version 3 also requires `cross_schedule_inputs`. Use an empty
+array when no annual population or cross-schedule declaration is selected.
 Unknown fields, duplicate JSON object keys and
 duplicate identities in sets are errors. Placeholder strings below describe
 types; they are not usable authority records.
 
 | Field | Type and meaning |
 |---|---|
-| `schema` | Exactly `"fpline.filing-deployment/1"` or `"fpline.filing-deployment/2"`. |
+| `schema` | Exactly `"fpline.filing-deployment/1"`, `"fpline.filing-deployment/2"` or `"fpline.filing-deployment/3"`. |
 | `world` | Canonical `WorldId` parsed by `fpline-core`. Every nested world must match it. |
 | `registry` | Embedded canonical bases TOML and explicit unit bindings. |
 | `policy` | Current disclosure policy, including explicit world label, entitlements and source grants. |
 | `readers` | At most 1,024 authenticated-principal bindings. |
 | `page700_mappings` | At most 1,024 selectors of retained CELL-FIL mapping admissions. |
-| `return_mappings` | Version 2 only: at most 64 selectors of complete retained annual return populations. |
+| `return_mappings` | Versions 2 and 3: at most 64 selectors of complete retained annual return populations. |
+| `cross_schedule_inputs` | Version 3: at most 64 complete canonical captured-source fuel declarations. |
 
 Scope identities use the existing `ScopeId` grammar: bounded canonical ASCII
 identities, at most 256 bytes, with alphanumeric endpoints and only letters,
@@ -395,6 +399,39 @@ flags. It selects an existing admission. See
 [source-return-screening.md](source-return-screening.md) for the captured-source
 admission procedure, provenance fields, retained cuts and packet replay.
 
+## Cross-schedule fuel declarations
+
+Version 3 loads complete `fpline.cross-schedule-input/1` declaration objects in
+`cross_schedule_inputs`. The owner constructs each `CrossScheduleInput` from
+actual `CapturedBytes` mapping, tolerance and supporting evidence, with unresolved
+filing selectors, and serializes it using
+`fuel_inputs::encode_cross_schedule_input`. Embed the parsed JSON object itself;
+the field accepts neither a filename nor a JSON-encoded string. The canonical
+codec preserves the original cut, source pins, exact basis definitions, quarter
+construction rules, station roles, sender taint and private retained capture
+handles. Its payload checksum and complete declaration fingerprint must agree.
+
+The declaration's original-decider scope must match a configured reader.
+Declarations for the same scope, company and year are ambiguous and refused;
+put that company's systems in one declaration. Missing or unknown fields,
+preselected filing values and tampered or noncanonical declarations refuse
+startup. The complete owner bundle remains limited to 1 MiB.
+
+Use `FilingDeploymentConfig::quantity_registry()` when constructing the input's
+energy basis and quarter-contract bases. Clone the exact declared `BasisRow`,
+including its source citation. Equal basis names and conversion ratios do not
+make different source interpretations interchangeable. A bundle with an empty
+`cross_schedule_inputs` array can be parsed to obtain these registry rows before
+the complete declaration is added.
+
+Loading this declaration establishes the owner's interpretation only. It creates
+no filing admission, independently reviewed roster or source permission. Every
+screen still verifies actual retained captures and the complete filing scope
+under current rights before reading source bytes, then resolves actual filing
+operands at the requested cut. See
+[source-derived fuel screening](source-fuel-screening.md) for commands, result
+dispositions and retained packet behavior.
+
 ## Epochs, restarts and changes
 
 The daemon persists an owner-controlled fence under
@@ -408,6 +445,7 @@ credentials carry the configured policy epoch.
 | Reader principal, original-decider scope, purpose or source use | Advance `policy.epoch`. |
 | Page 700 mapping selection, company/year routing or sender taint | Advance `policy.epoch`. |
 | Return-population selection, reporting year or sender taint | Advance `policy.epoch`. |
+| Cross-schedule declaration, source selector, interpretation or sender taint | Advance `policy.epoch`. |
 | Migration between deployment schema versions | Advance `policy.epoch`. |
 | Basis declaration, citation or selected unit assignment | Advance the embedded bases registry `epoch`. |
 | Both authority and bases | Advance both epochs. |
@@ -417,7 +455,8 @@ credentials carry the configured policy epoch.
 Neither policy nor bases epoch may decrease. At an unchanged policy epoch, both
 the typed policy digest and complete authorization fingerprint must match the
 persisted fence. The authorization fingerprint includes schema, world, policy,
-readers and mapping selectors. At an unchanged bases epoch, the canonical bases
+readers, mapping selectors and complete cross-schedule declarations. Version 1
+and 2 fingerprints remain unchanged. At an unchanged bases epoch, the canonical bases
 digest and unit-binding fingerprint must match. Bases changes are independent of
 the authorization fingerprint.
 

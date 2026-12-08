@@ -5,7 +5,10 @@
 //! the real filing authority at the served operational cut. This handoff is not
 //! an independently qualified exception roster, physical model or oracle gate.
 
+mod codec;
 mod identity;
+
+pub use codec::{decode_cross_schedule_input, encode_cross_schedule_input, MAX_CROSS_SCHEDULE_DECLARATION_BYTES};
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
 

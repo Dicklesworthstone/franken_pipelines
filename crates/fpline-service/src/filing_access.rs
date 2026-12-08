@@ -46,6 +46,8 @@ pub struct FilingReadConfig {
 }
 
 impl FilingReadConfig {
+    pub(crate) fn registry(&self) -> &Registry { &self.registry }
+
     pub fn new(
         registry: Registry,
         policy: DisclosurePolicy,

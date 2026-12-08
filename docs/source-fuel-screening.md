@@ -15,6 +15,18 @@ sender taint and actual captured mapping/tolerance evidence. Add any further
 captured explanatory material with `with_evidence`, then install the input
 using `FilingReadConfig::with_cross_schedule_inputs`.
 
+For a standalone daemon, serialize the input with
+`fuel_inputs::encode_cross_schedule_input` and embed its complete JSON object in
+the `cross_schedule_inputs` array of an owner
+`fpline.filing-deployment/3` bundle. Start `fplined --role daemon` with
+`--filing-config OWNER_CONFIG`. The loader verifies the canonical declaration and
+installs it before issuing credentials, so the same file restores screening on
+restart. Use the exact basis rows exposed by
+`FilingDeploymentConfig::quantity_registry()` when constructing the snapshot and
+quarter contracts. The
+[deployment configuration guide](filing-deployment-config.md#cross-schedule-fuel-declarations)
+describes the complete startup boundary and required epoch advances.
+
 This owner API defines the interpretation of filing coordinates. Every nested
 `FilingQuarterSource.selected` must be absent. The service resolves those slots
 from real captured filing facts at the requested retained anchor, verifies their
@@ -38,8 +50,11 @@ Amounts use exact rational strings. Missing, nil, withdrawn, unknown-accuracy
 and non-fuel observations remain distinct. Missing required operands yield a
 270 refusal with the authorized per-comparison evidence. The `comparison_counts`
 object retains complete, missing, unsupported and refused denominators.
-`state` describes the supported reported-arithmetic results; read the individual
-dispositions and denominators for the full coverage. These are declared-case
+An established issuer discrepancy remains visible in `state`. Otherwise,
+unsupported comparisons make the aggregate state `undecidable`, even when a
+different comparison is consistent or has a subtotal explanation. Missing
+required inputs retain refusal priority. Read the individual dispositions and
+denominators for the full coverage. These are declared-case
 counts, not an independently qualified census.
 
 Every response includes actual filing inputs and extraction provenance,
@@ -74,8 +89,9 @@ replay before opening archived bytes.
 Captured sources and registered screens are durable. After reopening, reinstall
 the same owner declaration with current disclosure configuration to replay it.
 Replacing the declaration with a different interpretation does not revise an
-existing screen. The current standalone `--filing-config` formats do not encode
-cross-schedule declarations; installation uses the service owner Rust API.
+existing screen. A changed or removed original declaration withholds replay of
+that screen. Standalone configuration changes must advance `policy.epoch`; the
+persisted epoch fence rejects substitutions at an unchanged epoch.
 
 The service integration does not qualify KA-MEAS-05 or create the independent
 `FIX-XSCHED-FUEL` roster. Those source and runner requirements remain separate.
