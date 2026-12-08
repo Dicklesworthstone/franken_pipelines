@@ -432,4 +432,88 @@ fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
         matches!(err, CasError::Persist(PersistFault::VerificationFailed { .. })),
         "expected Persist(VerificationFailed), got {err:?}"
     );
+
+    // Wave-8 D-LOW #11a: non-canonical uppercase .chunk and .root filenames fail CasStore::open.
+    let d_uc = temp_cas_dir("w8-upper-chunk");
+    let _ = CasStore::open_with_chunk_size(&d_uc, 64).expect("open uc");
+    std::fs::write(d_uc.join("chunks").join(format!("{}.chunk", "A".repeat(64))), b"x").unwrap();
+    assert!(CasStore::open_with_chunk_size(&d_uc, 64).is_err(), "uppercase .chunk must fail open");
+    let d_ur = temp_cas_dir("w8-upper-root");
+    let _ = CasStore::open_with_chunk_size(&d_ur, 64).expect("open ur");
+    std::fs::write(d_ur.join("roots").join(format!("{}.root", "B".repeat(64))), b"x").unwrap();
+    assert!(CasStore::open_with_chunk_size(&d_ur, 64).is_err(), "uppercase .root must fail open");
+
+    // Wave-8 D-LOW #11b: reloading obseal_{u64::MAX - 1} succeeds, then next stage fails cleanly (no wrap/panic).
+    let d_max = temp_cas_dir("w8-obseal-max");
+    let s_max = CasStore::open_with_chunk_size(&d_max, 64).expect("open max");
+    let max_m1 = format!("obseal_{}", u64::MAX - 1);
+    let rec_max = fpline_object::cas::ObSealRecord {
+        obligation_id: max_m1.clone(),
+        root: m_com.root,
+        chunks: vec![m_com.chunks[0].digest],
+        status: fpline_object::cas::ObSealStatus::Aborted,
+    };
+    std::fs::write(d_max.join("journal").join(format!("{max_m1}.obseal")), rec_max.encode_frame().unwrap()).unwrap();
+    drop(s_max);
+    let mut s_max2 = CasStore::open_with_chunk_size(&d_max, 64).expect("reload u64::MAX - 1");
+    assert!(s_max2.put_bytes(b"overflow-check").is_err(), "next stage at u64::MAX must fail cleanly via checked_add");
+
+    // Wave-8 D-MED #2: identical-frame peer race returning preserved_existing=true flushes roots_dir!
+    struct RacingRootFs {
+        files: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+        root_path: std::path::PathBuf,
+        root_frame: Vec<u8>,
+        injected: bool,
+        root_dir: std::path::PathBuf,
+        root_dir_flushes: usize,
+    }
+    impl DurableFs for RacingRootFs {
+        fn flush_mode(&self) -> FlushMode { FlushMode::for_current_target() }
+        fn exists(&self, p: &Path) -> bool { self.files.contains_key(p) }
+        fn path_present(&self, p: &Path) -> bool { self.files.contains_key(p) }
+        fn read_bytes(&self, p: &Path) -> Result<Vec<u8>, PersistFault> {
+            self.files.get(p).cloned().ok_or_else(|| PersistFault::VerificationFailed { detail: "missing".into() })
+        }
+        fn write_temp(&mut self, p: &Path, b: &[u8]) -> Result<usize, PersistFault> {
+            self.files.insert(p.to_path_buf(), b.to_vec());
+            Ok(b.len())
+        }
+        fn write_temp_exclusive(&mut self, p: &Path, b: &[u8]) -> Result<Option<usize>, PersistFault> {
+            if !self.injected && p.parent() == Some(self.root_dir.as_path()) {
+                self.injected = true;
+                self.files.insert(self.root_path.clone(), self.root_frame.clone());
+            }
+            self.files.insert(p.to_path_buf(), b.to_vec());
+            Ok(Some(b.len()))
+        }
+        fn flush_file(&mut self, _: &Path, _: FlushMode) -> Result<(), PersistFault> { Ok(()) }
+        fn rename(&mut self, f: &Path, t: &Path) -> Result<(), PersistFault> {
+            let b = self.files.remove(f).unwrap();
+            self.files.insert(t.to_path_buf(), b);
+            Ok(())
+        }
+        fn flush_dir(&mut self, d: &Path, _: FlushMode) -> Result<(), PersistFault> {
+            if d == self.root_dir { self.root_dir_flushes += 1; }
+            Ok(())
+        }
+        fn remove_file(&mut self, p: &Path) -> Result<(), PersistFault> {
+            self.files.remove(p);
+            Ok(())
+        }
+    }
+    let d_race = temp_cas_dir("w8-root-race");
+    let mut s_race = CasStore::open_with_chunk_size(&d_race, 64).expect("open race");
+    let mut rfs = RacingRootFs {
+        files: Default::default(),
+        root_path: std::path::PathBuf::new(),
+        root_frame: Vec::new(),
+        injected: false,
+        root_dir: d_race.join("roots"),
+        root_dir_flushes: 0,
+    };
+    let (mr, obr) = s_race.stage_bytes_with_fs(&mut rfs, b"identical-race-payload", None).expect("stage");
+    rfs.root_path = d_race.join("roots").join(format!("{}.root", mr.root.to_hex()));
+    rfs.root_frame = mr.encode_frame().unwrap();
+    s_race.commit_root_with_fs(&mut rfs, &mr, &obr).expect("commit identical peer race");
+    assert!(rfs.root_dir_flushes >= 1, "roots_dir must be flushed on preserved_existing race");
 }

@@ -473,9 +473,7 @@ impl CasStore {
             if name.starts_with('.') {
                 continue;
             }
-            if let Some(hex) = name.strip_suffix(".chunk")
-                && let Ok(digest) = Digest::parse_hex(hex)
-            {
+            if let Some(hex) = name.strip_suffix(".chunk") {
                 let sm = fs::symlink_metadata(&entry).map_err(|e| {
                     CasError::Persist(PersistFault::VerificationFailed {
                         detail: format!("failed stating chunk `{}`: {e}", entry.display()),
@@ -486,6 +484,11 @@ impl CasStore {
                         detail: format!("refusing symlink or non-regular file `{}`", entry.display()),
                     }));
                 }
+                let digest = Digest::parse_hex(hex).map_err(|_| {
+                    CasError::Persist(PersistFault::VerificationFailed {
+                        detail: format!("non-canonical chunk filename `{name}`"),
+                    })
+                })?;
                 self.published_chunks.insert(digest);
             }
         }
@@ -499,9 +502,12 @@ impl CasStore {
             if name.starts_with('.') {
                 continue;
             }
-            if let Some(hex) = name.strip_suffix(".root")
-                && let Ok(digest) = Digest::parse_hex(hex)
-            {
+            if let Some(hex) = name.strip_suffix(".root") {
+                let digest = Digest::parse_hex(hex).map_err(|_| {
+                    CasError::Persist(PersistFault::VerificationFailed {
+                        detail: format!("non-canonical root filename `{name}`"),
+                    })
+                })?;
                 let raw = OsDurableFs::new().read_bytes(&entry)?;
                 let manifest = CasManifest::decode_frame(&raw)?;
                 if manifest.root != digest {
@@ -632,8 +638,13 @@ impl CasStore {
         provenance: Option<RawProvenance>,
     ) -> Result<(CasManifest, String), CasError> {
         let layout: MerkleLayout = build_merkle_layout_with_chunk_size(bytes, self.chunk_size);
+        let next_seq = self.next_obligation_seq.checked_add(1).ok_or_else(|| {
+            CasError::Persist(PersistFault::VerificationFailed {
+                detail: "obseal sequence counter overflowed u64::MAX".to_owned(),
+            })
+        })?;
         let obligation_id = format!("obseal_{:08}", self.next_obligation_seq);
-        self.next_obligation_seq += 1;
+        self.next_obligation_seq = next_seq;
 
         let chunk_digests: Vec<Digest> = layout.chunks.iter().map(|c| c.digest).collect();
         let live_rec = ObSealRecord {
@@ -775,25 +786,34 @@ impl CasStore {
         if fs.path_present(&root_path) {
             verify_existing_content(fs)?;
             fs.flush_dir(&self.roots_dir, fs.flush_mode())?;
-        } else if let Err(err) = publish_durable_with_fs(
-            fs,
-            &self.roots_dir,
-            &root_name,
-            &frame,
-            IntegrityCheck::Blake3(frame_digest),
-            DurabilityClass::Durable,
-            true,
-        ) {
-            let is_existing_digest_mismatch = matches!(
-                &err,
-                PersistFault::VerificationFailed { detail }
-                    if detail.starts_with("existing durable file ")
-            );
-            if is_existing_digest_mismatch && fs.path_present(&root_path) {
-                verify_existing_content(fs)?;
-                fs.flush_dir(&self.roots_dir, fs.flush_mode())?;
-            } else {
-                return Err(err.into());
+        } else {
+            match publish_durable_with_fs(
+                fs,
+                &self.roots_dir,
+                &root_name,
+                &frame,
+                IntegrityCheck::Blake3(frame_digest),
+                DurabilityClass::Durable,
+                true,
+            ) {
+                Ok(durable) => {
+                    if durable.preserved_existing {
+                        fs.flush_dir(&self.roots_dir, fs.flush_mode())?;
+                    }
+                }
+                Err(err) => {
+                    let is_existing_digest_mismatch = matches!(
+                        &err,
+                        PersistFault::VerificationFailed { detail }
+                            if detail.starts_with(fpline_runtime::storage::EXISTING_DURABLE_FILE_PREFIX)
+                    );
+                    if is_existing_digest_mismatch && fs.path_present(&root_path) {
+                        verify_existing_content(fs)?;
+                        fs.flush_dir(&self.roots_dir, fs.flush_mode())?;
+                    } else {
+                        return Err(err.into());
+                    }
+                }
             }
         }
         self.published_roots.insert(manifest.root);
