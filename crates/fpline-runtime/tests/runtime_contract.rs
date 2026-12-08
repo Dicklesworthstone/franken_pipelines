@@ -896,6 +896,18 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
         "!eexist",
         "file exists == false",
         "cannot open file. exists in cache",
+        "cannot open file! exists in cache",
+        "cannot open file? exists in cache",
+        "!(eexist)",
+        "! eexist",
+        "!(file exists)",
+        "!\"already_exists\"",
+        "errno !== eexist",
+        "errno!==eexist",
+        "eexist != true",
+        "file exists != true",
+        "already_exists != 1",
+        "eexist !== yes",
     ] {
         let mut pfs = PhraseFs { msg: non_exists, removed: false, calls: 0 };
         assert!(
@@ -913,8 +925,10 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
         "file exists (no overwrite)",
         "file exists: no overwrite",
         "did not overwrite. file exists.",
+        "did not overwrite! file exists.",
         "no lock file exists (eexist)",
         "errno==eexist",
+        "foo: eexist!",
     ] {
         let mut efs = PhraseFs { msg: real_exists, removed: false, calls: 0 };
         assert_eq!(

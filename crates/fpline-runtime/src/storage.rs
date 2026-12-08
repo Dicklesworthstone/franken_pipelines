@@ -276,7 +276,7 @@ pub trait DurableFs {
                             c.is_ascii_whitespace()
                                 || matches!(
                                     c,
-                                    '(' | ')' | '[' | ']' | '{' | '}' | '"' | '<' | '>' | '?'
+                                    '(' | ')' | '[' | ']' | '{' | '}' | '"' | '<' | '>'
                                 )
                         }
                         fn clean_tok(s: &str) -> &str {
@@ -294,16 +294,22 @@ pub trait DurableFs {
                                     | "don't"
                                     | "isn't"
                                     | "!="
+                                    | "!=="
                             )
                         };
                         let is_false_val = |w: &str| matches!(w, "no" | "false" | "0");
+                        let is_true_val = |w: &str| matches!(w, "yes" | "true" | "1");
                         clauses.iter().enumerate().any(|(ci, &(clause, sep))| {
                             let toks: Vec<(&str, bool)> = clause
                                 .split(is_delim)
                                 .filter(|w| !w.is_empty())
                                 .filter_map(|t| {
                                     let trimmed = t.trim_matches('\'');
-                                    let ends_sent = trimmed.ends_with('.');
+                                    if trimmed == "!" {
+                                        return Some(("!", false));
+                                    }
+                                    let ends_sent =
+                                        trimmed.ends_with(|c| matches!(c, '.' | '!' | '?'));
                                     let w = clean_tok(t);
                                     (!w.is_empty()).then_some((w, ends_sent))
                                 })
@@ -349,21 +355,30 @@ pub trait DurableFs {
                                     if toks[k].1 {
                                         break;
                                     }
-                                    if is_neg(toks[k].0) {
+                                    if (toks[k].0 == "!" && k + 1 == i) || is_neg(toks[k].0) {
                                         prev_neg = true;
                                         break;
                                     }
                                 }
-                                let trail_eq_false = toks.get(m_end).is_some_and(|&(nxt, _)| {
-                                    (matches!(nxt, "=" | "==")
-                                        && toks
-                                            .get(m_end + 1)
-                                            .is_some_and(|&(v, _)| is_false_val(v)))
-                                        || nxt
-                                            .strip_prefix("==")
-                                            .or_else(|| nxt.strip_prefix('='))
-                                            .is_some_and(|v| is_false_val(clean_tok(v)))
-                                });
+                                let trail_eq_false = !toks[m_end - 1].1
+                                    && toks.get(m_end).is_some_and(|&(nxt, _)| {
+                                        (matches!(nxt, "=" | "==")
+                                            && toks
+                                                .get(m_end + 1)
+                                                .is_some_and(|&(v, _)| is_false_val(v)))
+                                            || nxt
+                                                .strip_prefix("==")
+                                                .or_else(|| nxt.strip_prefix('='))
+                                                .is_some_and(|v| is_false_val(clean_tok(v)))
+                                            || (matches!(nxt, "!=" | "!==")
+                                                && toks
+                                                    .get(m_end + 1)
+                                                    .is_some_and(|&(v, _)| is_true_val(v)))
+                                            || nxt
+                                                .strip_prefix("!==")
+                                                .or_else(|| nxt.strip_prefix("!="))
+                                                .is_some_and(|v| is_true_val(clean_tok(v)))
+                                    });
                                 let trail_colon_false = m_end == toks.len() && next_colon_false;
                                 !prev_neg && !trail_eq_false && !trail_colon_false
                             })
