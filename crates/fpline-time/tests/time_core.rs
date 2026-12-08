@@ -514,14 +514,18 @@ fn fixed_and_southern_hemisphere_posix_rules_are_exact() {
         "EST5EDT,M3.2.0/2,M3.2.0/3",
         "EST5EDT,M2.4.0/2,M2.5.0/3",
         "EST5EDT,M3.2.0/24,M3.2.1/1",
+        "EST5EDT,M2.4.2/2,M2.5.2/3", // first collides in 2001 (not 2000)
     ] {
         let coinc = fixed_tzif(-18000, coinc_rule);
-        assert!(ZoneDatabase::from_tzif("coinc", "Test/Coinc", &coinc, hash(&coinc)).is_err(), "expected {coinc_rule} rejection");
+        let err = ZoneDatabase::from_tzif("coinc", "Test/Coinc", &coinc, hash(&coinc))
+            .expect_err(&format!("expected {coinc_rule} rejection"));
+        assert!(format!("{err:?}").contains("coincident POSIX transition rules"), "{coinc_rule}: {err:?}");
     }
     for v3_coinc in [
         "EST5EDT,M3.1.0/167,M3.2.0/0",
         "EST5EDT,M12.5.0/167,M1.1.0/0",
         "EST5EDT,M3.2.0/26,M3.2.1/3",
+        "EST5EDT,M2.4.1/167,M2.5.1/0", // first collides in 2016 (exercises multi-year 400-yr scan)
     ] {
         let mut b = Vec::new();
         for _ in 0..2 {
@@ -535,7 +539,9 @@ fn fixed_and_southern_hemisphere_posix_rules_are_exact() {
         b.push(b'\n');
         b.extend_from_slice(v3_coinc.as_bytes());
         b.push(b'\n');
-        assert!(ZoneDatabase::from_tzif("v3c", "Test/V3C", &b, hash(&b)).is_err(), "expected {v3_coinc} rejection");
+        let err = ZoneDatabase::from_tzif("v3c", "Test/V3C", &b, hash(&b))
+            .expect_err(&format!("expected {v3_coinc} rejection"));
+        assert!(format!("{err:?}").contains("coincident POSIX transition rules"), "{v3_coinc}: {err:?}");
     }
     // TZif3 extended hour 167 pushes 2025 Dec transition into Jan 2026 -> requires year-2..=year+1 scan.
     let mut v3 = Vec::new();
