@@ -16,7 +16,7 @@ use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_envelope::{JsonValue, json};
 use fpline_ledger::{ContextId, ContextRef};
 
-use crate::{FilingReadConfig, FilingReader, Page700MappingSelector};
+use crate::{FilingReadConfig, FilingReader, Page700MappingSelector, ReturnPopulationSelector};
 
 pub const MAX_FILING_CONFIG_BYTES: usize = json::MAX_BYTES;
 const MAX_ROWS: usize = 4096;
@@ -48,16 +48,25 @@ pub struct FilingDeploymentConfig {
 }
 
 impl FilingDeploymentConfig {
-    /// Parse fpline.filing-deployment/1. All fields are required, unknown
+    /// Parse fpline.filing-deployment/1 or /2. Version 2 additionally requires
+    /// return_mappings, selecting retained complete annual populations. All
+    /// fields are required, unknown
     /// fields and duplicate identities are rejected, and every nested world
     /// must equal the deployment world. Grant validity is half-open; no field
     /// can select the current disclosure time.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value = json::parse(bytes).map_err(|_| bad("configuration must be bounded valid JSON"))?;
-        keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
-        if text(get(&value, "schema")?)? != "fpline.filing-deployment/1" {
-            return Err(bad("unsupported filing deployment schema"));
-        }
+        let has_return_mappings = match text(get(&value, "schema")?)? {
+            "fpline.filing-deployment/1" => {
+                keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
+                false
+            },
+            "fpline.filing-deployment/2" => {
+                keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings"])?;
+                true
+            },
+            _ => return Err(bad("unsupported filing deployment schema")),
+        };
         let world = world(get(&value, "world")?)?;
         let registry = units::load(get(&value, "registry")?)?;
         let policy = policy::load(get(&value, "policy")?, &world)?;
@@ -97,6 +106,30 @@ impl FilingDeploymentConfig {
                 sender_taint: policy::label(get(value, "sender_taint")?)?,
             });
         }
+        let mut return_mappings = Vec::new();
+        if has_return_mappings {
+            for value in array(get(&value, "return_mappings")?, 64)? {
+                keys(value, &["reader", "calendar_year", "mapping", "sender_taint"])?;
+                let reader = readers.get(&id(get(value, "reader")?)?)
+                    .ok_or_else(|| bad("return population selector references an unconfigured reader"))?;
+                let reference = get(value, "mapping")?;
+                keys(reference, &["context", "seq", "digest"])?;
+                if text(get(reference, "context")?)? != ContextId::CellFil.as_str() {
+                    return Err(bad("return population mapping must reference CELL-FIL"));
+                }
+                return_mappings.push(ReturnPopulationSelector {
+                    scope: reader.scope.clone(),
+                    calendar_year: i32::try_from(integer(get(value, "calendar_year")?)?)
+                        .map_err(|_| bad("invalid return population calendar year"))?,
+                    mapping: ContextRef {
+                        context: ContextId::CellFil,
+                        seq: unsigned(get(reference, "seq")?)?,
+                        digest: digest(get(reference, "digest")?)?,
+                    },
+                    sender_taint: policy::label(get(value, "sender_taint")?)?,
+                });
+            }
+        }
         let policy_epoch = policy.epoch();
         let policy_digest = policy.digest();
         // Bind the full owner authority selection, including which authenticated
@@ -104,12 +137,14 @@ impl FilingDeploymentConfig {
         // it may use. Object order and whitespace are immaterial; array order is
         // explicit. Bases have their own epoch/digest fence.
         let authorization = JsonValue::Object(["schema", "world", "policy", "readers", "page700_mappings"]
-            .into_iter().map(|key| Ok((key.to_owned(), get(&value, key)?.clone())))
+            .into_iter().chain(has_return_mappings.then_some("return_mappings"))
+            .map(|key| Ok((key.to_owned(), get(&value, key)?.clone())))
             .collect::<Result<BTreeMap<_, _>>>()?);
         let authorization_digest = hash(&json::encode(&authorization)
             .map_err(|_| bad("authorization configuration exceeds its encoding bound"))?);
         let reads = FilingReadConfig::new(registry.registry, policy, readers)
-            .map_err(bad)?.with_page700_mappings(mappings).map_err(bad)?;
+            .map_err(bad)?.with_page700_mappings(mappings).map_err(bad)?
+            .with_return_mappings(return_mappings).map_err(bad)?;
         Ok(Self { world, policy_epoch, policy_digest, authorization_digest,
             bases_epoch: registry.epoch, bases_digest: registry.bases_digest,
             registry_digest: registry.digest, reads })

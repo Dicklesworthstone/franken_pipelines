@@ -576,6 +576,9 @@ installs it under the ledger's process lock before issuing credentials or servin
 the Unix socket. The bundle chooses the deployment world, canonical physical
 bases and explicit unit assignments, complete current disclosure policy,
 authenticated reader bindings, and references to admitted Page 700 mappings.
+Version 2 additionally requires `return_mappings` for durable complete annual
+return-population selectors; version 1 retains its existing fields and exact
+authorization fingerprint. Both versions use the same owner-file startup path.
 The full schema and a deny-all starting fixture are documented in
 [`docs/filing-deployment-config.md`](../../docs/filing-deployment-config.md).
 
@@ -696,7 +699,19 @@ Their source references become dependencies of recorded screens and packets.
 Archive replay resolves the originally committed population and its sender taint
 under current rights even when the owner's current selector has changed.
 
-The standalone `fpline.filing-deployment/1` JSON bundle installs Page 700
-selectors; durable return selectors use the typed owner API. Missing authority
-refuses 270. This implementation does not manufacture official source mappings
-or claim completion of independent source, oracle or comparability gates.
+The standalone `fpline.filing-deployment/2` JSON bundle requires a bounded
+`return_mappings` array. Each selector binds a configured reader, reporting year,
+exact admission `ContextRef` and sender taint. The daemon restores source-backed
+return screens after restart with that bundle and retained authority; it needs
+no in-memory population handoff. Schema migration and selector changes require
+a policy epoch advance under the existing durable configuration fence.
+
+`tests/filing_ror/deployment.rs` covers actual Daemon-role reopen and installation
+before credentials, the complete three-filer cohort and exact original evidence,
+repeat restart without domain writes, same-epoch selector substitution, policy
+advance, old-credential invalidation and current source revocation. Configuration
+tests cover strict selector shapes and preserved version-1 fingerprints.
+
+Missing authority refuses 270. This implementation does not manufacture official
+source mappings or claim completion of independent source, oracle or
+comparability gates.

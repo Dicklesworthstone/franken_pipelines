@@ -1,10 +1,11 @@
 # Filing deployment configuration
 
-The daemon can serve source-extracted `filing.get` reads and source-derived
-`tariff.cos` calculations from retained filing records when its owner supplies an
+The daemon can serve source-extracted `filing.get` reads, source-derived
+`tariff.cos` calculations and `ror_interval` return screens from retained filing
+records when its owner supplies an
 explicit current configuration. The configuration selects the deployment world,
 physical basis registry, disclosure policy, authenticated readers and previously
-admitted Page 700 mappings.
+admitted Page 700 mappings and complete annual return populations.
 
 Loading a configuration does not grant a source permission, admit a filing or
 mapping, establish publication time, qualify an oracle, or supply calculated
@@ -64,18 +65,21 @@ grant or reader.
 
 ## Top-level schema
 
-Every listed field is required. Unknown fields, duplicate JSON object keys and
+Version 1 requires the six base fields below. Version 2 additionally requires
+`return_mappings`; use an empty array when no annual population is selected.
+Unknown fields, duplicate JSON object keys and
 duplicate identities in sets are errors. Placeholder strings below describe
 types; they are not usable authority records.
 
 | Field | Type and meaning |
 |---|---|
-| `schema` | Exactly `"fpline.filing-deployment/1"`. |
+| `schema` | Exactly `"fpline.filing-deployment/1"` or `"fpline.filing-deployment/2"`. |
 | `world` | Canonical `WorldId` parsed by `fpline-core`. Every nested world must match it. |
 | `registry` | Embedded canonical bases TOML and explicit unit bindings. |
 | `policy` | Current disclosure policy, including explicit world label, entitlements and source grants. |
 | `readers` | At most 1,024 authenticated-principal bindings. |
 | `page700_mappings` | At most 1,024 selectors of retained CELL-FIL mapping admissions. |
+| `return_mappings` | Version 2 only: at most 64 selectors of complete retained annual return populations. |
 
 Scope identities use the existing `ScopeId` grammar: bounded canonical ASCII
 identities, at most 256 bytes, with alphanumeric endpoints and only letters,
@@ -129,7 +133,7 @@ Supported unit symbols are:
 The canonical bases schema determines the physical definition and its citation;
 the adapter handles every declared basis variant. Binding a unit performs no
 conversion or rounding. These read routes install no implicit rounding rules.
-An all-money Page 700 deployment can use an explicitly empty quantity registry
+An all-money Page 700 or return-screen deployment can use an explicitly empty quantity registry
 if none of its retained inputs requires physical quantity decoding.
 
 The registry fingerprint binds both the canonical bases artifact and the
@@ -350,6 +354,47 @@ publication times, an assurance flag, or a qualification claim. Complete Page 70
 inputs use the shared signed monetary calculation. Missing inputs remain
 incomplete, and output stays `screen-only` under the existing qualification guard.
 
+## Durable return population selectors
+
+The version-2 `return_mappings` array contains selectors with this shape:
+
+```json
+{
+  "reader": "<configured outer reader principal>",
+  "calendar_year": 2025,
+  "mapping": {
+    "context": "CELL-FIL",
+    "seq": 1,
+    "digest": "<exact population admission batch digest>"
+  },
+  "sender_taint": []
+}
+```
+
+Use the actual `ReturnPopulationCommit.receipt.committed` returned by
+`ServiceNode::admit_return_population`. The positive sequence and nonzero digest
+must identify that retained CELL-FIL admission. The illustrative sequence above
+is a shape example. The reporting year must be from 1900 through 9998.
+
+`reader` selects a configured authenticated principal and its complete original
+filing-decider scope. Each scope and year has at most one complete population.
+Duplicate selectors refuse even when two authenticated reader names point to the
+same original-decider scope. There is no company subset: the admitted cohort is
+preserved, including incomplete members needed for honest population coverage.
+
+At a screen request, the service recovers the captured declaration, validates
+its real admission and source dependencies at the requested retained cut, and
+selects the actual filing operands. Every original construction and independent
+concept-check source must retain current permission. `sender_taint` uses the
+label schema and can add restrictions. Permission and availability are checked
+before source bytes or protected diagnostics are exposed.
+
+The configuration does not contain construction cards, filing IDs, amounts,
+medians, cohort membership, availability timestamps or passing qualification
+flags. It selects an existing admission. See
+[source-return-screening.md](source-return-screening.md) for the captured-source
+admission procedure, provenance fields, retained cuts and packet replay.
+
 ## Epochs, restarts and changes
 
 The daemon persists an owner-controlled fence under
@@ -362,6 +407,8 @@ credentials carry the configured policy epoch.
 | Policy labels, entitlements, grants or their validity | Advance `policy.epoch`. |
 | Reader principal, original-decider scope, purpose or source use | Advance `policy.epoch`. |
 | Page 700 mapping selection, company/year routing or sender taint | Advance `policy.epoch`. |
+| Return-population selection, reporting year or sender taint | Advance `policy.epoch`. |
+| Migration between deployment schema versions | Advance `policy.epoch`. |
 | Basis declaration, citation or selected unit assignment | Advance the embedded bases registry `epoch`. |
 | Both authority and bases | Advance both epochs. |
 | Whitespace or JSON object-key order only | No epoch change. |

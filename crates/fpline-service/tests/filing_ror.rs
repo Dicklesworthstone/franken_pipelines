@@ -5,6 +5,7 @@
 #[path = "../../fpline-claim/tests/common/mod.rs"] mod common;
 #[path = "../../fpline-claim/tests/records_common/mod.rs"] mod records_common;
 #[path = "../../fpline-harvest/tests/source_common/mod.rs"] mod source_common;
+#[path = "filing_ror/deployment.rs"] mod deployment;
 
 use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering}}, time::{SystemTime, UNIX_EPOCH}};

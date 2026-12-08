@@ -124,6 +124,34 @@ fn policy_and_registry_floors_survive_reopen_and_advance_independently() {
 }
 
 #[test]
+fn population_schema_upgrade_requires_policy_advance_and_preserves_the_existing_fence() {
+    let root = private_dir("population-schema-upgrade");
+    let data = root.join("data");
+    let initial = bundle(3, 4);
+    install(&data, &initial);
+    let saved = fs::read(fence(&data)).unwrap();
+    let mut upgraded = initial.clone();
+    *field(&mut upgraded, &["schema"]) = JsonValue::string("fpline.filing-deployment/2");
+    object(&mut upgraded).insert("return_mappings".into(), JsonValue::Array(vec![]));
+    let mut node = open(&data);
+    assert!(node.install_filing_deployment(parsed(&upgraded)).is_err(),
+        "the schema and population selection are part of the persisted authority");
+    assert_eq!(fs::read(fence(&data)).unwrap(), saved);
+    drop(node);
+    *field(&mut upgraded, &["policy", "epoch"]) = JsonValue::unsigned(4);
+    install(&data, &upgraded);
+    let accepted = fs::read(fence(&data)).unwrap();
+    install(&data, &upgraded);
+    assert_eq!(fs::read(fence(&data)).unwrap(), accepted);
+    let mut prior_schema = initial;
+    *field(&mut prior_schema, &["policy", "epoch"]) = JsonValue::unsigned(4);
+    let mut node = open(&data);
+    assert!(node.install_filing_deployment(parsed(&prior_schema)).is_err(),
+        "removing population selectors also requires a new policy epoch");
+    assert_eq!(fs::read(fence(&data)).unwrap(), accepted);
+}
+
+#[test]
 fn changed_unit_assignments_and_reader_bindings_need_their_own_epoch_advance() {
     let root = private_dir("configuration-equivalence");
     let data = root.join("data");

@@ -47,13 +47,51 @@ silently substituted into the old cohort.
 `with_return_populations(Vec<ReturnPopulationInput>)` remains available for an
 embedding owner that supplies an explicit, cut-specific handoff. It cannot
 overlap a durable selector for the same scope and year. The standalone
-`fpline.filing-deployment/1` file supplies policy, readers, bases and Page 700
-selectors; durable return selectors currently use the typed owner API. A missing
-owner population returns `FilingIncomplete` (270).
+`fpline.filing-deployment/2` file accepts the same durable selectors in its
+required `return_mappings` array. A missing owner population returns
+`FilingIncomplete` (270).
 
 Retention proves which source bytes were used. It does not establish an official
 Form 2 line map, verify a reviewer's independence, or qualify a concept or oracle
 gate. The source owner must supply those interpretations and evidence.
+
+## Standalone daemon
+
+Put the actual admission reference in the owner's version-2 deployment bundle:
+
+```json
+"return_mappings": [
+  {
+    "reader": "<configured authenticated reader>",
+    "calendar_year": 2025,
+    "mapping": {
+      "context": "CELL-FIL",
+      "seq": 1,
+      "digest": "<actual ReturnPopulationCommit.receipt.committed.digest>"
+    },
+    "sender_taint": []
+  }
+]
+```
+
+This fragment describes the shape; the illustrative sequence must be replaced
+with the actual receipt sequence. Keep the complete current policy, readers,
+source uses, registry and `page700_mappings` fields in the same bundle. See the
+[deployment schema](filing-deployment-config.md) for their full contracts.
+
+Start the daemon with `--filing-config "$OWNER_CONFIG"`. It loads the selectors
+before issuing credentials, and later reads recover the already admitted
+declaration from the same deployment data directory. Restarting needs the
+current configuration and retained source authority, with no in-memory population
+handoff. The daemon's existing `operator-local` credential must be bound to that
+outer reader identity; its nested scope identifies the original filing decider.
+
+Version-1 bundles keep their existing behavior and fingerprints. Migrating to
+version 2 or changing an annual population selector changes the authorization
+fingerprint and requires a higher `policy.epoch`. The persisted fence rejects
+same-epoch replacement and rollback before credentials are issued. Updating the
+selector changes future direct reads; it does not replace a recorded screen's
+original population admission.
 
 ## Compute a retained population
 
