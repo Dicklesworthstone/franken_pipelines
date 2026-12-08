@@ -684,6 +684,7 @@ impl RegCitationCatalog {
         Self::from_toml_str_with_loader(&toml_text, |rel| {
             if rel.contains('\\')
                 || rel.contains('\0')
+                || rel.chars().any(char::is_control)
                 || rel.split('/').any(|s| s.is_empty() || s == "." || s == "..")
             {
                 return Err(RegQuoteError::IoError(format!(

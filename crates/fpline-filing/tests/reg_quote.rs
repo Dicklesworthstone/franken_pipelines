@@ -486,7 +486,7 @@ quoted_span = "refund"
             panic!("backslash path must fail closed");
         };
         assert!(format!("{e_bs}").contains("non-canonical"), "got {e_bs}");
-        for non_canon in ["escape/./sec.xml", "escape//sec.xml", "escape/sec.xml/", "escape/sec.xml/."] {
+        for non_canon in ["escape/./sec.xml", "escape//sec.xml", "escape/sec.xml/", "escape/sec.xml/.", "escape/sec\t.xml"] {
             let nc_toml = toml.replace("escape/sec.xml", non_canon);
             std::fs::write(base.join("registries").join("reg_citations.toml"), nc_toml).unwrap();
             let Err(e_nc) = RegCitationCatalog::load_from_repo_root(&base) else {
@@ -498,4 +498,8 @@ quoted_span = "refund"
         let _ = std::fs::remove_dir_all(&base);
         let _ = std::fs::remove_dir_all(&ext);
     }
+    let Err(e_empty) = RegCitationCatalog::load_from_repo_root(std::path::Path::new("")) else {
+        panic!("empty repo_root must fail closed");
+    };
+    assert!(format!("{e_empty}").contains("empty"), "got {e_empty}");
 }
