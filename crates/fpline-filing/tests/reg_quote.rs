@@ -437,4 +437,33 @@ owning_row = "§19.6"
 quoted_span = "refund"
 "#;
     assert!(RegCitationCatalog::from_toml_str_with_loader(bad_sec, |_| Ok(Vec::new())).is_err());
+
+    #[cfg(unix)]
+    {
+        let base = std::env::temp_dir().join(format!("fpline_regq_sym_{}", std::process::id()));
+        let ext = std::env::temp_dir().join(format!("fpline_regq_ext_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&ext);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(ext.join("reg_citations.toml"), "").unwrap();
+        std::os::unix::fs::symlink(&ext, base.join("registries")).unwrap();
+        let Err(e1) = RegCitationCatalog::load_from_repo_root(&base) else {
+            panic!("symlinked registries/ must fail closed");
+        };
+        assert!(format!("{e1}").contains("symlink"), "symlinked registries/ must fail closed: {e1}");
+
+        let _ = std::fs::remove_file(base.join("registries"));
+        std::fs::create_dir_all(base.join("registries")).unwrap();
+        std::fs::write(ext.join("sec.xml"), b"<sec>x</sec>").unwrap();
+        std::os::unix::fs::symlink(&ext, base.join("escape")).unwrap();
+        let toml = "schema = 1\nregistry = \"reg_citations\"\ncanonicalization_id = \"ws-collapse-v1\"\n\n[[part_pin]]\ntitle = 18\npart = \"284\"\nedition = \"2026-11-27\"\neffective_from = \"2026-11-27\"\nsource_fixture = \"escape/sec.xml\"\nsource_sha256 = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"\nprovenance = \"synthetic_ecfr_excerpt_fixture\"\n";
+        std::fs::write(base.join("registries").join("reg_citations.toml"), toml).unwrap();
+        let Err(e2) = RegCitationCatalog::load_from_repo_root(&base) else {
+            panic!("intermediate symlink dir must fail closed");
+        };
+        assert!(format!("{e2}").contains("symlink"), "intermediate symlink dir must fail closed: {e2}");
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&ext);
+    }
 }

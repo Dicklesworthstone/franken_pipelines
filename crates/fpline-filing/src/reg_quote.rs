@@ -590,8 +590,23 @@ impl RegCitationCatalog {
 
     /// Load `registries/reg_citations.toml` and all referenced pinned XML files from `repo_root`.
     pub fn load_from_repo_root(repo_root: &Path) -> Result<Self, RegQuoteError> {
+        use std::io::Read as _;
         use std::path::Component;
-        let check_regular = |p: &Path| -> Result<(), RegQuoteError> {
+        const MAX_REG_TOML_BYTES: usize = 16 * 1024 * 1024;
+        const MAX_REG_XML_BYTES: usize = 64 * 1024 * 1024;
+
+        let check_real_dir = |p: &Path| -> Result<(), RegQuoteError> {
+            let sm = fs::symlink_metadata(p)
+                .map_err(|e| RegQuoteError::IoError(format!("stat {}: {e}", p.display())))?;
+            if sm.file_type().is_symlink() || !sm.file_type().is_dir() {
+                return Err(RegQuoteError::IoError(format!(
+                    "refusing symlink or non-directory {}",
+                    p.display()
+                )));
+            }
+            Ok(())
+        };
+        let read_regular_bounded = |p: &Path, max_bytes: usize| -> Result<Vec<u8>, RegQuoteError> {
             let sm = fs::symlink_metadata(p)
                 .map_err(|e| RegQuoteError::IoError(format!("stat {}: {e}", p.display())))?;
             if sm.file_type().is_symlink() || !sm.file_type().is_file() {
@@ -600,19 +615,66 @@ impl RegCitationCatalog {
                     p.display()
                 )));
             }
-            Ok(())
+            let mut opts = fs::OpenOptions::new();
+            opts.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(reg_unix_nofollow_nonblock_flags());
+            }
+            let file = opts
+                .open(p)
+                .map_err(|e| RegQuoteError::IoError(format!("open {}: {e}", p.display())))?;
+            let fm = file
+                .metadata()
+                .map_err(|e| RegQuoteError::IoError(format!("fstat {}: {e}", p.display())))?;
+            if !fm.file_type().is_file() {
+                return Err(RegQuoteError::IoError(format!(
+                    "refusing non-regular file {}",
+                    p.display()
+                )));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if (sm.dev(), sm.ino()) != (fm.dev(), fm.ino()) {
+                    return Err(RegQuoteError::IoError(format!(
+                        "file identity changed during open {}",
+                        p.display()
+                    )));
+                }
+            }
+            if fm.len() > max_bytes as u64 {
+                return Err(RegQuoteError::IoError(format!(
+                    "file {} exceeds {max_bytes}-byte limit",
+                    p.display()
+                )));
+            }
+            let mut buf = Vec::new();
+            let limit = (max_bytes as u64).saturating_add(1);
+            file.take(limit)
+                .read_to_end(&mut buf)
+                .map_err(|e| RegQuoteError::IoError(format!("read {}: {e}", p.display())))?;
+            if buf.len() > max_bytes {
+                return Err(RegQuoteError::IoError(format!(
+                    "file {} exceeds {max_bytes}-byte limit",
+                    p.display()
+                )));
+            }
+            Ok(buf)
         };
+        check_real_dir(&repo_root.join("registries"))?;
         let reg_path = repo_root.join("registries").join("reg_citations.toml");
-        check_regular(&reg_path)?;
-        let toml_text = fs::read_to_string(&reg_path).map_err(|e| {
-            RegQuoteError::IoError(format!("read {}: {e}", reg_path.display()))
+        let toml_bytes = read_regular_bounded(&reg_path, MAX_REG_TOML_BYTES)?;
+        let toml_text = String::from_utf8(toml_bytes).map_err(|e| {
+            RegQuoteError::IoError(format!("non-UTF-8 {}: {e}", reg_path.display()))
         })?;
         Self::from_toml_str_with_loader(&toml_text, |rel| {
             let rel_path = Path::new(rel);
-            let mut has_normal = false;
+            let mut normals = Vec::new();
             for comp in rel_path.components() {
                 match comp {
-                    Component::Normal(_) => has_normal = true,
+                    Component::Normal(seg) => normals.push(seg),
                     _ => {
                         return Err(RegQuoteError::IoError(format!(
                             "refusing non-relative or traversal citation path `{rel}`"
@@ -620,14 +682,18 @@ impl RegCitationCatalog {
                     }
                 }
             }
-            if !has_normal {
+            if normals.is_empty() {
                 return Err(RegQuoteError::IoError(format!(
                     "refusing empty citation path `{rel}`"
                 )));
             }
-            let full = repo_root.join(rel_path);
-            check_regular(&full)?;
-            fs::read(&full).map_err(|e| RegQuoteError::IoError(format!("read {}: {e}", full.display())))
+            let mut cur = repo_root.to_path_buf();
+            for dir_seg in &normals[..normals.len() - 1] {
+                cur.push(dir_seg);
+                check_real_dir(&cur)?;
+            }
+            cur.push(normals[normals.len() - 1]);
+            read_regular_bounded(&cur, MAX_REG_XML_BYTES)
         })
     }
 
@@ -1425,5 +1491,104 @@ fn parse_toml_scalar(raw: &str, line_no: usize) -> Result<String, RegQuoteError>
         Ok(raw[1..raw.len() - 1].to_owned())
     } else {
         Ok(raw.to_owned())
+    }
+}
+
+#[cfg(unix)]
+const fn reg_unix_nofollow_nonblock_flags() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "visionos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100 | 0x0004
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "riscv64",
+            target_arch = "riscv32",
+            target_arch = "loongarch64",
+            target_arch = "s390x"
+        )
+    ))]
+    {
+        0o400000 | 0o4000
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k"
+        )
+    ))]
+    {
+        0o100000 | 0o4000
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "mips", target_arch = "mips64")
+    ))]
+    {
+        0o400000 | 0o200
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    {
+        0o400000 | 0x4000
+    }
+    #[cfg(any(target_os = "illumos", target_os = "solaris"))]
+    {
+        0x20000 | 0x80
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "visionos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+        target_os = "illumos",
+        target_os = "solaris",
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64",
+                target_arch = "riscv32",
+                target_arch = "loongarch64",
+                target_arch = "s390x",
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            )
+        )
+    )))]
+    {
+        compile_error!("unsupported Unix target for O_NOFOLLOW | O_NONBLOCK flags")
     }
 }

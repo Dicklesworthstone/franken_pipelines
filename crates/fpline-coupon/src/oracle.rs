@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -297,13 +297,35 @@ impl OracleStore {
     pub fn open(cas_root: &Path, fixture_budget_bytes: u64) -> Result<Self, OracleError> {
         let cas = CasStore::open(cas_root)?;
         let lock_path = cas_root.join(".oracle.lock");
-        let lock_file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
+        if let Ok(m) = fs::symlink_metadata(&lock_path)
+            && (m.file_type().is_symlink() || !m.file_type().is_file())
+        {
+            return Err(OracleError::Cas(format!(
+                "refusing symlink or non-regular oracle lock `{}`",
+                lock_path.display()
+            )));
+        }
+        let mut lock_opts = OpenOptions::new();
+        lock_opts.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            lock_opts.custom_flags(unix_nofollow_nonblock_flags());
+        }
+        let lock_file = lock_opts
             .open(&lock_path)
             .map_err(|e| OracleError::Cas(format!("open oracle lock: {e}")))?;
+        if !lock_file
+            .metadata()
+            .map_err(|e| OracleError::Cas(format!("fstat oracle lock: {e}")))?
+            .file_type()
+            .is_file()
+        {
+            return Err(OracleError::Cas(format!(
+                "refusing non-regular oracle lock `{}`",
+                lock_path.display()
+            )));
+        }
         lock_file.try_lock().map_err(|_| OracleError::StoreLocked {
             path: cas_root.display().to_string(),
         })?;
@@ -326,18 +348,9 @@ impl OracleStore {
 
     fn reload_index(&mut self) -> Result<(), OracleError> {
         let path = self.index_path();
-        let sm = match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(OracleError::Cas(format!("stat oracle index: {e}"))),
-            Ok(m) => m,
+        let Some(raw) = read_regular_bounded_opt(&path, MAX_ORACLE_INDEX_BYTES.saturating_add(4096))? else {
+            return Ok(());
         };
-        if sm.file_type().is_symlink() || !sm.file_type().is_file() {
-            return Err(OracleError::Cas(format!(
-                "refusing symlink or non-regular oracle index `{}`",
-                path.display()
-            )));
-        }
-        let raw = fs::read(&path).map_err(|e| OracleError::Cas(format!("read oracle index: {e}")))?;
         let decoded = frame::decode(
             &raw,
             FMT_ORACLE_INDEX_KIND,
@@ -376,23 +389,43 @@ impl OracleStore {
             MAX_ORACLE_INDEX_BYTES,
         )
         .map_err(|e| OracleError::Cas(format!("encode oracle index: {e}")))?;
-        let nonce = ORACLE_STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
-        let tmp = self.root_dir.join(format!(
-            ".oracles.fpln.staging.{}.{nonce}.tmp",
-            std::process::id()
-        ));
-        let mut f = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&tmp)
-            .map_err(|e| OracleError::Cas(format!("open oracle index staging: {e}")))?;
-        f.write_all(&framed)
-            .and_then(|()| f.sync_all())
-            .map_err(|e| OracleError::Cas(format!("write oracle index staging: {e}")))?;
+        let mut staged = None;
+        for _ in 0..64 {
+            let nonce = ORACLE_STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
+            let candidate = self.root_dir.join(format!(
+                ".oracles.fpln.staging.{}.{nonce}.tmp",
+                std::process::id()
+            ));
+            match OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    staged = Some((candidate, f));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(OracleError::Cas(format!(
+                        "open oracle index staging: {e}"
+                    )));
+                }
+            }
+        }
+        let (tmp, mut f) = staged.ok_or_else(|| {
+            OracleError::Cas("oracle index staging path collision after 64 probes".into())
+        })?;
+        if let Err(e) = f.write_all(&framed).and_then(|()| f.sync_all()) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(OracleError::Cas(format!("write oracle index staging: {e}")));
+        }
         drop(f);
-        fs::rename(&tmp, self.index_path())
-            .map_err(|e| OracleError::Cas(format!("rename oracle index: {e}")))?;
+        if let Err(e) = fs::rename(&tmp, self.index_path()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(OracleError::Cas(format!("rename oracle index: {e}")));
+        }
         let dir = File::open(&self.root_dir)
             .map_err(|e| OracleError::Cas(format!("open oracle dir for sync: {e}")))?;
         dir.sync_all()
@@ -733,4 +766,161 @@ fn decode_oracle_records(buf: &[u8]) -> Result<Vec<OracleCaptureRecord>, String>
         return Err("trailing bytes in oracle index".to_owned());
     }
     Ok(out)
+}
+
+fn read_regular_bounded_opt(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, OracleError> {
+    let sm = match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(OracleError::Cas(format!("stat oracle index: {e}"))),
+        Ok(m) => m,
+    };
+    if sm.file_type().is_symlink() || !sm.file_type().is_file() {
+        return Err(OracleError::Cas(format!(
+            "refusing symlink or non-regular oracle index `{}`",
+            path.display()
+        )));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(unix_nofollow_nonblock_flags());
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| OracleError::Cas(format!("open oracle index: {e}")))?;
+    let fm = file
+        .metadata()
+        .map_err(|e| OracleError::Cas(format!("fstat oracle index: {e}")))?;
+    if !fm.file_type().is_file() {
+        return Err(OracleError::Cas(format!(
+            "refusing non-regular oracle index `{}`",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (sm.dev(), sm.ino()) != (fm.dev(), fm.ino()) {
+            return Err(OracleError::Cas(format!(
+                "oracle index identity changed during open `{}`",
+                path.display()
+            )));
+        }
+    }
+    if fm.len() > max_bytes as u64 {
+        return Err(OracleError::Cas(format!(
+            "oracle index exceeds {max_bytes}-byte limit"
+        )));
+    }
+    let mut raw = Vec::new();
+    file.take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|e| OracleError::Cas(format!("read oracle index: {e}")))?;
+    if raw.len() > max_bytes {
+        return Err(OracleError::Cas(format!(
+            "oracle index exceeds {max_bytes}-byte limit"
+        )));
+    }
+    Ok(Some(raw))
+}
+
+#[cfg(unix)]
+const fn unix_nofollow_nonblock_flags() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "visionos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x0100 | 0x0004
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "riscv64",
+            target_arch = "riscv32",
+            target_arch = "loongarch64",
+            target_arch = "s390x"
+        )
+    ))]
+    {
+        0o400000 | 0o4000
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k"
+        )
+    ))]
+    {
+        0o100000 | 0o4000
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "mips", target_arch = "mips64")
+    ))]
+    {
+        0o400000 | 0o200
+    }
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    {
+        0o400000 | 0x4000
+    }
+    #[cfg(any(target_os = "illumos", target_os = "solaris"))]
+    {
+        0x20000 | 0x80
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "visionos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+        target_os = "illumos",
+        target_os = "solaris",
+        all(
+            any(target_os = "linux", target_os = "android"),
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64",
+                target_arch = "riscv32",
+                target_arch = "loongarch64",
+                target_arch = "s390x",
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            )
+        )
+    )))]
+    {
+        compile_error!("unsupported Unix target for O_NOFOLLOW | O_NONBLOCK flags")
+    }
 }

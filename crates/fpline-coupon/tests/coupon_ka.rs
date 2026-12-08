@@ -371,4 +371,28 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
         CompositeGateReceipt::compose("GATE-FAKE", vec![fake_target]),
         Err(CouponError::TargetUsedAsMeasurement { .. })
     ));
+
+    #[cfg(unix)]
+    {
+        let base = std::env::temp_dir().join(format!("fpline_oracle_sym_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let target = base.join("outside.bin");
+        std::fs::write(&target, b"x").unwrap();
+        // Wave-9 SD-MED #5: symlinked oracles.fpln fails closed on open.
+        std::os::unix::fs::symlink(&target, base.join("oracles.fpln")).unwrap();
+        let Err(e_idx) = OracleStore::open(&base, DEFAULT_FIXTURE_BUDGET_BYTES) else {
+            panic!("symlinked oracles.fpln must fail closed");
+        };
+        assert!(format!("{e_idx:?}").contains("symlink"), "symlinked oracles.fpln must fail closed: {e_idx:?}");
+        let _ = std::fs::remove_file(base.join("oracles.fpln"));
+        // Symlinked .oracle.lock fails closed on open.
+        let _ = std::fs::remove_file(base.join(".oracle.lock"));
+        std::os::unix::fs::symlink(&target, base.join(".oracle.lock")).unwrap();
+        let Err(e_lock) = OracleStore::open(&base, DEFAULT_FIXTURE_BUDGET_BYTES) else {
+            panic!("symlinked .oracle.lock must fail closed");
+        };
+        assert!(format!("{e_lock:?}").contains("symlink"), "symlinked .oracle.lock must fail closed: {e_lock:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
