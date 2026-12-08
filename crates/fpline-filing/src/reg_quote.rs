@@ -590,12 +590,43 @@ impl RegCitationCatalog {
 
     /// Load `registries/reg_citations.toml` and all referenced pinned XML files from `repo_root`.
     pub fn load_from_repo_root(repo_root: &Path) -> Result<Self, RegQuoteError> {
+        use std::path::Component;
+        let check_regular = |p: &Path| -> Result<(), RegQuoteError> {
+            let sm = fs::symlink_metadata(p)
+                .map_err(|e| RegQuoteError::IoError(format!("stat {}: {e}", p.display())))?;
+            if sm.file_type().is_symlink() || !sm.file_type().is_file() {
+                return Err(RegQuoteError::IoError(format!(
+                    "refusing symlink or non-regular file {}",
+                    p.display()
+                )));
+            }
+            Ok(())
+        };
         let reg_path = repo_root.join("registries").join("reg_citations.toml");
+        check_regular(&reg_path)?;
         let toml_text = fs::read_to_string(&reg_path).map_err(|e| {
             RegQuoteError::IoError(format!("read {}: {e}", reg_path.display()))
         })?;
         Self::from_toml_str_with_loader(&toml_text, |rel| {
-            let full = repo_root.join(rel);
+            let rel_path = Path::new(rel);
+            let mut has_normal = false;
+            for comp in rel_path.components() {
+                match comp {
+                    Component::Normal(_) => has_normal = true,
+                    _ => {
+                        return Err(RegQuoteError::IoError(format!(
+                            "refusing non-relative or traversal citation path `{rel}`"
+                        )));
+                    }
+                }
+            }
+            if !has_normal {
+                return Err(RegQuoteError::IoError(format!(
+                    "refusing empty citation path `{rel}`"
+                )));
+            }
+            let full = repo_root.join(rel_path);
+            check_regular(&full)?;
             fs::read(&full).map_err(|e| RegQuoteError::IoError(format!("read {}: {e}", full.display())))
         })
     }

@@ -326,8 +326,16 @@ impl OracleStore {
 
     fn reload_index(&mut self) -> Result<(), OracleError> {
         let path = self.index_path();
-        if !path.is_file() {
-            return Ok(());
+        let sm = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(OracleError::Cas(format!("stat oracle index: {e}"))),
+            Ok(m) => m,
+        };
+        if sm.file_type().is_symlink() || !sm.file_type().is_file() {
+            return Err(OracleError::Cas(format!(
+                "refusing symlink or non-regular oracle index `{}`",
+                path.display()
+            )));
         }
         let raw = fs::read(&path).map_err(|e| OracleError::Cas(format!("read oracle index: {e}")))?;
         let decoded = frame::decode(
