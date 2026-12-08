@@ -519,11 +519,19 @@ impl PosixRule {
         if start.month == end.month
             && start.week == end.week
             && start.weekday == end.weekday
-            && (start.seconds == end.seconds
-                || i64::from(start.seconds) - i64::from(standard)
-                    == i64::from(end.seconds) - i64::from(offset))
+            && start.seconds == end.seconds
         {
             return Err(TimeError::Invalid("coincident POSIX transition rules"));
+        }
+        // Check a full 400-year Gregorian cycle (incl. adjacent years for TZif3 extended hours
+        // -167..=167 and 4-occurrence months where week 5 collapses onto week 4).
+        for y in 2000..2400 {
+            let s_utc = start.utc_seconds(y, standard)?;
+            for y2 in y - 1..=y + 1 {
+                if s_utc == end.utc_seconds(y2, offset)? {
+                    return Err(TimeError::Invalid("coincident POSIX transition rules"));
+                }
+            }
         }
         Ok(Self {
             standard,
@@ -544,8 +552,13 @@ impl PosixRule {
                 (daylight.end, daylight.offset, self.standard, false),
             ] {
                 let event = rule.utc_seconds(candidate_year, before)?;
-                if event <= instant.unix_seconds() && latest.is_none_or(|prior| event > prior.0) {
-                    latest = Some((event, after, is_dst));
+                if event <= instant.unix_seconds() {
+                    if latest.is_some_and(|prior| event == prior.0) {
+                        return Err(TimeError::Invalid("coincident POSIX transition rules"));
+                    }
+                    if latest.is_none_or(|prior| event > prior.0) {
+                        latest = Some((event, after, is_dst));
+                    }
                 }
             }
         }

@@ -509,9 +509,34 @@ fn fixed_and_southern_hemisphere_posix_rules_are_exact() {
     }
     bad_cont.extend_from_slice(b"\nEST5\n");
     assert!(ZoneDatabase::from_tzif("bad-cont", "Test/Cont", &bad_cont, hash(&bad_cont)).is_err());
-    // UTC-coincident POSIX transition rules (distinct wall times, both 07:00Z).
-    let coinc = fixed_tzif(-18000, "EST5EDT,M3.2.0/2,M3.2.0/3");
-    assert!(ZoneDatabase::from_tzif("coinc", "Test/Coinc", &coinc, hash(&coinc)).is_err());
+    // UTC-coincident POSIX transition rules (same or distinct month/week/weekday colliding in UTC).
+    for coinc_rule in [
+        "EST5EDT,M3.2.0/2,M3.2.0/3",
+        "EST5EDT,M2.4.0/2,M2.5.0/3",
+        "EST5EDT,M3.2.0/24,M3.2.1/1",
+    ] {
+        let coinc = fixed_tzif(-18000, coinc_rule);
+        assert!(ZoneDatabase::from_tzif("coinc", "Test/Coinc", &coinc, hash(&coinc)).is_err(), "expected {coinc_rule} rejection");
+    }
+    for v3_coinc in [
+        "EST5EDT,M3.1.0/167,M3.2.0/0",
+        "EST5EDT,M12.5.0/167,M1.1.0/0",
+        "EST5EDT,M3.2.0/26,M3.2.1/3",
+    ] {
+        let mut b = Vec::new();
+        for _ in 0..2 {
+            b.extend_from_slice(b"TZif3");
+            b.extend_from_slice(&[0; 15]);
+            for count in [0_u32, 0, 0, 0, 1, 4] { b.extend_from_slice(&count.to_be_bytes()); }
+            b.extend_from_slice(&(-18000_i32).to_be_bytes());
+            b.extend_from_slice(&[0, 0]);
+            b.extend_from_slice(b"EST\0");
+        }
+        b.push(b'\n');
+        b.extend_from_slice(v3_coinc.as_bytes());
+        b.push(b'\n');
+        assert!(ZoneDatabase::from_tzif("v3c", "Test/V3C", &b, hash(&b)).is_err(), "expected {v3_coinc} rejection");
+    }
     // TZif3 extended hour 167 pushes 2025 Dec transition into Jan 2026 -> requires year-2..=year+1 scan.
     let mut v3 = Vec::new();
     for _ in 0..2 {
