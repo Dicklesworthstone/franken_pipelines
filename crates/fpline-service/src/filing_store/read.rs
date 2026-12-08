@@ -5,7 +5,7 @@ use fpline_filing::admission::ExtractionProvenance;
 use fpline_units::RuntimeId;
 
 #[path = "read_provenance.rs"]
-mod provenance;
+pub(super) mod provenance;
 
 /// Complete material only after current target and source disclosure succeeds.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -100,34 +100,43 @@ pub(crate) fn read_fact(
                 Projected::Redacted { digest, lane } => return Ok(Projected::Redacted { digest, lane }),
             }
         } else { view };
-        let provenance = provenance::decode(&event.provenance)?;
-        if provenance.source_sha256 != view.source_sha256() || &provenance.parser != view.extraction() {
-            return Err(FilingStoreError::Integrity("filing wire provenance differs from its canonical record"));
-        }
-        let admission_root = delta.cas_root.ok_or(FilingStoreError::Integrity("filing admission has no CAS root"))?;
-        let mut sources = BTreeSet::from([admission_root, event.fact_root, event.act_root,
-            event.source.raw.cas_root, event.evidence.witness.raw.cas_root]);
-        // Atomic extraction coverage and its complete observation membership
-        // remain part of any derived forecast's frozen source evidence.
-        for manifest in batch.deltas.iter().filter(|delta| delta.kind == "filing.admitted.batch") {
-            sources.insert(manifest.cas_root.ok_or(FilingStoreError::Integrity("filing batch manifest has no CAS root"))?);
-        }
-        if let Some(selected) = &selection {
-            sources.insert(selected.selection_digest());
-            sources.insert(selected.admission_witness());
-            sources.extend(selected.revision_witnesses().iter().copied());
-            sources.extend(selected.material_source_sha256s().iter().map(|sha| Digest::from_bytes(*sha.as_bytes())));
-            if let Some(proof) = selected.public_proof() { sources.insert(proof.witness); }
-        }
-        Ok(Projected::Visible(StoredFilingView { fact: view, provenance, committed: *committed,
-            fact_cas_root: event.fact_root, raw_cas_root: event.source.raw.cas_root,
-            capture: event.source.committed, admission_cas_root: admission_root,
-            act_cas_root: event.act_root, witness_cas_root: event.evidence.witness.raw.cas_root,
-            selection, decision_sources: sources.into_iter().collect() }))
+        Ok(Projected::Visible(stored_view(&event, batch, delta, view, *committed, selection)?))
     })?;
     match result {
         Projected::Visible(result) => result,
         Projected::NotFound => Ok(Projected::NotFound),
         Projected::Redacted { digest, lane } => Ok(Projected::Redacted { digest, lane }),
     }
+}
+
+/// Render a record already recovered through the current scope/source guards.
+/// This helper opens no CAS; exact reads and discovery share its byte lineage.
+pub(super) fn stored_view(
+    event: &Event, batch: &LedgerBatch, delta: &DeltaRecord, view: FilingFactView,
+    committed: ContextRef, selection: Option<FilingSelection>,
+) -> Result<StoredFilingView, FilingStoreError> {
+    let provenance = provenance::decode(&event.provenance)?;
+    if provenance.source_sha256 != view.source_sha256() || &provenance.parser != view.extraction() {
+        return Err(FilingStoreError::Integrity("filing wire provenance differs from its canonical record"));
+    }
+    let admission_root = delta.cas_root.ok_or(FilingStoreError::Integrity("filing admission has no CAS root"))?;
+    let mut sources = BTreeSet::from([admission_root, event.fact_root, event.act_root,
+        event.source.raw.cas_root, event.evidence.witness.raw.cas_root]);
+    // Atomic extraction coverage and its complete observation membership
+    // remain part of any derived forecast's frozen source evidence.
+    for manifest in batch.deltas.iter().filter(|delta| delta.kind == "filing.admitted.batch") {
+        sources.insert(manifest.cas_root.ok_or(FilingStoreError::Integrity("filing batch manifest has no CAS root"))?);
+    }
+    if let Some(selected) = &selection {
+        sources.insert(selected.selection_digest());
+        sources.insert(selected.admission_witness());
+        sources.extend(selected.revision_witnesses().iter().copied());
+        sources.extend(selected.material_source_sha256s().iter().map(|sha| Digest::from_bytes(*sha.as_bytes())));
+        if let Some(proof) = selected.public_proof() { sources.insert(proof.witness); }
+    }
+    Ok(StoredFilingView { fact: view, provenance, committed,
+        fact_cas_root: event.fact_root, raw_cas_root: event.source.raw.cas_root,
+        capture: event.source.committed, admission_cas_root: admission_root,
+        act_cas_root: event.act_root, witness_cas_root: event.evidence.witness.raw.cas_root,
+        selection, decision_sources: sources.into_iter().collect() })
 }

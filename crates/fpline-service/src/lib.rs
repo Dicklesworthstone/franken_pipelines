@@ -11,6 +11,8 @@ mod domain_verbs;
 mod filing_page;
 mod filing_read;
 #[cfg(feature = "m0")]
+mod filing_query;
+#[cfg(feature = "m0")]
 pub mod filing_store;
 #[cfg(feature = "m0")]
 pub mod filing_access;

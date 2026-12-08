@@ -36,7 +36,7 @@ fn form(value: &JsonValue) -> Result<FilingForm, FilingStoreError> {
     })
 }
 
-pub(super) fn decode(value: &JsonValue) -> Result<ExtractionProvenance, FilingStoreError> {
+pub(in crate::filing_store) fn decode(value: &JsonValue) -> Result<ExtractionProvenance, FilingStoreError> {
     let (source_sha256, parser) = codec::provenance_binding(value)?;
     let address = get(value, "address")?;
     let coordinate = get(value, "coordinate")?;

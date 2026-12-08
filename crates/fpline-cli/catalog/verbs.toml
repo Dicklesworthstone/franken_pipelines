@@ -41,6 +41,7 @@ idempotency = "none"
 examples = [
   { description = "Read the first page of a company's latest filing facts at the served cut.", argv = ["fpline", "filing", "query", "--company-id", "C000118", "--limit", "20"] },
   { description = "Read Form 2 facts for one year at a retained anchor.", argv = ["fpline", "filing", "query", "--form-kind", "FORM-2", "--report-year-min", "2025", "--report-year-max", "2025", "--as-of", "anc_0000000000000001"] },
+  { description = "Discover captured source-extracted facts using the admitted parser and explicit decision vintage. Substitute the owner's parser/version, decision time and retained anchor.", argv = ["fpline", "filing", "query", "--source", "extracted", "--parser", "ADMITTED_PARSER", "--parser-version", "ADMITTED_VERSION", "--vintage-policy", "latest-as-known-at", "--decided-at-unix-secs", "0", "--company-id", "C000118", "--as-of", "INPUT_ANCHOR", "--limit", "20"] },
 ]
 mcp_cluster = "ratebase"
 tui_view = "filing"

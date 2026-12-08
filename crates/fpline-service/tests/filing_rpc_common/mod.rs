@@ -41,9 +41,15 @@ pub fn filing(token: &str, vintage: FilingVintage, published: i64, mapping_note:
     filing_with_label(token,vintage,published,mapping_note,previous,Label::public())
 }
 fn filing_with_label(token: &str, vintage: FilingVintage, published: i64, mapping_note: &str, previous: Option<&Filing>, label:Label) -> Filing {
+    filing_with_company_label(token,vintage,published,mapping_note,previous,label,"C001060")
+}
+pub fn filing_for_company(token: &str, vintage: FilingVintage, published: i64, mapping_note: &str, company: &str) -> Filing {
+    filing_with_company_label(token,vintage,published,mapping_note,None,Label::public(),company)
+}
+pub fn filing_with_company_label(token: &str, vintage: FilingVintage, published: i64, mapping_note: &str, previous: Option<&Filing>, label:Label, company: &str) -> Filing {
     let xml = format!(r#"<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:t="urn:synthetic:durable-filing">
 <link:schemaRef xlink:type="simple" xlink:href="{ENTRY}"/>
-<xbrli:context id="c"><xbrli:entity><xbrli:identifier scheme="urn:synthetic:cid">C001060</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period></xbrli:context>
+<xbrli:context id="c"><xbrli:entity><xbrli:identifier scheme="urn:synthetic:cid">{company}</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period></xbrli:context>
 <xbrli:unit id="u"><xbrli:measure>t:Dth</xbrli:measure></xbrli:unit><t:Energy contextRef="c" unitRef="u" decimals="INF">{token}</t:Energy></xbrli:xbrl>"#);
     let resources = [PinnedResource { uri:ENTRY,bytes:SCHEMA,sha256:sha256_bytes(SCHEMA) }];
     let mut package = PinnedTaxonomyPackage { package_id:"synthetic",version:"1",entrypoint:ENTRY,resources:&resources,package_sha256:[0;32] };
@@ -78,14 +84,14 @@ attributes = {{ interpretation = "{mapping_note}" }}
 "#,Digest::from_bytes(pin.package_sha256),Digest::from_bytes(pin.entrypoint_sha256));
     let map = ConceptMap::load(&mapping,sha256_bytes(mapping.as_bytes())).unwrap();
     let date = |s: &str| PeriodDate { lexical:s.into(),kind:PeriodDateKind::Date };
-    let request = ExtractionRequest { form:FilingForm::Form2,entity_scheme:"urn:synthetic:cid".into(),entity_identifier:"C001060".into(),
+    let request = ExtractionRequest { form:FilingForm::Form2,entity_scheme:"urn:synthetic:cid".into(),entity_identifier:company.into(),
         effective_on:CivilDate::new(2025,7,1).unwrap(), periods:BTreeMap::from([("current".into(),XbrlPeriod::Duration {
             start:date("2025-01-01"),end:date("2025-12-31") })]) };
     let batch = extract_xbrl(xml.as_bytes(),sha256_bytes(xml.as_bytes()),&taxonomy,&map,&request).unwrap();
     let restrictions = SourceRestrictions { label:Label::public(),rights:RightsManifest::new([]).unwrap() };
     let act = if let Some(previous) = previous { previous.act.clone() } else {
         let mut spec = records_common::legal_spec(&world(),at(published-1).unix_seconds(),LegalStatus::Filed);
-        spec.kind = LegalKind::FilingAct; spec.issuer = Issuer::Transporter(id("C001060"));
+        spec.kind = LegalKind::FilingAct; spec.issuer = Issuer::Transporter(id(company));
         spec.instrument = LegalInstrument { identity:id(&format!("synthetic-filing-{published}")),version:id("v1"),locator:"synthetic official-byte handoff".into() };
         spec.payload = LegalPayload::clause("synthetic filing act".into(),sha(xml.as_bytes())).unwrap();
         spec.time = LegalTime::new(SupportedTime::at(at(published-1)),TimeInterval::new(at(-86_400),at(86_400)).unwrap(),
@@ -98,8 +104,8 @@ attributes = {{ interpretation = "{mapping_note}" }}
     };
     let admission = FilingAdmissionContext { world:world(),filing_id:id(&format!("synthetic-filing-{published}")),vintage,
         publication_time:AvailabilityTime::at(at(published)),confidentiality:label,rights:RightsManifest::new([]).unwrap(),existence:Existence::ContentOnly };
-    let respondent = XbrlRespondentBinding { scheme:"urn:synthetic:cid".into(),identifier:"C001060".into(),
-        respondent:FilingRespondent::Cid(id("C001060")),authority:sha(b"synthetic CID authority") };
+    let respondent = XbrlRespondentBinding { scheme:"urn:synthetic:cid".into(),identifier:company.into(),
+        respondent:FilingRespondent::Cid(id(company)),authority:sha(b"synthetic CID authority") };
     let convention = PeriodConvention::FixedOffset { minutes_east_of_utc:0,authority:sha(b"synthetic reporting offset") };
     let extracted = match previous {
         Some(old) => reextract_xbrl(old.extracted.fact(),&batch,"value",0,&respondent,&admission,convention,&registry(),&act,&restrictions,&Label::public()),

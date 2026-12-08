@@ -1881,6 +1881,26 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
             return self.reply_auth_err("filing.query", &e);
         }
+        match args.get("source") {
+            Some(JsonValue::String(source)) if source == "extracted" => {
+                #[cfg(feature = "m0")]
+                return self.handle_extracted_filing_query(session, args);
+                #[cfg(not(feature = "m0"))]
+                return self.reply_refusal("filing.query", 201, "SourceUnavailable",
+                    "Source-extracted filing queries require the m0 service feature.", ExitCode::Usage, vec![]);
+            }
+            None | Some(JsonValue::Null) => {},
+            Some(JsonValue::String(source)) if source == "projection" => {},
+            _ => return self.reply_refusal("filing.query", 201, "InvalidSource",
+                "source must be projection or extracted.", ExitCode::Usage, vec![]),
+        }
+        if args.keys().any(|key| matches!(key.as_str(), "parser" | "parser_version"
+            | "vintage_policy" | "decided_at_unix_secs" | "schedule" | "concept"))
+        {
+            return self.reply_refusal("filing.query", 201, "InvalidSourceFilter",
+                "Parser, vintage policy, decision time, schedule and concept filters require source=extracted.",
+                ExitCode::Usage, vec![]);
+        }
         let form_kind = match optional_opt_str_arg(args, "form_kind") {
             Ok(v) => v,
             Err(msg) => {

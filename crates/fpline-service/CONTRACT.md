@@ -75,6 +75,21 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   anchor and position in amount/ID order. The page size may change. Aggregates
   cover the complete filtered set at that cut. A single oversized row refuses
   with 201. A mismatched cursor refuses with 305.
+- **Source-extracted discovery (BD-026/035/051/092):** `filing.query
+  --source extracted` selects canonical `ff_` facts from the captured filing
+  authority. It requires an exact `parser`, `parser_version`,
+  `vintage_policy` (`as-originally-filed` or `latest-as-known-at`) and
+  `decided_at_unix_secs`. The decision time cannot exceed the served anchor or
+  current owner clock. Company, form, admitted schedule page, expanded XBRL
+  concept and reporting-year filters select typed facts without flattening
+  quantities, nil, withdrawn, money or text values into scalar amounts.
+  Every row carries the full extraction provenance and operational selection
+  proof. Rows are ordered by content-addressed fact ID; continuations bind the
+  original cut, authenticated principal, owner reader scope, current policy,
+  registry and selectors. Complete retained-scope permission is required before
+  any source archive is opened: a hidden revision cannot revive an obsolete
+  visible fact. A withheld scope returns no rows, counts or cursor. Amount
+  filters and aggregates remain exclusive to `source=projection` (the default).
 - **Forecast recovery (BD-038):** every committed forecast requires exactly one
   matching private opening. Resolution state comes from verified CELL-FCST
   records, with exact outcome bits, receipt variant and proof bytes, disclosure

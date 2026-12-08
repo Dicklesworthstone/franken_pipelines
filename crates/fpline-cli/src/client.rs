@@ -181,6 +181,24 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("form_kind".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            option @ ("--source" | "--parser" | "--parser-version" | "--vintage-policy" | "--concept")
+                if verb == "filing.query" && i + 1 < rest.len() =>
+            {
+                let name = option.trim_start_matches("--").replace('-', "_");
+                if args.contains_key(&name) || rest[i + 1].is_empty() {
+                    return Err("duplicate or empty filing query selector");
+                }
+                args.insert(name, JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--decided-at-unix-secs" if verb == "filing.query" && i + 1 < rest.len() => {
+                let at: i64 = rest[i + 1].parse().map_err(|_| "invalid --decided-at-unix-secs")?;
+                if args.contains_key("decided_at_unix_secs") || at.to_string() != rest[i + 1] {
+                    return Err("duplicate or noncanonical --decided-at-unix-secs");
+                }
+                args.insert("decided_at_unix_secs".into(), JsonValue::Number(at.to_string()));
+                i += 2;
+            }
             "--report-year" if i + 1 < rest.len() => {
                 let y: u64 = rest[i + 1].parse().map_err(|_| "invalid --report-year")?;
                 args.insert("report_year".into(), JsonValue::unsigned(y));
@@ -990,6 +1008,41 @@ fn daemon_io_refusal(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn extracted_filing_query_preserves_selection_policy_and_parser_pins() {
+        let words = ["filing", "query", "--source", "extracted", "--parser", "ferc-xbrl",
+            "--parser-version", "v1", "--vintage-policy", "latest-as-known-at",
+            "--decided-at-unix-secs", "1767225600", "--company-id", "C000118",
+            "--schedule", "520", "--concept", "{urn:ferc}Fuel", "--report-year-min", "2025",
+            "--report-year-max", "2025", "--as-of", "anc_0000000000000001", "--limit", "7"];
+        let invocation = parse_daemon_command(&words).unwrap().unwrap();
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+        assert_eq!(catalog.parse_cli(&argv).unwrap().into_arguments(), invocation.args);
+        assert_eq!(invocation.verb, "filing.query");
+        assert_eq!(invocation.args["source"], JsonValue::string("extracted"));
+        assert_eq!(invocation.args["parser_version"], JsonValue::string("v1"));
+        assert_eq!(invocation.args["decided_at_unix_secs"], JsonValue::unsigned(1767225600));
+        assert_eq!(invocation.args["concept"], JsonValue::string("{urn:ferc}Fuel"));
+        assert!(invocation.idempotency_key.is_none());
+    }
+
+    #[test]
+    fn extracted_query_rejects_ambiguous_or_invalid_selection_options() {
+        for options in [
+            vec!["--source", "extracted", "--source", "projection"],
+            vec!["--parser", "a", "--parser", "b"], vec!["--parser-version", ""],
+            vec!["--decided-at-unix-secs", "1.5"], vec!["--decided-at-unix-secs", "+1"],
+            vec!["--decided-at-unix-secs", "1", "--decided-at-unix-secs", "2"],
+        ] {
+            let mut words = vec!["filing", "query"];
+            words.extend(options);
+            assert!(parse_daemon_command(&words).is_err());
+        }
+        assert!(parse_daemon_command(&["filing", "get", "ff_example", "--source", "extracted"]).is_err());
+    }
 
 
     #[test]
