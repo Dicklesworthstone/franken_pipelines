@@ -2,6 +2,8 @@
 //! LegalHistory selections. Synthetic admissions are not official filing oracles.
 #[path = "../../fpline-cos/tests/common/mod.rs"]
 mod filing_fixture;
+#[path = "pct_source/cuts.rs"]
+mod cuts;
 
 use filing_fixture as ff;
 use fpline_claim::rate_basis::*;
@@ -181,6 +183,23 @@ fn selected_rate(
     source_restrictions: SourceRestrictions,
     reader: &Reader,
 ) -> LegalIntervalSelection {
+    let history = rate_history(name, value, interval, kind, status, source_restrictions, 1);
+    visible(
+        history
+            .project_interval(&ff::world(), interval, &ff::cut(), &reader.context())
+            .unwrap(),
+    )
+    .unwrap()
+}
+fn rate_history(
+    name: &str,
+    value: Price,
+    interval: TimeInterval,
+    kind: LegalKind,
+    status: LegalStatus,
+    source_restrictions: SourceRestrictions,
+    admitted_sequence: u64,
+) -> LegalHistory {
     let issued = interval.start().checked_add_seconds(-30 * 86_400).unwrap();
     let published = issued.checked_add_seconds(1).unwrap();
     let act = RecordedIssuerAct::from_admitted(
@@ -234,9 +253,9 @@ fn selected_rate(
         &Label::public(),
     )
     .unwrap();
-    let history = LegalHistory::from_admitted(vec![AdmittedLegalVersion {
+    LegalHistory::from_admitted(vec![AdmittedLegalVersion {
         fact,
-        admitted_sequence: 1,
+        admitted_sequence,
         ordinal: 0,
         available_to_decider: AvailabilityTime::at(published),
         witness: LegalWitness {
@@ -244,12 +263,6 @@ fn selected_rate(
             invalidated_at_sequence: None,
         },
     }])
-    .unwrap();
-    visible(
-        history
-            .project_interval(&ff::world(), interval, &ff::cut(), &reader.context())
-            .unwrap(),
-    )
     .unwrap()
 }
 fn total_binding(f: &ff::Fixture) -> Page700Binding {
@@ -345,6 +358,7 @@ fn scenario_with(prior: Price, proposed: Price, earlier: i128, later: i128) -> S
         mapping_digest: hash(b"synthetic-pct-interpretation"),
         scope: ff::decision_scope(),
         cut: ff::cut(),
+        legal_cut: ff::cut(),
         vintage_policy: FilingVintagePolicy::LatestAsKnownAt(ff::cut().at()),
         index_year: 2026,
         reporting_utc_offset_seconds: 0,

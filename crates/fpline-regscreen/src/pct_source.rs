@@ -57,7 +57,11 @@ pub struct PctSourceMappingSpec {
     pub id: ScopeId,
     pub mapping_digest: Digest,
     pub scope: FilingDecisionScope,
+    /// Native CELL-FIL sequence for the filing selections and mapping admission.
     pub cut: QueryCut,
+    /// Native CELL-REG sequence for the legal selections. Its anchor and decision
+    /// time must match `cut`; sequence numbers belong to independent authorities.
+    pub legal_cut: QueryCut,
     pub vintage_policy: FilingVintagePolicy,
     pub index_year: i32,
     pub reporting_utc_offset_seconds: i32,
@@ -85,6 +89,11 @@ impl PctSourceMapping {
             || spec.scope.observation_policy.as_bytes() == &[0; 32]
         {
             return Err(PctSourceError::Invalid("mapping year or evidence identity"));
+        }
+        if spec.legal_cut.anchor() != spec.cut.anchor() || spec.legal_cut.at() != spec.cut.at() {
+            return Err(PctSourceError::SupportMismatch(
+                "legal and filing cuts must share an anchor and decision time",
+            ));
         }
         spec.admission.fingerprint()?;
         validate_movement(&spec.movement)?;
@@ -488,7 +497,7 @@ fn read_rate(
         return Err(PctSourceError::SelectionMismatch(role));
     }
     if selected.world() != &mapping.spec.scope.world
-        || selected.cut() != &mapping.spec.cut
+        || selected.cut() != &mapping.spec.legal_cut
         || selected.interval() != movement_interval(&binding.movement)?
     {
         return Err(PctSourceError::SupportMismatch(
@@ -822,6 +831,11 @@ impl Encoder {
         self.i64(value.start().unix_seconds());
         self.i64(value.end().unix_seconds());
     }
+    fn cut(&mut self, value: &QueryCut) {
+        self.text(value.anchor().as_str());
+        self.u64(value.sequence());
+        self.i64(value.at().unix_seconds());
+    }
     fn movement(&mut self, value: &RateBasisMovement) -> Result<(), PctSourceError> {
         self.text(&value.carrier);
         self.text(&value.origin);
@@ -945,16 +959,15 @@ impl Encoder {
     }
 }
 fn mapping_fingerprint(spec: &PctSourceMappingSpec) -> Result<Digest, PctSourceError> {
-    let mut out = Encoder::new(b"fpline.regscreen.pct-source-mapping/1\0");
+    let mut out = Encoder::new(b"fpline.regscreen.pct-source-mapping/2\0");
     out.text(spec.id.as_str());
     out.digest(spec.mapping_digest);
     out.bytes(&spec.scope.world.to_canonical_bytes());
     out.text(spec.scope.context.as_str());
     out.text(spec.scope.principal.as_str());
     out.digest(spec.scope.observation_policy);
-    out.text(spec.cut.anchor().as_str());
-    out.u64(spec.cut.sequence());
-    out.i64(spec.cut.at().unix_seconds());
+    out.cut(&spec.cut);
+    out.cut(&spec.legal_cut);
     match &spec.vintage_policy {
         FilingVintagePolicy::AsOriginallyFiled => out.byte(0),
         FilingVintagePolicy::LatestAsKnownAt(at) => {
