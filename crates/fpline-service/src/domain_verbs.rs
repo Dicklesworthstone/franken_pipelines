@@ -30,7 +30,6 @@ use fpline_registry::refusal_rules::{
 };
 use fpline_registry::wording::RenderContext;
 use fpline_registry::{Idempotency, Mode, VerbClass, VerbEffect, VerbRow};
-use fpline_runtime::storage::DurabilityClass;
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
 use crate::daemon::{
@@ -1147,45 +1146,15 @@ impl ServiceNode {
 
         let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
         let outcome_json = String::from_utf8(outcome_json).expect("canonical JSON is UTF-8");
-        packet_map.insert("_idem_key".into(), JsonValue::string(&scoped_key));
-        packet_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-        packet_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
-        packet_map.insert("_idem_status_ref".into(), JsonValue::string(&packet_id));
-        packet_map.insert("_idem_outcome".into(), JsonValue::string(&outcome_json));
+        crate::daemon::insert_idem_fields(&mut packet_map, &scoped_key, &req_digest, &session.principal_id, &packet_id, Some(&outcome_json));
         let payload = match json::encode(&JsonValue::Object(packet_map)) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "PacketEncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord { subject: packet_id.clone(), kind: "packet.ratebase".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: vec![screen_commit], payload, };
-        let scr_writer = self
-            .ledger
-            .writer_owner(ContextId::CellScr)
-            .unwrap_or("fplined-CELL-SCR")
-            .to_owned();
-        let receipt = match self.ledger.append_batch(
-            ContextId::CellScr,
-            format!("batch-scr-{}", head.seq + 1),
-            &scr_writer,
-            "m0-dev",
-            self.stack_lock_digest,
-            DurabilityClass::Durable,
-            vec![delta],
-            vec![witness],
-            Some(evidence),
-        ) {
+        let evidence = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).expect("time evidence");
+        let delta = DeltaRecord { subject: packet_id.clone(), kind: "packet.ratebase".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: vec![screen_commit], payload };
+        let receipt = match self.append_durable_delta(ContextId::CellScr, "batch-scr", delta, witness, evidence) {
             Ok(r) => r,
             Err(e) => return self.screen_append_refusal(session, verb, e),
         };
-        let _ = self
-            .supervisor
-            .record_verified_commit(ContextId::CellScr.as_str(), receipt.seq);
-
-        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
-            key: scoped_key,
-            request_digest: req_digest,
-            origin_principal: session.principal_id.clone(),
-            status_ref: packet_id.clone(),
-            outcome_json,
-        });
+        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: packet_id.clone(), outcome_json });
 
         let anchor_id = match self.publish_current_anchor() { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "packet.prepare", 505, "Indeterminate", &format!("CELL-SCR committed seq {} ({packet_id}) but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]) };
 
@@ -1421,40 +1390,15 @@ impl ServiceNode {
         let (cas_manifest, _) = match self.cas.put_bytes(&screen_bytes) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let screen_id = format!("rsc_{}", &cas_manifest.root.to_hex()[..16]);
         let mut ledger_data = data.clone();
-        ledger_data.insert("_idem_key".into(), JsonValue::string(&key));
-        ledger_data.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-        ledger_data.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
-        ledger_data.insert("_idem_status_ref".into(), JsonValue::string(&screen_id));
+        crate::daemon::insert_idem_fields(&mut ledger_data, &key, &req_digest, &session.principal_id, &screen_id, None);
         let payload = match json::encode(&JsonValue::Object(ledger_data)) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
-        let refs = filing_head.filter(|head| head.seq != 0).map(|head| ContextRef {
-            context: ContextId::CellFil, seq: head.seq, digest: head.digest,
-        }).into_iter().collect();
-        let head = self.ledger.head(ContextId::CellScr);
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord { subject: screen_id.clone(), kind: "screen.ratebase".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs, payload, };
-        let scr_writer = self
-            .ledger
-            .writer_owner(ContextId::CellScr)
-            .unwrap_or("fplined-CELL-SCR")
-            .to_owned();
-        let receipt = match self.ledger.append_batch(
-            ContextId::CellScr,
-            format!("batch-scr-{}", head.seq + 1),
-            &scr_writer,
-            "m0-dev",
-            self.stack_lock_digest,
-            DurabilityClass::Durable,
-            vec![delta],
-            vec![witness],
-            Some(evidence),
-        ) {
+        let refs = filing_head.filter(|head| head.seq != 0).map(|head| ContextRef { context: ContextId::CellFil, seq: head.seq, digest: head.digest }).into_iter().collect();
+        let evidence = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).expect("time evidence");
+        let delta = DeltaRecord { subject: screen_id.clone(), kind: "screen.ratebase".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs, payload };
+        let receipt = match self.append_durable_delta(ContextId::CellScr, "batch-scr", delta, witness, evidence) {
             Ok(r) => r,
             Err(e) => return self.screen_append_refusal(session, verb, e),
         };
-        let _ = self
-            .supervisor
-            .record_verified_commit(ContextId::CellScr.as_str(), receipt.seq);
         self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
             key, request_digest: req_digest, origin_principal: session.principal_id.clone(),
             status_ref: screen_id.clone(), outcome_json: String::new(),
@@ -2556,58 +2500,24 @@ impl ServiceNode {
             ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast)),
         ]))).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         if let Some(ref key) = scoped_key {
-            commit_map.insert("_idem_key".into(), JsonValue::string(key));
-            commit_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-            commit_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
-            commit_map.insert("_idem_status_ref".into(), JsonValue::string(&reg_id));
-            commit_map.insert("_idem_outcome".into(), JsonValue::string(&prelim_outcome));
+            crate::daemon::insert_idem_fields(&mut commit_map, key, &req_digest, &session.principal_id, &reg_id, Some(&prelim_outcome));
         }
         let delta_bytes = match json::encode(&JsonValue::Object(commit_map)) {
             Ok(b) => b,
-            Err(e) => {
-                self.forecasts.remove(&reg_id);
-                let _ = self.persist_forecast_vault();
-                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
+            Err(e) => { self.forecasts.remove(&reg_id); let _ = self.persist_forecast_vault(); return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]); }
         };
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
+        let evidence = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).expect("time evidence");
         let delta = DeltaRecord { subject: reg_id.clone(), kind: "forecast.commit".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: delta_bytes };
-        let witness = HeadWitness { context: ContextId::CellFcst, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest, };
-        let fcst_writer = self
-            .ledger
-            .writer_owner(ContextId::CellFcst)
-            .unwrap_or("fplined-CELL-FCST")
-            .to_owned();
-        let receipt = match self.ledger.append_batch(
-            ContextId::CellFcst,
-            format!("batch-fcst-{}", head.seq + 1),
-            &fcst_writer,
-            "m0-dev",
-            self.stack_lock_digest,
-            DurabilityClass::Durable,
-            vec![delta],
-            vec![witness],
-            Some(evidence),
-        ) {
+        let witness = HeadWitness { context: ContextId::CellFcst, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+        let receipt = match self.append_durable_delta(ContextId::CellFcst, "batch-fcst", delta, witness, evidence) {
             Ok(r) => r,
-            Err(e) => {
-                self.forecasts.remove(&reg_id);
-                let _ = self.persist_forecast_vault();
-                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
+            Err(e) => { self.forecasts.remove(&reg_id); let _ = self.persist_forecast_vault(); return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]); }
         };
-        let _ = self
-            .supervisor
-            .record_verified_commit(ContextId::CellFcst.as_str(), receipt.seq);
-
-        let mut data = BTreeMap::new();
-        data.insert("already_prepared".into(), JsonValue::Bool(false));
-        data.insert("registration_id".into(), JsonValue::string(&reg_id));
-        data.insert("commitment_digest".into(), JsonValue::string(&commit_hex));
-        data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
-        data.insert("cell_fcst_seq".into(), JsonValue::unsigned(receipt.seq));
-        data.insert("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast));
+        let data = BTreeMap::from([
+            ("already_prepared".into(), JsonValue::Bool(false)), ("registration_id".into(), JsonValue::string(&reg_id)),
+            ("commitment_digest".into(), JsonValue::string(&commit_hex)), ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex())),
+            ("cell_fcst_seq".into(), JsonValue::unsigned(receipt.seq)), ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast)),
+        ]);
 
         if let Some(ref key) = scoped_key {
             let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
@@ -2727,22 +2637,16 @@ impl ServiceNode {
             out.insert("cas_blake3".into(), JsonValue::string(cas_m.root.to_hex()));
             let out_str = json::encode(&JsonValue::Object(out.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
             if let Some(ref key) = scoped_key {
-                cas_map.insert("_idem_key".into(), JsonValue::string(key));
-                cas_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-                cas_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
-                cas_map.insert("_idem_status_ref".into(), JsonValue::string(reg_id));
-                cas_map.insert("_idem_outcome".into(), JsonValue::string(&out_str));
+                crate::daemon::insert_idem_fields(&mut cas_map, key, &req_digest, &session.principal_id, reg_id, Some(&out_str));
             }
             let db = match json::encode(&JsonValue::Object(cas_map)) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
             let ev = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).expect("time evidence");
             let delta = DeltaRecord { subject: corr.registration_id.clone(), kind: "forecast.correction".into(), lane: "operator".into(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: db };
             let witness = HeadWitness { context: ContextId::CellFcst, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
-            let fw = self.ledger.writer_owner(ContextId::CellFcst).unwrap_or("fplined-CELL-FCST").to_owned();
-            let rec = match self.ledger.append_batch(ContextId::CellFcst, format!("batch-fcst-{}", head.seq + 1), &fw, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)) {
+            let rec = match self.append_durable_delta(ContextId::CellFcst, "batch-fcst", delta, witness, ev) {
                 Ok(r) => r,
                 Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]),
             };
-            let _ = self.supervisor.record_verified_commit(ContextId::CellFcst.as_str(), rec.seq);
             if let Some(sf) = self.forecasts.get_mut(reg_id) { sf.resolution_digest = Some(corr.correction_digest); }
             let _ = self.persist_forecast_vault();
             if let Some(ref key) = scoped_key {
@@ -2974,54 +2878,20 @@ impl ServiceNode {
         data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
         let outcome_str = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         if let Some(ref key) = scoped_key {
-            cas_map.insert("_idem_key".into(), JsonValue::string(key));
-            cas_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-            cas_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
-            cas_map.insert("_idem_status_ref".into(), JsonValue::string(reg_id));
-            cas_map.insert("_idem_outcome".into(), JsonValue::string(&outcome_str));
+            crate::daemon::insert_idem_fields(&mut cas_map, key, &req_digest, &session.principal_id, reg_id, Some(&outcome_str));
         }
         let delta_bytes = match json::encode(&JsonValue::Object(cas_map)) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
-        let delta = DeltaRecord { subject: resolved.registration_id.clone(), kind: "forecast.resolve".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: delta_bytes, };
-        let witness = HeadWitness { context: ContextId::CellFcst, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest, };
-        let fcst_writer = self
-            .ledger
-            .writer_owner(ContextId::CellFcst)
-            .unwrap_or("fplined-CELL-FCST")
-            .to_owned();
-        let ledger_rec = match self.ledger.append_batch(
-            ContextId::CellFcst,
-            format!("batch-fcst-{}", head.seq + 1),
-            &fcst_writer,
-            "m0-dev",
-            self.stack_lock_digest,
-            DurabilityClass::Durable,
-            vec![delta],
-            vec![witness],
-            Some(evidence),
-        ) {
+        let evidence = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).expect("time evidence");
+        let delta = DeltaRecord { subject: resolved.registration_id.clone(), kind: "forecast.resolve".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: delta_bytes };
+        let witness = HeadWitness { context: ContextId::CellFcst, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+        let ledger_rec = match self.append_durable_delta(ContextId::CellFcst, "batch-fcst", delta, witness, evidence) {
             Ok(r) => r,
-            Err(e) => {
-                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
+            Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]),
         };
-        let _ = self
-            .supervisor
-            .record_verified_commit(ContextId::CellFcst.as_str(), ledger_rec.seq);
-        if let Some(entry) = self.forecasts.get_mut(reg_id) {
-            entry.resolved = true;
-            entry.resolution_digest = Some(resolved.resolution_digest);
-        }
+        if let Some(entry) = self.forecasts.get_mut(reg_id) { entry.resolved = true; entry.resolution_digest = Some(resolved.resolution_digest); }
         let _ = self.persist_forecast_vault();
         if let Some(ref key) = scoped_key {
-            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
-                key: key.clone(),
-                request_digest: req_digest,
-                origin_principal: session.principal_id.clone(),
-                status_ref: reg_id.to_owned(),
-                outcome_json: outcome_str,
-            });
+            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: key.clone(), request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: reg_id.to_owned(), outcome_json: outcome_str });
         }
 
         let anchor_id = match self.publish_current_anchor() { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate", &format!("CELL-FCST committed seq {} ({reg_id}) but anchor publish failed: {e}", ledger_rec.seq), ExitCode::Indeterminate, vec![]) };
@@ -3046,32 +2916,8 @@ impl ServiceNode {
 
         let mut data = BTreeMap::new();
         if let Some(raw_name) = name_opt {
-            let Ok(scope) = fpline_claim::ScopeId::parse("xwalk.m0.corporate_suffixes") else {
-                return self.reply_refusal_for(Some(session), None, "crosswalk.normalize", 542, "PolicyError", "Invalid crosswalk scope.", ExitCode::Degraded, vec![]);
-            };
-            let policy = match fpline_crosswalk::normalization::NamePolicy::from_admitted(
-                scope,
-                hash(b"fpline.xwalk.m0.suffix-policy.v1"),
-                [
-                    "llc",
-                    "l.l.c.",
-                    "l.p.",
-                    "lp",
-                    "inc",
-                    "corp",
-                    "corporation",
-                    "company",
-                    "co",
-                    "limited",
-                    "ltd",
-                ]
-                .into_iter()
-                .map(ToOwned::to_owned),
-            ) {
-                Ok(p) => p,
-                Err(e) => {
-                    return self.reply_refusal("crosswalk.normalize", 201, "PolicyError", &e.to_string(), ExitCode::DomainLaw, vec![]);
-                }
+            let Ok(policy) = m0_xwalk_policy() else {
+                return self.reply_refusal_for(Some(session), None, "crosswalk.normalize", 542, "PolicyError", "Invalid crosswalk suffix policy.", ExitCode::Degraded, vec![]);
             };
             match policy.normalize(&raw_name) {
                 Ok(norm) => {
@@ -3087,16 +2933,8 @@ impl ServiceNode {
         }
         if let Some(raw_id) = identifier_opt {
             let Some(scheme_str) = scheme_opt else { return self.reply_refusal("crosswalk.normalize", 201, "MissingScheme", "--identifier requires --scheme.", ExitCode::Usage, vec![]); };
-            let scheme = match scheme_str.as_str() {
-                "ferc_cid" => fpline_crosswalk::identity::IdentifierScheme::FercCid,
-                "ferc_dbf_respondent" => fpline_crosswalk::identity::IdentifierScheme::FercDbfRespondent,
-                "phmsa_opid" => fpline_crosswalk::identity::IdentifierScheme::PhmsaOpid,
-                "eia176_company" => fpline_crosswalk::identity::IdentifierScheme::Eia176Company,
-                "cer_company_name" => fpline_crosswalk::identity::IdentifierScheme::CerCompanyName,
-                "cer_key_point" => fpline_crosswalk::identity::IdentifierScheme::CerKeyPoint,
-                _ => {
-                    return self.reply_refusal("crosswalk.normalize", 201, "UnknownScheme", "scheme must be ferc_cid|ferc_dbf_respondent|phmsa_opid|eia176_company|cer_company_name|cer_key_point.", ExitCode::Usage, vec![]);
-                }
+            let Some(scheme) = parse_xwalk_scheme(&scheme_str) else {
+                return self.reply_refusal("crosswalk.normalize", 201, "UnknownScheme", "scheme must be ferc_cid|ferc_dbf_respondent|phmsa_opid|eia176_company|cer_company_name|cer_key_point.", ExitCode::Usage, vec![]);
             };
             match fpline_crosswalk::identity::Identifier::new(scheme, raw_id) {
                 Ok(valid) => {
@@ -3112,6 +2950,136 @@ impl ServiceNode {
 
         let anchor = self.latest_anchor_id.clone();
         self.reply_ok("crosswalk.normalize", anchor, data, "crosswalk normalize ok".into())
+    }
+
+    /// Canonical `fpline alignment xwalk get` (`BD-072`): validates identifier and/or normalizes legal
+    /// name through `fpline-crosswalk`, checks admitted `CELL-FIL` projection rows, and reports engine digests.
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_alignment_xwalk_get(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        let verb = "alignment.xwalk.get";
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
+        let name_opt = match optional_opt_str_arg(args, "name") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidName", m, ExitCode::Usage, vec![]) };
+        let scheme_opt = match optional_opt_str_arg(args, "scheme") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidScheme", m, ExitCode::Usage, vec![]) };
+        let id_opt = match optional_opt_str_arg(args, "identifier") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidIdentifier", m, ExitCode::Usage, vec![]) };
+        let require_admitted = match optional_bool_arg(args, "require_admitted", false) { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
+        if name_opt.is_none() && id_opt.is_none() { return self.reply_refusal(verb, 201, "MissingQuery", "Provide --name and/or --scheme with --identifier.", ExitCode::Usage, vec![]); }
+        if scheme_opt.is_some() && id_opt.is_none() { return self.reply_refusal(verb, 201, "MissingIdentifier", "--scheme requires --identifier.", ExitCode::Usage, vec![]); }
+        if require_admitted && id_opt.is_none() { return self.reply_refusal(verb, 201, "MissingIdentifier", "--require-admitted requires --scheme and --identifier.", ExitCode::Usage, vec![]); }
+        let Ok(policy) = m0_xwalk_policy() else { return self.reply_refusal(verb, 542, "PolicyError", "Invalid crosswalk suffix policy.", ExitCode::Degraded, vec![]); };
+        let mut data = BTreeMap::from([
+            ("name_policy_digest".into(), JsonValue::string(policy.digest().to_hex())),
+            ("normalization_function_digest".into(), JsonValue::string(fpline_crosswalk::normalization::function_digest().to_hex())),
+            ("matching_function_digest".into(), JsonValue::string(fpline_crosswalk::matching::function_digest().to_hex())),
+            ("history_function_digest".into(), JsonValue::string(fpline_crosswalk::history::function_digest().to_hex())),
+        ]);
+        if let Some(raw_name) = name_opt {
+            match policy.normalize(&raw_name) {
+                Ok(n) => { data.insert("raw_name".into(), JsonValue::string(raw_name)); data.insert("normalized_name".into(), JsonValue::string(n.as_str())); }
+                Err(e) => return self.reply_refusal(verb, 201, "NormalizationRefused", &e.to_string(), ExitCode::DomainLaw, vec![]),
+            }
+        }
+        let mut anchor = self.latest_anchor_id.clone();
+        if let Some(raw_id) = id_opt {
+            let Some(scheme_str) = scheme_opt else { return self.reply_refusal(verb, 201, "MissingScheme", "--identifier requires --scheme.", ExitCode::Usage, vec![]); };
+            let Some(scheme) = parse_xwalk_scheme(&scheme_str) else { return self.reply_refusal(verb, 201, "UnknownScheme", "Unsupported crosswalk identifier scheme.", ExitCode::Usage, vec![]); };
+            let valid = match fpline_crosswalk::identity::Identifier::new(scheme, raw_id) {
+                Ok(v) => v,
+                Err(e) => return self.reply_refusal(verb, e.refusal_code().unwrap_or(201), "InvalidIdentifier", &e.to_string(), ExitCode::DomainLaw, vec![]),
+            };
+            let query = fpline_projection::FilingQuery { form_kind: None, company_id: Some(valid.value().to_owned()), report_year_min: None, report_year_max: None, min_amount: None, max_amount: None, allow_older_cut: false, required_cut: None };
+            let mut fact_ids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            match self.projection.query_filing_facts(&query) {
+                Ok(ans) => {
+                    anchor = Some(ans.anchor.anchor_id);
+                    for row in ans.value { fact_ids.insert(row.fact_id); }
+                }
+                Err(e) => {
+                    let (code, exit) = match e.refusal_code() {
+                        Some("FPLINE-REF-540") => (540, ExitCode::Degraded),
+                        Some("FPLINE-REF-541") => (541, ExitCode::Degraded),
+                        Some("FPLINE-REF-101") => (101, ExitCode::DomainLaw),
+                        _ => (542, ExitCode::Degraded),
+                    };
+                    return self.reply_refusal(verb, code, "ProjectionUnavailable", &e.to_string(), exit, vec![]);
+                }
+            }
+            let count = fact_ids.len() as u64;
+            if require_admitted && count == 0 { return self.reply_refusal(verb, 201, "NoClaimInDomain", "No admitted filing facts match the requested crosswalk identifier at this cut.", ExitCode::DomainLaw, vec![]); }
+            data.insert("scheme".into(), JsonValue::string(valid.scheme().as_str()));
+            data.insert("identifier".into(), JsonValue::string(valid.value()));
+            data.insert("match_scope".into(), JsonValue::string("projection_company_id"));
+            data.insert("admitted_fact_count".into(), JsonValue::unsigned(count));
+            data.insert("has_admitted_records".into(), JsonValue::Bool(count > 0));
+            data.insert("truncated".into(), JsonValue::Bool(count > 64));
+            data.insert("admitted_fact_ids".into(), JsonValue::Array(fact_ids.into_iter().take(64).map(JsonValue::string).collect()));
+            data.insert("disposition".into(), JsonValue::string(if count > 0 { "admitted_facts_found" } else { "unmatched_in_projection" }));
+            return self.reply_ok(verb, anchor, data, format!("alignment xwalk get ({count} admitted facts)"));
+        }
+        data.insert("disposition".into(), JsonValue::string("name_normalized_only"));
+        self.reply_ok(verb, anchor, data, "alignment xwalk get (name normalized only)".into())
+    }
+
+    /// Canonical `fpline alignment xwalk explain` (`BD-072`): normalizes two names and computes exact
+    /// rational token Jaccard overlap via `fpline_crosswalk::matching::jaccard` (plus optional ID equality).
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_alignment_xwalk_explain(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        let verb = "alignment.xwalk.explain";
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
+        let left_raw = match optional_opt_str_arg(args, "left_name") { Ok(Some(v)) => v, _ => return self.reply_refusal(verb, 201, "MissingLeftName", "alignment xwalk explain requires --left-name.", ExitCode::Usage, vec![]) };
+        let right_raw = match optional_opt_str_arg(args, "right_name") { Ok(Some(v)) => v, _ => return self.reply_refusal(verb, 201, "MissingRightName", "alignment xwalk explain requires --right-name.", ExitCode::Usage, vec![]) };
+        let Ok(policy) = m0_xwalk_policy() else { return self.reply_refusal(verb, 542, "PolicyError", "Invalid crosswalk suffix policy.", ExitCode::Degraded, vec![]); };
+        let left_norm = match policy.normalize(&left_raw) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 201, "NormalizationRefused", &e.to_string(), ExitCode::DomainLaw, vec![]) };
+        let right_norm = match policy.normalize(&right_raw) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 201, "NormalizationRefused", &e.to_string(), ExitCode::DomainLaw, vec![]) };
+        let lt: std::collections::BTreeSet<&str> = left_norm.as_str().split_ascii_whitespace().collect();
+        let rt: std::collections::BTreeSet<&str> = right_norm.as_str().split_ascii_whitespace().collect();
+        let score = match fpline_crosswalk::matching::jaccard(&lt, &rt) {
+            Ok(v) => v,
+            Err(e) => return self.reply_refusal(verb, 101, "MatchError", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        };
+        let parse_side = |sk: &str, ik: &str| -> Result<Option<fpline_crosswalk::identity::Identifier>, ServiceReply> {
+            let s = optional_opt_str_arg(args, sk).map_err(|m| self.reply_refusal(verb, 201, "InvalidScheme", m, ExitCode::Usage, vec![]))?;
+            let id = optional_opt_str_arg(args, ik).map_err(|m| self.reply_refusal(verb, 201, "InvalidIdentifier", m, ExitCode::Usage, vec![]))?;
+            match (s, id) {
+                (None, None) => Ok(None),
+                (Some(ss), Some(ii)) => {
+                    let scheme = parse_xwalk_scheme(&ss).ok_or_else(|| self.reply_refusal(verb, 201, "UnknownScheme", "Unsupported crosswalk identifier scheme.", ExitCode::Usage, vec![]))?;
+                    fpline_crosswalk::identity::Identifier::new(scheme, ii).map(Some).map_err(|e| self.reply_refusal(verb, e.refusal_code().unwrap_or(201), "InvalidIdentifier", &e.to_string(), ExitCode::DomainLaw, vec![]))
+                }
+                _ => Err(self.reply_refusal(verb, 201, "IncompleteIdentifier", "Provide both scheme and identifier when comparing IDs.", ExitCode::Usage, vec![])),
+            }
+        };
+        let left_id = match parse_side("left_scheme", "left_id") { Ok(v) => v, Err(r) => return r };
+        let right_id = match parse_side("right_scheme", "right_id") { Ok(v) => v, Err(r) => return r };
+        let id_match = match (left_id, right_id) {
+            (Some(l), Some(r)) => JsonValue::Bool(l == r),
+            (None, None) => JsonValue::Null,
+            _ => return self.reply_refusal(verb, 201, "IncompleteIdentifier", "Provide both left and right identifiers when comparing IDs.", ExitCode::Usage, vec![]),
+        };
+        let to_arr = |it: Vec<&&str>| JsonValue::Array(it.into_iter().map(|s| JsonValue::string(*s)).collect());
+        let mut data = BTreeMap::from([
+            ("left_normalized".into(), JsonValue::string(left_norm.as_str())),
+            ("right_normalized".into(), JsonValue::string(right_norm.as_str())),
+            ("exact_normalized_match".into(), JsonValue::Bool(left_norm == right_norm)),
+            ("shared_tokens".into(), to_arr(lt.intersection(&rt).collect())),
+            ("left_only_tokens".into(), to_arr(lt.difference(&rt).collect())),
+            ("right_only_tokens".into(), to_arr(rt.difference(&lt).collect())),
+            ("identifier_match".into(), id_match),
+            ("name_policy_digest".into(), JsonValue::string(policy.digest().to_hex())),
+            ("normalization_function_digest".into(), JsonValue::string(fpline_crosswalk::normalization::function_digest().to_hex())),
+            ("matching_function_digest".into(), JsonValue::string(fpline_crosswalk::matching::function_digest().to_hex())),
+        ]);
+        match score {
+            Some(r) => {
+                data.insert("token_jaccard".into(), JsonValue::string(format!("{}/{}", r.numerator(), r.denominator())));
+                data.insert("token_jaccard_numerator".into(), JsonValue::Number(r.numerator().to_string()));
+                data.insert("token_jaccard_denominator".into(), JsonValue::Number(r.denominator().to_string()));
+            }
+            None => {
+                data.insert("token_jaccard".into(), JsonValue::Null);
+            }
+        }
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok(verb, anchor, data, "alignment xwalk explain ok".into())
     }
 
     /// Persist private forecast reveal vault (`0o600`, atomic temp+sync+rename) under
@@ -3913,4 +3881,30 @@ fn parse_nonzero_hex_pin(
         return Err(format!("'{key}' must not be all-zero"));
     }
     Ok(d)
+}
+
+#[cfg(feature = "m0")]
+fn m0_xwalk_policy() -> Result<fpline_crosswalk::normalization::NamePolicy, String> {
+    let scope = fpline_claim::ScopeId::parse("xwalk.m0.corporate_suffixes").map_err(|e| e.to_string())?;
+    let suffixes = ["llc", "l.l.c.", "l.p.", "lp", "inc", "corp", "corporation", "company", "co", "limited", "ltd"];
+    fpline_crosswalk::normalization::NamePolicy::from_admitted(
+        scope,
+        hash(b"fpline.xwalk.m0.suffix-policy.v1"),
+        suffixes.into_iter().map(ToOwned::to_owned),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "m0")]
+fn parse_xwalk_scheme(s: &str) -> Option<fpline_crosswalk::identity::IdentifierScheme> {
+    use fpline_crosswalk::identity::IdentifierScheme;
+    match s {
+        "ferc_cid" => Some(IdentifierScheme::FercCid),
+        "ferc_dbf_respondent" => Some(IdentifierScheme::FercDbfRespondent),
+        "phmsa_opid" => Some(IdentifierScheme::PhmsaOpid),
+        "eia176_company" => Some(IdentifierScheme::Eia176Company),
+        "cer_company_name" => Some(IdentifierScheme::CerCompanyName),
+        "cer_key_point" => Some(IdentifierScheme::CerKeyPoint),
+        _ => None,
+    }
 }

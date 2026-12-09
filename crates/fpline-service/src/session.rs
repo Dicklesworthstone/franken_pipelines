@@ -242,6 +242,13 @@ impl SessionAuthority {
                 session.audience
             )));
         }
+        #[cfg(feature = "m0")]
+        if fpline_authz::require_same_world(&self.active_world, &session.world).is_err() {
+            return Err(AuthError::WorldMismatch(
+                "credential world does not match active service world".into(),
+            ));
+        }
+        #[cfg(not(feature = "m0"))]
         if session.world != self.active_world {
             return Err(AuthError::WorldMismatch(
                 "credential world does not match active service world".into(),

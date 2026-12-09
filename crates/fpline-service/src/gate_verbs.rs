@@ -464,6 +464,13 @@ impl ServiceNode {
             .into_iter()
             .map(|((g, st, p, sc, su, cm), s)| ((g, st.to_owned(), p.to_owned(), sc.to_owned(), su.to_owned(), cm.to_owned()), s))
             .collect();
+        let mut settled_adv: BTreeMap<(String, String, String, String, String, String), u64> = BTreeMap::new();
+        for r in &replayed {
+            if matches!(r.outcome_str.as_str(), "FAIL" | "NOT-RUN" | "KILL-TRIGGERED") && (eligible_ids.contains_key(&r.record_id) || !resolve_stage_spec(Some(spec_cat), gates, &r.gate_id, &r.stage).is_some_and(|s| matches!(s.acceptance, fpline_registry::gate_eval::AcceptanceClass::Record))) {
+                let k = (canonical_gate(gates, &r.gate_id).to_owned(), r.stage.clone(), r.build_profile.clone(), r.scope.clone(), r.subject.clone(), r.commit.clone());
+                settled_adv.entry(k).and_modify(|s| *s = (*s).max(r.seq)).or_insert(r.seq);
+            }
+        }
         let candidates: Vec<WitnessCandidate> = replayed
             .into_iter()
             .map(|r| {
@@ -501,6 +508,12 @@ impl ServiceNode {
                 } else {
                     None
                 };
+                if apply_prereq_excl && matches!(outcome, WitnessOutcome::Pass) {
+                    let skey = (self_cg.to_owned(), r.stage.clone(), r.build_profile.clone(), r.scope.clone(), r.subject.clone(), r.commit.clone());
+                    if let Some(&asq) = adv_seq_owned.get(&skey) && asq > r.seq && !settled_adv.get(&skey).is_some_and(|&sq| sq > r.seq) {
+                        pre_exclusion.get_or_insert_with(|| format!("undecided_adverse_supersession:{asq}"));
+                    }
+                }
                 let self_sk = StageKey::new(self_cg, &r.stage);
                 let mut prereq_map = BTreeMap::new();
                 for pr in &r.cited_prerequisites {
@@ -1395,8 +1408,8 @@ fn build_eligible_pass_map<'a>(
         }
     }
     let base_adv = latest_adv.clone();
-    let mut eligible_pass: BTreeMap<&'a str, EligiblePassEntry<'a>> = BTreeMap::new();
-    let mut by_id: BTreeMap<&'a str, (&'a CommittedGateRecord, bool)> = BTreeMap::new();
+    let scope_of = |r: &'a CommittedGateRecord| (canonical_gate(gates, &r.gate_id).to_owned(), r.stage.as_str(), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), adv_cm(r.commit.as_str()));
+    let mut cands: Vec<(&'a CommittedGateRecord, bool, EligiblePassEntry<'a>)> = Vec::new();
     for r in &ordered {
         if r.measured_denominators == 0 || !base_ok(r) { continue; }
         let spec = resolve_stage_spec(catalogue, gates, &r.gate_id, &r.stage);
@@ -1406,36 +1419,46 @@ fn build_eligible_pass_map<'a>(
         if !is_pass && !is_rec_np { continue; }
         let cg = canonical_gate(gates, &r.gate_id);
         if find_rerun_invalidation(reruns, gates, r, cg).is_some() { continue; }
-        let self_sk = StageKey::new(cg, &r.stage);
-        let mut seen: BTreeMap<StageKey, Digest> = BTreeMap::new();
-        let ok = r.cited_prerequisites.iter().all(|pr| {
-            pr != &r.record_id
-                && eligible_pass.get(pr.as_str()).is_some_and(|(ps, sk, pd, p_prof, p_scope, p_subj, p_cm)| {
-                    *ps < r.seq && *sk != self_sk && *p_prof == r.build_profile.as_str()
-                        && *p_scope == r.scope.as_str() && *p_cm == r.commit.as_str()
-                        && base_adv.get(&(sk.gate_id.clone(), sk.stage.as_str(), *p_prof, *p_scope, *p_subj, adv_cm(*p_cm))).is_none_or(|&asq| asq <= *ps)
-                        && !seen.insert(sk.clone(), *pd).is_some_and(|prev| prev != *pd)
-                })
-        });
-        if ok {
-            by_id.insert(r.record_id.as_str(), (r, is_rec_np));
-            eligible_pass.insert(r.record_id.as_str(), (r.seq, self_sk, gate_witness_digest(r), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), r.commit.as_str()));
-        }
+        cands.push((r, is_rec_np, (r.seq, StageKey::new(cg, &r.stage), gate_witness_digest(r), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), r.commit.as_str())));
     }
-    loop {
-        latest_adv = base_adv.clone();
-        for (&rid, (r, is_rnp)) in &by_id {
-            if *is_rnp && eligible_pass.contains_key(rid) {
-                let slot = latest_adv.entry((canonical_gate(gates, &r.gate_id).to_owned(), r.stage.as_str(), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), adv_cm(r.commit.as_str()))).or_insert(0);
+    let build_adv = |active: &std::collections::BTreeSet<&'a str>| {
+        let mut adv = base_adv.clone();
+        for (r, is_rnp, _) in &cands {
+            if *is_rnp && active.contains(r.record_id.as_str()) {
+                let slot = adv.entry(scope_of(r)).or_insert(0);
                 if r.seq > *slot { *slot = r.seq; }
             }
         }
-        let drop_ids: Vec<&'a str> = eligible_pass.keys().copied().filter(|rid| {
-            !by_id[rid].0.cited_prerequisites.iter().all(|pr| eligible_pass.get(pr.as_str()).is_some_and(|(ps, sk, _, pp, psc, psu, pcm)| latest_adv.get(&(sk.gate_id.clone(), sk.stage.as_str(), *pp, *psc, *psu, adv_cm(*pcm))).is_none_or(|&asq| asq <= *ps)))
-        }).collect();
-        if drop_ids.is_empty() { break; }
-        for rid in drop_ids { eligible_pass.remove(rid); }
+        adv
+    };
+    let eval_set = |blocking: &std::collections::BTreeSet<&'a str>| {
+        let adv = build_adv(blocking);
+        let mut acc: BTreeMap<&'a str, (bool, &EligiblePassEntry<'a>)> = BTreeMap::new();
+        for (r, is_rnp, ent) in &cands {
+            let mut seen: BTreeMap<StageKey, Digest> = BTreeMap::new();
+            let ok = !acc.contains_key(r.record_id.as_str()) && r.cited_prerequisites.iter().all(|pr| {
+                pr != &r.record_id && acc.get(pr.as_str()).is_some_and(|(p_rnp, (ps, sk, pd, pp, psc, psu, pcm))| {
+                    (!require_kind_k || *is_rnp || !*p_rnp) && *ps < r.seq && *sk != ent.1 && *pp == r.build_profile.as_str()
+                        && *psc == r.scope.as_str() && *pcm == r.commit.as_str()
+                        && adv.get(&(sk.gate_id.clone(), sk.stage.as_str(), *pp, *psc, *psu, adv_cm(*pcm))).is_none_or(|&asq| asq <= *ps)
+                        && !seen.insert(sk.clone(), *pd).is_some_and(|prev| prev != *pd)
+                })
+            });
+            if ok { acc.insert(r.record_id.as_str(), (*is_rnp, ent)); }
+        }
+        acc.into_keys().collect::<std::collections::BTreeSet<&'a str>>()
+    };
+    let mut must_in: std::collections::BTreeSet<&'a str> = std::collections::BTreeSet::new();
+    let mut may_in: std::collections::BTreeSet<&'a str> = cands.iter().map(|(r, _, _)| r.record_id.as_str()).collect();
+    for _ in 0..=cands.len() {
+        let next_must = eval_set(&may_in);
+        let next_may = eval_set(&next_must);
+        if next_must == must_in && next_may == may_in { break; }
+        must_in = next_must;
+        may_in = next_may;
     }
+    latest_adv = build_adv(&may_in);
+    let eligible_pass = cands.into_iter().filter(|(r, is_rnp, _)| must_in.contains(r.record_id.as_str()) && (!require_kind_k || !*is_rnp)).map(|(r, _, ent)| (r.record_id.as_str(), ent)).collect();
     (eligible_pass, latest_adv)
 }
 

@@ -514,10 +514,8 @@ impl ServiceNode {
         let head = self.ledger.head(ContextId::CellDec);
         let delta = DeltaRecord { kind: "cert.register".into(), lane: "service".into(), subject: cert.cert_id.clone(), cas_root: None, refs: Vec::new(), payload };
         let witness = HeadWitness { context: ContextId::CellDec, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
-        let writer = self.ledger.writer_owner(ContextId::CellDec).unwrap_or("fplined-CELL-DEC").to_owned();
         let ev = TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), Some(1)).map_err(|e| e.to_string())?;
-        let r = self.ledger.append_batch(ContextId::CellDec, format!("batch-cert-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)).map_err(|e| e.to_string())?;
-        let _ = self.supervisor.record_verified_commit(ContextId::CellDec.as_str(), r.seq);
+        let _ = self.append_durable_delta(ContextId::CellDec, "batch-cert", delta, witness, ev).map_err(|e| e.to_string())?;
         self.certificates.insert(cert.cert_id.clone(), cert);
         self.publish_current_anchor().map(|_| ()).map_err(|e| format!("FPLINE-REF-505 publish anchor after cert.register: {e}"))
     }
@@ -669,13 +667,10 @@ impl ServiceNode {
             let head = self.ledger.head(ContextId::CellSrc);
             let delta = DeltaRecord { kind: "harvest.run".into(), lane: "harvester".into(), subject: source_key, cas_root: Some(cas_digest), refs: Vec::new(), payload: payload_str.into_bytes() };
             let witness = HeadWitness { context: ContextId::CellSrc, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
-            let writer = self.ledger.writer_owner(ContextId::CellSrc).unwrap_or("fplined-CELL-SRC").to_owned();
             let ev = match TimeEvidence::new(TimeSource::DeviceRtc, Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_751_328_000)), Some(1)) { Ok(v) => v, Err(e) => return other(e.to_string()) };
-            let receipt = match self.ledger.append_batch(ContextId::CellSrc, format!("batch-src-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev)) {
-                Ok(r) => r,
-                Err(e) => return other(format!("commit outbox harvest receipt: {e}")),
-            };
-            let _ = self.supervisor.record_verified_commit(ContextId::CellSrc.as_str(), receipt.seq);
+            if let Err(e) = self.append_durable_delta(ContextId::CellSrc, "batch-src", delta, witness, ev) {
+                return other(format!("commit outbox harvest receipt: {e}"));
+            }
             did_commit = true;
         }
         let mut did_rename = false;
@@ -785,6 +780,11 @@ impl ServiceNode {
             "question.show" => self.handle_question_show(&session, &req.args),
             "question.run" => self.handle_question_run(&session, &req.args),
             "world.show" | "orient.show" => self.handle_orient(&session),
+            "principal.show" => self.handle_principal_show(&session),
+            #[cfg(feature = "m0")]
+            "alignment.xwalk.get" => self.handle_alignment_xwalk_get(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "alignment.xwalk.explain" => self.handle_alignment_xwalk_explain(&session, &req.args),
             "survey.source.harvest" => self.handle_survey_source_harvest(&session, &req.args, req.idempotency_key.as_deref()),
             "survey.raw.register" => self.handle_survey_raw_register(&session, &req.args, req.idempotency_key.as_deref()),
             #[cfg(feature = "m0")]
@@ -1444,33 +1444,16 @@ impl ServiceNode {
             Err(r) => return r,
         };
 
+        let opt_s = |k, d| optional_str_arg(args, k, d).map(str::to_owned).map_err(|m| self.reply_refusal("filing.ingest", 201, "InvalidTariffField", m, ExitCode::Usage, vec![]));
+        let opt_nb = |k, d| optional_nonblank_str_arg(args, k, d).map_err(|m| self.reply_refusal("filing.ingest", 201, "InvalidTariffField", &m, ExitCode::Usage, vec![]));
         let record_kind = match optional_str_arg(args, "record_kind", "fact") {
             Ok(s) => s,
             Err(m) => return self.reply_refusal("filing.ingest", 201, "InvalidRecordKind", m, ExitCode::Usage, vec![]),
         };
         if record_kind == "tariff_doc" {
-            let tariff_id = match optional_str_arg(args, "tariff_id", "trf-1") {
-                Ok(s) if !s.trim().is_empty() => s.to_owned(),
-                Ok(_) => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", "tariff_id must not be blank.", ExitCode::Usage, vec![]),
-                Err(m) => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", m, ExitCode::Usage, vec![]),
-            };
-            let pipeline_id = match optional_str_arg(args, "pipeline_id", "FERC-001") {
-                Ok(s) if !s.trim().is_empty() => s.to_owned(),
-                Ok(_) => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", "pipeline_id must not be blank.", ExitCode::Usage, vec![]),
-                Err(m) => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", m, ExitCode::Usage, vec![]),
-            };
-            let section_id = match optional_str_arg(args, "section_id", "S1") {
-                Ok(s) if !s.trim().is_empty() => s.to_owned(),
-                Ok(_) => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", "section_id must not be blank.", ExitCode::Usage, vec![]),
-                Err(m) => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", m, ExitCode::Usage, vec![]),
-            };
-            let title = match optional_str_arg(args, "title", "") {
-                Ok(s) => s.to_owned(),
-                Err(m) => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", m, ExitCode::Usage, vec![]),
-            };
-            let body = match optional_str_arg(args, "body", "") {
-                Ok(s) => s.to_owned(),
-                Err(m) => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", m, ExitCode::Usage, vec![]),
+            let (tariff_id, pipeline_id, section_id, title, body) = match (opt_nb("tariff_id", "trf-1"), opt_nb("pipeline_id", "FERC-001"), opt_nb("section_id", "S1"), opt_s("title", ""), opt_s("body", "")) {
+                (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e)) => (a, b, c, d, e),
+                (Err(r), ..) | (_, Err(r), ..) | (.., Err(r), _, _) | (.., Err(r), _) | (.., Err(r)) => return r,
             };
             let effective_utc_ns = match args.get("effective_utc_ns") {
                 None | Some(JsonValue::Null) => 1_751_328_000_000_000_000,
@@ -1528,55 +1511,19 @@ impl ServiceNode {
             return self.reply_refusal("filing.ingest", 201, "InvalidXbrlXml", &format!("fpline-xbrl XML check failed: {e}"), ExitCode::Usage, vec![]);
         }
 
-        let fact_id = match optional_str_arg(args, "fact_id", "fact-1") {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
-            }
-        };
-        let company_id = match optional_str_arg(args, "company_id", "FERC-001") {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
-            }
-        };
-        let form_kind = match optional_str_arg(args, "form_kind", "FORM-2") {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
-            }
-        };
-        let schedule = match optional_str_arg(args, "schedule", "S110") {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
-            }
-        };
-        let line_code = match optional_str_arg(args, "line_code", "L01") {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
-            }
-        };
-        let account = match optional_str_arg(args, "account", "101") {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
-            }
-        };
-        let amount_unit = match optional_str_arg(args, "amount_unit", "USD") {
-            Ok(s) => s.to_owned(),
-            Err(msg) => {
-                return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", msg, ExitCode::Usage, vec![]);
-            }
+        let fil_s = |k, d| optional_str_arg(args, k, d).map(str::to_owned).map_err(|m| self.reply_refusal("filing.ingest", 201, "InvalidFilingField", m, ExitCode::Usage, vec![]));
+        let (fact_id, company_id, form_kind, schedule, line_code, account, amount_unit) = match (
+            fil_s("fact_id", "fact-1"), fil_s("company_id", "FERC-001"), fil_s("form_kind", "FORM-2"),
+            fil_s("schedule", "S110"), fil_s("line_code", "L01"), fil_s("account", "101"), fil_s("amount_unit", "USD"),
+        ) {
+            (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e), Ok(f), Ok(g)) => (a, b, c, d, e, f, g),
+            (Err(r), ..) | (_, Err(r), ..) | (_, _, Err(r), ..) | (_, _, _, Err(r), ..) | (.., Err(r), _, _) | (.., Err(r), _) | (.., Err(r)) => return r,
         };
         let report_year_raw = match args.get("report_year") {
             None | Some(JsonValue::Null) => 2025u64,
             Some(v) => match json_u64(v) {
                 Some(n) => n,
-                None => {
-                    return self.reply_refusal("filing.ingest", 201, "InvalidReportYear", "report_year must be an unsigned integer.", ExitCode::Usage, vec![]);
-                }
+                None => return self.reply_refusal("filing.ingest", 201, "InvalidReportYear", "report_year must be an unsigned integer.", ExitCode::Usage, vec![]),
             },
         };
         let Ok(report_year) = u32::try_from(report_year_raw) else {
@@ -1590,9 +1537,7 @@ impl ServiceNode {
             None | Some(JsonValue::Null) => u64::from(DEFAULT_AMOUNT_SCALE),
             Some(v) => match json_u64(v) {
                 Some(n) => n,
-                None => {
-                    return self.reply_refusal("filing.ingest", 201, "InvalidAmountScale", "amount_scale must be an unsigned integer.", ExitCode::Usage, vec![]);
-                }
+                None => return self.reply_refusal("filing.ingest", 201, "InvalidAmountScale", "amount_scale must be an unsigned integer.", ExitCode::Usage, vec![]),
             },
         };
         let Ok(amount_scale) = u8::try_from(amount_scale_raw) else {
@@ -1633,49 +1578,23 @@ impl ServiceNode {
         let status_ref_str = format!("fil_{next_seq:08}");
         let prelim_str = json::encode(&JsonValue::Object(BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("fact_id".into(), JsonValue::string(&fact_id)), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()))]))).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         if let Some(ref key) = scoped_key {
-            source_map.insert("_idem_key".into(), JsonValue::string(key));
-            source_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-            source_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
-            source_map.insert("_idem_status_ref".into(), JsonValue::string(&status_ref_str));
-            source_map.insert("_idem_outcome".into(), JsonValue::string(&prelim_str));
+            insert_idem_fields(&mut source_map, key, &req_digest, &session.principal_id, &status_ref_str, Some(&prelim_str));
         }
         let delta_bytes = match json::encode(&JsonValue::Object(source_map)) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", &e.to_string(), ExitCode::Usage, vec![]) };
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1)).expect("time evidence");
+        let evidence = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).expect("time evidence");
         let delta = DeltaRecord { subject: fact_id.clone(), kind: "filing.fact".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: delta_bytes };
-        let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest, };
-        let fil_writer = self
-            .ledger
-            .writer_owner(ContextId::CellFil)
-            .unwrap_or("fplined-CELL-FIL")
-            .to_owned();
-        let receipt = match self.ledger.append_batch(
-            ContextId::CellFil,
-            format!("batch-fil-{}", head.seq + 1),
-            &fil_writer,
-            "m0-dev",
-            self.stack_lock_digest,
-            DurabilityClass::Durable,
-            vec![delta],
-            vec![witness],
-            Some(evidence),
-        ) {
+        let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
+        let receipt = match self.append_durable_delta(ContextId::CellFil, "batch-fil", delta, witness, evidence) {
             Ok(r) => r,
             Err(e) => {
                 let (code, title, exit) = match e.exit_code() {
-                    4 => (542, "WriterDegraded", ExitCode::Degraded),
-                    6 => (561, "StaleWitness", ExitCode::Conflict),
-                    3 => (101, "CommitLawRefused", ExitCode::DomainLaw),
-                    7 => (306, "DuplicateWriter", ExitCode::Authorization),
-                    9 => (505, "Indeterminate", ExitCode::Indeterminate),
-                    _ => (542, "LedgerAppendFailed", ExitCode::Degraded),
+                    4 => (542, "WriterDegraded", ExitCode::Degraded), 6 => (561, "StaleWitness", ExitCode::Conflict),
+                    3 => (101, "CommitLawRefused", ExitCode::DomainLaw), 7 => (306, "DuplicateWriter", ExitCode::Authorization),
+                    9 => (505, "Indeterminate", ExitCode::Indeterminate), _ => (542, "LedgerAppendFailed", ExitCode::Degraded),
                 };
                 return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", code, title, &e.to_string(), exit, vec![]);
             }
         };
-        let _ = self
-            .supervisor
-            .record_verified_commit(ContextId::CellFil.as_str(), receipt.seq);
 
         // Record in-memory idempotency IMMEDIATELY after authoritative ledger commit
         // so any post-commit failure (projection/anchor/idempotency disk) still prevents
@@ -1999,8 +1918,50 @@ impl ServiceNode {
             data.insert("single_units".into(), JsonValue::Null);
         }
         data.insert("fingerprint".into(), JsonValue::string(outcome.fingerprint().to_hex()));
+        if let Some(raw_year) = args.get("index_year").filter(|v| !matches!(v, JsonValue::Null)) {
+            let Some(year) = json_u64(raw_year).and_then(|y| i32::try_from(y).ok()) else {
+                return self.reply_refusal("tariff.ceiling", 201, "InvalidIndexPeriod", "--index-year must be an integer calendar year.", ExitCode::Usage, vec![]);
+            };
+            let offset = match args.get("utc_offset_seconds") {
+                None | Some(JsonValue::Null) => 0i32,
+                Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => match s.parse::<i32>() {
+                    Ok(v) => v,
+                    Err(_) => return self.reply_refusal("tariff.ceiling", 201, "InvalidIndexPeriod", "--utc-offset-seconds must be a signed 32-bit integer.", ExitCode::Usage, vec![]),
+                },
+                _ => return self.reply_refusal("tariff.ceiling", 201, "InvalidIndexPeriod", "--utc-offset-seconds must be a signed 32-bit integer.", ExitCode::Usage, vec![]),
+            };
+            let period = match fpline_tariff::movement::index_period(year, offset) {
+                Ok(p) => p,
+                Err(e) => return self.reply_refusal("tariff.ceiling", 201, "InvalidIndexPeriod", &e.to_string(), ExitCode::Usage, vec![]),
+            };
+            data.insert("index_year".into(), JsonValue::Number(year.to_string()));
+            data.insert("utc_offset_seconds".into(), JsonValue::Number(offset.to_string()));
+            data.insert("index_period_start_unix".into(), JsonValue::Number(period.start().unix_seconds().to_string()));
+            data.insert("index_period_end_unix".into(), JsonValue::Number(period.end().unix_seconds().to_string()));
+        } else if args.get("utc_offset_seconds").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+            return self.reply_refusal("tariff.ceiling", 201, "InvalidIndexPeriod", "--utc-offset-seconds requires --index-year.", ExitCode::Usage, vec![]);
+        }
         let anchor = self.latest_anchor_id.clone();
         self.reply_ok("tariff.ceiling", anchor, data, format!("oil-index ceiling: lower={} upper={} tie={}", outcome.lower().units(), outcome.upper().units(), outcome.rounding_tie()))
+    }
+
+    /// Return the authenticated caller's bound session principal metadata without exposing tokens (`BD-034`).
+    pub(crate) fn handle_principal_show(&self, session: &VerifiedSession) -> ServiceReply {
+        let roles: Vec<JsonValue> = session.roles.iter().map(|r| JsonValue::string(r.as_str())).collect();
+        let engine = if cfg!(feature = "m0") { "session-authority+fpline-authz" } else { "session-authority" };
+        let data = BTreeMap::from([
+            ("principal_id".into(), JsonValue::string(&session.principal_id)),
+            ("credential_id".into(), JsonValue::string(&session.credential_id)),
+            ("world".into(), JsonValue::string(session.world.to_string())),
+            ("policy_epoch".into(), JsonValue::unsigned(session.policy_epoch)),
+            ("audience".into(), JsonValue::string(&session.audience)),
+            ("surface".into(), JsonValue::string(session.surface.as_str())),
+            ("bound_uid".into(), JsonValue::unsigned(u64::from(session.bound_uid))),
+            ("roles".into(), JsonValue::Array(roles)),
+            ("authz_engine".into(), JsonValue::string(engine)),
+        ]);
+        let anchor = self.latest_anchor_id.clone();
+        self.reply_ok("principal.show", anchor, data, format!("principal {} in {}", session.principal_id, session.world))
     }
 
     /// Authorized `cert.show` lookup (BD-045 / BD-046 PR2).
@@ -2878,29 +2839,24 @@ pub(crate) fn optional_opt_str_arg(args: &BTreeMap<String, JsonValue>, key: &str
     match args.get(key) { None | Some(JsonValue::Null) => Ok(None), Some(JsonValue::String(s)) => Ok(Some(s.clone())), Some(_) => Err("expected string argument") }
 }
 
-pub(crate) fn optional_bool_arg(
-    args: &BTreeMap<String, JsonValue>,
-    key: &str,
-    default: bool,
-) -> Result<bool, &'static str> {
-    match args.get(key) {
-        None | Some(JsonValue::Null) => Ok(default),
-        Some(JsonValue::Bool(b)) => Ok(*b),
-        Some(_) => Err("expected boolean argument"),
-    }
+pub(crate) fn optional_nonblank_str_arg(args: &BTreeMap<String, JsonValue>, key: &str, default: &str) -> Result<String, String> {
+    let s = optional_str_arg(args, key, default).map_err(str::to_owned)?;
+    if s.trim().is_empty() { Err(format!("{key} must not be blank.")) } else { Ok(s.to_owned()) }
 }
 
-fn optional_u32_arg(
-    args: &BTreeMap<String, JsonValue>,
-    key: &str,
-) -> Result<Option<u32>, &'static str> {
-    match args.get(key) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(v) => json_u64(v)
-            .and_then(|n| u32::try_from(n).ok())
-            .map(Some)
-            .ok_or("expected unsigned 32-bit integer argument"),
+pub(crate) fn insert_idem_fields(map: &mut BTreeMap<String, JsonValue>, key: &str, req_digest: &str, principal: &str, status_ref: &str, outcome: Option<&str>) {
+    for (k, v) in [("_idem_key", key), ("_idem_req_digest", req_digest), ("_idem_principal", principal), ("_idem_status_ref", status_ref)] {
+        map.insert(k.into(), JsonValue::string(v));
     }
+    if let Some(o) = outcome { map.insert("_idem_outcome".into(), JsonValue::string(o)); }
+}
+
+pub(crate) fn optional_bool_arg(args: &BTreeMap<String, JsonValue>, key: &str, default: bool) -> Result<bool, &'static str> {
+    match args.get(key) { None | Some(JsonValue::Null) => Ok(default), Some(JsonValue::Bool(b)) => Ok(*b), Some(_) => Err("expected boolean argument") }
+}
+
+fn optional_u32_arg(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<Option<u32>, &'static str> {
+    match args.get(key) { None | Some(JsonValue::Null) => Ok(None), Some(v) => json_u64(v).and_then(|n| u32::try_from(n).ok()).map(Some).ok_or("expected unsigned 32-bit integer argument") }
 }
 
 fn parse_optional_decimal_bound(
@@ -3553,6 +3509,15 @@ impl ServiceNode {
         ob_ledger.list(false).into_iter().filter(|r| r.batch_id <= cap).map(|r| r.obligation_id.clone()).collect()
     }
 
+    pub(crate) fn append_durable_delta(&mut self, context: ContextId, batch_prefix: &str, delta: DeltaRecord, witness: HeadWitness, evidence: TimeEvidence) -> Result<fpline_ledger::CommitReceipt, fpline_ledger::LedgerError> {
+        let ctx_s = context.as_str();
+        let next_seq = self.ledger.head(context).seq + 1;
+        let writer = self.ledger.writer_owner(context).map(ToOwned::to_owned).unwrap_or_else(|| format!("fplined-{ctx_s}"));
+        let receipt = self.ledger.append_batch(context, format!("{batch_prefix}-{next_seq}"), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(evidence))?;
+        let _ = self.supervisor.record_verified_commit(ctx_s, receipt.seq);
+        Ok(receipt)
+    }
+
     pub(crate) fn resolve_anchor_or_zero(&self) -> (String, Digest) {
         let aid = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
         let dig = self.anchor_at(&aid).map(|a| a.digest()).unwrap_or_else(|| hash(aid.as_bytes()));
@@ -3587,17 +3552,13 @@ impl ServiceNode {
         let head = self.ledger.head(context);
         let outcome_json = build_outcome(cas_m.root, head.seq + 1);
         let mut dmap = pure_map;
-        for (k, v) in [("_idem_key", scoped_key.as_str()), ("_idem_req_digest", req_digest.as_str()), ("_idem_principal", session.principal_id.as_str()), ("_idem_status_ref", status_ref.as_str()), ("_idem_outcome", outcome_json.as_str())] {
-            dmap.insert(k.into(), JsonValue::string(v));
-        }
+        insert_idem_fields(&mut dmap, &scoped_key, &req_digest, &session.principal_id, &status_ref, Some(&outcome_json));
         let payload = json::encode(&JsonValue::Object(dmap))
             .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]))?;
         let delta = DeltaRecord { kind: delta_kind.into(), lane: delta_lane.into(), subject: delta_subject, cas_root: Some(cas_m.root), refs: Vec::new(), payload };
         let witness = HeadWitness { context, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
-        let writer = self.ledger.writer_owner(context).map(ToOwned::to_owned).unwrap_or_else(|| format!("fplined-{ctx_s}"));
-        let receipt = self.ledger.append_batch(context, format!("{batch_prefix}-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, vec![delta], vec![witness], Some(ev))
+        let receipt = self.append_durable_delta(context, batch_prefix, delta, witness, ev)
             .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 542, "WriterDegraded", &e.to_string(), ExitCode::Degraded, vec![]))?;
-        let _ = self.supervisor.record_verified_commit(ctx_s, receipt.seq);
         self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref, outcome_json });
         let anchor = self.publish_current_anchor()
             .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 505, "Indeterminate", &format!("{ctx_s} committed seq {} but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]))?;

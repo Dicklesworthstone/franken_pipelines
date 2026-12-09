@@ -53,16 +53,17 @@ fn all_roles() -> BTreeSet<ServiceRoleCap> {
     .collect()
 }
 
-fn call(
+fn call_as(
     node: &mut ServiceNode,
     cred: &SessionCredential,
+    peer_uid: u32,
     verb: &str,
     args: BTreeMap<String, JsonValue>,
     idem_key: Option<&str>,
 ) -> (ExitCode, JsonValue) {
     let reply = node.dispatch(ServiceRequest {
         credential: cred.clone(),
-        peer_uid: 1000,
+        peer_uid,
         audience: "fplined".into(),
         verb: verb.into(),
         args,
@@ -71,6 +72,16 @@ fn call(
     let line = reply.envelope.encode_line().expect("encode envelope");
     let parsed = json::parse(line.trim_ascii_end()).expect("parse envelope");
     (reply.exit, parsed)
+}
+
+fn call(
+    node: &mut ServiceNode,
+    cred: &SessionCredential,
+    verb: &str,
+    args: BTreeMap<String, JsonValue>,
+    idem_key: Option<&str>,
+) -> (ExitCode, JsonValue) {
+    call_as(node, cred, 1000, verb, args, idem_key)
 }
 
 #[test]
@@ -3847,4 +3858,200 @@ fn wave16_service_gate_commit_subject_and_outbox_endpoint_normalization() {
         Some(&JsonValue::Bool(false)),
         "W16-SV-1: leaf citing mid citing superseded Record PASS must be excluded: {gc_tr:?}"
     );
+}
+
+#[test]
+fn wave18_gate_kleene_fixpoint_and_record_non_pass_prereq_rejection() {
+    let dir = temp_dir("w18_gate_fixpoint");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x62u8; 32], None).unwrap();
+    let ci = node.sessions_mut().issue(
+        "ci-w18",
+        [ServiceRoleCap::CiGateRunner, ServiceRoleCap::PublicRead].into_iter().collect(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let mut op_roles = all_roles();
+    op_roles.insert(ServiceRoleCap::LeadDecision);
+    let op = node.sessions_mut().issue("op-w18", op_roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+    let dig = |s: &[u8]| fpline_core::hash::hash(s).to_hex();
+    let gates = fpline_registry::canonical::CanonicalGates::embedded();
+    let cat = gates.build_stage_catalogue(None).expect("full stage catalogue");
+    let rec_stages: Vec<(String, String, String)> = cat
+        .list_stages(None)
+        .into_iter()
+        .filter(|s| {
+            matches!(s.acceptance, fpline_registry::gate_eval::AcceptanceClass::Record)
+                && matches!(s.claim_kind, fpline_registry::gate_eval::ClaimKind::K)
+                && s.permitted_outcomes.contains(&fpline_registry::gate_eval::OutcomeKind::Fail)
+        })
+        .map(|s| (s.gate_id.clone(), s.stage.clone(), s.required_subject.clone()))
+        .collect();
+    assert!(rec_stages.len() >= 2, "need >= 2 ClaimKind::K Record stages permitting Fail, got {}", rec_stages.len());
+    let (qg, qst, qsubj) = &rec_stages[0];
+    let (pg, pst, psubj) = rec_stages.iter().find(|(g, st, _)| g != qg || st != qst).expect("distinct second Record stage");
+    let reg = |node: &mut ServiceNode, gid: &str, st: &str, subj: Option<&str>, out: &str, cm: &str, prereqs: &[&str], tag: &str| -> String {
+        let mut a = BTreeMap::from([
+            ("gate_id".into(), JsonValue::string(gid)), ("stage".into(), JsonValue::string(st)),
+            ("outcome".into(), JsonValue::string(out)), ("claim_kind".into(), JsonValue::string("K")),
+            ("commit".into(), JsonValue::string(cm)), ("profile".into(), JsonValue::string("m0")),
+            ("log_digest".into(), JsonValue::string(dig(format!("{tag}_l").as_bytes()))),
+            ("trace_digest".into(), JsonValue::string(dig(format!("{tag}_t").as_bytes()))),
+        ]);
+        if let Some(s) = subj { a.insert("subject".into(), JsonValue::string(s)); }
+        if out != "PASS" { a.insert("reason".into(), JsonValue::string(format!("reason-{tag}"))); }
+        if !prereqs.is_empty() {
+            a.insert("cited_prerequisites".into(), JsonValue::Array(prereqs.iter().map(|p| JsonValue::string(*p)).collect()));
+        }
+        let (ec, env) = call(node, &ci, "gate.register", a, Some(&format!("fpline1:sho.deplocal.1:gate:m0:W18:{tag}:g0")));
+        assert_eq!(ec, ExitCode::Ok, "gate.register {tag} failed: {env:?}");
+        env.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned()
+    };
+
+    // W17-H1: permitted Record FAIL must NOT serve as an eligible prerequisite for resume/lift_stop (require_kind_k = true).
+    let sf = reg(&mut node, "GATE-DET-01", "M0", None, "FAIL", "c_h1", &[], "H1SF");
+    let (es, env_s) = call(&mut node, &op, "gate.decision.register", BTreeMap::from([
+        ("decision".into(), JsonValue::string("stop")),
+        ("cite".into(), JsonValue::string(&sf)),
+        ("reason".into(), JsonValue::string("discharge stop before lift test")),
+    ]), Some("fpline1:sho.deplocal.1:dec:m0:W18:H1STOP:g0"));
+    assert_eq!(es, ExitCode::Ok, "{env_s:?}");
+    let r_rec_fail = reg(&mut node, qg, qst, Some(qsubj), "FAIL", "c_h1_lift", &[], "H1RF");
+    let _bad_pass = reg(&mut node, "GATE-DET-01", "M0", None, "PASS", "c_h1_lift", &[&r_rec_fail], "H1BP");
+    let (el, env_l) = call(&mut node, &op, "gate.decision.register", BTreeMap::from([
+        ("decision".into(), JsonValue::string("resume")),
+        ("lift_stop".into(), JsonValue::Bool(true)),
+        ("cite".into(), JsonValue::string(&sf)),
+        ("reason".into(), JsonValue::string("attempt lift citing Record FAIL")),
+    ]), Some("fpline1:sho.deplocal.1:dec:m0:W18:H1LIFT:g0"));
+    assert_eq!(el, ExitCode::DomainLaw, "W17-H1: Record FAIL must not qualify as prerequisite to lift stop: {env_l:?}");
+    assert_eq!(env_l.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-206")));
+
+    // W17-H2: Q1(1 PASS), P1(2 PASS), P2(3 rec-FAIL cites Q1), Q2(4 rec-FAIL), Leaf(5 PASS cites P1).
+    // Q2 supersedes Q1, invalidating P2, so P1 stays unsuperseded and Leaf remains satisfied under Kleene fixpoint.
+    let q1 = reg(&mut node, qg, qst, Some(qsubj), "PASS", "c_h2", &[], "H2Q1");
+    let p1 = reg(&mut node, pg, pst, Some(psubj), "PASS", "c_h2", &[], "H2P1");
+    let _p2 = reg(&mut node, pg, pst, Some(psubj), "FAIL", "c_h2", &[&q1], "H2P2");
+    let _q2 = reg(&mut node, qg, qst, Some(qsubj), "FAIL", "c_h2", &[], "H2Q2");
+    let _leaf = reg(&mut node, "GATE-CORE-01", "M0", None, "PASS", "c_h2", &[&p1], "H2LEAF");
+    let (_, gc_h2) = call(&mut node, &op, "gate.check", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-01")),
+        ("commit".into(), JsonValue::string("c_h2")),
+    ]), None);
+    assert_eq!(
+        gc_h2.get("data").and_then(|d| d.get("satisfied_stages")),
+        Some(&JsonValue::unsigned(1)),
+        "W17-H2: invalidated P2 must not permanently evict Leaf under well-founded fixpoint: {gc_h2:?}"
+    );
+}
+
+#[test]
+fn wave18_wired_principal_show() {
+    let dir = temp_dir("w18_principal_show");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x63u8; 32], None).unwrap();
+    let cred = node.sessions_mut().issue(
+        "analyst-w18",
+        [ServiceRoleCap::OperatorRead, ServiceRoleCap::PublicRead].into_iter().collect(),
+        CallerSurface::Agent,
+        "fplined",
+        1042,
+    );
+    let (exit, env) = call_as(&mut node, &cred, 1042, "principal.show", BTreeMap::new(), None);
+    assert_eq!(exit, ExitCode::Ok, "principal.show failed: {env:?}");
+    let data = env.get("data").and_then(|v| match v { JsonValue::Object(m) => Some(m), _ => None }).unwrap();
+    assert_eq!(data.get("principal_id"), Some(&JsonValue::string("analyst-w18")));
+    assert_eq!(data.get("world"), Some(&JsonValue::string(test_world().to_string())));
+    assert_eq!(data.get("surface"), Some(&JsonValue::string("agent")));
+    assert_eq!(data.get("bound_uid"), Some(&JsonValue::unsigned(1042)));
+    assert!(!data.contains_key("token"), "principal.show must never leak credential token");
+    let expected_engine = if cfg!(feature = "m0") { "session-authority+fpline-authz" } else { "session-authority" };
+    assert_eq!(data.get("authz_engine"), Some(&JsonValue::string(expected_engine)));
+}
+
+#[cfg(feature = "m0")]
+#[test]
+fn wave18_wired_alignment_xwalk_and_tariff_index_period() {
+    let dir = temp_dir("w18_xwalk_tariff");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x64u8; 32], None).unwrap();
+    let op = node.sessions_mut().issue("op-xw18", all_roles(), CallerSurface::InteractiveHuman, "fplined", 1000);
+
+    // 1. alignment.xwalk.get before ingest -> 0 admitted facts; --require-admitted refuses 201.
+    let (e0, env0) = call(&mut node, &op, "alignment.xwalk.get", BTreeMap::from([
+        ("scheme".into(), JsonValue::string("ferc_cid")),
+        ("identifier".into(), JsonValue::string("C000118")),
+        ("name".into(), JsonValue::string("Alliance Pipeline L.P.")),
+    ]), None);
+    assert_eq!(e0, ExitCode::Ok, "xwalk get failed: {env0:?}");
+    let d0 = env0.get("data").unwrap();
+    assert_eq!(d0.get("admitted_fact_count"), Some(&JsonValue::unsigned(0)));
+    assert_eq!(d0.get("disposition"), Some(&JsonValue::string("unmatched_in_projection")));
+    assert_eq!(d0.get("normalized_name"), Some(&JsonValue::string("alliance pipeline")));
+    let (er, envr) = call(&mut node, &op, "alignment.xwalk.get", BTreeMap::from([
+        ("scheme".into(), JsonValue::string("ferc_cid")),
+        ("identifier".into(), JsonValue::string("C000118")),
+        ("require_admitted".into(), JsonValue::Bool(true)),
+    ]), None);
+    assert_eq!(er, ExitCode::DomainLaw, "require_admitted must refuse 201: {envr:?}");
+
+    // 2. Ingest one admitted filing fact for C000118 -> alignment.xwalk.get reports admitted_fact_count = 1.
+    let (ei, envi) = call(&mut node, &op, "filing.ingest", BTreeMap::from([
+        ("fact_id".into(), JsonValue::string("ff_xw_001")),
+        ("company_id".into(), JsonValue::string("C000118")),
+        ("form_kind".into(), JsonValue::string("form6")),
+        ("report_year".into(), JsonValue::unsigned(2025)),
+        ("schedule".into(), JsonValue::string("page700")),
+        ("line_code".into(), JsonValue::string("line9")),
+        ("account".into(), JsonValue::string("400")),
+        ("amount_mantissa".into(), JsonValue::string("100000")),
+        ("amount_scale".into(), JsonValue::unsigned(2)),
+        ("amount_unit".into(), JsonValue::string("USD")),
+    ]), Some(&format!("fpline1:{}:ingest:C000118:ff_xw_001:FY2025:g0", test_world())));
+    assert_eq!(ei, ExitCode::Ok, "filing.ingest failed: {envi:?}");
+    let (e1, env1) = call(&mut node, &op, "alignment.xwalk.get", BTreeMap::from([
+        ("scheme".into(), JsonValue::string("ferc_cid")),
+        ("identifier".into(), JsonValue::string("C000118")),
+        ("require_admitted".into(), JsonValue::Bool(true)),
+    ]), None);
+    assert_eq!(e1, ExitCode::Ok, "xwalk get after ingest failed: {env1:?}");
+    assert_eq!(env1.get("data").and_then(|d| d.get("admitted_fact_count")), Some(&JsonValue::unsigned(1)));
+
+    // 3. alignment.xwalk.explain computes exact rational Jaccard similarity and compares canonical IDs.
+    let (ex, envx) = call(&mut node, &op, "alignment.xwalk.explain", BTreeMap::from([
+        ("left_name".into(), JsonValue::string("Alliance Pipeline L.P.")),
+        ("right_name".into(), JsonValue::string("Alliance Energy LLC")),
+        ("left_scheme".into(), JsonValue::string("ferc_cid")),
+        ("left_id".into(), JsonValue::string("C000118")),
+        ("right_scheme".into(), JsonValue::string("ferc_cid")),
+        ("right_id".into(), JsonValue::string("C000118")),
+    ]), None);
+    assert_eq!(ex, ExitCode::Ok, "xwalk explain failed: {envx:?}");
+    let dx = envx.get("data").unwrap();
+    assert_eq!(dx.get("token_jaccard"), Some(&JsonValue::string("1/3")));
+    assert_eq!(dx.get("exact_normalized_match"), Some(&JsonValue::Bool(false)));
+    assert_eq!(dx.get("identifier_match"), Some(&JsonValue::Bool(true)));
+    let (ex_bad, _) = call(&mut node, &op, "alignment.xwalk.explain", BTreeMap::from([
+        ("left_name".into(), JsonValue::string("A")),
+        ("right_name".into(), JsonValue::string("B")),
+        ("left_scheme".into(), JsonValue::string("ferc_cid")),
+    ]), None);
+    assert_eq!(ex_bad, ExitCode::Usage);
+
+    // 4. tariff.ceiling with --index-year calls fpline_tariff::movement::index_period.
+    let (et, envt) = call(&mut node, &op, "tariff.ceiling", BTreeMap::from([
+        ("prior_units".into(), JsonValue::string("13906")),
+        ("multiplier_millionths".into(), JsonValue::string("1019976")),
+        ("index_year".into(), JsonValue::unsigned(2026)),
+        ("utc_offset_seconds".into(), JsonValue::Number("0".into())),
+    ]), None);
+    assert_eq!(et, ExitCode::Ok, "tariff.ceiling with index_year failed: {envt:?}");
+    let dt = envt.get("data").unwrap();
+    assert_eq!(dt.get("index_period_start_unix"), Some(&JsonValue::Number("1782864000".into())));
+    assert_eq!(dt.get("index_period_end_unix"), Some(&JsonValue::Number("1814400000".into())));
+    let (et_bad, _) = call(&mut node, &op, "tariff.ceiling", BTreeMap::from([
+        ("prior_units".into(), JsonValue::string("13906")),
+        ("multiplier_millionths".into(), JsonValue::string("1019976")),
+        ("index_year".into(), JsonValue::unsigned(2026)),
+        ("utc_offset_seconds".into(), JsonValue::Number("30".into())),
+    ]), None);
+    assert_eq!(et_bad, ExitCode::Usage, "non-minute UTC offset must be refused");
 }
