@@ -18,7 +18,7 @@ pub use apportionment::{
 };
 pub use monthly::{CerMonthlyDateConvention, CerMonthlySeriesKey};
 pub use oil::{
-    CER_OIL_PARSER_ID, CER_OIL_SERIES_FIELD, CerOilHistory, CerOilRow, CerOilSchema,
+    CER_OIL_PARSER_ID, CER_OIL_SERIES_FIELD, CerOilDecision, CerOilHistory, CerOilPanelRequest, CerOilRow, CerOilSchema,
     CerOilSeriesSnapshot, CerOilSnapshot, MAX_CER_OIL_SERIES_KEYS,
 };
 

@@ -7,6 +7,9 @@ use fpline_claim::{
 };
 use fpline_time::SupportedTime;
 
+mod decision;
+pub use decision::{CerOilDecision, CerOilPanelRequest};
+
 pub const MAX_CER_OIL_SERIES_KEYS: usize = 16;
 
 #[derive(Clone, Eq, PartialEq)]
@@ -38,6 +41,7 @@ pub struct CerOilSeriesSnapshot {
     withdrawn: BTreeSet<(CerMonthlySeriesKey, Month)>,
     first: BTreeMap<(CerMonthlySeriesKey, Month), CerPublication>,
     digest: Digest,
+    decision: Option<CerOilDecision>,
 }
 impl fmt::Debug for CerOilSeriesSnapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -92,6 +96,7 @@ impl CerOilSeriesSnapshot {
     ) -> Option<&CerPublication> {
         self.first.get(&(key.clone(), month))
     }
+    pub fn decision(&self) -> Option<&CerOilDecision> { self.decision.as_ref() }
     pub const fn fingerprint(&self) -> Digest {
         self.digest
     }
@@ -155,6 +160,30 @@ impl CerOilHistory {
         sender: &Label,
         context: &ViewContext<'_>,
     ) -> Result<Projected<Result<CerOilSeriesSnapshot, CerError>>, ClaimError> {
+        self.project_checked(keys, cut, sender, context, None)
+    }
+
+    /// Validate the entire requested product/month panel under the SourceCard
+    /// at this decision cut. Missing values remain explicit on the selected
+    /// issuer revision and cannot qualify the panel as fresh.
+    pub fn project_throughput_panel(
+        &self,
+        request: &CerOilPanelRequest,
+        catalog: &crate::SourceCatalog,
+        expected_catalog: crate::CatalogPin,
+        cut: &QueryCut,
+        sender: &Label,
+        context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<CerOilSeriesSnapshot, CerError>>, ClaimError> {
+        let keys = request.months.keys().take(MAX_CER_OIL_SERIES_KEYS + 1).cloned().collect();
+        self.project_checked(&keys, cut, sender, context, Some((request, catalog, expected_catalog)))
+    }
+
+    fn project_checked(
+        &self, keys: &BTreeSet<CerMonthlySeriesKey>, cut: &QueryCut, sender: &Label,
+        context: &ViewContext<'_>,
+        decision: Option<(&CerOilPanelRequest, &crate::SourceCatalog, crate::CatalogPin)>,
+    ) -> Result<Projected<Result<CerOilSeriesSnapshot, CerError>>, ClaimError> {
         let snapshots: Vec<_> = self
             .snapshots
             .iter()
@@ -172,7 +201,7 @@ impl CerOilHistory {
             &restrictions,
             sender,
             context,
-            || self.select(keys, cut, &snapshots, sender),
+            || self.select(keys, cut, &snapshots, sender, decision),
         )
     }
 
@@ -182,6 +211,7 @@ impl CerOilHistory {
         cut: &QueryCut,
         snapshots: &[&CerOilSnapshot],
         sender: &Label,
+        decision: Option<(&CerOilPanelRequest, &crate::SourceCatalog, crate::CatalogPin)>,
     ) -> Result<CerOilSeriesSnapshot, CerError> {
         if keys.is_empty() || keys.len() > MAX_CER_OIL_SERIES_KEYS {
             return Err(CerError::Limit);
@@ -296,7 +326,14 @@ impl CerOilHistory {
         )?;
         restrictions.label = restrictions.label.join(sender)?;
         canonical.extend_from_slice(restrictions.label.digest().as_bytes());
+        let decision = match decision {
+            Some((request, catalog, pin)) => Some(decision::check(
+                request, catalog, pin, cut, &revisions, snapshots, &mut canonical,
+            )?),
+            None => None,
+        };
         Ok(CerOilSeriesSnapshot {
+            decision,
             keys: keys.clone(),
             rows,
             capture: selected.capture.clone(),

@@ -7,7 +7,7 @@ use super::{
 use fpline_time::Month;
 
 mod history;
-pub use history::{CerOilHistory, CerOilSeriesSnapshot, MAX_CER_OIL_SERIES_KEYS};
+pub use history::{CerOilDecision, CerOilHistory, CerOilPanelRequest, CerOilSeriesSnapshot, MAX_CER_OIL_SERIES_KEYS};
 
 pub const CER_OIL_PARSER_ID: &str = "cer.oil-csv@1";
 /// Exact disclosure field for monthly source rows and their original CSV text.

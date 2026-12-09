@@ -1,6 +1,7 @@
 //! BD-058/080 monthly revision regressions. Source-owner admissions, source
 //! bytes and grants are synthetic test inputs, never qualification evidence.
 mod cer_common;
+mod source_common;
 use cer_common::{at, capture, cut, id, sha, world};
 use fpline_claim::*;
 use fpline_core::Digest;
@@ -539,4 +540,54 @@ fn bounded_queries_and_exact_scope_are_required() {
         CerOilHistory::new(vec![original, foreign]),
         Err(CerError::SourceMismatch)
     ));
+}
+
+#[test]
+fn decision_clock_tracks_only_complete_requested_throughput_values() {
+    let base = snapshot(&csv(&[row(1, "Heavy", "10"), row(1, "Light", "2")]), 1, 0);
+    let required = CerOilPanelRequest { schema: schema().fingerprint(), months: keys(&base).into_iter()
+        .map(|key| (key, BTreeSet::from([month(1)]))).collect() };
+    let rearranged = snapshot(&csv(&[row(1, "Light", "2.000"), row(2, "Heavy", "99"), row(1, "Heavy", "10")]), 2, 10);
+    let missing = snapshot(&csv(&[row(1, "Heavy", "10"), row(1, "Light", "")]), 3, 40);
+    let restored = snapshot(&csv(&[row(1, "Heavy", "10"), row(1, "Light", "2")]), 4, 45);
+    let changed = snapshot(&csv(&[row(1, "Heavy", "10"), row(1, "Light", "3")]), 5, 50);
+    let all = vec![changed, base, restored, rearranged, missing];
+    let grants = disclosure(&all);
+    let history = CerOilHistory::new(all).unwrap();
+    let registry = source_common::registry(&["cer.throughput.synthetic"], source_common::ROBOTS)
+        .replace("expected_seconds = 86400, tolerance_seconds = 3600", "expected_seconds = 30, tolerance_seconds = 5");
+    let catalog = fpline_harvest::SourceCatalog::load(&registry).unwrap();
+    let read = |seq, time| history.project_throughput_panel(&required, &catalog, catalog.pin(),
+        &cut(seq, time), &Label::public(), &grants.context()).unwrap();
+    let selected = visible(read(2, 35));
+    assert_eq!(selected.capture().revision, 2);
+    let decision = selected.decision().unwrap();
+    assert_eq!(decision.complete_since.as_ref().unwrap().revision, 1);
+    assert_eq!(decision.required_product_months, 2);
+    assert_eq!(decision.catalog, catalog.pin());
+    assert!(matches!(read(2, 36), Projected::Visible(Err(CerError::StaleSource))));
+    assert!(visible(read(3, 70)).decision().unwrap().complete_since.is_none());
+    assert_eq!(visible(read(4, 70)).decision().unwrap().complete_since.as_ref().unwrap().revision, 4);
+    assert_eq!(visible(read(5, 70)).decision().unwrap().complete_since.as_ref().unwrap().revision, 5);
+    let wrong = fpline_harvest::CatalogPin { epoch: catalog.pin().epoch + 1, ..catalog.pin() };
+    assert!(matches!(history.project_throughput_panel(&required, &catalog, wrong, &cut(5, 70),
+        &Label::public(), &grants.context()).unwrap(), Projected::Visible(Err(CerError::SourceMismatch))));
+}
+
+#[test]
+fn a_second_receipt_cannot_shorten_the_supported_age_of_the_same_revision() {
+    let bytes = csv(&[row(1, "Heavy", "0")]);
+    let earlier = snapshot(&bytes, 1, 0);
+    let later = snapshot(&bytes, 1, 20);
+    let request = CerOilPanelRequest { schema: schema().fingerprint(), months: keys(&earlier).into_iter()
+        .map(|key| (key, BTreeSet::from([month(1)]))).collect() };
+    let all = vec![later, earlier];
+    let grants = disclosure(&all);
+    let history = CerOilHistory::new(all).unwrap();
+    let source = source_common::registry(&["cer.throughput.synthetic"], source_common::ROBOTS)
+        .replace("expected_seconds = 86400, tolerance_seconds = 3600", "expected_seconds = 25, tolerance_seconds = 0");
+    let catalog = fpline_harvest::SourceCatalog::load(&source).unwrap();
+    let result = history.project_throughput_panel(&request, &catalog, catalog.pin(), &cut(1, 30),
+        &Label::public(), &grants.context()).unwrap();
+    assert!(matches!(result, Projected::Visible(Err(CerError::StaleSource))));
 }
