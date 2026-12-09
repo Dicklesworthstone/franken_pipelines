@@ -1,0 +1,574 @@
+"""Real-binary BD-046 doctor, repair, isolation, pagination, and F1 E2E driver."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+import keys_m0_matrix as km
+import testlog_v1 as tl
+
+WORLD = km.WORLD
+BASE_DOCTOR_IDS = [
+    "CHK-DURABILITY-01",
+    "CHK-LEDGER-F2",
+    "CHK-OBLIGATION-QUIESCENCE",
+    "CHK-PROFILE-01",
+    "CHK-PROJECTION-01",
+    "CHK-ROLE-ISOLATION",
+    "CHK-SUPERVISOR-01",
+]
+FAULT_LIB_DIGEST = tl.blake3_bytes(b"bd046.doctor_repair_fault_library.v1")
+SPEC_TITLES = {
+    "FPLINE-REF-305": "WorldMismatch",
+    "FPLINE-REF-306": "RoleNotHeld",
+    "FPLINE-REF-309": "MintSurface",
+    "FPLINE-REF-561": "StaleAnchor",
+}
+
+
+def _short_tmp_parent() -> str | None:
+    cur = os.environ.get("TMPDIR", "/tmp")
+    return "/tmp" if len(cur) > 70 else None
+
+
+def _ingest_fact(
+    cli: km.Client,
+    cred: Path,
+    fact_id: str,
+    mantissa: str,
+    anchor_before: str | None = None,
+) -> tuple[int, dict[str, Any], bytes, dict[str, Any] | None, float]:
+    key = f"fpline1:{WORLD}:ingest:C000118:{fact_id}:FY2025:g0"
+    argv = [
+        "filing",
+        "ingest",
+        "--fact-id",
+        fact_id,
+        "--company-id",
+        "C000118",
+        "--form-kind",
+        "form6",
+        "--report-year",
+        "2025",
+        "--schedule",
+        "page700",
+        "--line-code",
+        "line9",
+        "--account",
+        "400",
+        "--amount-mantissa",
+        mantissa,
+        "--amount-scale",
+        "2",
+        "--amount-unit",
+        "USD",
+    ]
+    args = {
+        "fact_id": fact_id,
+        "company_id": "C000118",
+        "form_kind": "form6",
+        "report_year": 2025,
+        "schedule": "page700",
+        "line_code": "line9",
+        "account": "400",
+        "amount_mantissa": mantissa,
+        "amount_scale": 2,
+        "amount_unit": "USD",
+    }
+    return cli.invoke(cred, argv, "filing.ingest", args, key, anchor_before=anchor_before)
+
+
+def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -> int:
+    os.environ.setdefault("FPLINE_RUNNER_OPERATOR", "owner")
+    os.environ.setdefault("FPLINE_RUNNER_MODEL_FAMILY", "gemini")
+    os.environ.setdefault("FPLINE_RUNNER_ODR", "odr_open_001_b_20261202_01")
+
+    fplined_dig = tl.blake3_file(fplined_bin)
+    fpline_dig = tl.blake3_file(fpline_bin) if fpline_bin else None
+    verbs_dig = tl.blake3_file(str(Path(repo_root) / "registries/verbs.toml"))
+    lock_dig = tl.blake3_file(str(Path(repo_root) / "franken-stack.lock"))
+    git_label, commit_dig = tl.commit_digest(repo_root, [fplined_dig, verbs_dig, lock_dig])
+    expect_m0 = os.environ.get("FPLINE_EXPECT_M0", "0") == "1"
+    expected_doctor_ids = sorted(BASE_DOCTOR_IDS + (["CHK-AUTHZ-CATALOG"] if expect_m0 else []))
+    doctor_fixture_bytes = json.dumps(expected_doctor_ids, separators=(",", ":")).encode("utf-8")
+    fixtures_dig = tl.blake3_bytes(doctor_fixture_bytes)
+
+    start_inputs: dict[str, str] = {
+        "bin:fplined": fplined_dig,
+        "commit": commit_dig,
+        "fixtures": fixtures_dig,
+        "mutation_library": FAULT_LIB_DIGEST,
+        "registry": verbs_dig,
+        "stack_lock": lock_dig,
+    }
+    if fpline_dig is not None:
+        start_inputs["bin:fpline"] = fpline_dig
+
+    writer = tl.TestlogWriter(
+        bead="BD-046",
+        repo_root=repo_root,
+        script_path=str(Path(repo_root) / "tests/e2e/fplined_doctor_repair"),
+        build_profile="debug",
+        start_inputs=start_inputs,
+        git_label=git_label,
+    )
+
+    def emit_bool(
+        step: str,
+        cond: bool,
+        decision: str,
+        elapsed_ms: float,
+        *,
+        inputs: dict[str, str] | None = None,
+        exec_rec: dict[str, Any] | None = None,
+        refusal: dict[str, str] | None = None,
+        reason: str | None = None,
+        src: str = "spec:BD-046",
+    ) -> None:
+        writer.emit(
+            step=step,
+            inputs=inputs or {},
+            expected={"t": "bool", "v": True, "src": src},
+            observed={"t": "bool", "v": cond},
+            cmp_op="eq",
+            verdict="PASS" if cond else "FAIL",
+            decision=decision,
+            reason=None if cond else (reason or f"{step} assertion failed"),
+            refusal=refusal,
+            fault=None,
+            exec_rec=exec_rec,
+            elapsed_ms=elapsed_ms,
+        )
+
+    def check_refusal(
+        step: str,
+        rc: int,
+        env_obj: dict[str, Any],
+        exec_rec: dict[str, Any] | None,
+        elapsed_ms: float,
+        exp_exit: int,
+        exp_codes: set[str],
+        exp_title_override: str | None = None,
+    ) -> None:
+        code, title = km._refusal_pair(env_obj)
+        ref = {"code": code, "title": title} if tl.REFUSAL_CODE_RE.fullmatch(code) and title else None
+        primary_code = code if code in exp_codes else sorted(exp_codes)[0]
+        primary_title = exp_title_override or SPEC_TITLES[primary_code]
+        ok = rc == exp_exit and code in exp_codes and title == primary_title
+        observed = {"t": "refusal", **ref} if ref else {"t": "str", "v": f"exit={rc}"}
+        writer.emit(
+            step=step,
+            inputs={},
+            expected={"t": "refusal", "code": primary_code, "title": primary_title, "src": "spec:BD-046"},
+            observed=observed,
+            cmp_op="eq",
+            verdict="PASS" if ok else "FAIL",
+            decision="refused",
+            reason=None if ok else f"rc={rc} (want {exp_exit}), code={code!r} (want {sorted(exp_codes)}), title={title!r} (want {primary_title!r})",
+            refusal=ref,
+            fault=None,
+            exec_rec=exec_rec,
+            elapsed_ms=elapsed_ms,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="fpl_bd046_", dir=_short_tmp_parent()) as td:
+        tmp = Path(td)
+        data_dir = tmp / "data"
+        data_dir.mkdir(mode=0o700)
+        sock_path = tmp / "f.sock"
+        op_cred = tmp / "op.cred.json"
+        owner_cred = tmp / "owner.cred.json"
+        ci_cred = tmp / "ci.cred.json"
+        spoof_cred = tmp / "spoof.cred.json"
+        proc: subprocess.Popen[bytes] | None = None
+
+        try:
+            t0 = time.monotonic_ns()
+            proc = km._start_daemon(fplined_bin, data_dir, sock_path, op_cred, owner_cred, ci_cred)
+            start_ms = (time.monotonic_ns() - t0) / 1_000_000.0
+            emit_bool("daemon.start_daemon", proc.poll() is None and sock_path.exists(), "accepted", start_ms)
+
+            cli = km.Client(sock_path, fpline_bin, fpline_dig)
+
+            # 1. Cross-role refusal: owner principal lacks Harvester capability to stage a harvest plan.
+            anc = cli.current_anchor(owner_cred)
+            h_key = f"fpline1:{WORLD}:harvest:ferc:plan1:NT:g0"
+            rc, env, _, ex, ms = cli.invoke(
+                owner_cred,
+                ["survey", "source", "harvest", "--stage", "--source-key", "ferc", "--endpoint", "http://127.0.0.1:1/x"],
+                "survey.source.harvest",
+                {"stage_plan": True, "source_key": "ferc", "endpoint": "http://127.0.0.1:1/x"},
+                h_key,
+                anchor_before=anc,
+            )
+            check_refusal("daemon.cross_role", rc, env, ex, ms, exp_exit=7, exp_codes={"FPLINE-REF-306"})
+
+            # 2. Same-UID credential spoof: owner's credential_id paired with operator's token on same UID.
+            op_obj = json.loads(op_cred.read_text(encoding="utf-8"))
+            owner_obj = json.loads(owner_cred.read_text(encoding="utf-8"))
+            spoof_obj = dict(owner_obj)
+            spoof_obj["token"] = op_obj["token"]
+            spoof_cred.write_text(json.dumps(spoof_obj), encoding="utf-8")
+            os.chmod(spoof_cred, 0o600)
+            rc, env, _, ex, ms = cli.invoke(spoof_cred, ["doctor", "run"], "doctor.run", {}, None, anchor_before=anc)
+            check_refusal("daemon.same_uid_spoof", rc, env, ex, ms, exp_exit=7, exp_codes={"FPLINE-REF-305"})
+
+            # 3. Same-UID distinct principals observe distinct identities and zero token leakage.
+            rc1, e_p1, raw1, ex1, ms1 = cli.invoke(op_cred, ["principal", "show"], "principal.show", {}, None, anchor_before=anc)
+            rc2, e_p2, raw2, _, ms2 = cli.invoke(owner_cred, ["principal", "show"], "principal.show", {}, None, anchor_before=anc)
+            p1_id = (e_p1.get("data") or {}).get("principal_id")
+            p2_id = (e_p2.get("data") or {}).get("principal_id")
+            leaked = (
+                op_obj["token"].encode("utf-8") in raw1 + raw2
+                or owner_obj["token"].encode("utf-8") in raw1 + raw2
+            )
+            emit_bool(
+                "daemon.same_uid_distinct_principals",
+                rc1 == 0 and rc2 == 0 and bool(p1_id) and bool(p2_id) and p1_id != p2_id and not leaked,
+                "measured",
+                ms1 + ms2,
+                exec_rec=ex1,
+                reason=f"rc=({rc1},{rc2}) principals=({p1_id!r},{p2_id!r}) leaked={leaked}",
+            )
+
+            # 4. Doctor check list matches pinned §44.6 contract (CHK-DURABILITY-01 is candidate-only `warn`).
+            rc, env_doc, _, ex, ms = cli.invoke(op_cred, ["doctor", "run"], "doctor.run", {}, None, anchor_before=anc)
+            checks = (env_doc.get("data") or {}).get("checks")
+            schema_ok = isinstance(checks, list) and all(
+                isinstance(c, dict)
+                and set(c.keys()) == {"id", "status", "evidence", "fix"}
+                and all(isinstance(c[k], str) for k in ("id", "status", "evidence", "fix"))
+                for c in checks
+            )
+            obs_ids = sorted(c["id"] for c in checks) if schema_ok else []
+            statuses_ok = schema_ok and all(
+                c["status"] == ("warn" if c["id"] == "CHK-DURABILITY-01" else "pass")
+                for c in checks
+            )
+            doc_ok = rc == 0 and schema_ok and obs_ids == expected_doctor_ids and statuses_ok
+            writer.emit(
+                step="daemon.doctor",
+                inputs={"fixtures": fixtures_dig},
+                expected={"t": "list", "v": [{"t": "str", "v": i} for i in expected_doctor_ids], "src": f"fixture:{fixtures_dig}"},
+                observed={"t": "list", "v": [{"t": "str", "v": i} for i in obs_ids]},
+                cmp_op="set_eq",
+                verdict="PASS" if doc_ok else "FAIL",
+                decision="measured",
+                reason=None if doc_ok else f"rc={rc} schema_ok={schema_ok} statuses_ok={statuses_ok} ids={obs_ids}",
+                refusal=None,
+                fault=None,
+                exec_rec=ex,
+                elapsed_ms=ms,
+            )
+
+            # 5. Seed two CELL-FIL batches, open page 1 (limit=1), concurrently append batch 3, confirm page 2 stays cut-pinned.
+            rc_f1, _, _, _, ms_f1 = _ingest_fact(cli, op_cred, "ff_bd046_01", "100", anc)
+            rc_f2, e_f2, _, ex_f2, ms_f2 = _ingest_fact(cli, op_cred, "ff_bd046_02", "200")
+            seed_anc = e_f2.get("anchor")
+            emit_bool("daemon.seed_filings", rc_f1 == 0 and rc_f2 == 0 and bool(seed_anc), "accepted", ms_f1 + ms_f2, exec_rec=ex_f2)
+
+            rc_pg1, e_pg1, _, ex_pg1, ms_pg1 = cli.invoke(
+                op_cred,
+                ["log", "show", "--context", "CELL-FIL", "--limit", "1"],
+                "log.show",
+                {"context": "CELL-FIL", "limit": 1},
+                None,
+                anchor_before=seed_anc,
+            )
+            d_pg1 = e_pg1.get("data") or {}
+            cursor = d_pg1.get("next_cursor")
+            pin1 = d_pg1.get("pinned_max_seq")
+            emit_bool(
+                "daemon.page1",
+                rc_pg1 == 0 and isinstance(cursor, str) and cursor.startswith("cur_") and pin1 == 2,
+                "measured",
+                ms_pg1,
+                exec_rec=ex_pg1,
+                reason=f"rc={rc_pg1} cursor={cursor!r} pin1={pin1!r}",
+            )
+
+            rc_f3, e_f3, _, ex_f3, ms_f3 = _ingest_fact(cli, op_cred, "ff_bd046_03", "300", seed_anc)
+            post_append_anc = e_f3.get("anchor")
+            emit_bool(
+                "daemon.append",
+                rc_f3 == 0 and bool(post_append_anc) and post_append_anc != seed_anc,
+                "accepted",
+                ms_f3,
+                exec_rec=ex_f3,
+            )
+
+            # Cross-principal cursor reuse on the same UID must refuse with 305 WorldMismatch.
+            rc_cp, e_cp, _, ex_cp, ms_cp = cli.invoke(
+                owner_cred,
+                ["log", "show", "--cursor", str(cursor or "cur_missing"), "--limit", "1"],
+                "log.show",
+                {"cursor": str(cursor or "cur_missing"), "limit": 1},
+                None,
+                anchor_before=post_append_anc,
+            )
+            check_refusal("daemon.page_other_principal", rc_cp, e_cp, ex_cp, ms_cp, exp_exit=7, exp_codes={"FPLINE-REF-305"})
+
+            # Page 2 for the original principal remains pinned to seq 2 (does not emit seq 3).
+            rc_pg2, e_pg2, _, ex_pg2, ms_pg2 = cli.invoke(
+                op_cred,
+                ["log", "show", "--cursor", str(cursor or "cur_missing"), "--limit", "10"],
+                "log.show",
+                {"cursor": str(cursor or "cur_missing"), "limit": 10},
+                None,
+                anchor_before=post_append_anc,
+            )
+            d_pg2 = e_pg2.get("data") or {}
+            seqs2 = [b.get("seq") for b in (d_pg2.get("batches") or [])]
+            emit_bool(
+                "daemon.page2",
+                rc_pg2 == 0 and d_pg2.get("pinned_max_seq") == pin1 and seqs2 == [2] and d_pg2.get("next_cursor") is None,
+                "measured",
+                ms_pg2,
+                exec_rec=ex_pg2,
+                reason=f"rc={rc_pg2} pin2={d_pg2.get('pinned_max_seq')!r} seqs2={seqs2!r}",
+            )
+
+            # 6. Repair prepare, unprepared-digest refusal, repair run, and idempotent replay.
+            prep_key = f"fpline1:{WORLD}:repair:CELL-FIL:bd046plan1:NT:g0"
+            rc_p, e_p, _, ex_p, ms_p = cli.invoke(
+                op_cred,
+                ["repair", "prepare", "--context", "CELL-FIL"],
+                "repair.prepare",
+                {"context": "CELL-FIL"},
+                prep_key,
+                anchor_before=post_append_anc,
+            )
+            plan_dig = str((e_p.get("data") or {}).get("plan_digest", ""))
+            emit_bool(
+                "daemon.repair_prepare",
+                rc_p == 0 and len(plan_dig) == 64,
+                "accepted",
+                ms_p,
+                exec_rec=ex_p,
+                reason=f"rc={rc_p} plan_dig={plan_dig!r}",
+            )
+
+            bogus_dig = "d" * 64
+            bogus_key = f"fpline1:{WORLD}:repair:CELL-FIL:bd046bogus:NT:g0"
+            rc_b, e_b, _, ex_b, ms_b = cli.invoke(
+                op_cred,
+                ["repair", "run", "--digest", bogus_dig],
+                "repair.run",
+                {"digest": bogus_dig},
+                bogus_key,
+                anchor_before=post_append_anc,
+            )
+            check_refusal(
+                "daemon.repair_unprepared_digest",
+                rc_b,
+                e_b,
+                ex_b,
+                ms_b,
+                exp_exit=3,
+                exp_codes={"FPLINE-REF-201"},
+                exp_title_override="UnpreparedRepairDigest",
+            )
+
+            run_key = f"fpline1:{WORLD}:repair:CELL-FIL:bd046run1:NT:g0"
+            anc_pre_run = cli.current_anchor(op_cred)
+            rc_r, e_r, _, ex_r, ms_r = cli.invoke(
+                op_cred,
+                ["repair", "run", "--digest", plan_dig],
+                "repair.run",
+                {"digest": plan_dig},
+                run_key,
+                anchor_before=anc_pre_run,
+            )
+            anc_post_run = e_r.get("anchor")
+            emit_bool(
+                "daemon.repair_run",
+                rc_r == 0 and (e_r.get("data") or {}).get("already_prepared") is not True and bool(anc_post_run),
+                "accepted",
+                ms_r,
+                exec_rec=ex_r,
+                reason=f"rc={rc_r} data={e_r.get('data')!r}",
+            )
+
+            rc_rep, e_rep, _, ex_rep, ms_rep = cli.invoke(
+                op_cred,
+                ["repair", "run", "--digest", plan_dig],
+                "repair.run",
+                {"digest": plan_dig},
+                run_key,
+                anchor_before=anc_post_run,
+            )
+            anc_post_rep = cli.current_anchor(op_cred)
+            emit_bool(
+                "daemon.repair_replay",
+                rc_rep == 0 and (e_rep.get("data") or {}).get("already_prepared") is True and anc_post_rep == anc_post_run,
+                "already_prepared",
+                ms_rep,
+                exec_rec=ex_rep,
+            )
+
+            # 7. Prepare on CELL-FIL, advance non-degraded CELL-DEC via open.resolve -> 561 StaleAnchor on repair.run.
+            # Note: ci_cred lacks RepairAdmin so daemon.repair_via_unauthorized_ci hits role-first 306 RoleNotHeld;
+            # non-interactive RepairAdmin 309 MintSurface is asserted in gate_verbs_01_live_bd_102.rs.
+            prep_key2 = f"fpline1:{WORLD}:repair:CELL-FIL:bd046plan2:NT:g0"
+            rc_p2, e_p2, _, _, _ = cli.invoke(
+                op_cred,
+                ["repair", "prepare", "--context", "CELL-FIL"],
+                "repair.prepare",
+                {"context": "CELL-FIL"},
+                prep_key2,
+                anchor_before=anc_post_rep,
+            )
+            stale_plan = str((e_p2.get("data") or {}).get("plan_digest", "")) if rc_p2 == 0 else ""
+            odr_key = f"fpline1:{WORLD}:odr:m0:OPEN-001:NT:g0"
+            odr_ev = "e" * 64
+            rc_adv, e_adv, _, _, _ = cli.invoke(
+                owner_cred,
+                ["open", "resolve", "--open-id", "OPEN-001", "--decision", "BD046_ADVANCE_HEAD", "--evidence", odr_ev],
+                "open.resolve",
+                {"open_id": "OPEN-001", "decision": "BD046_ADVANCE_HEAD", "evidence": odr_ev},
+                odr_key,
+                anchor_before=anc_post_rep,
+            )
+            anc_stale = e_adv.get("anchor") if rc_adv == 0 else None
+            if rc_p2 != 0 or len(stale_plan) != 64 or rc_adv != 0 or not anc_stale or anc_stale == anc_post_rep:
+                emit_bool(
+                    "daemon.head_advance_then_run",
+                    False,
+                    "refused",
+                    0.1,
+                    reason=f"head-advance setup failed: rc_p2={rc_p2} rc_adv={rc_adv} pre={anc_post_rep!r} post={anc_stale!r}",
+                )
+            else:
+                stale_key = f"fpline1:{WORLD}:repair:CELL-FIL:bd046runstale:NT:g0"
+                rc_st, e_st, _, ex_st, ms_st = cli.invoke(
+                    op_cred,
+                    ["repair", "run", "--digest", stale_plan],
+                    "repair.run",
+                    {"digest": stale_plan},
+                    stale_key,
+                    anchor_before=anc_stale,
+                )
+                check_refusal("daemon.head_advance_then_run", rc_st, e_st, ex_st, ms_st, exp_exit=6, exp_codes={"FPLINE-REF-561"})
+
+            ci_key = f"fpline1:{WORLD}:repair:CELL-FIL:bd046ci:NT:g0"
+            rc_ci, e_ci, _, ex_ci, ms_ci = cli.invoke(
+                ci_cred,
+                ["repair", "run", "--digest", stale_plan or bogus_dig],
+                "repair.run",
+                {"digest": stale_plan or bogus_dig},
+                ci_key,
+                anchor_before=anc_stale or anc_post_rep,
+            )
+            check_refusal(
+                "daemon.repair_via_unauthorized_ci",
+                rc_ci,
+                e_ci,
+                ex_ci,
+                ms_ci,
+                exp_exit=7,
+                exp_codes={"FPLINE-REF-306"},
+            )
+
+            # 8. Export F1 public snapshot and verify on-disk digest & metadata.
+            rc_sn, e_sn, _, ex_sn, ms_sn = cli.invoke(
+                op_cred,
+                ["snapshot", "export-public"],
+                "snapshot.export_public",
+                {},
+                None,
+                anchor_before=anc_stale or anc_post_rep,
+            )
+            sn_data = e_sn.get("data") or {}
+            sn_path = Path(str(sn_data.get("snapshot_path", "")))
+            sn_ok = False
+            if rc_sn == 0 and sn_path.is_file():
+                sn_raw = sn_path.read_bytes()
+                sn_json = json.loads(sn_raw.decode("utf-8"))
+                sn_ok = (
+                    tl.blake3_bytes(sn_raw) == f"blake3:{sn_data.get('snapshot_blake3', '')}"
+                    and sn_json.get("lane") == "public"
+                    and sn_json.get("stale") is True
+                )
+            emit_bool("daemon.snapshot_export", sn_ok, "accepted", ms_sn, exec_rec=ex_sn)
+
+            # 9. Stop daemon cleanly and confirm §39.11 F1 daemon-down exit 4 (CLI) or connect refusal (socket).
+            t_stop = time.monotonic_ns()
+            km._stop_daemon(proc, abrupt=False)
+            stop_ms = (time.monotonic_ns() - t_stop) / 1_000_000.0
+            proc = None
+            if fpline_bin:
+                t_dn = time.monotonic_ns()
+                dn = subprocess.run(
+                    [fpline_bin, "doctor", "run", "--socket", str(sock_path), "--credential-file", str(op_cred)],
+                    capture_output=True,
+                    env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TZ": "UTC", "LANG": "C.UTF-8"},
+                    check=False,
+                    timeout=10,
+                )
+                dn_ms = (time.monotonic_ns() - t_dn) / 1_000_000.0
+                emit_bool(
+                    "daemon.daemon_down",
+                    dn.returncode == 4,
+                    "refused",
+                    dn_ms,
+                    reason=f"expected exit 4 when fplined stopped, got {dn.returncode}",
+                )
+            else:
+                conn_refused = False
+                try:
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                        s.settimeout(2.0)
+                        s.connect(str(sock_path))
+                except OSError:
+                    conn_refused = True
+                emit_bool("daemon.daemon_down", conn_refused, "refused", stop_ms)
+        finally:
+            km._stop_daemon(proc)
+
+    summary = writer.finish_and_write(out_log)
+    raw_bytes = Path(out_log).read_bytes()
+    expected_bins = {"fplined": fplined_dig}
+    if fpline_dig is not None:
+        expected_bins["fpline"] = fpline_dig
+    log_dig, trace_dig = tl.validate_log_bytes(
+        raw_bytes,
+        expected_bead="BD-046",
+        expected_bin_digests=expected_bins,
+        log_path=out_log,
+    )
+    out_summary = {
+        "bead": "BD-046",
+        "verdict": summary["verdict"],
+        "steps_total": summary["steps_total"],
+        "steps_pass": summary["steps_pass"],
+        "steps_fail": summary["steps_fail"],
+        "client_transport": "fpline-cli" if fpline_bin else "unix-socket-ndjson",
+        "scope_note": "live_socket_doctor_repair_cursors_f1_subset",
+        "raw_log_digest": log_dig,
+        "trace_digest": trace_dig,
+    }
+    print(json.dumps(out_summary, sort_keys=True, separators=(",", ":")))
+    return 0 if summary["verdict"] == "PASS" else 1
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 5:
+        sys.stderr.write("usage: fplined_doctor_repair.py <repo_root> <fplined_bin> <fpline_bin_or_empty> <out_log>\n")
+        return 2
+    try:
+        return run_suite(argv[1], argv[2], argv[3], argv[4])
+    except RuntimeError as exc:
+        sys.stderr.write(f"fplined_doctor_repair: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

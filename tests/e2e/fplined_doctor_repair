@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# BD-046 real-binary E2E harness: fplined doctor, same-UID credential isolation, cut-pinned
+# log.show cursor pagination (incl. cross-principal refusal), repair prepare/run/replay,
+# unprepared-digest and 561 stale-head refusals, cross-role harvest refusal, F1 public
+# snapshot export, and daemon-down exit-4 check, emitting FMT-TESTLOG-1 NDJSON.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+CALLER_PWD="$(pwd)"
+
+abs_from_caller() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *)  printf '%s/%s\n' "$CALLER_PWD" "$1" ;;
+  esac
+}
+
+DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
+RAW_LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/fplined_doctor_repair.ndjson}}"
+LOG_PATH="$(abs_from_caller "$RAW_LOG_PATH")"
+while [[ "$LOG_PATH" != "/" && "$LOG_PATH" == */ ]]; do LOG_PATH="${LOG_PATH%/}"; done
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "fplined_doctor_repair: refusing symlink or directory log path $LOG_PATH" >&2
+  exit 1
+fi
+mkdir -p "$(dirname -- "$LOG_PATH")"
+
+RAW_FPLINED="${FPLINED_BIN:-${XTASK_BIN:-}}"
+if [[ -z "$RAW_FPLINED" ]]; then
+  echo "fplined_doctor_repair: set FPLINED_BIN (or run via cargo test -p fpline-service --test e2e_bd_046)" >&2
+  exit 1
+fi
+FPLINED_RESOLVED="$(abs_from_caller "$RAW_FPLINED")"
+if [[ ! -f "$FPLINED_RESOLVED" || ! -x "$FPLINED_RESOLVED" ]]; then
+  echo "fplined_doctor_repair: fplined binary not executable at $FPLINED_RESOLVED" >&2
+  exit 1
+fi
+
+FPLINE_RESOLVED=""
+if [[ -n "${FPLINE_BIN:-}" ]]; then
+  FPLINE_RESOLVED="$(abs_from_caller "$FPLINE_BIN")"
+  if [[ ! -f "$FPLINE_RESOLVED" || ! -x "$FPLINE_RESOLVED" ]]; then
+    echo "fplined_doctor_repair: fpline binary not executable at $FPLINE_RESOLVED" >&2
+    exit 1
+  fi
+fi
+
+if [[ "${FPLINE_REQUIRE_CLI_BIN:-0}" == "1" && -z "$FPLINE_RESOLVED" ]]; then
+  echo "fplined_doctor_repair: FPLINE_REQUIRE_CLI_BIN=1 requires FPLINE_BIN" >&2
+  exit 1
+fi
+
+TMP_LOG="$(mktemp "$(dirname -- "$LOG_PATH")/.bd046_log.XXXXXX")"
+trap 'rm -f "$TMP_LOG" "${TMP_LOG}".*.crash_pack.json' EXIT
+
+cd "$REPO_ROOT" || exit 1
+export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+python3 "$SCRIPT_DIR/fplined_doctor_repair.py" "$REPO_ROOT" "$FPLINED_RESOLVED" "$FPLINE_RESOLVED" "$TMP_LOG"
+
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "fplined_doctor_repair: refusing symlink or directory log path $LOG_PATH" >&2
+  exit 1
+fi
+mv -f "$TMP_LOG" "$LOG_PATH"
+if [[ ! -f "$LOG_PATH" || -L "$LOG_PATH" ]]; then
+  echo "fplined_doctor_repair: staged log destination is not a regular file: $LOG_PATH" >&2
+  exit 1
+fi
