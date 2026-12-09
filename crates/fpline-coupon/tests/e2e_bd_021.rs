@@ -533,13 +533,13 @@ fn bd021_probe_gate_units_det() {
         std::fs::create_dir_all(&seeded_src).expect("create seeded claims crate");
         std::fs::write(seeded_src.join("lib.rs"), "pub fn bad_cast(x: u64) -> f64 { x as f64 }\n").expect("write seeded claims file");
         let neg = Command::new(xp)
-            .args(["check-claims", "--crate-dir", &format!("fpline-units={}", seeded.display())])
+            .args(["check-claims", "--crate-dir", &format!("fpline-ratebase={}", seeded.display())])
             .current_dir(&root)
             .output()
             .expect("run seeded check-claims negative");
         let neg_err = String::from_utf8_lossy(&neg.stderr);
         let neg_ok = neg.status.code() == Some(1)
-            && neg_err.contains("fpline-units")
+            && neg_err.contains("fpline-ratebase")
             && neg_err.contains("violations=")
             && !neg_err.contains("violations=0");
         let ok = cap.record.exit == Some(0) && neg_ok;

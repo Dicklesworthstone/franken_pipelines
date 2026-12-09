@@ -18,8 +18,9 @@ abs_from_caller() {
 DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
 RAW_LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-021-gate-units-det.ndjson}}"
 LOG_PATH="$(abs_from_caller "$RAW_LOG_PATH")"
-if [[ -L "$LOG_PATH" ]]; then
-  echo "bd-021-gate-units-det: refusing symlink log path $LOG_PATH" >&2
+while [[ "$LOG_PATH" != "/" && "$LOG_PATH" == */ ]]; do LOG_PATH="${LOG_PATH%/}"; done
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "bd-021-gate-units-det: refusing symlink or directory log path $LOG_PATH" >&2
   exit 1
 fi
 mkdir -p "$(dirname -- "$LOG_PATH")"
@@ -100,7 +101,12 @@ if not summary.get("rust_validator_ok") or summary.get("civil_rows") != 109938 o
 disk_bytes = log_path.read_bytes()
 lines = tl.ndjson_lines(disk_bytes)
 start = json.loads(lines[0])
-bin_digs = {k[4:]: v for k, v in start["inputs"].items() if k.startswith("bin:")}
+bin_digs = {"xtask": tl.blake3_file(pathlib.Path(xtask_opt))} if xtask_opt else {}
+logged_bins = {k[4:]: v for k, v in start["inputs"].items() if k.startswith("bin:")}
+if logged_bins != bin_digs:
+    raise SystemExit(f"bd-021-gate-units-det: bin digest mismatch {logged_bins} != {bin_digs}")
+if xtask_opt and summary.get("xtask_check_claims_ran") is not True:
+    raise SystemExit(f"bd-021-gate-units-det: expected xtask_check_claims_ran=True when xtask provided: {summary}")
 log_dig, trace_dig = tl.validate_log_bytes(disk_bytes, expected_bead="BD-021", expected_bin_digests=bin_digs, log_path=log_path)
 if log_dig != summary["raw_log_digest"]:
     raise SystemExit(f"bd-021-gate-units-det: raw_log_digest mismatch {log_dig} != {summary['raw_log_digest']}")
@@ -115,4 +121,8 @@ for r in req:
         raise SystemExit(f"bd-021-gate-units-det: missing step {r}")
 print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
 PY
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "bd-021-gate-units-det: refusing symlink or directory log path $LOG_PATH" >&2
+  exit 1
+fi
 mv -f "$TMP_LOG" "$LOG_PATH"
