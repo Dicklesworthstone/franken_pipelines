@@ -66,6 +66,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["position", "event", "register", rest @ ..] => ("position.event.register", rest),
         ["position", "event", "list", rest @ ..] => ("position.event.list", rest),
         ["crosswalk", "normalize", rest @ ..] => ("crosswalk.normalize", rest),
+        ["stamp", "draft", "prepare", rest @ ..] => ("stamp.draft.prepare", rest),
         ["alignment", "xwalk", "get", rest @ ..] => ("alignment.xwalk.get", rest),
         ["alignment", "xwalk", "explain", rest @ ..] => ("alignment.xwalk.explain", rest),
         ["principal", "show", rest @ ..] => ("principal.show", rest),
@@ -990,6 +991,9 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 i += 2;
             }
             "--notes" if i + 1 < rest.len() => {
+                if matches!(args.get("notes"), Some(JsonValue::Array(_))) {
+                    return Err("duplicate or conflicting --notes / --notes-json");
+                }
                 args.insert("notes".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
@@ -1194,12 +1198,32 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--legal-fact-id" | "--legal-fact-digest" | "--legal-status"
                 | "--available-at-unix-secs" | "--search-record-digest"
                 | "--expected-projection-digest" | "--correct-disposition" | "--correction-reason"
+                | "--payload" | "--mapping-id" | "--policy-id" | "--cut-unix-secs"
+                | "--evaluated-at-unix-secs" | "--purpose" | "--movement-id" | "--rollover-id"
+                | "--rules-id" | "--audience" | "--pipeline-label" | "--line10-revenue-cents"
+                | "--concept-map-toml"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if matches!(key.as_str(), "raw_xml" | "raw_json") && args.contains_key(&key) {
                     return Err("duplicate or conflicting raw payload option");
                 }
                 args.insert(key, JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--record-identity-mismatch-as-edit-failure" => {
+                args.insert("record_identity_mismatch_as_edit_failure".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            flag @ (
+                "--reconcile-movement-ids-json" | "--non-gaap-labels-json"
+                | "--requested-flag-assertions-json" | "--notes-json" | "--disclosure-use-json"
+            ) if i + 1 < rest.len() => {
+                let parsed = json::parse(rest[i + 1].as_bytes())
+                    .map_err(|_| "invalid JSON in witness/stamp structured option")?;
+                let key = flag.trim_start_matches("--").trim_end_matches("-json").replace('-', "_");
+                let ok_shape = if key == "disclosure_use" { matches!(parsed, JsonValue::Object(_)) } else { matches!(parsed, JsonValue::Array(_)) };
+                if !ok_shape { return Err("unexpected JSON type for witness/stamp structured option"); }
+                if args.insert(key, parsed).is_some() { return Err("duplicate witness/stamp structured option"); }
                 i += 2;
             }
             tok if verb == "replay.verify" && !tok.starts_with('-') && !args.contains_key("anchor") => {
@@ -1372,6 +1396,7 @@ pub fn requires_idempotency_key(verb: &str) -> bool {
             | "replay.bundle.prepare"
             | "replay.restore.run"
             | "position.event.register"
+            | "stamp.draft.prepare"
     )
 }
 
@@ -2064,5 +2089,62 @@ fn push_string_array_arg(args: &mut BTreeMap<String, JsonValue>, key: &str, val:
     match args.get_mut(key) {
         Some(JsonValue::Array(arr)) => arr.push(JsonValue::string(val)),
         _ => { args.insert(key.into(), JsonValue::Array(vec![JsonValue::string(val)])); }
+    }
+}
+
+#[cfg(test)]
+mod wave20_route_tests {
+    use super::*;
+
+    #[test]
+    fn stamp_and_admitted_witness_cli_routes_parse_cleanly() {
+        let key = "fpline1:sho.local.1:stamp:C001060:p700-2025:FY2025:g0";
+        let stamp = parse_daemon_command(&[
+            "stamp", "draft", "prepare",
+            "--rules-id", "p700-2025",
+            "--policy-id", "pol-1",
+            "--cut-unix-secs", "1790000000",
+            "--audience", "public",
+            "--pipeline-label", "SyntheticLine",
+            "--line10-revenue-cents", "12345600",
+            "--record-identity-mismatch-as-edit-failure",
+            "--non-gaap-labels-json", "[]",
+            "--requested-flag-assertions-json", "[]",
+            "--key", key,
+            "--peer-uid", "1000",
+        ]).expect("parse stamp draft prepare").expect("daemon invocation");
+        assert_eq!(stamp.verb, "stamp.draft.prepare");
+        assert_eq!(stamp.idempotency_key.as_deref(), Some(key));
+        assert!(requires_idempotency_key("stamp.draft.prepare"));
+        assert_eq!(stamp.args.get("rules_id"), Some(&JsonValue::string("p700-2025")));
+        assert_eq!(stamp.args.get("audience"), Some(&JsonValue::string("public")));
+        assert_eq!(stamp.args.get("record_identity_mismatch_as_edit_failure"), Some(&JsonValue::Bool(true)));
+
+        let rol = parse_daemon_command(&[
+            "tariff", "ceiling", "run",
+            "--rollover-id", "rol-2025",
+            "--policy-id", "pol-1",
+            "--cut-unix-secs", "1759104000",
+            "--reconcile-movement-ids-json", r#"["mov-a"]"#,
+            "--peer-uid", "1000",
+        ]).expect("parse rollover tariff ceiling run").expect("daemon invocation");
+        assert_eq!(rol.verb, "tariff.ceiling");
+        assert_eq!(rol.args.get("rollover_id"), Some(&JsonValue::string("rol-2025")));
+        assert_eq!(rol.args.get("reconcile_movement_ids"), Some(&JsonValue::Array(vec![JsonValue::string("mov-a")])));
+
+        let rc = parse_daemon_command(&[
+            "ratebase", "screen", "run",
+            "--recipe", "rev_cos",
+            "--mapping-id", "map-2025",
+            "--policy-id", "pol-1",
+            "--cut-unix-secs", "1790000000",
+            "--peer-uid", "1000",
+        ]).expect("parse rev_cos admitted mapping").expect("daemon invocation");
+        assert_eq!(rc.verb, "ratebase.screen");
+        assert_eq!(rc.args.get("mapping_id"), Some(&JsonValue::string("map-2025")));
+
+        assert!(parse_daemon_command(&["tariff", "ceiling", "run", "--rollover-id", "rol-2025", "--reconcile-movement-ids-json", r#"{"not":"an-array"}"#]).is_err());
+        assert!(parse_daemon_command(&["stamp", "draft", "prepare", "--notes", "a", "--notes-json", r#"["b"]"#, "--key", key]).is_err());
+        assert!(parse_daemon_command(&["stamp", "draft", "prepare", "--notes-json", r#"["b"]"#, "--notes", "a", "--key", key]).is_err());
     }
 }

@@ -762,3 +762,20 @@ idempotency = "none"
 examples = [{ description = "Explain exact normalized token Jaccard overlap between two entity names", argv = ["fpline", "alignment", "xwalk", "explain", "--left-name", "Alliance Pipeline L.P.", "--right-name", "Alliance Pipeline LLC"] }, { description = "Compare both legal names and FERC CIDs", argv = ["fpline", "alignment", "xwalk", "explain", "--left-name", "Alliance Pipeline L.P.", "--right-name", "Alliance Pipeline", "--left-scheme", "ferc_cid", "--left-id", "C000118", "--right-scheme", "ferc_cid", "--right-id", "C000118"] }]
 mcp_cluster = "alignment"
 tui_view = "alignment"
+
+[[verbs]]
+id = "stamp.draft.prepare"
+class = "prepare"
+effect = "record"
+key_family = "stamp"
+modes = ["S", "L"]
+input_schema = "urn:fpline:stamp.draft.prepare:input:1"
+output_schema = "urn:fpline:stamp.draft.prepare:output:1"
+refusals = [103, 107, 182, 184, 201, 207, 208, 221, 242, 270, 301, 305, 306, 307, 344, 346, 380, 505, 542, 560, 561, 618, 796, 797, 798]
+idempotency = "required"
+examples = [
+  { description = "Prepare an internal FERC Form 6 Page 700 draft from admitted CELL-FIL witnesses at the latest anchor cut", argv = ["fpline", "stamp", "draft", "prepare", "--rules-id", "p700-2025", "--policy-id", "pol-1", "--cut-unix-secs", "1767225600", "--key", "fpline1:sho.local.1:stamp:C001060:p700-2025:FY2025:g0"] },
+  { description = "Prepare a public-audience Page 700 draft enforcing SOC, rights, and naming walls", argv = ["fpline", "stamp", "draft", "prepare", "--rules-id", "p700-2025", "--policy-id", "pol-1", "--audience", "public", "--cut-unix-secs", "1767225600", "--key", "fpline1:sho.local.1:stamp:C001060:p700-2025-pub:FY2025:g0"] },
+]
+mcp_cluster = "stamp"
+tui_view = "stamp"

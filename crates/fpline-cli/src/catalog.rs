@@ -54,6 +54,18 @@ fn array_arg(name: &str, description: &str) -> Argument {
     }
 }
 
+fn object_arg(name: &str, description: &str) -> Argument {
+    Argument {
+        name: name.into(),
+        kind: ArgumentKind::Object,
+        description: description.into(),
+        unit: None,
+        basis: None,
+        required: false,
+        position: None,
+    }
+}
+
 fn daemon_output_schema(id: &str, title: &str) -> OutputSchema {
     OutputSchema {
         id: id.into(),
@@ -151,10 +163,19 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "tariff_ceiling_run",
         "Compute an exact 18 CFR 342.3 oil-index ceiling.",
         vec![
-            str_arg("prior_units", "Prior ceiling in hundredths of a cent.", true),
-            str_arg("multiplier_millionths", "Published FERC multiplier in millionths.", true),
+            str_arg("prior_units", "Prior ceiling in hundredths of a cent (direct mode).", false),
+            str_arg("multiplier_millionths", "Published FERC multiplier in millionths (direct mode).", false),
             str_arg("index_year", "Optional integer oil-index calendar year for 1 July window metadata.", false),
             str_arg("utc_offset_seconds", "Optional signed 32-bit UTC offset seconds (requires index_year; defaults to 0).", false),
+            str_arg("movement_id", "Admitted CELL-FIL movement spec subject for fpline-tariff::movement::assess_movement.", false),
+            str_arg("rollover_id", "Admitted CELL-FIL rollover inventory spec subject for fpline-tariff::rollover.", false),
+            str_arg("policy_id", "Admitted CELL-FIL disclosure policy subject (required with movement_id or rollover_id).", false),
+            str_arg("cut_unix_secs", "Explicit integer UTC Unix seconds knowledge cut (required with movement_id or rollover_id).", false),
+            str_arg("evaluated_at_unix_secs", "Optional integer UTC Unix seconds evaluation timestamp (defaults to cut_unix_secs).", false),
+            str_arg("as_of", "Optional published anchor ID capping CELL-FIL witness replay.", false),
+            str_arg("purpose", "Optional disclosure purpose label (defaults to analysis).", false),
+            array_arg("reconcile_movement_ids", "Optional admitted movement spec IDs to reconcile against rollover_id."),
+            object_arg("disclosure_use", "Optional disclosure venue, form, and declared source-rights usage."),
         ],
         None,
     );
@@ -167,6 +188,12 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             bool_arg("require_complete", "Refuse 270 when required operands are missing."),
             bool_arg("rank", "Request a rank from the ROR screen."),
             str_arg("comparison_median", "Optional exact comparison for a rank refusal diagnostic.", false),
+            str_arg("mapping_id", "Admitted CELL-FIL rev_cos mapping subject for BD-081 live execution.", false),
+            str_arg("policy_id", "Admitted CELL-FIL disclosure policy subject (required with mapping_id).", false),
+            str_arg("cut_unix_secs", "Explicit integer UTC Unix seconds knowledge cut (required with mapping_id).", false),
+            str_arg("as_of", "Optional published anchor ID capping CELL-FIL witness replay.", false),
+            str_arg("purpose", "Optional disclosure purpose label (defaults to analysis).", false),
+            object_arg("disclosure_use", "Optional disclosure venue, form, and declared source-rights usage."),
         ],
         None,
     );
@@ -688,6 +715,28 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("right_id", "Optional right identifier.", false),
         ],
         None,
+    );
+    add_daemon(
+        "stamp.draft.prepare",
+        "stamp_draft_prepare",
+        "Render and durably record a FERC Form 6 Page 700 draft from admitted CELL-FIL witnesses and CELL-GATE records via fpline-stamp (BD-091).",
+        vec![
+            str_arg("rules_id", "Admitted CELL-FIL p700 rules/spec subject.", true),
+            str_arg("policy_id", "Admitted CELL-FIL disclosure policy subject.", true),
+            str_arg("cut_unix_secs", "Explicit integer UTC Unix seconds knowledge cut.", true),
+            str_arg("audience", "Target disclosure audience (internal|public; defaults to internal).", false),
+            str_arg("as_of", "Optional published anchor ID capping CELL-FIL/CELL-GATE replay.", false),
+            str_arg("purpose", "Optional disclosure purpose label (defaults to analysis).", false),
+            str_arg("pipeline_label", "Optional pipeline display label (enforces FPLINE-REF-346 on public audience).", false),
+            str_arg("line10_revenue_cents", "Optional exact Line 10 interstate operating revenue in USD minor cents.", false),
+            bool_arg("record_identity_mismatch_as_edit_failure", "Emit failed edit check instead of refusing FPLINE-REF-798."),
+            array_arg("non_gaap_labels", "Optional non-GAAP item labels (refuses FPLINE-REF-796 when non-empty)."),
+            array_arg("requested_flag_assertions", "Optional flag assertion names (any D-02 flag refuses FPLINE-REF-307)."),
+            array_arg("notes", "Optional authored draft notes screened by wording lint."),
+            str_arg("concept_map_toml", "Optional explicit FERC XBRL concept-map TOML verified against spec concept_map_sha256.", false),
+            object_arg("disclosure_use", "Optional disclosure venue, form, and declared source-rights usage."),
+        ],
+        Some("draft"),
     );
     Ok(SurfaceCatalog::new(&verbs, &refusals, bindings, handlers, outputs)?)
 }
