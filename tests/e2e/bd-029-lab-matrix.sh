@@ -61,6 +61,7 @@ OUT="$(FPLINE_BD029_LOG_PATH="$STAGE_LOG" \
 BIN_RC=$?
 set -e
 
+PUB_OK=0
 if [[ -f "$STAGE_LOG" ]]; then
   if [[ -L "$LOG_PATH" ]]; then
     echo "bd-029-e2e: refusing symlink at log destination $LOG_PATH" >&2
@@ -70,6 +71,7 @@ if [[ -f "$STAGE_LOG" ]]; then
   if PUB_TMP="$(mktemp "$(dirname -- "$LOG_PATH")/.bd029_pub.XXXXXX" 2>/dev/null)"; then
     if cp "$STAGE_LOG" "$PUB_TMP" 2>/dev/null && mv -f "$PUB_TMP" "$LOG_PATH" 2>/dev/null; then
       PUB_TMP=""
+      PUB_OK=1
     else
       rm -f "$PUB_TMP"
       echo "bd-029-e2e: warning: could not publish staged log to $LOG_PATH" >&2
@@ -107,6 +109,11 @@ PY
   ERR_TXT="$(cat "$ERR_FILE" 2>/dev/null || true)"
   echo "bd-029-e2e: probe exited with code $BIN_RC: $ERR_TXT" >&2
   exit "$BIN_RC"
+fi
+
+if [[ $PUB_OK -ne 1 ]]; then
+  echo "bd-029-e2e: refusing success because staged log was not published to $LOG_PATH" >&2
+  exit 1
 fi
 
 SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep '^FPLINE_BD029_SUMMARY:' || true; } | tail -n 1 | sed 's/^FPLINE_BD029_SUMMARY://')"

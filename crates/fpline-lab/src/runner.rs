@@ -682,7 +682,8 @@ pub fn run_reference_protocol(
                         .state
                         .create_obligation(ObligationKind::Lease, ob_holder, root, Some(format!("{batch_id}:dup")))
                         .expect("create duplicate reserve lease");
-                    let dup_aborted = lab.state.abort_obligation(ob_dup, ObligationAbortReason::Explicit).is_ok();
+                    let dup_aborted = !opts.plant_obligation_leak
+                        && lab.state.abort_obligation(ob_dup, ObligationAbortReason::Explicit).is_ok();
                     if dup_aborted && obligation_id.is_some() && !opts.plant_uncaught_fault {
                         control = "idempotent_reserve_replay".to_owned();
                     }
@@ -741,7 +742,7 @@ pub fn run_reference_protocol(
                     } else if let Some(ob) = obligation_id.take() {
                         lab.state.abort_obligation(ob, ObligationAbortReason::Error).is_ok()
                     } else {
-                        true
+                        false
                     };
                     let _ = supervisor.report_writer_failure(
                         ctx,
@@ -761,7 +762,7 @@ pub fn run_reference_protocol(
                     } else if let Some(ob) = obligation_id.take() {
                         lab.state.abort_obligation(ob, ObligationAbortReason::Cancel).is_ok()
                     } else {
-                        true
+                        false
                     };
                     let r = RuntimeRefusal::indeterminate(ctx, &batch_id, "partition after commit submit");
                     let pr = PropagatedRefusal::from_runtime(&r);
@@ -819,7 +820,7 @@ pub fn run_reference_protocol(
                     if recipe.target_boundary == Some(ProtocolBoundary::Commit)
                         && recipe.class == FaultClass::Replay
                     {
-                        if receipt.preserved_existing && !opts.plant_uncaught_fault {
+                        if receipt.preserved_existing && !opts.plant_uncaught_fault && !opts.plant_obligation_leak {
                             control = "idempotent_commit_replay".to_owned();
                         }
                         trace.push(
@@ -854,7 +855,7 @@ pub fn run_reference_protocol(
                         } else if let Some(ob) = obligation_id.take() {
                             lab.state.abort_obligation(ob, ObligationAbortReason::Error).is_ok()
                         } else {
-                            true
+                            false
                         };
                         let r = match supervisor.report_writer_failure(
                             ctx,
@@ -878,7 +879,7 @@ pub fn run_reference_protocol(
                         } else if let Some(ob) = obligation_id.take() {
                             lab.state.abort_obligation(ob, ObligationAbortReason::Error).is_ok()
                         } else {
-                            true
+                            false
                         };
                         let r = match supervisor.report_writer_failure(
                             ctx,
@@ -948,7 +949,7 @@ pub fn run_reference_protocol(
                         DurabilityClass::Durable,
                         true,
                     );
-                    if dup.is_ok_and(|r| r.preserved_existing) && !opts.plant_uncaught_fault {
+                    if dup.is_ok_and(|r| r.preserved_existing) && !opts.plant_uncaught_fault && !opts.plant_obligation_leak {
                         control = "duplicate_batch_dedup".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Publish), "fault.duplicate_apply", batch_id.clone(), control.clone(), None);
@@ -970,7 +971,7 @@ pub fn run_reference_protocol(
                         .is_some_and(|b| hash(b) == payload_digest);
                     supervisor.set_projection_ready(1);
                     let fresh = supervisor.check_fresh_read(ctx, 1);
-                    if restarted && readback_ok && fresh.is_ok() && !opts.plant_uncaught_fault {
+                    if restarted && readback_ok && fresh.is_ok() && !opts.plant_uncaught_fault && !opts.plant_obligation_leak {
                         control = "fresh_read_after_rebuild".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Publish), "fault.read_after_recovery", batch_id.clone(), control.clone(), None);
@@ -979,7 +980,7 @@ pub fn run_reference_protocol(
                     observed_branch = "publish:partition".to_owned();
                     let r = RuntimeRefusal::indeterminate(ctx, &batch_id, "partition after publish");
                     let pr = PropagatedRefusal::from_runtime(&r);
-                    if !opts.plant_uncaught_fault {
+                    if !opts.plant_uncaught_fault && !opts.plant_obligation_leak {
                         control = "indeterminate_505_reconcile".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Publish), "fault.partition", batch_id.clone(), control.clone(), Some((pr.code, pr.exit)));
@@ -992,7 +993,7 @@ pub fn run_reference_protocol(
                         vt,
                         ChildFailure::TransientPanic { detail: "publish crash".into() },
                     );
-                    if !opts.plant_uncaught_fault {
+                    if !opts.plant_uncaught_fault && !opts.plant_obligation_leak {
                         control = "supervisor_rest_for_one_restart".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Publish), "fault.crash", batch_id.clone(), control.clone(), None);
@@ -1004,7 +1005,8 @@ pub fn run_reference_protocol(
                         .state
                         .create_obligation(ObligationKind::SendPermit, ob_holder, root, Some(format!("{batch_id}:pub")))
                         .expect("create publish notify obligation");
-                    let aborted_ok = lab.state.abort_obligation(pub_ob, ObligationAbortReason::Cancel).is_ok();
+                    let aborted_ok = !opts.plant_obligation_leak
+                        && lab.state.abort_obligation(pub_ob, ObligationAbortReason::Cancel).is_ok();
                     cancel_proto(&mut lab, &phase, &proto_waker);
                     let durable_ok = fs
                         .durable_files()
@@ -1028,7 +1030,7 @@ pub fn run_reference_protocol(
                     )
                     .is_ok_and(|r| r.preserved_existing);
                     let fresh_ok = supervisor.check_fresh_read(ctx, 1).is_ok();
-                    if dup_ok && fresh_ok && !opts.plant_uncaught_fault {
+                    if dup_ok && fresh_ok && !opts.plant_uncaught_fault && !opts.plant_obligation_leak {
                         control = "idempotent_publish_replay".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Publish), "fault.replay", batch_id.clone(), control.clone(), None);
