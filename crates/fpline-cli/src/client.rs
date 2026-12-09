@@ -1126,7 +1126,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert(key, JsonValue::unsigned(n));
                 i += 2;
             }
-            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--closure-passed" | "--enforce-m0-ingested-inputs") => {
+            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--require-basis-join" | "--closure-passed" | "--enforce-m0-ingested-inputs") => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if i + 1 < rest.len() && matches!(rest[i + 1], "true" | "false") {
                     args.insert(key, JsonValue::Bool(rest[i + 1] == "true"));
@@ -1146,6 +1146,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--ppi-prev-scaled" | "--ppi-prev2-scaled"
                 | "--line1-cents" | "--line2-cents" | "--line3-cents" | "--line4-cents"
                 | "--line7c-cents" | "--line8-cents" | "--line9-cents"
+                | "--working-capital-cents" | "--reg-assets-cents" | "--reg-liabilities-cents"
                 | "--revenue-currency" | "--cos-currency"
                 | "--snapshot-locator" | "--snapshot-vintage" | "--cohort-digest"
                 | "--filing-cohort-digest" | "--registry-digest"
@@ -1356,9 +1357,9 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
                 if BufReader::new(stream.take((json::MAX_BYTES as u64) + 1))
                     .read_line(&mut line)
                     .is_ok()
-                    && line.ends_with('\n')
-                    && line.len() <= json::MAX_BYTES
-                    && let Ok(val) = json::parse(line.as_bytes())
+                    && let Some(body) = line.strip_suffix('\n')
+                    && body.len() <= json::MAX_BYTES
+                    && let Ok(val) = json::parse(body.as_bytes())
                 {
                     let exit_opt = match val.get("exit") {
                         Some(JsonValue::Number(s)) => {
@@ -1838,6 +1839,66 @@ mod tests {
         assert_eq!(exact_out.exit, ExitCode::Usage);
         let exact_line = String::from_utf8_lossy(&exact_out.envelope_line);
         assert!(exact_line.contains("201") && exact_line.contains("plus newline"), "expected plus-newline pre-connect cap: {exact_line}");
+        // W14-SC-3: exact json::MAX_BYTES response body + trailing '\n' (MAX_BYTES + 1 wire bytes) must succeed.
+        #[cfg(unix)]
+        {
+            use std::io::{BufRead, BufReader, Write};
+            use std::os::unix::net::UnixListener;
+            let resp_sock = dir.join("exact_resp.sock");
+            let listener = UnixListener::bind(&resp_sock).unwrap();
+            let env_line = Envelope::result("anchor.show", None, Mode::Shadow, BTreeMap::new())
+                .unwrap()
+                .encode_line()
+                .unwrap();
+            let base_env = json::parse(env_line.strip_suffix(b"\n").unwrap()).unwrap();
+            let base_wire = json::encode(&JsonValue::Object(BTreeMap::from([
+                ("exit".into(), JsonValue::unsigned(0)),
+                ("human".into(), JsonValue::string("")),
+                ("envelope".into(), base_env.clone()),
+            ]))).unwrap();
+            let pad = json::MAX_BYTES - base_wire.len();
+            let mut full_wire = json::encode(&JsonValue::Object(BTreeMap::from([
+                ("exit".into(), JsonValue::unsigned(0)),
+                ("human".into(), JsonValue::string("h".repeat(pad))),
+                ("envelope".into(), base_env),
+            ]))).unwrap();
+            assert_eq!(full_wire.len(), json::MAX_BYTES);
+            full_wire.push(b'\n');
+            let srv = std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut req_line = String::new();
+                let _ = BufReader::new(&s).read_line(&mut req_line);
+                s.write_all(&full_wire).unwrap();
+                s.flush().unwrap();
+            });
+            let resp_inv = DaemonInvocation {
+                verb: "anchor.show",
+                args: BTreeMap::new(),
+                idempotency_key: None,
+                socket_path: Some(resp_sock.to_string_lossy().into_owned()),
+                credential_id: "c".into(),
+                token: "t".into(),
+                peer_uid: 1000,
+                public_snapshot_path: None,
+            };
+            let resp_out = execute_daemon_invocation(&resp_inv);
+            srv.join().unwrap();
+            assert_eq!(resp_out.exit, ExitCode::Ok, "exact MAX_BYTES + newline reply must not return Indeterminate");
+            assert_eq!(resp_out.human.len(), pad);
+        }
+        // W14-SC-4: companion rev_cos / ror_interval flags parse cleanly.
+        let parsed = parse_daemon_command(&[
+            "ratebase", "screen", "run",
+            "--require-basis-join",
+            "--working-capital-cents", "100",
+            "--reg-assets-cents", "200",
+            "--reg-liabilities-cents", "50",
+            "--peer-uid", "1000",
+        ]).unwrap().unwrap();
+        assert_eq!(parsed.args.get("require_basis_join"), Some(&JsonValue::Bool(true)));
+        assert_eq!(parsed.args.get("working_capital_cents"), Some(&JsonValue::string("100")));
+        assert_eq!(parsed.args.get("reg_assets_cents"), Some(&JsonValue::string("200")));
+        assert_eq!(parsed.args.get("reg_liabilities_cents"), Some(&JsonValue::string("50")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
