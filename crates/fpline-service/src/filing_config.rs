@@ -51,17 +51,18 @@ pub struct FilingDeploymentConfig {
 }
 
 impl FilingDeploymentConfig {
-    /// Parse fpline.filing-deployment/1 through /5. Version 2 additionally requires
+    /// Parse fpline.filing-deployment/1 through /6. Version 2 additionally requires
     /// return_mappings, selecting retained complete annual populations. Version
     /// 3 also requires canonical cross_schedule_inputs owner declarations, and
     /// version 4 requires keystone_inputs for captured monthly reconciliations.
-    /// Version 5 requires pct_inputs for source-backed legal-rate diagnostics. All
+    /// Version 5 requires pct_inputs for source-backed legal-rate diagnostics. Version 6 adds the independently captured Page 520 panels. All
     /// fields are required, unknown
     /// fields and duplicate identities are rejected, and every nested world
     /// must equal the deployment world. Grant validity is half-open; no field
     /// can select the current disclosure time.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value = json::parse(bytes).map_err(|_| bad("configuration must be bounded valid JSON"))?;
+        let has_census_panels = text(get(&value, "schema")?)? == "fpline.filing-deployment/6";
         let (has_return_mappings, has_cross_schedule_inputs, has_keystone_inputs, has_pct_inputs) = match text(get(&value, "schema")?)? {
             "fpline.filing-deployment/1" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
@@ -81,6 +82,11 @@ impl FilingDeploymentConfig {
             },
             "fpline.filing-deployment/5" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs"])?;
+                (true, true, true, true)
+            },
+            "fpline.filing-deployment/6" => {
+                keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings",
+                    "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels"])?;
                 (true, true, true, true)
             },
             _ => return Err(bad("unsupported filing deployment schema")),
@@ -180,6 +186,17 @@ impl FilingDeploymentConfig {
                     .map_err(|_| bad("invalid canonical PCT declaration"))?);
             }
         }
+        let mut census_panels = Vec::new();
+        if has_census_panels {
+            for row in array(get(&value, "page520_panels")?, 64)? {
+                keys(row, &["reader", "captures"])?;
+                let reader = readers.get(&id(get(row, "reader")?)?)
+                    .ok_or_else(|| bad("Page 520 panel references an unconfigured reader"))?;
+                census_panels.push(crate::census_capture::Page520KnownAnswer::from_handles(
+                    reader.scope.clone(), get(row, "captures")?,
+                ).map_err(|_| bad("invalid Page 520 panel capture handles"))?);
+            }
+        }
         let policy_epoch = policy.epoch();
         let policy_digest = policy.digest();
         // Bind the full owner authority selection, including which authenticated
@@ -191,6 +208,7 @@ impl FilingDeploymentConfig {
             .chain(has_cross_schedule_inputs.then_some("cross_schedule_inputs"))
             .chain(has_keystone_inputs.then_some("keystone_inputs"))
             .chain(has_pct_inputs.then_some("pct_inputs"))
+            .chain(has_census_panels.then_some("page520_panels"))
             .map(|key| Ok((key.to_owned(), get(&value, key)?.clone())))
             .collect::<Result<BTreeMap<_, _>>>()?);
         let authorization_digest = hash(&json::encode(&authorization)
@@ -200,7 +218,8 @@ impl FilingDeploymentConfig {
             .with_return_mappings(return_mappings).map_err(bad)?
             .with_cross_schedule_inputs(cross_schedule_inputs).map_err(bad)?
             .with_keystone_inputs(keystone_inputs).map_err(bad)?
-            .with_pct_inputs(pct_inputs).map_err(bad)?;
+            .with_pct_inputs(pct_inputs).map_err(bad)?
+            .with_page520_panels(census_panels).map_err(bad)?;
         Ok(Self { world, policy_epoch, policy_digest, authorization_digest,
             bases_epoch: registry.epoch, bases_digest: registry.bases_digest,
             registry_digest: registry.digest, reads })

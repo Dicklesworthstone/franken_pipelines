@@ -47,6 +47,7 @@ pub struct FilingReadConfig {
     cross_schedule_inputs: Vec<CrossScheduleInput>,
     keystone_inputs: Vec<KeystoneInput>,
     pct_inputs: Vec<PctInput>,
+    pub(crate) census_panels: Vec<crate::census_capture::Page520KnownAnswer>,
 }
 
 impl FilingReadConfig {
@@ -70,7 +71,7 @@ impl FilingReadConfig {
         }
         Ok(Self { registry, policy, readers, page700_inputs: Vec::new(), page700_mappings: Vec::new(),
             return_populations: Vec::new(), return_mappings: Vec::new(), cross_schedule_inputs: Vec::new(),
-            keystone_inputs: Vec::new(), pct_inputs: Vec::new() })
+            keystone_inputs: Vec::new(), pct_inputs: Vec::new(), census_panels: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -141,6 +142,18 @@ impl FilingReadConfig {
     pub fn with_pct_inputs(mut self, inputs: Vec<PctInput>) -> Result<Self, &'static str> {
         crate::pct_inputs::validate_pct_inputs(&inputs, &self.readers)?;
         self.pct_inputs = inputs;
+        Ok(self)
+    }
+
+    /// Select complete captured Page 520 panels. The source files, filing facts
+    /// and all permissions are rechecked independently at each requested cut.
+    pub fn with_page520_panels(mut self, panels: Vec<crate::census_capture::Page520KnownAnswer>) -> Result<Self, &'static str> {
+        if panels.len() > 64 || panels.iter().enumerate().any(|(index, panel)|
+            !self.readers.values().any(|reader| reader.scope == panel.scope)
+            || panels[..index].iter().any(|prior| prior.scope == panel.scope)) {
+            return Err("Page 520 requires a single configured panel per authorized decision scope");
+        }
+        self.census_panels = panels;
         Ok(self)
     }
 

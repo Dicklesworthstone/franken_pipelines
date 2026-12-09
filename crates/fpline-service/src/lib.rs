@@ -27,6 +27,8 @@ pub mod filing_config_io;
 #[cfg(feature = "m0")]
 pub mod cos_compute;
 #[cfg(feature = "m0")]
+pub mod census_capture;
+#[cfg(feature = "m0")]
 pub mod ror_compute;
 #[cfg(feature = "m0")]
 pub mod ror_store;
