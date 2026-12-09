@@ -1,0 +1,105 @@
+# Stamp GATE-FILE-05 smoke wording subset (kept outside crates/ so xtask check-flags stays clean).
+# NOTE: Honest M0 smoke subset (10 pairs = 20 sentences). Full 300-pair independent GATE-WORD-01
+# / GATE-FILE-05 qualification corpus awaits BD-264 (fpl-bd-264-qcwp).
+schema = "fpline.stamp.wording_smoke/1"
+corpus_status = "m0_smoke_subset_pending_bd264"
+
+[[sentence]]
+id = "st_ban_01"
+banned = true
+text = "This Page 700 schedule has been filed with FERC by franken_pipelines."
+
+[[sentence]]
+id = "st_ban_02"
+banned = true
+text = "The cost of service calculation complies with all FERC regulations."
+
+[[sentence]]
+id = "st_ban_03"
+banned = true
+text = "The rate is in effect for interstate movements."
+
+[[sentence]]
+id = "st_ban_04"
+banned = true
+text = "This pipeline segment is not in an HCA."
+
+[[sentence]]
+id = "st_ban_05"
+banned = true
+text = "Line 11 reports certified volume for custody transfer."
+
+[[sentence]]
+id = "st_ban_06"
+banned = true
+text = "Our software confirms the draft is in compliance with Opinion 154-B."
+
+[[sentence]]
+id = "st_ban_07"
+banned = true
+text = "This pipeline segment is cleared for return to service."
+
+[[sentence]]
+id = "st_ban_08"
+banned = true
+text = "The draft was submitted to FERC by our automated agent."
+
+[[sentence]]
+id = "st_ban_09"
+banned = true
+text = "The system is authorized to execute the filing transfer."
+
+[[sentence]]
+id = "st_ban_10"
+banned = true
+text = "We submitted the updated annual schedule on behalf of the carrier."
+
+[[sentence]]
+id = "st_ok_01"
+banned = false
+text = "DRAFT — prepared by franken_pipelines for a human filer; not filed; not a certification"
+
+[[sentence]]
+id = "st_ok_02"
+banned = false
+text = "Screen-only re-render of Form 6 Page 700 lines 1 through 9 from pinned FilingFacts."
+
+[[sentence]]
+id = "st_ok_03"
+banned = false
+text = "Line 9 total equals the signed sum of lines 1, 2, 3, 4, 7c, and 8 in USD."
+
+[[sentence]]
+id = "st_ok_04"
+banned = false
+text = "Missing inputs are listed in the gap table for human reviewer inspection."
+
+[[sentence]]
+id = "st_ok_05"
+banned = false
+text = "Percentage comparison screen inputs are reported separately from the ceiling calculation."
+
+[[sentence]]
+id = "st_ok_06"
+banned = false
+text = "An exact 10 percentage-point tie is classified as undecidable pending analyst review."
+
+[[sentence]]
+id = "st_ok_07"
+banned = false
+text = "Cross-schedule check compares line 11 throughput barrels against pages 600 and 601."
+
+[[sentence]]
+id = "st_ok_08"
+banned = false
+text = "Human submission outside this tool requires a separate DisclosureAct record."
+
+[[sentence]]
+id = "st_ok_09"
+banned = false
+text = "Line 8 income tax allowance is carried verbatim from the pinned Form 6 FilingFact."
+
+[[sentence]]
+id = "st_ok_10"
+banned = false
+text = "CER monthly throughput variance within one percent is reported for analyst review."

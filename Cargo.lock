@@ -697,16 +697,20 @@ dependencies = [
  "fpline-automata",
  "fpline-claim",
  "fpline-core",
+ "fpline-cos",
  "fpline-envelope",
  "fpline-filing",
+ "fpline-forecast",
  "fpline-formats",
  "fpline-lab",
  "fpline-ledger",
+ "fpline-money",
  "fpline-object",
  "fpline-projection",
  "fpline-registry",
  "fpline-regscreen",
  "fpline-runtime",
+ "fpline-stamp",
  "fpline-time",
  "fpline-units",
  "fpline-xbrl",
@@ -890,6 +894,19 @@ dependencies = [
  "fpline-time",
  "fpline-units",
  "fpline-xbrl",
+]
+
+[[package]]
+name = "fpline-stamp"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-cos",
+ "fpline-money",
+ "fpline-registry",
+ "fpline-time",
+ "fpline-units",
 ]
 
 [[package]]

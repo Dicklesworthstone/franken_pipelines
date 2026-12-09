@@ -1,0 +1,87 @@
+# Synthetic M0 re-render fixture set for Form 6 Page 700 (CID C001060, 2021-2025).
+# HONESTY NOTE: Synthetic exact USD minor-cent values for deterministic M0 re-render testing;
+# official captured FERC XBRL rows / KA-FILE-01 cohort belong to BD-118 / BD-144 (M1).
+schema = "fpline.stamp.p700_fixture/1"
+origin = "synthetic_m0_smoke_pending_bd118"
+respondent_cid = "C001060"
+pipeline_label = "Keystone"
+
+[[year]]
+year = 2021
+l1_om = 12500000000
+l2_depr = 8400000000
+l3_afudc_depr = 420000000
+l4_def_earn = -180000000
+l7c_return = 19200000000
+l8_tax = 3100000000
+l9_total_cos = 43440000000
+l10_revenue = 46800000000
+l11_barrels = 212000000
+l12_barrel_miles = 185000000000
+p600_barrels = 212000000
+p601_barrel_miles = 185000000000
+cer_barrels = 211500000
+
+[[year]]
+year = 2022
+l1_om = 13100000000
+l2_depr = 8550000000
+l3_afudc_depr = 430000000
+l4_def_earn = -150000000
+l7c_return = 19800000000
+l8_tax = 3250000000
+l9_total_cos = 44980000000
+l10_revenue = 49100000000
+l11_barrels = 218000000
+l12_barrel_miles = 190000000000
+p600_barrels = 218000000
+p601_barrel_miles = 190000000000
+cer_barrels = 218400000
+
+[[year]]
+year = 2023
+l1_om = 13800000000
+l2_depr = 8700000000
+l3_afudc_depr = 435000000
+l4_def_earn = -120000000
+l7c_return = 20500000000
+l8_tax = 3400000000
+l9_total_cos = 46715000000
+l10_revenue = 51200000000
+l11_barrels = 221000000
+l12_barrel_miles = 193000000000
+p600_barrels = 221000000
+p601_barrel_miles = 193000000000
+cer_barrels = 220100000
+
+[[year]]
+year = 2024
+l1_om = 14250000000
+l2_depr = 8850000000
+l3_afudc_depr = 440000000
+l4_def_earn = -100000000
+l7c_return = 21100000000
+l8_tax = 3520000000
+l9_total_cos = 48060000000
+l10_revenue = 52900000000
+l11_barrels = 224000000
+l12_barrel_miles = 196000000000
+p600_barrels = 224000000
+p601_barrel_miles = 196000000000
+cer_barrels = 224500000
+
+[[year]]
+year = 2025
+l1_om = 14900000000
+l2_depr = 9000000000
+l3_afudc_depr = 445000000
+l4_def_earn = -90000000
+l7c_return = 21600000000
+l8_tax = 3645000000
+l9_total_cos = 49500000000
+l10_revenue = 54300000000
+l11_barrels = 228000000
+l12_barrel_miles = 199500000000
+p600_barrels = 228000000
+p601_barrel_miles = 199500000000
+cer_barrels = 227200000

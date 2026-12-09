@@ -449,7 +449,7 @@ name = "fpline-stamp"
 layer = "K"
 subsystem = "Stamp"
 milestone = "M0"
-status = "planned"
+status = "active"
 
 [[crate]]
 name = "fpline-surrogate"

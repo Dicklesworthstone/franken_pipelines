@@ -1,0 +1,195 @@
+# Shared FERC Form 6 Page 700 XBRL Concept Map v0 (INV-FILE-04, BD-055 ingest + BD-091 render).
+# Single source of truth: parsed identically by fpline_filing::mapping::ConceptMap::load
+# and fpline_stamp::ConceptMap::load against the exact same file SHA-256 digest.
+# Note: package_sha256 / entrypoint_sha256 pin deterministic synthetic v0 taxonomy placeholders
+# until BD-265 / BD-118 freezes official captured FERC XBRL taxonomy zip bytes.
+
+schema_version = 1
+id = "ferc-form6-p700-2025-v0"
+package_id = "ferc-form6-taxonomy-2025"
+taxonomy_version = "2025-v0"
+entrypoint = "https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/form/form6/form-6_2025-01-01.xsd"
+package_sha256 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+entrypoint_sha256 = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+effective_from = "2021-01-01"
+effective_to = "2026-01-01"
+
+[[concepts]]
+id = "f6.p700.l01.om"
+form = "6"
+page = "700"
+line = "1"
+column = "b"
+period = "annual_duration"
+required = true
+collected = true
+concept = "{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}OperatingAndMaintenanceExpenses"
+declared_type = "{http://www.xbrl.org/2003/instance}monetaryItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2003/iso4217}USD"], output = "USD", currency = "USD" }
+dimensions = []
+role = "reported"
+attributes = { cos_slot = "operating_expense", sign = "+", scale = "2", caption = "Operating and Maintenance Expenses" }
+authority = "18 CFR 357.2; Order 783 App. B (2013-07-18)"
+
+[[concepts]]
+id = "f6.p700.l02.depr"
+form = "6"
+page = "700"
+line = "2"
+column = "b"
+period = "annual_duration"
+required = true
+collected = true
+concept = "{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}DepreciationExpense"
+declared_type = "{http://www.xbrl.org/2003/instance}monetaryItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2003/iso4217}USD"], output = "USD", currency = "USD" }
+dimensions = []
+role = "reported"
+attributes = { cos_slot = "depreciation", sign = "+", scale = "2", caption = "Depreciation Expense" }
+authority = "18 CFR 357.2; Order 783 App. B (2013-07-18)"
+
+[[concepts]]
+id = "f6.p700.l03.afudc_depr"
+form = "6"
+page = "700"
+line = "3"
+column = "b"
+period = "annual_duration"
+required = true
+collected = true
+concept = "{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}AfudcDepreciationAndAmortization"
+declared_type = "{http://www.xbrl.org/2003/instance}monetaryItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2003/iso4217}USD"], output = "USD", currency = "USD" }
+dimensions = []
+role = "reported"
+attributes = { cos_slot = "afudc_depreciation", sign = "+", scale = "2", caption = "AFUDC Depreciation" }
+authority = "18 CFR 357.2; Order 783 App. B (2013-07-18)"
+
+[[concepts]]
+id = "f6.p700.l04.def_earn_amort"
+form = "6"
+page = "700"
+line = "4"
+column = "b"
+period = "annual_duration"
+required = true
+collected = true
+concept = "{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}AmortizationOfDeferredEarnings"
+declared_type = "{http://www.xbrl.org/2003/instance}monetaryItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2003/iso4217}USD"], output = "USD", currency = "USD" }
+dimensions = []
+role = "reported"
+attributes = { cos_slot = "deferred_earnings_amortisation", sign = "+", scale = "2", caption = "Amortization of Deferred Earnings" }
+authority = "18 CFR 357.2; Order 783 App. B (2013-07-18)"
+
+[[concepts]]
+id = "f6.p700.l07c.total_return"
+form = "6"
+page = "700"
+line = "7c"
+column = "b"
+period = "annual_duration"
+required = true
+collected = true
+concept = "{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}TotalReturn"
+declared_type = "{http://www.xbrl.org/2003/instance}monetaryItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2003/iso4217}USD"], output = "USD", currency = "USD" }
+dimensions = []
+role = "reported"
+attributes = { cos_slot = "return", sign = "+", scale = "2", caption = "Total Return on Rate Base" }
+authority = "18 CFR 357.2; Order 783 App. B (2013-07-18)"
+
+[[concepts]]
+id = "f6.p700.l08.income_tax"
+form = "6"
+page = "700"
+line = "8"
+column = "b"
+period = "annual_duration"
+required = true
+collected = true
+concept = "{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}IncomeTaxAllowance"
+declared_type = "{http://www.xbrl.org/2003/instance}monetaryItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2003/iso4217}USD"], output = "USD", currency = "USD" }
+dimensions = []
+role = "reported"
+attributes = { cos_slot = "income_tax", sign = "+", scale = "2", caption = "Income Tax Allowance" }
+authority = "18 CFR 357.2; Order 783 App. B (2013-07-18)"
+
+[[concepts]]
+id = "f6.p700.l09.total_cos"
+form = "6"
+page = "700"
+line = "9"
+column = "b"
+period = "annual_duration"
+required = true
+collected = true
+concept = "{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}TotalCostOfService"
+declared_type = "{http://www.xbrl.org/2003/instance}monetaryItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2003/iso4217}USD"], output = "USD", currency = "USD" }
+dimensions = []
+role = "reported"
+attributes = { cos_slot = "filed_total", sign = "+", scale = "2", caption = "Total Cost of Service" }
+authority = "18 CFR 357.2; Order 783 App. B (2013-07-18)"
+
+[[concepts]]
+id = "f6.p700.l10.total_rev"
+form = "6"
+page = "700"
+line = "10"
+column = "b"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}TotalInterstateOperatingRevenues"
+declared_type = "{http://www.xbrl.org/2003/instance}monetaryItemType"
+transform = "decimal"
+unit = { measures = ["{http://www.xbrl.org/2003/iso4217}USD"], output = "USD", currency = "USD" }
+dimensions = []
+role = "reported"
+attributes = { cos_slot = "revenue", sign = "+", scale = "2", caption = "Total Interstate Operating Revenues" }
+authority = "18 CFR 357.2; Order 783 App. B (2013-07-18)"
+
+[[concepts]]
+id = "f6.p700.l11.barrels"
+form = "6"
+page = "700"
+line = "11"
+column = "b"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}ThroughputInBarrels"
+declared_type = "{http://www.xbrl.org/2003/instance}decimalItemType"
+transform = "decimal"
+unit = { measures = ["{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}bbl"], output = "bbl", basis = "BASE-BBL-60F-GSV" }
+dimensions = []
+role = "reported"
+attributes = { cos_slot = "interstate_barrels", sign = "+", scale = "0", caption = "Throughput in Barrels" }
+authority = "18 CFR 357.2; Order 767 (2012-09-20)"
+
+[[concepts]]
+id = "f6.p700.l12.barrel_miles"
+form = "6"
+page = "700"
+line = "12"
+column = "b"
+period = "annual_duration"
+required = false
+collected = true
+concept = "{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}ThroughputInBarrelMiles"
+declared_type = "{http://www.xbrl.org/2003/instance}decimalItemType"
+transform = "decimal"
+unit = { measures = ["{https://ecollection.ferc.gov/taxonomy/form6/2025-01-01/ferc}bbl_mi"], output = "bbl-mi", basis = "BASE-BBL-MI-60F-GSV" }
+dimensions = []
+role = "reported"
+attributes = { cos_slot = "interstate_barrel_miles", sign = "+", scale = "0", caption = "Throughput in Barrel-Miles" }
+authority = "18 CFR 357.2; Order 767 (2012-09-20)"

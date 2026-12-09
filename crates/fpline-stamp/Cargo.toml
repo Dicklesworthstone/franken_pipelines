@@ -1,0 +1,21 @@
+[package]
+name = "fpline-stamp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+autobins = false
+description = "Pure Form 6 Page 700 re-renderer, shared concept map v0, FilingSpec/EditCheck records, and screen-only assurance guard (BD-091)"
+
+[dependencies]
+fpline-claim = { path = "../fpline-claim" }
+fpline-core = { path = "../fpline-core" }
+fpline-cos = { path = "../fpline-cos" }
+fpline-money = { path = "../fpline-money" }
+fpline-registry = { path = "../fpline-registry" }
+fpline-time = { path = "../fpline-time" }
+fpline-units = { path = "../fpline-units" }
+
+[lints]
+workspace = true
