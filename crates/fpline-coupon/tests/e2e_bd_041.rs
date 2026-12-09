@@ -88,48 +88,52 @@ fn parse_barlow_inputs(raw: &[u8]) -> Result<i128, String> {
 
 fn parse_network_inputs(raw: &[u8]) -> Result<i128, String> {
     let s = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
-    let (mut rcpts, mut delivs, mut linepack) = (Vec::new(), Vec::new(), 0_i128);
+    let (mut rcpts, mut delivs, mut linepack): (Option<Vec<i128>>, Option<Vec<i128>>, Option<i128>) = (None, None, None);
     for part in s.split(';') {
         let (k, v) = part.split_once('=').ok_or_else(|| format!("bad kv `{part}`"))?;
         match k.trim() {
             "receipts" => {
-                rcpts = v
-                    .split(',')
-                    .map(|t| t.trim().parse::<i128>().map_err(|e| e.to_string()))
-                    .collect::<Result<_, _>>()?;
+                rcpts = Some(
+                    v.split(',')
+                        .map(|t| t.trim().parse::<i128>().map_err(|e| e.to_string()))
+                        .collect::<Result<_, _>>()?,
+                );
             }
             "deliveries" => {
-                delivs = v
-                    .split(',')
-                    .map(|t| t.trim().parse::<i128>().map_err(|e| e.to_string()))
-                    .collect::<Result<_, _>>()?;
+                delivs = Some(
+                    v.split(',')
+                        .map(|t| t.trim().parse::<i128>().map_err(|e| e.to_string()))
+                        .collect::<Result<_, _>>()?,
+                );
             }
             "linepack" => {
-                linepack = v.trim().parse::<i128>().map_err(|e| e.to_string())?;
+                linepack = Some(v.trim().parse::<i128>().map_err(|e| e.to_string())?);
             }
             other => return Err(format!("unknown key `{other}`")),
         }
     }
-    Ok(manufactured_network_mass_residual(&rcpts, &delivs, linepack))
+    let (Some(r), Some(d), Some(lp)) = (rcpts, delivs, linepack) else {
+        return Err("missing receipts, deliveries, or linepack".into());
+    };
+    Ok(manufactured_network_mass_residual(&r, &d, lp))
 }
 
-fn parse_ratio_inputs(raw: &[u8]) -> Result<i128, String> {
+fn parse_ratio_inputs(raw: &[u8], exp_inc: u64, exp_tot: u64) -> Result<i128, String> {
     let s = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
-    let (mut num, mut den) = (None, None);
+    let (mut num, mut den, mut inc, mut tot) = (None, None, None, None);
     for part in s.split(';') {
         let (k, v) = part.split_once('=').ok_or_else(|| format!("bad kv `{part}`"))?;
         match k.trim() {
             "num" => num = Some(v.trim().parse::<i128>().map_err(|e| e.to_string())?),
             "den" => den = Some(v.trim().parse::<i128>().map_err(|e| e.to_string())?),
-            "total" | "included" => {
-                let _: u64 = v.trim().parse().map_err(|e: std::num::ParseIntError| e.to_string())?;
-            }
+            "included" => inc = Some(v.trim().parse::<u64>().map_err(|e| e.to_string())?),
+            "total" => tot = Some(v.trim().parse::<u64>().map_err(|e| e.to_string())?),
             other => return Err(format!("unknown key `{other}`")),
         }
     }
-    match (num, den) {
-        (Some(n), Some(d)) if d > 0 => Ok(n / d),
-        _ => Err("missing or non-positive num/den".into()),
+    match (num, den, inc, tot) {
+        (Some(n), Some(d), Some(i), Some(t)) if d > 1 && i == exp_inc && t == exp_tot && d == i128::from(i) && n % d == 0 => Ok(n / d),
+        _ => Err("missing or invalid num/den/included/total".into()),
     }
 }
 
@@ -279,11 +283,11 @@ fn bd041_probe_coupon_ka_runner() {
     ).expect("pin network");
     store.pin_oracle(
         capture("OR-RM26-6-NOPR", 1, true, "FERC eLibrary 20251120-3018 Exh1!C11", Some("18 CFR 342.3 (2025-11-20)")),
-        b"num=-1423294048624;den=1;total=196;included=156", b"-1423294048624",
+        b"num=-222033871585344;den=156;total=196;included=156", b"-1423294048624",
     ).expect("pin nopr");
     store.pin_oracle(
         capture("OR-RM26-6-FINAL", 1, true, "FERC eLibrary 20260424-4000 Exh1!D12", Some("18 CFR 342.3 (2026-04-24)")),
-        b"num=-547985307557;den=1;total=195;included=155", b"-547985307557",
+        b"num=-84937722671335;den=155;total=195;included=155", b"-547985307557",
     ).expect("pin final");
     let lock_fenced = matches!(OracleStore::open(&oracle_dir, DEFAULT_FIXTURE_BUDGET_BYTES), Err(OracleError::StoreLocked { .. }));
     drop(store);
@@ -322,8 +326,8 @@ fn bd041_probe_coupon_ka_runner() {
     let r_b1 = ka.run_exact_scalar_ka("KA-BARLOW-192-105", "OR-BARLOW-192-105", 1, 1, 1, parse_barlow_inputs).unwrap();
     let r_b2 = ka.run_exact_scalar_ka("KA-BARLOW-192-105", "OR-BARLOW-192-105", 2, 1, 1, parse_barlow_inputs).unwrap();
     let r_net = ka.run_exact_scalar_ka("KA-MFG-NET-01", "OR-MFG-NET-01", 1, 3, 3, parse_network_inputs).unwrap();
-    let r_nopr = ka.run_exact_scalar_ka("KA-RB-01-NOPR", "OR-RM26-6-NOPR", 1, 156, 196, parse_ratio_inputs).unwrap();
-    let r_fin = ka.run_exact_scalar_ka("KA-RB-01-FINAL", "OR-RM26-6-FINAL", 1, 155, 195, parse_ratio_inputs).unwrap();
+    let r_nopr = ka.run_exact_scalar_ka("KA-RB-01-NOPR", "OR-RM26-6-NOPR", 1, 156, 196, |raw| parse_ratio_inputs(raw, 156, 196)).unwrap();
+    let r_fin = ka.run_exact_scalar_ka("KA-RB-01-FINAL", "OR-RM26-6-FINAL", 1, 155, 195, |raw| parse_ratio_inputs(raw, 155, 195)).unwrap();
     let ka_cases = [
         ("ka.barlow_v1_historical", "oracle:OR-BARLOW-192-105@1", r_b1.passed, "1560.000000", r_b1.measured_display.as_str()),
         ("ka.barlow_v2_active", "oracle:OR-BARLOW-192-105@2", r_b2.passed, "1800.000000", r_b2.measured_display.as_str()),

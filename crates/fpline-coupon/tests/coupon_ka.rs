@@ -226,14 +226,14 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
     nopr_cap.source = "FERC eLibrary 20251120-3018 'Exhibit 1'!C11".into();
     nopr_cap.cfr_edition = Some("18 CFR 342.3 (2025-11-20)".into());
     store
-        .pin_oracle(nopr_cap, b"num=-1423294048624;den=1;total=196;included=156", b"-1423294048624")
+        .pin_oracle(nopr_cap, b"num=-222033871585344;den=156;total=196;included=156", b"-1423294048624")
         .expect("pin RM26-6 NOPR");
 
     let mut final_cap = base_capture("OR-RM26-6-FINAL", 1, true);
     final_cap.source = "FERC eLibrary 20260424-4000 Exh1!D12".into();
     final_cap.cfr_edition = Some("18 CFR 342.3 (2026-04-24)".into());
     store
-        .pin_oracle(final_cap, b"num=-547985307557;den=1;total=195;included=155", b"-547985307557")
+        .pin_oracle(final_cap, b"num=-84937722671335;den=155;total=195;included=155", b"-547985307557")
         .expect("pin RM26-6 Final");
 
     let mut tol = ToleranceTable::default();
@@ -290,9 +290,9 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
     // Run Manufactured 3-node network KA parsing pinned input bytes.
     let parse_network = |raw: &[u8]| -> Result<i128, String> {
         let s = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
-        let mut receipts = Vec::new();
-        let mut deliveries = Vec::new();
-        let mut linepack = 0_i128;
+        let mut receipts: Option<Vec<i128>> = None;
+        let mut deliveries: Option<Vec<i128>> = None;
+        let mut linepack: Option<i128> = None;
         for part in s.split(';') {
             let (k, v) = part
                 .split_once('=')
@@ -303,49 +303,53 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
                     .collect()
             };
             match k.trim() {
-                "receipts" => receipts = nums()?,
-                "deliveries" => deliveries = nums()?,
+                "receipts" => receipts = Some(nums()?),
+                "deliveries" => deliveries = Some(nums()?),
                 "linepack" => {
-                    linepack = v.trim().parse::<i128>().map_err(|e| e.to_string())?;
+                    linepack = Some(v.trim().parse::<i128>().map_err(|e| e.to_string())?);
                 }
                 other => return Err(format!("unknown key `{other}`")),
             }
         }
-        Ok(manufactured_network_mass_residual(&receipts, &deliveries, linepack))
+        let (Some(r), Some(d), Some(lp)) = (receipts, deliveries, linepack) else {
+            return Err("missing receipts, deliveries, or linepack".into());
+        };
+        Ok(manufactured_network_mass_residual(&r, &d, lp))
     };
+    assert!(parse_network(b"receipts=10;deliveries=10").is_err());
     let net_rec = runner
         .run_exact_scalar_ka("KA-MFG-NET-01", "OR-MFG-NET-01", 1, 3, 3, parse_network)
         .expect("run manufactured network KA");
     assert!(net_rec.passed);
 
-    // Run RM26-6 NOPR hook (196/156 denominator), decoding pinned numerator/denominator bytes.
-    let parse_ratio_adder = |raw: &[u8]| -> Result<i128, String> {
-        let s = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
-        let mut num = None;
-        let mut den = None;
-        for part in s.split(';') {
-            let (k, v) = part
-                .split_once('=')
-                .ok_or_else(|| format!("bad kv `{part}`"))?;
-            match k.trim() {
-                "num" => num = Some(v.trim().parse::<i128>().map_err(|e| e.to_string())?),
-                "den" => den = Some(v.trim().parse::<i128>().map_err(|e| e.to_string())?),
-                "total" | "included" => {
-                    let _: u64 = v.trim().parse().map_err(|e: std::num::ParseIntError| e.to_string())?;
+    // Run RM26-6 NOPR hook (196/156 denominator), verifying non-trivial denominator and counts.
+    let parse_ratio_adder = |exp_inc: u64, exp_tot: u64| {
+        move |raw: &[u8]| -> Result<i128, String> {
+            let s = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
+            let (mut num, mut den, mut inc, mut tot) = (None, None, None, None);
+            for part in s.split(';') {
+                let (k, v) = part
+                    .split_once('=')
+                    .ok_or_else(|| format!("bad kv `{part}`"))?;
+                match k.trim() {
+                    "num" => num = Some(v.trim().parse::<i128>().map_err(|e| e.to_string())?),
+                    "den" => den = Some(v.trim().parse::<i128>().map_err(|e| e.to_string())?),
+                    "included" => inc = Some(v.trim().parse::<u64>().map_err(|e| e.to_string())?),
+                    "total" => tot = Some(v.trim().parse::<u64>().map_err(|e| e.to_string())?),
+                    other => return Err(format!("unknown key `{other}`")),
                 }
-                other => return Err(format!("unknown key `{other}`")),
             }
+            let (Some(n), Some(d), Some(i), Some(t)) = (num, den, inc, tot) else {
+                return Err("missing num/den/included/total".into());
+            };
+            if d <= 1 || i != exp_inc || t != exp_tot || d != i128::from(i) || n % d != 0 {
+                return Err("ratio denominator/count mismatch".into());
+            }
+            Ok(n / d)
         }
-        let (Some(n), Some(d)) = (num, den) else {
-            return Err("missing num/den".into());
-        };
-        if d <= 0 {
-            return Err("non-positive den".into());
-        }
-        Ok(n / d)
     };
     let nopr_rec = runner
-        .run_exact_scalar_ka("KA-RB-01-NOPR", "OR-RM26-6-NOPR", 1, 156, 196, parse_ratio_adder)
+        .run_exact_scalar_ka("KA-RB-01-NOPR", "OR-RM26-6-NOPR", 1, 156, 196, parse_ratio_adder(156, 196))
         .expect("run RM26-6 NOPR hook");
     assert!(nopr_rec.passed);
     assert_eq!(nopr_rec.measured_display, "-1.423294048624");
