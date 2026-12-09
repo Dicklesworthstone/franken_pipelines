@@ -947,6 +947,8 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
         "create [tmp]! already exists",
         "(no)! eexist",
         "did not overwrite (tmp). file exists",
+        "open(\"/tmp/a:b\")! file exists",
+        "\"unclosed\n\"foo\"! file exists",
     ] {
         let mut efs = PhraseFs { msg: real_exists, removed: false, calls: 0 };
         assert_eq!(
@@ -956,6 +958,42 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
         );
         assert!(!efs.removed, "AlreadyExists `{real_exists}` must preserve colliding file");
     }
+    // W16-RT-1: escaped quote before `!` is NOT a closer; `! err = eexist`, `! = eexist`, and quoted colon clauses are negated.
+    for neg_phrase in [
+        "\"foo\\\"!eexist\"",
+        "\"foo\\\"! eexist\"",
+        "! err = eexist",
+        "! = eexist",
+        "! err=eexist",
+        "\"not: eexist\"",
+        "\"no; eexist\"",
+    ] {
+        let mut efs = PhraseFs { msg: neg_phrase, removed: false, calls: 0 };
+        assert!(
+            efs.write_temp_exclusive(&root.join("p4_neg.tmp"), b"x").is_err(),
+            "W16-RT-1 negated phrase `{neg_phrase}` must NOT classify as AlreadyExists"
+        );
+        assert!(efs.removed, "W16-RT-1 negated phrase `{neg_phrase}` must clean up partial temp file");
+    }
+    // W16-RT-2: admit_backend_support rejects whitespace/control-char manifest fields & adr_id.
+    let clean_bm = fpline_runtime::storage::BackendManifest {
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        filesystem_label: "ext4".into(),
+        flush_mode: FlushMode::PosixFsyncDir,
+        support_status: fpline_runtime::storage::BackendSupportStatus::CandidateOnly,
+    };
+    let bad_bm = fpline_runtime::storage::BackendManifest {
+        os: "linux\n".into(),
+        ..clean_bm.clone()
+    };
+    let bad_adr = fpline_runtime::storage::SupportAdrRef {
+        adr_id: " adr-1 ".into(),
+        qualified_manifest_digest: clean_bm.digest(),
+        is_m1_gate_trench_lab_01: true,
+    };
+    assert_eq!(fpline_runtime::storage::admit_backend_support(&bad_bm, bad_bm.digest(), false, None).0, "unsupported");
+    assert_eq!(fpline_runtime::storage::admit_backend_support(&clean_bm, clean_bm.digest(), false, Some(&bad_adr)), ("unsupported", "invalid_adr_id"));
     let mut os_fs = OsDurableFs::new();
     assert_eq!(os_fs.read_bytes_opt(&root.join("definitely_absent.bin")).unwrap(), None);
     let real_f = root.join("opt_real.bin");

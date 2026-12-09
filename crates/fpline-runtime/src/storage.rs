@@ -147,6 +147,12 @@ pub struct SupportAdrRef {
 /// Deployment status remains `"unsupported"` unless `evidence_manifest_digest` matches
 /// `target.digest()`, the evidence is an independent M1 `GATE-TRENCH-LAB-01` qualification
 /// (not an M0 rehearsal), and a matching non-empty support ADR names the exact manifest.
+fn is_clean_support_token(s: &str) -> bool {
+    !s.is_empty()
+        && s == s.trim()
+        && s.bytes().all(|b| b > 0x20 && b != 0x7f)
+}
+
 #[must_use]
 pub fn admit_backend_support(
     target: &BackendManifest,
@@ -154,6 +160,12 @@ pub fn admit_backend_support(
     evidence_is_m0_rehearsal: bool,
     adr: Option<&SupportAdrRef>,
 ) -> (&'static str, &'static str) {
+    if !is_clean_support_token(&target.os)
+        || !is_clean_support_token(&target.arch)
+        || !is_clean_support_token(&target.filesystem_label)
+    {
+        return ("unsupported", "invalid_manifest_field");
+    }
     if target.digest() != evidence_manifest_digest {
         return ("unsupported", "manifest_digest_mismatch");
     }
@@ -162,7 +174,7 @@ pub fn admit_backend_support(
     }
     match adr {
         None => ("unsupported", "missing_support_adr"),
-        Some(a) if a.adr_id.trim().is_empty() => ("unsupported", "empty_adr_id"),
+        Some(a) if !is_clean_support_token(&a.adr_id) => ("unsupported", "invalid_adr_id"),
         Some(a) if !a.is_m1_gate_trench_lab_01 => ("unsupported", "adr_not_m1_gate_qualified"),
         Some(a) if a.qualified_manifest_digest != target.digest() => {
             ("unsupported", "adr_cites_different_backend")
@@ -302,10 +314,20 @@ pub trait DurableFs {
                         let lc = detail.to_ascii_lowercase();
                         let mut clauses: Vec<(usize, &str, Option<char>)> = Vec::new();
                         let mut start = 0usize;
+                        let mut in_quote = false;
+                        let lc_bytes = lc.as_bytes();
                         for (i, ch) in lc.char_indices() {
-                            if matches!(ch, ':' | ';' | ',' | '\n') {
+                            if ch == '"' {
+                                let bs = lc_bytes[..i].iter().rev().take_while(|&&x| x == b'\\').count();
+                                if bs % 2 == 0 {
+                                    in_quote = !in_quote;
+                                }
+                            } else if ch == '\n' || (!in_quote && matches!(ch, ':' | ';' | ',')) {
                                 clauses.push((start, &lc[start..i], Some(ch)));
                                 start = i + ch.len_utf8();
+                                if ch == '\n' {
+                                    in_quote = false;
+                                }
                             }
                         }
                         clauses.push((start, &lc[start..], None));
@@ -330,7 +352,7 @@ pub trait DurableFs {
                         }
                         fn clean_tok(s: &str) -> &str {
                             s.trim_matches('\'')
-                                .trim_end_matches(|c| matches!(c, '.' | '!' | '?'))
+                                .trim_end_matches(|c| matches!(c, '.' | '!' | '?' | ':' | ';' | ','))
                                 .trim_matches('\'')
                         }
                         let is_neg = |w: &str| {
@@ -374,8 +396,22 @@ pub trait DurableFs {
                                     let after_closer = match prev_ch {
                                         Some(')' | ']' | '}' | '>') => true,
                                         Some('"') => {
-                                            let q = unescaped_quote_count(&lc.as_bytes()[..c_off + tok_start]);
-                                            q > 0 && q % 2 == 0
+                                            let quote_pos = c_off + tok_start - 1;
+                                            let bs = lc.as_bytes()[..quote_pos]
+                                                .iter()
+                                                .rev()
+                                                .take_while(|&&x| x == b'\\')
+                                                .count();
+                                            if bs % 2 == 0 {
+                                                let line_start = lc.as_bytes()[..c_off + tok_start]
+                                                    .iter()
+                                                    .rposition(|&b| b == b'\n')
+                                                    .map_or(0, |p| p + 1);
+                                                let q = unescaped_quote_count(&lc.as_bytes()[line_start..c_off + tok_start]);
+                                                q > 0 && q % 2 == 0
+                                            } else {
+                                                false
+                                            }
                                         }
                                         _ => false,
                                     };
@@ -442,7 +478,16 @@ pub trait DurableFs {
                                         && (kt.ends_with("!=")
                                             || kt.ends_with("!==")
                                             || (kt.starts_with('!') && kt.ends_with('=')));
-                                    if (kt == "!" && k + 1 == i) || neg_assign_prefix || is_neg(kt) {
+                                    let bang_negates_target = kt == "!"
+                                        && (k + 1 == i
+                                            || toks[k + 1..i].iter().enumerate().all(|(rel, &(mid, _))| {
+                                                matches!(mid, "=" | "==" | "===")
+                                                    || mid.ends_with('=')
+                                                    || (rel + 1 < i - (k + 1)
+                                                        && mid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                                                        && matches!(toks[k + 2 + rel].0, "=" | "==" | "==="))
+                                            }));
+                                    if bang_negates_target || neg_assign_prefix || is_neg(kt) {
                                         prev_neg = true;
                                         break;
                                     }

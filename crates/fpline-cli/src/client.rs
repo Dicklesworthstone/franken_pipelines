@@ -1886,6 +1886,29 @@ mod tests {
             srv.join().unwrap();
             assert_eq!(resp_out.exit, ExitCode::Ok, "exact MAX_BYTES + newline reply must not return Indeterminate");
             assert_eq!(resp_out.human.len(), pad);
+
+            // W16-RT-3: CRLF-terminated NDJSON reply must be rejected as non-canonical framing.
+            let crlf_sock = dir.join("crlf.sock");
+            let crlf_listener = UnixListener::bind(&crlf_sock).unwrap();
+            let crlf_srv = std::thread::spawn(move || {
+                let (mut s, _) = crlf_listener.accept().unwrap();
+                let mut req_buf = String::new();
+                let _ = BufReader::new(s.try_clone().unwrap()).read_line(&mut req_buf);
+                let _ = s.write_all(b"{\"exit\":0,\"human\":\"ok\",\"envelope\":{}}\r\n");
+            });
+            let crlf_inv = DaemonInvocation {
+                verb: "anchor.show",
+                args: BTreeMap::new(),
+                idempotency_key: None,
+                socket_path: Some(crlf_sock.to_string_lossy().into_owned()),
+                credential_id: "c".into(),
+                token: "t".into(),
+                peer_uid: 1000,
+                public_snapshot_path: None,
+            };
+            let crlf_out = execute_daemon_invocation(&crlf_inv);
+            crlf_srv.join().unwrap();
+            assert_ne!(crlf_out.exit, ExitCode::Ok, "CRLF daemon reply must be rejected");
         }
         // W14-SC-4: companion rev_cos / ror_interval flags parse cleanly.
         let parsed = parse_daemon_command(&[
