@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# BD-281 E2E harness: M0 keyed-write admission matrix (`repair.prepare`, `open.resolve`,
+# `repair.run`) plus post-commit daemon-restart settlement against real compiled `fplined`
+# (and `fpline` CLI when FPLINE_BIN is set or discovered alongside FPLINED_BIN).
+# Emits a canonical FMT-TESTLOG-1 stream self-validated via tests/e2e/testlog_v1.py.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+CALLER_PWD="$(pwd)"
+
+abs_from_caller() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *)  printf '%s/%s\n' "$CALLER_PWD" "$1" ;;
+  esac
+}
+
+DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
+RAW_LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/keys_m0_matrix.ndjson}}"
+LOG_PATH="$(abs_from_caller "$RAW_LOG_PATH")"
+while [[ "$LOG_PATH" != "/" && "$LOG_PATH" == */ ]]; do LOG_PATH="${LOG_PATH%/}"; done
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "keys_m0_matrix: refusing symlink or directory log path $LOG_PATH" >&2
+  exit 1
+fi
+mkdir -p "$(dirname -- "$LOG_PATH")"
+
+RAW_FPLINED="${FPLINED_BIN:-${XTASK_BIN:-}}"
+if [[ -z "$RAW_FPLINED" ]]; then
+  echo "keys_m0_matrix: set FPLINED_BIN (or run via cargo test -p fpline-service --test e2e_bd_281)" >&2
+  exit 1
+fi
+FPLINED_RESOLVED="$(abs_from_caller "$RAW_FPLINED")"
+if [[ ! -f "$FPLINED_RESOLVED" || ! -x "$FPLINED_RESOLVED" ]]; then
+  echo "keys_m0_matrix: fplined binary not executable at $FPLINED_RESOLVED" >&2
+  exit 1
+fi
+
+FPLINE_RESOLVED=""
+if [[ -n "${FPLINE_BIN:-}" ]]; then
+  FPLINE_RESOLVED="$(abs_from_caller "$FPLINE_BIN")"
+  if [[ ! -f "$FPLINE_RESOLVED" || ! -x "$FPLINE_RESOLVED" ]]; then
+    echo "keys_m0_matrix: fpline binary not executable at $FPLINE_RESOLVED" >&2
+    exit 1
+  fi
+fi
+
+if [[ "${FPLINE_REQUIRE_CLI_BIN:-0}" == "1" && -z "$FPLINE_RESOLVED" ]]; then
+  echo "keys_m0_matrix: FPLINE_REQUIRE_CLI_BIN=1 requires FPLINE_BIN" >&2
+  exit 1
+fi
+
+TMP_LOG="$(mktemp "$(dirname -- "$LOG_PATH")/.bd281_log.XXXXXX")"
+trap 'rm -f "$TMP_LOG" "${TMP_LOG}".*.crash_pack.json' EXIT
+
+cd "$REPO_ROOT" || exit 1
+export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+python3 "$SCRIPT_DIR/keys_m0_matrix.py" "$REPO_ROOT" "$FPLINED_RESOLVED" "$FPLINE_RESOLVED" "$TMP_LOG"
+
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "keys_m0_matrix: refusing symlink or directory log path $LOG_PATH" >&2
+  exit 1
+fi
+mv -f "$TMP_LOG" "$LOG_PATH"
