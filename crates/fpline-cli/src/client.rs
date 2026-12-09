@@ -418,15 +418,18 @@ pub fn parse_daemon_command(
                 args.insert("law_kind".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
-            "--law-points" if verb == "forecast.register" && i + 1 < rest.len() => {
-                if args.contains_key("law_points") {
-                    return Err("forecast law points must be supplied once");
+            option @ ("--law-points" | "--measure-atoms")
+                if verb == "forecast.register" && i + 1 < rest.len() =>
+            {
+                let name = if option == "--law-points" { "law_points" } else { "measure_atoms" };
+                if args.contains_key(name) {
+                    return Err("forecast arrays must each be supplied once");
                 }
-                let points = json::parse(rest[i + 1].as_bytes()).map_err(|_| "invalid JSON for --law-points")?;
-                if !matches!(&points, JsonValue::Array(_)) {
-                    return Err("--law-points must be a JSON array of rows");
+                let array = json::parse(rest[i + 1].as_bytes()).map_err(|_| "invalid forecast array JSON")?;
+                if !matches!(&array, JsonValue::Array(_)) {
+                    return Err("forecast law points and measure atoms require JSON arrays");
                 }
-                args.insert("law_points".into(), points);
+                args.insert(name.into(), array);
                 i += 2;
             }
             "--estimand" if i + 1 < rest.len() => {
@@ -1440,6 +1443,26 @@ mod tests {
             request.extend(options);
             assert!(parse_daemon_command(&request).is_err());
         }
+    }
+
+    #[test]
+    fn forecast_register_preserves_mixture_components_and_common_measure_in_both_parsers() {
+        let points = r#"[["atom","0","1"],["gaussian","2","0.5","3"]]"#;
+        let atoms = r#"["0","4"]"#;
+        let words = ["forecast", "register", "--question-id", "q", "--respondent-id", "C999001",
+            "--target-start-unix-secs", "2000000000", "--law-kind", "mixture", "--law-points", points,
+            "--measure-atoms", atoms, "--key", "fpline1:sho.local.1:fc:C999001:q:FY2033:g0"];
+        let invocation = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(invocation.args["law_points"], json::parse(points.as_bytes()).unwrap());
+        assert_eq!(invocation.args["measure_atoms"], json::parse(atoms.as_bytes()).unwrap());
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+        let mut args = catalog.parse_cli(&argv).unwrap().into_arguments();
+        assert_eq!(args.remove("key").unwrap().as_str(), invocation.idempotency_key.as_deref());
+        assert_eq!(args, invocation.args);
+        assert!(parse_daemon_command(&["forecast", "register", "--measure-atoms", "{}"]).is_err());
+        assert!(parse_daemon_command(&["forecast", "register", "--measure-atoms", "[]", "--measure-atoms", atoms]).is_err());
     }
 
     #[test]

@@ -383,3 +383,100 @@ fn honest_mixed_log_loss_minimizes_the_known_atomic_and_gaussian_expectation() {
     }
     assert!(scores[0] < scores[1] && scores[0] < scores[2]);
 }
+
+fn freeze_ensemble(law: GaussianMixture, measure: DominatingMeasure) -> ForecastRegistration {
+    let ensemble = ledger::RegisteredMixture::new(law, measure).unwrap();
+    ForecastRegistration::freeze(
+        fpline_core::WorldId::parse("sho.local.1").unwrap(), "flow-day", "station", "anc_input",
+        "ensemble", ForecastEstimand::Observable, 200, "published daily flow",
+        RegisteredLaw::GaussianMixture(ensemble), vec![], false,
+    ).unwrap()
+}
+
+#[test]
+fn registered_mixed_law_replays_atom_continuous_and_zero_mass_losses() {
+    use fpline_core::hash::hash;
+    use ledger::{ForecastScoreChannel, replay_recorded_resolution};
+
+    let shared = measure(&[0.0, 1.0]);
+    let law = mixture(&[(0.0, 0.0, 0.3), (2.0, 1.0, 0.7)]);
+    let registration = freeze_ensemble(law.clone(), shared.clone());
+    let nonce = BlindingNonce::from_bytes(*hash(b"mixture-opening").as_bytes()).unwrap();
+    let commitment = BlindedCommitment::commit(&registration, nonce);
+    let proof = commitment.commitment_digest.as_bytes().to_vec();
+    let receipt = IndependentTimeReceipt {
+        commitment_digest: commitment.commitment_digest, receipt_unix_secs: 100,
+        trust_anchor_digest: hash(b"fixture authority"),
+        kind: TimeReceiptKind::Rfc3161Tsa {
+            authority_id: "fixture authority".into(), token_digest: hash(&proof),
+        },
+        proof_bytes: proof,
+    };
+    let disclosure = DisclosureEvidence {
+        question_id: registration.question_id.clone(), respondent_id: registration.respondent_id.clone(),
+        earliest_public_disclosure_unix_secs: 300, disclosure_locator: "published station reading".into(),
+        observation_source_digest: hash(b"fixture station data"),
+    };
+
+    for (y, oracle_suffix) in [(0.0, Some("0")), (2.0, Some("2")), (1.0, None)] {
+        let observation = ForecastOutcome::Real { space: space(), value: number(y) };
+        let result = resolve_forecast(
+            &registration, &commitment, nonce, &receipt, &disclosure, Some(&observation), None,
+        ).unwrap();
+        assert_eq!(result.disposition, ResolutionDisposition::Counted);
+        let primary = result.primary_score.as_ref().unwrap();
+        let log = result.secondary_log_score.as_ref().unwrap();
+        assert_eq!(primary.contract(), &registration.law.score_contract(ForecastScoreChannel::Primary).unwrap());
+        assert_eq!(log.contract(), &registration.law.score_contract(ForecastScoreChannel::Log).unwrap());
+        assert_eq!(log.contract().units(), ScoreUnits::Nats(shared.clone()));
+        assert_eq!(primary, &law.crps(&target(y)).unwrap());
+        if let Some(suffix) = oracle_suffix {
+            mixed_close(finite(primary), mixed_oracle(&format!("zero_crps_{suffix}")));
+            mixed_close(finite(log), mixed_oracle(&format!("zero_log_{suffix}")));
+        } else {
+            // The comparison measure has an atom here that this report assigns no mass.
+            assert_eq!(log.loss(), LossValue::PositiveInfinity);
+        }
+        let replayed = replay_recorded_resolution(
+            &registration, &commitment, nonce, &receipt, &disclosure, Some(&observation),
+            None, result.resolution_digest,
+        ).unwrap();
+        assert_eq!(replayed, result);
+    }
+}
+
+#[test]
+fn mixture_opening_binds_component_kinds_order_parameters_weights_and_shared_measure() {
+    use fpline_core::hash::hash;
+    use ledger::{ForecastScoreChannel, RegisteredMixture};
+
+    let shared = measure(&[0.0, 1.0]);
+    let original = mixture(&[(0.0, 0.0, 0.3), (2.0, 1.0, 0.7)]);
+    let registration = freeze_ensemble(original.clone(), shared.clone());
+    let nonce = BlindingNonce::from_bytes(*hash(b"mixture-commitment").as_bytes()).unwrap();
+    let commitment = BlindedCommitment::commit(&registration, nonce);
+    commitment.verify_reveal(&registration, nonce).unwrap();
+    for parts in [
+        [(2.0, 1.0, 0.7), (0.0, 0.0, 0.3)],
+        [(0.0, 0.1, 0.3), (2.0, 1.0, 0.7)],
+        [(1.0, 0.0, 0.3), (2.0, 1.0, 0.7)],
+        [(0.0, 0.0, 0.3), (3.0, 1.0, 0.7)],
+        [(0.0, 0.0, 0.3), (2.0, 1.5, 0.7)],
+        [(0.0, 0.0, 0.6), (2.0, 1.0, 1.4)],
+    ] {
+        let changed = freeze_ensemble(mixture(&parts), shared.clone());
+        assert_eq!(commitment.verify_reveal(&changed, nonce), Err(LedgerForecastError::CommitmentMismatch));
+    }
+    let alternate = freeze_ensemble(original.clone(), measure(&[0.0]));
+    assert_eq!(commitment.verify_reveal(&alternate, nonce), Err(LedgerForecastError::CommitmentMismatch));
+    let original_log = registration.law.score_contract(ForecastScoreChannel::Log).unwrap();
+    refusal(original_log.ensure_same_rule(&alternate.law.score_contract(ForecastScoreChannel::Log).unwrap()));
+
+    for invalid in [
+        measure(&[1.0]), DominatingMeasure::lebesgue(space()),
+        DominatingMeasure::quantity_counting(space()), DominatingMeasure::named("flow", "custom").unwrap(),
+        DominatingMeasure::lebesgue(QuantitySpace::new("gas-day-flow", "m3/s").unwrap()),
+    ] {
+        refusal(RegisteredMixture::new(original.clone(), invalid));
+    }
+}

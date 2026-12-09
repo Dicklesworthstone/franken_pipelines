@@ -641,3 +641,6 @@ fn unbound_foreign_ambiguous_and_late_policy_inputs_refuse_before_write() {
 
 #[path = "forecast_recovery/verified_show.rs"]
 mod verified_show;
+
+#[path = "forecast_recovery/mixture.rs"]
+mod mixture;

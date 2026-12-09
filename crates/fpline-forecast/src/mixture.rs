@@ -100,12 +100,7 @@ impl GaussianMixture {
         &self, outcome: &TargetValue, measure: &DominatingMeasure,
     ) -> Result<Score, ScoreError> {
         self.check_outcome(outcome)?;
-        let support = measure.continuous_atom_support(self.quantity_space())?;
-        for component in &self.components {
-            if let MixtureComponent::Atom(atom) = component && !contains(support, atom) {
-                return Err(ScoreError::Incompatible("the declared measure omits a positive mixture atom"));
-            }
-        }
+        let support = self.measure_support(measure)?;
         let masses = normalized_weights(&self.weights)?;
         let loss = if contains(support, outcome) {
             let mut at = Vec::new();
@@ -145,6 +140,19 @@ impl GaussianMixture {
             Evaluation::AnalyticLogDensity, LawSupport::NormalizedLaw,
             Observation::Real(outcome.clone()), loss,
         ))
+    }
+
+    /// Validate the complete measure independently of the realized coordinate.
+    pub(crate) fn measure_support<'a>(
+        &self, measure: &'a DominatingMeasure,
+    ) -> Result<&'a [TargetValue], ScoreError> {
+        let support = measure.continuous_atom_support(self.quantity_space())?;
+        for component in &self.components {
+            if let MixtureComponent::Atom(atom) = component && !contains(support, atom) {
+                return Err(ScoreError::Incompatible("the declared measure omits a positive mixture atom"));
+            }
+        }
+        Ok(support)
     }
 
     fn check_outcome(&self, outcome: &TargetValue) -> Result<(), ScoreError> {

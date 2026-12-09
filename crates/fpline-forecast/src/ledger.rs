@@ -14,8 +14,8 @@ use fpline_core::{CanonicalF64, WorldId};
 
 use crate::{
     Bernoulli, CentralInterval, CoverageDiagnostic, DiscreteDistribution, DominatingMeasure,
-    EventSpace, Gaussian, Probability, QuantileForecast, QuantitySpace, Score, ScoreContract,
-    ScoreError, TargetScale, TargetValue, score::ContractKind,
+    EventSpace, Gaussian, GaussianMixture, MixtureComponent, Probability, QuantileForecast,
+    QuantitySpace, Score, ScoreContract, ScoreError, TargetScale, TargetValue, score::ContractKind,
 };
 
 /// Domain-separation prefix mandated by BD-038 for blinded forecast commitments:
@@ -54,6 +54,24 @@ impl ClassifiedOutput for ForecastEstimand {
     const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
 }
 
+/// A normalized mixture and the shared measure on which its log score is elicited.
+/// The measure may include atoms of other forecasts in the same comparison.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegisteredMixture {
+    law: GaussianMixture,
+    measure: DominatingMeasure,
+}
+
+impl RegisteredMixture {
+    pub fn new(law: GaussianMixture, measure: DominatingMeasure) -> Result<Self, ScoreError> {
+        law.measure_support(&measure)?;
+        Ok(Self { law, measure })
+    }
+
+    pub fn law(&self) -> &GaussianMixture { &self.law }
+    pub fn measure(&self) -> &DominatingMeasure { &self.measure }
+}
+
 /// Typed forecast representation frozen inside a `ForecastRegistration`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RegisteredLaw {
@@ -74,6 +92,7 @@ pub enum RegisteredLaw {
     },
     FiniteDiscrete(DiscreteDistribution),
     Quantiles(QuantileForecast),
+    GaussianMixture(RegisteredMixture),
 }
 
 /// Select the proper loss before observing the outcome. Partial summaries
@@ -109,7 +128,7 @@ impl RegisteredLaw {
                 let _ = CentralInterval::new(lo, hi, *alpha)?;
                 Ok(())
             }
-            Self::Bernoulli { .. } | Self::FiniteDiscrete(_) | Self::Quantiles(_) => Ok(()),
+            Self::Bernoulli { .. } | Self::FiniteDiscrete(_) | Self::Quantiles(_) | Self::GaussianMixture(_) => Ok(()),
         }
     }
 
@@ -129,6 +148,8 @@ impl RegisteredLaw {
             (Self::FiniteDiscrete(law), Log) => {
                 ContractKind::Log(DominatingMeasure::quantity_counting(law.support()[0].space().clone()))
             }
+            (Self::GaussianMixture(mixture), Primary) => ContractKind::Crps(mixture.law.quantity_space().clone()),
+            (Self::GaussianMixture(mixture), Log) => ContractKind::Log(mixture.measure.clone()),
             (Self::Quantiles(law), Primary) => ContractKind::Quantiles {
                 space: law.rule().space().clone(),
                 levels: law.rule().levels().to_vec(),
@@ -144,6 +165,7 @@ impl RegisteredLaw {
             Self::Gaussian { space, .. } | Self::CentralInterval { space, .. } => Some(space),
             Self::FiniteDiscrete(law) => Some(law.support()[0].space()),
             Self::Quantiles(law) => Some(law.rule().space()),
+            Self::GaussianMixture(mixture) => Some(mixture.law.quantity_space()),
             Self::Bernoulli { .. } => None,
         }
     }
@@ -188,6 +210,33 @@ impl RegisteredLaw {
                 for (atom, weight) in law.support().iter().zip(law.weights()) {
                     out.extend_from_slice(&atom.value().to_le_bytes());
                     out.extend_from_slice(&weight.value().to_le_bytes());
+                }
+            }
+            Self::GaussianMixture(mixture) => {
+                out.push(6);
+                let law = mixture.law();
+                let space = law.quantity_space();
+                push_lp_vec(out, space.quantity());
+                push_lp_vec(out, space.unit());
+                out.extend_from_slice(&(law.components().len() as u64).to_le_bytes());
+                for (component, weight) in law.components().iter().zip(law.weights()) {
+                    match component {
+                        MixtureComponent::Gaussian(component) => {
+                            out.push(1);
+                            out.extend_from_slice(&component.mean().value().to_le_bytes());
+                            out.extend_from_slice(&component.standard_deviation().target().value().to_le_bytes());
+                        }
+                        MixtureComponent::Atom(value) => {
+                            out.push(2);
+                            out.extend_from_slice(&value.value().to_le_bytes());
+                        }
+                    }
+                    out.extend_from_slice(&weight.value().to_le_bytes());
+                }
+                let atoms = mixture.measure().atom_support().unwrap_or(&[]);
+                out.extend_from_slice(&(atoms.len() as u64).to_le_bytes());
+                for atom in atoms {
+                    out.extend_from_slice(&atom.value().to_le_bytes());
                 }
             }
             Self::Quantiles(law) => {
@@ -939,6 +988,12 @@ fn score_registered_law(
         (RegisteredLaw::FiniteDiscrete(law), ForecastOutcome::Real { space, value }) => {
             let observed = TargetValue::new(space.clone(), *value);
             Ok((law.crps(&observed)?, Some(law.log_score(&observed)?), None))
+        }
+        (RegisteredLaw::GaussianMixture(mixture), ForecastOutcome::Real { space, value }) => {
+            let observed = TargetValue::new(space.clone(), *value);
+            let crps = mixture.law.crps(&observed)?;
+            let log = mixture.law.log_score(&observed, &mixture.measure)?;
+            Ok((crps, Some(log), None))
         }
         (RegisteredLaw::Quantiles(law), ForecastOutcome::Real { space, value }) => {
             let observed = TargetValue::new(space.clone(), *value);

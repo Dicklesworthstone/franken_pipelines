@@ -68,6 +68,7 @@ pub(super) fn law_data(law: &RegisteredLaw) -> BTreeMap<String, JsonValue> {
             ("upper_bits".into(), JsonValue::string(upper.to_bits().to_string())),
             ("alpha_bits".into(), JsonValue::string(alpha.value().to_bits().to_string())),
         ]),
+        RegisteredLaw::GaussianMixture(mixture) => super::forecast_mixture::data(mixture),
         RegisteredLaw::FiniteDiscrete(law) => table_data(
             "discrete", law.support()[0].space(),
             law.support().iter().zip(law.weights()).map(|(atom, weight)| [atom.value(), weight.value()]),
@@ -110,6 +111,17 @@ fn table_data<const N: usize>(
 #[derive(Clone, Copy)]
 pub(super) enum PointEncoding { Decimal, Bits }
 
+impl PointEncoding {
+    pub(super) fn parse(self, entry: &JsonValue) -> Result<CanonicalF64, String> {
+        let string = entry.as_str().ok_or("forecast point entries must be strings")?;
+        let value = match self {
+            PointEncoding::Decimal => string.parse::<f64>().map_err(|_| "invalid decimal in forecast point")?,
+            PointEncoding::Bits => f64::from_bits(string.parse::<u64>().map_err(|_| "invalid bit pattern in forecast point")?),
+        };
+        CanonicalF64::new(value).map_err(|e| e.to_string())
+    }
+}
+
 fn table_rows<const N: usize>(
     input: Option<&JsonValue>,
     encoding: PointEncoding,
@@ -120,20 +132,12 @@ fn table_rows<const N: usize>(
     if points.is_empty() || points.len() > 4096 {
         return Err("forecast law must contain between 1 and 4096 points".into());
     }
-    let parse = |entry: &JsonValue| -> Result<CanonicalF64, String> {
-        let string = entry.as_str().ok_or("forecast point entries must be strings")?;
-        let value = match encoding {
-            PointEncoding::Decimal => string.parse::<f64>().map_err(|_| "invalid decimal in forecast point")?,
-            PointEncoding::Bits => f64::from_bits(string.parse::<u64>().map_err(|_| "invalid bit pattern in forecast point")?),
-        };
-        CanonicalF64::new(value).map_err(|e| e.to_string())
-    };
     points.iter().map(|point| {
         let JsonValue::Array(entries) = point else { return Err("forecast point must be an array".into()) };
         let entries: &[JsonValue; N] = entries.as_slice().try_into().map_err(|_| "incorrect forecast point width")?;
         let mut values = [CanonicalF64::new(0.0).map_err(|e| e.to_string())?; N];
         for (slot, entry) in values.iter_mut().zip(entries) {
-            *slot = parse(entry)?;
+            *slot = encoding.parse(entry)?;
         }
         Ok(values)
     }).collect()

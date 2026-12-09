@@ -490,10 +490,14 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 kind: ArgumentKind::Array,
                 ..str_arg("filing_facts", "1 to 128 distinct filing fact IDs from the respondent. Freeze the latest committed version of each at the input anchor.", false)
             },
-            choice_arg("law_kind", "Forecast representation. Defaults to gaussian.", &["gaussian", "interval", "bernoulli", "discrete", "quantiles"]),
+            choice_arg("law_kind", "Forecast representation. Defaults to gaussian.", &["gaussian", "interval", "bernoulli", "discrete", "quantiles", "mixture"]),
             Argument {
                 kind: ArgumentKind::Array,
-                ..str_arg("law_points", "Discrete rows [atom, weight] or quantile rows [level, value, weight], as arrays of decimal strings in increasing atom or level order.", false)
+                ..str_arg("law_points", "Discrete [atom, weight] or quantile [level, value, weight] rows in increasing order. Mixture rows are [gaussian, mean, std_dev, weight] or [atom, coordinate, weight]. Use strings for tags and all numbers.", false)
+            },
+            Argument {
+                kind: ArgumentKind::Array,
+                ..str_arg("measure_atoms", "For mixtures, the shared log-score measure is Lebesgue plus a unit mass at each listed coordinate. Supply strictly increasing decimal strings or [] for Lebesgue alone.", false)
             },
             choice_arg("estimand", "Frozen estimand. Defaults to observable.", &["observable", "interventional", "counterfactual"]),
             Argument {

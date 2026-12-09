@@ -43,6 +43,9 @@ use crate::session::{ServiceRoleCap, VerifiedSession};
 mod explain_evidence;
 
 #[cfg(feature = "m0")]
+#[path = "forecast_mixture.rs"]
+mod forecast_mixture;
+#[cfg(feature = "m0")]
 #[path = "forecast_policy.rs"]
 mod forecast_policy;
 #[cfg(feature = "m0")]
@@ -2944,21 +2947,30 @@ impl ServiceNode {
             fpline_core::CanonicalF64::new(v).map_err(|e| e.to_string())
         };
 
-        if args.contains_key("law_points") && !matches!(law_kind, "discrete" | "quantiles") {
+        if args.contains_key("measure_atoms") && law_kind != "mixture" {
             return self.reply_refusal("forecast.register", 617, "ImproperScoringRule",
-                "law_points requires a discrete or quantiles report.", ExitCode::Authorization, vec![]);
+                "measure_atoms requires a mixture report.", ExitCode::Authorization, vec![]);
+        }
+        if args.contains_key("law_points") && !matches!(law_kind, "discrete" | "quantiles" | "mixture") {
+            return self.reply_refusal("forecast.register", 617, "ImproperScoringRule",
+                "law_points requires a discrete, quantiles or mixture report.", ExitCode::Authorization, vec![]);
         }
 
         let law = match law_kind {
-            "discrete" | "quantiles" => {
+            "discrete" | "quantiles" | "mixture" => {
                 let quantity = optional_str_arg(args, "quantity", "page700_cos");
                 let unit = optional_str_arg(args, "unit", "USD");
                 let result = quantity.and_then(|q| unit.map(|u| (q, u)))
                     .map_err(str::to_owned)
                     .and_then(|(q, u)| fpline_forecast::QuantitySpace::new(q, u).map_err(|e| e.to_string()))
-                    .and_then(|space| forecast_record::table_law(
-                        law_kind, space, args.get("law_points"), forecast_record::PointEncoding::Decimal,
-                    ));
+                    .and_then(|space| {
+                        let encoding = forecast_record::PointEncoding::Decimal;
+                        if law_kind == "mixture" {
+                            forecast_mixture::read(space, args.get("law_points"), args.get("measure_atoms"), encoding)
+                        } else {
+                            forecast_record::table_law(law_kind, space, args.get("law_points"), encoding)
+                        }
+                    });
                 match result {
                     Ok(law) => law,
                     Err(reason) => return self.reply_refusal("forecast.register", 617,
@@ -3031,7 +3043,7 @@ impl ServiceNode {
                 fpline_forecast::RegisteredLaw::Bernoulli { event, probability }
             }
             _ => {
-                return self.reply_refusal("forecast.register", 201, "InvalidLawKind", "law_kind must be gaussian|interval|bernoulli|discrete|quantiles.", ExitCode::Usage, vec![]);
+                return self.reply_refusal("forecast.register", 201, "InvalidLawKind", "law_kind must be gaussian|interval|bernoulli|discrete|quantiles|mixture.", ExitCode::Usage, vec![]);
             }
         };
 
@@ -4077,14 +4089,18 @@ impl ServiceNode {
                 .and_then(JsonValue::as_str)
                 .ok_or("vault law missing kind")?;
             let law = match law_kind {
-                "discrete" | "quantiles" => {
+                "discrete" | "quantiles" | "mixture" => {
                     let quantity = law_val.get("quantity").and_then(JsonValue::as_str)
                         .ok_or("missing tabulated forecast quantity")?;
                     let unit = law_val.get("unit").and_then(JsonValue::as_str)
                         .ok_or("missing tabulated forecast unit")?;
                     let space = fpline_forecast::QuantitySpace::new(quantity, unit).map_err(|e| e.to_string())?;
-                    forecast_record::table_law(law_kind, space, law_val.get("point_bits"),
-                        forecast_record::PointEncoding::Bits)?
+                    let encoding = forecast_record::PointEncoding::Bits;
+                    if law_kind == "mixture" {
+                        forecast_mixture::read(space, law_val.get("point_bits"), law_val.get("measure_atom_bits"), encoding)?
+                    } else {
+                        forecast_record::table_law(law_kind, space, law_val.get("point_bits"), encoding)?
+                    }
                 }
                 "gaussian" => {
                     let qty = law_val
