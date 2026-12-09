@@ -19,6 +19,26 @@ pub struct Page520Concepts {
     pub filed_total_34: FilingQName,
 }
 
+impl Page520Concepts {
+    fn lines(&self) -> [&FilingQName; 4] {
+        [&self.receipts_16, &self.deliveries_30, &self.lauf_32, &self.filed_total_34]
+    }
+
+    fn valid_for(&self, axis: &FilingQName) -> bool {
+        let lines = self.lines();
+        lines.iter().enumerate().all(|(i, name)| *name != axis && !lines[..i].contains(name))
+    }
+}
+
+/// Expanded names and exact member aliases of one captured taxonomy release.
+/// Member values refer to the canonical systems in the Page 520 snapshot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Page520Taxonomy {
+    pub concepts: Page520Concepts,
+    pub system_axis: FilingQName,
+    pub members: BTreeMap<FilingDimensionValue, FilingDimensionValue>,
+}
+
 /// One row in the admitted filing roster. A line absent from the filing is
 /// None. A filed nil has its own selection and retains the immutable ff_ witness.
 pub struct Page520Selections {
@@ -76,6 +96,14 @@ impl Page520Snapshot {
     /// denominator membership are constructed only inside the guarded callback.
     pub fn project(&self, sender: &Label, context: &ViewContext<'_>)
         -> Result<Projected<Result<CensusResult, SourceCensusError>>, ClaimError> {
+        self.project_with_taxonomies(sender, context, &BTreeMap::new())
+    }
+
+    /// Use the pinned release assigned to each original filing's SHA-256.
+    /// Sources without an override use the snapshot's canonical vocabulary.
+    pub fn project_with_taxonomies(&self, sender: &Label, context: &ViewContext<'_>,
+        taxonomies: &BTreeMap<SourceSha256, &Page520Taxonomy>)
+        -> Result<Projected<Result<CensusResult, SourceCensusError>>, ClaimError> {
         if self.roster.len() > MAX_CENSUS_FILINGS { return Ok(Projected::NotFound); }
         let sender = sender.join(&Label::new([Restriction::Internal])?)?;
         let eligible = || self.roster.iter().filter(|row| row.published <= self.cut.at());
@@ -94,10 +122,8 @@ impl Page520Snapshot {
                 if material.any(|source| !covered.contains(&Digest::from_bytes(*source.as_bytes()))) {
                     return Err(SourceCensusError::MissingSourceRights);
                 }
-                let concepts = [&self.concepts.receipts_16, &self.concepts.deliveries_30,
-                    &self.concepts.lauf_32, &self.concepts.filed_total_34];
                 if self.basis.unit() != Unit::Dth || !(-840..=840).contains(&self.minutes_east_of_utc)
-                    || concepts.into_iter().collect::<BTreeSet<_>>().len() != 4 {
+                    || !self.concepts.valid_for(&self.system_axis) {
                     return Err(SourceCensusError::InvalidMapping);
                 }
                 let known_members: BTreeSet<_> = self.members.values().cloned().collect();
@@ -110,6 +136,15 @@ impl Page520Snapshot {
                     if !known_members.contains(&row.key.system) {
                         return Err(SourceCensusError::SourceMismatch);
                     }
+                    let (concepts, axis, members) = match taxonomies.get(&row.source) {
+                        Some(release) => {
+                            if !release.concepts.valid_for(&release.system_axis) {
+                                return Err(SourceCensusError::InvalidMapping);
+                            }
+                            (release.concepts.lines(), &release.system_axis, &release.members)
+                        }
+                        None => (self.concepts.lines(), &self.system_axis, &self.members),
+                    };
                     let identity = (&row.key.cid, &row.filing_id);
                     let evidence = (row.source, row.published);
                     if filing_sources.insert(identity, evidence).is_some_and(|old| old != evidence) {
@@ -133,7 +168,7 @@ impl Page520Snapshot {
                             return Err(SourceCensusError::SourceMismatch);
                         };
                         if element != concepts[index] || dimensions.len() != 1
-                            || dimensions.get(&self.system_axis).and_then(|member| self.members.get(member))
+                            || dimensions.get(axis).and_then(|member| members.get(member))
                                 != Some(&row.key.system) {
                             return Err(SourceCensusError::SourceMismatch);
                         }
