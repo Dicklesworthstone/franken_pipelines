@@ -298,6 +298,12 @@ fn ka_sub_08_case() {
         let raw = std::fs::read(v1.join(name)).unwrap();
         assert_eq!(ExactQty::<EnergyKind>::decode(&raw, &reg).unwrap().encode().unwrap(), raw);
     }
+    for (name, exp_ccy) in [("usd.bin", Ccy::Usd), ("cad.bin", Ccy::Cad)] {
+        let raw = std::fs::read(v1.join(name)).unwrap();
+        let decoded = Money::decode(&raw).unwrap();
+        assert_eq!(decoded.ccy(), exp_ccy);
+        assert_eq!(decoded.encode().unwrap(), raw);
+    }
 
     // PR2 planted structurally valid wire records with kind, basis, currency, or scale errors -> typed rejection.
     assert_eq!(ExactQty::<GasVolume>::decode(&dth, &reg).unwrap_err().code(), Some("FPLINE-REF-180"));
@@ -393,7 +399,7 @@ fn check_claims_clean() {
             cand.is_file().then_some(cand)
         });
     if let Some(xb) = xtask {
-        let out = std::process::Command::new(xb)
+        let out = std::process::Command::new(&xb)
             .arg("check-claims")
             .current_dir(&root)
             .output()
@@ -403,6 +409,26 @@ fn check_claims_clean() {
             "xtask check-claims failed:\n{}\n{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
+        );
+        // Seeded bare-f64 negative fixture: `xtask check-claims --crate-dir` must reject `as f64`.
+        let tmp_base = std::env::var_os("BIG_SCRATCH")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let seeded = tmp_base.join(format!("fpline-bd021-seeded-claims-{}", std::process::id()));
+        let seeded_src = seeded.join("src");
+        std::fs::create_dir_all(&seeded_src).unwrap();
+        std::fs::write(seeded_src.join("lib.rs"), "pub fn bad_cast(x: u64) -> f64 { x as f64 }\n").unwrap();
+        let neg = std::process::Command::new(&xb)
+            .args(["check-claims", "--crate-dir", &format!("fpline-units={}", seeded.display())])
+            .current_dir(&root)
+            .output()
+            .expect("run seeded xtask check-claims negative");
+        let _ = std::fs::remove_dir_all(&seeded);
+        let neg_err = String::from_utf8_lossy(&neg.stderr);
+        assert_eq!(neg.status.code(), Some(1), "seeded bare `as f64` cast must exit 1: {neg_err}");
+        assert!(
+            neg_err.contains("fpline-units") && neg_err.contains("violations=") && !neg_err.contains("violations=0"),
+            "seeded bare `as f64` must report a fpline-units claim violation, not a CLI/IO error: {neg_err}"
         );
     }
 }
@@ -416,12 +442,23 @@ fn missing_tolerance() {
 
 #[test]
 fn unit_mismatch_in_compare() {
-    let reg = unit_registry();
+    let t60 = TempAbs::fahrenheit(Rational::from_integer(60)).unwrap();
+    let reg = UnitRegistry::new(
+        vec![
+            BasisRow::new(bid("BASE-US-1473-60F-DRY"), Unit::Mcf, BasisDefinition::Gas(GasBase { pressure: PressureAbs::new(Rational::new(1473, 100).unwrap(), PressureUnit::Psi).unwrap(), temperature: t60, water: WaterBasis::Dry, source: src() }), src()).unwrap(),
+            BasisRow::new(bid("BASE-REF-14696-60F-DRY"), Unit::Mcf, BasisDefinition::Gas(GasBase { pressure: PressureAbs::new(Rational::new(1837, 125).unwrap(), PressureUnit::Psi).unwrap(), temperature: t60, water: WaterBasis::Dry, source: src() }), src()).unwrap(),
+            BasisRow::new(bid("BASE-CA-101325-15C-DRY"), Unit::Mcf, BasisDefinition::Gas(GasBase { pressure: PressureAbs::new(Rational::new(101_325, 1_000).unwrap(), PressureUnit::Kilopascal).unwrap(), temperature: TempAbs::celsius(Rational::from_integer(15)).unwrap(), water: WaterBasis::Dry, source: src() }), src()).unwrap(),
+        ],
+        vec![RoundingRule::new(rid_half_even(), RoundingMode::HalfEven, src()).unwrap()],
+    ).unwrap();
     let a = ExactQty::<GasVolume>::new(1_000, 3, 3, 3, bid("BASE-US-1473-60F-DRY"), &reg).unwrap();
     let b = ExactQty::<GasVolume>::new(1_000, 3, 3, 3, bid("BASE-REF-14696-60F-DRY"), &reg).unwrap();
-    let err = a.checked_sub(&b).unwrap_err();
-    assert_eq!(err.code(), Some("FPLINE-REF-180"));
-    assert_eq!(err.exit_code(), 3);
+    let c = ExactQty::<GasVolume>::new(1_000, 3, 3, 3, bid("BASE-CA-101325-15C-DRY"), &reg).unwrap();
+    for rhs in [&b, &c] {
+        let err = a.checked_sub(rhs).unwrap_err();
+        assert_eq!(err.code(), Some("FPLINE-REF-180"));
+        assert_eq!(err.exit_code(), 3);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -481,18 +518,40 @@ fn refusal_matrix_103_and_180_to_187_and_properties() {
     let dc = DailyQty::new(liq, TimeBasis::CalendarDay(cid));
     assert_eq!(dg.require_support(dc.time_basis()).unwrap_err().code(), Some("FPLINE-REF-186"));
 
-    // Property: 64-sample round-trip A -> B -> A within 1 unit of declared scale (TOL-BD014-ROUNDTRIP).
+    // Property: round-trip A -> B -> A within 1 unit of declared scale (TOL-BD014-ROUNDTRIP)
+    // across GasVolume, Dth<->GJ, Dth<->MMBtu, bbl<->m^3, 0, and negative mantissas.
     let mut state = 0x3814_0000_0000_2026_u64;
-    for _ in 0..64 {
+    let mut samples = vec![0_i128, -1, 1, -1_000_000, 1_000_000];
+    for i in 0..64 {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        let mant = i128::from(state % 10_000_000) + 1;
+        let mag = i128::from(state % 10_000_000) + 1;
+        samples.push(if i % 3 == 0 { -mag } else { mag });
+    }
+    for mant in samples {
         let orig = ExactQty::<GasVolume>::new(mant, 3, 3, 3, bid("BASE-US-1473-60F-DRY"), &reg).unwrap();
         let fwd = rebase_gas(&orig, &bid("BASE-REF-14696-60F-DRY"), MeasurementContext { meter: &meter, period }, &Compressibility::Ideal, 3, &rid_half_even(), &reg).unwrap();
         let back = rebase_gas(&fwd.quantity, &bid("BASE-US-1473-60F-DRY"), MeasurementContext { meter: &meter, period }, &Compressibility::Ideal, 3, &rid_half_even(), &reg).unwrap();
-        assert!((back.quantity.mantissa() - orig.mantissa()).abs() <= 1, "roundtrip exceeded 1 quantum");
+        assert!((back.quantity.mantissa() - orig.mantissa()).abs() <= 1, "gas roundtrip exceeded 1 quantum for {mant}");
+
+        let e_orig = ExactQty::<EnergyKind>::new(mant, 3, 3, 3, bid("BTU-IT"), &reg).unwrap();
+        for tgt in ["SI", "BTU-59F"] {
+            let ef = convert_basis(&e_orig, &bid(tgt), 3, &rid_half_even(), &reg).unwrap();
+            let eb = convert_basis(&ef.quantity, &bid("BTU-IT"), 3, &rid_half_even(), &reg).unwrap();
+            assert!((eb.quantity.mantissa() - e_orig.mantissa()).abs() <= 1, "energy {tgt} roundtrip exceeded 1 quantum for {mant}");
+        }
+        let l_orig = ExactQty::<LiquidVolume>::new(mant, 3, 3, 3, bid("BASE-BBL-60F-GSV"), &reg).unwrap();
+        let lf = convert_basis(&l_orig, &bid("BASE-M3-60F-GSV"), 4, &rid_half_even(), &reg).unwrap();
+        let lb = convert_basis(&lf.quantity, &bid("BASE-BBL-60F-GSV"), 3, &rid_half_even(), &reg).unwrap();
+        assert!((lb.quantity.mantissa() - l_orig.mantissa()).abs() <= 1, "liquid roundtrip exceeded 1 quantum for {mant}");
     }
 
-    // Property: order independence across shuffled case evaluation.
+    // Property: order independence across shuffled case evaluation (hash both numerator and denominator!).
+    let hash_rat = |r: Rational| -> Digest {
+        let mut h = Hasher::new();
+        h.update(&r.numerator().to_le_bytes());
+        h.update(&r.denominator().to_le_bytes());
+        h.finalize()
+    };
     let eval_case = |k: &str| -> Digest {
         match k {
             "ka01" => {
@@ -500,9 +559,9 @@ fn refusal_matrix_103_and_180_to_187_and_properties() {
                 let c = rebase_gas(&q, &bid("BASE-REF-14696-60F-DRY"), MeasurementContext { meter: &meter, period }, &Compressibility::Ideal, 3, &rid_half_even(), &reg).unwrap();
                 hash(&c.quantity.mantissa().to_le_bytes())
             }
-            "ka02" => hash(&constants::atmosphere_pascals().checked_div(constants::psi_pascals()).unwrap().numerator().to_le_bytes()),
-            "ka03" => hash(&constants::dth_it_gigajoules().numerator().to_le_bytes()),
-            "ka05" => hash(&constants::barrel_cubic_metres().numerator().to_le_bytes()),
+            "ka02" => hash_rat(constants::atmosphere_pascals().checked_div(constants::psi_pascals()).unwrap()),
+            "ka03" => hash_rat(constants::dth_it_gigajoules()),
+            "ka05" => hash_rat(constants::barrel_cubic_metres()),
             "ka08" => hash(&Money::new(Ccy::Cad, 100_000_001).encode().unwrap()),
             _ => unreachable!(),
         }

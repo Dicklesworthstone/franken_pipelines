@@ -36,7 +36,9 @@ if [[ ! -x "$PROBE_BIN" ]]; then
 fi
 
 XTASK_OPT=""
-if [[ -n "${FPLINE_XTASK_BIN:-}" ]]; then
+if [[ -n "${FPLINE_BD021_XTASK_BIN:-}" ]]; then
+  XTASK_OPT="$(abs_from_caller "$FPLINE_BD021_XTASK_BIN")"
+elif [[ -n "${FPLINE_XTASK_BIN:-}" ]]; then
   XTASK_OPT="$(abs_from_caller "$FPLINE_XTASK_BIN")"
 elif [[ -n "${FPLINE_BD021_PROBE_BIN:-}" && -n "${XTASK_BIN:-}" ]]; then
   XTASK_OPT="$(abs_from_caller "$XTASK_BIN")"
@@ -77,10 +79,8 @@ if [[ -z "$SUMMARY_LINE" ]]; then
   exit 8
 fi
 
-mv -f "$TMP_LOG" "$LOG_PATH"
-
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
-python3 - "$LOG_PATH" "$SUMMARY_LINE" "$XTASK_OPT" <<'PY'
+python3 - "$TMP_LOG" "$SUMMARY_LINE" "$XTASK_OPT" <<'PY'
 import json
 import pathlib
 import sys
@@ -91,7 +91,12 @@ log_path = pathlib.Path(sys.argv[1])
 summary = json.loads(sys.argv[2])
 xtask_opt = sys.argv[3]
 if not summary.get("rust_validator_ok") or summary.get("civil_rows") != 109938 or summary.get("blake3_vectors") != 35 or summary.get("verdict") != "PASS":
-    raise SystemExit(f"bd-021-gate-units-det: unexpected summary {summary}")
+    bad = [
+        (r.get("seq"), r.get("step"), r.get("verdict"), r.get("reason"), r.get("observed"))
+        for r in (json.loads(ln) for ln in tl.ndjson_lines(log_path.read_bytes()))
+        if r.get("verdict") != "PASS"
+    ]
+    raise SystemExit(f"bd-021-gate-units-det: unexpected summary {summary}; failing_steps={bad}")
 disk_bytes = log_path.read_bytes()
 lines = tl.ndjson_lines(disk_bytes)
 start = json.loads(lines[0])
@@ -102,7 +107,7 @@ if log_dig != summary["raw_log_digest"]:
 if trace_dig != summary["trace_digest"]:
     raise SystemExit(f"bd-021-gate-units-det: trace_digest mismatch {trace_dig} != {summary['trace_digest']}")
 steps = {json.loads(ln)["step"] for ln in lines}
-req = ["run.start", "ka.ka_sub_01", "ka.ka_sub_02", "ka.ka_sub_03", "ka.ka_sub_04", "ka.ka_sub_05", "ka.ka_sub_08", "det.blake3_vectors", "det.ka_sub_12", "refuse.missing_tolerance", "det.classification_complete", "run.end"]
+req = ["run.start", "ka.ka_sub_01", "ka.ka_sub_02", "ka.ka_sub_03", "ka.ka_sub_04", "ka.ka_sub_05", "ka.ka_sub_08", "det.blake3_vectors", "det.ka_sub_12", "prop.roundtrip", "refuse.support_mismatch", "refuse.basis_mismatch", "refuse.missing_hv", "refuse.currency_mismatch", "refuse.gauge_pressure", "refuse.undeclared_unit", "refuse.gas_day_boundary", "refuse.missing_tolerance", "det.classification_complete", "run.end"]
 if xtask_opt:
     req.append("exec.xtask_check_claims")
 for r in req:
@@ -110,3 +115,4 @@ for r in req:
         raise SystemExit(f"bd-021-gate-units-det: missing step {r}")
 print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
 PY
+mv -f "$TMP_LOG" "$LOG_PATH"
