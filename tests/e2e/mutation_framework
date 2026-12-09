@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# BD-043 E2E script: Pre-registered D-11 12-class 808-trial mutation framework over a toy spine,
+# fpline-lab seeded replay, dedicated planted-miss failing invocation sealing a CAS crash pack,
+# and separate testlog replay invocation against that sealed crash-pack digest.
+# Cross-validated by BOTH BD-042's Rust validator (V-10 FaultLibrary) and tests/e2e/testlog_v1.py.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+CALLER_PWD="$(pwd)"
+
+abs_from_caller() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *)  printf '%s/%s\n' "$CALLER_PWD" "$1" ;;
+  esac
+}
+
+DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
+RAW_LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-043-mutation-framework.ndjson}}"
+LOG_PATH="$(abs_from_caller "$RAW_LOG_PATH")"
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "mutation_framework: refusing symlink or directory log path $LOG_PATH" >&2
+  exit 1
+fi
+mkdir -p "$(dirname -- "$LOG_PATH")"
+
+RAW_PROBE_BIN="${FPLINE_BD043_PROBE_BIN:-${XTASK_BIN:-}}"
+if [[ -z "$RAW_PROBE_BIN" ]]; then
+  echo "mutation_framework: set FPLINE_BD043_PROBE_BIN (or run via cargo test -p fpline-coupon --test e2e_bd_043)" >&2
+  exit 1
+fi
+PROBE_BIN="$(abs_from_caller "$RAW_PROBE_BIN")"
+if [[ ! -x "$PROBE_BIN" ]]; then
+  echo "mutation_framework: probe binary not executable at $PROBE_BIN" >&2
+  exit 1
+fi
+
+cd "$REPO_ROOT" || exit 1
+
+TS="$(date -u +%Y-%m-%dT%H:%M:%S).000Z"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+SCRATCH_BASE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}"
+mkdir -p "$SCRATCH_BASE"
+WORK_DIR="$(mktemp -d "$SCRATCH_BASE/bd043_work.XXXXXX")"
+TMP_LOG="$(mktemp "$(dirname -- "$LOG_PATH")/.bd043_log.XXXXXX")"
+trap 'rm -rf "$WORK_DIR" "$TMP_LOG"' EXIT
+
+CAS_DIR="$WORK_DIR/cas"
+V10_JSON="$WORK_DIR/fault_library_v10.json"
+MISS_LOG="$WORK_DIR/planted_miss.ndjson"
+REPLAY_LOG="$WORK_DIR/replay.ndjson"
+ERR_FILE="$WORK_DIR/err.txt"
+
+# 1. Main 808-trial passing run.
+set +e
+OUT_PASS="$(FPLINE_BD043_LOG_PATH="$TMP_LOG" \
+  FPLINE_BD043_V10_PATH="$V10_JSON" \
+  FPLINE_BD043_CAS_DIR="$CAS_DIR" \
+  FPLINE_BD043_RUN_ID="BD-043.${STAMP}.a0430001" \
+  FPLINE_BD043_TS="$TS" \
+  "$PROBE_BIN" --exact bd043_probe_passing_run --ignored --nocapture 2>"$ERR_FILE")"
+RC_PASS=$?
+set -e
+if [[ $RC_PASS -ne 0 ]]; then
+  echo "mutation_framework: passing probe exited $RC_PASS: $(cat "$ERR_FILE" 2>/dev/null || true)" >&2
+  exit "$RC_PASS"
+fi
+PASS_LINE="$({ printf '%s\n' "$OUT_PASS" | grep '^FPLINE_BD043_PASS:' || true; } | tail -n 1 | sed 's/^FPLINE_BD043_PASS://')"
+if [[ -z "$PASS_LINE" ]]; then
+  echo "mutation_framework: missing FPLINE_BD043_PASS summary" >&2
+  exit 8
+fi
+
+# 2. Dedicated planted-miss failing run (seals real CAS crash pack on failing run.end).
+set +e
+OUT_MISS="$(FPLINE_BD043_MISS_LOG="$MISS_LOG" \
+  FPLINE_BD043_CAS_DIR="$CAS_DIR" \
+  FPLINE_BD043_RUN_ID="BD-043.${STAMP}.a0430002" \
+  FPLINE_BD043_TS="$TS" \
+  "$PROBE_BIN" --exact bd043_probe_planted_miss --ignored --nocapture 2>"$ERR_FILE")"
+RC_MISS=$?
+set -e
+if [[ $RC_MISS -ne 0 ]]; then
+  echo "mutation_framework: planted-miss probe exited $RC_MISS: $(cat "$ERR_FILE" 2>/dev/null || true)" >&2
+  exit "$RC_MISS"
+fi
+MISS_LINE="$({ printf '%s\n' "$OUT_MISS" | grep '^FPLINE_BD043_MISS:' || true; } | tail -n 1 | sed 's/^FPLINE_BD043_MISS://')"
+if [[ -z "$MISS_LINE" ]]; then
+  echo "mutation_framework: missing FPLINE_BD043_MISS summary" >&2
+  exit 8
+fi
+
+# Extract sealed crash_pack digest, seed, and mutated_digest without jq.
+read -r MISS_SEED MISS_MUT MISS_PACK < <(python3 - "$MISS_LINE" <<'PY'
+import json, sys
+m = json.loads(sys.argv[1])
+seed_s = str(m.get("seed", ""))
+mut_s = str(m.get("mutated_digest", ""))
+pack_s = str(m.get("crash_pack", ""))
+if (
+    not m.get("rust_validator_ok")
+    or m.get("verdict") != "FAIL"
+    or not seed_s.isdigit()
+    or not mut_s.startswith("blake3:")
+    or not pack_s.startswith("blake3:")
+):
+    raise SystemExit(f"mutation_framework: invalid planted-miss summary {m}")
+print(seed_s, mut_s, pack_s)
+PY
+)
+if [[ -z "$MISS_SEED" || -z "$MISS_MUT" || -z "$MISS_PACK" ]]; then
+  echo "mutation_framework: failed extracting planted-miss fields" >&2
+  exit 8
+fi
+
+# 3. Separate replay invocation loading the sealed crash pack from CAS.
+set +e
+OUT_REPLAY="$(FPLINE_BD043_REPLAY_LOG="$REPLAY_LOG" \
+  FPLINE_BD043_CAS_DIR="$CAS_DIR" \
+  FPLINE_BD043_CRASH_PACK="$MISS_PACK" \
+  FPLINE_BD043_SEED="$MISS_SEED" \
+  FPLINE_BD043_MUT_DIG="$MISS_MUT" \
+  FPLINE_BD043_RUN_ID="BD-043.${STAMP}.a0430003" \
+  FPLINE_BD043_TS="$TS" \
+  "$PROBE_BIN" --exact bd043_probe_replay --ignored --nocapture 2>"$ERR_FILE")"
+RC_REPLAY=$?
+set -e
+if [[ $RC_REPLAY -ne 0 ]]; then
+  echo "mutation_framework: replay probe exited $RC_REPLAY: $(cat "$ERR_FILE" 2>/dev/null || true)" >&2
+  exit "$RC_REPLAY"
+fi
+REPLAY_LINE="$({ printf '%s\n' "$OUT_REPLAY" | grep '^FPLINE_BD043_REPLAY:' || true; } | tail -n 1 | sed 's/^FPLINE_BD043_REPLAY://')"
+if [[ -z "$REPLAY_LINE" ]]; then
+  echo "mutation_framework: missing FPLINE_BD043_REPLAY summary" >&2
+  exit 8
+fi
+
+export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+python3 - "$TMP_LOG" "$MISS_LOG" "$REPLAY_LOG" "$V10_JSON" "$PASS_LINE" "$MISS_LINE" "$REPLAY_LINE" "$PROBE_BIN" "$MISS_SEED" <<'PY'
+import json
+import pathlib
+import sys
+
+import testlog_v1 as tl
+
+pass_log = pathlib.Path(sys.argv[1])
+miss_log = pathlib.Path(sys.argv[2])
+replay_log = pathlib.Path(sys.argv[3])
+v10 = json.loads(pathlib.Path(sys.argv[4]).read_text(encoding="utf-8"))
+pass_sum = json.loads(sys.argv[5])
+miss_sum = json.loads(sys.argv[6])
+replay_sum = json.loads(sys.argv[7])
+probe_bin = pathlib.Path(sys.argv[8])
+miss_seed = sys.argv[9]
+
+if (
+    not pass_sum.get("rust_validator_ok")
+    or pass_sum.get("trials") != 808
+    or pass_sum.get("swap_headline_unchanged") != 200
+    or pass_sum.get("verdict") != "PASS"
+):
+    raise SystemExit(f"mutation_framework: unexpected pass summary {pass_sum}")
+if not replay_sum.get("rust_validator_ok") or replay_sum.get("replay_rc") != 0 or replay_sum.get("verdict") != "PASS":
+    raise SystemExit(f"mutation_framework: unexpected replay summary {replay_sum}")
+
+probe_dig = tl.blake3_file(probe_bin)
+disk_bytes = pass_log.read_bytes()
+log_dig, trace_dig = tl.validate_log_bytes(
+    disk_bytes,
+    expected_bead="BD-043",
+    expected_bin_digests={"mutation_framework": probe_dig},
+    fault_library=v10,
+    log_path=pass_log,
+)
+if log_dig != pass_sum["raw_log_digest"] or trace_dig != pass_sum["trace_digest"]:
+    raise SystemExit("mutation_framework: passing log digest mismatch")
+
+steps = {json.loads(ln)["step"] for ln in tl.ndjson_lines(disk_bytes)}
+for req in (
+    "run.start",
+    "library.register",
+    "trial.det.unit_basis_bbl_for_bbl_mile",
+    "trial.det.revenue_for_service_cost",
+    "trial.det.base_year_2018",
+    "trial.det.end_year_2023",
+    "trial.det.latest_vintage_for_first_2024",
+    "trial.det.2019_current_for_2020_prior",
+    "trial.det.taps_exclusion_dropped",
+    "trial.det.completeness_filter_dropped",
+    "trial.sto.cross_entity_mismatch_5pct",
+    "trial.sto.scale_1000x_2024_bbl_miles",
+    "trial.sto.silent_omission_10pct",
+    "trial.sto.duplicate_rows_5",
+    "lab.seeded_trial_replay",
+    "diag.macro_average_nonbinding",
+    "report.render",
+    "run.end",
+):
+    if req not in steps:
+        raise SystemExit(f"mutation_framework: missing step {req}")
+
+r_bytes = replay_log.read_bytes()
+r_dig, r_trace = tl.validate_log_bytes(
+    r_bytes,
+    expected_bead="BD-043",
+    expected_bin_digests={"mutation_framework": probe_dig},
+    fault_library=v10,
+    log_path=replay_log,
+)
+if r_dig != replay_sum["raw_log_digest"] or r_trace != replay_sum["trace_digest"]:
+    raise SystemExit("mutation_framework: replay log digest mismatch")
+r_steps = {json.loads(ln)["step"] for ln in tl.ndjson_lines(r_bytes)}
+if f"replay.{miss_seed}" not in r_steps:
+    raise SystemExit(f"mutation_framework: missing replay.{miss_seed} step")
+
+# Independently verify planted-miss log framing, V-10 fault record, and sealed CAS crash_pack pin.
+m_lines = tl.ndjson_lines(miss_log.read_bytes())
+if len(m_lines) != 3:
+    raise SystemExit(f"mutation_framework: expected 3 lines in planted-miss log, got {len(m_lines)}")
+m_start, m_step, m_end = (json.loads(ln) for ln in m_lines)
+if (
+    m_start["step"] != "run.start"
+    or m_start["inputs"].get("bin:mutation_framework") != probe_dig
+    or m_start["inputs"].get("mutation_library") != v10["library_digest"]
+):
+    raise SystemExit("mutation_framework: planted-miss run.start mismatch")
+if (
+    m_step["step"] != "trial.planted_missed"
+    or m_step["verdict"] != "FAIL"
+    or m_step["decision"] != "missed"
+    or m_step["seed"] != {"kind": "lab", "value": miss_seed}
+    or not isinstance(m_step["fault"], dict)
+    or m_step["fault"]["control"] != "missed"
+    or m_step["inputs"].get("mutated_panel") != miss_sum["mutated_digest"]
+):
+    raise SystemExit(f"mutation_framework: planted-miss step mismatch {m_step}")
+tl.validate_fault_against_library(m_step["fault"], v10, m_start["inputs"].get("mutation_library"), 1)
+if (
+    m_end["step"] != "run.end"
+    or m_end["verdict"] != "FAIL"
+    or m_end["crash_pack"] != miss_sum["crash_pack"]
+):
+    raise SystemExit(f"mutation_framework: planted-miss run.end mismatch {m_end}")
+
+print(json.dumps({"pass": pass_sum, "planted_miss": miss_sum, "replay": replay_sum}, sort_keys=True, separators=(",", ":")))
+PY
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "mutation_framework: refusing symlink or directory log path $LOG_PATH" >&2
+  exit 1
+fi
+mv -f "$TMP_LOG" "$LOG_PATH"
