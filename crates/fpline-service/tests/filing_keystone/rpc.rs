@@ -130,6 +130,7 @@ fn archived_reads(rig: &mut Rig, anchor: &str, archive: &Archives) -> [ServiceRe
 #[test]
 fn owner_config_four_delivers_all_six_years_to_screen_packet_and_restart_replay() {
     let Setup { rig, input, anchor, .. } = setup(vec![csv(None, None, false)]);
+    let input = input.with_decision_catalog(oil_catalog()).unwrap();
     let expected = visible(rig.compute(&input, &anchor).unwrap());
     let mut rig = deploy(rig, &input);
     let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
@@ -157,6 +158,10 @@ fn owner_config_four_delivers_all_six_years_to_screen_packet_and_restart_replay(
     }
     assert_eq!(data["provenance"].get("selected_source_sha256"),
         Some(&JsonValue::string(expected.series.capture().source_sha256.to_hex())));
+    let decision = data["provenance"].get("throughput_decision").unwrap();
+    assert_eq!(decision.get("required_product_months"), Some(&JsonValue::unsigned(144)));
+    assert_eq!(decision.get("catalog_digest"), Some(&JsonValue::string(rig.fixture.catalog.pin().digest.to_hex())));
+    assert_eq!(decision.get("complete_since").unwrap().get("revision"), Some(&JsonValue::unsigned(1)));
     let captured = &array(data["provenance"].get("captures").unwrap())[0];
     assert_eq!(captured.get("committed").unwrap().get("context"), Some(&JsonValue::string("CELL-SRC")));
     let actual_refs: BTreeSet<_> = array(&data["evidence_refs"]).iter().map(|value| (

@@ -29,6 +29,7 @@ use fpline_units::{BasisRow, Registry, Unit};
 
 use crate::{ServiceNode, SessionCredential, ServiceRoleCap};
 use crate::filing_access::FilingReader;
+use crate::fuel_cer::DecisionCatalog;
 use crate::filing_store::{FilingStoreError, RetainedFilingSource};
 use crate::harvest_store::{CaptureError, CapturedBytes, RetainedSourceInput, retain_source_input};
 use crate::session::AuthError;
@@ -86,6 +87,7 @@ pub(crate) struct RetainedKeystoneCapture {
 pub struct KeystoneInput {
     pub spec: KeystoneSpec,
     pub sender_taint: Label,
+    decision_catalog: Option<DecisionCatalog>,
     pub(crate) mapping: RetainedSourceInput,
     pub(crate) captures: Vec<RetainedKeystoneCapture>,
     pub(crate) supporting: Vec<RetainedSourceInput>,
@@ -109,9 +111,17 @@ impl KeystoneInput {
             .collect::<Result<Vec<_>, _>>()?;
         supporting.sort_by_key(|source| (source.raw.source_sha256, source.committed));
         supporting.dedup();
-        let input = Self { spec, sender_taint, mapping: retain_source_input(mapping)?, captures, supporting };
+        let input = Self { spec, sender_taint, decision_catalog: None, mapping: retain_source_input(mapping)?, captures, supporting };
         input.validate()?;
         Ok(input)
+    }
+
+    /// Qualify the selected throughput panel using the SourceCard governing
+    /// the decision cut. Earlier source-only declarations remain replayable.
+    pub fn with_decision_catalog(mut self, registry: String) -> Result<Self, KeystoneInputError> {
+        self.decision_catalog = Some(DecisionCatalog::load(registry).map_err(|_|
+            KeystoneInputError::Invalid("invalid SourceCard registry for the Keystone decision"))?);
+        Ok(self)
     }
 
     pub fn fingerprint(&self) -> Result<Digest, KeystoneInputError> { codec::fingerprint(self) }

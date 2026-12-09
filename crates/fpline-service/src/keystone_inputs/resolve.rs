@@ -7,7 +7,7 @@ use fpline_claim::{
 use fpline_core::hash::hash;
 use fpline_cos::annual_period;
 use fpline_harvest::cer::{
-    CER_OIL_SERIES_FIELD, CerCapture, CerOilHistory, CerOilSnapshot, MAX_CER_BYTES, MAX_CER_HISTORY_ROWS,
+    CER_OIL_SERIES_FIELD, CerCapture, CerOilHistory, CerOilPanelRequest, CerOilSnapshot, MAX_CER_BYTES, MAX_CER_HISTORY_ROWS,
 };
 use fpline_ledger::{Anchor, LedgerStore};
 use fpline_object::CasStore;
@@ -194,9 +194,28 @@ pub(crate) fn resolve_keystone(
             publication: capture.publication, publication_source: capture.publication_source,
         });
     }
-    let keys = input.spec.years.values().flat_map(|year| [&year.heavy_key, &year.light_key])
-        .cloned().collect();
-    let series = match CerOilHistory::new(parsed)?.project_series(&keys, &cut, &input.sender_taint, context)? {
+    let history = CerOilHistory::new(parsed)?;
+    let projected = if let Some(catalog) = &input.decision_catalog {
+        let mut months = BTreeMap::<CerMonthlySeriesKey, BTreeSet<Month>>::new();
+        for (&year, row) in &input.spec.years {
+            for key in [&row.heavy_key, &row.light_key] {
+                let required = months.entry(key.clone()).or_default();
+                for month in 1..=12 {
+                    required.insert(Month::new(year, month)
+                        .map_err(|_| KeystoneInputError::Invalid("invalid Keystone month"))?);
+                }
+            }
+        }
+        let head = anchor.contexts.get(&ContextId::CellSrc).ok_or(CerError::NoSourceCard)?;
+        let pin = crate::harvest_store::decision_catalog_pin(ledger, &scope.world, head, at)?
+            .ok_or(CerError::NoSourceCard)?;
+        let request = CerOilPanelRequest { schema: input.spec.schema.fingerprint(), months };
+        history.project_throughput_panel(&request, &catalog.parsed, pin, &cut, &input.sender_taint, context)?
+    } else {
+        let keys = input.spec.years.values().flat_map(|year| [&year.heavy_key, &year.light_key]).cloned().collect();
+        history.project_series(&keys, &cut, &input.sender_taint, context)?
+    };
+    let series = match projected {
         Projected::Visible(Ok(series)) => series,
         Projected::Visible(Err(error)) => return Err(error.into()),
         _ => return Ok(Projected::NotFound),

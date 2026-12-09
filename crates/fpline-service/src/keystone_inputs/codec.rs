@@ -129,7 +129,7 @@ fn read_coordinate(value: &JsonValue) -> Result<InterstateLine, FuelInputError> 
 fn payload(input: &KeystoneInput) -> Result<JsonValue, FuelInputError> {
     input.validate().map_err(|_| bad())?;
     let spec = &input.spec;
-    Ok(object([
+    let mut encoded = object([
         ("scope", scope(&spec.scope)), ("cut", cut(&spec.cut)), ("policy", policy(&spec.policy)),
         ("admission", admission(&spec.admission)?), ("mapping_source", text(spec.mapping_source.to_hex())),
         ("schema", schema(&spec.schema)?), ("reporting_utc_offset_seconds", number(spec.reporting_utc_offset_seconds)),
@@ -151,11 +151,18 @@ fn payload(input: &KeystoneInput) -> Result<JsonValue, FuelInputError> {
         ("supporting", rows(sorted(&input.supporting, MAX_KEYSTONE_CAPTURES, |source|
             (source.raw.source_sha256, source.committed))?, MAX_KEYSTONE_CAPTURES,
             |source| encode_source_input(source).map_err(Into::into))?),
-    ]))
+    ]);
+    if let (Some(catalog), JsonValue::Object(payload)) = (&input.decision_catalog, &mut encoded) {
+        payload.insert("decision_catalog".into(), text(&catalog.source));
+    }
+    Ok(encoded)
 }
 fn read_payload(value: &JsonValue) -> Result<KeystoneInput, FuelInputError> {
-    fields(value, &["scope", "cut", "policy", "admission", "mapping_source", "schema",
-        "reporting_utc_offset_seconds", "filed_basis", "sender_taint", "years", "mapping_capture", "captures", "supporting"])?;
+    let mut allowed = vec!["scope", "cut", "policy", "admission", "mapping_source", "schema",
+        "reporting_utc_offset_seconds", "filed_basis", "sender_taint", "years", "mapping_capture", "captures", "supporting"];
+    let catalog = value.get("decision_catalog");
+    if catalog.is_some() { allowed.push("decision_catalog"); }
+    fields(value, &allowed)?;
     let mut years = BTreeMap::new();
     for value in array(get(value, "years")?, 6)? {
         fields(value, &["year", "heavy_key", "light_key", "coordinate", "filing"])?;
@@ -183,9 +190,14 @@ fn read_payload(value: &JsonValue) -> Result<KeystoneInput, FuelInputError> {
             reporting_utc_offset_seconds: i32_value(get(value, "reporting_utc_offset_seconds")?)?,
             filed_basis: read_liquid_basis(get(value, "filed_basis")?)?, years,
         },
+        decision_catalog: None,
         sender_taint: read_label(get(value, "sender_taint")?)?, mapping: decode_source_input(get(value, "mapping_capture")?)?,
         captures, supporting: array(get(value, "supporting")?, MAX_KEYSTONE_CAPTURES)?.iter()
             .map(decode_source_input).collect::<Result<Vec<_>, _>>()?,
+    };
+    let input = match catalog {
+        Some(value) => input.with_decision_catalog(value.as_str().ok_or_else(bad)?.to_owned()).map_err(|_| bad())?,
+        None => input,
     };
     input.validate().map_err(|_| bad())?;
     Ok(input)

@@ -154,6 +154,7 @@ pub(crate) fn keystone_data(
     if resolved.years.keys().copied().ne(2020..=2025) || !(2020..=2025).contains(&focus_year) { return None; }
     let declaration = input.fingerprint().ok()?;
     let mut evidence = BTreeSet::from([declaration, resolved.series.fingerprint()]);
+    if let Some(decision) = resolved.series.decision() { evidence.insert(decision.catalog.digest); }
     let mut witnesses = resolved.series.material_witnesses().clone();
     witnesses.insert(input.spec.admission.witness);
     let mut complete = 0_u64;
@@ -252,6 +253,15 @@ pub(crate) fn keystone_data(
         ("evidence_digests".into(), JsonValue::Array(evidence.into_iter().map(text).collect())),
         ("owner_interpretation_witnesses".into(), JsonValue::Array(witnesses.into_iter().map(text).collect())),
     ]);
+    if let Some(decision) = series.decision() {
+        let JsonValue::Object(provenance) = data.get_mut("provenance")? else { return None; };
+        provenance.insert("throughput_decision".into(), object([
+            ("catalog_epoch", number(decision.catalog.epoch)), ("catalog_digest", text(decision.catalog.digest)),
+            ("expected_seconds", number(decision.expected_seconds)), ("tolerance_seconds", number(decision.tolerance_seconds)),
+            ("required_product_months", number(decision.required_product_months)),
+            ("complete_since", decision.complete_since.as_ref().map_or(JsonValue::Null, publication)),
+        ]));
+    }
     let digest = hash(&json::encode_object(&data).ok()?);
     data.insert("calculation_digest".into(), text(digest));
     data.insert("disclosure_policy_epoch".into(), number(context.policy.epoch()));

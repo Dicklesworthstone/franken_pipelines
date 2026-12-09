@@ -109,9 +109,15 @@ pub struct FuelCerInput {
 }
 
 #[derive(Clone)]
-struct DecisionCatalog {
-    source: String,
-    parsed: fpline_harvest::SourceCatalog,
+pub(crate) struct DecisionCatalog {
+    pub(crate) source: String,
+    pub(crate) parsed: fpline_harvest::SourceCatalog,
+}
+impl DecisionCatalog {
+    pub(crate) fn load(source: String) -> Result<Self, fpline_harvest::HarvestError> {
+        let parsed = fpline_harvest::SourceCatalog::load(&source)?;
+        Ok(Self { source, parsed })
+    }
 }
 
 impl PartialEq for DecisionCatalog {
@@ -176,10 +182,9 @@ impl FuelCerInput {
     /// The immutable selection still has to match the source authority's
     /// retained registry at the requested anchor and decision time.
     pub fn with_decision_catalog(mut self, registry: String) -> Result<Self, FuelCerError> {
-        let parsed = fpline_harvest::SourceCatalog::load(&registry).map_err(|_| {
+        self.decision_catalog = Some(DecisionCatalog::load(registry).map_err(|_| {
             FuelCerError::Invalid("invalid SourceCard registry for the CER decision")
-        })?;
-        self.decision_catalog = Some(DecisionCatalog { source: registry, parsed });
+        })?);
         Ok(self)
     }
 

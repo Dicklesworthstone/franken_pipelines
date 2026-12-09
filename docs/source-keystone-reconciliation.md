@@ -60,6 +60,18 @@ authorization digest: changing a declaration requires the appropriate policy
 epoch advance. Versions `/1` through `/3` retain their prior digest spelling
 and behavior. See [filing-deployment-config.md](filing-deployment-config.md).
 
+For decisions that require fresh throughput, call
+`KeystoneInput::with_decision_catalog` with the SourceCard registry text
+before encoding the declaration. The daemon verifies its epoch and digest
+against the CELL-SRC policy in force at the requested anchor. The clock starts
+at the issuer publication of the last change to the complete set of 144
+required throughput values. A later receipt, reordered rows, changes to other
+months, and equivalent decimal spellings preserve that clock. Overdue complete
+panels return refusal 241. Missing product-months retain their annual
+dispositions. The screen and its packet carry the catalog pin, cadence and
+original material publication under `provenance.throughput_decision`.
+Earlier declarations continue to produce their historical arithmetic evidence.
+
 ## Selecting source bytes and filing vintages
 
 The resolver first checks current source metadata, typed-value and free-text

@@ -247,3 +247,35 @@ fn declaration_roundtrip_preserves_source_handles_basis_citations_and_every_year
     tampered[index] = b'J';
     assert!(decode_keystone_input(&tampered).is_err());
 }
+
+
+#[test]
+fn decision_declaration_round_trips_and_qualifies_all_144_product_months_at_the_served_cut() {
+    let Setup { rig, input, anchor, .. } = setup(vec![csv(None, None, false)]);
+    let source = oil_catalog();
+    let decision = input.clone().with_decision_catalog(source.clone()).unwrap();
+    assert_ne!(input.fingerprint().unwrap(), decision.fingerprint().unwrap());
+    let restored = decode_keystone_input(&encode_keystone_input(&decision).unwrap()).unwrap();
+    assert_eq!(restored, decision);
+    let rig = rig.reopen();
+    let result = visible(rig.compute(&restored, &anchor).unwrap());
+    let checked = result.series.decision().unwrap();
+    assert_eq!(checked.catalog, rig.fixture.catalog.pin());
+    assert_eq!(checked.required_product_months, 144);
+    assert_eq!(checked.complete_since.as_ref().unwrap().revision, 1);
+    assert_eq!(checked.expected_seconds + checked.tolerance_seconds, 90_000);
+    let changed = input.with_decision_catalog(source.replace("expected_seconds = 86400", "expected_seconds = 86401")).unwrap();
+    assert_eq!(rig.compute(&changed, &anchor).unwrap_err().refusal_code(), Some(247));
+}
+
+#[test]
+fn republished_unchanged_product_values_do_not_refresh_the_keystone_decision() {
+    let original = csv(None, None, false);
+    let reformatted = String::from_utf8(original.clone()).unwrap().replace("0.000079493647464", "0.0000794936474640").into_bytes();
+    assert_ne!(original, reformatted);
+    let Setup { rig, input, anchor, .. } = setup_with_publications(vec![original, reformatted],
+        vec![AvailabilityTime::at(at(-90_001)), AvailabilityTime::at(at(2))]);
+    assert_eq!(visible(rig.compute(&input, &anchor).unwrap()).series.capture().revision, 2);
+    let checked = input.with_decision_catalog(oil_catalog()).unwrap();
+    assert_eq!(rig.compute(&checked, &anchor).unwrap_err().refusal_code(), Some(241));
+}

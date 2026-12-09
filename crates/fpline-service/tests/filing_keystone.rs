@@ -37,7 +37,7 @@ use source_common::{Fixture, at, id, world};
 use filings::{Filing, NS};
 
 const MAPPING: &[u8] = b"Synthetic declared Haskett/Keystone South Export Heavy+Light alias to C001060; 2020 Form6 f6_annual_cost_serv respondent286 row110 current; 2021-2025 Form6 NumberOfBarrelsReceivedAndDeliveredOutInterstate; UTC calendar and explicitly compatible reported barrel basis. No issuer qualification, independent metering or known-answer admission.";
-const METADATA: &[u8] = b"Synthetic captured oil monthly header and MonthStart convention; revision1 published at second1; revision2 publication is second2 for ordinary replay or second2000 for the explicitly delayed-release fixture. These are declared regression variants, not an official CER dictionary or independent source qualification.";
+const METADATA: &[u8] = b"Synthetic captured oil monthly header and MonthStart convention; revision1 published at second1; revision2 publication is second2 for ordinary replay or second2000 for the explicitly delayed-release fixture. The stale-source variant dates revision1 at second -90001 and its unchanged revision2 at second2. These are declared regression variants, not an official CER dictionary or independent source qualification.";
 const COMPANY: &str = "South Bow GP (Canada) Ltd.";
 const HEADER: &str = "Date,Company,Pipeline,Key Point,Direction Of Flow,Trade Type,Product,Throughput (1000 m3/d)\n";
 const BASES: &str = r#"# Synthetic owner basis, not official measurement assurance.
@@ -111,11 +111,14 @@ struct Rig {
     dir: PathBuf, node: ServiceNode, credential: SessionCredential, fixture: Fixture,
     plan: HarvestPlanSpec, scope: FilingDecisionScope, clock: Clock,
 }
+fn oil_catalog() -> String {
+    source_common::registry(&["cer.throughput.synthetic-keystone"], source_common::ROBOTS)
+        .replace("format = \"csv\"", "format = \"txt\"")
+}
+
 impl Rig {
     fn new(filings: &[Filing], csvs: &[Vec<u8>]) -> Self {
-        let mut fixture = Fixture::from_text(source_common::registry(
-            &["cer.throughput.synthetic-keystone"], source_common::ROBOTS)
-            .replace("format = \"csv\"", "format = \"txt\""), source_common::ROBOTS);
+        let mut fixture = Fixture::from_text(oil_catalog(), source_common::ROBOTS);
         let objects: Vec<_> = [hash(MAPPING), hash(METADATA)].into_iter()
             .chain(csvs.iter().map(|bytes| hash(bytes)))
             .chain(filings.iter().flat_map(|filing| [hash(&filing.raw), hash(filing.witness.as_bytes()),
