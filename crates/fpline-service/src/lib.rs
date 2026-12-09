@@ -41,6 +41,8 @@ pub mod keystone_inputs;
 #[cfg(feature = "m0")]
 pub mod pct_inputs;
 #[cfg(feature = "m0")]
+pub mod rev_cos_inputs;
+#[cfg(feature = "m0")]
 mod pct_compute;
 #[cfg(feature = "m0")]
 mod pct_wire;
