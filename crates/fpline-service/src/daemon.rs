@@ -1350,27 +1350,15 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_interactive_human(session) { return self.reply_auth_err("repair.run", &e); }
         let Some(digest_hex) = args.get("digest").and_then(JsonValue::as_str) else { return self.reply_refusal("repair.run", 201, "MissingDigest", "repair run requires --digest <prepared_plan_digest>.", ExitCode::Usage, vec![]); };
 
-        let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());
-        if let Some(raw_k) = clean_key
-            && let Some(refusal) = self.check_optional_idem_key_world(session, "repair.run", raw_k)
-        {
-            return refusal;
-        }
-        let scoped_key = clean_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
-        let req_digest = match request_fingerprint(&session.principal_id, "repair.run", args) { Ok(v) => v, Err(e) => return self.reply_refusal("repair.run", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]) };
-        if let Some(ref key) = scoped_key {
-            match self.idempotency.check(key, &req_digest) {
-                IdempotencyDecision::Replay(rec) => {
-                    let anchor = match self.finish_repair_replay(session) { Ok(a) => a, Err(r) => return r };
-                    let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
-                    return self.reply_ok("repair.run", anchor, data, format!("repair run replay (already_prepared) for {digest_hex}"));
-                }
-                IdempotencyDecision::Conflict { .. } => {
-                    return self.reply_refusal_for(Some(session), None, "repair.run", 560, "KeyConflict", "Idempotency key already committed with a different request digest.", ExitCode::Conflict, vec![]);
-                }
-                IdempotencyDecision::Fresh => {}
+        let (scoped_key, req_digest) = match self.check_optional_keyed(session, "repair.run", None, args, idem_key, "Idempotency key already committed with a different request digest.") {
+            Ok(Ok(pair)) => pair,
+            Ok(Err((_key, rec))) => {
+                let anchor = match self.finish_repair_replay(session) { Ok(a) => a, Err(r) => return r };
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
+                return self.reply_ok("repair.run", anchor, data, format!("repair run replay (already_prepared) for {digest_hex}"));
             }
-        }
+            Err(r) => return r,
+        };
 
         // Idempotent replay of an already-executed repair plan digest never switches generation twice!
         if let Some(prev) = self.executed_repairs.get(digest_hex).cloned() {
@@ -1445,28 +1433,16 @@ impl ServiceNode {
         // Authorize BEFORE dedup (§44.4)!
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) { return self.reply_auth_err("filing.ingest", &e); }
 
-        let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());
-        if let Some(raw_k) = clean_key
-            && let Some(refusal) = self.check_optional_idem_key_world(session, "filing.ingest", raw_k)
-        {
-            return refusal;
-        }
-        let scoped_key = clean_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
-        let req_digest = match request_fingerprint(&session.principal_id, "filing.ingest", args) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]) };
-        if let Some(ref key) = scoped_key {
-            match self.idempotency.check(key, &req_digest) {
-                IdempotencyDecision::Replay(rec) => {
-                    let anchor = match self.flush_replay_durability(session, Some("CELL-FIL"), "filing.ingest") { Ok(a) => a, Err(r) => return r };
-                    if self.projection.is_rebuilding() && let Err(e) = self.rebuild_projection_from_ledger() { return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]); }
-                    let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
-                    return self.reply_ok("filing.ingest", anchor, data, format!("filing ingest replay (already_prepared) for key {key}"));
-                }
-                IdempotencyDecision::Conflict { .. } => {
-                    return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 560, "KeyConflict", "Idempotency key already committed with a different filing payload.", ExitCode::Conflict, vec![]);
-                }
-                IdempotencyDecision::Fresh => {}
+        let (scoped_key, req_digest) = match self.check_optional_keyed(session, "filing.ingest", Some("CELL-FIL"), args, idem_key, "Idempotency key already committed with a different filing payload.") {
+            Ok(Ok(pair)) => pair,
+            Ok(Err((key, rec))) => {
+                let anchor = match self.flush_replay_durability(session, Some("CELL-FIL"), "filing.ingest") { Ok(a) => a, Err(r) => return r };
+                if self.projection.is_rebuilding() && let Err(e) = self.rebuild_projection_from_ledger() { return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]); }
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
+                return self.reply_ok("filing.ingest", anchor, data, format!("filing ingest replay (already_prepared) for key {key}"));
             }
-        }
+            Err(r) => return r,
+        };
 
         let record_kind = match optional_str_arg(args, "record_kind", "fact") {
             Ok(s) => s,
@@ -2180,29 +2156,7 @@ impl ServiceNode {
         // Authorize FIRST (§44.4): admin + interactive human only (refuses 309 MintSurface for MCP/agent/non-interactive).
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::RepairAdmin) { return self.reply_auth_err(verb, &e); }
         if let Err(e) = self.sessions.require_interactive_human(session) { return self.reply_auth_err(verb, &e); }
-        if let Some(raw_k) = idem_key.map(str::trim).filter(|s| !s.is_empty())
-            && let Some(refusal) = self.check_optional_idem_key_world(session, verb, raw_k)
-        {
-            return refusal;
-        }
-        let scoped_key = idem_key
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
-        let req_digest = match request_fingerprint(&session.principal_id, verb, args) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]) };
-        if let Some(ref key) = scoped_key {
-            match self.idempotency.check(key, &req_digest) {
-                IdempotencyDecision::Replay(rec) => {
-                    let anchor = match self.flush_replay_durability(session, None, verb) { Ok(a) => a, Err(r) => return r };
-                    let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
-                    return self.reply_ok(verb, anchor, data, format!("replay restore replay {}", rec.status_ref));
-                }
-                IdempotencyDecision::Conflict { .. } => {
-                    return self.reply_refusal_for(Some(session), None, verb, 560, "KeyConflict", "Idempotency key already committed with a different replay.restore.run payload.", ExitCode::Conflict, vec![]);
-                }
-                IdempotencyDecision::Fresh => {}
-            }
-        }
+        let (scoped_key, req_digest) = match self.begin_optional_keyed_write(session, verb, None, args, idem_key, "Idempotency key already committed with a different replay.restore.run payload.", "replay restore") { Ok(v) => v, Err(r) => return r };
         let Some(digest) = args.get("digest").or_else(|| args.get("erb_id")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingDigest", "replay restore run requires --digest <erb-digest|erb_>.", ExitCode::Usage, vec![]); };
         let Some(target) = args.get("target").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingTarget", "replay restore run requires --target <empty-dir>.", ExitCode::Usage, vec![]); };
         let src_opt = match optional_opt_str_arg(args, "source_dir") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidSourceDir", m, ExitCode::Usage, vec![]) };
@@ -2443,7 +2397,6 @@ impl ServiceNode {
                     || ws.contains("controlroom")
                     || ws.contains("controlsroom")
                     || ws.contains("ctrl")
-                    || matches!(ws, "plc" | "plcs" | "plca" | "plcv" | "rtu" | "rtus" | "rtuv" | "dcs" | "dcsv" | "hmi" | "hmis" | "hmiv" | "hmipanel")
                     || ws.ends_with("plc") || ws.ends_with("hmi") || (ws.ends_with("rtu") && ws != "virtu") || ws.ends_with("dcs")
                     || ws.starts_with("hmi") || ws.starts_with("plc") || ws.starts_with("rtu") || ws.starts_with("dcs")
             }) || (t.iter().any(|w| matches!(w.as_str(), "control" | "controls")) && t.iter().any(|w| w.starts_with("room")))
@@ -3215,19 +3168,28 @@ fn load_or_create_lane_secret(ops_dir: &Path, session_secret: &[u8; 32]) -> Resu
     }
     let key_path = ops_dir.join("lane_secret.key");
     let mut os_fs = OsDurableFs::new();
-    let read_valid = |fs_ref: &mut OsDurableFs| -> Result<Option<[u8; 32]>, String> {
+    let read_valid = |_fs_ref: &mut OsDurableFs| -> Result<Option<[u8; 32]>, String> {
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            match fs::symlink_metadata(&key_path) {
-                Ok(m) if m.file_type().is_symlink() || !m.file_type().is_file() => return Err("refusing symlink or non-file ops/lane_secret.key".into()),
-                Ok(m) if m.permissions().mode() & 0o077 != 0 => return Err(format!("ops/lane_secret.key has insecure permissions {:04o}; expected 0600", m.permissions().mode() & 0o777)),
-                Ok(_) => {}
+        let bytes = {
+            use std::io::Read as _;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut opts = fs::OpenOptions::new();
+            opts.read(true).custom_flags(fpline_runtime::storage::unix_nofollow_nonblock_flags());
+            let file = match opts.open(&key_path) {
+                Ok(f) => f,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(format!("stat lane_secret.key: {e}")),
-            }
-        }
-        let Some(bytes) = fs_ref.read_bytes_bounded_opt(&key_path, 64).map_err(|e| format!("read lane_secret.key: {e}"))? else { return Ok(None); };
+                Err(e) => return Err(format!("open lane_secret.key: {e}")),
+            };
+            let meta = file.metadata().map_err(|e| format!("fstat lane_secret.key: {e}"))?;
+            if !meta.file_type().is_file() { return Err("refusing symlink or non-file ops/lane_secret.key".into()); }
+            let mode = meta.permissions().mode();
+            if mode & 0o7177 != 0 { return Err(format!("ops/lane_secret.key has insecure permissions {:04o}; expected 0600", mode & 0o7777)); }
+            let mut buf = Vec::with_capacity(33);
+            file.take(33).read_to_end(&mut buf).map_err(|e| format!("read lane_secret.key: {e}"))?;
+            buf
+        };
+        #[cfg(not(unix))]
+        let Some(bytes) = _fs_ref.read_bytes_bounded_opt(&key_path, 64).map_err(|e| format!("read lane_secret.key: {e}"))? else { return Ok(None); };
         let arr: [u8; 32] = bytes.try_into().map_err(|_| "corrupt ops/lane_secret.key: expected 32 bytes".to_owned())?;
         if arr.iter().all(|&b| b == arr[0]) { return Err("degenerate constant-byte ops/lane_secret.key".into()); }
         Ok(Some(arr))
@@ -3443,11 +3405,11 @@ impl ServiceNode {
                 let Some(raw_xml) = args.get("raw_xml").and_then(JsonValue::as_str) else { return bad("InvalidEtariffXml", "etariff_xml requires raw_xml string."); };
                 let def_pipe = match optional_str_arg(args, "pipeline_id", "FERC-ETARIFF") { Ok(s) if !s.trim().is_empty() => s.trim().to_owned(), _ => return bad("InvalidTariffField", "pipeline_id must be non-empty.") };
                 let exp_sha = match parse_opt_sha(raw_xml.as_bytes()) { Ok(s) => s, Err(m) => return bad("InvalidEtariffXml", m) };
+                if fpline_xbrl::sha256::sha256_bytes(raw_xml.as_bytes()) != exp_sha { return bad("InvalidEtariffXml", "etariff_xml source SHA-256 does not match expected_sha256."); }
                 let doc = match fpline_filing::etariff::decode_etariff_with_limits(raw_xml.as_bytes(), fpline_filing::etariff::EtariffLimits::default()) {
                     Ok(d) => d,
                     Err(e) => return bad("InvalidEtariffXml", &format!("fpline-filing eTariff decode failed: {e}")),
                 };
-                if doc.source_sha256() != exp_sha { return bad("InvalidEtariffXml", "etariff_xml source SHA-256 does not match expected_sha256."); }
                 let sha_hex = hex_bytes(&doc.source_sha256());
                 let (cas_m, _) = match self.cas.put_bytes(raw_xml.as_bytes()) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
                 let cas_pfx = &cas_m.root.to_hex()[..12];
@@ -3464,7 +3426,7 @@ impl ServiceNode {
                         let sec = ne("record_content_desc").or_else(|| ne("record_title")).unwrap_or(rec_id).to_owned();
                         let title = ne("record_title").unwrap_or("").to_owned();
                         let body = ne("record_plain_text")
-                            .or_else(|| r.payload().and_then(|p| std::str::from_utf8(p.bytes()).ok()).map(str::trim).filter(|s| !s.is_empty()))
+                            .or_else(|| r.payload().filter(|p| p.kind() == fpline_filing::etariff::EtariffPayloadKind::Opaque).and_then(|p| std::str::from_utf8(p.bytes()).ok()).map(str::trim).filter(|s| !s.is_empty()))
                             .unwrap_or("").to_owned();
                         let title = if title.is_empty() && body.is_empty() { format!("eTariff {t_num}/{rec_id}") } else { title };
                         let dm = BTreeMap::from([("tariff_id".into(), JsonValue::string(&tid)), ("pipeline_id".into(), JsonValue::string(&pipe)), ("section_id".into(), JsonValue::string(&sec)), ("title".into(), JsonValue::string(&title)), ("body".into(), JsonValue::string(&body)), ("effective_utc_ns".into(), JsonValue::string("1751328000000000000"))]);
@@ -3889,6 +3851,35 @@ impl StoredAnchor {
                 code_rev: text("code_rev")?.into(),
             },
         })
+    }
+}
+
+impl ServiceNode {
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn check_optional_keyed(&mut self, session: &VerifiedSession, verb: &str, ctx: Option<&str>, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>, conflict_msg: &str) -> Result<Result<(Option<String>, String), (String, StoredIdempotencyRecord)>, ServiceReply> {
+        let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(raw_k) = clean_key && let Some(refusal) = self.check_optional_idem_key_world(session, verb, raw_k) { return Err(refusal); }
+        let scoped_key = clean_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+        let req_digest = request_fingerprint(&session.principal_id, verb, args).map_err(|e| self.reply_refusal(verb, 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]))?;
+        if let Some(ref key) = scoped_key {
+            match self.idempotency.check(key, &req_digest) {
+                IdempotencyDecision::Replay(rec) => return Ok(Err((key.clone(), rec.clone()))),
+                IdempotencyDecision::Conflict { .. } => return Err(self.reply_refusal_for(Some(session), ctx, verb, 560, "KeyConflict", conflict_msg, ExitCode::Conflict, vec![])),
+                IdempotencyDecision::Fresh => {}
+            }
+        }
+        Ok(Ok((scoped_key, req_digest)))
+    }
+
+    pub(crate) fn begin_optional_keyed_write(&mut self, session: &VerifiedSession, verb: &str, ctx: Option<&str>, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>, conflict_msg: &str, label: &str) -> Result<(Option<String>, String), ServiceReply> {
+        match self.check_optional_keyed(session, verb, ctx, args, idem_key, conflict_msg)? {
+            Ok(pair) => Ok(pair),
+            Err((key, rec)) => {
+                let anchor = self.flush_replay_durability(session, ctx, verb)?;
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
+                Err(self.reply_ok(verb, anchor, data, format!("{label} replay (already_prepared) for key {key}")))
+            }
+        }
     }
 }
 

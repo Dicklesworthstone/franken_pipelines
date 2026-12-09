@@ -272,17 +272,18 @@ impl ServiceNode {
         let (_, reruns) = self.replay_owner_decisions_and_reruns_for_gate_eval(gates, max_dec_seq);
         let mut state = StopObligationState::default();
         for r in &gtrs {
-            let is_hard_stop_gate = matches!(r.gate_id.as_str(), "GATE-RB-01" | "GATE-RB-04" | "KA-RB-01");
+            let cg = canonical_gate(gates, &r.gate_id);
+            let is_hard_stop_gate = matches!(cg, "GATE-RB-01" | "GATE-RB-04" | "KA-RB-01");
             let eligible = r.log_valid && r.measured_denominators > 0 && r.claim_kind == ClaimKind::K;
             if is_hard_stop_gate && matches!(r.outcome_str.as_str(), "FAIL" | "KILL-TRIGGERED") && eligible {
-                if matches!(r.gate_id.as_str(), "GATE-RB-01" | "KA-RB-01") {
+                if matches!(cg, "GATE-RB-01" | "KA-RB-01") {
                     state.ka_rb_01_fix_cycle += 1;
                 }
                 let discharged = decs.iter().any(|d| d.cited_record_id == r.record_id && d.decision == "stop");
                 if !discharged {
                     state.open = true;
                     state.triggering_gtr = Some(r.record_id.clone());
-                    state.triggering_gate = Some(r.gate_id.clone());
+                    state.triggering_gate = Some(cg.to_owned());
                     state.triggering_seq = r.seq;
                 }
                 let has_pass = has_unbroken_newer_pass(&gtrs, r, gates, &reruns);
@@ -448,32 +449,32 @@ impl ServiceNode {
 
         let (owner_decisions, rerun_invalidations) = self.replay_owner_decisions_and_reruns_for_gate_eval(gates, dec_cut_seq);
         let replayed = self.replay_gate_records(Some(cut_seq));
-        let witness_dig = |r: &CommittedGateRecord| hash(format!("gtr:{}:{}:{}", r.record_id, r.seq, r.cas_root).as_bytes());
         let by_id: BTreeMap<String, (u64, StageKey, Digest)> = replayed
             .iter()
-            .map(|r| (r.record_id.clone(), (r.seq, StageKey::new(&r.gate_id, &r.stage), witness_dig(r))))
+            .map(|r| (r.record_id.clone(), (r.seq, StageKey::new(canonical_gate(gates, &r.gate_id), &r.stage), gate_witness_digest(r))))
+            .collect();
+        let (eligible_pass, latest_adv_by_scope) = build_eligible_pass_map(&replayed, gates, Some(&catalogue), &rerun_invalidations, catalogue.registry_digest(), false, true);
+        let eligible_ids: BTreeMap<String, (u64, StageKey, String, String, String, String)> = eligible_pass
+            .into_iter()
+            .map(|(k, (ps, sk, _, prof, sc, subj, cm))| (k.to_owned(), (ps, sk, prof.to_owned(), sc.to_owned(), subj.to_owned(), cm.to_owned())))
+            .collect();
+        let adv_seq_owned: BTreeMap<(String, String, String, String, String, String), u64> = latest_adv_by_scope
+            .into_iter()
+            .map(|((g, st, p, sc, su, cm), s)| ((g, st.to_owned(), p.to_owned(), sc.to_owned(), su.to_owned(), cm.to_owned()), s))
             .collect();
         let candidates: Vec<WitnessCandidate> = replayed
             .into_iter()
             .map(|r| {
+                let self_cg = canonical_gate(gates, &r.gate_id);
                 let outcome = match r.outcome_str.as_str() {
                     "PASS" => WitnessOutcome::Pass,
                     "FAIL" => WitnessOutcome::Fail { reason: r.reason.clone() },
                     "NOT-RUN" => WitnessOutcome::NotRun { reason: r.reason.clone() },
-                    "KILL-TRIGGERED" => WitnessOutcome::KillTriggered { trigger_id: r.gate_id.clone() },
+                    "KILL-TRIGGERED" => WitnessOutcome::KillTriggered { trigger_id: self_cg.to_owned() },
                     _ => WitnessOutcome::Fail { reason: "unknown outcome".into() },
                 };
                 let mut pre_exclusion = if matches!(outcome, WitnessOutcome::Pass) {
-                    rerun_invalidations
-                        .iter()
-                        .find(|inv| {
-                            (inv.gate_or_stage == r.gate_id
-                                || inv.gate_or_stage == format!("{}/{}", r.gate_id, r.stage))
-                                && match inv.cell_gate_seq_at_decision {
-                                    Some(dec_gate_seq) => r.seq <= dec_gate_seq,
-                                    None => inv.decided_at_unix >= r.recorded_at_unix,
-                                }
-                        })
+                    find_rerun_invalidation(&rerun_invalidations, gates, &r, self_cg)
                         .map(|inv| format!("superseded_by_open_decision_rerun:{}", inv.odr_id))
                 } else {
                     None
@@ -489,18 +490,30 @@ impl ServiceNode {
                         detail: "committed gate witness missing non-zero log_digest/trace_digest".into(),
                     }
                 };
-                let wd = witness_dig(&r);
+                let wd = gate_witness_digest(&r);
                 let is_record_stage = catalogue.show_stage(&r.gate_id, &r.stage).is_some_and(|s| matches!(s.acceptance, AcceptanceClass::Record));
-                let apply_prereq_excl = matches!(outcome, WitnessOutcome::Pass) || is_record_stage;
-                let self_cg = catalogue.canonical_gate_id(&r.gate_id);
+                let is_adverse_breaker = matches!(outcome, WitnessOutcome::KillTriggered { .. })
+                    || (matches!(outcome, WitnessOutcome::Fail { .. }) && (!is_record_stage || r.measured_denominators == 0));
+                let apply_prereq_excl = !is_adverse_breaker && (matches!(outcome, WitnessOutcome::Pass) || is_record_stage);
+                let self_sk = StageKey::new(self_cg, &r.stage);
                 let mut prereq_map = BTreeMap::new();
                 for pr in &r.cited_prerequisites {
                     if pr == &r.record_id {
-                        if apply_prereq_excl { prereq_map.insert(StageKey::new(&r.gate_id, &r.stage), wd); }
+                        if apply_prereq_excl { prereq_map.insert(self_sk.clone(), wd); }
                     } else if let Some((p_seq, sk, pd)) = by_id.get(pr) {
-                        if !apply_prereq_excl && catalogue.canonical_gate_id(&sk.gate_id) == self_cg && sk.stage == r.stage { continue; }
+                        if !apply_prereq_excl && sk == &self_sk { continue; }
                         if *p_seq >= r.seq {
                             if apply_prereq_excl { pre_exclusion.get_or_insert_with(|| format!("future_prerequisite:{pr}")); }
+                        } else if apply_prereq_excl
+                            && sk != &self_sk
+                            && !eligible_ids.get(pr).is_some_and(|(ps, esk, prof, sc, subj, cm)| {
+                                *ps < r.seq
+                                    && prof == &r.build_profile
+                                    && sc == &r.scope
+                                    && adv_seq_owned.get(&(esk.gate_id.clone(), esk.stage.clone(), prof.clone(), sc.clone(), subj.clone(), cm.clone())).is_none_or(|&asq| asq <= *ps)
+                            })
+                        {
+                            pre_exclusion.get_or_insert_with(|| format!("ineligible_prerequisite:{pr}"));
                         } else if prereq_map.insert(sk.clone(), *pd).is_some_and(|prev| prev != *pd) {
                             if apply_prereq_excl { pre_exclusion.get_or_insert_with(|| format!("conflicting_prerequisite:{pr}")); }
                         }
@@ -890,10 +903,13 @@ impl ServiceNode {
                 if let Some(JsonValue::Array(arr)) = map.get("gates_rerun") {
                     for g in arr {
                         if let Some(raw_g) = g.as_str() {
-                            let canonical = gates.canonical_gate_id(raw_g).unwrap_or(raw_g);
+                            let canonical = match raw_g.split_once('/') {
+                                Some((ig, ist)) => format!("{}/{ist}", canonical_gate(gates, ig)),
+                                None => canonical_gate(gates, raw_g).to_owned(),
+                            };
                             reruns.push(GateRerunInvalidation {
                                 odr_id: odr_id.to_owned(),
-                                gate_or_stage: canonical.to_owned(),
+                                gate_or_stage: canonical,
                                 cell_gate_seq_at_decision,
                                 decided_at_unix: decided_unix,
                             });
@@ -1284,47 +1300,105 @@ impl ServiceNode {
     }
 }
 
-fn has_unbroken_newer_pass(gtrs: &[CommittedGateRecord], cited: &CommittedGateRecord, gates: &CanonicalGates, reruns: &[GateRerunInvalidation]) -> bool {
-    let reg_digest = gates.digest();
-    let canon = |g: &str| gates.canonical_gate_id(g).unwrap_or(g).to_owned();
-    let wdig = |r: &CommittedGateRecord| hash(format!("gtr:{}:{}:{}", r.record_id, r.seq, r.cas_root).as_bytes());
-    let rerun_hits = |r: &CommittedGateRecord, r_cg: &str| {
-        reruns.iter().any(|inv| {
-            let m = match inv.gate_or_stage.split_once('/') {
-                Some((ig, ist)) => canon(ig) == r_cg && ist == r.stage,
-                None => canon(&inv.gate_or_stage) == r_cg,
-            };
-            m && inv.cell_gate_seq_at_decision.map_or(inv.decided_at_unix >= r.recorded_at_unix, |s| r.seq <= s)
-        })
-    };
+fn gate_witness_digest(r: &CommittedGateRecord) -> Digest {
+    hash(format!("gtr:{}:{}:{}", r.record_id, r.seq, r.cas_root).as_bytes())
+}
+
+fn canonical_gate<'a>(gates: &'a CanonicalGates, g: &'a str) -> &'a str {
+    gates.canonical_gate_id(g).unwrap_or(g)
+}
+
+fn find_rerun_invalidation<'a>(reruns: &'a [GateRerunInvalidation], gates: &CanonicalGates, r: &CommittedGateRecord, r_cg: &str) -> Option<&'a GateRerunInvalidation> {
+    reruns.iter().find(|inv| {
+        let m = match inv.gate_or_stage.split_once('/') {
+            Some((ig, ist)) => canonical_gate(gates, ig) == r_cg && ist == r.stage,
+            None => canonical_gate(gates, &inv.gate_or_stage) == r_cg,
+        };
+        m && inv.cell_gate_seq_at_decision.map_or(inv.decided_at_unix >= r.recorded_at_unix, |s| r.seq <= s)
+    })
+}
+
+fn is_adverse_breaker(r: &CommittedGateRecord, is_record: bool, not_run_breaks: bool) -> bool {
+    matches!(r.outcome_str.as_str(), "FAIL" | "KILL-TRIGGERED")
+        || (not_run_breaks && r.outcome_str == "NOT-RUN" && (!is_record || r.measured_denominators > 0))
+}
+
+type EligiblePassEntry<'a> = (u64, StageKey, Digest, &'a str, &'a str, &'a str, &'a str);
+type AdvScopeKey<'a> = (String, &'a str, &'a str, &'a str, &'a str, &'a str);
+
+fn build_eligible_pass_map<'a>(
+    gtrs: &'a [CommittedGateRecord],
+    gates: &CanonicalGates,
+    catalogue: Option<&fpline_registry::gate_eval::GateCatalogue>,
+    reruns: &[GateRerunInvalidation],
+    reg_digest: Digest,
+    require_kind_k: bool,
+    scope_adv_by_commit: bool,
+) -> (BTreeMap<&'a str, EligiblePassEntry<'a>>, BTreeMap<AdvScopeKey<'a>, u64>) {
     let mut ordered: Vec<&CommittedGateRecord> = gtrs.iter().collect();
     ordered.sort_by_key(|r| r.seq);
-    let mut eligible_pass: BTreeMap<&str, (u64, (String, &str), Digest)> = BTreeMap::new();
+    let mut latest_adv: BTreeMap<AdvScopeKey<'a>, u64> = BTreeMap::new();
+    let zero_dig = Digest::from_bytes([0u8; 32]);
+    let base_ok = |r: &CommittedGateRecord| {
+        r.log_valid && (!require_kind_k || r.claim_kind == ClaimKind::K)
+            && !r.anchor_id.trim().is_empty() && r.anchor_digest != zero_dig
+            && !r.registry_digest.is_some_and(|d| d != reg_digest)
+    };
     for r in &ordered {
-        if r.outcome_str != "PASS" || !r.log_valid || r.measured_denominators == 0 || r.claim_kind != ClaimKind::K
-            || r.anchor_id.trim().is_empty() || r.registry_digest.is_some_and(|d| d != reg_digest) { continue; }
-        let cg = canon(&r.gate_id);
-        if rerun_hits(r, &cg) { continue; }
-        let self_sk = (cg, r.stage.as_str());
-        let mut seen: BTreeMap<(String, &str), Digest> = BTreeMap::new();
-        let ok = r.cited_prerequisites.iter().all(|pr| {
-            pr != &r.record_id && eligible_pass.get(pr.as_str()).is_some_and(|(ps, sk, pd)| {
-                *ps < r.seq && *sk != self_sk && !seen.insert(sk.clone(), *pd).is_some_and(|prev| prev != *pd)
-            })
-        });
-        if ok { eligible_pass.insert(r.record_id.as_str(), (r.seq, self_sk, wdig(r))); }
+        if !base_ok(r) { continue; }
+        let spec = catalogue.and_then(|c| c.show_stage(&r.gate_id, &r.stage));
+        if spec.is_some_and(|s| r.claim_kind != s.claim_kind) { continue; }
+        let is_rec = spec.is_some_and(|s| matches!(s.acceptance, AcceptanceClass::Record));
+        let nr_breaks = !spec.is_some_and(|s| s.not_run_preserves_prior_pass);
+        if is_adverse_breaker(r, is_rec, nr_breaks) {
+            let cm = if scope_adv_by_commit { r.commit.as_str() } else { "" };
+            let key = (canonical_gate(gates, &r.gate_id).to_owned(), r.stage.as_str(), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), cm);
+            let slot = latest_adv.entry(key).or_insert(0);
+            if r.seq > *slot { *slot = r.seq; }
+        }
     }
-    let cited_cg = canon(&cited.gate_id);
-    let stage_spec = gates.build_stage_catalogue(None).ok().and_then(|c| c.show_stage(&cited.gate_id, &cited.stage).cloned());
-    let is_record = stage_spec.as_ref().is_some_and(|s| matches!(s.acceptance, AcceptanceClass::Record));
-    let not_run_breaks = !stage_spec.as_ref().is_some_and(|s| s.not_run_preserves_prior_pass);
+    let mut eligible_pass: BTreeMap<&'a str, EligiblePassEntry<'a>> = BTreeMap::new();
+    for r in &ordered {
+        if r.outcome_str != "PASS" || r.measured_denominators == 0 || !base_ok(r) { continue; }
+        let spec = catalogue.and_then(|c| c.show_stage(&r.gate_id, &r.stage));
+        if spec.is_some_and(|s| r.claim_kind != s.claim_kind) { continue; }
+        let cg = canonical_gate(gates, &r.gate_id);
+        if find_rerun_invalidation(reruns, gates, r, cg).is_some() { continue; }
+        let self_sk = StageKey::new(cg, &r.stage);
+        let mut seen: BTreeMap<StageKey, Digest> = BTreeMap::new();
+        let ok = r.cited_prerequisites.iter().all(|pr| {
+            pr != &r.record_id
+                && eligible_pass.get(pr.as_str()).is_some_and(|(ps, sk, pd, p_prof, p_scope, p_subj, p_cm)| {
+                    *ps < r.seq
+                        && *sk != self_sk
+                        && *p_prof == r.build_profile.as_str()
+                        && *p_scope == r.scope.as_str()
+                        && latest_adv.get(&(sk.gate_id.clone(), sk.stage.as_str(), *p_prof, *p_scope, *p_subj, *p_cm)).is_none_or(|&asq| asq <= *ps)
+                        && !seen.insert(sk.clone(), *pd).is_some_and(|prev| prev != *pd)
+                })
+        });
+        if ok {
+            let cm = if scope_adv_by_commit { r.commit.as_str() } else { "" };
+            eligible_pass.insert(r.record_id.as_str(), (r.seq, self_sk, gate_witness_digest(r), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), cm));
+        }
+    }
+    (eligible_pass, latest_adv)
+}
+
+fn has_unbroken_newer_pass(gtrs: &[CommittedGateRecord], cited: &CommittedGateRecord, gates: &CanonicalGates, reruns: &[GateRerunInvalidation]) -> bool {
+    let cat = gates.build_stage_catalogue(None).ok();
+    let (eligible_pass, _) = build_eligible_pass_map(gtrs, gates, cat.as_ref(), reruns, gates.digest(), true, false);
+    let cited_cg = canonical_gate(gates, &cited.gate_id);
+    let stage_spec = cat.as_ref().and_then(|c| c.show_stage(&cited.gate_id, &cited.stage));
+    let is_record = stage_spec.is_some_and(|s| matches!(s.acceptance, AcceptanceClass::Record));
+    let not_run_breaks = !stage_spec.is_some_and(|s| s.not_run_preserves_prior_pass);
     let same_scope = |r: &CommittedGateRecord| {
-        canon(&r.gate_id) == cited_cg && r.stage == cited.stage && r.build_profile == cited.build_profile
+        canonical_gate(gates, &r.gate_id) == cited_cg && r.stage == cited.stage && r.build_profile == cited.build_profile
             && r.subject == cited.subject && r.scope == cited.scope && r.seq > cited.seq
             && r.log_valid && r.claim_kind == ClaimKind::K
     };
     let latest_pass = gtrs.iter().filter(|r| same_scope(r) && eligible_pass.contains_key(r.record_id.as_str())).map(|r| r.seq).max();
-    let latest_adv = gtrs.iter().filter(|r| same_scope(r) && (!is_record || r.measured_denominators > 0) && (matches!(r.outcome_str.as_str(), "FAIL" | "KILL-TRIGGERED") || (not_run_breaks && r.outcome_str == "NOT-RUN"))).map(|r| r.seq).max();
+    let latest_adv = gtrs.iter().filter(|r| same_scope(r) && is_adverse_breaker(r, is_record, not_run_breaks)).map(|r| r.seq).max();
     matches!((latest_pass, latest_adv), (Some(p), Some(f)) if p > f) || (latest_pass.is_some() && latest_adv.is_none())
 }
 

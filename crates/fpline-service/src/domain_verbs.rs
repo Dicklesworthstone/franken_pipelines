@@ -2371,28 +2371,7 @@ impl ServiceNode {
         use std::io::Read;
 
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) { return self.reply_auth_err("forecast.register", &e); }
-        let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());
-        if let Some(raw_k) = clean_key
-            && let Some(refusal) = self.check_optional_idem_key_world(session, "forecast.register", raw_k)
-        {
-            return refusal;
-        }
-        let scoped_key =
-            clean_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
-        let req_digest = match request_fingerprint(&session.principal_id, "forecast.register", args) { Ok(v) => v, Err(e) => return self.reply_refusal("forecast.register", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]) };
-        if let Some(ref key) = scoped_key {
-            match self.idempotency.check(key, &req_digest) {
-                IdempotencyDecision::Replay(rec) => {
-                    let anchor = match self.flush_replay_durability(session, Some("CELL-FCST"), "forecast.register") { Ok(a) => a, Err(r) => return r };
-                    let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
-                    return self.reply_ok("forecast.register", anchor, data, format!("forecast register replay (already_prepared) for key {key}"));
-                }
-                IdempotencyDecision::Conflict { .. } => {
-                    return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 560, "KeyConflict", "Idempotency key already committed with a different forecast.register payload.", ExitCode::Conflict, vec![]);
-                }
-                IdempotencyDecision::Fresh => {}
-            }
-        }
+        let (scoped_key, req_digest) = match self.begin_optional_keyed_write(session, "forecast.register", Some("CELL-FCST"), args, idem_key, "Idempotency key already committed with a different forecast.register payload.", "forecast register") { Ok(v) => v, Err(r) => return r };
 
         let Some(question_id) = args.get("question_id").and_then(JsonValue::as_str) else { return self.reply_refusal("forecast.register", 201, "MissingQuestionId", "forecast register requires question_id.", ExitCode::Usage, vec![]); };
         let Some(respondent_id) = args.get("respondent_id").and_then(JsonValue::as_str) else { return self.reply_refusal("forecast.register", 201, "MissingRespondentId", "forecast register requires respondent_id.", ExitCode::Usage, vec![]); };
@@ -2658,28 +2637,7 @@ impl ServiceNode {
     #[cfg(feature = "m0")]
     pub(crate) fn handle_forecast_resolve(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) { return self.reply_auth_err("forecast.resolve", &e); }
-        let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());
-        if let Some(raw_k) = clean_key
-            && let Some(refusal) = self.check_optional_idem_key_world(session, "forecast.resolve", raw_k)
-        {
-            return refusal;
-        }
-        let scoped_key =
-            clean_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
-        let req_digest = match request_fingerprint(&session.principal_id, "forecast.resolve", args) { Ok(v) => v, Err(e) => return self.reply_refusal("forecast.resolve", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]) };
-        if let Some(ref key) = scoped_key {
-            match self.idempotency.check(key, &req_digest) {
-                IdempotencyDecision::Replay(rec) => {
-                    let anchor = match self.flush_replay_durability(session, Some("CELL-FCST"), "forecast.resolve") { Ok(a) => a, Err(r) => return r };
-                    let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
-                    return self.reply_ok("forecast.resolve", anchor, data, format!("forecast resolve replay (already_prepared) for key {key}"));
-                }
-                IdempotencyDecision::Conflict { .. } => {
-                    return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 560, "KeyConflict", "Idempotency key already committed with a different forecast.resolve payload.", ExitCode::Conflict, vec![]);
-                }
-                IdempotencyDecision::Fresh => {}
-            }
-        }
+        let (scoped_key, req_digest) = match self.begin_optional_keyed_write(session, "forecast.resolve", Some("CELL-FCST"), args, idem_key, "Idempotency key already committed with a different forecast.resolve payload.", "forecast resolve") { Ok(v) => v, Err(r) => return r };
         let Some(reg_id) = args.get("registration_id").and_then(JsonValue::as_str) else { return self.reply_refusal("forecast.resolve", 201, "MissingRegistrationId", "forecast resolve requires registration_id.", ExitCode::Usage, vec![]); };
         let Some(stored) = self.forecasts.get(reg_id) else { return self.reply_refusal("forecast.resolve", 201, "ForecastNotFound", "Unknown or unauthorized forecast registration_id.", ExitCode::DomainLaw, vec![]); };
         // Record-level ownership wall (INV-SUB-32): another non-admin principal cannot resolve this forecast!
@@ -3284,7 +3242,7 @@ impl ServiceNode {
             return Err("forecast vault missing entries array".into());
         };
         let mut committed_in_ledger = std::collections::BTreeSet::new();
-        let mut resolved_in_ledger: BTreeMap<String, Option<fpline_core::Digest>> = BTreeMap::new();
+        let mut resolved_in_ledger: BTreeMap<String, fpline_core::Digest> = BTreeMap::new();
         for b in self.ledger.batches_for(ContextId::CellFcst) {
             for d in &b.deltas {
                 if d.kind == "forecast.commit" {
@@ -3295,7 +3253,7 @@ impl ServiceNode {
                         .ok()
                         .and_then(|v| v.get(key).and_then(JsonValue::as_str).and_then(|s| fpline_core::Digest::parse_hex(s).ok()))
                         .ok_or_else(|| format!("corrupt {} delta for '{}' at CELL-FCST seq {}: missing valid {key}", d.kind, d.subject, b.seq))?;
-                    resolved_in_ledger.insert(d.subject.clone(), Some(rd));
+                    resolved_in_ledger.insert(d.subject.clone(), rd);
                 }
             }
         }
@@ -3449,17 +3407,8 @@ impl ServiceNode {
             // Ignore uncommitted vault drafts from a crash before CELL-FCST append;
             // committed forecasts are always present in both vault and CELL-FCST.
             if !committed_in_ledger.contains(&reg_id) { continue; }
-            let mut resolved = matches!(item.get("resolved"), Some(JsonValue::Bool(true)));
-            let mut resolution_digest = item
-                .get("resolution_digest")
-                .and_then(JsonValue::as_str)
-                .and_then(|s| fpline_core::Digest::parse_hex(s).ok());
-            if let Some(ledger_rd) = resolved_in_ledger.get(&reg_id) {
-                resolved = true;
-                if let Some(rd) = *ledger_rd {
-                    resolution_digest = Some(rd);
-                }
-            }
+            let resolution_digest = resolved_in_ledger.get(&reg_id).copied();
+            let resolved = resolution_digest.is_some();
             let registrar_principal = match item.get("registrar_principal") {
                 None => reg.author_principal.clone(),
                 Some(JsonValue::String(s)) if !s.trim().is_empty() => s.clone(),

@@ -2777,7 +2777,12 @@ fn wave12_audit_fixes_and_m0_engine_wiring() {
     // Wave-13/14 W12-SV-2 + W13-SV-16: CHK-LEDGER-F2 and log.verify must report missing committed CELL-POST segment, not Healthy!
     assert!(doc_checks.iter().any(|c| c.get("id") == Some(&JsonValue::string("CHK-LEDGER-F2")) && c.get("status") == Some(&JsonValue::string("fail"))), "doctor must report CHK-LEDGER-F2 fail on missing committed segment: {doc_checks:?}");
     let (lv_e, lv_env) = call(&mut node, &cred, "log.verify", BTreeMap::from([("context".into(), JsonValue::string("CELL-POST"))]), None);
-    assert!(lv_e != ExitCode::Ok || lv_env.get("data").and_then(|d| d.get("disposition")) != Some(&JsonValue::string("healthy")), "log.verify must not report healthy on missing CELL-POST seg: {lv_env:?}");
+    assert_eq!(lv_e, ExitCode::Ok, "log.verify returned unexpected exit: {lv_env:?}");
+    assert_eq!(
+        lv_env.get("data").and_then(|d| d.get("damage_class")),
+        Some(&JsonValue::string("F2(c):recorded_loss")),
+        "log.verify must report F2(c):recorded_loss on missing CELL-POST seg: {lv_env:?}"
+    );
     std::fs::write(&post_seg, saved_post).unwrap();
 
     // 10. W11-SD-7: daemon startup refuses sparse oversized snapshot.fproj (> MAX_CHECKPOINT_BYTES) and rebuilds from log + replays position events!
@@ -3365,4 +3370,199 @@ fn wave13_audit_fixes_and_m0_capabilities() {
     }
     std::fs::write(&lk_path, [0u8; 32]).unwrap();
     assert!(ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x99u8; 32], None).is_err());
+}
+
+#[cfg(feature = "m0")]
+#[test]
+fn wave15_audit_fixes_gate_prereqs_harvester_and_etariff() {
+    let dir = temp_dir("w15-audit");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x55u8; 32], None).unwrap();
+    let roles = std::collections::BTreeSet::from([
+        ServiceRoleCap::Owner, ServiceRoleCap::OperatorRead, ServiceRoleCap::PublicRead,
+        ServiceRoleCap::FilingWrite, ServiceRoleCap::Harvester, ServiceRoleCap::RepairAdmin,
+        ServiceRoleCap::LeadDecision,
+    ]);
+    let cred = node.sessions_mut().issue("op-w15", roles.clone(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let ci = node.sessions_mut().issue(
+        "ci-w15",
+        std::collections::BTreeSet::from([ServiceRoleCap::CiGateRunner, ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let dig = |s: &[u8]| fpline_core::hash::hash(s).to_hex();
+
+    // W14-SV-1: gate.check must reject PASS citing an adverse cross-stage prerequisite (FAIL).
+    let (_, gf_env) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-02")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("FAIL")), ("claim_kind".into(), JsonValue::string("K")),
+        ("reason".into(), JsonValue::string("failed")),
+        ("commit".into(), JsonValue::string("w15c1")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w15l1"))), ("trace_digest".into(), JsonValue::string(dig(b"w15t1"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-CORE-02:M0:W15F1:g0"));
+    let gf_id = gf_env.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    assert_eq!(call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("w15c1")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w15l2"))), ("trace_digest".into(), JsonValue::string(dig(b"w15t2"))),
+        ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&gf_id)])),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-CORE-01:M0:W15P1:g0")).0, ExitCode::Ok);
+    let (_, gc1) = call(&mut node, &cred, "gate.check", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-01")), ("commit".into(), JsonValue::string("w15c1")),
+    ]), None);
+    assert_eq!(gc1.get("data").and_then(|d| d.get("overall_pass")), Some(&JsonValue::Bool(false)), "W14-SV-1: PASS citing FAIL prereq must not satisfy gate.check: {gc1:?}");
+
+    // W14-SV-3: superseded cross-stage PASS prerequisite must NOT lift KA-RB-01 hard stop.
+    let (_, kf_env) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("KA-RB-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("FAIL")), ("claim_kind".into(), JsonValue::string("K")),
+        ("reason".into(), JsonValue::string("stop")),
+        ("commit".into(), JsonValue::string("w15c2")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w15kf"))), ("trace_digest".into(), JsonValue::string(dig(b"w15kft"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:KA-RB-01:M0:W15KF:g0"));
+    let kf_id = kf_env.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    let (_, gp_env) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-03")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("w15c2")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w15gp"))), ("trace_digest".into(), JsonValue::string(dig(b"w15gpt"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-CORE-03:M0:W15GP:g0"));
+    let gp_id = gp_env.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    assert_eq!(call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-03")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("FAIL")), ("claim_kind".into(), JsonValue::string("K")),
+        ("reason".into(), JsonValue::string("later fail")),
+        ("commit".into(), JsonValue::string("w15c2")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w15gf3"))), ("trace_digest".into(), JsonValue::string(dig(b"w15gf3t"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-CORE-03:M0:W15GF3:g0")).0, ExitCode::Ok);
+    assert_eq!(call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("KA-RB-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("w15c2")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w15kp"))), ("trace_digest".into(), JsonValue::string(dig(b"w15kpt"))),
+        ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&gp_id)])),
+    ]), Some("fpline1:sho.deplocal.1:gate:KA-RB-01:M0:W15KP:g0")).0, ExitCode::Ok);
+    let (cont_e, cont_env) = call(&mut node, &cred, "gate.decision.register", BTreeMap::from([
+        ("decision".into(), JsonValue::string("continue")), ("cite".into(), JsonValue::string(&kf_id)),
+        ("reason".into(), JsonValue::string("stale prereq")),
+    ]), Some("fpline1:sho.deplocal.1:dec:w15:cont:1:g0"));
+    assert_eq!(cont_e, ExitCode::DomainLaw, "W14-SV-3: superseded prereq must refuse 206: {cont_env:?}");
+    assert_eq!(cont_env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-206")));
+
+    // W14-SV-2: Record-stage FAIL with measured_denominators=0 citing earlier PASS must NOT be dropped as SelfWitness!
+    let (_, rp_env) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("KA-RB-02")), ("stage".into(), JsonValue::string("M0/ceiling-nowcast")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("w15c3")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w15rp"))), ("trace_digest".into(), JsonValue::string(dig(b"w15rpt"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:KA-RB-02:M0cn:W15RP:g0"));
+    let rp_id = rp_env.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    assert_eq!(call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("KA-RB-02")), ("stage".into(), JsonValue::string("M0/ceiling-nowcast")),
+        ("outcome".into(), JsonValue::string("FAIL")), ("claim_kind".into(), JsonValue::string("K")),
+        ("measured_denominators".into(), JsonValue::unsigned(0)),
+        ("reason".into(), JsonValue::string("zero denom fail")),
+        ("commit".into(), JsonValue::string("w15c3")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w15rf"))), ("trace_digest".into(), JsonValue::string(dig(b"w15rft"))),
+        ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&rp_id)])),
+    ]), Some("fpline1:sho.deplocal.1:gate:KA-RB-02:M0cn:W15RF:g0")).0, ExitCode::Ok);
+    let (_, gcr) = call(&mut node, &cred, "gate.check", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("KA-RB-02")), ("commit".into(), JsonValue::string("w15c3")),
+    ]), None);
+    assert_eq!(gcr.get("data").and_then(|d| d.get("overall_pass")), Some(&JsonValue::Bool(false)), "W14-SV-2: Record-stage denom=0 FAIL citing PASS must break lineage: {gcr:?}");
+
+    // W14-SV-4: Alias GATE-RB-KA canonicalizes to GATE-RB-01 in stop obligation.
+    let (ka_e, ka_env) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-RB-KA")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("FAIL")), ("claim_kind".into(), JsonValue::string("K")),
+        ("reason".into(), JsonValue::string("alias stop")),
+        ("commit".into(), JsonValue::string("w15c4")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w15ka"))), ("trace_digest".into(), JsonValue::string(dig(b"w15kat"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-RB-KA:M0:W15KA:g0"));
+    assert_eq!(ka_e, ExitCode::Ok, "{ka_env:?}");
+    let fix_cycle = ka_env.get("data").and_then(|d| d.get("ka_rb_01_fix_cycle")).and_then(|v| match v {
+        JsonValue::Number(n) => n.parse::<u64>().ok(),
+        _ => None,
+    }).unwrap_or(0);
+    assert!(fix_cycle >= 2, "W14-SV-4: GATE-RB-KA alias must canonicalize and increment fix cycle (got {fix_cycle}, env={ka_env:?})");
+
+    // W14-SV-7: load_plan_file normalizes %7a -> z to match staged harvest endpoints.
+    let plan_p = dir.join("w15_plan.json");
+    std::fs::write(&plan_p, r#"{"items":[{"request_id":"r-w15","source_key":"ferc.w15","endpoint":"https://example.gov/a/%7a"}]}"#).unwrap();
+    let (_, items) = fpline_service::harvester::load_plan_file(&plan_p).unwrap();
+    assert_eq!(items[0].endpoint, "https://example.gov/a/z");
+
+    // W14-SV-9: etariff_xml checks expected_sha256 BEFORE XML parsing (returns SHA mismatch even on invalid XML).
+    let (et_e, et_env) = call(&mut node, &cred, "filing.ingest", BTreeMap::from([
+        ("record_kind".into(), JsonValue::string("etariff_xml")),
+        ("raw_xml".into(), JsonValue::string("<<<not valid xml")),
+        ("expected_sha256".into(), JsonValue::string("0".repeat(64))),
+    ]), None);
+    assert_eq!(et_e, ExitCode::Usage);
+    assert!(format!("{et_env:?}").contains("SHA-256"), "W14-SV-9: SHA mismatch must report before XML parse: {et_env:?}");
+
+    // W14-SV-10: tampered vault `resolved: true` without CELL-FCST resolution delta is ignored on reload.
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let target_start = now_s + 86_400;
+    let rcpt_ts = now_s - 60;
+    let disc_ts = target_start + 60;
+    let (fr_e, fr_env) = call(&mut node, &cred, "forecast.register", BTreeMap::from([
+        ("question_id".into(), JsonValue::string("Q-W15-VAULT")),
+        ("respondent_id".into(), JsonValue::string("C000101")),
+        ("target_start_unix_secs".into(), JsonValue::unsigned(target_start as u64)),
+        ("law_kind".into(), JsonValue::string("bernoulli")),
+        ("event".into(), JsonValue::string("filing_increase")),
+        ("probability".into(), JsonValue::string("0.65")),
+    ]), Some("fpline1:sho.deplocal.1:fcst:w15:reg:1:g0"));
+    assert_eq!(fr_e, ExitCode::Ok, "{fr_env:?}");
+    let reg_id = fr_env.get("data").unwrap().get("registration_id").unwrap().as_str().unwrap().to_owned();
+    let commit_hex = fr_env.get("data").unwrap().get("commitment_digest").unwrap().as_str().unwrap().to_owned();
+    let commit_dig = fpline_core::Digest::parse_hex(&commit_hex).unwrap();
+    drop(node);
+    let vp = dir.join("ops").join("forecast_vault.json");
+    let vtxt = std::fs::read_to_string(&vp).unwrap().replace("\"resolved\":false", "\"resolved\":true");
+    assert!(vtxt.contains("\"resolved\":true"), "vault tamper did not match");
+    std::fs::write(&vp, vtxt).unwrap();
+    let mut node2 = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x55u8; 32], None).unwrap();
+    let cred2 = node2.sessions_mut().issue("op-w15", roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+    let mut leaf = Vec::with_capacity(40);
+    leaf.extend_from_slice(commit_dig.as_bytes());
+    leaf.extend_from_slice(&rcpt_ts.to_le_bytes());
+    let root = fpline_forecast::merkle_leaf_hash_blake3(&leaf);
+    let frame = fpline_forecast::encode_merkle_proof_frame(&fpline_forecast::ParsedMerkleProof {
+        leaf_index: 0,
+        tree_size: 1,
+        expected_root: root,
+        audit_path: vec![],
+        signature: vec![0xabu8; 32],
+    });
+    let frame_hex: String = frame.iter().map(|b| format!("{b:02x}")).collect();
+    let (res_e, res_env) = call(&mut node2, &cred2, "forecast.resolve", BTreeMap::from([
+        ("registration_id".into(), JsonValue::string(&reg_id)),
+        ("receipt_kind".into(), JsonValue::string("transparency_log")),
+        ("checkpoint_index".into(), JsonValue::unsigned(0)),
+        ("receipt_unix_secs".into(), JsonValue::unsigned(rcpt_ts as u64)),
+        ("disclosure_unix_secs".into(), JsonValue::unsigned(disc_ts as u64)),
+        ("trust_anchor_digest".into(), JsonValue::string(dig(b"w15ta"))),
+        ("proof_hex".into(), JsonValue::string(&frame_hex)),
+        ("receipt_token_digest".into(), JsonValue::string(dig(&frame))),
+        ("observation_source_digest".into(), JsonValue::string(dig(b"w15ev"))),
+        ("outcome_occurred".into(), JsonValue::Bool(true)),
+        ("strict_receipt".into(), JsonValue::Bool(true)),
+    ]), Some("fpline1:sho.deplocal.1:fcst:w15:res:1:g0"));
+    assert_eq!(res_e, ExitCode::Ok, "W14-SV-10: tampered vault resolved=true must not block initial forecast.resolve: {res_env:?}");
+    drop(node2);
+    // W14-SV-8: special mode bit (0o1600 sticky) rejected on lane_secret.key open fd.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let lk = dir.join("ops").join("lane_secret.key");
+        if std::fs::set_permissions(&lk, std::fs::Permissions::from_mode(0o1600)).is_ok() {
+            assert!(ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x55u8; 32], None).is_err());
+        }
+    }
 }

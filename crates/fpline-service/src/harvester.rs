@@ -569,7 +569,7 @@ impl HarvesterEngine {
             });
         }
         // 5. Endpoint scheme & loopback gate.
-        let (scheme, host, _, _) = match parse_endpoint_parts(&item.endpoint) {
+        let (scheme, host, port, path_query) = match parse_endpoint_parts(&item.endpoint) {
             Ok(parts) => parts,
             Err(msg) => {
                 return Ok(HarvestItemOutcome::Refused {
@@ -582,6 +582,7 @@ impl HarvesterEngine {
                 });
             }
         };
+        let canon_ep = crate::daemon::format_http_endpoint(&scheme, &host, port, &path_query);
         if scheme == "http" && (!self.config.allow_loopback || (host != "127.0.0.1" && host != "localhost")) {
             return Ok(HarvestItemOutcome::Refused {
                 request_id: item.request_id.clone(),
@@ -598,7 +599,7 @@ impl HarvesterEngine {
         let req_digest = hash(format!("fpline.harvest.req.v1:{}", item.request_id).as_bytes());
         let gov_completed = self.governor.completed(req_digest);
         let same_binding = |v: &JsonValue| {
-            v.get("endpoint").and_then(JsonValue::as_str) == Some(item.endpoint.as_str())
+            v.get("endpoint").and_then(JsonValue::as_str).is_some_and(|ep| norm_ep(ep) == canon_ep)
                 && v.get("source_key").and_then(JsonValue::as_str) == Some(item.source_key.as_str())
                 && v.get("feed").and_then(JsonValue::as_str) == Some(item.feed.as_str())
         };
@@ -659,7 +660,7 @@ impl HarvesterEngine {
         }
         if !conflicting {
             // Keyed strictly to item.request_id: fail closed even if another store matched.
-            match Self::check_binding_file(&self.config.data_dir, req_digest, item)? {
+            match Self::check_binding_file(&self.config.data_dir, req_digest, item, &canon_ep)? {
                 Some(true) => { matched = true; }
                 Some(false) => { conflicting = true; }
                 None => {}
@@ -680,14 +681,14 @@ impl HarvesterEngine {
         let binding = hash(
             format!(
                 "fpline.harvest.bind.v1:{}:{}:{}",
-                item.source_key, item.feed, item.endpoint
+                item.source_key, item.feed, canon_ep
             )
             .as_bytes(),
         );
         let budget_req = BudgetRequest {
             request_id: req_digest,
             binding,
-            endpoint: item.endpoint.clone(),
+            endpoint: canon_ep.clone(),
             feed: item.feed.clone(),
             pipeline_day: None,
         };
@@ -723,7 +724,7 @@ impl HarvesterEngine {
         }
 
         // 8. Dispatch bounded, non-redirecting HTTP GET.
-        let resp = match transport.get(&item.endpoint, &self.config.user_agent, self.config.max_bytes) {
+        let resp = match transport.get(&canon_ep, &self.config.user_agent, self.config.max_bytes) {
             Ok(r) => r,
             Err(detail) => {
                 let comp = self
@@ -799,10 +800,10 @@ impl HarvesterEngine {
         // 10–11. Persist RawObject into CAS + CELL-SRC/outbox atomically; settle pending reservation
         //        preserving server Retry-After on EVERY error path so the feed never wedges (345).
         let persist_res = (|| -> Result<(fpline_object::cas::RawObjectReceipt, String, u64, String), String> {
-            let provenance = RawProvenance { source_key: item.source_key.clone(), parser_id: "fplined-harvester".into(), parser_version: "0.1.0".into(), locator: item.endpoint.clone(), retrieved_at_utc: format!("unix:{now_secs}") };
+            let provenance = RawProvenance { source_key: item.source_key.clone(), parser_id: "fplined-harvester".into(), parser_version: "0.1.0".into(), locator: canon_ep.clone(), retrieved_at_utc: format!("unix:{now_secs}") };
             let cas_receipt = self.cas.put_raw_object(&resp.body, provenance).map_err(|e| format!("cas put_raw_object: {e}"))?;
-            let sha256_hex = hex_bytes(&sha256_bytes(&resp.body));
-            let payload_obj = JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&item.endpoint)), ("expected_format".into(), JsonValue::string(&item.expected_format)), ("http_status".into(), JsonValue::unsigned(200)), ("cas_root".into(), JsonValue::string(cas_receipt.root.to_hex())), ("raw_sha256".into(), JsonValue::string(&sha256_hex)), ("bytes".into(), JsonValue::unsigned(cas_receipt.total_bytes)), ("retrieved_at_unix".into(), JsonValue::Number(now_secs.to_string()))]));
+            let sha256_hex = crate::daemon::hex_bytes(&sha256_bytes(&resp.body));
+            let payload_obj = JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&canon_ep)), ("expected_format".into(), JsonValue::string(&item.expected_format)), ("http_status".into(), JsonValue::unsigned(200)), ("cas_root".into(), JsonValue::string(cas_receipt.root.to_hex())), ("raw_sha256".into(), JsonValue::string(&sha256_hex)), ("bytes".into(), JsonValue::unsigned(cas_receipt.total_bytes)), ("retrieved_at_unix".into(), JsonValue::Number(now_secs.to_string()))]));
             let payload = json::encode(&payload_obj).map_err(|e| format!("encode harvest payload: {e}"))?;
             let (cell_src_seq, receipt_digest) = if let Some(ref mut ledger) = self.ledger {
                 let head = ledger.head(ContextId::CellSrc);
@@ -843,7 +844,7 @@ impl HarvesterEngine {
         let bind_res = (|| -> Result<(), String> {
             let b_dir = crate::daemon::ensure_harvester_dir(&self.config.data_dir, Some("bindings"), true)?
                 .ok_or_else(|| "missing harvester bindings".to_owned())?;
-            let bp_str = String::from_utf8(json::encode(&JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&item.endpoint))]))).map_err(|e| format!("encode binding payload: {e}"))?).map_err(|e| format!("utf8 binding: {e}"))?;
+            let bp_str = String::from_utf8(json::encode(&JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&canon_ep))]))).map_err(|e| format!("encode binding payload: {e}"))?).map_err(|e| format!("utf8 binding: {e}"))?;
             let benv = json::encode(&JsonValue::Object(BTreeMap::from([("payload_blake3".into(), JsonValue::string(hash(bp_str.as_bytes()).to_hex())), ("payload_json".into(), JsonValue::string(&bp_str))]))).map_err(|e| format!("encode binding env: {e}"))?;
             let mut fs_idx = OsDurableFs::default();
             let dur = publish_durable_with_fs(&mut fs_idx, &b_dir, &format!("{}.json", req_digest.to_hex()), &benv, IntegrityCheck::Blake3(hash(&benv)), DurabilityClass::Durable, true).map_err(|e| format!("publish harvester binding: {e}"))?;
@@ -863,7 +864,7 @@ impl HarvesterEngine {
         Ok(HarvestItemOutcome::Stored {
             request_id: item.request_id.clone(),
             source_key: item.source_key.clone(),
-            endpoint: item.endpoint.clone(),
+            endpoint: canon_ep,
             cas_root: cas_receipt.root.to_hex(),
             raw_sha256: sha256_hex,
             bytes: cas_receipt.total_bytes,
@@ -872,7 +873,7 @@ impl HarvesterEngine {
         })
     }
 
-    fn check_binding_file(data_dir: &Path, req_digest: Digest, item: &HarvestWorkItem) -> Result<Option<bool>, String> {
+    fn check_binding_file(data_dir: &Path, req_digest: Digest, item: &HarvestWorkItem, canon_ep: &str) -> Result<Option<bool>, String> {
         let Some(b_dir) = crate::daemon::ensure_harvester_dir(data_dir, Some("bindings"), false)? else { return Ok(None); };
         let b_path = b_dir.join(format!("{}.json", req_digest.to_hex()));
         if matches!(fs::symlink_metadata(&b_path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Ok(None); }
@@ -886,7 +887,7 @@ impl HarvesterEngine {
             return Err(format!("binding request_id mismatch in {}", b_path.display()));
         }
         Ok(Some(
-            v.get("endpoint").and_then(JsonValue::as_str) == Some(item.endpoint.as_str())
+            v.get("endpoint").and_then(JsonValue::as_str).is_some_and(|ep| norm_ep(ep) == canon_ep)
                 && v.get("source_key").and_then(JsonValue::as_str) == Some(item.source_key.as_str())
                 && v.get("feed").and_then(JsonValue::as_str) == Some(item.feed.as_str()),
         ))
@@ -924,13 +925,18 @@ pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkIt
         let JsonValue::Object(im) = raw else {
             return Err("harvest item must be a JSON object".into());
         };
-        let endpoint = req_str(im, "endpoint")?;
+        let endpoint_raw = req_str(im, "endpoint")?;
+        let parsed_ep = parse_endpoint_parts(&endpoint_raw).ok();
+        let endpoint = match parsed_ep {
+            Some((ref s, ref h, p, ref pq)) => crate::daemon::format_http_endpoint(s, h, p, pq),
+            None => endpoint_raw,
+        };
         let host_class = parse_host_class(opt_str(im, "host_class", "federal_bulk")?)?;
         let item = HarvestWorkItem {
             request_id: req_str(im, "request_id")?,
             source_key: req_str(im, "source_key")?,
             feed: opt_str(im, "feed", "public.feed")?.to_owned(),
-            endpoint: endpoint.clone(),
+            endpoint,
             host_class,
             requires_api_key: json_bool(im, "requires_api_key", false)?,
             terms_resolved: json_bool(im, "terms_resolved", false)?,
@@ -939,7 +945,7 @@ pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkIt
             expected_format: opt_str(im, "expected_format", "application/octet-stream")?.to_owned(),
         };
         if infer_hosts
-            && let Ok((_, host, _, _)) = parse_endpoint_parts(&endpoint)
+            && let Some((_, host, _, _)) = parsed_ep
             && !hosts.iter().any(|h| h.host == host)
         {
             hosts.push(HostConfig {
@@ -1013,6 +1019,10 @@ fn opt_i64(m: &BTreeMap<String, JsonValue>, key: &str, default: i64) -> Result<i
         }
         Some(_) => Err(format!("field '{key}' must be an integer")),
     }
+}
+
+fn norm_ep(ep: &str) -> String {
+    parse_endpoint_parts(ep).map_or_else(|_| ep.to_owned(), |(sc, ho, po, pa)| crate::daemon::format_http_endpoint(&sc, &ho, po, &pa))
 }
 
 fn parse_endpoint_parts(endpoint: &str) -> Result<(String, String, Option<u16>, String), String> {
@@ -1114,8 +1124,10 @@ fn decode_chunked_body(raw: &[u8], max_bytes: usize) -> Result<(Vec<u8>, bool), 
             }
             if in_q || esc { return Ok((out, false)); }
             exts.push(&tail[start..]);
-            if exts.into_iter().any(|ext| {
-                let ext = ext.trim_matches([' ', '\t']);
+            let last_ext = exts.len() - 1;
+            if exts.into_iter().enumerate().any(|(idx, ext)| {
+                let ext = ext.trim_start_matches([' ', '\t']);
+                let ext = if idx < last_ext { ext.trim_end_matches([' ', '\t']) } else { ext };
                 let (name, val) = match ext.split_once('=') { Some((n, v)) => (n.trim_end_matches([' ', '\t']), Some(v.trim_start_matches([' ', '\t']))), None => (ext, None) };
                 if name.is_empty() || !name.bytes().all(is_tchar) { return true; }
                 match val {
@@ -1165,15 +1177,6 @@ fn decode_chunked_body(raw: &[u8], max_bytes: usize) -> Result<(Vec<u8>, bool), 
     Ok((out, false))
 }
 
-fn hex_bytes(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::decode_chunked_body;
@@ -1185,6 +1188,11 @@ mod tests {
         assert!(!decode_chunked_body(b"5;=v\r\nhello\r\n0\r\n\r\n", 64).unwrap().1);
         assert!(!decode_chunked_body(b"5;a b=1\r\nhello\r\n0\r\n\r\n", 64).unwrap().1);
         assert!(!decode_chunked_body(b"5;k=\"unterminated\\\r\nhello\r\n0\r\n\r\n", 64).unwrap().1);
+        // W14-SV-5: trailing SP/HTAB after the final chunk-ext before CRLF is invalid per RFC 9112 §7.1.1.
+        assert!(!decode_chunked_body(b"5;ext=1   \r\nhello\r\n0\r\n\r\n", 64).unwrap().1);
+        assert!(!decode_chunked_body(b"5;ext\t\r\nhello\r\n0\r\n\r\n", 64).unwrap().1);
+        assert!(!decode_chunked_body(b"0;ext=1 \r\n\r\n", 64).unwrap().1);
+        assert_eq!(decode_chunked_body(b"5;a=1 ;b=2\r\nhello\r\n0\r\n\r\n", 64).unwrap(), (b"hello".to_vec(), true));
         assert_eq!(decode_chunked_body(b"5;ext=1\r\nhello\r\n0\r\n\r\n", 64).unwrap(), (b"hello".to_vec(), true));
         assert_eq!(decode_chunked_body(b"5;k=\"a \\\"b\"\r\nhello\r\n0\r\n\r\n", 64).unwrap(), (b"hello".to_vec(), true));
         assert_eq!(decode_chunked_body(b"5;k=\"a;b\"\r\nhello\r\n0\r\n\r\n", 64).unwrap(), (b"hello".to_vec(), true));
