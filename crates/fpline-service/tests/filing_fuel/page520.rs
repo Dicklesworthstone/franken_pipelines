@@ -281,3 +281,45 @@ fn oracle_revocation_suppresses_the_panel_even_when_its_capture_is_corrupt() {
     assert_eq!(denied_damaged.envelope.data(), denied.envelope.data());
     fs::write(path, before).unwrap();
 }
+
+#[test]
+fn census_row_pages_preserve_whole_panel_counts_and_require_the_same_oracle_and_cut() {
+    let mut panel = setup_panel(Case::Complete).deploy(true);
+    let pinned = Args::from([
+        ("recipe".into(), text("census")), ("as_of".into(), text(&panel.anchor)),
+        ("oracle".into(), text(&panel.oracle)), ("allow_older_cut".into(), JsonValue::Bool(true)),
+        ("limit".into(), number(1)), ("row_offset".into(), number(0)),
+    ]);
+    let unpaged = panel.run(true, false, None);
+    ok(&unpaged);
+
+    for offset in [0, 1] {
+        let mut args = pinned.clone();
+        args.insert("row_offset".into(), number(offset));
+        let reply = call(&mut panel.rig, "ratebase.screen", args, None);
+        ok(&reply);
+        let data = reply.envelope.data();
+        assert_eq!(data["total_keys"], number(1));
+        assert_eq!(data["next_offset"], JsonValue::Null);
+        let expected_len = if offset == 0 { 1 } else { 0 };
+        assert_eq!(array(&data["rows"]).len(), expected_len);
+        if offset == 0 { assert_eq!(data["rows"], unpaged.envelope.data()["rows"]); }
+        for tally in ["filed_arithmetic", "complete_receipts", "zero_fill_receipts"] {
+            assert_eq!(data[tally], unpaged.envelope.data()[tally]);
+        }
+    }
+
+    for missing in ["as_of", "oracle"] {
+        let mut args = pinned.clone();
+        args.insert("row_offset".into(), number(1));
+        args.remove(missing);
+        let reply = call(&mut panel.rig, "ratebase.screen", args, None);
+        assert_eq!(reply.exit, ExitCode::Usage, "{}", reply.human);
+        assert!(reply.envelope.data().get("rows").is_none());
+    }
+    let mut past_end = pinned;
+    past_end.insert("row_offset".into(), number(2));
+    let reply = call(&mut panel.rig, "ratebase.screen", past_end, None);
+    assert_ne!(reply.exit, ExitCode::Ok);
+    assert!(reply.envelope.data().get("rows").is_none());
+}

@@ -157,6 +157,13 @@ pub fn parse_daemon_command(
                 args.insert("context".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--row-offset" if verb == "ratebase.screen" && i + 1 < rest.len() => {
+                let offset: u64 = rest[i + 1].parse().map_err(|_| "invalid --row-offset")?;
+                if args.insert("row_offset".into(), JsonValue::unsigned(offset)).is_some() {
+                    return Err("row offset must be supplied once");
+                }
+                i += 2;
+            }
             "--limit" if i + 1 < rest.len() => {
                 let n: u64 = rest[i + 1].parse().map_err(|_| "invalid --limit")?;
                 args.insert("limit".into(), JsonValue::unsigned(n));
@@ -1205,6 +1212,27 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn census_page_selectors_round_trip_for_screen_and_known_answer() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let oracle = "ab".repeat(32);
+        for mut words in [
+            vec!["fpline","ratebase","screen","run","--recipe","census"],
+            vec!["fpline","ratebase","known-answer","run","KA-RB-04"],
+        ] {
+            words.extend(["--row-offset","128","--limit","64","--as-of","anc_0000000000000042",
+                "--oracle",oracle.as_str(),"--allow-older-cut"]);
+            let argv = words.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            let parsed = catalog.parse_cli(&argv).unwrap();
+            let rendered = catalog.render_argv(&parsed).unwrap();
+            let native = super::parse_daemon_command(&rendered.iter().skip(1).map(String::as_str)
+                .collect::<Vec<_>>(), &catalog).unwrap().unwrap();
+            assert_eq!(native.args, parsed.into_arguments());
+            assert_eq!(native.args["row_offset"], JsonValue::unsigned(128));
+            assert_eq!(native.args["limit"], JsonValue::unsigned(64));
+        }
     }
 
     #[test]

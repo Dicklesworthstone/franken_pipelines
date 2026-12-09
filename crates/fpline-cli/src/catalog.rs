@@ -354,6 +354,9 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             choice_arg("vintage", "Required for source-derived PCT, return, fuel and Keystone screens.", &["latest-at-cut"]),
             choice_arg("purpose", "Fuel and Keystone screening support reported arithmetic; physical attribution requests refuse 104.", &["reported-arithmetic", "meter-bias", "lauf-behavior", "physical-capacity", "measurement-quality", "hydraulics"]),
             bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
+            str_arg("oracle", "Expected SHA-256 of the independently captured Page 520 comparison panel.", false),
+            number_arg("limit", "Maximum evidence keys in this Page 520 response. All tallies cover the complete panel."),
+            number_arg("row_offset", "Start at the preceding response's next_offset. Continuation requires its as_of anchor and oracle SHA-256."),
             choice_arg("metric", "The return screen measures total-capital return, not equity ROE.", &["return_on_rate_base"]),
             bool_arg("require_complete", "Other recipes may request completeness; ror_interval always checks its documented minimum constructions."),
             bool_arg("rank", "Request a rank against the complete admitted population; unavailable or inclusive median-spanning ranks refuse 271."),
@@ -393,6 +396,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             number_arg("index_year", "Oil-index year for applicable known answers."),
             str_arg("as_of", "Retained anchor for the Page 520 replay. Source material and filing evidence must be available at this cut.", false),
             bool_arg("allow_older_cut", "Permit an explicitly retained older anchor."),
+            number_arg("limit", "Maximum evidence keys in this Page 520 response. All tallies cover the complete panel."),
+            number_arg("row_offset", "Start at the preceding response's next_offset. Continuation requires its as_of anchor and oracle SHA-256."),
         ],
         None,
     );

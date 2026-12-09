@@ -46,6 +46,24 @@ fn relevant(context: &XbrlContext<'_>, scope: &Scope<'_>,
     Some(systems.contains(canonical).then_some((period, raw)))
 }
 
+/// Compare membership in both directions. An unrelated occurrence may be
+/// skipped only when the admitted cell itself falls outside the frozen scope.
+fn matched_coordinate(
+    scope: &Scope<'_>, domains: &BTreeMap<FilingPeriod, BTreeSet<FilingDimensionValue>>,
+    line: usize, period: FilingPeriod, dimensions: &BTreeMap<FilingQName, FilingDimensionValue>,
+    occurrence: Option<&(usize, FilingPeriod, FilingDimensionValue)>,
+) -> Option<bool> {
+    let member = dimensions.get(scope.axis).filter(|_| dimensions.len() == 1);
+    let in_scope = member.and_then(|raw| scope.aliases.get(raw)).is_some_and(|system|
+        domains.get(&period).is_some_and(|members| members.contains(system)));
+    match occurrence {
+        None if !in_scope => Some(false),
+        Some((raw_line, raw_period, raw_member)) if in_scope && line == *raw_line
+            && period == *raw_period && member == Some(raw_member) => Some(true),
+        _ => None,
+    }
+}
+
 /// The current typed and raw-source guards for the complete filing scope must
 /// pass before this call. Only native XBRL instance bytes with independent
 /// SHA-256 and CAS digest verification can witness a source-wide enumeration.
@@ -83,9 +101,10 @@ pub(super) fn prove(node: &ServiceNode, source: SourceSha256, cid: &ScopeId, fil
         let address = record.provenance.get("address")?;
         let point = record.provenance.get("coordinate")?;
         let index = number(point.get("node_index"))?;
-        let Some((expected_line, period, raw_member)) = required.get(&index) else { continue; };
-        if cell.period != *period || dimensions.len() != 1 || dimensions.get(scope.axis) != Some(raw_member)
-            || *expected_line != line || record.source.raw.source_sha256 != source || record.source.raw.cas_root != original.cas_root
+        if !matched_coordinate(scope, domains, line, cell.period, dimensions, required.get(&index))? {
+            continue;
+        }
+        if record.source.raw.source_sha256 != source || record.source.raw.cas_root != original.cas_root
             || record.source.raw.content_digest != original.content_digest
             || address.get("form")?.as_str()? != "2" || address.get("page")?.as_str()? != "520"
             || address.get("line")?.as_str()? != ["16","30","32","34"][line]
@@ -99,4 +118,33 @@ pub(super) fn prove(node: &ServiceNode, source: SourceSha256, cid: &ScopeId, fil
             || !admitted.insert(index) { return None; }
     }
     (admitted.len() == required.len()).then_some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fpline_time::{Instant, TimeInterval};
+
+    #[test]
+    fn selected_cell_requires_its_own_in_scope_raw_occurrence() {
+        let axis = FilingQName { namespace: "urn:test".into(), local_name: "SystemAxis".into() };
+        let member = FilingDimensionValue::Typed("Main".into());
+        let aliases = BTreeMap::from([(member.clone(), member.clone())]);
+        let dimensions = BTreeMap::from([(axis.clone(), member.clone())]);
+        let period = |end| FilingPeriod::Duration(TimeInterval::new(
+            Instant::from_unix_seconds(1), Instant::from_unix_seconds(end),
+        ).unwrap());
+        let annual = period(365);
+        let quarter = period(90);
+        let domains = BTreeMap::from([(annual, BTreeSet::from([member.clone()]))]);
+        let scope = Scope { axis: &axis, concepts: [&axis; 4], aliases: &aliases,
+            convention: PeriodConvention::RequireTimezone };
+        let original = (2, annual, member);
+        let check = |period, raw| matched_coordinate(&scope, &domains, 2, period, &dimensions, raw);
+        assert_eq!(check(annual, Some(&original)), Some(true));
+        assert_eq!(check(quarter, None), Some(false));
+        assert_eq!(check(annual, None), None); // annual filing points at a quarterly source node
+        assert_eq!(check(quarter, Some(&original)), None); // annual source relabelled as quarterly
+        assert_eq!(matched_coordinate(&scope, &domains, 1, annual, &dimensions, Some(&original)), None);
+    }
 }

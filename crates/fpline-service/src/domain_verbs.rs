@@ -2117,7 +2117,7 @@ impl ServiceNode {
             "census" if !args.contains_key("filings") => {
                 self.run_frozen_page520(session, args, "ratebase.screen")
             }
-            "census" if ["as_of", "allow_older_cut", "oracle"].iter().any(|key| args.contains_key(*key)) => {
+            "census" if ["as_of", "allow_older_cut", "oracle", "limit", "row_offset"].iter().any(|key| args.contains_key(*key)) => {
                 self.reply_refusal("ratebase.screen", 201, "MixedCensusInputs",
                     "Choose an installed census at a retained anchor or supply rows for a diagnostic calculation.",
                     ExitCode::Usage, vec![])

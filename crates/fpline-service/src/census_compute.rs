@@ -5,8 +5,9 @@ use fpline_claim::SourceSha256;
 
 use crate::{ServiceNode, ServiceReply, VerifiedSession};
 
-// Keep the full denominator and all its witnesses together under the envelope limit.
+// Leave space for the envelope and refusal metadata when sizing variable-width evidence pages.
 const MAX_RESPONSE: usize = 768 * 1024;
+const DEFAULT_PAGE_ROWS: usize = 128;
 
 impl ServiceNode {
     pub(crate) fn run_frozen_page520(&self, session: &VerifiedSession,
@@ -18,8 +19,8 @@ impl ServiceNode {
         let id = args.get("ka_id").or_else(|| args.get("id")).and_then(JsonValue::as_str);
         if (known_answer && !matches!(id.map(str::trim), Some("KA-RB-04" | "KA-MEAS-02")))
             || (args.contains_key("ka_id") && args.contains_key("id")) || args.keys().any(|key| match key.as_str() {
-            "as_of" | "allow_older_cut" => false,
-            "ka_id" | "id" | "oracle" => !known_answer,
+            "as_of" | "allow_older_cut" | "limit" | "row_offset" | "oracle" => false,
+            "ka_id" | "id" => !known_answer,
             "recipe" => known_answer,
             _ => true,
         }) { return invalid(); }
@@ -37,6 +38,18 @@ impl ServiceNode {
             },
             _ => return invalid(),
         };
+        let integer = |name: &str, default| -> Option<usize> {
+            match args.get(name) {
+                None => Some(default),
+                Some(JsonValue::Number(n)) => n.parse::<usize>().ok(),
+                _ => None,
+            }
+        };
+        let Some(offset) = integer("row_offset", 0) else { return invalid(); };
+        let Some(mut limit) = integer("limit", DEFAULT_PAGE_ROWS).filter(|n| *n > 0) else { return invalid(); };
+        if offset > 0 && (expected.is_none() || args.get("as_of").and_then(JsonValue::as_str).is_none()) {
+            return invalid();
+        }
         let cut = match self.filing_read_cut(session, verb, args, allow_older) {
             Ok(cut) => cut, Err(reply) => return *reply,
         };
@@ -50,11 +63,20 @@ impl ServiceNode {
             Ok(Some(value)) => value, Ok(None) => return self.filing_reply_at_cut(unavailable(), &cut),
             Err(reply) => return self.filing_reply_at_cut(*reply, &cut),
         };
-        let data = crate::census_wire::data(&result, &comparison);
-        if json::encode_object(&data).map_or(true, |bytes| bytes.len() > MAX_RESPONSE) {
-            return self.filing_reply_at_cut(self.reply_refusal(verb, 201, "CensusViewTooLarge",
-                "The complete measured census exceeds the bounded response size.", ExitCode::DomainLaw, vec![]), &cut);
-        }
+        // A requested page size is an upper bound. Long evidence rows may reduce it.
+        // The underlying calculation and all source authorization checks are complete.
+        limit = limit.min(result.rows.len().saturating_add(comparison.missing.len()).max(1));
+        let data = loop {
+            let Some(page) = crate::census_wire::data(&result, &comparison, offset, limit) else {
+                return self.filing_reply_at_cut(invalid(), &cut);
+            };
+            if json::encode_object(&page).is_ok_and(|bytes| bytes.len() <= MAX_RESPONSE) { break page; }
+            if limit == 1 {
+                return self.filing_reply_at_cut(self.reply_refusal(verb, 201, "CensusViewTooLarge",
+                    "A single census evidence row exceeds the response size bound.", ExitCode::DomainLaw, vec![]), &cut);
+            }
+            limit /= 2;
+        };
         if known_answer && !comparison.agrees() {
             let mut reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270, "CensusComparisonMismatch",
                 "The measured census differs from the frozen comparison. Inspect the exact tallies and changed membership.",
