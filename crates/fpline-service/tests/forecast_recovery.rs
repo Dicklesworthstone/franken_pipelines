@@ -644,3 +644,6 @@ mod verified_show;
 
 #[path = "forecast_recovery/mixture.rs"]
 mod mixture;
+
+#[path = "forecast_recovery/witnessed_log.rs"]
+mod witnessed_log;

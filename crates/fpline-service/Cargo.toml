@@ -53,5 +53,8 @@ fpline-filing = { path = "../fpline-filing", optional = true }
 fpline-xbrl = { path = "../fpline-xbrl", optional = true }
 fpline-crosswalk = { path = "../fpline-crosswalk", optional = true }
 
+[dev-dependencies]
+ed25519-dalek = { version = "=2.2.0", default-features = false }
+
 [lints]
 workspace = true

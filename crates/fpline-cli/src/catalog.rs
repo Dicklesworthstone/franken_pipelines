@@ -123,10 +123,15 @@ const FORECAST_SHOW_SCHEMA: &[u8] = br##"{
       "description": "Current proof predecessor for a correction; null before resolution."
     },
     "cell_fcst_seq": {"type": "integer", "minimum": 0},
-    "receipt_authentication": {"enum": ["not_verified", "independently_verified"]},
+    "receipt_authentication": {"enum": ["not_verified", "timing_verified", "independently_verified"]},
     "effective_disposition": {"enum": ["unresolved", "counted", "nowcast", "void", "withheld", "uncounted"]},
     "counted_eligible": {"type": "boolean"},
     "receipt_latest_unix_secs": {"type": "integer", "minimum": 1},
+    "receipt_earliest_unix_secs": {"type": "integer", "minimum": 1},
+    "receipt_policy_digest": {"$ref": "#/$defs/digest"},
+    "receipt_proof_digest": {"$ref": "#/$defs/digest"},
+    "receipt_checkpoint_size": {"type": "integer", "minimum": 1},
+    "receipt_source": {"enum": ["submitted", "retained_resolution"]},
     "resolved_vintage": {"type": "string", "minLength": 1},
     "source_observation_digest": {"$ref": "#/$defs/digest"},
     "observation_source_digest": {"$ref": "#/$defs/digest"},
@@ -144,7 +149,17 @@ const FORECAST_SHOW_SCHEMA: &[u8] = br##"{
     "then": {"properties": {"counted_eligible": {"const": true}}},
     "else": {"properties": {"counted_eligible": {"const": false}}}
   },
-  "else": {"properties": {"counted_eligible": {"const": false}}}
+  "else": {
+    "properties": {"counted_eligible": {"const": false}},
+    "if": {"properties": {"receipt_authentication": {"const": "timing_verified"}}},
+    "then": {
+      "required": ["receipt_earliest_unix_secs", "receipt_latest_unix_secs", "receipt_proof_digest",
+                   "receipt_policy_digest", "receipt_source", "receipt_checkpoint_size"],
+      "if": {"properties": {"receipt_source": {"const": "retained_resolution"}}},
+      "then": {"properties": {"resolved": {"const": true}, "original_resolution": {"type": "object"}}},
+      "else": {"properties": {"resolved": {"const": false}, "original_resolution": {"type": "null"}}}
+    }
+  }
 }"##;
 pub const VERB: &str = "stack.show";
 
@@ -554,6 +569,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 ..str_arg("registration_id", "Forecast registration ID (fc_...); also accepts --registration-id.", true)
             },
             str_arg("as_of", "Optional anchor ID; the reply identifies the exact served cut.", false),
+            bool_arg("verify_receipt", "Verify the independent time window for the blinded commitment under its enrolled log policy."),
+            str_arg("log_proof_hex", "Signed log proof in hexadecimal for an outstanding forecast. Resolved forecasts use the proof in the original resolution.", false),
             bool_arg("verify", "Use the node's installed verifier to authenticate the receipt, read the registered source and replay the score and corrections at this anchor."),
         ],
         None,

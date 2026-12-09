@@ -43,6 +43,8 @@ fn main() -> process::ExitCode {
     let mut owner_credential_out: Option<PathBuf> = None;
     let mut max_requests: Option<usize> = None;
     let mut filing_config_path: Option<PathBuf> = None;
+    let mut log_config_path: Option<PathBuf> = None;
+    let mut print_log_policies = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -73,6 +75,17 @@ fn main() -> process::ExitCode {
                 owner_credential_out = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
+            "--forecast-log-config" if i + 1 < args.len() => {
+                if log_config_path.replace(PathBuf::from(&args[i + 1])).is_some() {
+                    eprintln!("--forecast-log-config may be specified once");
+                    return process::ExitCode::from(2);
+                }
+                i += 2;
+            }
+            "--print-forecast-log-policies" => {
+                print_log_policies = true;
+                i += 1;
+            }
             "--filing-config" if i + 1 < args.len() => {
                 if filing_config_path.replace(PathBuf::from(&args[i + 1])).is_some() {
                     eprintln!("--filing-config must be specified exactly once");
@@ -92,7 +105,7 @@ fn main() -> process::ExitCode {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--filing-config <owner-json>] [--max-requests N]"
+                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--filing-config <owner-json>] [--forecast-log-config <owner-json>] [--print-forecast-log-policies] [--max-requests N]"
                 );
                 return process::ExitCode::from(0);
             }
@@ -101,6 +114,35 @@ fn main() -> process::ExitCode {
                 return process::ExitCode::from(2);
             }
         }
+    }
+
+    if (print_log_policies && log_config_path.is_none())
+        || (role == ProcessRole::Harvester && log_config_path.is_some()) {
+        eprintln!("forecast log policies require daemon mode and --forecast-log-config <owner-json>");
+        return process::ExitCode::from(2);
+    }
+    #[cfg(not(feature = "m0"))]
+    if log_config_path.is_some() {
+        eprintln!("forecast log verification requires the m0 feature");
+        return process::ExitCode::from(2);
+    }
+    #[cfg(feature = "m0")]
+    let forecast_logs = match log_config_path.as_deref()
+        .map(fpline_service::filing_config_io::load_forecast_log_policies).transpose() {
+        Ok(logs) => logs,
+        Err(error) => {
+            eprintln!("fplined forecast log configuration refused: {error}");
+            return process::ExitCode::from(5);
+        }
+    };
+    #[cfg(feature = "m0")]
+    if print_log_policies {
+        let manifest = forecast_logs.as_ref().expect("log config required above").manifest();
+        match fpline_envelope::json::encode(&manifest) {
+            Ok(bytes) => println!("{}", String::from_utf8_lossy(&bytes)),
+            Err(_) => return process::ExitCode::from(5),
+        }
+        return process::ExitCode::SUCCESS;
     }
 
     if role == ProcessRole::Harvester && filing_config_path.is_some() {
@@ -163,6 +205,7 @@ fn main() -> process::ExitCode {
 
     #[cfg(feature = "m0")]
     {
+        if let Some(logs) = forecast_logs { node.install_forecast_log_policies(logs); }
         let installation = match filing_config {
             Some(config) => node.install_filing_deployment(config),
             None => node.ensure_no_pinned_filing_deployment(),

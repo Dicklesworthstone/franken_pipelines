@@ -118,23 +118,30 @@ impl ForecastVerification for ReplayOwner<'_, '_> {
     }
 }
 
+pub(crate) fn check_window(window: VerifiedReceiptWindow, receipt: &IndependentTimeReceipt,
+    information_cutoff: i64, read_cut: i64) -> Result<(), VerificationError> {
+    if window.earliest_unix_secs <= information_cutoff
+        || receipt.receipt_unix_secs < window.earliest_unix_secs
+        || receipt.receipt_unix_secs > window.latest_unix_secs || window.latest_unix_secs >= read_cut {
+        return Err(VerificationError::Failed);
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_retained(
     access: AuthorizedForecastRead<'_>,
     registration: &ForecastRegistration, commitment: &BlindedCommitment, nonce: BlindingNonce,
     receipt: &IndependentTimeReceipt, history: RetainedForecastHistory,
+    log: Option<&fpline_forecast::transparency::PinnedLog>,
 ) -> Result<VerifiedForecastScore, VerificationError> {
     let verifier = access.verifier;
     let failed = |_| VerificationError::Failed;
     receipt.validate_for(commitment).map_err(failed)?;
-    let window = verifier.verify_receipt(&access, commitment, receipt).map_err(failed)?;
-    // Reject unsupported receipt windows before consulting the protected capture.
-    if window.earliest_unix_secs <= access.scope.rule.information_cutoff_unix_secs
-        || receipt.receipt_unix_secs < window.earliest_unix_secs
-        || receipt.receipt_unix_secs > window.latest_unix_secs
-        || window.latest_unix_secs >= access.scope.cut_earliest_unix_secs
-    {
-        return Err(VerificationError::Failed);
-    }
+    let window = match log {
+        Some(log) => log.verify(commitment, receipt),
+        None => verifier.verify_receipt(&access, commitment, receipt),
+    }.map_err(failed)?;
+    check_window(window, receipt, access.scope.rule.information_cutoff_unix_secs, access.scope.cut_earliest_unix_secs)?;
     let bytes = verifier.read_source(&access).map_err(failed)?;
     if bytes.is_empty() || hash(&bytes) != access.scope.source_digest { return Err(VerificationError::Failed); }
     let replay = ResolutionReplay {

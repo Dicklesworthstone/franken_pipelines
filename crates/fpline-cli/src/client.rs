@@ -932,7 +932,7 @@ fn catalog_read_arguments(
         }
         let (name, inline) = word.split_once('=').map_or((word, None), |(key, value)| (key, Some(value)));
         let name = match name { "--cid" => "--company-id", "--key" => "--idempotency-key", name => name };
-        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify") && inline.is_none() {
+        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt") && inline.is_none() {
             domain.push(name.into());
             continue;
         }
@@ -1626,6 +1626,12 @@ mod tests {
         ).unwrap().unwrap();
         assert_eq!(forwarded.args, invocation.args);
         assert_eq!(command.into_arguments(), invocation.args);
+        for args in [vec!["forecast", "show", "--verify-receipt", "--log-proof-hex", "01ab", "fc_first"],
+            vec!["forecast", "show", "--verify-receipt=true", "--log-proof-hex=01ab", "--", "fc_first"]] {
+            let parsed = parse_daemon_command(&args).unwrap().unwrap();
+            assert_eq!(parsed.args["verify_receipt"], JsonValue::Bool(true));
+            assert_eq!(parsed.args["log_proof_hex"].as_str(), Some("01ab"));
+        }
         let ordinary = parse_daemon_command(&["forecast", "show", "--verify=false", "--", "fc_first"]).unwrap().unwrap();
         assert_eq!(ordinary.args["verify"], JsonValue::Bool(false));
         assert!(parse_daemon_command(&["forecast", "show", "fc_first", "--verify", "--verify"]).is_err());

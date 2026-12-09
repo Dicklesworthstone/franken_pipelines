@@ -63,6 +63,12 @@ pub fn load_filing_deployment(path: &Path) -> Result<FilingDeploymentConfig> {
     FilingDeploymentConfig::parse(&bytes).map_err(FilingConfigIoError::Configuration)
 }
 
+/// Read forecast trust roots with the same owner and filesystem checks as the filing deployment.
+pub fn load_forecast_log_policies(path: &Path) -> Result<crate::forecast_log::ForecastLogPolicies> {
+    let bytes = read_owned_file(path, current_uid()?, json::MAX_BYTES)?;
+    crate::forecast_log::ForecastLogPolicies::parse(&bytes).map_err(owner_error)
+}
+
 fn trusted_directory(path: &Path, uid: u32) -> Result<PathBuf> {
     let directory = fs::canonicalize(path)
         .map_err(|_| owner_error("could not resolve the owner-controlled configuration directory"))?;

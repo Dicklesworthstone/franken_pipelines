@@ -21,6 +21,8 @@ pub mod filing_access;
 #[cfg(feature = "m0")]
 pub mod forecast_verify;
 #[cfg(feature = "m0")]
+pub mod forecast_log;
+#[cfg(feature = "m0")]
 pub mod filing_config;
 #[cfg(all(feature = "m0", unix))]
 pub mod filing_config_io;

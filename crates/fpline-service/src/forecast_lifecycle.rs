@@ -394,15 +394,24 @@ impl ServiceNode {
         if !present {
             return self.forecast_reply_at_cut(self.forecast_not_found(verb), &anchor.anchor_id);
         }
-        let verify = if include_opening && verb == "forecast.show" {
-            match args.get("verify") {
-                Some(JsonValue::Bool(value)) => *value,
-                None => false,
-                _ => return self.forecast_reply_at_cut(self.reply_refusal(verb, 201, "InvalidVerify",
-                    "Supply a boolean verification request.", ExitCode::Usage, vec![]), &anchor.anchor_id),
-            }
-        } else { false };
-        if verify && stored.registration.world != session.world {
+        let read_flag = |name: &str| match args.get(name) {
+            None | Some(JsonValue::Bool(false)) => Some(false),
+            Some(JsonValue::Bool(true)) => Some(include_opening && verb == "forecast.show"),
+            _ => None,
+        };
+        let invalid = || self.forecast_reply_at_cut(self.reply_refusal(verb, 201, "InvalidVerify",
+            "Select one verification mode. A submitted log proof requires receipt verification.",
+            ExitCode::Usage, vec![]), &anchor.anchor_id);
+        let (Some(verify), Some(verify_receipt)) = (read_flag("verify"), read_flag("verify_receipt")) else {
+            return invalid();
+        };
+        let supplied_proof = match args.get("log_proof_hex") {
+            None => None,
+            Some(JsonValue::String(hex)) if verify_receipt && !hex.is_empty() && hex.len() <= 16_384 => Some(hex.as_str()),
+            _ => return invalid(),
+        };
+        if verify && verify_receipt { return invalid(); }
+        if (verify || verify_receipt) && stored.registration.world != session.world {
             return self.forecast_reply_at_cut(self.forecast_not_found(verb), &anchor.anchor_id);
         }
         if let Err(reply) = self.verify_forecast_source_access(session, stored, verb) {
@@ -411,7 +420,7 @@ impl ServiceNode {
         let history = match self.forecast_history_at(stored, head) {
             Ok(Some(history)) => history,
             Ok(None) => return self.forecast_reply_at_cut(self.forecast_not_found(verb), &anchor.anchor_id),
-            Err(_) if verify => return self.forecast_reply_at_cut(
+            Err(_) if verify || verify_receipt => return self.forecast_reply_at_cut(
                 self.verification_refusal(verb, VerificationError::Unavailable), &anchor.anchor_id),
             Err(error) => return self.forecast_reply_at_cut(
                 self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 542, "ForecastEvidenceUnavailable",
@@ -420,6 +429,14 @@ impl ServiceNode {
         };
         let mut data = history.status_data();
         let mut disposition = history.disposition().to_owned();
+        if verify_receipt {
+            let verified = self.verify_log_receipt_at(stored, history.original_record.as_ref(), supplied_proof,
+                anchor.record_time.supported().earliest().unix_seconds());
+            match verified {
+                Ok(fields) => data.extend(fields),
+                Err(error) => return self.forecast_reply_at_cut(self.verification_refusal(verb, error), &anchor.anchor_id),
+            }
+        }
         if verify {
             let score = match self.verify_forecast_history(session, stored, &history, &anchor.anchor_id,
                 anchor.digest(), anchor.record_time.supported().earliest().unix_seconds()) {
@@ -482,15 +499,67 @@ impl ServiceNode {
             format!("forecast {id}: {disposition} ({} corrections)", history.corrections.len()))
     }
 
+    /// Verify timing of an existing commitment even while its target is outstanding.
+    /// A retained resolution fixes the proof identity. This read cannot change an outcome or eligibility.
+    fn verify_log_receipt_at(
+        &self, stored: &StoredForecast, record: Option<&JsonValue>, supplied_hex: Option<&str>, cut: i64,
+    ) -> Result<BTreeMap<String, JsonValue>, VerificationError> {
+        use fpline_forecast::TimeReceiptKind;
+        let registration = &stored.registration;
+        let rule = self.frozen_verification_rule(registration)?;
+        let log = self.forecast_logs.find(&registration.question_id, rule.time_policy)
+            .ok_or(VerificationError::Unavailable)?;
+        let supplied = supplied_hex.map(decode_hex_bytes).transpose().map_err(|_| VerificationError::Failed)?;
+        let (receipt, window, origin) = match record {
+            Some(record) => {
+                let receipt = forecast_record::retained_time_receipt(record, &stored.commitment)
+                    .map_err(|_| VerificationError::Failed)?;
+                if supplied.as_deref().is_some_and(|bytes| bytes != receipt.proof_bytes.as_slice()) {
+                    return Err(VerificationError::Failed);
+                }
+                let window = log.verify(&stored.commitment, &receipt).map_err(|_| VerificationError::Failed)?;
+                (receipt, window, "retained_resolution")
+            }
+            None => {
+                let bytes = supplied.as_deref().ok_or(VerificationError::Unavailable)?;
+                let (receipt, window) = log.verify_proof(&stored.commitment, bytes).map_err(|_| VerificationError::Failed)?;
+                (receipt, window, "submitted")
+            }
+        };
+        crate::forecast_verify::check_window(window, &receipt, rule.information_cutoff_unix_secs, cut)?;
+        let TimeReceiptKind::TransparencyLog { checkpoint_index, inclusion_proof_digest, .. } = receipt.kind else {
+            return Err(VerificationError::Failed);
+        };
+        Ok(BTreeMap::from([
+            ("receipt_authentication".into(), JsonValue::string("timing_verified")),
+            ("receipt_source".into(), JsonValue::string(origin)),
+            ("receipt_policy_digest".into(), JsonValue::string(rule.time_policy.to_hex())),
+            ("receipt_proof_digest".into(), JsonValue::string(inclusion_proof_digest.to_hex())),
+            ("receipt_checkpoint_size".into(), JsonValue::unsigned(checkpoint_index)),
+            ("receipt_earliest_unix_secs".into(), JsonValue::Number(window.earliest_unix_secs.to_string())),
+            ("receipt_latest_unix_secs".into(), JsonValue::Number(window.latest_unix_secs.to_string())),
+        ]))
+    }
+
+    fn frozen_verification_rule(&self, registration: &fpline_forecast::ForecastRegistration)
+        -> Result<ForecastResolutionRule, VerificationError> {
+        let rule = ForecastResolutionRule::from_registration_binding(&registration.disclosure_search_rule)
+            .map_err(|_| VerificationError::Unavailable)?;
+        rule.validate(registration).map_err(|_| VerificationError::Failed)?;
+        let inputs = self.anchor_at(&registration.anchor_id).ok_or(VerificationError::Unavailable)?;
+        if inputs.record_time.supported().latest().unix_seconds() > rule.information_cutoff_unix_secs {
+            return Err(VerificationError::Failed);
+        }
+        Ok(rule)
+    }
+
     fn verify_forecast_history(
         &self, session: &VerifiedSession, stored: &StoredForecast, history: &ForecastHistory,
         anchor_id: &str, anchor_digest: Digest, cut_earliest_unix_secs: i64,
     ) -> Result<VerifiedForecastScore, VerificationError> {
         let owner = self.forecast_verifier.as_deref().ok_or(VerificationError::Unavailable)?;
         let registration = &stored.registration;
-        let rule = ForecastResolutionRule::from_registration_binding(&registration.disclosure_search_rule)
-            .map_err(|_| VerificationError::Unavailable)?;
-        rule.validate(registration).map_err(|_| VerificationError::Failed)?;
+        let rule = self.frozen_verification_rule(registration)?;
         let record = history.original_record.as_ref().ok_or(VerificationError::Unavailable)?;
         let original = history.original.as_ref().ok_or(VerificationError::Unavailable)?;
         let source_digest = forecast_record::retained_observation_source(record).map_err(|_| VerificationError::Failed)?;
@@ -499,10 +568,7 @@ impl ServiceNode {
             registration_id: &stored.commitment.registration_id, rule: &rule, source_digest,
         }.authorize(owner)?;
         let disclosure = forecast_record::retained_disclosure_time(record).map_err(|_| VerificationError::Failed)?;
-        let inputs = self.anchor_at(&registration.anchor_id).ok_or(VerificationError::Unavailable)?;
-        if disclosure > cut_earliest_unix_secs
-            || inputs.record_time.supported().latest().unix_seconds() > rule.information_cutoff_unix_secs
-        {
+        if disclosure > cut_earliest_unix_secs {
             return Err(VerificationError::Failed);
         }
         let receipt = forecast_record::retained_time_receipt(record, &stored.commitment)
@@ -512,7 +578,8 @@ impl ServiceNode {
             effective_tip: history.proof_digest().ok_or(VerificationError::Unavailable)?,
             corrections: history.corrections.iter().map(|entry| entry.correction.clone()).collect(),
         };
-        verify_retained(access, registration, &stored.commitment, stored.nonce, &receipt, retained)
+        let log = self.forecast_logs.find(&registration.question_id, rule.time_policy);
+        verify_retained(access, registration, &stored.commitment, stored.nonce, &receipt, retained, log)
     }
 
     fn verification_refusal(&self, verb: &str, error: VerificationError) -> ServiceReply {

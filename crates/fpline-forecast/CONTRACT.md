@@ -19,9 +19,8 @@ supply admitted registrations and observations.
 
 The `ledger` module delivers the pure sans-I/O BD-038 kernel: frozen
 `ForecastRegistration` (`fc_...`) records, high-entropy 256-bit `BlindingNonce`
-validation, `BlindedCommitment` commit and reveal verification, independent
-pre-resolution `IndependentTimeReceipt` validation (RFC 3161 TSA and
-transparency-log checkpoints), append-only `ForecastResolution` (`Counted`,
+validation, `BlindedCommitment` commit and reveal verification, and structural
+`IndependentTimeReceipt` binding for RFC 3161 and transparency-log envelopes. It provides append-only `ForecastResolution` (`Counted`,
 `Nowcast`, `Void`), and `FPLINE-REF-608` (`LateRegistration`, exit 7) paired
 with BD-039 proper scores. Service transport, `0o600` reveal-vault storage, and
 TSA/network fetching belong to `fpline-service` and `fplined-harvester`.
@@ -45,9 +44,30 @@ sample space, dominating measure and observation identity. Evaluated masses on
 the built-in counting measures cannot exceed one; densities on Lebesgue or
 caller-defined measures may exceed one.
 
-Only fpline-core is a production dependency. The existing fpline-registry loader
-is a development dependency for typed test tolerance rows. There is no runtime,
-clock, RNG, network, filesystem or licensed foundation execution dependency.
+Production calculations use `fpline-core`. Signature verification uses the pinned
+`ed25519-dalek` crate. The `fpline-registry` development dependency supplies
+typed test tolerance rows.
+
+### Witnessed transparency-log receipts
+
+Before a family's first registration, the operator independently pins the log ID,
+its Ed25519 key, a distinct witness key, an initial tree size and SHA-256 root,
+and the time the pin became trusted. `PinnedLog::policy_digest()` binds these
+fields. Record that digest in the frozen resolution rule and as the receipt's
+trust anchor. An empty tree uses SHA-256 of the empty byte string.
+
+Submit the 32-byte blinded commitment as the leaf. For each receipt, the log
+signs the bytes from `LogReceiptProof::checkpoint_signing_bytes`. The independent
+witness signs `witness_signing_bytes` after attesting the receipt's issuance
+within its claimed UTC interval. Encode both signatures and the RFC 9162
+inclusion and consistency paths with `LogReceiptProof::encode`. The outer
+`checkpoint_index` field is the new tree size. The proof must locate the leaf
+beyond the pinned tree and demonstrate that the pinned prefix still has the
+same root. `PinnedLog::verify_proof` reconstructs the receipt and verifies both
+signatures and paths before returning the earliest and latest supported times.
+A reviewer uses the latest supported time for prospective deadlines. Forecast
+qualification additionally requires independent verification of the outcome
+and its earliest public disclosure.
 
 ## Outputs
 

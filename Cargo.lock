@@ -842,6 +842,7 @@ dependencies = [
 name = "fpline-service"
 version = "0.0.1"
 dependencies = [
+ "ed25519-dalek",
  "fpline-authz",
  "fpline-claim",
  "fpline-core",
