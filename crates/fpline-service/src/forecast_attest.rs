@@ -75,7 +75,8 @@ impl ServiceNode {
             Ok(rule) => rule, Err(error) => return self.verification_refusal(VERB, error),
         };
         let Some(log) = self.forecast_logs.find(&stored.registration.question_id, rule.time_policy)
-            .filter(|log| log.pinned_at_unix_secs() < history.commit_earliest_unix_secs) else {
+            .filter(|log| log.pinned_at_unix_secs() < history.commit_earliest_unix_secs
+                && crate::forecast_log::enrolled_before(self, &stored.registration.question_id, rule.time_policy, history.commit_seq)) else {
             return self.verification_refusal(VERB, VerificationError::Unavailable);
         };
         let Ok(bytes) = decode_hex_bytes(proof_hex) else { return self.verification_refusal(VERB, VerificationError::Failed); };

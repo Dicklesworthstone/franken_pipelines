@@ -21,7 +21,7 @@ Obtain the log's Ed25519 verification key, its independent witness's Ed25519 ver
 }
 ```
 
-Run `fplined --forecast-log-config policies.json --print-forecast-log-policies` to print each question's policy digests. Freeze the intended digest as `resolution_policy.time_policy` when registering the forecast. Start the M0 daemon with `--forecast-log-config policies.json`. Historical reads require the matching policy to remain enrolled. A key change or a different starting checkpoint produces a different digest.
+Run `fplined --forecast-log-config policies.json --print-forecast-log-policies` to print each question's policy digests. Freeze the intended digest as `resolution_policy.time_policy` when registering the forecast. Start the M0 daemon with `--forecast-log-config policies.json` before the first registration for that question and world. Startup records the policies together in CELL-FCST. Enroll any alternate keys or checkpoints in advance. The print command is read-only. Historical verification requires both the original enrollment and the policy in the current configuration.
 
 ## Check a receipt
 

@@ -205,7 +205,6 @@ fn main() -> process::ExitCode {
 
     #[cfg(feature = "m0")]
     {
-        if let Some(logs) = forecast_logs { node.install_forecast_log_policies(logs); }
         let installation = match filing_config {
             Some(config) => node.install_filing_deployment(config),
             None => node.ensure_no_pinned_filing_deployment(),
@@ -214,6 +213,13 @@ fn main() -> process::ExitCode {
             eprintln!("fplined filing configuration refused: {error}");
             return process::ExitCode::from(5);
         }
+    }
+
+    #[cfg(feature = "m0")]
+    if let Some(logs) = forecast_logs
+        && let Err(error) = node.install_forecast_log_policies(logs) {
+        eprintln!("fplined forecast policy enrollment refused: {error}");
+        return process::ExitCode::from(5);
     }
 
     let all_roles: BTreeSet<ServiceRoleCap> = [

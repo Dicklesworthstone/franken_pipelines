@@ -39,6 +39,20 @@ pub struct PinnedLog {
     policy: Digest,
 }
 
+const POLICY_TAG: &[u8] = b"fpline.forecast.log-policy/1\0";
+
+fn policy_bytes(id: &str, log: &[u8; 32], witness: &[u8; 32], size: u64, root: &[u8; 32], at: i64) -> Vec<u8> {
+    let mut bytes = POLICY_TAG.to_vec();
+    bytes.extend_from_slice(&(id.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(id.as_bytes());
+    bytes.extend_from_slice(log);
+    bytes.extend_from_slice(witness);
+    bytes.extend_from_slice(&size.to_be_bytes());
+    bytes.extend_from_slice(root);
+    bytes.extend_from_slice(&at.to_be_bytes());
+    bytes
+}
+
 impl PinnedLog {
     pub fn new(log_id: &str, log_key: [u8; 32], witness_key: [u8; 32], pinned_size: u64,
         pinned_root: [u8; 32], pinned_at_unix_secs: i64) -> Result<Self> {
@@ -57,16 +71,39 @@ impl PinnedLog {
         let witness_key = key(&witness_key)?;
         if log_key.to_edwards() == witness_key.to_edwards() { return Err(invalid()); }
 
-        let mut bytes = b"fpline.forecast.log-policy/1\0".to_vec();
-        bytes.extend_from_slice(&(log_id.len() as u32).to_be_bytes());
-        bytes.extend_from_slice(log_id.as_bytes());
-        bytes.extend_from_slice(log_key.as_bytes());
-        bytes.extend_from_slice(witness_key.as_bytes());
-        bytes.extend_from_slice(&pinned_size.to_be_bytes());
-        bytes.extend_from_slice(&pinned_root);
-        bytes.extend_from_slice(&pinned_at_unix_secs.to_be_bytes());
+        let policy = hash(&policy_bytes(log_id, log_key.as_bytes(), witness_key.as_bytes(), pinned_size,
+            &pinned_root, pinned_at_unix_secs));
         Ok(Self { id: log_id.to_owned(), log_key, witness_key, pinned_size, pinned_root,
-            pinned_at: pinned_at_unix_secs, policy: hash(&bytes) })
+            pinned_at: pinned_at_unix_secs, policy })
+    }
+
+    /// Canonical trust policy committed by the policy digest. Contains only verification keys.
+    pub fn canonical_policy_bytes(&self) -> Vec<u8> {
+        policy_bytes(&self.id, self.log_key.as_bytes(), self.witness_key.as_bytes(), self.pinned_size,
+            &self.pinned_root, self.pinned_at)
+    }
+
+    /// Revalidate an enrollment read from durable storage using the same constructor.
+    pub fn from_canonical_policy_bytes(bytes: &[u8]) -> Result<Self> {
+        let mut data = bytes.strip_prefix(POLICY_TAG).ok_or_else(invalid)?;
+        fn take<'a>(data: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+            let (field, rest) = data.split_at_checked(n)?;
+            *data = rest;
+            Some(field)
+        }
+        fn fixed<const N: usize>(data: &mut &[u8]) -> Result<[u8; N]> {
+            take(data, N).and_then(|field| field.try_into().ok()).ok_or_else(invalid)
+        }
+        let len = u32::from_be_bytes(fixed(&mut data)?) as usize;
+        if len > 1024 { return Err(invalid()); }
+        let name = std::str::from_utf8(take(&mut data, len).ok_or_else(invalid)?).map_err(|_| invalid())?;
+        let log_key = fixed(&mut data)?;
+        let witness_key = fixed(&mut data)?;
+        let size = u64::from_be_bytes(fixed(&mut data)?);
+        let root = fixed(&mut data)?;
+        let at = i64::from_be_bytes(fixed(&mut data)?);
+        if !data.is_empty() { return Err(invalid()); }
+        Self::new(name, log_key, witness_key, size, root, at)
     }
 
     pub fn policy_digest(&self) -> Digest { self.policy }

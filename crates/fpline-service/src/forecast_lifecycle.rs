@@ -565,7 +565,10 @@ impl ServiceNode {
         let rule = self.frozen_verification_rule(registration)?;
         let log = self.forecast_logs.find(&registration.question_id, rule.time_policy)
             .ok_or(VerificationError::Unavailable)?;
-        if log.pinned_at_unix_secs() >= history.commit_earliest_unix_secs { return Err(VerificationError::Failed); }
+        if !crate::forecast_log::enrolled_before(self, &registration.question_id, rule.time_policy, history.commit_seq)
+            || log.pinned_at_unix_secs() >= history.commit_earliest_unix_secs {
+            return Err(VerificationError::Failed);
+        }
         let record = history.receipt.as_ref().map(|early| (&early.value, "retained_commitment"))
             .or_else(|| history.original_record.as_ref().map(|record| (record, "retained_resolution")));
         let supplied = supplied_hex.map(decode_hex_bytes).transpose().map_err(|_| VerificationError::Failed)?;
@@ -638,7 +641,8 @@ impl ServiceNode {
             corrections: history.corrections.iter().map(|entry| entry.correction.clone()).collect(),
         };
         let log = self.forecast_logs.find(&registration.question_id, rule.time_policy);
-        if log.is_some_and(|p| p.pinned_at_unix_secs() >= history.commit_earliest_unix_secs) {
+        if log.is_some_and(|p| p.pinned_at_unix_secs() >= history.commit_earliest_unix_secs
+            || !crate::forecast_log::enrolled_before(self, &registration.question_id, rule.time_policy, history.commit_seq)) {
             return Err(VerificationError::Failed);
         }
         verify_retained(access, registration, &stored.commitment, stored.nonce, &receipt, retained, log)

@@ -3024,6 +3024,18 @@ impl ServiceNode {
                 Err(reply) => return *reply,
             };
         if let Some(policy) = &policy {
+            if self.forecast_logs.contains_question(question_id) {
+                let native = self.forecast_logs.find(question_id, policy.time_policy);
+                let next = self.ledger.head(ContextId::CellFcst).seq.saturating_add(1);
+                let entrusted = match native {
+                    Some(_) => crate::forecast_log::enrolled_before(self, question_id, policy.time_policy, next),
+                    None => self.forecast_verifier.as_ref().is_some_and(|owner| owner.time_policy() == policy.time_policy),
+                };
+                if !entrusted {
+                    return self.reply_refusal("forecast.register", 608, "ForecastTimePolicyUnavailable",
+                        "The question has no enrolled authority for the selected time policy.", ExitCode::Authorization, vec![]);
+                }
+            }
             let cutoff = Instant::from_unix_seconds(policy.information_cutoff_unix_secs);
             if !self.anchor_at(&anchor_id).is_some_and(|anchor| anchor.record_time.supported().available_by(cutoff)) {
                 return self.reply_refusal("forecast.register", 608, "ForecastInputCutMismatch",

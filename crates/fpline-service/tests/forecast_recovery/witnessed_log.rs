@@ -38,7 +38,7 @@ fn keys(witness_seed: u8) -> (SigningKey, SigningKey) {
     (SigningKey::from_bytes(&[11;32]), SigningKey::from_bytes(&[witness_seed;32]))
 }
 
-fn install(node: &mut ServiceNode, witness_seed: u8) -> PinnedLog {
+fn try_install(node: &mut ServiceNode, witness_seed: u8) -> Result<PinnedLog, String> {
     let (log, witness) = keys(witness_seed);
     let log = log.verifying_key().to_bytes();
     let witness = witness.verifying_key().to_bytes();
@@ -57,8 +57,12 @@ fn install(node: &mut ServiceNode, witness_seed: u8) -> PinnedLog {
         ("schema".into(), JsonValue::string("fpline.forecast-log-policies/1")),
         ("logs".into(), JsonValue::Array(vec![entry])),
     ]));
-    node.install_forecast_log_policies(ForecastLogPolicies::parse(&json::encode(&config).unwrap()).unwrap());
-    policy
+    node.install_forecast_log_policies(ForecastLogPolicies::parse(&json::encode(&config).unwrap()).unwrap())?;
+    Ok(policy)
+}
+
+fn install(node: &mut ServiceNode, witness_seed: u8) -> PinnedLog {
+    try_install(node, witness_seed).unwrap()
 }
 
 fn sign(policy: &PinnedLog, commitment: Digest) -> Vec<u8> {
@@ -126,6 +130,15 @@ fn native_log_authenticates_a_pending_commitment_and_replays_its_retained_receip
     let mut node = reopen(&path, &clock);
     let policy = install(&mut node, 27);
     let who = owner(&mut node);
+    let pinned_head = node.ledger().head(ContextId::CellFcst);
+    assert!(pinned_head.seq > 0);
+    let mut unknown_policy = fixture_resolution_policy();
+    unknown_policy.insert("information_cutoff_unix_secs".into(), JsonValue::Number(CUTOFF.to_string()));
+    let mut unknown_args = registration_args("gaussian");
+    unknown_args.insert("resolution_policy".into(), JsonValue::Object(unknown_policy));
+    let rejected = call(&mut node, &who, "forecast.register", unknown_args);
+    assert_ne!(rejected.exit, ExitCode::Ok);
+    assert_eq!(node.ledger().head(ContextId::CellFcst), pinned_head);
     let (id, digest, before) = register_with_policy(&mut node, &who, &policy);
     let proof = sign(&policy, digest);
     withheld(&show(&mut node, &who, &id, Some(&proof), Some(&before)));
@@ -169,7 +182,7 @@ fn native_log_authenticates_a_pending_commitment_and_replays_its_retained_receip
     let mut node = reopen(&path, &clock);
     let who = owner(&mut node);
     withheld(&show(&mut node, &who, &id, None, Some(&cut)));
-    install(&mut node, 29);
+    assert!(try_install(&mut node, 29).is_err());
     withheld(&show(&mut node, &who, &id, None, Some(&cut)));
     install(&mut node, 27);
     assert_timing(&show(&mut node, &who, &id, None, Some(&cut)), "retained_resolution");

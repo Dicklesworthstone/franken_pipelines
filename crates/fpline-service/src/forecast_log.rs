@@ -7,11 +7,17 @@ use fpline_forecast::transparency::PinnedLog;
 
 use crate::ServiceNode;
 
+mod enrollment;
+pub(crate) fn enrolled_before(node: &ServiceNode, question: &str, policy: Digest, commit_seq: u64) -> bool {
+    enrollment::enrolled_before(node, question, policy, commit_seq)
+}
+
 /// The question selects its enrolled logs. The immutable policy digest selects a particular
 /// key pair and checkpoint, so a key rotation cannot reinterpret old forecast openings.
 #[derive(Default)]
 pub struct ForecastLogPolicies {
     logs: BTreeMap<String, BTreeMap<Digest, PinnedLog>>,
+    enrolled: std::sync::OnceLock<enrollment::Index>,
 }
 
 impl ForecastLogPolicies {
@@ -59,6 +65,8 @@ impl ForecastLogPolicies {
         )).collect())
     }
 
+    pub(crate) fn contains_question(&self, question: &str) -> bool { self.logs.contains_key(question) }
+
     pub(crate) fn find(&self, question: &str, policy: Digest) -> Option<&PinnedLog> {
         self.logs.get(question)?.get(&policy)
     }
@@ -73,7 +81,12 @@ fn exact_fields(input: &JsonValue, keys: &[&str]) -> Result<(), &'static str> {
 }
 
 impl ServiceNode {
-    pub fn install_forecast_log_policies(&mut self, policies: ForecastLogPolicies) {
+    /// Durably enroll each native trust policy before the first family commitment.
+    /// An unsuccessful replacement withdraws this process's native verification authority.
+    pub fn install_forecast_log_policies(&mut self, policies: ForecastLogPolicies) -> Result<(), String> {
+        self.forecast_logs = ForecastLogPolicies::default();
+        enrollment::enroll(self, &policies)?;
         self.forecast_logs = policies;
+        Ok(())
     }
 }
