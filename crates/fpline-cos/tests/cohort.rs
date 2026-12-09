@@ -79,6 +79,12 @@ fn exact_ninety_five_percent_uses_complete_denominator_without_qualifying_assura
     assert_eq!(view.exceptions, 1);
     assert_eq!(view.threshold, CohortThreshold::MeetsTarget);
     assert!(view.status().require_assured().is_err(), "a computed threshold cannot stand in for either independent gate");
+    // BD-074 Defect 1 regression: withholding one complete miss flips complete-denominator `threshold`
+    // from BelowTarget (19/21) to MeetsTarget (19/20), while `declared_population_threshold()` stays
+    // BelowTarget and `omission_flips_threshold()` explicitly exposes the omitted row id!
+    assert_eq!(view.declared_population_threshold(), CohortThreshold::BelowTarget);
+    assert!(view.omission_flips_threshold());
+    assert_eq!(view.incomplete_row_ids(), vec![&scope("row-20")]);
 }
 
 #[test]

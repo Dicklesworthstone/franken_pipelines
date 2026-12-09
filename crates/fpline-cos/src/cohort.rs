@@ -266,6 +266,39 @@ pub struct CohortReportView {
 impl CohortReportView {
     /// Qualification is deliberately not inferred from the match rate.
     pub const fn status(&self) -> ScreenOnly { ScreenOnly }
+
+    /// Conservative `>= 95%` arithmetic diagnostic over the FULL declared population (`total`),
+    /// counting omitted/incomplete rows against the denominator so withholding a complete `>$1`
+    /// miss cannot turn `BelowTarget` into `MeetsTarget` (`BD-074`).
+    #[must_use]
+    pub const fn declared_population_threshold(&self) -> CohortThreshold {
+        if self.total == 0 {
+            CohortThreshold::NoCompleteRows
+        } else if (self.within_one_dollar as u128) * 100 >= (self.total as u128) * 95 {
+            CohortThreshold::MeetsTarget
+        } else {
+            CohortThreshold::BelowTarget
+        }
+    }
+
+    /// Returns `true` when incomplete/omitted rows are the sole reason `self.threshold` meets
+    /// the 95% complete-row diagnostic while the full declared population falls below 95%.
+    #[must_use]
+    pub fn omission_flips_threshold(&self) -> bool {
+        self.incomplete > 0
+            && self.threshold == CohortThreshold::MeetsTarget
+            && self.declared_population_threshold() == CohortThreshold::BelowTarget
+    }
+
+    /// Declared row ids that received zero selections or evaluated `Incomplete`.
+    #[must_use]
+    pub fn incomplete_row_ids(&self) -> Vec<&ScopeId> {
+        self.rows
+            .iter()
+            .filter(|r| matches!(r.outcome, CohortRowOutcome::Incomplete(_)))
+            .map(|r| &r.id)
+            .collect()
+    }
 }
 
 /// Counts and exceptions remain behind every source's current disclosure guard.
