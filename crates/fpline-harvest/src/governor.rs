@@ -66,15 +66,21 @@ impl GovernorConfig {
                 || rows.insert(config.host.clone(), config).is_some()
             { return Err(GovernorError::InvalidConfiguration); }
         }
+        // Stable semantic schema + policy-parameter fingerprint (never `include_bytes!` of source,
+        // so comments and formatting edits do not invalidate persisted checkpoints or admitted plans).
         let mut hash = Hasher::new();
-        hash.update(b"fpline.harvest.governor.config.v1\0");
-        hash.update(include_bytes!("governor.rs"));
-        hash.update(include_bytes!("governor/checkpoint.rs"));
-        hash.update(include_bytes!("governor/retry_after.rs"));
+        hash.update(b"fpline.harvest.governor.config.v2\0");
+        hash.update(b"governor=1;checkpoint=1;retry_after=1\0");
+        hash.update(&PAUSE_SECONDS.to_le_bytes());
+        hash.update(&(MAX_HOSTS as u64).to_le_bytes());
+        hash.update(&(MAX_PENDING as u64).to_le_bytes());
+        hash.update(&(MAX_ATTEMPTS as u64).to_le_bytes());
         hash.update(seed.as_bytes());
         for row in rows.values() {
             hash.update(&(row.host.len() as u32).to_le_bytes()).update(row.host.as_bytes());
             hash.update(&[row.class as u8]);
+            hash.update(&row.class.interval_seconds().to_le_bytes());
+            hash.update(&row.class.burst().to_le_bytes());
             hash.update(&row.initial_backoff_seconds.to_le_bytes());
             hash.update(&row.maximum_backoff_seconds.to_le_bytes());
         }

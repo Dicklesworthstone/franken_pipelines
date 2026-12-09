@@ -273,3 +273,31 @@ fn invalid_host_and_zero_attempt_identity_cannot_allocate_a_new_bucket() {
     assert_eq!(g.reserve(request, t(0)), Err(GovernorError::InvalidRequest));
     assert_eq!(g, basic());
 }
+
+#[test]
+fn governor_config_fingerprint_is_stable_and_sensitive_to_semantic_policy_parameters() {
+    let mk = |host: &str, class: HostClass, init_s: u32, max_s: u32, seed_label: &str| {
+        GovernorConfig::new(
+            vec![HostConfig {
+                host: host.into(),
+                class,
+                initial_backoff_seconds: init_s,
+                maximum_backoff_seconds: max_s,
+            }],
+            digest(seed_label),
+        )
+        .unwrap()
+    };
+    let a = mk("example.invalid", HostClass::FederalBulk, 2, 16, "seed-a");
+    let b = mk("example.invalid", HostClass::FederalBulk, 2, 16, "seed-a");
+    assert_eq!(a.fingerprint(), b.fingerprint());
+    assert_ne!(a.fingerprint(), mk("example.invalid", HostClass::ELibrary, 2, 16, "seed-a").fingerprint());
+    assert_ne!(a.fingerprint(), mk("other.invalid", HostClass::FederalBulk, 2, 16, "seed-a").fingerprint());
+    assert_ne!(a.fingerprint(), mk("example.invalid", HostClass::FederalBulk, 3, 16, "seed-a").fingerprint());
+    assert_ne!(a.fingerprint(), mk("example.invalid", HostClass::FederalBulk, 2, 32, "seed-a").fingerprint());
+    assert_ne!(a.fingerprint(), mk("example.invalid", HostClass::FederalBulk, 2, 16, "seed-b").fingerprint());
+    let g = Governor::new(a, t(0));
+    let cp = g.checkpoint().unwrap();
+    let restored = Governor::restore(b, &cp).expect("identical semantic config restores checkpoint");
+    assert_eq!(restored, g);
+}
