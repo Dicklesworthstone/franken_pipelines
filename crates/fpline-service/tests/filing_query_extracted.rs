@@ -124,6 +124,69 @@ fn source_discovery_returns_exact_values_and_stable_pages_after_restart_and_late
 }
 
 #[test]
+fn public_reconstruction_selects_the_proven_issuer_vintage_even_after_late_capture() {
+    let original = filing("12", FilingVintage::OriginallyFiled, -30, "v1", None);
+    let amendment = filing("88", FilingVintage::Amended(1), -5, "v1", None);
+    let mut rig = Rig::new(&[&original, &amendment]);
+    let (raw, witness) = rig.input(&original, 0);
+    let first_witness = JsonValue::string(witness.raw.content_digest.to_hex());
+    let earlier = rig.admit(&original, &raw, &witness, "public-original", 100, AvailabilityTime::Unknown, None);
+    let (raw, witness) = rig.input(&amendment, 110);
+    let latest = rig.admit(&amendment, &raw, &witness, "public-amendment", 140,
+        AvailabilityTime::Unknown, Some(original.extracted.fact().id().clone()));
+    let mut rig = rig.reopen();
+    configure(&mut rig);
+    let public = |anchor: &str, cutoff| {
+        let mut request = args(&original, anchor, cutoff, "latest-as-known-at");
+        request.insert("read_mode".into(), JsonValue::string("historical-public"));
+        request
+    };
+
+    assert!(rows(&query(&mut rig, args(&original, &latest.anchor, 0, "latest-as-known-at"))).is_empty());
+    assert!(rows(&query(&mut rig, public(&latest.anchor, -31))).is_empty());
+    for (anchor, cutoff) in [(&earlier.anchor, 0), (&latest.anchor, -6)] {
+        let reply = query(&mut rig, public(anchor, cutoff));
+        assert_eq!(ids(&reply), BTreeSet::from([original.extracted.fact().id().as_str().to_owned()]));
+    }
+    let reply = query(&mut rig, public(&latest.anchor, -5));
+    assert_eq!(reply.envelope.data()["read_mode"].as_str(), Some("historical-public"));
+    assert_eq!(ids(&reply), BTreeSet::from([amendment.extracted.fact().id().as_str().to_owned()]));
+    let row = &rows(&reply)[0];
+    let selection = row.get("selection").unwrap();
+    assert_eq!(selection.get("mode").and_then(JsonValue::as_str), Some("historical-public"));
+    let proof = selection.get("publication_proof").unwrap();
+    assert_eq!(proof.get("source_sha256"), row.get("source_sha256"));
+    assert_eq!(proof.get("witness_digest"), Some(&JsonValue::string(witness.raw.content_digest.to_hex())));
+    assert_eq!(proof.get("latest_unix_seconds"), Some(&JsonValue::Number(at(-5).unix_seconds().to_string())));
+    assert!(row.get("decision_sources").is_none());
+    let Some(JsonValue::Array(evidence)) = row.get("reconstruction_sources") else { panic!("missing reconstruction sources") };
+    assert!(evidence.contains(&first_witness));
+    assert!(evidence.contains(&JsonValue::string(witness.raw.content_digest.to_hex())));
+    refused(&query(&mut rig, public(&earlier.anchor, 101)), 208);
+}
+
+#[test]
+fn public_cutoff_requires_the_complete_publication_interval() {
+    let first = filing("12", FilingVintage::OriginallyFiled, -20, "v1", None);
+    for public_at in [None, Some(SupportedTime::new(at(-20), at(5)).unwrap())] {
+        let mut rig = Rig::new(&[&first]);
+        let (raw, witness) = rig.input(&first, 0);
+        let cut = rig.admit_with_publication(&first, &raw, &witness, "public-unknown-or-straddling",
+            100, AvailabilityTime::at(at(20)), public_at, None);
+        configure(&mut rig);
+        let mut request = args(&first, &cut.anchor, 100, "latest-as-known-at");
+        let operational = query(&mut rig, request.clone());
+        assert_eq!(rows(&operational).len(), 1);
+        assert!(rows(&operational)[0].get("reconstruction_sources").is_none());
+        request.insert("read_mode".into(), JsonValue::string("historical-public"));
+        request.insert("decided_at_unix_secs".into(), JsonValue::Number(at(4).unix_seconds().to_string()));
+        assert!(rows(&query(&mut rig, request.clone())).is_empty());
+        request.insert("decided_at_unix_secs".into(), JsonValue::Number(at(5).unix_seconds().to_string()));
+        assert_eq!(rows(&query(&mut rig, request)).len(), usize::from(public_at.is_some()));
+    }
+}
+
+#[test]
 fn original_availability_and_parser_selection_cannot_resurrect_an_obsolete_vintage() {
     for availability in [AvailabilityTime::Unknown, AvailabilityTime::Supported(SupportedTime::new(at(90), at(120)).unwrap())] {
         let first = filing("12", FilingVintage::OriginallyFiled, -20, "v1", None);
@@ -170,6 +233,7 @@ fn cursor_binds_current_owner_policy_scope_use_and_query_but_allows_page_size_ch
     let first_page = query(&mut rig, request.clone());
     request.insert("cursor".into(), first_page.envelope.data()["next_cursor"].clone());
     for (key, value) in [
+        ("read_mode", JsonValue::string("historical-public")),
         ("company_id", JsonValue::string("C001060")), ("vintage_policy", JsonValue::string("as-originally-filed")),
         ("parser_version", JsonValue::string("different-parser")),
         ("decided_at_unix_secs", JsonValue::Number(at(130).unix_seconds().to_string())),
@@ -224,14 +288,21 @@ fn hidden_nonmatching_filing_blocks_the_whole_scope_before_damaged_cas() {
     let mut request = args(&first, &cut.anchor, 140, "latest-as-known-at");
     request.insert("company_id".into(), JsonValue::string("C001060"));
     assert_eq!(rows(&query(&mut rig, request.clone())).len(), 1);
+    let mut public = request.clone();
+    public.insert("read_mode".into(), JsonValue::string("historical-public"));
+    public.insert("decided_at_unix_secs".into(), JsonValue::Number(at(0).unix_seconds().to_string()));
+    assert_eq!(rows(&query(&mut rig, public.clone())).len(), 1);
     let entitlements = rig.fixture.entitlements.clone();
     rig.fixture.entitlements.clear(); rig.fixture.refresh_disclosure(2); configure(&mut rig);
     let denied = query(&mut rig, request.clone()); refused(&denied, 270);
+    let public_denied = query(&mut rig, public.clone()); refused(&public_denied, 270);
     let (manifest, _) = rig.node.cas().get_verified(raw.raw.cas_root).unwrap();
     let path = rig.node.cas().chunk_path(manifest.chunks[0].digest);
     let mut damaged = fs::read(&path).unwrap(); damaged[0] ^= 1; fs::write(path, damaged).unwrap();
     let after_damage = query(&mut rig, request.clone()); refused(&after_damage, 270);
     assert_eq!(denied.envelope.data(), after_damage.envelope.data());
+    let public_damaged = query(&mut rig, public); refused(&public_damaged, 270);
+    assert_eq!(public_denied.envelope.data(), public_damaged.envelope.data());
     rig.fixture.entitlements = entitlements; rig.fixture.refresh_disclosure(3); configure(&mut rig);
     refused(&query(&mut rig, request), 542);
 }
@@ -246,6 +317,8 @@ fn discovery_requires_typed_selection_and_preserves_explicit_legacy_query_mode()
     }
     let mut mixed = complete.clone(); mixed.insert("aggregate".into(), JsonValue::Bool(false));
     refused(&query(&mut rig, mixed), 201);
+    let scalar = BTreeMap::from([("read_mode".into(), JsonValue::string("historical-public"))]);
+    refused(&query(&mut rig, scalar), 201);
     let mut implicit = complete; implicit.remove("source");
     refused(&query(&mut rig, implicit), 201);
     let legacy = query(&mut rig, BTreeMap::from([("source".into(), JsonValue::string("projection"))]));

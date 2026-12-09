@@ -183,7 +183,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("form_kind".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
-            option @ ("--source" | "--parser" | "--parser-version" | "--vintage-policy" | "--concept")
+            option @ ("--source" | "--read-mode" | "--parser" | "--parser-version" | "--vintage-policy" | "--concept")
                 if verb == "filing.query" && i + 1 < rest.len() =>
             {
                 let name = option.trim_start_matches("--").replace('-', "_");

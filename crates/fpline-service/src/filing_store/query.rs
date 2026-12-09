@@ -1,4 +1,4 @@
-//! Discover operationally selected facts from the real retained authority.
+//! Discover decision-time and historical public selections from retained filing authority.
 //!
 //! Complete-scope authorization is intentional: discarding a hidden vintage
 //! before selecting could resurrect an obsolete visible value. All current
@@ -10,6 +10,7 @@ use fpline_units::RuntimeId;
 
 pub(crate) struct FilingDiscovery {
     pub at: Instant,
+    pub mode: FilingReadMode,
     pub parser: FilingExtraction,
     pub policy: FilingVintagePolicy,
 }
@@ -21,8 +22,9 @@ pub(crate) fn query_facts(
     query: &FilingDiscovery,
     matches: impl Fn(&FilingFactView, &ExtractionProvenance) -> bool,
 ) -> Result<Projected<Vec<StoredFilingView>>, FilingStoreError> {
-    let Projected::Visible(state) = filing_consumer_state(
-        ledger, cas, scope, registry, context, anchor, query.at,
+    let operational_at = (query.mode == FilingReadMode::Operational).then_some(query.at);
+    let Projected::Visible(state) = consumers::filing_state_for_query(
+        ledger, cas, scope, registry, context, anchor, operational_at,
     )? else { return Ok(Projected::NotFound); };
     let cap = anchor.contexts.get(&ContextId::CellFil).map_or(0, |head| head.seq);
     let cut = QueryCut::new(RuntimeId::parse(&anchor.anchor_id)
@@ -40,14 +42,18 @@ pub(crate) fn query_facts(
     for cell in cells {
         let selection = match state.history.project(&FilingQuery {
             cell, parser: query.parser.clone(), cut: cut.clone(),
-            mode: FilingReadMode::Operational, policy: Some(query.policy.clone()), require_fact: None,
+            mode: query.mode, policy: Some(query.policy.clone()), require_fact: None,
         }, context)? {
             Projected::Visible(Ok(selection)) => selection,
             Projected::Visible(Err(FilingQueryError::NoFactInDomain)) | Projected::NotFound => continue,
             Projected::Visible(Err(error)) => return Err(error.into()),
             Projected::Redacted { .. } => return Ok(Projected::NotFound),
         };
-        selection.require_operational()?;
+        if query.mode == FilingReadMode::Operational {
+            selection.require_operational()?;
+        } else if selection.public_proof().is_none() {
+            return Err(FilingStoreError::Integrity("public filing selection is missing its publication witness"));
+        }
         let record = state.facts.get(selection.fact().id())
             .ok_or(FilingStoreError::Integrity("selected filing is absent from recovered authority"))?;
         let provenance = provenance.get(selection.fact().id())

@@ -1,4 +1,4 @@
-//! Source-backed filing discovery with explicit operational vintage selection.
+//! Source-backed filing discovery with explicit decision-time or public-as-of selection.
 //!
 //! The scalar projection remains a separate wire mode. This path requires the
 //! complete retained extraction scope's current source authorization before it
@@ -7,7 +7,7 @@ use std::{collections::{BTreeMap, BTreeSet}, io::Read};
 
 use fpline_claim::{
     ClaimError, DisclosureVenue, FilingExtraction, FilingFactView, FilingForm,
-    FilingLocator, FilingPeriod, FilingRespondent, FilingVintagePolicy, Projected,
+    FilingLocator, FilingPeriod, FilingReadMode, FilingRespondent, FilingVintagePolicy, Projected,
     ScopeId, ViewContext,
 };
 use fpline_core::{Digest, hash::Hasher};
@@ -47,6 +47,12 @@ fn text(args: &Args, key: &str) -> Result<Option<String>, &'static str> {
         None | Some(JsonValue::Null) => Ok(None),
         Some(JsonValue::String(value)) if !value.is_empty() && value.len() <= 8192 => Ok(Some(value.clone())),
         _ => Err("Query identifiers and selectors must be nonempty bounded strings."),
+    }
+}
+fn mode_name(mode: FilingReadMode) -> &'static str {
+    match mode {
+        FilingReadMode::Operational => "operational",
+        FilingReadMode::HistoricalPublic => "historical-public",
     }
 }
 fn form(value: &FilingForm) -> &str {
@@ -175,6 +181,7 @@ fn fingerprint(args: &Args, session: &VerifiedSession, registry: &Registry,
 ) -> Result<Digest, &'static str> {
     let filters = args.iter().filter(|(key, value)|
         !matches!(key.as_str(), "cursor" | "limit" | "as_of" | "allow_older_cut") && **value != JsonValue::Null)
+        .filter(|(key, value)| key.as_str() != "read_mode" || value.as_str() != Some("operational"))
         .map(|(key, value)| (key.clone(), value.clone())).collect::<BTreeMap<_, _>>();
     let (venue_kind, venue) = match &reader.usage.venue {
         DisclosureVenue::Internal(id) => ("internal", id),
@@ -290,11 +297,17 @@ impl ServiceNode {
     pub(crate) fn handle_extracted_filing_query(&self, session: &VerifiedSession, args: &Args) -> ServiceReply {
         match self.with_filing_read_context(session, VERB, |registry, reader, context, _, _| {
             let invalid = |message| self.extracted_query_refusal(session, 201, "InvalidFilter", message, ExitCode::Usage);
-            if args.keys().any(|key| !matches!(key.as_str(), "source" | "vintage_policy" | "decided_at_unix_secs"
+            if args.keys().any(|key| !matches!(key.as_str(), "source" | "read_mode" | "vintage_policy" | "decided_at_unix_secs"
                 | "parser" | "parser_version" | "company_id" | "form_kind" | "schedule" | "concept"
                 | "report_year_min" | "report_year_max" | "as_of" | "allow_older_cut" | "limit" | "cursor")) {
                 return invalid("Extracted filing discovery accepts typed selectors, not legacy amounts, aggregates or numeric vintages.");
             }
+            let mode = match args.get("read_mode") {
+                None | Some(JsonValue::Null) => FilingReadMode::Operational,
+                Some(JsonValue::String(name)) if name == "operational" => FilingReadMode::Operational,
+                Some(JsonValue::String(name)) if name == "historical-public" => FilingReadMode::HistoricalPublic,
+                _ => return invalid("read_mode must be operational or historical-public."),
+            };
             let policy_name = match text(args, "vintage_policy") {
                 Ok(Some(value)) if matches!(value.as_str(), "as-originally-filed" | "latest-as-known-at") => value,
                 Ok(None) => return self.extracted_query_refusal(session, 221, "VintageUnspecified",
@@ -320,7 +333,7 @@ impl ServiceNode {
             }
             let policy = if policy_name == "as-originally-filed" { FilingVintagePolicy::AsOriginallyFiled }
                 else { FilingVintagePolicy::LatestAsKnownAt(at) };
-            let query = FilingDiscovery { at, parser: FilingExtraction { parser, parser_version }, policy };
+            let query = FilingDiscovery { at, mode, parser: FilingExtraction { parser, parser_version }, policy };
             let facts = match query_facts(&self.ledger, &self.cas, &reader.scope, registry, context, anchor,
                 &query, |fact, provenance| filters.matches(fact, provenance)) {
                 Ok(Projected::Visible(facts)) => match filters.by_reporting_year(&self.cas, facts) {
@@ -335,7 +348,7 @@ impl ServiceNode {
                 Ok(rows) => rows, Err(reply) => return self.filing_reply_at_cut(*reply, &page.cut),
             };
             let data = BTreeMap::from([
-                ("source".into(), JsonValue::string("extracted")), ("read_mode".into(), JsonValue::string("operational")),
+                ("source".into(), JsonValue::string("extracted")), ("read_mode".into(), JsonValue::string(mode_name(mode))),
                 ("vintage_policy".into(), JsonValue::string(&policy_name)), ("decided_at_unix_secs".into(), JsonValue::Number(at.unix_seconds().to_string())),
                 ("parser".into(), JsonValue::string(query.parser.parser.as_str())), ("parser_version".into(), JsonValue::string(query.parser.parser_version.as_str())),
                 ("disclosure_policy_epoch".into(), JsonValue::unsigned(context.policy.epoch())),
@@ -344,7 +357,10 @@ impl ServiceNode {
                 ("rows".into(), JsonValue::Array(rows)), ("next_cursor".into(), next_cursor),
             ]);
             self.reply_ok(VERB, Some(page.cut.anchor_id), data,
-                "source-extracted filing selections at the pinned operational cut".into())
+                match mode {
+                    FilingReadMode::Operational => "source-extracted filing selections at the pinned operational cut",
+                    FilingReadMode::HistoricalPublic => "historical public reconstruction from retained publication evidence (hindcast)",
+                }.into())
         }) { Ok(reply) => reply, Err(reply) => *reply }
     }
 
@@ -368,21 +384,31 @@ impl ServiceNode {
         let mut rows = Vec::new();
         let mut bytes = 2usize;
         for view in remaining.iter().take(page.limit) {
-            let selection = view.selection.as_ref().expect("discovered facts have actual operational selections");
+            let selection = view.selection.as_ref().expect("discovered facts have verified selections");
             let mut fields = crate::filing_wire::filing_view(view, context.policy.epoch(), context.policy.digest());
-            fields.insert("selection".into(), object([
+            let mut proof = BTreeMap::from([
                 ("digest", JsonValue::string(selection.selection_digest().to_hex())),
                 ("anchor", JsonValue::string(selection.cut().anchor().as_str())),
                 ("decided_at_unix_secs", JsonValue::Number(selection.cut().at().unix_seconds().to_string())),
                 ("policy", JsonValue::string(match selection.policy() {
                     FilingVintagePolicy::AsOriginallyFiled => "as-originally-filed", FilingVintagePolicy::LatestAsKnownAt(_) => "latest-as-known-at",
                     FilingVintagePolicy::AsUsedBy(_) => "as-used-by",
-                })), ("mode", JsonValue::string("operational")),
+                })), ("mode", JsonValue::string(mode_name(selection.mode()))),
                 ("admission_witness", JsonValue::string(selection.admission_witness().to_hex())),
                 ("revision_witnesses", JsonValue::Array(selection.revision_witnesses().iter().map(|digest| JsonValue::string(digest.to_hex())).collect())),
                 ("source_sha256s", JsonValue::Array(selection.material_source_sha256s().iter().map(|sha| JsonValue::string(sha.to_hex())).collect())),
-            ]));
-            fields.insert("decision_sources".into(), JsonValue::Array(view.decision_sources.iter().map(|digest| JsonValue::string(digest.to_hex())).collect()));
+            ]);
+            let evidence_key = if let Some(public) = selection.public_proof() {
+                proof.insert("publication_proof", object([
+                    ("source_sha256", JsonValue::string(public.source_sha256.to_hex())),
+                    ("witness_digest", JsonValue::string(public.witness.to_hex())),
+                    ("earliest_unix_seconds", JsonValue::Number(public.public_at.earliest().unix_seconds().to_string())),
+                    ("latest_unix_seconds", JsonValue::Number(public.public_at.latest().unix_seconds().to_string())),
+                ]));
+                "reconstruction_sources"
+            } else { "decision_sources" };
+            fields.insert("selection".into(), JsonValue::Object(proof.into_iter().map(|(key, value)| (key.into(), value)).collect()));
+            fields.insert(evidence_key.into(), JsonValue::Array(view.decision_sources.iter().map(|digest| JsonValue::string(digest.to_hex())).collect()));
             let value = JsonValue::Object(fields);
             let size = json::encode(&value).map_or(usize::MAX, |bytes| bytes.len());
             let next = bytes.saturating_add(size).saturating_add(usize::from(!rows.is_empty()));

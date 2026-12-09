@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:fpline:filing.query:output:1",
-  "title": "Authorized scalar projections or operational source-extracted filing selections at one retained cut",
+  "title": "Authorized scalar, operational filing and historical public-as-of filing reads at a retained anchor",
   "type": "object",
   "oneOf": [
     {
@@ -152,7 +152,10 @@
           "const": "extracted"
         },
         "read_mode": {
-          "const": "operational"
+          "enum": [
+            "operational",
+            "historical-public"
+          ]
         },
         "vintage_policy": {
           "enum": [
@@ -192,6 +195,47 @@
             "null"
           ],
           "description": "Repeat all selection and filter arguments; the authenticated continuation retains its first cut and checks current rights."
+        }
+      },
+      "if": {
+        "properties": {
+          "read_mode": {
+            "const": "historical-public"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "rows": {
+            "items": {
+              "properties": {
+                "selection": {
+                  "properties": {
+                    "mode": {
+                      "const": "operational"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "rows": {
+            "items": {
+              "properties": {
+                "selection": {
+                  "properties": {
+                    "mode": {
+                      "const": "historical-public"
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }
@@ -420,8 +464,7 @@
         "admission_cas_digest",
         "filing_act_cas_digest",
         "availability_witness_cas_digest",
-        "selection",
-        "decision_sources"
+        "selection"
       ],
       "properties": {
         "visibility": {
@@ -692,7 +735,10 @@
               ]
             },
             "mode": {
-              "const": "operational"
+              "enum": [
+                "operational",
+                "historical-public"
+              ]
             },
             "admission_witness": {
               "$ref": "#/$defs/digest"
@@ -708,6 +754,29 @@
               "items": {
                 "$ref": "#/$defs/digest"
               }
+            },
+            "publication_proof": {
+              "type": "object",
+              "required": [
+                "source_sha256",
+                "witness_digest",
+                "earliest_unix_seconds",
+                "latest_unix_seconds"
+              ],
+              "properties": {
+                "source_sha256": {
+                  "$ref": "#/$defs/digest"
+                },
+                "witness_digest": {
+                  "$ref": "#/$defs/digest"
+                },
+                "earliest_unix_seconds": {
+                  "type": "integer"
+                },
+                "latest_unix_seconds": {
+                  "type": "integer"
+                }
+              }
             }
           }
         },
@@ -717,9 +786,63 @@
           "items": {
             "$ref": "#/$defs/digest"
           }
+        },
+        "reconstruction_sources": {
+          "type": "array",
+          "description": "Retained evidence for the historical public reconstruction. Counts as hindcast evidence only.",
+          "items": {
+            "$ref": "#/$defs/digest"
+          }
         }
       },
-      "type": "object"
+      "type": "object",
+      "if": {
+        "properties": {
+          "selection": {
+            "properties": {
+              "mode": {
+                "const": "historical-public"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reconstruction_sources"
+        ],
+        "not": {
+          "required": [
+            "decision_sources"
+          ]
+        },
+        "properties": {
+          "selection": {
+            "required": [
+              "publication_proof"
+            ]
+          }
+        }
+      },
+      "else": {
+        "required": [
+          "decision_sources"
+        ],
+        "not": {
+          "required": [
+            "reconstruction_sources"
+          ]
+        },
+        "properties": {
+          "selection": {
+            "not": {
+              "required": [
+                "publication_proof"
+              ]
+            }
+          }
+        }
+      }
     }
   }
 }

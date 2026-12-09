@@ -182,9 +182,14 @@ impl Rig {
         (self.capture(filing.xml.as_bytes(),start),self.capture(filing.witness.as_bytes(),start+10))
     }
     pub fn admit(&mut self,f:&Filing,source:&RetainedFilingSource,witness:&RetainedFilingSource,key:&str,at_record:i64,available:AvailabilityTime,replaces:Option<FilingFactId>) -> FilingCommit {
+        self.admit_with_publication(f,source,witness,key,at_record,available,Some(SupportedTime::at(at(f.published))),replaces)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_with_publication(&mut self,f:&Filing,source:&RetainedFilingSource,witness:&RetainedFilingSource,key:&str,
+        at_record:i64,available:AvailabilityTime,public_at:Option<SupportedTime>,replaces:Option<FilingFactId>) -> FilingCommit {
         self.clock.seconds.store(at_record,Ordering::SeqCst); self.fixture.set_time(at_record);
         let write = FilingWrite { key,extraction:&f.extracted,filing_act:&f.act,source:source.clone(),
-            evidence:FilingAvailabilityEvidence { witness:witness.clone(),available_to_decider:available,public_at:Some(SupportedTime::at(at(f.published))) },replaces };
+            evidence:FilingAvailabilityEvidence { witness:witness.clone(),available_to_decider:available,public_at },replaces };
         visible(self.node.admit_extracted_filing(&self.credential,501,&self.scope,&write,&registry(),&self.fixture.context()).unwrap())
     }
     pub fn set_time(&mut self, seconds:i64) {

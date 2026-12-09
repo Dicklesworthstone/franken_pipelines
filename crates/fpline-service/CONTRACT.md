@@ -83,8 +83,14 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   current owner clock. Company, form, admitted schedule page, expanded XBRL
   concept and reporting-year filters select typed facts without flattening
   quantities, nil, withdrawn, money or text values into scalar amounts.
-  Every row carries the full extraction provenance and operational selection
-  proof. Rows are ordered by content-addressed fact ID; continuations bind the
+  The default operational read selects records available to the deciding principal.
+  With `read_mode=historical-public`, the served anchor bounds retained evidence
+  and the timestamp bounds the independently witnessed public release. A later
+  acquisition can qualify only when the owner has admitted a publication
+  witness for those exact bytes with its entire time interval inside the
+  cutoff. Each reconstruction row includes the source hash, witness digest,
+  supported publication interval and `reconstruction_sources`. Operational
+  rows carry `decision_sources`. Rows are ordered by content-addressed fact ID; continuations bind the
   original cut, authenticated principal, owner reader scope, current policy,
   registry and selectors. Complete retained-scope permission is required before
   any source archive is opened: a hidden revision cannot revive an obsolete

@@ -31,7 +31,7 @@ struct Metadata {
 }
 
 fn metadata(ledger: &LedgerStore, scope: &FilingDecisionScope,
-    context: &ViewContext<'_>, anchor: &Anchor, at: Instant,
+    context: &ViewContext<'_>, anchor: &Anchor, operational_at: Option<Instant>,
 ) -> Result<Projected<Metadata>, FilingStoreError> {
     let cap = anchor.contexts.get(&ContextId::CellFil).map_or(0, |head| head.seq);
     let mut events = Vec::new();
@@ -41,7 +41,7 @@ fn metadata(ledger: &LedgerStore, scope: &FilingDecisionScope,
     let mut refs = BTreeSet::new();
     for batch in ledger.batches_for(ContextId::CellFil).iter().take_while(|batch| batch.seq <= cap) {
         let committed = ContextRef { context: ContextId::CellFil, seq: batch.seq, digest: batch.digest() };
-        if !operationally_available(ledger, committed, at, &mut ready) { continue; }
+        if operational_at.is_some_and(|at| !operationally_available(ledger, committed, at, &mut ready)) { continue; }
         // Atomic extraction batches contain several independently guarded
         // events. Each immutable fact shares the actual batch reference; its
         // distinct admission ordinal is recovered by the filing authority.
@@ -84,7 +84,7 @@ fn metadata(ledger: &LedgerStore, scope: &FilingDecisionScope,
 pub(crate) fn guard_filing_consumer_scope(ledger: &LedgerStore, scope: &FilingDecisionScope,
     context: &ViewContext<'_>, anchor: &Anchor, at: Instant,
 ) -> Result<Projected<()>, FilingStoreError> {
-    Ok(match metadata(ledger, scope, context, anchor, at)? {
+    Ok(match metadata(ledger, scope, context, anchor, Some(at))? {
         Projected::Visible(_) => Projected::Visible(()), _ => Projected::NotFound,
     })
 }
@@ -93,13 +93,23 @@ pub(crate) fn filing_consumer_state(
     ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
     registry: &Registry, context: &ViewContext<'_>, anchor: &Anchor, at: Instant,
 ) -> Result<Projected<FilingConsumerState>, FilingStoreError> {
-    let Projected::Visible(metadata) = metadata(ledger, scope, context, anchor, at)?
+    filing_state_for_query(ledger, cas, scope, registry, context, anchor, Some(at))
+}
+
+/// A public-as-of reconstruction may inspect captures through its retained
+/// evidence anchor. The history then selects only independently witnessed
+/// publications by the requested time. Decision consumers always pass Some(at).
+pub(super) fn filing_state_for_query(
+    ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
+    registry: &Registry, context: &ViewContext<'_>, anchor: &Anchor, operational_at: Option<Instant>,
+) -> Result<Projected<FilingConsumerState>, FilingStoreError> {
+    let Projected::Visible(metadata) = metadata(ledger, scope, context, anchor, operational_at)?
         else { return Ok(Projected::NotFound); };
     let cap = anchor.contexts.get(&ContextId::CellFil).map_or(0, |head| head.seq);
     // No CAS was opened until the entire candidate scope passed its current
     // disclosure guard. Recovery then verifies each canonical authority bundle.
     let Projected::Visible(state) = recover(ledger, cas, scope, registry, context,
-        cap, Some(anchor), Some(at))? else { return Ok(Projected::NotFound); };
+        cap, Some(anchor), operational_at)? else { return Ok(Projected::NotFound); };
     let mut facts = BTreeMap::new();
     for (event, committed) in metadata.events {
         let (fact, actual) = state.facts.get(&event.fact)

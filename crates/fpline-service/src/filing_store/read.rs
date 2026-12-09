@@ -132,7 +132,7 @@ pub(super) fn stored_view(
         sources.insert(selected.admission_witness());
         sources.extend(selected.revision_witnesses().iter().copied());
         sources.extend(selected.material_source_sha256s().iter().map(|sha| Digest::from_bytes(*sha.as_bytes())));
-        if let Some(proof) = selected.public_proof() { sources.insert(proof.witness); }
+        if selected.is_hindcast() { sources.extend(selected.material_witnesses().iter().copied()); }
     }
     Ok(StoredFilingView { fact: view, provenance, committed,
         fact_cas_root: event.fact_root, raw_cas_root: event.source.raw.cas_root,

@@ -229,7 +229,9 @@ impl FilingSelection {
     pub(crate) fn material_filing_ids(&self) -> &BTreeSet<FilingFactId> { &self.material_filing_ids }
     pub(crate) fn material_legal_ids(&self) -> &BTreeSet<LegalFactId> { &self.material_legal_ids }
     pub(crate) fn material_source_hashes(&self) -> &BTreeSet<SourceSha256> { &self.material_source_hashes }
-    pub(crate) fn material_witnesses(&self) -> &BTreeSet<Digest> { &self.material_witnesses }
+    /// Witness digests consumed by this guarded selection, including earlier
+    /// vintages and publication proofs used to establish the issuer order.
+    pub fn material_witnesses(&self) -> &BTreeSet<Digest> { &self.material_witnesses }
     pub(crate) const fn material_availability(&self) -> AvailabilityTime { self.material_availability }
     pub(crate) const fn material_sequence(&self) -> u64 { self.material_sequence }
     pub const fn is_hindcast(&self) -> bool { matches!(self.mode, FilingReadMode::HistoricalPublic) }

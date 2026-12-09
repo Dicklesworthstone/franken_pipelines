@@ -1895,10 +1895,10 @@ impl ServiceNode {
                 "source must be projection or extracted.", ExitCode::Usage, vec![]),
         }
         if args.keys().any(|key| matches!(key.as_str(), "parser" | "parser_version"
-            | "vintage_policy" | "decided_at_unix_secs" | "schedule" | "concept"))
+            | "read_mode" | "vintage_policy" | "decided_at_unix_secs" | "schedule" | "concept"))
         {
             return self.reply_refusal("filing.query", 201, "InvalidSourceFilter",
-                "Parser, vintage policy, decision time, schedule and concept filters require source=extracted.",
+                "Read mode, parser, vintage policy, decision time, schedule and concept filters require source=extracted.",
                 ExitCode::Usage, vec![]);
         }
         let form_kind = match optional_opt_str_arg(args, "form_kind") {
