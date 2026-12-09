@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Supported schema version matching `fpline_filing::mapping::MAP_SCHEMA_VERSION`.
 pub const CONCEPT_MAP_SCHEMA_VERSION: i64 = 1;
 
+/// Maximum decimal scale matching `FMT-QTY-1` (`fpline_formats::qty::MAX_SCALE`).
+const MAX_SCALE: u8 = 38;
+
 /// Expanded XML QName (`{namespace}local`).
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct ConceptQName {
@@ -19,8 +22,19 @@ pub struct ConceptQName {
     pub local_name: String,
 }
 
+fn is_valid_ncname(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let start_ok = first.is_ascii_alphabetic() || first == '_';
+    start_ok
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
 impl ConceptQName {
-    /// Parse Clark notation `{namespace}local`.
+    /// Parse Clark notation `{namespace}local`, rejecting control characters, extra braces,
+    /// and non-NCName local names.
     pub fn parse(text: &str) -> Result<Self, StampError> {
         let Some(rest) = text.strip_prefix('{') else {
             return Err(StampError::TaxonomyUnmapped("concept must use {namespace}local Clark notation"));
@@ -28,7 +42,11 @@ impl ConceptQName {
         let Some((ns, local)) = rest.split_once('}') else {
             return Err(StampError::TaxonomyUnmapped("concept missing closing brace"));
         };
-        if ns.is_empty() || local.is_empty() || ns.chars().any(char::is_whitespace) || local.chars().any(char::is_whitespace) {
+        if ns.is_empty()
+            || ns.contains(['{', '}'])
+            || ns.chars().any(|c| c.is_whitespace() || c.is_control())
+            || !is_valid_ncname(local)
+        {
             return Err(StampError::TaxonomyUnmapped("concept namespace or local_name invalid"));
         }
         Ok(Self {
@@ -76,6 +94,11 @@ pub struct ConceptMap {
     entries_by_line: BTreeMap<String, ConceptEntry>,
 }
 
+fn is_valid_sha256_pin(s: &str) -> bool {
+    let hex = s.strip_prefix("sha256:").unwrap_or(s);
+    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 impl ConceptMap {
     /// Load and verify a shared concept map against its pinned SHA-256 digest.
     pub fn load(text: &str, expected_sha256: [u8; 32]) -> Result<Self, StampError> {
@@ -112,6 +135,16 @@ impl ConceptMap {
         let taxonomy_version = req_str(&root, "taxonomy_version")?;
         let package_id = req_str(&root, "package_id")?;
         let entrypoint = req_str(&root, "entrypoint")?;
+        if let Some(pkg_sha) = opt_str_strict(&root, "package_sha256")?
+            && !is_valid_sha256_pin(&pkg_sha)
+        {
+            return Err(StampError::TaxonomyUnmapped("invalid package_sha256 digest"));
+        }
+        if let Some(ep_sha) = opt_str_strict(&root, "entrypoint_sha256")?
+            && !is_valid_sha256_pin(&ep_sha)
+        {
+            return Err(StampError::TaxonomyUnmapped("invalid entrypoint_sha256 digest"));
+        }
         let effective_from: CivilDate = req_str(&root, "effective_from")?
             .parse()
             .map_err(|_| StampError::TaxonomyUnmapped("invalid effective_from date"))?;
@@ -129,44 +162,91 @@ impl ConceptMap {
         }
         let mut entries_by_line = BTreeMap::new();
         let mut seen_ids = BTreeSet::new();
+        let mut seen_concepts = BTreeSet::new();
         for item in rows {
             let Value::Table(t) = item else {
                 return Err(StampError::TaxonomyUnmapped("concept entry must be table"));
             };
-            let collected = matches!(t.get("collected"), Some(Value::Bool(true)));
-            if !collected {
-                continue;
-            }
             let entry_id = req_str(t, "id")?;
             if !seen_ids.insert(entry_id.clone()) {
                 return Err(StampError::TaxonomyUnmapped("duplicate concept entry id"));
             }
             let form = req_str(t, "form")?;
+            if !matches!(form.as_str(), "2" | "2A" | "3Q" | "6" | "6Q") {
+                return Err(StampError::TaxonomyUnmapped("unsupported FERC form in concept map"));
+            }
+            let collected = req_bool(t, "collected")?;
+            let required = req_bool(t, "required")?;
+            if !collected {
+                if required {
+                    return Err(StampError::TaxonomyUnmapped("uncollected concept entry cannot be required"));
+                }
+                continue;
+            }
             let page = req_str(t, "page")?;
             let line = req_str(t, "line")?;
             let column = req_str(t, "column")?;
             let period = req_str(t, "period")?;
-            let required = matches!(t.get("required"), Some(Value::Bool(true)));
             let authority = req_str(t, "authority")?;
             let concept = ConceptQName::parse(&req_str(t, "concept")?)?;
+            let has_dims = match t.get("dimensions") {
+                None => false,
+                Some(Value::Array(d)) => !d.is_empty(),
+                Some(_) => return Err(StampError::TaxonomyUnmapped("concept dimensions must be array")),
+            };
+            if !has_dims && !seen_concepts.insert((form.clone(), page.clone(), period.clone(), concept.clone())) {
+                return Err(StampError::TaxonomyUnmapped("duplicate un-dimensioned concept QName in schedule"));
+            }
             let Some(Value::Table(unit_tbl)) = t.get("unit") else {
                 return Err(StampError::TaxonomyUnmapped("collected entry missing unit table"));
             };
             let unit_output = req_str(unit_tbl, "output")?;
-            let currency = opt_str(unit_tbl, "currency");
-            let basis = opt_str(unit_tbl, "basis");
+            let currency = opt_str_strict(unit_tbl, "currency")?;
+            let basis = opt_str_strict(unit_tbl, "basis")?;
+            if currency.is_some() == basis.is_some() {
+                return Err(StampError::TaxonomyUnmapped(
+                    "concept unit table must specify exactly one of currency or basis",
+                ));
+            }
+            if let Some(ref ccy) = currency {
+                if !matches!(ccy.as_str(), "USD" | "CAD") || ccy != &unit_output {
+                    return Err(StampError::TaxonomyUnmapped(
+                        "concept unit currency must be USD or CAD and match unit.output",
+                    ));
+                }
+            }
             let (sign, scale, caption) = match t.get("attributes") {
+                None => ("+".to_owned(), 2u8, line.clone()),
                 Some(Value::Table(attrs)) => {
-                    let sg = opt_str(attrs, "sign").unwrap_or_else(|| "+".to_owned());
-                    let sc: u8 = opt_str(attrs, "scale")
-                        .and_then(|s| s.parse::<u8>().ok())
-                        .unwrap_or(2);
-                    let cap = opt_str(attrs, "caption").unwrap_or_else(|| line.clone());
+                    let sg = match opt_str_strict(attrs, "sign")? {
+                        None => "+".to_owned(),
+                        Some(s) if s == "+" || s == "-" => s,
+                        Some(_) => return Err(StampError::TaxonomyUnmapped("attributes.sign must be '+' or '-'")),
+                    };
+                    let sc = match opt_str_strict(attrs, "scale")? {
+                        None => 2u8,
+                        Some(s) => {
+                            let parsed = s
+                                .parse::<u8>()
+                                .map_err(|_| StampError::TaxonomyUnmapped("attributes.scale must be u8 decimal string"))?;
+                            if parsed > MAX_SCALE {
+                                return Err(StampError::TaxonomyUnmapped("attributes.scale exceeds MAX_SCALE (38)"));
+                            }
+                            parsed
+                        }
+                    };
+                    let cap = opt_str_strict(attrs, "caption")?.unwrap_or_else(|| line.clone());
                     (sg, sc, cap)
                 }
-                _ => ("+".to_owned(), 2, line.clone()),
+                Some(_) => return Err(StampError::TaxonomyUnmapped("concept attributes must be a table")),
             };
             if form == "6" && page == "700" {
+                let is_core_cos = matches!(line.as_str(), "1" | "2" | "3" | "4" | "7c" | "8" | "9");
+                if is_core_cos && sign != "+" {
+                    return Err(StampError::TaxonomyUnmapped(
+                        "Page 700 core COS lines consume signed facts and require sign = '+'",
+                    ));
+                }
                 let entry = ConceptEntry {
                     id: entry_id,
                     form,
@@ -220,11 +300,14 @@ impl ConceptMap {
     #[must_use]
     pub fn entries(&self) -> &BTreeMap<String, ConceptEntry> { &self.entries_by_line }
 
-    /// Ensure `form_year` falls within `[effective_from, effective_to)` (`FPLINE-REF-797`).
+    /// Ensure the entire annual reporting calendar year `[YYYY-01-01, YYYY-12-31]` falls
+    /// strictly within `[effective_from, effective_to)` (`FPLINE-REF-797`).
     pub fn require_covers_year(&self, form_year: i32) -> Result<(), StampError> {
         let jan1 = CivilDate::new(form_year, 1, 1)
             .map_err(|_| StampError::TaxonomyUnmapped("invalid form year"))?;
-        if jan1 >= self.effective_from && jan1 < self.effective_to {
+        let dec31 = CivilDate::new(form_year, 12, 31)
+            .map_err(|_| StampError::TaxonomyUnmapped("invalid form year"))?;
+        if jan1 >= self.effective_from && dec31 < self.effective_to {
             Ok(())
         } else {
             Err(StampError::TaxonomyUnmapped("form year is outside concept map effective window"))
@@ -239,10 +322,18 @@ fn req_str(t: &Table, k: &str) -> Result<String, StampError> {
     }
 }
 
-fn opt_str(t: &Table, k: &str) -> Option<String> {
+fn req_bool(t: &Table, k: &str) -> Result<bool, StampError> {
     match t.get(k) {
-        Some(Value::Str(s)) if !s.trim().is_empty() => Some(s.clone()),
-        _ => None,
+        Some(Value::Bool(b)) => Ok(*b),
+        _ => Err(StampError::TaxonomyUnmapped("missing required boolean field in concept map")),
+    }
+}
+
+fn opt_str_strict(t: &Table, k: &str) -> Result<Option<String>, StampError> {
+    match t.get(k) {
+        None => Ok(None),
+        Some(Value::Str(s)) if !s.trim().is_empty() => Ok(Some(s.clone())),
+        Some(_) => Err(StampError::TaxonomyUnmapped("optional concept map field must be non-empty string")),
     }
 }
 

@@ -4,47 +4,104 @@
 //! No protected flag identifier appears literally in this crate.
 
 use crate::StampError;
+use fpline_registry::profile::{self, Value};
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 const EMBEDDED_FLAGS_TOML: &str = include_str!("../../../registries/flags.toml");
 
-/// Load all ten canonical D-02 hard-false flag names dynamically from `registries/flags.toml`.
-#[must_use]
-pub fn hard_false_flag_names() -> &'static [String] {
-    static FLAGS: OnceLock<Vec<String>> = OnceLock::new();
-    FLAGS.get_or_init(|| {
+struct FlagCatalog {
+    canonical: Vec<String>,
+    normalized_all: BTreeSet<String>,
+}
+
+fn normalize_flag_token(s: &str) -> String {
+    s.chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}' | '\u{2060}'
+            ) && c.is_ascii_alphanumeric()
+        })
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn flag_catalog() -> &'static FlagCatalog {
+    static CATALOG: OnceLock<FlagCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let root = profile::parse(EMBEDDED_FLAGS_TOML)
+            .expect("embedded registries/flags.toml must parse cleanly");
         let mut names = BTreeSet::new();
-        for line in EMBEDDED_FLAGS_TOML.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("name = \"")
-                && let Some(name) = rest.strip_suffix('"')
-                && !name.is_empty()
-            {
-                names.insert(name.to_owned());
+        let mut normalized_all = BTreeSet::new();
+        if let Some(Value::Array(rows)) = root.get("flag") {
+            for item in rows {
+                if let Value::Table(t) = item {
+                    if let Some(Value::Str(name)) = t.get("name")
+                        && !name.trim().is_empty()
+                    {
+                        normalized_all.insert(normalize_flag_token(name));
+                        names.insert(name.clone());
+                    }
+                    if let Some(Value::Array(aliases)) = t.get("retired_aliases") {
+                        for a in aliases {
+                            if let Value::Str(alias) = a
+                                && !alias.trim().is_empty()
+                            {
+                                normalized_all.insert(normalize_flag_token(alias));
+                            }
+                        }
+                    }
+                }
             }
         }
-        assert_eq!(names.len(), 10, "registries/flags.toml must declare exactly 10 D-02 flags");
-        names.into_iter().collect()
+        if let Some(Value::Array(rows)) = root.get("retired_flag") {
+            for item in rows {
+                if let Value::Table(t) = item
+                    && let Some(Value::Str(alias)) = t.get("alias")
+                    && !alias.trim().is_empty()
+                {
+                    normalized_all.insert(normalize_flag_token(alias));
+                }
+            }
+        }
+        assert_eq!(
+            names.len(),
+            10,
+            "registries/flags.toml must declare exactly 10 D-02 flags"
+        );
+        FlagCatalog {
+            canonical: names.into_iter().collect(),
+            normalized_all,
+        }
     })
 }
 
-/// Load all retired D-02 flag alias names dynamically from `registries/flags.toml`.
-fn retired_flag_aliases() -> &'static [String] {
-    static ALIASES: OnceLock<Vec<String>> = OnceLock::new();
-    ALIASES.get_or_init(|| {
-        let mut names = BTreeSet::new();
-        for line in EMBEDDED_FLAGS_TOML.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("alias = \"")
-                && let Some(name) = rest.strip_suffix('"')
-                && !name.is_empty()
-            {
-                names.insert(name.to_owned());
-            }
-        }
-        names.into_iter().collect()
+/// Validate a canonical prefixed ASCII token (`gtr_`, `fsp_`, `dsa_`) with no whitespace or controls.
+#[must_use]
+pub(crate) fn is_valid_prefixed_id(s: &str, prefix: &str) -> bool {
+    s.strip_prefix(prefix).is_some_and(|rest| {
+        !rest.is_empty()
+            && rest.len() <= 252
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            && rest.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
     })
+}
+
+fn is_valid_gate_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s == s.trim()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.'))
+}
+
+/// Load all ten canonical D-02 hard-false flag names dynamically from `registries/flags.toml`.
+#[must_use]
+pub fn hard_false_flag_names() -> &'static [String] {
+    &flag_catalog().canonical
 }
 
 /// Zero-sized un-settable hard-false witness (`§6.5`). Has NO constructor taking `bool`.
@@ -80,14 +137,13 @@ impl DraftFlags {
             .collect()
     }
 
-    /// Guard (`G-FILE-1`): any caller request to assert or raise a D-02 flag or retired alias refuses `307`.
+    /// Guard (`G-FILE-1`): any caller request to assert or raise a D-02 flag or retired alias
+    /// (including CamelCase, hyphenated, dotted, spaced, or zero-width variants) refuses `307`.
     pub fn refuse_flag_assertion(requested_name: &str) -> Result<(), StampError> {
-        let norm = requested_name.trim().to_ascii_lowercase().replace('-', "_");
-        if hard_false_flag_names().iter().any(|f| f == &norm)
-            || retired_flag_aliases().iter().any(|a| a == &norm)
-        {
+        let compact = normalize_flag_token(requested_name);
+        if !compact.is_empty() && flag_catalog().normalized_all.contains(&compact) {
             return Err(StampError::FlagAssertion {
-                detail: format!("attempted assertion of hard-false flag `{norm}`"),
+                detail: format!("attempted assertion of hard-false flag `{compact}`"),
                 guidance: "Remove the flag assertion; hard-false flags are permanently false on all drafts.".to_owned(),
             });
         }
@@ -138,12 +194,18 @@ impl GateRecordCitation {
         record_id: impl Into<String>,
         state: GateRecordState,
     ) -> Result<Self, StampError> {
+        let gid = gate_id.into();
+        if !is_valid_gate_id(&gid) {
+            return Err(StampError::InvalidInput("gate citation gate_id must be canonical ASCII"));
+        }
         let rid = record_id.into();
-        if !rid.starts_with("gtr_") || rid.len() <= 4 {
-            return Err(StampError::InvalidInput("gate citation record_id must carry `gtr_` prefix"));
+        if !is_valid_prefixed_id(&rid, "gtr_") {
+            return Err(StampError::InvalidInput(
+                "gate citation record_id must carry canonical `gtr_` ASCII identifier",
+            ));
         }
         Ok(Self {
-            gate_id: gate_id.into(),
+            gate_id: gid,
             record_id: Some(rid),
             state,
         })
@@ -189,27 +251,37 @@ impl AssuranceGuard {
 
     /// Evaluate the `§28.10` guard from the three cited `gtr_*` records.
     ///
-    /// Returns [`AssuranceDisposition::Assured`] **only** when all three records are `PASS`
-    /// with explicit `gtr_` ids (including enforcing that a failed `KA-FILE-01` renderer
-    /// after a passing row oracle stays `screen-only`, per `P7 C-31`).
+    /// Returns [`AssuranceDisposition::Assured`] **only** when:
+    /// - `ka_file_01.gate_id == "KA-FILE-01"`,
+    /// - `row_oracle.gate_id` is `"KA-RB-05"` or `"KA-RB-05/official"`,
+    /// - `gate_trf_01.gate_id` is `"GATE-TRF-01"` or `"GATE-TRF-COS"`,
+    /// - all three records have `state == Pass` with canonical ASCII `gtr_*` ids, and
+    /// - all three `gtr_*` record ids are pairwise distinct (`P7 C-31`).
     #[must_use]
     pub fn evaluate(
         ka_file_01: GateRecordCitation,
         row_oracle: GateRecordCitation,
         gate_trf_01: GateRecordCitation,
     ) -> Self {
-        let id_ok = |c: &GateRecordCitation| {
-            c.state == GateRecordState::Pass
-                && c.record_id
-                    .as_deref()
-                    .is_some_and(|r| r.starts_with("gtr_") && r.len() > 4)
-        };
+        fn valid_pass_id(c: &GateRecordCitation) -> Option<&str> {
+            if c.state != GateRecordState::Pass {
+                return None;
+            }
+            c.record_id
+                .as_deref()
+                .filter(|r| is_valid_prefixed_id(r, "gtr_"))
+        }
         let all_pass = ka_file_01.gate_id == "KA-FILE-01"
-            && gate_trf_01.gate_id == "GATE-TRF-01"
-            && !row_oracle.gate_id.trim().is_empty()
-            && id_ok(&ka_file_01)
-            && id_ok(&row_oracle)
-            && id_ok(&gate_trf_01);
+            && matches!(row_oracle.gate_id.as_str(), "KA-RB-05" | "KA-RB-05/official")
+            && matches!(gate_trf_01.gate_id.as_str(), "GATE-TRF-01" | "GATE-TRF-COS")
+            && match (
+                valid_pass_id(&ka_file_01),
+                valid_pass_id(&row_oracle),
+                valid_pass_id(&gate_trf_01),
+            ) {
+                (Some(rf), Some(rr), Some(rt)) => rf != rr && rf != rt && rr != rt,
+                _ => false,
+            };
         let disposition = if all_pass {
             AssuranceDisposition::Assured
         } else {

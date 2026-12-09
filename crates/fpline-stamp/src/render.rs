@@ -7,13 +7,14 @@
 //! (`RenderContext::FilingDraft`, `INV-FILE-08`).
 
 use crate::concept_map::{ConceptMap, hex32};
-use crate::guard::{AssuranceGuard, DraftFlags};
-use crate::pct::{CeilingComparison, PctInput, PctScreen, evaluate_pct_screen};
+use crate::guard::{AssuranceGuard, DraftFlags, is_valid_prefixed_id};
+use crate::pct::{CeilingComparison, PctInput, PctScreen, evaluate_usd_pct_screen};
 use crate::spec::{EditCheck, EditCheckOutcome, FilingSpec};
 use crate::{DRAFT_WATERMARK, StampError};
 use fpline_claim::{
-    DisclosureVenue, FilingForm, FilingLocator, FilingPeriod, FilingRespondent, FilingSelection,
-    FilingValueView, Label, Projected, Recipient, ViewContext,
+    DisclosureForm, DisclosureUse, DisclosureVenue, FilingForm, FilingLocator,
+    FilingPeriod, FilingRespondent, FilingSelection, FilingValueView, Label, Projected, Recipient,
+    RecordError, ScopeId, ViewContext, ViewerContext, project_filing_calculation,
 };
 use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 use fpline_core::hash::{Digest, Hasher, hash};
@@ -203,9 +204,9 @@ pub fn present_draft_as_filed(draft: &Draft, disclosure_act_id: Option<&str>) ->
             "draft cannot be presented as filed without an external DisclosureAct (dsa_*)",
         ));
     };
-    if !dsa.starts_with("dsa_") || dsa.len() <= 4 {
+    if !is_valid_prefixed_id(dsa, "dsa_") {
         return Err(StampError::DraftAsFiled(
-            "external filing citation requires a valid `dsa_` DisclosureAct identifier",
+            "external filing citation requires a canonical ASCII `dsa_` DisclosureAct identifier",
         ));
     }
     Ok(format!("draft={} referenced_by_disclosure_act={dsa}", draft.id))
@@ -225,9 +226,83 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
         || !matches!(req.view_context.usage.venue, DisclosureVenue::Internal(_))
         || matches!(req.view_context.viewer.recipient(), Recipient::Public);
     if venue_is_public {
-        if !req.sender.is_public() {
+        let rspec_pub = req.rules.spec();
+        let any_rule_restricted = !req.sender.is_public()
+            || !rspec_pub.admission.restrictions.label.is_public()
+            || rspec_pub
+                .blank_zero_rules
+                .iter()
+                .any(|r| !r.admission.restrictions.label.is_public());
+        let selections_public = if any_rule_restricted {
+            false
+        } else {
+            let world = rspec_pub.scope.world.clone();
+            let sel_refs: Vec<&FilingSelection> = req.selections.iter().collect();
+            let add_refs: Vec<&fpline_claim::SourceRestrictions> =
+                std::iter::once(&rspec_pub.admission.restrictions)
+                    .chain(rspec_pub.blank_zero_rules.iter().map(|r| &r.admission.restrictions))
+                    .collect();
+            let purpose_res = ScopeId::parse("public-wall-check");
+            let venue_res = ScopeId::parse("public-wall");
+            match (purpose_res, venue_res) {
+                (Ok(purpose), Ok(venue_id)) => {
+                    let viewer = ViewerContext::from_resolved(
+                        world.clone(),
+                        Recipient::Public,
+                        purpose,
+                        req.view_context.viewer.at(),
+                    );
+                    let usage = DisclosureUse {
+                        venue: DisclosureVenue::Public(venue_id),
+                        form: DisclosureForm::TypedValue,
+                        sources: req.view_context.usage.sources.clone(),
+                    };
+                    // Reuse caller's policy: `satisfies()` ignores principal EntitlementGrants for
+                    // `Recipient::Public`, while preserving true world labels and RightsGrants!
+                    let pub_ctx = ViewContext {
+                        viewer: &viewer,
+                        policy: req.view_context.policy,
+                        usage: &usage,
+                    };
+                    match project_filing_calculation::<(), RecordError>(
+                        &world,
+                        &sel_refs,
+                        &add_refs,
+                        req.sender,
+                        &pub_ctx,
+                        || Ok(()),
+                    ) {
+                        Ok(Projected::Visible(Ok(()))) => true,
+                        // `guard()` already verified world, sender, selection, and rule labels are
+                        // `Label::public()` before invoking `materialize()` (where M0's
+                        // `guard_named_record` returns `RealPipelineNamed` 346 and FreeText checks
+                        // return `GrantConditionsExceeded` 344) or returning top-level 344; do not
+                        // mask `RealPipelineNamed` (346) as `SocWall` (301).
+                        Ok(Projected::Visible(Err(RecordError::Input(
+                            fpline_claim::ClaimError::Refused(ref r),
+                        ))))
+                            if matches!(
+                                r.code,
+                                fpline_claim::RefusalCode::RealPipelineNamed
+                                    | fpline_claim::RefusalCode::GrantConditionsExceeded
+                            ) =>
+                        {
+                            true
+                        }
+                        Err(fpline_claim::ClaimError::Refused(ref r))
+                            if r.code == fpline_claim::RefusalCode::GrantConditionsExceeded =>
+                        {
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            }
+        };
+        if !selections_public {
             return Err(StampError::SocWall(
-                "restricted or MNPI sender label cannot enter a public-audience Stamp render",
+                "restricted or MNPI input cannot enter a public-audience Stamp render",
             ));
         }
         if let Some(ref lbl) = req.extra.pipeline_label
@@ -273,12 +348,24 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
         return Err(StampError::NonGaapUnreconciled { label: lbl.clone() });
     }
 
-    // 5. Ensure all 7 core COS lines exist in the shared ConceptMap (`797 TaxonomyUnmapped`).
+    // 5. Ensure all 7 core COS lines exist in the shared ConceptMap (`797 TaxonomyUnmapped`),
+    //    and any XBRL binding element matches the shared ConceptMap (`INV-FILE-04`).
     for line in Page700Line::ALL {
-        if req.concept_map.entry_for_line(line.printed_line()).is_none() {
+        let Some(entry) = req.concept_map.entry_for_line(line.printed_line()) else {
             return Err(StampError::TaxonomyUnmapped(
                 "shared concept map omits a mandatory Page 700 COS line",
             ));
+        };
+        for bn in rspec.bindings.iter().filter(|b| b.line == line) {
+            if let FilingLocator::Xbrl { element, .. } | FilingLocator::XbrlText { element, .. } =
+                &bn.cell.locator
+                && (element.namespace != entry.concept.namespace
+                    || element.local_name != entry.concept.local_name)
+            {
+                return Err(StampError::TaxonomyUnmapped(
+                    "XBRL binding element disagrees with shared concept map entry",
+                ));
+            }
         }
     }
 
@@ -287,17 +374,29 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
         _ => return Err(StampError::InvalidInput("Page 700 requires canonical FERC CID")),
     };
 
-    // 6. Filter strictly to the target respondent, Form 6, and annual period (unrelated filers
-    //    leave the draft byte-identical!), and sort deterministically for permutation invariance.
+    // 6. Filter strictly to the target respondent, Form 6, annual period, and Page 700 COS cells
+    //    (unrelated filers or other Form 6 pages/schedules leave the draft byte-identical!), and
+    //    sort deterministically for permutation invariance.
     let target_period = FilingPeriod::Duration(req.rules.period());
     let mut relevant: Vec<FilingSelection> = req
         .selections
         .iter()
         .filter(|sel| {
             let cell = &sel.fact().key().cell;
-            cell.respondent == rspec.respondent
-                && cell.form == FilingForm::Form6
-                && cell.period == target_period
+            if cell.respondent != rspec.respondent
+                || cell.form != FilingForm::Form6
+                || cell.period != target_period
+            {
+                return false;
+            }
+            match &cell.locator {
+                FilingLocator::PageLine { page, line, .. } => {
+                    page == "700" && Page700Line::ALL.iter().any(|l| l.printed_line() == line)
+                }
+                FilingLocator::Xbrl { .. } | FilingLocator::XbrlText { .. } => {
+                    rspec.bindings.iter().any(|bn| bn.cell == *cell)
+                }
+            }
         })
         .cloned()
         .collect();
@@ -346,7 +445,7 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
                     &loc_desc,
                     &req.extra,
                     &mut diffs,
-                );
+                )?;
                 lines.push(DraftLine {
                     line: printed.to_owned(),
                     caption: entry.caption.clone(),
@@ -420,8 +519,24 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
                 let printed = line.printed_line();
                 let entry = req.concept_map.entry_for_line(printed).expect("verified above");
                 if let Some(reason) = missing_map.get(&line) {
-                    let gap_loc = format!("gap:page=700,line={printed}");
-                    check_expected_line(printed, &entry.concept.to_clark(), None, &gap_loc, &req.extra, &mut diffs);
+                    let (src_id, raw_tok, gap_loc) = if let Some(sel) = by_line.get(&line) {
+                        let fact = sel.fact();
+                        (
+                            Some(format!("{}", fact.id())),
+                            Some(fact.raw_token().to_owned()),
+                            describe_locator(&fact.key().cell.locator),
+                        )
+                    } else {
+                        (None, None, format!("gap:page=700,line={printed}"))
+                    };
+                    check_expected_line(
+                        printed,
+                        &entry.concept.to_clark(),
+                        None,
+                        &gap_loc,
+                        &req.extra,
+                        &mut diffs,
+                    )?;
                     gaps.push(DraftGap {
                         line: printed.to_owned(),
                         concept: entry.concept.to_clark(),
@@ -441,8 +556,8 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
                         unit: entry.unit_output.clone(),
                         amount: None,
                         quantity_scalar: None,
-                        source_fact_id: None,
-                        raw_token: None,
+                        source_fact_id: src_id,
+                        raw_token: raw_tok,
                         locator_desc: gap_loc,
                     });
                 } else if let Some(sel) = by_line.get(&line) {
@@ -466,7 +581,7 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
                         recorded_filed_total = amt;
                     }
                     let loc_desc = describe_locator(&fact.key().cell.locator);
-                    check_expected_line(printed, &entry.concept.to_clark(), amt, &loc_desc, &req.extra, &mut diffs);
+                    check_expected_line(printed, &entry.concept.to_clark(), amt, &loc_desc, &req.extra, &mut diffs)?;
                     lines.push(DraftLine {
                         line: printed.to_owned(),
                         caption: entry.caption.clone(),
@@ -501,33 +616,41 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
         if rev.ccy() != Ccy::Usd {
             return Err(StampError::Cos(CosError::CurrencyMismatch));
         }
-        if let Some(e10) = req.concept_map.entry_for_line("10") {
-            lines.push(DraftLine {
-                line: "10".into(),
-                caption: e10.caption.clone(),
-                concept: e10.concept.to_clark(),
-                sign: e10.sign.clone(),
-                scale: e10.scale,
-                unit: e10.unit_output.clone(),
-                amount: Some(rev),
-                quantity_scalar: None,
-                source_fact_id: None,
-                raw_token: Some({
-                    let sign = if rev.minor() < 0 { "-" } else { "" };
-                    let abs = rev.minor().unsigned_abs();
-                    format!("{sign}{}.{:02}", abs / 100, abs % 100)
-                }),
-                locator_desc: "page=700,line=10".into(),
-            });
-        }
+        let Some(e10) = req.concept_map.entry_for_line("10") else {
+            return Err(StampError::TaxonomyUnmapped("concept map omits Page 700 line 10 for supplied revenue"));
+        };
+        let c10 = e10.concept.to_clark();
+        check_expected_line("10", &c10, Some(rev), "page=700,line=10", &req.extra, &mut diffs)?;
+        lines.push(DraftLine {
+            line: "10".into(),
+            caption: e10.caption.clone(),
+            concept: c10,
+            sign: e10.sign.clone(),
+            scale: e10.scale,
+            unit: e10.unit_output.clone(),
+            amount: Some(rev),
+            quantity_scalar: None,
+            source_fact_id: None,
+            raw_token: Some({
+                let sign = if rev.minor() < 0 { "-" } else { "" };
+                let abs = rev.minor().unsigned_abs();
+                format!("{sign}{}.{:02}", abs / 100, abs % 100)
+            }),
+            locator_desc: "page=700,line=10".into(),
+        });
+    } else if let Some(e10) = req.concept_map.entry_for_line("10") {
+        check_expected_line("10", &e10.concept.to_clark(), None, "page=700,line=10", &req.extra, &mut diffs)?;
     }
-    if let Some(bbl) = req.extra.line11_barrels
-        && let Some(e11) = req.concept_map.entry_for_line("11")
-    {
+    if let Some(bbl) = req.extra.line11_barrels {
+        let Some(e11) = req.concept_map.entry_for_line("11") else {
+            return Err(StampError::TaxonomyUnmapped("concept map omits Page 700 line 11 for supplied barrels"));
+        };
+        let c11 = e11.concept.to_clark();
+        check_expected_concept("11", &c11, "page=700,line=11", &req.extra, &mut diffs);
         lines.push(DraftLine {
             line: "11".into(),
             caption: e11.caption.clone(),
-            concept: e11.concept.to_clark(),
+            concept: c11,
             sign: e11.sign.clone(),
             scale: e11.scale,
             unit: e11.unit_output.clone(),
@@ -537,14 +660,19 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
             raw_token: Some(bbl.to_string()),
             locator_desc: "page=700,line=11".into(),
         });
+    } else if let Some(e11) = req.concept_map.entry_for_line("11") {
+        check_expected_concept("11", &e11.concept.to_clark(), "page=700,line=11", &req.extra, &mut diffs);
     }
-    if let Some(bm) = req.extra.line12_barrel_miles
-        && let Some(e12) = req.concept_map.entry_for_line("12")
-    {
+    if let Some(bm) = req.extra.line12_barrel_miles {
+        let Some(e12) = req.concept_map.entry_for_line("12") else {
+            return Err(StampError::TaxonomyUnmapped("concept map omits Page 700 line 12 for supplied barrel-miles"));
+        };
+        let c12 = e12.concept.to_clark();
+        check_expected_concept("12", &c12, "page=700,line=12", &req.extra, &mut diffs);
         lines.push(DraftLine {
             line: "12".into(),
             caption: e12.caption.clone(),
-            concept: e12.concept.to_clark(),
+            concept: c12,
             sign: e12.sign.clone(),
             scale: e12.scale,
             unit: e12.unit_output.clone(),
@@ -554,11 +682,13 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
             raw_token: Some(bm.to_string()),
             locator_desc: "page=700,line=12".into(),
         });
+    } else if let Some(e12) = req.concept_map.entry_for_line("12") {
+        check_expected_concept("12", &e12.concept.to_clark(), "page=700,line=12", &req.extra, &mut diffs);
     }
 
-    // Order 767 cross-schedule checks (barrels & barrel-miles vs pages 600-601).
+    // Order 767 cross-schedule checks (non-negative barrels & barrel-miles vs pages 600-601).
     if let (Some(l11), Some(p600)) = (req.extra.line11_barrels, req.extra.pages_600_barrels) {
-        let eq = l11 == p600;
+        let eq = l11 >= 0 && p600 >= 0 && l11 == p600;
         edit_checks.push(EditCheck {
             id: format!("edc_order767_barrels_{respondent_cid}_{}", spec.form_year),
             rule_source: "Order 767: Page 700 line 11 vs pages 600-601 barrels".into(),
@@ -577,7 +707,7 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
         }
     }
     if let (Some(l12), Some(p601)) = (req.extra.line12_barrel_miles, req.extra.pages_601_barrel_miles) {
-        let eq = l12 == p601;
+        let eq = l12 >= 0 && p601 >= 0 && l12 == p601;
         edit_checks.push(EditCheck {
             id: format!("edc_order767_barrel_miles_{respondent_cid}_{}", spec.form_year),
             rule_source: "Order 767: Page 700 line 12 vs pages 600-601 barrel-miles".into(),
@@ -598,6 +728,7 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
     // KA-RB-03 CER annual ±1% throughput screen check (`|l11 - cer| * 100 <= cer`).
     if let (Some(l11), Some(cer)) = (req.extra.line11_barrels, req.extra.cer_annual_barrels) {
         let ok = cer > 0
+            && l11 >= 0
             && l11
                 .checked_sub(cer)
                 .and_then(|d| d.unsigned_abs().checked_mul(100))
@@ -609,6 +740,15 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
             outcome: if ok { EditCheckOutcome::Pass } else { EditCheckOutcome::Fail },
             detail: format!("p700_barrels={l11} cer_barrels={cer}"),
         });
+        if !ok {
+            diffs.push(DraftDiff {
+                line: "11".into(),
+                field: "cer_line11_1pct".into(),
+                expected: cer.to_string(),
+                observed: l11.to_string(),
+                locator: "cer=annual_barrels".into(),
+            });
+        }
     }
 
     // Revenue / COS exact ratio (when both positive/available in matching currency).
@@ -619,43 +759,105 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
         _ => None,
     };
 
-    // Separate PCT screen (never merged into ceiling comparison).
-    let pct_screen = req.extra.pct.map(evaluate_pct_screen);
+    // Validate separate ceiling comparison (USD only; recompute `within_ceiling` against spoofing).
+    let evaluated_ceiling = match req.extra.ceiling {
+        None => None,
+        Some(cl) => {
+            if cl.proposed_rate_minor.ccy() != Ccy::Usd || cl.ceiling_rate_minor.ccy() != Ccy::Usd {
+                return Err(StampError::Cos(CosError::CurrencyMismatch));
+            }
+            Some(CeilingComparison {
+                proposed_rate_minor: cl.proposed_rate_minor,
+                ceiling_rate_minor: cl.ceiling_rate_minor,
+                within_ceiling: cl.proposed_rate_minor.minor() <= cl.ceiling_rate_minor.minor(),
+            })
+        }
+    };
+
+    // Separate USD PCT screen (never merged into ceiling comparison; refuses 182 on non-USD).
+    let pct_screen = match req.extra.pct {
+        None => None,
+        Some(pi) => Some(evaluate_usd_pct_screen(pi)?),
+    };
     if let Some(ps) = pct_screen {
+        let missing_prior = ps.cos_change_pp.is_none();
         edit_checks.push(EditCheck {
             id: format!("edc_pct_screen_{respondent_cid}_{}", spec.form_year),
             rule_source: "18 CFR 343.2(c)(1) screen-only Percentage Comparison Test (10 pp)".into(),
             lines: vec!["9".into()],
-            outcome: EditCheckOutcome::Pass,
+            outcome: if missing_prior {
+                EditCheckOutcome::SkippedMissingInput
+            } else {
+                EditCheckOutcome::Pass
+            },
             detail: format!("outcome={}", ps.outcome.as_str()),
         });
     }
 
-    // 9. INV-FILE-08: lint EVERY rendered text segment through unified WordingLint (`FilingDraft`).
-    let mut lint_segments: Vec<TextSegment> = vec![TextSegment::Authored(DRAFT_WATERMARK.to_owned())];
+    // 9. INV-FILE-08: lint EVERY rendered text field individually (preventing cross-cell
+    //    coalescing false positives) plus notes & ValidatedQuote citations through WordingLint.
+    const SCHEDULE_TITLE: &str = "Form 6 Page 700 (Annual Cost of Service Based Analysis Schedule)";
+    let mut authored_checked = 0usize;
+    let map_wording_err = |first: &fpline_registry::wording::WordingFinding| {
+        let detail = format!(
+            "wording rule `{}` matched `{}` in filing_draft context",
+            first.rule_id, first.matched_pattern
+        );
+        let guidance = first.replacement.clone();
+        if first.refusal_code == 618 {
+            StampError::BannedWording { detail, guidance }
+        } else {
+            StampError::FlagAssertion { detail, guidance }
+        }
+    };
+    let mut lint_field = |text: &str| -> Result<(), StampError> {
+        let v = req.wording_lint.check_text(RenderContext::FilingDraft, text);
+        authored_checked += v.authored_segments_checked;
+        if !v.passed {
+            return Err(map_wording_err(&v.findings[0]));
+        }
+        Ok(())
+    };
+    lint_field(DRAFT_WATERMARK)?;
+    lint_field(SCHEDULE_TITLE)?;
+    lint_field(&spec.rule_citation)?;
     for ln in &lines {
-        lint_segments.push(TextSegment::Authored(ln.caption.clone()));
+        lint_field(&ln.caption)?;
+        if let Some(ref rt) = ln.raw_token {
+            lint_field(rt)?;
+        }
+        lint_field(&ln.locator_desc)?;
+    }
+    for g in &gaps {
+        lint_field(&g.reason)?;
+        lint_field(&g.evidence_needed)?;
+    }
+    for d in &diffs {
+        lint_field(&d.expected)?;
+        lint_field(&d.observed)?;
+        lint_field(&d.locator)?;
+    }
+    for e in &edit_checks {
+        lint_field(&e.rule_source)?;
+        lint_field(&e.detail)?;
     }
     let mut rendered_notes = Vec::with_capacity(req.extra.notes.len());
     for seg in &req.extra.notes {
         match seg {
             TextSegment::Authored(s) => rendered_notes.push(s.clone()),
             TextSegment::ValidatedQuote(q) => {
+                // Lint quote citation string as authored prose (W16-ST-02: exempts quote.text, never free-form suffix!).
+                lint_field(q.citation())?;
                 rendered_notes.push(format!("\"{}\" [{}]", q.text(), q.citation()));
             }
         }
-        lint_segments.push(seg.clone());
     }
-    let verdict = req.wording_lint.check_segments(RenderContext::FilingDraft, &lint_segments);
-    if !verdict.passed {
-        let first = &verdict.findings[0];
-        return Err(StampError::FlagAssertion {
-            detail: format!(
-                "wording rule `{}` matched `{}` in filing_draft context",
-                first.rule_id, first.matched_pattern
-            ),
-            guidance: first.replacement.clone(),
-        });
+    let notes_verdict = req
+        .wording_lint
+        .check_segments(RenderContext::FilingDraft, &req.extra.notes);
+    authored_checked += notes_verdict.authored_segments_checked;
+    if !notes_verdict.passed {
+        return Err(map_wording_err(&notes_verdict.findings[0]));
     }
     edit_checks.push(EditCheck {
         id: format!("edc_wording_lint_{respondent_cid}_{}", spec.form_year),
@@ -663,14 +865,14 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
         lines: vec!["all".into()],
         outcome: EditCheckOutcome::Pass,
         detail: format!(
-            "authored_checked={} validated_quotes_exempted={}",
-            verdict.authored_segments_checked, verdict.validated_quotes_exempted
+            "authored_checked={authored_checked} validated_quotes_exempted={}",
+            notes_verdict.validated_quotes_exempted
         ),
     });
 
     let pages = vec![DraftPage {
         page_number: 1,
-        schedule: "Form 6 Page 700 (Annual Cost of Service Based Analysis Schedule)".into(),
+        schedule: SCHEDULE_TITLE.into(),
         watermark: DRAFT_WATERMARK.to_owned(),
         lines,
         rendered_notes,
@@ -707,7 +909,7 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
         cos_residual,
         revenue_cos_ratio,
         pct_screen,
-        req.extra.ceiling,
+        evaluated_ceiling,
         &evaluated_assurance,
         &flags,
     );
@@ -737,17 +939,16 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
         cos_residual,
         revenue_cos_ratio,
         pct_screen,
-        ceiling_comparison: req.extra.ceiling,
+        ceiling_comparison: evaluated_ceiling,
         assurance: evaluated_assurance,
         flags,
         draft_digest,
     })
 }
 
-fn check_expected_line(
+fn check_expected_concept(
     line: &str,
     concept_clark: &str,
-    amount: Option<Money>,
     locator: &str,
     extra: &CrossScheduleInputs,
     diffs: &mut Vec<DraftDiff>,
@@ -763,17 +964,47 @@ fn check_expected_line(
             locator: locator.to_owned(),
         });
     }
-    if let (Some(exp_amt), Some(obs_amt)) = (extra.expected_amounts.get(line), amount)
-        && *exp_amt != obs_amt
-    {
-        diffs.push(DraftDiff {
-            line: line.to_owned(),
-            field: "amount".into(),
-            expected: format!("{}", exp_amt.minor()),
-            observed: format!("{}", obs_amt.minor()),
-            locator: locator.to_owned(),
-        });
+}
+
+fn check_expected_line(
+    line: &str,
+    concept_clark: &str,
+    amount: Option<Money>,
+    locator: &str,
+    extra: &CrossScheduleInputs,
+    diffs: &mut Vec<DraftDiff>,
+) -> Result<(), StampError> {
+    check_expected_concept(line, concept_clark, locator, extra, diffs);
+    if let Some(exp_amt) = extra.expected_amounts.get(line) {
+        if exp_amt.ccy() != Ccy::Usd {
+            return Err(StampError::Cos(CosError::CurrencyMismatch));
+        }
+        match amount {
+            Some(obs_amt) if obs_amt.ccy() != Ccy::Usd => {
+                return Err(StampError::Cos(CosError::CurrencyMismatch));
+            }
+            Some(obs_amt) if *exp_amt != obs_amt => {
+                diffs.push(DraftDiff {
+                    line: line.to_owned(),
+                    field: "amount".into(),
+                    expected: format!("{} USD", exp_amt.minor()),
+                    observed: format!("{} USD", obs_amt.minor()),
+                    locator: locator.to_owned(),
+                });
+            }
+            None => {
+                diffs.push(DraftDiff {
+                    line: line.to_owned(),
+                    field: "amount".into(),
+                    expected: format!("{} USD", exp_amt.minor()),
+                    observed: "missing".into(),
+                    locator: locator.to_owned(),
+                });
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 fn describe_locator(loc: &FilingLocator) -> String {
@@ -781,11 +1012,26 @@ fn describe_locator(loc: &FilingLocator) -> String {
         FilingLocator::PageLine { page, line, column } => {
             format!("page={page},line={line},col={}", column.as_deref().unwrap_or(""))
         }
-        FilingLocator::Xbrl { element, context, .. } => {
-            format!("xbrl={{{}}}{}@{}", element.namespace, element.local_name, context)
+        FilingLocator::Xbrl { element, context, dimensions } => {
+            if dimensions.is_empty() {
+                format!("xbrl={{{}}}{}@{}", element.namespace, element.local_name, context)
+            } else {
+                let dims: Vec<String> = dimensions
+                    .iter()
+                    .map(|(k, v)| format!("{{{}}}{}={v:?}", k.namespace, k.local_name))
+                    .collect();
+                format!("xbrl={{{}}}{}@{}[{}]", element.namespace, element.local_name, context, dims.join(","))
+            }
         }
-        FilingLocator::XbrlText { element, context, .. } => {
-            format!("xbrl_text={{{}}}{}@{}", element.namespace, element.local_name, context)
+        FilingLocator::XbrlText { element, context, dimensions, language } => {
+            format!(
+                "xbrl_text={{{}}}{}@{}[lang={},dims={}]",
+                element.namespace,
+                element.local_name,
+                context,
+                language,
+                dimensions.len()
+            )
         }
     }
 }
@@ -793,6 +1039,16 @@ fn describe_locator(loc: &FilingLocator) -> String {
 fn push_lp(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&(s.len() as u64).to_le_bytes());
     out.extend_from_slice(s.as_bytes());
+}
+
+fn push_opt_lp(out: &mut Vec<u8>, s: Option<&str>) {
+    match s {
+        None => out.push(0),
+        Some(v) => {
+            out.push(1);
+            push_lp(out, v);
+        }
+    }
 }
 
 fn push_opt_money(out: &mut Vec<u8>, m: Option<Money>) {
@@ -876,8 +1132,8 @@ fn encode_draft_body(
                 None => out.push(0),
                 Some(q) => { out.push(1); out.extend_from_slice(&q.to_le_bytes()); }
             }
-            push_lp(&mut out, ln.source_fact_id.as_deref().unwrap_or(""));
-            push_lp(&mut out, ln.raw_token.as_deref().unwrap_or(""));
+            push_opt_lp(&mut out, ln.source_fact_id.as_deref());
+            push_opt_lp(&mut out, ln.raw_token.as_deref());
             push_lp(&mut out, &ln.locator_desc);
         }
         out.extend_from_slice(&(p.rendered_notes.len() as u64).to_le_bytes());
@@ -922,6 +1178,7 @@ fn encode_draft_body(
             push_opt_rat(&mut out, Some(ps.proposed_increase_pp));
             push_opt_rat(&mut out, ps.cos_change_pp);
             push_opt_rat(&mut out, ps.spread_over_cos_pp);
+            push_opt_rat(&mut out, Some(ps.threshold_pp));
             push_lp(&mut out, ps.outcome.as_str());
         }
     }
@@ -937,11 +1194,12 @@ fn encode_draft_body(
     push_lp(&mut out, assurance.disposition.as_str());
     for c in [&assurance.ka_file_01, &assurance.row_oracle, &assurance.gate_trf_01] {
         push_lp(&mut out, &c.gate_id);
-        push_lp(&mut out, c.record_id.as_deref().unwrap_or(""));
+        push_opt_lp(&mut out, c.record_id.as_deref());
         push_lp(&mut out, c.state.as_str());
     }
     let mut fh = Hasher::new();
     for (name, hf) in flags.entries() {
+        fh.update(&(name.len() as u64).to_le_bytes());
         fh.update(name.as_bytes());
         fh.update(&[u8::from(hf.value())]);
     }

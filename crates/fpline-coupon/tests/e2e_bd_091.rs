@@ -7,7 +7,7 @@
 //! the shared `registries/ferc_xbrl_concepts/2025-v0.toml` concept map, exercises the line-8
 //! diff and `§28.10` three-prerequisite guard matrix, executes `GATE-FILE-04` static checks
 //! (including sibling `xtask check-flags` when present) and `GATE-FILE-05` Stamp smoke wording
-//! subset (`20` sentences; full 300-pair corpus awaits `BD-264`), plus 4 injected faults,
+//! subset (`22` sentences; full 300-pair corpus awaits `BD-264`), plus 4 injected faults,
 //! emitting a canonical `fpline.testlog/1` log cross-validated by both Rust and Python.
 //!
 //! No protected D-02 flag identifier appears literally anywhere in this file.
@@ -26,8 +26,8 @@ use fpline_registry::profile::{self, Value};
 use fpline_registry::wording::{RenderContext, TextSegment, WordingLint};
 use fpline_stamp::{
     AssuranceDisposition, AssuranceGuard, Audience, ConceptMap, CrossScheduleInputs,
-    DRAFT_WATERMARK, DraftFlags, FilingSpec, GateRecordCitation, GateRecordState, RenderRequest,
-    hard_false_flag_names, render_form6_p700,
+    DRAFT_WATERMARK, DraftFlags, EditCheckOutcome, FilingSpec, GateRecordCitation,
+    GateRecordState, RenderRequest, hard_false_flag_names, render_form6_p700,
 };
 use fpline_time::{
     AvailabilityTime, Instant, LegalTime, SupportedTime, TimeEvidence, TimeInterval, TimeSource,
@@ -408,25 +408,84 @@ fn req_i128(t: &profile::Table, k: &str) -> i128 {
     }
 }
 
-fn stamp_src_tree_is_flag_clean(root: &Path) -> bool {
-    let dir = root.join("crates/fpline-stamp/src");
-    let Ok(rd) = std::fs::read_dir(&dir) else {
+const FLAGS_TOML: &str = include_str!("../../../registries/flags.toml");
+
+fn all_protected_flag_tokens() -> Vec<String> {
+    let root = profile::parse(FLAGS_TOML).expect("parse registries/flags.toml");
+    let mut out = BTreeSet::new();
+    if let Some(Value::Array(rows)) = root.get("flag") {
+        for item in rows {
+            if let Value::Table(t) = item {
+                if let Some(Value::Str(n)) = t.get("name")
+                    && !n.trim().is_empty()
+                {
+                    out.insert(n.to_ascii_lowercase());
+                }
+                if let Some(Value::Array(aliases)) = t.get("retired_aliases") {
+                    for a in aliases {
+                        if let Value::Str(al) = a
+                            && !al.trim().is_empty()
+                        {
+                            out.insert(al.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(Value::Array(rows)) = root.get("retired_flag") {
+        for item in rows {
+            if let Value::Table(t) = item
+                && let Some(Value::Str(al)) = t.get("alias")
+                && !al.trim().is_empty()
+            {
+                out.insert(al.to_ascii_lowercase());
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn dir_rs_tree_is_flag_clean(dir: &Path, tokens: &[String]) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
         return false;
     };
-    let flags = hard_false_flag_names();
-    for entry in rd.flatten() {
+    for entry in rd {
+        let Ok(entry) = entry else {
+            return false;
+        };
         let p = entry.path();
-        if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+        if p.is_dir() {
+            if !dir_rs_tree_is_flag_clean(&p, tokens) {
+                return false;
+            }
+        } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
             let Ok(txt) = std::fs::read_to_string(&p) else {
                 return false;
             };
-            let lower = txt.to_ascii_lowercase();
-            if flags.iter().any(|f| lower.contains(f.as_str())) {
+            let cleaned: String = txt
+                .chars()
+                .filter(|&c| {
+                    !matches!(
+                        c,
+                        '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}' | '\u{2060}'
+                    )
+                })
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if tokens.iter().any(|tok| cleaned.contains(tok.as_str())) {
                 return false;
             }
         }
     }
     true
+}
+
+fn stamp_tree_is_flag_clean(root: &Path) -> bool {
+    let tokens = all_protected_flag_tokens();
+    !tokens.is_empty()
+        && dir_rs_tree_is_flag_clean(&root.join("crates/fpline-stamp/src"), &tokens)
+        && dir_rs_tree_is_flag_clean(&root.join("crates/fpline-stamp/tests"), &tokens)
 }
 
 #[test]
@@ -533,10 +592,22 @@ fn bd091_probe_stamp_p700() {
             && d.watermark == DRAFT_WATERMARK
             && d.gaps.is_empty()
             && d.diffs.is_empty()
+            && !d.edit_checks.is_empty()
+            && d.edit_checks.iter().all(|e| e.outcome == EditCheckOutcome::Pass)
             && d.assurance.disposition == AssuranceDisposition::ScreenOnly
             && d.flags.entries().len() == 10
             && d.flags.entries().iter().all(|(_, hf)| !hf.value());
         rendered_years += 1;
+        let obs_val = if ok || obs_l9 != minor[6] {
+            TypedValue::exact(obs_l9, 2, "money", "USD")
+        } else {
+            TypedValue::Str(format!(
+                "invariant_failed:gaps={},diffs={},checks_ok={}",
+                d.gaps.len(),
+                d.diffs.len(),
+                d.edit_checks.iter().all(|e| e.outcome == EditCheckOutcome::Pass)
+            ))
+        };
         log.push_step(StepInput {
             ts: ts.clone(),
             gate: None,
@@ -548,7 +619,7 @@ fn bd091_probe_stamp_p700() {
                 TypedValue::exact(minor[6], 2, "money", "USD"),
                 format!("fixture:keystone_p700_2021_2025.toml#{year}"),
             )),
-            observed: Some(TypedValue::exact(obs_l9, 2, "money", "USD")),
+            observed: Some(obs_val),
             cmp: "eq".into(),
             tolerance_id: None,
             verdict: if ok { "PASS" } else { "FAIL" }.into(),
@@ -665,31 +736,35 @@ fn bd091_probe_stamp_p700() {
         vt += 1;
     }
 
-    // GATE-FILE-04: flags.static (dynamic src scan + real xtask check-flags binary when present).
-    let src_clean = stamp_src_tree_is_flag_clean(&root) && hard_false_flag_names().len() == 10;
+    // GATE-FILE-04: flags.static (recursive dynamic src+tests scan incl. retired aliases +
+    // live `xtask check-flags --live` when binary present; honest gate=None if xtask absent).
+    let src_clean = stamp_tree_is_flag_clean(&root) && hard_false_flag_names().len() == 10;
     let (flags_ok, flags_exec, flags_refusal, flags_elapsed) = if let Some(ref xp) = xtask_opt {
         let cap = run_binary(
             "xtask",
             Path::new(xp),
-            &["check-flags"],
+            &["check-flags", "--live"],
             &BTreeMap::from([("TZ".into(), "UTC".into())]),
             false,
             None,
             Some(&root),
         )
-        .expect("run xtask check-flags");
+        .expect("run xtask check-flags --live");
         (src_clean && cap.record.exit == Some(0), Some(cap.record), cap.refusal, cap.elapsed_ms)
     } else {
         (src_clean, None, None, "0.2".into())
     };
     log.push_step(StepInput {
         ts: ts.clone(),
-        gate: Some("GATE-FILE-04".into()),
+        gate: xtask_opt.as_ref().map(|_| "GATE-FILE-04".into()),
         stage: None,
         step: "flags.static".into(),
         seed: Seed::None,
         inputs: BTreeMap::new(),
-        expected: Some((TypedValue::Bool(true), "gate_row:GATE-FILE-04".into())),
+        expected: Some((
+            TypedValue::Bool(true),
+            if xtask_opt.is_some() { "gate_row:GATE-FILE-04" } else { "spec:BD-091" }.into(),
+        )),
         observed: Some(TypedValue::Bool(flags_ok)),
         cmp: "eq".into(),
         tolerance_id: None,
@@ -705,8 +780,13 @@ fn bd091_probe_stamp_p700() {
     .unwrap();
     vt += 1;
 
-    // GATE-FILE-05: wording.stamp_subset (20-sentence smoke subset; full 300-pair awaits BD-264).
+    // Wording smoke subset (22 sentences = 11 pairs incl. W-009; gate=None honestly because
+    // full 300-pair independent GATE-FILE-05 / GATE-WORD-01 corpus awaits BD-264).
     let smoke_root = profile::parse(WORDING_SMOKE_TOML).unwrap();
+    let corpus_status = match smoke_root.get("corpus_status") {
+        Some(Value::Str(s)) => s.clone(),
+        _ => "m0_smoke_subset_pending_bd264".into(),
+    };
     let Value::Array(s_rows) = smoke_root.get("sentence").unwrap() else {
         panic!("missing sentence array");
     };
@@ -734,17 +814,17 @@ fn bd091_probe_stamp_p700() {
             w_fp += 1;
         }
     }
-    let w_ok = w_total == 20 && w_fn == 0 && w_fp == 0;
+    let w_ok = w_total == 22 && w_fn == 0 && w_fp == 0;
     log.push_step(StepInput {
         ts: ts.clone(),
-        gate: Some("GATE-FILE-05".into()),
+        gate: None,
         stage: None,
         step: "wording.stamp_subset".into(),
         seed: Seed::Fixture("wording_smoke_subset_v1".into()),
         inputs: BTreeMap::new(),
         expected: Some((
-            TypedValue::Counts { n: 20, pass: 20, fail: 0, not_run: 0 },
-            "oracle:fixtures/stamp/wording_smoke_subset.toml".into(),
+            TypedValue::Counts { n: 22, pass: 22, fail: 0, not_run: 0 },
+            "fixture:fixtures/stamp/wording_smoke_subset.toml".into(),
         )),
         observed: Some(TypedValue::Counts { n: w_total, pass: w_pass, fail: w_fail, not_run: 0 }),
         cmp: "eq".into(),
@@ -763,9 +843,51 @@ fn bd091_probe_stamp_p700() {
 
     // 4 injected faults (`render.fault.<class>`), using dynamically loaded flag name (zero literals!).
     let target_flag = hard_false_flag_names()[2].clone();
-    let f_flag = DraftFlags::refuse_flag_assertion(&target_flag)
+    let mut f_flag = DraftFlags::refuse_flag_assertion(&target_flag)
         .err()
         .is_some_and(|e| e.refusal_code() == Some(307));
+    if let Some(ref xp) = xtask_opt {
+        // Stage a self-contained `--root` inside `work` so `resolve_contained_path(root, crate_dir)`
+        // scans `seeded/src/lib.rs` instead of failing path-containment before reading the file!
+        let seeded_root = work.join("seeded_flag_root");
+        let seeded_regs = seeded_root.join("registries");
+        let seeded_dir = seeded_root.join("crates/fpline-stamp");
+        let seeded_src = seeded_dir.join("src");
+        std::fs::create_dir_all(&seeded_regs).expect("create seeded registries dir");
+        std::fs::create_dir_all(&seeded_src).expect("create seeded flag crate dir");
+        std::fs::write(seeded_regs.join("flags.toml"), FLAGS_TOML).expect("write seeded flags.toml");
+        std::fs::copy(
+            root.join("registries/build_profiles.toml"),
+            seeded_regs.join("build_profiles.toml"),
+        )
+        .expect("copy build_profiles.toml");
+        std::fs::write(
+            seeded_src.join("lib.rs"),
+            format!("pub fn seeded() -> bool {{ let {target_flag} = true; {target_flag} }}\n"),
+        )
+        .expect("write seeded flag crate source");
+        let crate_arg = format!("fpline-stamp={}", seeded_dir.display());
+        let neg = Command::new(xp)
+            .args([
+                "check-flags",
+                "--root",
+                &seeded_root.to_string_lossy(),
+                "--crate-dir",
+                &crate_arg,
+                "--json",
+            ])
+            .current_dir(&seeded_root)
+            .output()
+            .expect("run seeded xtask check-flags negative");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&neg.stdout),
+            String::from_utf8_lossy(&neg.stderr)
+        );
+        f_flag &= neg.status.code() == Some(1)
+            && combined.contains(target_flag.as_str())
+            && !combined.contains("resolves outside");
+    }
 
     let mut plugs = BTreeMap::new();
     plugs.insert("9".into(), Money::new(Ccy::Usd, minor_2025[6]));
@@ -869,10 +991,11 @@ fn bd091_probe_stamp_p700() {
     let end_verdict = if rcpt.crash_pack.is_some() { "FAIL" } else { "PASS" };
     std::fs::write(&log_path, &bytes).expect("write BD-091 log");
     println!(
-        "FPLINE_BD091_SUMMARY:{{\"lane\":\"{}\",\"rendered_years\":{},\"concept_map_sha256\":\"{}\",\"wording_total\":{},\"wording_fn\":{},\"wording_fp\":{},\"faults_caught\":{},\"xtask_check_flags_ran\":{},\"rust_validator_ok\":{},\"log_digest\":\"{}\",\"raw_log_digest\":\"{}\",\"trace_digest\":\"{}\",\"verdict\":\"{}\"}}",
+        "FPLINE_BD091_SUMMARY:{{\"lane\":\"{}\",\"rendered_years\":{},\"concept_map_sha256\":\"{}\",\"corpus_status\":\"{}\",\"wording_total\":{},\"wording_fn\":{},\"wording_fp\":{},\"faults_caught\":{},\"xtask_check_flags_ran\":{},\"rust_validator_ok\":{},\"log_digest\":\"{}\",\"raw_log_digest\":\"{}\",\"trace_digest\":\"{}\",\"verdict\":\"{}\"}}",
         lane,
         rendered_years,
         map.sha256_hex(),
+        corpus_status,
         w_total,
         w_fn,
         w_fp,

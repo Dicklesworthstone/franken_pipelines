@@ -1247,7 +1247,7 @@ fn refusals_795_796_307_and_negative_subdollar_revenue() {
 fn gate_file_05_smoke_subset_zero_fn_zero_fp() {
     let lint = load_lint();
     let rows = load_wording_smoke();
-    assert_eq!(rows.len(), 20);
+    assert_eq!(rows.len(), 22);
     let mut fn_count = 0usize;
     let mut fp_count = 0usize;
     let mut banned_total = 0usize;
@@ -1268,8 +1268,8 @@ fn gate_file_05_smoke_subset_zero_fn_zero_fp() {
             }
         }
     }
-    assert_eq!(banned_total, 10);
-    assert_eq!(allowed_total, 10);
+    assert_eq!(banned_total, 11);
+    assert_eq!(allowed_total, 11);
     assert_eq!(fn_count, 0, "GATE-FILE-05 requires 0 false negatives");
     assert_eq!(fp_count, 0, "smoke subset expects 0 false positives (<= 2% ceiling)");
     // Any single missed banned sentence fails GATE-FILE-05 predicate (`fn_count == 0 && fp * 50 <= allowed`).
@@ -1277,4 +1277,177 @@ fn gate_file_05_smoke_subset_zero_fn_zero_fp() {
     assert!(gate_ok(fn_count, fp_count, allowed_total));
     assert!(!gate_ok(1, 0, allowed_total));
     assert!(!gate_ok(0, 1, allowed_total));
+}
+
+#[test]
+fn wave17_audit_regressions_stamp() {
+    let map = load_shared_map();
+    let lint = load_lint();
+    let row = &load_keystone_years()[4];
+    let (rules, sels, reader) = build_p700_fixture("C001060", row.year, row.minor);
+    let spec = default_spec(row.year, &map);
+
+    // W16-ST-01: AssuranceGuard blocks bogus row_oracle gate_id, duplicate gtr_ replay, and whitespace ids.
+    let pf = GateRecordCitation::cited("KA-FILE-01", "gtr_same_1", GateRecordState::Pass).unwrap();
+    let pr_dup = GateRecordCitation::cited("KA-RB-05", "gtr_same_1", GateRecordState::Pass).unwrap();
+    let pt_dup = GateRecordCitation::cited("GATE-TRF-01", "gtr_same_1", GateRecordState::Pass).unwrap();
+    assert_eq!(AssuranceGuard::evaluate(pf.clone(), pr_dup, pt_dup).disposition, AssuranceDisposition::ScreenOnly);
+    let pr_bogus = GateRecordCitation::cited("KA-FILE-01", "gtr_r_2", GateRecordState::Pass).unwrap();
+    let pt_ok = GateRecordCitation::cited("GATE-TRF-01", "gtr_t_3", GateRecordState::Pass).unwrap();
+    assert_eq!(AssuranceGuard::evaluate(pf.clone(), pr_bogus, pt_ok.clone()).disposition, AssuranceDisposition::ScreenOnly);
+    assert!(GateRecordCitation::cited("KA-FILE-01", "gtr_ ", GateRecordState::Pass).is_err());
+    assert!(GateRecordCitation::cited("KA-FILE-01", "gtr_a\nb", GateRecordState::Pass).is_err());
+    let pr_official = GateRecordCitation::cited("KA-RB-05/official", "gtr_r_2", GateRecordState::Pass).unwrap();
+    assert_eq!(AssuranceGuard::evaluate(pf, pr_official, pt_ok).disposition, AssuranceDisposition::Assured);
+
+    // W16-ST-02: WordingLint catches banned phrases in ValidatedQuote.citation(), spec.rule_citation, and expected_concepts.
+    let banned_text = &load_wording_smoke().iter().find(|s| s.id == "st_ban_01").unwrap().text.clone();
+    let src_bytes = format!("18 CFR 357.2 text: {banned_text}").into_bytes();
+    let mut cat = AdmittedSourceCatalog::new();
+    cat.admit(PrimarySourceAuthority::CfrEdition, "18 CFR 357.2 (2025-04-01)", hash(&src_bytes), hash(b"rcpt:w17-cite")).unwrap();
+    let bad_cite_q = ValidatedQuote::bind_from_catalog(
+        &cat,
+        format!("18 CFR 357.2 (2025-04-01) - {banned_text}"),
+        &src_bytes,
+        banned_text.clone(),
+    ).unwrap();
+    let lint_cat = load_lint().with_trusted_catalog(cat);
+    assert_eq!(
+        render_form6_p700(&RenderRequest {
+            spec: Some(&spec), concept_map: &map, rules: &rules, selections: &sels,
+            sender: &Label::public(), view_context: &reader.context(), audience: Audience::Internal,
+            assurance: AssuranceGuard::m0_default(), wording_lint: &lint_cat,
+            extra: CrossScheduleInputs { notes: vec![TextSegment::ValidatedQuote(bad_cite_q)], ..CrossScheduleInputs::default() },
+        }).unwrap_err().refusal_code(),
+        Some(307)
+    );
+    let mut bad_rule_spec = spec.clone();
+    bad_rule_spec.rule_citation = format!("18 CFR 357.2; {banned_text}");
+    assert_eq!(
+        render_form6_p700(&RenderRequest {
+            spec: Some(&bad_rule_spec), concept_map: &map, rules: &rules, selections: &sels,
+            sender: &Label::public(), view_context: &reader.context(), audience: Audience::Internal,
+            assurance: AssuranceGuard::m0_default(), wording_lint: &lint,
+            extra: CrossScheduleInputs::default(),
+        }).unwrap_err().refusal_code(),
+        Some(307)
+    );
+    assert_eq!(
+        render_form6_p700(&RenderRequest {
+            spec: Some(&spec), concept_map: &map, rules: &rules, selections: &sels,
+            sender: &Label::public(), view_context: &reader.context(), audience: Audience::Internal,
+            assurance: AssuranceGuard::m0_default(), wording_lint: &lint,
+            extra: CrossScheduleInputs {
+                expected_concepts: BTreeMap::from([("8".into(), banned_text.clone())]),
+                ..CrossScheduleInputs::default()
+            },
+        }).unwrap_err().refusal_code(),
+        Some(307)
+    );
+
+    // W16-ST-03: record_id None vs Some("") produce distinct canonical_bytes and draft_digest.
+    let mut g_empty = AssuranceGuard::m0_default();
+    g_empty.ka_file_01.record_id = Some(String::new());
+    let d_none = render_form6_p700(&RenderRequest {
+        spec: Some(&spec), concept_map: &map, rules: &rules, selections: &sels,
+        sender: &Label::public(), view_context: &reader.context(), audience: Audience::Internal,
+        assurance: AssuranceGuard::m0_default(), wording_lint: &lint, extra: CrossScheduleInputs::default(),
+    }).unwrap();
+    let d_empty = render_form6_p700(&RenderRequest {
+        spec: Some(&spec), concept_map: &map, rules: &rules, selections: &sels,
+        sender: &Label::public(), view_context: &reader.context(), audience: Audience::Internal,
+        assurance: g_empty, wording_lint: &lint, extra: CrossScheduleInputs::default(),
+    }).unwrap();
+    assert_ne!(d_none.canonical_bytes(), d_empty.canonical_bytes());
+    assert_ne!(d_none.draft_digest, d_empty.draft_digest);
+
+    // W16-ST-04: overflow-free PCT comparison (1 / 2^125 < 10 pp -> WithinTenPpScreen) + CAD refused 182.
+    let tiny = Rational::new(1, 1u128 << 125).unwrap();
+    let d_tiny = render_form6_p700(&RenderRequest {
+        spec: Some(&spec), concept_map: &map, rules: &rules, selections: &sels,
+        sender: &Label::public(), view_context: &reader.context(), audience: Audience::Internal,
+        assurance: AssuranceGuard::m0_default(), wording_lint: &lint,
+        extra: CrossScheduleInputs {
+            pct: Some(PctInput {
+                proposed_increase_pp: tiny,
+                prior_year_minus_2_cos: Some(Money::new(Ccy::Usd, 100)),
+                prior_year_minus_1_cos: Some(Money::new(Ccy::Usd, 100)),
+            }),
+            ..CrossScheduleInputs::default()
+        },
+    }).unwrap();
+    assert_eq!(d_tiny.pct_screen.unwrap().outcome, PctOutcome::WithinTenPpScreen);
+    let err_cad_pct = render_form6_p700(&RenderRequest {
+        spec: Some(&spec), concept_map: &map, rules: &rules, selections: &sels,
+        sender: &Label::public(), view_context: &reader.context(), audience: Audience::Internal,
+        assurance: AssuranceGuard::m0_default(), wording_lint: &lint,
+        extra: CrossScheduleInputs {
+            pct: Some(PctInput {
+                proposed_increase_pp: Rational::from_integer(16),
+                prior_year_minus_2_cos: Some(Money::new(Ccy::Cad, 10_000)),
+                prior_year_minus_1_cos: Some(Money::new(Ccy::Cad, 10_500)),
+            }),
+            ..CrossScheduleInputs::default()
+        },
+    }).unwrap_err();
+    assert_eq!(err_cad_pct.refusal_code(), Some(182));
+
+    // W16-ST-05/06/07: ConceptMap rejects invalid scale, bogus sign, and partial-year window.
+    let bad_scale = SHARED_CONCEPT_MAP_TOML.replace("scale = \"0\"", "scale = \"O\"");
+    assert_eq!(ConceptMap::load_unpinned(&bad_scale).unwrap_err().refusal_code(), Some(797));
+    let bad_sign = SHARED_CONCEPT_MAP_TOML.replacen("sign = \"+\"", "sign = \"bogus\"", 1);
+    assert_eq!(ConceptMap::load_unpinned(&bad_sign).unwrap_err().refusal_code(), Some(797));
+    let partial_yr = SHARED_CONCEPT_MAP_TOML.replace("effective_to = \"2026-01-01\"", "effective_to = \"2025-07-01\"");
+    let pm = ConceptMap::load_unpinned(&partial_yr).unwrap();
+    assert_eq!(pm.require_covers_year(2025).unwrap_err().refusal_code(), Some(797));
+    assert!(pm.require_covers_year(2024).is_ok());
+
+    // W16-ST-08: CamelCase, dotted, spaced, and zero-width flag assertions refused 307 (dynamic, 0 literals).
+    for fname in hard_false_flag_names() {
+        let camel: String = fname.split('_').enumerate().map(|(i, p)| {
+            if i == 0 { p.to_owned() } else {
+                let mut ch = p.chars();
+                match ch.next() { Some(c) => format!("{}{}", c.to_ascii_uppercase(), ch.as_str()), None => String::new() }
+            }
+        }).collect();
+        let dotted = fname.replace('_', ".");
+        let spaced = fname.replace('_', " ");
+        let zw = fname.replacen('_', "\u{200B}_", 1);
+        for v in [camel, dotted, spaced, zw] {
+            assert_eq!(DraftFlags::refuse_flag_assertion(&v).unwrap_err().refusal_code(), Some(307), "missed {v}");
+        }
+    }
+
+    // W16-ST-10/11/12/16: line 10/11 drift, missing line 10 amount diff, CeilingComparison recompute/CAD, MissingRuleCitation=None.
+    let d_extra = render_form6_p700(&RenderRequest {
+        spec: Some(&spec), concept_map: &map, rules: &rules, selections: &sels,
+        sender: &Label::public(), view_context: &reader.context(), audience: Audience::Internal,
+        assurance: AssuranceGuard::m0_default(), wording_lint: &lint,
+        extra: CrossScheduleInputs {
+            line11_barrels: Some(1000),
+            cer_annual_barrels: Some(900),
+            expected_amounts: BTreeMap::from([("10".into(), Money::new(Ccy::Usd, 999))]),
+            expected_concepts: BTreeMap::from([("11".into(), "{https://example.invalid/ferc}Other".into())]),
+            ceiling: Some(CeilingComparison {
+                proposed_rate_minor: Money::new(Ccy::Usd, 500),
+                ceiling_rate_minor: Money::new(Ccy::Usd, 400),
+                within_ceiling: true, // spoofed! must be recomputed to false
+            }),
+            pct: Some(PctInput {
+                proposed_increase_pp: Rational::from_integer(5),
+                prior_year_minus_2_cos: None,
+                prior_year_minus_1_cos: Some(Money::new(Ccy::Usd, 100)),
+            }),
+            ..CrossScheduleInputs::default()
+        },
+    }).unwrap();
+    assert!(!d_extra.ceiling_comparison.unwrap().within_ceiling);
+    assert!(d_extra.diffs.iter().any(|d| d.line == "10" && d.observed == "missing"));
+    assert!(d_extra.diffs.iter().any(|d| d.line == "11" && d.field == "concept"));
+    assert!(d_extra.diffs.iter().any(|d| d.line == "11" && d.field == "cer_line11_1pct"));
+    assert_eq!(
+        d_extra.edit_checks.iter().find(|e| e.id.starts_with("edc_pct_screen_")).unwrap().outcome,
+        EditCheckOutcome::SkippedMissingInput
+    );
+    assert_eq!(StampError::MissingRuleCitation("g-file-3").refusal_code(), None);
 }

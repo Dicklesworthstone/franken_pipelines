@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # BD-091 E2E script: Form 6 Page 700 re-render (C001060 2021-2025 synthetic M0 smoke fixture),
 # shared concept map v0, line-8 diff, section 28.10 assurance guard, GATE-FILE-04 static check,
-# GATE-FILE-05 smoke wording subset (20 sentences; full 300-pair corpus awaits BD-264), and 4 faults.
+# GATE-FILE-05 smoke wording subset (22 sentences; full 300-pair corpus awaits BD-264), and 4 faults.
 # Cross-validated by BOTH BD-042's Rust validator and tests/e2e/testlog_v1.py.
 set -euo pipefail
 
@@ -37,7 +37,9 @@ if [[ ! -x "$PROBE_BIN" ]]; then
 fi
 
 XTASK_OPT=""
-if [[ -n "${FPLINE_XTASK_BIN:-}" ]]; then
+if [[ -n "${FPLINE_BD091_XTASK_BIN:-}" ]]; then
+  XTASK_OPT="$(abs_from_caller "$FPLINE_BD091_XTASK_BIN")"
+elif [[ -n "${FPLINE_XTASK_BIN:-}" ]]; then
   XTASK_OPT="$(abs_from_caller "$FPLINE_XTASK_BIN")"
 elif [[ -n "${FPLINE_BD091_PROBE_BIN:-}" && -n "${XTASK_BIN:-}" ]]; then
   XTASK_OPT="$(abs_from_caller "$XTASK_BIN")"
@@ -78,10 +80,8 @@ if [[ -z "$SUMMARY_LINE" ]]; then
   exit 8
 fi
 
-mv -f "$TMP_LOG" "$LOG_PATH"
-
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
-python3 - "$LOG_PATH" "$SUMMARY_LINE" <<'PY'
+python3 - "$TMP_LOG" "$SUMMARY_LINE" <<'PY'
 import json
 import pathlib
 import sys
@@ -93,7 +93,7 @@ summary = json.loads(sys.argv[2])
 if (
     not summary.get("rust_validator_ok")
     or summary.get("rendered_years") != 5
-    or summary.get("wording_total") != 20
+    or summary.get("wording_total") != 22
     or summary.get("wording_fn") != 0
     or summary.get("wording_fp") != 0
     or summary.get("faults_caught") != 4
@@ -141,3 +141,4 @@ for r in req:
         raise SystemExit(f"bd091_stamp_p700: missing required step {r}")
 print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
 PY
+mv -f "$TMP_LOG" "$LOG_PATH"

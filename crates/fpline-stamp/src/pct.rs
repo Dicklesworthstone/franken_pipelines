@@ -58,8 +58,28 @@ pub struct PctScreen {
     pub outcome: PctOutcome,
 }
 
+/// Overflow-free exact comparison of `spread` against `10` percentage points (`INV-RB-02`).
+fn compare_spread_to_ten(spread: Rational) -> PctOutcome {
+    let num = spread.numerator();
+    if num <= 0 {
+        return PctOutcome::WithinTenPpScreen;
+    }
+    let abs_num = num.unsigned_abs();
+    let den = spread.denominator();
+    let q = abs_num / den;
+    let r = abs_num % den;
+    if q > 10 || (q == 10 && r > 0) {
+        PctOutcome::ExceedsTenPpScreen
+    } else if q < 10 {
+        PctOutcome::WithinTenPpScreen
+    } else {
+        PctOutcome::Undecidable
+    }
+}
+
 /// Evaluate exact PCT spread `(proposed_increase_pp - 100 * (cos_{t-1} - cos_{t-2}) / cos_{t-2})`
-/// against the exact 10 pp screen threshold (`INV-RB-02`). An exact tie yields `Undecidable`.
+/// against the exact 10 pp screen threshold (`INV-RB-02`). An exact tie or missing/non-positive
+/// prior line 9 yields `Undecidable`.
 #[must_use]
 pub fn evaluate_pct_screen(input: PctInput) -> PctScreen {
     let threshold = Rational::from_integer(10);
@@ -120,11 +140,7 @@ pub fn evaluate_pct_screen(input: PctInput) -> PctScreen {
             outcome: PctOutcome::Undecidable,
         };
     };
-    let outcome = match spread.checked_sub(threshold) {
-        Ok(margin) if margin.numerator() > 0 => PctOutcome::ExceedsTenPpScreen,
-        Ok(margin) if margin.numerator() < 0 => PctOutcome::WithinTenPpScreen,
-        Ok(_) | Err(_) => PctOutcome::Undecidable,
-    };
+    let outcome = compare_spread_to_ten(spread);
     PctScreen {
         proposed_increase_pp: input.proposed_increase_pp,
         cos_change_pp: Some(ratio),
@@ -132,4 +148,53 @@ pub fn evaluate_pct_screen(input: PctInput) -> PctScreen {
         threshold_pp: threshold,
         outcome,
     }
+}
+
+/// Checked USD Form 6 Page 700 PCT evaluation refusing non-USD inputs (`FPLINE-REF-182`)
+/// and surfacing arithmetic overflow explicitly instead of collapsing it to `Undecidable`.
+pub(crate) fn evaluate_usd_pct_screen(input: PctInput) -> Result<PctScreen, crate::StampError> {
+    if input.prior_year_minus_2_cos.is_some_and(|m| m.ccy() != fpline_money::Ccy::Usd)
+        || input.prior_year_minus_1_cos.is_some_and(|m| m.ccy() != fpline_money::Ccy::Usd)
+    {
+        return Err(crate::StampError::Cos(fpline_cos::CosError::CurrencyMismatch));
+    }
+    let threshold = Rational::from_integer(10);
+    let (Some(c_prev), Some(c_curr)) = (input.prior_year_minus_2_cos, input.prior_year_minus_1_cos) else {
+        return Ok(PctScreen {
+            proposed_increase_pp: input.proposed_increase_pp,
+            cos_change_pp: None,
+            spread_over_cos_pp: None,
+            threshold_pp: threshold,
+            outcome: PctOutcome::Undecidable,
+        });
+    };
+    if c_prev.minor() <= 0 {
+        return Ok(PctScreen {
+            proposed_increase_pp: input.proposed_increase_pp,
+            cos_change_pp: None,
+            spread_over_cos_pp: None,
+            threshold_pp: threshold,
+            outcome: PctOutcome::Undecidable,
+        });
+    }
+    let delta = c_curr
+        .minor()
+        .checked_sub(c_prev.minor())
+        .ok_or(crate::StampError::InvalidInput("PCT prior COS delta overflow"))?;
+    let denom = u128::try_from(c_prev.minor())
+        .map_err(|_| crate::StampError::InvalidInput("PCT prior COS denominator invalid"))?;
+    let ratio = Rational::new(delta, denom)
+        .and_then(|r| r.checked_mul(Rational::from_integer(100)))
+        .map_err(|_| crate::StampError::InvalidInput("PCT prior COS change ratio overflow"))?;
+    let spread = input
+        .proposed_increase_pp
+        .checked_sub(ratio)
+        .map_err(|_| crate::StampError::InvalidInput("PCT spread arithmetic overflow"))?;
+    Ok(PctScreen {
+        proposed_increase_pp: input.proposed_increase_pp,
+        cos_change_pp: Some(ratio),
+        spread_over_cos_pp: Some(spread),
+        threshold_pp: threshold,
+        outcome: compare_spread_to_ten(spread),
+    })
 }

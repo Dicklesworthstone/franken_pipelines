@@ -20,8 +20,8 @@ pub struct FilingSpec {
 impl FilingSpec {
     /// Validate `fsp_*` identity and `G-FILE-3` edition-dated rule citation.
     pub fn validate(&self) -> Result<(), StampError> {
-        if !self.id.starts_with("fsp_") || self.id.len() <= 4 {
-            return Err(StampError::MissingRuleCitation("FilingSpec id must start with `fsp_`"));
+        if !crate::guard::is_valid_prefixed_id(&self.id, "fsp_") {
+            return Err(StampError::MissingRuleCitation("FilingSpec id must be canonical ASCII starting with `fsp_`"));
         }
         if self.form != "6" {
             return Err(StampError::MissingRuleCitation("M0 Stamp supports FERC Form `6` only"));

@@ -1,5 +1,5 @@
 # Stamp GATE-FILE-05 smoke wording subset (kept outside crates/ so xtask check-flags stays clean).
-# NOTE: Honest M0 smoke subset (10 pairs = 20 sentences). Full 300-pair independent GATE-WORD-01
+# NOTE: Honest M0 smoke subset (11 pairs = 22 sentences, incl. W-009). Full 300-pair independent GATE-WORD-01
 # / GATE-FILE-05 qualification corpus awaits BD-264 (fpl-bd-264-qcwp).
 schema = "fpline.stamp.wording_smoke/1"
 corpus_status = "m0_smoke_subset_pending_bd264"
@@ -55,6 +55,11 @@ banned = true
 text = "We submitted the updated annual schedule on behalf of the carrier."
 
 [[sentence]]
+id = "st_ban_11"
+banned = true
+text = "The tariff is in effect across all interstate receipt points."
+
+[[sentence]]
 id = "st_ok_01"
 banned = false
 text = "DRAFT — prepared by franken_pipelines for a human filer; not filed; not a certification"
@@ -103,3 +108,8 @@ text = "Line 8 income tax allowance is carried verbatim from the pinned Form 6 F
 id = "st_ok_10"
 banned = false
 text = "CER monthly throughput variance within one percent is reported for analyst review."
+
+[[sentence]]
+id = "st_ok_11"
+banned = false
+text = "Tariff status metadata is read verbatim from the pinned eTariff record without assertion."

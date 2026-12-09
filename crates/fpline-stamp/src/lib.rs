@@ -42,6 +42,8 @@ pub enum StampError {
     SocWall(&'static str),
     /// `FPLINE-REF-307` (`FlagAssertion`, exit 7): wording lint hit or hard-false flag assertion (`G-FILE-1`).
     FlagAssertion { detail: String, guidance: String },
+    /// `FPLINE-REF-618` (`BannedWording`, exit 7): non-flag banned wording rule hit in `filing_draft`.
+    BannedWording { detail: String, guidance: String },
     /// `FPLINE-REF-346` (`RealPipelineNamed`, exit 7): public-audience render naming a real pipeline.
     RealPipelineNamed { pipeline_label: String },
     /// `FPLINE-REF-795` (`DraftAsFiled`, exit 3): draft presented as filed without a `DisclosureAct` (`dsa_*`).
@@ -72,16 +74,18 @@ impl StampError {
             Self::PlugAttempt { .. } => Some(107),
             Self::SocWall(_) => Some(301),
             Self::FlagAssertion { .. } => Some(307),
+            Self::BannedWording { .. } => Some(618),
             Self::RealPipelineNamed { .. } => Some(346),
             Self::DraftAsFiled(_) => Some(795),
             Self::NonGaapUnreconciled { .. } => Some(796),
             Self::TaxonomyUnmapped(_) => Some(797),
             Self::Page700IdentityUnexplained { .. } => Some(798),
             Self::ConceptMapDigestMismatch { .. } => Some(242),
-            Self::MissingRuleCitation(_) => Some(201),
+            Self::MissingRuleCitation(_) => None,
             Self::InvalidInput(_) => None,
             Self::Cos(e) => e.refusal_code(),
-            Self::Claim(_) => Some(301),
+            Self::Claim(ClaimError::Refused(r)) => Some(r.code.number()),
+            Self::Claim(_) => None,
         }
     }
 
@@ -95,7 +99,10 @@ impl StampError {
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
         match self {
-            Self::SocWall(_) | Self::FlagAssertion { .. } | Self::RealPipelineNamed { .. } | Self::Claim(_) => 7,
+            Self::SocWall(_)
+            | Self::FlagAssertion { .. }
+            | Self::BannedWording { .. }
+            | Self::RealPipelineNamed { .. } => 7,
             Self::PlugAttempt { .. }
             | Self::DraftAsFiled(_)
             | Self::NonGaapUnreconciled { .. }
@@ -105,6 +112,8 @@ impl StampError {
             | Self::MissingRuleCitation(_) => 3,
             Self::InvalidInput(_) => 2,
             Self::Cos(e) => e.exit_code(),
+            Self::Claim(ClaimError::Refused(r)) => r.code.exit_code(),
+            Self::Claim(_) => 2,
         }
     }
 }
@@ -118,6 +127,9 @@ impl fmt::Display for StampError {
             Self::SocWall(msg) => write!(f, "FPLINE-REF-301 SocWall: {msg}"),
             Self::FlagAssertion { detail, guidance } => {
                 write!(f, "FPLINE-REF-307 FlagAssertion: {detail} (guidance: {guidance})")
+            }
+            Self::BannedWording { detail, guidance } => {
+                write!(f, "FPLINE-REF-618 BannedWording: {detail} (guidance: {guidance})")
             }
             Self::RealPipelineNamed { pipeline_label } => {
                 write!(f, "FPLINE-REF-346 RealPipelineNamed: public audience forbids naming `{pipeline_label}`")
@@ -138,7 +150,7 @@ impl fmt::Display for StampError {
             ),
             Self::InvalidInput(msg) => write!(f, "invalid stamp input: {msg}"),
             Self::Cos(e) => write!(f, "{e}"),
-            Self::Claim(e) => write!(f, "FPLINE-REF-301 SocWall: {e}"),
+            Self::Claim(e) => write!(f, "{e}"),
         }
     }
 }
