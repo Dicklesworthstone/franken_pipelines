@@ -2410,6 +2410,9 @@ impl ServiceNode {
         {
             return self.reply_refusal(verb, 201, "InvalidIndexYear", "index_year must be a four-digit year in 1995..=2100.", ExitCode::Usage, vec![]);
         }
+        if ka_id == "KA-RB-03" {
+            return self.run_keystone_known_answer(session, args, verb);
+        }
         if matches!(ka_id, "KA-RB-04" | "KA-MEAS-02") {
             return self.run_frozen_page520(session, args, verb);
         }

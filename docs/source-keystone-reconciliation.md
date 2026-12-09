@@ -145,3 +145,34 @@ These outputs reconcile issuer reports. `assured`, `slot_promoted` and
 `known_answer_qualified` remain false. `ratebase known-answer run KA-RB-03`
 continues to require the independently bound producer evidence; successful
 arithmetic does not supply that evidence, a SYS slot or a hydraulic claim.
+
+## Replaying KA-RB-03
+
+```sh
+fpline ratebase known-answer run KA-RB-03 --as-of anc_RETAINED --allow-older-cut
+```
+
+Install the independently frozen annual comparison as an additional
+material-authorized supporting capture in `KeystoneInput::from_captured`.
+The oracle uses schema `fpline.keystone.oracle/1` and these fields.
+
+| Field | Required value |
+| --- | --- |
+| `mapping_sha256` | SHA-256 of the reviewed mapping capture |
+| `cer_sha256` and `cer_revision` | SHA-256 and positive revision of the expected CER source |
+| `relative_tolerance` | The string `1/100` |
+| `years` | One row for each year from 2020 through 2025 |
+
+Each year row carries integer `year`, the original `filing_sha256` and
+`fact_id`, plus independently calculated `cer_barrels_exact` and
+`filed_barrels_exact`. Express both volumes as reduced rational strings
+such as `365/1`. The runner selects a unique captured oracle. Supply
+`--oracle <sha256>` to select a specific installed comparison.
+
+The response includes all 144 expected product-months, each annual filing
+coordinate, the exact signed residuals and per-year oracle comparisons.
+Conformance requires matching source identities and volumes and six
+absolute relative residuals at or below one percent. A discrepancy returns
+the measured evidence to an authorized operator. A missing or inaccessible
+oracle withholds the comparison. Source conformance and release qualification
+remain separate decisions.

@@ -15,6 +15,9 @@ use crate::session::VerifiedSession;
 pub(crate) const SOURCE_SCHEMA: &str = "fpline.keystone-source/1";
 const MAX_REPLY_BYTES: usize = 768 * 1024;
 
+#[path = "keystone_known_answer.rs"]
+mod known_answer;
+
 struct PreparedKeystone {
     data: BTreeMap<String, JsonValue>,
     restrictions: SourceRestrictions,

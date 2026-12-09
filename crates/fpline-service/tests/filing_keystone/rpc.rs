@@ -292,3 +292,6 @@ fn revoked_cer_source_hides_old_archives_before_their_cas_bytes_are_read() {
         assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
     }
 }
+
+#[path = "known_answer.rs"]
+mod known_answer;

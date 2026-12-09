@@ -117,10 +117,10 @@ fn oil_catalog() -> String {
 }
 
 impl Rig {
-    fn new(filings: &[Filing], csvs: &[Vec<u8>]) -> Self {
+    fn new(filings: &[Filing], csvs: &[Vec<u8>], supporting: &[Vec<u8>]) -> Self {
         let mut fixture = Fixture::from_text(oil_catalog(), source_common::ROBOTS);
         let objects: Vec<_> = [hash(MAPPING), hash(METADATA)].into_iter()
-            .chain(csvs.iter().map(|bytes| hash(bytes)))
+            .chain(csvs.iter().chain(supporting).map(|bytes| hash(bytes)))
             .chain(filings.iter().flat_map(|filing| [hash(&filing.raw), hash(filing.witness.as_bytes()),
                 filing.act.id().digest(), filing.extraction.fact().digest()])).collect();
         for grant in &mut fixture.current_rights {
@@ -261,12 +261,18 @@ fn setup_with_publications(csvs: Vec<Vec<u8>>, publications: Vec<AvailabilityTim
     setup_with_filings(csvs, publications, (2020..=2025).map(Filing::new).collect())
 }
 fn setup_with_filings(csvs: Vec<Vec<u8>>, publications: Vec<AvailabilityTime>, filings: Vec<Filing>) -> Setup {
+    setup_with_support(csvs, publications, filings, &[])
+}
+
+fn setup_with_support(csvs: Vec<Vec<u8>>, publications: Vec<AvailabilityTime>, filings: Vec<Filing>, supporting: &[Vec<u8>]) -> Setup {
     assert_eq!(csvs.len(), publications.len());
     assert_eq!(filings.iter().map(|filing| filing.year).collect::<Vec<_>>(), vec![2020, 2021, 2022, 2023, 2024, 2025]);
-    let mut rig = Rig::new(&filings, &csvs);
+    let mut rig = Rig::new(&filings, &csvs, supporting);
     let mapping = rig.capture(MAPPING, 0); let metadata = rig.capture(METADATA, 10);
     let raws: Vec<_> = csvs.iter().enumerate().map(|(index, bytes)| rig.capture(bytes, 20 + index as i64 * 10)).collect();
-    let receipts: Vec<_> = [&mapping, &metadata].into_iter().chain(&raws).collect();
+    let extras: Vec<_> = supporting.iter().enumerate().map(|(i, bytes)|
+        rig.capture(bytes, 20 + (csvs.len() + i) as i64 * 10)).collect();
+    let receipts: Vec<_> = [&mapping, &metadata].into_iter().chain(&raws).chain(&extras).collect();
     let material = rig.material(&receipts, 60);
     let mut anchor = String::new();
     for (index, filing) in filings.iter().enumerate() { anchor = rig.admit(filing, 100 + index as i64 * 60); }
@@ -291,11 +297,12 @@ fn setup_with_filings(csvs: Vec<Vec<u8>>, publications: Vec<AvailabilityTime>, f
             filing: Some(rig.slot(filing, &anchor, seconds)),
         })).collect(),
     };
-    let captures: Vec<_> = material[2..].iter().enumerate().map(|(index, capture)| KeystoneCapture {
+    let captures: Vec<_> = material[2..2 + csvs.len()].iter().enumerate().map(|(index, capture)| KeystoneCapture {
         capture, revision: index as u64 + 1, revision_source: sha(METADATA),
         publication: publications[index], publication_source: sha(METADATA),
     }).collect();
-    let input = KeystoneInput::from_captured(spec, Label::public(), &material[0], &captures, &[&material[1]]).unwrap();
+    let supporting: Vec<_> = std::iter::once(&material[1]).chain(&material[2 + csvs.len()..]).collect();
+    let input = KeystoneInput::from_captured(spec, Label::public(), &material[0], &captures, &supporting).unwrap();
     let csv_roots = raws.iter().map(|receipt| receipt.raw.as_ref().unwrap().cas_root).collect();
     rig.time(seconds + 10);
     Setup { rig, input, anchor, csv_roots }
