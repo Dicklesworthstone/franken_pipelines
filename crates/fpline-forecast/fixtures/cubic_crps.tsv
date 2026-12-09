@@ -1,0 +1,10 @@
+# Exact rational CRPS for F(x)=x^3 on [0,1], constant tails.
+# For 0 <= y <= 1, integration of the powers gives 9/14-y+y^4/2.
+# Left and right tails add their exact distances to the boundary loss.
+# observed  numerator  denominator
+-2	37	14
+0	9	14
+0.25	1415	3584
+0.5	39	224
+1	1	7
+2	8	7

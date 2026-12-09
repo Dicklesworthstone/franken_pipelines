@@ -18,13 +18,14 @@ pub enum ElicitedObject {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Representation {
-    Gaussian, GaussianMixture, FiniteDiscrete, Interval, Quantiles, Probability, Density,
+    Gaussian, GaussianMixture, FiniteDiscrete, CdfGrid, Interval, Quantiles, Probability, Density,
 }
 
 impl Representation {
     pub const fn schema_name(self) -> &'static str {
         match self {
             Self::Gaussian | Self::GaussianMixture | Self::FiniteDiscrete => "cdf_closed_form",
+            Self::CdfGrid => "cdf_grid",
             Self::Interval => "interval",
             Self::Quantiles => "quantiles",
             Self::Probability => "probability",
@@ -40,6 +41,7 @@ pub enum Evaluation {
     AnalyticGaussianCrps,
     AnalyticMixtureCrps,
     FiniteCdfIntegral,
+    CertifiedCubicCdfQuadrature,
     WinklerFormula,
     WeightedPinball,
     BrierFormula,

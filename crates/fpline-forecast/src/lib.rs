@@ -11,6 +11,7 @@
 //! Zero mass has a typed infinite log loss, without a probability floor.
 #![forbid(unsafe_code)]
 
+pub mod cdf;
 mod discrete;
 mod error;
 mod gaussian;
