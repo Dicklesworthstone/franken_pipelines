@@ -207,12 +207,12 @@ fn capture(
     (request, receipt)
 }
 fn document(f: &Fixture, snapshot: &FeedSnapshot) -> DocumentPlan {
-    document_generation(f, snapshot, 1)
+    document_generation(f, snapshot, 1, 0)
 }
-fn document_generation(f: &Fixture, snapshot: &FeedSnapshot, generation: u64) -> DocumentPlan {
+fn document_generation(f: &Fixture, snapshot: &FeedSnapshot, generation: u64, file_index: usize) -> DocumentPlan {
     visible(snapshot.prepare_document(
         1,
-        0,
+        file_index,
         DocumentAcquisition {
             primary: f.sources[0].clone(),
             inputs: Vec::new(),
@@ -763,7 +763,7 @@ fn filing_document_replay_authenticates_rss_coordinates_original_bytes_and_each_
         &f.catalog, &f.policy(), &f.context()), Err(CaptureError::AvailabilityLookahead)));
 
     f.set_time(20);
-    let next = document_generation(&f, &snapshot, 2);
+    let next = document_generation(&f, &snapshot, 2, 0);
     let req = dispatch(&mut store, &f, &next.plan, &next.fetch, 0, 0);
     assert_eq!(req.prepared().headers().if_none_match(), Some("\"filing-1\""));
     let unchanged = open(store.finish_response(&req, ReceivedResponse {
@@ -796,4 +796,32 @@ fn filing_document_replay_authenticates_rss_coordinates_original_bytes_and_each_
     std::fs::write(&chunk, b"damaged bytes").unwrap();
     assert!(matches!(store.read_ecollection_document_at(&source, &next, 0, None, later_cut,
         &f.catalog, &f.policy(), &f.context()), Err(CaptureError::Cas(_) | CaptureError::Integrity(_))));
+    std::fs::write(&chunk, XBRL).unwrap();
+    drop(store);
+    drop(ledger);
+    drop(cas);
+
+    // Reload the actual source history after a grant renewal. Rebuilding the
+    // request from the same RSS bytes pins the new policy for scheduling while
+    // the historical download still names its original plan and response.
+    f.set_time(40);
+    f.spec.epoch += 1;
+    f.refresh_disclosure(2);
+    let mut ledger = LedgerStore::open(path.join("ledger"), "local_testfs").unwrap();
+    let mut cas = CasStore::open(path.join("cas")).unwrap();
+    let mut store = GovernedCaptureStore::recover(&mut ledger, &mut cas, scope(), config(), at(0)).unwrap();
+    store.record_policy_fence(&f.catalog, &f.policy(), &f.context(), time(&f)).unwrap();
+    let replay = f.request().replay_open().unwrap();
+    let restored = open(store.read_raw_at(&handle, &replay, feed_cut, &f.catalog, &f.policy(), &f.context()));
+    let snapshot = open(store.read_ecollection_at(&handle, &replay, feed_cut, &f.catalog, &f.policy(), &f.context()));
+    let mut rebuilt = document_generation(&f, &snapshot, 2, 0);
+    assert_ne!(rebuilt.plan.fingerprint(), unchanged.plan);
+    let read = open(store.read_ecollection_document_at(&restored, &rebuilt, 0, None, later_cut,
+        &f.catalog, &f.policy(), &f.context()));
+    assert_eq!(read.observation(), &unchanged);
+    assert_eq!(read.document().receipt(), &success);
+    let html = document_generation(&f, &snapshot, 2, 1);
+    rebuilt.fetch = html.fetch;
+    assert!(matches!(store.read_ecollection_document_at(&restored, &rebuilt, 0, None, later_cut,
+        &f.catalog, &f.policy(), &f.context()), Ok(Projected::NotFound)));
 }

@@ -277,8 +277,13 @@ impl GovernedCaptureStore<'_> {
         let current = ViewContext { usage: &usage, ..*context };
         let id = candidate.plan.request_id(0, attempt)?;
         let Some(dispatch) = self.state.dispatches.get(&id) else { return Ok(Projected::NotFound); };
+        // A renewed policy can produce a different scheduling-plan fingerprint
+        // for the same immutable source request. The retained observation owns
+        // its original plan. Reopen only its exact task, attempt and RSS-bound
+        // acquisition request, with current ReplayOpen rights checked below.
         if !matches!(guard_record(&dispatch.value.admission, &current, || ())?, Projected::Visible(()))
-            || dispatch.value.plan != candidate.plan.fingerprint()
+            || dispatch.value.key != candidate.plan.idempotency_key()
+            || dispatch.value.slot != 0 || dispatch.value.attempt != attempt
             || dispatch.value.admission.request != request.fingerprint() {
             return Ok(Projected::NotFound);
         }
