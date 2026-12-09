@@ -3059,7 +3059,27 @@ impl ServiceNode {
             fpline_core::CanonicalF64::new(v).map_err(|e| e.to_string())
         };
 
+        if args.contains_key("law_points") && !matches!(law_kind, "discrete" | "quantiles") {
+            return self.reply_refusal("forecast.register", 617, "ImproperScoringRule",
+                "law_points requires a discrete or quantiles report.", ExitCode::Authorization, vec![]);
+        }
+
         let law = match law_kind {
+            "discrete" | "quantiles" => {
+                let quantity = optional_str_arg(args, "quantity", "page700_cos");
+                let unit = optional_str_arg(args, "unit", "USD");
+                let result = quantity.and_then(|q| unit.map(|u| (q, u)))
+                    .map_err(str::to_owned)
+                    .and_then(|(q, u)| fpline_forecast::QuantitySpace::new(q, u).map_err(|e| e.to_string()))
+                    .and_then(|space| forecast_record::table_law(
+                        law_kind, space, args.get("law_points"), forecast_record::PointEncoding::Decimal,
+                    ));
+                match result {
+                    Ok(law) => law,
+                    Err(reason) => return self.reply_refusal("forecast.register", 617,
+                        "ImproperScoringRule", &reason, ExitCode::Authorization, vec![]),
+                }
+            }
             "gaussian" => {
                 let qty = match optional_str_arg(args, "quantity", "page700_cos") {
                     Ok(s) => s,
@@ -3126,7 +3146,7 @@ impl ServiceNode {
                 fpline_forecast::RegisteredLaw::Bernoulli { event, probability }
             }
             _ => {
-                return self.reply_refusal("forecast.register", 201, "InvalidLawKind", "law_kind must be gaussian|interval|bernoulli.", ExitCode::Usage, vec![]);
+                return self.reply_refusal("forecast.register", 201, "InvalidLawKind", "law_kind must be gaussian|interval|bernoulli|discrete|quantiles.", ExitCode::Usage, vec![]);
             }
         };
 
@@ -3619,9 +3639,8 @@ impl ServiceNode {
         let outcome = if void_reason.is_some() {
             None
         } else {
-            match &stored.registration.law {
-                fpline_forecast::RegisteredLaw::Gaussian { space, .. }
-                | fpline_forecast::RegisteredLaw::CentralInterval { space, .. } => {
+            match (&stored.registration.law, stored.registration.law.quantity_space()) {
+                (_, Some(space)) => {
                     let Some(val_str) = args.get("outcome_value").and_then(JsonValue::as_str) else {
                         return self.reply_refusal("forecast.resolve", 201, "MissingOutcome", "forecast resolve requires outcome_value for real-valued law.", ExitCode::Usage, vec![]);
                     };
@@ -3636,7 +3655,7 @@ impl ServiceNode {
                         value: cf,
                     })
                 }
-                fpline_forecast::RegisteredLaw::Bernoulli { event, .. } => {
+                (fpline_forecast::RegisteredLaw::Bernoulli { event, .. }, None) => {
                     let Ok(occurred) = optional_bool_arg(args, "outcome_occurred", false) else {
                         return self.reply_refusal("forecast.resolve", 201, "InvalidOutcome", "outcome_occurred must be boolean.", ExitCode::Usage, vec![]);
                     };
@@ -3648,6 +3667,8 @@ impl ServiceNode {
                         occurred,
                     })
                 }
+                _ => return self.reply_refusal("forecast.resolve", 617, "ImproperScoringRule",
+                    "Forecast has no supported outcome coordinate.", ExitCode::Authorization, vec![]),
             }
         };
 
@@ -3964,42 +3985,11 @@ impl ServiceNode {
         let mut items = Vec::with_capacity(self.forecasts.len());
         for stored in self.forecasts.values() {
             let reg = &stored.registration;
-            let law_obj = match &reg.law {
-                fpline_forecast::RegisteredLaw::Gaussian {
-                    space,
-                    mean,
-                    std_dev,
-                } => JsonValue::Object(BTreeMap::from([
-                    ("kind".into(), JsonValue::string("gaussian")),
-                    ("quantity".into(), JsonValue::string(space.quantity())),
-                    ("unit".into(), JsonValue::string(space.unit())),
-                    ("mean_bits".into(), JsonValue::string(mean.to_bits().to_string())),
-                    ("std_dev_bits".into(), JsonValue::string(std_dev.to_bits().to_string())),
-                ])),
-                fpline_forecast::RegisteredLaw::CentralInterval {
-                    space,
-                    lower,
-                    upper,
-                    alpha,
-                } => JsonValue::Object(BTreeMap::from([
-                    ("kind".into(), JsonValue::string("interval")),
-                    ("quantity".into(), JsonValue::string(space.quantity())),
-                    ("unit".into(), JsonValue::string(space.unit())),
-                    ("lower_bits".into(), JsonValue::string(lower.to_bits().to_string())),
-                    ("upper_bits".into(), JsonValue::string(upper.to_bits().to_string())),
-                    ("alpha_bits".into(), JsonValue::string(alpha.value().to_bits().to_string())),
-                ])),
-                fpline_forecast::RegisteredLaw::Bernoulli { event, probability } => {
-                    JsonValue::Object(BTreeMap::from([
-                        ("kind".into(), JsonValue::string("bernoulli")),
-                        ("event".into(), JsonValue::string(event.id())),
-                        (
-                            "probability_bits".into(),
-                            JsonValue::string(probability.value().to_bits().to_string()),
-                        ),
-                    ]))
-                }
-            };
+            let mut law_fields = forecast_record::law_data(&reg.law);
+            // Preserve the private vault's bit-exact shape. Decimal renderings
+            // are only used in authorized reader output.
+            law_fields.retain(|key, _| matches!(key.as_str(), "kind" | "quantity" | "unit" | "event") || key.ends_with("_bits"));
+            let law_obj = JsonValue::Object(law_fields);
             let source_digests: Vec<JsonValue> = reg
                 .source_digests
                 .iter()
@@ -4188,6 +4178,15 @@ impl ServiceNode {
                 .and_then(JsonValue::as_str)
                 .ok_or("vault law missing kind")?;
             let law = match law_kind {
+                "discrete" | "quantiles" => {
+                    let quantity = law_val.get("quantity").and_then(JsonValue::as_str)
+                        .ok_or("missing tabulated forecast quantity")?;
+                    let unit = law_val.get("unit").and_then(JsonValue::as_str)
+                        .ok_or("missing tabulated forecast unit")?;
+                    let space = fpline_forecast::QuantitySpace::new(quantity, unit).map_err(|e| e.to_string())?;
+                    forecast_record::table_law(law_kind, space, law_val.get("point_bits"),
+                        forecast_record::PointEncoding::Bits)?
+                }
                 "gaussian" => {
                     let qty = law_val
                         .get("quantity")

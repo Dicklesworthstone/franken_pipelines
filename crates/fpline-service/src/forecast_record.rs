@@ -25,7 +25,25 @@ pub(super) const MAX_CORRECTION_TEXT_BYTES: usize = 4_096;
 /// Authorized reviewer materialization. Exact bits accompany readable values;
 /// the separate canonical opening remains the source of commitment identity.
 pub(super) fn registration_data(registration: &ForecastRegistration) -> BTreeMap<String, JsonValue> {
-    let law = match &registration.law {
+    let law = law_data(&registration.law);
+    BTreeMap::from([
+        ("world".into(), JsonValue::string(registration.world.to_string())),
+        ("question_id".into(), JsonValue::string(&registration.question_id)),
+        ("respondent_id".into(), JsonValue::string(&registration.respondent_id)),
+        ("anchor_id".into(), JsonValue::string(&registration.anchor_id)),
+        ("author_principal".into(), JsonValue::string(&registration.author_principal)),
+        ("estimand".into(), JsonValue::string(registration.estimand.as_str())),
+        ("target_start_unix_secs".into(), JsonValue::Number(registration.target_start_unix_secs.to_string())),
+        ("disclosure_search_rule".into(), JsonValue::string(&registration.disclosure_search_rule)),
+        ("law".into(), JsonValue::Object(law)),
+        ("source_digests".into(), JsonValue::Array(registration.source_digests.iter()
+            .map(|digest| JsonValue::string(digest.to_hex())).collect())),
+        ("is_nowcast_at_issue".into(), JsonValue::Bool(registration.is_nowcast_at_issue)),
+    ])
+}
+
+pub(super) fn law_data(law: &RegisteredLaw) -> BTreeMap<String, JsonValue> {
+    match law {
         RegisteredLaw::Gaussian { space, mean, std_dev } => BTreeMap::from([
             ("kind".into(), JsonValue::string("gaussian")),
             ("quantity".into(), JsonValue::string(space.quantity())),
@@ -46,27 +64,109 @@ pub(super) fn registration_data(registration: &ForecastRegistration) -> BTreeMap
             ("upper_bits".into(), JsonValue::string(upper.to_bits().to_string())),
             ("alpha_bits".into(), JsonValue::string(alpha.value().to_bits().to_string())),
         ]),
+        RegisteredLaw::FiniteDiscrete(law) => table_data(
+            "discrete", law.support()[0].space(),
+            law.support().iter().zip(law.weights()).map(|(atom, weight)| [atom.value(), weight.value()]),
+        ),
+        RegisteredLaw::Quantiles(law) => table_data(
+            "quantiles", law.rule().space(),
+            law.rule().levels().iter().zip(law.values()).zip(law.rule().weights())
+                .map(|((level, value), weight)| [level.value(), value.value(), weight.value()]),
+        ),
         RegisteredLaw::Bernoulli { event, probability } => BTreeMap::from([
             ("kind".into(), JsonValue::string("bernoulli")),
             ("event".into(), JsonValue::string(event.id())),
             ("probability".into(), JsonValue::string(probability.value().get().to_string())),
             ("probability_bits".into(), JsonValue::string(probability.value().to_bits().to_string())),
         ]),
-    };
+    }
+}
+
+/// Use one row format for submitted tables, authorized openings and private
+/// recovery. Decimal input is converted to canonical binary64 exactly once.
+fn table_data<const N: usize>(
+    kind: &str,
+    space: &QuantitySpace,
+    rows: impl Iterator<Item = [CanonicalF64; N]>,
+) -> BTreeMap<String, JsonValue> {
+    let (points, bits): (Vec<_>, Vec<_>) = rows.map(|row| {
+        let decimal = row.iter().map(|x| JsonValue::string(x.get().to_string())).collect();
+        let bits = row.iter().map(|x| JsonValue::string(x.to_bits().to_string())).collect();
+        (JsonValue::Array(decimal), JsonValue::Array(bits))
+    }).unzip();
     BTreeMap::from([
-        ("world".into(), JsonValue::string(registration.world.to_string())),
-        ("question_id".into(), JsonValue::string(&registration.question_id)),
-        ("respondent_id".into(), JsonValue::string(&registration.respondent_id)),
-        ("anchor_id".into(), JsonValue::string(&registration.anchor_id)),
-        ("author_principal".into(), JsonValue::string(&registration.author_principal)),
-        ("estimand".into(), JsonValue::string(registration.estimand.as_str())),
-        ("target_start_unix_secs".into(), JsonValue::Number(registration.target_start_unix_secs.to_string())),
-        ("disclosure_search_rule".into(), JsonValue::string(&registration.disclosure_search_rule)),
-        ("law".into(), JsonValue::Object(law)),
-        ("source_digests".into(), JsonValue::Array(registration.source_digests.iter()
-            .map(|digest| JsonValue::string(digest.to_hex())).collect())),
-        ("is_nowcast_at_issue".into(), JsonValue::Bool(registration.is_nowcast_at_issue)),
+        ("kind".into(), JsonValue::string(kind)),
+        ("quantity".into(), JsonValue::string(space.quantity())),
+        ("unit".into(), JsonValue::string(space.unit())),
+        ("law_points".into(), JsonValue::Array(points)),
+        ("point_bits".into(), JsonValue::Array(bits)),
     ])
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PointEncoding { Decimal, Bits }
+
+fn table_rows<const N: usize>(
+    input: Option<&JsonValue>,
+    encoding: PointEncoding,
+) -> Result<Vec<[CanonicalF64; N]>, String> {
+    let Some(JsonValue::Array(points)) = input else {
+        return Err("forecast law requires an array of points".into());
+    };
+    if points.is_empty() || points.len() > 4096 {
+        return Err("forecast law must contain between 1 and 4096 points".into());
+    }
+    let parse = |entry: &JsonValue| -> Result<CanonicalF64, String> {
+        let string = entry.as_str().ok_or("forecast point entries must be strings")?;
+        let value = match encoding {
+            PointEncoding::Decimal => string.parse::<f64>().map_err(|_| "invalid decimal in forecast point")?,
+            PointEncoding::Bits => f64::from_bits(string.parse::<u64>().map_err(|_| "invalid bit pattern in forecast point")?),
+        };
+        CanonicalF64::new(value).map_err(|e| e.to_string())
+    };
+    points.iter().map(|point| {
+        let JsonValue::Array(entries) = point else { return Err("forecast point must be an array".into()) };
+        let entries: &[JsonValue; N] = entries.as_slice().try_into().map_err(|_| "incorrect forecast point width")?;
+        let mut values = [CanonicalF64::new(0.0).map_err(|e| e.to_string())?; N];
+        for (slot, entry) in values.iter_mut().zip(entries) {
+            *slot = parse(entry)?;
+        }
+        Ok(values)
+    }).collect()
+}
+
+pub(super) fn table_law(
+    kind: &str,
+    space: QuantitySpace,
+    input: Option<&JsonValue>,
+    encoding: PointEncoding,
+) -> Result<RegisteredLaw, String> {
+    use fpline_forecast::{DiscreteDistribution, PositiveWeight, Probability, QuantileForecast, QuantileRule, TargetValue};
+    let weight = |x| PositiveWeight::new(x).map_err(|e| e.to_string());
+    match kind {
+        "discrete" => {
+            let mut atoms = Vec::new();
+            let mut weights = Vec::new();
+            for [atom, mass] in table_rows(input, encoding)? {
+                atoms.push(TargetValue::new(space.clone(), atom));
+                weights.push(weight(mass)?);
+            }
+            DiscreteDistribution::new(atoms, weights).map(RegisteredLaw::FiniteDiscrete).map_err(|e| e.to_string())
+        }
+        "quantiles" => {
+            let mut levels = Vec::new();
+            let mut values = Vec::new();
+            let mut weights = Vec::new();
+            for [level, value, importance] in table_rows(input, encoding)? {
+                levels.push(Probability::new(level).map_err(|e| e.to_string())?);
+                values.push(TargetValue::new(space.clone(), value));
+                weights.push(weight(importance)?);
+            }
+            let rule = QuantileRule::new(space, levels, weights).map_err(|e| e.to_string())?;
+            QuantileForecast::new(rule, values).map(RegisteredLaw::Quantiles).map_err(|e| e.to_string())
+        }
+        _ => Err("unsupported tabulated forecast law".into()),
+    }
 }
 
 pub(super) fn exclusion_disposition(kind: &str, reason: &str) -> Result<ResolutionDisposition, String> {

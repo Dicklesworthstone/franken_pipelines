@@ -407,6 +407,17 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("law_kind".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--law-points" if verb == "forecast.register" && i + 1 < rest.len() => {
+                if args.contains_key("law_points") {
+                    return Err("forecast law points must be supplied once");
+                }
+                let points = json::parse(rest[i + 1].as_bytes()).map_err(|_| "invalid JSON for --law-points")?;
+                if !matches!(&points, JsonValue::Array(_)) {
+                    return Err("--law-points must be a JSON array of rows");
+                }
+                args.insert("law_points".into(), points);
+                i += 2;
+            }
             "--estimand" if i + 1 < rest.len() => {
                 args.insert("estimand".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -1199,6 +1210,19 @@ mod tests {
             ("allow_older_cut".into(), JsonValue::Bool(true)),
         ]));
         assert_eq!(invocation.idempotency_key, None);
+    }
+
+    #[test]
+    fn forecast_register_preserves_tabulated_points_in_both_parsers() {
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        let rows = r#"[["0.25","-1","1"],["0.75","3","2"]]"#;
+        let words = ["forecast", "register", "--question-id", "q", "--respondent-id", "C999001",
+            "--target-start-unix-secs", "2000000000", "--law-kind", "quantiles", "--law-points", rows];
+        let invocation = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(invocation.args["law_points"], json::parse(rows.as_bytes()).unwrap());
+        let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+        assert_eq!(catalog.parse_cli(&argv).unwrap().into_arguments(), invocation.args);
     }
 
     #[test]

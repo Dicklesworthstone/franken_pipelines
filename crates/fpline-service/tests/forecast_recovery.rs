@@ -74,6 +74,12 @@ fn registration_args(kind: &str) -> BTreeMap<String, JsonValue> {
             args.insert("event".into(), JsonValue::string("event.replay"));
             args.insert("probability".into(), JsonValue::string("0.25"));
         }
+        "discrete" => {
+            args.insert("law_points".into(), json::parse(br#"[["0","1"],["2","3"]]"#).unwrap());
+        }
+        "quantiles" => {
+            args.insert("law_points".into(), json::parse(br#"[["0.25","0","1"],["0.75","2","3"]]"#).unwrap());
+        }
         _ => panic!("unexpected test law"),
     }
     args
@@ -136,6 +142,7 @@ fn exact_outcomes_receipt_variants_and_voids_survive_reopen() {
     for (kind, log, is_void) in [
         ("gaussian", false, false), ("interval", true, false),
         ("bernoulli", false, false), ("gaussian", true, true),
+        ("discrete", false, false), ("quantiles", true, false),
     ] {
         let (id, commitment) = register(&mut node, &who, kind);
         let mut args = resolution_args(&id, &commitment, log);
@@ -442,4 +449,39 @@ fn registration_freezes_verified_respondent_facts_at_the_requested_cut() {
     assert_eq!(anchored.exit, ExitCode::Ok, "{}", anchored.human);
     assert_eq!(anchored.envelope.data()["input_anchor"].as_str(), Some(before.as_str()));
     assert!(recovered.ledger().batches_for(ContextId::CellFcst).last().unwrap().deltas[0].refs.is_empty());
+}
+
+#[test]
+fn tabulated_forecasts_score_the_frozen_representation_and_reject_malformed_rows() {
+    let dir = scratch("tabulated");
+    let mut node = open(&dir).unwrap();
+    let who = owner(&mut node);
+    for (kind, rule, expected, log) in [
+        ("discrete", "Crps", "0.625000000000", Some("+inf")),
+        ("quantiles", "FiniteQuantile", "0.250000000000", None),
+    ] {
+        let (id, commitment) = register(&mut node, &who, kind);
+        let mut args = resolution_args(&id, &commitment, false);
+        args.insert("outcome_value".into(), JsonValue::string("1"));
+        let resolved = call(&mut node, &who, "forecast.resolve", args);
+        assert_eq!(resolved.exit, ExitCode::Ok, "{}", resolved.human);
+        let data = resolved.envelope.data();
+        assert_eq!(data["rule"].as_str(), Some(rule));
+        assert_eq!(data["primary_loss"].as_str(), Some(expected));
+        assert_eq!(data.get("log_loss").and_then(JsonValue::as_str), log);
+    }
+    let before = node.ledger().batches_for(ContextId::CellFcst).len();
+    for (kind, rows) in [
+        ("discrete", r#"[["0","1"],["0","2"]]"#),
+        ("discrete", r#"[["0","0"]]"#),
+        ("quantiles", r#"[["0.25","2","1"],["0.75","1","1"]]"#),
+        ("quantiles", r#"[["0.25","2"]]"#),
+        ("gaussian", r#"[["0","1"]]"#),
+    ] {
+        let mut args = registration_args(kind);
+        args.insert("law_points".into(), json::parse(rows.as_bytes()).unwrap());
+        let reply = call(&mut node, &who, "forecast.register", args);
+        assert_ne!(reply.exit, ExitCode::Ok, "{kind} accepted {rows}");
+    }
+    assert_eq!(node.ledger().batches_for(ContextId::CellFcst).len(), before);
 }

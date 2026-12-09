@@ -481,12 +481,16 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 kind: ArgumentKind::Array,
                 ..str_arg("filing_facts", "1 to 128 distinct filing fact IDs from the respondent. Freeze the latest committed version of each at the input anchor.", false)
             },
-            choice_arg("law_kind", "Forecast representation. Defaults to gaussian.", &["gaussian", "interval", "bernoulli"]),
+            choice_arg("law_kind", "Forecast representation. Defaults to gaussian.", &["gaussian", "interval", "bernoulli", "discrete", "quantiles"]),
+            Argument {
+                kind: ArgumentKind::Array,
+                ..str_arg("law_points", "Discrete rows [atom, weight] or quantile rows [level, value, weight], as arrays of decimal strings in increasing atom or level order.", false)
+            },
             choice_arg("estimand", "Frozen estimand. Defaults to observable.", &["observable", "interventional", "counterfactual"]),
             str_arg("disclosure_search_rule", "Rule for identifying the earliest matching public disclosure.", false),
             bool_arg("nowcast", "Mark the registration as a nowcast at issue."),
-            str_arg("quantity", "Quantity for a Gaussian or interval forecast.", false),
-            str_arg("unit", "Unit for a Gaussian or interval forecast.", false),
+            str_arg("quantity", "Quantity for a real-valued forecast.", false),
+            str_arg("unit", "Unit for a real-valued forecast.", false),
             str_arg("mean", "Gaussian mean as a finite decimal string.", false),
             str_arg("std_dev", "Positive Gaussian standard deviation as a decimal string.", false),
             str_arg("lower", "Interval lower endpoint as a finite decimal string.", false),

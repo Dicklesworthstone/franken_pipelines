@@ -13,8 +13,9 @@ use fpline_core::hash::{Digest, Hasher, hash};
 use fpline_core::{CanonicalF64, WorldId};
 
 use crate::{
-    Bernoulli, CentralInterval, CoverageDiagnostic, EventSpace, Gaussian, Probability,
-    QuantitySpace, Score, ScoreError, TargetScale, TargetValue,
+    Bernoulli, CentralInterval, CoverageDiagnostic, DiscreteDistribution, DominatingMeasure,
+    EventSpace, Gaussian, Probability, QuantileForecast, QuantitySpace, Score, ScoreContract,
+    ScoreError, TargetScale, TargetValue, score::ContractKind,
 };
 
 /// Domain-separation prefix mandated by BD-038 for blinded forecast commitments:
@@ -71,6 +72,16 @@ pub enum RegisteredLaw {
         event: EventSpace,
         probability: Probability,
     },
+    FiniteDiscrete(DiscreteDistribution),
+    Quantiles(QuantileForecast),
+}
+
+/// Select the proper loss before observing the outcome. Partial summaries
+/// supply only their primary loss.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ForecastScoreChannel {
+    Primary,
+    Log,
 }
 
 impl RegisteredLaw {
@@ -98,7 +109,42 @@ impl RegisteredLaw {
                 let _ = CentralInterval::new(lo, hi, *alpha)?;
                 Ok(())
             }
-            Self::Bernoulli { .. } => Ok(()),
+            Self::Bernoulli { .. } | Self::FiniteDiscrete(_) | Self::Quantiles(_) => Ok(()),
+        }
+    }
+
+    /// Registered comparison contract, including quantile weights or the
+    /// dominating measure. The resulting score must use this same contract.
+    pub fn score_contract(&self, channel: ForecastScoreChannel) -> Result<ScoreContract, ScoreError> {
+        use ForecastScoreChannel::{Log, Primary};
+        let kind = match (self, channel) {
+            (Self::Gaussian { space, .. }, Primary) => ContractKind::Crps(space.clone()),
+            (Self::Gaussian { space, .. }, Log) => ContractKind::Log(DominatingMeasure::lebesgue(space.clone())),
+            (Self::CentralInterval { space, alpha, .. }, Primary) => {
+                ContractKind::Winkler { space: space.clone(), alpha: *alpha }
+            }
+            (Self::Bernoulli { event, .. }, Primary) => ContractKind::Brier(event.clone()),
+            (Self::Bernoulli { event, .. }, Log) => ContractKind::Log(DominatingMeasure::binary_counting(event.clone())),
+            (Self::FiniteDiscrete(law), Primary) => ContractKind::Crps(law.support()[0].space().clone()),
+            (Self::FiniteDiscrete(law), Log) => {
+                ContractKind::Log(DominatingMeasure::quantity_counting(law.support()[0].space().clone()))
+            }
+            (Self::Quantiles(law), Primary) => ContractKind::Quantiles {
+                space: law.rule().space().clone(),
+                levels: law.rule().levels().to_vec(),
+                weights: law.rule().weights().to_vec(),
+            },
+            (Self::CentralInterval { .. } | Self::Quantiles(_), Log) => return Err(ScoreError::FullLawUnsupported),
+        };
+        Ok(ScoreContract(kind))
+    }
+
+    pub fn quantity_space(&self) -> Option<&QuantitySpace> {
+        match self {
+            Self::Gaussian { space, .. } | Self::CentralInterval { space, .. } => Some(space),
+            Self::FiniteDiscrete(law) => Some(law.support()[0].space()),
+            Self::Quantiles(law) => Some(law.rule().space()),
+            Self::Bernoulli { .. } => None,
         }
     }
 
@@ -132,6 +178,29 @@ impl RegisteredLaw {
                 out.push(3);
                 push_lp_vec(out, event.id());
                 out.extend_from_slice(&probability.value().to_le_bytes());
+            }
+            Self::FiniteDiscrete(law) => {
+                out.push(4);
+                let space = law.support()[0].space();
+                push_lp_vec(out, space.quantity());
+                push_lp_vec(out, space.unit());
+                out.extend_from_slice(&(law.support().len() as u64).to_le_bytes());
+                for (atom, weight) in law.support().iter().zip(law.weights()) {
+                    out.extend_from_slice(&atom.value().to_le_bytes());
+                    out.extend_from_slice(&weight.value().to_le_bytes());
+                }
+            }
+            Self::Quantiles(law) => {
+                out.push(5);
+                let rule = law.rule();
+                push_lp_vec(out, rule.space().quantity());
+                push_lp_vec(out, rule.space().unit());
+                out.extend_from_slice(&(law.values().len() as u64).to_le_bytes());
+                for ((level, weight), value) in rule.levels().iter().zip(rule.weights()).zip(law.values()) {
+                    out.extend_from_slice(&level.value().to_le_bytes());
+                    out.extend_from_slice(&weight.value().to_le_bytes());
+                    out.extend_from_slice(&value.value().to_le_bytes());
+                }
             }
         }
     }
@@ -820,6 +889,14 @@ fn score_registered_law(
             let brier = b.brier(*occurred)?;
             let log = b.log_score(*occurred)?;
             Ok((brier, Some(log), None))
+        }
+        (RegisteredLaw::FiniteDiscrete(law), ForecastOutcome::Real { space, value }) => {
+            let observed = TargetValue::new(space.clone(), *value);
+            Ok((law.crps(&observed)?, Some(law.log_score(&observed)?), None))
+        }
+        (RegisteredLaw::Quantiles(law), ForecastOutcome::Real { space, value }) => {
+            let observed = TargetValue::new(space.clone(), *value);
+            Ok((law.score(&observed)?, None, None))
         }
         _ => Err(LedgerForecastError::OutcomeLawMismatch(
             "outcome representation does not match registered law representation",
