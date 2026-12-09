@@ -21,6 +21,8 @@ pub(crate) struct DocumentEndpoint {
     url: Url,
     format: &'static str,
     pin: Digest,
+    snapshot: Digest,
+    descriptor: FeedLocator,
     decision: FilingDecisionScope,
     restrictions: SourceRestrictions,
     source: SourceSha256,
@@ -97,6 +99,23 @@ pub struct DocumentPlan {
 }
 impl DocumentPlan {
     pub const fn observed_at(&self) -> Instant { self.observed_at }
+
+    /// Match an original parsed RSS snapshot against the immutable document
+    /// endpoint committed by the request. Public work-list coordinates alone
+    /// cannot authenticate a descriptor for a different file or snapshot.
+    pub fn descriptor_in<'a>(&self, snapshot: &'a FeedSnapshot, attempt: u32)
+        -> Option<(&'a super::FeedItem, &'a super::FeedFile)> {
+        let request = if attempt == 0 { &self.fetch } else { &self.retry };
+        let endpoint = request.document.as_ref()?;
+        if endpoint.snapshot != snapshot.fingerprint() || endpoint.snapshot != self.snapshot
+            || endpoint.descriptor != self.descriptor || endpoint.source != snapshot.capture().source_sha256 {
+            return None;
+        }
+        let index = snapshot.items().binary_search_by_key(&endpoint.descriptor.record, |item| item.locator.record).ok()?;
+        let item = &snapshot.items()[index];
+        let file = item.files.iter().find(|file| file.locator == endpoint.descriptor)?;
+        Some((item, file))
+    }
 }
 impl fmt::Debug for DocumentPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -210,6 +229,8 @@ impl FeedSnapshot {
                 url,
                 format,
                 pin: pin.finish(),
+                snapshot: self.fingerprint(),
+                descriptor: file.locator.clone(),
                 decision: capture.decision.clone(),
                 source: capture.source_sha256,
                 restrictions: restrictions.clone(),

@@ -54,6 +54,39 @@ impl CapturedBytes {
     pub fn source_key(&self) -> &str { self.evidence.source_key() }
 }
 
+/// Source-linked raw document. The RSS publication field is a publisher
+/// assertion; it does not establish independent public-availability proof.
+#[derive(Debug)]
+pub struct CapturedFilingDocument {
+    filing_id: String,
+    cid: String,
+    form: fpline_harvest::ecollection::FeedForm,
+    year: i32,
+    period: fpline_harvest::ecollection::FeedPeriod,
+    publication: fpline_harvest::ecollection::FeedTimestamp,
+    status: String,
+    source_class: fpline_harvest::ecollection::FeedSourceClass,
+    descriptor: fpline_harvest::ecollection::FeedFile,
+    feed: RawHandle,
+    observation: CaptureReceipt,
+    document: CapturedBytes,
+}
+impl CapturedFilingDocument {
+    pub fn filing_id(&self) -> &str { &self.filing_id }
+    pub fn cid(&self) -> &str { &self.cid }
+    pub const fn form(&self) -> fpline_harvest::ecollection::FeedForm { self.form }
+    pub const fn year(&self) -> i32 { self.year }
+    pub const fn period(&self) -> fpline_harvest::ecollection::FeedPeriod { self.period }
+    pub fn publication(&self) -> &fpline_harvest::ecollection::FeedTimestamp { &self.publication }
+    pub fn status(&self) -> &str { &self.status }
+    pub const fn source_class(&self) -> fpline_harvest::ecollection::FeedSourceClass { self.source_class }
+    pub fn descriptor(&self) -> &fpline_harvest::ecollection::FeedFile { &self.descriptor }
+    pub fn feed(&self) -> &RawHandle { &self.feed }
+    pub fn observation(&self) -> &CaptureReceipt { &self.observation }
+    pub fn document(&self) -> &CapturedBytes { &self.document }
+}
+
+
 /// The original committed request remains the owner of a document task even
 /// when a later RSS poll exposes the same URL under a different snapshot pin.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -77,6 +110,13 @@ pub struct DocumentWork {
     /// attempt; a pending reservation is never silently redispatched.
     pub attempt: u32,
     pub state: DocumentWorkState,
+}
+
+struct MaterialRead<'a> {
+    retained: &'a RawRecord,
+    view: AdmissionView,
+    pins: PolicyPins,
+    policy_cut: ContextRef,
 }
 
 impl GovernedCaptureStore<'_> {
@@ -119,17 +159,19 @@ impl GovernedCaptureStore<'_> {
     pub fn read_material(&self, handle: &RawHandle, acquisition: &SourceRequest, material: &SourceRequest,
         catalog: &SourceCatalog, policy: &SourcePolicy, context: &ViewContext<'_>,
     ) -> Result<Projected<CapturedBytes>, CaptureError> {
+        let Projected::Visible(authorized) = self.authorize_material(handle, acquisition, material,
+            catalog, policy, context)? else { return Ok(Projected::NotFound); };
+        self.open_authorized_material(authorized).map(Projected::Visible)
+    }
+
+    fn authorize_material(&self, handle: &RawHandle, acquisition: &SourceRequest, material: &SourceRequest,
+        catalog: &SourceCatalog, policy: &SourcePolicy, context: &ViewContext<'_>,
+    ) -> Result<Projected<MaterialRead<'_>>, CaptureError> {
         let mut original_usage = context.usage.clone();
         original_usage.sources.retain(|source, _| acquisition.manifest().sources().contains(source));
         let original_context = ViewContext { usage: &original_usage, ..*context };
         let Projected::Visible(retained) = self.authorized_raw(handle, acquisition, catalog, policy, &original_context)?
             else { return Ok(Projected::NotFound); };
-        if material.operation() != SourceOperation::ReplayOpen
-            || material.primary().rights().source.as_bytes() != retained.metadata.source_sha256.as_bytes()
-            || material.primary().source_key() != acquisition.primary().source_key()
-            || material.primary().artifact_scope() != acquisition.primary().artifact_scope()
-            || !retained.admission.rights.sources().is_subset(material.manifest().sources())
-        { return Err(CaptureError::Invalid("material replay must bind the actual raw SHA256 and every acquisition input")); }
         let mut usage = context.usage.clone();
         usage.sources.retain(|source, _| material.manifest().sources().contains(source));
         for source in material.manifest().sources() {
@@ -140,6 +182,12 @@ impl GovernedCaptureStore<'_> {
             else { return Ok(Projected::NotFound); };
         let Some(view) = visible(admission.project(catalog, policy, &current)?)?
             else { return Ok(Projected::NotFound); };
+        if material.operation() != SourceOperation::ReplayOpen
+            || material.primary().rights().source.as_bytes() != retained.metadata.source_sha256.as_bytes()
+            || material.primary().source_key() != acquisition.primary().source_key()
+            || material.primary().artifact_scope() != acquisition.primary().artifact_scope()
+            || !retained.admission.rights.sources().is_subset(material.manifest().sources())
+        { return Err(CaptureError::Invalid("material replay must bind the actual raw SHA256 and every acquisition input")); }
         if view.data.endpoint != retained.metadata.endpoint || view.data.world != retained.admission.world {
             return Err(CaptureError::Invalid("material replay differs from its captured endpoint or world"));
         }
@@ -154,13 +202,18 @@ impl GovernedCaptureStore<'_> {
             .find(|batch| batch.deltas.iter().any(|delta| delta.kind == EVENT_KIND))
             .ok_or(CaptureError::Integrity("material permission has no retained source policy cut"))?;
         let policy_cut = ContextRef { context: ContextId::CellSrc, seq: batch.seq, digest: batch.digest() };
+        Ok(Projected::Visible(MaterialRead { retained, view, pins, policy_cut }))
+    }
+
+    fn open_authorized_material(&self, authorized: MaterialRead<'_>) -> Result<CapturedBytes, CaptureError> {
+        let MaterialRead { retained, view, pins, policy_cut } = authorized;
         let mut raw = self.open_authorized_raw(retained)?;
         verify_policy_cut(self.ledger, self.cas, &raw.evidence, policy_cut, &pins, view.data.checked_at)?;
         raw.evidence.admission.restrictions.label = raw.admission().restrictions.label.join(&view.data.label)?;
         raw.evidence.admission.restrictions.rights = raw.admission().restrictions.rights.join(&view.data.rights)?;
         raw.evidence.material_binding = Some(view);
         raw.evidence.material_policy_cut = Some(policy_cut);
-        Ok(Projected::Visible(raw))
+        Ok(raw)
     }
 
     pub fn read_material_at(&self, handle: &RawHandle, acquisition: &SourceRequest, material: &SourceRequest,
@@ -180,7 +233,7 @@ impl GovernedCaptureStore<'_> {
     ) -> Result<Projected<FeedSnapshot>, CaptureError> {
         let Projected::Visible(raw) = self.read_raw_at(handle, request, cut, catalog, policy, context)?
             else { return Ok(Projected::NotFound); };
-        parse_ecollection(raw).map(Projected::Visible)
+        parse_ecollection(&raw).map(Projected::Visible)
     }
 
     /// The live-capture handoff when the fetch declared an artifact before its
@@ -192,7 +245,94 @@ impl GovernedCaptureStore<'_> {
     ) -> Result<Projected<FeedSnapshot>, CaptureError> {
         let Projected::Visible(raw) = self.read_material_at(handle, acquisition, material, cut, catalog, policy, context)?
             else { return Ok(Projected::NotFound); };
-        parse_ecollection(raw).map(Projected::Visible)
+        parse_ecollection(&raw).map(Projected::Visible)
+    }
+
+    /// Reopen an XBRL instance or HTML rendering from its exact retained RSS
+    /// descriptor and a committed document attempt. A 304 proves an observation
+    /// at its own cut and keeps the original 200 as the source of the bytes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_ecollection_document_at(&self, feed: &CapturedBytes, candidate: &DocumentPlan, attempt: u32,
+        material: Option<fpline_harvest::BoundSource>, cut: CaptureCut, catalog: &SourceCatalog,
+        policy: &SourcePolicy, context: &ViewContext<'_>,
+    ) -> Result<Projected<CapturedFilingDocument>, CaptureError> {
+        if context.usage.form != DisclosureForm::Artifact {
+            return Err(CaptureError::Invalid("document retrieval requires Artifact use"));
+        }
+        self.check_policy(&PolicyPins::current(catalog, policy, context))?;
+        let feed_input = retain_source_input(feed)?;
+        let mut feed_usage = context.usage.clone();
+        feed_usage.sources.retain(|right, _| feed_input.restrictions.rights.sources().contains(right));
+        for right in feed_input.restrictions.rights.sources() {
+            feed_usage.sources.entry(*right).or_default().byte_objects.insert(feed_input.raw.content_digest);
+        }
+        let feed_view = ViewContext { usage: &feed_usage, ..*context };
+        if !matches!(guard_source_inputs(self.ledger, &[&feed_input], &feed_view)?, Projected::Visible(())) {
+            return Ok(Projected::NotFound);
+        }
+        let request = if attempt == 0 { &candidate.fetch } else { &candidate.retry };
+        let replay = request.replay_open()?;
+        let mut usage = context.usage.clone();
+        usage.sources.retain(|right, _| replay.manifest().sources().contains(right));
+        let current = ViewContext { usage: &usage, ..*context };
+        let id = candidate.plan.request_id(0, attempt)?;
+        let Some(dispatch) = self.state.dispatches.get(&id) else { return Ok(Projected::NotFound); };
+        if !matches!(guard_record(&dispatch.value.admission, &current, || ())?, Projected::Visible(()))
+            || dispatch.value.plan != candidate.plan.fingerprint()
+            || dispatch.value.admission.request != request.fingerprint() {
+            return Ok(Projected::NotFound);
+        }
+        let Some(done) = self.state.completions.get(&id) else { return Ok(Projected::NotFound); };
+        let observation = self.state.receipt(done)?;
+        let Some(handle) = &observation.raw else { return Ok(Projected::NotFound); };
+        // Both permissions, including the exact material grant when requested,
+        // must pass before a hidden observer can learn even the cut outcome.
+        let (retained, material) = match material {
+            Some(source) => {
+                let authorized = self.authorize_material(handle, &replay, &request.replay_material(source)?,
+                    catalog, policy, context);
+                let read = match authorized {
+                    Ok(Projected::Visible(read)) => read,
+                    Ok(_) | Err(CaptureError::Claim(_) | CaptureError::Harvest(_)) => return Ok(Projected::NotFound),
+                    Err(error) => return Err(error),
+                };
+                (read.retained, Some(read))
+            }
+            None => match self.authorized_raw(handle, &replay, catalog, policy, &current) {
+                Ok(Projected::Visible(retained)) => (retained, None),
+                Ok(_) | Err(CaptureError::Claim(_) | CaptureError::Harvest(_)) => return Ok(Projected::NotFound),
+                Err(error) => return Err(error),
+            }
+        };
+        let batch = self.ledger.batches_for(ContextId::CellSrc).iter().find(|batch| batch.seq == done.committed.seq)
+            .ok_or(CaptureError::Integrity("document observation has no source batch"))?;
+        self.check_capture_cut(feed, cut, context)?;
+        if done.committed.seq > cut.source.seq || !batch.record_time.supported().available_by(cut.at) {
+            return Err(CaptureError::AvailabilityLookahead);
+        }
+        let document = match material {
+            Some(read) => self.open_authorized_material(read)?,
+            None => self.open_authorized_raw(retained)?,
+        };
+        self.check_capture_cut(&document, cut, context)?;
+        let Projected::Visible(_) = project_source_inputs(self.ledger, self.cas, &[&feed_input], &feed_view)?
+            else { return Ok(Projected::NotFound); };
+        if !matches!(retained_event(self.ledger, self.cas, dispatch.committed)?.kind,
+            EventKind::Dispatch(record) if record == dispatch.value)
+            || !matches!(retained_event(self.ledger, self.cas, done.committed)?.kind,
+                EventKind::Complete(record) if record == done.value) {
+            return Err(CaptureError::Integrity("document attempt differs from its retained source events"));
+        }
+        let snapshot = parse_ecollection(feed)?;
+        let Some((item, descriptor)) = candidate.descriptor_in(&snapshot, attempt) else {
+            return Err(CaptureError::Conflict("document request differs from the retained RSS descriptor"));
+        };
+        Ok(Projected::Visible(CapturedFilingDocument {
+            filing_id: item.filing_id.clone(), cid: item.cid.clone(), form: item.form,
+            year: item.year, period: item.period, publication: item.publication.clone(),
+            status: item.status.clone(), source_class: item.source_class, descriptor: descriptor.clone(),
+            feed: feed_input.raw, observation, document,
+        }))
     }
 
     /// Select one safe unit of work per document key without spending budget.
@@ -412,7 +552,7 @@ fn verify_policy_cut(ledger: &LedgerStore, cas: &CasStore, original: &CapturedSo
     if !batch.record_time.supported().available_by(checked_at) { return Err(CaptureError::AvailabilityLookahead); }
     Ok(())
 }
-fn parse_ecollection(raw: CapturedBytes) -> Result<FeedSnapshot, CaptureError> {
+fn parse_ecollection(raw: &CapturedBytes) -> Result<FeedSnapshot, CaptureError> {
     if raw.source_key() != "ferc.ecollection" {
         return Err(CaptureError::Invalid("RSS handoff requires the eCollection source"));
     }

@@ -9,7 +9,7 @@
 mod codec;
 #[path = "harvest_feed.rs"]
 mod feed;
-pub use feed::{CaptureCut, CapturedSourceEvidence, DocumentWork, DocumentWorkState};
+pub use feed::{CaptureCut, CapturedFilingDocument, CapturedSourceEvidence, DocumentWork, DocumentWorkState};
 pub(crate) use feed::{material_binding_bytes, material_binding_reference, verify_capture_evidence, verify_material_binding};
 #[path = "harvest_input.rs"]
 mod input;

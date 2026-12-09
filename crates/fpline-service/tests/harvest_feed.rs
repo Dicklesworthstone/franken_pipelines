@@ -207,6 +207,9 @@ fn capture(
     (request, receipt)
 }
 fn document(f: &Fixture, snapshot: &FeedSnapshot) -> DocumentPlan {
+    document_generation(f, snapshot, 1)
+}
+fn document_generation(f: &Fixture, snapshot: &FeedSnapshot, generation: u64) -> DocumentPlan {
     visible(snapshot.prepare_document(
         1,
         0,
@@ -215,7 +218,7 @@ fn document(f: &Fixture, snapshot: &FeedSnapshot) -> DocumentPlan {
             inputs: Vec::new(),
             sender: Label::public(),
             window: TimeInterval::new(at(0), at(3600)).unwrap(),
-            generation: 1,
+            generation,
             client: "fpline-source".into(),
             governor_config: config().fingerprint(),
         },
@@ -720,4 +723,77 @@ fn document_work_replays_termination_before_pending_or_uncertain_and_selects_new
         assert_eq!(work[0].attempt, 1);
         assert!(matches!(&work[0].state, DocumentWorkState::Pending(next) if next.request_id == retry.request_id()));
     }
+}
+
+#[test]
+fn filing_document_replay_authenticates_rss_coordinates_original_bytes_and_each_conditional_observation() {
+    let bytes = feed(&[item("10", 1, "Accepted")]);
+    let mut f = fixture(&bytes, true);
+    let path = scratch("document-replay");
+    let mut ledger = LedgerStore::open(path.join("ledger"), "local_testfs").unwrap();
+    let mut cas = CasStore::open(path.join("cas")).unwrap();
+    let chunk = cas.chunk_path(hash(XBRL));
+    let mut store = GovernedCaptureStore::recover(&mut ledger, &mut cas, scope(), config(), at(0)).unwrap();
+    let (_, rss) = capture(&mut store, &f, &plan(&f, 1), &bytes);
+    f.set_time(10);
+    let feed_cut = CaptureCut { source: rss.committed, at: at(10) };
+    let handle = rss.raw.unwrap();
+    let replay = f.request().replay_open().unwrap();
+    let source = open(store.read_raw_at(&handle, &replay, feed_cut, &f.catalog, &f.policy(), &f.context()));
+    let snapshot = open(store.read_ecollection_at(&handle, &replay, feed_cut, &f.catalog, &f.policy(), &f.context()));
+    let initial = document(&f, &snapshot);
+    let req = dispatch(&mut store, &f, &initial.plan, &initial.fetch, 0, 0);
+    let url = req.prepared().dispatch().endpoint().to_owned();
+    let success = open(store.finish_response(&req, ReceivedResponse {
+        endpoint: &url, status: 200, headers: &[("Content-Type", "application/xbrl+xml"), ("ETag", "\"filing-1\"")],
+        body: XBRL, transfer_complete: true, retrieved_at: at(10),
+    }, &f.catalog, &f.policy(), &f.context(), time(&f)));
+    let original_cut = CaptureCut { source: success.committed, at: at(12) };
+    f.set_time(12);
+    let read = open(store.read_ecollection_document_at(&source, &initial, 0, None, original_cut,
+        &f.catalog, &f.policy(), &f.context()));
+    assert_eq!(read.filing_id(), "10");
+    assert_eq!(read.cid(), "C000001");
+    assert_eq!(read.descriptor(), &snapshot.items()[0].files[0]);
+    assert_eq!(read.feed(), &handle);
+    assert_eq!(read.document().bytes(), XBRL);
+    assert_eq!(read.observation(), &success);
+    assert_eq!(read.document().receipt(), &success);
+    assert!(matches!(store.read_ecollection_document_at(&source, &initial, 0, None, feed_cut,
+        &f.catalog, &f.policy(), &f.context()), Err(CaptureError::AvailabilityLookahead)));
+
+    f.set_time(20);
+    let next = document_generation(&f, &snapshot, 2);
+    let req = dispatch(&mut store, &f, &next.plan, &next.fetch, 0, 0);
+    assert_eq!(req.prepared().headers().if_none_match(), Some("\"filing-1\""));
+    let unchanged = open(store.finish_response(&req, ReceivedResponse {
+        endpoint: &url, status: 304, headers: &[], body: b"", transfer_complete: true, retrieved_at: at(20),
+    }, &f.catalog, &f.policy(), &f.context(), time(&f)));
+    drop(store);
+    let store = GovernedCaptureStore::recover(&mut ledger, &mut cas, scope(), config(), at(100)).unwrap();
+    f.set_time(22);
+    let later_cut = CaptureCut { source: unchanged.committed, at: at(22) };
+    let read = open(store.read_ecollection_document_at(&source, &next, 0, None, later_cut,
+        &f.catalog, &f.policy(), &f.context()));
+    assert_eq!(read.document().receipt(), &success);
+    assert_eq!(read.document().bytes(), XBRL);
+    assert_eq!(read.observation().status, Some(304));
+    assert_eq!(read.observation().committed, unchanged.committed);
+    assert!(matches!(store.read_ecollection_document_at(&source, &next, 0, None, original_cut,
+        &f.catalog, &f.policy(), &f.context()), Err(CaptureError::AvailabilityLookahead)));
+    let exact_source = f.catalog.bind_source(KEY, f.sources[0].artifact_scope(),
+        Digest::from_bytes(sha256_bytes(XBRL))).unwrap();
+    let mut invalid_cut = later_cut;
+    invalid_cut.source.digest = digest("unknown-source-head");
+    for cut in [original_cut, later_cut, invalid_cut] {
+        assert!(matches!(store.read_ecollection_document_at(&source, &next, 0, Some(exact_source.clone()),
+            cut, &f.catalog, &f.policy(), &f.context()), Ok(Projected::NotFound)));
+    }
+    let mut original = initial;
+    original.descriptor = snapshot.items()[0].files[1].locator.clone();
+    assert!(matches!(store.read_ecollection_document_at(&source, &original, 0, None, later_cut,
+        &f.catalog, &f.policy(), &f.context()), Err(CaptureError::Conflict(_))));
+    std::fs::write(&chunk, b"damaged bytes").unwrap();
+    assert!(matches!(store.read_ecollection_document_at(&source, &next, 0, None, later_cut,
+        &f.catalog, &f.policy(), &f.context()), Err(CaptureError::Cas(_) | CaptureError::Integrity(_))));
 }
