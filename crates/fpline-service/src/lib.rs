@@ -15,6 +15,8 @@ mod filing_query;
 #[cfg(feature = "m0")]
 pub mod filing_store;
 #[cfg(feature = "m0")]
+pub mod legal_store;
+#[cfg(feature = "m0")]
 pub mod filing_access;
 #[cfg(feature = "m0")]
 pub mod filing_config;
