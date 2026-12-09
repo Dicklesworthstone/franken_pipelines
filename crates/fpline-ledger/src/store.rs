@@ -848,46 +848,73 @@ impl LedgerStore {
         &mut self,
         tx_id: &str,
     ) -> Result<Vec<CommitReceipt>, LedgerError> {
-        let Some(staged) = self.staged_combiner.remove(tx_id) else {
-            return Err(LedgerError::InvalidRepairPlan {
-                detail: format!("unknown staged combiner transaction `{tx_id}`"),
-            });
-        };
-        // Re-validate every witness, owner, and law against live heads before committing any context.
-        for batch in &staged {
-            if let Some(refusal) = self.degraded.get(&batch.context) {
-                return Err(LedgerError::WriterDegraded(refusal.clone()));
-            }
-            if let Some(owner) = self.owners.get(&batch.context)
-                && owner != &batch.producer
-                && batch.context != ContextId::CellQuar
-            {
-                return Err(LedgerError::DuplicateWriter {
-                    context: batch.context,
-                    owner: owner.clone(),
-                    attempted: batch.producer.clone(),
-                    quarantined_seq: 0,
+        let mut fs = OsDurableFs::new();
+        self.commit_staged_transaction_inner(&mut fs, tx_id, true)
+    }
+
+    /// Atomically validate all witnesses and commit a staged cross-context transaction
+    /// using an explicit [`DurableFs`] (enables PO-TRENCH-9 fault injection in `BD-031`).
+    pub fn commit_staged_transaction_with_fs<F: DurableFs>(
+        &mut self,
+        fs: &mut F,
+        tx_id: &str,
+    ) -> Result<Vec<CommitReceipt>, LedgerError> {
+        self.commit_staged_transaction_inner(fs, tx_id, false)
+    }
+
+    fn commit_staged_transaction_inner<F: DurableFs>(
+        &mut self,
+        fs: &mut F,
+        tx_id: &str,
+        verify_os_dirs: bool,
+    ) -> Result<Vec<CommitReceipt>, LedgerError> {
+        // Re-validate every witness, owner, and law against live heads BEFORE removing
+        // `tx_id` from `staged_combiner` so a rejected call never discards a staged tx.
+        {
+            let Some(staged) = self.staged_combiner.get(tx_id) else {
+                return Err(LedgerError::InvalidRepairPlan {
+                    detail: format!("unknown staged combiner transaction `{tx_id}`"),
                 });
-            }
-            self.validate_witnesses(&batch.witnesses)?;
-            let live_head = self.head(batch.context);
-            if live_head.seq + 1 != batch.seq || live_head.digest != batch.prev_hash {
-                return Err(LedgerError::StaleWitness {
-                    context: batch.context,
-                    subject: "<context-head>".to_owned(),
-                    expected_seq: batch.seq - 1,
-                    observed_seq: live_head.seq,
-                });
-            }
-            for law in &self.laws {
-                law.check(batch).map_err(LedgerError::Law)?;
+            };
+            for batch in staged {
+                if let Some(refusal) = self.degraded.get(&batch.context) {
+                    return Err(LedgerError::WriterDegraded(refusal.clone()));
+                }
+                if let Some(owner) = self.owners.get(&batch.context)
+                    && owner != &batch.producer
+                    && batch.context != ContextId::CellQuar
+                {
+                    return Err(LedgerError::DuplicateWriter {
+                        context: batch.context,
+                        owner: owner.clone(),
+                        attempted: batch.producer.clone(),
+                        quarantined_seq: 0,
+                    });
+                }
+                self.validate_witnesses(&batch.witnesses)?;
+                let live_head = self.head(batch.context);
+                if live_head.seq + 1 != batch.seq || live_head.digest != batch.prev_hash {
+                    return Err(LedgerError::StaleWitness {
+                        context: batch.context,
+                        subject: "<context-head>".to_owned(),
+                        expected_seq: batch.seq - 1,
+                        observed_seq: live_head.seq,
+                    });
+                }
+                for law in &self.laws {
+                    law.check(batch).map_err(LedgerError::Law)?;
+                }
             }
         }
+        let staged = self
+            .staged_combiner
+            .remove(tx_id)
+            .expect("validated staged tx present");
+        let participating: Vec<ContextId> = staged.iter().map(|b| b.context).collect();
         let mut receipts = Vec::with_capacity(staged.len());
-        let mut fs = OsDurableFs::new();
         for batch in staged {
-            let r = self.append_batch_inner(
-                &mut fs,
+            match self.append_batch_inner(
+                fs,
                 batch.context,
                 batch.batch_id,
                 batch.producer,
@@ -898,9 +925,27 @@ impl LedgerStore {
                 batch.witnesses,
                 Some(batch.record_time),
                 batch.combiner_tx_id,
-                true,
-            )?;
-            receipts.push(r);
+                verify_os_dirs,
+            ) {
+                Ok(r) => receipts.push(r),
+                Err(err) => {
+                    // On mid-commit persistence fault, halt publication across EVERY
+                    // participating context so cross-context state requires reviewed F2(b) repair.
+                    if matches!(err, LedgerError::PersistenceFault { .. }) {
+                        for ctx in &participating {
+                            let verified_seq = self.head(*ctx).seq;
+                            self.degraded.entry(*ctx).or_insert_with(|| {
+                                RuntimeRefusal::writer_degraded(
+                                    ctx.as_str(),
+                                    verified_seq,
+                                    format!("cross-context tx `{tx_id}` failed mid-commit; publication stopped pending F2(b) repair"),
+                                )
+                            });
+                        }
+                    }
+                    return Err(err);
+                }
+            }
         }
         Ok(receipts)
     }

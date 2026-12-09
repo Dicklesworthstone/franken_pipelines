@@ -1,0 +1,8 @@
+schema = "fpline.trench.po_trench_10/1"
+bead = "BD-031"
+id = "staged_tx_ambiguous"
+expected_disposition = "F2(b)"
+description = "damage_inside_staged_cross_context_transaction"
+independent_receipt_digest = "blake3:7e18b6c5dbfd9e1008aef9f6cbe767e4973cd2cc9ab91f99498763a114ba7f64"
+expected_refusal = "FPLINE-REF-505"
+zero_source_rewrite = true

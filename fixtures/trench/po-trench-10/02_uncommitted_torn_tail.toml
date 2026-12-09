@@ -1,0 +1,7 @@
+schema = "fpline.trench.po_trench_10/1"
+bead = "BD-031"
+id = "uncommitted_torn_tail"
+expected_disposition = "F2(a)"
+description = "partial_final_record_beyond_committed_boundary"
+expected_refusal = "none"
+zero_source_rewrite = true

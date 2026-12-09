@@ -1,0 +1,8 @@
+schema = "fpline.trench.po_trench_9/1"
+bead = "BD-031"
+id = "lost_unflushed_write"
+disk_fault_mode = "LostUnflushedWrite"
+boundary = "commit"
+description = "drop_unflushed_page_before_fsync"
+expected_refusal = "FPLINE-REF-542"
+support_status = "candidate_only_unsupported"

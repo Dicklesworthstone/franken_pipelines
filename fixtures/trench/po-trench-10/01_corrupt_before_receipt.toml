@@ -1,0 +1,8 @@
+schema = "fpline.trench.po_trench_10/1"
+bead = "BD-031"
+id = "corrupt_before_receipt"
+expected_disposition = "F2(b)/F2(c)"
+description = "corrupt_committed_record_with_independent_receipt"
+independent_receipt_digest = "blake3:839486968b0ec670a802a0b1212dc7e5e3d5b0e41b95e30d794569707b8c6cdd"
+expected_refusal = "FPLINE-REF-542"
+zero_source_rewrite = true

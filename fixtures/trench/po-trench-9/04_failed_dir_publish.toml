@@ -1,0 +1,8 @@
+schema = "fpline.trench.po_trench_9/1"
+bead = "BD-031"
+id = "failed_dir_publish"
+disk_fault_mode = "DirFlushError"
+boundary = "publish"
+description = "drop_parent_dir_fsync_after_rename"
+expected_refusal = "FPLINE-REF-505"
+support_status = "candidate_only_unsupported"
