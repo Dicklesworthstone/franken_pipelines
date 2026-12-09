@@ -130,6 +130,50 @@ fn packet_filing_and_fa_family_constraints_cannot_be_widened_by_a_registry_row()
 }
 
 #[test]
+fn ppa_subject_binds_source_and_cannot_be_widened() {
+    let registry = KeyFamilies::new(vec![FamilyRule::ppa()]).unwrap();
+    for valid in [
+        "fpline1:shp.acme:ppa:CTR-42:MTR-1.corr_v2:PM2027-03:g0",
+        "fpline1:shp.acme:ppa:CTR-42:PT-ALPHA.src.v3:PM2027-03:g1",
+    ] {
+        assert_eq!(registry.parse(valid).unwrap().to_string(), valid);
+    }
+    for bad in [
+        "fpline1:shp.acme:ppa:CTR-42:MTR-1:PM2027-03:g0",
+        "fpline1:shp.acme:ppa:CTR-42:MTR-1.:PM2027-03:g0",
+        "fpline1:shp.acme:ppa:CTR-42:.corr_v2:PM2027-03:g0",
+        "fpline1:shp.acme:ppa:CTR-42:MTR-1..corr_v2:PM2027-03:g0",
+        "fpline1:shp.acme:ppa:CTR-42:MTR-1.corr_v2:FY2027:g0",
+        "fpline1:shp.acme:ppa:CTR-42:MTR-1.corr_v2:NT:g0",
+        "fpline1:shp.acme:ppa:SYS-LIQ-1:MTR-1.corr_v2:PM2027-03:g0",
+    ] {
+        assert_eq!(registry.parse(bad).unwrap_err(), VerbError::InvalidFamily, "{bad}");
+    }
+    let widened = KeyFamilies::new(vec![FamilyRule::new(
+        "ppa",
+        vec![ScopeRule::Prefix("CTR-".into()), ScopeRule::Prefix("SYS-".into()), ScopeRule::Respondent],
+        None,
+        vec![TimeKind::None, TimeKind::FiscalYear, TimeKind::ProductionMonth],
+    ).unwrap()]).unwrap();
+    assert_eq!(
+        widened.parse("fpline1:shp.acme:ppa:CTR-42:MTR-1:PM2027-03:g0").unwrap_err(),
+        VerbError::InvalidFamily
+    );
+    assert_eq!(
+        widened.parse("fpline1:shp.acme:ppa:CTR-42:MTR-1.corr_v2:NT:g0").unwrap_err(),
+        VerbError::InvalidFamily
+    );
+    assert_eq!(
+        widened.parse("fpline1:shp.acme:ppa:SYS-LIQ-1:MTR-1.corr_v2:PM2027-03:g0").unwrap_err(),
+        VerbError::InvalidFamily
+    );
+    assert_eq!(
+        widened.parse("fpline1:shp.acme:ppa:C999001:MTR-1.corr_v2:PM2027-03:g0").unwrap_err(),
+        VerbError::InvalidFamily
+    );
+}
+
+#[test]
 fn filing_identity_allows_exactly_one_scope_per_respondent() {
     let roster = roster();
     assert!(roster.validate(&key("SYS-LIQ-1", 0), &respondent("C999000")).is_ok());

@@ -341,3 +341,68 @@ fn input_limits_and_controlled_long_option_spellings_are_enforced() {
     assert!(catalog.parse_cli(&argv(&["fpline", "claim", "show", "--source-id=x"])).is_ok());
     assert_eq!(catalog.parse_cli(&argv(&["fpline", "claim", "show", "--source_id=x"])).unwrap_err(), SurfaceError::UnknownArgument);
 }
+
+#[test]
+fn hazard_vintage_refusal_metadata() {
+    assert!(
+        CanonicalVerbs::embedded().lookup("fpline tariff hazard run").is_some(),
+        "canonical registries/verbs.toml must contain `fpline tariff hazard run`"
+    );
+    let canon_refusals = CanonicalRefusals::embedded();
+    let canon_221 = canon_refusals.by_code(221).expect("canonical FPLINE-REF-221 row");
+    assert_eq!(canon_221.name, "VintageUnspecified");
+    assert_eq!(canon_221.exit, 3);
+    assert!(!canon_221.meaning.trim().is_empty());
+
+    let verbs_toml = r#"
+registry = "verbs"
+schema_version = 1
+epoch = 1
+[[verbs]]
+id = "tariff.hazard.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "https://example.invalid/fpline/tariff.hazard.run/1"
+output_schema = "https://example.invalid/fpline/result/1"
+refusals = [221]
+idempotency = "none"
+examples = [
+  { description = "Single vintage query", argv = ["fpline", "tariff", "hazard", "run", "--vintage", "2026"] },
+  { description = "Policy pinned query", argv = ["fpline", "tariff", "hazard", "run", "--vintage-policy", "latest-admitted"] }
+]
+mcp_cluster = "tariff"
+tui_view = "tariff"
+"#;
+    let verb_reg = Registry::load("hazard-verbs.toml", verbs_toml).unwrap();
+    let refusal_reg = Registry::load("registries/refusals.toml", &canon_refusals.to_runtime_refusal_toml()).unwrap();
+    let binding = CommandBinding {
+        verb_id: "tariff.hazard.run".into(),
+        handler_id: "tariff_hazard_run".into(),
+        description: "Compute sourced rate-case hazard interval.".into(),
+        input: InputContract {
+            id: "https://example.invalid/fpline/tariff.hazard.run/1".into(),
+            arguments: vec![
+                arg("vintage", ArgumentKind::String, false, None),
+                arg("vintage_policy", ArgumentKind::String, false, None),
+            ],
+        },
+        workflow_ref: false,
+        prepare_stage: None,
+    };
+    let handlers = BTreeMap::from([("tariff_hazard_run".into(), (|_: &ParsedCommand| 0usize) as Handle)]);
+    let catalog = SurfaceCatalog::new(&verb_reg, &refusal_reg, vec![binding], handlers, outputs()).unwrap();
+    let row = catalog.validate_refusal("tariff.hazard.run", 221).unwrap();
+    assert_eq!(row.code, 221);
+    assert_eq!(row.title, canon_221.name);
+    assert_eq!(row.exit, canon_221.exit);
+    assert_eq!(row.why, canon_221.meaning);
+    let help = catalog.help("tariff.hazard.run").unwrap();
+    assert!(help.contains("FPLINE-REF-221 VintageUnspecified (exit 3)"), "help missing 221: {help}");
+    let docs = json::parse(&catalog.robot_docs(DocsFilter::Verb("tariff.hazard.run")).unwrap()).unwrap();
+    let v0 = &array(docs.get("verbs").unwrap())[0];
+    let refs = array(v0.get("refusals").unwrap());
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].get("title"), Some(&JsonValue::string(&canon_221.name)));
+    assert_eq!(refs[0].get("why"), Some(&JsonValue::string(&canon_221.meaning)));
+}

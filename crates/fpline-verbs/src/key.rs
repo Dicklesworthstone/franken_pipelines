@@ -161,6 +161,16 @@ impl FamilyRule {
     }
     pub fn forecast() -> Self { Self::filing("fc", None) }
     pub fn packet() -> Self { Self::filing("pkt", Some("rsc_".into())) }
+    /// Prior-period adjustment family (§9.5, §44.4): commercial scope, `<point-or-meter>.<correction-vintage>`
+    /// subject binding immutable source correction identity, and original production-month coordinate.
+    pub fn ppa() -> Self {
+        Self {
+            name: "ppa".into(),
+            scopes: BTreeSet::from([ScopeRule::Prefix("CTR-".into())]),
+            subject_prefix: None,
+            times: BTreeSet::from([TimeKind::ProductionMonth]),
+        }
+    }
     fn filing(name: &str, subject_prefix: Option<String>) -> Self {
         Self {
             name: name.into(),
@@ -184,6 +194,13 @@ impl FamilyRule {
             && (!(scope.starts_with("BK-") && scope.len() > 3)
                 || time.kind != TimeKind::ProductionMonth
                 || !subject.split_once('.').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty()))
+        { return false; }
+        // Normative §9.5 / §44.4 PPA guard: commercial CTR- scope, immutable correction-vintage segment, and original production month.
+        if self.name == "ppa"
+            && (!(scope.starts_with("CTR-") && scope.len() > 4)
+                || time.kind != TimeKind::ProductionMonth
+                || !subject.contains('.')
+                || subject.split('.').any(str::is_empty))
         { return false; }
         true
     }
