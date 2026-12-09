@@ -196,6 +196,19 @@ mcp_cluster = "ops"
 tui_view = "log"
 
 [[verbs]]
+id = "replay.verify"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:replay.verify:input:1"
+output_schema = "urn:fpline:replay.verify:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Verify a retained authority cut", argv = ["fpline", "replay", "verify", "--anchor", "anc_0000000000000001"] }, { description = "Reconstruct filing projections at a later cut", argv = ["fpline", "replay", "verify", "--anchor", "anc_0000000000000003"] }]
+mcp_cluster = "replay"
+tui_view = "anchor"
+
+[[verbs]]
 id = "log.verify"
 class = "read"
 effect = "none"

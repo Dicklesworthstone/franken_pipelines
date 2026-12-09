@@ -3,6 +3,17 @@
 - **Authoring bead:** `BD-046` (`fpl-bd-046-k82`)
 - **Earliest consuming bead:** `BD-281` (`fpl-bd-281-o15x`)
 
+`fpline replay verify --anchor <id>` authenticates an operator session and
+checks the committed frame prefix on disk, whole-cut context heads, causal
+references and ledger state roots. It replays the scalar filing projection from
+verified source CAS. A matched serving cut returns its projection digest.
+If the derived index has drifted, doctor gates reads with 541 and supplies the
+replay command. Replay restores the configured backend after its reconstructed
+digest matches the original seal. A verification failure returns 614. Historical
+cuts report `historical_reconstruction` because previous anchor archives contain
+ledger roots and omit historical projection seals. Replaying a historical cut
+preserves the serving index. Replay verifies the CAS inputs of this projection.
+
 ## Purpose
 
 Ship the Layer-H `fplined` service binary with roles `daemon` (local Unix

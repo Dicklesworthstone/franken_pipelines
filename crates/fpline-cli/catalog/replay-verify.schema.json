@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:replay.verify:output:1",
+  "title": "Retained cut and scalar filing projection replay",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["authority", "filing_projection", "projection_digest"],
+  "properties": {
+    "authority": {"const": "verified"},
+    "filing_projection": {"enum": ["matched", "rebuilt", "historical_reconstruction"]},
+    "projection_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "untrusted": {"type": "array", "maxItems": 0}
+  }
+}

@@ -29,6 +29,8 @@ use fpline_registry::{Idempotency, VerbClass, VerbEffect, VerbRow};
 
 #[path = "anchor_diff.rs"]
 mod diff;
+#[path = "replay_verify.rs"]
+mod replay;
 
 const DEFAULT_OPEN_TOML: &str = include_str!("../../../registries/open.toml");
 use fpline_runtime::region::{ChildFailure, NodeSupervisor};
@@ -504,6 +506,7 @@ impl ServiceNode {
 
         match req.verb.as_str() {
             "doctor.run" => self.handle_doctor(&session),
+            "replay.verify" => self.handle_replay_verify(&session, &req.args, req.idempotency_key.as_deref()),
             "log.verify" => self.handle_log_verify(&session, &req.args),
             "log.show" => self.handle_log_show(&session, &req.args),
             "anchor.show" => self.handle_anchor_show(&session),
@@ -594,7 +597,7 @@ impl ServiceNode {
     }
 
     /// §44.6 `fpline doctor`: fast non-mutating check returning `{id, status, evidence, fix}` rows.
-    fn handle_doctor(&self, session: &VerifiedSession) -> ServiceReply {
+    fn handle_doctor(&mut self, session: &VerifiedSession) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
             return self.reply_auth_err("doctor.run", &e);
         }
@@ -676,30 +679,7 @@ impl ServiceNode {
             },
         ));
 
-        // Projection digest & HWM check
-        let proj_row = match self.projection.canonical_digest() {
-            Ok(d) => doctor_row(
-                "CHK-PROJECTION-01",
-                if self.projection.is_rebuilding() {
-                    "rebuilding"
-                } else {
-                    "pass"
-                },
-                &format!(
-                    "anchor={} digest={}",
-                    self.projection.cut().anchor_id,
-                    hex_bytes(&d[..8])
-                ),
-                "none",
-            ),
-            Err(e) => doctor_row(
-                "CHK-PROJECTION-01",
-                "fail",
-                &e.to_string(),
-                "fpline doctor --rebuild-projections",
-            ),
-        };
-        checks.push(proj_row);
+        checks.push(self.doctor_projection());
 
         // Role isolation check (daemon opens no outbound socket or TCP listener)
         checks.push(doctor_row(

@@ -172,6 +172,12 @@ impl ProjectionStore {
         }
     }
 
+    /// Digest recorded at the last whole-cut seal, invalidated by any apply.
+    #[must_use]
+    pub const fn sealed_digest(&self) -> Option<[u8; 32]> {
+        self.last_verified_digest
+    }
+
     /// Doctor drift check: compare current projection digest against `expected_digest`.
     /// On mismatch, transitions into `rebuilding` state (`541`) and returns `DriftDetected`.
     /// Authority is never mutated in place.

@@ -40,6 +40,7 @@ pub struct DaemonOutcome {
 /// a daemon verb (so offline discovery / `stack show` / usage handling runs unchanged).
 pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
     let (verb, rest): (&'static str, &[&str]) = match words {
+        ["replay", "verify", rest @ ..] => ("replay.verify", rest),
         ["doctor", rest @ ..] => ("doctor.run", rest),
         ["log", "show", rest @ ..] => ("log.show", rest),
         ["log", "verify", rest @ ..] => ("log.verify", rest),
@@ -133,6 +134,16 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
             "--idempotency-key" | "--key" if i + 1 < rest.len() => {
                 idempotency_key = Some(rest[i + 1].to_owned());
                 i += 2;
+            }
+            option if verb == "replay.verify" && (option == "--anchor" || option.starts_with("--anchor=")) => {
+                let value = if let Some(id) = option.strip_prefix("--anchor=") { id } else {
+                    i += 1;
+                    *rest.get(i).ok_or("missing --anchor")?
+                };
+                if !canonical_anchor_id(value) || args.insert("anchor".into(), JsonValue::string(value)).is_some() {
+                    return Err("replay verify requires one canonical --anchor");
+                }
+                i += 1;
             }
             "--context" if i + 1 < rest.len() => {
                 args.insert("context".into(), JsonValue::string(rest[i + 1]));
@@ -808,6 +819,9 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         }
     }
 
+    if verb == "replay.verify" && (args.len() != 1 || !args.contains_key("anchor") || idempotency_key.is_some()) {
+        return Err("replay verify requires exactly --anchor and takes no idempotency key");
+    }
     let verb = if verb == "ratebase.screen" && args.remove("record_screen").is_some() {
         "ratebase.screen.register"
     } else {
@@ -1061,6 +1075,25 @@ fn daemon_io_refusal(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn replay_verify_accepts_the_generated_anchor_and_rejects_ambiguous_inputs() {
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        let id = "anc_0000000000000003";
+        let args = BTreeMap::from([("anchor".into(), JsonValue::string(id))]);
+        let parsed = catalog.validate_input("replay.verify", args.clone()).unwrap();
+        let argv = catalog.render_argv(&parsed).unwrap();
+        let words: Vec<_> = argv[1..].iter().map(String::as_str).collect();
+        assert_eq!(parse_daemon_command(&words).unwrap().unwrap().args, args);
+        assert_eq!(parse_daemon_command(&["replay", "verify", "--anchor", id]).unwrap().unwrap().args, args);
+        for tail in [vec![], vec!["--anchor", "latest"], vec!["--anchor", id, "--anchor", id],
+            vec!["--anchor", id, "--context", "CELL-FIL"], vec!["--anchor", id, "--key", "extra"]] {
+            let mut argv = vec!["replay", "verify"];
+            argv.extend(tail);
+            assert!(parse_daemon_command(&argv).is_err());
+        }
+    }
 
     #[test]
     fn explain_actions_round_trip_through_the_executable_parser() {

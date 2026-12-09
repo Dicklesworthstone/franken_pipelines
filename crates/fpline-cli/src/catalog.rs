@@ -245,6 +245,11 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     };
 
     add_daemon(
+        "replay.verify", "replay_verify",
+        "Verify the retained ledger cut and rebuild its scalar filing projection from source evidence.",
+        vec![str_arg("anchor", "Canonical retained anchor ID.", true)], None,
+    );
+    add_daemon(
         "explain.id",
         "explain_id",
         "Resolve a record or refusal. Filing, screen and packet evidence is checked at the requested anchor under current read permissions.",
@@ -566,6 +571,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             output.document = json::parse(include_bytes!("../catalog/filing-query.schema.json"))?;
         } else if output.id == "urn:fpline:filing.get:output:1" {
             output.document = json::parse(include_bytes!("../catalog/filing-get.schema.json"))?;
+        } else if output.id == "urn:fpline:replay.verify:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/replay-verify.schema.json"))?;
         } else if output.id == "urn:fpline:anchor.diff:output:1" {
             output.document = json::parse(include_bytes!("../catalog/anchor-diff.schema.json"))?;
         } else if output.id == "urn:fpline:tariff.cos.run:output:1" {
