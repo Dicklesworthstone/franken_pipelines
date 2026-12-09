@@ -6,12 +6,14 @@
 
 use super::{
     BUILTIN_EXEC_BINS, CrashPack, ExecOutcome, canonical_f64_parts, inputs_digest,
-    is_allowed_env_key, push_json_str, trace_digest_bytes, write_value_json,
+    is_allowed_env_key, is_secret_env_key, push_json_str, trace_digest_bytes, write_value_json,
 };
 use crate::mutation::FaultLibrary;
 use crate::runner::ToleranceTable;
+use fpline_claim::Label;
 use fpline_core::Digest;
 use fpline_core::hash::hash;
+use fpline_formats::CodecError;
 use fpline_formats::testlog::{
     KEYS, MAX_LOG_BYTES, MAX_RECORD_BYTES, Record, SCHEMA, Value, parse_source_json,
 };
@@ -72,10 +74,13 @@ pub struct ValidationFailure {
     pub refusal_code: Option<u16>,
 }
 
-/// Structured validator report (`{log_digest, trace_digest, valid, counts, failures}`).
+/// Structured validator report (`{log_digest, cas_root, trace_digest, valid, counts, failures}`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidationReport {
+    /// Flat BLAKE3 digest (`blake3:<64hex>`) over exact raw NDJSON disk bytes.
     pub log_digest: String,
+    /// `FMT-CAS-1` Merkle root digest (`blake3:<64hex>`) matching `CasStore::put_bytes`.
+    pub cas_root: String,
     pub trace_digest: Option<String>,
     pub valid: bool,
     pub counts: (u64, u64, u64, u64),
@@ -98,8 +103,8 @@ impl ValidationReport {
         };
         let (n, pass, fail, nr) = self.counts;
         let mut out = format!(
-            "{{\"log_digest\":\"{}\",\"trace_digest\":{td},\"valid\":{},\"counts\":{{\"n\":\"{n}\",\"pass\":\"{pass}\",\"fail\":\"{fail}\",\"not_run\":\"{nr}\"}},\"failures\":[",
-            self.log_digest, self.valid
+            "{{\"log_digest\":\"{}\",\"cas_root\":\"{}\",\"trace_digest\":{td},\"valid\":{},\"counts\":{{\"n\":\"{n}\",\"pass\":\"{pass}\",\"fail\":\"{fail}\",\"not_run\":\"{nr}\"}},\"failures\":[",
+            self.log_digest, self.cas_root, self.valid
         );
         for (i, f) in self.failures.iter().enumerate() {
             if i > 0 {
@@ -241,11 +246,89 @@ fn is_neg_zero_str(s: &str) -> bool {
     let Some(rest) = s.strip_prefix('-') else {
         return false;
     };
-    if rest == "0" {
+    let (sig, exp) = match rest.find(['e', 'E']) {
+        Some(pos) => (&rest[..pos], Some(&rest[pos + 1..])),
+        None => (rest, None),
+    };
+    if let Some(e) = exp {
+        let ed = e.strip_prefix(['+', '-']).unwrap_or(e);
+        if ed.is_empty() || !ed.bytes().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    if sig == "0" {
         return true;
     }
-    rest.strip_prefix("0.")
+    sig.strip_prefix("0.")
         .is_some_and(|frac| !frac.is_empty() && frac.bytes().all(|c| c == b'0'))
+}
+
+fn has_unquoted_nonfinite_token(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    while i < b.len() {
+        let c = b[i];
+        if in_str {
+            if esc {
+                esc = false;
+            } else if c == b'\\' {
+                esc = true;
+            } else if c == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        let tail = &b[i..];
+        let matched = [b"NaN".as_slice(), b"Infinity".as_slice(), b"-Infinity".as_slice(), b"+Infinity".as_slice()]
+            .into_iter()
+            .find(|tok| tail.starts_with(tok));
+        if let Some(tok) = matched {
+            let prev_ok = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+            let after = i + tok.len();
+            let next_ok = after == b.len() || !(b[after].is_ascii_alphanumeric() || b[after] == b'_');
+            if prev_ok && next_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn matches_stage_pattern(pattern: &str, candidate: &str) -> bool {
+    if pattern == candidate {
+        return true;
+    }
+    if !pattern.contains('<') {
+        return false;
+    }
+    let p_segs: Vec<&str> = pattern.split('/').collect();
+    let c_segs: Vec<&str> = candidate.split('/').collect();
+    if p_segs.len() != c_segs.len() {
+        return false;
+    }
+    p_segs.iter().zip(c_segs.iter()).all(|(ps, cs)| {
+        if ps.starts_with('<') && ps.ends_with('>') && ps.len() > 2 {
+            !cs.is_empty() && !cs.contains('<') && !cs.contains('>')
+        } else {
+            ps == cs
+        }
+    })
+}
+
+fn is_nonneg_json_number_syntax(s: &str) -> bool {
+    if s.is_empty() || s.starts_with('-') {
+        return false;
+    }
+    s.parse::<f64>().is_ok_and(|x| x.is_finite() && x >= 0.0)
 }
 
 fn is_valid_elapsed_num(s: &str) -> bool {
@@ -289,11 +372,22 @@ pub fn is_secret_hit(s: &str) -> bool {
         {
             return true;
         }
-        if tail.starts_with(b"ghp_")
+        if [b"ghp_", b"gho_", b"ghu_", b"ghs_", b"ghr_"]
+            .iter()
+            .any(|pfx| tail.starts_with(*pfx))
             && tail.len() >= 40
             && tail[4..40].iter().all(u8::is_ascii_alphanumeric)
         {
             return true;
+        }
+        if let Some(after_pat) = tail.strip_prefix(b"github_pat_") {
+            let run = after_pat
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
+                .count();
+            if run >= 22 {
+                return true;
+            }
         }
         if let Some(after_sk) = tail.strip_prefix(b"sk-") {
             let rest = after_sk
@@ -370,12 +464,60 @@ fn is_valid_expected_src(src: &str) -> bool {
         .any(|pfx| src.strip_prefix(pfx).is_some_and(|rest| !rest.trim().is_empty()))
 }
 
+pub(crate) fn check_pack_security(
+    val: &Value,
+    seq: u64,
+    ctx: &ValidationContext<'_>,
+    out: &mut Vec<ValidationFailure>,
+) {
+    let (mut v14, mut v15, mut v16, mut v08) = (false, false, false, false);
+    let pub_lane = format!("blake3:{}", Label::public().digest().to_hex());
+    check_strings_security(val, "crash_pack", seq, ctx, &pub_lane, out, &mut v14, &mut v15, &mut v16, &mut v08);
+}
+
+fn unwrap_lane_str(v: &Value) -> Option<&str> {
+    match v {
+        Value::String(s) => Some(s.as_str()),
+        Value::Object(_) => match v.get("t").and_then(Value::as_str) {
+            Some("str" | "enum" | "digest") => v.get("v").and_then(Value::as_str),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_str_tokens(
+    s: &str,
+    path: &str,
+    seq: u64,
+    ctx: &ValidationContext<'_>,
+    out: &mut Vec<ValidationFailure>,
+    v14_hit: &mut bool,
+    v15_hit: &mut bool,
+    v16_hit: &mut bool,
+) {
+    if !*v14_hit && is_secret_hit(s) {
+        *v14_hit = true;
+        push_fail(out, seq, RuleId::V14, path, "secret pattern detected (INV-SUB-33)", None);
+    }
+    if !*v15_hit && ctx.canaries.iter().any(|c| !c.is_empty() && s.contains(c.as_str())) {
+        *v15_hit = true;
+        push_fail(out, seq, RuleId::V15, path, "non-public canary token detected (PO-CORE-02)", None);
+    }
+    if !*v16_hit && ctx.sealed_seed_markers.iter().any(|m| !m.is_empty() && s.contains(m.as_str())) {
+        *v16_hit = true;
+        push_fail(out, seq, RuleId::V16, path, "clear sealed seed detected (INV-SUB-33)", None);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_strings_security(
     val: &Value,
     path: &str,
     seq: u64,
     ctx: &ValidationContext<'_>,
+    pub_lane_digest: &str,
     out: &mut Vec<ValidationFailure>,
     v14_hit: &mut bool,
     v15_hit: &mut bool,
@@ -384,28 +526,18 @@ fn check_strings_security(
 ) {
     match val {
         Value::String(s) => {
-            if !*v14_hit && is_secret_hit(s) {
-                *v14_hit = true;
-                push_fail(out, seq, RuleId::V14, path, "secret pattern detected (INV-SUB-33)", None);
-            }
-            if !*v15_hit && ctx.canaries.iter().any(|c| !c.is_empty() && s.contains(c.as_str())) {
-                *v15_hit = true;
-                push_fail(out, seq, RuleId::V15, path, "non-public canary token detected (PO-CORE-02)", None);
-            }
-            if !*v16_hit && ctx.sealed_seed_markers.iter().any(|m| !m.is_empty() && s.contains(m.as_str())) {
-                *v16_hit = true;
-                push_fail(out, seq, RuleId::V16, path, "clear sealed seed detected (INV-SUB-33)", None);
-            }
+            check_str_tokens(s, path, seq, ctx, out, v14_hit, v15_hit, v16_hit);
         }
         Value::Array(arr) => {
             for (i, it) in arr.iter().enumerate() {
-                check_strings_security(it, &format!("{path}[{i}]"), seq, ctx, out, v14_hit, v15_hit, v16_hit, v08_lit_hit);
+                check_strings_security(it, &format!("{path}[{i}]"), seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit);
             }
         }
         Value::Object(entries) => {
             let is_redacted = entries.iter().any(|(k, v)| k == "t" && v.as_str() == Some("redacted"));
             for (k, v) in entries {
                 let child = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                check_str_tokens(k, &child, seq, ctx, out, v14_hit, v15_hit, v16_hit);
                 if !*v08_lit_hit && LITERAL_TOL_KEYS.contains(&k.as_str()) {
                     *v08_lit_hit = true;
                     push_fail(out, seq, RuleId::V08, &child, "literal tolerance key forbidden (INV-COUP-05)", Some(187));
@@ -414,9 +546,9 @@ fn check_strings_security(
                     *v16_hit = true;
                     push_fail(out, seq, RuleId::V16, &child, "clear sealed seed field forbidden", None);
                 }
-                if !*v15_hit && !is_redacted && k == "lane" && let Some(ls) = v.as_str()
+                if !*v15_hit && !is_redacted && k == "lane" && let Some(ls) = unwrap_lane_str(v)
                     && !matches!(ls, "public" | "")
-                    && !is_digest_str(ls, true)
+                    && ls != pub_lane_digest
                 {
                     *v15_hit = true;
                     push_fail(out, seq, RuleId::V15, &child, format!("unredacted restricted lane `{ls}`"), None);
@@ -425,7 +557,7 @@ fn check_strings_security(
                     *v15_hit = true;
                     push_fail(out, seq, RuleId::V15, &child, "unredacted restricted value marker detected", None);
                 }
-                check_strings_security(v, &child, seq, ctx, out, v14_hit, v15_hit, v16_hit, v08_lit_hit);
+                check_strings_security(v, &child, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit);
             }
         }
         _ => {}
@@ -471,18 +603,27 @@ fn check_typed_value(
                     }
                 }
             }
+            for (k, v) in entries {
+                if matches!(v, Value::Number(_)) && !(tag == "exact" && k == "scale") {
+                    *saw_v17 = true;
+                    push_fail(out, seq, RuleId::V17, &format!("{path}.{k}"), "JSON number forbidden inside typed value", None);
+                }
+            }
             match tag {
                 "f64" => {
                     let vs = val.get("v");
                     let bs = val.get("bits");
-                    if matches!(vs, Some(Value::Number(_))) {
-                        *saw_v17 = true;
-                        push_fail(out, seq, RuleId::V17, &format!("{path}.v"), "f64.v must be string, not JSON number", None);
+                    if matches!(vs, Some(Value::Number(_))) || matches!(bs, Some(Value::Number(_))) {
                         return;
                     }
                     if let (Some(Value::String(v)), Some(Value::String(bits))) = (vs, bs) {
                         let lc = v.to_ascii_lowercase();
-                        if lc == "nan" || lc == "-nan" || lc == "+nan" || lc == "inf" || lc == "+inf" || lc == "-inf" || lc == "infinity" || lc == "-infinity" || is_neg_zero_str(v) || bits == "8000000000000000" {
+                        if matches!(
+                            lc.as_str(),
+                            "nan" | "-nan" | "+nan" | "inf" | "+inf" | "-inf" | "infinity" | "+infinity" | "-infinity"
+                        ) || is_neg_zero_str(v)
+                            || bits == "8000000000000000"
+                        {
                             *saw_v17 = true;
                             push_fail(out, seq, RuleId::V17, &format!("{path}.v"), format!("non-finite or -0.0 forbidden in f64 (`{v}`, bits `{bits}`)"), None);
                             return;
@@ -508,28 +649,84 @@ fn check_typed_value(
                     }
                 }
                 "exact" => {
-                    if matches!(val.get("v"), Some(Value::Number(_))) {
-                        *saw_v17 = true;
-                        push_fail(out, seq, RuleId::V17, &format!("{path}.v"), "exact.v mantissa must be decimal string", None);
+                    match val.get("v") {
+                        Some(Value::Number(_)) => {}
+                        Some(Value::String(s)) if s == "-0" => {
+                            *saw_v17 = true;
+                            push_fail(out, seq, RuleId::V17, &format!("{path}.v"), "negative zero forbidden in exact.v", None);
+                        }
+                        Some(Value::String(s)) if s.parse::<i128>().is_ok() => {}
+                        _ => push_fail(out, seq, RuleId::V02, &format!("{path}.v"), "exact.v must be i128 decimal string", None),
                     }
                     match val.get("scale") {
                         Some(Value::Number(ns)) if ns.parse::<u64>().is_ok_and(|u| u <= u64::from(fpline_formats::qty::MAX_SCALE)) && !ns.starts_with('-') && (ns.len() == 1 || !ns.starts_with('0')) => {}
                         _ => push_fail(out, seq, RuleId::V02, &format!("{path}.scale"), "exact.scale must be bounded unsigned integer", None),
                     }
+                    if !matches!(val.get("kind"), Some(Value::Number(_)))
+                        && !val.get("kind").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+                    {
+                        push_fail(out, seq, RuleId::V02, &format!("{path}.kind"), "exact.kind must be non-empty string", None);
+                    }
+                    if !matches!(val.get("basis"), Some(Value::Number(_)))
+                        && !val.get("basis").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+                    {
+                        push_fail(out, seq, RuleId::V02, &format!("{path}.basis"), "exact.basis must be non-empty string", None);
+                    }
                 }
                 "int" => {
-                    if matches!(val.get("v"), Some(Value::Number(_))) {
-                        *saw_v17 = true;
-                        push_fail(out, seq, RuleId::V17, &format!("{path}.v"), "int.v must be decimal string", None);
-                    } else if val.get("v").and_then(Value::as_str).is_some_and(|s| s == "-0" || s.parse::<i128>().is_err()) {
-                        push_fail(out, seq, RuleId::V02, &format!("{path}.v"), "invalid i128 decimal string", None);
+                    match val.get("v") {
+                        Some(Value::Number(_)) => {}
+                        Some(Value::String(s)) if s == "-0" => {
+                            *saw_v17 = true;
+                            push_fail(out, seq, RuleId::V17, &format!("{path}.v"), "negative zero forbidden in int.v", None);
+                        }
+                        Some(Value::String(s)) if s.parse::<i128>().is_ok() => {}
+                        _ => push_fail(out, seq, RuleId::V02, &format!("{path}.v"), "invalid i128 decimal string", None),
                     }
                 }
                 "refusal" => {
                     if let (Some(c), Some(t)) = (val.get("code").and_then(Value::as_str), val.get("title").and_then(Value::as_str)) {
                         check_refusal_pair(c, t, refusals, seq, path, out);
-                    } else {
+                    } else if !matches!(val.get("code"), Some(Value::Number(_))) && !matches!(val.get("title"), Some(Value::Number(_))) {
                         push_fail(out, seq, RuleId::V02, path, "typed refusal requires code and title strings", None);
+                    }
+                }
+                "enum" => {
+                    if !matches!(val.get("of"), Some(Value::Number(_)))
+                        && !val.get("of").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+                    {
+                        push_fail(out, seq, RuleId::V02, &format!("{path}.of"), "enum.of must be non-empty string", None);
+                    }
+                    if !matches!(val.get("v"), Some(Value::Number(_)))
+                        && !val.get("v").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+                    {
+                        push_fail(out, seq, RuleId::V02, &format!("{path}.v"), "enum.v must be non-empty string", None);
+                    }
+                }
+                "not_run" => {
+                    if !matches!(val.get("reason"), Some(Value::Number(_)))
+                        && !val.get("reason").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+                    {
+                        push_fail(out, seq, RuleId::V02, &format!("{path}.reason"), "not_run.reason must be non-empty string", None);
+                    }
+                }
+                "counts" => {
+                    let u_field = |k: &str| {
+                        val.get(k)
+                            .and_then(Value::as_str)
+                            .filter(|s| is_valid_u64_str(s))
+                            .and_then(|s| s.parse::<u64>().ok())
+                    };
+                    match (u_field("n"), u_field("pass"), u_field("fail"), u_field("not_run")) {
+                        (Some(n), Some(p), Some(f), Some(nr)) => {
+                            if p.checked_add(f).and_then(|s| s.checked_add(nr)) != Some(n) {
+                                push_fail(out, seq, RuleId::V22, path, format!("counts n={n} != pass({p}) + fail({f}) + not_run({nr})"), None);
+                            }
+                        }
+                        _ if !*saw_v17 => {
+                            push_fail(out, seq, RuleId::V02, path, "counts fields n/pass/fail/not_run must be u64 decimal strings", None);
+                        }
+                        _ => {}
                     }
                 }
                 "list" => {
@@ -537,7 +734,7 @@ fn check_typed_value(
                         for (i, it) in items.iter().enumerate() {
                             check_typed_value(it, false, &format!("{path}.v[{i}]"), seq, refusals, out, saw_v17, saw_v19);
                         }
-                    } else {
+                    } else if !matches!(val.get("v"), Some(Value::Number(_))) {
                         push_fail(out, seq, RuleId::V02, &format!("{path}.v"), "typed list v must be array", None);
                     }
                 }
@@ -546,26 +743,23 @@ fn check_typed_value(
                         for (mk, mv) in m {
                             check_typed_value(mv, false, &format!("{path}.v.{mk}"), seq, refusals, out, saw_v17, saw_v19);
                         }
-                    } else {
+                    } else if !matches!(val.get("v"), Some(Value::Number(_))) {
                         push_fail(out, seq, RuleId::V02, &format!("{path}.v"), "typed map v must be object", None);
                     }
                 }
                 "interval" => {
                     if let (Some(lo), Some(hi)) = (val.get("lo"), val.get("hi")) {
-                        check_typed_value(lo, false, &format!("{path}.lo"), seq, refusals, out, saw_v17, saw_v19);
-                        check_typed_value(hi, false, &format!("{path}.hi"), seq, refusals, out, saw_v17, saw_v19);
+                        if !matches!(lo, Value::Number(_)) {
+                            check_typed_value(lo, false, &format!("{path}.lo"), seq, refusals, out, saw_v17, saw_v19);
+                        }
+                        if !matches!(hi, Value::Number(_)) {
+                            check_typed_value(hi, false, &format!("{path}.hi"), seq, refusals, out, saw_v17, saw_v19);
+                        }
                     } else {
                         push_fail(out, seq, RuleId::V02, path, "typed interval requires lo and hi", None);
                     }
                 }
-                "inf" | "bool" | "str" | "digest" | "enum" | "counts" | "not_run" | "redacted" => {
-                    for (k, v) in entries {
-                        if matches!(v, Value::Number(_)) {
-                            *saw_v17 = true;
-                            push_fail(out, seq, RuleId::V17, &format!("{path}.{k}"), "JSON number forbidden inside typed value", None);
-                        }
-                    }
-                }
+                "inf" | "bool" | "str" | "digest" | "redacted" => {}
                 other => push_fail(out, seq, RuleId::V02, &format!("{path}.t"), format!("unknown typed value tag `{other}`"), None),
             }
         }
@@ -621,6 +815,11 @@ fn check_nfc_recursive(val: &Value) -> bool {
 /// Validate raw `fpline.testlog/1` NDJSON bytes against all 22 rules `V-01..V-22`.
 pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) -> ValidationReport {
     let log_digest = format!("blake3:{}", hash(disk_bytes).to_hex());
+    let cas_root = format!(
+        "blake3:{}",
+        fpline_object::build_merkle_layout(disk_bytes).root.to_hex()
+    );
+    let pub_lane_digest = format!("blake3:{}", Label::public().digest().to_hex());
     let mut failures = Vec::new();
     let refusals = CanonicalRefusals::embedded();
     let gates = CanonicalGates::embedded();
@@ -628,11 +827,11 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
 
     if disk_bytes.is_empty() {
         push_fail(&mut failures, 0, RuleId::V05, "step", "empty testlog (missing run.start and run.end)", None);
-        return ValidationReport { log_digest, trace_digest: None, valid: false, counts: (0, 0, 0, 0), failures };
+        return ValidationReport { log_digest, cas_root, trace_digest: None, valid: false, counts: (0, 0, 0, 0), failures };
     }
     if disk_bytes.len() > MAX_LOG_BYTES {
         push_fail(&mut failures, 0, RuleId::V02, "schema", "log exceeds MAX_LOG_BYTES", None);
-        return ValidationReport { log_digest, trace_digest: None, valid: false, counts: (0, 0, 0, 0), failures };
+        return ValidationReport { log_digest, cas_root, trace_digest: None, valid: false, counts: (0, 0, 0, 0), failures };
     }
     let body_bytes = if let Some(rest) = disk_bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         push_fail(&mut failures, 0, RuleId::V20, "schema", "UTF-8 BOM forbidden in FMT-TESTLOG-1", None);
@@ -655,6 +854,7 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
     let mut run_id_pinned: Option<String> = None;
     let mut bead_pinned: Option<String> = None;
     let mut start_inputs: BTreeMap<String, String> = BTreeMap::new();
+    let mut start_inputs_ok = false;
     let mut saw_start = false;
     let mut saw_end = false;
     let mut skipped_interior_step = false;
@@ -684,8 +884,13 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
         };
         let parsed = match parse_source_json(clean_line) {
             Ok(v) => v,
+            Err(CodecError::NonCanonical("negative zero")) => {
+                push_fail(&mut failures, seq_idx, RuleId::V17, "observed", "negative zero JSON number forbidden (V-17)", None);
+                if is_interior { skipped_interior_step = true; }
+                continue;
+            }
             Err(_) => {
-                if line_str.contains(":NaN") || line_str.contains(": NaN") || line_str.contains("Infinity") {
+                if has_unquoted_nonfinite_token(line_str) {
                     push_fail(&mut failures, seq_idx, RuleId::V17, "observed", "non-finite JSON literal (NaN/Infinity) forbidden", None);
                 } else {
                     push_fail(&mut failures, seq_idx, RuleId::V02, "schema", "malformed JSON record", None);
@@ -740,15 +945,20 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
             continue;
         }
 
-        // V-04: seq contiguity (suppress if seq missing).
+        // V-04: seq contiguity (suppress if seq missing; non-u64 numeric seq is V-02).
         let rec_seq = if !missing_keys.contains("seq") {
             match parsed.get("seq") {
-                Some(Value::Number(ns)) if ns.parse::<u64>().ok() == Some(seq_idx) => seq_idx,
-                Some(Value::Number(ns)) => {
-                    let got = ns.parse::<u64>().unwrap_or(seq_idx);
-                    push_fail(&mut failures, got, RuleId::V04, "seq", format!("expected seq {seq_idx}, got `{ns}`"), None);
-                    got
-                }
+                Some(Value::Number(ns)) => match ns.parse::<u64>() {
+                    Ok(got) if got == seq_idx => seq_idx,
+                    Ok(got) => {
+                        push_fail(&mut failures, got, RuleId::V04, "seq", format!("expected seq {seq_idx}, got `{ns}`"), None);
+                        got
+                    }
+                    Err(_) => {
+                        push_fail(&mut failures, seq_idx, RuleId::V02, "seq", format!("seq must be unsigned integer, got `{ns}`"), None);
+                        seq_idx
+                    }
+                },
                 _ => {
                     push_fail(&mut failures, seq_idx, RuleId::V02, "seq", "seq must be unsigned integer", None);
                     seq_idx
@@ -808,8 +1018,12 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
         }
         let verdict = parsed.get("verdict").and_then(Value::as_str).unwrap_or("");
         let verdict_valid = matches!(verdict, "PASS" | "FAIL" | "NOT-RUN");
-        if !missing_keys.contains("verdict") && !verdict_valid {
-            push_fail(&mut failures, rec_seq, RuleId::V02, "verdict", format!("invalid verdict `{verdict}`"), None);
+        if !missing_keys.contains("verdict") {
+            if !verdict_valid {
+                push_fail(&mut failures, rec_seq, RuleId::V02, "verdict", format!("invalid verdict `{verdict}`"), None);
+            } else if idx == 0 && step_name == "run.start" && verdict != "PASS" {
+                push_fail(&mut failures, rec_seq, RuleId::V05, "verdict", format!("run.start verdict must be PASS, got `{verdict}`"), None);
+            }
         }
         let cmp = parsed.get("cmp").and_then(Value::as_str).unwrap_or("");
         if !missing_keys.contains("cmp")
@@ -829,6 +1043,9 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                     push_fail(&mut failures, rec_seq, RuleId::V17, "elapsed_ms", "negative zero elapsed_ms forbidden", None);
                 }
                 Some(Value::Number(ns)) if is_valid_elapsed_num(ns) => {}
+                Some(Value::Number(ns)) if is_nonneg_json_number_syntax(ns) => {
+                    push_fail(&mut failures, rec_seq, RuleId::V20, "elapsed_ms", format!("non-canonical elapsed_ms spelling `{ns}` (expected <=3 decimals, no trailing frac zero or exponent)"), None);
+                }
                 _ => push_fail(&mut failures, rec_seq, RuleId::V02, "elapsed_ms", "elapsed_ms must be non-negative canonical JSON number with <=3 decimals", None),
             }
         }
@@ -847,7 +1064,7 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
 
         // V-14 / V-15 / V-16 / V-08 literal tolerance scan across all strings & keys.
         let (mut v14_hit, mut v15_hit, mut v16_hit, mut v08_lit) = (false, false, false, top_v08_lit);
-        check_strings_security(&parsed, "", rec_seq, ctx, &mut failures, &mut v14_hit, &mut v15_hit, &mut v16_hit, &mut v08_lit);
+        check_strings_security(&parsed, "", rec_seq, ctx, &pub_lane_digest, &mut failures, &mut v14_hit, &mut v15_hit, &mut v16_hit, &mut v08_lit);
 
         // V-17 scan on remaining fields (typed_value checks below handle expected/observed specifics).
         let mut saw_v19 = false;
@@ -875,15 +1092,28 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                     } else if !sd.get("value").and_then(Value::as_str).is_some_and(is_valid_u64_str) && !saw_v17 {
                         push_fail(&mut failures, rec_seq, RuleId::V02, "seed.value", "generator seed.value must be u64 decimal string", None);
                     }
-                    if let Some(rng) = sd.get("range")
-                        && !(rng.get("lo").and_then(Value::as_str).is_some_and(is_valid_u64_str)
-                            && rng.get("hi").and_then(Value::as_str).is_some_and(is_valid_u64_str))
-                        && !saw_v17
-                    {
-                        push_fail(&mut failures, rec_seq, RuleId::V02, "seed.range", "generator seed.range endpoints must be u64 decimal strings", None);
+                    if let Some(rng) = sd.get("range") {
+                        let lo = rng.get("lo").and_then(Value::as_str).filter(|s| is_valid_u64_str(s)).and_then(|s| s.parse::<u64>().ok());
+                        let hi = rng.get("hi").and_then(Value::as_str).filter(|s| is_valid_u64_str(s)).and_then(|s| s.parse::<u64>().ok());
+                        match (lo, hi) {
+                            (Some(l), Some(h)) if l <= h => {}
+                            (Some(l), Some(h)) => {
+                                push_fail(&mut failures, rec_seq, RuleId::V02, "seed.range", format!("generator seed.range lo ({l}) > hi ({h})"), None);
+                            }
+                            _ if !saw_v17 => {
+                                push_fail(&mut failures, rec_seq, RuleId::V02, "seed.range", "generator seed.range endpoints must be u64 decimal strings", None);
+                            }
+                            _ => {}
+                        }
                     }
                 }
-                Some("fixture") if sd.get("value").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) => {}
+                Some("fixture") => {
+                    if is_sealed_world && !v16_hit {
+                        push_fail(&mut failures, rec_seq, RuleId::V16, "seed", "sealed gym confirmation run must use seed.kind = commitment", None);
+                    } else if !sd.get("value").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+                        push_fail(&mut failures, rec_seq, RuleId::V02, "seed.value", "fixture seed.value must be non-empty string", None);
+                    }
+                }
                 Some("commitment") => match sd.get("value").and_then(Value::as_str) {
                     Some(cv) if is_digest_str(cv, false) || is_hex64(cv) => {}
                     _ => push_fail(&mut failures, rec_seq, RuleId::V16, "seed.value", "commitment seed must be published hash digest (not clear seed)", None),
@@ -914,6 +1144,7 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                     }
                     if idx == 0 && step_name == "run.start" {
                         start_inputs = rec_inputs.clone();
+                        start_inputs_ok = inputs_ok;
                         is_sealed_world = start_inputs.contains_key("world");
                         for req_in in ["commit", "stack_lock", "registry", "fixtures"] {
                             if !start_inputs.contains_key(req_in) {
@@ -960,18 +1191,19 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                 }
                 Some(Value::String(g)) => {
                     if let Some(canon_g) = gates.canonical_gate_id(g) {
-                        if let Some(ref cat) = stage_cat {
-                            let stages: Vec<&str> = cat
-                                .list_stages(None)
-                                .into_iter()
-                                .filter(|s| cat.canonical_gate_id(&s.gate_id) == canon_g)
-                                .map(|s| s.stage.as_str())
-                                .collect();
-                            match stage_str {
-                                None if stages.len() > 1 => push_fail(&mut failures, rec_seq, RuleId::V07, "stage", format!("gate `{g}` declares {} stages; stage is required", stages.len()), None),
-                                Some(st) if !stages.is_empty() && cat.show_stage(g, st).is_none() => push_fail(&mut failures, rec_seq, RuleId::V07, "stage", format!("unknown stage `{st}` for gate `{g}`"), None),
-                                _ => {}
-                            }
+                        let declared = gates.stages_for_gate(canon_g);
+                        let pfx = format!("{canon_g}/");
+                        let stage_matches = |st: &str| {
+                            declared.iter().any(|row| {
+                                let suffix = row.stage.strip_prefix(&pfx).unwrap_or(&row.stage);
+                                matches_stage_pattern(&row.stage, st) || matches_stage_pattern(suffix, st)
+                            })
+                        };
+                        match stage_str {
+                            None if declared.len() > 1 => push_fail(&mut failures, rec_seq, RuleId::V07, "stage", format!("gate `{g}` declares {} stages; stage is required", declared.len()), None),
+                            Some(st) if declared.is_empty() => push_fail(&mut failures, rec_seq, RuleId::V07, "stage", format!("gate `{g}` declares no stages; stage must be null (got `{st}`)"), None),
+                            Some(st) if !stage_matches(st) => push_fail(&mut failures, rec_seq, RuleId::V07, "stage", format!("unknown stage `{st}` for gate `{g}`"), None),
+                            _ => {}
                         }
                     } else {
                         push_fail(&mut failures, rec_seq, RuleId::V07, "gate", format!("unknown gate id `{g}`"), None);
@@ -1036,12 +1268,14 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                     let is_bracket_end = idx + 1 == raw_lines.len() && step_name == "run.end";
                     if !is_bracket_end {
                         let permitted = if let (Some(g), Some(cat)) = (gate_str, &stage_cat) {
-                            let spec = stage_str
-                                .and_then(|st| cat.show_stage(g, st))
-                                .or_else(|| {
-                                    let cg = cat.canonical_gate_id(g);
-                                    cat.list_stages(None).into_iter().find(|s| cat.canonical_gate_id(&s.gate_id) == cg)
-                                });
+                            let spec = if let Some(st) = stage_str {
+                                let cg = cat.canonical_gate_id(g);
+                                let stripped = st.strip_prefix(&format!("{cg}/")).unwrap_or(st);
+                                cat.show_stage(g, stripped).or_else(|| cat.show_stage(g, st))
+                            } else {
+                                let cg = cat.canonical_gate_id(g);
+                                cat.list_stages(None).into_iter().find(|s| cat.canonical_gate_id(&s.gate_id) == cg)
+                            };
                             spec.is_some_and(|s| s.permitted_not_run_reasons.contains(rs.as_str()))
                         } else {
                             ctx.ungated_not_run_reasons.contains(rs.as_str())
@@ -1072,6 +1306,7 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
             let needs_fault = ctx.require_fault_steps.contains(step_name)
                 || step_name.starts_with("fault.")
                 || step_name.starts_with("mutate.")
+                || step_name.starts_with("mutation.")
                 || step_name.starts_with("inject.")
                 || matches!(decision, "caught" | "missed");
             match parsed.get("fault") {
@@ -1080,25 +1315,32 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                 }
                 Some(Value::Null) => {}
                 Some(fv) => {
-                    let (cl, lib, tr, ctrl) = (
+                    let (cl, lib, tr_u64, ctrl) = (
                         fv.get("class").and_then(Value::as_str),
                         fv.get("library").and_then(Value::as_str),
-                        fv.get("trial").and_then(|v| match v { Value::Number(n) => n.parse::<u32>().ok(), _ => None }),
+                        fv.get("trial").and_then(|v| match v { Value::Number(n) => n.parse::<u64>().ok(), _ => None }),
                         fv.get("control").and_then(Value::as_str),
                     );
-                    if let (Some(cl), Some(lib), Some(tr), Some(ctrl)) = (cl, lib, tr, ctrl) {
-                        let start_lib = start_inputs.get("mutation_library").map(String::as_str);
-                        if start_lib != Some(lib) {
-                            push_fail(&mut failures, rec_seq, RuleId::V10, "fault.library", format!("fault.library `{lib}` disagrees with run.start.inputs.mutation_library `{start_lib:?}`"), None);
-                        } else if let Some(flib) = ctx.fault_library {
-                            let parse_b3 = |s: &str| s.strip_prefix("blake3:").and_then(|h| Digest::parse_hex(h).ok());
-                            match (parse_b3(lib), start_lib.and_then(parse_b3)) {
-                                (Some(ld), Some(sld)) => {
-                                    if let Err(e) = flib.validate_v10_fault_record(sld, cl, ld, tr, ctrl) {
-                                        push_fail(&mut failures, rec_seq, RuleId::V10, "fault", e.to_string(), None);
+                    if let (Some(cl), Some(lib), Some(tr_u64), Some(ctrl)) = (cl, lib, tr_u64, ctrl) {
+                        if saw_start && start_inputs_ok {
+                            let start_lib = start_inputs.get("mutation_library").map(String::as_str);
+                            if start_lib != Some(lib) {
+                                push_fail(&mut failures, rec_seq, RuleId::V10, "fault.library", format!("fault.library `{lib}` disagrees with run.start.inputs.mutation_library `{start_lib:?}`"), None);
+                            } else if let Some(flib) = ctx.fault_library {
+                                let parse_b3 = |s: &str| s.strip_prefix("blake3:").and_then(|h| Digest::parse_hex(h).ok());
+                                match (parse_b3(lib), start_lib.and_then(parse_b3), u32::try_from(tr_u64)) {
+                                    (Some(ld), Some(sld), Ok(tr)) => {
+                                        if let Err(e) = flib.validate_v10_fault_record(sld, cl, ld, tr, ctrl) {
+                                            push_fail(&mut failures, rec_seq, RuleId::V10, "fault", e.to_string(), None);
+                                        }
                                     }
+                                    (Some(_), Some(_), Err(_)) => {
+                                        push_fail(&mut failures, rec_seq, RuleId::V10, "fault.trial", format!("fault.trial `{tr_u64}` exceeds registered trial limit"), None);
+                                    }
+                                    _ => push_fail(&mut failures, rec_seq, RuleId::V10, "fault.library", "fault.library must be blake3:<64hex>", None),
                                 }
-                                _ => push_fail(&mut failures, rec_seq, RuleId::V10, "fault.library", "fault.library must be blake3:<64hex>", None),
+                            } else if cl.is_empty() || ctrl.is_empty() || !is_digest_str(lib, true) {
+                                push_fail(&mut failures, rec_seq, RuleId::V10, "fault", "invalid fault record fields", None);
                             }
                         } else if cl.is_empty() || ctrl.is_empty() || !is_digest_str(lib, true) {
                             push_fail(&mut failures, rec_seq, RuleId::V10, "fault", "invalid fault record fields", None);
@@ -1126,54 +1368,68 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                     let role = format!("bin:{bin}");
                     let pinned = start_inputs.get(&role).map(String::as_str);
                     let ext_ok = ctx.expected_bin_digests.get(bin).is_none_or(|e| e == bdig);
-                    if !allowed_bin || pinned != Some(bdig) || !ext_ok || !is_digest_str(bdig, false) {
+                    let pin_ok = !(saw_start && start_inputs_ok) || pinned == Some(bdig);
+                    if !allowed_bin || !pin_ok || !ext_ok || !is_digest_str(bdig, false) {
                         push_fail(&mut failures, rec_seq, RuleId::V12, "exec.bin_digest", format!("exec.bin `{bin}` digest `{bdig}` failed binding against run.start.inputs[\"{role}\"]={pinned:?}"), None);
                     }
                     if let Some(Value::Object(em)) = ex.get("env") {
                         for (ek, _) in em {
-                            if !is_allowed_env_key(ek) && !v14_hit {
-                                let up = ek.to_ascii_uppercase();
-                                let secret_key = up.contains("TOKEN") || up.contains("SECRET") || up.contains("PASSWORD") || up.contains("KEY") || up.contains("CREDENTIAL");
-                                let rule = if secret_key { RuleId::V14 } else { RuleId::V13 };
-                                push_fail(&mut failures, rec_seq, rule, &format!("exec.env.{ek}"), format!("non-allow-listed env key `{ek}`"), None);
+                            if !is_allowed_env_key(ek) {
+                                if is_secret_env_key(ek) {
+                                    if !v14_hit {
+                                        v14_hit = true;
+                                        push_fail(&mut failures, rec_seq, RuleId::V14, &format!("exec.env.{ek}"), format!("secret-bearing env key `{ek}` forbidden"), None);
+                                    }
+                                } else {
+                                    push_fail(&mut failures, rec_seq, RuleId::V13, &format!("exec.env.{ek}"), format!("non-allow-listed env key `{ek}`"), None);
+                                }
                             }
                         }
                     }
                     let exit = ex.get("exit").and_then(|v| match v { Value::Number(n) => n.parse::<u64>().ok(), _ => None });
                     let sig = ex.get("signal").and_then(|v| match v { Value::Number(n) => n.parse::<u64>().ok(), _ => None });
+                    let has_env_dig = ex.get("envelope_digest").is_some_and(|v| !matches!(v, Value::Null));
+                    let has_env_ev = ex.get("envelope_event").is_some_and(|v| !matches!(v, Value::Null));
                     let env_dig = ex.get("envelope_digest").and_then(Value::as_str);
                     let env_ev = ex.get("envelope_event").and_then(Value::as_str);
+                    let exit_sig_invalid = (exit.is_some() && sig.is_some()) || sig == Some(0);
                     match ex.get("outcome").and_then(Value::as_str).and_then(ExecOutcome::parse) {
                         Some(ExecOutcome::Envelope) => {
                             let ok_ev = match (env_ev, exit) {
                                 (Some("result"), Some(0)) => top_refusal_code.is_none(),
                                 (Some("refusal"), Some(c)) if (2..=9).contains(&c) => {
-                                    top_refusal_code.is_some_and(|rc| refusals.by_code(rc).is_none_or(|r| u64::from(r.exit) == c || (r.exit_display == "0/8" && (c == 0 || c == 8))))
+                                    top_refusal_code.is_some_and(|rc| {
+                                        refusals.tombstone(rc).is_none()
+                                            && refusals.by_code(rc).is_some_and(|r| {
+                                                u64::from(r.exit) == c
+                                                    || (r.exit_display == "0/8" && (c == 0 || c == 8))
+                                            })
+                                    })
                                 }
                                 _ => false,
                             };
-                            if sig.is_some() || !env_dig.is_some_and(|d| is_digest_str(d, true)) || !ok_ev {
+                            if exit_sig_invalid || sig.is_some() || !env_dig.is_some_and(|d| is_digest_str(d, true)) || !ok_ev {
                                 push_fail(&mut failures, rec_seq, RuleId::V13, "exec.outcome", format!("inconsistent envelope outcome (exit={exit:?}, signal={sig:?}, event={env_ev:?})"), None);
                             }
                         }
                         Some(ExecOutcome::ExitNoEnvelope) => {
-                            if sig.is_some() || exit.is_none() || env_dig.is_some() || env_ev.is_some() {
+                            if exit_sig_invalid || sig.is_some() || exit.is_none() || has_env_dig || has_env_ev {
                                 push_fail(&mut failures, rec_seq, RuleId::V13, "exec.outcome", "exit_no_envelope requires exit != null, signal == null, and no envelope", None);
                             }
                         }
                         Some(ExecOutcome::Signal) => {
-                            if exit.is_some() || !sig.is_some_and(|s| s >= 1) || env_dig.is_some() || env_ev.is_some() {
+                            if exit_sig_invalid || exit.is_some() || !sig.is_some_and(|s| s >= 1) || has_env_dig || has_env_ev {
                                 push_fail(&mut failures, rec_seq, RuleId::V13, "exec.outcome", "signal outcome requires signal >= 1, exit == null, and no envelope", None);
                             }
                         }
                         Some(ExecOutcome::TransportLoss) => {
-                            if env_dig.is_some() || env_ev.is_some() {
-                                push_fail(&mut failures, rec_seq, RuleId::V13, "exec.outcome", "transport_loss must not claim terminal envelope", None);
+                            if exit_sig_invalid || has_env_dig || has_env_ev {
+                                push_fail(&mut failures, rec_seq, RuleId::V13, "exec.outcome", "transport_loss must not claim terminal envelope or conflicting exit/signal", None);
                             }
                         }
                         Some(ExecOutcome::IndeterminateWrite) => {
-                            if env_dig.is_some() || env_ev.is_some() || decision == "none" {
-                                push_fail(&mut failures, rec_seq, RuleId::V13, "exec.outcome", "indeterminate_write requires no terminal envelope and decision != none", None);
+                            if exit_sig_invalid || has_env_dig || has_env_ev || decision == "none" {
+                                push_fail(&mut failures, rec_seq, RuleId::V13, "exec.outcome", "indeterminate_write requires no terminal envelope, valid exit/signal, and decision != none", None);
                             }
                         }
                         None => push_fail(&mut failures, rec_seq, RuleId::V02, "exec.outcome", "unknown exec.outcome", None),
@@ -1188,10 +1444,17 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
         if !missing_keys.contains("crash_pack") {
             match (is_last_end, verdict, parsed.get("crash_pack")) {
                 (true, "FAIL", Some(Value::String(cp))) if is_digest_str(cp, true) => {
-                    if let Some(cas) = ctx.cas
-                        && let Err(e) = CrashPack::load_from_cas(cas, cp)
-                    {
-                        push_fail(&mut failures, rec_seq, RuleId::V21, "crash_pack", e.to_string(), None);
+                    if let Some(cas) = ctx.cas {
+                        match CrashPack::load_from_cas_bytes(cas, cp) {
+                            Ok((_, raw_pack)) => {
+                                if let Ok(pack_val) = parse_source_json(&raw_pack) {
+                                    check_pack_security(&pack_val, rec_seq, ctx, &mut failures);
+                                }
+                            }
+                            Err(e) => {
+                                push_fail(&mut failures, rec_seq, RuleId::V21, "crash_pack", e.to_string(), None);
+                            }
+                        }
                     }
                 }
                 (true, "FAIL", _) => {
@@ -1286,6 +1549,7 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
     };
     ValidationReport {
         log_digest,
+        cas_root,
         trace_digest,
         valid,
         counts: (step_total, step_pass, step_fail, step_nr),

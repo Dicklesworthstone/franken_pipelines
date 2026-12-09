@@ -34,6 +34,12 @@ fi
 XTASK_OPT=""
 if [[ -n "${FPLINE_XTASK_BIN:-}" ]]; then
   XTASK_OPT="$(abs_from_caller "$FPLINE_XTASK_BIN")"
+elif [[ -n "${FPLINE_BD042_PROBE_BIN:-}" && -n "${XTASK_BIN:-}" ]]; then
+  XTASK_OPT="$(abs_from_caller "$XTASK_BIN")"
+fi
+if [[ -n "$XTASK_OPT" && ! -x "$XTASK_OPT" ]]; then
+  echo "harness_sample: xtask binary not executable at $XTASK_OPT" >&2
+  exit 1
 fi
 
 cd "$REPO_ROOT" || exit 1
@@ -68,7 +74,7 @@ if [[ -z "$SUMMARY_LINE" ]]; then
 fi
 
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
-python3 - "$LOG_PATH" "$SUMMARY_LINE" <<'PY'
+python3 - "$LOG_PATH" "$SUMMARY_LINE" "$XTASK_OPT" <<'PY'
 import json
 import pathlib
 import sys
@@ -77,6 +83,7 @@ import testlog_v1 as tl
 
 log_path = pathlib.Path(sys.argv[1])
 summary = json.loads(sys.argv[2])
+xtask_opt = sys.argv[3]
 for k in ("log_digest", "raw_log_digest", "trace_digest", "cas_restored_exact", "mutated_rejected", "verdict"):
     if k not in summary:
         raise SystemExit(f"harness_sample: missing summary key {k}")
@@ -92,7 +99,10 @@ if log_dig != summary["raw_log_digest"]:
 if not (isinstance(summary["log_digest"], str) and summary["log_digest"].startswith("blake3:") and len(summary["log_digest"]) == 71):
     raise SystemExit(f"harness_sample: invalid CAS log_digest {summary['log_digest']!r}")
 steps = {json.loads(ln)["step"] for ln in lines}
-for req in ("run.start", "lab.seeded_run", "cas.write", "cas.read", "validate.self", "replay.crash_pack", "run.end"):
+req_steps = ["run.start", "lab.seeded_run", "cas.write", "cas.read", "validate.self", "replay.crash_pack", "run.end"]
+if xtask_opt:
+    req_steps.extend(["exec.xtask_check_layers", "exec.xtask_check_scope"])
+for req in req_steps:
     if req not in steps:
         raise SystemExit(f"harness_sample: missing step {req}")
 if trace_dig != summary["trace_digest"]:

@@ -1143,3 +1143,116 @@ fn first_citation_integration_with_gate_eval_surfaces_log_invalid_v08() {
     let report_good = evaluate_gates(&cat, &cut, &[good_cand], &[], &[]).expect("eval good");
     assert!(report_good.all_satisfied);
 }
+
+#[test]
+fn wave16_audit_regressions_v01_to_v22_and_replay_security() {
+    let work = fresh_scratch("w16_reg");
+    let mut cas = CasStore::open(work.join("cas")).unwrap();
+    let flib = GoldenFaultLib::new();
+    let base_bytes = build_minimal_bytes(&mut cas, &flib);
+    let base = split_lines(&base_bytes);
+    let mut ctx = make_ctx(&flib);
+
+    // W15-CP-1: ValidationReport carries both flat `log_digest` and `FMT-CAS-1` `cas_root`.
+    let rep_base = validate_log_bytes(&base_bytes, &mut ctx);
+    assert!(rep_base.valid);
+    assert_eq!(rep_base.log_digest, b3(&base_bytes));
+    let expected_cas = format!("blake3:{}", fpline_object::build_merkle_layout(&base_bytes).root.to_hex());
+    assert_eq!(rep_base.cas_root, expected_cas);
+    assert!(rep_base.to_ndjson_line().contains("\"cas_root\":\"blake3:"));
+
+    // W15-CP-2: raw JSON `-0.0` & `-0e0` -> V-17; unquoted NaN -> V-17; quoted "Infinity" on malformed line -> V-02.
+    let raw_neg0 = base[1].replace("\"elapsed_ms\":1.25", "\"elapsed_ms\":-0.0");
+    let r_neg0 = validate_log_bytes(format!("{}\n{raw_neg0}\n{}\n", base[0], base[2]).as_bytes(), &mut ctx);
+    assert!(r_neg0.failures.iter().any(|f| f.rule == RuleId::V17), "{:?}", r_neg0.failures);
+    let mut f64_sci = parse_source_json(base[1].as_bytes()).unwrap();
+    replace_obj_key(&mut f64_sci, "observed", Value::Object(vec![
+        ("t".into(), Value::string("f64")), ("v".into(), Value::string("-0e0")), ("bits".into(), Value::string("0000000000000000")),
+    ]));
+    let r_sci = validate_log_bytes(format!("{}\n{}\n{}\n", base[0], encode_value_line(&f64_sci), base[2]).as_bytes(), &mut ctx);
+    assert!(r_sci.failures.iter().any(|f| f.rule == RuleId::V17), "{:?}", r_sci.failures);
+    let malformed_quoted_inf = format!("{}\n{{\"note\":\"Infinity\" bad}}\n{}\n", base[0], base[2]);
+    let r_qinf = validate_log_bytes(malformed_quoted_inf.as_bytes(), &mut ctx);
+    assert!(r_qinf.failures.iter().any(|f| f.rule == RuleId::V02) && r_qinf.failures.iter().all(|f| f.rule != RuleId::V17), "{:?}", r_qinf.failures);
+
+    // W15-CP-3: non-public blake3 lane digest & typed {"t":"str","v":"restricted"} lane fail V-15.
+    let restricted = Label::new(vec![Restriction::NonPublicTf]).unwrap();
+    let restricted_dig = format!("blake3:{}", restricted.digest().to_hex());
+    for lane_val in [TypedValue::Str("restricted".into()), TypedValue::Str(restricted_dig)] {
+        let mut s = parse_source_json(base[1].as_bytes()).unwrap();
+        replace_obj_key(&mut s, "observed", TypedValue::Map(BTreeMap::from([("lane".into(), lane_val)])).to_value());
+        let rep = validate_log_bytes(format!("{}\n{}\n{}\n", base[0], encode_value_line(&s), base[2]).as_bytes(), &mut ctx);
+        assert!(rep.failures.iter().any(|f| f.rule == RuleId::V15), "{:?}", rep.failures);
+    }
+
+    // W15-CP-5: secret inside crash_pack reproduce_cmd fails BEFORE writing to CAS.
+    let mut sec_log = TestLog::start(
+        TS0, RUN_ID, "BD-042", default_inputs(), "h", "x86_64-linux", "m0", &b3(b"h"), &default_runner(), None,
+    ).unwrap();
+    sec_log.push_step(StepInput {
+        ts: TS1.into(), gate: None, stage: None, step: "check.fail".into(), seed: Seed::None,
+        inputs: BTreeMap::new(), expected: Some((TypedValue::Bool(true), "spec:BD-042".into())),
+        observed: Some(TypedValue::Bool(false)), cmp: "eq".into(), tolerance_id: None,
+        verdict: "FAIL".into(), decision: "refused".into(), reason: Some("boom".into()),
+        refusal: None, fault: None, exec: None, vt_ns: None, elapsed_ms: "1".into(),
+    }).unwrap();
+    let secret_cmd = "export T=gho_1234567890abcdefghijklmnopqrstuvwxyz";
+    let err = sec_log.finish(TS2, Some("2"), None, secret_cmd, &mut cas, &ctx).unwrap_err();
+    assert!(matches!(err, TestlogError::ValidationFailed(ref r) if r.failures.iter().any(|f| f.rule == RuleId::V14)), "{err:?}");
+
+    // W15-CP-6: 0-stage gate rejects synthetic "default"; template stage matches concrete segment.
+    let mut s_def = parse_source_json(base[1].as_bytes()).unwrap();
+    replace_obj_key(&mut s_def, "gate", Value::string("GATE-COUP-03"));
+    replace_obj_key(&mut s_def, "stage", Value::string("default"));
+    let r_def = validate_log_bytes(format!("{}\n{}\n{}\n", base[0], encode_value_line(&s_def), base[2]).as_bytes(), &mut ctx);
+    assert!(r_def.failures.iter().any(|f| f.rule == RuleId::V07), "{:?}", r_def.failures);
+    let mut s_tpl = parse_source_json(base[1].as_bytes()).unwrap();
+    replace_obj_key(&mut s_tpl, "gate", Value::string("KILL-DONATE"));
+    replace_obj_key(&mut s_tpl, "stage", Value::string("M6/cards/tranche-01"));
+    let r_tpl = validate_log_bytes(format!("{}\n{}\n{}\n", base[0], encode_value_line(&s_tpl), base[2]).as_bytes(), &mut ctx);
+    assert!(r_tpl.valid, "template stage should validate: {:?}", r_tpl.failures);
+
+    // W15-CP-7: non-exec replay explicitly sets canonical_only = true.
+    let cp_raw = std::fs::read(repo_root().join("data/fixtures/testlog/valid/fault.ndjson.BD-042.20261208T120000Z.a1b2c3d4.crash_pack.json")).unwrap();
+    let cp = CrashPack::from_bytes(&cp_raw).unwrap();
+    let rr = replay_crash_pack(&cp, &BTreeMap::new()).unwrap();
+    assert!(rr.matched && rr.canonical_only && rr.reproduced_outcome == "canonical_roundtrip_only");
+
+    // W15-CP-9: progress-only NDJSON EOF classifies as TransportLoss.
+    let prog = b"{\"v\":1,\"event\":\"progress\",\"verb\":\"filing.show\"}\n";
+    let (prec, _, _) = classify_exec_output("fpline", &b3(b"b"), vec![], BTreeMap::new(), Some(0), None, prog, false, None);
+    assert_eq!(prec.outcome, ExecOutcome::TransportLoss);
+
+    // W15-CP-10: gho_/github_pat_ secrets detected; secret in map key triggers V-14.
+    assert!(is_secret_hit("gho_1234567890abcdefghijklmnopqrstuvwxyz"));
+    assert!(is_secret_hit("github_pat_11ABCDEFGH2233445566778899"));
+    let mut s_key = parse_source_json(base[1].as_bytes()).unwrap();
+    replace_obj_key(&mut s_key, "observed", TypedValue::Map(BTreeMap::from([
+        ("ghs_1234567890abcdefghijklmnopqrstuvwxyz".into(), TypedValue::Bool(true)),
+    ])).to_value());
+    let r_key = validate_log_bytes(format!("{}\n{}\n{}\n", base[0], encode_value_line(&s_key), base[2]).as_bytes(), &mut ctx);
+    assert!(r_key.failures.iter().any(|f| f.rule == RuleId::V14), "{:?}", r_key.failures);
+
+    // W15-CP-12: non-canonical elapsed_ms -> V-20; seed.range lo > hi -> V-02; run.start verdict FAIL -> V-05.
+    let trailing_el = base[1].replace("\"elapsed_ms\":1.25", "\"elapsed_ms\":1.50");
+    let r_el = validate_log_bytes(format!("{}\n{trailing_el}\n{}\n", base[0], base[2]).as_bytes(), &mut ctx);
+    assert!(r_el.failures.iter().any(|f| f.rule == RuleId::V20), "{:?}", r_el.failures);
+    let mut s_rng = parse_source_json(base[1].as_bytes()).unwrap();
+    replace_obj_key(&mut s_rng, "seed", Seed::Generator { value: 5, range: Some((10, 2)) }.to_value());
+    let r_rng = validate_log_bytes(format!("{}\n{}\n{}\n", base[0], encode_value_line(&s_rng), base[2]).as_bytes(), &mut ctx);
+    assert!(r_rng.failures.iter().any(|f| f.rule == RuleId::V02 && f.key == "seed.range"), "{:?}", r_rng.failures);
+    let mut s_start = parse_source_json(base[0].as_bytes()).unwrap();
+    replace_obj_key(&mut s_start, "verdict", Value::string("FAIL"));
+    replace_obj_key(&mut s_start, "reason", Value::string("bad"));
+    let r_st = validate_log_bytes(format!("{}\n{}\n{}\n", encode_value_line(&s_start), base[1], base[2]).as_bytes(), &mut ctx);
+    assert!(r_st.failures.iter().any(|f| f.rule == RuleId::V05 && f.key == "verdict"), "{:?}", r_st.failures);
+
+    // W15-CP-13: schema with extra arg -> exit 2; blake3: without CAS -> CAS error.
+    let (rc_sch_bad, _) = cli_dispatch(&["schema".into(), "extra".into()], None, &BTreeMap::new(), &ctx);
+    assert_eq!(rc_sch_bad, 2);
+    let (rc_b3, out_b3) = cli_dispatch(&["validate".into(), b3(b"x")], None, &BTreeMap::new(), &ctx);
+    assert_eq!(rc_b3, 8);
+    assert!(out_b3.contains("CAS store required"), "{out_b3}");
+
+    let _ = std::fs::remove_dir_all(&work);
+}

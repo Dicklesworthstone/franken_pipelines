@@ -485,19 +485,22 @@ pub struct ExecCapture {
     pub elapsed_ms: String,
 }
 
+/// True if an environment variable key name looks secret-bearing (`V-14`).
+#[must_use]
+pub fn is_secret_env_key(k: &str) -> bool {
+    let upper = k.to_ascii_uppercase();
+    ["TOKEN", "SECRET", "PASS", "KEY", "CREDENTIAL", "SEED"]
+        .iter()
+        .any(|bad| upper.contains(bad))
+}
+
 /// True if an environment key is allowed in `exec.env` (`TZ`, `LANG`, or non-secret `FPLINE_*`).
 #[must_use]
 pub fn is_allowed_env_key(k: &str) -> bool {
     if matches!(k, "TZ" | "LANG") {
         return true;
     }
-    if !k.starts_with("FPLINE_") {
-        return false;
-    }
-    let upper = k.to_ascii_uppercase();
-    !["TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY", "PRIVATE_KEY", "CREDENTIAL"]
-        .iter()
-        .any(|bad| upper.contains(bad))
+    k.starts_with("FPLINE_") && !is_secret_env_key(k)
 }
 
 /// Compute `blake3:<64hex>` digest of a regular binary file using symlink-safe bounded I/O.
@@ -548,18 +551,56 @@ pub fn classify_exec_output(
     is_keyed_write: bool,
     anchor_before: Option<String>,
 ) -> (ExecRecord, Option<(String, String)>, &'static str) {
-    let parsed_env = if !stdout.is_empty() && stdout.ends_with(b"\n") {
+    classify_exec_output_inner(
+        bin,
+        bin_digest,
+        argv,
+        env,
+        exit,
+        signal,
+        stdout,
+        false,
+        is_keyed_write,
+        anchor_before,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_exec_output_inner(
+    bin: &str,
+    bin_digest: &str,
+    argv: Vec<String>,
+    env: BTreeMap<String, String>,
+    exit: Option<u64>,
+    signal: Option<u64>,
+    stdout: &[u8],
+    stdout_truncated: bool,
+    is_keyed_write: bool,
+    anchor_before: Option<String>,
+) -> (ExecRecord, Option<(String, String)>, &'static str) {
+    let parsed_env = if !stdout_truncated && !stdout.is_empty() && stdout.ends_with(b"\n") {
         validate_ndjson(stdout).ok()
     } else {
         None
     };
-    let looks_truncated_ndjson = !stdout.is_empty()
-        && stdout.starts_with(b"{")
-        && (!stdout.ends_with(b"\n")
-            || stdout
-                .split_inclusive(|&b| b == b'\n')
-                .last()
-                .is_some_and(|ln| ln.starts_with(b"{") && !ln.trim_ascii_end().ends_with(b"}")));
+    let mut non_empty = stdout.split(|&b| b == b'\n').filter(|ln| !ln.is_empty()).peekable();
+    let looks_progress_only = stdout.ends_with(b"\n")
+        && non_empty.peek().is_some()
+        && non_empty.all(|ln| {
+            parse_source_json(ln)
+                .ok()
+                .and_then(|v| v.get("event").and_then(Value::as_str).map(|ev| ev == "progress"))
+                .unwrap_or(false)
+        });
+    let looks_truncated_ndjson = stdout_truncated
+        || looks_progress_only
+        || (!stdout.is_empty()
+            && stdout.starts_with(b"{")
+            && (!stdout.ends_with(b"\n")
+                || stdout
+                    .split_inclusive(|&b| b == b'\n')
+                    .last()
+                    .is_some_and(|ln| ln.starts_with(b"{") && !ln.trim_ascii_end().ends_with(b"}"))));
 
     let valid_designed_exit = exit.is_some_and(|c| c == 0 || (2..=9).contains(&c));
     if signal.is_none()
@@ -567,13 +608,13 @@ pub fn classify_exec_output(
         && let Some(envelope) = parsed_env
     {
         let ev_str = envelope.event().as_str().to_owned();
+        let refusals = fpline_registry::canonical::CanonicalRefusals::embedded();
         let ev_ok = match (envelope.event(), exit) {
             (Event::Result, Some(0)) => true,
             (Event::Refusal, Some(c)) if (2..=9).contains(&c) => {
                 envelope.refusal().is_some_and(|rf| {
-                    fpline_registry::canonical::CanonicalRefusals::embedded()
-                        .by_code(rf.code())
-                        .is_none_or(|row| {
+                    refusals.tombstone(rf.code()).is_none()
+                        && refusals.by_code(rf.code()).is_some_and(|row| {
                             u64::from(row.exit) == c
                                 || (row.exit_display == "0/8" && (c == 0 || c == 8))
                         })
@@ -650,14 +691,16 @@ pub fn classify_exec_output(
     )
 }
 
-fn read_pipe_bounded<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
+fn read_pipe_bounded<R: Read>(mut reader: R, cap: usize) -> (Vec<u8>, bool) {
     let mut buf = Vec::new();
     let _ = reader.by_ref().take(cap as u64).read_to_end(&mut buf);
-    buf
+    let drained = std::io::copy(&mut reader, &mut std::io::sink()).unwrap_or(0);
+    (buf, drained > 0)
 }
 
-/// Spawn a real binary with filtered allow-listed `env`, capture bounded stdout/stderr,
-/// and classify its terminal outcome per `§44.2`.
+/// Spawn a real binary with scrubbed `FPLINE_*` inheritance and filtered allow-listed `env`,
+/// capture bounded stdout/stderr (draining excess bytes without blocking), and classify its
+/// terminal outcome per `§44.2`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_binary(
     bin_name: &str,
@@ -683,6 +726,11 @@ pub fn run_binary(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("FPLINE_") {
+            cmd.env_remove(&k);
+        }
+    }
     for (k, v) in &logged_env {
         cmd.env(k, v);
     }
@@ -693,13 +741,14 @@ pub fn run_binary(
     let out_pipe = child.stdout.take();
     let err_pipe = child.stderr.take();
     let err_thr = std::thread::spawn(move || {
-        err_pipe.map_or_else(Vec::new, |p| read_pipe_bounded(p, MAX_EXEC_CAPTURE_BYTES))
+        err_pipe.map_or_else(|| (Vec::new(), false), |p| read_pipe_bounded(p, MAX_EXEC_CAPTURE_BYTES))
     });
-    let stdout = out_pipe.map_or_else(Vec::new, |p| read_pipe_bounded(p, MAX_EXEC_CAPTURE_BYTES));
+    let (stdout, stdout_truncated) = out_pipe
+        .map_or_else(|| (Vec::new(), false), |p| read_pipe_bounded(p, MAX_EXEC_CAPTURE_BYTES));
     let status = child
         .wait()
         .map_err(|e| TestlogError::Io(format!("wait {}: {e}", bin_path.display())))?;
-    let stderr = err_thr.join().unwrap_or_default();
+    let (stderr, _) = err_thr.join().unwrap_or_else(|_| (Vec::new(), false));
     let elapsed_ms = format_elapsed_ms(t0.elapsed());
     let exit = status.code().and_then(|c| u64::try_from(c).ok());
     #[cfg(unix)]
@@ -710,7 +759,7 @@ pub fn run_binary(
     #[cfg(not(unix))]
     let signal: Option<u64> = None;
     let argv_owned: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
-    let (record, refusal, suggested_decision) = classify_exec_output(
+    let (record, refusal, suggested_decision) = classify_exec_output_inner(
         bin_name,
         &bin_digest,
         argv_owned,
@@ -718,6 +767,7 @@ pub fn run_binary(
         exit,
         signal,
         &stdout,
+        stdout_truncated,
         is_keyed_write,
         anchor_before,
     );
@@ -866,18 +916,44 @@ impl CrashPack {
         if log_prefix.is_empty() {
             return Err(TestlogError::InvalidValue("crash_pack.log_prefix must be non-empty".into()));
         }
+        for (i, line) in log_prefix.iter().enumerate() {
+            let parsed = parse_source_json(line.as_bytes()).map_err(|e| {
+                TestlogError::InvalidValue(format!("crash_pack.log_prefix[{i}] invalid JSON: {e}"))
+            })?;
+            if !matches!(parsed, Value::Object(_)) {
+                return Err(TestlogError::InvalidValue(format!(
+                    "crash_pack.log_prefix[{i}] must be JSON object"
+                )));
+            }
+        }
+        let manifest = str_map("manifest")?;
+        if manifest.is_empty() {
+            return Err(TestlogError::InvalidValue("crash_pack.manifest must be non-empty".into()));
+        }
+        let fault_recipe = req_s("fault_recipe")?;
+        if fault_recipe.trim().is_empty() {
+            return Err(TestlogError::InvalidValue("crash_pack.fault_recipe must be non-empty".into()));
+        }
+        let schedule_id = req_s("schedule_id")?;
+        if schedule_id.trim().is_empty() {
+            return Err(TestlogError::InvalidValue("crash_pack.schedule_id must be non-empty".into()));
+        }
+        let registry_digest = req_s("registry_digest")?;
+        if registry_digest.trim().is_empty() {
+            return Err(TestlogError::InvalidValue("crash_pack.registry_digest must be non-empty".into()));
+        }
         let reproduce = req_s("reproduce")?;
         if reproduce.trim().is_empty() {
             return Err(TestlogError::InvalidValue("crash_pack.reproduce must be non-empty".into()));
         }
         Ok(Self {
-            manifest: str_map("manifest")?,
+            manifest,
             log_prefix,
             seeds: str_vec("seeds")?,
-            fault_recipe: req_s("fault_recipe")?,
-            schedule_id: req_s("schedule_id")?,
+            fault_recipe,
+            schedule_id,
             binary_digests: str_map("binary_digests")?,
-            registry_digest: req_s("registry_digest")?,
+            registry_digest,
             argvs,
             reproduce,
         })
@@ -892,8 +968,11 @@ impl CrashPack {
         Ok(format!("blake3:{}", manifest.root.to_hex()))
     }
 
-    /// Load and verify a crash pack from `FMT-CAS-1`.
-    pub fn load_from_cas(cas: &CasStore, digest_str: &str) -> Result<Self, TestlogError> {
+    /// Load, verify, and return both parsed `CrashPack` and verified raw bytes from `FMT-CAS-1`.
+    pub(crate) fn load_from_cas_bytes(
+        cas: &CasStore,
+        digest_str: &str,
+    ) -> Result<(Self, Vec<u8>), TestlogError> {
         let hex = digest_str
             .strip_prefix("blake3:")
             .ok_or_else(|| TestlogError::InvalidValue("crash_pack digest must start with blake3:".into()))?;
@@ -901,7 +980,13 @@ impl CrashPack {
         let (_, bytes) = cas
             .get_verified(dig)
             .map_err(|e| TestlogError::Cas(e.to_string()))?;
-        Self::from_bytes(&bytes)
+        let pack = Self::from_bytes(&bytes)?;
+        Ok((pack, bytes))
+    }
+
+    /// Load and verify a crash pack from `FMT-CAS-1`.
+    pub fn load_from_cas(cas: &CasStore, digest_str: &str) -> Result<Self, TestlogError> {
+        Self::load_from_cas_bytes(cas, digest_str).map(|(p, _)| p)
     }
 }
 
@@ -912,6 +997,8 @@ pub struct ReplayResult {
     pub expected_verdict: String,
     pub reproduced_outcome: String,
     pub reproduced_refusal: Option<(String, String)>,
+    /// True when the record carried no `exec` block and only canonical roundtrip was verified.
+    pub canonical_only: bool,
     pub matched: bool,
 }
 
@@ -960,11 +1047,37 @@ pub fn replay_crash_pack(
             Some(Value::Null) | None => None,
             _ => return Err(TestlogError::Replay("exec.signal must be integer or null".into())),
         };
+        let exp_env_dig = match ex.get("envelope_digest") {
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(Value::Null) | None => None,
+            _ => return Err(TestlogError::Replay("exec.envelope_digest must be string or null".into())),
+        };
         let exp_env_ev = match ex.get("envelope_event") {
             Some(Value::String(s)) => Some(s.as_str()),
             Some(Value::Null) | None => None,
             _ => return Err(TestlogError::Replay("exec.envelope_event must be string or null".into())),
         };
+        let exp_anchor_before = match ex.get("anchor_before") {
+            Some(Value::String(s)) => Some(s.to_owned()),
+            Some(Value::Null) | None => None,
+            _ => return Err(TestlogError::Replay("exec.anchor_before must be string or null".into())),
+        };
+        let exp_anchor_after = match ex.get("anchor_after") {
+            Some(Value::String(s)) => Some(s.as_str()),
+            Some(Value::Null) | None => None,
+            _ => return Err(TestlogError::Replay("exec.anchor_after must be string or null".into())),
+        };
+        let mut exp_certs: Vec<String> = Vec::new();
+        match ex.get("certs") {
+            Some(Value::Array(arr)) => {
+                for item in arr {
+                    let s = item.as_str().ok_or_else(|| TestlogError::Replay("non-string entry in exec.certs".into()))?;
+                    exp_certs.push(s.to_owned());
+                }
+            }
+            None => {}
+            _ => return Err(TestlogError::Replay("exec.certs must be array".into())),
+        }
         let mut argv_vec: Vec<String> = Vec::new();
         match ex.get("argv") {
             Some(Value::Array(arr)) => {
@@ -989,37 +1102,35 @@ pub fn replay_crash_pack(
             _ => return Err(TestlogError::Replay("exec.env must be object".into())),
         }
         let is_kw = exp_outcome == "indeterminate_write";
-        let cap = run_binary(bin, bin_path, &argv_refs, &env_map, is_kw, None, None)?;
+        let cap = run_binary(bin, bin_path, &argv_refs, &env_map, is_kw, exp_anchor_before, None)?;
         let matched = cap.record.outcome.as_str() == exp_outcome
             && cap.record.exit == exp_exit
             && cap.record.signal == exp_signal
+            && cap.record.envelope_digest.as_deref() == exp_env_dig
             && cap.record.envelope_event.as_deref() == exp_env_ev
+            && cap.record.anchor_after.as_deref() == exp_anchor_after
+            && cap.record.certs == exp_certs
             && cap.refusal == orig_ref;
         return Ok(ReplayResult {
             step,
             expected_verdict,
             reproduced_outcome: cap.record.outcome.as_str().to_owned(),
             reproduced_refusal: cap.refusal,
+            canonical_only: false,
             matched,
         });
     }
-    // Non-exec deterministic failing record: verify canonical decode & exact bytes stability.
+    // Non-exec failing record: no binary to re-execute; verify canonical decode & exact bytes stability.
     let mut with_lf = last_line.as_bytes().to_vec();
     with_lf.push(b'\n');
     let decoded = Record::decode_line(&with_lf).map_err(|e| TestlogError::Replay(e.to_string()))?;
     let reencoded = decoded.encode_line().map_err(|e| TestlogError::Replay(e.to_string()))?;
-    let obs_str = {
-        let mut s = String::new();
-        if let Some(o) = decoded.get("observed") {
-            write_value_json(&mut s, o);
-        }
-        s
-    };
     Ok(ReplayResult {
         step,
         expected_verdict,
-        reproduced_outcome: obs_str,
+        reproduced_outcome: "canonical_roundtrip_only".to_owned(),
         reproduced_refusal: orig_ref,
+        canonical_only: true,
         matched: reencoded == with_lf,
     })
 }
@@ -1027,7 +1138,10 @@ pub fn replay_crash_pack(
 /// Receipt returned by [`TestLog::finish`] after validation and `FMT-CAS-1` persistence.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LogReceipt {
+    /// `FMT-CAS-1` Merkle root digest (`blake3:<64hex>`) of the stored NDJSON log.
     pub log_digest: String,
+    /// Flat BLAKE3 digest (`blake3:<64hex>`) over the exact raw NDJSON disk bytes.
+    pub raw_log_digest: String,
     pub trace_digest: String,
     pub validator_report_digest: String,
     pub crash_pack: Option<String>,
@@ -1099,8 +1213,10 @@ pub fn first_divergence(a: &[u8], b: &[u8]) -> Result<Option<Divergence>, Testlo
     let rb = decode(b).map_err(|e| TestlogError::Codec(e.to_string()))?;
     let shared = ra.len().min(rb.len());
     for i in 0..shared {
-        let sa = strip_for_trace(ra[i].as_value(), i == 0);
-        let sb = strip_for_trace(rb[i].as_value(), i == 0);
+        let is_start_a = ra[i].get("step").and_then(Value::as_str) == Some("run.start");
+        let is_start_b = rb[i].get("step").and_then(Value::as_str) == Some("run.start");
+        let sa = strip_for_trace(ra[i].as_value(), is_start_a);
+        let sb = strip_for_trace(rb[i].as_value(), is_start_b);
         if sa != sb {
             for k in KEYS {
                 if matches!(k, "ts" | "run_id" | "elapsed_ms" | "crash_pack") {
@@ -1216,9 +1332,6 @@ impl TestLog {
     /// Append one interior step record with automatic contiguous `seq` numbering.
     pub fn push_step(&mut self, s: StepInput) -> Result<u64, TestlogError> {
         let seq = self.records.len() as u64;
-        if let Some(vt) = s.vt_ns {
-            self.last_vt_ns = Some(vt);
-        }
         let exp_ref = s.expected.as_ref().map(|(v, src)| (v, src.as_str()));
         let rec = build_record(
             &s.ts,
@@ -1244,6 +1357,9 @@ impl TestLog {
             &s.elapsed_ms,
             None,
         )?;
+        if let Some(vt) = s.vt_ns {
+            self.last_vt_ns = Some(vt);
+        }
         self.records.push(rec);
         Ok(seq)
     }
@@ -1338,12 +1454,13 @@ impl TestLog {
         };
         let pending_pack = if verdict == "FAIL" {
             let pack = self.build_crash_pack("default", reproduce_cmd);
-            let expected_root = fpline_object::build_merkle_layout(&pack.to_canonical_bytes()).root;
-            Some((pack, format!("blake3:{}", expected_root.to_hex())))
+            let pack_bytes = pack.to_canonical_bytes();
+            let expected_root = fpline_object::build_merkle_layout(&pack_bytes).root;
+            Some((pack, pack_bytes, format!("blake3:{}", expected_root.to_hex())))
         } else {
             None
         };
-        let crash_pack = pending_pack.as_ref().map(|(_, d)| d.clone());
+        let crash_pack = pending_pack.as_ref().map(|(_, _, d)| d.clone());
         let end_elapsed = elapsed_ms_override
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format_elapsed_ms(self.started_at.elapsed()));
@@ -1382,7 +1499,22 @@ impl TestLog {
         if !pre_report.valid {
             return Err(TestlogError::ValidationFailed(Box::new(pre_report)));
         }
-        if let Some((pack, expected_dig)) = pending_pack {
+        if let Some((pack, pack_bytes, expected_dig)) = pending_pack {
+            let _ = CrashPack::from_bytes(&pack_bytes)?;
+            let pack_val = parse_source_json(&pack_bytes)
+                .map_err(|e| TestlogError::Codec(e.to_string()))?;
+            let mut pack_failures = Vec::new();
+            validator::check_pack_security(&pack_val, self.records.len().saturating_sub(1) as u64, &pre_ctx, &mut pack_failures);
+            if !pack_failures.is_empty() {
+                return Err(TestlogError::ValidationFailed(Box::new(ValidationReport {
+                    log_digest: pre_report.log_digest,
+                    cas_root: pre_report.cas_root,
+                    trace_digest: None,
+                    valid: false,
+                    counts: pre_report.counts,
+                    failures: pack_failures,
+                })));
+            }
             let stored_dig = pack.store_in_cas(cas)?;
             if stored_dig != expected_dig {
                 return Err(TestlogError::Cas(format!(
@@ -1399,6 +1531,7 @@ impl TestLog {
             .put_bytes(&bytes)
             .map_err(|e| TestlogError::Cas(e.to_string()))?;
         let log_digest = format!("blake3:{}", manifest.root.to_hex());
+        let raw_log_digest = format!("blake3:{}", hash(&bytes).to_hex());
         let rep_line = report.to_ndjson_line();
         let (rep_manifest, _) = cas
             .put_bytes(rep_line.as_bytes())
@@ -1408,6 +1541,7 @@ impl TestLog {
             bytes,
             LogReceipt {
                 log_digest,
+                raw_log_digest,
                 trace_digest,
                 validator_report_digest: format!("blake3:{}", rep_manifest.root.to_hex()),
                 crash_pack,
@@ -1492,9 +1626,10 @@ pub fn build_record(
 }
 
 fn load_log_arg(arg: &str, cas: Option<&CasStore>) -> Result<Vec<u8>, TestlogError> {
-    if let Some(hex) = arg.strip_prefix("blake3:")
-        && let Some(store) = cas
-    {
+    if let Some(hex) = arg.strip_prefix("blake3:") {
+        let store = cas.ok_or_else(|| {
+            TestlogError::Cas("CAS store required to resolve blake3: log reference".into())
+        })?;
         let dig = Digest::parse_hex(hex).map_err(|e| TestlogError::InvalidValue(e.to_string()))?;
         return store
             .get_verified(dig)
@@ -1518,7 +1653,7 @@ pub fn cli_dispatch(
         return (2, "{\"error\":\"usage: testlog <validate|digest|diff|schema|replay> ...\"}\n".into());
     };
     match sub {
-        "schema" => (0, testlog_json_schema()),
+        "schema" if args.len() == 1 => (0, testlog_json_schema()),
         "validate" if args.len() == 2 => match load_log_arg(&args[1], cas) {
             Ok(bytes) => {
                 let mut vctx = ctx.clone_with_cas(cas);
@@ -1552,8 +1687,21 @@ pub fn cli_dispatch(
             }
         },
         "diff" if args.len() == 3 => {
-            let (Ok(a), Ok(b)) = (load_log_arg(&args[1], cas), load_log_arg(&args[2], cas)) else {
-                return (ExitCode::Verification as u8, "{\"error\":\"cannot read input log(s)\"}\n".into());
+            let a = match load_log_arg(&args[1], cas) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    let mut msg = String::new();
+                    push_json_str(&mut msg, &format!("left log: {e}"));
+                    return (ExitCode::Verification as u8, format!("{{\"error\":{msg}}}\n"));
+                }
+            };
+            let b = match load_log_arg(&args[2], cas) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    let mut msg = String::new();
+                    push_json_str(&mut msg, &format!("right log: {e}"));
+                    return (ExitCode::Verification as u8, format!("{{\"error\":{msg}}}\n"));
+                }
             };
             match first_divergence(&a, &b) {
                 Ok(None) => (0, "{\"equal\":true,\"divergence\":null}\n".into()),
@@ -1590,7 +1738,13 @@ pub fn cli_dispatch(
                     push_json_str(&mut ss, &r.step);
                     push_json_str(&mut os, &r.reproduced_outcome);
                     let rc = if r.matched { 0 } else { ExitCode::Verification as u8 };
-                    (rc, format!("{{\"step\":{ss},\"matched\":{},\"reproduced_outcome\":{os}}}\n", r.matched))
+                    (
+                        rc,
+                        format!(
+                            "{{\"step\":{ss},\"matched\":{},\"canonical_only\":{},\"reproduced_outcome\":{os}}}\n",
+                            r.matched, r.canonical_only
+                        ),
+                    )
                 }
                 Err(e) => {
                     let mut msg = String::new();

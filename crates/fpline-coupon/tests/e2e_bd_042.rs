@@ -97,6 +97,25 @@ fn b3(data: &[u8]) -> String {
     format!("blake3:{}", hash(data).to_hex())
 }
 
+fn sh_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn discover_xtask_bin() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("FPLINE_XTASK_BIN").or_else(|_| std::env::var("XTASK_BIN"))
+        && !p.is_empty()
+    {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let self_exe = std::env::current_exe().ok()?;
+    let target_dir = self_exe.parent()?.parent()?;
+    let cand = target_dir.join(format!("xtask{}", std::env::consts::EXE_SUFFIX));
+    cand.is_file().then_some(cand)
+}
+
 #[test]
 #[ignore = "probe invoked by tests/e2e/harness_sample and harness_protocol"]
 fn bd042_probe_harness_e2e() {
@@ -133,9 +152,9 @@ fn bd042_probe_harness_e2e() {
         let env_payload = work.join("refusal_221.ndjson");
         std::fs::write(&env_payload, &env_line).expect("write refusal envelope");
         let fixture_bin = work.join("testlog-fixture-bin.sh");
+        let payload_q = sh_single_quote(&env_payload.to_string_lossy());
         let script_body = format!(
-            "#!/bin/sh\nif [ \"${{FPLINE_FIXTURE_MODE:-}}\" = \"refusal_221\" ]; then\n  cat '{}'\n  exit 3\nfi\nexit 2\n",
-            env_payload.display()
+            "#!/bin/sh\nif [ \"${{FPLINE_FIXTURE_MODE:-}}\" = \"refusal_221\" ]; then\n  cat {payload_q}\n  exit 3\nfi\nexit 2\n"
         );
         std::fs::write(&fixture_bin, script_body.as_bytes()).expect("write fixture helper");
         #[cfg(unix)]
@@ -437,27 +456,43 @@ fn bd042_probe_harness_e2e() {
         let (_, restored_log) = cas.get_verified(root_dig).expect("restore log from CAS");
         let recomputed_td = format!("blake3:{}", trace_digest_bytes(&restored_log).unwrap().to_hex());
         let cas_restored_exact = restored_log == bytes && recomputed_td == rcpt.trace_digest;
-        let raw_log_dig = b3(&bytes);
+        let raw_log_dig = rcpt.raw_log_digest.clone();
         let end_verdict = if rcpt.crash_pack.is_some() { "FAIL" } else { "PASS" };
         std::fs::write(&log_path, &bytes).expect("write log_path");
         println!(
-            "FPLINE_BD042_SUMMARY:{{\"log_digest\":\"{}\",\"raw_log_digest\":\"{}\",\"trace_digest\":\"{}\",\"cas_restored_exact\":{},\"mutated_rejected\":{},\"verdict\":\"{}\"}}",
-            rcpt.log_digest, raw_log_dig, rcpt.trace_digest, cas_restored_exact, mutated_rejected, end_verdict
+            "FPLINE_BD042_SUMMARY:{{\"log_digest\":\"{}\",\"raw_log_digest\":\"{}\",\"trace_digest\":\"{}\",\"cas_restored_exact\":{},\"mutated_rejected\":{},\"xtask_ran\":{},\"verdict\":\"{}\"}}",
+            rcpt.log_digest, raw_log_dig, rcpt.trace_digest, cas_restored_exact, mutated_rejected, xtask_opt.is_some(), end_verdict
         );
     } else if mode == "protocol" {
         let inv_raw = include_bytes!("../../../data/fixtures/testlog/protocol/invalid.ndjson");
         let val_raw = include_bytes!("../../../data/fixtures/testlog/protocol/valid.ndjson");
+        let rep_in = fpline_formats::testlog::parse_source_json(
+            include_bytes!("../../../data/fixtures/testlog/protocol/replay_inputs.json"),
+        )
+        .expect("parse replay_inputs.json");
+        let pinned_py_td = rep_in
+            .get("valid_trace_digest_py")
+            .and_then(fpline_formats::testlog::Value::as_str)
+            .expect("valid_trace_digest_py");
+        let pinned_inv_reason = rep_in
+            .get("expected_invalid_reason")
+            .and_then(fpline_formats::testlog::Value::as_str)
+            .expect("expected_invalid_reason");
         let mut ictx = make_ctx(&flib);
         let irep = validate_log_bytes(inv_raw, &mut ictx);
         let invalid_exit = irep.exit_code();
         let invalid_reason = irep.failures[0].rule.log_invalid_reason();
+        assert_eq!(invalid_reason, pinned_inv_reason, "protocol invalid reason drifted from replay_inputs.json");
         let mut vctx = make_ctx(&flib);
         let vrep = validate_log_bytes(val_raw, &mut vctx);
         assert!(vrep.valid, "protocol/valid.ndjson must validate: {:?}", vrep.failures);
         let (cm, _) = cas.put_bytes(val_raw).expect("cas put valid");
         let (_, restored) = cas.get_verified(cm.root).expect("cas get valid");
+        let td_val = format!("blake3:{}", trace_digest_bytes(val_raw).unwrap().to_hex());
+        let td_rest = format!("blake3:{}", trace_digest_bytes(&restored).unwrap().to_hex());
         let replay_matched = first_divergence(val_raw, &restored).unwrap().is_none()
-            && trace_digest_bytes(val_raw).unwrap() == trace_digest_bytes(&restored).unwrap();
+            && td_val == td_rest
+            && td_val == pinned_py_td;
 
         let mut log = TestLog::start(
             &ts,
@@ -535,17 +570,20 @@ fn e2e_bd_042_harness_sample_and_protocol() {
     let root = repo_root();
     let self_exe = std::env::current_exe().expect("current_exe");
     let work = fresh_scratch("runner");
+    let xtask_bin = discover_xtask_bin();
     for (script, out_name) in [
         ("tests/e2e/harness_sample", "sample.ndjson"),
         ("tests/e2e/harness_protocol", "protocol.ndjson"),
     ] {
         let out_path = work.join(out_name);
-        let output = Command::new("bash")
-            .arg(root.join(script))
+        let mut cmd = Command::new("bash");
+        cmd.arg(root.join(script))
             .arg(&out_path)
-            .env("FPLINE_BD042_PROBE_BIN", &self_exe)
-            .output()
-            .expect("spawn e2e script");
+            .env("FPLINE_BD042_PROBE_BIN", &self_exe);
+        if let Some(ref xb) = xtask_bin {
+            cmd.env("FPLINE_XTASK_BIN", xb);
+        }
+        let output = cmd.output().expect("spawn e2e script");
         assert!(
             output.status.success(),
             "{script} failed (rc={:?})\nstdout: {}\nstderr: {}",
