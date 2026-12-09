@@ -732,6 +732,7 @@ dependencies = [
 name = "fpline-forecast"
 version = "0.0.1"
 dependencies = [
+ "ed25519-dalek",
  "fpline-core",
  "fpline-registry",
 ]

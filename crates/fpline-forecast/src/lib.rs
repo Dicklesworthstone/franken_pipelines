@@ -23,6 +23,7 @@ mod quantiles;
 pub mod resolved_score;
 mod score;
 pub mod skill;
+pub mod transparency;
 mod values;
 
 pub use discrete::DiscreteDistribution;

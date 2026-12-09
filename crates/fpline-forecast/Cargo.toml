@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Typed proper-scoring kernels for explicit forecast representations"
 
 [dependencies]
+ed25519-dalek = { version = "=2.2.0", default-features = false }
 fpline-core = { path = "../fpline-core" }
 
 [dev-dependencies]
