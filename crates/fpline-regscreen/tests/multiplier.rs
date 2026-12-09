@@ -95,6 +95,52 @@ fn july_2026_notice_precision_and_signed_adjustment() {
 }
 
 #[test]
+fn source_capture_sequence_is_independent_of_selected_notice_sequence() {
+    let (prior, recent) = sets();
+    let mut spec = notice_spec(&prior, &recent);
+    spec.context.cut.sequence = 1;
+    spec.adjustment_source = source_with(&spec.adjustment_source, |source| source.sequence = 40);
+    let mut source_cut = spec.context.cut.clone(); source_cut.sequence = 40;
+    assert_eq!(NoticeBasis::from_supplied(spec.clone()), Err(MultiplierError::AvailabilityLookahead));
+    let basis = NoticeBasis::from_supplied_at_source_cut(spec.clone(), source_cut.clone()).unwrap();
+    let result = reconstruct(&basis, &prior, &recent).unwrap();
+    assert_eq!(result.matched_published_millionths(), Ok(1_014_290));
+    assert_eq!(basis.context().cut.sequence, 1);
+    assert_eq!(basis.source_cut().sequence, 40);
+    source_cut.sequence = 39;
+    assert_eq!(NoticeBasis::from_supplied_at_source_cut(spec, source_cut), Err(MultiplierError::AvailabilityLookahead));
+}
+
+#[test]
+fn monthly_receipts_use_source_cap_even_when_legal_cap_is_larger() {
+    let (prior, recent) = sets();
+    let mut monthly = recent.spec().clone();
+    monthly.observations[0].source = source_with(&monthly.observations[0].source, |source| source.sequence = 2);
+    let recent = MonthlySet::from_supplied(monthly).unwrap();
+    let spec = notice_spec(&prior, &recent);
+    let mut source_cut = spec.context.cut.clone(); source_cut.sequence = 1;
+    let basis = NoticeBasis::from_supplied_at_source_cut(spec, source_cut).unwrap();
+    assert_eq!(reconstruct(&basis, &prior, &recent), Err(MultiplierError::AvailabilityLookahead));
+}
+
+#[test]
+fn native_source_cut_is_fingerprinted_and_cannot_change_anchor_or_time() {
+    let (prior, recent) = sets();
+    let spec = notice_spec(&prior, &recent);
+    let mut source_cut = spec.context.cut.clone(); source_cut.sequence = 1;
+    let first = NoticeBasis::from_supplied_at_source_cut(spec.clone(), source_cut.clone()).unwrap();
+    source_cut.sequence = 2;
+    let second = NoticeBasis::from_supplied_at_source_cut(spec.clone(), source_cut.clone()).unwrap();
+    assert_ne!(first.fingerprint(), second.fingerprint());
+    assert_ne!(reconstruct(&first, &prior, &recent).unwrap().fingerprint(),
+        reconstruct(&second, &prior, &recent).unwrap().fingerprint());
+    source_cut.anchor = RuntimeId::parse("anc_other").unwrap();
+    assert!(NoticeBasis::from_supplied_at_source_cut(spec.clone(), source_cut).is_err());
+    let mut source_cut = spec.context.cut.clone(); source_cut.at_unix_seconds += 1;
+    assert!(NoticeBasis::from_supplied_at_source_cut(spec, source_cut).is_err());
+}
+
+#[test]
 fn published_annual_figures_bind_and_monthly_difference_is_diagnostic() {
     let prior = MonthlySet::from_supplied(monthly(2024, "258")).unwrap();
     let recent = MonthlySet::from_supplied(monthly(2025, "263")).unwrap();

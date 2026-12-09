@@ -268,12 +268,31 @@ pub struct NoticeBasisSpec {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NoticeBasis {
     pub(super) spec: NoticeBasisSpec,
+    source_cut: RateBasisKnowledgeCut,
     pub(super) published_millionths: i128,
     fingerprint: Digest,
 }
 impl NoticeBasis {
-    pub fn from_supplied(mut spec: NoticeBasisSpec) -> Result<Self, MultiplierError> {
-        spec.context.validate()?;
+    /// Compatibility profile for callers whose sources and authority share a
+    /// single sequence space. Store-backed consumers use the explicit variant.
+    pub fn from_supplied(spec: NoticeBasisSpec) -> Result<Self, MultiplierError> {
+        let source_cut = spec.context.cut.clone();
+        Self::from_supplied_at_source_cut(spec, source_cut)
+    }
+
+    /// Source receipts retain their native capture sequences. The source and
+    /// legal cuts must identify the same whole anchor and decision time, but
+    /// their sequence numbers are independent.
+    pub fn from_supplied_at_source_cut(
+        mut spec: NoticeBasisSpec, source_cut: RateBasisKnowledgeCut,
+    ) -> Result<Self, MultiplierError> {
+        if source_cut.anchor != spec.context.cut.anchor
+            || source_cut.at_unix_seconds != spec.context.cut.at_unix_seconds
+            || spec.context.cut.sequence == 0
+        { return Err(MultiplierError::Invalid("source and legal cuts require one anchor and decision time")); }
+        let mut source_context = spec.context.clone();
+        source_context.cut = source_cut.clone();
+        source_context.validate()?;
         // This is an evidence set, not a precedence chain. Import ordering must
         // not change identity, and sorting never resolves competing authorities.
         spec.context.history.sort_by(|left, right| {
@@ -298,32 +317,39 @@ impl NoticeBasis {
                     if parsed.scale != *decimal_places || !parsed.value.is_positive() {
                         return Err(MultiplierError::Invalid("published annual figure or precision"));
                     }
-                    figure.source.require_known(&spec.context)?;
+                    figure.source.require_known(&source_context)?;
                 }
             }
             AnnualPrecision::RoundedMonthlyMean { decimal_places, rounding } => {
                 if *decimal_places > 38 { return Err(MultiplierError::Invalid("annual precision")); }
-                rounding.validate(&spec.context)?;
+                rounding.validate(&source_context)?;
             }
             AnnualPrecision::Unstated => return Err(MultiplierError::PrecisionUnstated),
         }
         if adjustment(&spec.adjustment_token)? != spec.signed_adjustment {
             return Err(MultiplierError::AdjustmentMismatch);
         }
-        spec.adjustment_source.require_known(&spec.context)?;
-        spec.multiplier_rounding.validate(&spec.context)?;
-        spec.published_multiplier_source.require_known(&spec.context)?;
+        spec.adjustment_source.require_known(&source_context)?;
+        spec.multiplier_rounding.validate(&source_context)?;
+        spec.published_multiplier_source.require_known(&source_context)?;
         let published = decimal(&spec.published_multiplier_token)?;
         if published.scale != 6 || !published.value.is_positive() {
             return Err(MultiplierError::Invalid("published multiplier must be positive with six decimals"));
         }
         let published_millionths = published.value.round_scaled(6, RoundingMode::Exact)?.value;
-        let mut out = Fingerprint::new(b"fpline.regscreen.multiplier.notice-basis/1");
+        let mut out = Fingerprint::new(b"fpline.regscreen.multiplier.notice-basis/2");
         out.notice_spec(&spec);
-        Ok(Self { spec, published_millionths, fingerprint: out.finish() })
+        out.source_cut(&source_cut);
+        Ok(Self { spec, source_cut, published_millionths, fingerprint: out.finish() })
     }
     pub fn spec(&self) -> &NoticeBasisSpec { &self.spec }
     pub fn context(&self) -> &NoticeContext { &self.spec.context }
+    pub fn source_cut(&self) -> &RateBasisKnowledgeCut { &self.source_cut }
+    pub(crate) fn source_context(&self) -> NoticeContext {
+        let mut context = self.spec.context.clone();
+        context.cut = self.source_cut.clone();
+        context
+    }
     pub const fn fingerprint(&self) -> Digest { self.fingerprint }
     pub const fn published_millionths(&self) -> i128 { self.published_millionths }
     pub fn derived_offset(&self) -> Result<Rational, MultiplierError> {
@@ -363,7 +389,7 @@ pub(super) fn decimal(token: &str) -> Result<Decimal, MultiplierError> {
     Ok(Decimal { value: Rational::from_decimal(signed, scale)?, scale })
 }
 
-fn adjustment(token: &str) -> Result<Rational, MultiplierError> {
+pub(super) fn adjustment(token: &str) -> Result<Rational, MultiplierError> {
     text(token)?;
     let suffix = token.strip_prefix("PPI-FG")
         .ok_or(MultiplierError::Invalid("adjustment token profile"))?.trim_start_matches(' ');
