@@ -29,6 +29,7 @@ members = [
     "crates/fpline-ratebase",
     "crates/fpline-crosswalk",
     "crates/fpline-stamp",
+    "crates/fpline-fa-bridge",
     "crates/fpline-lab",
     "crates/fpline-coupon",
 ]

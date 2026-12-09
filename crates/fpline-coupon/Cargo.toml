@@ -26,6 +26,7 @@ fpline-regscreen = { path = "../fpline-regscreen", optional = true }
 [dev-dependencies]
 fpline-automata = { path = "../fpline-automata" }
 fpline-cos = { path = "../fpline-cos" }
+fpline-fa-bridge = { path = "../fpline-fa-bridge" }
 fpline-forecast = { path = "../fpline-forecast" }
 fpline-lab = { path = "../fpline-lab" }
 fpline-ledger = { path = "../fpline-ledger" }

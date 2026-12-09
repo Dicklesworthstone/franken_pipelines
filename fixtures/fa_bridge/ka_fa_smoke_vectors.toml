@@ -1,0 +1,66 @@
+# Unsealed M0 analytical smoke vectors for BD-090 (fpline-fa-bridge).
+# HONESTY NOTE: These encode the published plan specifications (§25.4.1, §25.4.2, §25.7)
+# for optional M0 smoke verification only. They are NOT independent second-person BD-303
+# sealed FMT-ORACLE-1 capture records; BD-303 remains open for independent authoring and review.
+
+[meta]
+id = "bd090.ka_fa_smoke_vectors.v1"
+seal_status = "unsealed_m0_smoke_pending_bd303"
+reference_spec = "BD-090 (§25.4.1, §25.4.2, §25.7)"
+
+[ka_fa_01_s_lt_w]
+average_cwip_cents = "10000000000"
+short_term_debt_cents = "2000000000"
+short_term_rate_num = "5"
+short_term_rate_den = "100"
+long_term_debt_cents = "60000000000"
+long_term_rate_num = "55"
+long_term_rate_den = "1000"
+preferred_stock_cents = "0"
+preferred_rate_num = "0"
+preferred_rate_den = "1"
+common_equity_cents = "40000000000"
+common_equity_rate_num = "12"
+common_equity_rate_den = "100"
+expected_sigma_num = "1"
+expected_sigma_den = "5"
+expected_ai_num = "364"
+expected_ai_den = "10000"
+expected_ae_num = "384"
+expected_ae_den = "10000"
+expected_borrowed_cents = "30333333"
+expected_equity_cents = "32000000"
+
+[ka_fa_01_s_gt_w]
+average_cwip_cents = "10000000000"
+short_term_debt_cents = "12000000000"
+short_term_rate_num = "5"
+short_term_rate_den = "100"
+expected_ai_num = "5"
+expected_ai_den = "100"
+expected_ae_num = "0"
+expected_ae_den = "1"
+expected_borrowed_cents = "41666667"
+expected_equity_cents = "0"
+
+[ka_fa_02_mains_m1]
+account = "367"
+opening_plant_cents = "50000000000"
+closing_plant_cents = "50000000000"
+annual_rate_num = "25"
+annual_rate_den = "1000"
+expected_depreciation_cents = "104166667"
+
+[ka_fa_04_example]
+base_revenue_m = "292.00"
+current_revenue_m = "291.27"
+rate_base = "0.40"
+rate_current = "0.42"
+mdq_base = "2.0"
+mdq_current = "1.9"
+days_base = "365.0"
+days_current = "365.0"
+expected_log_mean_m_rounded3 = "291.635"
+expected_rate_effect_m_rounded3 = "14.229"
+expected_mdq_effect_m_rounded3 = "-14.959"
+expected_total_delta_m = "-0.730"

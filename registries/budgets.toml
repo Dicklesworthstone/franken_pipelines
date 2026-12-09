@@ -586,7 +586,8 @@ main_deps = ["formats (neutral money-only intent, §25.15)", "no `fpline-books` 
 kloc_target = 9.0
 first_ship = "M0"
 first_ship_slices = ["M0 (optional shadow)", "M1 (internal adapter)", "M2–M3 (subprocess bridge)"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-fa-bridge/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-simworker"

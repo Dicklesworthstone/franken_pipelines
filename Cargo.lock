@@ -699,6 +699,7 @@ dependencies = [
  "fpline-core",
  "fpline-cos",
  "fpline-envelope",
+ "fpline-fa-bridge",
  "fpline-filing",
  "fpline-forecast",
  "fpline-formats",
@@ -732,6 +733,17 @@ version = "0.0.1"
 dependencies = [
  "fpline-registry",
  "serde",
+]
+
+[[package]]
+name = "fpline-fa-bridge"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+ "fpline-formats",
+ "fpline-money",
+ "fpline-time",
+ "fpline-units",
 ]
 
 [[package]]

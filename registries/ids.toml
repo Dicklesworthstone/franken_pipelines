@@ -162,7 +162,7 @@ name = "fpline-fa-bridge"
 layer = "V"
 subsystem = "Ledger (outbox, shadow executor)"
 milestone = "M0"
-status = "planned"
+status = "active"
 
 [[crate]]
 name = "fpline-fa-conformance"

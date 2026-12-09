@@ -704,6 +704,44 @@ fn eligible_consumer(
     Ok(id.to_owned())
 }
 
+/// Apply `eligible_consumer` for a workspace budget row, allowing the earliest `M1` consumer only
+/// when `first_ship == M0`, every `M0` entry in `first_ship_slices` is explicitly optional (e.g.,
+/// D-12 firewall `fpline-fa-bridge`), and zero non-author `M0` descendants mention the crate.
+fn eligible_consumer_for_row(
+    contract: &str, catalog: &ConsumerCatalog, row: &BudgetRow,
+) -> Result<String, String> {
+    let m0_optional_only = row.first_ship == Milestone::M0
+        && row.first_ship_slices.iter().any(|s| s.starts_with("M0"))
+        && row
+            .first_ship_slices
+            .iter()
+            .filter(|s| s.starts_with("M0"))
+            .all(|s| s.to_ascii_lowercase().contains("optional"));
+    if m0_optional_only && let Ok(decl) = extract_consumer_declaration(contract) {
+        let author_trackers: BTreeSet<&str> = decl
+            .authors
+            .iter()
+            .filter_map(|a| catalog.beads.get(*a).map(|b| b.tracker_id.as_str()))
+            .collect();
+        let short = row.crate_name.strip_prefix("fpline-").unwrap_or(&row.crate_name);
+        let has_m0_consumer = !author_trackers.is_empty()
+            && catalog.beads.iter().any(|(pid, cand)| {
+                cand.milestone == Milestone::M0
+                    && !decl.authors.contains(pid.as_str())
+                    && (contains_ident_token(&cand.text, &row.crate_name)
+                        || cand
+                            .text
+                            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                            .any(|w| w == short))
+                    && !catalog.ancestors(&cand.tracker_id).is_disjoint(&author_trackers)
+            });
+        if !has_m0_consumer {
+            return eligible_consumer(contract, catalog, &row.crate_name, Milestone::M1);
+        }
+    }
+    eligible_consumer(contract, catalog, &row.crate_name, row.first_ship)
+}
+
 fn adr_file_identifies_ref(path: &Path, body: &str, adr_ref: &str) -> bool {
     let fname = path.file_name().and_then(|x| x.to_str()).unwrap_or("");
     let stem = path.file_stem().and_then(|x| x.to_str()).unwrap_or("");
@@ -919,7 +957,7 @@ fn evaluate_profile_scope_with_catalog(
                     let detail = errs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
                     diags.push(ScopeDiagnostic::new("FAIL", pid, inv, "check-scope::contract_invalid", cn, "§0.2 / L-5 / §42.4", format!("CONTRACT.md invalid: {detail}")));
                 }
-                match eligible_consumer(&text, consumers, cn, row.first_ship) {
+                match eligible_consumer_for_row(&text, consumers, row) {
                     Ok(bead) => Some(bead),
                     Err(error) => {
                         diags.push(ScopeDiagnostic::new(
@@ -1618,7 +1656,7 @@ mod tests {
         for row in registry.crates.iter().filter(|row| row.status == crate::check_budgets::CrateStatus::Active) {
             let path = root.join(row.contract.as_ref().expect("active budget contract path"));
             let body = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            eligible_consumer(&body, &catalog, &row.crate_name, row.first_ship)
+            eligible_consumer_for_row(&body, &catalog, row)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
         }
         for (name, first, later) in [

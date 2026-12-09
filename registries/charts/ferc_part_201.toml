@@ -1,0 +1,556 @@
+# FERC Uniform System of Accounts Prescribed for Natural Gas Companies (18 CFR Part 201)
+# Imported chart file for fpline-fa-bridge (BD-090, §25.3).
+# Rows with verify = true are NOT load-bearing until a fixture supplies an eCFR paragraph citation (G-FA-6).
+
+id = "ferc-usofa-part-201-v1"
+title = "FERC 18 CFR Part 201 — Natural Gas Companies"
+authority = "18 CFR Part 201 (eCFR current to 2026-11-25)"
+default_currency = "USD"
+
+# Non-leaf summary headers (posting rejected by shadow leaf-only law)
+[[account]]
+code = "100-HDR"
+name = "Gas Utility Plant and Cash (Header)"
+leaf = false
+normal_balance = "debit"
+
+[[account]]
+code = "360-HDR"
+name = "Transmission Plant Detail (Header)"
+parent = "100-HDR"
+leaf = false
+normal_balance = "debit"
+
+[[account]]
+code = "400-HDR"
+name = "Operating Income and Credits (Header)"
+leaf = false
+normal_balance = "credit"
+
+[[account]]
+code = "850-HDR"
+name = "Transmission Operation and Maintenance Expenses (Header)"
+leaf = false
+normal_balance = "debit"
+
+# Utility plant, reserve, cash, and gas storage
+[[account]]
+code = "101"
+name = "Gas plant in service"
+parent = "100-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+ecfr_citation = "18 CFR Part 201 Account 101"
+
+[[account]]
+code = "106"
+name = "Completed construction not classified — Gas"
+parent = "100-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "107"
+name = "Construction work in progress — Gas"
+parent = "100-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+required_dimensions = ["project"]
+ecfr_citation = "18 CFR Part 201 Account 107; Gas Plant Instruction 3(17)"
+
+[[account]]
+code = "108"
+name = "Accumulated provision for depreciation of gas utility plant"
+parent = "100-HDR"
+leaf = true
+normal_balance = "credit"
+statement = "contra_asset"
+ecfr_citation = "18 CFR Part 201 Account 108; Gas Plant Instruction 10"
+
+[[account]]
+code = "114"
+name = "Gas plant acquisition adjustments"
+parent = "100-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "115"
+name = "Accumulated provision for amortization of gas plant acquisition adjustments"
+parent = "100-HDR"
+leaf = true
+normal_balance = "credit"
+statement = "contra_asset"
+verify = true
+
+[[account]]
+code = "117.1"
+name = "Gas stored — Base gas"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "117.2"
+name = "System balancing gas"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "117.3"
+name = "Gas stored in reservoirs and pipelines — Noncurrent"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "117.4"
+name = "Gas owed to system gas"
+leaf = true
+normal_balance = "credit"
+statement = "liability"
+verify = true
+
+[[account]]
+code = "123.1"
+name = "Investment in subsidiary companies"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "131"
+name = "Cash"
+parent = "100-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+ecfr_citation = "18 CFR Part 201 Account 131"
+
+# Regulatory assets/liabilities, deferred items, ADIT, ARO, refunds
+[[account]]
+code = "182.3"
+name = "Other regulatory assets"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "186"
+name = "Miscellaneous deferred debits"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "190"
+name = "Accumulated deferred income taxes"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "229"
+name = "Accumulated provision for rate refunds"
+leaf = true
+normal_balance = "credit"
+statement = "liability"
+verify = true
+
+[[account]]
+code = "230"
+name = "Asset retirement obligations"
+leaf = true
+normal_balance = "credit"
+statement = "liability"
+verify = true
+
+[[account]]
+code = "254"
+name = "Other regulatory liabilities"
+leaf = true
+normal_balance = "credit"
+statement = "liability"
+verify = true
+
+[[account]]
+code = "281"
+name = "Accumulated deferred income taxes — Accelerated amortization property"
+leaf = true
+normal_balance = "credit"
+statement = "liability"
+verify = true
+
+[[account]]
+code = "282"
+name = "Accumulated deferred income taxes — Other property"
+leaf = true
+normal_balance = "credit"
+statement = "liability"
+verify = true
+
+[[account]]
+code = "283"
+name = "Accumulated deferred income taxes — Other"
+leaf = true
+normal_balance = "credit"
+statement = "liability"
+verify = true
+
+# Transmission plant detail
+[[account]]
+code = "365.1"
+name = "Land and land rights"
+parent = "360-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "365.2"
+name = "Rights-of-way"
+parent = "360-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "366"
+name = "Structures and improvements"
+parent = "360-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "367"
+name = "Mains"
+parent = "360-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+ecfr_citation = "18 CFR Part 201 Account 367"
+
+[[account]]
+code = "368"
+name = "Compressor station equipment"
+parent = "360-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "369"
+name = "Measuring and regulating station equipment"
+parent = "360-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+# Depreciation, regulatory debits/credits, taxes, AFUDC, revenues
+[[account]]
+code = "403"
+name = "Depreciation expense"
+parent = "400-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+ecfr_citation = "18 CFR Part 201 Account 403"
+
+[[account]]
+code = "403.1"
+name = "Depreciation expense for asset retirement costs"
+parent = "400-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "407.3"
+name = "Regulatory debits"
+parent = "400-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "407.4"
+name = "Regulatory credits"
+parent = "400-HDR"
+leaf = true
+normal_balance = "credit"
+statement = "revenue"
+verify = true
+
+[[account]]
+code = "410.1"
+name = "Provision for deferred income taxes, utility operating income"
+parent = "400-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "411.1"
+name = "Provision for deferred income taxes — Credit, utility operating income"
+parent = "400-HDR"
+leaf = true
+normal_balance = "credit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "411.10"
+name = "Accretion expense"
+parent = "400-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "418.1"
+name = "Equity in earnings of subsidiary companies"
+parent = "400-HDR"
+leaf = true
+normal_balance = "credit"
+statement = "other_income"
+verify = true
+
+[[account]]
+code = "419.1"
+name = "Allowance for other funds used during construction"
+parent = "400-HDR"
+leaf = true
+normal_balance = "credit"
+statement = "other_income"
+ecfr_citation = "18 CFR Part 201 Account 419.1; Gas Plant Instruction 3(17)"
+
+[[account]]
+code = "432"
+name = "Allowance for borrowed funds used during construction — Credit"
+parent = "400-HDR"
+leaf = true
+normal_balance = "credit"
+statement = "interest_credit"
+ecfr_citation = "18 CFR Part 201 Account 432; Gas Plant Instruction 3(17)"
+
+[[account]]
+code = "489.2"
+name = "Revenues from transportation of gas of others through transmission facilities"
+parent = "400-HDR"
+leaf = true
+normal_balance = "credit"
+statement = "revenue"
+verify = true
+
+[[account]]
+code = "495"
+name = "Other gas revenues"
+parent = "400-HDR"
+leaf = true
+normal_balance = "credit"
+statement = "revenue"
+verify = true
+
+[[account]]
+code = "496"
+name = "Provision for rate refunds"
+parent = "400-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "revenue"
+verify = true
+
+# Transmission O&M (850-867) and A&G (920)
+[[account]]
+code = "850"
+name = "Operation supervision and engineering"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "851"
+name = "System control and load dispatching"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "852"
+name = "Communication system expenses"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "853"
+name = "Compressor station labor and expenses"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "854"
+name = "Gas for compressor station fuel"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "855"
+name = "Other fuel and power for compressor stations"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "856"
+name = "Mains expenses"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "857"
+name = "Measuring and regulating station expenses"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "858"
+name = "Transmission and compression of gas by others"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "859"
+name = "Other expenses"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "860"
+name = "Rents"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "861"
+name = "Maintenance supervision and engineering"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "862"
+name = "Maintenance of structures and improvements"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "863"
+name = "Maintenance of mains"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "864"
+name = "Maintenance of compressor station equipment"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "865"
+name = "Maintenance of measuring and regulating station equipment"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "866"
+name = "Maintenance of communication equipment"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "867"
+name = "Maintenance of other equipment"
+parent = "850-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "920"
+name = "Administrative and general salaries"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true

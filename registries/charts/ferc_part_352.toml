@@ -1,0 +1,82 @@
+# FERC Uniform Systems of Accounts Prescribed for Oil Pipeline Companies (18 CFR Part 352)
+# Imported chart file for fpline-fa-bridge (BD-090, §25.3).
+# Per OPEN-FA-4 and G-FA-6, all rows carry verify = true until paragraph-level eCFR citations are supplied.
+
+id = "ferc-usofa-part-352-v1"
+title = "FERC 18 CFR Part 352 — Oil Pipeline Companies"
+authority = "18 CFR Part 352 (eCFR current to 2026-11-25; OPEN-FA-4 verify)"
+default_currency = "USD"
+
+[[account]]
+code = "30-HDR"
+name = "Carrier Property and Reserves (Header)"
+leaf = false
+normal_balance = "debit"
+
+[[account]]
+code = "30"
+name = "Carrier property (verify)"
+parent = "30-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "31"
+name = "Accrued depreciation — Carrier property (verify)"
+parent = "30-HDR"
+leaf = true
+normal_balance = "credit"
+statement = "contra_asset"
+verify = true
+
+[[account]]
+code = "33"
+name = "Operating oil supply (verify)"
+parent = "30-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "34"
+name = "Noncarrier property (verify)"
+parent = "30-HDR"
+leaf = true
+normal_balance = "debit"
+statement = "asset"
+verify = true
+
+[[account]]
+code = "64"
+name = "Accumulated deferred income tax liabilities (verify)"
+leaf = true
+normal_balance = "credit"
+statement = "liability"
+verify = true
+
+[[account]]
+code = "600"
+name = "Operating revenues (verify)"
+leaf = true
+normal_balance = "credit"
+statement = "revenue"
+verify = true
+
+[[account]]
+code = "610"
+name = "Operating expenses (verify)"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
+
+[[account]]
+code = "671"
+name = "Provision for deferred taxes (verify)"
+leaf = true
+normal_balance = "debit"
+statement = "expense"
+verify = true
