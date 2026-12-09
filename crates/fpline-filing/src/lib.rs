@@ -16,3 +16,4 @@ pub mod lexical;
 pub mod mapping;
 pub mod quarters;
 pub mod reg_quote;
+pub mod witness_codec;
