@@ -652,7 +652,7 @@ impl ServiceNode {
                         (Some(f), Some(JsonValue::String(ef))) => f == ef.as_str(),
                         _ => false,
                     };
-                    if v.get("endpoint").and_then(JsonValue::as_str) != Some(endpoint)
+                    if v.get("endpoint").and_then(JsonValue::as_str).is_none_or(|ep| norm_http_endpoint(ep) != norm_http_endpoint(endpoint))
                         || v.get("source_key").and_then(JsonValue::as_str) != Some(source_key.as_str())
                         || !feed_matches
                         || v.get("cas_root").and_then(JsonValue::as_str) != Some(cas_hex.as_str())
@@ -3881,6 +3881,10 @@ impl ServiceNode {
             }
         }
     }
+}
+
+pub(crate) fn norm_http_endpoint(ep: &str) -> String {
+    parse_http_endpoint_parts(ep).map_or_else(|_| ep.to_owned(), |(sc, ho, po, pa)| format_http_endpoint(&sc, &ho, po, &pa))
 }
 
 pub(crate) fn hex_bytes(bytes: &[u8]) -> String {

@@ -3566,3 +3566,151 @@ fn wave15_audit_fixes_gate_prereqs_harvester_and_etariff() {
         }
     }
 }
+
+#[test]
+fn wave16_service_gate_commit_subject_and_outbox_endpoint_normalization() {
+    let dir = temp_dir("w16_sv");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x61u8; 32], None).unwrap();
+    let ci = node.sessions_mut().issue(
+        "ci-w16",
+        [ServiceRoleCap::CiGateRunner, ServiceRoleCap::PublicRead].into_iter().collect(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let op = node.sessions_mut().issue(
+        "op-w16",
+        all_roles(),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let dig = |s: &[u8]| fpline_core::hash::hash(s).to_hex();
+
+    // W15-SV-1 & W15-SV-2: register a PASS on commit `c_old` and a decoy-subject PASS on `c_cur`,
+    // then cite each as a downstream prerequisite on `c_cur` (`GATE-CORE-01` and `GATE-CORE-02`).
+    let (e_old, env_old) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-UNITS-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_old")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w16_old"))), ("trace_digest".into(), JsonValue::string(dig(b"w16_oldt"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-UNITS-01:M0:W16OLD:g0"));
+    assert_eq!(e_old, ExitCode::Ok, "register c_old failed: {env_old:?}");
+    let id_old = env_old.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+
+    let (e_dec, env_dec) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-UNITS-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("subject".into(), JsonValue::string("decoy-wrong-subject")),
+        ("commit".into(), JsonValue::string("c_cur")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w16_decoy"))), ("trace_digest".into(), JsonValue::string(dig(b"w16_decoyt"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-UNITS-01:M0:W16DEC:g0"));
+    assert_eq!(e_dec, ExitCode::Ok, "register decoy failed: {env_dec:?}");
+    let id_dec = env_dec.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+
+    let (e_ds1, env_ds1) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_cur")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w16_ds1"))), ("trace_digest".into(), JsonValue::string(dig(b"w16_ds1t"))),
+        ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&id_old)])),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-CORE-01:M0:W16DS1:g0"));
+    assert_eq!(e_ds1, ExitCode::Ok, "{env_ds1:?}");
+    let id_ds1 = env_ds1.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+
+    let (e_ds2, env_ds2) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_cur")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w16_ds2"))), ("trace_digest".into(), JsonValue::string(dig(b"w16_ds2t"))),
+        ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&id_dec)])),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-CORE-01:M0:W16DS2:g0"));
+    assert_eq!(e_ds2, ExitCode::Ok, "{env_ds2:?}");
+    let id_ds2 = env_ds2.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+
+    let (_, gc) = call(&mut node, &op, "gate.check", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-01")),
+        ("commit".into(), JsonValue::string("c_cur")),
+    ]), None);
+    assert_eq!(
+        gc.get("data").and_then(|d| d.get("overall_pass")),
+        Some(&JsonValue::Bool(false)),
+        "W15-SV-1/2: downstream GATE-CORE-01 citing ineligible prereqs must not pass: {gc:?}"
+    );
+    let Some(JsonValue::Array(stages)) = gc.get("data").and_then(|d| d.get("stages")) else {
+        panic!("missing stages array in {gc:?}");
+    };
+    let Some(JsonValue::Array(excls)) = stages[0].get("exclusions") else {
+        panic!("missing exclusions array in {stages:?}");
+    };
+    for ds_id in [&id_ds1, &id_ds2] {
+        assert!(
+            excls.iter().any(|e| {
+                e.get("record_id").and_then(JsonValue::as_str) == Some(ds_id.as_str())
+                    && e.get("reason").and_then(JsonValue::as_str) == Some("upstream_excluded")
+            }),
+            "W15-SV-1/2: expected upstream_excluded for {ds_id} in {excls:?}"
+        );
+    }
+
+    // Positive control: valid same-commit, canonical-subject prerequisite lets downstream pass.
+    let (e_okp, env_okp) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-UNITS-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_cur")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w16_okp"))), ("trace_digest".into(), JsonValue::string(dig(b"w16_okpt"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-UNITS-01:M0:W16OKP:g0"));
+    assert_eq!(e_okp, ExitCode::Ok, "{env_okp:?}");
+    let id_okp = env_okp.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    assert_eq!(call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_cur")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w16_ds3"))), ("trace_digest".into(), JsonValue::string(dig(b"w16_ds3t"))),
+        ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&id_okp)])),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-CORE-01:M0:W16DS3:g0")).0, ExitCode::Ok);
+    let (_, gc_ok) = call(&mut node, &op, "gate.check", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-01")),
+        ("commit".into(), JsonValue::string("c_cur")),
+    ]), None);
+    assert_eq!(gc_ok.get("data").and_then(|d| d.get("overall_pass")), Some(&JsonValue::Bool(true)), "{gc_ok:?}");
+
+    // W15-SV-4: outbox drain commits initial receipt (`z`), treats equivalent `%7a` duplicate as
+    // idempotent (`receipt_count == 1`), and rejects a genuinely different endpoint with Conflict (560).
+    let req_id = "hrq_w16_norm_001";
+    let cas_hex = dig(b"w16-harvest-body");
+    let sha_hex: String = fpline_core::hash::sha256_bytes(b"w16-harvest-body").iter().map(|b| format!("{b:02x}")).collect();
+    let outbox = dir.join("harvester").join("outbox");
+    std::fs::create_dir_all(&outbox).unwrap();
+    let write_wrapped = |fname: &str, ep: &str| {
+        let payload_obj = JsonValue::Object(BTreeMap::from([
+            ("request_id".into(), JsonValue::string(req_id)),
+            ("source_key".into(), JsonValue::string("ferc.w16")),
+            ("endpoint".into(), JsonValue::string(ep)),
+            ("http_status".into(), JsonValue::unsigned(200)),
+            ("body_sha256".into(), JsonValue::string(&sha_hex)),
+            ("cas_root".into(), JsonValue::string(&cas_hex)),
+            ("byte_len".into(), JsonValue::unsigned(16)),
+            ("fetched_unix_secs".into(), JsonValue::unsigned(1_796_731_200)),
+        ]));
+        let payload_str = String::from_utf8(json::encode(&payload_obj).unwrap()).unwrap();
+        let wrapper = JsonValue::Object(BTreeMap::from([
+            ("payload_json".into(), JsonValue::string(&payload_str)),
+            ("payload_blake3".into(), JsonValue::string(fpline_core::hash::hash(payload_str.as_bytes()).to_hex())),
+        ]));
+        std::fs::write(outbox.join(fname), json::encode(&wrapper).unwrap()).unwrap();
+    };
+    write_wrapped("001_orig.json", "https://example.gov/path/z");
+    let (dr1_e, dr1_env) = call(&mut node, &op, "survey.source.harvest", BTreeMap::new(), None);
+    assert_eq!(dr1_e, ExitCode::Ok, "first outbox drain failed: {dr1_env:?}");
+    assert_eq!(dr1_env.get("data").and_then(|d| d.get("receipt_count")), Some(&JsonValue::unsigned(1)));
+
+    write_wrapped("002_legacy_pct7a.json", "https://example.gov/path/%7a");
+    let (dr2_e, dr2_env) = call(&mut node, &op, "survey.source.harvest", BTreeMap::new(), None);
+    assert_eq!(dr2_e, ExitCode::Ok, "W15-SV-4: equivalent %7a duplicate must be idempotent: {dr2_env:?}");
+    assert_eq!(dr2_env.get("data").and_then(|d| d.get("receipt_count")), Some(&JsonValue::unsigned(1)));
+
+    write_wrapped("003_conflict.json", "https://example.gov/path/other");
+    let (dr3_e, dr3_env) = call(&mut node, &op, "survey.source.harvest", BTreeMap::new(), None);
+    assert_eq!(dr3_e, ExitCode::Conflict, "W15-SV-4: mismatched endpoint must refuse 560 Conflict: {dr3_env:?}");
+}

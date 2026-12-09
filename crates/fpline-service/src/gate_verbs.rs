@@ -473,12 +473,6 @@ impl ServiceNode {
                     "KILL-TRIGGERED" => WitnessOutcome::KillTriggered { trigger_id: self_cg.to_owned() },
                     _ => WitnessOutcome::Fail { reason: "unknown outcome".into() },
                 };
-                let mut pre_exclusion = if matches!(outcome, WitnessOutcome::Pass) {
-                    find_rerun_invalidation(&rerun_invalidations, gates, &r, self_cg)
-                        .map(|inv| format!("superseded_by_open_decision_rerun:{}", inv.odr_id))
-                } else {
-                    None
-                };
                 let log_state = if r.log_valid {
                     LogValidationState::Valid {
                         log_digest: r.log_digest,
@@ -491,10 +485,20 @@ impl ServiceNode {
                     }
                 };
                 let wd = gate_witness_digest(&r);
-                let is_record_stage = catalogue.show_stage(&r.gate_id, &r.stage).is_some_and(|s| matches!(s.acceptance, AcceptanceClass::Record));
+                let stage_spec = catalogue.show_stage(&r.gate_id, &r.stage);
+                let is_record_stage = stage_spec.is_some_and(|s| matches!(s.acceptance, AcceptanceClass::Record));
                 let is_adverse_breaker = matches!(outcome, WitnessOutcome::KillTriggered { .. })
-                    || (matches!(outcome, WitnessOutcome::Fail { .. }) && (!is_record_stage || r.measured_denominators == 0));
+                    || (matches!(outcome, WitnessOutcome::Fail { .. })
+                        && (!is_record_stage
+                            || r.measured_denominators == 0
+                            || stage_spec.is_some_and(|s| !s.permitted_outcomes.contains(&fpline_registry::gate_eval::OutcomeKind::Fail))));
                 let apply_prereq_excl = !is_adverse_breaker && (matches!(outcome, WitnessOutcome::Pass) || is_record_stage);
+                let mut pre_exclusion = if apply_prereq_excl {
+                    find_rerun_invalidation(&rerun_invalidations, gates, &r, self_cg)
+                        .map(|inv| format!("superseded_by_open_decision_rerun:{}", inv.odr_id))
+                } else {
+                    None
+                };
                 let self_sk = StageKey::new(self_cg, &r.stage);
                 let mut prereq_map = BTreeMap::new();
                 for pr in &r.cited_prerequisites {
@@ -510,6 +514,7 @@ impl ServiceNode {
                                 *ps < r.seq
                                     && prof == &r.build_profile
                                     && sc == &r.scope
+                                    && cm == &r.commit
                                     && adv_seq_owned.get(&(esk.gate_id.clone(), esk.stage.clone(), prof.clone(), sc.clone(), subj.clone(), cm.clone())).is_none_or(|&asq| asq <= *ps)
                             })
                         {
@@ -1318,9 +1323,35 @@ fn find_rerun_invalidation<'a>(reruns: &'a [GateRerunInvalidation], gates: &Cano
     })
 }
 
-fn is_adverse_breaker(r: &CommittedGateRecord, is_record: bool, not_run_breaks: bool) -> bool {
-    matches!(r.outcome_str.as_str(), "FAIL" | "KILL-TRIGGERED")
-        || (not_run_breaks && r.outcome_str == "NOT-RUN" && (!is_record || r.measured_denominators > 0))
+fn is_unconditional_adverse(r: &CommittedGateRecord, spec: Option<&fpline_registry::gate_eval::GateStageSpec>) -> bool {
+    let is_rec = spec.is_some_and(|s| matches!(s.acceptance, AcceptanceClass::Record));
+    let nr_breaks = !spec.is_some_and(|s| s.not_run_preserves_prior_pass);
+    match r.outcome_str.as_str() {
+        "KILL-TRIGGERED" => true,
+        "FAIL" => !is_rec || r.measured_denominators == 0 || spec.is_some_and(|s| !s.permitted_outcomes.contains(&fpline_registry::gate_eval::OutcomeKind::Fail)),
+        "NOT-RUN" => !is_rec && nr_breaks,
+        _ => false,
+    }
+}
+
+fn is_permitted_record_non_pass(r: &CommittedGateRecord, spec: Option<&fpline_registry::gate_eval::GateStageSpec>) -> bool {
+    spec.is_some_and(|s| {
+        matches!(s.acceptance, AcceptanceClass::Record)
+            && match r.outcome_str.as_str() {
+                "FAIL" => s.permitted_outcomes.contains(&fpline_registry::gate_eval::OutcomeKind::Fail),
+                "NOT-RUN" => s.permitted_outcomes.contains(&fpline_registry::gate_eval::OutcomeKind::NotRun)
+                    && s.permitted_not_run_reasons.contains(r.reason.trim()),
+                _ => false,
+            }
+    })
+}
+
+fn spec_admits_record(r: &CommittedGateRecord, spec: Option<&fpline_registry::gate_eval::GateStageSpec>) -> bool {
+    spec.is_none_or(|s| {
+        r.claim_kind == s.claim_kind
+            && r.subject == s.required_subject
+            && !s.forbidden_scopes.contains(&r.scope)
+    })
 }
 
 type EligiblePassEntry<'a> = (u64, StageKey, Digest, &'a str, &'a str, &'a str, &'a str);
@@ -1347,10 +1378,8 @@ fn build_eligible_pass_map<'a>(
     for r in &ordered {
         if !base_ok(r) { continue; }
         let spec = catalogue.and_then(|c| c.show_stage(&r.gate_id, &r.stage));
-        if spec.is_some_and(|s| r.claim_kind != s.claim_kind) { continue; }
-        let is_rec = spec.is_some_and(|s| matches!(s.acceptance, AcceptanceClass::Record));
-        let nr_breaks = !spec.is_some_and(|s| s.not_run_preserves_prior_pass);
-        if is_adverse_breaker(r, is_rec, nr_breaks) {
+        if !spec_admits_record(r, spec) { continue; }
+        if is_unconditional_adverse(r, spec) {
             let cm = if scope_adv_by_commit { r.commit.as_str() } else { "" };
             let key = (canonical_gate(gates, &r.gate_id).to_owned(), r.stage.as_str(), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), cm);
             let slot = latest_adv.entry(key).or_insert(0);
@@ -1359,9 +1388,12 @@ fn build_eligible_pass_map<'a>(
     }
     let mut eligible_pass: BTreeMap<&'a str, EligiblePassEntry<'a>> = BTreeMap::new();
     for r in &ordered {
-        if r.outcome_str != "PASS" || r.measured_denominators == 0 || !base_ok(r) { continue; }
+        if r.measured_denominators == 0 || !base_ok(r) { continue; }
         let spec = catalogue.and_then(|c| c.show_stage(&r.gate_id, &r.stage));
-        if spec.is_some_and(|s| r.claim_kind != s.claim_kind) { continue; }
+        if !spec_admits_record(r, spec) { continue; }
+        let is_pass = r.outcome_str == "PASS";
+        let is_rec_np = !is_pass && is_permitted_record_non_pass(r, spec);
+        if !is_pass && !is_rec_np { continue; }
         let cg = canonical_gate(gates, &r.gate_id);
         if find_rerun_invalidation(reruns, gates, r, cg).is_some() { continue; }
         let self_sk = StageKey::new(cg, &r.stage);
@@ -1373,13 +1405,20 @@ fn build_eligible_pass_map<'a>(
                         && *sk != self_sk
                         && *p_prof == r.build_profile.as_str()
                         && *p_scope == r.scope.as_str()
+                        && (!scope_adv_by_commit || *p_cm == r.commit.as_str())
                         && latest_adv.get(&(sk.gate_id.clone(), sk.stage.as_str(), *p_prof, *p_scope, *p_subj, *p_cm)).is_none_or(|&asq| asq <= *ps)
                         && !seen.insert(sk.clone(), *pd).is_some_and(|prev| prev != *pd)
                 })
         });
         if ok {
             let cm = if scope_adv_by_commit { r.commit.as_str() } else { "" };
-            eligible_pass.insert(r.record_id.as_str(), (r.seq, self_sk, gate_witness_digest(r), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), cm));
+            if is_rec_np {
+                let slot = latest_adv.entry((cg.to_owned(), r.stage.as_str(), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), cm)).or_insert(0);
+                if r.seq > *slot { *slot = r.seq; }
+            }
+            if is_pass || !require_kind_k {
+                eligible_pass.insert(r.record_id.as_str(), (r.seq, self_sk, gate_witness_digest(r), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), cm));
+            }
         }
     }
     (eligible_pass, latest_adv)
@@ -1387,18 +1426,14 @@ fn build_eligible_pass_map<'a>(
 
 fn has_unbroken_newer_pass(gtrs: &[CommittedGateRecord], cited: &CommittedGateRecord, gates: &CanonicalGates, reruns: &[GateRerunInvalidation]) -> bool {
     let cat = gates.build_stage_catalogue(None).ok();
-    let (eligible_pass, _) = build_eligible_pass_map(gtrs, gates, cat.as_ref(), reruns, gates.digest(), true, false);
+    let (eligible_pass, adv_map) = build_eligible_pass_map(gtrs, gates, cat.as_ref(), reruns, gates.digest(), true, false);
     let cited_cg = canonical_gate(gates, &cited.gate_id);
-    let stage_spec = cat.as_ref().and_then(|c| c.show_stage(&cited.gate_id, &cited.stage));
-    let is_record = stage_spec.is_some_and(|s| matches!(s.acceptance, AcceptanceClass::Record));
-    let not_run_breaks = !stage_spec.is_some_and(|s| s.not_run_preserves_prior_pass);
-    let same_scope = |r: &CommittedGateRecord| {
-        canonical_gate(gates, &r.gate_id) == cited_cg && r.stage == cited.stage && r.build_profile == cited.build_profile
-            && r.subject == cited.subject && r.scope == cited.scope && r.seq > cited.seq
-            && r.log_valid && r.claim_kind == ClaimKind::K
-    };
-    let latest_pass = gtrs.iter().filter(|r| same_scope(r) && eligible_pass.contains_key(r.record_id.as_str())).map(|r| r.seq).max();
-    let latest_adv = gtrs.iter().filter(|r| same_scope(r) && is_adverse_breaker(r, is_record, not_run_breaks)).map(|r| r.seq).max();
+    let latest_pass = gtrs.iter().filter(|r| {
+        r.seq > cited.seq && canonical_gate(gates, &r.gate_id) == cited_cg && r.stage == cited.stage
+            && r.build_profile == cited.build_profile && r.subject == cited.subject && r.scope == cited.scope
+            && eligible_pass.contains_key(r.record_id.as_str())
+    }).map(|r| r.seq).max();
+    let latest_adv = adv_map.get(&(cited_cg.to_owned(), cited.stage.as_str(), cited.build_profile.as_str(), cited.scope.as_str(), cited.subject.as_str(), "")).copied().filter(|&s| s > cited.seq);
     matches!((latest_pass, latest_adv), (Some(p), Some(f)) if p > f) || (latest_pass.is_some() && latest_adv.is_none())
 }
 

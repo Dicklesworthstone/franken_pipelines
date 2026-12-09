@@ -520,78 +520,41 @@ impl HarvesterEngine {
     fn execute_item<T: HarvestTransport>(&mut self, item: &HarvestWorkItem, transport: &T, now: Instant) -> Result<HarvestItemOutcome, String> {
         let valid_tok = |s: &str| !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f);
         if !valid_tok(&item.request_id) || !valid_tok(&item.source_key) || !valid_tok(&item.feed) { return Err("harvest work item requires trimmed, control-free, non-empty request_id, source_key, and feed".into()); }
-        // 1. OPEN-EBB-HARVEST default wall (zero network bytes, zero budget spent).
-        if item.host_class == HostClass::Ebb && !self.config.allow_ebb {
-            return Ok(HarvestItemOutcome::Refused {
+        let refuse = |code: u16, title: &str, detail: String, network_attempted: bool| {
+            Ok(HarvestItemOutcome::Refused {
                 request_id: item.request_id.clone(),
                 source_key: item.source_key.clone(),
-                code: 340,
-                title: "TermsUnresolved".into(),
-                detail: "OPEN-EBB-HARVEST default forbids EBB collection or probing".into(),
-                network_attempted: false,
-            });
+                code,
+                title: title.into(),
+                detail,
+                network_attempted,
+            })
+        };
+        // 1. OPEN-EBB-HARVEST default wall (zero network bytes, zero budget spent).
+        if item.host_class == HostClass::Ebb && !self.config.allow_ebb {
+            return refuse(340, "TermsUnresolved", "OPEN-EBB-HARVEST default forbids EBB collection or probing".into(), false);
         }
         // 2. OPEN-DATA-KEY default wall (zero network bytes, zero budget spent).
         if item.requires_api_key && !self.config.allow_keyed {
-            return Ok(HarvestItemOutcome::Refused {
-                request_id: item.request_id.clone(),
-                source_key: item.source_key.clone(),
-                code: 340,
-                title: "TermsUnresolved".into(),
-                detail: "OPEN-DATA-KEY default permits keyless public sources only".into(),
-                network_attempted: false,
-            });
+            return refuse(340, "TermsUnresolved", "OPEN-DATA-KEY default permits keyless public sources only".into(), false);
         }
         // 3. Terms resolution + 90-day review freshness check.
         let now_secs = now.unix_seconds();
-        if !item.terms_resolved
-            || item.terms_reviewed_at_unix > now_secs
-            || now_secs.saturating_sub(item.terms_reviewed_at_unix) > TERMS_REVIEW_SECONDS
-        {
-            return Ok(HarvestItemOutcome::Refused {
-                request_id: item.request_id.clone(),
-                source_key: item.source_key.clone(),
-                code: 340,
-                title: "TermsUnresolved".into(),
-                detail: "source terms are unresolved or older than 90 days".into(),
-                network_attempted: false,
-            });
+        if !item.terms_resolved || item.terms_reviewed_at_unix > now_secs || now_secs.saturating_sub(item.terms_reviewed_at_unix) > TERMS_REVIEW_SECONDS {
+            return refuse(340, "TermsUnresolved", "source terms are unresolved or older than 90 days".into(), false);
         }
         // 4. Robots disallow check.
         if item.robots_disallowed {
-            return Ok(HarvestItemOutcome::Refused {
-                request_id: item.request_id.clone(),
-                source_key: item.source_key.clone(),
-                code: 341,
-                title: "RobotsDisallowed".into(),
-                detail: "robots.txt disallows automated harvest for this path".into(),
-                network_attempted: false,
-            });
+            return refuse(341, "RobotsDisallowed", "robots.txt disallows automated harvest for this path".into(), false);
         }
         // 5. Endpoint scheme & loopback gate.
         let (scheme, host, port, path_query) = match parse_endpoint_parts(&item.endpoint) {
             Ok(parts) => parts,
-            Err(msg) => {
-                return Ok(HarvestItemOutcome::Refused {
-                    request_id: item.request_id.clone(),
-                    source_key: item.source_key.clone(),
-                    code: 342,
-                    title: "InvalidEndpoint".into(),
-                    detail: msg,
-                    network_attempted: false,
-                });
-            }
+            Err(msg) => return refuse(342, "InvalidEndpoint", msg, false),
         };
         let canon_ep = crate::daemon::format_http_endpoint(&scheme, &host, port, &path_query);
         if scheme == "http" && (!self.config.allow_loopback || (host != "127.0.0.1" && host != "localhost")) {
-            return Ok(HarvestItemOutcome::Refused {
-                request_id: item.request_id.clone(),
-                source_key: item.source_key.clone(),
-                code: 342,
-                title: "InsecureEndpoint".into(),
-                detail: "http:// endpoints are forbidden outside explicit loopback test mode".into(),
-                network_attempted: false,
-            });
+            return refuse(342, "InsecureEndpoint", "http:// endpoints are forbidden outside explicit loopback test mode".into(), false);
         }
 
         // 6. Unified idempotent completion guard across governor, CELL-SRC, outbox/, processed_outbox/,
@@ -1021,9 +984,7 @@ fn opt_i64(m: &BTreeMap<String, JsonValue>, key: &str, default: i64) -> Result<i
     }
 }
 
-fn norm_ep(ep: &str) -> String {
-    parse_endpoint_parts(ep).map_or_else(|_| ep.to_owned(), |(sc, ho, po, pa)| crate::daemon::format_http_endpoint(&sc, &ho, po, &pa))
-}
+fn norm_ep(ep: &str) -> String { crate::daemon::norm_http_endpoint(ep) }
 
 fn parse_endpoint_parts(endpoint: &str) -> Result<(String, String, Option<u16>, String), String> {
     crate::daemon::parse_http_endpoint_parts(endpoint)
