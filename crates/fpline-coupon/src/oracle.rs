@@ -953,7 +953,7 @@ fn decode_oracle_records(buf: &[u8]) -> Result<Vec<OracleCaptureRecord>, String>
     Ok(out)
 }
 
-fn read_regular_bounded_opt(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, OracleError> {
+pub(crate) fn read_regular_bounded_opt(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, OracleError> {
     let sm = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(OracleError::Cas(format!("stat oracle index: {e}"))),

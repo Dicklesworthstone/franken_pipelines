@@ -1,0 +1,17 @@
+{
+  "classes": {
+    "lost_cas_chunk": {
+      "controls": [
+        "CTRL-CAS-01"
+      ],
+      "trials": 4
+    },
+    "torn_segment": {
+      "controls": [
+        "CTRL-TORN-01"
+      ],
+      "trials": 4
+    }
+  },
+  "library_digest": "blake3:e8f9438c7c46d8dcf437f369450d7f6e80d26d61add358c4437264c4c729e8eb"
+}

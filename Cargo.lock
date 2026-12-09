@@ -694,13 +694,19 @@ dependencies = [
 name = "fpline-coupon"
 version = "0.0.1"
 dependencies = [
+ "fpline-automata",
+ "fpline-claim",
  "fpline-core",
  "fpline-envelope",
  "fpline-filing",
  "fpline-formats",
+ "fpline-lab",
+ "fpline-ledger",
  "fpline-object",
+ "fpline-projection",
  "fpline-registry",
  "fpline-regscreen",
+ "fpline-runtime",
  "fpline-time",
  "fpline-units",
  "fpline-xbrl",

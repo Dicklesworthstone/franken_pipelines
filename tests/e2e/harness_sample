@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# BD-042 sample E2E script (acceptance 2): runs real xtask check-layers & check-scope --json
+# (when XTASK_BIN is available) plus a seeded BD-029 lab step, CAS write/read, self-validation,
+# mutated V-01..V-22 refusal checks, and crash-pack replay, emitting an FMT-TESTLOG-1 log.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+CALLER_PWD="$(pwd)"
+
+abs_from_caller() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *)  printf '%s/%s\n' "$CALLER_PWD" "$1" ;;
+  esac
+}
+
+DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
+RAW_LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-042-harness-sample.ndjson}}"
+LOG_PATH="$(abs_from_caller "$RAW_LOG_PATH")"
+mkdir -p "$(dirname -- "$LOG_PATH")"
+
+RAW_PROBE_BIN="${FPLINE_BD042_PROBE_BIN:-${XTASK_BIN:-}}"
+if [[ -z "$RAW_PROBE_BIN" ]]; then
+  echo "harness_sample: set FPLINE_BD042_PROBE_BIN (or run via cargo test -p fpline-coupon --test e2e_bd_042)" >&2
+  exit 1
+fi
+PROBE_BIN="$(abs_from_caller "$RAW_PROBE_BIN")"
+if [[ ! -x "$PROBE_BIN" ]]; then
+  echo "harness_sample: probe binary not executable at $PROBE_BIN" >&2
+  exit 1
+fi
+
+XTASK_OPT=""
+if [[ -n "${FPLINE_XTASK_BIN:-}" ]]; then
+  XTASK_OPT="$(abs_from_caller "$FPLINE_XTASK_BIN")"
+fi
+
+cd "$REPO_ROOT" || exit 1
+
+TS="$(date -u +%Y-%m-%dT%H:%M:%S).000Z"
+RUN_ID="BD-042.$(date -u +%Y%m%dT%H%M%SZ).a042cafe"
+SCRATCH_BASE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}"
+mkdir -p "$SCRATCH_BASE"
+ERR_FILE="$(mktemp "$SCRATCH_BASE/bd042_sample_err.XXXXXX")"
+trap 'rm -f "$ERR_FILE"' EXIT
+
+set +e
+OUT="$(FPLINE_BD042_MODE="sample" \
+  FPLINE_BD042_LOG_PATH="$LOG_PATH" \
+  FPLINE_BD042_RUN_ID="$RUN_ID" \
+  FPLINE_BD042_TS="$TS" \
+  FPLINE_BD042_XTASK_BIN="$XTASK_OPT" \
+  "$PROBE_BIN" --exact bd042_probe_harness_e2e --ignored --nocapture 2>"$ERR_FILE")"
+BIN_RC=$?
+set -e
+
+if [[ $BIN_RC -ne 0 ]]; then
+  ERR_TXT="$(cat "$ERR_FILE" 2>/dev/null || true)"
+  echo "harness_sample: probe exited with code $BIN_RC: $ERR_TXT" >&2
+  exit "$BIN_RC"
+fi
+
+SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep '^FPLINE_BD042_SUMMARY:' || true; } | tail -n 1 | sed 's/^FPLINE_BD042_SUMMARY://')"
+if [[ -z "$SUMMARY_LINE" ]]; then
+  echo "harness_sample: probe stdout missing FPLINE_BD042_SUMMARY line" >&2
+  exit 8
+fi
+
+export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+python3 - "$LOG_PATH" "$SUMMARY_LINE" <<'PY'
+import json
+import pathlib
+import sys
+
+import testlog_v1 as tl
+
+log_path = pathlib.Path(sys.argv[1])
+summary = json.loads(sys.argv[2])
+for k in ("log_digest", "raw_log_digest", "trace_digest", "cas_restored_exact", "mutated_rejected", "verdict"):
+    if k not in summary:
+        raise SystemExit(f"harness_sample: missing summary key {k}")
+if not summary["cas_restored_exact"] or summary["mutated_rejected"] != 22 or summary["verdict"] != "PASS":
+    raise SystemExit(f"harness_sample: unexpected summary {summary}")
+disk_bytes = log_path.read_bytes()
+lines = tl.ndjson_lines(disk_bytes)
+start = json.loads(lines[0])
+bin_digs = {k[4:]: v for k, v in start["inputs"].items() if k.startswith("bin:")}
+log_dig, trace_dig = tl.validate_log_bytes(disk_bytes, expected_bead="BD-042", expected_bin_digests=bin_digs, log_path=log_path)
+if log_dig != summary["raw_log_digest"]:
+    raise SystemExit(f"harness_sample: raw_log_digest mismatch {log_dig} != {summary['raw_log_digest']}")
+if not (isinstance(summary["log_digest"], str) and summary["log_digest"].startswith("blake3:") and len(summary["log_digest"]) == 71):
+    raise SystemExit(f"harness_sample: invalid CAS log_digest {summary['log_digest']!r}")
+steps = {json.loads(ln)["step"] for ln in lines}
+for req in ("run.start", "lab.seeded_run", "cas.write", "cas.read", "validate.self", "replay.crash_pack", "run.end"):
+    if req not in steps:
+        raise SystemExit(f"harness_sample: missing step {req}")
+if trace_dig != summary["trace_digest"]:
+    raise SystemExit(f"harness_sample: trace_digest mismatch {trace_dig} != {summary['trace_digest']}")
+print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+PY

@@ -1,0 +1,19 @@
+{
+  "bead": "BD-042",
+  "expected_invalid_exit": 8,
+  "expected_invalid_reason": "log_invalid:V-08",
+  "expected_invalid_rule": "V-08",
+  "gate": "GATE-COUP-03",
+  "inputs": {
+    "commit": "blake3:bce13fc18abb642d0688ebde9dc8f3d46dc2e61087398530e73a6491708b3511",
+    "fixtures": "blake3:f17c0f3c90850103a5b57c2080080799f4c690aebe6066b420e7332ca0025dc5",
+    "registry": "blake3:bc073336653c4806655731cf92f28116e6a1779959d25ddd9a8bed79402a1943",
+    "stack_lock": "blake3:20d1092c364b398e4037dd77487048208842a98dfa1cec62f235ad3cc1e040e7"
+  },
+  "seed": {
+    "kind": "none",
+    "value": null
+  },
+  "valid_log_digest": "blake3:946b52fd82351fa3fbf5b09e0d8c57c38084e9aa94561480e25a198ba774e3f6",
+  "valid_trace_digest_py": "blake3:8f414e2749b1a540569985763c7cb15138e70b44ae50093d22cd2b856de7a97a"
+}

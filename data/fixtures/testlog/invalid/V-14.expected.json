@@ -1,0 +1,7 @@
+{
+  "citation_reason": "log_invalid:V-14",
+  "exit": 8,
+  "key": "exec.argv[1]",
+  "rule": "V-14",
+  "seq": 1
+}

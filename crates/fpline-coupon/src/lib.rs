@@ -10,6 +10,8 @@ pub mod metamorphic;
 pub mod mutation;
 pub mod oracle;
 pub mod runner;
+#[cfg(feature = "testlog")]
+pub mod testlog;
 
 pub use oracle::{
     DEFAULT_FIXTURE_BUDGET_BYTES, OracleCaptureRecord, OracleError, OracleStore, VerifiedOracle,

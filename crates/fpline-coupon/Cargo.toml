@@ -5,13 +5,16 @@ edition.workspace = true
 publish.workspace = true
 license-file = "../../LICENSE"
 repository.workspace = true
-description = "Coupon KA runner, CAS-pinned FMT-ORACLE-1 store, composite gate receipts, and docs/delivery renderer (BD-041)"
+autobins = false
+description = "Coupon KA runner, CAS-pinned FMT-ORACLE-1 store, BD-042 testlog harness, composite gate receipts, and docs/delivery renderer (BD-041, BD-042)"
 
 [features]
-default = []
+default = ["testlog"]
+testlog = ["dep:fpline-claim"]
 m0-ratebase = ["dep:fpline-filing", "dep:fpline-regscreen"]
 
 [dependencies]
+fpline-claim = { path = "../fpline-claim", optional = true }
 fpline-core = { path = "../fpline-core" }
 fpline-envelope = { path = "../fpline-envelope" }
 fpline-formats = { path = "../fpline-formats" }
@@ -21,6 +24,11 @@ fpline-filing = { path = "../fpline-filing", optional = true }
 fpline-regscreen = { path = "../fpline-regscreen", optional = true }
 
 [dev-dependencies]
+fpline-automata = { path = "../fpline-automata" }
+fpline-lab = { path = "../fpline-lab" }
+fpline-ledger = { path = "../fpline-ledger" }
+fpline-projection = { path = "../fpline-projection" }
+fpline-runtime = { path = "../fpline-runtime" }
 fpline-time = { path = "../fpline-time" }
 fpline-units = { path = "../fpline-units" }
 fpline-xbrl = { path = "../fpline-xbrl" }

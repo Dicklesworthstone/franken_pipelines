@@ -1,6 +1,6 @@
 # fpline-coupon
 
-- **Authoring beads:** `BD-041` (`fpl-bd-041-4ep`), `BD-078` (`fpl-bd-078-6j2`)
+- **Authoring beads:** `BD-041` (`fpl-bd-041-4ep`), `BD-042` (`fpl-bd-042-c2s`), `BD-031` (`fpl-bd-031-2wa` rehearsal tests), `BD-078` (`fpl-bd-078-6j2`)
 - **Earliest consuming bead:** `BD-016` (`fpl-bd-016-0fw`)
 
 ## Purpose
@@ -14,6 +14,15 @@ Coupon qualification harness (`Layer::T`, dev-only):
    (`INV-COUP-05`) and composite `K ∧ F` gate receipts (`A-10`).
 3. Measured-only `docs/delivery/` renderer refusing target placeholders.
 4. Ratebase BLS source replay (`m0-ratebase` feature, `bls::reconstruct_from_captures`).
+5. `BD-042` `FMT-TESTLOG-1` (`fpline.testlog/1`) E2E harness (`testlog` feature, default-enabled):
+   typed writer (`TestLog`), lane-aware confidentiality redaction via `fpline-claim::Label`,
+   real-binary `§44.2` outcome capture (`run_binary`/`classify_exec_output`), full `V-01..V-22`
+   validator reusing `mutation::FaultLibrary`, canonical `trace_digest` & `first_divergence`,
+   CAS-stored `CrashPack` + replay, Draft 2020-12 JSON Schema generator (`schema/testlog-1.json`),
+   and dev-only `cli_dispatch` (`validate`, `digest`, `diff`, `schema`, `replay`).
+6. `BD-031` 1,000-seed M0 Trench spine fault-injection rehearsal integration tests
+   (`tests/spine_faults_bd_031.rs` and `tests/e2e_bd_031.rs`), housed in `fpline-coupon`
+   because `fpline-lab`'s `main_deps` allowlist excludes storage crates (`xtask check-layers`).
 
 ## Inputs
 
@@ -76,6 +85,16 @@ exact scalar KA records, and BLS monthly multiplier replay (`m0-ratebase`).
 
 ## Known gaps
 
-`CELL-GATE` authority `GateRecord` ledger storage belongs to `BD-097`; full
-14-version BLS notice replay and RM26-6 workpaper ingestion belong to `BD-060`,
-`BD-061`, `BD-065`, and `BD-076`.
+- **D-32 standalone binary deferral (`BD-042`):** `xtask check-names` / `check-scaffold` enforce
+  the `D-32` binary allowlist (`fpline`, `fplined`, `fpline-mcp`, `fpline-tui`, `fpline-scored`,
+  `xtask`). `Cargo.toml` sets `autobins = false` and exposes the dev-only `testlog` tool via
+  `fpline_coupon::testlog::cli_dispatch` plus compiled `#[ignore]` integration probe executables
+  (`tests/e2e_bd_042.rs`, mirroring `BD-013` and `BD-029`) rather than undeclared `[[bin]]`
+  targets named `testlog` or `testlog-fixture-bin`.
+- **Re-validation of the six early real logs:** Owned by `BD-276` (`fpl-bd-276-wjxq`); `BD-042`
+  ships shape goldens under `data/fixtures/testlog/early/`.
+- **M1 `GATE-TRENCH-LAB-01` & backend support ADR (`BD-031`):** `BD-031` is the M0 candidate
+  rehearsal (`support_status = candidate_only_unsupported` under `OPEN-SUB-13`); independent M1
+  qualification belongs to `BD-109`.
+- `CELL-GATE` authority `GateRecord` ledger storage belongs to `BD-097`; full 14-version BLS
+  notice replay and RM26-6 workpaper ingestion belong to `BD-060`, `BD-061`, `BD-065`, and `BD-076`.
