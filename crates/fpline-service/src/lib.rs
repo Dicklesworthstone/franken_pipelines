@@ -57,6 +57,10 @@ pub mod notice_inputs;
 #[cfg(feature = "m0")]
 pub mod ceiling_inputs;
 #[cfg(feature = "m0")]
+mod ceiling_compute;
+#[cfg(feature = "m0")]
+mod ceiling_wire;
+#[cfg(feature = "m0")]
 mod rev_cos_compute;
 #[cfg(feature = "m0")]
 mod rev_cos_wire;

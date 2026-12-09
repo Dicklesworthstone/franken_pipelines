@@ -13,6 +13,7 @@
 #[path = "filing_ceiling/notice.rs"] mod notice;
 #[path = "filing_ceiling/fixture.rs"] mod fixture;
 #[path = "filing_ceiling/resolve.rs"] mod resolve;
+#[path = "filing_ceiling/rpc.rs"] mod rpc;
 
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicI64, AtomicU64, Ordering}}, time::{SystemTime, UNIX_EPOCH}};

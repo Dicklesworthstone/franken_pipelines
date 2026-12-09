@@ -39,7 +39,7 @@ fn disposition(value: &RateBasisDisposition) -> JsonValue { match value {
     ]),
     RateBasisDisposition::Conflicted { reason } => object([("state", text("conflicted")), ("reason", text(reason))]),
 } }
-fn handoff(value: &RateBasisHandoff) -> Option<JsonValue> {
+pub(crate) fn handoff(value: &RateBasisHandoff) -> Option<JsonValue> {
     Some(object([
         ("fingerprint", text(value.fingerprint())),
         ("movement", crate::pct_inputs::codec::movement(value.movement()).ok()?),
@@ -101,7 +101,7 @@ fn legal_view(value: &LegalView) -> Option<JsonValue> {
         ("source_sha256s", JsonValue::Array(value.provenance().sources.iter().map(|source| text(source.to_hex())).collect())),
     ]))
 }
-fn clause(value: &RevCosClause) -> JsonValue { object([
+pub(crate) fn clause(value: &RevCosClause) -> JsonValue { object([
     ("row_id", text(value.row.as_str())), ("instrument", text(value.instrument.as_str())),
     ("fact_id", text(value.fact)), ("clause_id", text(value.clause.as_str())), ("clause_locator", text(&value.locator)),
     ("source_sha256", text(value.source_sha256.to_hex())), ("cas_root", text(value.cas_root)),

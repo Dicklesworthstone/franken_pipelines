@@ -1517,7 +1517,8 @@ impl ServiceNode {
             || matches!((metadata.get("recipe").and_then(JsonValue::as_str),
                 metadata.get("source_evidence_schema").and_then(JsonValue::as_str)),
                 (Some("pct"), Some("fpline.pct-source/1"))
-                    | (Some("rev_cos"), Some("fpline.rev-cos-source/1")));
+                    | (Some("rev_cos"), Some("fpline.rev-cos-source/1"))
+                    | (Some("ceiling"), Some("fpline.ceiling-source/1")));
         // Legacy calculations have no per-source disclosure manifest.
         if !source_screen && !is_originator { return None; }
         #[cfg(feature = "m0")]
@@ -2084,17 +2085,7 @@ impl ServiceNode {
         }
 
         match recipe {
-            "ceiling" => {
-                let inner = self.handle_tariff_ceiling(session, args);
-                if inner.exit != ExitCode::Ok {
-                    return inner;
-                }
-                let mut data = inner.envelope.data().clone();
-                data.remove("untrusted");
-                data.insert("recipe".into(), JsonValue::string("ceiling"));
-                let anchor = self.latest_anchor_id.clone();
-                self.reply_ok("ratebase.screen", anchor, data, inner.human)
-            }
+            "ceiling" => self.run_ceiling_source_screen(session, args, "ratebase.screen"),
             "pct" => {
                 let require_complete = match optional_bool_arg(args, "require_complete", false) {
                     Ok(b) => b,
@@ -2198,11 +2189,11 @@ impl ServiceNode {
                     data.insert("screen_cas_blake3".into(), JsonValue::string(root.to_hex()));
                     return self.reply_ok(verb, anchor, data, format!("screen record replay for {}", rec.status_ref));
                 }
-                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos") { return self.source_screen_unavailable(session, verb, recipe); }
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos" | "ceiling") { return self.source_screen_unavailable(session, verb, recipe); }
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", "Committed screen receipt is unavailable.", ExitCode::Indeterminate, vec![]);
             }
             IdempotencyDecision::Conflict { existing_digest, .. } => {
-                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos") {
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos" | "ceiling") {
                     let visible = match self.idempotency.check(&key, &existing_digest) {
                         IdempotencyDecision::Replay(record) => self.find_committed_screen(session, &record.status_ref).is_some(),
                         _ => false,
@@ -2217,15 +2208,27 @@ impl ServiceNode {
             Ok(cut) => cut.or_else(|| self.latest_anchor_id.clone()),
             Err(m) => return self.reply_refusal(verb, 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
         };
-        let Some(anchor) = cut.as_ref().and_then(|id| self.anchor_at(id)) else {
+        if cut.as_ref().and_then(|id| self.anchor_at(id)).is_none() {
             return self.reply_refusal(verb, 201, "UnknownAnchor", "Screen requires a committed cut.", ExitCode::DomainLaw, vec![]);
-        };
-        let cut_digest = anchor.digest().to_hex();
-        let filing_head = anchor.contexts.get(&ContextId::CellFil).copied();
+        }
         let reply = self.handle_ratebase_screen(session, args);
         if reply.exit != ExitCode::Ok {
             return Self::screen_refusal_with_data(verb, reply, BTreeMap::new());
         }
+        // An allowed older projection may serve a different retained input
+        // anchor. Archive the cut actually evaluated, independently of the
+        // current CELL-SCR write witness and the caller's requested anchor.
+        let cut = if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos" | "ceiling") {
+            let Some(served) = reply.envelope.data().get("input_anchor").and_then(JsonValue::as_str) else {
+                return self.source_screen_unavailable(session, verb, recipe);
+            };
+            Some(served.to_owned())
+        } else { cut };
+        let Some(anchor) = cut.as_ref().and_then(|id| self.anchor_at(id)) else {
+            return self.source_screen_unavailable(session, verb, recipe);
+        };
+        let cut_digest = anchor.digest().to_hex();
+        let filing_head = anchor.contexts.get(&ContextId::CellFil).copied();
         let witness = match self.screen_head_witness(session, verb, args) {
             Ok(witness) => witness,
             Err(refusal) => return *refusal,
@@ -2236,10 +2239,10 @@ impl ServiceNode {
                 "Refresh the CELL-SCR write witness from a retained current anchor.", ExitCode::Conflict, vec![]);
         }
         let mut data = reply.envelope.data().clone();
-        // Revenue/COS commits the exact verified legal excerpts in the
+        // Source-backed clause screens commit exact verified excerpts in the
         // standard untrusted channel. Earlier screen bodies omitted the
         // envelope's empty default array and retain their existing identity.
-        if recipe != "rev_cos" { data.remove("untrusted"); }
+        if !matches!(recipe, "rev_cos" | "ceiling") { data.remove("untrusted"); }
         data.insert("recipe".into(), JsonValue::string(recipe));
         data.insert("company_id".into(), JsonValue::string(cid));
         data.insert("report_year".into(), JsonValue::unsigned(year));
@@ -2247,7 +2250,7 @@ impl ServiceNode {
         data.insert("cut_anchor_digest".into(), JsonValue::string(cut_digest));
         data.insert("write_key_digest".into(), JsonValue::string(hash(key.as_bytes()).to_hex()));
         data.insert("cell_fil_seq".into(), JsonValue::unsigned(filing_head.map_or(0, |head| head.seq)));
-        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos") {
+        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos" | "ceiling") {
             // The archive commits immutable calculation evidence. Current
             // disclosure metadata belongs to the response, not its identity.
             data.remove("disclosure_policy_epoch");
@@ -2263,12 +2266,12 @@ impl ServiceNode {
             Ok(evidence) => evidence,
             Err(reply) => return *reply,
         };
-        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos")
+        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos" | "ceiling")
             && self.reproject_source_screen_archive(session, &data, &screen_bytes, None).is_none()
         {
             return self.source_screen_unavailable(session, verb, recipe);
         }
-        let declaration = if matches!(recipe, "keystone" | "cross_schedule_fuel" | "pct" | "rev_cos") {
+        let declaration = if matches!(recipe, "keystone" | "cross_schedule_fuel" | "pct" | "rev_cos" | "ceiling") {
             let Some(bytes) = self.screen_declaration_bytes(session, &data) else {
                 return self.source_screen_unavailable(session, verb, recipe);
             };
@@ -2290,7 +2293,7 @@ impl ServiceNode {
             Ok(bytes) => bytes,
             Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]),
         };
-        let refs = if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos") {
+        let refs = if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos" | "ceiling") {
             let Some(refs) = crate::ror_compute::return_evidence_refs(&data) else {
                 return self.source_screen_unavailable(session, verb, recipe);
             };

@@ -22,6 +22,7 @@ use crate::fuel_inputs::CrossScheduleInput;
 use crate::keystone_inputs::KeystoneInput;
 use crate::pct_inputs::PctInput;
 use crate::rev_cos_inputs::RevCosInput;
+use crate::ceiling_inputs::CeilingInput;
 use crate::filing_store::{FilingStoreError, StoredFilingView, read_fact};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
@@ -49,6 +50,7 @@ pub struct FilingReadConfig {
     keystone_inputs: Vec<KeystoneInput>,
     pct_inputs: Vec<PctInput>,
     rev_cos_inputs: Vec<RevCosInput>,
+    ceiling_inputs: Vec<CeilingInput>,
     pub(crate) census_panels: Vec<crate::census_capture::Page520KnownAnswer>,
 }
 
@@ -74,6 +76,7 @@ impl FilingReadConfig {
         Ok(Self { registry, policy, readers, page700_inputs: Vec::new(), page700_mappings: Vec::new(),
             return_populations: Vec::new(), return_mappings: Vec::new(), cross_schedule_inputs: Vec::new(),
             keystone_inputs: Vec::new(), pct_inputs: Vec::new(), rev_cos_inputs: Vec::new(),
+            ceiling_inputs: Vec::new(),
             census_panels: Vec::new() })
     }
 
@@ -172,6 +175,17 @@ impl FilingReadConfig {
     }
 
     pub(crate) fn rev_cos_inputs(&self) -> &[RevCosInput] { &self.rev_cos_inputs }
+
+    /// Install exact movement interpretations and retained notice/BLS source
+    /// selectors. Rates, basis clauses and the matched notice multiplier are
+    /// recovered at the requested anchor under current disclosure permissions.
+    pub fn with_ceiling_inputs(mut self, inputs: Vec<CeilingInput>) -> Result<Self, &'static str> {
+        crate::ceiling_inputs::validate_ceiling_inputs(&inputs, &self.readers)?;
+        self.ceiling_inputs = inputs;
+        Ok(self)
+    }
+
+    pub(crate) fn ceiling_inputs(&self) -> &[CeilingInput] { &self.ceiling_inputs }
 }
 
 /// Content-addressed source records have the canonical 256-bit `ff_` identity.

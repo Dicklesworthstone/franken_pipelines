@@ -21,6 +21,7 @@ use crate::fuel_inputs::decode_cross_schedule_input;
 use crate::keystone_inputs::decode_keystone_input;
 use crate::pct_inputs::decode_pct_input;
 use crate::rev_cos_inputs::decode_rev_cos_input;
+use crate::ceiling_inputs::decode_ceiling_input;
 
 pub const MAX_FILING_CONFIG_BYTES: usize = json::MAX_BYTES;
 const MAX_ROWS: usize = 4096;
@@ -52,20 +53,22 @@ pub struct FilingDeploymentConfig {
 }
 
 impl FilingDeploymentConfig {
-    /// Parse fpline.filing-deployment/1 through /7. Version 2 additionally requires
+    /// Parse fpline.filing-deployment/1 through /8. Version 2 additionally requires
     /// return_mappings, selecting retained complete annual populations. Version
     /// 3 also requires canonical cross_schedule_inputs owner declarations, and
     /// version 4 requires keystone_inputs for captured monthly reconciliations.
     /// Version 5 requires pct_inputs for source-backed legal-rate diagnostics.
     /// Version 6 adds the independently captured Page 520 panels. Version 7
     /// requires rev_cos_inputs for captured known-basis revenue/COS diagnostics.
+    /// Version 8 requires ceiling_inputs for source-backed movement ceilings.
     /// All fields are required, unknown fields and duplicate identities are
     /// rejected, and every nested world must equal the deployment world. Grant
     /// validity is half-open; no field can select the current disclosure time.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value = json::parse(bytes).map_err(|_| bad("configuration must be bounded valid JSON"))?;
         let schema = text(get(&value, "schema")?)?;
-        let has_census_panels = matches!(schema, "fpline.filing-deployment/6" | "fpline.filing-deployment/7");
+        let has_census_panels = matches!(schema, "fpline.filing-deployment/6" | "fpline.filing-deployment/7" | "fpline.filing-deployment/8");
+        let has_ceiling_inputs = schema == "fpline.filing-deployment/8";
         let (has_return_mappings, has_cross_schedule_inputs, has_keystone_inputs, has_pct_inputs, has_rev_cos_inputs) = match schema {
             "fpline.filing-deployment/1" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
@@ -93,6 +96,10 @@ impl FilingDeploymentConfig {
             },
             "fpline.filing-deployment/7" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs"])?;
+                (true, true, true, true, true)
+            },
+            "fpline.filing-deployment/8" => {
+                keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs"])?;
                 (true, true, true, true, true)
             },
             _ => return Err(bad("unsupported filing deployment schema")),
@@ -212,6 +219,15 @@ impl FilingDeploymentConfig {
                     .map_err(|_| bad("invalid canonical revenue/COS declaration"))?);
             }
         }
+        let mut ceiling_inputs = Vec::new();
+        if has_ceiling_inputs {
+            for declaration in array(get(&value, "ceiling_inputs")?, 256)? {
+                let bytes = json::encode(declaration)
+                    .map_err(|_| bad("ceiling declaration exceeds its encoding bound"))?;
+                ceiling_inputs.push(decode_ceiling_input(&bytes)
+                    .map_err(|_| bad("invalid canonical ceiling declaration"))?);
+            }
+        }
         let policy_epoch = policy.epoch();
         let policy_digest = policy.digest();
         // Bind the full owner authority selection, including which authenticated
@@ -225,6 +241,7 @@ impl FilingDeploymentConfig {
             .chain(has_pct_inputs.then_some("pct_inputs"))
             .chain(has_census_panels.then_some("page520_panels"))
             .chain(has_rev_cos_inputs.then_some("rev_cos_inputs"))
+            .chain(has_ceiling_inputs.then_some("ceiling_inputs"))
             .map(|key| Ok((key.to_owned(), get(&value, key)?.clone())))
             .collect::<Result<BTreeMap<_, _>>>()?);
         let authorization_digest = hash(&json::encode(&authorization)
@@ -236,7 +253,8 @@ impl FilingDeploymentConfig {
             .with_keystone_inputs(keystone_inputs).map_err(bad)?
             .with_pct_inputs(pct_inputs).map_err(bad)?
             .with_page520_panels(census_panels).map_err(bad)?
-            .with_rev_cos_inputs(rev_cos_inputs).map_err(bad)?;
+            .with_rev_cos_inputs(rev_cos_inputs).map_err(bad)?
+            .with_ceiling_inputs(ceiling_inputs).map_err(bad)?;
         Ok(Self { world, policy_epoch, policy_digest, authorization_digest,
             bases_epoch: registry.epoch, bases_digest: registry.bases_digest,
             registry_digest: registry.digest, reads })
@@ -247,7 +265,7 @@ impl FilingDeploymentConfig {
     pub const fn policy_digest(&self) -> Digest { self.policy_digest }
     /// Complete authority binding for same-policy-epoch restart fencing. This
     /// also binds reader scopes, source uses, durable mapping selectors and
-    /// complete cross-schedule, Keystone, PCT, census and revenue/COS owner declarations.
+    /// complete cross-schedule, Keystone, PCT, census, revenue/COS and ceiling declarations.
     pub const fn authorization_digest(&self) -> Digest { self.authorization_digest }
     pub const fn bases_epoch(&self) -> u64 { self.bases_epoch }
     pub const fn bases_digest(&self) -> Digest { self.bases_digest }

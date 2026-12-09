@@ -70,7 +70,8 @@ grant or reader.
 Version 1 requires the six base fields below. Version 2 additionally requires
 `return_mappings`. Version 3 also requires `cross_schedule_inputs`. Version 4
 additionally requires `keystone_inputs`. Version 5 adds `pct_inputs`, version 6
-adds `page520_panels`, and version 7 adds `rev_cos_inputs`. Each version retains
+adds `page520_panels`, version 7 adds `rev_cos_inputs`, and version 8 adds
+`ceiling_inputs`. Each version retains
 all earlier required fields. Use an empty array when no declaration or retained
 annual population of that kind is selected.
 Unknown fields, duplicate JSON object keys and
@@ -91,6 +92,7 @@ types; they are not usable authority records.
 | `pct_inputs` | Versions 5 through 7: at most 256 complete [source-backed PCT declarations](source-pct-screen.md). |
 | `page520_panels` | Versions 6 and 7: at most 64 captured Page 520 panels, one per configured reader scope. Each row names its configured `reader` and original `captures`. |
 | `rev_cos_inputs` | Version 7: at most 256 complete [source-backed revenue/COS declarations](source-revenue-cos-screen.md), unique per reader scope and carrier-year. |
+| `ceiling_inputs` | Version 8: at most 256 complete [source-backed movement ceiling declarations](source-movement-ceiling.md), unique per reader scope, movement ID and index year; each retains its nested notice/BLS interpretation and captures. |
 
 Scope identities use the existing `ScopeId` grammar: bounded canonical ASCII
 identities, at most 256 bytes, with alphanumeric endpoints and only letters,

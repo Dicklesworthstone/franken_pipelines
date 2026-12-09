@@ -578,7 +578,7 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
     assert_eq!(bad_word.exit, ExitCode::Authorization);
     assert_eq!(bad_word.envelope.refusal().unwrap().code(), 618);
 
-    // 9b. Real fpline-tariff oil-index ceiling calculation wired end-to-end through fplined!
+    // 9b. Caller numbers cannot bypass retained movement and notice evidence.
     #[cfg(feature = "m0")]
     {
         let ceil = node.dispatch(ServiceRequest {
@@ -593,9 +593,10 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
             ]),
             idempotency_key: None,
         });
-        assert_eq!(ceil.exit, ExitCode::Ok);
-        assert_eq!(ceil.envelope.data()["single_units"], JsonValue::string("14184"));
-        assert_eq!(ceil.envelope.data()["rounding_tie"], JsonValue::Bool(false));
+        assert_eq!(ceil.exit, ExitCode::Usage);
+        assert_eq!(ceil.envelope.refusal().unwrap().code(), 201);
+        assert!(!ceil.envelope.data().contains_key("ceiling"));
+        assert!(!ceil.envelope.data().contains_key("calculation_digest"));
     }
 
     // 10. Real local Unix domain socket round-trip!
@@ -2293,7 +2294,7 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
     // 4. BD-092: ratebase.screen (all recipes + record_screen + verified packet.prepare) & KA-RB-01..04
     #[cfg(feature = "m0")]
     {
-        // Envelope verb normalization: ceiling & kahn through ratebase.screen emit verb == "ratebase.screen"!
+        // Scalar ceiling arguments refuse without changing the screen verb or emitting a calculation.
         let scr_ceil = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),
             peer_uid: 602,
@@ -2306,10 +2307,11 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             ]),
             idempotency_key: None,
         });
-        assert_eq!(scr_ceil.exit, ExitCode::Ok);
+        assert_eq!(scr_ceil.exit, ExitCode::Usage);
         assert_eq!(scr_ceil.envelope.verb(), "ratebase.screen");
-        assert_eq!(scr_ceil.envelope.data()["recipe"], JsonValue::string("ceiling"));
-        assert_eq!(scr_ceil.envelope.data()["single_units"], JsonValue::string("14105"));
+        assert_eq!(scr_ceil.envelope.refusal().unwrap().code(), 201);
+        assert!(!scr_ceil.envelope.data().contains_key("ceiling"));
+        assert!(!scr_ceil.envelope.data().contains_key("calculation_digest"));
 
         // Source-backed rev_cos rejects caller amounts, currencies and basis rows before computation.
         let rc_no_basis = node.dispatch(ServiceRequest {
@@ -2502,16 +2504,12 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         ]);
         let basis_screen = node.dispatch(invoke("ratebase.screen.register", basis_screen,
             Some(screen_key("rsc", "C000412", "ceiling", 2024))));
-        assert_eq!(basis_screen.exit, ExitCode::Ok, "{}", basis_screen.human);
-        let basis_id = basis_screen.envelope.data()["screen_id"].as_str().unwrap();
+        assert_eq!(basis_screen.exit, ExitCode::Usage);
+        assert_eq!(basis_screen.envelope.refusal().unwrap().code(), 201);
+        assert!(!basis_screen.envelope.data().contains_key("screen_id"));
+        assert!(!basis_screen.envelope.data().contains_key("calculation_digest"));
         let before_refusal = node.ledger().head(ContextId::CellScr).seq;
-        let no_basis = node.dispatch(invoke("packet.prepare", packet_args(basis_id),
-            Some(screen_key("pkt", "C000412", basis_id, 2024))));
-        assert_eq!(no_basis.envelope.refusal().unwrap().code(), 272);
-        assert!(no_basis.human.contains("BD-081"));
-        assert!(no_basis.human.contains("Keystone"));
-        assert_eq!(no_basis.envelope.next_actions()[0].disposition(), fpline_envelope::Disposition::Terminal);
-        assert_eq!(node.ledger().head(ContextId::CellScr).seq, before_refusal);
+        assert_eq!(before_refusal, recorded, "unverified scalar ceilings cannot become retained screens");
 
         // Untrusted monetary terms never reach the typed ROR arithmetic. Its
         // full-width overflow cases remain in the regscreen kernel tests.

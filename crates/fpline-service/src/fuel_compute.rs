@@ -129,6 +129,7 @@ impl ServiceNode {
         else if recipe == "keystone" { self.keystone_unavailable(session, verb) }
         else if recipe == "pct" { self.pct_unavailable(session, verb) }
         else if recipe == "rev_cos" { self.rev_cos_unavailable(session, verb) }
+        else if recipe == "ceiling" { self.ceiling_unavailable(session, verb) }
         else { self.fuel_unavailable(session, verb) }
     }
 
@@ -178,6 +179,7 @@ impl ServiceNode {
             "keystone" => self.reproject_keystone_archive(session, data, archive, declaration),
             "pct" => self.reproject_pct_archive(session, data, archive, declaration),
             "rev_cos" => self.reproject_rev_cos_archive(session, data, archive, declaration),
+            "ceiling" => self.reproject_ceiling_archive(session, data, archive, declaration),
             _ => None,
         }
     }

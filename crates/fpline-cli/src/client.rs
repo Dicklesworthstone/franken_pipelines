@@ -82,7 +82,7 @@ pub fn parse_daemon_command(
     // Keep the daemon parser and generated anchor.diff surface in agreement,
     // including the --flag=value form emitted by typed read actions.
     let mut args = BTreeMap::new();
-    let normalized = if matches!(verb, "filing.query" | "ratebase.known_answer" | "forecast.show") {
+    let normalized = if matches!(verb, "filing.query" | "ratebase.known_answer" | "forecast.show" | "tariff.ceiling") {
         let (domain, transport) = catalog_read_arguments(verb, rest, catalog)?;
         args = domain;
         Some(transport)
@@ -743,6 +743,10 @@ pub fn parse_daemon_command(
                 args.insert("require_complete".into(), JsonValue::Bool(screen_boolean(option)?));
                 i += 1;
             }
+            option if option == "--require-rules" || option.starts_with("--require-rules=") => {
+                args.insert("require_rules".into(), JsonValue::Bool(screen_boolean(option)?));
+                i += 1;
+            }
             "--title" if i + 1 < rest.len() => {
                 args.insert("title".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -887,7 +891,7 @@ fn normalize_domain_options(verb: &str, words: &[&str]) -> Result<Vec<String>, &
         if let Some((name, value)) = word.split_once('=')
             && name.starts_with("--")
         {
-            if matches!(name, "--allow-older-cut" | "--rank" | "--require-complete" | "--nowcast") {
+            if matches!(name, "--allow-older-cut" | "--rank" | "--require-complete" | "--require-rules" | "--nowcast") {
                 output.push(word.to_owned());
             } else {
                 output.push(name.to_owned()); output.push(value.to_owned());
@@ -896,7 +900,7 @@ fn normalize_domain_options(verb: &str, words: &[&str]) -> Result<Vec<String>, &
             output.push(word.to_owned());
             if word.starts_with("--") && !matches!(word, "--quarantine-torn-tail" | "--aggregate"
                 | "--allow-older-cut" | "--nowcast" | "--owner" | "--rank" | "--record-screen"
-                | "--require-complete")
+                | "--require-complete" | "--require-rules")
                 && let Some(value) = words.next()
             { output.push(value.to_owned()); }
         }
@@ -921,6 +925,7 @@ fn catalog_read_arguments(
         "filing.query" => &["fpline", "filing", "query"],
         "ratebase.known_answer" => &["fpline", "ratebase", "known-answer", "run"],
         "forecast.show" => &["fpline", "forecast", "show"],
+        "tariff.ceiling" => &["fpline", "tariff", "ceiling", "run"],
         _ => return Err("unsupported catalog read"),
     };
     let mut domain = route.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
@@ -939,7 +944,7 @@ fn catalog_read_arguments(
         }
         let (name, inline) = word.split_once('=').map_or((word, None), |(key, value)| (key, Some(value)));
         let name = match name { "--cid" => "--company-id", "--key" => "--idempotency-key", name => name };
-        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt") && inline.is_none() {
+        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt" | "--require-rules") && inline.is_none() {
             domain.push(name.into());
             continue;
         }
@@ -1461,6 +1466,52 @@ mod tests {
                 assert_eq!(generated.args["require_complete"], JsonValue::Bool(complete));
                 assert!(!generated.args.contains_key("movement"));
             }
+        }
+    }
+
+    #[test]
+    fn movement_ceiling_source_selectors_and_rule_checks_round_trip() {
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        for required in [true, false] {
+            let rule_flag = if required { "--require-rules" } else { "--require-rules=false" };
+            for words in [
+                vec!["tariff", "ceiling", "run", "--movement", "epping-2025", "--index-year", "2025",
+                    rule_flag, "--as-of", "anc_0000000000000001"],
+                vec!["ratebase", "screen", "run", "--recipe", "ceiling", "--movement", "epping-2025",
+                    "--index-year", "2025", rule_flag, "--as-of", "anc_0000000000000001"],
+                vec!["ratebase", "screen", "register", "--recipe", "ceiling", "--movement", "epping-2025",
+                    "--company-id", "C000412", "--year", "2025", "--index-year", "2025", rule_flag,
+                    "--as-of", "anc_0000000000000001", "--key", "fpline1:sho.local.1:rsc:C000412:ceiling:FY2025:g0"],
+            ] {
+                let invocation = parse_daemon_command(&words).unwrap().unwrap();
+                let argv = std::iter::once("fpline").chain(words).map(str::to_owned).collect::<Vec<_>>();
+                let parsed = catalog.parse_cli(&argv).unwrap();
+                let rendered = catalog.render_argv(&parsed).unwrap();
+                let words = rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
+                let generated = super::parse_daemon_command(&words, &catalog).unwrap().unwrap();
+                assert_eq!(generated.args, invocation.args);
+                assert_eq!(generated.verb, invocation.verb);
+                assert_eq!(generated.idempotency_key, invocation.idempotency_key);
+                assert_eq!(generated.args["require_rules"], JsonValue::Bool(required));
+                assert_eq!(generated.args["index_year"], JsonValue::unsigned(2025));
+                assert!(!generated.args.contains_key("prior_units"));
+                assert!(!generated.args.contains_key("multiplier_millionths"));
+            }
+        }
+    }
+
+    #[test]
+    fn tariff_ceiling_requires_source_selectors_and_rejects_operand_injection() {
+        for words in [
+            vec!["tariff", "ceiling", "run", "--prior-units", "13906", "--multiplier-millionths", "1019976"],
+            vec!["tariff", "ceiling", "run", "--movement", "epping-2025"],
+            vec!["tariff", "ceiling", "run", "--index-year", "2025"],
+            vec!["tariff", "ceiling", "run", "--movement", "epping-2025", "--index-year", "2025.5"],
+            vec!["tariff", "ceiling", "run", "--movement", "epping-2025", "--index-year", "2025", "--source-ref", "copied-notice"],
+            vec!["tariff", "ceiling", "run", "--movement", "epping-2025", "--movement", "substituted", "--index-year", "2025"],
+        ] {
+            assert!(parse_daemon_command(&words).is_err());
         }
     }
 

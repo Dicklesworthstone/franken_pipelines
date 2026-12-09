@@ -11,6 +11,7 @@ use crate::fuel_inputs::encode_cross_schedule_input;
 use crate::keystone_inputs::encode_keystone_input;
 use crate::pct_inputs::encode_pct_input;
 use crate::rev_cos_inputs::encode_rev_cos_input;
+use crate::ceiling_inputs::encode_ceiling_input;
 use crate::session::VerifiedSession;
 
 const KIND: &str = "screen.ratebase.declaration";
@@ -40,6 +41,13 @@ impl ServiceNode {
         let recipe = data.get("recipe")?.as_str()?;
         self.with_filing_read_context(session, "ratebase.screen.register", |_, reader, _, _, _| {
             match recipe {
+                "ceiling" => {
+                    let movement = data.get("movement_id")?.as_str()?;
+                    let year = i32::try_from(json_u64(data.get("index_year")?)?).ok()?;
+                    let input = self.configured_ceiling_input(reader, movement, year)?;
+                    if input.fingerprint().ok()?.to_hex() != expected { return None; }
+                    encode_ceiling_input(input).ok()
+                }
                 "rev_cos" => {
                     let cid = data.get("company_id")?.as_str()?;
                     let year = i32::try_from(json_u64(data.get("year")?)?).ok()?;
