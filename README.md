@@ -253,6 +253,15 @@ This direct diagnostic does not establish indexed applicability; the tariff rout
 consumes an already validated movement. Both routes recheck current source rights
 on cached views and use the same shared exact signed PCT kernel.
 
+The [source-backed revenue/COS screen](docs/source-revenue-cos-screen.md) now
+resolves annual Page 700 revenue and filed cost of service through the service
+and CLI. Separately filed movement revenue and verified eTariff clauses provide
+exact known-basis coverage, with unknown and conflicted portions retained.
+Captured owner declarations, original filing/legal cuts and source excerpts
+survive durable registration and restart; every replay rechecks current rights.
+These internal diagnostics retain the explicit M0 owner-declared profile and
+do not claim classifier or packet qualification.
+
 Selected operational filings can become exact Reported numerical Claims. The conversion takes
 the value, currency or complete unit basis, physical period, vintage and evidence from the selected
 record. Period-total interpretation requires an explicit admission tied to that exact FilingFact;

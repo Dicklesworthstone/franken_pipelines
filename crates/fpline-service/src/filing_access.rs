@@ -21,6 +21,7 @@ use crate::ror_compute::{ReturnPopulationInput, ReturnPopulationSelector};
 use crate::fuel_inputs::CrossScheduleInput;
 use crate::keystone_inputs::KeystoneInput;
 use crate::pct_inputs::PctInput;
+use crate::rev_cos_inputs::RevCosInput;
 use crate::filing_store::{FilingStoreError, StoredFilingView, read_fact};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
@@ -47,6 +48,7 @@ pub struct FilingReadConfig {
     cross_schedule_inputs: Vec<CrossScheduleInput>,
     keystone_inputs: Vec<KeystoneInput>,
     pct_inputs: Vec<PctInput>,
+    rev_cos_inputs: Vec<RevCosInput>,
     pub(crate) census_panels: Vec<crate::census_capture::Page520KnownAnswer>,
 }
 
@@ -71,7 +73,8 @@ impl FilingReadConfig {
         }
         Ok(Self { registry, policy, readers, page700_inputs: Vec::new(), page700_mappings: Vec::new(),
             return_populations: Vec::new(), return_mappings: Vec::new(), cross_schedule_inputs: Vec::new(),
-            keystone_inputs: Vec::new(), pct_inputs: Vec::new(), census_panels: Vec::new() })
+            keystone_inputs: Vec::new(), pct_inputs: Vec::new(), rev_cos_inputs: Vec::new(),
+            census_panels: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -158,6 +161,17 @@ impl FilingReadConfig {
     }
 
     pub(crate) fn pct_inputs(&self) -> &[PctInput] { &self.pct_inputs }
+
+    /// Install source-only carrier-year revenue/COS declarations and their
+    /// captured known-basis interpretations. Values, clauses and authority
+    /// selections are recovered at the served anchor under current permissions.
+    pub fn with_rev_cos_inputs(mut self, inputs: Vec<RevCosInput>) -> Result<Self, &'static str> {
+        crate::rev_cos_inputs::validate_rev_cos_inputs(&inputs, &self.readers)?;
+        self.rev_cos_inputs = inputs;
+        Ok(self)
+    }
+
+    pub(crate) fn rev_cos_inputs(&self) -> &[RevCosInput] { &self.rev_cos_inputs }
 }
 
 /// Content-addressed source records have the canonical 256-bit `ff_` identity.

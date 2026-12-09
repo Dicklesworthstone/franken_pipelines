@@ -2311,7 +2311,7 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         assert_eq!(scr_ceil.envelope.data()["recipe"], JsonValue::string("ceiling"));
         assert_eq!(scr_ceil.envelope.data()["single_units"], JsonValue::string("14105"));
 
-        // rev_cos: missing basis join -> 272; currency mismatch -> 182; year mismatch -> 103; caller-supplied rows do not establish an admitted join.
+        // Source-backed rev_cos rejects caller amounts, currencies and basis rows before computation.
         let rc_no_basis = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),
             peer_uid: 602,
@@ -2324,8 +2324,9 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             ]),
             idempotency_key: None,
         });
-        assert_eq!(rc_no_basis.exit, ExitCode::DomainLaw);
-        assert_eq!(rc_no_basis.envelope.refusal().unwrap().code(), 272);
+        assert_eq!(rc_no_basis.exit, ExitCode::Usage);
+        assert_eq!(rc_no_basis.envelope.refusal().unwrap().code(), 201);
+        assert!(!rc_no_basis.envelope.data().contains_key("ratio_exact"));
 
         let rc_ccy = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),
@@ -2342,8 +2343,9 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             ]),
             idempotency_key: None,
         });
-        assert_eq!(rc_ccy.exit, ExitCode::DomainLaw);
-        assert_eq!(rc_ccy.envelope.refusal().unwrap().code(), 182);
+        assert_eq!(rc_ccy.exit, ExitCode::Usage);
+        assert_eq!(rc_ccy.envelope.refusal().unwrap().code(), 201);
+        assert!(!rc_ccy.envelope.data().contains_key("ratio_exact"));
 
         let unadmitted_rows = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),
@@ -2359,8 +2361,8 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             ]),
             idempotency_key: None,
         });
-        assert_eq!(unadmitted_rows.exit, ExitCode::DomainLaw);
-        assert_eq!(unadmitted_rows.envelope.refusal().unwrap().code(), 272);
+        assert_eq!(unadmitted_rows.exit, ExitCode::Usage);
+        assert_eq!(unadmitted_rows.envelope.refusal().unwrap().code(), 201);
         assert!(!unadmitted_rows.envelope.data().contains_key("ratio_exact"));
 
         // ROR rejects a different metric before evaluating source selectors or arithmetic.

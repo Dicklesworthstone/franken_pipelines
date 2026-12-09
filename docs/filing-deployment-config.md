@@ -69,23 +69,28 @@ grant or reader.
 
 Version 1 requires the six base fields below. Version 2 additionally requires
 `return_mappings`. Version 3 also requires `cross_schedule_inputs`. Version 4
-additionally requires `keystone_inputs`. Use an empty array when no declaration
-or retained annual population of that kind is selected.
+additionally requires `keystone_inputs`. Version 5 adds `pct_inputs`, version 6
+adds `page520_panels`, and version 7 adds `rev_cos_inputs`. Each version retains
+all earlier required fields. Use an empty array when no declaration or retained
+annual population of that kind is selected.
 Unknown fields, duplicate JSON object keys and
 duplicate identities in sets are errors. Placeholder strings below describe
 types; they are not usable authority records.
 
 | Field | Type and meaning |
 |---|---|
-| `schema` | Exactly `"fpline.filing-deployment/1"`, `/2`, `/3` or `/4` with the same prefix. |
+| `schema` | Exactly `"fpline.filing-deployment/1"` through `/7` with the same prefix. |
 | `world` | Canonical `WorldId` parsed by `fpline-core`. Every nested world must match it. |
 | `registry` | Embedded canonical bases TOML and explicit unit bindings. |
 | `policy` | Current disclosure policy, including explicit world label, entitlements and source grants. |
 | `readers` | At most 1,024 authenticated-principal bindings. |
 | `page700_mappings` | At most 1,024 selectors of retained CELL-FIL mapping admissions. |
-| `return_mappings` | Versions 2 through 4: at most 64 selectors of complete retained annual return populations. |
-| `cross_schedule_inputs` | Versions 3 and 4: at most 64 complete canonical captured-source fuel declarations. |
-| `keystone_inputs` | Version 4: at most 64 complete `fpline.keystone-input/1` declarations, one per configured reader scope. |
+| `return_mappings` | Versions 2 through 7: at most 64 selectors of complete retained annual return populations. |
+| `cross_schedule_inputs` | Versions 3 through 7: at most 64 complete canonical captured-source fuel declarations. |
+| `keystone_inputs` | Versions 4 through 7: at most 64 complete `fpline.keystone-input/1` declarations, one per configured reader scope. |
+| `pct_inputs` | Versions 5 through 7: at most 256 complete [source-backed PCT declarations](source-pct-screen.md). |
+| `page520_panels` | Versions 6 and 7: at most 64 captured Page 520 panels, one per configured reader scope. Each row names its configured `reader` and original `captures`. |
+| `rev_cos_inputs` | Version 7: at most 256 complete [source-backed revenue/COS declarations](source-revenue-cos-screen.md), unique per reader scope and carrier-year. |
 
 Scope identities use the existing `ScopeId` grammar: bounded canonical ASCII
 identities, at most 256 bytes, with alphanumeric endpoints and only letters,

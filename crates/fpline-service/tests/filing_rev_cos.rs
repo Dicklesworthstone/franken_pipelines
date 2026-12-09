@@ -11,6 +11,8 @@
 #[path = "filing_rev_cos/filing.rs"] mod filing;
 #[path = "filing_rev_cos/tariff.rs"] mod tariff;
 #[path = "filing_rev_cos/resolve.rs"] mod resolve;
+#[path = "filing_rev_cos/rpc.rs"] mod rpc;
+#[path = "filing_rev_cos/packet.rs"] mod packet;
 
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicI64, AtomicU64, Ordering}}, time::{SystemTime, UNIX_EPOCH}};

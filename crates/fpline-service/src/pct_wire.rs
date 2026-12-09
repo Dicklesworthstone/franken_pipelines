@@ -25,25 +25,25 @@ fn role(value: PctRole) -> &'static str { match value {
     PctRole::PriorFiledRate => "prior_filed_rate", PctRole::ProposedRate => "proposed_rate",
     PctRole::EarlierFiledCos => "earlier_filed_cos", PctRole::LaterFiledCos => "later_filed_cos",
 } }
-fn reference(value: ContextRef) -> JsonValue { object([
+pub(crate) fn reference(value: ContextRef) -> JsonValue { object([
     ("context", text(value.context.as_str())), ("seq", number(value.seq)), ("digest", text(value.digest)),
 ]) }
-fn interval(value: TimeInterval) -> JsonValue { object([
+pub(crate) fn interval(value: TimeInterval) -> JsonValue { object([
     ("start_unix_seconds", number(value.start().unix_seconds())),
     ("end_unix_seconds", number(value.end().unix_seconds())), ("end_exclusive", JsonValue::Bool(true)),
 ]) }
-fn supported(value: SupportedTime) -> JsonValue { object([
+pub(crate) fn supported(value: SupportedTime) -> JsonValue { object([
     ("earliest_unix_seconds", number(value.earliest().unix_seconds())),
     ("latest_unix_seconds", number(value.latest().unix_seconds())),
 ]) }
-fn availability(value: AvailabilityTime) -> JsonValue { match value {
+pub(crate) fn availability(value: AvailabilityTime) -> JsonValue { match value {
     AvailabilityTime::Unknown => JsonValue::Null, AvailabilityTime::Supported(at) => supported(at),
 } }
 fn price(value: &Price) -> JsonValue { object([
     ("currency", text(value.ccy().code())), ("mantissa", text(value.mantissa())), ("scale", number(value.scale())),
     ("denominator_kind", text(value.per().kind)), ("basis_id", text(value.per().basis.as_str())),
 ]) }
-fn status(value: LegalStatus) -> JsonValue {
+pub(crate) fn status(value: LegalStatus) -> JsonValue {
     let (kind, review, vacatur) = match value {
         LegalStatus::Filed => ("filed", None, None), LegalStatus::Suspended => ("suspended", None, None),
         LegalStatus::EffectiveSubjectToRefund => ("effective_subject_to_refund", None, None),
@@ -55,7 +55,7 @@ fn status(value: LegalStatus) -> JsonValue {
     object([("kind", text(kind)), ("judicial_review_pending", review.map_or(JsonValue::Null, JsonValue::Bool)),
         ("vacatur", vacatur.map_or(JsonValue::Null, JsonValue::Bool))])
 }
-fn retroactivity(value: &Retroactivity) -> JsonValue {
+pub(crate) fn retroactivity(value: &Retroactivity) -> JsonValue {
     let (kind, id) = match value {
         Retroactivity::RefundWithInterest { rule } => ("refund_with_interest", Some(rule)),
         Retroactivity::ProspectiveOnly => ("prospective_only", None),
@@ -64,7 +64,7 @@ fn retroactivity(value: &Retroactivity) -> JsonValue {
     };
     object([("kind", text(kind)), ("reference", id.map_or(JsonValue::Null, |id| text(id.as_str())))])
 }
-fn jurisdiction(value: &Jurisdiction) -> JsonValue {
+pub(crate) fn jurisdiction(value: &Jurisdiction) -> JsonValue {
     let (kind, state) = match value {
         Jurisdiction::Nga4 => ("nga4", None), Jurisdiction::Nga5 => ("nga5", None),
         Jurisdiction::Nga7 => ("nga7", None), Jurisdiction::Ngpa311 => ("ngpa311", None),
@@ -104,7 +104,7 @@ fn legal_view(value: &LegalView) -> Option<JsonValue> {
         ("source_sha256s", JsonValue::Array(value.provenance().sources.iter().map(|source| text(source.to_hex())).collect())),
     ]))
 }
-fn legal_source(value: &LegalSourceEvidence) -> JsonValue { object([
+pub(crate) fn legal_source(value: &LegalSourceEvidence) -> JsonValue { object([
     ("fact_id", text(value.fact)), ("source_sha256", text(value.source_sha256.to_hex())),
     ("cas_root", text(value.cas_root)), ("content_digest", text(value.content_digest)),
     ("committed", reference(value.committed)), ("source_key", text(&value.source_key)), ("endpoint", text(&value.endpoint)),
@@ -112,7 +112,7 @@ fn legal_source(value: &LegalSourceEvidence) -> JsonValue { object([
     ("authority_witness", JsonValue::Bool(value.authority_witness)),
     ("evidence_refs", JsonValue::Array(value.refs.iter().copied().map(reference).collect())),
 ]) }
-fn locator(value: &EtariffLocator) -> JsonValue { object([
+pub(crate) fn locator(value: &EtariffLocator) -> JsonValue { object([
     ("source_sha256", text(Digest::from_bytes(value.source_sha256))), ("element_path", text(&value.element_path)),
     ("element_byte_range", JsonValue::Array(vec![number(value.element_range.start), number(value.element_range.end)])),
     ("content_byte_range", JsonValue::Array(vec![number(value.content_range.start), number(value.content_range.end)])),
@@ -133,7 +133,7 @@ fn token(value: &PctRateToken) -> JsonValue { object([
         EtariffRateUnit::DollarsPerBarrel => "usd_per_barrel", EtariffRateUnit::CentsPerBarrel => "cents_per_barrel",
     })),
 ]) }
-fn filing_selection(value: &FilingSelection, evidence: &mut BTreeSet<Digest>) -> JsonValue {
+pub(crate) fn filing_selection(value: &FilingSelection, evidence: &mut BTreeSet<Digest>) -> JsonValue {
     evidence.extend([value.selection_digest(), value.admission_witness()]);
     evidence.extend(value.revision_witnesses().iter().copied()); evidence.extend(value.order_witness());
     object([

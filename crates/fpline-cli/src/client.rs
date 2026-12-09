@@ -1429,6 +1429,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn revenue_cos_source_selectors_round_trip_through_generated_cli() {
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        for recipe in ["rev_cos", "rev-cos"] {
+            for (action, complete) in [("run", true), ("run", false), ("register", true), ("register", false)] {
+                let mut words = vec!["ratebase", "screen", action, "--recipe", recipe,
+                    "--company-id", "C001060", "--year", "2025", "--vintage", "latest-at-cut",
+                    if complete { "--require-complete" } else { "--require-complete=false" },
+                    "--as-of", "anc_0000000000000001"];
+                if action == "register" {
+                    words.extend(["--key", "fpline1:sho.local.1:rsc:C001060:rev_cos:FY2025:g0"]);
+                }
+                let invocation = parse_daemon_command(&words).unwrap().unwrap();
+                let argv = std::iter::once("fpline").chain(words).map(str::to_owned).collect::<Vec<_>>();
+                let parsed = catalog.parse_cli(&argv).unwrap();
+                let rendered = catalog.render_argv(&parsed).unwrap();
+                let words = rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
+                let generated = super::parse_daemon_command(&words, &catalog).unwrap().unwrap();
+                assert_eq!(generated.args, invocation.args);
+                assert_eq!(generated.verb, invocation.verb);
+                assert_eq!(generated.idempotency_key, invocation.idempotency_key);
+                assert_eq!(generated.args["require_complete"], JsonValue::Bool(complete));
+                assert!(!generated.args.contains_key("movement"));
+            }
+        }
+    }
 
     #[test]
     fn anchor_diff_daemon_and_generated_parsers_agree_on_both_option_forms() {

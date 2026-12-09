@@ -1514,8 +1514,10 @@ impl ServiceNode {
         let encoded = json::encode(&JsonValue::Object(metadata.clone())).ok()?;
         let source_screen = matches!(metadata.get("recipe").and_then(JsonValue::as_str),
             Some("ror_interval" | "cross_schedule_fuel" | "keystone"))
-            || (metadata.get("recipe").and_then(JsonValue::as_str) == Some("pct")
-                && metadata.get("source_evidence_schema").and_then(JsonValue::as_str) == Some("fpline.pct-source/1"));
+            || matches!((metadata.get("recipe").and_then(JsonValue::as_str),
+                metadata.get("source_evidence_schema").and_then(JsonValue::as_str)),
+                (Some("pct"), Some("fpline.pct-source/1"))
+                    | (Some("rev_cos"), Some("fpline.rev-cos-source/1")));
         // Legacy calculations have no per-source disclosure manifest.
         if !source_screen && !is_originator { return None; }
         #[cfg(feature = "m0")]
@@ -2196,11 +2198,11 @@ impl ServiceNode {
                     data.insert("screen_cas_blake3".into(), JsonValue::string(root.to_hex()));
                     return self.reply_ok(verb, anchor, data, format!("screen record replay for {}", rec.status_ref));
                 }
-                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct") { return self.source_screen_unavailable(session, verb, recipe); }
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos") { return self.source_screen_unavailable(session, verb, recipe); }
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", "Committed screen receipt is unavailable.", ExitCode::Indeterminate, vec![]);
             }
             IdempotencyDecision::Conflict { existing_digest, .. } => {
-                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct") {
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos") {
                     let visible = match self.idempotency.check(&key, &existing_digest) {
                         IdempotencyDecision::Replay(record) => self.find_committed_screen(session, &record.status_ref).is_some(),
                         _ => false,
@@ -2234,7 +2236,10 @@ impl ServiceNode {
                 "Refresh the CELL-SCR write witness from a retained current anchor.", ExitCode::Conflict, vec![]);
         }
         let mut data = reply.envelope.data().clone();
-        data.remove("untrusted");
+        // Revenue/COS commits the exact verified legal excerpts in the
+        // standard untrusted channel. Earlier screen bodies omitted the
+        // envelope's empty default array and retain their existing identity.
+        if recipe != "rev_cos" { data.remove("untrusted"); }
         data.insert("recipe".into(), JsonValue::string(recipe));
         data.insert("company_id".into(), JsonValue::string(cid));
         data.insert("report_year".into(), JsonValue::unsigned(year));
@@ -2242,7 +2247,7 @@ impl ServiceNode {
         data.insert("cut_anchor_digest".into(), JsonValue::string(cut_digest));
         data.insert("write_key_digest".into(), JsonValue::string(hash(key.as_bytes()).to_hex()));
         data.insert("cell_fil_seq".into(), JsonValue::unsigned(filing_head.map_or(0, |head| head.seq)));
-        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct") {
+        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos") {
             // The archive commits immutable calculation evidence. Current
             // disclosure metadata belongs to the response, not its identity.
             data.remove("disclosure_policy_epoch");
@@ -2258,12 +2263,12 @@ impl ServiceNode {
             Ok(evidence) => evidence,
             Err(reply) => return *reply,
         };
-        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct")
+        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos")
             && self.reproject_source_screen_archive(session, &data, &screen_bytes, None).is_none()
         {
             return self.source_screen_unavailable(session, verb, recipe);
         }
-        let declaration = if matches!(recipe, "keystone" | "cross_schedule_fuel" | "pct") {
+        let declaration = if matches!(recipe, "keystone" | "cross_schedule_fuel" | "pct" | "rev_cos") {
             let Some(bytes) = self.screen_declaration_bytes(session, &data) else {
                 return self.source_screen_unavailable(session, verb, recipe);
             };
@@ -2285,7 +2290,7 @@ impl ServiceNode {
             Ok(bytes) => bytes,
             Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]),
         };
-        let refs = if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct") {
+        let refs = if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos") {
             let Some(refs) = crate::ror_compute::return_evidence_refs(&data) else {
                 return self.source_screen_unavailable(session, verb, recipe);
             };
@@ -2344,7 +2349,7 @@ impl ServiceNode {
         self.reply_ok(verb, cut, data, format!("{} (recorded {screen_id})", reply.human))
     }
 
-    /// Check explicit operand incompatibilities before requiring admitted BD-081 evidence.
+    /// Resolve the retained carrier-year declaration and actual filing/legal inputs.
     #[cfg(feature = "m0")]
     fn run_rev_cos_screen(
         &self,
@@ -2352,57 +2357,7 @@ impl ServiceNode {
         args: &BTreeMap<String, JsonValue>,
         verb: &str,
     ) -> ServiceReply {
-        for flag in ["require_basis_join", "require_complete"] {
-            if let Err(m) = optional_bool_arg(args, flag, false) {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]);
-            }
-        }
-        if !matches!(args.get("basis_rows"), None | Some(JsonValue::Null | JsonValue::Array(_))) {
-            return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidBasisRows", "basis_rows must be an array.", ExitCode::Usage, vec![]);
-        }
-        let rev_ccy = match optional_str_arg(args, "revenue_currency", "USD") {
-            Ok(s) => s,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidArg", m, ExitCode::Usage, vec![]),
-        };
-        let cos_ccy = match optional_str_arg(args, "cos_currency", "USD") {
-            Ok(s) => s,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidArg", m, ExitCode::Usage, vec![]),
-        };
-        if !rev_ccy.eq_ignore_ascii_case(cos_ccy) {
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-SCR"),
-                verb,
-                182,
-                "CurrencyMismatch",
-                "FPLINE-REF-182: filed revenue and cost-of-service currencies must match.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
-        }
-        if let (Some(ry), Some(cy)) = (
-            args.get("revenue_year").and_then(json_u64),
-            args.get("cos_year").and_then(json_u64),
-        ) && ry != cy
-        {
-            return self.reply_refusal_for(
-                Some(session),
-                Some("CELL-SCR"),
-                verb,
-                103,
-                "MetricBasisMismatch",
-                "FPLINE-REF-103: filed revenue and cost-of-service reporting years must match.",
-                ExitCode::DomainLaw,
-                vec![],
-            );
-        }
-        // The service's filing projection has no admitted mapping, FilingSelections or
-        // LegalFact selections for the BD-081 engine. Submitted rows cannot supply them.
-        self.reply_refusal_for(
-            Some(session), Some("CELL-SCR"), verb, 272, "RateBasisJoinMissing",
-            "No admitted BD-081 Page 700 mapping and RateBasis evidence are available at this cut.",
-            ExitCode::DomainLaw, vec![],
-        )
+        self.run_rev_cos_source_screen(session, args, verb)
     }
 
     /// Preserve computed diagnostics when a keyed screen cannot be recorded.

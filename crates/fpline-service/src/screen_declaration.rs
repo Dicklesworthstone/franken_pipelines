@@ -1,4 +1,4 @@
-//! The owner interpretation used for a fuel, Keystone or PCT screen is part of
+//! The owner interpretation used for a source-backed screen is part of
 //! that registration. Keep it private in the same committed batch as the
 //! screen. Neither the public receipt nor the granted artifact bytes include it.
 use std::collections::BTreeMap;
@@ -10,6 +10,7 @@ use crate::daemon::{ServiceNode, json_u64};
 use crate::fuel_inputs::encode_cross_schedule_input;
 use crate::keystone_inputs::encode_keystone_input;
 use crate::pct_inputs::encode_pct_input;
+use crate::rev_cos_inputs::encode_rev_cos_input;
 use crate::session::VerifiedSession;
 
 const KIND: &str = "screen.ratebase.declaration";
@@ -39,6 +40,14 @@ impl ServiceNode {
         let recipe = data.get("recipe")?.as_str()?;
         self.with_filing_read_context(session, "ratebase.screen.register", |_, reader, _, _, _| {
             match recipe {
+                "rev_cos" => {
+                    let cid = data.get("company_id")?.as_str()?;
+                    let year = i32::try_from(json_u64(data.get("year")?)?).ok()?;
+                    let input = self.configured_rev_cos_input(reader, cid, year)?;
+                    if input.spec.id.as_str() != data.get("declaration_id")?.as_str()?
+                        || input.fingerprint().ok()?.to_hex() != expected { return None; }
+                    encode_rev_cos_input(input).ok()
+                }
                 "pct" => {
                     let cid = data.get("company_id")?.as_str()?;
                     let year = i32::try_from(json_u64(data.get("year")?)?).ok()?;
@@ -70,6 +79,10 @@ impl ServiceNode {
         &self, session: &VerifiedSession, screen_id: &str, screen_ref: ContextRef,
         screen: &BTreeMap<String, JsonValue>, bytes: &[u8],
     ) -> Option<()> {
+        // Replay observes the same recipe boundary as packet preparation.
+        // Source-screen availability alone cannot qualify another recipe's packet.
+        if !matches!(screen.get("recipe")?.as_str()?,
+            "ror_interval" | "cross_schedule_fuel" | "keystone") { return None; }
         if screen_ref.context != ContextId::CellScr { return None; }
         let batches = self.ledger.batches_for(ContextId::CellScr);
         let index = batches.binary_search_by_key(&screen_ref.seq, |batch| batch.seq).ok()?;
