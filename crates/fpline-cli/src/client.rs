@@ -66,6 +66,9 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         ["position", "event", "register", rest @ ..] => ("position.event.register", rest),
         ["position", "event", "list", rest @ ..] => ("position.event.list", rest),
         ["crosswalk", "normalize", rest @ ..] => ("crosswalk.normalize", rest),
+        ["alignment", "xwalk", "get", rest @ ..] => ("alignment.xwalk.get", rest),
+        ["alignment", "xwalk", "explain", rest @ ..] => ("alignment.xwalk.explain", rest),
+        ["principal", "show", rest @ ..] => ("principal.show", rest),
         ["packet", "prepare", rest @ ..] => ("packet.prepare", rest),
         ["open", "list", rest @ ..] => ("open.list", rest),
         ["open", "show", rest @ ..] => ("open.show", rest),
@@ -156,6 +159,12 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 i += 2;
             }
             "--idempotency-key" | "--key" if i + 1 < rest.len() => {
+                if idempotency_key.is_some() {
+                    return Err("duplicate --idempotency-key / --key");
+                }
+                if rest[i + 1].trim().is_empty() {
+                    return Err("empty --idempotency-key / --key");
+                }
                 idempotency_key = Some(rest[i + 1].to_owned());
                 i += 2;
             }
@@ -505,6 +514,35 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
             }
             "--identifier" if i + 1 < rest.len() => {
                 args.insert("identifier".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--left-name" if i + 1 < rest.len() => {
+                args.insert("left_name".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--right-name" if i + 1 < rest.len() => {
+                args.insert("right_name".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--left-scheme" if i + 1 < rest.len() => {
+                args.insert("left_scheme".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--left-id" if i + 1 < rest.len() => {
+                args.insert("left_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--right-scheme" if i + 1 < rest.len() => {
+                args.insert("right_scheme".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--require-admitted" => {
+                args.insert("require_admitted".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--utc-offset-seconds" if i + 1 < rest.len() => {
+                let off: i32 = rest[i + 1].parse().map_err(|_| "invalid --utc-offset-seconds")?;
+                args.insert("utc_offset_seconds".into(), JsonValue::Number(off.to_string()));
                 i += 2;
             }
             "--owner" => {
@@ -1313,9 +1351,44 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
     }))
 }
 
+/// Returns true for canonical `prepare`, `record`, and `admin` daemon verbs whose
+/// registered contract requires an explicit idempotency key (`INV-SUB-29`).
+pub fn requires_idempotency_key(verb: &str) -> bool {
+    matches!(
+        verb,
+        "repair.prepare"
+            | "repair.run"
+            | "open.resolve"
+            | "packet.prepare"
+            | "ratebase.screen.register"
+            | "forecast.register"
+            | "forecast.resolve"
+            | "gate.register"
+            | "gate.decision.register"
+            | "obligation.register"
+            | "survey.raw.register"
+            | "survey.slot.register"
+            | "survey.source.harvest"
+            | "replay.bundle.prepare"
+            | "replay.restore.run"
+            | "position.event.register"
+    )
+}
+
 /// Dispatch `inv` to `fplined` over Unix socket, or enforce §39.11 F1 stopped-daemon rules.
 pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
     if let Some(ref sock) = inv.socket_path {
+        if requires_idempotency_key(inv.verb)
+            && inv.idempotency_key.as_deref().is_none_or(|k| k.trim().is_empty())
+        {
+            return daemon_io_refusal(
+                inv.verb,
+                "missing required --key for write verb (INV-SUB-29; request was not dispatched).",
+                ExitCode::Usage,
+                201,
+                "MissingIdempotencyKey",
+            );
+        }
         let wire_req = JsonValue::Object(BTreeMap::from([
             ("credential_id".into(), JsonValue::string(&inv.credential_id)),
             ("token".into(), JsonValue::string(&inv.token)),
@@ -1923,6 +1996,34 @@ mod tests {
         assert_eq!(parsed.args.get("working_capital_cents"), Some(&JsonValue::string("100")));
         assert_eq!(parsed.args.get("reg_assets_cents"), Some(&JsonValue::string("200")));
         assert_eq!(parsed.args.get("reg_liabilities_cents"), Some(&JsonValue::string("50")));
+        // Wave-18 BD-044/045: duplicate or empty --key/--idempotency-key refused; missing --key refuses exit 2 pre-connect.
+        let k1 = "fpline1:shp.fixdep:repair:CELL-FIL:seg:NT:g0";
+        assert_eq!(
+            parse_daemon_command(&["repair", "prepare", "--key", k1, "--key", k1, "--peer-uid", "1000"]).unwrap_err(),
+            "duplicate --idempotency-key / --key"
+        );
+        assert_eq!(
+            parse_daemon_command(&["repair", "prepare", "--key", k1, "--idempotency-key", k1, "--peer-uid", "1000"]).unwrap_err(),
+            "duplicate --idempotency-key / --key"
+        );
+        assert_eq!(
+            parse_daemon_command(&["repair", "prepare", "--key", "   ", "--peer-uid", "1000"]).unwrap_err(),
+            "empty --idempotency-key / --key"
+        );
+        for write_verb in ["repair.prepare", "open.resolve", "repair.run"] {
+            let unkeyed = DaemonInvocation {
+                verb: write_verb,
+                args: BTreeMap::new(),
+                idempotency_key: None,
+                socket_path: Some(dir.join("must_not_connect.sock").to_string_lossy().into_owned()),
+                credential_id: "c".into(),
+                token: "t".into(),
+                peer_uid: 1000,
+                public_snapshot_path: None,
+            };
+            let out = execute_daemon_invocation(&unkeyed);
+            assert_eq!(out.exit, ExitCode::Usage, "{write_verb} without --key must exit 2 before dispatch");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

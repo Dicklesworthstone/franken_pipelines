@@ -167,7 +167,7 @@ input_schema = "urn:fpline:open.resolve:input:1"
 output_schema = "urn:fpline:open.resolve:output:1"
 refusals = [201, 305, 306, 309, 500, 505, 542, 560]
 idempotency = "required"
-examples = [{ description = "Record an unconditional owner decision (odr_) into CELL-DEC", argv = ["fpline", "open", "resolve", "OPEN-001", "--decision", "Approve"] }, { description = "Record a scoped owner decision with expiry date", argv = ["fpline", "open", "resolve", "OPEN-001", "--scope", "M0-covered-roster", "--expires-at", "2027-06-01"] }]
+examples = [{ description = "Record an unconditional owner decision (odr_) into CELL-DEC", argv = ["fpline", "open", "resolve", "OPEN-001", "--decision", "Approve", "--key", "fpline1:shp.acme:odr:C000118:ex1:FY2025:g0"] }, { description = "Record a scoped owner decision with expiry date", argv = ["fpline", "open", "resolve", "OPEN-001", "--scope", "M0-covered-roster", "--expires-at", "2027-06-01", "--key", "fpline1:shp.acme:odr:C000118:ex2:FY2025:g0"] }]
 mcp_cluster = "none"
 tui_view = "open"
 required_principal = "owner"
@@ -234,7 +234,7 @@ input_schema = "urn:fpline:repair.prepare:input:1"
 output_schema = "urn:fpline:repair.prepare:output:1"
 refusals = [201, 305, 306, 309, 505, 542, 560, 561]
 idempotency = "required"
-examples = [{ description = "Prepare a non-mutating F2 repair plan for CELL-FIL", argv = ["fpline", "repair", "prepare", "--context", "CELL-FIL"] }, { description = "Prepare a non-mutating F2 repair plan for CELL-SCR", argv = ["fpline", "repair", "prepare", "--context", "CELL-SCR"] }]
+examples = [{ description = "Prepare a non-mutating F2 repair plan for CELL-FIL", argv = ["fpline", "repair", "prepare", "--context", "CELL-FIL", "--key", "fpline1:shp.acme:rep:C000118:ex1:FY2025:g0"] }, { description = "Prepare a non-mutating F2 repair plan for CELL-SCR", argv = ["fpline", "repair", "prepare", "--context", "CELL-SCR", "--key", "fpline1:shp.acme:rep:C000118:ex2:FY2025:g0"] }]
 mcp_cluster = "ops"
 tui_view = "repair"
 
@@ -248,7 +248,7 @@ input_schema = "urn:fpline:repair.run:input:1"
 output_schema = "urn:fpline:repair.run:output:1"
 refusals = [201, 305, 306, 309, 505, 541, 542, 560, 561]
 idempotency = "required"
-examples = [{ description = "Apply an approved repair plan digest (interactive admin only)", argv = ["fpline", "repair", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }, { description = "Apply a second reviewed repair plan digest", argv = ["fpline", "repair", "run", "--digest", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"] }]
+examples = [{ description = "Apply an approved repair plan digest (interactive admin only)", argv = ["fpline", "repair", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--key", "fpline1:shp.acme:rep:C000118:ex1:FY2025:g0"] }, { description = "Apply a second reviewed repair plan digest", argv = ["fpline", "repair", "run", "--digest", "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "--key", "fpline1:shp.acme:rep:C000118:ex2:FY2025:g0"] }]
 mcp_cluster = "none"
 tui_view = "none"
 required_principal = "admin"
@@ -263,7 +263,7 @@ input_schema = "urn:fpline:forecast.register:input:1"
 output_schema = "urn:fpline:forecast.register:output:1"
 refusals = [201, 305, 306, 505, 542, 560, 608, 617]
 idempotency = "required"
-examples = [{ description = "Register a blinded probabilistic forecast in CELL-FCST", argv = ["fpline", "forecast", "register", "--question-id", "Q1"] }, { description = "Register a blinded interval forecast", argv = ["fpline", "forecast", "register", "--question-id", "Q2", "--respondent-id", "C000118"] }]
+examples = [{ description = "Register a blinded probabilistic forecast in CELL-FCST", argv = ["fpline", "forecast", "register", "--question-id", "Q1", "--key", "fpline1:shp.acme:fc:C000118:ex1:FY2025:g0"] }, { description = "Register a blinded interval forecast", argv = ["fpline", "forecast", "register", "--question-id", "Q2", "--respondent-id", "C000118", "--key", "fpline1:shp.acme:fc:C000118:ex2:FY2025:g0"] }]
 mcp_cluster = "forecast"
 tui_view = "forecast"
 
@@ -277,7 +277,7 @@ input_schema = "urn:fpline:forecast.resolve:input:1"
 output_schema = "urn:fpline:forecast.resolve:output:1"
 refusals = [201, 305, 306, 505, 542, 560, 608, 617]
 idempotency = "required"
-examples = [{ description = "Open and score a registered forecast against independent time evidence", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_0123456789abcdef"] }, { description = "Void a registered forecast with reason", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_fedcba9876543210"] }]
+examples = [{ description = "Open and score a registered forecast against independent time evidence", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_0123456789abcdef", "--key", "fpline1:shp.acme:fc:C000118:ex1:FY2025:g0"] }, { description = "Void a registered forecast with reason", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_fedcba9876543210", "--key", "fpline1:shp.acme:fc:C000118:ex2:FY2025:g0"] }]
 mcp_cluster = "forecast"
 tui_view = "forecast"
 
@@ -356,7 +356,7 @@ input_schema = "urn:fpline:gate.register:input:1"
 output_schema = "urn:fpline:gate.register:output:1"
 refusals = [201, 305, 306, 500, 505, 542, 560]
 idempotency = "required"
-examples = [{ description = "Register a CI PASS witness for GATE-CORE-02 in CELL-GATE", argv = ["fpline", "gate", "register", "--gate-id", "GATE-CORE-02", "--outcome", "PASS"] }, { description = "Register an adverse GATE-RB-01 witness opening OB-M0-STOP", argv = ["fpline", "gate", "register", "--gate-id", "GATE-RB-01", "--outcome", "FAIL"] }]
+examples = [{ description = "Register a CI PASS witness for GATE-CORE-02 in CELL-GATE", argv = ["fpline", "gate", "register", "--gate-id", "GATE-CORE-02", "--outcome", "PASS", "--key", "fpline1:shp.acme:gate:C000118:ex1:FY2025:g0"] }, { description = "Register an adverse GATE-RB-01 witness opening OB-M0-STOP", argv = ["fpline", "gate", "register", "--gate-id", "GATE-RB-01", "--outcome", "FAIL", "--key", "fpline1:shp.acme:gate:C000118:ex2:FY2025:g0"] }]
 mcp_cluster = "none"
 tui_view = "gate"
 required_principal = "ci"
@@ -371,7 +371,7 @@ input_schema = "urn:fpline:gate.decision.register:input:1"
 output_schema = "urn:fpline:gate.decision.register:output:1"
 refusals = [201, 206, 305, 306, 309, 500, 505, 542, 560]
 idempotency = "required"
-examples = [{ description = "Record a lead stop decision discharging OB-M0-STOP", argv = ["fpline", "gate", "decision", "register", "--decision", "stop", "--cite", "gtr_0123456789abcdef"] }, { description = "Record a diagnosis resume decision citing an adverse gtr_", argv = ["fpline", "gate", "decision", "register", "--decision", "resume", "--cite", "gtr_0123456789abcdef"] }]
+examples = [{ description = "Record a lead stop decision discharging OB-M0-STOP", argv = ["fpline", "gate", "decision", "register", "--decision", "stop", "--cite", "gtr_0123456789abcdef", "--key", "fpline1:shp.acme:dec:C000118:ex1:FY2025:g0"] }, { description = "Record a diagnosis resume decision citing an adverse gtr_", argv = ["fpline", "gate", "decision", "register", "--decision", "resume", "--cite", "gtr_0123456789abcdef", "--key", "fpline1:shp.acme:dec:C000118:ex2:FY2025:g0"] }]
 mcp_cluster = "none"
 tui_view = "gate"
 required_principal = "lead"
@@ -399,7 +399,7 @@ input_schema = "urn:fpline:obligation.register:input:1"
 output_schema = "urn:fpline:obligation.register:output:1"
 refusals = [201, 245, 305, 306, 500, 505, 542, 560, 748]
 idempotency = "required"
-examples = [{ description = "Reserve an OB-OAC per-cycle obligation in CELL-POST", argv = ["fpline", "obligation", "register", "--id", "ob_oac_1", "--kind", "OB-OAC", "--event", "reserve"] }, { description = "Commit an open OB-OAC obligation in CELL-POST", argv = ["fpline", "obligation", "register", "--id", "ob_oac_1", "--kind", "OB-OAC", "--event", "post"] }]
+examples = [{ description = "Reserve an OB-OAC per-cycle obligation in CELL-POST", argv = ["fpline", "obligation", "register", "--id", "ob_oac_1", "--kind", "OB-OAC", "--event", "reserve", "--key", "fpline1:shp.acme:post:C000118:ex1:FY2025:g0"] }, { description = "Commit an open OB-OAC obligation in CELL-POST", argv = ["fpline", "obligation", "register", "--id", "ob_oac_1", "--kind", "OB-OAC", "--event", "post", "--key", "fpline1:shp.acme:post:C000118:ex2:FY2025:g0"] }]
 mcp_cluster = "obligation"
 tui_view = "obligation"
 
@@ -521,7 +521,7 @@ input_schema = "urn:fpline:survey.source.harvest:input:1"
 output_schema = "urn:fpline:survey.source.harvest:output:1"
 refusals = [201, 305, 306, 340, 500, 542, 560]
 idempotency = "required"
-examples = [{ description = "Inspect committed CELL-SRC HarvestRun receipts without daemon network I/O", argv = ["fpline", "survey", "source", "harvest"] }, { description = "Stage a validated harvest plan for fplined --role harvester", argv = ["fpline", "survey", "source", "harvest", "--source-key", "cer.throughput"] }]
+examples = [{ description = "Inspect committed CELL-SRC HarvestRun receipts without daemon network I/O", argv = ["fpline", "survey", "source", "harvest", "--key", "fpline1:shp.acme:harvest:C000118:ex1:FY2025:g0"] }, { description = "Stage a validated harvest plan for fplined --role harvester", argv = ["fpline", "survey", "source", "harvest", "--source-key", "cer.throughput", "--key", "fpline1:shp.acme:harvest:C000118:ex2:FY2025:g0"] }]
 mcp_cluster = "none"
 tui_view = "survey"
 required_principal = "harvester"
@@ -614,7 +614,7 @@ input_schema = "urn:fpline:replay.bundle.prepare:input:1"
 output_schema = "urn:fpline:replay.bundle.prepare:output:1"
 refusals = [201, 305, 306, 505, 560, 561]
 idempotency = "required"
-examples = [{ description = "Prepare a sealed FMT-ERB-1 recovery bundle at a published anchor for M0 decode class", argv = ["fpline", "replay", "bundle", "prepare", "--anchor", "anc_0000000000000001", "--class", "decode"] }, { description = "Prepare and copy a recovery bundle to a separate failure-domain backup directory", argv = ["fpline", "replay", "bundle", "prepare", "--anchor", "anc_0000000000000001", "--class", "integrity", "--destination-domain", "backup-host-b"] }]
+examples = [{ description = "Prepare a sealed FMT-ERB-1 recovery bundle at a published anchor for M0 decode class", argv = ["fpline", "replay", "bundle", "prepare", "--anchor", "anc_0000000000000001", "--class", "decode", "--key", "fpline1:shp.acme:erb:C000118:ex1:FY2025:g0"] }, { description = "Prepare and copy a recovery bundle to a separate failure-domain backup directory", argv = ["fpline", "replay", "bundle", "prepare", "--anchor", "anc_0000000000000001", "--class", "integrity", "--destination-domain", "backup-host-b", "--key", "fpline1:shp.acme:erb:C000118:ex2:FY2025:g0"] }]
 mcp_cluster = "replay"
 tui_view = "replay"
 
@@ -667,7 +667,7 @@ input_schema = "urn:fpline:replay.restore.run:input:1"
 output_schema = "urn:fpline:replay.restore.run:output:1"
 refusals = [201, 305, 306, 309, 505, 560, 561]
 idempotency = "required"
-examples = [{ description = "Restore a sealed recovery bundle onto an empty host and rebuild projections from genesis (interactive admin only)", argv = ["fpline", "replay", "restore", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--target", "/var/lib/fpline-restored"] }, { description = "Restore from a named separate-failure-domain backup directory onto an empty host", argv = ["fpline", "replay", "restore", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--source-dir", "/var/backups/fpline-b", "--target", "/var/lib/fpline-restored", "--destination-domain", "recovery-host-c"] }]
+examples = [{ description = "Restore a sealed recovery bundle onto an empty host and rebuild projections from genesis (interactive admin only)", argv = ["fpline", "replay", "restore", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--target", "/var/lib/fpline-restored", "--key", "fpline1:shp.acme:erb:C000118:ex1:FY2025:g0"] }, { description = "Restore from a named separate-failure-domain backup directory onto an empty host", argv = ["fpline", "replay", "restore", "run", "--digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--source-dir", "/var/backups/fpline-b", "--target", "/var/lib/fpline-restored", "--destination-domain", "recovery-host-c", "--key", "fpline1:shp.acme:erb:C000118:ex2:FY2025:g0"] }]
 mcp_cluster = "none"
 tui_view = "none"
 required_principal = "admin"
@@ -723,3 +723,42 @@ idempotency = "none"
 examples = [{ description = "Inspect the canonical public confidentiality lane label and digest", argv = ["fpline", "lane", "show", "public"] }, { description = "Evaluate guard_lane_show for an anchor under the public venue", argv = ["fpline", "lane", "show", "--id", "anc_0000000000000001", "--venue", "public"] }]
 mcp_cluster = "lane"
 tui_view = "lane"
+
+[[verbs]]
+id = "principal.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:principal.show:input:1"
+output_schema = "urn:fpline:principal.show:output:1"
+refusals = [305, 542]
+idempotency = "none"
+examples = [{ description = "Show the authenticated caller's bound principal and role set", argv = ["fpline", "principal", "show"] }, { description = "Show the authenticated principal metadata in JSON mode", argv = ["fpline", "principal", "show", "--json"] }]
+mcp_cluster = "world"
+tui_view = "world"
+
+[[verbs]]
+id = "alignment.xwalk.get"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:alignment.xwalk.get:input:1"
+output_schema = "urn:fpline:alignment.xwalk.get:output:1"
+refusals = [101, 201, 306, 540, 541, 542]
+idempotency = "none"
+examples = [{ description = "Validate a FERC CID and count matching admitted filing facts", argv = ["fpline", "alignment", "xwalk", "get", "--scheme", "ferc_cid", "--identifier", "C000118"] }, { description = "Normalize a pipeline legal name under the M0 suffix policy", argv = ["fpline", "alignment", "xwalk", "get", "--name", "Alliance Pipeline L.P."] }]
+mcp_cluster = "alignment"
+tui_view = "alignment"
+
+[[verbs]]
+id = "alignment.xwalk.explain"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:alignment.xwalk.explain:input:1"
+output_schema = "urn:fpline:alignment.xwalk.explain:output:1"
+refusals = [101, 201, 306, 542]
+idempotency = "none"
+examples = [{ description = "Explain exact normalized token Jaccard overlap between two entity names", argv = ["fpline", "alignment", "xwalk", "explain", "--left-name", "Alliance Pipeline L.P.", "--right-name", "Alliance Pipeline LLC"] }, { description = "Compare both legal names and FERC CIDs", argv = ["fpline", "alignment", "xwalk", "explain", "--left-name", "Alliance Pipeline L.P.", "--right-name", "Alliance Pipeline", "--left-scheme", "ferc_cid", "--left-id", "C000118", "--right-scheme", "ferc_cid", "--right-id", "C000118"] }]
+mcp_cluster = "alignment"
+tui_view = "alignment"

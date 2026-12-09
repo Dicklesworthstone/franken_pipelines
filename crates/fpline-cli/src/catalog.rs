@@ -654,5 +654,38 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         ],
         None,
     );
+    add_daemon(
+        "principal.show",
+        "principal_show",
+        "Inspect the authenticated caller's bound world, policy epoch, surface, UID, and role set without revealing session secrets (BD-034).",
+        vec![],
+        None,
+    );
+    add_daemon(
+        "alignment.xwalk.get",
+        "alignment_xwalk_get",
+        "Validate a jurisdictional entity identifier and/or normalize a legal name via fpline-crosswalk and count matching admitted filing facts at the active cut (BD-072).",
+        vec![
+            str_arg("name", "Optional legal entity name to normalize under the M0 suffix policy.", false),
+            str_arg("scheme", "Identifier scheme (ferc_cid|ferc_dbf_respondent|phmsa_opid|eia176_company|cer_company_name|cer_key_point).", false),
+            str_arg("identifier", "Raw entity identifier paired with --scheme.", false),
+            bool_arg("require_admitted", "Refuse FPLINE-REF-201 if zero admitted filing facts match."),
+        ],
+        None,
+    );
+    add_daemon(
+        "alignment.xwalk.explain",
+        "alignment_xwalk_explain",
+        "Normalize two legal entity names and explain exact rational token Jaccard overlap (plus optional canonical identifier equality) via fpline-crosswalk (BD-072).",
+        vec![
+            str_arg("left_name", "Left legal entity name.", true),
+            str_arg("right_name", "Right legal entity name.", true),
+            str_arg("left_scheme", "Optional left identifier scheme.", false),
+            str_arg("left_id", "Optional left identifier.", false),
+            str_arg("right_scheme", "Optional right identifier scheme.", false),
+            str_arg("right_id", "Optional right identifier.", false),
+        ],
+        None,
+    );
     Ok(SurfaceCatalog::new(&verbs, &refusals, bindings, handlers, outputs)?)
 }
