@@ -5,7 +5,7 @@
 - Subsystem: Trench, Plumb
 - First ship: M0
 - Bead: BD-028
-- **Earliest consuming bead:** `BD-028` (`fpl-bd-028-lkv`)
+- **Earliest consuming bead:** `BD-031` (`fpl-bd-031-2wa`)
 - Direct dependencies: fpline-core, fpline-registry, fpline-time
 
 ## Purpose

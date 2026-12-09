@@ -5,7 +5,7 @@
 - Subsystem: Coupon (LabRuntime)
 - First ship: M0
 - Bead: BD-029
-- **Earliest consuming bead:** `BD-029` (`fpl-bd-029-6f7`)
+- **Earliest consuming bead:** `BD-031` (`fpl-bd-031-2wa`)
 - Direct dependencies: asupersync (`=0.7.0`, `default-features = false`), fpline-core, fpline-formats, fpline-runtime
 
 ## Purpose

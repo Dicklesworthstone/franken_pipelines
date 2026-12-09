@@ -1,7 +1,7 @@
 # fpline-service (`fplined`)
 
 - **Authoring bead:** `BD-046` (`fpl-bd-046-k82`)
-- **Earliest consuming bead:** `BD-281` (`fpl-bd-281-o15x`)
+- **Earliest consuming bead:** `BD-047` (`fpl-bd-047-rdx`)
 
 ## Purpose
 
