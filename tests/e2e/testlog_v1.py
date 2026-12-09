@@ -139,7 +139,7 @@ def _is_candidate_expected_src(src: str) -> bool:
 
 def _scan_pack_secrets(obj: Any, path: str, depth: int = 0) -> None:
     if depth > 32:
-        return
+        raise AssertionError(f"Crash pack nesting exceeds maximum inspection depth (32) at {path} (INV-SUB-33)")
     if isinstance(obj, str):
         if SECRET_RE.search(obj):
             raise AssertionError(f"Secret pattern detected in crash pack at {path} (INV-SUB-33)")
@@ -163,6 +163,10 @@ def _scan_pack_secrets(obj: Any, path: str, depth: int = 0) -> None:
                             if t.startswith(("{", "[")):
                                 try:
                                     parsed = json.loads(t)
+                                except RecursionError as exc:
+                                    raise AssertionError(
+                                        f"{path}.{k}[{i}:{j}]: embedded JSON exceeds recursion depth (INV-SUB-33)"
+                                    ) from exc
                                 except ValueError:
                                     parsed = None
                                 if parsed is not None:
@@ -380,7 +384,7 @@ def persist_crash_pack(
         return None
 
 
-def validate_crash_pack(log_path, end: dict[str, Any]) -> None:
+def validate_crash_pack(log_path, end: dict[str, Any], *, cas_crash_pack: bool = False) -> None:
     digest = end["crash_pack"]
     if end["verdict"] != "FAIL":
         if digest is not None:
@@ -391,6 +395,8 @@ def validate_crash_pack(log_path, end: dict[str, Any]) -> None:
     else:
         if not isinstance(digest, str) or not BLAKE3_RE.fullmatch(digest):
             raise AssertionError("run.end crash_pack must be a blake3 digest")
+        if cas_crash_pack:
+            return
         if log_path is None:
             raise AssertionError("run.end log path required to validate crash pack")
         try:
@@ -1035,6 +1041,7 @@ def validate_log_bytes(
     expected_bin_digests: dict[str, str],
     log_path=None,
     fault_library: dict[str, Any] | None = None,
+    cas_crash_pack: bool = False,
 ) -> tuple[str, str]:
     """Validate raw FMT-TESTLOG-1 bytes and return `(log_digest, trace_digest)`."""
     if disk_bytes.startswith(b"\xef\xbb\xbf"):
@@ -1251,7 +1258,7 @@ def validate_log_bytes(
         if interior_not_run == 0:
             raise AssertionError("run.end verdict=NOT-RUN requires at least one NOT-RUN interior step")
 
-    validate_crash_pack(log_path, last)
+    validate_crash_pack(log_path, last, cas_crash_pack=cas_crash_pack)
     log_digest = blake3_bytes(disk_bytes)
     trace_digest = blake3_bytes(("\n".join(trace_lines) + "\n").encode("utf-8"))
     return log_digest, trace_digest

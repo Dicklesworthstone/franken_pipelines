@@ -528,6 +528,10 @@ fn check_pack_embedded(
     depth: u8,
 ) {
     if depth > 32 {
+        if !*v14_hit {
+            *v14_hit = true;
+            push_fail(out, seq, RuleId::V14, path, "crash pack nesting exceeds maximum inspection depth (32)", None);
+        }
         return;
     }
     match val {
@@ -549,12 +553,19 @@ fn check_pack_embedded(
                         Value::String(raw) => {
                             for (li, line) in raw.lines().enumerate() {
                                 let t = line.trim();
-                                if (t.starts_with('{') || t.starts_with('['))
-                                    && let Ok(parsed) = parse_source_json(t.as_bytes())
-                                {
+                                if t.starts_with('{') || t.starts_with('[') {
                                     let sub = format!("{child}[{li}]");
-                                    check_strings_security(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit);
-                                    check_pack_embedded(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit, depth + 1);
+                                    match parse_source_json(t.as_bytes()) {
+                                        Ok(parsed) => {
+                                            check_strings_security(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit);
+                                            check_pack_embedded(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit, depth + 1);
+                                        }
+                                        Err(CodecError::DepthLimit) if !*v14_hit => {
+                                            *v14_hit = true;
+                                            push_fail(out, seq, RuleId::V14, &sub, "embedded crash pack JSON exceeds maximum depth (32)", None);
+                                        }
+                                        Err(_) => {}
+                                    }
                                 }
                             }
                         }
@@ -563,12 +574,19 @@ fn check_pack_embedded(
                                 if let Value::String(raw) = item {
                                     for (lj, line) in raw.lines().enumerate() {
                                         let t = line.trim();
-                                        if (t.starts_with('{') || t.starts_with('['))
-                                            && let Ok(parsed) = parse_source_json(t.as_bytes())
-                                        {
+                                        if t.starts_with('{') || t.starts_with('[') {
                                             let sub = format!("{child}[{li}:{lj}]");
-                                            check_strings_security(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit);
-                                            check_pack_embedded(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit, depth + 1);
+                                            match parse_source_json(t.as_bytes()) {
+                                                Ok(parsed) => {
+                                                    check_strings_security(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit);
+                                                    check_pack_embedded(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit, depth + 1);
+                                                }
+                                                Err(CodecError::DepthLimit) if !*v14_hit => {
+                                                    *v14_hit = true;
+                                                    push_fail(out, seq, RuleId::V14, &sub, "embedded crash pack JSON exceeds maximum depth (32)", None);
+                                                }
+                                                Err(_) => {}
+                                            }
                                         }
                                     }
                                 }
