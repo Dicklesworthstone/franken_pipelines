@@ -122,13 +122,13 @@ impl GovernedCaptureStore<'_> {
         let mut original_usage = context.usage.clone();
         original_usage.sources.retain(|source, _| acquisition.manifest().sources().contains(source));
         let original_context = ViewContext { usage: &original_usage, ..*context };
-        let Projected::Visible(mut raw) = self.read_raw(handle, acquisition, catalog, policy, &original_context)?
+        let Projected::Visible(retained) = self.authorized_raw(handle, acquisition, catalog, policy, &original_context)?
             else { return Ok(Projected::NotFound); };
         if material.operation() != SourceOperation::ReplayOpen
-            || material.primary().rights().source.as_bytes() != raw.metadata.source_sha256.as_bytes()
+            || material.primary().rights().source.as_bytes() != retained.metadata.source_sha256.as_bytes()
             || material.primary().source_key() != acquisition.primary().source_key()
             || material.primary().artifact_scope() != acquisition.primary().artifact_scope()
-            || !raw.admission().restrictions.rights.sources().is_subset(material.manifest().sources())
+            || !retained.admission.rights.sources().is_subset(material.manifest().sources())
         { return Err(CaptureError::Invalid("material replay must bind the actual raw SHA256 and every acquisition input")); }
         let mut usage = context.usage.clone();
         usage.sources.retain(|source, _| material.manifest().sources().contains(source));
@@ -140,10 +140,10 @@ impl GovernedCaptureStore<'_> {
             else { return Ok(Projected::NotFound); };
         let Some(view) = visible(admission.project(catalog, policy, &current)?)?
             else { return Ok(Projected::NotFound); };
-        if view.data.endpoint != raw.metadata.endpoint || view.data.world != raw.scope().world {
+        if view.data.endpoint != retained.metadata.endpoint || view.data.world != retained.admission.world {
             return Err(CaptureError::Invalid("material replay differs from its captured endpoint or world"));
         }
-        if !raw.evidence.sources.iter().all(|original| view.data.sources.iter().any(|source|
+        if !retained.admission.sources.iter().all(|original| view.data.sources.iter().any(|source|
             source.source_key() == original.key && source.artifact_scope() == original.artifact && source.rights() == original.rights))
         { return Err(CaptureError::Invalid("material replay substituted an acquisition source binding")); }
         let pins = PolicyPins::current(catalog, policy, context);
@@ -154,6 +154,7 @@ impl GovernedCaptureStore<'_> {
             .find(|batch| batch.deltas.iter().any(|delta| delta.kind == EVENT_KIND))
             .ok_or(CaptureError::Integrity("material permission has no retained source policy cut"))?;
         let policy_cut = ContextRef { context: ContextId::CellSrc, seq: batch.seq, digest: batch.digest() };
+        let mut raw = self.open_authorized_raw(retained)?;
         verify_policy_cut(self.ledger, self.cas, &raw.evidence, policy_cut, &pins, view.data.checked_at)?;
         raw.evidence.admission.restrictions.label = raw.admission().restrictions.label.join(&view.data.label)?;
         raw.evidence.admission.restrictions.rights = raw.admission().restrictions.rights.join(&view.data.rights)?;

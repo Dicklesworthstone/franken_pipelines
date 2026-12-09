@@ -354,6 +354,7 @@ fn unknown_prefetch_material_needs_current_explicit_permission_and_preserves_art
     let path = scratch("material");
     let mut ledger = LedgerStore::open(path.join("ledger"), "local_testfs").unwrap();
     let mut cas = CasStore::open(path.join("cas")).unwrap();
+    let chunk = cas.chunk_path(fpline_object::merkle::chunk_content_digest(&bytes));
     let mut store =
         GovernedCaptureStore::recover(&mut ledger, &mut cas, scope(), config(), at(0)).unwrap();
     let (_, receipt) = capture(&mut store, &f, &plan, &bytes);
@@ -379,17 +380,22 @@ fn unknown_prefetch_material_needs_current_explicit_permission_and_preserves_art
     let material_request = replay.replay_material(material.clone()).unwrap();
     let usage = f.usage.sources[&f.sources[0].rights()].clone();
     f.usage.sources.insert(material.rights(), usage);
-    assert!(!matches!(
-        store.read_material(
-            &handle,
-            &replay,
-            &material_request,
-            &f.catalog,
-            &f.policy(),
-            &f.context()
-        ),
-        Ok(Projected::Visible(_))
-    ));
+    // A reader without the exact-byte grant cannot distinguish a damaged
+    // capture from an intact one. Both attempts take the authorization path.
+    let denied = |store: &GovernedCaptureStore<'_>| {
+        match store.read_material(&handle, &replay, &material_request, &f.catalog, &f.policy(), &f.context()) {
+            Ok(Projected::NotFound) => "hidden".to_owned(),
+            Err(err @ (CaptureError::Claim(_) | CaptureError::Harvest(_))) => err.to_string(),
+            other => panic!("expected a material permission refusal, got {other:?}"),
+        }
+    };
+    let intact = denied(&store);
+    let original = std::fs::read(&chunk).unwrap();
+    let mut damaged = original.clone();
+    damaged[0] ^= 1;
+    std::fs::write(&chunk, damaged).unwrap();
+    assert_eq!(denied(&store), intact);
+    std::fs::write(&chunk, original).unwrap();
     // This is an explicit source-owner policy change in a synthetic fixture.
     // Constructing the request above did not manufacture this permission.
     let mut permission = f

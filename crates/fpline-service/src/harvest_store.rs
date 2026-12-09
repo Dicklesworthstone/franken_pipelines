@@ -589,6 +589,16 @@ impl<'a> GovernedCaptureStore<'a> {
     pub fn read_raw(&self, handle: &RawHandle, request: &SourceRequest,
         catalog: &SourceCatalog, policy: &SourcePolicy, context: &ViewContext<'_>,
     ) -> Result<Projected<CapturedBytes>, CaptureError> {
+        let Projected::Visible(capture) = self.authorized_raw(handle, request, catalog, policy, context)?
+            else { return Ok(Projected::NotFound); };
+        self.open_authorized_raw(capture).map(Projected::Visible)
+    }
+
+    /// Metadata-only preflight shared by raw reads and compound material reads.
+    /// It must finish for every required grant before any captured body is opened.
+    fn authorized_raw(&self, handle: &RawHandle, request: &SourceRequest,
+        catalog: &SourceCatalog, policy: &SourcePolicy, context: &ViewContext<'_>,
+    ) -> Result<Projected<&RawRecord>, CaptureError> {
         if self.stopped { return Err(CaptureError::Stopped); }
         if request.operation() != SourceOperation::ReplayOpen || context.usage.form != DisclosureForm::Artifact {
             return Err(CaptureError::Invalid("raw reads require ReplayOpen and Artifact use"));
@@ -600,13 +610,18 @@ impl<'a> GovernedCaptureStore<'a> {
         let Some(admission) = visible(catalog.admit(request, policy, &current)?)? else { return Ok(Projected::NotFound); };
         let Some(view) = visible(admission.project(catalog, policy, &current)?)? else { return Ok(Projected::NotFound); };
         let Some(capture) = self.state.captures.get(&handle.request_id) else { return Ok(Projected::NotFound); };
-        flatten(guard_record(&capture.admission, &current, || {
-            if &capture.handle != handle || !capture.admission.same_material(&view) { return Ok(None); }
-            let bytes = self.verify_raw(capture)?;
-            let done = self.state.completions.get(&handle.request_id).ok_or(CaptureError::Integrity("raw capture has no completion"))?;
-            Ok(Some(CapturedBytes { bytes, metadata: capture.metadata.clone(), receipt: self.state.receipt(done)?,
-                evidence: self.capture_evidence(capture, done)? }))
-        })?).map(|projected| match projected { Projected::Visible(Some(bytes)) => Projected::Visible(bytes), _ => Projected::NotFound })
+        if !matches!(guard_record(&capture.admission, &current, || ())?, Projected::Visible(()))
+            || &capture.handle != handle || !capture.admission.same_material(&view) {
+            return Ok(Projected::NotFound);
+        }
+        Ok(Projected::Visible(capture))
+    }
+
+    fn open_authorized_raw(&self, capture: &RawRecord) -> Result<CapturedBytes, CaptureError> {
+        let done = self.state.completions.get(&capture.handle.request_id)
+            .ok_or(CaptureError::Integrity("raw capture has no completion"))?;
+        Ok(CapturedBytes { bytes: self.verify_raw(capture)?, metadata: capture.metadata.clone(),
+            receipt: self.state.receipt(done)?, evidence: self.capture_evidence(capture, done)? })
     }
 
     fn check_mutation(&self, context: &ViewContext<'_>, time: TimeEvidence) -> Result<(), CaptureError> {
