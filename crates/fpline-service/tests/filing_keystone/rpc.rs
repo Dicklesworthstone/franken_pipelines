@@ -5,6 +5,10 @@ use super::*;
 type Args = BTreeMap<String, JsonValue>;
 
 fn deploy(rig: Rig, input: &KeystoneInput) -> Rig {
+    deploy_with_input(rig, Some(input))
+}
+
+fn deploy_with_input(rig: Rig, input: Option<&KeystoneInput>) -> Rig {
     let mut owner = owner_config::bundle(&world(), rig.fixture.disclosure.epoch(), &Label::public(),
         &rig.fixture.entitlements, &rig.fixture.current_rights, &rig.scope, &rig.fixture.usage);
     let fields = owner_config::map(&mut owner);
@@ -12,9 +16,8 @@ fn deploy(rig: Rig, input: &KeystoneInput) -> Rig {
     fields.insert("registry".into(), unit_registry());
     fields.insert("return_mappings".into(), JsonValue::Array(vec![]));
     fields.insert("cross_schedule_inputs".into(), JsonValue::Array(vec![]));
-    fields.insert("keystone_inputs".into(), JsonValue::Array(vec![
-        json::parse(&encode_keystone_input(input).unwrap()).unwrap(),
-    ]));
+    fields.insert("keystone_inputs".into(), JsonValue::Array(input.into_iter().map(|input|
+        json::parse(&encode_keystone_input(input).unwrap()).unwrap()).collect()));
     let owner = FilingDeploymentConfig::parse(&json::encode(&owner).unwrap()).unwrap();
     let epoch = owner.policy_epoch();
     let Rig { dir, node, fixture, plan, scope, clock, .. } = rig; drop(node);
@@ -172,7 +175,11 @@ fn owner_config_four_delivers_all_six_years_to_screen_packet_and_restart_replay(
         assert_eq!(array(&body["years"]).len(), 6);
         for flag in ["assured", "slot_promoted", "known_answer_qualified"] { assert_eq!(body[flag], JsonValue::Bool(false)); }
     }
-    let mut rig = deploy(rig, &input);
+    let mut rig = rig;
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    let mut rig = deploy_with_input(rig, None);
+    let live = call(&mut rig, "ratebase.screen", args(&anchor), None);
+    assert_eq!(live.envelope.refusal().unwrap().code(), 270);
     let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
     let replies = archived_reads(&mut rig, &anchor, &archives);
     for reply in &replies { ok(reply); }

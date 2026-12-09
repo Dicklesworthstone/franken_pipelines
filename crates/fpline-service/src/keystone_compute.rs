@@ -9,7 +9,7 @@ use fpline_units::Registry;
 
 use crate::daemon::{ServiceNode, ServiceReply, json_u64};
 use crate::filing_access::FilingReader;
-use crate::keystone_inputs::resolve_keystone;
+use crate::keystone_inputs::{KeystoneInput, decode_keystone_input, resolve_keystone};
 use crate::session::VerifiedSession;
 
 pub(crate) const SOURCE_SCHEMA: &str = "fpline.keystone-source/1";
@@ -62,7 +62,9 @@ impl ServiceNode {
         };
         let Some(anchor) = self.anchor_at(&cut.anchor_id) else { return self.keystone_unavailable(session, verb); };
         let prepared = self.with_filing_read_context(session, verb, |registry, reader, context, _, _| {
-            self.prepare_keystone(session, verb, year as i32, anchor, registry, reader, context)
+            let input = self.configured_keystone_input(reader)
+                .ok_or_else(|| Box::new(self.keystone_unavailable(session, verb)))?;
+            self.prepare_keystone(session, verb, input, year as i32, anchor, registry, reader, context)
                 .map(|prepared| self.keystone_reply(session, verb, prepared))
         });
         let mut reply = match prepared {
@@ -72,15 +74,16 @@ impl ServiceNode {
         reply
     }
 
+    pub(crate) fn configured_keystone_input(&self, reader: &FilingReader) -> Option<&KeystoneInput> {
+        self.filing_reads.as_ref()?.keystone_inputs().iter().find(|input| input.spec.scope == reader.scope)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn prepare_keystone(
-        &self, session: &VerifiedSession, verb: &str, year: i32, anchor: &Anchor,
+        &self, session: &VerifiedSession, verb: &str, input: &KeystoneInput, year: i32, anchor: &Anchor,
         registry: &Registry, reader: &FilingReader, context: &ViewContext<'_>,
     ) -> Result<PreparedKeystone, Box<ServiceReply>> {
         let unavailable = || Box::new(self.keystone_unavailable(session, verb));
-        let config = self.filing_reads.as_ref().ok_or_else(unavailable)?;
-        let input = config.keystone_inputs().iter().find(|input| input.spec.scope == reader.scope)
-            .ok_or_else(unavailable)?;
         let resolved = match resolve_keystone(&self.ledger, &self.cas, input, &reader.scope, anchor, registry, context) {
             Ok(Projected::Visible(resolved)) => resolved,
             Ok(_) => return Err(unavailable()),
@@ -124,13 +127,19 @@ impl ServiceNode {
     /// policy is evaluated again before reading an archived screen or packet.
     pub(crate) fn reproject_keystone_archive(
         &self, session: &VerifiedSession, data: &BTreeMap<String, JsonValue>, archive: &[u8],
+        declaration: Option<&[u8]>,
     ) -> Option<BTreeMap<String, JsonValue>> {
         if data.get("source_evidence_schema")?.as_str()? != SOURCE_SCHEMA
             || data.get("company_id")?.as_str()? != "C001060" { return None; }
         let year = i32::try_from(json_u64(data.get("year")?)?).ok()?;
         let anchor = self.anchor_at(data.get("input_anchor")?.as_str()?)?;
         self.with_filing_read_context(session, "ratebase.screen", |registry, reader, context, _, _| {
-            let prepared = self.prepare_keystone(session, "ratebase.screen", year, anchor, registry, reader, context).ok()?;
+            let retained = declaration.map(decode_keystone_input).transpose().ok()?;
+            let input = retained.as_ref().or_else(|| self.configured_keystone_input(reader))?;
+            if input.spec.scope != reader.scope || input.fingerprint().ok()?.to_hex() != data.get("declaration_digest")?.as_str()? {
+                return None;
+            }
+            let prepared = self.prepare_keystone(session, "ratebase.screen", input, year, anchor, registry, reader, context).ok()?;
             if prepared.refusal.is_some()
                 || prepared.data.get("declaration_digest") != data.get("declaration_digest")
                 || prepared.data.get("calculation_digest") != data.get("calculation_digest") { return None; }

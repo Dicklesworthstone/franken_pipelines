@@ -98,7 +98,7 @@ impl ServiceNode {
                 { return None; }
 
                 let bytes = json::encode_object(&body).ok()?;
-                self.reproject_source_screen_archive(session, &screen, &bytes)?;
+                self.reproject_packet_archive(session, screen_id, screen_ref, &screen, &bytes)?;
                 let (_, stored) = self.cas.get_verified(root).ok()?;
                 if stored != bytes { return None; }
                 return Some((ContextRef { context: ContextId::CellScr, seq: batch.seq, digest: batch.digest() }, root, body));

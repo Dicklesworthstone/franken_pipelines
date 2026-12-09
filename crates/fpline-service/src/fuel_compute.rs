@@ -9,7 +9,7 @@ use fpline_units::Registry;
 
 use crate::daemon::{ServiceNode, ServiceReply, json_u64};
 use crate::filing_access::FilingReader;
-use crate::fuel_inputs::resolve_cross_schedule;
+use crate::fuel_inputs::{CrossScheduleInput, decode_cross_schedule_input, resolve_cross_schedule};
 use crate::session::VerifiedSession;
 
 pub(crate) const SOURCE_SCHEMA: &str = "fpline.cross-schedule-fuel-source/1";
@@ -63,7 +63,9 @@ impl ServiceNode {
         };
         let Some(anchor) = self.anchor_at(&cut.anchor_id) else { return self.fuel_unavailable(session, verb); };
         let result = self.with_filing_read_context(session, verb, |registry, reader, context, _, _| {
-            self.prepare_fuel(session, verb, cid, year as i32, anchor, registry, reader, context)
+            let input = self.configured_fuel_input(reader, cid, year as i32)
+                .ok_or_else(|| Box::new(self.fuel_unavailable(session, verb)))?;
+            self.prepare_fuel(session, verb, input, anchor, registry, reader, context)
                 .map(|prepared| self.fuel_reply(session, verb, prepared))
         });
         let mut reply = match result {
@@ -73,16 +75,17 @@ impl ServiceNode {
         reply
     }
 
+    pub(crate) fn configured_fuel_input(&self, reader: &FilingReader, cid: &str, year: i32) -> Option<&CrossScheduleInput> {
+        self.filing_reads.as_ref()?.cross_schedule_inputs().iter().find(|input|
+            input.snapshot.decision == reader.scope && input.snapshot.cases.first().is_some_and(|case|
+                case.key.cid.as_str() == cid && case.key.year == year))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn prepare_fuel(
-        &self, session: &VerifiedSession, verb: &str, cid: &str, year: i32,
-        anchor: &Anchor, registry: &Registry, reader: &FilingReader, context: &ViewContext<'_>,
+        &self, session: &VerifiedSession, verb: &str, input: &CrossScheduleInput, anchor: &Anchor, registry: &Registry, reader: &FilingReader, context: &ViewContext<'_>,
     ) -> Result<PreparedFuel, Box<ServiceReply>> {
         let unavailable = || Box::new(self.fuel_unavailable(session, verb));
-        let config = self.filing_reads.as_ref().ok_or_else(unavailable)?;
-        let input = config.cross_schedule_inputs().iter().find(|input|
-            input.snapshot.decision == reader.scope && input.snapshot.cases.first().is_some_and(|case|
-                case.key.cid.as_str() == cid && case.key.year == year)).ok_or_else(unavailable)?;
         let resolved = match resolve_cross_schedule(&self.ledger, &self.cas, input, &reader.scope, anchor, registry, context) {
             Ok(Projected::Visible(resolved)) => resolved,
             Ok(_) => return Err(unavailable()),
@@ -129,16 +132,22 @@ impl ServiceNode {
 
     /// Recompute the original declared interpretation and cut under current
     /// source permissions, then authorize the complete screen/packet bytes.
-    /// Reconfiguration may withhold an older declaration; it cannot rewrite it.
+    /// Newly registered screens retain the original owner declaration in CELL-SCR.
     pub(crate) fn reproject_cross_schedule_archive(
         &self, session: &VerifiedSession, data: &BTreeMap<String, JsonValue>, archive: &[u8],
+        declaration: Option<&[u8]>,
     ) -> Option<BTreeMap<String, JsonValue>> {
         if data.get("source_evidence_schema")?.as_str()? != SOURCE_SCHEMA { return None; }
         let cid = data.get("company_id")?.as_str()?;
         let year = i32::try_from(json_u64(data.get("year")?)?).ok()?;
         let anchor = self.anchor_at(data.get("input_anchor")?.as_str()?)?;
         self.with_filing_read_context(session, "ratebase.screen", |registry, reader, context, _, _| {
-            let prepared = self.prepare_fuel(session, "ratebase.screen", cid, year, anchor, registry, reader, context).ok()?;
+            let retained = declaration.map(decode_cross_schedule_input).transpose().ok()?;
+            let input = retained.as_ref().or_else(|| self.configured_fuel_input(reader, cid, year))?;
+            if input.snapshot.decision != reader.scope || input.fingerprint().ok()?.to_hex() != data.get("declaration_digest")?.as_str()? {
+                return None;
+            }
+            let prepared = self.prepare_fuel(session, "ratebase.screen", input, anchor, registry, reader, context).ok()?;
             if prepared.refusal.is_some()
                 || prepared.data.get("declaration_digest") != data.get("declaration_digest")
                 || prepared.data.get("calculation_digest") != data.get("calculation_digest")
@@ -159,11 +168,12 @@ impl ServiceNode {
 
     pub(crate) fn reproject_source_screen_archive(
         &self, session: &VerifiedSession, data: &BTreeMap<String, JsonValue>, archive: &[u8],
+        declaration: Option<&[u8]>,
     ) -> Option<BTreeMap<String, JsonValue>> {
         match data.get("recipe")?.as_str()? {
-            "ror_interval" => self.reproject_return_archive(session, data, archive),
-            "cross_schedule_fuel" => self.reproject_cross_schedule_archive(session, data, archive),
-            "keystone" => self.reproject_keystone_archive(session, data, archive),
+            "ror_interval" if declaration.is_none() => self.reproject_return_archive(session, data, archive),
+            "cross_schedule_fuel" => self.reproject_cross_schedule_archive(session, data, archive, declaration),
+            "keystone" => self.reproject_keystone_archive(session, data, archive, declaration),
             _ => None,
         }
     }
@@ -174,3 +184,6 @@ fn rebuild(envelope: &Envelope, anchor: Option<&str>, data: BTreeMap<String, Jso
         mode: envelope.mode(), data, certificate: None, warnings: vec![], refusal: envelope.refusal().cloned(),
         next_actions: envelope.next_actions().to_vec() }).expect("preserve a valid screen envelope")
 }
+
+#[path = "screen_declaration.rs"]
+pub(crate) mod declaration;

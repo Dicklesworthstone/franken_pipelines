@@ -8,14 +8,17 @@ use std::fs;
 mod owner_config;
 
 fn deploy(rig: Rig, input: &CrossScheduleInput) -> Rig {
+    deploy_with_input(rig, Some(input))
+}
+
+fn deploy_with_input(rig: Rig, input: Option<&CrossScheduleInput>) -> Rig {
     let mut owner = owner_config::bundle(&world(), rig.fixture.disclosure.epoch(), &Label::public(),
         &rig.fixture.entitlements, &rig.fixture.current_rights, &rig.scope, &rig.fixture.usage);
     let fields = owner_config::map(&mut owner);
     fields.insert("schema".into(), JsonValue::string("fpline.filing-deployment/3"));
     fields.insert("return_mappings".into(), JsonValue::Array(Vec::new()));
-    fields.insert("cross_schedule_inputs".into(), JsonValue::Array(vec![
-        json::parse(&encode_cross_schedule_input(input).unwrap()).unwrap(),
-    ]));
+    fields.insert("cross_schedule_inputs".into(), JsonValue::Array(input.into_iter().map(|input|
+        json::parse(&encode_cross_schedule_input(input).unwrap()).unwrap()).collect()));
     let owner = FilingDeploymentConfig::parse(&json::encode(&owner).unwrap()).unwrap();
     let epoch = owner.policy_epoch();
     let Rig { dir, node, fixture, plan, scope, clock, .. } = rig;
@@ -130,7 +133,11 @@ fn cer_panel_and_capture_provenance_reach_owner_config_rpc_screen_and_replayed_p
         assert_eq!(array(retained.get("coverage").unwrap().get("windows").unwrap()).len(), 15);
         assert_eq!(array(retained.get("windows").unwrap()).len(), 5);
     }
-    let mut rig = deploy(rig, &input);
+    let mut rig = rig;
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    let mut rig = deploy_with_input(rig, None);
+    let live = call(&mut rig, "ratebase.screen", args(&anchor), None);
+    assert_eq!(live.envelope.refusal().unwrap().code(), 270);
     let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
     let replay = call(&mut rig, "ratebase.screen.register", args(&anchor), Some(&archives.screen_key)); ok(&replay);
     assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));

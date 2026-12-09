@@ -1505,7 +1505,8 @@ impl ServiceNode {
                     let fresh = if source_screen {
                         // Verify the entire current source/owner scope and
                         // whole-body rights before opening the stored CAS.
-                        Some(self.reproject_source_screen_archive(session, &metadata, &encoded)?)
+                        let input = crate::fuel_compute::declaration::in_batch(batch, screen_id).ok()?;
+                        Some(self.reproject_source_screen_archive(session, &metadata, &encoded, input)?)
                     } else { None };
                     #[cfg(not(feature = "m0"))]
                     if source_screen { return None; }
@@ -1821,7 +1822,7 @@ impl ServiceNode {
         };
         let archive_permitted = {
             #[cfg(feature = "m0")]
-            { self.reproject_source_screen_archive(session, &screen, &packet_bytes).is_some() }
+            { self.reproject_packet_archive(session, sref, screen_commit, &screen, &packet_bytes).is_some() }
             #[cfg(not(feature = "m0"))]
             { false }
         };
@@ -2379,10 +2380,16 @@ impl ServiceNode {
             Err(reply) => return *reply,
         };
         if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone")
-            && self.reproject_source_screen_archive(session, &data, &screen_bytes).is_none()
+            && self.reproject_source_screen_archive(session, &data, &screen_bytes, None).is_none()
         {
             return self.source_screen_unavailable(session, verb, recipe);
         }
+        let declaration = if matches!(recipe, "keystone" | "cross_schedule_fuel") {
+            let Some(bytes) = self.screen_declaration_bytes(session, &data) else {
+                return self.source_screen_unavailable(session, verb, recipe);
+            };
+            Some(bytes)
+        } else { None };
         let (cas_manifest, _) = match self.cas.put_bytes(&screen_bytes) {
             Ok(m) => m,
             Err(e) => {
@@ -2418,6 +2425,10 @@ impl ServiceNode {
             refs,
             payload,
         };
+        let mut deltas = vec![delta];
+        if let Some(bytes) = declaration {
+            deltas.push(crate::fuel_compute::declaration::record(&screen_id, bytes));
+        }
         let scr_writer = self
             .ledger
             .writer_owner(ContextId::CellScr)
@@ -2430,7 +2441,7 @@ impl ServiceNode {
             "m0-dev",
             self.stack_lock_digest,
             DurabilityClass::Durable,
-            vec![delta],
+            deltas,
             vec![witness],
             Some(evidence),
         ) {
