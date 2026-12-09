@@ -326,7 +326,7 @@ fn bd031_probe_emit_e2e_log() {
             decision: if ok { "caught" } else { "missed" }.into(),
             reason: (!ok).then(|| "spine_fault_invariant_violation".into()),
             refusal: None,
-            fault: Some(("torn_segment".into(), lib_dig.clone(), 0, "f2a_quarantine_no_rewrite".into())),
+            fault: Some(("torn_segment".into(), lib_dig.clone(), 0, if ok { "f2a_quarantine_no_rewrite" } else { "missed" }.into())),
             vt_ns: Some(((idx + 1) as u64) * 1_000_000),
             elapsed_ms: "10".into(),
             exec: None,
@@ -415,39 +415,47 @@ fn bd031_probe_emit_e2e_log() {
     fs_e2e.arm_fault(DiskFaultMode::FileFlushError);
     let mut ledger_fault = LedgerStore::open(work.join("ledger_fault"), "ext4-candidate").expect("open fault ledger");
     let h_flt = ledger_fault.head(ContextId::CellFil);
-    let e2e_flt = ledger_fault
-        .append_batch_with_fs(
-            &mut fs_e2e,
-            ContextId::CellFil,
-            "bat-e2e-flt",
-            "w-fil",
-            "rev1",
-            hash(b"lock"),
-            DurabilityClass::Durable,
-            vec![DeltaRecord {
-                kind: "filing.fact".into(),
-                lane: "public".into(),
-                subject: "s-flt".into(),
-                cas_root: None,
-                refs: vec![],
-                payload: b"{}".to_vec(),
-            }],
-            vec![HeadWitness {
-                context: ContextId::CellFil,
-                subject: "*".into(),
-                expected_seq: h_flt.seq,
-                expected_digest: h_flt.digest,
-            }],
-            Some(
-                TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_731_200), None)
-                    .expect("time evidence"),
-            ),
-            None,
-        )
-        .unwrap_err();
-    let ledger_fault_ok = fs_e2e.fault_fired()
-        && e2e_flt.exit_code() == 9
-        && ledger_fault.is_degraded(ContextId::CellFil).is_some();
+    let e2e_flt_res = ledger_fault.append_batch_with_fs(
+        &mut fs_e2e,
+        ContextId::CellFil,
+        "bat-e2e-flt",
+        "w-fil",
+        "rev1",
+        hash(b"lock"),
+        DurabilityClass::Durable,
+        vec![DeltaRecord {
+            kind: "filing.fact".into(),
+            lane: "public".into(),
+            subject: "s-flt".into(),
+            cas_root: None,
+            refs: vec![],
+            payload: b"{}".to_vec(),
+        }],
+        vec![HeadWitness {
+            context: ContextId::CellFil,
+            subject: "*".into(),
+            expected_seq: h_flt.seq,
+            expected_digest: h_flt.digest,
+        }],
+        Some(
+            TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_731_200), None)
+                .expect("time evidence"),
+        ),
+        None,
+    );
+    fs_e2e.simulate_crash();
+    let durable_absent = !fs_e2e
+        .durable_files()
+        .contains_key(&ledger_fault.active_segment_path(ContextId::CellFil));
+    let ledger_fault_ok = match e2e_flt_res {
+        Err(e) => {
+            fs_e2e.fault_fired()
+                && e.exit_code() == 9
+                && ledger_fault.is_degraded(ContextId::CellFil).is_some()
+                && durable_absent
+        }
+        Ok(_) => false,
+    };
     log.push_step(StepInput {
         ts: ts.clone(),
         gate: None,
@@ -463,7 +471,12 @@ fn bd031_probe_emit_e2e_log() {
         decision: if ledger_fault_ok { "caught" } else { "missed" }.into(),
         reason: (!ledger_fault_ok).then(|| "ledger_flush_error_not_degraded".into()),
         refusal: None,
-        fault: Some(("flush_error".into(), lib_dig, 0, "writer_degraded_542_and_505".into())),
+        fault: Some((
+            "flush_error".into(),
+            lib_dig,
+            0,
+            if ledger_fault_ok { "writer_degraded_542_and_505" } else { "missed" }.into(),
+        )),
         exec: None,
         vt_ns: Some(3_500_000),
         elapsed_ms: "1".into(),

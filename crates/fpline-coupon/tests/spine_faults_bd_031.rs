@@ -105,15 +105,32 @@ fn fixed_time_evidence() -> TimeEvidence {
 
 fn parse_flat_toml(text: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    for raw in text.lines() {
+    for (lineno, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some((k, v)) = line.split_once('=') {
-            let val = v.trim().trim_matches('"').to_owned();
-            map.insert(k.trim().to_owned(), val);
-        }
+        let Some((k_raw, v_raw)) = line.split_once('=') else {
+            panic!("malformed flat TOML line {}: `{line}`", lineno + 1);
+        };
+        let key = k_raw.trim();
+        assert!(!key.is_empty(), "empty flat TOML key at line {}", lineno + 1);
+        let vt = v_raw.trim();
+        let val = if let Some(inner) = vt.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            inner.to_owned()
+        } else {
+            assert!(
+                !vt.starts_with('"') && !vt.ends_with('"') && !vt.is_empty(),
+                "unterminated or empty flat TOML value for `{key}` at line {}",
+                lineno + 1
+            );
+            vt.to_owned()
+        };
+        assert!(
+            map.insert(key.to_owned(), val).is_none(),
+            "duplicate flat TOML key `{key}` at line {}",
+            lineno + 1
+        );
     }
     map
 }
@@ -649,6 +666,16 @@ fn golden_po_trench_9_and_10_fixture_files_pinned_and_complete() {
         assert_eq!(kv.get("bead").map(String::as_str), Some("BD-031"), "{name}");
         assert_eq!(kv.get("support_status").map(String::as_str), Some("candidate_only_unsupported"), "{name}");
         let mode = parse_disk_fault_mode(kv.get("disk_fault_mode").expect("disk_fault_mode"));
+        let expected_boundary = match mode {
+            DiskFaultMode::DirFlushError => "publish",
+            _ => "commit",
+        };
+        assert_eq!(kv.get("boundary").map(String::as_str), Some(expected_boundary), "{name}");
+        let expected_ref = match mode {
+            DiskFaultMode::DirFlushError => "FPLINE-REF-505",
+            _ => "FPLINE-REF-542",
+        };
+        assert_eq!(kv.get("expected_refusal").map(String::as_str), Some(expected_ref), "{name}");
         // Execute the exact DiskFaultMode declared by the fixture against LedgerStore::append_batch_with_fs!
         let work = fresh_scratch(kv.get("id").expect("id"));
         let mut store = LedgerStore::open(work.join("ledger"), "ext4-local").expect("open");
@@ -702,17 +729,21 @@ fn golden_po_trench_9_and_10_fixture_files_pinned_and_complete() {
         let orig = std::fs::read(&seg_path).unwrap();
         let (mutated, staged_ambig, expected_ok) = match expected_disp {
             "F2(b)/F2(c)" => {
-                assert!(kv.get("independent_receipt_digest").is_some_and(|d| d.starts_with("blake3:")), "{name}");
+                assert!(kv.get("independent_receipt_digest").is_some_and(|d| d.starts_with("blake3:") && d.len() == 71), "{name}");
+                assert_eq!(kv.get("expected_refusal").map(String::as_str), Some("FPLINE-REF-542"), "{name}");
                 let mut m = orig;
                 m[0] ^= 0xff;
                 (m, false, "c")
             }
             "F2(a)" => {
+                assert_eq!(kv.get("expected_refusal").map(String::as_str), Some("none"), "{name}");
                 let mut m = orig;
                 m.extend_from_slice(b"torn-tail");
                 (m, false, "a")
             }
             "F2(b)" => {
+                assert!(kv.get("independent_receipt_digest").is_some_and(|d| d.starts_with("blake3:") && d.len() == 71), "{name}");
+                assert_eq!(kv.get("expected_refusal").map(String::as_str), Some("FPLINE-REF-505"), "{name}");
                 let mut m = orig;
                 m.extend_from_slice(b"staged-ambig");
                 (m, true, "b")

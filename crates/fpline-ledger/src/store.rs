@@ -950,8 +950,20 @@ impl LedgerStore {
                     .map_err(LedgerError::Codec)?;
             }
             if verify_os_dirs {
+                // Validate every participating real directory BEFORE creating any directory.
+                for batch in staged {
+                    Self::check_real_context_dir(&self.context_dir(batch.context), true)?;
+                }
                 for batch in staged {
                     ensure_real_ledger_dir(&self.context_dir(batch.context), false)?;
+                }
+            } else {
+                for batch in staged {
+                    fs.check_dir(&self.context_dir(batch.context)).map_err(|fault| {
+                        LedgerError::Io {
+                            detail: format!("preflight context dir check failed for `{tx_id}`: {fault}"),
+                        }
+                    })?;
                 }
             }
         }
@@ -959,9 +971,12 @@ impl LedgerStore {
             .staged_combiner
             .remove(tx_id)
             .expect("validated staged tx present");
+        let staged_backup = staged.clone();
         let participating: Vec<ContextId> = staged.iter().map(|b| b.context).collect();
         let mut receipts = Vec::with_capacity(staged.len());
         for batch in staged {
+            let b_ctx = batch.context;
+            let b_id = batch.batch_id.clone();
             // Preserve all pre-validated witnesses (both same-context and cross-context);
             // `witnesses_prevalidated = true` skips redundant live re-checks so committing
             // `batch 0` does not falsely invalidate `batch 1`'s pre-tx snapshot witness.
@@ -982,21 +997,41 @@ impl LedgerStore {
             ) {
                 Ok(r) => receipts.push(r),
                 Err(err) => {
+                    let is_persist = matches!(err, LedgerError::PersistenceFault { .. });
+                    if !is_persist && receipts.is_empty() {
+                        // Pre-publish failure on batch 0 leaves nothing committed; restore staged tx!
+                        self.staged_combiner.insert(tx_id.to_owned(), staged_backup);
+                        return Err(err);
+                    }
                     // On any mid-commit failure (persistence fault OR partial commit after >=1 batch),
                     // halt publication across EVERY participating context for reviewed F2(b) repair.
-                    if matches!(err, LedgerError::PersistenceFault { .. }) || !receipts.is_empty() {
-                        for ctx in &participating {
-                            let verified_seq = self.head(*ctx).seq;
-                            self.degraded.entry(*ctx).or_insert_with(|| {
-                                RuntimeRefusal::writer_degraded(
-                                    ctx.as_str(),
-                                    verified_seq,
-                                    format!("cross-context tx `{tx_id}` failed mid-commit; publication stopped pending F2(b) repair"),
-                                )
-                            });
-                        }
+                    for ctx in &participating {
+                        let verified_seq = self.head(*ctx).seq;
+                        self.degraded.entry(*ctx).or_insert_with(|| {
+                            RuntimeRefusal::writer_degraded(
+                                ctx.as_str(),
+                                verified_seq,
+                                format!("cross-context tx `{tx_id}` failed mid-commit; publication stopped pending F2(b) repair"),
+                            )
+                        });
                     }
-                    return Err(err);
+                    if is_persist {
+                        return Err(err);
+                    }
+                    let degraded_refusal = self.degraded[&b_ctx].clone();
+                    let indeterminate_refusal = RuntimeRefusal::indeterminate(
+                        b_ctx.as_str(),
+                        &b_id,
+                        format!("cross-context tx `{tx_id}` partially committed before error: {err}"),
+                    );
+                    return Err(LedgerError::PersistenceFault {
+                        context: b_ctx,
+                        degraded_refusal: Box::new(degraded_refusal),
+                        indeterminate_refusal: Box::new(indeterminate_refusal),
+                        cause: PersistFault::VerificationFailed {
+                            detail: format!("partial cross-context commit in tx `{tx_id}`: {err}"),
+                        },
+                    });
                 }
             }
         }
