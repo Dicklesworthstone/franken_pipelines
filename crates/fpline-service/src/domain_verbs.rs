@@ -3636,6 +3636,10 @@ impl ServiceNode {
             observation_source_digest,
         };
 
+        if void_reason.is_some() && (args.contains_key("outcome_value") || args.contains_key("outcome_occurred")) {
+            return self.reply_refusal("forecast.resolve", 617, "ImproperScoringRule",
+                "A source void cannot include a realized outcome.", ExitCode::Authorization, vec![]);
+        }
         let outcome = if void_reason.is_some() {
             None
         } else {
@@ -3684,7 +3688,9 @@ impl ServiceNode {
             Ok(r) => r,
             Err(e) => {
                 let code = e.refusal_code();
-                let title = if code == 608 {
+                let title = if code == 223 {
+                    "Laundering"
+                } else if code == 608 {
                     "LateRegistration"
                 } else if code == 617 {
                     "ImproperScoringRule"

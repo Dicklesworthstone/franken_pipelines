@@ -645,6 +645,8 @@ pub enum LedgerForecastError {
         receipt_unix_secs: i64,
         earliest_disclosure_unix_secs: i64,
     },
+    /// Observing an outcome does not identify a causal effect (§10.4).
+    EstimandEvidenceRequired,
     OutcomeLawMismatch(&'static str),
     Score(ScoreError),
 }
@@ -658,6 +660,7 @@ impl LedgerForecastError {
             | Self::CommitmentMismatch
             | Self::ReceiptBindingMismatch
             | Self::InvalidReceipt(_) => 608,
+            Self::EstimandEvidenceRequired => 223,
             Self::Score(_) | Self::OutcomeLawMismatch(_) => 617,
             Self::InvalidRegistration(_) | Self::WeakNonce => 201,
         }
@@ -672,7 +675,7 @@ impl LedgerForecastError {
             | Self::InvalidReceipt(_)
             | Self::Score(_)
             | Self::OutcomeLawMismatch(_) => 7,
-            Self::InvalidRegistration(_) | Self::WeakNonce => 3,
+            Self::InvalidRegistration(_) | Self::WeakNonce | Self::EstimandEvidenceRequired => 3,
         }
     }
 }
@@ -705,6 +708,9 @@ impl fmt::Display for LedgerForecastError {
                 f,
                 "FPLINE-REF-608 LateRegistration: forecast '{registration_id}' receipt ({receipt_unix_secs}) is not strictly earlier than earliest public disclosure ({earliest_disclosure_unix_secs})"
             ),
+            Self::EstimandEvidenceRequired => f.write_str(
+                "FPLINE-REF-223 Laundering: an interventional or counterfactual score requires identified causal evidence",
+            ),
             Self::OutcomeLawMismatch(m) => write!(f, "outcome does not match registered target/law: {m}"),
             Self::Score(e) => write!(f, "{e}"),
         }
@@ -730,6 +736,42 @@ pub fn resolve_forecast(
     disclosure: &DisclosureEvidence,
     outcome: Option<&ForecastOutcome>,
     void_reason: Option<&str>,
+) -> Result<ForecastResolution, LedgerForecastError> {
+    calculate_resolution(registration, commitment, nonce, receipt, disclosure, outcome, void_reason, None)
+}
+
+/// Reconstruct an already recorded v2 resolution under its original scoring
+/// convention. The caller obtains the expected digest from retained authority.
+/// Historical scores remain readable across changes to prospective admission.
+#[allow(clippy::too_many_arguments)]
+pub fn replay_recorded_resolution(
+    registration: &ForecastRegistration,
+    commitment: &BlindedCommitment,
+    nonce: BlindingNonce,
+    receipt: &IndependentTimeReceipt,
+    disclosure: &DisclosureEvidence,
+    outcome: Option<&ForecastOutcome>,
+    void_reason: Option<&str>,
+    expected_digest: Digest,
+) -> Result<ForecastResolution, LedgerForecastError> {
+    let resolved = calculate_resolution(registration, commitment, nonce, receipt,
+        disclosure, outcome, void_reason, Some(expected_digest))?;
+    if resolved.resolution_digest != expected_digest {
+        return Err(LedgerForecastError::ReceiptBindingMismatch);
+    }
+    Ok(resolved)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn calculate_resolution(
+    registration: &ForecastRegistration,
+    commitment: &BlindedCommitment,
+    nonce: BlindingNonce,
+    receipt: &IndependentTimeReceipt,
+    disclosure: &DisclosureEvidence,
+    outcome: Option<&ForecastOutcome>,
+    void_reason: Option<&str>,
+    recorded_digest: Option<Digest>,
 ) -> Result<ForecastResolution, LedgerForecastError> {
     commitment.verify_reveal(registration, nonce)?;
     receipt.validate_for(commitment)?;
@@ -796,6 +838,10 @@ pub fn resolve_forecast(
             "non-void resolution requires an observed outcome",
         ));
     };
+
+    if recorded_digest.is_none() && registration.estimand != ForecastEstimand::Observable {
+        return Err(LedgerForecastError::EstimandEvidenceRequired);
+    }
 
     let (primary_score, secondary_log_score, coverage_diagnostic) =
         score_registered_law(&registration.law, outcome)?;
@@ -989,4 +1035,50 @@ fn push_lp_vec(out: &mut Vec<u8>, s: &str) {
 fn push_lp_hasher(h: &mut Hasher, s: &str) {
     h.update(&(s.len() as u64).to_le_bytes());
     h.update(s.as_bytes());
+}
+
+#[cfg(test)]
+mod historical_scores {
+    use super::*;
+
+    #[test]
+    fn historical_causal_record_can_only_replay_its_original_digest() {
+        let event = EventSpace::new("synthetic-event").unwrap();
+        let registration = ForecastRegistration::freeze(
+            WorldId::parse("shp.replay").unwrap(), "Q", "respondent", "anc_test", "forecaster",
+            ForecastEstimand::Interventional, 1_000, "original release",
+            RegisteredLaw::Bernoulli {
+                event: event.clone(),
+                probability: Probability::new(CanonicalF64::new(0.75).unwrap()).unwrap(),
+            }, vec![], false,
+        ).unwrap();
+        let nonce = BlindingNonce::from_bytes(*hash(b"deterministic replay fixture").as_bytes()).unwrap();
+        let commitment = BlindedCommitment::commit(&registration, nonce);
+        let bytes = commitment.commitment_digest.as_bytes().to_vec();
+        let receipt = IndependentTimeReceipt {
+            commitment_digest: commitment.commitment_digest,
+            receipt_unix_secs: 500,
+            trust_anchor_digest: hash(b"fixture-root"),
+            kind: TimeReceiptKind::Rfc3161Tsa { authority_id: "fixture".into(), token_digest: hash(&bytes) },
+            proof_bytes: bytes,
+        };
+        let disclosure = DisclosureEvidence {
+            question_id: "Q".into(), respondent_id: "respondent".into(),
+            earliest_public_disclosure_unix_secs: 1_500, disclosure_locator: "fixture:observation".into(),
+            observation_source_digest: hash(b"observed true"),
+        };
+        let observed = ForecastOutcome::Binary { event, occurred: true };
+        let historical_digest = compute_resolution_digest(
+            &commitment.registration_id, commitment.commitment_digest, &receipt,
+            &ResolutionDisposition::Counted, &disclosure, Some(&observed),
+        );
+        let replay = |expected| replay_recorded_resolution(
+            &registration, &commitment, nonce, &receipt, &disclosure, Some(&observed), None, expected,
+        );
+        let original = replay(historical_digest).unwrap();
+        assert_eq!(original.primary_score.unwrap().loss().finite().unwrap().get(), 0.0625);
+        assert_eq!(replay(hash(b"wrong historical digest")).unwrap_err(), LedgerForecastError::ReceiptBindingMismatch);
+        assert_eq!(resolve_forecast(&registration, &commitment, nonce, &receipt, &disclosure,
+            Some(&observed), None).unwrap_err(), LedgerForecastError::EstimandEvidenceRequired);
+    }
 }

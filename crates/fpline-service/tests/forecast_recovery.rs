@@ -485,3 +485,36 @@ fn tabulated_forecasts_score_the_frozen_representation_and_reject_malformed_rows
     }
     assert_eq!(node.ledger().batches_for(ContextId::CellFcst).len(), before);
 }
+
+#[test]
+fn an_observation_cannot_resolve_a_causal_estimand_or_be_erased_by_a_void() {
+    let dir = scratch("causal");
+    let mut node = open(&dir).unwrap();
+    let who = owner(&mut node);
+    for estimand in ["interventional", "counterfactual"] {
+        let mut args = registration_args("gaussian");
+        args.insert("estimand".into(), JsonValue::string(estimand));
+        let registered = call(&mut node, &who, "forecast.register", args);
+        assert_eq!(registered.exit, ExitCode::Ok, "{}", registered.human);
+        let id = registered.envelope.data()["registration_id"].as_str().unwrap();
+        let commitment = registered.envelope.data()["commitment_digest"].as_str().unwrap();
+        let mut args = resolution_args(id, commitment, false);
+        let before = node.ledger().batches_for(ContextId::CellFcst).len();
+        args.insert("outcome_value".into(), JsonValue::string("1"));
+        let refused = call(&mut node, &who, "forecast.resolve", args.clone());
+        assert_eq!(refused.envelope.refusal().unwrap().code(), 223);
+        assert_eq!(refused.exit, ExitCode::DomainLaw);
+        args.insert("void_reason".into(), JsonValue::string("unavailable"));
+        let contradictory = call(&mut node, &who, "forecast.resolve", args.clone());
+        assert_eq!(contradictory.envelope.refusal().unwrap().code(), 617);
+        assert_eq!(node.ledger().batches_for(ContextId::CellFcst).len(), before);
+
+        args.remove("outcome_value");
+        let void = call(&mut node, &who, "forecast.resolve", args);
+        assert_eq!(void.exit, ExitCode::Ok, "{}", void.human);
+        assert_eq!(void.envelope.data()["disposition"].as_str(), Some("void"));
+        assert!(!void.envelope.data().contains_key("primary_loss"));
+    }
+    drop(node);
+    assert!(open(&dir).is_ok());
+}

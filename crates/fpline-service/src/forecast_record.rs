@@ -11,7 +11,7 @@ use fpline_forecast::{
     BlindedCommitment, BlindingNonce, DisclosureEvidence, EventSpace, ForecastOutcome,
     ForecastCorrection, ForecastRegistration, ForecastResolution, IndependentTimeReceipt,
     QuantitySpace, RegisteredLaw, ResolutionDisposition, TimeReceiptKind, correct_resolution,
-    resolve_forecast,
+    ledger::replay_recorded_resolution,
 };
 
 use super::{decode_hex_bytes, hex_bytes, json_u64};
@@ -444,7 +444,8 @@ pub(super) fn replay_resolution(
         Some(JsonValue::String(reason)) => Some(reason.as_str()),
         _ => return Err("forecast resolution missing void disposition evidence".into()),
     };
-    let resolved = resolve_forecast(registration, commitment, nonce, &receipt, &disclosure, outcome.as_ref(), void_reason)
+    let resolved = replay_recorded_resolution(registration, commitment, nonce, &receipt, &disclosure,
+        outcome.as_ref(), void_reason, digest(record, "resolution_digest")?)
         .map_err(|error| format!("forecast resolution replay: {error}"))?;
     let expected = resolution_data(&resolved);
     for key in ["registration_id", "disposition", "resolution_digest", "rule", "primary_loss", "log_loss", "interval_covered"] {
