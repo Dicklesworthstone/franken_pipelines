@@ -49,7 +49,7 @@ fn read_movement(value: &JsonValue) -> Result<RateBasisMovement, FuelInputError>
     })
 }
 
-fn disposition(value: &RateBasisDisposition) -> Result<JsonValue, FuelInputError> {
+pub(crate) fn disposition(value: &RateBasisDisposition) -> Result<JsonValue, FuelInputError> {
     Ok(match value {
         RateBasisDisposition::Supported(kind) => object([
             ("state", text("supported")), ("kind", text(kind.as_str())),
@@ -68,7 +68,7 @@ fn disposition(value: &RateBasisDisposition) -> Result<JsonValue, FuelInputError
         ]),
     })
 }
-fn read_disposition(value: &JsonValue) -> Result<RateBasisDisposition, FuelInputError> {
+pub(crate) fn read_disposition(value: &JsonValue) -> Result<RateBasisDisposition, FuelInputError> {
     Ok(match field(value, "state")? {
         "supported" => {
             fields(value, &["state", "kind"])?;
@@ -134,7 +134,7 @@ fn read_clause(value: &JsonValue) -> Result<EtariffClauseSelector, FuelInputErro
     })
 }
 
-fn instruments(value: &BTreeMap<ScopeId, BTreeMap<LegalFactId, EtariffClauseSelector>>)
+pub(crate) fn instruments(value: &BTreeMap<ScopeId, BTreeMap<LegalFactId, EtariffClauseSelector>>)
     -> Result<JsonValue, FuelInputError>
 {
     rows(value, MAX_REV_COS_INSTRUMENTS, |(instrument, sources)| Ok(object([
@@ -144,7 +144,7 @@ fn instruments(value: &BTreeMap<ScopeId, BTreeMap<LegalFactId, EtariffClauseSele
         ])))?),
     ])))
 }
-fn read_instruments(value: &JsonValue)
+pub(crate) fn read_instruments(value: &JsonValue)
     -> Result<BTreeMap<ScopeId, BTreeMap<LegalFactId, EtariffClauseSelector>>, FuelInputError>
 {
     let mut instruments = BTreeMap::new();

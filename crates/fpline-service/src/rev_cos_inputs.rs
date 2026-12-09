@@ -7,7 +7,7 @@
 
 pub(crate) mod codec;
 mod resolve;
-mod clauses;
+pub(crate) mod clauses;
 
 pub use codec::{decode_rev_cos_input, encode_rev_cos_input, MAX_REV_COS_DECLARATION_BYTES};
 pub(crate) use resolve::resolve_rev_cos;

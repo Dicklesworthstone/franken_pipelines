@@ -16,7 +16,7 @@ fn mismatch(role: PctRole) -> PctInputError {
 
 /// The caller has completed the metadata guard for the whole mapping, filing
 /// and legal scopes before any legal archive or source bytes were opened.
-pub(super) fn verify_rate_tokens(
+pub(crate) fn verify_rate_tokens(
     cas: &fpline_object::CasStore,
     declaration: &PctRateSpec,
     stored: &StoredLegalSelection,

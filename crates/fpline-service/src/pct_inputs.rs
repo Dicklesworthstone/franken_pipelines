@@ -7,7 +7,7 @@
 
 pub(crate) mod codec;
 mod resolve;
-mod rates;
+pub(crate) mod rates;
 
 pub use codec::{decode_pct_input, encode_pct_input, MAX_PCT_DECLARATION_BYTES};
 pub(crate) use resolve::resolve_pct;

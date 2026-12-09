@@ -29,11 +29,23 @@ pub(super) fn verify_clauses<'a>(
     input: &'a RevCosInput,
     legal: &'a BTreeMap<ScopeId, BTreeMap<ScopeId, StoredLegalSelection>>,
 ) -> Result<Vec<RevCosClause>, RevCosInputError> {
+    let rows: Vec<_> = input.spec.basis.iter().map(|row| (&row.id, &row.instruments)).collect();
+    verify_basis_clauses(cas, &rows, legal)
+}
+
+/// Shared exact-byte verifier for an already authorized set of owner-declared
+/// basis clauses. The consuming recipe supplies the separate role and guard;
+/// this helper never infers a classification from source prose.
+pub(crate) fn verify_basis_clauses<'a>(
+    cas: &CasStore,
+    rows: &[(&'a ScopeId, &'a BTreeMap<ScopeId, BTreeMap<LegalFactId, EtariffClauseSelector>>)],
+    legal: &'a BTreeMap<ScopeId, BTreeMap<ScopeId, StoredLegalSelection>>,
+) -> Result<Vec<RevCosClause>, RevCosInputError> {
     let mut sources: BTreeMap<Digest, Vec<SelectedClause<'a>>> = BTreeMap::new();
     let mut selected_count = 0usize;
-    for row in &input.spec.basis {
-        let stored = legal.get(&row.id).ok_or(RevenueCosError::RateBasisJoinMissing)?;
-        for (instrument, versions) in &row.instruments {
+    for (row, instruments) in rows {
+        let stored = legal.get(*row).ok_or(RevenueCosError::RateBasisJoinMissing)?;
+        for (instrument, versions) in *instruments {
             let stored = stored.get(instrument).ok_or(RevenueCosError::RateBasisJoinMissing)?;
             let mut seen = BTreeSet::new();
             for segment in stored.selection.segments() {
@@ -57,7 +69,7 @@ pub(super) fn verify_clauses<'a>(
                         && evidence.committed == source.committed)
                 { return Err(mismatch()); }
                 sources.entry(source.raw.cas_root).or_default().push(SelectedClause {
-                    row: &row.id, instrument, fact, selector, source,
+                    row, instrument, fact, selector, source,
                 });
             }
         }

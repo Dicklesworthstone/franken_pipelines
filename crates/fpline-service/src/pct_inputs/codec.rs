@@ -67,7 +67,7 @@ pub(crate) fn movement(value: &RateBasisMovement) -> Result<JsonValue, FuelInput
             number(value.effective.end_unix_seconds())])),
     ]))
 }
-fn read_movement(value: &JsonValue) -> Result<RateBasisMovement, FuelInputError> {
+pub(crate) fn read_movement(value: &JsonValue) -> Result<RateBasisMovement, FuelInputError> {
     fields(value, &["carrier", "origin", "destination", "service", "customer", "effective"])?;
     let service = get(value, "service")?;
     fields(service, &["kind", "name"])?;
@@ -132,7 +132,7 @@ fn read_rate_token(value: &JsonValue) -> Result<EtariffRateSelector, FuelInputEr
         },
     })
 }
-fn rate(value: &PctRateSpec) -> Result<JsonValue, FuelInputError> {
+pub(crate) fn rate(value: &PctRateSpec) -> Result<JsonValue, FuelInputError> {
     Ok(object([
         ("instrument", text(value.instrument.as_str())), ("movement", movement(&value.movement)?),
         ("schedule", text(value.schedule.as_str())), ("component", text(value.component.as_str())),
@@ -141,7 +141,7 @@ fn rate(value: &PctRateSpec) -> Result<JsonValue, FuelInputError> {
             Ok(object([("fact", text(fact)), ("token", rate_token(token)?)])))?),
     ]))
 }
-fn read_rate(value: &JsonValue) -> Result<PctRateSpec, FuelInputError> {
+pub(crate) fn read_rate(value: &JsonValue) -> Result<PctRateSpec, FuelInputError> {
     fields(value, &["instrument", "movement", "schedule", "component", "denominator", "sources"])?;
     let mut sources = BTreeMap::new();
     for row in array(get(value, "sources")?, MAX_PCT_RATE_SOURCES)? {
