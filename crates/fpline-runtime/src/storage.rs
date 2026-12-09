@@ -300,20 +300,52 @@ pub trait DurableFs {
                         let is_false_val = |w: &str| matches!(w, "no" | "false" | "0");
                         let is_true_val = |w: &str| matches!(w, "yes" | "true" | "1");
                         clauses.iter().enumerate().any(|(ci, &(clause, sep))| {
-                            let toks: Vec<(&str, bool)> = clause
-                                .split(is_delim)
-                                .filter(|w| !w.is_empty())
-                                .filter_map(|t| {
-                                    let trimmed = t.trim_matches('\'');
-                                    if trimmed == "!" {
-                                        return Some(("!", false));
+                            let mut toks: Vec<(&str, bool)> = Vec::new();
+                            let mut p = 0usize;
+                            while p < clause.len() {
+                                let ch = clause[p..].chars().next().unwrap();
+                                if is_delim(ch) {
+                                    p += ch.len_utf8();
+                                    continue;
+                                }
+                                let tok_start = p;
+                                while p < clause.len() {
+                                    let c = clause[p..].chars().next().unwrap();
+                                    if is_delim(c) {
+                                        break;
                                     }
-                                    let ends_sent =
-                                        trimmed.ends_with(|c| matches!(c, '.' | '!' | '?'));
-                                    let w = clean_tok(t);
-                                    (!w.is_empty()).then_some((w, ends_sent))
-                                })
-                                .collect();
+                                    p += c.len_utf8();
+                                }
+                                let t = &clause[tok_start..p];
+                                let trimmed = t.trim_matches('\'');
+                                if !trimmed.is_empty()
+                                    && trimmed.chars().all(|c| matches!(c, '.' | '!' | '?'))
+                                {
+                                    let prev_ch = clause[..tok_start].chars().next_back();
+                                    let after_closer = match prev_ch {
+                                        Some(')' | ']' | '}' | '>') => true,
+                                        Some('"') => {
+                                            let q = clause[..tok_start].bytes().filter(|&b| b == b'"').count();
+                                            q > 0 && q % 2 == 0
+                                        }
+                                        _ => false,
+                                    };
+                                    if trimmed == "!" && !after_closer {
+                                        toks.push(("!", false));
+                                    } else if after_closer
+                                        && let Some(last) = toks.last_mut()
+                                    {
+                                        last.1 = true;
+                                    }
+                                    continue;
+                                }
+                                let ends_sent =
+                                    trimmed.ends_with(|c| matches!(c, '.' | '!' | '?'));
+                                let w = clean_tok(t);
+                                if !w.is_empty() {
+                                    toks.push((w, ends_sent));
+                                }
+                            }
                             let next_colon_false = sep == Some(':')
                                 && clauses.get(ci + 1).is_some_and(|&(nxt, _)| {
                                     let mut it = nxt
@@ -328,7 +360,8 @@ pub trait DurableFs {
                                     w,
                                     "eexist" | "alreadyexists" | "already_exists"
                                 ) || w.split_once('=').is_some_and(|(lhs_raw, rhs)| {
-                                    let negated = lhs_raw.trim_matches('\'').ends_with('!');
+                                    let lhs_t = lhs_raw.trim_matches('\'');
+                                    let negated = lhs_t.ends_with('!') || lhs_t.starts_with('!');
                                     let lhs = clean_tok(lhs_raw);
                                     let rhs = rhs.trim_start_matches('=');
                                     !negated
@@ -362,12 +395,13 @@ pub trait DurableFs {
                                 }
                                 let trail_eq_false = !toks[m_end - 1].1
                                     && toks.get(m_end).is_some_and(|&(nxt, _)| {
-                                        (matches!(nxt, "=" | "==")
+                                        (matches!(nxt, "=" | "==" | "===")
                                             && toks
                                                 .get(m_end + 1)
                                                 .is_some_and(|&(v, _)| is_false_val(v)))
                                             || nxt
-                                                .strip_prefix("==")
+                                                .strip_prefix("===")
+                                                .or_else(|| nxt.strip_prefix("=="))
                                                 .or_else(|| nxt.strip_prefix('='))
                                                 .is_some_and(|v| is_false_val(clean_tok(v)))
                                             || (matches!(nxt, "!=" | "!==")
