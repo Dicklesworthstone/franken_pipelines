@@ -30,6 +30,8 @@ pub struct LabTrace {
     pub protocol_id: String,
     pub schedule_id: String,
     pub fault_recipe_id: String,
+    /// Full case-identity digest (binds input/state/code/stack_lock/profile/chaos, W14-LAB-06).
+    pub identity_digest: Digest,
     pub events: Vec<AuthorityEvent>,
 }
 
@@ -138,8 +140,16 @@ impl LabTrace {
             protocol_id: protocol_id.into(),
             schedule_id: schedule_id.into(),
             fault_recipe_id: fault_recipe_id.into(),
+            identity_digest: Digest::from_bytes([0u8; 32]),
             events: Vec::new(),
         }
+    }
+
+    /// Bind full [`crate::profile::CaseIdentity::identity_digest`] into this trace and its digest.
+    #[must_use]
+    pub const fn with_identity_digest(mut self, identity_digest: Digest) -> Self {
+        self.identity_digest = identity_digest;
+        self
     }
 
     /// Append a deterministic authority event, assigning monotone 1-based sequence numbers.
@@ -186,6 +196,7 @@ impl LabTrace {
         hash_str(&mut h, &self.protocol_id);
         hash_str(&mut h, &self.schedule_id);
         hash_str(&mut h, &self.fault_recipe_id);
+        h.update(self.identity_digest.as_bytes());
         h.update(&(self.events.len() as u64).to_le_bytes());
         for ev in &self.events {
             h.update(&ev.seq.to_le_bytes());
@@ -223,12 +234,13 @@ impl LabTrace {
         let mut out = String::new();
         let _ = writeln!(
             &mut out,
-            "{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}",
             TRACE_FORMAT_HEADER,
             self.seed,
             escape_field(&self.protocol_id),
             escape_field(&self.schedule_id),
             escape_field(&self.fault_recipe_id),
+            self.identity_digest.to_hex(),
             self.events.len(),
         );
         for ev in &self.events {
@@ -266,14 +278,15 @@ impl LabTrace {
         let mut lines = body.split('\n');
         let hdr = lines.next().ok_or_else(|| err("empty trace"))?;
         let hp: Vec<&str> = hdr.split('|').collect();
-        if hp.len() != 6 || hp[0] != TRACE_FORMAT_HEADER {
+        if hp.len() != 7 || hp[0] != TRACE_FORMAT_HEADER {
             return Err(err("invalid trace header"));
         }
         let seed: u64 = hp[1].parse().map_err(|_| err("invalid header seed"))?;
         let protocol_id = unescape_field(hp[2])?;
         let schedule_id = unescape_field(hp[3])?;
         let fault_recipe_id = unescape_field(hp[4])?;
-        let declared_len: usize = hp[5].parse().map_err(|_| err("invalid header count"))?;
+        let identity_digest = Digest::parse_hex(hp[5]).map_err(|_| err("invalid identity digest"))?;
+        let declared_len: usize = hp[6].parse().map_err(|_| err("invalid header count"))?;
         if declared_len > body.len() {
             return Err(err("declared trace event count exceeds input size"));
         }
@@ -325,6 +338,7 @@ impl LabTrace {
             protocol_id,
             schedule_id,
             fault_recipe_id,
+            identity_digest,
             events,
         };
         if trace.to_canonical_bytes() != bytes {
@@ -340,6 +354,7 @@ impl LabTrace {
             || self.protocol_id != other.protocol_id
             || self.schedule_id != other.schedule_id
             || self.fault_recipe_id != other.fault_recipe_id
+            || self.identity_digest != other.identity_digest
         {
             return Some(TraceDivergence {
                 first_divergent_index: 0,

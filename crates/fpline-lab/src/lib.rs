@@ -74,14 +74,30 @@ impl LabTestManifest {
         }
         let mut seen = BTreeSet::new();
         for e in &entries {
-            if e.id.trim().is_empty() || e.protocol_id.trim().is_empty() {
-                return Err("lab test entry id and protocol_id must be non-empty".to_owned());
+            if e.id.trim().is_empty()
+                || e.protocol_id.trim().is_empty()
+                || e.build_profile.trim().is_empty()
+            {
+                return Err(
+                    "lab test entry id, protocol_id, and build_profile must be non-empty"
+                        .to_owned(),
+                );
             }
             if !seen.insert(e.id) {
                 return Err(format!("duplicate lab test entry id '{}'", e.id));
             }
             if e.boundaries.is_empty() {
                 return Err(format!("lab test '{}' must declare >= 1 boundary", e.id));
+            }
+            let mut seen_b = BTreeSet::new();
+            for &b in e.boundaries {
+                if !seen_b.insert(b) {
+                    return Err(format!(
+                        "lab test '{}' declares duplicate boundary '{}'",
+                        e.id,
+                        b.as_str()
+                    ));
+                }
             }
             if e.ci_seed_count != CI_SEED_COUNT {
                 return Err(format!(
@@ -140,14 +156,14 @@ impl LabTestManifest {
 #[macro_export]
 macro_rules! lab_test {
     (
-        const $manifest_const:ident;
+        $vis:vis const $manifest_const:ident;
         suite: $suite:expr,
         protocol: $protocol:expr,
         boundaries: [$($boundary:expr),+ $(,)?],
         fn $name:ident() $body:block
     ) => {
-        pub const $manifest_const: $crate::LabTestEntry = $crate::LabTestEntry {
-            id: stringify!($name),
+        $vis const $manifest_const: $crate::LabTestEntry = $crate::LabTestEntry {
+            id: ::core::stringify!($name),
             suite: $suite,
             protocol_id: $protocol,
             build_profile: "lab-only",
@@ -157,6 +173,10 @@ macro_rules! lab_test {
         };
 
         #[test]
-        fn $name() $body
+        fn $name() {
+            $crate::LabTestManifest::new(::std::vec![$manifest_const])
+                .expect("valid lab_test! manifest");
+            $body
+        }
     };
 }

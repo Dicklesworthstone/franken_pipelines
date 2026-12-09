@@ -72,11 +72,13 @@ fn push_json_str(out: &mut String, s: &str) {
 }
 
 /// Compute canonical `inputs_digest` (`blake3:<64hex>`) over compact sorted-key canonical JSON,
-/// matching `tests/e2e/testlog_v1.py` (`blake3(canonical_json(sorted_inputs))`).
-#[must_use]
-pub fn compute_inputs_digest(inputs: &BTreeMap<String, String>) -> String {
+/// rejecting non-NFC keys/values to match `tests/e2e/testlog_v1.py` (`W14-LAB-13`).
+pub fn compute_inputs_digest(inputs: &BTreeMap<String, String>) -> Result<String, CodecError> {
     let mut json = String::from("{");
     for (idx, (k, v)) in inputs.iter().enumerate() {
+        if !fpline_formats::unicode::is_nfc(k) || !fpline_formats::unicode::is_nfc(v) {
+            return Err(CodecError::NonCanonical("inputs"));
+        }
         if idx > 0 {
             json.push(',');
         }
@@ -85,7 +87,7 @@ pub fn compute_inputs_digest(inputs: &BTreeMap<String, String>) -> String {
         push_json_str(&mut json, v);
     }
     json.push('}');
-    format!("blake3:{}", hash(json.as_bytes()).to_hex())
+    Ok(format!("blake3:{}", hash(json.as_bytes()).to_hex()))
 }
 
 /// Input arguments for building one self-validated `fpline.testlog/1` record.
@@ -115,7 +117,7 @@ pub struct TestlogStep<'a> {
 
 /// Build and roundtrip-verify a canonical `fpline.testlog/1` NDJSON [`Record`].
 pub fn build_verified_record(step: TestlogStep<'_>) -> Result<Record, CodecError> {
-    let inputs_digest = compute_inputs_digest(&step.inputs);
+    let inputs_digest = compute_inputs_digest(&step.inputs)?;
     let inputs_val = Value::Object(
         step.inputs
             .into_iter()
@@ -184,13 +186,16 @@ pub fn build_verified_record(step: TestlogStep<'_>) -> Result<Record, CodecError
     Record::decode_line(&line)
 }
 
-/// Convert a [`CaseEvidence`] into a canonical self-checked `fpline.testlog/1` record.
+/// Convert a [`CaseEvidence`] into a canonical self-checked `fpline.testlog/1` record
+/// against an explicit `expected_trace_digest` (non-tautological, `W14-LAB-09`).
 pub fn record_from_case(
     ts: &str,
     run_id: &str,
     seq: u64,
     step_name: &str,
     sealed_commitment: Option<Digest>,
+    expected_trace_digest: Digest,
+    expected_src: &str,
     ev: &CaseEvidence,
 ) -> Result<Record, CodecError> {
     let mut inputs = BTreeMap::new();
@@ -210,11 +215,26 @@ pub fn record_from_case(
         "stack_lock".into(),
         format!("blake3:{}", ev.identity.stack_lock_digest.to_hex()),
     );
+    let boundaries_str: String = ev
+        .boundaries_reached
+        .iter()
+        .map(|b| b.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let oracles_all_passed = ev.oracle_observations.len() == crate::oracles::RUNTIME_FED_ORACLE_COUNT
+        && ev.oracle_observations.iter().all(|o| o.passed);
     let expected = Value::Object(vec![
         ("t".into(), Value::string("map")),
         (
             "v".into(),
             Value::Object(vec![
+                (
+                    "oracles_all_passed".into(),
+                    Value::Object(vec![
+                        ("t".into(), Value::string("bool")),
+                        ("v".into(), Value::Bool(true)),
+                    ]),
+                ),
                 (
                     "oracles_count".into(),
                     Value::Object(vec![
@@ -233,18 +253,39 @@ pub fn record_from_case(
                     "trace_digest".into(),
                     Value::Object(vec![
                         ("t".into(), Value::string("digest")),
-                        ("v".into(), Value::string(format!("blake3:{}", ev.trace_digest.to_hex()))),
+                        ("v".into(), Value::string(format!("blake3:{}", expected_trace_digest.to_hex()))),
                     ]),
                 ),
             ]),
         ),
-        ("src".into(), Value::string("BD-029")),
+        ("src".into(), Value::string(expected_src)),
     ]);
     let observed = Value::Object(vec![
         ("t".into(), Value::string("map")),
         (
             "v".into(),
             Value::Object(vec![
+                (
+                    "boundaries_reached".into(),
+                    Value::Object(vec![
+                        ("t".into(), Value::string("str")),
+                        ("v".into(), Value::string(boundaries_str)),
+                    ]),
+                ),
+                (
+                    "observed_branch".into(),
+                    Value::Object(vec![
+                        ("t".into(), Value::string("str")),
+                        ("v".into(), Value::string(ev.observed_branch.clone())),
+                    ]),
+                ),
+                (
+                    "oracles_all_passed".into(),
+                    Value::Object(vec![
+                        ("t".into(), Value::string("bool")),
+                        ("v".into(), Value::Bool(oracles_all_passed)),
+                    ]),
+                ),
                 (
                     "oracles_count".into(),
                     Value::Object(vec![
@@ -257,6 +298,13 @@ pub fn record_from_case(
                     Value::Object(vec![
                         ("t".into(), Value::string("bool")),
                         ("v".into(), Value::Bool(ev.verdict == CaseVerdict::Pass)),
+                    ]),
+                ),
+                (
+                    "reconciled_batch_id".into(),
+                    Value::Object(vec![
+                        ("t".into(), Value::string("str")),
+                        ("v".into(), Value::string(ev.reconciled_batch_id.clone())),
                     ]),
                 ),
                 (

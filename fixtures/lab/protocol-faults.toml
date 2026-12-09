@@ -31,63 +31,63 @@ id = "reserve-crash"
 boundary = "reserve"
 class = "crash"
 control = "supervisor_transient_restart"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "reserve-partition"
 boundary = "reserve"
 class = "partition"
 control = "indeterminate_505_reconcile"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "reserve-replay"
 boundary = "reserve"
 class = "replay"
 control = "idempotent_reserve_replay"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "commit-cancel"
 boundary = "commit"
 class = "cancel"
 control = "abort_uncommitted_obligation"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "commit-crash"
 boundary = "commit"
 class = "crash"
 control = "supervisor_transient_restart"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "commit-partition"
 boundary = "commit"
 class = "partition"
 control = "indeterminate_505_reconcile"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "commit-replay"
 boundary = "commit"
 class = "replay"
 control = "idempotent_commit_replay"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "commit-lost-write"
 boundary = "commit"
 class = "lost_write"
 control = "checksum_mismatch_reject"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "commit-reordered-write"
 boundary = "commit"
 class = "reordered_write"
 control = "flush_barrier_order"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "commit-torn-segment"
@@ -101,35 +101,35 @@ id = "commit-flush-error"
 boundary = "commit"
 class = "flush_error"
 control = "file_flush_fault_degrade"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "publish-cancel"
 boundary = "publish"
 class = "cancel"
 control = "post_commit_reconcile"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "publish-crash"
 boundary = "publish"
 class = "crash"
 control = "supervisor_rest_for_one_restart"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "publish-partition"
 boundary = "publish"
 class = "partition"
 control = "indeterminate_505_reconcile"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "publish-replay"
 boundary = "publish"
 class = "replay"
 control = "idempotent_publish_replay"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "publish-failed-dir"
@@ -143,11 +143,11 @@ id = "publish-duplicate-apply"
 boundary = "publish"
 class = "duplicate_apply"
 control = "duplicate_batch_dedup"
-ci_matrix = false
+ci_matrix = true
 
 [[recipe]]
 id = "publish-read-after-recovery"
 boundary = "publish"
 class = "read_after_recovery"
 control = "fresh_read_after_rebuild"
-ci_matrix = false
+ci_matrix = true

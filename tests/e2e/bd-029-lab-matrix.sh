@@ -14,18 +14,29 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
-cd "$REPO_ROOT" || exit 1
+CALLER_PWD="$(pwd)"
+
+abs_from_caller() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *)  printf '%s/%s\n' "$CALLER_PWD" "$1" ;;
+  esac
+}
 
 DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
-LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-029-lab-matrix.ndjson}}"
+RAW_LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-029-lab-matrix.ndjson}}"
+LOG_PATH="$(abs_from_caller "$RAW_LOG_PATH")"
 DPOR_RUNS="${FPLINE_DPOR_RUNS:-100}"
 mkdir -p "$(dirname -- "$LOG_PATH")"
 
-PROBE_BIN="${FPLINE_LAB_PROBE_BIN:-${FPLINE_LAB_BIN:-}}"
-if [[ -z "$PROBE_BIN" ]]; then
+RAW_PROBE_BIN="${FPLINE_LAB_PROBE_BIN:-${FPLINE_LAB_BIN:-}}"
+if [[ -z "$RAW_PROBE_BIN" ]]; then
   echo "bd-029-e2e: set FPLINE_LAB_PROBE_BIN (or run via cargo test -p fpline-lab --test e2e_bd_029)" >&2
   exit 1
 fi
+PROBE_BIN="$(abs_from_caller "$RAW_PROBE_BIN")"
+
+cd "$REPO_ROOT" || exit 1
 
 if [[ ! -x "$PROBE_BIN" ]]; then
   echo "bd-029-e2e: probe binary not executable at $PROBE_BIN" >&2
@@ -34,11 +45,15 @@ fi
 
 TS="$(date -u +%Y-%m-%dT%H:%M:%S).000Z"
 RUN_ID="BD-029.$(date -u +%Y%m%dT%H%M%SZ).lab"
-ERR_FILE="$(mktemp)"
-trap 'rm -f "$ERR_FILE"' EXIT
+SCRATCH_BASE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}"
+mkdir -p "$SCRATCH_BASE"
+ERR_FILE="$(mktemp "$SCRATCH_BASE/bd029_err.XXXXXX")"
+STAGE_DIR="$(mktemp -d "$SCRATCH_BASE/bd029_stage.XXXXXX")"
+STAGE_LOG="$STAGE_DIR/bd029.ndjson"
+trap 'rm -rf "$ERR_FILE" "$STAGE_DIR"' EXIT
 
 set +e
-OUT="$(FPLINE_BD029_LOG_PATH="$LOG_PATH" \
+OUT="$(FPLINE_BD029_LOG_PATH="$STAGE_LOG" \
   FPLINE_BD029_DPOR_RUNS="$DPOR_RUNS" \
   FPLINE_BD029_RUN_ID="$RUN_ID" \
   FPLINE_BD029_TS="$TS" \
@@ -46,19 +61,41 @@ OUT="$(FPLINE_BD029_LOG_PATH="$LOG_PATH" \
 BIN_RC=$?
 set -e
 
+if [[ -f "$STAGE_LOG" ]]; then
+  cp "$STAGE_LOG" "$LOG_PATH"
+  if [[ -f "${STAGE_LOG}.${RUN_ID}.crash_pack.json" ]]; then
+    cp "${STAGE_LOG}.${RUN_ID}.crash_pack.json" "${LOG_PATH}.${RUN_ID}.crash_pack.json"
+  fi
+fi
+
+export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+
 if [[ $BIN_RC -ne 0 ]]; then
+  if [[ -f "$STAGE_LOG" ]]; then
+    python3 - "$LOG_PATH" <<'PY' >&2 || true
+import pathlib, sys, tomllib, testlog_v1 as tl
+p = pathlib.Path(sys.argv[1])
+ft_path = pathlib.Path("fixtures/lab/protocol-faults.toml")
+ft = tomllib.loads(ft_path.read_text(encoding="utf-8"))
+cm = {}
+for row in ft["recipe"]:
+    if row["class"] != "none":
+        cm.setdefault(row["class"], set()).add(row["control"])
+fl = {"library_digest": tl.blake3_bytes(ft_path.read_bytes()), "classes": {c: {"controls": sorted(v), "trials": 1} for c, v in cm.items()}}
+tl.validate_log_bytes(p.read_bytes(), expected_bead="BD-029", expected_bin_digests={}, fault_library=fl, log_path=p)
+print(f"bd-029-e2e: failing log validated cleanly at {p}")
+PY
+  fi
   ERR_TXT="$(cat "$ERR_FILE" 2>/dev/null || true)"
   echo "bd-029-e2e: probe exited with code $BIN_RC: $ERR_TXT" >&2
   exit "$BIN_RC"
 fi
 
-SUMMARY_LINE="$(printf '%s\n' "$OUT" | grep '^FPLINE_BD029_SUMMARY:' | tail -n 1 | sed 's/^FPLINE_BD029_SUMMARY://')"
+SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep '^FPLINE_BD029_SUMMARY:' || true; } | tail -n 1 | sed 's/^FPLINE_BD029_SUMMARY://')"
 if [[ -z "$SUMMARY_LINE" ]]; then
   echo "bd-029-e2e: probe stdout missing FPLINE_BD029_SUMMARY line" >&2
   exit 8
 fi
-
-export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
 # Self-check FMT-TESTLOG-1 field completeness + full testlog_v1 V-01..V-22 validator.
 python3 - "$LOG_PATH" "$SUMMARY_LINE" "$DPOR_RUNS" <<'PY'
@@ -82,16 +119,18 @@ REQUIRED_KEYS = [
 summary = json.loads(summary_raw)
 for k in (
     "log_digest", "matrix_trace_digest", "ci_seeds", "ci_cases",
-    "dpor_runs", "dpor_unique_classes", "nightly_dpor_cases", "verdict",
+    "dpor_runs", "dpor_unique_classes", "dpor_distinct_orders", "nightly_dpor_cases", "verdict",
 ):
     if k not in summary:
         raise SystemExit(f"bd-029-e2e: summary missing key {k}")
-if summary["ci_seeds"] != 1000 or summary["ci_cases"] != 4000:
+if summary["ci_seeds"] != 1000 or summary["ci_cases"] != 20000:
     raise SystemExit(f"bd-029-e2e: unexpected CI matrix counts {summary}")
 if summary["dpor_runs"] != expected_dpor or summary["nightly_dpor_cases"] != 10000:
     raise SystemExit(f"bd-029-e2e: unexpected DPOR counts {summary}")
-if expected_dpor >= 10 and summary["dpor_unique_classes"] < 2:
-    raise SystemExit(f"bd-029-e2e: expected >=2 DPOR classes, got {summary['dpor_unique_classes']}")
+if summary["dpor_unique_classes"] < 1:
+    raise SystemExit(f"bd-029-e2e: expected >=1 DPOR class, got {summary['dpor_unique_classes']}")
+if expected_dpor >= 10 and summary["dpor_distinct_orders"] < 2:
+    raise SystemExit(f"bd-029-e2e: expected >=2 DPOR orders, got {summary['dpor_distinct_orders']}")
 if summary["verdict"] != "PASS":
     raise SystemExit(f"bd-029-e2e: non-PASS verdict {summary['verdict']}")
 
@@ -99,16 +138,29 @@ if not log_path.is_file():
     raise SystemExit(f"bd-029-e2e: missing log file {log_path}")
 
 disk_bytes = log_path.read_bytes()
+lines = tl.ndjson_lines(disk_bytes)
+import tomllib
+fault_toml_path = pathlib.Path("fixtures/lab/protocol-faults.toml")
+fault_toml_bytes = fault_toml_path.read_bytes()
+fault_toml = tomllib.loads(fault_toml_bytes.decode("utf-8"))
+cls_map = {}
+for row in fault_toml["recipe"]:
+    if row["class"] != "none":
+        cls_map.setdefault(row["class"], set()).add(row["control"])
+fault_library = {
+    "library_digest": tl.blake3_bytes(fault_toml_bytes),
+    "classes": {c: {"controls": sorted(ctrls), "trials": 1} for c, ctrls in cls_map.items()},
+}
 log_digest, trace_digest = tl.validate_log_bytes(
     disk_bytes,
     expected_bead="BD-029",
     expected_bin_digests={},
+    fault_library=fault_library,
     log_path=log_path,
 )
 if log_digest != summary["log_digest"]:
     raise SystemExit(f"bd-029-e2e: log_digest mismatch {log_digest} != {summary['log_digest']}")
 
-lines = disk_bytes.decode("utf-8").splitlines()
 if len(lines) < 8:
     raise SystemExit(f"bd-029-e2e: expected >= 8 records, got {len(lines)}")
 

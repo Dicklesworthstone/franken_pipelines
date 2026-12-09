@@ -12,16 +12,75 @@ use asupersync::lab::oracle::registry::LAB_RUNTIME_FED_ORACLE_NAMES;
 use asupersync::lab::runtime::LabRuntime;
 use asupersync::record::region::RegionState;
 use asupersync::record::{ObligationAbortReason, ObligationKind};
-use asupersync::types::{Budget, Outcome};
+use asupersync::types::{Budget, CancelReason};
 use fpline_core::Digest;
 use fpline_core::hash::{Hasher, hash};
 use fpline_runtime::budget::RuntimeRefusal;
 use fpline_runtime::region::{ChildFailure, NodeSupervisor};
 use fpline_runtime::storage::{DurabilityClass, FlushMode, IntegrityCheck, publish_durable_with_fs};
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::{Duration, Instant as WallInstant};
+
+struct PhaseGate {
+    phase: Arc<AtomicU8>,
+    waker: Arc<Mutex<Option<Waker>>>,
+    target: u8,
+}
+
+impl Future for PhaseGate {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<()> {
+        if asupersync::Cx::current().is_some_and(|c| c.is_cancel_requested())
+            || self.phase.load(Ordering::Acquire) >= self.target
+        {
+            return Poll::Ready(());
+        }
+        *self.waker.lock().expect("phase waker lock") = Some(cx.waker().clone());
+        if self.phase.load(Ordering::Acquire) >= self.target {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+fn wake_phase(phase: &AtomicU8, waker: &Mutex<Option<Waker>>, next: u8) {
+    phase.store(next, Ordering::Release);
+    if let Some(w) = waker.lock().expect("phase waker lock").take() {
+        w.wake();
+    }
+}
+
+fn valid_elapsed_ms_str(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let mut parts = s.split('.');
+    let Some(whole) = parts.next() else { return false };
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || (whole.len() > 1 && whole.starts_with('0'))
+    {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(frac), None) => {
+            !frac.is_empty()
+                && frac.len() <= 3
+                && frac.bytes().all(|b| b.is_ascii_digit())
+                && !(frac.len() > 1 && frac.ends_with('0'))
+        }
+        _ => false,
+    }
+}
 
 /// Canonical reference protocol ID from `fixtures/lab/protocol-faults.toml`.
 pub const REF_PROTOCOL_ID: &str = "ref.reserve_commit_publish.v1";
@@ -113,6 +172,8 @@ pub struct RunOptions {
     pub step_ns: u64,
     /// Deliberately withhold the catching control to simulate a planted bug/failing case.
     pub plant_uncaught_fault: bool,
+    /// Deliberately leak the protocol's obligation to exercise `OracleViolation` (`obligation_leak`).
+    pub plant_obligation_leak: bool,
     /// Optional override for reported `elapsed_ms` (e.g. simulating a 50% slower host clock in tests).
     pub elapsed_ms_override: Option<String>,
 }
@@ -126,6 +187,7 @@ impl Default for RunOptions {
             reverse_non_authority_order: false,
             step_ns: 1_000_000,
             plant_uncaught_fault: false,
+            plant_obligation_leak: false,
             elapsed_ms_override: None,
         }
     }
@@ -150,6 +212,8 @@ pub struct CaseEvidence {
     pub trace_digest: Digest,
     pub runtime_trace_fingerprint: u64,
     pub runtime_schedule_hash: u64,
+    /// Actual `LabRuntime` scheduler poll steps executed during the case (`W14-LAB-03`).
+    pub scheduler_steps: u64,
     pub propagated_refusal: Option<PropagatedRefusal>,
     pub verdict: CaseVerdict,
     pub failure_reason: Option<CaseFailureReason>,
@@ -197,13 +261,18 @@ pub struct MatrixSummary {
     pub elapsed_ms: String,
 }
 
-/// Summary of a real `asupersync::lab::explorer::DporExplorer` exploration run.
+/// Summary of a real `asupersync::lab::explorer::DporExplorer` exploration run over
+/// the concurrent reference `reserve -> commit -> publish` protocol with 12-oracle checks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DporSummary {
     pub base_seed: u64,
     pub configured_nightly_cases: usize,
     pub executed_runs: usize,
+    /// Exact unique Mazurkiewicz trace-monoid class fingerprints (never conflated with raw order count).
     pub unique_classes: usize,
+    /// Distinct observed sequential task interleaving orderings across unique explored seeds.
+    pub distinct_orders: usize,
+    /// Total runtime + protocol invariant + 12-oracle violations across all unique explored runs.
     pub violations: usize,
     pub boundary_hits: BTreeMap<ProtocolBoundary, u64>,
     pub summary_digest: Digest,
@@ -240,9 +309,9 @@ pub fn format_elapsed_ms(dur: Duration) -> String {
 
 fn hash_fs_state(fs: &FaultDurableFs) -> Digest {
     let mut h = Hasher::new();
-    h.update(b"fpline.lab.fs_state.v1\0");
-    h.update(&(fs.files().len() as u64).to_le_bytes());
-    for (p, bytes) in fs.files() {
+    h.update(b"fpline.lab.fs_state.v2\0");
+    h.update(&(fs.durable_files().len() as u64).to_le_bytes());
+    for (p, bytes) in fs.durable_files() {
         let ps = p.to_string_lossy();
         h.update(&(ps.len() as u64).to_le_bytes());
         h.update(ps.as_bytes());
@@ -258,7 +327,9 @@ pub fn run_virtual_time_events(
     seed: u64,
     submissions: &[(&str, u64)],
 ) -> (Vec<(String, u64)>, LabTrace, Vec<OracleObservation>) {
-    let mut lab = LabRuntime::new(build_lab_config(seed, ChaosProfile::Off, 128, 4096));
+    let trace_cap = 256usize.saturating_add(submissions.len().saturating_mul(16));
+    let max_steps = 4096u64.saturating_add((submissions.len() as u64).saturating_mul(16));
+    let mut lab = LabRuntime::new(build_lab_config(seed, ChaosProfile::Off, trace_cap, max_steps));
     let root = lab.state.create_root_region(Budget::INFINITE);
     let fired: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let start = lab.state.now;
@@ -303,6 +374,11 @@ pub fn run_virtual_time_events(
         reg.set_state(RegionState::Closed);
     }
     let report = lab.report();
+    assert!(
+        report.invariant_violations.is_empty(),
+        "virtual time runtime invariant violation: {:?}",
+        report.invariant_violations
+    );
     let oracles = extract_runtime_fed_observations(Some(&report.oracle_report))
         .expect("12 runtime-fed oracles must be present");
     (observed, trace, oracles)
@@ -317,6 +393,7 @@ pub fn run_racy_pinned_schedule(
 ) -> (Vec<String>, LabTrace, Digest, Vec<OracleObservation>) {
     let mut lab = LabRuntime::new(build_lab_config(seed, ChaosProfile::Off, 128, 1024));
     let root = lab.state.create_root_region(Budget::INFINITE);
+    let start_ns = lab.state.now.as_nanos();
     let order: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
     let (sa, sb) = (Arc::clone(&order), Arc::clone(&order));
@@ -343,15 +420,26 @@ pub fn run_racy_pinned_schedule(
         }
     }
     let _ = lab.run_until_quiescent();
+    let rel_ns = lab
+        .state
+        .now
+        .as_nanos()
+        .checked_sub(start_ns)
+        .expect("virtual clock regressed");
     if let Some(reg) = lab.state.region(root) {
         reg.set_state(RegionState::Closed);
     }
     let report = lab.report();
+    assert!(
+        report.invariant_violations.is_empty(),
+        "racy schedule runtime invariant violation: {:?}",
+        report.invariant_violations
+    );
     let seq = order.lock().expect("order lock").clone();
     let mut trace = LabTrace::new(seed, "ref.racy_pair.v1", schedule_id, "no-fault");
-    for (idx, ev) in seq.iter().enumerate() {
+    for ev in &seq {
         trace.push(
-            (idx as u64) * 100,
+            rel_ns,
             Some(ProtocolBoundary::Commit),
             "ready.dispatch",
             ev.clone(),
@@ -382,37 +470,109 @@ pub fn run_reference_protocol(
         "v1|{}|{}|{}",
         identity.protocol_id,
         identity.seed,
-        &identity.input_digest.to_hex()[..16]
+        identity.input_digest.to_hex()
     )
     .into_bytes();
     let payload_digest = hash(&payload);
 
-    let trace_cap = 256usize.saturating_add(opts.noop_tasks.saturating_mul(16));
-    let mut lab = LabRuntime::new(build_lab_config(identity.seed, identity.chaos, trace_cap, 2048));
+    let trace_cap = 256usize.saturating_add(opts.noop_tasks.saturating_mul(24));
+    let max_steps = 2048u64.saturating_add((opts.noop_tasks as u64).saturating_mul(24));
+    let mut lab = LabRuntime::new(build_lab_config(
+        identity.seed,
+        identity.chaos,
+        trace_cap,
+        max_steps,
+    ));
     let root = lab.state.create_root_region(Budget::INFINITE);
 
-    // Optional independent non-authority no-op tasks: must NOT change authority trace digest.
+    // Optional independent non-authority no-op tasks with `yield_now()` so they genuinely
+    // interleave across scheduler rounds with `proto_task` (W14-LAB-03).
     let mut noop_ids = Vec::with_capacity(opts.noop_tasks);
     for _ in 0..opts.noop_tasks {
         let (nt, _) = lab
             .state
-            .create_task(root, Budget::INFINITE, async {})
+            .create_task(root, Budget::INFINITE, async {
+                asupersync::runtime::yield_now().await;
+                if let Some(cx) = asupersync::Cx::current()
+                    && cx.checkpoint().is_err()
+                {
+                    return;
+                }
+                asupersync::runtime::yield_now().await;
+            })
             .expect("spawn noop task");
         noop_ids.push(nt);
     }
     if opts.reverse_non_authority_order {
         noop_ids.reverse();
     }
+
+    // Schedule `proto_task` onto `LabRuntime`'s scheduler across reserve/commit/publish
+    // phase gates with real `yield_now()` and `Cx::checkpoint()` cancellation acknowledgment.
+    let phase = Arc::new(AtomicU8::new(0));
+    let proto_waker: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
+    let (phase_t, waker_t) = (Arc::clone(&phase), Arc::clone(&proto_waker));
+    let (proto_task, _) = lab
+        .state
+        .create_task(root, Budget::INFINITE, async move {
+            for target in 1u8..=3u8 {
+                PhaseGate {
+                    phase: Arc::clone(&phase_t),
+                    waker: Arc::clone(&waker_t),
+                    target,
+                }
+                .await;
+                if let Some(cx) = asupersync::Cx::current()
+                    && cx.checkpoint().is_err()
+                {
+                    return;
+                }
+                if phase_t.load(Ordering::Acquire) >= 4 {
+                    return;
+                }
+                asupersync::runtime::yield_now().await;
+                if let Some(cx) = asupersync::Cx::current()
+                    && cx.checkpoint().is_err()
+                {
+                    return;
+                }
+            }
+            PhaseGate {
+                phase: phase_t,
+                waker: waker_t,
+                target: 4,
+            }
+            .await;
+            if let Some(cx) = asupersync::Cx::current() {
+                let _ = cx.checkpoint();
+            }
+        })
+        .expect("spawn protocol task");
+    // Dedicated obligation-holder task held unscheduled until boundaries settle so
+    // `ChaosProfile::{Light,Heavy}` pre-poll cancel/budget exhaustion on `proto_task` cannot
+    // retire the holder mid-step (`TaskNotOwned` / spurious `obligation_leak`), while
+    // `plant_obligation_leak` still triggers `obligation_leak` when `ob_holder` exits at end.
+    let (ob_holder, _) = lab
+        .state
+        .create_task(root, Budget::INFINITE, async {})
+        .expect("spawn obligation holder task");
     {
         let mut sched = lab.scheduler.lock();
+        sched.schedule(proto_task, 0);
         for (idx, nt) in noop_ids.into_iter().enumerate() {
             sched.schedule(nt, (idx % 4) as u8);
         }
     }
-    let (proto_task, _) = lab
-        .state
-        .create_task(root, Budget::INFINITE, async {})
-        .expect("spawn protocol task");
+    let cancel_proto = |lab: &mut LabRuntime, phase: &AtomicU8, waker: &Mutex<Option<Waker>>| {
+        let reason = CancelReason::user("lab_fault_cancel");
+        let (published, wakes) = lab.state.cancel_task(proto_task, &reason).into_parts();
+        if published {
+            lab.scheduler.lock().schedule_cancel(proto_task, 0);
+        }
+        wakes.dispatch();
+        wake_phase(phase, waker, 4);
+        let _ = lab.run_until_idle();
+    };
 
     let mut supervisor = NodeSupervisor::new();
     let _ = supervisor.register_writer(ctx, "w-lab-fil", 0);
@@ -422,7 +582,8 @@ pub fn run_reference_protocol(
         identity.protocol_id.clone(),
         identity.schedule_id.clone(),
         recipe.id.clone(),
-    );
+    )
+    .with_identity_digest(identity.identity_digest());
     let mut reached: Vec<ProtocolBoundary> = Vec::new();
     let mut control = if recipe.class.is_active() {
         "missed".to_owned()
@@ -438,13 +599,15 @@ pub fn run_reference_protocol(
     // 1. RESERVE boundary
     if opts.halt_before != Some(ProtocolBoundary::Reserve) {
         lab.advance_time(step_ns);
+        wake_phase(&phase, &proto_waker, 1);
+        let _ = lab.run_until_idle();
         let vt = lab.state.now.as_nanos();
         reached.push(ProtocolBoundary::Reserve);
         let ob = lab
             .state
             .create_obligation(
                 ObligationKind::Lease,
-                proto_task,
+                ob_holder,
                 root,
                 Some(batch_id.clone()),
             )
@@ -465,6 +628,7 @@ pub fn run_reference_protocol(
                     observed_branch = "reserve:cancel".to_owned();
                     let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Cancel);
                     obligation_id = None;
+                    cancel_proto(&mut lab, &phase, &proto_waker);
                     aborted = true;
                     if !opts.plant_uncaught_fault {
                         control = "obligation_abort_on_cancel".to_owned();
@@ -504,7 +668,7 @@ pub fn run_reference_protocol(
                     // Verify idempotent reserve reconciliation on duplicate reserve of same batch_id.
                     let ob_dup = lab
                         .state
-                        .create_obligation(ObligationKind::Lease, proto_task, root, Some(format!("{batch_id}:dup")))
+                        .create_obligation(ObligationKind::Lease, ob_holder, root, Some(format!("{batch_id}:dup")))
                         .expect("create duplicate reserve lease");
                     let dup_aborted = lab.state.abort_obligation(ob_dup, ObligationAbortReason::Explicit).is_ok();
                     if dup_aborted && obligation_id.is_some() && !opts.plant_uncaught_fault {
@@ -527,6 +691,8 @@ pub fn run_reference_protocol(
     // 2. COMMIT boundary
     if !aborted && opts.halt_before != Some(ProtocolBoundary::Commit) {
         lab.advance_time(step_ns);
+        wake_phase(&phase, &proto_waker, 2);
+        let _ = lab.run_until_idle();
         let vt = lab.state.now.as_nanos();
         reached.push(ProtocolBoundary::Commit);
         trace.push(
@@ -545,6 +711,7 @@ pub fn run_reference_protocol(
                     if let Some(ob) = obligation_id.take() {
                         let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Cancel);
                     }
+                    cancel_proto(&mut lab, &phase, &proto_waker);
                     aborted = true;
                     if !opts.plant_uncaught_fault {
                         control = "abort_uncommitted_obligation".to_owned();
@@ -587,8 +754,9 @@ pub fn run_reference_protocol(
                 FaultClass::FlushError => fs.arm_fault(DiskFaultMode::FileFlushError),
                 FaultClass::Replay => {
                     observed_branch = "commit:replay".to_owned();
-                    // Pre-stage first commit and verify replay preserve_existing=true preserves identical bytes.
-                    let first_ok = publish_durable_with_fs(
+                    // Pre-stage first commit; control is earned ONLY when the second publish returns
+                    // `Ok(receipt)` with `receipt.preserved_existing == true` (W14-LAB-08).
+                    let _ = publish_durable_with_fs(
                         &mut fs,
                         dir,
                         &final_name,
@@ -596,12 +764,7 @@ pub fn run_reference_protocol(
                         IntegrityCheck::Blake3(payload_digest),
                         DurabilityClass::Durable,
                         true,
-                    )
-                    .is_ok();
-                    if first_ok && !opts.plant_uncaught_fault {
-                        control = "idempotent_commit_replay".to_owned();
-                    }
-                    trace.push(vt, Some(ProtocolBoundary::Commit), "fault.replay", batch_id.clone(), control.clone(), None);
+                    );
                 }
                 other => {
                     // Fail closed on unsupported (Commit, class) pairs (W14-A-8).
@@ -628,8 +791,25 @@ pub fn run_reference_protocol(
                 true,
             );
             match pub_res {
-                Ok(_receipt) => {
-                    if let Some(ob) = obligation_id.take() {
+                Ok(receipt) => {
+                    if recipe.target_boundary == Some(ProtocolBoundary::Commit)
+                        && recipe.class == FaultClass::Replay
+                    {
+                        if receipt.preserved_existing && !opts.plant_uncaught_fault {
+                            control = "idempotent_commit_replay".to_owned();
+                        }
+                        trace.push(
+                            vt,
+                            Some(ProtocolBoundary::Commit),
+                            "fault.replay",
+                            batch_id.clone(),
+                            control.clone(),
+                            None,
+                        );
+                    }
+                    if !opts.plant_obligation_leak
+                        && let Some(ob) = obligation_id.take()
+                    {
                         let _ = lab.state.commit_obligation(ob);
                     }
                     let _ = supervisor.record_verified_commit(ctx, 1);
@@ -686,6 +866,8 @@ pub fn run_reference_protocol(
                                 _ => recipe.expected_control.as_str(),
                             }
                             .to_owned();
+                        } else if recipe.class.is_active() {
+                            control = "missed".to_owned();
                         }
                         trace.push(vt, Some(ProtocolBoundary::Commit), "fault.persist", batch_id.clone(), control.clone(), Some((pr.code, pr.exit)));
                         propagated_refusal = Some(pr);
@@ -705,6 +887,8 @@ pub fn run_reference_protocol(
     // 3. PUBLISH boundary
     if !aborted && opts.halt_before != Some(ProtocolBoundary::Publish) {
         lab.advance_time(step_ns);
+        wake_phase(&phase, &proto_waker, 3);
+        let _ = lab.run_until_idle();
         let vt = lab.state.now.as_nanos();
         reached.push(ProtocolBoundary::Publish);
         supervisor.set_projection_ready(1);
@@ -730,14 +914,15 @@ pub fn run_reference_protocol(
                         DurabilityClass::Durable,
                         true,
                     );
-                    if dup.is_ok() && !opts.plant_uncaught_fault {
+                    if dup.is_ok_and(|r| r.preserved_existing) && !opts.plant_uncaught_fault {
                         control = "duplicate_batch_dedup".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Publish), "fault.duplicate_apply", batch_id.clone(), control.clone(), None);
                 }
                 FaultClass::ReadAfterRecovery => {
                     observed_branch = "publish:read_after_recovery".to_owned();
-                    // Inject genuine transient crash -> restart -> projection rebuild -> verified readback (W14-A-8).
+                    // Simulate crash rollback to durable_files -> restart -> rebuild -> verified readback.
+                    fs.simulate_crash();
                     let restarted = supervisor
                         .report_writer_failure(
                             ctx,
@@ -746,7 +931,7 @@ pub fn run_reference_protocol(
                         )
                         .is_ok();
                     let readback_ok = fs
-                        .files()
+                        .durable_files()
                         .get(&dir.join(&final_name))
                         .is_some_and(|b| hash(b) == payload_digest);
                     supervisor.set_projection_ready(1);
@@ -780,14 +965,15 @@ pub fn run_reference_protocol(
                 }
                 FaultClass::Cancel => {
                     observed_branch = "publish:cancel".to_owned();
-                    // Cancel post-commit notify obligation and verify durable payload survives intact.
+                    // Cancel post-commit notify obligation + task via LabRuntime; verify durable payload survives.
                     let pub_ob = lab
                         .state
-                        .create_obligation(ObligationKind::SendPermit, proto_task, root, Some(format!("{batch_id}:pub")))
+                        .create_obligation(ObligationKind::SendPermit, ob_holder, root, Some(format!("{batch_id}:pub")))
                         .expect("create publish notify obligation");
                     let aborted_ok = lab.state.abort_obligation(pub_ob, ObligationAbortReason::Cancel).is_ok();
+                    cancel_proto(&mut lab, &phase, &proto_waker);
                     let durable_ok = fs
-                        .files()
+                        .durable_files()
                         .get(&dir.join(&final_name))
                         .is_some_and(|b| hash(b) == payload_digest);
                     if aborted_ok && durable_ok && !opts.plant_uncaught_fault {
@@ -806,7 +992,7 @@ pub fn run_reference_protocol(
                         DurabilityClass::Durable,
                         true,
                     )
-                    .is_ok();
+                    .is_ok_and(|r| r.preserved_existing);
                     let fresh_ok = supervisor.check_fresh_read(ctx, 1).is_ok();
                     if dup_ok && fresh_ok && !opts.plant_uncaught_fault {
                         control = "idempotent_publish_replay".to_owned();
@@ -827,18 +1013,24 @@ pub fn run_reference_protocol(
         }
     }
 
-    // Complete task, run any non-authority tasks to quiescence, and close root region cleanly.
-    let _ = lab
-        .state
-        .update_task(proto_task, |rec| rec.complete(Outcome::Ok(())));
+    // Signal phase 4, schedule the obligation holder to finish (checking any planted leak),
+    // drive scheduled protocol + non-authority tasks to quiescence, and close root.
+    wake_phase(&phase, &proto_waker, 4);
+    lab.scheduler.lock().schedule(ob_holder, 0);
     let _ = lab.run_until_quiescent();
+    let scheduler_steps = lab.steps();
     if let Some(reg) = lab.state.region(root) {
         reg.set_state(RegionState::Closed);
     }
     let report = lab.report();
-    let vt_ns = lab.state.now.as_nanos();
+    let vt_ns = trace.final_vt_ns().max(lab.state.now.as_nanos());
     let committed_state_digest = hash_fs_state(&fs);
     let trace_digest = trace.trace_digest();
+    let resolve_elapsed_ms = || match opts.elapsed_ms_override.as_deref() {
+        Some(s) if valid_elapsed_ms_str(s) => s.to_owned(),
+        Some(bad) => panic!("invalid RunOptions::elapsed_ms_override `{bad}`"),
+        None => format_elapsed_ms(wall_start.elapsed()),
+    };
 
     // Strict fail-closed evidence evaluation (zero vacuous passes).
     let (oracle_observations, mut failure_reason) = if opts.oracle_feed_connected {
@@ -890,10 +1082,7 @@ pub fn run_reference_protocol(
                 identity,
                 recipe,
                 vt_ns,
-                elapsed_ms: opts
-                    .elapsed_ms_override
-                    .clone()
-                    .unwrap_or_else(|| format_elapsed_ms(wall_start.elapsed())),
+                elapsed_ms: resolve_elapsed_ms(),
                 boundaries_reached: reached,
                 observed_branch,
                 control: "missed".to_owned(),
@@ -904,6 +1093,7 @@ pub fn run_reference_protocol(
                 trace_digest,
                 runtime_trace_fingerprint: report.trace_fingerprint,
                 runtime_schedule_hash: report.trace_certificate.schedule_hash,
+                scheduler_steps,
                 propagated_refusal,
                 verdict: CaseVerdict::Fail,
                 failure_reason,
@@ -923,10 +1113,7 @@ pub fn run_reference_protocol(
     } else {
         CaseVerdict::Fail
     };
-    let elapsed_ms = opts
-        .elapsed_ms_override
-        .clone()
-        .unwrap_or_else(|| format_elapsed_ms(wall_start.elapsed()));
+    let elapsed_ms = resolve_elapsed_ms();
 
     CaseEvidence {
         identity,
@@ -943,6 +1130,7 @@ pub fn run_reference_protocol(
         trace_digest,
         runtime_trace_fingerprint: report.trace_fingerprint,
         runtime_schedule_hash: report.trace_certificate.schedule_hash,
+        scheduler_steps,
         propagated_refusal,
         verdict,
         failure_reason,
@@ -1003,16 +1191,16 @@ pub fn run_basic_schedule(
     );
     let mut ev = run_reference_protocol(identity, recipe, &RunOptions::default());
     if kind == BasicScheduleKind::HarvestCancellation {
-        // Also exercise `NodeSupervisor::report_harvest_failure` backoff determinism.
+        // Also exercise `NodeSupervisor::report_harvest_failure` restart generation determinism (W14-LAB-05).
         let mut sup = NodeSupervisor::new();
         sup.register_harvest_source("ferc.etariff.ref");
-        let backoff_ns = sup.report_harvest_failure("ferc.etariff.ref", ev.vt_ns);
+        let new_gen = sup.report_harvest_failure("ferc.etariff.ref", ev.vt_ns);
         ev.trace.push(
             ev.vt_ns,
             Some(ProtocolBoundary::Reserve),
-            "harvest.backoff",
+            "harvest.restart",
             "ferc.etariff.ref",
-            format!("backoff_ns={backoff_ns}"),
+            format!("generation={new_gen}"),
             None,
         );
         ev.trace_digest = ev.trace.trace_digest();
@@ -1028,7 +1216,7 @@ pub fn run_ci_matrix(
     build_profile: &str,
 ) -> MatrixSummary {
     let wall_start = WallInstant::now();
-    let _ = verify_pinned_oracle_registry();
+    verify_pinned_oracle_registry().expect("pinned 12 runtime-fed oracles drifted");
     let seeds = LabProfile::ci_seeds();
     let mut boundary_hits: BTreeMap<ProtocolBoundary, u64> = ProtocolBoundary::ALL
         .into_iter()
@@ -1039,7 +1227,8 @@ pub fn run_ci_matrix(
     let mut first_failure: Option<Box<CaseEvidence>> = None;
     let mut total_vt_ns = 0u64;
     let mut h = Hasher::new();
-    h.update(b"fpline.lab.ci_matrix.v1\0");
+    h.update(b"fpline.lab.ci_matrix.v2\0");
+    h.update(&(recipes.len() as u64).to_le_bytes());
     let opts = RunOptions::default();
     let state_digest = hash(b"ref-initial-state");
 
@@ -1065,7 +1254,11 @@ pub fn run_ci_matrix(
                 *boundary_hits.entry(*b).or_insert(0) += 1;
             }
             h.update(&seed.to_le_bytes());
+            h.update(ev.identity.identity_digest().as_bytes());
             h.update(ev.trace_digest.as_bytes());
+            h.update(ev.committed_state_digest.as_bytes());
+            h.update(ev.verdict.as_str().as_bytes());
+            h.update(&[0]);
             if ev.verdict == CaseVerdict::Pass {
                 passed_cases += 1;
             } else {
@@ -1091,103 +1284,279 @@ pub fn run_ci_matrix(
     }
 }
 
-/// Execute real `asupersync::lab::explorer::DporExplorer` exploration over equal-priority
-/// concurrent tasks visiting all three mandatory boundaries (`reserve`, `commit`, `publish`).
-///
-/// Uses equal priority (`0`) and explicit `yield_now().await` points so `LabRuntime` explores
-/// genuinely distinct interleavings (`unique_classes >= 2` for multi-run samples). When a
-/// DPOR sleep-set round exhausts its race backtrack queue before `max_runs`, a fresh base
-/// seed starts the next deterministic DPOR round until exactly `max_runs` runs execute.
-pub fn run_dpor_exploration(base_seed: u64, max_runs: usize) -> DporSummary {
-    let wall_start = WallInstant::now();
-    let hits = Arc::new(Mutex::new(
-        ProtocolBoundary::ALL
-            .into_iter()
-            .map(|b| (b, 0u64))
-            .collect::<BTreeMap<_, _>>(),
-    ));
-    let observed_orders: Arc<Mutex<BTreeSet<Vec<&'static str>>>> =
-        Arc::new(Mutex::new(BTreeSet::new()));
-    let mut executed_runs = 0usize;
-    let mut violations = 0usize;
-    let mut dpor_classes: BTreeSet<u64> = BTreeSet::new();
-    let mut next_seed = base_seed;
+fn run_concurrent_protocol_in_lab(
+    lab: &mut LabRuntime,
+) -> (BTreeSet<ProtocolBoundary>, Vec<&'static str>, bool) {
+    let root = lab.state.create_root_region(Budget::INFINITE);
+    let payload: Arc<Vec<u8>> = Arc::new(b"v1|dpor.reserve_commit_publish".to_vec());
+    let payload_digest = hash(&payload);
+    struct SharedProto {
+        fs: FaultDurableFs,
+        sup: NodeSupervisor,
+        reserved: bool,
+        committed: bool,
+        published: bool,
+        log: Vec<(ProtocolBoundary, &'static str)>,
+        invariant_ok: bool,
+    }
+    let mut sup = NodeSupervisor::new();
+    let _ = sup.register_writer("CELL-FIL", "w-dpor", 0);
+    let shared = Arc::new(Mutex::new(SharedProto {
+        fs: FaultDurableFs::new(FlushMode::PosixFsyncDir),
+        sup,
+        reserved: false,
+        committed: false,
+        published: false,
+        log: Vec::new(),
+        invariant_ok: true,
+    }));
 
-    while executed_runs < max_runs {
-        let remaining = max_runs - executed_runs;
-        let cfg = ExplorerConfig::new(next_seed, remaining).max_steps(2048);
-        let mut explorer = DporExplorer::new(cfg);
-        let hits_cb = Arc::clone(&hits);
-        let orders_cb = Arc::clone(&observed_orders);
-        let report = explorer.explore(move |lab: &mut LabRuntime| {
-            let root = lab.state.create_root_region(Budget::INFINITE);
-            let log: Arc<Mutex<Vec<(ProtocolBoundary, &'static str)>>> =
-                Arc::new(Mutex::new(Vec::new()));
-            let mut tasks = Vec::with_capacity(3);
-            for (boundary, tag_a, tag_b) in [
-                (ProtocolBoundary::Reserve, "r1", "r2"),
-                (ProtocolBoundary::Commit, "c1", "c2"),
-                (ProtocolBoundary::Publish, "p1", "p2"),
-            ] {
-                let l = Arc::clone(&log);
-                let (tid, _) = lab
-                    .state
-                    .create_task(root, Budget::INFINITE, async move {
-                        l.lock().expect("dpor log lock").push((boundary, tag_a));
-                        asupersync::runtime::yield_now().await;
-                        l.lock().expect("dpor log lock").push((boundary, tag_b));
-                    })
-                    .expect("create dpor task");
-                tasks.push(tid);
-            }
+    // Primary writer: reserve -> yield -> durable commit (idempotent preserve_existing=true).
+    let (sh_w1, p_w1) = (Arc::clone(&shared), Arc::clone(&payload));
+    let (t_w1, _) = lab
+        .state
+        .create_task(root, Budget::INFINITE, async move {
             {
-                let mut sched = lab.scheduler.lock();
-                for tid in tasks {
-                    sched.schedule(tid, 0);
+                let mut g = sh_w1.lock().expect("dpor proto lock");
+                g.reserved = true;
+                g.log.push((ProtocolBoundary::Reserve, "w1.reserve"));
+            }
+            asupersync::runtime::yield_now().await;
+            {
+                let mut g = sh_w1.lock().expect("dpor proto lock");
+                let res = publish_durable_with_fs(
+                    &mut g.fs,
+                    Path::new("/lab/dpor"),
+                    "seg-000001.bin",
+                    &p_w1,
+                    IntegrityCheck::Blake3(payload_digest),
+                    DurabilityClass::Durable,
+                    true,
+                );
+                match res {
+                    Ok(r) => {
+                        if g.committed && !r.preserved_existing {
+                            g.invariant_ok = false;
+                        }
+                        if !g.committed {
+                            let _ = g.sup.record_verified_commit("CELL-FIL", 1);
+                            g.committed = true;
+                        }
+                        g.log.push((ProtocolBoundary::Commit, "w1.commit"));
+                    }
+                    Err(_) => g.invariant_ok = false,
                 }
             }
-            let _ = lab.run_until_quiescent();
-            if let Some(reg) = lab.state.region(root) {
-                reg.set_state(RegionState::Closed);
+        })
+        .expect("spawn dpor writer 1");
+
+    // Racing idempotent retry writer: yields, then commits identical payload with preserve_existing=true.
+    let (sh_w2, p_w2) = (Arc::clone(&shared), Arc::clone(&payload));
+    let (t_w2, _) = lab
+        .state
+        .create_task(root, Budget::INFINITE, async move {
+            asupersync::runtime::yield_now().await;
+            let mut g = sh_w2.lock().expect("dpor proto lock");
+            let res = publish_durable_with_fs(
+                &mut g.fs,
+                Path::new("/lab/dpor"),
+                "seg-000001.bin",
+                &p_w2,
+                IntegrityCheck::Blake3(payload_digest),
+                DurabilityClass::Durable,
+                true,
+            );
+            match res {
+                Ok(r) => {
+                    if g.committed && !r.preserved_existing {
+                        g.invariant_ok = false;
+                    }
+                    if !g.committed {
+                        let _ = g.sup.record_verified_commit("CELL-FIL", 1);
+                        g.committed = true;
+                    }
+                    g.log.push((ProtocolBoundary::Commit, "w2.retry"));
+                }
+                Err(_) => g.invariant_ok = false,
             }
-            let entries = log.lock().expect("dpor log lock").clone();
-            let seen: BTreeSet<ProtocolBoundary> = entries.iter().map(|(b, _)| *b).collect();
-            let mut hmap = hits_cb.lock().expect("dpor hits lock");
-            for b in seen {
-                *hmap.entry(b).or_insert(0) += 1;
+        })
+        .expect("spawn dpor writer 2");
+
+    // Concurrent publisher/reader: probes before/after commit and publishes once durable.
+    let sh_pub = Arc::clone(&shared);
+    let (t_pub, _) = lab
+        .state
+        .create_task(root, Budget::INFINITE, async move {
+            for _ in 0..128 {
+                let done = {
+                    let mut g = sh_pub.lock().expect("dpor proto lock");
+                    if g.committed {
+                        let durable_ok = g
+                            .fs
+                            .durable_files()
+                            .get(Path::new("/lab/dpor/seg-000001.bin"))
+                            .is_some_and(|b| hash(b) == payload_digest);
+                        if !durable_ok {
+                            g.invariant_ok = false;
+                        }
+                        g.sup.set_projection_ready(1);
+                        if g.sup.check_fresh_read("CELL-FIL", 1).is_err() {
+                            g.invariant_ok = false;
+                        }
+                        g.published = true;
+                        g.log.push((ProtocolBoundary::Publish, "pub.ready"));
+                        true
+                    } else {
+                        // Before commit is durable, fresh read at seq 1 must refuse (not serve stale).
+                        if g.sup.check_fresh_read("CELL-FIL", 1).is_ok() {
+                            g.invariant_ok = false;
+                        }
+                        g.log.push((ProtocolBoundary::Reserve, "pub.wait"));
+                        false
+                    }
+                };
+                if done {
+                    return;
+                }
+                asupersync::runtime::yield_now().await;
             }
-            let seq: Vec<&'static str> = entries.into_iter().map(|(_, t)| t).collect();
-            orders_cb.lock().expect("dpor orders lock").insert(seq);
+            sh_pub.lock().expect("dpor proto lock").invariant_ok = false;
+        })
+        .expect("spawn dpor publisher");
+
+    // Hold runtime obligation on a dedicated task scheduled ONLY after commit_obligation succeeds,
+    // avoiding `ObligationLeakResponse::Panic` when `t_w1` completes before quiescence returns.
+    let (ob_holder, _) = lab
+        .state
+        .create_task(root, Budget::INFINITE, async {})
+        .expect("spawn dpor obligation holder");
+    let ob = lab
+        .state
+        .create_obligation(ObligationKind::Lease, ob_holder, root, Some("bat_dpor_1".to_owned()))
+        .expect("create dpor obligation");
+    {
+        let mut sched = lab.scheduler.lock();
+        sched.schedule(t_w1, 0);
+        sched.schedule(t_w2, 0);
+        sched.schedule(t_pub, 0);
+    }
+    let _ = lab.run_until_idle();
+    let committed_ok = lab.state.commit_obligation(ob).is_ok();
+    lab.scheduler.lock().schedule(ob_holder, 0);
+    let _ = lab.run_until_quiescent();
+    if let Some(reg) = lab.state.region(root) {
+        reg.set_state(RegionState::Closed);
+    }
+    let g = shared.lock().expect("dpor proto lock");
+    let final_ok = committed_ok && g.invariant_ok && g.reserved && g.committed && g.published;
+    let seen: BTreeSet<ProtocolBoundary> = g.log.iter().map(|(b, _)| *b).collect();
+    let order: Vec<&'static str> = g.log.iter().map(|(_, tag)| *tag).collect();
+    (seen, order, final_ok)
+}
+
+/// Execute real `asupersync::lab::explorer::DporExplorer` exploration over the concurrent
+/// `reserve -> commit -> publish` reference protocol, deduplicating seeds globally across
+/// rounds and verifying ALL 12 runtime-fed oracles on every unique seed (`W14-LAB-04`).
+pub fn run_dpor_exploration(base_seed: u64, max_runs: usize) -> DporSummary {
+    let wall_start = WallInstant::now();
+    verify_pinned_oracle_registry().expect("pinned 12 runtime-fed oracles drifted");
+    let mut boundary_hits: BTreeMap<ProtocolBoundary, u64> = ProtocolBoundary::ALL
+        .into_iter()
+        .map(|b| (b, 0u64))
+        .collect();
+    let mut observed_orders: BTreeSet<Vec<&'static str>> = BTreeSet::new();
+    let mut seen_seeds: BTreeSet<u64> = BTreeSet::new();
+    let mut dpor_classes: BTreeSet<u64> = BTreeSet::new();
+    let mut executed_runs = 0usize;
+    let mut violations = 0usize;
+    let mut next_seed = base_seed;
+    let max_rounds = max_runs.saturating_mul(4).max(16);
+
+    for _ in 0..max_rounds {
+        if executed_runs >= max_runs {
+            break;
+        }
+        while seen_seeds.contains(&next_seed) {
+            next_seed = next_seed.wrapping_add(1);
+        }
+        let remaining = max_runs - executed_runs;
+        let cfg = ExplorerConfig::new(next_seed, remaining).max_steps(4096);
+        let mut explorer = DporExplorer::new(cfg);
+        let round_outcomes: Arc<Mutex<Vec<(BTreeSet<ProtocolBoundary>, Vec<&'static str>, bool)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let outcomes_cb = Arc::clone(&round_outcomes);
+        let report = explorer.explore(move |lab: &mut LabRuntime| {
+            let outcome = run_concurrent_protocol_in_lab(lab);
+            outcomes_cb.lock().expect("dpor outcomes lock").push(outcome);
         });
         if report.total_runs == 0 {
             break;
         }
-        executed_runs += report.total_runs;
-        violations += report.violations.len();
-        for run in &report.runs {
+        let outcomes = round_outcomes.lock().expect("dpor outcomes lock").clone();
+        let failed_seeds: BTreeSet<u64> = report.violations.iter().map(|v| v.seed).collect();
+        for (idx, run) in report.runs.iter().enumerate() {
+            if executed_runs >= max_runs {
+                break;
+            }
+            if !seen_seeds.insert(run.seed) {
+                continue;
+            }
+            executed_runs += 1;
             dpor_classes.insert(run.fingerprint);
+            let outcome_ok = if let Some((seen, order, inv_ok)) = outcomes.get(idx) {
+                for &b in seen {
+                    *boundary_hits.entry(b).or_insert(0) += 1;
+                }
+                observed_orders.insert(order.clone());
+                *inv_ok
+            } else {
+                false
+            };
+            // DporExplorer::run_once omits `.with_oracles(LAB_RUNTIME_FED_ORACLE_NAMES)`; replay
+            // each unique discovered seed with all 12 runtime-fed oracles enabled (`BD-029` AC-3).
+            let mut olab = LabRuntime::new(build_lab_config(run.seed, ChaosProfile::Off, 512, 4096));
+            let (_, _, o_inv_ok) = run_concurrent_protocol_in_lab(&mut olab);
+            let orep = olab.report();
+            let oracles_ok = o_inv_ok
+                && orep.invariant_violations.is_empty()
+                && extract_runtime_fed_observations(Some(&orep.oracle_report))
+                    .is_ok_and(|obs| obs.len() == 12 && obs.iter().all(|o| o.passed));
+            if failed_seeds.contains(&run.seed) || !outcome_ok || !oracles_ok {
+                violations += 1;
+            }
         }
         next_seed = next_seed.wrapping_add(report.total_runs as u64 + 1);
     }
 
-    let distinct_orders = observed_orders.lock().expect("dpor orders lock").len();
-    let unique_classes = dpor_classes.len().max(distinct_orders);
-    let boundary_hits = hits.lock().expect("dpor hits lock").clone();
+    let unique_classes = dpor_classes.len();
+    let distinct_orders = observed_orders.len();
     let mut h = Hasher::new();
-    h.update(b"fpline.lab.dpor.v1\0");
+    h.update(b"fpline.lab.dpor.v2\0");
     h.update(&base_seed.to_le_bytes());
     h.update(&(executed_runs as u64).to_le_bytes());
     h.update(&(unique_classes as u64).to_le_bytes());
+    h.update(&(distinct_orders as u64).to_le_bytes());
     h.update(&(violations as u64).to_le_bytes());
     for (b, c) in &boundary_hits {
         h.update(b.as_str().as_bytes());
         h.update(&c.to_le_bytes());
+    }
+    for fp in &dpor_classes {
+        h.update(&fp.to_le_bytes());
+    }
+    for ord in &observed_orders {
+        h.update(&(ord.len() as u64).to_le_bytes());
+        for tag in ord {
+            h.update(&(tag.len() as u64).to_le_bytes());
+            h.update(tag.as_bytes());
+        }
     }
     DporSummary {
         base_seed,
         configured_nightly_cases: LabProfile::Nightly.dpor_case_count(),
         executed_runs,
         unique_classes,
+        distinct_orders,
         violations,
         boundary_hits,
         summary_digest: h.finalize(),

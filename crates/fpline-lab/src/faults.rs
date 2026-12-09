@@ -144,30 +144,10 @@ impl FaultRecipe {
         }
     }
 
-    /// Default CI boundary fault recipes covering all three mandatory boundaries.
+    /// Default CI boundary fault recipes covering no-fault and every applicable boundary fault (`BD-029` AC-1).
     #[must_use]
     pub fn ci_boundary_recipes() -> Vec<Self> {
-        vec![
-            Self::no_fault(),
-            Self::at_boundary(
-                "reserve-cancel",
-                ProtocolBoundary::Reserve,
-                FaultClass::Cancel,
-                "obligation_abort_on_cancel",
-            ),
-            Self::at_boundary(
-                "commit-torn-segment",
-                ProtocolBoundary::Commit,
-                FaultClass::TornSegment,
-                "short_write_reject_and_degrade",
-            ),
-            Self::at_boundary(
-                "publish-failed-dir",
-                ProtocolBoundary::Publish,
-                FaultClass::FailedDirPublish,
-                "dir_flush_fault_refusal",
-            ),
-        ]
+        Self::full_reference_catalog()
     }
 
     /// Full §39.12 reference catalog including all protocol + PO-TRENCH-9 classes.
@@ -216,11 +196,62 @@ pub enum DiskFaultMode {
     DirFlushError,
 }
 
-/// Deterministic in-memory [`DurableFs`] with PO-TRENCH-9 fault injection (`BD-029`/`BD-031`).
+/// Normalize a virtual path by stripping `Component::CurDir` segments so `./a` and `a` match.
+fn norm_vpath(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        if c != Component::CurDir {
+            out.push(c.as_os_str());
+        }
+    }
+    if out.as_os_str().is_empty() && !path.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
+fn validate_vdir(dir: &Path, files: &BTreeMap<PathBuf, Vec<u8>>) -> Result<PathBuf, PersistFault> {
+    use std::path::Component;
+    if dir.as_os_str().is_empty() {
+        return Err(PersistFault::InvalidPath {
+            detail: "directory path must be non-empty".to_owned(),
+        });
+    }
+    if dir.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(PersistFault::InvalidPath {
+            detail: format!("parent-dir traversal refused in {}", dir.display()),
+        });
+    }
+    let norm = norm_vpath(dir);
+    if files.contains_key(&norm) {
+        return Err(PersistFault::InvalidPath {
+            detail: format!("directory path {} is occupied by a regular file", dir.display()),
+        });
+    }
+    Ok(norm)
+}
+
+fn direct_parent(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => norm_vpath(p),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// Deterministic in-memory [`DurableFs`] with volatile-vs-durable crash model and
+/// PO-TRENCH-9 fault injection (`BD-029`/`BD-031`), matching `OsDurableFs` fault variants.
 #[derive(Clone, Debug)]
 pub struct FaultDurableFs {
     mode: FlushMode,
+    /// Currently visible volatile namespace (includes unflushed writes/renames).
     files: BTreeMap<PathBuf, Vec<u8>>,
+    /// Crash-durable namespace (only entries whose file AND parent directory were flushed).
+    durable_files: BTreeMap<PathBuf, Vec<u8>>,
+    /// Files whose contents passed `flush_file`, awaiting parent `flush_dir` to become durable.
+    flushed_inodes: BTreeMap<PathBuf, Vec<u8>>,
+    /// Paths removed in `files`, awaiting parent `flush_dir` before leaving `durable_files`.
+    pending_unlinks: std::collections::BTreeSet<PathBuf>,
     pending_fault: DiskFaultMode,
     fault_fired: bool,
     write_ops: u64,
@@ -242,6 +273,9 @@ impl FaultDurableFs {
         Self {
             mode,
             files: BTreeMap::new(),
+            durable_files: BTreeMap::new(),
+            flushed_inodes: BTreeMap::new(),
+            pending_unlinks: std::collections::BTreeSet::new(),
             pending_fault: DiskFaultMode::None,
             fault_fired: false,
             write_ops: 0,
@@ -263,10 +297,33 @@ impl FaultDurableFs {
         self.fault_fired
     }
 
-    /// Read-only view of committed/present paths and their bytes (deterministically sorted).
+    /// Simulate power loss: discard all unflushed writes, un-synced renames, and un-synced unlinks,
+    /// rolling `files` back to `durable_files`.
+    pub fn simulate_crash(&mut self) {
+        self.files = self.durable_files.clone();
+        self.flushed_inodes = self.durable_files.clone();
+        self.pending_unlinks.clear();
+    }
+
+    /// Inject seeded on-disk durable file bytes (for PO-TRENCH-10 recovery/damage tests).
+    pub fn set_durable_file_for_test(&mut self, path: &Path, bytes: Vec<u8>) {
+        let p = norm_vpath(path);
+        self.files.insert(p.clone(), bytes.clone());
+        self.durable_files.insert(p.clone(), bytes.clone());
+        self.flushed_inodes.insert(p.clone(), bytes);
+        self.pending_unlinks.remove(&p);
+    }
+
+    /// Read-only view of live volatile namespace paths and bytes (deterministically sorted).
     #[must_use]
     pub fn files(&self) -> &BTreeMap<PathBuf, Vec<u8>> {
         &self.files
+    }
+
+    /// Read-only view of crash-durable paths and bytes (deterministically sorted).
+    #[must_use]
+    pub fn durable_files(&self) -> &BTreeMap<PathBuf, Vec<u8>> {
+        &self.durable_files
     }
 
     /// Count of `(write, file_flush, rename, dir_flush)` operations executed.
@@ -291,32 +348,43 @@ impl DurableFs for FaultDurableFs {
         self.mode
     }
 
+    fn check_dir(&self, dir: &Path) -> Result<(), PersistFault> {
+        validate_vdir(dir, &self.files).map(|_| ())
+    }
+
     fn exists(&self, path: &Path) -> bool {
-        self.files.contains_key(path)
+        self.files.contains_key(&norm_vpath(path))
     }
 
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PersistFault> {
+        let p = norm_vpath(path);
         self.files
-            .get(path)
+            .get(&p)
             .cloned()
-            .ok_or_else(|| PersistFault::WriteError {
-                detail: format!("missing file {}", path.display()),
+            .ok_or_else(|| PersistFault::VerificationFailed {
+                detail: format!("read_bytes {}: No such file or directory", path.display()),
             })
     }
 
     fn write_temp(&mut self, temp_path: &Path, bytes: &[u8]) -> Result<usize, PersistFault> {
+        let p = norm_vpath(temp_path);
+        if self.files.contains_key(&p) {
+            return Err(PersistFault::WriteError {
+                detail: format!("write_temp {}: file already exists (EEXIST)", temp_path.display()),
+            });
+        }
         self.write_ops += 1;
+        self.pending_unlinks.remove(&p);
+        self.flushed_inodes.remove(&p);
         if self.take_fault(DiskFaultMode::TornStageWrite) {
             let kept = bytes.len() / 2;
-            self.files.insert(temp_path.to_path_buf(), bytes[..kept].to_vec());
+            self.files.insert(p, bytes[..kept].to_vec());
             return Err(PersistFault::ShortWrite {
                 expected: bytes.len(),
                 written: kept,
             });
         }
         if self.take_fault(DiskFaultMode::LostUnflushedWrite) {
-            // Simulate dropped page write while returning full length so integrity readback catches it,
-            // guaranteeing corruption even on empty or all-zero payloads (W14-A-9).
             let mut dropped = vec![0u8; bytes.len()];
             if dropped == bytes {
                 if let Some(first) = dropped.first_mut() {
@@ -325,7 +393,7 @@ impl DurableFs for FaultDurableFs {
                     dropped.push(0x00);
                 }
             }
-            self.files.insert(temp_path.to_path_buf(), dropped);
+            self.files.insert(p, dropped);
             return Ok(bytes.len());
         }
         if self.take_fault(DiskFaultMode::ReorderedUnflushedWrite) {
@@ -336,13 +404,15 @@ impl DurableFs for FaultDurableFs {
                 if reordered == bytes {
                     reordered[0] ^= 0xff;
                 }
+            } else if let Some(first) = reordered.first_mut() {
+                *first ^= 0xaa;
             } else {
                 reordered.push(0xaa);
             }
-            self.files.insert(temp_path.to_path_buf(), reordered);
+            self.files.insert(p, reordered);
             return Ok(bytes.len());
         }
-        self.files.insert(temp_path.to_path_buf(), bytes.to_vec());
+        self.files.insert(p, bytes.to_vec());
         Ok(bytes.len())
     }
 
@@ -351,13 +421,18 @@ impl DurableFs for FaultDurableFs {
         temp_path: &Path,
         bytes: &[u8],
     ) -> Result<Option<usize>, PersistFault> {
-        if self.files.contains_key(temp_path) {
+        let p = norm_vpath(temp_path);
+        if self.files.contains_key(&p) {
             return Ok(None);
         }
-        match self.write_temp(temp_path, bytes) {
+        match self.write_temp(&p, bytes) {
             Ok(n) => Ok(Some(n)),
             Err(err) => {
-                self.files.remove(temp_path);
+                self.files.remove(&p);
+                self.flushed_inodes.remove(&p);
+                if self.durable_files.contains_key(&p) {
+                    self.pending_unlinks.insert(p);
+                }
                 Err(err)
             }
         }
@@ -365,48 +440,90 @@ impl DurableFs for FaultDurableFs {
 
     fn flush_file(&mut self, temp_path: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
         self.flush_ops += 1;
-        if !self.files.contains_key(temp_path) {
+        let p = norm_vpath(temp_path);
+        let Some(data) = self.files.get(&p).cloned() else {
             return Err(PersistFault::FileFlushFailed {
                 detail: format!("cannot flush absent temp {}", temp_path.display()),
             });
-        }
+        };
         if self.take_fault(DiskFaultMode::FileFlushError) {
             return Err(PersistFault::FileFlushFailed {
                 detail: "injected PO-TRENCH-9 flush error".to_owned(),
             });
         }
+        self.flushed_inodes.insert(p, data);
         Ok(())
     }
 
     fn rename(&mut self, from: &Path, to: &Path) -> Result<(), PersistFault> {
         self.rename_ops += 1;
+        let src = norm_vpath(from);
+        let dst = norm_vpath(to);
+        if !self.files.contains_key(&src) {
+            return Err(PersistFault::RenameFailed {
+                detail: format!("source missing {}", from.display()),
+            });
+        }
         if self.take_fault(DiskFaultMode::RenameError) {
             return Err(PersistFault::RenameFailed {
                 detail: "injected PO-TRENCH-9 rename failure".to_owned(),
             });
         }
-        let data = self
-            .files
-            .remove(from)
-            .ok_or_else(|| PersistFault::RenameFailed {
-                detail: format!("source missing {}", from.display()),
-            })?;
-        self.files.insert(to.to_path_buf(), data);
+        let data = self.files.remove(&src).expect("checked src exists");
+        self.files.insert(dst.clone(), data);
+        if let Some(flushed) = self.flushed_inodes.remove(&src) {
+            self.flushed_inodes.insert(dst.clone(), flushed);
+        } else {
+            self.flushed_inodes.remove(&dst);
+        }
+        if self.durable_files.contains_key(&src) {
+            self.pending_unlinks.insert(src);
+        }
+        self.pending_unlinks.remove(&dst);
         Ok(())
     }
 
-    fn flush_dir(&mut self, _dir: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
+    fn flush_dir(&mut self, dir: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
         self.dir_flush_ops += 1;
+        let norm_dir = validate_vdir(dir, &self.files)?;
         if self.take_fault(DiskFaultMode::DirFlushError) {
             return Err(PersistFault::DirFlushFailed {
                 detail: "injected PO-TRENCH-9 directory publication flush error".to_owned(),
             });
         }
+        let to_promote: Vec<(PathBuf, Vec<u8>)> = self
+            .flushed_inodes
+            .iter()
+            .filter(|(p, _)| direct_parent(p) == norm_dir)
+            .map(|(p, b)| (p.clone(), b.clone()))
+            .collect();
+        for (p, b) in to_promote {
+            self.durable_files.insert(p, b);
+        }
+        let to_remove: Vec<PathBuf> = self
+            .pending_unlinks
+            .iter()
+            .filter(|p| direct_parent(p) == norm_dir)
+            .cloned()
+            .collect();
+        for p in to_remove {
+            self.durable_files.remove(&p);
+            self.pending_unlinks.remove(&p);
+        }
         Ok(())
     }
 
     fn remove_file(&mut self, path: &Path) -> Result<(), PersistFault> {
-        let _ = self.files.remove(path);
+        let p = norm_vpath(path);
+        if self.files.remove(&p).is_none() {
+            return Err(PersistFault::UnlinkFailed {
+                detail: format!("remove_file {}: No such file or directory", path.display()),
+            });
+        }
+        self.flushed_inodes.remove(&p);
+        if self.durable_files.contains_key(&p) {
+            self.pending_unlinks.insert(p);
+        }
         Ok(())
     }
 }

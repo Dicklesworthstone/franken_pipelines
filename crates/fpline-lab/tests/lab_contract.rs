@@ -106,6 +106,8 @@ fn different_seed_trace() {
     assert_ne!(dig_a1, dig_b1);
     assert_eq!(ora_a.len(), RUNTIME_FED_ORACLE_COUNT);
     assert_eq!(ora_b.len(), RUNTIME_FED_ORACLE_COUNT);
+    assert!(ora_a.iter().all(|o| o.passed), "all 12 oracles must pass for schedule a");
+    assert!(ora_b.iter().all(|o| o.passed), "all 12 oracles must pass for schedule b");
 
     // Exact byte-for-byte replay of each case independently.
     let (_, tr_a2, dig_a2, _) = run_racy_pinned_schedule(42, "sched.a_before_b", true);
@@ -133,6 +135,44 @@ fn missing_observation() {
     assert!(ev.oracle_observations.is_empty());
     let direct_err = extract_runtime_fed_observations(None).unwrap_err();
     assert!(direct_err.to_string().contains("oracle_missing"));
+
+    // W14-LAB-10: partial OracleReport (dropping 1 of 12 pinned names) fails with OracleMissing.
+    let mut lab = asupersync::lab::runtime::LabRuntime::new(
+        asupersync::lab::config::LabConfig::new(7)
+            .with_oracles(asupersync::lab::oracle::registry::LAB_RUNTIME_FED_ORACLE_NAMES)
+            .unwrap(),
+    );
+    let mut partial = lab.report().oracle_report;
+    let dropped = "obligation_leak";
+    let before_len = partial.entries.len();
+    partial.entries.retain(|e| e.invariant != dropped);
+    assert!(partial.entries.len() < before_len, "expected `{dropped}` in runtime report");
+    let partial_err = extract_runtime_fed_observations(Some(&partial)).unwrap_err();
+    assert!(
+        partial_err.to_string().contains(dropped),
+        "expected missing oracle `{dropped}`, got {partial_err}"
+    );
+
+    // W14-LAB-10: planted obligation leak triggers CaseFailureReason::OracleViolation (`obligation_leak`).
+    let leak_recipe = FaultRecipe::no_fault();
+    let leak_ev = run_reference_protocol(
+        make_identity(43, &leak_recipe, "leak"),
+        leak_recipe,
+        &RunOptions {
+            plant_obligation_leak: true,
+            ..RunOptions::default()
+        },
+    );
+    assert_eq!(leak_ev.verdict, CaseVerdict::Fail);
+    assert!(
+        matches!(
+            &leak_ev.failure_reason,
+            Some(CaseFailureReason::OracleViolation { failed_oracles })
+                if failed_oracles.iter().any(|n| n == "obligation_leak")
+        ),
+        "expected obligation_leak OracleViolation, got {:?}",
+        leak_ev.failure_reason
+    );
 }
 
 #[test]
@@ -189,6 +229,22 @@ fn wallclock_excluded() {
     assert_eq!(fast.vt_ns, slow.vt_ns);
     assert_eq!(fast.trace, slow.trace);
     assert_ne!(fast.elapsed_ms, slow.elapsed_ms);
+
+    // W14-LAB-10: real wall-clock sleep outside override preserves trace_digest and vt_ns.
+    let real_a = run_reference_protocol(
+        make_identity(99, &FaultRecipe::no_fault(), "default"),
+        FaultRecipe::no_fault(),
+        &RunOptions::default(),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let real_b = run_reference_protocol(
+        make_identity(99, &FaultRecipe::no_fault(), "default"),
+        FaultRecipe::no_fault(),
+        &RunOptions::default(),
+    );
+    assert_eq!(real_a.trace_digest, real_b.trace_digest);
+    assert_eq!(real_a.vt_ns, real_b.vt_ns);
+    assert!(real_a.scheduler_steps > 0, "protocol must execute on LabRuntime scheduler");
 }
 
 #[test]
@@ -253,8 +309,10 @@ fn property_vt_monotone_noop_invariance_and_trace_roundtrip() {
     assert!(LabTrace::from_canonical_bytes(b"corrupt").is_err());
     // W14-A-6: oversized declared_len must fail cleanly without panic/OOM.
     assert!(
-        LabTrace::from_canonical_bytes(b"FPLINE-LAB-TRACE/1|0|p|s|r|18446744073709551615\n")
-            .is_err()
+        LabTrace::from_canonical_bytes(
+            b"FPLINE-LAB-TRACE/1|0|p|s|r|0000000000000000000000000000000000000000000000000000000000000000|18446744073709551615\n"
+        )
+        .is_err()
     );
     // W14-A-17: half-populated refusal code/exit must not collide with (None, None) in trace_digest.
     let mut tr_none = LabTrace::new(1, "p", "s", "r");
@@ -356,32 +414,108 @@ fn negative_replay_mismatch_keeps_both_traces_and_propagates_refusal_505_exit_9(
 fn golden_fixtures_oracles_and_basic_schedules_pinned() {
     verify_pinned_oracle_registry().expect("pinned 12 runtime-fed oracles match asupersync 0.7.0");
     let oracle_toml = include_str!("../../../fixtures/lab/oracles-asupersync-0.7.0.toml");
-    assert!(oracle_toml.contains(&format!("asupersync_version = \"{ASUPERSYNC_PINNED_VERSION}\"")));
-    for name in PINNED_RUNTIME_FED_ORACLES {
-        assert!(oracle_toml.contains(&format!("\"{name}\"")), "oracle fixture missing {name}");
+    let stack_lock = include_str!("../../../franken-stack.lock");
+    let mut parsed_oracles = Vec::new();
+    let mut in_oracles_arr = false;
+    let mut fixture_ver = String::new();
+    let mut fixture_ck = String::new();
+    for raw in oracle_toml.lines() {
+        let ln = raw.trim();
+        if let Some(v) = ln.strip_prefix("asupersync_version = \"").and_then(|s| s.strip_suffix('"')) {
+            fixture_ver = v.to_owned();
+        } else if let Some(v) = ln.strip_prefix("asupersync_checksum = \"sha256:").and_then(|s| s.strip_suffix('"')) {
+            fixture_ck = v.to_owned();
+        } else if ln == "oracles = [" {
+            in_oracles_arr = true;
+        } else if in_oracles_arr && ln == "]" {
+            in_oracles_arr = false;
+        } else if in_oracles_arr {
+            let item = ln.trim_end_matches(',').trim().trim_matches('"');
+            if !item.is_empty() {
+                parsed_oracles.push(item.to_owned());
+            }
+        }
     }
+    assert_eq!(fixture_ver, ASUPERSYNC_PINNED_VERSION);
+    let lock_ck = stack_lock
+        .split("[[foundation]]")
+        .find(|blk| blk.contains("id = \"FD-AS-00\""))
+        .and_then(|blk| {
+            blk.lines().find_map(|l| {
+                l.trim().strip_prefix("checksum = \"").and_then(|s| s.strip_suffix('"'))
+            })
+        })
+        .expect("FD-AS-00 checksum in franken-stack.lock");
+    assert_eq!(fixture_ck, lock_ck, "oracle fixture checksum drifted from franken-stack.lock");
+    let expected_oracles: Vec<String> = PINNED_RUNTIME_FED_ORACLES.iter().map(|s| (*s).to_owned()).collect();
+    assert_eq!(parsed_oracles, expected_oracles, "oracle fixture must match exact 12 pinned names in order");
 
+    // W14-LAB-10: entry-by-entry parsing of protocol-faults.toml (exact 20 rows, all fields + ci_matrix=true).
     let faults_toml = include_str!("../../../fixtures/lab/protocol-faults.toml");
-    for recipe in FaultRecipe::full_reference_catalog() {
-        assert!(
-            faults_toml.contains(&format!("id = \"{}\"", recipe.id)),
-            "protocol-faults.toml missing recipe {}",
-            recipe.id
-        );
+    let mut parsed_recipes: Vec<(String, String, String, String, String)> = Vec::new();
+    for blk in faults_toml.split("[[recipe]]").skip(1) {
+        let mut fields = std::collections::BTreeMap::new();
+        for raw in blk.lines() {
+            let ln = raw.trim();
+            if ln.is_empty() || ln.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = ln.split_once(" = ") {
+                fields.insert(k.trim().to_owned(), v.trim().trim_matches('"').to_owned());
+            }
+        }
+        parsed_recipes.push((
+            fields.remove("id").expect("recipe id"),
+            fields.remove("boundary").expect("recipe boundary"),
+            fields.remove("class").expect("recipe class"),
+            fields.remove("control").expect("recipe control"),
+            fields.remove("ci_matrix").expect("recipe ci_matrix"),
+        ));
+    }
+    let catalog = FaultRecipe::full_reference_catalog();
+    assert_eq!(parsed_recipes.len(), catalog.len(), "exact recipe count mismatch");
+    for (row, recipe) in parsed_recipes.iter().zip(catalog.iter()) {
+        assert_eq!(row.0, recipe.id);
+        assert_eq!(row.1, recipe.target_boundary.map_or("none", ProtocolBoundary::as_str));
+        assert_eq!(row.2, recipe.class.as_str());
+        assert_eq!(row.3, recipe.expected_control);
+        assert_eq!(row.4, "true", "recipe {} must have ci_matrix = true for AC-1", recipe.id);
     }
 
+    // W14-LAB-10: entry-by-entry id -> pinned_trace_digest check for basic-schedules/manifest.toml.
     let (code, lock) = test_digests();
     let basic_toml = include_str!("../../../fixtures/lab/basic-schedules/manifest.toml");
+    let mut pinned_map = std::collections::BTreeMap::new();
+    for blk in basic_toml.split("[[schedule]]").skip(1) {
+        let (mut id, mut dig) = (None, None);
+        for raw in blk.lines() {
+            let ln = raw.trim();
+            if let Some(v) = ln.strip_prefix("id = \"").and_then(|s| s.strip_suffix('"')) {
+                id = Some(v.to_owned());
+            } else if let Some(v) = ln.strip_prefix("pinned_trace_digest = \"").and_then(|s| s.strip_suffix('"')) {
+                dig = Some(v.to_owned());
+            }
+        }
+        let prev = pinned_map.insert(id.expect("schedule id"), dig.expect("pinned_trace_digest"));
+        assert!(prev.is_none(), "duplicate schedule id in manifest.toml");
+    }
+    assert_eq!(pinned_map.len(), BasicScheduleKind::ALL.len());
     let mut mismatches = Vec::new();
     for kind in BasicScheduleKind::ALL {
         let ev1 = run_basic_schedule(kind, 42, code, lock);
         let ev2 = run_basic_schedule(kind, 42, code, lock);
         assert_eq!(ev1.verdict, CaseVerdict::Pass);
         assert_eq!(ev1.trace_digest, ev2.trace_digest);
-        let needle = format!("pinned_trace_digest = \"blake3:{}\"", ev1.trace_digest.to_hex());
-        if !basic_toml.contains(&needle) {
-            mismatches.push(format!("{} -> {needle}", kind.as_str()));
+        let actual = format!("blake3:{}", ev1.trace_digest.to_hex());
+        let expected = pinned_map.get(kind.as_str()).map(String::as_str).unwrap_or("");
+        if actual != expected {
+            mismatches.push(format!("{} -> pinned_trace_digest = \"{actual}\" (was \"{expected}\")", kind.as_str()));
         }
+        // W14-LAB-06: altering code_digest or stack_lock_digest MUST change trace_digest!
+        let alt_code = run_basic_schedule(kind, 42, hash(b"wrong-code"), lock);
+        let alt_lock = run_basic_schedule(kind, 42, code, hash(b"wrong-lock"));
+        assert_ne!(ev1.trace_digest, alt_code.trace_digest);
+        assert_ne!(ev1.trace_digest, alt_lock.trace_digest);
     }
     assert!(
         mismatches.is_empty(),
@@ -397,28 +531,130 @@ fn manifest_validation_and_testlog_sealed_commitment_roundtrip() {
     assert_eq!(manifest.digest(), manifest.digest());
     assert!(LabTestManifest::new(vec![]).is_err());
     assert!(LabTestManifest::new(vec![REF_COMMIT_LAB_TEST, REF_COMMIT_LAB_TEST]).is_err());
+    // W14-LAB-14: blank build_profile and duplicate boundaries rejected.
+    let mut blank_prof = REF_COMMIT_LAB_TEST;
+    blank_prof.build_profile = "   ";
+    assert!(LabTestManifest::new(vec![blank_prof]).is_err());
+    let mut dup_b = REF_COMMIT_LAB_TEST;
+    dup_b.boundaries = &[ProtocolBoundary::Reserve, ProtocolBoundary::Reserve];
+    assert!(LabTestManifest::new(vec![dup_b]).is_err());
 
     let recipe = FaultRecipe::no_fault();
     let ev = run_reference_protocol(make_identity(12, &recipe, "log"), recipe, &RunOptions::default());
-    let open_rec = record_from_case("2026-12-08T00:00:00.000Z", "BD-029.test", 0, "open", None, &ev).unwrap();
+    let open_rec = record_from_case("2026-12-08T00:00:00.000Z", "BD-029.test", 0, "open", None, ev.trace_digest, "spec:BD-029", &ev).unwrap();
     let comm = hash(b"sealed-seed-commitment-do-not-reveal-raw");
-    let sealed_rec = record_from_case("2026-12-08T00:00:00.000Z", "BD-029.test", 1, "sealed", Some(comm), &ev).unwrap();
+    let sealed_rec = record_from_case("2026-12-08T00:00:00.000Z", "BD-029.test", 1, "sealed", Some(comm), ev.trace_digest, "spec:BD-029", &ev).unwrap();
     let (bytes, _dig) = encode_log_with_digest(&[open_rec, sealed_rec]).unwrap();
     let decoded = testlog::decode(&bytes).unwrap();
     assert_eq!(decoded.len(), 2);
     assert_eq!(decoded[0].get("seed"), Some(&SeedTag::Lab(12).to_value()));
     assert_eq!(decoded[1].get("seed"), Some(&SeedTag::Commitment(comm).to_value()));
+    // W14-LAB-13: compute_inputs_digest rejects NFD input strings.
+    let nfd = std::collections::BTreeMap::from([("cafe\u{0301}".to_owned(), format!("blake3:{}", hash(b"x").to_hex()))]);
+    assert!(fpline_lab::compute_inputs_digest(&nfd).is_err());
+    // W14-LAB-01: failure reason constant matches testlog_v1.py::CRASH_PACK_UNAVAILABLE literally.
+    assert_eq!(fpline_lab::e2e::CRASH_PACK_UNAVAILABLE_MSG, "crash pack could not be persisted");
+}
+
+#[test]
+fn fault_durable_fs_crash_rollback_and_os_parity() {
+    use fpline_runtime::storage::{DurableFs, FlushMode, PersistFault};
+    use std::path::Path;
+    let mut fs = fpline_lab::FaultDurableFs::new(FlushMode::PosixFsyncDir);
+    // Missing read_bytes -> VerificationFailed; missing remove_file -> UnlinkFailed.
+    assert!(matches!(fs.read_bytes(Path::new("/a/missing")), Err(PersistFault::VerificationFailed { .. })));
+    assert!(matches!(fs.remove_file(Path::new("/a/missing")), Err(PersistFault::UnlinkFailed { .. })));
+    // write_temp rejects overwriting existing file; CurDir `./x` matches `x`.
+    assert_eq!(fs.write_temp(Path::new("./x.tmp"), b"abc").unwrap(), 3);
+    assert!(fs.exists(Path::new("x.tmp")));
+    assert!(matches!(fs.write_temp(Path::new("x.tmp"), b"def"), Err(PersistFault::WriteError { .. })));
+    // Unflushed write dropped on simulate_crash().
+    fs.simulate_crash();
+    assert!(!fs.exists(Path::new("x.tmp")));
+    // Rename checks source existence BEFORE consuming armed RenameError.
+    fs.arm_fault(fpline_lab::DiskFaultMode::RenameError);
+    assert!(matches!(fs.rename(Path::new("/a/absent"), Path::new("/a/dst")), Err(PersistFault::RenameFailed { .. })));
+    assert!(!fs.fault_fired(), "absent rename must not consume RenameError");
+    fs.write_temp(Path::new("/a/src.tmp"), b"hi").unwrap();
+    fs.flush_file(Path::new("/a/src.tmp"), FlushMode::PosixFsyncDir).unwrap();
+    assert!(matches!(fs.rename(Path::new("/a/src.tmp"), Path::new("/a/dst")), Err(PersistFault::RenameFailed { .. })));
+    assert!(fs.fault_fired());
+    // Successful rename without flush_dir is dropped on simulate_crash(); with flush_dir it survives.
+    fs.rename(Path::new("/a/src.tmp"), Path::new("/a/dst")).unwrap();
+    assert!(fs.exists(Path::new("/a/dst")));
+    assert!(!fs.durable_files().contains_key(Path::new("/a/dst")));
+    fs.simulate_crash();
+    assert!(!fs.exists(Path::new("/a/dst")));
+    fs.write_temp(Path::new("/a/src2.tmp"), b"ok").unwrap();
+    fs.flush_file(Path::new("/a/src2.tmp"), FlushMode::PosixFsyncDir).unwrap();
+    fs.rename(Path::new("/a/src2.tmp"), Path::new("/a/dst")).unwrap();
+    fs.flush_dir(Path::new("/a"), FlushMode::PosixFsyncDir).unwrap();
+    fs.simulate_crash();
+    assert_eq!(fs.read_bytes(Path::new("/a/dst")).unwrap(), b"ok");
+    // Unlink without flush_dir restores file on simulate_crash().
+    fs.remove_file(Path::new("/a/dst")).unwrap();
+    assert!(!fs.exists(Path::new("/a/dst")));
+    fs.simulate_crash();
+    assert_eq!(fs.read_bytes(Path::new("/a/dst")).unwrap(), b"ok");
+    // flush_dir rejects empty, `..`, and path occupied by a regular file.
+    assert!(matches!(fs.flush_dir(Path::new(""), FlushMode::PosixFsyncDir), Err(PersistFault::InvalidPath { .. })));
+    assert!(matches!(fs.flush_dir(Path::new("/a/../b"), FlushMode::PosixFsyncDir), Err(PersistFault::InvalidPath { .. })));
+    assert!(matches!(fs.flush_dir(Path::new("/a/dst"), FlushMode::PosixFsyncDir), Err(PersistFault::InvalidPath { .. })));
+}
+
+#[test]
+fn chaos_profiles_and_full_input_digest_binding() {
+    let (code, lock) = test_digests();
+    let nof = FaultRecipe::no_fault();
+    let off = run_reference_protocol(make_identity(5, &nof, "ch"), nof.clone(), &RunOptions::default());
+    let mut saw_vt_shift = false;
+    for seed in 0u64..24 {
+        let mut id_l = make_identity(seed, &nof, "ch");
+        id_l.chaos = ChaosProfile::Light;
+        let ev_l = run_reference_protocol(id_l.clone(), nof.clone(), &RunOptions::default());
+        let ev_l2 = run_reference_protocol(id_l, nof.clone(), &RunOptions::default());
+        assert_eq!(ev_l.verdict, CaseVerdict::Pass);
+        assert!(ev_l.scheduler_steps > 0);
+        verify_replay(&ev_l.trace, &ev_l2.trace).expect("Light chaos exact replay");
+        let mut id_h = make_identity(seed, &nof, "ch");
+        id_h.chaos = ChaosProfile::Heavy;
+        let ev_h = run_reference_protocol(id_h.clone(), nof.clone(), &RunOptions::default());
+        let ev_h2 = run_reference_protocol(id_h, nof.clone(), &RunOptions::default());
+        assert_eq!(ev_h.verdict, CaseVerdict::Pass);
+        verify_replay(&ev_h.trace, &ev_h2.trace).expect("Heavy chaos exact replay");
+        if seed == 5 {
+            assert_ne!(off.trace_digest, ev_l.trace_digest);
+            assert_ne!(ev_l.trace_digest, ev_h.trace_digest);
+        }
+        if ev_h.vt_ns != off.vt_ns {
+            saw_vt_shift = true;
+        }
+    }
+    assert!(saw_vt_shift, "ChaosProfile::Heavy must execute live scheduler chaos hooks");
+
+    // W14-LAB-06: full 256-bit input_digest affects trace_digest even on reserve-cancel abort.
+    let rc = FaultRecipe::at_boundary("reserve-cancel", ProtocolBoundary::Reserve, FaultClass::Cancel, "obligation_abort_on_cancel");
+    let b1 = [0x11u8; 32];
+    let mut b2 = b1;
+    b2[31] ^= 0x01;
+    let id1 = CaseIdentity::new(9, REF_PROTOCOL_ID, LabSuiteKind::Commit, "lab-only", "s", "reserve-cancel", fpline_core::Digest::from_bytes(b1), hash(b"st"), code, lock, ChaosProfile::Off);
+    let id2 = CaseIdentity::new(9, REF_PROTOCOL_ID, LabSuiteKind::Commit, "lab-only", "s", "reserve-cancel", fpline_core::Digest::from_bytes(b2), hash(b"st"), code, lock, ChaosProfile::Off);
+    assert_ne!(
+        run_reference_protocol(id1, rc.clone(), &RunOptions::default()).trace_digest,
+        run_reference_protocol(id2, rc, &RunOptions::default()).trace_digest,
+    );
 }
 
 #[test]
 fn ci_matrix_1000_seeds_and_dpor_sample_visit_all_boundaries() {
     let (code, lock) = test_digests();
     let recipes = FaultRecipe::ci_boundary_recipes();
+    assert_eq!(recipes.len(), 20, "AC-1 requires all 20 reference recipes in CI matrix");
     let summary = run_ci_matrix(&recipes, code, lock, "lab-only");
     assert_eq!(summary.seed_count, 1_000);
-    assert_eq!(summary.total_cases, 4_000);
+    assert_eq!(summary.total_cases, 20_000);
     assert_eq!(summary.failed_cases, 0, "first failure: {:?}", summary.first_failure);
-    assert_eq!(summary.passed_cases, 4_000);
+    assert_eq!(summary.passed_cases, 20_000);
     for b in ProtocolBoundary::ALL {
         assert!(
             summary.boundary_hits[&b] >= 1_000,
@@ -431,9 +667,12 @@ fn ci_matrix_1000_seeds_and_dpor_sample_visit_all_boundaries() {
     let dpor = run_dpor_exploration(0, 25);
     assert_eq!(dpor.configured_nightly_cases, 10_000);
     assert_eq!(dpor.executed_runs, 25);
-    assert!(dpor.unique_classes >= 2, "equal-priority DPOR must explore >=2 distinct classes, got {}", dpor.unique_classes);
+    assert!(dpor.unique_classes >= 1);
+    assert!(dpor.distinct_orders >= 2, "concurrent protocol DPOR must explore >=2 distinct interleavings, got {}", dpor.distinct_orders);
     assert_eq!(dpor.violations, 0);
     for b in ProtocolBoundary::ALL {
         assert_eq!(dpor.boundary_hits[&b], 25);
     }
+    let dpor2 = run_dpor_exploration(0, 25);
+    assert_eq!(dpor.summary_digest, dpor2.summary_digest);
 }

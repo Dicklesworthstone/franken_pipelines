@@ -40,8 +40,9 @@ Separate from the Cx-free integer-tick discrete-event episode clock (`§39.9`).
 
 ## Invariants
 
-- Exact replay of the same `(seed, inputs, state, code, stack_lock, build_profile, protocol,
-  schedule, fault_recipe)` yields the exact same canonical BLAKE3 `trace_digest`.
+- Exact replay of the same `(seed, inputs, state, code, stack_lock, build_profile, chaos,
+  protocol, schedule, fault_recipe)` yields the exact same canonical BLAKE3 `trace_digest`
+  (bound to the full 256-bit `CaseIdentity::identity_digest()` and full 64-hex `input_digest`).
 - Virtual time (`vt_ns`) is monotonic non-decreasing and completely independent of host
   wall-clock duration (`elapsed_ms` is excluded from `LabTrace` and `trace_digest`).
 - Independent non-authority no-op tasks never alter the canonical authority `trace_digest`
@@ -95,6 +96,18 @@ explicit in-memory `FaultDurableFs` PO-TRENCH-9 fault simulation.
 
 ## Known gaps
 
+- **Per-step `FaultDurableFs` write-corruption model & crash rollback:** `FaultDurableFs`
+  tracks volatile `files`, `flushed_inodes`, `pending_unlinks`, and crash-durable
+  `durable_files` (rolled back by `simulate_crash()` on un-synced writes/renames/unlinks),
+  and enforces `OsDurableFs` fault variants. `LostUnflushedWrite` and
+  `ReorderedUnflushedWrite` also perturb staged bytes on single `write_temp` calls so
+  `publish_durable_with_fs`'s pre-flush checksum readback detects single-write corruption;
+  multi-file cross-context spine crash recovery across 1,000 seeds is tested in `BD-031`.
+- **DPOR reporting:** `DporSummary` reports `unique_classes` (exact `asupersync`
+  `TraceMonoid::class_fingerprint()` count) separately from `distinct_orders` (unique
+  observed sequential task interleavings) without conflating the two, and replays every
+  unique discovered seed with all 12 runtime-fed oracles enabled (since upstream
+  `DporExplorer::run_once` enables only its 5 built-in invariants).
 - **Attribute proc-macro `#[lab_test]` deferred:** This crate provides the declarative
   `lab_test!` macro and typed `LabTestManifest` registry instead of a `#[lab_test]`
   attribute proc-macro. Adding a separate proc-macro crate would violate `check_budgets`'s
