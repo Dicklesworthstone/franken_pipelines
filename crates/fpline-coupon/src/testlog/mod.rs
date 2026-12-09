@@ -583,7 +583,11 @@ fn classify_exec_output_inner(
     } else {
         None
     };
-    let mut non_empty = stdout.split(|&b| b == b'\n').filter(|ln| !ln.is_empty()).peekable();
+    let mut non_empty = stdout
+        .split(|&b| b == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .filter(|ln| !ln.is_empty())
+        .peekable();
     let looks_progress_only = stdout.ends_with(b"\n")
         && non_empty.peek().is_some()
         && non_empty.all(|ln| {

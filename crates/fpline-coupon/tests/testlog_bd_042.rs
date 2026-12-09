@@ -1254,5 +1254,48 @@ fn wave16_audit_regressions_v01_to_v22_and_replay_security() {
     assert_eq!(rc_b3, 8);
     assert!(out_b3.contains("CAS store required"), "{out_b3}");
 
+    // W16-TL-2: left word boundary eliminates task-/disk- false positives; catches case-insensitive bearer + PEM headers.
+    assert!(!fpline_coupon::testlog::is_secret_hit("task-graph-0123456789abcdef"));
+    assert!(!fpline_coupon::testlog::is_secret_hit("disk-flush-0123456789abcdef"));
+    assert!(fpline_coupon::testlog::is_secret_hit("sk-0123456789abcdef"));
+    assert!(fpline_coupon::testlog::is_secret_hit("bearer AbCdEf0123456789+/==xyz"));
+    assert!(fpline_coupon::testlog::is_secret_hit("-----BEGIN ENCRYPTED PRIVATE KEY-----"));
+    assert!(fpline_coupon::testlog::is_secret_hit("-----BEGIN DSA PRIVATE KEY-----"));
+    assert!(fpline_coupon::testlog::is_secret_hit("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+
+    // W16-TL-1: spoofed `t: "redacted"` with extra key cannot mask unredacted restricted lane.
+    let mut s_red = parse_source_json(base[1].as_bytes()).unwrap();
+    replace_obj_key(&mut s_red, "observed", Value::Object(vec![
+        ("t".into(), Value::string("redacted")),
+        ("digest".into(), Value::string(b3(b"x"))),
+        ("lane".into(), Value::string("mnpi")),
+        ("leak".into(), Value::string("clear")),
+    ]));
+    let r_red = validate_log_bytes(format!("{}\n{}\n{}\n", base[0], encode_value_line(&s_red), base[2]).as_bytes(), &mut ctx);
+    assert!(r_red.failures.iter().any(|f| f.rule == RuleId::V15), "{:?}", r_red.failures);
+
+    // W16-TL-4: NOT-RUN on an unknown gate reports V-07 only (no duplicate V-22).
+    let mut s_ug = parse_source_json(base[1].as_bytes()).unwrap();
+    replace_obj_key(&mut s_ug, "gate", Value::string("GATE-DOES-NOT-EXIST-99"));
+    replace_obj_key(&mut s_ug, "verdict", Value::string("NOT-RUN"));
+    replace_obj_key(&mut s_ug, "reason", Value::string("some_reason"));
+    let r_ug = validate_log_bytes(format!("{}\n{}\n{}\n", base[0], encode_value_line(&s_ug), base[2]).as_bytes(), &mut ctx);
+    assert!(r_ug.failures.iter().any(|f| f.rule == RuleId::V07 && f.seq == 1), "{:?}", r_ug.failures);
+    assert!(!r_ug.failures.iter().any(|f| f.rule == RuleId::V22 && f.seq == 1), "{:?}", r_ug.failures);
+
+    // W16-TL-5: whitespace-only blank lines between progress frames still classify as truncated progress-only.
+    let (ex_ws, _, _) = fpline_coupon::testlog::classify_exec_output(
+        "fpline",
+        &b3(b"bin"),
+        vec!["fpline".into()],
+        BTreeMap::new(),
+        Some(0),
+        None,
+        b"{\"event\":\"progress\"}\n   \n",
+        false,
+        None,
+    );
+    assert_eq!(ex_ws.outcome, fpline_coupon::testlog::ExecOutcome::TransportLoss);
+
     let _ = std::fs::remove_dir_all(&work);
 }

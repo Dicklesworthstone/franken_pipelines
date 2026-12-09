@@ -304,6 +304,13 @@ fn has_unquoted_nonfinite_token(s: &str) -> bool {
 }
 
 fn matches_stage_pattern(pattern: &str, candidate: &str) -> bool {
+    if candidate.is_empty()
+        || candidate.contains('<')
+        || candidate.contains('>')
+        || candidate.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return false;
+    }
     if pattern == candidate {
         return true;
     }
@@ -315,9 +322,15 @@ fn matches_stage_pattern(pattern: &str, candidate: &str) -> bool {
     if p_segs.len() != c_segs.len() {
         return false;
     }
-    p_segs.iter().zip(c_segs.iter()).all(|(ps, cs)| {
+    p_segs.iter().copied().zip(c_segs.iter().copied()).all(|(ps, cs)| {
         if ps.starts_with('<') && ps.ends_with('>') && ps.len() > 2 {
-            !cs.is_empty() && !cs.contains('<') && !cs.contains('>')
+            !cs.is_empty()
+                && cs != "."
+                && cs != ".."
+                && !cs.contains("..")
+                && !cs.contains('<')
+                && !cs.contains('>')
+                && cs.bytes().all(|b| b > 0x20 && b != 0x7f)
         } else {
             ps == cs
         }
@@ -359,12 +372,19 @@ pub fn is_secret_hit(s: &str) -> bool {
     if s.contains("BEGIN PRIVATE KEY")
         || s.contains("BEGIN RSA PRIVATE KEY")
         || s.contains("BEGIN EC PRIVATE KEY")
+        || s.contains("BEGIN DSA PRIVATE KEY")
         || s.contains("BEGIN OPENSSH PRIVATE KEY")
+        || s.contains("BEGIN ENCRYPTED PRIVATE KEY")
+        || s.contains("BEGIN PGP PRIVATE KEY BLOCK")
     {
         return true;
     }
     let b = s.as_bytes();
     for i in 0..b.len() {
+        let left_bound = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
+        if !left_bound {
+            continue;
+        }
         let tail = &b[i..];
         if (tail.starts_with(b"AKIA") || tail.starts_with(b"ASIA"))
             && tail.len() >= 20
@@ -402,10 +422,16 @@ pub fn is_secret_hit(s: &str) -> bool {
                 return true;
             }
         }
-        if let Some(after_bearer) = tail.strip_prefix(b"Bearer ") {
-            let run = after_bearer
+        if tail.len() > 7
+            && tail[..6].eq_ignore_ascii_case(b"bearer")
+            && matches!(tail[6], b' ' | b'\t')
+        {
+            let rest_start = 6 + tail[6..].iter().take_while(|&&c| matches!(c, b' ' | b'\t')).count();
+            let run = tail[rest_start..]
                 .iter()
-                .take_while(|c| c.is_ascii_alphanumeric() || matches!(**c, b'.' | b'_' | b'-'))
+                .take_while(|c| {
+                    c.is_ascii_alphanumeric() || matches!(**c, b'.' | b'_' | b'-' | b'+' | b'/' | b'=')
+                })
                 .count();
             if run >= 20 {
                 return true;
@@ -464,6 +490,105 @@ fn is_valid_expected_src(src: &str) -> bool {
         .any(|pfx| src.strip_prefix(pfx).is_some_and(|rest| !rest.trim().is_empty()))
 }
 
+fn is_exact_redacted_obj(entries: &[(String, Value)], path: &str) -> bool {
+    let allow_src = path == "expected" || path.ends_with(".expected");
+    let valid_len = entries.len() == 3
+        || (allow_src
+            && entries.len() == 4
+            && entries
+                .iter()
+                .any(|(k, v)| k == "src" && v.as_str().is_some_and(is_valid_expected_src)));
+    if !valid_len {
+        return false;
+    }
+    let has_t = entries.iter().any(|(k, v)| k == "t" && v.as_str() == Some("redacted"));
+    let has_d = entries.iter().any(|(k, v)| {
+        k == "digest"
+            && v.as_str().is_some_and(|s| {
+                s.strip_prefix("blake3:")
+                    .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+            })
+    });
+    let has_l = entries.iter().any(|(k, v)| k == "lane" && v.as_str().is_some_and(|s| !s.is_empty()));
+    has_t && has_d && has_l
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_pack_embedded(
+    val: &Value,
+    path: &str,
+    seq: u64,
+    ctx: &ValidationContext<'_>,
+    pub_lane_digest: &str,
+    out: &mut Vec<ValidationFailure>,
+    v14_hit: &mut bool,
+    v15_hit: &mut bool,
+    v16_hit: &mut bool,
+    v08_lit_hit: &mut bool,
+    depth: u8,
+) {
+    if depth > 32 {
+        return;
+    }
+    match val {
+        Value::Object(entries) => {
+            for (k, v) in entries {
+                let child = format!("{path}.{k}");
+                if k == "env"
+                    && let Value::Object(env_entries) = v
+                {
+                    for (ek, _) in env_entries {
+                        if !*v14_hit && is_secret_env_key(ek) {
+                            *v14_hit = true;
+                            push_fail(out, seq, RuleId::V14, &format!("{child}.{ek}"), format!("secret-named env key `{ek}` in crash pack (INV-SUB-33)"), None);
+                        }
+                    }
+                }
+                if matches!(k.as_str(), "log_prefix" | "seeds" | "fault_recipe") {
+                    match v {
+                        Value::String(raw) => {
+                            for (li, line) in raw.lines().enumerate() {
+                                let t = line.trim();
+                                if (t.starts_with('{') || t.starts_with('['))
+                                    && let Ok(parsed) = parse_source_json(t.as_bytes())
+                                {
+                                    let sub = format!("{child}[{li}]");
+                                    check_strings_security(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit);
+                                    check_pack_embedded(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit, depth + 1);
+                                }
+                            }
+                        }
+                        Value::Array(items) => {
+                            for (li, item) in items.iter().enumerate() {
+                                if let Value::String(raw) = item {
+                                    for (lj, line) in raw.lines().enumerate() {
+                                        let t = line.trim();
+                                        if (t.starts_with('{') || t.starts_with('['))
+                                            && let Ok(parsed) = parse_source_json(t.as_bytes())
+                                        {
+                                            let sub = format!("{child}[{li}:{lj}]");
+                                            check_strings_security(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit);
+                                            check_pack_embedded(&parsed, &sub, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit, depth + 1);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                check_pack_embedded(v, &child, seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit, depth + 1);
+            }
+        }
+        Value::Array(items) => {
+            for (i, it) in items.iter().enumerate() {
+                check_pack_embedded(it, &format!("{path}[{i}]"), seq, ctx, pub_lane_digest, out, v14_hit, v15_hit, v16_hit, v08_lit_hit, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn check_pack_security(
     val: &Value,
     seq: u64,
@@ -473,6 +598,7 @@ pub(crate) fn check_pack_security(
     let (mut v14, mut v15, mut v16, mut v08) = (false, false, false, false);
     let pub_lane = format!("blake3:{}", Label::public().digest().to_hex());
     check_strings_security(val, "crash_pack", seq, ctx, &pub_lane, out, &mut v14, &mut v15, &mut v16, &mut v08);
+    check_pack_embedded(val, "crash_pack", seq, ctx, &pub_lane, out, &mut v14, &mut v15, &mut v16, &mut v08, 0);
 }
 
 fn unwrap_lane_str(v: &Value) -> Option<&str> {
@@ -534,7 +660,7 @@ fn check_strings_security(
             }
         }
         Value::Object(entries) => {
-            let is_redacted = entries.iter().any(|(k, v)| k == "t" && v.as_str() == Some("redacted"));
+            let is_redacted = is_exact_redacted_obj(entries, path);
             for (k, v) in entries {
                 let child = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
                 check_str_tokens(k, &child, seq, ctx, out, v14_hit, v15_hit, v16_hit);
@@ -1267,13 +1393,27 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                 ("NOT-RUN", Some(Value::String(rs))) if !rs.is_empty() && rs.len() <= 512 => {
                     let is_bracket_end = idx + 1 == raw_lines.len() && step_name == "run.end";
                     if !is_bracket_end {
-                        let permitted = if let (Some(g), Some(cat)) = (gate_str, &stage_cat) {
+                        let skip_unknown_gate = gate_str.is_some_and(|g| gates.canonical_gate_id(g).is_none());
+                        let permitted = if skip_unknown_gate {
+                            true
+                        } else if let (Some(g), Some(cat)) = (gate_str, &stage_cat) {
+                            let cg = cat.canonical_gate_id(g);
+                            let pfx = format!("{cg}/");
                             let spec = if let Some(st) = stage_str {
-                                let cg = cat.canonical_gate_id(g);
-                                let stripped = st.strip_prefix(&format!("{cg}/")).unwrap_or(st);
-                                cat.show_stage(g, stripped).or_else(|| cat.show_stage(g, st))
+                                let stripped = st.strip_prefix(&pfx).unwrap_or(st);
+                                cat.show_stage(g, stripped)
+                                    .or_else(|| cat.show_stage(g, st))
+                                    .or_else(|| {
+                                        cat.list_stages(None).into_iter().find(|s| {
+                                            let suf = s.stage.strip_prefix(&pfx).unwrap_or(&s.stage);
+                                            cat.canonical_gate_id(&s.gate_id) == cg
+                                                && (matches_stage_pattern(&s.stage, st)
+                                                    || matches_stage_pattern(&s.stage, stripped)
+                                                    || matches_stage_pattern(suf, st)
+                                                    || matches_stage_pattern(suf, stripped))
+                                        })
+                                    })
                             } else {
-                                let cg = cat.canonical_gate_id(g);
                                 cat.list_stages(None).into_iter().find(|s| cat.canonical_gate_id(&s.gate_id) == cg)
                             };
                             spec.is_some_and(|s| s.permitted_not_run_reasons.contains(rs.as_str()))

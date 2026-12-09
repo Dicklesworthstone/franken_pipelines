@@ -110,10 +110,64 @@ BEAD_RE = re.compile(r"^BD-\d{3,4}$")
 STEP_RE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
 DECISION_WORD_RE = re.compile(r"^[a-z_]+$")
 REFUSAL_CODE_RE = re.compile(r"^FPLINE-REF-\d{3}$")
+INT_CANON_RE = re.compile(r"^(?:0|-?[1-9][0-9]*)$")
+HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
+SECRET_ENV_TOKENS = ("TOKEN", "SECRET", "KEY", "PASS", "CREDENTIAL", "SEED")
 SECRET_RE = re.compile(
-    r"(AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|"
-    r"sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY)"
+    r"(?<![A-Za-z0-9_])(?:"
+    r"AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|"
+    r"gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|"
+    r"sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|"
+    r"(?i:bearer)[ \t]+[A-Za-z0-9._+/=-]{20,}"
+    r")|BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|BEGIN PGP PRIVATE KEY BLOCK"
 )
+
+
+def _is_secret_env_key(key: str) -> bool:
+    upper = key.upper()
+    return any(tok in upper for tok in SECRET_ENV_TOKENS)
+
+
+def _is_candidate_expected_src(src: str) -> bool:
+    lc = src.lower()
+    return (
+        lc in ("candidate", "self")
+        or lc.startswith(("candidate:", "self:", "observed:", "fpline:", "fplined:"))
+        or "fpline-candidate" in lc
+    )
+
+
+def _scan_pack_secrets(obj: Any, path: str, depth: int = 0) -> None:
+    if depth > 32:
+        return
+    if isinstance(obj, str):
+        if SECRET_RE.search(obj):
+            raise AssertionError(f"Secret pattern detected in crash pack at {path} (INV-SUB-33)")
+    elif isinstance(obj, list):
+        for i, item in enumerate(obj):
+            _scan_pack_secrets(item, f"{path}[{i}]", depth + 1)
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str) and SECRET_RE.search(k):
+                raise AssertionError(f"Secret pattern detected in crash pack key at {path}.{k} (INV-SUB-33)")
+            if k == "env" and isinstance(v, dict):
+                for ek in v:
+                    if isinstance(ek, str) and _is_secret_env_key(ek):
+                        raise AssertionError(f"Secret env key {ek!r} detected in crash pack at {path}.env (INV-SUB-33)")
+            if k in ("log_prefix", "seeds", "fault_recipe"):
+                elems = [v] if isinstance(v, str) else (v if isinstance(v, list) else [])
+                for i, elem in enumerate(elems):
+                    if isinstance(elem, str):
+                        for j, raw in enumerate(elem.splitlines()):
+                            t = raw.strip()
+                            if t.startswith(("{", "[")):
+                                try:
+                                    parsed = json.loads(t)
+                                except ValueError:
+                                    parsed = None
+                                if parsed is not None:
+                                    _scan_pack_secrets(parsed, f"{path}.{k}[{i}:{j}]", depth + 1)
+            _scan_pack_secrets(v, f"{path}.{k}", depth + 1)
 
 # ---------------------------------------------------------------------------
 # Pure-Python BLAKE3 (standard unkeyed mode)
@@ -357,6 +411,9 @@ def validate_crash_pack(log_path, end: dict[str, Any]) -> None:
             raise AssertionError("run.end crash pack run ID mismatch")
         if pack.get("bead") != end["bead"]:
             raise AssertionError("run.end crash pack bead mismatch")
+        if SECRET_RE.search(text):
+            raise AssertionError("Secret pattern detected in crash pack (INV-SUB-33)")
+        _scan_pack_secrets(pack, "crash_pack")
 
 
 def ndjson_lines(raw: bytes) -> list[str]:
@@ -371,7 +428,7 @@ def allowlisted_env() -> dict[str, str]:
         if key in ("TZ", "LANG") or (
             key.startswith("FPLINE_")
             and not key.startswith("FPLINE_E2E_")
-            and not any(tok in key.upper() for tok in ("TOKEN", "SECRET", "KEY", "PASS"))
+            and not _is_secret_env_key(key)
         ):
             out[key] = os.environ[key]
     return out
@@ -733,6 +790,8 @@ def _validate_seed(seed: Any, idx: int) -> None:
             for key, bound in bounds.items():
                 if not _is_u64_decimal(bound):
                     raise AssertionError(f"seq {idx}: generator seed.range.{key} must be u64 decimal string")
+            if int(bounds["lo"]) > int(bounds["hi"]):
+                raise AssertionError(f"seq {idx}: generator seed.range lo > hi")
     else:
         if set(seed.keys()) != {"kind", "value"} or not isinstance(val, str) or not val:
             raise AssertionError(f"seq {idx}: seed kind={kind} requires string value")
@@ -745,8 +804,12 @@ def _validate_typed_value(value: object, location: str, *, expectation: bool = F
     if not isinstance(tag, str) or tag not in TYPED_VALUE_FIELDS:
         raise AssertionError(f"{location}.t is not a recognized typed value tag: {tag!r}")
     fields = TYPED_VALUE_FIELDS[tag]
-    if expectation and (not isinstance(value.get("src"), str) or not value["src"]):
-        raise AssertionError(f"{location} must carry non-empty src (V-19)")
+    if expectation:
+        src_val = value.get("src")
+        if not isinstance(src_val, str) or not src_val.strip():
+            raise AssertionError(f"{location} must carry non-empty src (V-19)")
+        if _is_candidate_expected_src(src_val):
+            raise AssertionError(f"{location}.src must not name candidate output: {src_val!r} (V-19)")
     for key, field_type in fields.items():
         if type(value.get(key)) is not field_type:
             raise AssertionError(f"{location}.{key} for {tag} must be {field_type.__name__}")
@@ -764,6 +827,16 @@ def _validate_typed_value(value: object, location: str, *, expectation: bool = F
     elif tag == "interval":
         for key in ("lo", "hi"):
             _validate_typed_value(value[key], f"{location}.{key}")
+    elif tag == "int":
+        if not INT_CANON_RE.fullmatch(value["v"]):
+            raise AssertionError(f"{location}.v for int must be canonical integer string: {value['v']!r}")
+    elif tag == "exact":
+        if not INT_CANON_RE.fullmatch(value["v"]):
+            raise AssertionError(f"{location}.v for exact must be canonical integer string: {value['v']!r}")
+        if not (0 <= value["scale"] <= 38):
+            raise AssertionError(f"{location}.scale for exact must be in 0..=38")
+        if not value["kind"] or not value["basis"]:
+            raise AssertionError(f"{location} for exact requires non-empty kind and basis")
     elif tag == "f64":
         try:
             number = float(value["v"])
@@ -771,6 +844,38 @@ def _validate_typed_value(value: object, location: str, *, expectation: bool = F
             raise AssertionError(f"{location}.v for f64 must be finite") from exc
         if not math.isfinite(number):
             raise AssertionError(f"{location}.v for f64 must be finite")
+        bits = value["bits"]
+        if not HEX16_RE.fullmatch(bits):
+            raise AssertionError(f"{location}.bits for f64 must be 16 lowercase hex chars")
+        if bits == "8000000000000000" or (number == 0.0 and math.copysign(1.0, number) < 0.0):
+            raise AssertionError(f"{location} forbids negative zero -0.0 (V-17)")
+        actual_bits = struct.pack(">d", number).hex()
+        if actual_bits != bits:
+            raise AssertionError(f"{location}.bits {bits!r} disagrees with parsed f64 bits {actual_bits!r}")
+    elif tag == "inf":
+        if value["sign"] not in ("+", "-"):
+            raise AssertionError(f"{location}.sign for inf must be '+' or '-'")
+    elif tag == "digest":
+        if not DIGEST_RE.fullmatch(value["v"]):
+            raise AssertionError(f"{location}.v for digest must be valid blake3/sha256 digest")
+    elif tag == "refusal":
+        if not REFUSAL_CODE_RE.fullmatch(value["code"]) or not value["title"]:
+            raise AssertionError(f"{location} for refusal requires canonical code and non-empty title")
+    elif tag == "enum":
+        if not value["of"] or not value["v"]:
+            raise AssertionError(f"{location} for enum requires non-empty of and v")
+    elif tag == "counts":
+        for ck in ("n", "pass", "fail", "not_run"):
+            if not _is_u64_decimal(value[ck]):
+                raise AssertionError(f"{location}.{ck} for counts must be u64 decimal string")
+        if not location.endswith("run.end.observed") and int(value["n"]) != int(value["pass"]) + int(value["fail"]) + int(value["not_run"]):
+            raise AssertionError(f"{location} counts n != pass + fail + not_run")
+    elif tag == "not_run":
+        if not value["reason"]:
+            raise AssertionError(f"{location}.reason for not_run must be non-empty")
+    elif tag == "redacted":
+        if not BLAKE3_RE.fullmatch(value["digest"]) or not value["lane"]:
+            raise AssertionError(f"{location} for redacted requires blake3 digest and non-empty lane")
 
 
 def _validate_record_values(record: dict[str, Any], idx: int) -> None:
@@ -800,10 +905,10 @@ def _validate_refusal(refusal: Any, idx: int) -> None:
         raise AssertionError(f"seq {idx}: refusal.title must be non-empty string")
 
 
-def _validate_fault(fault: Any, step: str, idx: int) -> None:
+def _validate_fault(fault: Any, step: str, idx: int, decision: str = "") -> None:
     if fault is None:
-        if step.startswith("mutation."):
-            raise AssertionError(f"seq {idx}: mutation step {step!r} must carry non-null fault")
+        if step.startswith(("mutation.", "fault.", "mutate.", "inject.")) or decision in ("caught", "missed"):
+            raise AssertionError(f"seq {idx}: mutation/fault step {step!r} (decision={decision!r}) must carry non-null fault")
         return
     if not isinstance(fault, dict) or set(fault.keys()) != {"class", "library", "trial", "control"}:
         raise AssertionError(f"seq {idx}: fault must be null or {{class, library, trial, control}}")
@@ -845,10 +950,41 @@ def validate_exec(exec_rec: Any, expected_bin_digests: dict[str, str], idx: int)
         raise AssertionError(f"seq {idx}: exec.signal must be positive int or null")
     if exit_code is not None and signal is not None:
         raise AssertionError(f"seq {idx}: exec.exit and exec.signal cannot both be set")
+    argv = exec_rec["argv"]
+    if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
+        raise AssertionError(f"seq {idx}: exec.argv must be a list of strings")
+    env_map = exec_rec["env"]
+    if not isinstance(env_map, dict) or list(env_map.keys()) != sorted(env_map.keys()):
+        raise AssertionError(f"seq {idx}: exec.env must be a key-sorted object")
+    for ek, ev in env_map.items():
+        if not isinstance(ek, str) or not isinstance(ev, str):
+            raise AssertionError(f"seq {idx}: exec.env entries must be strings")
+        if _is_secret_env_key(ek):
+            raise AssertionError(f"seq {idx}: secret-named exec.env key {ek!r} forbidden (INV-SUB-33)")
+        if ek not in ("TZ", "LANG") and not ek.startswith("FPLINE_"):
+            raise AssertionError(f"seq {idx}: disallowed exec.env key {ek!r}")
+    certs = exec_rec["certs"]
+    if not isinstance(certs, list) or not all(isinstance(c, str) and c for c in certs):
+        raise AssertionError(f"seq {idx}: exec.certs must be a list of non-empty strings")
+    for ak in ("anchor_before", "anchor_after"):
+        av = exec_rec[ak]
+        if av is not None and (not isinstance(av, str) or not av):
+            raise AssertionError(f"seq {idx}: exec.{ak} must be null or non-empty string")
     if outcome == "exit_no_envelope" and exit_code is None:
         raise AssertionError(f"seq {idx}: exit_no_envelope requires an exit code")
     if outcome == "signal" and signal is None:
         raise AssertionError(f"seq {idx}: signal requires a signal number")
+    env_dig = exec_rec["envelope_digest"]
+    env_ev = exec_rec["envelope_event"]
+    if outcome == "envelope":
+        if exit_code is None:
+            raise AssertionError(f"seq {idx}: envelope outcome requires an exit code (V-13)")
+        if not isinstance(env_dig, str) or not BLAKE3_RE.fullmatch(env_dig):
+            raise AssertionError(f"seq {idx}: envelope outcome requires blake3 envelope_digest (V-13)")
+        if env_ev not in ("result", "refusal"):
+            raise AssertionError(f"seq {idx}: envelope outcome requires envelope_event result|refusal (V-13)")
+    elif env_dig is not None or env_ev is not None:
+        raise AssertionError(f"seq {idx}: non-envelope outcome {outcome!r} forbids envelope_digest/envelope_event (V-13)")
 
 
 def validate_fault_against_library(
@@ -937,6 +1073,10 @@ def validate_log_bytes(
             raise AssertionError(f"seq {idx}: bad schema {obj['schema']!r}")
         if not isinstance(obj["ts"], str) or not TS_RE.match(obj["ts"]):
             raise AssertionError(f"seq {idx}: bad ts {obj['ts']!r}")
+        try:
+            datetime.datetime.strptime(obj["ts"][:19], "%Y-%m-%dT%H:%M:%S")
+        except ValueError as exc:
+            raise AssertionError(f"seq {idx}: invalid calendar ts {obj['ts']!r}") from exc
         if not isinstance(obj["run_id"], str) or not RUN_ID_RE.match(obj["run_id"]):
             raise AssertionError(f"seq {idx}: bad run_id {obj['run_id']!r}")
         if seen_run_id is None:
@@ -985,6 +1125,10 @@ def validate_log_bytes(
             raise AssertionError(f"seq {idx}: invalid verdict {obj['verdict']!r}")
         if obj["verdict"] == "PASS" and obj["reason"] is not None:
             raise AssertionError(f"seq {idx}: reason must be null on PASS")
+        if obj["verdict"] in ("FAIL", "NOT-RUN"):
+            rs = obj["reason"]
+            if not isinstance(rs, str) or not rs or len(rs.encode("utf-8")) > 512:
+                raise AssertionError(f"seq {idx}: {obj['verdict']} requires non-empty reason <= 512 bytes")
         if obj["verdict"] != "NOT-RUN" and obj["observed"] is None:
             raise AssertionError(f"seq {idx}: observed may only be null on NOT-RUN")
 
@@ -1003,13 +1147,27 @@ def validate_log_bytes(
             raise AssertionError(f"seq {idx}: invalid decision {dec!r}")
 
         _validate_refusal(obj["refusal"], idx)
-        _validate_fault(obj["fault"], obj["step"], idx)
+        _validate_fault(obj["fault"], obj["step"], idx, dec)
+        if obj["fault"] is not None:
+            flt_ctrl = obj["fault"]["control"]
+            if obj["verdict"] == "PASS" and flt_ctrl == "missed" and not (
+                obj["step"].startswith("replay.") and dec == "failure_reproduced_exact"
+            ):
+                raise AssertionError(f"seq {idx}: PASS verdict cannot carry fault.control='missed'")
+            if dec == "missed" and (flt_ctrl != "missed" or obj["verdict"] != "FAIL"):
+                raise AssertionError(f"seq {idx}: decision='missed' requires fault.control='missed' and verdict='FAIL'")
+            if obj["step"].startswith("mutation.") and "mutation_library" not in parsed_records[0]["inputs"]:
+                raise AssertionError(f"seq {idx}: mutation step requires run.start.inputs.mutation_library")
         if fault_library is not None and obj["fault"] is not None:
             rs_lib = parsed_records[0]["inputs"].get("mutation_library") if parsed_records else None
+            if rs_lib is None:
+                raise AssertionError(f"seq {idx}: V-10 requires run.start.inputs.mutation_library")
             validate_fault_against_library(obj["fault"], fault_library, rs_lib, idx)
+        if obj["step"].startswith("exec.") and obj["exec"] is None:
+            raise AssertionError(f"seq {idx}: exec.* step {obj['step']!r} requires non-null exec record")
         validate_exec(obj["exec"], expected_bin_digests, idx)
 
-        if obj["vt_ns"] is not None and (not isinstance(obj["vt_ns"], str) or not obj["vt_ns"].isdigit()):
+        if obj["vt_ns"] is not None and not _is_u64_decimal(obj["vt_ns"]):
             raise AssertionError(f"seq {idx}: vt_ns must be null or u64 decimal string (V-17)")
 
         # Build canonical trace representation (strip volatile fields)
@@ -1026,6 +1184,8 @@ def validate_log_bytes(
     last = parsed_records[-1]
     if first["step"] != "run.start":
         raise AssertionError("first record must be run.start (V-05)")
+    if first["verdict"] != "PASS":
+        raise AssertionError(f"run.start verdict must be PASS, got {first['verdict']!r} (V-05)")
     for req_in in ("commit", "stack_lock", "registry", "fixtures"):
         if req_in not in first["inputs"]:
             raise AssertionError(f"run.start.inputs missing required key {req_in!r}")
@@ -1525,7 +1685,7 @@ def evidence_self_test() -> int:
     rows = [json.loads(line) for line in ndjson_lines(raw)]
     rows[0]["inputs"] = {"bin:xtask": pin, **rows[0]["inputs"]}
     rows[0]["inputs_digest"] = blake3_bytes(canonical_json(rows[0]["inputs"]).encode())
-    rows[1]["observed"]["v"] = "left\u2028right\u0085still one record"
+    rows[1]["observed"] = {"t": "str", "v": "left\u2028right\u0085still one record"}
     exec_rec = {
         "bin": "xtask", "bin_digest": pin, "argv": ["xtask"], "env": {},
         "exit": 0, "signal": None, "outcome": "exit_no_envelope",
