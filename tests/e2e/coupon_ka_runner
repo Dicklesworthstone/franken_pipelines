@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# BD-041 E2E script: Coupon KA runner, CAS-pinned FMT-ORACLE-1 store, empty-store refusal,
+# manifest verification, erratum tombstoning, tamper rejection, input-driven KA evaluation,
+# composite K∧F receipt, and GATE-COUP-01 dev-only production link check.
+# Cross-validated by BOTH BD-042's Rust validator and tests/e2e/testlog_v1.py.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+CALLER_PWD="$(pwd)"
+
+abs_from_caller() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *)  printf '%s/%s\n' "$CALLER_PWD" "$1" ;;
+  esac
+}
+
+DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
+RAW_LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-041-coupon-ka-runner.ndjson}}"
+LOG_PATH="$(abs_from_caller "$RAW_LOG_PATH")"
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "coupon_ka_runner: refusing symlink or directory log path $LOG_PATH" >&2
+  exit 1
+fi
+mkdir -p "$(dirname -- "$LOG_PATH")"
+
+RAW_PROBE_BIN="${FPLINE_BD041_PROBE_BIN:-${XTASK_BIN:-}}"
+if [[ -z "$RAW_PROBE_BIN" ]]; then
+  echo "coupon_ka_runner: set FPLINE_BD041_PROBE_BIN (or run via cargo test -p fpline-coupon --test e2e_bd_041)" >&2
+  exit 1
+fi
+PROBE_BIN="$(abs_from_caller "$RAW_PROBE_BIN")"
+if [[ ! -x "$PROBE_BIN" ]]; then
+  echo "coupon_ka_runner: probe binary not executable at $PROBE_BIN" >&2
+  exit 1
+fi
+
+cd "$REPO_ROOT" || exit 1
+
+TS="$(date -u +%Y-%m-%dT%H:%M:%S).000Z"
+RUN_ID="BD-041.$(date -u +%Y%m%dT%H%M%SZ).a041ca01"
+SCRATCH_BASE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}"
+mkdir -p "$SCRATCH_BASE"
+ERR_FILE="$(mktemp "$SCRATCH_BASE/bd041_err.XXXXXX")"
+TMP_LOG="$(mktemp "$(dirname -- "$LOG_PATH")/.bd041_log.XXXXXX")"
+trap 'rm -f "$ERR_FILE" "$TMP_LOG"' EXIT
+
+set +e
+OUT="$(FPLINE_BD041_LOG_PATH="$TMP_LOG" \
+  FPLINE_BD041_RUN_ID="$RUN_ID" \
+  FPLINE_BD041_TS="$TS" \
+  "$PROBE_BIN" --exact bd041_probe_coupon_ka_runner --ignored --nocapture 2>"$ERR_FILE")"
+BIN_RC=$?
+set -e
+
+if [[ $BIN_RC -ne 0 ]]; then
+  ERR_TXT="$(cat "$ERR_FILE" 2>/dev/null || true)"
+  echo "coupon_ka_runner: probe exited with code $BIN_RC: $ERR_TXT" >&2
+  exit "$BIN_RC"
+fi
+
+SUMMARY_LINE="$({ printf '%s\n' "$OUT" | grep '^FPLINE_BD041_SUMMARY:' || true; } | tail -n 1 | sed 's/^FPLINE_BD041_SUMMARY://')"
+if [[ -z "$SUMMARY_LINE" ]]; then
+  echo "coupon_ka_runner: probe stdout missing FPLINE_BD041_SUMMARY line" >&2
+  exit 8
+fi
+
+export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+python3 - "$TMP_LOG" "$SUMMARY_LINE" "$PROBE_BIN" <<'PY'
+import json
+import pathlib
+import sys
+
+import testlog_v1 as tl
+
+log_path = pathlib.Path(sys.argv[1])
+summary = json.loads(sys.argv[2])
+probe_bin = pathlib.Path(sys.argv[3])
+if (
+    not summary.get("rust_validator_ok")
+    or summary.get("verified_oracles") != 4
+    or summary.get("scanned_prod_crates", 0) < 25
+    or summary.get("verdict") != "PASS"
+):
+    raise SystemExit(f"coupon_ka_runner: unexpected summary {summary}")
+
+disk_bytes = log_path.read_bytes()
+lines = tl.ndjson_lines(disk_bytes)
+start = json.loads(lines[0])
+expected_probe_dig = tl.blake3_file(probe_bin)
+if start["inputs"].get("bin:coupon_ka_runner") != expected_probe_dig:
+    raise SystemExit(f"coupon_ka_runner: bin digest mismatch {start['inputs'].get('bin:coupon_ka_runner')} != {expected_probe_dig}")
+log_dig, trace_dig = tl.validate_log_bytes(
+    disk_bytes,
+    expected_bead="BD-041",
+    expected_bin_digests={"coupon_ka_runner": expected_probe_dig},
+    log_path=log_path,
+)
+if log_dig != summary["raw_log_digest"]:
+    raise SystemExit(f"coupon_ka_runner: raw_log_digest mismatch {log_dig} != {summary['raw_log_digest']}")
+if trace_dig != summary["trace_digest"]:
+    raise SystemExit(f"coupon_ka_runner: trace_digest mismatch {trace_dig} != {summary['trace_digest']}")
+
+steps = {json.loads(ln)["step"] for ln in lines}
+for req in (
+    "run.start",
+    "oracle.refuse_empty_store",
+    "oracle.refuse_invalid_provenance",
+    "oracle.pin_reload_verify_manifest",
+    "ka.barlow_v1_historical",
+    "ka.barlow_v2_active",
+    "ka.manufactured_network",
+    "ka.rm26_6_nopr",
+    "ka.rm26_6_final",
+    "refuse.missing_tolerance",
+    "composite.k_and_f_conjunction",
+    "oracle.tamper_rejected",
+    "closure.production_coupon_free",
+    "run.end",
+):
+    if req not in steps:
+        raise SystemExit(f"coupon_ka_runner: missing required step {req}")
+print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+PY
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "coupon_ka_runner: refusing symlink or directory log path $LOG_PATH" >&2
+  exit 1
+fi
+mv -f "$TMP_LOG" "$LOG_PATH"

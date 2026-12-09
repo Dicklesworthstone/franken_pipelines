@@ -226,6 +226,7 @@ pub enum OracleError {
     TamperedPayload { oracle_id: String, version: u32, detail: String },
     FixtureBudgetExceeded { used_bytes: u64, budget_bytes: u64 },
     StoreLocked { path: String },
+    EmptyStore,
     Cas(String),
 }
 
@@ -268,6 +269,10 @@ impl fmt::Display for OracleError {
             Self::StoreLocked { path } => write!(
                 f,
                 "oracle store '{path}' is already locked by another active handle"
+            ),
+            Self::EmptyStore => write!(
+                f,
+                "oracle store has zero active pinned oracles (GATE-COUP-01 forbids vacuous pass)"
             ),
             Self::Cas(m) => write!(f, "CAS storage error: {m}"),
         }
@@ -768,14 +773,44 @@ impl OracleStore {
     }
 
     /// Verify 100% of active pinned oracles (`GATE-COUP-01` fixture coverage check).
+    /// Refuses `OracleError::EmptyStore` when zero active oracles are pinned (no vacuous `Ok(0)`).
     pub fn verify_all_active(&self) -> Result<usize, OracleError> {
         self.verify_pinned_root()?;
+        if self.active_version.is_empty() {
+            return Err(OracleError::EmptyStore);
+        }
         let mut verified = 0usize;
         for (id, &ver) in &self.active_version {
             let _ = self.verify_and_read(id, ver)?;
             verified += 1;
         }
         Ok(verified)
+    }
+
+    /// Verify pinned root, every declared `required_ids` entry against active pinned oracles
+    /// (rejecting empty manifests, duplicate ids, or missing ids), and 100% of active oracles.
+    pub fn verify_manifest(&self, required_ids: &[&str]) -> Result<usize, OracleError> {
+        self.verify_pinned_root()?;
+        if required_ids.is_empty() {
+            return Err(OracleError::IncompleteCapture(
+                "required oracle manifest must be non-empty".into(),
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for &req in required_ids {
+            if req.trim().is_empty() || !seen.insert(req) {
+                return Err(OracleError::IncompleteCapture(format!(
+                    "empty or duplicate oracle_id '{req}' in required manifest"
+                )));
+            }
+            if !self.active_version.contains_key(req) {
+                return Err(OracleError::OracleNotFound {
+                    oracle_id: req.to_owned(),
+                    version: 1,
+                });
+            }
+        }
+        self.verify_all_active()
     }
 }
 

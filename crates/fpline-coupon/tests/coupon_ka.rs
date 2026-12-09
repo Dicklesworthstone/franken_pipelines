@@ -62,6 +62,17 @@ fn oracle_store_enforces_provenance_tombstoning_and_tamper_rejection() {
     let dir = scratch_dir("oracle");
     let mut store = OracleStore::open(&dir, DEFAULT_FIXTURE_BUDGET_BYTES).expect("open store");
 
+    // 0. Empty store MUST refuse verify_all_active (no vacuous Ok(0)!) and verify_manifest.
+    assert!(matches!(store.verify_all_active(), Err(OracleError::EmptyStore)));
+    assert!(matches!(
+        store.verify_manifest(&[]),
+        Err(OracleError::IncompleteCapture(_))
+    ));
+    assert!(matches!(
+        store.verify_manifest(&["OR-BARLOW"]),
+        Err(OracleError::OracleNotFound { .. })
+    ));
+
     // 1. Self-reviewed capture (reviewer == captured_by) MUST be rejected.
     let mut self_rev = base_capture("OR-SELF", 1, false);
     self_rev.reviewer = self_rev.captured_by.clone();
@@ -131,6 +142,15 @@ fn oracle_store_enforces_provenance_tombstoning_and_tamper_rejection() {
         .verify_and_read("OR-BARLOW", 1)
         .expect("v1 historical bytes preserved");
     assert_eq!(store.verify_all_active().expect("verify active"), 1);
+    assert_eq!(store.verify_manifest(&["OR-BARLOW"]).expect("verify manifest"), 1);
+    assert!(matches!(
+        store.verify_manifest(&["OR-BARLOW", "OR-BARLOW"]),
+        Err(OracleError::IncompleteCapture(_))
+    ));
+    assert!(matches!(
+        store.verify_manifest(&["OR-BARLOW", "OR-MISSING"]),
+        Err(OracleError::OracleNotFound { .. })
+    ));
 
     // 4a. Exclusive OS lock fences a second concurrent OracleStore handle on the same directory!
     assert!(matches!(
@@ -206,14 +226,14 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
     nopr_cap.source = "FERC eLibrary 20251120-3018 'Exhibit 1'!C11".into();
     nopr_cap.cfr_edition = Some("18 CFR 342.3 (2025-11-20)".into());
     store
-        .pin_oracle(nopr_cap, b"workpaper-nopr-196-156", b"-1423294048624")
+        .pin_oracle(nopr_cap, b"num=-1423294048624;den=1;total=196;included=156", b"-1423294048624")
         .expect("pin RM26-6 NOPR");
 
     let mut final_cap = base_capture("OR-RM26-6-FINAL", 1, true);
     final_cap.source = "FERC eLibrary 20260424-4000 Exh1!D12".into();
     final_cap.cfr_edition = Some("18 CFR 342.3 (2026-04-24)".into());
     store
-        .pin_oracle(final_cap, b"workpaper-final-195-155", b"-547985307557")
+        .pin_oracle(final_cap, b"num=-547985307557;den=1;total=195;included=155", b"-547985307557")
         .expect("pin RM26-6 Final");
 
     let mut tol = ToleranceTable::default();
@@ -249,35 +269,101 @@ fn ka_runner_barlow_manufactured_network_rm26_6_and_composite_k_and_f() {
         .expect_err("must refuse 187");
     assert_eq!(missing_tol.refusal_code(), Some("FPLINE-REF-187"));
 
-    // Run Barlow 192.105 KA.
+    // Parse pinned oracle inputs directly (never ignore `&[u8]`!).
+    let parse_barlow = |raw: &[u8]| -> Result<i128, String> {
+        let s = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
+        let vals: Vec<i128> = s
+            .split(',')
+            .map(|t| t.trim().parse::<i128>().map_err(|e| e.to_string()))
+            .collect::<Result<_, _>>()?;
+        if vals.len() != 6 {
+            return Err("expected 6 Barlow params".into());
+        }
+        barlow_192_105_micro_psi(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5])
+    };
     let barlow_rec = runner
-        .run_exact_scalar_ka("KA-BARLOW-192-105", "OR-BARLOW-192-105", 1, 1, 1, |_| {
-            barlow_192_105_micro_psi(52_000, 500_000, 24_000_000, 720_000, 1_000_000, 1_000_000)
-        })
+        .run_exact_scalar_ka("KA-BARLOW-192-105", "OR-BARLOW-192-105", 1, 1, 1, parse_barlow)
         .expect("run Barlow KA");
     assert!(barlow_rec.passed);
     assert_eq!(barlow_rec.measured_display, "1560.000000");
 
-    // Run Manufactured 3-node network KA.
+    // Run Manufactured 3-node network KA parsing pinned input bytes.
+    let parse_network = |raw: &[u8]| -> Result<i128, String> {
+        let s = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
+        let mut receipts = Vec::new();
+        let mut deliveries = Vec::new();
+        let mut linepack = 0_i128;
+        for part in s.split(';') {
+            let (k, v) = part
+                .split_once('=')
+                .ok_or_else(|| format!("bad kv `{part}`"))?;
+            let nums = || -> Result<Vec<i128>, String> {
+                v.split(',')
+                    .map(|t| t.trim().parse::<i128>().map_err(|e| e.to_string()))
+                    .collect()
+            };
+            match k.trim() {
+                "receipts" => receipts = nums()?,
+                "deliveries" => deliveries = nums()?,
+                "linepack" => {
+                    linepack = v.trim().parse::<i128>().map_err(|e| e.to_string())?;
+                }
+                other => return Err(format!("unknown key `{other}`")),
+            }
+        }
+        Ok(manufactured_network_mass_residual(&receipts, &deliveries, linepack))
+    };
     let net_rec = runner
-        .run_exact_scalar_ka("KA-MFG-NET-01", "OR-MFG-NET-01", 1, 3, 3, |_| {
-            Ok(manufactured_network_mass_residual(
-                &[100_000_000, 50_000_000],
-                &[90_000_000, 55_000_000],
-                5_000_000,
-            ))
-        })
+        .run_exact_scalar_ka("KA-MFG-NET-01", "OR-MFG-NET-01", 1, 3, 3, parse_network)
         .expect("run manufactured network KA");
     assert!(net_rec.passed);
 
-    // Run RM26-6 NOPR hook (196/156 denominator).
+    // Run RM26-6 NOPR hook (196/156 denominator), decoding pinned numerator/denominator bytes.
+    let parse_ratio_adder = |raw: &[u8]| -> Result<i128, String> {
+        let s = std::str::from_utf8(raw).map_err(|e| e.to_string())?;
+        let mut num = None;
+        let mut den = None;
+        for part in s.split(';') {
+            let (k, v) = part
+                .split_once('=')
+                .ok_or_else(|| format!("bad kv `{part}`"))?;
+            match k.trim() {
+                "num" => num = Some(v.trim().parse::<i128>().map_err(|e| e.to_string())?),
+                "den" => den = Some(v.trim().parse::<i128>().map_err(|e| e.to_string())?),
+                "total" | "included" => {
+                    let _: u64 = v.trim().parse().map_err(|e: std::num::ParseIntError| e.to_string())?;
+                }
+                other => return Err(format!("unknown key `{other}`")),
+            }
+        }
+        let (Some(n), Some(d)) = (num, den) else {
+            return Err("missing num/den".into());
+        };
+        if d <= 0 {
+            return Err("non-positive den".into());
+        }
+        Ok(n / d)
+    };
     let nopr_rec = runner
-        .run_exact_scalar_ka("KA-RB-01-NOPR", "OR-RM26-6-NOPR", 1, 156, 196, |_| {
-            Ok(-1_423_294_048_624)
-        })
+        .run_exact_scalar_ka("KA-RB-01-NOPR", "OR-RM26-6-NOPR", 1, 156, 196, parse_ratio_adder)
         .expect("run RM26-6 NOPR hook");
     assert!(nopr_rec.passed);
     assert_eq!(nopr_rec.measured_display, "-1.423294048624");
+    // Sensitivity check: different pinned input bytes produce a different computed value!
+    assert_ne!(
+        parse_barlow(b"60000,500000,24000000,720000,1000000,1000000").unwrap(),
+        parse_barlow(b"52000,500000,24000000,720000,1000000,1000000").unwrap()
+    );
+    assert_ne!(
+        parse_network(b"receipts=100000001,50000000;deliveries=90000000,55000000;linepack=5000000").unwrap(),
+        0
+    );
+    assert_eq!(
+        store
+            .verify_manifest(&["OR-BARLOW-192-105", "OR-MFG-NET-01", "OR-RM26-6-NOPR", "OR-RM26-6-FINAL"])
+            .expect("verify full 4-oracle manifest"),
+        4
+    );
 
     // Multi-item FAIL claiming 4/4 MUST refuse InvalidDenominator instead of fabricating 3/4!
     assert!(matches!(
