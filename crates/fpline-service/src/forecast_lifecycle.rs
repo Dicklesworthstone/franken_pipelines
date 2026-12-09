@@ -5,13 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_core::{Digest, WorldId};
 use fpline_envelope::{Envelope, ExitCode, IdempotencyKey, JsonValue, json};
-use fpline_forecast::{ForecastCorrection, ForecastResolution, correct_resolution};
+use fpline_forecast::{ForecastCorrection, ForecastResolution, ResolutionDisposition, correct_resolution};
+use fpline_forecast::resolved_score::{ForecastResolutionRule, RetainedForecastHistory, VerifiedForecastScore};
 use fpline_ledger::{ContextHead, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError};
 use fpline_runtime::storage::DurabilityClass;
 
 use crate::daemon::{
     ServiceNode, ServiceReply, optional_opt_str_arg, request_fingerprint, scoped_idem_key,
 };
+use crate::forecast_verify::{ForecastReadScope, VerificationError, verify_retained};
 use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
@@ -392,18 +394,53 @@ impl ServiceNode {
         if !present {
             return self.forecast_reply_at_cut(self.forecast_not_found(verb), &anchor.anchor_id);
         }
+        let verify = if include_opening && verb == "forecast.show" {
+            match args.get("verify") {
+                Some(JsonValue::Bool(value)) => *value,
+                None => false,
+                _ => return self.forecast_reply_at_cut(self.reply_refusal(verb, 201, "InvalidVerify",
+                    "Supply a boolean verification request.", ExitCode::Usage, vec![]), &anchor.anchor_id),
+            }
+        } else { false };
+        if verify && stored.registration.world != session.world {
+            return self.forecast_reply_at_cut(self.forecast_not_found(verb), &anchor.anchor_id);
+        }
         if let Err(reply) = self.verify_forecast_source_access(session, stored, verb) {
             return self.forecast_reply_at_cut(*reply, &anchor.anchor_id);
         }
         let history = match self.forecast_history_at(stored, head) {
             Ok(Some(history)) => history,
             Ok(None) => return self.forecast_reply_at_cut(self.forecast_not_found(verb), &anchor.anchor_id),
+            Err(_) if verify => return self.forecast_reply_at_cut(
+                self.verification_refusal(verb, VerificationError::Unavailable), &anchor.anchor_id),
             Err(error) => return self.forecast_reply_at_cut(
                 self.reply_refusal_for(Some(session), Some("CELL-FCST"), verb, 542, "ForecastEvidenceUnavailable",
                     &error, ExitCode::Degraded, vec![]), &anchor.anchor_id,
             ),
         };
         let mut data = history.status_data();
+        let mut disposition = history.disposition().to_owned();
+        if verify {
+            let score = match self.verify_forecast_history(session, stored, &history, &anchor.anchor_id,
+                anchor.digest(), anchor.record_time.supported().earliest().unix_seconds()) {
+                Ok(score) => score,
+                Err(error) => return self.forecast_reply_at_cut(self.verification_refusal(verb, error), &anchor.anchor_id),
+            };
+            disposition = score.effective_disposition().as_str().to_owned();
+            data.extend([
+                ("disposition".into(), JsonValue::string(&disposition)),
+                ("effective_disposition".into(), JsonValue::string(&disposition)),
+                ("counted_eligible".into(), JsonValue::Bool(matches!(score.effective_disposition(), ResolutionDisposition::Counted))),
+                ("receipt_authentication".into(), JsonValue::string("independently_verified")),
+                ("receipt_latest_unix_secs".into(), JsonValue::Number(score.receipt_latest_unix_secs().to_string())),
+                ("source_observation_digest".into(), JsonValue::string(score.observation_digest().to_hex())),
+                ("observation_source_digest".into(), JsonValue::string(score.outcome_source().to_hex())),
+                ("disclosure_proof_digest".into(), JsonValue::string(score.disclosure_proof().to_hex())),
+                ("target_rule_digest".into(), JsonValue::string(score.target_rule_digest().to_hex())),
+                ("history_tip".into(), JsonValue::string(score.history_tip().to_hex())),
+                ("resolved_vintage".into(), JsonValue::string(score.resolved_vintage())),
+            ]);
+        }
         data.insert("registration_id".into(), JsonValue::string(id));
         data.insert("commitment_digest".into(), JsonValue::string(stored.commitment.commitment_digest.to_hex()));
         data.insert("question_id".into(), JsonValue::string(&stored.registration.question_id));
@@ -442,7 +479,51 @@ impl ServiceNode {
             data.insert("found_live".into(), JsonValue::Bool(true));
         }
         self.reply_ok(verb, Some(anchor.anchor_id.clone()), data,
-            format!("forecast {id}: {} ({} corrections)", history.disposition(), history.corrections.len()))
+            format!("forecast {id}: {disposition} ({} corrections)", history.corrections.len()))
+    }
+
+    fn verify_forecast_history(
+        &self, session: &VerifiedSession, stored: &StoredForecast, history: &ForecastHistory,
+        anchor_id: &str, anchor_digest: Digest, cut_earliest_unix_secs: i64,
+    ) -> Result<VerifiedForecastScore, VerificationError> {
+        let owner = self.forecast_verifier.as_deref().ok_or(VerificationError::Unavailable)?;
+        let registration = &stored.registration;
+        let rule = ForecastResolutionRule::from_registration_binding(&registration.disclosure_search_rule)
+            .map_err(|_| VerificationError::Unavailable)?;
+        rule.validate(registration).map_err(|_| VerificationError::Failed)?;
+        let record = history.original_record.as_ref().ok_or(VerificationError::Unavailable)?;
+        let original = history.original.as_ref().ok_or(VerificationError::Unavailable)?;
+        let source_digest = forecast_record::retained_observation_source(record).map_err(|_| VerificationError::Failed)?;
+        let access = ForecastReadScope {
+            session, anchor_id, anchor_digest, cut_earliest_unix_secs,
+            registration_id: &stored.commitment.registration_id, rule: &rule, source_digest,
+        }.authorize(owner)?;
+        let disclosure = forecast_record::retained_disclosure_time(record).map_err(|_| VerificationError::Failed)?;
+        let inputs = self.anchor_at(&registration.anchor_id).ok_or(VerificationError::Unavailable)?;
+        if disclosure > cut_earliest_unix_secs
+            || inputs.record_time.supported().latest().unix_seconds() > rule.information_cutoff_unix_secs
+        {
+            return Err(VerificationError::Failed);
+        }
+        let receipt = forecast_record::retained_time_receipt(record, &stored.commitment)
+            .map_err(|_| VerificationError::Failed)?;
+        let retained = RetainedForecastHistory {
+            anchor: anchor_digest, original_resolution: original.resolution_digest,
+            effective_tip: history.proof_digest().ok_or(VerificationError::Unavailable)?,
+            corrections: history.corrections.iter().map(|entry| entry.correction.clone()).collect(),
+        };
+        verify_retained(access, registration, &stored.commitment, stored.nonce, &receipt, retained)
+    }
+
+    fn verification_refusal(&self, verb: &str, error: VerificationError) -> ServiceReply {
+        let (name, detail) = match error {
+            VerificationError::Denied => return self.forecast_not_found(verb),
+            VerificationError::Unavailable => ("ForecastVerificationUnavailable",
+                "Independent forecast verification is unavailable for this registration and cut."),
+            VerificationError::Failed => ("ForecastVerificationFailed",
+                "Independent forecast verification could not establish this resolution at the requested cut."),
+        };
+        self.reply_refusal(verb, 608, name, detail, ExitCode::Authorization, vec![])
     }
 
     fn forecast_not_found(&self, verb: &str) -> ServiceReply {

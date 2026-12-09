@@ -140,6 +140,8 @@ pub struct ServiceNode {
     #[cfg(feature = "m0")]
     pub(crate) forecasts: BTreeMap<String, crate::domain_verbs::StoredForecast>,
     #[cfg(feature = "m0")]
+    pub(crate) forecast_verifier: Option<Box<dyn crate::forecast_verify::ForecastReadVerifier>>,
+    #[cfg(feature = "m0")]
     pub(crate) filing_reads: Option<crate::filing_access::FilingReadConfig>,
     pub(crate) anchor_counter: u64,
     pub(crate) cursor_counter: u64,
@@ -286,6 +288,8 @@ impl ServiceNode {
             certificates: BTreeMap::new(),
             #[cfg(feature = "m0")]
             forecasts: BTreeMap::new(),
+            #[cfg(feature = "m0")]
+            forecast_verifier: None,
             #[cfg(feature = "m0")]
             filing_reads: None,
             anchor_counter: persisted_anchor_counter,

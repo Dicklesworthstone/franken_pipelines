@@ -388,33 +388,13 @@ pub(super) fn replay_resolution(
     {
         return Err("forecast resolution does not bind its committed registration".into());
     }
-    let token_digest = digest(record, "receipt_token_digest")?;
-    let kind = match text(record, "receipt_kind")? {
-        "rfc3161_tsa" => TimeReceiptKind::Rfc3161Tsa {
-            authority_id: text(record, "tsa_authority")?.to_owned(),
-            token_digest,
-        },
-        "transparency_log" => TimeReceiptKind::TransparencyLog {
-            log_id: text(record, "log_id")?.to_owned(),
-            checkpoint_index: record.get("checkpoint_index").and_then(json_u64)
-                .ok_or("forecast resolution missing checkpoint_index")?,
-            inclusion_proof_digest: token_digest,
-        },
-        _ => return Err("forecast resolution has an unsupported receipt kind".into()),
-    };
-    let receipt = IndependentTimeReceipt {
-        commitment_digest: commitment.commitment_digest,
-        receipt_unix_secs: timestamp(record, "receipt_unix_secs")?,
-        trust_anchor_digest: digest(record, "trust_anchor_digest")?,
-        proof_bytes: decode_hex_bytes(text(record, "proof_hex")?).map_err(str::to_owned)?,
-        kind,
-    };
+    let receipt = retained_time_receipt(record, commitment)?;
     let disclosure = DisclosureEvidence {
         question_id: text(record, "question_id")?.to_owned(),
         respondent_id: text(record, "respondent_id")?.to_owned(),
-        earliest_public_disclosure_unix_secs: timestamp(record, "disclosure_unix_secs")?,
+        earliest_public_disclosure_unix_secs: retained_disclosure_time(record)?,
         disclosure_locator: text(record, "disclosure_locator")?.to_owned(),
-        observation_source_digest: digest(record, "observation_source_digest")?,
+        observation_source_digest: retained_observation_source(record)?,
     };
     let outcome = match record.get("outcome") {
         Some(JsonValue::Null) => None,
@@ -458,6 +438,41 @@ pub(super) fn replay_resolution(
         }
     }
     Ok(resolved)
+}
+
+pub(super) fn retained_time_receipt(
+    record: &JsonValue, commitment: &BlindedCommitment,
+) -> Result<IndependentTimeReceipt, String> {
+    let token_digest = digest(record, "receipt_token_digest")?;
+    let kind = match text(record, "receipt_kind")? {
+        "rfc3161_tsa" => TimeReceiptKind::Rfc3161Tsa {
+            authority_id: text(record, "tsa_authority")?.to_owned(),
+            token_digest,
+        },
+        "transparency_log" => TimeReceiptKind::TransparencyLog {
+            log_id: text(record, "log_id")?.to_owned(),
+            checkpoint_index: record.get("checkpoint_index").and_then(json_u64)
+                .ok_or("forecast resolution missing checkpoint_index")?,
+            inclusion_proof_digest: token_digest,
+        },
+        _ => return Err("forecast resolution has an unsupported receipt kind".into()),
+    };
+    let receipt = IndependentTimeReceipt {
+        commitment_digest: commitment.commitment_digest,
+        receipt_unix_secs: timestamp(record, "receipt_unix_secs")?,
+        trust_anchor_digest: digest(record, "trust_anchor_digest")?,
+        proof_bytes: decode_hex_bytes(text(record, "proof_hex")?).map_err(str::to_owned)?,
+        kind,
+    };
+    Ok(receipt)
+}
+
+pub(super) fn retained_observation_source(record: &JsonValue) -> Result<Digest, String> {
+    digest(record, "observation_source_digest")
+}
+
+pub(super) fn retained_disclosure_time(record: &JsonValue) -> Result<i64, String> {
+    timestamp(record, "disclosure_unix_secs")
 }
 
 fn text<'a>(record: &'a JsonValue, key: &str) -> Result<&'a str, String> {

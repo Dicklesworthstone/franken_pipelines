@@ -372,6 +372,12 @@ pub fn parse_daemon_command(
                 args.insert("proof_hex".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--verify" if verb == "forecast.show" => {
+                if args.insert("verify".into(), JsonValue::Bool(true)).is_some() {
+                    return Err("forecast verification was requested twice");
+                }
+                i += 1;
+            }
             "--registration-id" if i + 1 < rest.len() => {
                 if args.contains_key("registration_id") {
                     return Err("forecast registration ID must be supplied once");
@@ -1358,6 +1364,19 @@ mod tests {
             request.extend(options);
             assert!(parse_daemon_command(&request).is_err());
         }
+    }
+
+    #[test]
+    fn forecast_show_verification_reaches_both_command_surfaces() {
+        let words = ["forecast", "show", "fc_0123456789abcdef", "--verify", "--as-of", "anc_0000000000000001"];
+        let invocation = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(invocation.args["verify"], JsonValue::Bool(true));
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+        assert_eq!(catalog.parse_cli(&argv).unwrap().into_arguments(), invocation.args);
+        assert!(parse_daemon_command(&["forecast", "show", "fc_first", "--verify", "--verify"]).is_err());
+        assert!(parse_daemon_command(&["forecast", "register", "--verify"]).is_err());
     }
 
     #[test]

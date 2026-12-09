@@ -521,6 +521,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 ..str_arg("registration_id", "Forecast registration ID (fc_...); also accepts --registration-id.", true)
             },
             str_arg("as_of", "Optional anchor ID; the reply identifies the exact served cut.", false),
+            bool_arg("verify", "Use the node's installed verifier to authenticate the receipt, read the registered source and replay the score and corrections at this anchor."),
         ],
         None,
     );

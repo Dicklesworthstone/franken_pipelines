@@ -638,3 +638,6 @@ fn unbound_foreign_ambiguous_and_late_policy_inputs_refuse_before_write() {
     assert_eq!(node.ledger().head(ContextId::CellFcst), before);
     assert_eq!(fs::read(dir.join("ops/forecast_vault.json")).unwrap(), old_vault);
 }
+
+#[path = "forecast_recovery/verified_show.rs"]
+mod verified_show;
