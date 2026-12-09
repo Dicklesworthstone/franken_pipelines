@@ -9,7 +9,7 @@ use fpline_core::hash::sha256_bytes;
 use fpline_envelope::{JsonValue, json};
 use fpline_ratebase::census::{
     CensusKey, CensusPins, ReceiptsState, comparison::{ExpectedCensusRow, FrozenCensusPanel},
-    source::Page520Concepts,
+    source::{Page520Concepts, Page520Taxonomy},
 };
 use fpline_time::Instant;
 use fpline_units::{BasisRow, Unit};
@@ -23,10 +23,18 @@ pub(crate) struct CensusFiling {
     pub(crate) source: SourceSha256,
     /// Per-filing extractor provenance when the reviewed deployment changed.
     pub(crate) extraction: Option<FilingExtraction>,
+    pub(crate) release: Option<String>,
     pub(crate) lines: [Option<FilingFactId>; 4],
 }
 
+/// Original filing taxonomy and reviewed correspondence to the canonical census.
+pub(crate) struct CensusRelease {
+    pub(crate) schema_ref: String,
+    pub(crate) taxonomy: Page520Taxonomy,
+}
+
 pub(crate) struct CensusDocuments {
+    pub(crate) releases: BTreeMap<String, CensusRelease>,
     pub(crate) roster: Vec<CensusFiling>,
     pub(crate) panel: FrozenCensusPanel,
     pub(crate) concepts: Page520Concepts,
@@ -65,23 +73,32 @@ fn read_extraction(parser: &JsonValue) -> Parsed<FilingExtraction> {
 }
 
 fn read_roster(value: &JsonValue, known_members: &BTreeSet<FilingDimensionValue>,
-    default_extraction: &FilingExtraction) -> Parsed<Vec<CensusFiling>> {
+    default_extraction: &FilingExtraction, releases: &BTreeMap<String, CensusRelease>) -> Parsed<Vec<CensusFiling>> {
+    let release_members: BTreeMap<_, BTreeSet<_>> = releases.iter().map(|(name, release)|
+        (name.as_str(), release.taxonomy.members.values().collect())).collect();
+    let mut source_releases = BTreeMap::new();
     let mut roster = Vec::new();
     let mut vintages = BTreeSet::new();
     let mut identities = BTreeMap::new();
     let mut facts = BTreeSet::new();
     for row in nonempty_rows(value)? {
-        let extraction = if let Some(parser) = row.get("extraction") {
-            fields(row, &["cid", "year", "system", "filing_id", "published_unix_secs", "source_sha256", "lines", "extraction"])?;
-            Some(read_extraction(parser)?)
-        } else {
-            fields(row, &["cid", "year", "system", "filing_id", "published_unix_secs", "source_sha256", "lines"])?;
-            None
-        };
+        let mut keys = vec!["cid", "year", "system", "filing_id", "published_unix_secs", "source_sha256", "lines"];
+        if row.get("extraction").is_some() { keys.push("extraction"); }
+        if !releases.is_empty() { keys.push("release"); }
+        fields(row, &keys)?;
+        let extraction = row.get("extraction").map(read_extraction).transpose()?;
         let key = read_key(row)?;
+        let release = row.get("release").map(string).transpose()?;
+        if let Some(release) = release {
+            let valid = release_members.get(release).ok_or_else(invalid)?;
+            if !valid.contains(&key.system) { return Err(invalid()); }
+        }
         let filing_id = id(get(row, "filing_id")?)?;
         let published = instant(row, "published_unix_secs")?;
         let source = source(get(row, "source_sha256")?)?;
+        if source_releases.insert(source, release).is_some_and(|previous| previous != release) {
+            return Err(invalid());
+        }
         if !known_members.contains(&key.system) || !vintages.insert((key.clone(), filing_id.clone())) {
             return Err(invalid());
         }
@@ -97,7 +114,7 @@ fn read_roster(value: &JsonValue, known_members: &BTreeSet<FilingDimensionValue>
             if let Some(id) = &fact && !facts.insert(id.clone()) { return Err(invalid()); }
             *slot = fact;
         }
-        roster.push(CensusFiling { key, filing_id, published, source, extraction, lines });
+        roster.push(CensusFiling { key, filing_id, published, source, extraction, release: release.map(str::to_owned), lines });
     }
     Ok(roster)
 }
@@ -146,22 +163,57 @@ fn tolerance(value: &JsonValue) -> Parsed<()> {
     Ok(())
 }
 
-fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -> Parsed<CensusDocuments> {
-    fields(value, &["schema", "cut_unix_secs", "minutes_east_of_utc", "basis", "extraction", "system_axis",
-        "members", "totals", "concepts", "calculation_role", "locators", "roster"])?;
-    if field(value, "schema")? != "fpline.page520.snapshot/1" || instant(value, "cut_unix_secs")? != panel.cut {
-        return Err(invalid());
-    }
+fn read_taxonomy(value: &JsonValue) -> Parsed<Page520Taxonomy> {
     let names = get(value, "concepts")?;
     fields(names, &LINES)?;
     let concepts = Page520Concepts {
         receipts_16: read_name(get(names, "16")?)?, deliveries_30: read_name(get(names, "30")?)?,
         lauf_32: read_name(get(names, "32")?)?, filed_total_34: read_name(get(names, "34")?)?,
     };
-    let line_names = [&concepts.receipts_16, &concepts.deliveries_30, &concepts.lauf_32, &concepts.filed_total_34];
     let system_axis = read_name(get(value, "system_axis")?)?;
-    let distinct: BTreeSet<_> = line_names.into_iter().collect();
+    let distinct = [&concepts.receipts_16, &concepts.deliveries_30, &concepts.lauf_32, &concepts.filed_total_34]
+        .into_iter().collect::<BTreeSet<_>>();
     if distinct.len() != 4 || distinct.contains(&&system_axis) { return Err(invalid()); }
+    let value = get(value, "members")?;
+    let mut members = BTreeMap::new();
+    for entry in nonempty_rows(value)? {
+        fields(entry, &["raw", "canonical"])?;
+        let raw = read_dimension(get(entry, "raw")?)?;
+        let canonical = read_dimension(get(entry, "canonical")?)?;
+        if members.insert(raw, canonical).is_some() { return Err(invalid()); }
+    }
+    Ok(Page520Taxonomy { concepts, system_axis, members })
+}
+
+fn read_releases(value: &JsonValue, known: &BTreeSet<FilingDimensionValue>) -> Parsed<BTreeMap<String, CensusRelease>> {
+    let mut releases = BTreeMap::new();
+    let mut references = BTreeSet::new();
+    for item in nonempty_rows(value)? {
+        fields(item, &["id", "schema_ref", "concepts", "system_axis", "members"])?;
+        let name = field(item, "id")?;
+        let schema_ref = field(item, "schema_ref")?;
+        if schema_ref.chars().any(|c| c.is_whitespace() || c.is_control())
+            || !references.insert(schema_ref) { return Err(invalid()); }
+        let taxonomy = read_taxonomy(item)?;
+        if taxonomy.members.values().any(|member| !known.contains(member)) { return Err(invalid()); }
+        let release = CensusRelease { schema_ref: schema_ref.to_owned(), taxonomy };
+        if releases.insert(name.to_owned(), release).is_some() { return Err(invalid()); }
+    }
+    Ok(releases)
+}
+
+fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -> Parsed<CensusDocuments> {
+    let mut keys = vec!["schema", "cut_unix_secs", "minutes_east_of_utc", "basis", "extraction", "system_axis",
+        "members", "totals", "concepts", "calculation_role", "locators", "roster"];
+    match field(value, "schema")? {
+        "fpline.page520.snapshot/1" => (),
+        "fpline.page520.snapshot/2" => keys.push("releases"),
+        _ => return Err(invalid()),
+    }
+    fields(value, &keys)?;
+    if instant(value, "cut_unix_secs")? != panel.cut { return Err(invalid()); }
+    let Page520Taxonomy { concepts, system_axis, members } = read_taxonomy(value)?;
+    let line_names = [&concepts.receipts_16, &concepts.deliveries_30, &concepts.lauf_32, &concepts.filed_total_34];
     let mapped = get(value, "locators")?;
     fields(mapped, &LINES)?;
     let locators = [field(mapped, "16")?, field(mapped, "30")?, field(mapped, "32")?, field(mapped, "34")?];
@@ -172,13 +224,6 @@ fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -
         { return Err(invalid()); }
     }
     linkbase::validate(linkbase, field(value, "calculation_role")?, locators).map_err(|_| invalid())?;
-    let mut members = BTreeMap::new();
-    for entry in nonempty_rows(get(value, "members")?)? {
-        fields(entry, &["raw", "canonical"])?;
-        let raw = read_dimension(get(entry, "raw")?)?;
-        let canonical = read_dimension(get(entry, "canonical")?)?;
-        if members.insert(raw, canonical).is_some() { return Err(invalid()); }
-    }
     let known: BTreeSet<_> = members.values().cloned().collect();
     let totals = unique(get(value, "totals")?, MAX_ROWS, read_dimension)?;
     if !totals.is_subset(&known) { return Err(invalid()); }
@@ -186,8 +231,9 @@ fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -
     let minutes_east_of_utc = i16::try_from(integer(get(value, "minutes_east_of_utc")?)?).map_err(|_| invalid())?;
     if basis.unit() != Unit::Dth || !(-840..=840).contains(&minutes_east_of_utc) { return Err(invalid()); }
     let extraction = read_extraction(get(value, "extraction")?)?;
-    let roster = read_roster(get(value, "roster")?, &known, &extraction)?;
-    Ok(CensusDocuments { roster, panel, concepts, system_axis, members, totals, basis, minutes_east_of_utc, extraction })
+    let releases = value.get("releases").map(|rows| read_releases(rows, &known)).transpose()?.unwrap_or_default();
+    let roster = read_roster(get(value, "roster")?, &known, &extraction, &releases)?;
+    Ok(CensusDocuments { releases, roster, panel, concepts, system_axis, members, totals, basis, minutes_east_of_utc, extraction })
 }
 
 pub(crate) fn decode(snapshot: &[u8], linkbase: &[u8], tolerance_row: &[u8], oracle: &[u8],

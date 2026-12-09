@@ -131,3 +131,63 @@ fn one_filing_can_pin_its_extractor_version_across_multiple_reporting_members() 
     let snapshot = String::from_utf8(json::encode(&snapshot).unwrap()).unwrap();
     assert!(parse(&snapshot, LINKBASE, TOLERANCE, ROW).is_err());
 }
+
+const RELEASE: &str = r#"{"id":"release-a","schema_ref":"https://example.invalid/a/form2.xsd",
+    "system_axis":["urn:ferc:a","OperatingSystem"],
+    "members":[{"raw":{"typed":"Legacy North"},"canonical":{"typed":"north"}}],
+    "concepts":{"16":["urn:ferc:a","Receipts"],"30":["urn:ferc:a","Deliveries"],
+                "32":["urn:ferc:a","UnaccountedFor"],"34":["urn:ferc:a","FiledTotal"]}}"#;
+
+fn versioned(releases: &str) -> String {
+    SNAPSHOT.replace("snapshot/1", "snapshot/2")
+        .replace(r#""roster":["#, &format!(r#""releases":[{releases}],"roster":["#))
+        .replace(r#""lines":["#, r#""release":"release-a","lines":["#)
+}
+
+#[test]
+fn versioned_roster_maps_original_names_to_the_canonical_2025_network() {
+    let second_release = RELEASE.replace("release-a", "release-b").replace("/a/", "/b/")
+        .replace("urn:ferc:a", "urn:ferc:b");
+    let snapshot = versioned(&format!("{RELEASE},{second_release}"));
+    let docs = parse(&snapshot, LINKBASE, TOLERANCE, ROW).unwrap();
+    assert_eq!(docs.roster[0].release.as_deref(), Some("release-a"));
+    assert_eq!(docs.releases.len(), 2);
+    assert_eq!(docs.concepts.lauf_32.namespace, "urn:ferc");
+    let release = &docs.releases["release-a"];
+    assert_eq!(release.schema_ref, "https://example.invalid/a/form2.xsd");
+    assert_eq!(release.taxonomy.concepts.lauf_32.local_name, "UnaccountedFor");
+    assert_eq!(release.taxonomy.system_axis.namespace, "urn:ferc:a");
+    let old_member = FilingDimensionValue::Typed("Legacy North".into());
+    assert_eq!(release.taxonomy.members.get(&old_member), Some(&docs.roster[0].key.system));
+
+    for invalid in [
+        versioned(""),
+        snapshot.replace("snapshot/2", "snapshot/1"),
+        snapshot.replace(r#""release":"release-a","#, ""),
+        snapshot.replace(r#""release":"release-a""#, r#""release":"unknown""#),
+        snapshot.replace("release-b", "release-a"),
+        snapshot.replace("/b/form2.xsd", "/a/form2.xsd"),
+        snapshot.replace(r#""Legacy North"},"canonical":{"typed":"north""#,
+            r#""Legacy North"},"canonical":{"typed":"unknown""#),
+        snapshot.replace(r#""urn:ferc:a","Deliveries""#, r#""urn:ferc:a","Receipts""#),
+    ] {
+        assert!(parse(&invalid, LINKBASE, TOLERANCE, ROW).is_err());
+    }
+}
+
+#[test]
+fn a_retained_original_cannot_be_assigned_two_taxonomy_releases() {
+    let second_release = RELEASE.replace("release-a", "release-b").replace("/a/", "/b/");
+    let snapshot = versioned(&format!("{RELEASE},{second_release}"));
+    let mut document = json::parse(snapshot.as_bytes()).unwrap();
+    let JsonValue::Object(fields) = &mut document else { panic!("expected snapshot"); };
+    let JsonValue::Array(roster) = fields.get_mut("roster").unwrap() else { panic!("expected roster"); };
+    let mut second = roster[0].clone();
+    let JsonValue::Object(fields) = &mut second else { panic!("expected filing"); };
+    fields.insert("year".into(), JsonValue::Number("2022".into()));
+    fields.insert("release".into(), JsonValue::string("release-b"));
+    fields.insert("lines".into(), JsonValue::Array(vec![JsonValue::Null; 4]));
+    roster.push(second);
+    let snapshot = String::from_utf8(json::encode(&document).unwrap()).unwrap();
+    assert!(parse(&snapshot, LINKBASE, TOLERANCE, ROW).is_err());
+}

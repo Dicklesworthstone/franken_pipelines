@@ -16,7 +16,7 @@ use std::ops::Range;
 
 #[path = "retained_periods.rs"]
 mod retained_periods;
-pub use retained_periods::{RetainedPeriods, retained_instance_contexts};
+pub use retained_periods::{RetainedPeriods, retained_instance_contexts, retained_schema_ref};
 
 pub const XBRL_PARSER_ID: &str = "fpline-xbrl.xbrl";
 pub const XBRL_PARSER_VERSION: &str = "2";
@@ -414,10 +414,7 @@ pub fn decode_xbrl_with_limits<'a>(
         let node = &xml.nodes()[index];
         if is_name(node, LINKBASE, "schemaRef") {
             if phase != 0 { return Err(error(node, XbrlErrorKind::InvalidStructure, "schemaRef must precede other instance children")); }
-            require_xlink(node, "simple")?;
-            require_empty(node, XbrlErrorKind::InvalidStructure)?;
-            let href = required(node, XLINK, "href", XbrlErrorKind::InvalidStructure)?;
-            let resolved = resolved_reference(&xml, index, href, &mut remaining_bytes)?;
+            let (href, resolved) = schema_reference(&xml, index, &mut remaining_bytes)?;
             let package = taxonomy.resolve(&resolved).map_err(|cause| error(node, XbrlErrorKind::UnknownTaxonomy(cause), "schemaRef has no matching pinned taxonomy"))?;
             for value in [&package.package_id, &package.version, &package.entrypoint, &resolved] {
                 charge_bytes(value.len(), &mut remaining_bytes, node)?;
@@ -652,6 +649,15 @@ fn effective_base(xml: &XmlDocument<'_>, mut index: usize, remaining: &mut usize
             .map_err(|_| error(node, XbrlErrorKind::UnsupportedReference, "invalid xml:base URI reference"))?);
     }
     Ok(base)
+}
+
+fn schema_reference<'a>(xml: &'a XmlDocument<'_>, index: usize, remaining: &mut usize)
+    -> Result<(&'a str, String), XbrlError> {
+    let node = &xml.nodes()[index];
+    require_xlink(node, "simple")?;
+    require_empty(node, XbrlErrorKind::InvalidStructure)?;
+    let href = required(node, XLINK, "href", XbrlErrorKind::InvalidStructure)?;
+    Ok((href, resolved_reference(xml, index, href, remaining)?))
 }
 
 fn resolved_reference(xml: &XmlDocument<'_>, index: usize, reference: &str, remaining: &mut usize) -> Result<String, XbrlError> {

@@ -64,6 +64,7 @@ fn config() -> GovernorConfig { GovernorConfig::new(vec![HostConfig { host: "exa
 struct Filing {
     xml: String, witness: String, act: LegalFact, facts: BTreeMap<String, AdmittedExtraction>, published: i64,
 }
+struct FilingRelease<'a> { ns: &'a str, entry: &'a str, year: i32, filing_id: ScopeId, published: i64 }
 type FilingRow<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, &'a str, &'a str);
 
 impl Filing {
@@ -90,28 +91,38 @@ impl Filing {
         quarter: Option<u8>, nil_annual_fuel: bool, concepts: &[&str],
         rows: &[FilingRow<'_>],
     ) -> Self {
-        let published = 1 + i64::from(quarter.unwrap_or(4));
-        let schema = format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" targetNamespace="{NS}">{}</xs:schema>"#,
+        let release = FilingRelease { ns: NS, entry: ENTRY, year: 2025,
+            filing_id: id(&format!("synthetic-fuel-{}", quarter.unwrap_or(4))),
+            published: 1 + i64::from(quarter.unwrap_or(4)) };
+        Self::from_release(release, quarter, nil_annual_fuel, concepts, rows)
+    }
+    fn from_release(
+        release: FilingRelease<'_>, quarter: Option<u8>, nil_annual_fuel: bool,
+        concepts: &[&str], rows: &[FilingRow<'_>],
+    ) -> Self {
+        let FilingRelease { ns, entry, year, filing_id, published } = release;
+        let next_year = year + 1;
+        let schema = format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" targetNamespace="{ns}">{}</xs:schema>"#,
             concepts.iter().map(|name| format!(r#"<xs:element name="{name}" type="xbrli:decimalItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>"#)).collect::<String>());
-        let resources = [PinnedResource { uri: ENTRY, bytes: schema.as_bytes(), sha256: sha256_bytes(schema.as_bytes()) }];
-        let mut package = PinnedTaxonomyPackage { package_id: "synthetic-fuel", version: "1", entrypoint: ENTRY,
+        let resources = [PinnedResource { uri: entry, bytes: schema.as_bytes(), sha256: sha256_bytes(schema.as_bytes()) }];
+        let mut package = PinnedTaxonomyPackage { package_id: "synthetic-fuel", version: "1", entrypoint: entry,
             resources: &resources, package_sha256: [0; 32] };
         package.package_sha256 = package_manifest_sha256(&package).unwrap();
         let taxonomy = TaxonomySet::load(&[package], TaxonomyLimits::default()).unwrap();
-        let pin = taxonomy.resolve(ENTRY).unwrap();
+        let pin = taxonomy.resolve(entry).unwrap();
         let mut map = format!(r#"schema_version = 1
 id = "synthetic-fuel-map"
 package_id = "synthetic-fuel"
 taxonomy_version = "1"
-entrypoint = "{ENTRY}"
+entrypoint = "{entry}"
 package_sha256 = "sha256:{}"
 entrypoint_sha256 = "sha256:{}"
-effective_from = "2025-01-01"
-effective_to = "2026-01-01"
+effective_from = "{year}-01-01"
+effective_to = "{next_year}-01-01"
 "#, Digest::from_bytes(pin.package_sha256), Digest::from_bytes(pin.entrypoint_sha256));
         let mut contexts = BTreeMap::new(); let mut values = String::new();
         for (slot, concept, period, station, page, amount) in rows {
-            let station_dimension = station.map_or(String::new(), |member| format!(r#", {{ axis = "{{{NS}}}StationAxis", container = "segment", member = "{{{NS}}}{member}" }}"#));
+            let station_dimension = station.map_or(String::new(), |member| format!(r#", {{ axis = "{{{ns}}}StationAxis", container = "segment", member = "{{{ns}}}{member}" }}"#));
             let form = if quarter.is_some() { "3Q" } else { "2" };
             map.push_str(&format!(r#"
 [[concepts]]
@@ -123,44 +134,43 @@ column = "reported"
 period = "{period}"
 required = true
 collected = true
-concept = "{{{NS}}}{concept}"
+concept = "{{{ns}}}{concept}"
 declared_type = "{{http://www.xbrl.org/2003/instance}}decimalItemType"
 transform = "decimal"
-unit = {{ measures = ["{{{NS}}}Dth"], output = "Dth", basis = "BTU-IT" }}
-dimensions = [{{ axis = "{{{NS}}}SystemAxis", container = "segment", member = "{{{NS}}}Main" }}{station_dimension}]
+unit = {{ measures = ["{{{ns}}}Dth"], output = "Dth", basis = "BTU-IT" }}
+dimensions = [{{ axis = "{{{ns}}}SystemAxis", container = "segment", member = "{{{ns}}}Main" }}{station_dimension}]
 authority = "synthetic:owner-fuel-map"
 "#));
             let context = format!("{period}-{}", station.unwrap_or("system"));
             let (start, end) = match (quarter, *period) {
-                (_, "q4") => ("2025-10-01", "2025-12-31"),
-                (Some(1), _) => ("2025-01-01", "2025-03-31"),
-                (Some(2), _) => ("2025-01-01", "2025-06-30"),
-                (Some(3), _) => ("2025-01-01", "2025-09-30"),
-                _ => ("2025-01-01", "2025-12-31"),
+                (_, "q4") => ("10-01", "12-31"),
+                (Some(1), _) => ("01-01", "03-31"),
+                (Some(2), _) => ("01-01", "06-30"),
+                (Some(3), _) => ("01-01", "09-30"),
+                _ => ("01-01", "12-31"),
             };
             let station_member = station.map_or(String::new(), |member|
                 format!(r#"<xbrldi:explicitMember dimension="t:StationAxis">t:{member}</xbrldi:explicitMember>"#));
-            contexts.insert(context.clone(), format!(r#"<xbrli:context id="{context}"><xbrli:entity><xbrli:identifier scheme="urn:synthetic:cid">C001060</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="t:SystemAxis">t:Main</xbrldi:explicitMember>{station_member}</xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>{start}</xbrli:startDate><xbrli:endDate>{end}</xbrli:endDate></xbrli:period></xbrli:context>"#));
+            contexts.insert(context.clone(), format!(r#"<xbrli:context id="{context}"><xbrli:entity><xbrli:identifier scheme="urn:synthetic:cid">C001060</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="t:SystemAxis">t:Main</xbrldi:explicitMember>{station_member}</xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>{year}-{start}</xbrli:startDate><xbrli:endDate>{year}-{end}</xbrli:endDate></xbrli:period></xbrli:context>"#));
             if quarter.is_none() && *slot == "fuel" && nil_annual_fuel {
                 values.push_str(&format!(r#"<t:{concept} contextRef="{context}" unitRef="u" xsi:nil="true"/>"#));
             } else {
                 values.push_str(&format!(r#"<t:{concept} contextRef="{context}" unitRef="u" decimals="INF">{amount}</t:{concept}>"#));
             }
         }
-        let xml = format!(r#"<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:t="{NS}"><link:schemaRef xlink:type="simple" xlink:href="{ENTRY}"/>{}<xbrli:unit id="u"><xbrli:measure>t:Dth</xbrli:measure></xbrli:unit>{values}</xbrli:xbrl>"#,
+        let xml = format!(r#"<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:t="{ns}"><link:schemaRef xlink:type="simple" xlink:href="{entry}"/>{}<xbrli:unit id="u"><xbrli:measure>t:Dth</xbrli:measure></xbrli:unit>{values}</xbrli:xbrl>"#,
             contexts.into_values().collect::<String>());
-        let date = |text: &str| PeriodDate { lexical: text.into(), kind: PeriodDateKind::Date };
+        let date = |text: &str| PeriodDate { lexical: format!("{year}-{text}"), kind: PeriodDateKind::Date };
         let duration = |start, end| XbrlPeriod::Duration { start: date(start), end: date(end) };
         let periods = match quarter {
-            None => BTreeMap::from([("annual".into(), duration("2025-01-01", "2025-12-31")), ("q4".into(), duration("2025-10-01", "2025-12-31"))]),
-            Some(value) => BTreeMap::from([("current".into(), duration("2025-01-01", match value { 1 => "2025-03-31", 2 => "2025-06-30", _ => "2025-09-30" }))]),
+            None => BTreeMap::from([("annual".into(), duration("01-01", "12-31")), ("q4".into(), duration("10-01", "12-31"))]),
+            Some(value) => BTreeMap::from([("current".into(), duration("01-01", match value { 1 => "03-31", 2 => "06-30", _ => "09-30" }))]),
         };
         let request = ExtractionRequest { form: if quarter.is_some() { FilingForm::Form3Q } else { FilingForm::Form2 },
-            entity_scheme: "urn:synthetic:cid".into(), entity_identifier: "C001060".into(), effective_on: CivilDate::new(2025, 7, 1).unwrap(), periods };
+            entity_scheme: "urn:synthetic:cid".into(), entity_identifier: "C001060".into(), effective_on: CivilDate::new(year, 7, 1).unwrap(), periods };
         let mapping = ConceptMap::load(&map, sha256_bytes(map.as_bytes())).unwrap();
         let extracted = extract_xbrl(xml.as_bytes(), sha256_bytes(xml.as_bytes()), &taxonomy, &mapping, &request).unwrap();
         let restrictions = SourceRestrictions { label: Label::public(), rights: RightsManifest::new([]).unwrap() };
-        let filing_id = id(&format!("synthetic-fuel-{}", quarter.unwrap_or(4)));
         let mut act_spec = records_common::legal_spec(&world(), at(published - 1).unix_seconds(), LegalStatus::Filed);
         act_spec.kind = LegalKind::FilingAct; act_spec.issuer = Issuer::Transporter(id("C001060"));
         act_spec.instrument = LegalInstrument { identity: filing_id.clone(), version: id("v1"), locator: "synthetic issuer filing".into() };

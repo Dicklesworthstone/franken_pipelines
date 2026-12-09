@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fpline_claim::{FilingDimensionValue, FilingExtraction, FilingForm, FilingLocator, FilingPeriod, FilingQName, FilingRespondent, ScopeId, SourceSha256};
 use fpline_core::hash::{hash, sha256_bytes};
 use fpline_filing::admission::{PeriodConvention, filing_period};
-use fpline_xbrl::xbrl::{ContextMember, XbrlContext, XbrlPeriod, retained_instance_contexts};
+use fpline_xbrl::xbrl::{ContextMember, XbrlContext, XbrlPeriod, retained_instance_contexts, retained_schema_ref};
 use fpline_envelope::JsonValue;
 use fpline_xbrl::xml::{XmlLimits, parse_xml};
 use crate::{ServiceNode, filing_store::ConsumerFiling};
@@ -19,6 +19,7 @@ pub(super) struct Scope<'a> {
     pub axis: &'a FilingQName,
     pub aliases: &'a BTreeMap<FilingDimensionValue, FilingDimensionValue>,
     pub convention: PeriodConvention,
+    pub schema_ref: Option<&'a str>,
 }
 
 /// Return the canonical annual period and exact raw member when an original
@@ -46,6 +47,32 @@ fn relevant(context: &XbrlContext<'_>, scope: &Scope<'_>,
     Some(systems.contains(canonical).then_some((period, raw)))
 }
 
+const LINES: [&str; 4] = ["16", "30", "32", "34"];
+
+fn scoped_member<'a>(
+    scope: &Scope<'_>, domains: &BTreeMap<FilingPeriod, BTreeSet<FilingDimensionValue>>,
+    period: FilingPeriod, dimensions: &'a BTreeMap<FilingQName, FilingDimensionValue>,
+) -> Option<&'a FilingDimensionValue> {
+    let member = dimensions.get(scope.axis).filter(|_| dimensions.len() == 1)?;
+    let system = scope.aliases.get(member)?;
+    domains.get(&period)?.contains(system).then_some(member)
+}
+
+/// The independently retained printed address also identifies each operand.
+/// An erroneous QName entry must not turn an admitted line into an absence.
+fn mapped_line(scope: &Scope<'_>, element: &FilingQName, address: Option<&JsonValue>,
+    in_scope: bool) -> Option<Option<usize>> {
+    let mapped = scope.concepts.iter().position(|name| *name == element);
+    if in_scope && let Some(address) = address
+        && address.get("page").and_then(JsonValue::as_str) == Some("520")
+        && let Some(line) = address.get("line").and_then(JsonValue::as_str)
+        && let Some(physical) = LINES.iter().position(|&value| value == line)
+        && (mapped != Some(physical) || address.get("form").and_then(JsonValue::as_str) != Some("2")) {
+        return None;
+    }
+    Some(mapped)
+}
+
 /// Compare membership in both directions. An unrelated occurrence may be
 /// skipped only when the admitted cell itself falls outside the frozen scope.
 fn matched_coordinate(
@@ -53,12 +80,10 @@ fn matched_coordinate(
     line: usize, period: FilingPeriod, dimensions: &BTreeMap<FilingQName, FilingDimensionValue>,
     occurrence: Option<&(usize, FilingPeriod, FilingDimensionValue)>,
 ) -> Option<bool> {
-    let member = dimensions.get(scope.axis).filter(|_| dimensions.len() == 1);
-    let in_scope = member.and_then(|raw| scope.aliases.get(raw)).is_some_and(|system|
-        domains.get(&period).is_some_and(|members| members.contains(system)));
+    let member = scoped_member(scope, domains, period, dimensions);
     match occurrence {
-        None if !in_scope => Some(false),
-        Some((raw_line, raw_period, raw_member)) if in_scope && line == *raw_line
+        None if member.is_none() => Some(false),
+        Some((raw_line, raw_period, raw_member)) if line == *raw_line
             && period == *raw_period && member == Some(raw_member) => Some(true),
         _ => None,
     }
@@ -76,9 +101,18 @@ pub(super) fn prove(node: &ServiceNode, source: SourceSha256, cid: &ScopeId, fil
     if original.source_sha256 != source || hash(&bytes) != original.content_digest
         || sha256_bytes(&bytes) != *source.as_bytes() { return None; }
     let xml = parse_xml(&bytes, XmlLimits::default()).ok()?;
-    let root = &xml.nodes()[xml.root()];
-    if root.name.namespace != "http://www.xbrl.org/2003/instance" || root.name.local != "xbrl" { return None; }
+    let entrypoint = retained_schema_ref(&xml).ok()?;
+    if scope.schema_ref.is_some_and(|expected| expected != entrypoint) { return None; }
     let contexts = retained_instance_contexts(&xml).ok()?;
+    // A genuine annual system row must have an original, single-axis
+    // context for its exact canonical member, even if it has no census facts.
+    let mut witnessed = BTreeMap::<_, BTreeSet<_>>::new();
+    for context in contexts.values() {
+        if let Some((period, member)) = relevant(context, scope, domains).flatten() {
+            witnessed.entry(period).or_default().insert(scope.aliases.get(&member)?.clone());
+        }
+    }
+    if &witnessed != domains { return None; }
     let mut required = BTreeMap::new();
     for (index, element) in xml.nodes().iter().enumerate() {
         let Some(line) = scope.concepts.iter().position(|name|
@@ -90,6 +124,10 @@ pub(super) fn prove(node: &ServiceNode, source: SourceSha256, cid: &ScopeId, fil
             required.insert(index, (line, period, member));
         }
     }
+    // Legacy rosters carry no expected entrypoint. They can establish their
+    // asserted release vocabulary only through native facts on the mapped
+    // axis. XML namespace declarations alone would accept an unused taxonomy.
+    if scope.schema_ref.is_none() && required.is_empty() { return None; }
     let mut admitted = BTreeSet::new();
     for record in records {
         let fact = &record.fact;
@@ -97,8 +135,10 @@ pub(super) fn prove(node: &ServiceNode, source: SourceSha256, cid: &ScopeId, fil
         if fact.extraction() != extraction || fact.filing_id() != filing || cell.form != FilingForm::Form2
             || cell.respondent != FilingRespondent::Cid(cid.clone()) { continue; }
         let FilingLocator::Xbrl { element, context, dimensions } = &cell.locator else { continue; };
-        let Some(line) = scope.concepts.iter().position(|name| *name == element) else { continue; };
-        let address = record.provenance.get("address")?;
+        let address = record.provenance.get("address");
+        let in_scope = scoped_member(scope, domains, cell.period, dimensions).is_some();
+        let Some(line) = mapped_line(scope, element, address, in_scope)? else { continue; };
+        let address = address?;
         let point = record.provenance.get("coordinate")?;
         let index = number(point.get("node_index"))?;
         if !matched_coordinate(scope, domains, line, cell.period, dimensions, required.get(&index))? {
@@ -107,7 +147,7 @@ pub(super) fn prove(node: &ServiceNode, source: SourceSha256, cid: &ScopeId, fil
         if record.source.raw.source_sha256 != source || record.source.raw.cas_root != original.cas_root
             || record.source.raw.content_digest != original.content_digest
             || address.get("form")?.as_str()? != "2" || address.get("page")?.as_str()? != "520"
-            || address.get("line")?.as_str()? != ["16","30","32","34"][line]
+            || address.get("line")?.as_str()? != LINES[line]
             || point.get("kind")?.as_str()? != "xbrl" || point.get("context")?.as_str()? != context
             || point.get("document_sha256")?.as_str()? != source.to_hex() { return None; }
         let element = xml.node(index)?;
@@ -126,6 +166,21 @@ mod tests {
     use fpline_time::{Instant, TimeInterval};
 
     #[test]
+    fn retained_printed_operand_cannot_be_hidden_by_a_changed_qname() {
+        let name = |local: &str| FilingQName { namespace: "urn:old".into(), local_name: local.into() };
+        let [receipts, deliveries, lauf, total, axis] = ["Received", "Delivered", "Lauf", "Total", "System"].map(name);
+        let wrong = name("DifferentLauf");
+        let aliases = BTreeMap::new();
+        let scope = Scope { concepts: [&receipts, &deliveries, &lauf, &total], axis: &axis, aliases: &aliases,
+            convention: PeriodConvention::RequireTimezone, schema_ref: Some("urn:test:entry") };
+        let printed = fpline_envelope::json::parse(br#"{"form":"2","page":"520","line":"32"}"#).unwrap();
+        assert_eq!(mapped_line(&scope, &lauf, Some(&printed), true), Some(Some(2)));
+        assert_eq!(mapped_line(&scope, &wrong, Some(&printed), true), None);
+        assert_eq!(mapped_line(&scope, &deliveries, Some(&printed), true), None);
+        assert_eq!(mapped_line(&scope, &wrong, Some(&printed), false), Some(None));
+    }
+
+    #[test]
     fn selected_cell_requires_its_own_in_scope_raw_occurrence() {
         let axis = FilingQName { namespace: "urn:test".into(), local_name: "SystemAxis".into() };
         let member = FilingDimensionValue::Typed("Main".into());
@@ -138,7 +193,7 @@ mod tests {
         let quarter = period(90);
         let domains = BTreeMap::from([(annual, BTreeSet::from([member.clone()]))]);
         let scope = Scope { axis: &axis, concepts: [&axis; 4], aliases: &aliases,
-            convention: PeriodConvention::RequireTimezone };
+            convention: PeriodConvention::RequireTimezone, schema_ref: None };
         let original = (2, annual, member);
         let check = |period, raw| matched_coordinate(&scope, &domains, 2, period, &dimensions, raw);
         assert_eq!(check(annual, Some(&original)), Some(true));

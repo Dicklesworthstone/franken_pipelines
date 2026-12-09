@@ -3,6 +3,27 @@
 //! a taxonomy or producing a new admission.
 use super::*;
 
+/// Return the one native entrypoint of a retained instance. An owner mapping
+/// naming one entrypoint cannot vouch for an ambiguous multi-entrypoint DTS.
+/// Use the same XLink validation and inherited xml:base rules as admission.
+pub fn retained_schema_ref(xml: &XmlDocument<'_>) -> Result<String, XbrlError> {
+    let root = &xml.nodes()[xml.root()];
+    if !is_name(root, INSTANCE, "xbrl") || !element_only(root) {
+        return Err(error(root, XbrlErrorKind::InvalidStructure, "expected an XBRL instance"));
+    }
+    let Some((&first, rest)) = root.children.split_first() else {
+        return Err(error(root, XbrlErrorKind::MissingSchemaRef, "missing retained schemaRef"));
+    };
+    if !is_name(&xml.nodes()[first], LINKBASE, "schemaRef") {
+        return Err(error(root, XbrlErrorKind::MissingSchemaRef, "expected a leading schemaRef"));
+    }
+    if rest.iter().any(|&i| is_name(&xml.nodes()[i], LINKBASE, "schemaRef")) {
+        return Err(error(root, XbrlErrorKind::InvalidStructure, "expected a single retained entrypoint"));
+    }
+    let mut remaining = XbrlLimits::default().max_canonical_bytes;
+    schema_reference(xml, first, &mut remaining).map(|(_, resolved)| resolved)
+}
+
 /// Decode entity, period and dimensions of the original instance contexts.
 /// This uses the instance decoder's own lexical rules without reopening the
 /// taxonomy or reinterpreting any fact value.
@@ -90,6 +111,19 @@ mod tests {
     use super::*;
 
     const RAW: &[u8] = br#"<x:xbrl xmlns:x="http://www.xbrl.org/2003/instance" xmlns:t="urn:filing"><x:context id="a"><x:entity><x:identifier scheme="urn:cid">C01</x:identifier></x:entity><x:period><x:instant>2025-12-31Z</x:instant></x:period></x:context><t:Stock contextRef="a">15</t:Stock></x:xbrl>"#;
+
+    #[test]
+    fn a_retained_entrypoint_uses_admissions_xml_base_and_rejects_ambiguity() {
+        let reference = r#"<l:schemaRef xml:base="2025/" k:type="simple" k:href="form2.xsd"/>"#;
+        let document = |children: &str| format!(
+            r#"<x:xbrl xmlns:x="http://www.xbrl.org/2003/instance" xmlns:l="http://www.xbrl.org/2003/linkbase" xmlns:k="http://www.w3.org/1999/xlink" xml:base="https://example.test/tax/">{children}</x:xbrl>"#,
+        );
+        let read = |body: &str| retained_schema_ref(&parse_xml(body.as_bytes(), XmlLimits::default()).unwrap());
+        assert_eq!(read(&document(reference)).unwrap(), "https://example.test/tax/2025/form2.xsd");
+        assert!(read(&document(&reference.repeat(2))).is_err());
+        assert!(read(&document(&reference.replace("simple", "locator"))).is_err());
+        assert!(read(&document(&format!("<x:context/>{reference}"))).is_err());
+    }
 
     #[test]
     fn missing_or_substituted_source_coordinate_never_resolves_a_period() {

@@ -14,7 +14,7 @@ use fpline_envelope::JsonValue;
 use fpline_ledger::{Anchor, ContextId, ContextRef};
 use fpline_ratebase::census::{
     CensusPins, CensusResult, comparison::{CensusComparison, compare_measured_census},
-    source::{Page520Selections, Page520Snapshot},
+    source::{Page520Selections, Page520Snapshot, Page520Taxonomy},
 };
 use fpline_time::{AvailabilityTime, Instant};
 use fpline_units::{Registry, RuntimeId};
@@ -99,7 +99,8 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
     state: &crate::filing_store::FilingConsumerState, cut: QueryCut,
     restrictions: SourceRestrictions, context: &ViewContext<'_>) -> Option<(CensusResult, CensusComparison)> {
     let CensusDocuments { roster, panel, concepts, system_axis, members, totals, basis,
-        minutes_east_of_utc, extraction } = documents;
+        minutes_east_of_utc, extraction, releases } = documents;
+    let canonical = Page520Taxonomy { concepts, system_axis, members };
     let mut winners = BTreeMap::new();
     for row in &roster {
         if row.published > cut.at() { continue; }
@@ -112,7 +113,6 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
     for value in state.facts.values() {
         by_source.entry(value.fact.source_sha256()).or_default().push(value);
     }
-    let names = [&concepts.receipts_16, &concepts.deliveries_30, &concepts.lauf_32, &concepts.filed_total_34];
     let select = |id: &FilingFactId, parser: &fpline_claim::FilingExtraction| -> Option<FilingSelection> {
         let fact = &state.facts.get(id)?.fact;
         let query = FilingQuery { cell: fact.key().cell.clone(), parser: parser.clone(),
@@ -123,24 +123,37 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
             _ => None,
         }
     };
-    let raw_scope = raw::Scope { concepts: names, axis: &system_axis, aliases: &members,
-        convention: fpline_filing::admission::PeriodConvention::FixedOffset {
-            minutes_east_of_utc, authority: pins.snapshot,
-        },
+    // The owner assigns each original filing hash to a release. Selection of
+    // the latest eligible vintage happens first, across all releases.
+    let mut taxonomies = BTreeMap::new();
+    let convention = fpline_filing::admission::PeriodConvention::FixedOffset {
+        minutes_east_of_utc, authority: pins.snapshot,
     };
     let mut domains = BTreeMap::<_, BTreeMap<FilingPeriod, BTreeSet<_>>>::new();
     for row in winners.values() {
         let extraction = row.extraction.as_ref().unwrap_or(&extraction);
         let annual = fpline_cos::annual_period(row.key.year, i32::from(minutes_east_of_utc) * 60).ok()?;
         if annual.end() > row.published { return None; }
-        domains.entry((row.source, &row.key.cid, &row.filing_id, extraction)).or_default()
+        domains.entry((row.source, &row.key.cid, &row.filing_id, extraction, row.release.as_ref())).or_default()
             .entry(FilingPeriod::Duration(annual)).or_default().insert(row.key.system.clone());
     }
-    for ((source, cid, filing, parser), rows) in domains {
+    for ((source, cid, filing, parser, release_id), rows) in domains {
+        let (taxonomy, schema_ref) = match release_id {
+            Some(id) => {
+                let release = releases.get(id)?;
+                taxonomies.insert(source, &release.taxonomy);
+                (&release.taxonomy, Some(release.schema_ref.as_str()))
+            }
+            None => (&canonical, None),
+        };
+        let raw_scope = raw::Scope { concepts: names(taxonomy), axis: &taxonomy.system_axis,
+            aliases: &taxonomy.members, convention, schema_ref };
         raw::prove(node, source, cid, filing, by_source.get(&source)?, &raw_scope, parser, &rows)?;
     }
     let mut selected = Vec::with_capacity(winners.len());
     for row in winners.into_values() {
+        let taxonomy = taxonomies.get(&row.source).copied().unwrap_or(&canonical);
+        let names = names(taxonomy);
         let annual = fpline_cos::annual_period(row.key.year, i32::from(minutes_east_of_utc) * 60).ok()?;
         let period = FilingPeriod::Duration(annual);
         let records = by_source.get(&row.source)?;
@@ -159,7 +172,7 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
             // line was absent. Other systems/lines never contribute an amount.
             if !witness && select(fact.id(), parser).is_some() { witness = true; }
             let FilingLocator::Xbrl { element, dimensions, .. } = &cell.locator else { continue; };
-            if dimensions.len() != 1 || dimensions.get(&system_axis).and_then(|raw| members.get(raw)) != Some(&row.key.system) {
+            if dimensions.len() != 1 || dimensions.get(&taxonomy.system_axis).and_then(|raw| taxonomy.members.get(raw)) != Some(&row.key.system) {
                 continue;
             }
             let Some(index) = names.iter().position(|name| *name == element) else { continue; };
@@ -180,10 +193,16 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
             source: row.source, published: row.published, receipts_16, deliveries_30, lauf_32, filed_total_34 });
     }
     let snapshot = Page520Snapshot { pins, cut, decision: scope.clone(),
-        read_mode: FilingReadMode::HistoricalPublic, concepts, system_axis, members, totals, basis,
+        read_mode: FilingReadMode::HistoricalPublic, concepts: canonical.concepts,
+        system_axis: canonical.system_axis, members: canonical.members, totals, basis,
         minutes_east_of_utc, restrictions, roster: selected };
     let sender = Label::new([Restriction::Internal]).ok()?;
-    let Projected::Visible(Ok(measured)) = snapshot.project(&sender, context).ok()? else { return None; };
+    let Projected::Visible(Ok(measured)) = snapshot.project_with_taxonomies(&sender, context, &taxonomies).ok()? else { return None; };
     let comparison = compare_measured_census(&measured, &panel);
     Some((measured, comparison))
+}
+
+fn names(taxonomy: &Page520Taxonomy) -> [&fpline_claim::FilingQName; 4] {
+    let concepts = &taxonomy.concepts;
+    [&concepts.receipts_16, &concepts.deliveries_30, &concepts.lauf_32, &concepts.filed_total_34]
 }

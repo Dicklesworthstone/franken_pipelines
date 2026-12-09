@@ -1,6 +1,8 @@
 //! Source-backed Page 520 census over a real captured Form 2 and a separately
 //! captured one-row regression oracle. This small panel cannot qualify KA-RB-04.
 #![cfg(unix)]
+#[path = "page520/releases.rs"]
+mod releases;
 use super::*;
 use fpline_service::{census_capture::Page520KnownAnswer, filing_config_io::load_filing_deployment};
 use fpline_units::BasisDefinition;
@@ -105,25 +107,30 @@ fn setup_panel(case: Case) -> Panel {
         ("linkbase_sha256", text(sha(&links).to_hex())), ("tolerance_sha256", text(sha(TOL).to_hex())),
         ("cut_unix_secs", number(at(CUT).unix_seconds())), ("rows", JsonValue::Array(vec![JsonValue::Object(expected)])),
     ])).unwrap();
-    let docs = [snapshot.as_slice(), links.as_slice(), TOL, oracle.as_slice()];
+    capture_panel(rig, old_anchor, fact_ids, &snapshot, &links, &oracle, 50)
+}
+
+fn capture_panel(mut rig: Rig, old_anchor: String, fact_ids: [Option<String>; 4],
+    snapshot: &[u8], links: &[u8], oracle: &[u8], start: i64) -> Panel {
+    let docs = [snapshot, links, TOL, oracle];
     let digests = docs.map(hash);
     for right in &mut rig.fixture.current_rights { right.byte_objects.extend(digests); }
     for grant in &mut rig.fixture.spec.permissions { grant.rights.byte_objects.extend(digests); }
     rig.fixture.spec.epoch += 1;
     rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
-    rig.time(49);
+    rig.time(start - 1);
     rig.fixture.usage.form = DisclosureForm::Artifact;
     let fixture = &rig.fixture;
     rig.node.with_governed_capture(id("reader"), config(), at(0), |store|
-        store.record_policy_fence(&fixture.catalog, &fixture.policy(), &fixture.context(), evidence(49))).unwrap();
-    let receipts: Vec<_> = docs.iter().enumerate().map(|(index, bytes)| rig.capture(bytes, 50 + index as i64 * 10)).collect();
-    let materials = rig.material(&receipts.iter().collect::<Vec<_>>(), 90);
+        store.record_policy_fence(&fixture.catalog, &fixture.policy(), &fixture.context(), evidence(start - 1))).unwrap();
+    let receipts: Vec<_> = docs.iter().enumerate().map(|(index, bytes)| rig.capture(bytes, start + index as i64 * 10)).collect();
+    let materials = rig.material(&receipts.iter().collect::<Vec<_>>(), start + 40);
     let input = Page520KnownAnswer::from_captured(rig.scope.clone(), &materials[0], &materials[1], &materials[2], &materials[3]).unwrap();
     let handles = input.capture_handles().unwrap();
     let oracle_root = receipts[3].raw.as_ref().unwrap().cas_root;
     let served = call(&mut rig, "doctor.run", Args::new(), None); ok(&served);
     let anchor = served.envelope.anchor().unwrap().to_owned();
-    Panel { rig, handles, old_anchor, anchor, oracle: sha(&oracle).to_hex(), oracle_root, fact_ids }
+    Panel { rig, handles, old_anchor, anchor, oracle: sha(oracle).to_hex(), oracle_root, fact_ids }
 }
 
 impl Panel {
