@@ -20,6 +20,7 @@ mod mixture;
 mod numeric;
 mod point;
 mod quantiles;
+pub mod resolved_score;
 mod score;
 mod values;
 
