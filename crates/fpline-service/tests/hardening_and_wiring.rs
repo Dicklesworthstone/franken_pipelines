@@ -3578,9 +3578,11 @@ fn wave16_service_gate_commit_subject_and_outbox_endpoint_normalization() {
         "fplined",
         1000,
     );
+    let mut op_roles = all_roles();
+    op_roles.insert(ServiceRoleCap::LeadDecision);
     let op = node.sessions_mut().issue(
         "op-w16",
-        all_roles(),
+        op_roles,
         CallerSurface::InteractiveHuman,
         "fplined",
         1000,
@@ -3713,4 +3715,136 @@ fn wave16_service_gate_commit_subject_and_outbox_endpoint_normalization() {
     write_wrapped("003_conflict.json", "https://example.gov/path/other");
     let (dr3_e, dr3_env) = call(&mut node, &op, "survey.source.harvest", BTreeMap::new(), None);
     assert_eq!(dr3_e, ExitCode::Conflict, "W15-SV-4: mismatched endpoint must refuse 560 Conflict: {dr3_env:?}");
+
+    // W16-SV-5: uppercase scheme/host and default :443 port normalize to canonical endpoint and dedup!
+    write_wrapped("004_upper_443.json", "HTTPS://EXAMPLE.GOV:443/path/%7a");
+    let _ = std::fs::rename(outbox.join("003_conflict.json"), dir.join("003_conflict.parked"));
+    let (dr4_e, dr4_env) = call(&mut node, &op, "survey.source.harvest", BTreeMap::new(), None);
+    assert_eq!(dr4_e, ExitCode::Ok, "W16-SV-5: HTTPS://EXAMPLE.GOV:443 must dedup against canonical https://example.gov: {dr4_env:?}");
+    assert_eq!(dr4_env.get("data").and_then(|d| d.get("receipt_count")), Some(&JsonValue::unsigned(1)));
+
+    // W16-SV-3: stop lift must NOT accept a newer PASS that cites a cross-commit prerequisite.
+    let (e_old_fail, env_old_fail) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-DET-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("FAIL")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_stop_1")), ("profile".into(), JsonValue::string("m0")),
+        ("reason".into(), JsonValue::string("seed stop")),
+        ("log_digest".into(), JsonValue::string(dig(b"w17_sf"))), ("trace_digest".into(), JsonValue::string(dig(b"w17_sft"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-DET-01:M0:W17SF:g0"));
+    assert_eq!(e_old_fail, ExitCode::Ok, "{env_old_fail:?}");
+    let sf_id = env_old_fail.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    let (e_st, env_st) = call(&mut node, &op, "gate.decision.register", BTreeMap::from([
+        ("decision".into(), JsonValue::string("stop")),
+        ("cite".into(), JsonValue::string(&sf_id)),
+        ("reason".into(), JsonValue::string("w17 cross-commit lift test")),
+    ]), Some("fpline1:sho.deplocal.1:dec:m0:W17:open:g0"));
+    assert_eq!(e_st, ExitCode::Ok, "{env_st:?}");
+    // Newer PASS on commit `c_stop_2` citing prerequisite `id_okp` from commit `c_cur` (different commit!).
+    let (e_bad_lift, _) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-DET-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_stop_2")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w17_bl"))), ("trace_digest".into(), JsonValue::string(dig(b"w17_blt"))),
+        ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&id_okp)])),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-DET-01:M0:W17BL:g0"));
+    assert_eq!(e_bad_lift, ExitCode::Ok);
+    let (lift_fail_e, lift_fail_env) = call(&mut node, &op, "gate.decision.register", BTreeMap::from([
+        ("decision".into(), JsonValue::string("resume")),
+        ("lift_stop".into(), JsonValue::Bool(true)),
+        ("cite".into(), JsonValue::string(&sf_id)),
+        ("reason".into(), JsonValue::string("attempt cross-commit prereq lift")),
+    ]), Some("fpline1:sho.deplocal.1:dec:m0:W17:lift1:g0"));
+    assert_eq!(lift_fail_e, ExitCode::DomainLaw, "W16-SV-3: resume/lift_stop must reject newer PASS citing cross-commit prereq: {lift_fail_env:?}");
+    // Same-commit prerequisite + newer PASS lifts stop cleanly.
+    let (_, env_sc_p) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-UNITS-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_stop_2")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w17_scp"))), ("trace_digest".into(), JsonValue::string(dig(b"w17_scpt"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-UNITS-01:M0:W17SCP:g0"));
+    let sc_p_id = env_sc_p.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    assert_eq!(call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-DET-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_stop_2")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w17_gl"))), ("trace_digest".into(), JsonValue::string(dig(b"w17_glt"))),
+        ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&sc_p_id)])),
+    ]), Some("fpline1:sho.deplocal.1:gate:GATE-DET-01:M0:W17GL:g0")).0, ExitCode::Ok);
+    let (lift_ok_e, lift_ok_env) = call(&mut node, &op, "gate.decision.register", BTreeMap::from([
+        ("decision".into(), JsonValue::string("resume")),
+        ("lift_stop".into(), JsonValue::Bool(true)),
+        ("cite".into(), JsonValue::string(&sf_id)),
+        ("reason".into(), JsonValue::string("same-commit prereq verified")),
+    ]), Some("fpline1:sho.deplocal.1:dec:m0:W17:lift2:g0"));
+    assert_eq!(lift_ok_e, ExitCode::Ok, "same-commit newer PASS should lift stop: {lift_ok_env:?}");
+
+    // W16-SV-1: transitive Record supersession prunes mid AND leaf records!
+    let gates = fpline_registry::canonical::CanonicalGates::embedded();
+    let cat = gates.build_stage_catalogue(None).expect("build full stage catalogue");
+    let (rg, rst, rsubj) = cat
+        .list_stages(None)
+        .into_iter()
+        .find(|s| {
+            matches!(s.acceptance, fpline_registry::gate_eval::AcceptanceClass::Record)
+                && matches!(s.claim_kind, fpline_registry::gate_eval::ClaimKind::K)
+                && s.permitted_outcomes.contains(&fpline_registry::gate_eval::OutcomeKind::Fail)
+        })
+        .map(|s| (s.gate_id.clone(), s.stage.clone(), s.required_subject.clone()))
+        .expect("registry must contain at least one ClaimKind::K Record stage permitting Fail");
+    let (e_p1_code, e_p1) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string(&rg)), ("stage".into(), JsonValue::string(&rst)),
+        ("subject".into(), JsonValue::string(&rsubj)),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_trans")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w17_tp1"))), ("trace_digest".into(), JsonValue::string(dig(b"w17_tp1t"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:m0:TRANS:P1:g0"));
+    assert_eq!(e_p1_code, ExitCode::Ok, "{e_p1:?}");
+    let p1_id = e_p1.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    let (e_mid_code, e_mid) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-UNITS-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_trans")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w17_tmid"))), ("trace_digest".into(), JsonValue::string(dig(b"w17_tmidt"))),
+        ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&p1_id)])),
+    ]), Some("fpline1:sho.deplocal.1:gate:m0:TRANS:MID:g0"));
+    assert_eq!(e_mid_code, ExitCode::Ok, "{e_mid:?}");
+    let mid_id = e_mid.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    // Positive control BEFORE supersession: mid passes gate.check!
+    let (_, gc_mid_ok) = call(&mut node, &op, "gate.check", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-UNITS-01")),
+        ("commit".into(), JsonValue::string("c_trans")),
+    ]), None);
+    assert_eq!(gc_mid_ok.get("data").and_then(|d| d.get("overall_pass")), Some(&JsonValue::Bool(true)), "mid must pass before P2 supersedes P1: {gc_mid_ok:?}");
+    assert_eq!(gc_mid_ok.get("data").and_then(|d| d.get("satisfied_stages")), Some(&JsonValue::unsigned(1)), "mid must satisfy stage before P2 supersedes P1: {gc_mid_ok:?}");
+    // Supersede p1 with a later permitted Record FAIL on the same Record gate!
+    assert_eq!(call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string(&rg)), ("stage".into(), JsonValue::string(&rst)),
+        ("subject".into(), JsonValue::string(&rsubj)),
+        ("outcome".into(), JsonValue::string("FAIL")), ("claim_kind".into(), JsonValue::string("K")),
+        ("reason".into(), JsonValue::string("record drift superseded")),
+        ("commit".into(), JsonValue::string("c_trans")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w17_tp2"))), ("trace_digest".into(), JsonValue::string(dig(b"w17_tp2t"))),
+    ]), Some("fpline1:sho.deplocal.1:gate:m0:TRANS:P2:g0")).0, ExitCode::Ok);
+    // Leaf cites mid (NOT p1 directly!). Fixpoint pruning must evict mid AND leaf!
+    assert_eq!(call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-01")), ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
+        ("commit".into(), JsonValue::string("c_trans")), ("profile".into(), JsonValue::string("m0")),
+        ("log_digest".into(), JsonValue::string(dig(b"w17_tleaf"))), ("trace_digest".into(), JsonValue::string(dig(b"w17_tleaft"))),
+        ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&mid_id)])),
+    ]), Some("fpline1:sho.deplocal.1:gate:m0:TRANS:LEAF:g0")).0, ExitCode::Ok);
+    let (_, gc_tr) = call(&mut node, &op, "gate.check", BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-CORE-01")),
+        ("commit".into(), JsonValue::string("c_trans")),
+    ]), None);
+    assert_eq!(
+        gc_tr.get("data").and_then(|d| d.get("satisfied_stages")),
+        Some(&JsonValue::unsigned(0)),
+        "W16-SV-1: leaf citing mid citing superseded Record PASS must be excluded from satisfied_stages: {gc_tr:?}"
+    );
+    assert_eq!(
+        gc_tr.get("data").and_then(|d| d.get("overall_pass")),
+        Some(&JsonValue::Bool(false)),
+        "W16-SV-1: leaf citing mid citing superseded Record PASS must be excluded: {gc_tr:?}"
+    );
 }

@@ -72,9 +72,9 @@ pub fn handle_connection_with_timeout(
     }
     let (exit, human, env_val) = if line.len() > json::MAX_BYTES {
         wire_refusal(201, "RequestTooLarge", "Unix socket request exceeded FMT-ENV-1 byte cap.", ExitCode::Usage, "Request exceeded maximum wire frame size.")?
-    } else if !line.ends_with('\n') {
-        // Strict NDJSON framing: an unterminated half-closed request MUST NOT dispatch or mutate state!
-        wire_refusal(201, "UnterminatedNdjsonFrame", "Unix socket NDJSON request ended at EOF without trailing newline.", ExitCode::Usage, "Unterminated NDJSON request frame (missing trailing newline).")?
+    } else if !line.ends_with('\n') || line.contains('\r') {
+        // Strict LF-only NDJSON framing: unterminated or CR-bearing requests MUST NOT dispatch or mutate state!
+        wire_refusal(201, "UnterminatedNdjsonFrame", "Unix socket NDJSON request must end with a bare LF and contain no CR.", ExitCode::Usage, "Malformed NDJSON request frame (must be LF-terminated without CR).")?
     } else {
         match decode_wire_request(line.as_bytes(), kernel_uid) {
             Ok(req) => {

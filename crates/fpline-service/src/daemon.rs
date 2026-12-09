@@ -3884,7 +3884,17 @@ impl ServiceNode {
 }
 
 pub(crate) fn norm_http_endpoint(ep: &str) -> String {
-    parse_http_endpoint_parts(ep).map_or_else(|_| ep.to_owned(), |(sc, ho, po, pa)| format_http_endpoint(&sc, &ho, po, &pa))
+    if ep.len() > 4_096 { return ep.to_owned(); }
+    let cand = ep.split_once("://").map_or_else(|| ep.to_owned(), |(sc, rest)| {
+        let (sl, sp) = (sc.to_ascii_lowercase(), rest.find(['/', '?']).unwrap_or(rest.len()));
+        let al = rest[..sp].to_ascii_lowercase();
+        let auth = match (sl.as_str(), al.strip_suffix(":80"), al.strip_suffix(":443")) {
+            ("http", Some(h), _) | ("https", _, Some(h)) if !h.contains(':') => h,
+            _ => al.as_str(),
+        };
+        format!("{sl}://{auth}{}", &rest[sp..])
+    });
+    parse_http_endpoint_parts(&cand).map_or_else(|_| ep.to_owned(), |(sc, ho, po, pa)| format_http_endpoint(&sc, &ho, po, &pa))
 }
 
 pub(crate) fn hex_bytes(bytes: &[u8]) -> String {

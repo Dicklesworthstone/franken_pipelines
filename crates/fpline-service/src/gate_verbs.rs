@@ -453,7 +453,9 @@ impl ServiceNode {
             .iter()
             .map(|r| (r.record_id.clone(), (r.seq, StageKey::new(canonical_gate(gates, &r.gate_id), &r.stage), gate_witness_digest(r))))
             .collect();
-        let (eligible_pass, latest_adv_by_scope) = build_eligible_pass_map(&replayed, gates, Some(&catalogue), &rerun_invalidations, catalogue.registry_digest(), false, true);
+        let full_cat = gates.build_stage_catalogue(None).ok();
+        let spec_cat = full_cat.as_ref().unwrap_or(&catalogue);
+        let (eligible_pass, latest_adv_by_scope) = build_eligible_pass_map(&replayed, gates, Some(spec_cat), &rerun_invalidations, catalogue.registry_digest(), false, true);
         let eligible_ids: BTreeMap<String, (u64, StageKey, String, String, String, String)> = eligible_pass
             .into_iter()
             .map(|(k, (ps, sk, _, prof, sc, subj, cm))| (k.to_owned(), (ps, sk, prof.to_owned(), sc.to_owned(), subj.to_owned(), cm.to_owned())))
@@ -485,7 +487,7 @@ impl ServiceNode {
                     }
                 };
                 let wd = gate_witness_digest(&r);
-                let stage_spec = catalogue.show_stage(&r.gate_id, &r.stage);
+                let stage_spec = resolve_stage_spec(Some(spec_cat), gates, &r.gate_id, &r.stage);
                 let is_record_stage = stage_spec.is_some_and(|s| matches!(s.acceptance, AcceptanceClass::Record));
                 let is_adverse_breaker = matches!(outcome, WitnessOutcome::KillTriggered { .. })
                     || (matches!(outcome, WitnessOutcome::Fail { .. })
@@ -1349,13 +1351,19 @@ fn is_permitted_record_non_pass(r: &CommittedGateRecord, spec: Option<&fpline_re
 fn spec_admits_record(r: &CommittedGateRecord, spec: Option<&fpline_registry::gate_eval::GateStageSpec>) -> bool {
     spec.is_none_or(|s| {
         r.claim_kind == s.claim_kind
-            && r.subject == s.required_subject
+            && (r.subject == s.required_subject || (s.stage == "default" && r.subject == format!("subject:{}/{}", s.gate_id, r.stage)))
             && !s.forbidden_scopes.contains(&r.scope)
     })
 }
 
 type EligiblePassEntry<'a> = (u64, StageKey, Digest, &'a str, &'a str, &'a str, &'a str);
 type AdvScopeKey<'a> = (String, &'a str, &'a str, &'a str, &'a str, &'a str);
+
+fn resolve_stage_spec<'a>(cat: Option<&'a fpline_registry::gate_eval::GateCatalogue>, gates: &CanonicalGates, gate_id: &str, stage: &str) -> Option<&'a fpline_registry::gate_eval::GateStageSpec> {
+    let c = cat?;
+    let cg = canonical_gate(gates, gate_id);
+    c.show_stage(gate_id, stage).or_else(|| c.show_stage(cg, stage)).or_else(|| matches!(stage, "M0" | "M1" | "M2" | "M3" | "M4" | "M5" | "M6" | "m0" | "m1" | "m2" | "m3" | "m4" | "m5" | "m6").then(|| c.show_stage(cg, "default")).flatten())
+}
 
 fn build_eligible_pass_map<'a>(
     gtrs: &'a [CommittedGateRecord],
@@ -1368,6 +1376,7 @@ fn build_eligible_pass_map<'a>(
 ) -> (BTreeMap<&'a str, EligiblePassEntry<'a>>, BTreeMap<AdvScopeKey<'a>, u64>) {
     let mut ordered: Vec<&CommittedGateRecord> = gtrs.iter().collect();
     ordered.sort_by_key(|r| r.seq);
+    let adv_cm = |c: &'a str| if scope_adv_by_commit { c } else { "" };
     let mut latest_adv: BTreeMap<AdvScopeKey<'a>, u64> = BTreeMap::new();
     let zero_dig = Digest::from_bytes([0u8; 32]);
     let base_ok = |r: &CommittedGateRecord| {
@@ -1377,19 +1386,20 @@ fn build_eligible_pass_map<'a>(
     };
     for r in &ordered {
         if !base_ok(r) { continue; }
-        let spec = catalogue.and_then(|c| c.show_stage(&r.gate_id, &r.stage));
+        let spec = resolve_stage_spec(catalogue, gates, &r.gate_id, &r.stage);
         if !spec_admits_record(r, spec) { continue; }
         if is_unconditional_adverse(r, spec) {
-            let cm = if scope_adv_by_commit { r.commit.as_str() } else { "" };
-            let key = (canonical_gate(gates, &r.gate_id).to_owned(), r.stage.as_str(), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), cm);
+            let key = (canonical_gate(gates, &r.gate_id).to_owned(), r.stage.as_str(), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), adv_cm(r.commit.as_str()));
             let slot = latest_adv.entry(key).or_insert(0);
             if r.seq > *slot { *slot = r.seq; }
         }
     }
+    let base_adv = latest_adv.clone();
     let mut eligible_pass: BTreeMap<&'a str, EligiblePassEntry<'a>> = BTreeMap::new();
+    let mut by_id: BTreeMap<&'a str, (&'a CommittedGateRecord, bool)> = BTreeMap::new();
     for r in &ordered {
         if r.measured_denominators == 0 || !base_ok(r) { continue; }
-        let spec = catalogue.and_then(|c| c.show_stage(&r.gate_id, &r.stage));
+        let spec = resolve_stage_spec(catalogue, gates, &r.gate_id, &r.stage);
         if !spec_admits_record(r, spec) { continue; }
         let is_pass = r.outcome_str == "PASS";
         let is_rec_np = !is_pass && is_permitted_record_non_pass(r, spec);
@@ -1401,25 +1411,30 @@ fn build_eligible_pass_map<'a>(
         let ok = r.cited_prerequisites.iter().all(|pr| {
             pr != &r.record_id
                 && eligible_pass.get(pr.as_str()).is_some_and(|(ps, sk, pd, p_prof, p_scope, p_subj, p_cm)| {
-                    *ps < r.seq
-                        && *sk != self_sk
-                        && *p_prof == r.build_profile.as_str()
-                        && *p_scope == r.scope.as_str()
-                        && (!scope_adv_by_commit || *p_cm == r.commit.as_str())
-                        && latest_adv.get(&(sk.gate_id.clone(), sk.stage.as_str(), *p_prof, *p_scope, *p_subj, *p_cm)).is_none_or(|&asq| asq <= *ps)
+                    *ps < r.seq && *sk != self_sk && *p_prof == r.build_profile.as_str()
+                        && *p_scope == r.scope.as_str() && *p_cm == r.commit.as_str()
+                        && base_adv.get(&(sk.gate_id.clone(), sk.stage.as_str(), *p_prof, *p_scope, *p_subj, adv_cm(*p_cm))).is_none_or(|&asq| asq <= *ps)
                         && !seen.insert(sk.clone(), *pd).is_some_and(|prev| prev != *pd)
                 })
         });
         if ok {
-            let cm = if scope_adv_by_commit { r.commit.as_str() } else { "" };
-            if is_rec_np {
-                let slot = latest_adv.entry((cg.to_owned(), r.stage.as_str(), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), cm)).or_insert(0);
+            by_id.insert(r.record_id.as_str(), (r, is_rec_np));
+            eligible_pass.insert(r.record_id.as_str(), (r.seq, self_sk, gate_witness_digest(r), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), r.commit.as_str()));
+        }
+    }
+    loop {
+        latest_adv = base_adv.clone();
+        for (&rid, (r, is_rnp)) in &by_id {
+            if *is_rnp && eligible_pass.contains_key(rid) {
+                let slot = latest_adv.entry((canonical_gate(gates, &r.gate_id).to_owned(), r.stage.as_str(), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), adv_cm(r.commit.as_str()))).or_insert(0);
                 if r.seq > *slot { *slot = r.seq; }
             }
-            if is_pass || !require_kind_k {
-                eligible_pass.insert(r.record_id.as_str(), (r.seq, self_sk, gate_witness_digest(r), r.build_profile.as_str(), r.scope.as_str(), r.subject.as_str(), cm));
-            }
         }
+        let drop_ids: Vec<&'a str> = eligible_pass.keys().copied().filter(|rid| {
+            !by_id[rid].0.cited_prerequisites.iter().all(|pr| eligible_pass.get(pr.as_str()).is_some_and(|(ps, sk, _, pp, psc, psu, pcm)| latest_adv.get(&(sk.gate_id.clone(), sk.stage.as_str(), *pp, *psc, *psu, adv_cm(*pcm))).is_none_or(|&asq| asq <= *ps)))
+        }).collect();
+        if drop_ids.is_empty() { break; }
+        for rid in drop_ids { eligible_pass.remove(rid); }
     }
     (eligible_pass, latest_adv)
 }
@@ -1429,7 +1444,7 @@ fn has_unbroken_newer_pass(gtrs: &[CommittedGateRecord], cited: &CommittedGateRe
     let (eligible_pass, adv_map) = build_eligible_pass_map(gtrs, gates, cat.as_ref(), reruns, gates.digest(), true, false);
     let cited_cg = canonical_gate(gates, &cited.gate_id);
     let latest_pass = gtrs.iter().filter(|r| {
-        r.seq > cited.seq && canonical_gate(gates, &r.gate_id) == cited_cg && r.stage == cited.stage
+        r.seq > cited.seq && r.outcome_str == "PASS" && canonical_gate(gates, &r.gate_id) == cited_cg && r.stage == cited.stage
             && r.build_profile == cited.build_profile && r.subject == cited.subject && r.scope == cited.scope
             && eligible_pass.contains_key(r.record_id.as_str())
     }).map(|r| r.seq).max();
