@@ -20,6 +20,7 @@ use crate::cos_compute::{Page700InputSet, Page700MappingSelector};
 use crate::ror_compute::{ReturnPopulationInput, ReturnPopulationSelector};
 use crate::fuel_inputs::CrossScheduleInput;
 use crate::keystone_inputs::KeystoneInput;
+use crate::pct_inputs::PctInput;
 use crate::filing_store::{FilingStoreError, StoredFilingView, read_fact};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
@@ -45,6 +46,7 @@ pub struct FilingReadConfig {
     return_mappings: Vec<ReturnPopulationSelector>,
     cross_schedule_inputs: Vec<CrossScheduleInput>,
     keystone_inputs: Vec<KeystoneInput>,
+    pct_inputs: Vec<PctInput>,
 }
 
 impl FilingReadConfig {
@@ -68,7 +70,7 @@ impl FilingReadConfig {
         }
         Ok(Self { registry, policy, readers, page700_inputs: Vec::new(), page700_mappings: Vec::new(),
             return_populations: Vec::new(), return_mappings: Vec::new(), cross_schedule_inputs: Vec::new(),
-            keystone_inputs: Vec::new() })
+            keystone_inputs: Vec::new(), pct_inputs: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -133,6 +135,16 @@ impl FilingReadConfig {
     }
 
     pub(crate) fn keystone_inputs(&self) -> &[KeystoneInput] { &self.keystone_inputs }
+
+    /// Install exact movement declarations with retained eTariff token and
+    /// Page 700 selectors. Rates and totals are recovered at the served anchor.
+    pub fn with_pct_inputs(mut self, inputs: Vec<PctInput>) -> Result<Self, &'static str> {
+        crate::pct_inputs::validate_pct_inputs(&inputs, &self.readers)?;
+        self.pct_inputs = inputs;
+        Ok(self)
+    }
+
+    pub(crate) fn pct_inputs(&self) -> &[PctInput] { &self.pct_inputs }
 }
 
 /// Content-addressed source records have the canonical 256-bit `ff_` identity.

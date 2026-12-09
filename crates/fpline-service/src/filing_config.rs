@@ -19,6 +19,7 @@ use fpline_ledger::{ContextId, ContextRef};
 use crate::{FilingReadConfig, FilingReader, Page700MappingSelector, ReturnPopulationSelector};
 use crate::fuel_inputs::decode_cross_schedule_input;
 use crate::keystone_inputs::decode_keystone_input;
+use crate::pct_inputs::decode_pct_input;
 
 pub const MAX_FILING_CONFIG_BYTES: usize = json::MAX_BYTES;
 const MAX_ROWS: usize = 4096;
@@ -50,32 +51,37 @@ pub struct FilingDeploymentConfig {
 }
 
 impl FilingDeploymentConfig {
-    /// Parse fpline.filing-deployment/1 through /4. Version 2 additionally requires
+    /// Parse fpline.filing-deployment/1 through /5. Version 2 additionally requires
     /// return_mappings, selecting retained complete annual populations. Version
     /// 3 also requires canonical cross_schedule_inputs owner declarations, and
-    /// version 4 requires keystone_inputs for captured monthly reconciliations. All
+    /// version 4 requires keystone_inputs for captured monthly reconciliations.
+    /// Version 5 requires pct_inputs for source-backed legal-rate diagnostics. All
     /// fields are required, unknown
     /// fields and duplicate identities are rejected, and every nested world
     /// must equal the deployment world. Grant validity is half-open; no field
     /// can select the current disclosure time.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value = json::parse(bytes).map_err(|_| bad("configuration must be bounded valid JSON"))?;
-        let (has_return_mappings, has_cross_schedule_inputs, has_keystone_inputs) = match text(get(&value, "schema")?)? {
+        let (has_return_mappings, has_cross_schedule_inputs, has_keystone_inputs, has_pct_inputs) = match text(get(&value, "schema")?)? {
             "fpline.filing-deployment/1" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
-                (false, false, false)
+                (false, false, false, false)
             },
             "fpline.filing-deployment/2" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings"])?;
-                (true, false, false)
+                (true, false, false, false)
             },
             "fpline.filing-deployment/3" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs"])?;
-                (true, true, false)
+                (true, true, false, false)
             },
             "fpline.filing-deployment/4" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs"])?;
-                (true, true, true)
+                (true, true, true, false)
+            },
+            "fpline.filing-deployment/5" => {
+                keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs"])?;
+                (true, true, true, true)
             },
             _ => return Err(bad("unsupported filing deployment schema")),
         };
@@ -165,6 +171,15 @@ impl FilingDeploymentConfig {
                     .map_err(|_| bad("invalid canonical Keystone declaration"))?);
             }
         }
+        let mut pct_inputs = Vec::new();
+        if has_pct_inputs {
+            for declaration in array(get(&value, "pct_inputs")?, 256)? {
+                let bytes = json::encode(declaration)
+                    .map_err(|_| bad("PCT declaration exceeds its encoding bound"))?;
+                pct_inputs.push(decode_pct_input(&bytes)
+                    .map_err(|_| bad("invalid canonical PCT declaration"))?);
+            }
+        }
         let policy_epoch = policy.epoch();
         let policy_digest = policy.digest();
         // Bind the full owner authority selection, including which authenticated
@@ -175,6 +190,7 @@ impl FilingDeploymentConfig {
             .into_iter().chain(has_return_mappings.then_some("return_mappings"))
             .chain(has_cross_schedule_inputs.then_some("cross_schedule_inputs"))
             .chain(has_keystone_inputs.then_some("keystone_inputs"))
+            .chain(has_pct_inputs.then_some("pct_inputs"))
             .map(|key| Ok((key.to_owned(), get(&value, key)?.clone())))
             .collect::<Result<BTreeMap<_, _>>>()?);
         let authorization_digest = hash(&json::encode(&authorization)
@@ -183,7 +199,8 @@ impl FilingDeploymentConfig {
             .map_err(bad)?.with_page700_mappings(mappings).map_err(bad)?
             .with_return_mappings(return_mappings).map_err(bad)?
             .with_cross_schedule_inputs(cross_schedule_inputs).map_err(bad)?
-            .with_keystone_inputs(keystone_inputs).map_err(bad)?;
+            .with_keystone_inputs(keystone_inputs).map_err(bad)?
+            .with_pct_inputs(pct_inputs).map_err(bad)?;
         Ok(Self { world, policy_epoch, policy_digest, authorization_digest,
             bases_epoch: registry.epoch, bases_digest: registry.bases_digest,
             registry_digest: registry.digest, reads })
@@ -194,7 +211,7 @@ impl FilingDeploymentConfig {
     pub const fn policy_digest(&self) -> Digest { self.policy_digest }
     /// Complete authority binding for same-policy-epoch restart fencing. This
     /// also binds reader scopes, source uses, durable mapping selectors and
-    /// complete cross-schedule and Keystone owner declarations.
+    /// complete cross-schedule, Keystone and PCT owner declarations.
     pub const fn authorization_digest(&self) -> Digest { self.authorization_digest }
     pub const fn bases_epoch(&self) -> u64 { self.bases_epoch }
     pub const fn bases_digest(&self) -> Digest { self.bases_digest }

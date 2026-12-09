@@ -1,4 +1,4 @@
-//! The owner interpretation used for a fuel or Keystone screen is part of
+//! The owner interpretation used for a fuel, Keystone or PCT screen is part of
 //! that registration. Keep it private in the same committed batch as the
 //! screen. Neither the public receipt nor the granted artifact bytes include it.
 use std::collections::BTreeMap;
@@ -9,6 +9,7 @@ use fpline_ledger::{ContextId, ContextRef, DeltaRecord, LedgerBatch};
 use crate::daemon::{ServiceNode, json_u64};
 use crate::fuel_inputs::encode_cross_schedule_input;
 use crate::keystone_inputs::encode_keystone_input;
+use crate::pct_inputs::encode_pct_input;
 use crate::session::VerifiedSession;
 
 const KIND: &str = "screen.ratebase.declaration";
@@ -38,6 +39,14 @@ impl ServiceNode {
         let recipe = data.get("recipe")?.as_str()?;
         self.with_filing_read_context(session, "ratebase.screen.register", |_, reader, _, _, _| {
             match recipe {
+                "pct" => {
+                    let cid = data.get("company_id")?.as_str()?;
+                    let year = i32::try_from(json_u64(data.get("year")?)?).ok()?;
+                    let movement = data.get("movement_id")?.as_str()?;
+                    let input = self.configured_pct_input(reader, cid, year, movement)?;
+                    if input.fingerprint().ok()?.to_hex() != expected { return None; }
+                    encode_pct_input(input).ok()
+                }
                 "keystone" => {
                     let input = self.configured_keystone_input(reader)?;
                     if input.fingerprint().ok()?.to_hex() != expected { return None; }

@@ -127,6 +127,7 @@ impl ServiceNode {
     pub(crate) fn source_screen_unavailable(&self, session: &VerifiedSession, verb: &str, recipe: &str) -> ServiceReply {
         if recipe == "ror_interval" { self.return_unavailable(session, verb) }
         else if recipe == "keystone" { self.keystone_unavailable(session, verb) }
+        else if recipe == "pct" { self.pct_unavailable(session, verb) }
         else { self.fuel_unavailable(session, verb) }
     }
 
@@ -174,6 +175,7 @@ impl ServiceNode {
             "ror_interval" if declaration.is_none() => self.reproject_return_archive(session, data, archive),
             "cross_schedule_fuel" => self.reproject_cross_schedule_archive(session, data, archive, declaration),
             "keystone" => self.reproject_keystone_archive(session, data, archive, declaration),
+            "pct" => self.reproject_pct_archive(session, data, archive, declaration),
             _ => None,
         }
     }

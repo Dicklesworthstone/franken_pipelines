@@ -89,6 +89,8 @@ pub fn parse_daemon_command(
         Some(normalize_anchor_diff_options(rest)?)
     } else if verb == "explain.id" {
         Some(normalize_explain_options(rest)?)
+    } else if matches!(verb, "ratebase.screen" | "ratebase.screen.register") {
+        Some(normalize_screen_options(rest))
     } else {
         None
     };
@@ -241,6 +243,10 @@ pub fn parse_daemon_command(
                 args.insert("schedule".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--movement" if i + 1 < rest.len() => {
+                args.insert("movement".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
             "--line-code" if i + 1 < rest.len() => {
                 args.insert("line_code".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -262,8 +268,8 @@ pub fn parse_daemon_command(
                 args.insert("amount_scale".into(), JsonValue::unsigned(s));
                 i += 2;
             }
-            "--allow-older-cut" => {
-                args.insert("allow_older_cut".into(), JsonValue::Bool(true));
+            option if option == "--allow-older-cut" || option.starts_with("--allow-older-cut=") => {
+                args.insert("allow_older_cut".into(), JsonValue::Bool(screen_boolean(option)?));
                 i += 1;
             }
             "--query" if i + 1 < rest.len() => {
@@ -623,8 +629,8 @@ pub fn parse_daemon_command(
                 args.insert("expect_anchor".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
-            "--rank" => {
-                args.insert("rank".into(), JsonValue::Bool(true));
+            option if option == "--rank" || option.starts_with("--rank=") => {
+                args.insert("rank".into(), JsonValue::Bool(screen_boolean(option)?));
                 i += 1;
             }
             "--comparison-median" if i + 1 < rest.len() => {
@@ -715,8 +721,8 @@ pub fn parse_daemon_command(
                 args.insert("purpose".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
-            "--require-complete" => {
-                args.insert("require_complete".into(), JsonValue::Bool(true));
+            option if option == "--require-complete" || option.starts_with("--require-complete=") => {
+                args.insert("require_complete".into(), JsonValue::Bool(screen_boolean(option)?));
                 i += 1;
             }
             "--title" if i + 1 < rest.len() => {
@@ -846,6 +852,40 @@ pub fn parse_daemon_command(
         peer_uid,
         public_snapshot_path,
     }))
+}
+
+/// Preserve existing screen options while accepting the catalog's lossless
+/// equals form. A spaced option's value is copied untouched, even when it looks
+/// like another option. Explicit false booleans stay distinct from absence.
+fn normalize_screen_options(words: &[&str]) -> Vec<String> {
+    let mut output = Vec::new();
+    let mut words = words.iter().copied();
+    while let Some(word) = words.next() {
+        if let Some((name, value)) = word.split_once('=')
+            && name.starts_with("--")
+        {
+            if matches!(name, "--allow-older-cut" | "--rank" | "--require-complete") {
+                output.push(word.to_owned());
+            } else {
+                output.push(name.to_owned()); output.push(value.to_owned());
+            }
+        } else {
+            output.push(word.to_owned());
+            if word.starts_with("--") && !matches!(word, "--quarantine-torn-tail" | "--aggregate"
+                | "--allow-older-cut" | "--nowcast" | "--owner" | "--rank" | "--record-screen"
+                | "--require-complete")
+                && let Some(value) = words.next()
+            { output.push(value.to_owned()); }
+        }
+    }
+    output
+}
+
+fn screen_boolean(option: &str) -> Result<bool, &'static str> {
+    match option.split_once('=').map(|(_, value)| value) {
+        None | Some("true") => Ok(true), Some("false") => Ok(false),
+        _ => Err("screen boolean must be true or false"),
+    }
 }
 
 /// Parse domain selectors with the installed catalog, which owns their names,
@@ -1260,6 +1300,42 @@ mod tests {
             assert_eq!(invocation.args["purpose"], JsonValue::string("reported-arithmetic"));
             assert_eq!(invocation.verb, if action == "run" { "ratebase.screen" } else { "ratebase.screen.register" });
             assert_eq!(invocation.idempotency_key.is_some(), action == "register");
+        }
+    }
+
+    #[test]
+    fn pct_source_selectors_agree_between_daemon_and_generated_cli() {
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        for action in ["run", "register"] {
+            let mut words = vec!["ratebase", "screen", action, "--recipe", "pct", "--company-id", "C001060",
+                "--year", "2026", "--movement", "pct-movement-2026", "--vintage", "latest-at-cut",
+                "--require-complete", "--as-of", "anc_0000000000000001"];
+            if action == "register" {
+                words.extend(["--key", "fpline1:sho.local.1:rsc:C001060:pct:FY2026:g0"]);
+            }
+            let invocation = parse_daemon_command(&words).unwrap().unwrap();
+            let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+            let parsed_command = catalog.parse_cli(&argv).unwrap();
+            let rendered = catalog.render_argv(&parsed_command).unwrap();
+            let rendered_words = rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
+            let generated = super::parse_daemon_command(&rendered_words, &catalog).unwrap().unwrap();
+            assert_eq!(generated.args, invocation.args);
+            assert_eq!(generated.verb, invocation.verb);
+            assert_eq!(generated.idempotency_key, invocation.idempotency_key);
+            let explicit_false = rendered.iter().map(|word| if word == "--require-complete=true" {
+                "--require-complete=false".to_owned()
+            } else { word.clone() }).collect::<Vec<_>>();
+            let false_words = explicit_false.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
+            let optional = super::parse_daemon_command(&false_words, &catalog).unwrap().unwrap();
+            assert_eq!(optional.args["require_complete"], JsonValue::Bool(false));
+            let mut parsed = parsed_command.into_arguments();
+            let key = parsed.remove("key");
+            assert_eq!(key.as_ref().and_then(JsonValue::as_str), invocation.idempotency_key.as_deref());
+            assert_eq!(parsed, invocation.args);
+            assert_eq!(invocation.args["movement"], JsonValue::string("pct-movement-2026"));
+            assert_eq!(invocation.args["require_complete"], JsonValue::Bool(true));
+            assert_eq!(invocation.verb, if action == "run" { "ratebase.screen" } else { "ratebase.screen.register" });
         }
     }
 

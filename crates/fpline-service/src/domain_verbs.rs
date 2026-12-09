@@ -1510,7 +1510,9 @@ impl ServiceNode {
         metadata.retain(|key, _| !key.starts_with("_idem_"));
         let encoded = json::encode(&JsonValue::Object(metadata.clone())).ok()?;
         let source_screen = matches!(metadata.get("recipe").and_then(JsonValue::as_str),
-            Some("ror_interval" | "cross_schedule_fuel" | "keystone"));
+            Some("ror_interval" | "cross_schedule_fuel" | "keystone"))
+            || (metadata.get("recipe").and_then(JsonValue::as_str) == Some("pct")
+                && metadata.get("source_evidence_schema").and_then(JsonValue::as_str) == Some("fpline.pct-source/1"));
         // Legacy calculations have no per-source disclosure manifest.
         if !source_screen && !is_originator { return None; }
         #[cfg(feature = "m0")]
@@ -1966,7 +1968,7 @@ impl ServiceNode {
         )
     }
 
-    /// Exact 18 CFR 342.3 / 343.2 Preliminary Percentage Comparison Test wired to `fpline-regscreen::pct::evaluate`.
+    /// Source-backed PCT over retained eTariff legal rates and filed Page 700 line 9 totals.
     #[cfg(feature = "m0")]
     pub(crate) fn handle_ratebase_pct(
         &self,
@@ -2020,150 +2022,7 @@ impl ServiceNode {
             }
         }
 
-        let parse_opt_i128 = |key: &str| -> Result<Option<i128>, String> {
-            match args.get(key) {
-                None | Some(JsonValue::Null) => Ok(None),
-                Some(JsonValue::String(s)) => s
-                    .parse::<i128>()
-                    .map(Some)
-                    .map_err(|_| format!("{key} must be an exact signed i128 string")),
-                Some(_) => Err(format!("{key} must be an exact signed i128 string")),
-            }
-        };
-
-        let prior_rate_u = match parse_opt_i128("prior_rate_units") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal(verb, 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
-        };
-        let proposed_rate_u = match parse_opt_i128("proposed_rate_units") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal(verb, 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
-        };
-        let earlier_cos_cents = match parse_opt_i128("earlier_cos_cents") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal(verb, 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
-        };
-        let later_cos_cents = match parse_opt_i128("later_cos_cents") {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal(verb, 201, "InvalidOperand", &m, ExitCode::Usage, vec![]),
-        };
-
-        let Ok(basis_id) = fpline_units::BasisId::new("BASE-BBL-60F-GSV") else {
-            return self.reply_refusal(verb, 180, "BasisError", "Invalid barrel basis.", ExitCode::DomainLaw, vec![]);
-        };
-        let make_price = |units: Option<i128>| -> Result<Option<fpline_money::Price>, String> {
-            units
-                .map(|u| {
-                    fpline_money::Price::new(
-                        fpline_money::Ccy::Usd,
-                        u,
-                        fpline_tariff::ceiling::CEILING_SCALE,
-                        fpline_units::KindAndBasis {
-                            kind: "liq_volume",
-                            basis: basis_id.clone(),
-                        },
-                    )
-                    .map_err(|e| e.to_string())
-                })
-                .transpose()
-        };
-        let prior_filed_rate = match make_price(prior_rate_u) {
-            Ok(p) => p,
-            Err(m) => return self.reply_refusal(verb, 182, "InvalidPrice", &m, ExitCode::DomainLaw, vec![]),
-        };
-        let proposed_rate = match make_price(proposed_rate_u) {
-            Ok(p) => p,
-            Err(m) => return self.reply_refusal(verb, 182, "InvalidPrice", &m, ExitCode::DomainLaw, vec![]),
-        };
-        let inputs = fpline_regscreen::pct::PctInputs {
-            prior_filed_rate,
-            proposed_rate,
-            earlier_filed_cos: earlier_cos_cents.map(|c| fpline_money::Money::new(fpline_money::Ccy::Usd, c)),
-            later_filed_cos: later_cos_cents.map(|c| fpline_money::Money::new(fpline_money::Ccy::Usd, c)),
-        };
-
-        let report = match fpline_regscreen::pct::evaluate(inputs) {
-            Ok(r) => r,
-            Err(e) => {
-                return self.reply_refusal(
-                    verb,
-                    180,
-                    "PctEvalFailed",
-                    &e.to_string(),
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
-            }
-        };
-
-        if require_complete
-            && report.disposition() == fpline_regscreen::pct::PctDisposition::Undecidable
-        {
-            let reason_list: Vec<String> = report.reasons().iter().map(|r| format!("{r:?}")).collect();
-            return self.reply_refusal(
-                verb,
-                270,
-                "FilingIncomplete",
-                "PCT screen requires complete rate and cost-of-service operands when require_complete is set.",
-                ExitCode::DomainLaw,
-                reason_list,
-            );
-        }
-
-        let disp_str = match report.disposition() {
-            fpline_regscreen::pct::PctDisposition::BelowThreshold => "below_threshold",
-            fpline_regscreen::pct::PctDisposition::AboveThreshold => "above_threshold",
-            fpline_regscreen::pct::PctDisposition::Undecidable => "undecidable",
-        };
-        let reasons: Vec<JsonValue> = report
-            .reasons()
-            .iter()
-            .map(|r| JsonValue::string(format!("{r:?}")))
-            .collect();
-
-        let mut data = BTreeMap::new();
-        data.insert("recipe".into(), JsonValue::string("pct"));
-        data.insert("disposition".into(), JsonValue::string(disp_str));
-        data.insert(
-            "threshold_pp".into(),
-            JsonValue::unsigned(fpline_regscreen::pct::THRESHOLD_PERCENTAGE_POINTS as u64),
-        );
-        data.insert("reasons".into(), JsonValue::Array(reasons));
-        data.insert(
-            "function_digest".into(),
-            JsonValue::string(fpline_regscreen::pct::function_digest().to_hex()),
-        );
-        if let Some(rc) = report.rate_change_percent() {
-            data.insert("rate_change_pct_exact".into(), JsonValue::string(format!("{}/{}", rc.numerator(), rc.denominator())));
-        }
-        if let Some(cc) = report.cos_change_percent() {
-            data.insert("cos_change_pct_exact".into(), JsonValue::string(format!("{}/{}", cc.numerator(), cc.denominator())));
-        }
-        if let Some(gap) = report.gap_percentage_points() {
-            data.insert("gap_pp_exact".into(), JsonValue::string(format!("{}/{}", gap.numerator(), gap.denominator())));
-        }
-        // Attach six-place nearest-half display under an explicit RoundingRule.
-        if let (Ok(rule_id), Ok(src)) = (
-            fpline_core::RuleId::new("ROUND-PCT-DISPLAY-1"),
-            fpline_units::Source::new("18 CFR 342.3 display", hash(b"18-cfr-342-3-display")),
-        ) && let Ok(rule) =
-            fpline_units::RoundingRule::new(rule_id, fpline_units::RoundingMode::HalfEven, src)
-            && let Ok(disp) = report.display(&rule)
-            && let Some(g) = disp.gap_percentage_points()
-        {
-            data.insert(
-                "gap_pp_display_micro".into(),
-                JsonValue::string(g.mantissa().to_string()),
-            );
-            data.insert("gap_pp_display".into(), JsonValue::string(g.to_string()));
-        }
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            verb,
-            anchor,
-            data,
-            format!("ratebase pct screen: disposition={disp_str}"),
-        )
+        self.run_pct_screen(session, args, verb, require_complete)
     }
 
     /// `fpline ratebase screen run` (`BD-092`): unified M0 Ratebase screen dispatcher
@@ -2326,11 +2185,11 @@ impl ServiceNode {
                     data.insert("screen_cas_blake3".into(), JsonValue::string(root.to_hex()));
                     return self.reply_ok(verb, anchor, data, format!("screen record replay for {}", rec.status_ref));
                 }
-                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone") { return self.source_screen_unavailable(session, verb, recipe); }
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct") { return self.source_screen_unavailable(session, verb, recipe); }
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", "Committed screen receipt is unavailable.", ExitCode::Indeterminate, vec![]);
             }
             IdempotencyDecision::Conflict { existing_digest, .. } => {
-                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone") {
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct") {
                     let visible = match self.idempotency.check(&key, &existing_digest) {
                         IdempotencyDecision::Replay(record) => self.find_committed_screen(session, &record.status_ref).is_some(),
                         _ => false,
@@ -2372,7 +2231,7 @@ impl ServiceNode {
         data.insert("cut_anchor_digest".into(), JsonValue::string(cut_digest));
         data.insert("write_key_digest".into(), JsonValue::string(hash(key.as_bytes()).to_hex()));
         data.insert("cell_fil_seq".into(), JsonValue::unsigned(filing_head.map_or(0, |head| head.seq)));
-        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone") {
+        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct") {
             // The archive commits immutable calculation evidence. Current
             // disclosure metadata belongs to the response, not its identity.
             data.remove("disclosure_policy_epoch");
@@ -2388,12 +2247,12 @@ impl ServiceNode {
             Ok(evidence) => evidence,
             Err(reply) => return *reply,
         };
-        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone")
+        if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct")
             && self.reproject_source_screen_archive(session, &data, &screen_bytes, None).is_none()
         {
             return self.source_screen_unavailable(session, verb, recipe);
         }
-        let declaration = if matches!(recipe, "keystone" | "cross_schedule_fuel") {
+        let declaration = if matches!(recipe, "keystone" | "cross_schedule_fuel" | "pct") {
             let Some(bytes) = self.screen_declaration_bytes(session, &data) else {
                 return self.source_screen_unavailable(session, verb, recipe);
             };
@@ -2415,7 +2274,7 @@ impl ServiceNode {
             Ok(bytes) => bytes,
             Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]),
         };
-        let refs = if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone") {
+        let refs = if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct") {
             let Some(refs) = crate::ror_compute::return_evidence_refs(&data) else {
                 return self.source_screen_unavailable(session, verb, recipe);
             };

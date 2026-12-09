@@ -37,6 +37,12 @@ pub mod fuel_cer;
 #[cfg(feature = "m0")]
 pub mod keystone_inputs;
 #[cfg(feature = "m0")]
+pub mod pct_inputs;
+#[cfg(feature = "m0")]
+mod pct_compute;
+#[cfg(feature = "m0")]
+mod pct_wire;
+#[cfg(feature = "m0")]
 mod keystone_compute;
 #[cfg(feature = "m0")]
 mod keystone_wire;

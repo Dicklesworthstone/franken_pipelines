@@ -125,3 +125,67 @@ fn read_scope_and_delivery_form_cannot_be_relabelled_by_the_caller() {
         assert!(rig.node.read_admitted_legal(&rig.credential, 501, &rig.scope, &read, &registry(), &rig.fixture.context()).is_err());
     }
 }
+
+#[test]
+fn generic_diff_and_log_cannot_disclose_source_bound_legal_identities() {
+    use fpline_envelope::{ExitCode, JsonValue};
+    use fpline_service::{ServiceReply, ServiceRequest};
+
+    fn call(rig: &mut Rig, verb: &str, args: BTreeMap<String, JsonValue>) -> ServiceReply {
+        rig.node.dispatch(ServiceRequest { credential: rig.credential.clone(), peer_uid: 501,
+            audience: "fplined".into(), verb: verb.into(), args, idempotency_key: None })
+    }
+
+    let mut rig = Rig::new(&[SOURCE_A, EVIDENCE_A]);
+    let inputs = rig.inputs(&[SOURCE_A, EVIDENCE_A]);
+    let before = call(&mut rig, "anchor.show", BTreeMap::new());
+    assert_eq!(before.exit, ExitCode::Ok, "{}", before.human);
+    let from = before.envelope.anchor().unwrap().to_owned();
+    let fact = rate(&[&inputs[0]], &inputs[1], 1, 4300, span(1000, 2000), final_status());
+    let committed = rig.admit(&fact, vec![&inputs[0]], &inputs[1], "private-generic-metadata", 100);
+    assert_eq!(selected(&rig, &committed.anchor, 100, span(1100, 1200)).selection.segments()[0].view().id(), fact.id());
+    let heads = rig.node.ledger().all_heads();
+    let roots = rig.node.cas().published_roots().clone();
+
+    for phase in 0..3 {
+        if phase == 1 {
+            let source = inputs[0].metadata().source_sha256;
+            for grant in &mut rig.fixture.current_rights {
+                if grant.source.source.as_bytes() == source.as_bytes() {
+                    grant.forms.remove(&DisclosureForm::TypedValue);
+                }
+            }
+            rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+            assert!(matches!(rig.read(&committed.anchor, 100, span(1100, 1200)).unwrap(), Projected::NotFound));
+        }
+        if phase == 2 {
+            let mut damaged = archive_roots(&rig, committed.receipt.committed);
+            damaged.insert(inputs[0].receipt().raw.as_ref().unwrap().cas_root);
+            withhold(&rig, &damaged);
+            rig = rig.reopen();
+        }
+        for (key, value) in [("subject", fact.id().to_string()),
+            ("kind", "legal.admitted".into()), ("kind", "legal.admitted.fact-archive".into())] {
+            let reply = call(&mut rig, "anchor.diff", BTreeMap::from([
+                ("from".into(), JsonValue::string(&from)),
+                ("to".into(), JsonValue::string(&committed.anchor)),
+                (key.into(), JsonValue::string(value)), ("limit".into(), JsonValue::unsigned(1)),
+            ]));
+            assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+            assert_eq!(reply.envelope.data()["entries"], JsonValue::Array(vec![]));
+            assert_eq!(reply.envelope.data()["counts"], JsonValue::Object(BTreeMap::new()));
+            assert_eq!(reply.envelope.data()["delta_count"], JsonValue::unsigned(0));
+            assert_eq!(reply.envelope.data()["seen_delta_count"], JsonValue::unsigned(0));
+            assert_eq!(reply.envelope.data()["complete"], JsonValue::Bool(true));
+            assert_eq!(reply.envelope.data()["next_cursor"], JsonValue::Null);
+        }
+        let reply = call(&mut rig, "log.show", BTreeMap::from([
+            ("context".into(), JsonValue::string("CELL-REG")), ("limit".into(), JsonValue::unsigned(1)),
+        ]));
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        assert_eq!(reply.envelope.data()["batches"], JsonValue::Array(vec![]));
+        assert_eq!(reply.envelope.data()["next_cursor"], JsonValue::Null);
+    }
+    assert_eq!(rig.node.ledger().all_heads(), heads);
+    assert_eq!(rig.node.cas().published_roots(), &roots);
+}

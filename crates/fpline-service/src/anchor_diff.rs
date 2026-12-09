@@ -379,6 +379,13 @@ impl ServiceNode {
                     }
                     let skip = if code == *start_context && batch.seq == *seq { *delta } else { 0 };
                     for (ordinal, record) in batch.deltas.iter().enumerate().skip(skip) {
+                        // Legal content identities and admission existence need
+                        // the typed source/compartment projection. An operator
+                        // lane grant cannot disclose them through a generic
+                        // suffix view, including a caller's exact-ID filter.
+                        if matches!(record.kind.as_str(), "legal.admitted" | "legal.admitted.fact-archive") {
+                            continue;
+                        }
                         if !visible_lane(context, &record.lane, lane)
                             || !selection.matches(&record.subject, &record.kind)
                         {

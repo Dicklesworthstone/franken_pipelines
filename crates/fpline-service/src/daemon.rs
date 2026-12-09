@@ -936,6 +936,16 @@ impl ServiceNode {
             if b.seq < start_seq || b.seq > pinned_max {
                 continue;
             }
+            // A legal batch ID contains its private admission digest. Generic
+            // operator log access does not replace current source and legal
+            // compartment checks; these records use the typed legal reader.
+            // Advance across hidden batches even when the visible page is full
+            // so a hidden-only suffix cannot create an empty continuation.
+            if b.deltas.iter().any(|delta| matches!(delta.kind.as_str(),
+                "legal.admitted" | "legal.admitted.fact-archive")) {
+                last_returned = b.seq;
+                continue;
+            }
             if page.len() as u64 >= limit {
                 break;
             }
