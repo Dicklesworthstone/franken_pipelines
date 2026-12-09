@@ -38,7 +38,9 @@ pub struct DaemonOutcome {
 
 /// Try to parse a daemon-backed M0 command. Returns `Ok(None)` if the command is not
 /// a daemon verb (so offline discovery / `stack show` / usage handling runs unchanged).
-pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
+pub fn parse_daemon_command(
+    words: &[&str], catalog: &fpline_verbs::SurfaceCatalog<crate::catalog::Handler>,
+) -> Result<Option<DaemonInvocation>, &'static str> {
     let (verb, rest): (&'static str, &[&str]) = match words {
         ["replay", "verify", rest @ ..] => ("replay.verify", rest),
         ["doctor", rest @ ..] => ("doctor.run", rest),
@@ -78,7 +80,12 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
 
     // Keep the daemon parser and generated anchor.diff surface in agreement,
     // including the --flag=value form emitted by typed read actions.
-    let normalized = if verb == "anchor.diff" {
+    let mut args = BTreeMap::new();
+    let normalized = if verb == "filing.query" {
+        let (domain, transport) = filing_query_arguments(rest, catalog)?;
+        args = domain;
+        Some(transport)
+    } else if verb == "anchor.diff" {
         Some(normalize_anchor_diff_options(rest)?)
     } else if verb == "explain.id" {
         Some(normalize_explain_options(rest)?)
@@ -90,7 +97,6 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
         .map(|words| words.iter().map(String::as_str).collect::<Vec<_>>());
     let rest = normalized_refs.as_deref().unwrap_or(rest);
 
-    let mut args = BTreeMap::new();
     let mut idempotency_key = None;
     let mut socket_path = std::env::var("FPLINE_SOCKET").ok();
     let mut credential_id = std::env::var("FPLINE_CREDENTIAL_ID").unwrap_or_default();
@@ -192,24 +198,6 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
             }
             "--form-kind" if i + 1 < rest.len() => {
                 args.insert("form_kind".into(), JsonValue::string(rest[i + 1]));
-                i += 2;
-            }
-            option @ ("--source" | "--read-mode" | "--parser" | "--parser-version" | "--vintage-policy" | "--concept")
-                if verb == "filing.query" && i + 1 < rest.len() =>
-            {
-                let name = option.trim_start_matches("--").replace('-', "_");
-                if args.contains_key(&name) || rest[i + 1].is_empty() {
-                    return Err("duplicate or empty filing query selector");
-                }
-                args.insert(name, JsonValue::string(rest[i + 1]));
-                i += 2;
-            }
-            "--decided-at-unix-secs" if verb == "filing.query" && i + 1 < rest.len() => {
-                let at: i64 = rest[i + 1].parse().map_err(|_| "invalid --decided-at-unix-secs")?;
-                if args.contains_key("decided_at_unix_secs") || at.to_string() != rest[i + 1] {
-                    return Err("duplicate or noncanonical --decided-at-unix-secs");
-                }
-                args.insert("decided_at_unix_secs".into(), JsonValue::Number(at.to_string()));
                 i += 2;
             }
             "--report-year" if i + 1 < rest.len() => {
@@ -854,6 +842,56 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
     }))
 }
 
+/// Parse domain selectors with the installed catalog, which owns their names,
+/// types, duplicates and the reversible `--name=value` wire spelling. Only
+/// local transport options continue through the shared daemon client parser.
+fn filing_query_arguments(
+    words: &[&str], catalog: &fpline_verbs::SurfaceCatalog<crate::catalog::Handler>,
+) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
+    let mut domain = vec!["fpline".to_owned(), "filing".to_owned(), "query".to_owned()];
+    let mut transport = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut tokens = words.iter().copied();
+    while let Some(word) = tokens.next() {
+        if word == "--" {
+            if tokens.next().is_some() { return Err("filing query has no positional arguments"); }
+            break;
+        }
+        let (name, inline) = word.split_once('=').map_or((word, None), |(key, value)| (key, Some(value)));
+        let name = match name { "--cid" => "--company-id", "--key" => "--idempotency-key", name => name };
+        if !name.starts_with("--") { return Err("expected a named filing query option"); }
+        if matches!(name, "--aggregate" | "--allow-older-cut") && inline.is_none() {
+            domain.push(name.into());
+            continue;
+        }
+        let value = inline.or_else(|| tokens.next().filter(|next| !next.starts_with("--")))
+            .ok_or("missing filing query option value")?;
+        if matches!(name, "--socket" | "--credential-file" | "--credential-id" | "--token"
+            | "--peer-uid" | "--public-snapshot" | "--idempotency-key") {
+            if value.is_empty() || !seen.insert(name) { return Err("empty or duplicate transport option"); }
+            transport.push(name.to_owned()); transport.push(value.to_owned());
+        } else {
+            domain.push(format!("{name}={value}"));
+        }
+    }
+    let args = catalog.parse_cli(&domain).map_err(|_| "invalid filing query arguments")?.into_arguments();
+    for (name, value) in &args {
+        match value {
+            JsonValue::Number(token) if name == "decided_at_unix_secs" => {
+                if token.parse::<i64>().ok().is_none_or(|at| at.to_string() != *token) {
+                    return Err("decision cutoff must be a canonical signed Unix timestamp");
+                }
+            }
+            JsonValue::Number(token) if token.parse::<u64>().is_err() => {
+                return Err("filing query bounds and limits must be nonnegative integers");
+            }
+            JsonValue::String(text) if text.is_empty() => return Err("empty filing query selector"),
+            _ => {}
+        }
+    }
+    Ok((args, transport))
+}
+
 /// Accept the catalog's named options and positional delimiter as well as the
 /// older named-ID spelling used by previously issued refusal actions.
 fn normalize_explain_options(mut words: &[&str]) -> Result<Vec<String>, &'static str> {
@@ -1090,6 +1128,38 @@ fn daemon_io_refusal(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn catalog_rendered_filing_queries_round_trip_through_the_daemon_cli() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        for options in [
+            vec!["--source=extracted", "--read-mode=historical-public", "--decided-at-unix-secs=-5",
+                "--parser=--looks-like-a-flag", "--parser-version=v1", "--vintage-policy=latest-as-known-at",
+                "--cursor=signed=continuation", "--allow-older-cut=false"],
+            vec!["--company-id=C000118", "--report-year-min=2025", "--aggregate=false",
+                "--min-amount-mantissa=-10", "--limit=4"],
+        ] {
+            let argv = ["fpline", "filing", "query"].into_iter().chain(options).map(str::to_owned).collect::<Vec<_>>();
+            let parsed = catalog.parse_cli(&argv).unwrap();
+            let rendered = catalog.render_argv(&parsed).unwrap();
+            let mut words = rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
+            words.extend(["--socket=/tmp/example", "--peer-uid", "501", "--"]);
+            let call = super::parse_daemon_command(&words, &catalog).unwrap().unwrap();
+            assert_eq!(call.args, parsed.into_arguments());
+            assert_eq!(call.socket_path.as_deref(), Some("/tmp/example"));
+            assert_eq!(call.peer_uid, 501);
+        }
+        for rest in [vec!["--cid=a","--company-id", "b"], vec!["--aggregate", "--aggregate=false"],
+            vec!["--socket=a", "--socket", "b"], vec!["--", "--source=extracted"], vec!["--rows-file", "/dev/null"]] {
+            let words = ["filing", "query"].into_iter().chain(rest).collect::<Vec<_>>();
+            assert!(super::parse_daemon_command(&words, &catalog).is_err());
+        }
+    }
 
     #[test]
     fn replay_verify_accepts_the_generated_anchor_and_rejects_ambiguous_inputs() {

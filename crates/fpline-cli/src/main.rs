@@ -100,7 +100,7 @@ fn invoke(
             ("faceplate.robot_docs", human)
         }
         _ => {
-            match client::parse_daemon_command(&words) {
+            match client::parse_daemon_command(&words, catalog) {
                 Ok(Some(daemon_inv)) => {
                     let outcome = client::execute_daemon_invocation(&daemon_inv);
                     return Ok(Reply {
