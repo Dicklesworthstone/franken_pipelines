@@ -17,8 +17,16 @@ abs_from_caller() {
 
 DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
 RAW_LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-042-harness-sample.ndjson}}"
+while [[ "$RAW_LOG_PATH" != "/" && "$RAW_LOG_PATH" == */ ]]; do
+  RAW_LOG_PATH="${RAW_LOG_PATH%/}"
+done
 LOG_PATH="$(abs_from_caller "$RAW_LOG_PATH")"
-mkdir -p "$(dirname -- "$LOG_PATH")"
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "harness_sample: log path must not be a symlink or directory: $LOG_PATH" >&2
+  exit 1
+fi
+LOG_DIR="$(dirname -- "$LOG_PATH")"
+mkdir -p "$LOG_DIR"
 
 RAW_PROBE_BIN="${FPLINE_BD042_PROBE_BIN:-${XTASK_BIN:-}}"
 if [[ -z "$RAW_PROBE_BIN" ]]; then
@@ -26,8 +34,8 @@ if [[ -z "$RAW_PROBE_BIN" ]]; then
   exit 1
 fi
 PROBE_BIN="$(abs_from_caller "$RAW_PROBE_BIN")"
-if [[ ! -x "$PROBE_BIN" ]]; then
-  echo "harness_sample: probe binary not executable at $PROBE_BIN" >&2
+if [[ ! -f "$PROBE_BIN" || ! -x "$PROBE_BIN" ]]; then
+  echo "harness_sample: probe binary not executable file at $PROBE_BIN" >&2
   exit 1
 fi
 
@@ -37,8 +45,8 @@ if [[ -n "${FPLINE_XTASK_BIN:-}" ]]; then
 elif [[ -n "${FPLINE_BD042_PROBE_BIN:-}" && -n "${XTASK_BIN:-}" ]]; then
   XTASK_OPT="$(abs_from_caller "$XTASK_BIN")"
 fi
-if [[ -n "$XTASK_OPT" && ! -x "$XTASK_OPT" ]]; then
-  echo "harness_sample: xtask binary not executable at $XTASK_OPT" >&2
+if [[ -n "$XTASK_OPT" && ( ! -f "$XTASK_OPT" || ! -x "$XTASK_OPT" ) ]]; then
+  echo "harness_sample: xtask binary not executable file at $XTASK_OPT" >&2
   exit 1
 fi
 
@@ -49,11 +57,12 @@ RUN_ID="BD-042.$(date -u +%Y%m%dT%H%M%SZ).a042cafe"
 SCRATCH_BASE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}"
 mkdir -p "$SCRATCH_BASE"
 ERR_FILE="$(mktemp "$SCRATCH_BASE/bd042_sample_err.XXXXXX")"
-trap 'rm -f "$ERR_FILE"' EXIT
+TMP_LOG="$(mktemp "$LOG_DIR/.bd042_sample_log.XXXXXX")"
+trap 'rm -f "$ERR_FILE" "$TMP_LOG"' EXIT
 
 set +e
 OUT="$(FPLINE_BD042_MODE="sample" \
-  FPLINE_BD042_LOG_PATH="$LOG_PATH" \
+  FPLINE_BD042_LOG_PATH="$TMP_LOG" \
   FPLINE_BD042_RUN_ID="$RUN_ID" \
   FPLINE_BD042_TS="$TS" \
   FPLINE_BD042_XTASK_BIN="$XTASK_OPT" \
@@ -74,7 +83,7 @@ if [[ -z "$SUMMARY_LINE" ]]; then
 fi
 
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
-python3 - "$LOG_PATH" "$SUMMARY_LINE" "$XTASK_OPT" <<'PY'
+python3 - "$TMP_LOG" "$SUMMARY_LINE" "$XTASK_OPT" <<'PY'
 import json
 import pathlib
 import sys
@@ -87,12 +96,23 @@ xtask_opt = sys.argv[3]
 for k in ("log_digest", "raw_log_digest", "trace_digest", "cas_restored_exact", "mutated_rejected", "verdict"):
     if k not in summary:
         raise SystemExit(f"harness_sample: missing summary key {k}")
-if not summary["cas_restored_exact"] or summary["mutated_rejected"] != 22 or summary["verdict"] != "PASS":
-    raise SystemExit(f"harness_sample: unexpected summary {summary}")
 disk_bytes = log_path.read_bytes()
 lines = tl.ndjson_lines(disk_bytes)
+if not summary["cas_restored_exact"] or summary["mutated_rejected"] != 22 or summary["verdict"] != "PASS":
+    bad = [
+        (r.get("step"), r.get("reason"), (r.get("exec") or {}).get("exit"))
+        for r in (json.loads(ln) for ln in lines)
+        if r.get("verdict") == "FAIL"
+    ]
+    raise SystemExit(f"harness_sample: unexpected summary {summary} failing_steps={bad}")
 start = json.loads(lines[0])
 bin_digs = {k[4:]: v for k, v in start["inputs"].items() if k.startswith("bin:")}
+if xtask_opt:
+    if summary.get("xtask_ran") is not True:
+        raise SystemExit(f"harness_sample: xtask_opt set but xtask_ran={summary.get('xtask_ran')!r}")
+    want_xtask = tl.blake3_file(xtask_opt)
+    if bin_digs.get("xtask") != want_xtask:
+        raise SystemExit(f"harness_sample: bin:xtask digest mismatch {bin_digs.get('xtask')!r} != {want_xtask!r}")
 log_dig, trace_dig = tl.validate_log_bytes(disk_bytes, expected_bead="BD-042", expected_bin_digests=bin_digs, log_path=log_path)
 if log_dig != summary["raw_log_digest"]:
     raise SystemExit(f"harness_sample: raw_log_digest mismatch {log_dig} != {summary['raw_log_digest']}")
@@ -109,3 +129,12 @@ if trace_dig != summary["trace_digest"]:
     raise SystemExit(f"harness_sample: trace_digest mismatch {trace_dig} != {summary['trace_digest']}")
 print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
 PY
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "harness_sample: log path became a symlink or directory: $LOG_PATH" >&2
+  exit 1
+fi
+mv -f "$TMP_LOG" "$LOG_PATH"
+if [[ ! -f "$LOG_PATH" || -L "$LOG_PATH" ]]; then
+  echo "harness_sample: staged log destination is not a regular file: $LOG_PATH" >&2
+  exit 1
+fi

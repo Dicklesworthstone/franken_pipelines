@@ -186,8 +186,8 @@ fn bd042_probe_harness_e2e() {
         if let Some(ref xp) = xtask_opt {
             let env_allow = BTreeMap::from([("TZ".into(), "UTC".into())]);
             for (step_name, argv) in [
-                ("exec.xtask_check_layers", &["check-layers"][..]),
-                ("exec.xtask_check_scope", &["check-scope", "--json"][..]),
+                ("exec.xtask_check_layers", &["check-layers", "--live", "--json"][..]),
+                ("exec.xtask_check_scope", &["check-scope", "--live", "--json"][..]),
             ] {
                 let cap = run_binary("xtask", Path::new(xp), argv, &env_allow, false, None, Some(&root))
                     .expect("run xtask");
