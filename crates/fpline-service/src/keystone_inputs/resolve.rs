@@ -104,6 +104,19 @@ pub(crate) fn resolve_keystone(
     ledger: &LedgerStore, cas: &CasStore, input: &KeystoneInput,
     scope: &FilingDecisionScope, anchor: &Anchor, registry: &Registry, context: &ViewContext<'_>,
 ) -> Result<Projected<ResolvedKeystone>, KeystoneInputError> {
+    Ok(match resolve_keystone_with_legacy_source(ledger, cas, input, scope, anchor, registry, context)? {
+        Projected::Visible((panel, _)) => Projected::Visible(panel),
+        Projected::Redacted { digest, lane } => Projected::Redacted { digest, lane },
+        Projected::NotFound => Projected::NotFound,
+    })
+}
+
+/// Preserve the original DBF capture for a caller that independently authorizes raw access.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_keystone_with_legacy_source(
+    ledger: &LedgerStore, cas: &CasStore, input: &KeystoneInput,
+    scope: &FilingDecisionScope, anchor: &Anchor, registry: &Registry, context: &ViewContext<'_>,
+) -> Result<Projected<(ResolvedKeystone, Option<RetainedFilingSource>)>, KeystoneInputError> {
     let Projected::Visible(mut restrictions) = preflight(ledger, input, scope, anchor, context)?
         else { return Ok(Projected::NotFound); };
     input.validate()?;
@@ -243,6 +256,7 @@ pub(crate) fn resolve_keystone(
     if refs.len() > MAX_REFS { return Err(KeystoneInputError::Invalid("Keystone evidence exceeds its reference bound")); }
     if !permitted(scope, &restrictions, context) { return Ok(Projected::NotFound); }
     let retained_cells: BTreeSet<_> = state.facts.values().map(|record| record.fact.key().cell.clone()).collect();
+    let mut legacy_source = None;
     let mut selections: BTreeMap<i32, Option<FilingSelection>> = BTreeMap::new();
     let mut sources = BTreeMap::new();
     for (year, row) in &input.spec.years {
@@ -259,6 +273,7 @@ pub(crate) fn resolve_keystone(
                     if !source_coordinate_matches(&row.coordinate, &record.provenance) {
                         return Err(KeystoneError::SourceMismatch.into());
                     }
+                    if *year == 2020 { legacy_source = Some(record.source.clone()); }
                     sources.insert(actual.fact().id().clone(), KeystoneSource {
                         fact: record.fact.clone(), provenance: record.provenance.clone(), committed: record.committed,
                     });
@@ -322,8 +337,8 @@ pub(crate) fn resolve_keystone(
         } else { Err(KeystoneError::Incomplete) };
         years.insert(*year, KeystoneAnnualView { year: *year, period, observed_rows: observed.len(), missing_months, result });
     }
-    Ok(Projected::Visible(ResolvedKeystone { cut, years, series, captures, sources, restrictions,
-        evidence_refs: refs.into_iter().collect(), input_anchor_digest: anchor.digest() }))
+    Ok(Projected::Visible((ResolvedKeystone { cut, years, series, captures, sources, restrictions,
+        evidence_refs: refs.into_iter().collect(), input_anchor_digest: anchor.digest() }, legacy_source)))
 }
 
 /// Keep the owner's logical binding tied to the actual extractor's source

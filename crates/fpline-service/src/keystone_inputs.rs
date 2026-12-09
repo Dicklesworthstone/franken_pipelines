@@ -9,7 +9,7 @@ pub(crate) mod codec;
 mod resolve;
 
 pub use codec::{decode_keystone_input, encode_keystone_input, MAX_KEYSTONE_DECLARATION_BYTES};
-pub(crate) use resolve::resolve_keystone;
+pub(crate) use resolve::{resolve_keystone, resolve_keystone_with_legacy_source};
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
 

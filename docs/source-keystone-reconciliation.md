@@ -154,12 +154,13 @@ fpline ratebase known-answer run KA-RB-03 --as-of anc_RETAINED --allow-older-cut
 
 Install the independently frozen annual comparison as an additional
 material-authorized supporting capture in `KeystoneInput::from_captured`.
-The oracle uses schema `fpline.keystone.oracle/1` and these fields.
+The oracle uses schema `fpline.keystone.oracle/2` and these fields.
 
 | Field | Required value |
 | --- | --- |
 | `mapping_sha256` | SHA-256 of the reviewed mapping capture |
 | `cer_sha256` and `cer_revision` | SHA-256 and positive revision of the expected CER source |
+| `legacy_fields` | Exact DBF column names under `respondent`, `year`, `row`, and `current` |
 | `relative_tolerance` | The string `1/100` |
 | `years` | One row for each year from 2020 through 2025 |
 
@@ -168,6 +169,13 @@ Each year row carries integer `year`, the original `filing_sha256` and
 `filed_barrels_exact`. Express both volumes as reduced rational strings
 such as `365/1`. The runner selects a unique captured oracle. Supply
 `--oracle <sha256>` to select a specific installed comparison.
+
+The service reads the retained 2020 DBF under current raw-source rights. It
+verifies respondent 286, report year 2020 and printed row 110 at the selected
+physical record, then checks the current-year field, original token and byte
+ranges. Older `fpline.keystone.oracle/1` panels report the annual comparison
+and `physical_key_verified=false`. Supply a version 2 panel to establish
+the missing physical coordinate without changing the original filing.
 
 The response includes all 144 expected product-months, each annual filing
 coordinate, the exact signed residuals and per-year oracle comparisons.

@@ -82,7 +82,9 @@ authority = "synthetic:keystone-map"
     fn dbf() -> Self {
         Self::legacy_table(TABLE)
     }
-    pub fn legacy_table(table: &str) -> Self {
+    pub fn legacy_table(table: &str) -> Self { Self::legacy_row(table, 110) }
+
+    pub fn legacy_row(table: &str, printed: i32) -> Self {
         let fields = [("RESP_ID", 5u8), ("YEAR", 4), ("ROW", 4), ("CURRENT", 14)];
         let header = 33 + fields.len() * 32;
         let width = 1 + fields.iter().map(|field| usize::from(field.1)).sum::<usize>();
@@ -96,7 +98,7 @@ authority = "synthetic:keystone-map"
             raw[start + 11] = b'N'; raw[start + 16] = *width;
         }
         raw[32 + fields.len() * 32] = 13;
-        let record = format!(" {:>5}{:>4}{:>4}{:>14}", 286, 2020, 110, 366);
+        let record = format!(" {:>5}{:>4}{:>4}{:>14}", 286, 2020, printed, 366);
         assert_eq!(record.len(), width); raw.extend_from_slice(record.as_bytes());
         let spec = DbfScheduleSpec {
             table: table.into(), first_report_year: 2020, last_report_year: 2020,
@@ -105,7 +107,7 @@ authority = "synthetic:keystone-map"
             rules: vec![DbfScheduleRule {
                 id: "interstate".into(), address: ScheduleAddress {
                     form: FilingForm::Form6, page: "700".into(), line: "11".into(), column: "current".into(),
-                }, row: DbfKeyValue::Integer(110), selectors: BTreeMap::new(), value_field: "CURRENT".into(),
+                }, row: DbfKeyValue::Integer(printed.into()), selectors: BTreeMap::new(), value_field: "CURRENT".into(),
                 period: DbfColumnPeriod::CurrentYear,
                 unit: DbfUnitBinding { unit: "bbl".into(), basis: Some("BASE-KEYSTONE-BBL-GSV60".into()), currency: None },
                 required: true, collected: true,

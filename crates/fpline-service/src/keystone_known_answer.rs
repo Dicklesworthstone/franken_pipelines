@@ -7,7 +7,12 @@ use fpline_units::Rational;
 use crate::fuel_inputs::codec::atoms::{array, field, fields, get, i32_value, source, unsigned};
 use crate::keystone_inputs::ResolvedKeystone;
 
-const SCHEMA: &str = "fpline.keystone.oracle/1";
+#[path = "keystone_dbf.rs"]
+mod dbf;
+use dbf::KeyFields;
+
+const SCHEMA_V1: &str = "fpline.keystone.oracle/1";
+const SCHEMA_V2: &str = "fpline.keystone.oracle/2";
 const MAX_ORACLE_BYTES: u64 = 32 * 1024;
 
 struct ExpectedYear {
@@ -22,6 +27,7 @@ struct FrozenPanel {
     mapping: SourceSha256,
     cer: SourceSha256,
     revision: u64,
+    legacy_fields: Option<KeyFields>,
     years: BTreeMap<i32, ExpectedYear>,
 }
 
@@ -37,8 +43,17 @@ fn read_ratio(text: &str) -> Option<Rational> {
 
 impl FrozenPanel {
     fn parse(value: &JsonValue, digest: SourceSha256) -> Option<Self> {
-        fields(value, &["schema", "mapping_sha256", "cer_sha256", "cer_revision", "relative_tolerance", "years"]).ok()?;
-        if field(value, "schema").ok()? != SCHEMA || field(value, "relative_tolerance").ok()? != "1/100" { return None; }
+        let mut keys = vec!["schema", "mapping_sha256", "cer_sha256", "cer_revision", "relative_tolerance", "years"];
+        let legacy_fields = match field(value, "schema").ok()? {
+            SCHEMA_V1 => None,
+            SCHEMA_V2 => {
+                keys.push("legacy_fields");
+                Some(KeyFields::parse(value.get("legacy_fields")?)?)
+            }
+            _ => return None,
+        };
+        fields(value, &keys).ok()?;
+        if field(value, "relative_tolerance").ok()? != "1/100" { return None; }
         let mapping = source(get(value, "mapping_sha256").ok()?).ok()?;
         let cer = source(get(value, "cer_sha256").ok()?).ok()?;
         let revision = unsigned(get(value, "cer_revision").ok()?).ok()?;
@@ -57,7 +72,7 @@ impl FrozenPanel {
                 || years.insert(year, expected).is_some() { return None; }
         }
         if years.keys().copied().ne(2020..=2025) { return None; }
-        Some(Self { digest, mapping, cer, revision, years })
+        Some(Self { digest, mapping, cer, revision, legacy_fields, years })
     }
 
     /// Supporting sources have passed the same retained-cut, content, rights and
@@ -73,7 +88,7 @@ impl FrozenPanel {
             reader.read_to_end(&mut bytes).ok()?;
             if hash(&bytes) != retained.raw.content_digest || &sha256_bytes(&bytes) != digest.as_bytes() { return None; }
             let Ok(value) = json::parse(&bytes) else { continue; };
-            if value.get("schema").and_then(JsonValue::as_str) != Some(SCHEMA) { continue; }
+            if !matches!(value.get("schema").and_then(JsonValue::as_str), Some(SCHEMA_V1 | SCHEMA_V2)) { continue; }
             // An oracle cannot double as the CER capture, schema, mapping or
             // authority for the reported revision and publication time.
             if retained.material.is_none() || digest == input.spec.mapping_source || digest == input.spec.schema.source()
@@ -145,14 +160,21 @@ impl ServiceNode {
         let Some(anchor) = self.anchor_at(&cut.anchor_id) else { return unavailable(); };
         let comparison = self.with_filing_read_context(session, verb, |registry, reader, context, _, _| {
             let input = self.configured_keystone_input(reader)?;
-            let Projected::Visible(resolved) = resolve_keystone(&self.ledger, &self.cas, input, &reader.scope,
-                anchor, registry, context).ok()? else { return None; };
+            let Projected::Visible((resolved, original)) = crate::keystone_inputs::resolve_keystone_with_legacy_source(
+                &self.ledger, &self.cas, input, &reader.scope, anchor, registry, context).ok()? else { return None; };
             let frozen = FrozenPanel::load(self, input, pin)?;
-            let (conforms, same_sources, comparisons) = frozen.compare(input, &resolved);
+            let physical = match &frozen.legacy_fields {
+                Some(keys) => keys.verify(self, &resolved, original.as_ref(), &reader.scope, anchor, context)?,
+                None => false,
+            };
+            let (matches_oracle, same_sources, comparisons) = frozen.compare(input, &resolved);
+            let conforms = matches_oracle && physical;
             let (mut data, _) = crate::keystone_wire::keystone_data(input, &resolved, 2025, context)?;
             data.insert("ka_id".into(), JsonValue::string("KA-RB-03"));
             data.insert("oracle_sha256".into(), JsonValue::string(frozen.digest.to_hex()));
             data.insert("conforms".into(), JsonValue::Bool(conforms));
+            data.insert("annual_comparison_conforms".into(), JsonValue::Bool(matches_oracle));
+            data.insert("physical_key_verified".into(), JsonValue::Bool(physical));
             data.insert("same_panel_sources".into(), JsonValue::Bool(same_sources));
             data.insert("relative_tolerance".into(), JsonValue::string("1/100"));
             data.insert("oracle_comparisons".into(), comparisons);
