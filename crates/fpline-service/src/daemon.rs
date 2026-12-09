@@ -1258,40 +1258,32 @@ impl ServiceNode {
     fn handle_repair_prepare(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::RepairAdmin) { return self.reply_auth_err("repair.prepare", &e); }
         if let Err(e) = self.sessions.require_interactive_human(session) { return self.reply_auth_err("repair.prepare", &e); }
-        let mut scoped_opt: Option<(String, String)> = None;
-        if let Some(raw_k) = idem_key.map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(refusal) = self.check_optional_idem_key_world(session, "repair.prepare", raw_k) { return refusal; }
-            let sk = scoped_idem_key(self.sessions.active_world(), &session.principal_id, raw_k);
-            let rd = match request_fingerprint(&session.principal_id, "repair.prepare", args) { Ok(v) => v, Err(e) => return self.reply_refusal("repair.prepare", 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]) };
-            match self.idempotency.check(&sk, &rd) {
-                IdempotencyDecision::Replay(rec) => {
-                    let anchor = match self.flush_replay_durability(session, None, "repair.prepare") { Ok(a) => a, Err(r) => return r };
-                    if !self.prepared_repairs.contains_key(&rec.status_ref) && !self.executed_repairs.contains_key(&rec.status_ref) {
-                        let Ok(JsonValue::Object(out_map)) = json::parse(rec.outcome_json.as_bytes()) else {
-                            return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Corrupt persisted repair outcome_json; prepare with a fresh key.", ExitCode::Conflict, vec![]);
-                        };
-                        let affected = match out_map.get("affected_anchors") {
-                            None => self.anchors.keys().cloned().collect(),
-                            Some(JsonValue::Array(a)) => match a.iter().map(|x| x.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>() { Some(v) => v, None => return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Corrupt persisted repair affected_anchors; prepare with a fresh key.", ExitCode::Conflict, vec![]) },
-                            Some(_) => return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Corrupt persisted repair affected_anchors; prepare with a fresh key.", ExitCode::Conflict, vec![]),
-                        };
-                        let (ctx, eff, cand) = match self.compute_repair_candidate(args, affected) { Ok(v) => v, Err(r) => return r };
-                        let cur_seg = self.ledger.active_segment_name(ctx);
-                        let seg_ok = match out_map.get("segment") { Some(JsonValue::String(s)) => s == &cur_seg, Some(_) => false, None => cur_seg == "gen-000001.seg" };
-                        if !seg_ok || cand.plan_digest.to_hex() != rec.status_ref { return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Prepared repair plan is no longer reproducible after restart, repair, or head advance; prepare with a fresh key.", ExitCode::Conflict, vec![]); }
-                        if let Err(e) = self.ledger.repair_prepare(ctx, &eff, cand.affected_anchors.clone()) { return self.reply_refusal("repair.prepare", 542, "RepairPrepareFailed", &e.to_string(), ExitCode::Degraded, vec![]); }
-                        let _ = self.supervisor.report_writer_failure(ctx.as_str(), 0, ChildFailure::PersistenceFault { detail: "publication stopped pending reviewed immutable repair".into() });
-                        self.prepared_repairs.insert(rec.status_ref.clone(), cand);
-                    }
-                    let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("plan_digest".into(), JsonValue::string(&rec.status_ref))]);
-                    return self.reply_ok("repair.prepare", anchor, data, format!("repair prepare replay {}", rec.status_ref));
+        let scoped_opt = match self.check_optional_keyed(session, "repair.prepare", None, args, idem_key, "Idempotency key already committed with a different repair.prepare payload.") {
+            Ok(Ok((sk, rd))) => sk.map(|k| (k, rd)),
+            Ok(Err((_sk, rec))) => {
+                let anchor = match self.flush_replay_durability(session, None, "repair.prepare") { Ok(a) => a, Err(r) => return r };
+                if !self.prepared_repairs.contains_key(&rec.status_ref) && !self.executed_repairs.contains_key(&rec.status_ref) {
+                    let Ok(JsonValue::Object(out_map)) = json::parse(rec.outcome_json.as_bytes()) else {
+                        return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Corrupt persisted repair outcome_json; prepare with a fresh key.", ExitCode::Conflict, vec![]);
+                    };
+                    let affected = match out_map.get("affected_anchors") {
+                        None => self.anchors.keys().cloned().collect(),
+                        Some(JsonValue::Array(a)) => match a.iter().map(|x| x.as_str().map(ToOwned::to_owned)).collect::<Option<Vec<_>>>() { Some(v) => v, None => return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Corrupt persisted repair affected_anchors; prepare with a fresh key.", ExitCode::Conflict, vec![]) },
+                        Some(_) => return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Corrupt persisted repair affected_anchors; prepare with a fresh key.", ExitCode::Conflict, vec![]),
+                    };
+                    let (ctx, eff, cand) = match self.compute_repair_candidate(args, affected) { Ok(v) => v, Err(r) => return r };
+                    let cur_seg = self.ledger.active_segment_name(ctx);
+                    let seg_ok = match out_map.get("segment") { Some(JsonValue::String(s)) => s == &cur_seg, Some(_) => false, None => cur_seg == "gen-000001.seg" };
+                    if !seg_ok || cand.plan_digest.to_hex() != rec.status_ref { return self.reply_refusal_for(Some(session), None, "repair.prepare", 561, "StaleAnchor", "Prepared repair plan is no longer reproducible after restart, repair, or head advance; prepare with a fresh key.", ExitCode::Conflict, vec![]); }
+                    if let Err(e) = self.ledger.repair_prepare(ctx, &eff, cand.affected_anchors.clone()) { return self.reply_refusal("repair.prepare", 542, "RepairPrepareFailed", &e.to_string(), ExitCode::Degraded, vec![]); }
+                    let _ = self.supervisor.report_writer_failure(ctx.as_str(), 0, ChildFailure::PersistenceFault { detail: "publication stopped pending reviewed immutable repair".into() });
+                    self.prepared_repairs.insert(rec.status_ref.clone(), cand);
                 }
-                IdempotencyDecision::Conflict { .. } => {
-                    return self.reply_refusal_for(Some(session), None, "repair.prepare", 560, "KeyConflict", "Idempotency key already committed with a different repair.prepare payload.", ExitCode::Conflict, vec![]);
-                }
-                IdempotencyDecision::Fresh => scoped_opt = Some((sk, rd)),
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("plan_digest".into(), JsonValue::string(&rec.status_ref))]);
+                return self.reply_ok("repair.prepare", anchor, data, format!("repair prepare replay {}", rec.status_ref));
             }
-        }
+            Err(r) => return r,
+        };
         let affected: Vec<String> = self.anchors.keys().cloned().collect();
         let (ctx, effective_disp, cand) = match self.compute_repair_candidate(args, affected.clone()) { Ok(v) => v, Err(r) => return r };
         if self.executed_repairs.contains_key(&cand.plan_digest.to_hex()) { return self.reply_refusal_for(Some(session), Some(ctx.as_str()), "repair.prepare", 561, "StaleAnchor", "Repair plan for this unchanged anchor set was already executed; replay repair.run to publish its anchor before preparing again.", ExitCode::Conflict, vec![]); }
@@ -1919,7 +1911,10 @@ impl ServiceNode {
         }
         data.insert("fingerprint".into(), JsonValue::string(outcome.fingerprint().to_hex()));
         if let Some(raw_year) = args.get("index_year").filter(|v| !matches!(v, JsonValue::Null)) {
-            let Some(year) = json_u64(raw_year).and_then(|y| i32::try_from(y).ok()) else {
+            let Some(year) = (match raw_year {
+                JsonValue::Number(s) | JsonValue::String(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && !(s.len() > 1 && s.starts_with('0')) => s.parse::<i32>().ok(),
+                _ => None,
+            }) else {
                 return self.reply_refusal("tariff.ceiling", 201, "InvalidIndexPeriod", "--index-year must be an integer calendar year.", ExitCode::Usage, vec![]);
             };
             let offset = match args.get("utc_offset_seconds") {
@@ -3559,11 +3554,8 @@ impl ServiceNode {
         let witness = HeadWitness { context, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let receipt = self.append_durable_delta(context, batch_prefix, delta, witness, ev)
             .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 542, "WriterDegraded", &e.to_string(), ExitCode::Degraded, vec![]))?;
-        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref, outcome_json });
-        let anchor = self.publish_current_anchor()
-            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 505, "Indeterminate", &format!("{ctx_s} committed seq {} but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]))?;
-        self.idempotency.persist()
-            .map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 505, "Indeterminate", &format!("{ctx_s} committed seq {} but idempotency persist failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]))?;
+        let idem = StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref, outcome_json };
+        let anchor = self.finalize_idem_commit(session, ctx_s, verb, "", receipt.seq, Some(idem))?;
         Ok((cas_m.root, receipt.seq, anchor))
     }
 }
@@ -3816,6 +3808,32 @@ impl StoredAnchor {
 }
 
 impl ServiceNode {
+    /// Record an optional committed idempotency entry, publish the updated anchor, and persist the idempotency log.
+    pub(crate) fn finalize_idem_commit(&mut self, session: &VerifiedSession, ctx_s: &str, verb: &str, tag: &str, seq: u64, idem: Option<StoredIdempotencyRecord>) -> Result<String, ServiceReply> {
+        let has_idem = idem.is_some();
+        if let Some(rec) = idem { self.idempotency.record_committed_in_memory(rec); }
+        let suffix = if tag.is_empty() { String::new() } else { format!(" ({tag})") };
+        let anchor = self.publish_current_anchor().map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 505, "Indeterminate", &format!("{ctx_s} committed seq {seq}{suffix} but anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]))?;
+        if has_idem {
+            self.idempotency.persist().map_err(|e| self.reply_refusal_for(Some(session), Some(ctx_s), verb, 505, "Indeterminate", &format!("{ctx_s} committed seq {seq}{suffix} but idempotency persist failed (replay with same key): {e}"), ExitCode::Indeterminate, vec![]))?;
+        }
+        Ok(anchor)
+    }
+
+    /// Fingerprint `args` and check an already-scoped idempotency key, flushing replay durability on hit.
+    pub(crate) fn check_scoped_idem_replay(&mut self, session: &VerifiedSession, ctx: Option<&str>, verb: &str, scoped_key: &str, args: &BTreeMap<String, JsonValue>, conflict_msg: &str) -> Result<Result<String, StoredIdempotencyRecord>, ServiceReply> {
+        let req_digest = request_fingerprint(&session.principal_id, verb, args).map_err(|e| self.reply_refusal(verb, 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]))?;
+        match self.idempotency.check(scoped_key, &req_digest) {
+            IdempotencyDecision::Replay(rec) => {
+                let rec = rec.clone();
+                let _ = self.flush_replay_durability(session, ctx, verb)?;
+                Ok(Err(rec))
+            }
+            IdempotencyDecision::Conflict { .. } => Err(self.reply_refusal_for(Some(session), ctx, verb, 560, "KeyConflict", conflict_msg, ExitCode::Conflict, vec![])),
+            IdempotencyDecision::Fresh => Ok(Ok(req_digest)),
+        }
+    }
+
     #[allow(clippy::type_complexity)]
     pub(crate) fn check_optional_keyed(&mut self, session: &VerifiedSession, verb: &str, ctx: Option<&str>, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>, conflict_msg: &str) -> Result<Result<(Option<String>, String), (String, StoredIdempotencyRecord)>, ServiceReply> {
         let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());

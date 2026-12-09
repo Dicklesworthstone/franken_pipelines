@@ -34,9 +34,9 @@ use fpline_time::{Instant, TimeEvidence, TimeSource};
 
 use crate::daemon::{
     ServiceNode, ServiceReply, decode_filing_delta, hex_bytes, json_u64, optional_bool_arg,
-    optional_opt_str_arg, optional_str_arg, request_fingerprint, scoped_idem_key, wall_clock_seconds,
+    optional_opt_str_arg, optional_str_arg, scoped_idem_key, wall_clock_seconds,
 };
-use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
+use crate::idempotency::StoredIdempotencyRecord;
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
 fn is_cid(id: &str) -> bool {
@@ -527,28 +527,11 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_interactive_human(session) { return self.reply_auth_err("open.resolve", &e); }
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Owner) { return self.reply_auth_err("open.resolve", &e); }
 
-        // Enforce shared `FMT-ENV-1` IdempotencyKey grammar, active world binding, and family `odr`!
-        let Some(raw_key) = idem_key.map(str::trim).filter(|s| !s.is_empty()) else {
-            return self.open_resolve_err(session, 201, "MissingIdempotencyKey", "open resolve is a record verb and requires a canonical --idempotency-key (fpline1:<world>:odr:<scope>:<subject>:<tcoord>:g<gen>).", ExitCode::Usage);
+        // Reuse shared strict keyed-write admission guard (`FMT-ENV-1` key, world, family `odr`, replay/560).
+        let (_canonical_key, scoped_key, req_digest) = match self.begin_keyed_write(session, Some("CELL-DEC"), "open.resolve", "odr", "status_ref", args, idem_key) {
+            Ok(v) => v,
+            Err(reply) => return reply,
         };
-        let parsed_key = match IdempotencyKey::parse(raw_key) { Ok(v) => v, Err(e) => return self.open_resolve_err(session, 201, "InvalidIdempotencyKey", &format!("invalid canonical idempotency key: {e}"), ExitCode::Usage) };
-        if parsed_key.world() != self.sessions.active_world() { return self.open_resolve_err(session, 305, "WorldMismatch", "Idempotency key world does not match the active service world.", ExitCode::Authorization); }
-        if parsed_key.family() != "odr" { return self.open_resolve_err(session, 201, "InvalidKeyFamily", "open resolve idempotency key must use key family 'odr'.", ExitCode::Usage); }
-
-        let canonical_key = parsed_key.to_string();
-        let scoped_key = scoped_idem_key(self.sessions.active_world(), &session.principal_id, &canonical_key);
-        let req_digest = match request_fingerprint(&session.principal_id, "open.resolve", args) { Ok(v) => v, Err(e) => return self.open_resolve_err(session, 201, "InvalidRequestPayload", &e, ExitCode::Usage) };
-        match self.idempotency.check(&scoped_key, &req_digest) {
-            IdempotencyDecision::Replay(rec) => {
-                let anchor = match self.flush_replay_durability(session, Some("CELL-DEC"), "open.resolve") { Ok(a) => a, Err(r) => return r };
-                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
-                return self.reply_ok("open.resolve", anchor, data, format!("open resolve replay (already_prepared) for key {canonical_key}"));
-            }
-            IdempotencyDecision::Conflict { .. } => {
-                return self.open_resolve_err(session, 560, "KeyConflict", "Idempotency key already committed with a different open.resolve payload.", ExitCode::Conflict);
-            }
-            IdempotencyDecision::Fresh => {}
-        }
 
         let raw_id = args.get("open_id").or_else(|| args.get("id")).and_then(JsonValue::as_str).map(str::trim).unwrap_or("");
         let Some(open_row) = self.open_registry.resolve_id(raw_id).cloned() else {
@@ -1012,19 +995,15 @@ impl ServiceNode {
             Ok(key) => key,
             Err(reply) => return *reply,
         };
-        let req_digest = match request_fingerprint(&session.principal_id, verb, args) { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidRequestPayload", &m, ExitCode::Usage, vec![]) };
-        let cut_id = screen.get("cut_anchor_id").and_then(JsonValue::as_str);
-        match self.idempotency.check(&scoped_key, &req_digest) {
-            IdempotencyDecision::Replay(rec) => {
-                let _ = match self.flush_replay_durability(session, Some("CELL-SCR"), verb) { Ok(a) => a, Err(r) => return r };
+        let req_digest = match self.check_scoped_idem_replay(session, Some("CELL-SCR"), verb, &scoped_key, args, "Idempotency key already committed with a different packet payload.") {
+            Ok(Ok(rd)) => rd,
+            Ok(Err(rec)) => {
                 let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
-                return self.reply_ok(verb, cut_id.map(str::to_owned), data, format!("packet prepare replay for {}", rec.status_ref));
+                return self.reply_ok(verb, screen.get("cut_anchor_id").and_then(JsonValue::as_str).map(str::to_owned), data, format!("packet prepare replay for {}", rec.status_ref));
             }
-            IdempotencyDecision::Conflict { .. } => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 560, "KeyConflict", "Idempotency key already committed with a different packet payload.", ExitCode::Conflict, vec![]);
-            }
-            IdempotencyDecision::Fresh => {}
-        }
+            Err(r) => return r,
+        };
+        let cut_id = screen.get("cut_anchor_id").and_then(JsonValue::as_str);
         let cut_error = || self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 201, "ScreenCutUnavailable", "Select a screen whose original anchor and filing history are retained.", ExitCode::DomainLaw, vec![]);
         let Some(cut_id) = cut_id else {
             return cut_error();
@@ -1154,11 +1133,8 @@ impl ServiceNode {
             Ok(r) => r,
             Err(e) => return self.screen_append_refusal(session, verb, e),
         };
-        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: packet_id.clone(), outcome_json });
-
-        let anchor_id = match self.publish_current_anchor() { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "packet.prepare", 505, "Indeterminate", &format!("CELL-SCR committed seq {} ({packet_id}) but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]) };
-
-        if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "packet.prepare", 505, "Indeterminate", &format!("CELL-SCR committed seq {} but idempotency table persist failed (replay with same key): {e}", receipt.seq), ExitCode::Indeterminate, vec![]); }
+        let idem = StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: packet_id.clone(), outcome_json };
+        let anchor_id = match self.finalize_idem_commit(session, "CELL-SCR", "packet.prepare", &packet_id, receipt.seq, Some(idem)) { Ok(v) => v, Err(r) => return r };
         self.reply_ok("packet.prepare", Some(anchor_id), data, format!("prepared ratebase packet {packet_id} ({} facts, cas={})", facts.len(), &cas_manifest.root.to_hex()[..12]))
     }
 
@@ -1348,10 +1324,9 @@ impl ServiceNode {
             Ok(key) => key,
             Err(reply) => return *reply,
         };
-        let req_digest = match request_fingerprint(&session.principal_id, verb, args) { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidRequestPayload", &m, ExitCode::Usage, vec![]) };
-        match self.idempotency.check(&key, &req_digest) {
-            IdempotencyDecision::Replay(rec) => {
-                let _ = match self.flush_replay_durability(session, Some("CELL-SCR"), verb) { Ok(a) => a, Err(r) => return r };
+        let req_digest = match self.check_scoped_idem_replay(session, Some("CELL-SCR"), verb, &key, args, "Idempotency key already committed with a different screen payload.") {
+            Ok(Ok(rd)) => rd,
+            Ok(Err(rec)) => {
                 if let Some((screen_ref, root, mut data)) = self.find_committed_screen(&rec.status_ref) {
                     let anchor = data.get("cut_anchor_id").and_then(JsonValue::as_str).map(str::to_owned);
                     data.insert("already_prepared".into(), JsonValue::Bool(true));
@@ -1362,11 +1337,8 @@ impl ServiceNode {
                 }
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", "Committed screen receipt is unavailable.", ExitCode::Indeterminate, vec![]);
             }
-            IdempotencyDecision::Conflict { .. } => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 560, "KeyConflict", "Idempotency key already committed with a different screen payload.", ExitCode::Conflict, vec![]);
-            }
-            IdempotencyDecision::Fresh => {}
-        }
+            Err(r) => return r,
+        };
         let cut = match optional_opt_str_arg(args, "as_of") {
             Ok(cut) => cut.or_else(|| self.latest_anchor_id.clone()),
             Err(m) => return self.reply_refusal(verb, 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
@@ -1399,11 +1371,8 @@ impl ServiceNode {
             Ok(r) => r,
             Err(e) => return self.screen_append_refusal(session, verb, e),
         };
-        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
-            key, request_digest: req_digest, origin_principal: session.principal_id.clone(),
-            status_ref: screen_id.clone(), outcome_json: String::new(),
-        });
-        if let Err(e) = self.publish_current_anchor().and_then(|_| self.idempotency.persist()) { return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", &format!("CELL-SCR committed seq {} ({screen_id}) but publication failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]); }
+        let idem = StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: screen_id.clone(), outcome_json: String::new() };
+        if let Err(r) = self.finalize_idem_commit(session, "CELL-SCR", verb, &screen_id, receipt.seq, Some(idem)) { return r; }
         data.insert("already_prepared".into(), JsonValue::Bool(false));
         data.insert("screen_id".into(), JsonValue::string(&screen_id));
         data.insert("cell_scr_seq".into(), JsonValue::unsigned(receipt.seq));
@@ -2519,24 +2488,11 @@ impl ServiceNode {
             ("cell_fcst_seq".into(), JsonValue::unsigned(receipt.seq)), ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast)),
         ]);
 
-        if let Some(ref key) = scoped_key {
+        let idem = scoped_key.map(|key| {
             let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
-            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
-                key: key.clone(),
-                request_digest: req_digest,
-                origin_principal: session.principal_id.clone(),
-                status_ref: reg_id.clone(),
-                outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
-            });
-        }
-
-        let new_anchor = match self.publish_current_anchor() { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 505, "Indeterminate", &format!("CELL-FCST committed seq {} ({reg_id}) but anchor publish failed: {e}", receipt.seq), ExitCode::Indeterminate, vec![]) };
-
-        if scoped_key.is_some()
-            && let Err(e) = self.idempotency.persist()
-        {
-            return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 505, "Indeterminate", &format!("CELL-FCST committed seq {} but idempotency persist failed (replay with same key): {e}", receipt.seq), ExitCode::Indeterminate, vec![]);
-        }
+            StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: reg_id.clone(), outcome_json: String::from_utf8_lossy(&outcome_json).into_owned() }
+        });
+        let new_anchor = match self.finalize_idem_commit(session, "CELL-FCST", "forecast.register", &reg_id, receipt.seq, idem) { Ok(v) => v, Err(r) => return r };
         self.reply_ok("forecast.register", Some(new_anchor), data, format!("registered blinded forecast {reg_id} (commitment={})", &commit_hex[..12]))
     }
 
@@ -2649,13 +2605,8 @@ impl ServiceNode {
             };
             if let Some(sf) = self.forecasts.get_mut(reg_id) { sf.resolution_digest = Some(corr.correction_digest); }
             let _ = self.persist_forecast_vault();
-            if let Some(ref key) = scoped_key {
-                self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: key.clone(), request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: reg_id.to_owned(), outcome_json: out_str });
-            }
-            let new_anchor = match self.publish_current_anchor() { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate", &format!("CELL-FCST committed correction seq {} but anchor publish failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]) };
-            if scoped_key.is_some() && let Err(e) = self.idempotency.persist() {
-                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate", &format!("CELL-FCST committed correction seq {} but idempotency persist failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]);
-            }
+            let idem = scoped_key.map(|key| StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: reg_id.to_owned(), outcome_json: out_str });
+            let new_anchor = match self.finalize_idem_commit(session, "CELL-FCST", "forecast.resolve", "correction", rec.seq, idem) { Ok(v) => v, Err(r) => return r };
             return self.reply_ok("forecast.resolve", Some(new_anchor), out, format!("corrected forecast {reg_id} -> {}", corr.new_disposition.as_str()));
         }
         if stored.resolved { return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 560, "AlreadyResolved", "Forecast registration is already resolved.", ExitCode::Conflict, vec![]); }
@@ -2890,16 +2841,8 @@ impl ServiceNode {
         };
         if let Some(entry) = self.forecasts.get_mut(reg_id) { entry.resolved = true; entry.resolution_digest = Some(resolved.resolution_digest); }
         let _ = self.persist_forecast_vault();
-        if let Some(ref key) = scoped_key {
-            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: key.clone(), request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: reg_id.to_owned(), outcome_json: outcome_str });
-        }
-
-        let anchor_id = match self.publish_current_anchor() { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate", &format!("CELL-FCST committed seq {} ({reg_id}) but anchor publish failed: {e}", ledger_rec.seq), ExitCode::Indeterminate, vec![]) };
-        if scoped_key.is_some()
-            && let Err(e) = self.idempotency.persist()
-        {
-            return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate", &format!("CELL-FCST committed seq {} but idempotency persist failed (replay with same key): {e}", ledger_rec.seq), ExitCode::Indeterminate, vec![]);
-        }
+        let idem = scoped_key.map(|key| StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: reg_id.to_owned(), outcome_json: outcome_str });
+        let anchor_id = match self.finalize_idem_commit(session, "CELL-FCST", "forecast.resolve", reg_id, ledger_rec.seq, idem) { Ok(v) => v, Err(r) => return r };
         self.reply_ok("forecast.resolve", Some(anchor_id), data, format!("resolved forecast {reg_id} ({})", resolved.disposition.as_str()))
     }
 
