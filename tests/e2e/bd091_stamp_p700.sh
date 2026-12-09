@@ -19,8 +19,9 @@ abs_from_caller() {
 DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
 RAW_LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd091_stamp_p700.ndjson}}"
 LOG_PATH="$(abs_from_caller "$RAW_LOG_PATH")"
-if [[ -L "$LOG_PATH" ]]; then
-  echo "bd091_stamp_p700: refusing symlink log path $LOG_PATH" >&2
+while [[ "$LOG_PATH" != "/" && "$LOG_PATH" == */ ]]; do LOG_PATH="${LOG_PATH%/}"; done
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "bd091_stamp_p700: refusing symlink or directory log path $LOG_PATH" >&2
   exit 1
 fi
 mkdir -p "$(dirname -- "$LOG_PATH")"
@@ -81,7 +82,7 @@ if [[ -z "$SUMMARY_LINE" ]]; then
 fi
 
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
-python3 - "$TMP_LOG" "$SUMMARY_LINE" <<'PY'
+python3 - "$TMP_LOG" "$SUMMARY_LINE" "$XTASK_OPT" <<'PY'
 import json
 import pathlib
 import sys
@@ -90,6 +91,7 @@ import testlog_v1 as tl
 
 log_path = pathlib.Path(sys.argv[1])
 summary = json.loads(sys.argv[2])
+xtask_opt = sys.argv[3]
 if (
     not summary.get("rust_validator_ok")
     or summary.get("rendered_years") != 5
@@ -98,17 +100,31 @@ if (
     or summary.get("wording_fp") != 0
     or summary.get("faults_caught") != 4
     or summary.get("verdict") != "PASS"
+    or (bool(xtask_opt) and summary.get("xtask_check_flags_ran") is not True)
 ):
     raise SystemExit(f"bd091_stamp_p700: unexpected summary {summary}")
 
 disk_bytes = log_path.read_bytes()
 lines = tl.ndjson_lines(disk_bytes)
 start = json.loads(lines[0])
-bin_digs = {k[4:]: v for k, v in start["inputs"].items() if k.startswith("bin:")}
+bin_digs = {"xtask": tl.blake3_file(pathlib.Path(xtask_opt))} if xtask_opt else {}
+logged_bins = {k[4:]: v for k, v in start["inputs"].items() if k.startswith("bin:")}
+if logged_bins != bin_digs:
+    raise SystemExit(f"bd091_stamp_p700: bin digest mismatch {logged_bins} != {bin_digs}")
+fault_lib = {
+    "library_digest": tl.blake3_bytes(b"bd091.stamp_fault_library.v1"),
+    "classes": {
+        "flag_assertion": {"controls": ["gate_file_04_and_ref_307"], "trials": 1},
+        "plugged_line_9": {"controls": ["inv_file_03_gap_check_ref_107"], "trials": 1},
+        "concept_map_line8_drift": {"controls": ["inv_file_04_rerender_diff"], "trials": 1},
+        "banned_wording": {"controls": ["gate_file_05_wording_lint_ref_307"], "trials": 1},
+    },
+}
 log_dig, trace_dig = tl.validate_log_bytes(
     disk_bytes,
     expected_bead="BD-091",
     expected_bin_digests=bin_digs,
+    fault_library=fault_lib,
     log_path=log_path,
 )
 if log_dig != summary["raw_log_digest"]:
@@ -141,4 +157,8 @@ for r in req:
         raise SystemExit(f"bd091_stamp_p700: missing required step {r}")
 print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
 PY
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "bd091_stamp_p700: refusing symlink or directory log path $LOG_PATH" >&2
+  exit 1
+fi
 mv -f "$TMP_LOG" "$LOG_PATH"

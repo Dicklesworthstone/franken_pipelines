@@ -18,7 +18,10 @@ pub use guard::{
     AssuranceDisposition, AssuranceGuard, DraftFlags, GateRecordCitation, GateRecordState,
     HardFalse, hard_false_flag_names,
 };
-pub use pct::{CeilingComparison, PctInput, PctOutcome, PctScreen, evaluate_pct_screen};
+pub use pct::{
+    CeilingComparison, PctInput, PctOutcome, PctScreen, evaluate_pct_screen,
+    try_evaluate_usd_pct_screen,
+};
 pub use render::{
     Audience, CrossScheduleInputs, Draft, DraftDiff, DraftGap, DraftLine, DraftPage,
     RenderRequest, present_draft_as_filed, render_form6_p700,

@@ -862,6 +862,11 @@ fn bd091_probe_stamp_p700() {
         )
         .expect("copy build_profiles.toml");
         std::fs::write(
+            seeded_dir.join("Cargo.toml"),
+            "[package]\nname = \"fpline-stamp\"\nversion = \"0.1.0\"\n",
+        )
+        .expect("write seeded Cargo.toml");
+        std::fs::write(
             seeded_src.join("lib.rs"),
             format!("pub fn seeded() -> bool {{ let {target_flag} = true; {target_flag} }}\n"),
         )
@@ -879,14 +884,26 @@ fn bd091_probe_stamp_p700() {
             .current_dir(&seeded_root)
             .output()
             .expect("run seeded xtask check-flags negative");
-        let combined = format!(
-            "{}{}",
-            String::from_utf8_lossy(&neg.stdout),
-            String::from_utf8_lossy(&neg.stderr)
-        );
-        f_flag &= neg.status.code() == Some(1)
-            && combined.contains(target_flag.as_str())
-            && !combined.contains("resolves outside");
+        fn val_contains_str(v: &fpline_formats::testlog::Value, needle: &str) -> bool {
+            match v {
+                fpline_formats::testlog::Value::String(s) => s.contains(needle),
+                fpline_formats::testlog::Value::Array(xs) => xs.iter().any(|x| val_contains_str(x, needle)),
+                fpline_formats::testlog::Value::Object(kvs) => kvs.iter().any(|(_, x)| val_contains_str(x, needle)),
+                _ => false,
+            }
+        }
+        let json_has_violation = fpline_formats::testlog::parse_source_json(&neg.stdout)
+            .ok()
+            .and_then(|v| {
+                v.get("violations").and_then(|arr| match arr {
+                    fpline_formats::testlog::Value::Array(items) => {
+                        Some(items.iter().any(|it| val_contains_str(it, target_flag.as_str())))
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or(false);
+        f_flag &= neg.status.code() == Some(1) && json_has_violation;
     }
 
     let mut plugs = BTreeMap::new();

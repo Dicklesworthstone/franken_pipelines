@@ -152,6 +152,14 @@ pub fn evaluate_pct_screen(input: PctInput) -> PctScreen {
 
 /// Checked USD Form 6 Page 700 PCT evaluation refusing non-USD inputs (`FPLINE-REF-182`)
 /// and surfacing arithmetic overflow explicitly instead of collapsing it to `Undecidable`.
+///
+/// # Errors
+/// Returns [`crate::StampError::Cos`] (`CosError::CurrencyMismatch`) for non-USD currency,
+/// or [`crate::StampError::InvalidInput`] on arithmetic overflow.
+pub fn try_evaluate_usd_pct_screen(input: PctInput) -> Result<PctScreen, crate::StampError> {
+    evaluate_usd_pct_screen(input)
+}
+
 pub(crate) fn evaluate_usd_pct_screen(input: PctInput) -> Result<PctScreen, crate::StampError> {
     if input.prior_year_minus_2_cos.is_some_and(|m| m.ccy() != fpline_money::Ccy::Usd)
         || input.prior_year_minus_1_cos.is_some_and(|m| m.ccy() != fpline_money::Ccy::Usd)

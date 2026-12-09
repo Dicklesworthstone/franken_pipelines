@@ -233,6 +233,8 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
                 .blank_zero_rules
                 .iter()
                 .any(|r| !r.admission.restrictions.label.is_public());
+        let caller_venue_public = matches!(req.view_context.usage.venue, DisclosureVenue::Public(_));
+        let mut rights_err: Option<fpline_claim::ClaimError> = None;
         let selections_public = if any_rule_restricted {
             false
         } else {
@@ -242,23 +244,26 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
                 std::iter::once(&rspec_pub.admission.restrictions)
                     .chain(rspec_pub.blank_zero_rules.iter().map(|r| &r.admission.restrictions))
                     .collect();
-            let purpose_res = ScopeId::parse("public-wall-check");
-            let venue_res = ScopeId::parse("public-wall");
-            match (purpose_res, venue_res) {
-                (Ok(purpose), Ok(venue_id)) => {
+            let venue_res = match &req.view_context.usage.venue {
+                v @ DisclosureVenue::Public(_) => Ok(v.clone()),
+                _ => ScopeId::parse("public-wall").map(DisclosureVenue::Public),
+            };
+            match venue_res {
+                Ok(venue) => {
                     let viewer = ViewerContext::from_resolved(
                         world.clone(),
                         Recipient::Public,
-                        purpose,
+                        req.view_context.viewer.purpose().clone(),
                         req.view_context.viewer.at(),
                     );
                     let usage = DisclosureUse {
-                        venue: DisclosureVenue::Public(venue_id),
+                        venue,
                         form: DisclosureForm::TypedValue,
                         sources: req.view_context.usage.sources.clone(),
                     };
-                    // Reuse caller's policy: `satisfies()` ignores principal EntitlementGrants for
-                    // `Recipient::Public`, while preserving true world labels and RightsGrants!
+                    // Reuse caller's policy, purpose, and (when already public) venue: `satisfies()`
+                    // ignores principal EntitlementGrants for `Recipient::Public`, while preserving
+                    // true world labels and RightsGrants.
                     let pub_ctx = ViewContext {
                         viewer: &viewer,
                         policy: req.view_context.policy,
@@ -274,36 +279,45 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
                     ) {
                         Ok(Projected::Visible(Ok(()))) => true,
                         // `guard()` already verified world, sender, selection, and rule labels are
-                        // `Label::public()` before invoking `materialize()` (where M0's
-                        // `guard_named_record` returns `RealPipelineNamed` 346 and FreeText checks
-                        // return `GrantConditionsExceeded` 344) or returning top-level 344; do not
-                        // mask `RealPipelineNamed` (346) as `SocWall` (301).
-                        Ok(Projected::Visible(Err(RecordError::Input(
-                            fpline_claim::ClaimError::Refused(ref r),
-                        ))))
-                            if matches!(
-                                r.code,
-                                fpline_claim::RefusalCode::RealPipelineNamed
-                                    | fpline_claim::RefusalCode::GrantConditionsExceeded
-                            ) =>
-                        {
-                            true
-                        }
-                        Err(fpline_claim::ClaimError::Refused(ref r))
-                            if r.code == fpline_claim::RefusalCode::GrantConditionsExceeded =>
-                        {
-                            true
-                        }
+                        // `Label::public()` before invoking `materialize()`; preserve 344 rights
+                        // refusals to surface after `RealPipelineNamed` (346) instead of masking
+                        // them as `SocWall` (301) or discarding them.
+                        Ok(Projected::Visible(Err(RecordError::Input(e)))) => match &e {
+                            fpline_claim::ClaimError::Refused(r)
+                                if r.code == fpline_claim::RefusalCode::RealPipelineNamed =>
+                            {
+                                true
+                            }
+                            fpline_claim::ClaimError::Refused(r)
+                                if caller_venue_public && r.code == fpline_claim::RefusalCode::GrantConditionsExceeded =>
+                            {
+                                rights_err = Some(e);
+                                true
+                            }
+                            _ => false,
+                        },
+                        Err(e) => match &e {
+                            fpline_claim::ClaimError::Refused(r)
+                                if caller_venue_public && r.code == fpline_claim::RefusalCode::GrantConditionsExceeded =>
+                            {
+                                rights_err = Some(e);
+                                true
+                            }
+                            _ => false,
+                        },
                         _ => false,
                     }
                 }
-                _ => false,
+                Err(_) => false,
             }
         };
         if !selections_public {
             return Err(StampError::SocWall(
                 "restricted or MNPI input cannot enter a public-audience Stamp render",
             ));
+        }
+        if let Some(err) = rights_err {
+            return Err(StampError::Claim(err));
         }
         if let Some(ref lbl) = req.extra.pipeline_label
             && !lbl.trim().is_empty()
@@ -1024,13 +1038,17 @@ fn describe_locator(loc: &FilingLocator) -> String {
             }
         }
         FilingLocator::XbrlText { element, context, dimensions, language } => {
+            let dims: Vec<String> = dimensions
+                .iter()
+                .map(|(k, v)| format!("{{{}}}{}={v:?}", k.namespace, k.local_name))
+                .collect();
             format!(
-                "xbrl_text={{{}}}{}@{}[lang={},dims={}]",
+                "xbrl_text={{{}}}{}@{}[lang={},dims=[{}]]",
                 element.namespace,
                 element.local_name,
                 context,
                 language,
-                dimensions.len()
+                dims.join(",")
             )
         }
     }
