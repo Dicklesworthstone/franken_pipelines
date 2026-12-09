@@ -153,6 +153,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("prior_units", "Prior ceiling in hundredths of a cent.", true),
             str_arg("multiplier_millionths", "Published FERC multiplier in millionths.", true),
+            str_arg("index_year", "Optional integer oil-index calendar year for 1 July window metadata.", false),
+            str_arg("utc_offset_seconds", "Optional signed 32-bit UTC offset seconds (requires index_year; defaults to 0).", false),
         ],
         None,
     );
