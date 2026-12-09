@@ -19,6 +19,7 @@ abs_from_caller() {
 DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
 RAW_LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-043-mutation-framework.ndjson}}"
 LOG_PATH="$(abs_from_caller "$RAW_LOG_PATH")"
+while [[ "$LOG_PATH" != "/" && "$LOG_PATH" == */ ]]; do LOG_PATH="${LOG_PATH%/}"; done
 if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
   echo "mutation_framework: refusing symlink or directory log path $LOG_PATH" >&2
   exit 1
@@ -137,114 +138,7 @@ if [[ -z "$REPLAY_LINE" ]]; then
 fi
 
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
-python3 - "$TMP_LOG" "$MISS_LOG" "$REPLAY_LOG" "$V10_JSON" "$PASS_LINE" "$MISS_LINE" "$REPLAY_LINE" "$PROBE_BIN" "$MISS_SEED" <<'PY'
-import json
-import pathlib
-import sys
-
-import testlog_v1 as tl
-
-pass_log = pathlib.Path(sys.argv[1])
-miss_log = pathlib.Path(sys.argv[2])
-replay_log = pathlib.Path(sys.argv[3])
-v10 = json.loads(pathlib.Path(sys.argv[4]).read_text(encoding="utf-8"))
-pass_sum = json.loads(sys.argv[5])
-miss_sum = json.loads(sys.argv[6])
-replay_sum = json.loads(sys.argv[7])
-probe_bin = pathlib.Path(sys.argv[8])
-miss_seed = sys.argv[9]
-
-if (
-    not pass_sum.get("rust_validator_ok")
-    or pass_sum.get("trials") != 808
-    or pass_sum.get("swap_headline_unchanged") != 200
-    or pass_sum.get("verdict") != "PASS"
-):
-    raise SystemExit(f"mutation_framework: unexpected pass summary {pass_sum}")
-if not replay_sum.get("rust_validator_ok") or replay_sum.get("replay_rc") != 0 or replay_sum.get("verdict") != "PASS":
-    raise SystemExit(f"mutation_framework: unexpected replay summary {replay_sum}")
-
-probe_dig = tl.blake3_file(probe_bin)
-disk_bytes = pass_log.read_bytes()
-log_dig, trace_dig = tl.validate_log_bytes(
-    disk_bytes,
-    expected_bead="BD-043",
-    expected_bin_digests={"mutation_framework": probe_dig},
-    fault_library=v10,
-    log_path=pass_log,
-)
-if log_dig != pass_sum["raw_log_digest"] or trace_dig != pass_sum["trace_digest"]:
-    raise SystemExit("mutation_framework: passing log digest mismatch")
-
-steps = {json.loads(ln)["step"] for ln in tl.ndjson_lines(disk_bytes)}
-for req in (
-    "run.start",
-    "library.register",
-    "trial.det.unit_basis_bbl_for_bbl_mile",
-    "trial.det.revenue_for_service_cost",
-    "trial.det.base_year_2018",
-    "trial.det.end_year_2023",
-    "trial.det.latest_vintage_for_first_2024",
-    "trial.det.2019_current_for_2020_prior",
-    "trial.det.taps_exclusion_dropped",
-    "trial.det.completeness_filter_dropped",
-    "trial.sto.cross_entity_mismatch_5pct",
-    "trial.sto.scale_1000x_2024_bbl_miles",
-    "trial.sto.silent_omission_10pct",
-    "trial.sto.duplicate_rows_5",
-    "lab.seeded_trial_replay",
-    "diag.macro_average_nonbinding",
-    "report.render",
-    "run.end",
-):
-    if req not in steps:
-        raise SystemExit(f"mutation_framework: missing step {req}")
-
-r_bytes = replay_log.read_bytes()
-r_dig, r_trace = tl.validate_log_bytes(
-    r_bytes,
-    expected_bead="BD-043",
-    expected_bin_digests={"mutation_framework": probe_dig},
-    fault_library=v10,
-    log_path=replay_log,
-)
-if r_dig != replay_sum["raw_log_digest"] or r_trace != replay_sum["trace_digest"]:
-    raise SystemExit("mutation_framework: replay log digest mismatch")
-r_steps = {json.loads(ln)["step"] for ln in tl.ndjson_lines(r_bytes)}
-if f"replay.{miss_seed}" not in r_steps:
-    raise SystemExit(f"mutation_framework: missing replay.{miss_seed} step")
-
-# Independently verify planted-miss log framing, V-10 fault record, and sealed CAS crash_pack pin.
-m_lines = tl.ndjson_lines(miss_log.read_bytes())
-if len(m_lines) != 3:
-    raise SystemExit(f"mutation_framework: expected 3 lines in planted-miss log, got {len(m_lines)}")
-m_start, m_step, m_end = (json.loads(ln) for ln in m_lines)
-if (
-    m_start["step"] != "run.start"
-    or m_start["inputs"].get("bin:mutation_framework") != probe_dig
-    or m_start["inputs"].get("mutation_library") != v10["library_digest"]
-):
-    raise SystemExit("mutation_framework: planted-miss run.start mismatch")
-if (
-    m_step["step"] != "trial.planted_missed"
-    or m_step["verdict"] != "FAIL"
-    or m_step["decision"] != "missed"
-    or m_step["seed"] != {"kind": "lab", "value": miss_seed}
-    or not isinstance(m_step["fault"], dict)
-    or m_step["fault"]["control"] != "missed"
-    or m_step["inputs"].get("mutated_panel") != miss_sum["mutated_digest"]
-):
-    raise SystemExit(f"mutation_framework: planted-miss step mismatch {m_step}")
-tl.validate_fault_against_library(m_step["fault"], v10, m_start["inputs"].get("mutation_library"), 1)
-if (
-    m_end["step"] != "run.end"
-    or m_end["verdict"] != "FAIL"
-    or m_end["crash_pack"] != miss_sum["crash_pack"]
-):
-    raise SystemExit(f"mutation_framework: planted-miss run.end mismatch {m_end}")
-
-print(json.dumps({"pass": pass_sum, "planted_miss": miss_sum, "replay": replay_sum}, sort_keys=True, separators=(",", ":")))
-PY
+python3 "$SCRIPT_DIR/mutation_framework.py" "$TMP_LOG" "$MISS_LOG" "$REPLAY_LOG" "$V10_JSON" "$PASS_LINE" "$MISS_LINE" "$REPLAY_LINE" "$PROBE_BIN" "$MISS_SEED"
 if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
   echo "mutation_framework: refusing symlink or directory log path $LOG_PATH" >&2
   exit 1

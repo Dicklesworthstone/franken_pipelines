@@ -8,7 +8,7 @@
 //!    runs all 8 deterministic (`trial.det.<class>`) and 4 stochastic × 200 (`trial.sto.<class>`)
 //!    seeded trials against a self-contained deterministic toy spine (incl. an actual CID-payload
 //!    swap caught at the identity control while headline total and cohort stay identical), wires
-//!    real `fpline-lab` (`LabRuntime` seeded virtual-time & `FaultDurableFs` replay check), verifies
+//!    real `fpline-lab` (`LabRuntime` seeded virtual-time replay via `run_virtual_time_events`), verifies
 //!    PR3 consumer extensions stay outside the 12-class `GATE-RB-04` denominator and D-11 F43
 //!    `0.8` macro-average still fails, emits `report.render`, and writes the V-10 JSON manifest.
 //! 2. `bd043_probe_planted_miss`: removes the direct identity control on a CID-payload swap
@@ -534,8 +534,8 @@ fn bd043_probe_planted_miss() {
     let pack_dig = rcpt.crash_pack.expect("failing run.end must seal CAS crash pack");
     std::fs::write(&log_path, &bytes).expect("write planted-miss log");
     println!(
-        "FPLINE_BD043_MISS:{{\"seed\":\"{}\",\"mutated_digest\":\"blake3:{}\",\"crash_pack\":\"{}\",\"rust_validator_ok\":{},\"verdict\":\"FAIL\"}}",
-        seed, mut_dig.to_hex(), pack_dig, vrep.valid
+        "FPLINE_BD043_MISS:{{\"seed\":\"{}\",\"mutated_digest\":\"blake3:{}\",\"crash_pack\":\"{}\",\"raw_log_digest\":\"{}\",\"trace_digest\":\"{}\",\"rust_validator_ok\":{},\"verdict\":\"FAIL\"}}",
+        seed, mut_dig.to_hex(), pack_dig, rcpt.raw_log_digest, rcpt.trace_digest, vrep.valid
     );
 }
 
