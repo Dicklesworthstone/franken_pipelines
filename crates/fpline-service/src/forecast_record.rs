@@ -26,7 +26,7 @@ pub(super) const MAX_CORRECTION_TEXT_BYTES: usize = 4_096;
 /// the separate canonical opening remains the source of commitment identity.
 pub(super) fn registration_data(registration: &ForecastRegistration) -> BTreeMap<String, JsonValue> {
     let law = law_data(&registration.law);
-    BTreeMap::from([
+    let mut data = BTreeMap::from([
         ("world".into(), JsonValue::string(registration.world.to_string())),
         ("question_id".into(), JsonValue::string(&registration.question_id)),
         ("respondent_id".into(), JsonValue::string(&registration.respondent_id)),
@@ -39,7 +39,11 @@ pub(super) fn registration_data(registration: &ForecastRegistration) -> BTreeMap
         ("source_digests".into(), JsonValue::Array(registration.source_digests.iter()
             .map(|digest| JsonValue::string(digest.to_hex())).collect())),
         ("is_nowcast_at_issue".into(), JsonValue::Bool(registration.is_nowcast_at_issue)),
-    ])
+    ]);
+    if let Some(policy) = super::forecast_policy::reviewer_view(registration) {
+        data.insert("resolution_policy".into(), policy);
+    }
+    data
 }
 
 pub(super) fn law_data(law: &RegisteredLaw) -> BTreeMap<String, JsonValue> {

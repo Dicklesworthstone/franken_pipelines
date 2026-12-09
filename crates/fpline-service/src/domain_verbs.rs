@@ -43,6 +43,9 @@ use crate::session::{ServiceRoleCap, VerifiedSession};
 mod explain_evidence;
 
 #[cfg(feature = "m0")]
+#[path = "forecast_policy.rs"]
+mod forecast_policy;
+#[cfg(feature = "m0")]
 #[path = "forecast_record.rs"]
 mod forecast_record;
 #[cfg(feature = "m0")]
@@ -3032,20 +3035,37 @@ impl ServiceNode {
         else {
             return self.reply_refusal("forecast.register", 201, "MissingTargetStart", "forecast register requires positive target_start_unix_secs.", ExitCode::Usage, vec![]);
         };
-        let disclosure_rule = match optional_str_arg(
-            args,
-            "disclosure_search_rule",
-            "ferc.ecollection:earliest-public-filing",
-        ) {
-            Ok(s) => s,
-            Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
-        };
         let estimand_str = match optional_str_arg(args, "estimand", "observable") {
             Ok(s) => s,
             Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
         };
         let Some(estimand) = fpline_forecast::ForecastEstimand::parse(estimand_str) else {
             return self.reply_refusal("forecast.register", 201, "InvalidEstimand", "estimand must be observable|interventional|counterfactual.", ExitCode::Usage, vec![]);
+        };
+        let policy = if let Some(input) = args.get("resolution_policy") {
+            if args.contains_key("disclosure_search_rule") {
+                return self.reply_refusal("forecast.register", 201, "AmbiguousDisclosureRule",
+                    "Supply resolution_policy or disclosure_search_rule, not both.", ExitCode::Usage, vec![]);
+            }
+            match forecast_policy::read(input, self.sessions.active_world(), question_id,
+                respondent_id, target_start_unix_secs, estimand)
+            {
+                Ok(rule) => Some(rule),
+                Err(error) => return self.reply_refusal("forecast.register", error.refusal_code(),
+                    "InvalidResolutionPolicy", &error.to_string(),
+                    ExitCode::try_from(error.exit_code()).unwrap_or(ExitCode::Usage), vec![]),
+            }
+        } else { None };
+        let disclosure_rule = match &policy {
+            Some(rule) => rule.registration_binding(),
+            None => match optional_str_arg(args, "disclosure_search_rule", "ferc.ecollection:earliest-public-filing") {
+                Ok(value) if value.starts_with(fpline_forecast::resolved_score::RESOLUTION_RULE_PREFIX) => {
+                    return self.reply_refusal("forecast.register", 201, "InvalidResolutionPolicy",
+                        "Use resolution_policy to register a typed verification rule.", ExitCode::Usage, vec![]);
+                }
+                Ok(value) => value.to_owned(),
+                Err(reason) => return self.reply_refusal("forecast.register", 201, "InvalidArg", reason, ExitCode::Usage, vec![]),
+            },
         };
         let is_nowcast = match optional_bool_arg(args, "nowcast", false) {
             Ok(b) => b,
@@ -3161,6 +3181,14 @@ impl ServiceNode {
                 Ok(inputs) => inputs,
                 Err(reply) => return *reply,
             };
+        if let Some(policy) = &policy {
+            let cutoff = Instant::from_unix_seconds(policy.information_cutoff_unix_secs);
+            if !self.anchor_at(&anchor_id).is_some_and(|anchor| anchor.record_time.supported().available_by(cutoff)) {
+                return self.reply_refusal("forecast.register", 608, "ForecastInputCutMismatch",
+                    "The retained input anchor must be available by the registered information cutoff.",
+                    ExitCode::Authorization, vec![]);
+            }
+        }
         let reg = match fpline_forecast::ForecastRegistration::freeze(
             self.sessions.active_world().clone(),
             question_id,

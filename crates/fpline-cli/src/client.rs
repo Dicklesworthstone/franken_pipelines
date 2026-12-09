@@ -446,7 +446,22 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("filing_facts".into(), ids);
                 i += 2;
             }
+            "--resolution-policy" if verb == "forecast.register" && i + 1 < rest.len() => {
+                if args.contains_key("resolution_policy") || args.contains_key("disclosure_search_rule") {
+                    return Err("supply one resolution policy or disclosure search rule");
+                }
+                let policy = json::parse(rest[i + 1].as_bytes())
+                    .map_err(|_| "invalid JSON for --resolution-policy")?;
+                if !matches!(&policy, JsonValue::Object(_)) {
+                    return Err("--resolution-policy requires a JSON object");
+                }
+                args.insert("resolution_policy".into(), policy);
+                i += 2;
+            }
             "--disclosure-rule" | "--disclosure-search-rule" if i + 1 < rest.len() => {
+                if args.contains_key("resolution_policy") {
+                    return Err("supply one resolution policy or disclosure search rule");
+                }
                 args.insert("disclosure_search_rule".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
@@ -1246,16 +1261,33 @@ mod tests {
     }
 
     #[test]
-    fn forecast_register_preserves_tabulated_points_in_both_parsers() {
+    fn forecast_register_preserves_tabulated_points_and_resolution_policy_in_both_parsers() {
         let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
         let catalog = crate::catalog::build(&snapshot).unwrap();
         let rows = r#"[["0.25","-1","1"],["0.75","3","2"]]"#;
+        let policy = r#"{"source_locator":"fixture:filing","target_end_unix_secs":2000000100,"vintage":{"named":"first-filing"},"first_disclosure_search":"issuer and regulator archives","information_cutoff_unix_secs":1900000000,"source_policy":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","time_policy":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#;
         let words = ["forecast", "register", "--question-id", "q", "--respondent-id", "C999001",
-            "--target-start-unix-secs", "2000000000", "--law-kind", "quantiles", "--law-points", rows];
+            "--target-start-unix-secs", "2000000000", "--law-kind", "quantiles", "--law-points", rows,
+            "--resolution-policy", policy, "--key", "fpline1:sho.local.1:fc:C999001:q:FY2033:g0"];
         let invocation = parse_daemon_command(&words).unwrap().unwrap();
         assert_eq!(invocation.args["law_points"], json::parse(rows.as_bytes()).unwrap());
+        assert_eq!(invocation.args["resolution_policy"], json::parse(policy.as_bytes()).unwrap());
         let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
-        assert_eq!(catalog.parse_cli(&argv).unwrap().into_arguments(), invocation.args);
+        let mut args = catalog.parse_cli(&argv).unwrap().into_arguments();
+        assert_eq!(args.remove("key").unwrap().as_str(), invocation.idempotency_key.as_deref());
+        assert_eq!(args, invocation.args);
+
+        for options in [
+            vec!["--resolution-policy", "[]"],
+            vec!["--resolution-policy", "{"],
+            vec!["--resolution-policy", policy, "--resolution-policy", policy],
+            vec!["--disclosure-rule", "legacy", "--resolution-policy", policy],
+            vec!["--resolution-policy", policy, "--disclosure-search-rule", "legacy"],
+        ] {
+            let mut request = vec!["forecast", "register"];
+            request.extend(options);
+            assert!(parse_daemon_command(&request).is_err());
+        }
     }
 
     #[test]

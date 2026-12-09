@@ -493,7 +493,11 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
                 ..str_arg("law_points", "Discrete rows [atom, weight] or quantile rows [level, value, weight], as arrays of decimal strings in increasing atom or level order.", false)
             },
             choice_arg("estimand", "Frozen estimand. Defaults to observable.", &["observable", "interventional", "counterfactual"]),
-            str_arg("disclosure_search_rule", "Rule for identifying the earliest matching public disclosure.", false),
+            Argument {
+                kind: ArgumentKind::Object,
+                ..str_arg("resolution_policy", "Observable target policy with source_locator, target_end_unix_secs, vintage (first_published or an object with named), first_disclosure_search, information_cutoff_unix_secs, source_policy and time_policy digests.", false)
+            },
+            str_arg("disclosure_search_rule", "Rule for identifying the earliest matching public disclosure. Supply this or a resolution policy.", false),
             bool_arg("nowcast", "Mark the registration as a nowcast at issue."),
             str_arg("quantity", "Quantity for a real-valued forecast.", false),
             str_arg("unit", "Unit for a real-valued forecast.", false),

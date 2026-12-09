@@ -518,3 +518,123 @@ fn an_observation_cannot_resolve_a_causal_estimand_or_be_erased_by_a_void() {
     drop(node);
     assert!(open(&dir).is_ok());
 }
+
+fn fixture_resolution_policy() -> BTreeMap<String, JsonValue> {
+    BTreeMap::from([
+        ("source_locator".into(), JsonValue::string("fixture:ferc/p700/row9")),
+        ("target_end_unix_secs".into(), JsonValue::unsigned(4_110_000_000)),
+        ("vintage".into(), JsonValue::string("first_published")),
+        ("first_disclosure_search".into(), JsonValue::string("scan original releases and mirrors")),
+        ("information_cutoff_unix_secs".into(), JsonValue::unsigned(4_000_000_000)),
+        ("source_policy".into(), JsonValue::string(hash(b"admitted fixture source reader").to_hex())),
+        ("time_policy".into(), JsonValue::string(hash(b"admitted fixture receipt verifier").to_hex())),
+    ])
+}
+
+#[test]
+fn typed_resolution_policy_survives_restart_in_its_private_opening() {
+    use fpline_forecast::resolved_score::ForecastResolutionRule;
+
+    let dir = scratch("typed-policy");
+    let mut node = open(&dir).unwrap();
+    let who = owner(&mut node);
+    let mut cases = Vec::new();
+    for vintage in [JsonValue::string("first_published"), JsonValue::Object(BTreeMap::from([
+        ("named".into(), JsonValue::string("provider revision 1")),
+    ]))] {
+        let mut fields = fixture_resolution_policy();
+        fields.insert("vintage".into(), vintage);
+        let policy = JsonValue::Object(fields);
+        let mut args = registration_args("gaussian");
+        args.insert("target_start_unix_secs".into(), JsonValue::unsigned(4_100_000_000));
+        args.insert("resolution_policy".into(), policy.clone());
+        let registered = call(&mut node, &who, "forecast.register", args);
+        assert_eq!(registered.exit, ExitCode::Ok, "{}", registered.human);
+        let id = registered.envelope.data()["registration_id"].as_str().unwrap().to_owned();
+        let delta = &node.ledger().batches_for(ContextId::CellFcst).last().unwrap().deltas[0];
+        let public_commit = json::parse(&delta.payload).unwrap();
+        assert!(public_commit.get("resolution_policy").is_none());
+        assert!(public_commit.get("disclosure_search_rule").is_none());
+
+        let query = BTreeMap::from([("registration_id".into(), JsonValue::string(&id))]);
+        let show = call(&mut node, &who, "forecast.show", query.clone());
+        assert_eq!(show.exit, ExitCode::Ok, "{}", show.human);
+        let reg = &show.envelope.data()["registration"];
+        assert_eq!(reg.get("resolution_policy"), Some(&policy));
+        let recovered = ForecastResolutionRule::from_registration_binding(
+            reg.get("disclosure_search_rule").and_then(JsonValue::as_str).unwrap(),
+        ).unwrap();
+        assert_eq!(recovered.target.world, world());
+        assert_eq!(recovered.target.question, "Q-REPLAY");
+        assert_eq!(recovered.target.respondent, "C999001");
+        assert_eq!(recovered.target.target_start, 4_100_000_000);
+        assert_eq!(reg.get("source_digests"), Some(&JsonValue::Array(vec![])));
+        assert_eq!(show.envelope.data()["counted_eligible"], JsonValue::Bool(false));
+        cases.push((query, reg.clone(), show.envelope.data()["opening"].clone()));
+    }
+    drop(node);
+    let mut recovered = open(&dir).unwrap();
+    let who = owner(&mut recovered);
+    for (query, registration, opening) in cases {
+        let show = call(&mut recovered, &who, "forecast.show", query);
+        assert_eq!(show.exit, ExitCode::Ok, "{}", show.human);
+        assert_eq!(show.envelope.data()["registration"], registration);
+        assert_eq!(show.envelope.data()["opening"], opening);
+    }
+}
+
+#[test]
+fn unbound_foreign_ambiguous_and_late_policy_inputs_refuse_before_write() {
+    use fpline_forecast::resolved_score::RESOLUTION_RULE_PREFIX;
+
+    let dir = scratch("typed-policy-refusal");
+    let mut node = open(&dir).unwrap();
+    let who = owner(&mut node);
+    // Create a real retained input anchor, also exercising the legacy free-form route.
+    let (legacy_id, _) = register(&mut node, &who, "gaussian");
+    let show = call(&mut node, &who, "forecast.show", BTreeMap::from([
+        ("registration_id".into(), JsonValue::string(legacy_id)),
+    ]));
+    assert_eq!(show.exit, ExitCode::Ok, "{}", show.human);
+    assert!(show.envelope.data()["registration"].get("resolution_policy").is_none());
+    let before = node.ledger().head(ContextId::CellFcst);
+    let old_vault = fs::read(dir.join("ops/forecast_vault.json")).unwrap();
+
+    let policy_args = |policy: BTreeMap<String, JsonValue>| {
+        let mut args = registration_args("gaussian");
+        args.insert("target_start_unix_secs".into(), JsonValue::unsigned(4_100_000_000));
+        args.insert("resolution_policy".into(), JsonValue::Object(policy));
+        args
+    };
+    for (field, value) in [
+        ("world", JsonValue::string("shp.another-world")),
+        ("source_policy", JsonValue::string("00".repeat(32))),
+        ("time_policy", JsonValue::string("invalid")),
+        ("source_locator", JsonValue::string(" ")),
+        ("target_end_unix_secs", JsonValue::unsigned(4_100_000_000)),
+        ("vintage", JsonValue::string("latest")),
+        ("vintage", JsonValue::Object(BTreeMap::from([("named".into(), JsonValue::string(" "))]))),
+        ("information_cutoff_unix_secs", JsonValue::unsigned(4_100_000_000)),
+        ("information_cutoff_unix_secs", JsonValue::unsigned(1)),
+    ] {
+        let mut policy = fixture_resolution_policy();
+        policy.insert(field.into(), value);
+        let reply = call(&mut node, &who, "forecast.register", policy_args(policy));
+        assert_ne!(reply.exit, ExitCode::Ok, "accepted invalid {field}");
+    }
+    let mut missing = fixture_resolution_policy();
+    missing.remove("vintage");
+    assert_ne!(call(&mut node, &who, "forecast.register", policy_args(missing)).exit, ExitCode::Ok);
+    let mut simultaneous = policy_args(fixture_resolution_policy());
+    simultaneous.insert("disclosure_search_rule".into(), JsonValue::string("later source"));
+    assert_ne!(call(&mut node, &who, "forecast.register", simultaneous).exit, ExitCode::Ok);
+    let mut spoof = registration_args("gaussian");
+    spoof.insert("disclosure_search_rule".into(), JsonValue::string(format!("{RESOLUTION_RULE_PREFIX}0102")));
+    assert_ne!(call(&mut node, &who, "forecast.register", spoof).exit, ExitCode::Ok);
+    let mut causal = policy_args(fixture_resolution_policy());
+    causal.insert("estimand".into(), JsonValue::string("interventional"));
+    let refused = call(&mut node, &who, "forecast.register", causal);
+    assert_eq!(refused.envelope.refusal().unwrap().code(), 223);
+    assert_eq!(node.ledger().head(ContextId::CellFcst), before);
+    assert_eq!(fs::read(dir.join("ops/forecast_vault.json")).unwrap(), old_vault);
+}
