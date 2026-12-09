@@ -89,8 +89,8 @@ pub fn parse_daemon_command(
         Some(normalize_anchor_diff_options(rest)?)
     } else if verb == "explain.id" {
         Some(normalize_explain_options(rest)?)
-    } else if matches!(verb, "ratebase.screen" | "ratebase.screen.register") {
-        Some(normalize_screen_options(rest))
+    } else if matches!(verb, "ratebase.screen" | "ratebase.screen.register" | "forecast.register" | "forecast.resolve") {
+        Some(normalize_domain_options(verb, rest)?)
     } else {
         None
     };
@@ -498,8 +498,15 @@ pub fn parse_daemon_command(
                 args.insert("probability".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
-            "--nowcast" => {
-                args.insert("nowcast".into(), JsonValue::Bool(true));
+            option if verb == "forecast.register" && (option == "--nowcast" || option.starts_with("--nowcast=")) => {
+                let value = match option.split_once('=').map(|(_, value)| value) {
+                    None | Some("true") => true,
+                    Some("false") => false,
+                    _ => return Err("nowcast must be true or false"),
+                };
+                if args.insert("nowcast".into(), JsonValue::Bool(value)).is_some() {
+                    return Err("nowcast must be supplied once");
+                }
                 i += 1;
             }
             "--receipt-unix-secs" if i + 1 < rest.len() => {
@@ -847,14 +854,26 @@ pub fn parse_daemon_command(
 /// Preserve existing screen options while accepting the catalog's lossless
 /// equals form. A spaced option's value is copied untouched, even when it looks
 /// like another option. Explicit false booleans stay distinct from absence.
-fn normalize_screen_options(words: &[&str]) -> Vec<String> {
+fn normalize_domain_options(verb: &str, words: &[&str]) -> Result<Vec<String>, &'static str> {
     let mut output = Vec::new();
-    let mut words = words.iter().copied();
+    let mut words = words.iter().copied().peekable();
     while let Some(word) = words.next() {
+        if verb == "forecast.resolve" && word == "--outcome-occurred" {
+            output.push(word.to_owned());
+            let value = words.next_if(|value| matches!(*value, "true" | "false")).unwrap_or("true");
+            output.push(value.to_owned());
+            continue;
+        }
+        if word == "--" && verb == "forecast.resolve" {
+            let id = words.next().ok_or("missing forecast ID after --")?;
+            if words.next().is_some() { return Err("forecast resolve accepts one ID after --"); }
+            output.extend(["--registration-id".to_owned(), id.to_owned()]);
+            break;
+        }
         if let Some((name, value)) = word.split_once('=')
             && name.starts_with("--")
         {
-            if matches!(name, "--allow-older-cut" | "--rank" | "--require-complete") {
+            if matches!(name, "--allow-older-cut" | "--rank" | "--require-complete" | "--nowcast") {
                 output.push(word.to_owned());
             } else {
                 output.push(name.to_owned()); output.push(value.to_owned());
@@ -868,7 +887,7 @@ fn normalize_screen_options(words: &[&str]) -> Vec<String> {
             { output.push(value.to_owned()); }
         }
     }
-    output
+    Ok(output)
 }
 
 fn screen_boolean(option: &str) -> Result<bool, &'static str> {
@@ -1501,8 +1520,40 @@ mod tests {
         let mut args = catalog.parse_cli(&argv).unwrap().into_arguments();
         assert_eq!(args.remove("key").unwrap().as_str(), invocation.idempotency_key.as_deref());
         assert_eq!(args, invocation.args);
+        let mut named = words.to_vec();
+        named.push("--nowcast=false");
+        let argv: Vec<_> = std::iter::once("fpline").chain(named).map(str::to_owned).collect();
+        let rendered = catalog.render_argv(&catalog.parse_cli(&argv).unwrap()).unwrap();
+        let actual = super::parse_daemon_command(
+            &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+        ).unwrap().unwrap();
+        assert_eq!(actual.idempotency_key, invocation.idempotency_key);
+        let mut expected = invocation.args.clone();
+        expected.insert("nowcast".into(), JsonValue::Bool(false));
+        assert_eq!(actual.args, expected);
         assert!(parse_daemon_command(&["forecast", "register", "--measure-atoms", "{}"]).is_err());
         assert!(parse_daemon_command(&["forecast", "register", "--measure-atoms", "[]", "--measure-atoms", atoms]).is_err());
+    }
+
+    #[test]
+    fn rendered_forecast_resolution_preserves_binary_false_and_the_committed_id() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let words = ["fpline", "forecast", "resolve", "fc_0123456789abcdef",
+            "--outcome-occurred=false", "--receipt-unix-secs", "1900000000",
+            "--disclosure-unix-secs", "2000000000", "--key", "fpline1:sho.local.1:fc:C999001:q:FY2033:g0"];
+        let argv = words.map(str::to_owned);
+        let parsed = catalog.parse_cli(&argv).unwrap();
+        let rendered = catalog.render_argv(&parsed).unwrap();
+        let actual = super::parse_daemon_command(
+            &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+        ).unwrap().unwrap();
+        let mut fields = parsed.into_arguments();
+        assert_eq!(fields.remove("key").unwrap().as_str(), actual.idempotency_key.as_deref());
+        assert_eq!(fields, actual.args);
+        assert_eq!(fields["outcome_occurred"], JsonValue::Bool(false));
+        let yes = parse_daemon_command(&["forecast", "resolve", "--outcome-occurred", "--", "fc_first"]).unwrap().unwrap();
+        assert_eq!(yes.args["outcome_occurred"], JsonValue::Bool(true));
+        assert_eq!(fields["registration_id"].as_str(), Some("fc_0123456789abcdef"));
     }
 
     #[test]
