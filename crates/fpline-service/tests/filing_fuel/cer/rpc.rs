@@ -207,6 +207,27 @@ fn archived_reads(rig: &mut Rig, anchor: &str, archives: &Archives) -> [ServiceR
         call(rig, "explain.id", explain_args(&archives.packet_id), None)]
 }
 
+fn assert_diff_visibility(rig: &mut Rig, from: &str, archives: &Archives, visible: bool) {
+    for (kind, id) in [("screen.ratebase", &archives.screen_id), ("packet.ratebase", &archives.packet_id)] {
+        let reply = call(rig, "anchor.diff", BTreeMap::from([
+            ("from".into(), JsonValue::string(from)), ("kind".into(), JsonValue::string(kind)),
+            ("subject".into(), JsonValue::string(id)), ("limit".into(), JsonValue::unsigned(1)),
+        ]), None);
+        ok(&reply);
+        let data = reply.envelope.data();
+        let JsonValue::Array(rows) = &data["entries"] else { panic!("missing diff entries"); };
+        assert_eq!(rows.len(), usize::from(visible));
+        assert_eq!(data["complete"], JsonValue::Bool(true));
+        assert_eq!(data["next_cursor"], JsonValue::Null);
+        assert_eq!(data["seen_delta_count"], JsonValue::unsigned(usize::from(visible) as u64));
+        if visible {
+            assert_eq!(rows[0].get("subject"), Some(&JsonValue::string(id)));
+        } else {
+            assert!(data["counts"].get(kind).is_none());
+        }
+    }
+}
+
 #[test]
 fn revoked_cer_text_or_series_field_hides_old_screen_packet_and_explanations_even_with_damaged_archives() {
     for revoke_text in [true, false] {
@@ -217,6 +238,7 @@ fn revoked_cer_text_or_series_field_hides_old_screen_packet_and_explanations_eve
         let computed = call(&mut rig, "ratebase.screen", args(&anchor), None); ok(&computed);
         let (mut rig, archives) = archive(rig, &input, &anchor, &computed);
         for reply in archived_reads(&mut rig, &anchor, &archives) { ok(&reply); }
+        assert_diff_visibility(&mut rig, &anchor, &archives, true);
         let previous_credential = rig.credential.clone();
         let mut revoked = 0usize;
         for grant in &mut rig.fixture.current_rights {
@@ -231,6 +253,7 @@ fn revoked_cer_text_or_series_field_hides_old_screen_packet_and_explanations_eve
         assert!(rig.node.sessions().authenticate(&previous_credential, 501, "fplined").is_err());
         let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
         hidden(&call(&mut rig, "ratebase.screen", args(&anchor), None));
+        assert_diff_visibility(&mut rig, &anchor, &archives, false);
         let before_damage = archived_reads(&mut rig, &anchor, &archives);
         for reply in &before_damage { hidden(reply); }
 
@@ -245,6 +268,7 @@ fn revoked_cer_text_or_series_field_hides_old_screen_packet_and_explanations_eve
         }
         assert!(rig.node.cas().get_verified(archives.screen_root).is_err());
         assert!(rig.node.cas().get_verified(archives.packet_root).is_err());
+        assert_diff_visibility(&mut rig, &anchor, &archives, false);
         let after_damage = archived_reads(&mut rig, &anchor, &archives);
         for (before, after) in before_damage.iter().zip(&after_damage) {
             hidden(after); assert_eq!(after.exit, before.exit);

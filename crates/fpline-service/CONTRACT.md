@@ -594,7 +594,7 @@ Successful replies retain exact component/source views and add `mapping_admissio
 
 The response echoes `from_anchor`/`to_anchor` and lane-scoped `from_cut`/`to_cut`. All ten context heads are keyed opaque commitments, including genesis commitments for absent contexts. Delta rows expose context, subject, kind and a keyed `record_ref` over the complete retained batch and delta ordinal. Raw sequence numbers and batch IDs are not returned. Epoch rows expose `registry_epoch`, `schema_epoch` or `policy_epoch` as their subject, `epoch` as their kind, and the recorded old/new epochs.
 
-Entries are ordered by context, batch and delta, followed by recorded epoch transitions in publication order. Combining adjacent intervals requires canonical normalization of these identities and ordering, rather than raw concatenation of page arrays. `delta_count` counts the current page; `seen_delta_count` and `counts` are cumulative visible-only values and become complete totals only at `complete: true`. Hidden records cannot consume a visible page limit or produce an empty incomplete page.
+Entries are ordered by context, batch and delta, followed by recorded epoch transitions in publication order. Combining adjacent intervals requires canonical normalization of these identities and ordering, rather than raw concatenation of page arrays. `delta_count` counts the current page; `seen_delta_count` and `counts` are cumulative visible-only values and become complete totals only at `complete: true`. Hidden records cannot consume a visible page limit or produce an empty incomplete page. A screen or packet subject is included only when the caller can read the original artifact under current permissions.
 
 Each page is bounded to 100 rows, 512 KiB of encoded entries, a 64 KiB cumulative count dictionary, and a 900 KiB complete envelope. Oversized rows or summaries refuse with code 201 instead of truncating. Continuations bind the exact cuts and digests, world, principal, role set, policy epoch, filters and ordering. Page size may change. The daemon retains at most 256 non-consuming continuation positions; restart, eviction or a changed scope returns refusal 305 and requires a fresh query. Typed continuation actions carry the actual ops route and exact cursor binding.
 
@@ -694,8 +694,10 @@ and packet preparation reproject the original declaration and cut under current
 rights and separately require whole-body Artifact permission. A changed owner
 declaration cannot rewrite a recorded screen. Packet evidence retains every
 declared system and comparison, with exact source-derived facts and dispositions.
-The captured sources and recorded screens survive reopening; the owner must
-reinstall the same input declaration and current policy. Standalone deployment
+New gas fuel and Keystone registrations retain their canonical owner declaration
+in the same CELL-SCR batch. Packet and screen reads recover that declaration
+at the original cut and recheck current reader and artifact permissions. Older
+registrations require the matching declaration in the installed configuration. Standalone deployment
 file schemas `/1` and `/2` do not yet carry these declarations.
 
 ## Source-derived return intervals and evidence packets (BD-085)

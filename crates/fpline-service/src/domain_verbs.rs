@@ -1485,42 +1485,48 @@ impl ServiceNode {
         screen_id: &str,
         max_seq: u64,
     ) -> Option<(ContextRef, Digest, BTreeMap<String, JsonValue>)> {
+        for batch in self.ledger.batches_for(ContextId::CellScr).iter().take_while(|batch| batch.seq <= max_seq) {
+            if let Some(delta) = batch.deltas.iter().find(|delta| delta.kind == "screen.ratebase" && delta.subject == screen_id) {
+                return self.visible_screen_delta(session, batch, delta);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn visible_screen_delta(
+        &self, session: &VerifiedSession, batch: &fpline_ledger::LedgerBatch, delta: &DeltaRecord,
+    ) -> Option<(ContextRef, Digest, BTreeMap<String, JsonValue>)> {
+        let screen_id = &delta.subject;
         let suffix = screen_id.strip_prefix("rsc_")?;
         if suffix.len() != 16 { return None; }
-        for batch in self.ledger.batches_for(ContextId::CellScr).iter().take_while(|batch| batch.seq <= max_seq) {
-            for delta in &batch.deltas {
-                if delta.kind == "screen.ratebase" && delta.subject == screen_id {
-                    let root = delta.cas_root?;
-                    if !root.to_hex().starts_with(suffix) { return None; }
-                    let JsonValue::Object(mut metadata) = json::parse(&delta.payload).ok()? else { return None; };
-                    let is_originator = metadata.get("_idem_principal").and_then(JsonValue::as_str)
-                        == Some(session.principal_id.as_str());
-                    metadata.retain(|key, _| !key.starts_with("_idem_"));
-                    let encoded = json::encode(&JsonValue::Object(metadata.clone())).ok()?;
-                    let source_screen = matches!(metadata.get("recipe").and_then(JsonValue::as_str),
-                        Some("ror_interval" | "cross_schedule_fuel" | "keystone"));
-                    // Legacy calculations have no per-source disclosure manifest.
-                    if !source_screen && !is_originator { return None; }
-                    #[cfg(feature = "m0")]
-                    let fresh = if source_screen {
-                        // Verify the entire current source/owner scope and
-                        // whole-body rights before opening the stored CAS.
-                        let input = crate::fuel_compute::declaration::in_batch(batch, screen_id).ok()?;
-                        Some(self.reproject_source_screen_archive(session, &metadata, &encoded, input)?)
-                    } else { None };
-                    #[cfg(not(feature = "m0"))]
-                    if source_screen { return None; }
-                    let (_, bytes) = self.cas.get_verified(root).ok()?;
-                    if bytes != encoded { return None; }
-                    if let Ok(JsonValue::Object(mut data)) = json::parse(&bytes) {
-                        #[cfg(feature = "m0")]
-                        if let Some(fresh) = fresh { data.extend(fresh); }
-                        return Some((ContextRef {
-                            context: ContextId::CellScr, seq: batch.seq, digest: batch.digest(),
-                        }, root, data));
-                    }
-                }
-            }
+        let root = delta.cas_root?;
+        if !root.to_hex().starts_with(suffix) { return None; }
+        let JsonValue::Object(mut metadata) = json::parse(&delta.payload).ok()? else { return None; };
+        let is_originator = metadata.get("_idem_principal").and_then(JsonValue::as_str)
+            == Some(session.principal_id.as_str());
+        metadata.retain(|key, _| !key.starts_with("_idem_"));
+        let encoded = json::encode(&JsonValue::Object(metadata.clone())).ok()?;
+        let source_screen = matches!(metadata.get("recipe").and_then(JsonValue::as_str),
+            Some("ror_interval" | "cross_schedule_fuel" | "keystone"));
+        // Legacy calculations have no per-source disclosure manifest.
+        if !source_screen && !is_originator { return None; }
+        #[cfg(feature = "m0")]
+        let fresh = if source_screen {
+            // Verify the entire current source/owner scope and
+            // whole-body rights before opening the stored CAS.
+            let input = crate::fuel_compute::declaration::in_batch(batch, screen_id).ok()?;
+            Some(self.reproject_source_screen_archive(session, &metadata, &encoded, input)?)
+        } else { None };
+        #[cfg(not(feature = "m0"))]
+        if source_screen { return None; }
+        let (_, bytes) = self.cas.get_verified(root).ok()?;
+        if bytes != encoded { return None; }
+        if let Ok(JsonValue::Object(mut data)) = json::parse(&bytes) {
+            #[cfg(feature = "m0")]
+            if let Some(fresh) = fresh { data.extend(fresh); }
+            return Some((ContextRef {
+                context: ContextId::CellScr, seq: batch.seq, digest: batch.digest(),
+            }, root, data));
         }
         None
     }

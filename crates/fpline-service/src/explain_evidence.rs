@@ -77,34 +77,40 @@ impl ServiceNode {
     pub(super) fn find_committed_packet_at(
         &self, session: &VerifiedSession, id: &str, cap: u64,
     ) -> Option<Archive> {
-        let suffix = id.strip_prefix("pkt_")?;
-        if suffix.len() != 16 { return None; }
         for batch in self.ledger.batches_for(ContextId::CellScr).iter().take_while(|batch| batch.seq <= cap) {
-            for delta in &batch.deltas {
-                if delta.kind != "packet.ratebase" || delta.subject != id { continue; }
-                let root = delta.cas_root?;
-                if !root.to_hex().starts_with(suffix) { return None; }
-                let JsonValue::Object(mut body) = json::parse(&delta.payload).ok()? else { return None; };
-                body.retain(|key, _| !key.starts_with("_idem_"));
-                let screen_id = body.get("screen_ref")?.as_str()?;
-                let (screen_ref, screen_root, screen) = self.find_committed_screen_at(
-                    session, screen_id, batch.seq.checked_sub(1)?,
-                )?;
-                if delta.refs.as_slice() != [screen_ref]
-                    || json_u64(body.get("screen_cell_scr_seq")?)? != screen_ref.seq
-                    || Digest::parse_hex(body.get("screen_cas_blake3")?.as_str()?).ok()? != screen_root
-                    || body.get("anchor")? != screen.get("cut_anchor_id")?
-                    || body.get("cut_anchor_digest")? != screen.get("cut_anchor_digest")?
-                { return None; }
-
-                let bytes = json::encode_object(&body).ok()?;
-                self.reproject_packet_archive(session, screen_id, screen_ref, &screen, &bytes)?;
-                let (_, stored) = self.cas.get_verified(root).ok()?;
-                if stored != bytes { return None; }
-                return Some((ContextRef { context: ContextId::CellScr, seq: batch.seq, digest: batch.digest() }, root, body));
+            if let Some(delta) = batch.deltas.iter().find(|delta| delta.kind == "packet.ratebase" && delta.subject == id) {
+                return self.visible_packet_delta(session, batch, delta);
             }
         }
         None
+    }
+
+    #[cfg(feature = "m0")]
+    pub(crate) fn visible_packet_delta(
+        &self, session: &VerifiedSession, batch: &fpline_ledger::LedgerBatch, delta: &DeltaRecord,
+    ) -> Option<Archive> {
+        let suffix = delta.subject.strip_prefix("pkt_")?;
+        if suffix.len() != 16 { return None; }
+        let root = delta.cas_root?;
+        if !root.to_hex().starts_with(suffix) { return None; }
+        let JsonValue::Object(mut body) = json::parse(&delta.payload).ok()? else { return None; };
+        body.retain(|key, _| !key.starts_with("_idem_"));
+        let screen_id = body.get("screen_ref")?.as_str()?;
+        let (screen_ref, screen_root, screen) = self.find_committed_screen_at(
+            session, screen_id, batch.seq.checked_sub(1)?,
+        )?;
+        if delta.refs.as_slice() != [screen_ref]
+            || json_u64(body.get("screen_cell_scr_seq")?)? != screen_ref.seq
+            || Digest::parse_hex(body.get("screen_cas_blake3")?.as_str()?).ok()? != screen_root
+            || body.get("anchor")? != screen.get("cut_anchor_id")?
+            || body.get("cut_anchor_digest")? != screen.get("cut_anchor_digest")?
+        { return None; }
+
+        let bytes = json::encode_object(&body).ok()?;
+        self.reproject_packet_archive(session, screen_id, screen_ref, &screen, &bytes)?;
+        let (_, stored) = self.cas.get_verified(root).ok()?;
+        if stored != bytes { return None; }
+        Some((ContextRef { context: ContextId::CellScr, seq: batch.seq, digest: batch.digest() }, root, body))
     }
 
     #[cfg(not(feature = "m0"))]

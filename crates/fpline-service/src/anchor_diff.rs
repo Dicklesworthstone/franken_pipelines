@@ -227,7 +227,7 @@ impl ServiceNode {
         // established by the row and encoded-response bounds.
         let complete = loop {
             let Some((row, next)) = self.next_diff_row(
-                &from, &to, &selection, lane, &state.position, &mut batch_digests,
+                session, &from, &to, &selection, lane, &state.position, &mut batch_digests,
             ) else {
                 break true;
             };
@@ -351,8 +351,10 @@ impl ServiceNode {
         reply
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn next_diff_row(
         &self,
+        session: &VerifiedSession,
         from: &Anchor,
         to: &Anchor,
         selection: &Selection<'_>,
@@ -381,6 +383,19 @@ impl ServiceNode {
                             || !selection.matches(&record.subject, &record.kind)
                         {
                             continue;
+                        }
+                        // A lane match alone cannot disclose a recorded screen or
+                        // packet. Apply the same current source and artifact
+                        // permissions as a direct read before counting its ID.
+                        if context == ContextId::CellScr {
+                            match record.kind.as_str() {
+                                "screen.ratebase" if self.visible_screen_delta(session, batch, record).is_none() => continue,
+                                #[cfg(feature = "m0")]
+                                "packet.ratebase" if self.visible_packet_delta(session, batch, record).is_none() => continue,
+                                #[cfg(not(feature = "m0"))]
+                                "packet.ratebase" => continue,
+                                _ => {}
+                            }
                         }
                         // Bind all retained batch fields, including metadata,
                         // refs and record time. A repaired replacement at the
