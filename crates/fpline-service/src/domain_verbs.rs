@@ -3344,12 +3344,9 @@ impl ServiceNode {
                             _ => return Err("vault mix comp kind".into()),
                         }
                     }
-                    let mut atoms = Vec::new();
-                    match law_val.get("atoms") {
-                        None | Some(JsonValue::Null) => {}
-                        Some(JsonValue::Array(av)) => { for a in av { let b: u64 = a.as_str().ok_or("vault atom")?.parse().map_err(|_| "vault atom bits")?; atoms.push(fpline_forecast::TargetValue::new(sp.clone(), fpline_core::CanonicalF64::new(f64::from_bits(b)).map_err(|e| format!("vault a: {e}"))?)); } }
-                        Some(_) => return Err("vault atoms must be array".into()),
-                    }
+                    let Some(JsonValue::Array(av)) = law_val.get("atoms") else { return Err("vault atoms must be array".into()); };
+                    let mut atoms = Vec::with_capacity(av.len());
+                    for a in av { let b: u64 = a.as_str().ok_or("vault atom")?.parse().map_err(|_| "vault atom bits")?; atoms.push(fpline_forecast::TargetValue::new(sp.clone(), fpline_core::CanonicalF64::new(f64::from_bits(b)).map_err(|e| format!("vault a: {e}"))?)); }
                     fpline_forecast::RegisteredLaw::GaussianMixture { mixture: fpline_forecast::GaussianMixture::new(comps, ws).map_err(|e| format!("vault mix: {e}"))?, declared_atoms: atoms }
                 }
                 _ => return Err("vault entry unknown law kind".into()),

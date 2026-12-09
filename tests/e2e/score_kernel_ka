@@ -65,10 +65,8 @@ if [[ -z "$SUMMARY_LINE" ]]; then
   exit 8
 fi
 
-mv -f "$TMP_LOG" "$LOG_PATH"
-
 export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
-python3 - "$LOG_PATH" "$SUMMARY_LINE" <<'PY'
+python3 - "$TMP_LOG" "$SUMMARY_LINE" "$PROBE_BIN" <<'PY'
 import json
 import pathlib
 import sys
@@ -77,6 +75,7 @@ import testlog_v1 as tl
 
 log_path = pathlib.Path(sys.argv[1])
 summary = json.loads(sys.argv[2])
+probe_bin = pathlib.Path(sys.argv[3])
 for k in ("log_digest", "raw_log_digest", "trace_digest", "ka_steps", "refuse_steps", "controls_caught", "controls_missed", "rust_validator_ok", "verdict"):
     if k not in summary:
         raise SystemExit(f"score_kernel_ka: missing summary key {k}")
@@ -85,11 +84,30 @@ if not summary["rust_validator_ok"] or summary["controls_missed"] != 0 or summar
 disk_bytes = log_path.read_bytes()
 lines = tl.ndjson_lines(disk_bytes)
 start = json.loads(lines[0])
-for req_in in ("commit", "stack_lock", "registry", "fixtures", "oracles", "bin:score_kernel_ka"):
+for req_in in ("commit", "stack_lock", "registry", "fixtures", "oracles", "oracles_mixture", "mutation_library", "bin:score_kernel_ka"):
     if req_in not in start["inputs"]:
         raise SystemExit(f"score_kernel_ka: run.start.inputs missing {req_in}")
-bin_digs = {k[4:]: v for k, v in start["inputs"].items() if k.startswith("bin:")}
-log_dig, trace_dig = tl.validate_log_bytes(disk_bytes, expected_bead="BD-039", expected_bin_digests=bin_digs, log_path=log_path)
+expected_probe_dig = tl.blake3_file(probe_bin)
+if start["inputs"]["bin:score_kernel_ka"] != expected_probe_dig:
+    raise SystemExit(f"score_kernel_ka: bin:score_kernel_ka mismatch {start['inputs']['bin:score_kernel_ka']} != {expected_probe_dig}")
+bin_digs = {"score_kernel_ka": expected_probe_dig}
+fault_lib = {
+    "library_digest": tl.blake3_bytes(b"bd039.scorer_control_library.v1"),
+    "classes": {
+        "width_inflation": {"trials": 8, "controls": ["tol_score_sharpness_and_proper_loss"]},
+        "constant_climatology": {"trials": 8, "controls": ["n_clim_skill_nonpositive"]},
+        "late_registration": {"trials": 8, "controls": ["fpline_ref_608_pre_disclosure_receipt"]},
+        "leaked_truth": {"trials": 8, "controls": ["sec35_5_clairvoyant_zero_loss_detector"]},
+        "always_refuse": {"trials": 8, "controls": ["e_refuse_denominator_gate"]},
+    },
+}
+log_dig, trace_dig = tl.validate_log_bytes(
+    disk_bytes,
+    expected_bead="BD-039",
+    expected_bin_digests=bin_digs,
+    fault_library=fault_lib,
+    log_path=log_path,
+)
 if log_dig != summary["raw_log_digest"]:
     raise SystemExit(f"score_kernel_ka: raw_log_digest mismatch {log_dig} != {summary['raw_log_digest']}")
 if trace_dig != summary["trace_digest"]:
@@ -100,3 +118,4 @@ for req in ("run.start", "ka.crps_gauss_std_y0", "ka.mixture_separated_same_side
         raise SystemExit(f"score_kernel_ka: missing required step {req}")
 print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
 PY
+mv -f "$TMP_LOG" "$LOG_PATH"

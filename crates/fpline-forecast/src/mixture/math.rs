@@ -103,11 +103,12 @@ fn hypot(left: f64, right: f64) -> Result<f64, ScoreError> {
     finite(large * (1.0 + ratio * ratio).sqrt())
 }
 
-/// True when the exact Mills upper bound `T(a, sigma) < sigma * phi(z) / z^2`
-/// (`z = a / sigma > 0`) proves `T(a, sigma) < baseline * exp(-100)` (`< 4e-44 * baseline`),
-/// strictly negligible even after the 32-ULP kernel cancellation guard.
+/// True when the exact upper bound on `T(a, sigma) = sigma * (phi(z) - z * Phi(-z))`
+/// (`<= sigma * phi(z)` for `z >= 0`, and `< sigma * phi(z) / z^2` for `z >= 1` via Mills ratio)
+/// proves `T(a, sigma) < baseline * exp(-100)` (`< 4e-44 * baseline`), strictly negligible even
+/// after the 32-ULP kernel cancellation guard.
 fn tail_negligible_relative_to_baseline(z: f64, sigma: f64, baseline: f64) -> Result<bool, ScoreError> {
-    if baseline <= 0.0 || z < 10.0 {
+    if !(z >= 0.0) || !(sigma > 0.0) || !(baseline > 0.0) {
         return Ok(false);
     }
     if z.is_infinite() {
@@ -118,7 +119,8 @@ fn tail_negligible_relative_to_baseline(z: f64, sigma: f64, baseline: f64) -> Re
         // z > 1.34e154 => z^2/2 > 9e307 >> ln(f64::MAX / f64::MIN_POSITIVE) (~1420).
         return Ok(true);
     }
-    let log_bound = det::ln(sigma)? - half_square - 0.5 * det::ln(TAU)? - 2.0 * det::ln(z)?;
+    let mills_drop = if z >= 1.0 { 2.0 * det::ln(z)? } else { 0.0 };
+    let log_bound = det::ln(sigma)? - half_square - 0.5 * det::ln(TAU)? - mills_drop;
     let log_base = det::ln(baseline)?;
     Ok(log_bound.is_finite() && log_base.is_finite() && (log_bound - log_base) < -100.0)
 }
@@ -186,6 +188,10 @@ pub(super) fn log_mass(mass: f64, other_mass: f64) -> Result<f64, ScoreError> {
 
 /// Fixed-order log-sum-exp. Remove one maximum before summing, then use log1p
 /// so a small positive relative contribution is not rounded away as 1+epsilon.
+/// When `maximum != 0.0`, an underflowing relative component provably contributing
+/// `< |maximum| * exp(-100)` even summed across all `K` components is elided;
+/// when `maximum == 0.0` (or the bound does not hold), underflow refuses
+/// `IneffectiveWeight` rather than silently collapsing the entire log density to 0.
 pub(super) fn log_sum(logs: &[f64]) -> Result<f64, ScoreError> {
     let Some(first) = logs.first() else {
         return Err(ScoreError::Invalid("log-sum-exp needs a positive density"));
@@ -195,15 +201,51 @@ pub(super) fn log_sum(logs: &[f64]) -> Result<f64, ScoreError> {
     for (index, value) in logs.iter().enumerate().skip(1) {
         if *value > maximum { maximum = *value; maximum_index = index; }
     }
+    let ln_k = det::ln(crate::score::count_to_f64(logs.len())?)?;
     let mut relative = Vec::with_capacity(logs.len() - 1);
+    let mut max_elided_diff: Option<f64> = None;
     for (index, value) in logs.iter().enumerate() {
         if index != maximum_index {
-            let contribution = det::exp(finite(*value - maximum)?)?;
+            let diff = *value - maximum;
+            if diff.is_nan() || diff == f64::INFINITY {
+                return Err(ScoreError::Arithmetic(fpline_core::NumericError::Overflow));
+            }
+            if diff == f64::NEG_INFINITY {
+                max_elided_diff = Some(max_elided_diff.map_or(diff, |prev| prev.max(diff)));
+                continue;
+            }
+            let contribution = det::exp(diff)?;
             if contribution == 0.0 {
-                return Err(ScoreError::IneffectiveWeight);
+                max_elided_diff = Some(max_elided_diff.map_or(diff, |prev| prev.max(diff)));
+                continue;
             }
             relative.push(contribution);
         }
     }
-    finite(maximum + det::ln_1p(pairwise_sum(&relative)?)?)
+    let total = finite(maximum + det::ln_1p(pairwise_sum(&relative)?)?)?;
+    if let Some(elided) = max_elided_diff {
+        // Check negligibility against the POST-cancellation `total`, not `maximum` alone
+        // (e.g. `[-ln 2, -ln 2, -1000]` has `maximum != 0` yet `total == 0`, so eliding `-1000`
+        // would drop 100% of the positive log density).
+        if total == 0.0 {
+            return Err(ScoreError::IneffectiveWeight);
+        }
+        if elided.is_finite() && (elided + ln_k - det::ln(total.abs())?) >= -100.0 {
+            return Err(ScoreError::IneffectiveWeight);
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_sum_refuses_underflow_when_terms_cancel_to_zero() {
+        let neg_ln2 = -det::ln_1p(1.0).unwrap();
+        assert_eq!(log_sum(&[neg_ln2, neg_ln2, -1_000.0]), Err(ScoreError::IneffectiveWeight));
+        assert_eq!(log_sum(&[0.0, f64::NEG_INFINITY]), Err(ScoreError::IneffectiveWeight));
+        assert!(log_sum(&[-1.0, -1_000.0]).is_ok());
+    }
 }

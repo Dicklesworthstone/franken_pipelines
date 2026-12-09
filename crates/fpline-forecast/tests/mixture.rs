@@ -304,8 +304,29 @@ fn log_sum_exp_keeps_finite_far_tail_loss_when_every_raw_density_underflows() {
 fn true_zero_and_arithmetic_range_failure_are_distinct_log_outcomes() {
     let absent = mixture(&[(0.0, 0.0, 1.0)]);
     assert_eq!(absent.log_score(&target(1.0), &measure(&[0.0])).unwrap().loss(), LossValue::PositiveInfinity);
-    let unrepresentable_relative_density = mixture(&[(0.0, 1.0, 1.0), (100.0, 1.0, 1.0)]);
-    refusal(unrepresentable_relative_density.log_score(&target(0.0), &measure(&[])));
+    // Unrepresentable relative density refuses when total == 0.0 (entire log density would vanish).
+    // Power-of-two weights [0.125, 0.125, 0.25, 0.5] normalize without rounding in `normalized_weights`
+    // (max = 0.5, denominator = 2.0) and admit an exact binary64 sigma with `ln(0.125) - loss == 0.0`.
+    let target_log = det::ln(0.125).unwrap();
+    let approx_sigma = det::exp(target_log - 0.5 * det::ln(std::f64::consts::TAU).unwrap()).unwrap();
+    let mut exact_sigma = None;
+    let base_bits = approx_sigma.to_bits();
+    for delta in -16_i64..=16_i64 {
+        let s = f64::from_bits(base_bits.wrapping_add_signed(delta));
+        let loss = gaussian(0.0, s).log_score(&target(0.0)).unwrap().loss().finite().unwrap().get();
+        if target_log - loss == 0.0 {
+            exact_sigma = Some(s);
+            break;
+        }
+    }
+    let s0 = exact_sigma.expect("expected exact binary64 sigma yielding maximum == 0.0");
+    refusal(
+        mixture(&[(0.0, s0, 0.125), (100.0, s0, 0.125), (100.0, s0, 0.25), (100.0, s0, 0.5)])
+            .log_score(&target(0.0), &measure(&[])),
+    );
+    // When post-cancellation total != 0.0, a provably negligible far-away Gaussian tail elides cleanly.
+    let separated_log = mixture(&[(0.0, 1.0, 0.5), (100.0, 1.0, 0.5)]).log_score(&target(0.0), &measure(&[])).unwrap();
+    mixed_close(finite(&separated_log), -(det::ln(0.5).unwrap() - 0.5 * det::ln(std::f64::consts::TAU).unwrap()));
     refusal(mixture(&[(0.0, f64::MIN_POSITIVE, 1.0)]).log_score(&target(f64::MAX), &measure(&[])));
 }
 
@@ -388,6 +409,37 @@ fn separated_same_side_mixtures_preserve_exact_closed_form_crps_and_ledger_dispa
     assert_eq!(res.disposition, ResolutionDisposition::Counted);
     mixed_close(finite(res.primary_score.as_ref().unwrap()), mixed_oracle("zero_crps_p7"));
     mixed_close(finite(res.secondary_log_score.as_ref().unwrap()), mixed_oracle("zero_log_p7"));
+
+    // W16-FC-2: 2-Gaussian same-side separated mixture resolves BOTH CRPS and secondary log score!
+    let sep_gauss = mixture(&[(1.0, 1.0, 0.5), (100.0, 1.0, 0.5)]);
+    let sep_reg = ForecastRegistration::freeze(
+        fpline_core::WorldId::parse("shp.deplocal").unwrap(), "Q-MIX-SEP", "C000101", "anc_1", "op",
+        ForecastEstimand::Observable, 1_800_000_000, "ferc:p700",
+        RegisteredLaw::GaussianMixture { mixture: sep_gauss, declared_atoms: vec![] },
+        vec![], false,
+    ).expect("valid separated gaussian mixture");
+    let sep_commit = BlindedCommitment::commit(&sep_reg, nonce);
+    let mut sep_proof = b"TSA-SEP:".to_vec();
+    sep_proof.extend_from_slice(sep_commit.commitment_digest.to_hex().as_bytes());
+    let sep_rcpt = IndependentTimeReceipt {
+        kind: TimeReceiptKind::Rfc3161Tsa { authority_id: "tsa.test".into(), token_digest: fpline_core::hash::hash(&sep_proof) },
+        commitment_digest: sep_commit.commitment_digest,
+        receipt_unix_secs: 1_799_999_000, trust_anchor_digest: fpline_core::hash::hash(b"ta"), proof_bytes: sep_proof,
+    };
+    let sep_disc = DisclosureEvidence {
+        question_id: "Q-MIX-SEP".into(), respondent_id: "C000101".into(),
+        earliest_public_disclosure_unix_secs: 1_800_100_000,
+        disclosure_locator: "ferc:accession:sep".into(), observation_source_digest: fpline_core::hash::hash(b"obs-sep"),
+    };
+    let sep_out = ForecastOutcome::Real { space: space(), value: number(0.0) };
+    let sep_res = resolve_forecast(&sep_reg, &sep_commit, nonce, &sep_rcpt, &sep_disc, Some(&sep_out), None)
+        .expect("separated Gaussian mixture must resolve both CRPS and log score");
+    assert_eq!(sep_res.disposition, ResolutionDisposition::Counted);
+    assert!(sep_res.primary_score.is_some());
+    mixed_close(
+        finite(sep_res.secondary_log_score.as_ref().unwrap()),
+        -(det::ln(0.5).unwrap() - 0.5 - 0.5 * det::ln(std::f64::consts::TAU).unwrap()),
+    );
     assert_eq!(res.primary_score.as_ref().unwrap().representation(), Representation::GaussianMixture);
 }
 

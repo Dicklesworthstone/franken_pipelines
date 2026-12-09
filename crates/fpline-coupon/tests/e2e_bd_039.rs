@@ -137,7 +137,13 @@ fn bd039_probe_score_kernel_ka() {
 
     let oracles_bytes = include_bytes!("../../fpline-forecast/fixtures/oracles.tsv");
     let oracles_str = std::str::from_utf8(oracles_bytes).unwrap();
-    let mix_oracles_str = include_str!("../../fpline-forecast/fixtures/mixture_oracles.tsv");
+    let mix_oracles_bytes = include_bytes!("../../fpline-forecast/fixtures/mixture_oracles.tsv");
+    let mix_oracles_str = std::str::from_utf8(mix_oracles_bytes).unwrap();
+    let mut combined_oracles = Vec::with_capacity(oracles_bytes.len() + mix_oracles_bytes.len() + 16);
+    combined_oracles.extend_from_slice(&(oracles_bytes.len() as u64).to_le_bytes());
+    combined_oracles.extend_from_slice(oracles_bytes);
+    combined_oracles.extend_from_slice(&(mix_oracles_bytes.len() as u64).to_le_bytes());
+    combined_oracles.extend_from_slice(mix_oracles_bytes);
     let tol_bytes = include_bytes!("../../fpline-forecast/fixtures/tolerances.toml");
     let tol_reg = Registry::load("tolerances", std::str::from_utf8(tol_bytes).unwrap()).unwrap();
     let abs_tol = tol_val(&tol_reg, "TOL-SCORE-CLOSED-FORM", ToleranceKind::Absolute);
@@ -153,7 +159,8 @@ fn bd039_probe_score_kernel_ka() {
         ("commit".into(), b3(b"bd039.early_kernel.commit")),
         ("fixtures".into(), b3(tol_bytes)),
         ("mutation_library".into(), lib_dig.clone()),
-        ("oracles".into(), b3(oracles_bytes)),
+        ("oracles".into(), b3(&combined_oracles)),
+        ("oracles_mixture".into(), b3(mix_oracles_bytes)),
         ("registry".into(), b3(include_bytes!("../../../registries/refusals.toml"))),
         ("stack_lock".into(), b3(include_bytes!("../../../franken-stack.lock"))),
     ]);

@@ -139,10 +139,12 @@ impl CdfGrid {
     pub fn cdf(&self) -> &[Probability] { &self.cdf }
     pub fn certificate(&self) -> Option<&QuadratureCertificate> { self.certificate.as_ref() }
 
-    /// Compute certified trapezoid numerical CRPS on `[x_0, x_{K-1}]` with exact splitting at `y`
-    /// plus flat-endpoint tail terms if `y` lies strictly outside the grid bracket.
+    /// Compute certified trapezoid numerical CRPS on `[x_0, x_{K-1}]` with exact splitting at `y`.
     ///
-    /// Refuses `FPLINE-REF-617` (`ImproperScoringRule`) if no [`QuadratureCertificate`] is attached.
+    /// Out-of-bracket outcomes are accepted only when the corresponding endpoint has zero residual
+    /// tail mass (`cdf[0] == 0.0` for `y < x_0`, `cdf[K-1] == 1.0` for `y > x_{K-1}`); nonzero
+    /// unmodeled tail mass refuses `FPLINE-REF-617` (`ImproperScoringRule`).
+    /// Refuses `FPLINE-REF-617` if no [`QuadratureCertificate`] is attached.
     pub fn crps(&self, outcome: &TargetValue) -> Result<Score, ScoreError> {
         if outcome.space() != &self.space {
             return Err(ScoreError::Incompatible("cdf_grid outcome uses a different target coordinate"));
@@ -155,9 +157,10 @@ impl CdfGrid {
         let first_x = self.nodes[0].raw();
         let last_x = self.nodes[self.nodes.len() - 1].raw();
         if y < first_x {
-            let gap = finite(first_x - y)?;
-            let err = finite(self.cdf[0].raw() - 1.0)?;
-            areas.push(finite(gap * err * err)?);
+            if self.cdf[0].raw() > 0.0 {
+                return Err(ScoreError::Invalid("cdf_grid outcome lies below bracket with nonzero left tail mass"));
+            }
+            areas.push(finite(first_x - y)?);
         }
         for i in 0..self.nodes.len() - 1 {
             let x0 = self.nodes[i].raw();
@@ -166,7 +169,7 @@ impl CdfGrid {
             let f1 = self.cdf[i + 1].raw();
             if y > x0 && y < x1 {
                 let t = finite((y - x0) / finite(x1 - x0)?)?;
-                let fy = finite(f0 + t * finite(f1 - f0)?)?;
+                let fy = finite(f0 + t * finite(f1 - f0)?)?.clamp(f0, f1);
                 let left_dx = finite(y - x0)?;
                 let right_dx = finite(x1 - y)?;
                 areas.push(finite(0.5 * left_dx * finite(f0 * f0 + fy * fy)?)?);
@@ -182,9 +185,10 @@ impl CdfGrid {
             }
         }
         if y > last_x {
-            let gap = finite(y - last_x)?;
-            let f_end = self.cdf[self.cdf.len() - 1].raw();
-            areas.push(finite(gap * f_end * f_end)?);
+            if self.cdf[self.cdf.len() - 1].raw() < 1.0 {
+                return Err(ScoreError::Invalid("cdf_grid outcome lies above bracket with nonzero right tail mass"));
+            }
+            areas.push(finite(y - last_x)?);
         }
         let loss = nonnegative(pairwise_sum(&areas)?)?;
         Ok(Score::with_certificate(
@@ -491,22 +495,72 @@ pub struct ScoreContrast {
     pub decision: ContrastDecision,
 }
 
-fn decide_from_box(
-    lead: f64,
-    combined_err: f64,
+/// Sound outward-rounded binary64 interval arithmetic helpers (`W16-FC-3`).
+/// Every finite IEEE-754 RN result lies strictly within 1 ULP of the exact real result,
+/// so `next_down()` / `next_up()` on non-exact operands guarantees `[lo, hi]` encloses
+/// the exact real contrast interval.
+fn add_down(a: f64, b: f64) -> Result<f64, ScoreError> {
+    if a == 0.0 {
+        finite(b)
+    } else if b == 0.0 {
+        finite(a)
+    } else if a == -b {
+        Ok(0.0)
+    } else {
+        finite(finite(a + b)?.next_down())
+    }
+}
+
+fn add_up(a: f64, b: f64) -> Result<f64, ScoreError> {
+    if a == 0.0 {
+        finite(b)
+    } else if b == 0.0 {
+        finite(a)
+    } else if a == -b {
+        Ok(0.0)
+    } else {
+        finite(finite(a + b)?.next_up())
+    }
+}
+
+fn sub_down(a: f64, b: f64) -> Result<f64, ScoreError> {
+    add_down(a, -b)
+}
+
+fn div_down(a: f64, denom: f64) -> Result<f64, ScoreError> {
+    if a == 0.0 || denom == 1.0 {
+        finite(a)
+    } else {
+        finite(finite(a / denom)?.next_down())
+    }
+}
+
+fn div_up(a: f64, denom: f64) -> Result<f64, ScoreError> {
+    if a == 0.0 || denom == 1.0 {
+        finite(a)
+    } else {
+        finite(finite(a / denom)?.next_up())
+    }
+}
+
+fn decide_from_interval(
+    nominal_lead: f64,
+    lead_lo: f64,
+    lead_hi: f64,
+    combined_err_hi: f64,
     threshold: CanonicalF64,
 ) -> Result<ScoreContrast, ScoreError> {
     let thresh = threshold.get();
     if thresh < 0.0 {
         return Err(ScoreError::Invalid("contrast threshold must be non-negative"));
     }
-    let err = finite(combined_err)?;
+    let err = finite(combined_err_hi)?;
     if err < 0.0 {
         return Err(ScoreError::Invalid("combined numerical error must be non-negative"));
     }
-    let nom = canonical(lead)?;
-    let lo = canonical(finite(lead - err)?)?;
-    let hi = canonical(finite(lead + err)?)?;
+    let nom = canonical(nominal_lead)?;
+    let lo = canonical(sub_down(lead_lo, err)?)?;
+    let hi = canonical(add_up(lead_hi, err)?)?;
     let decision = if lo.get() > thresh {
         ContrastDecision::CandidateBetter
     } else if hi.get() < -thresh {
@@ -527,9 +581,10 @@ fn decide_from_box(
 }
 
 /// Compare two compatible scores (`reference - candidate`) against non-negative `threshold`,
-/// propagating both certified numerical error bounds across the joint box (`BD-039` AC2).
+/// propagating both certified numerical error bounds across the outward-rounded joint box
+/// (`BD-039` AC2).
 ///
-/// If `[nominal_lead - (err_cand + err_ref), nominal_lead + (err_cand + err_ref)]` does not
+/// If `[lead_lo - (err_cand + err_ref)_hi, lead_hi + (err_cand + err_ref)_hi]` does not
 /// lie strictly beyond `±threshold`, the decision is [`ContrastDecision::Withheld`].
 pub fn contrast_scores(
     candidate: &Score,
@@ -542,14 +597,17 @@ pub fn contrast_scores(
     }
     let c_err = candidate.error_bound().map_or(0.0, CanonicalF64::get);
     let r_err = reference.error_bound().map_or(0.0, CanonicalF64::get);
-    let combined = finite(c_err + r_err)?;
+    let combined_hi = add_up(c_err, r_err)?;
     match (candidate.loss(), reference.loss()) {
         (LossValue::Finite(cl), LossValue::Finite(rl)) => {
-            decide_from_box(finite(rl.get() - cl.get())?, combined, threshold)
+            let nom = finite(rl.get() - cl.get())?;
+            let lead_lo = sub_down(rl.get(), cl.get())?;
+            let lead_hi = add_up(rl.get(), -cl.get())?;
+            decide_from_interval(nom, lead_lo, lead_hi, combined_hi, threshold)
         }
         (LossValue::Finite(_), LossValue::PositiveInfinity) => Ok(ScoreContrast {
             nominal_lead: None,
-            combined_error: canonical(combined)?,
+            combined_error: canonical(combined_hi)?,
             lower_gap: None,
             upper_gap: None,
             threshold,
@@ -557,7 +615,7 @@ pub fn contrast_scores(
         }),
         (LossValue::PositiveInfinity, LossValue::Finite(_)) => Ok(ScoreContrast {
             nominal_lead: None,
-            combined_error: canonical(combined)?,
+            combined_error: canonical(combined_hi)?,
             lower_gap: None,
             upper_gap: None,
             threshold,
@@ -565,7 +623,7 @@ pub fn contrast_scores(
         }),
         (LossValue::PositiveInfinity, LossValue::PositiveInfinity) => Ok(ScoreContrast {
             nominal_lead: None,
-            combined_error: canonical(combined)?,
+            combined_error: canonical(combined_hi)?,
             lower_gap: None,
             upper_gap: None,
             threshold,
@@ -576,7 +634,7 @@ pub fn contrast_scores(
     }
 }
 
-fn count_to_f64(n: usize) -> Result<f64, ScoreError> {
+pub(crate) fn count_to_f64(n: usize) -> Result<f64, ScoreError> {
     let raw = u64::try_from(n).map_err(|_| ScoreError::Invalid("count exceeds u64 range"))?;
     if raw > (1u64 << 53) {
         return Err(ScoreError::Invalid("count exceeds exact IEEE-754 integer precision"));
@@ -586,7 +644,7 @@ fn count_to_f64(n: usize) -> Result<f64, ScoreError> {
     finite(f64::from(hi) * 4_294_967_296.0 + f64::from(lo))
 }
 
-/// Compare mean paired losses over a common non-empty schedule with propagated mean error bounds.
+/// Compare mean paired losses over a common non-empty schedule with outward-rounded mean error bounds.
 pub fn contrast_mean_losses(
     candidate: &[Score],
     reference: &[Score],
@@ -598,7 +656,9 @@ pub fn contrast_mean_losses(
     let n = count_to_f64(candidate.len())?;
     let first_contract = candidate[0].contract();
     let mut diffs = Vec::with_capacity(candidate.len());
-    let mut errs = Vec::with_capacity(candidate.len());
+    let mut sum_lo = 0.0;
+    let mut sum_hi = 0.0;
+    let mut err_sum_hi = 0.0;
     for (c, r) in candidate.iter().zip(reference.iter()) {
         c.contract().ensure_same_rule(first_contract)?;
         c.ensure_compatible_with(r)?;
@@ -606,13 +666,17 @@ pub fn contrast_mean_losses(
             return Err(ScoreError::Invalid("mean paired contrast requires finite per-observation losses"));
         };
         diffs.push(finite(rl.get() - cl.get())?);
+        sum_lo = add_down(sum_lo, sub_down(rl.get(), cl.get())?)?;
+        sum_hi = add_up(sum_hi, add_up(rl.get(), -cl.get())?)?;
         let ce = c.error_bound().map_or(0.0, CanonicalF64::get);
         let re = r.error_bound().map_or(0.0, CanonicalF64::get);
-        errs.push(finite(ce + re)?);
+        err_sum_hi = add_up(err_sum_hi, add_up(ce, re)?)?;
     }
     let mean_lead = finite(pairwise_sum(&diffs)? / n)?;
-    let mean_err = finite(pairwise_sum(&errs)? / n)?;
-    decide_from_box(mean_lead, mean_err, threshold)
+    let lead_lo = div_down(sum_lo, n)?;
+    let lead_hi = div_up(sum_hi, n)?;
+    let mean_err_hi = div_up(err_sum_hi, n)?;
+    decide_from_interval(mean_lead, lead_lo, lead_hi, mean_err_hi, threshold)
 }
 
 /// Skill summary `SS = 1 - S_bar_cand / S_bar_ref` over a frozen common eligible schedule.

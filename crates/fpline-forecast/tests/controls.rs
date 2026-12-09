@@ -169,6 +169,38 @@ fn certified_cdf_grid_crps_and_near_threshold_joint_error_box_withhold() {
     // Paired mean contrast propagates joint error box across multiple observations.
     let paired_near = contrast_mean_losses(&[cand.clone(), cand], &[refr.clone(), refr], number(0.01)).unwrap();
     assert_eq!(paired_near.decision, ContrastDecision::Withheld { reason: "joint_error_box_spans_threshold" });
+
+    // W16-FC-1: Out-of-bracket CdfGrid outcome with nonzero residual tail mass refuses 617;
+    // exact [0.0, 1.0] endpoints outside the bracket integrate cleanly as flat 0/1 tails.
+    let tail_grid = build_grid(4.0, 40, Some(0.05));
+    refusal(tail_grid.crps(&target(-5.0)));
+    refusal(tail_grid.crps(&target(5.0)));
+    let closed_cert = QuadratureCertificate::new(
+        "trap-v1", "compact-support", "TOL-SCORE-CLOSED-FORM", 2, number(0.0),
+    ).unwrap();
+    let closed_grid = CdfGrid::new(
+        space(),
+        vec![target(0.0), target(1.0)],
+        vec![probability(0.0), probability(1.0)],
+        Some(closed_cert),
+    ).unwrap();
+    // Uniform [0,1] CDF evaluated at y = 2.0: int_0^1 x^2 dx (trapezoid=0.5) + int_1^2 1 dx (=1.0) = 1.5.
+    close(finite(&closed_grid.crps(&target(2.0)).unwrap()), 1.5);
+    close(finite(&closed_grid.crps(&target(-1.0)).unwrap()), 1.5);
+
+    // W16-FC-3: Outward directed rounding prevents exact-1-ULP boundary from flipping Withheld -> CandidateBetter.
+    let zero_cert = QuadratureCertificate::new(
+        "trap-v1", "exact", "TOL-SCORE-CLOSED-FORM", 2, number(0.0),
+    ).unwrap();
+    let c_edge = Score::certified_numerical_crps(target(0.0), number(0.1), zero_cert.clone()).unwrap();
+    let r_edge = Score::certified_numerical_crps(target(0.0), number(0.1 + 0.2), zero_cert).unwrap();
+    // (0.1_f64 + 0.2_f64) - 0.1_f64 rounds slightly above 0.2_f64 in binary64, or hits 1 ULP from 0.2.
+    let edge_c = contrast_scores(&c_edge, &r_edge, number(0.2)).unwrap();
+    assert!(edge_c.lower_gap.unwrap().get() < edge_c.nominal_lead.unwrap().get());
+    assert!(edge_c.upper_gap.unwrap().get() > edge_c.nominal_lead.unwrap().get());
+    let tight_thresh = edge_c.nominal_lead.unwrap();
+    let tight_c = contrast_scores(&c_edge, &r_edge, tight_thresh).unwrap();
+    assert_eq!(tight_c.decision, ContrastDecision::Withheld { reason: "joint_error_box_spans_threshold" });
 }
 
 #[test]
