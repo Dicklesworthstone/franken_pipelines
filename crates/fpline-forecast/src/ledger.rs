@@ -13,8 +13,9 @@ use fpline_core::hash::{Digest, Hasher, hash};
 use fpline_core::{CanonicalF64, WorldId};
 
 use crate::{
-    Bernoulli, CentralInterval, CoverageDiagnostic, EventSpace, Gaussian, Probability,
-    QuantitySpace, Score, ScoreError, TargetScale, TargetValue,
+    Bernoulli, CentralInterval, CoverageDiagnostic, DominatingMeasure, EventSpace, Gaussian,
+    GaussianMixture, MixtureComponent, Probability, QuantitySpace, Score, ScoreError, TargetScale,
+    TargetValue,
 };
 
 /// Domain-separation prefix mandated by BD-038 for blinded forecast commitments:
@@ -71,6 +72,10 @@ pub enum RegisteredLaw {
         event: EventSpace,
         probability: Probability,
     },
+    GaussianMixture {
+        mixture: GaussianMixture,
+        declared_atoms: Vec<TargetValue>,
+    },
 }
 
 impl RegisteredLaw {
@@ -99,6 +104,28 @@ impl RegisteredLaw {
                 Ok(())
             }
             Self::Bernoulli { .. } => Ok(()),
+            Self::GaussianMixture {
+                mixture,
+                declared_atoms,
+            } => {
+                let measure = DominatingMeasure::lebesgue_with_atoms(
+                    mixture.quantity_space().clone(),
+                    declared_atoms.clone(),
+                )?;
+                let support = measure.atom_support().unwrap_or(&[]);
+                for comp in mixture.components() {
+                    if let MixtureComponent::Atom(a) = comp
+                        && support
+                            .binary_search_by(|s| s.raw().total_cmp(&a.raw()))
+                            .is_err()
+                    {
+                        return Err(LedgerForecastError::Score(ScoreError::Incompatible(
+                            "declared mixture measure omits a positive mixture atom",
+                        )));
+                    }
+                }
+                Ok(())
+            }
         }
     }
 
@@ -132,6 +159,34 @@ impl RegisteredLaw {
                 out.push(3);
                 push_lp_vec(out, event.id());
                 out.extend_from_slice(&probability.value().to_le_bytes());
+            }
+            Self::GaussianMixture {
+                mixture,
+                declared_atoms,
+            } => {
+                out.push(4);
+                let sp = mixture.quantity_space();
+                push_lp_vec(out, sp.quantity());
+                push_lp_vec(out, sp.unit());
+                out.extend_from_slice(&(mixture.components().len() as u64).to_le_bytes());
+                for (comp, w) in mixture.components().iter().zip(mixture.weights()) {
+                    match comp {
+                        MixtureComponent::Atom(a) => {
+                            out.push(0);
+                            out.extend_from_slice(&a.value().to_le_bytes());
+                        }
+                        MixtureComponent::Gaussian(g) => {
+                            out.push(1);
+                            out.extend_from_slice(&g.mean().value().to_le_bytes());
+                            out.extend_from_slice(&g.standard_deviation().target().value().to_le_bytes());
+                        }
+                    }
+                    out.extend_from_slice(&w.value().to_le_bytes());
+                }
+                out.extend_from_slice(&(declared_atoms.len() as u64).to_le_bytes());
+                for a in declared_atoms {
+                    out.extend_from_slice(&a.value().to_le_bytes());
+                }
             }
         }
     }
@@ -972,6 +1027,25 @@ fn score_registered_law(
             let brier = b.brier(*occurred)?;
             let log = b.log_score(*occurred)?;
             Ok((brier, Some(log), None))
+        }
+        (
+            RegisteredLaw::GaussianMixture {
+                mixture,
+                declared_atoms,
+            },
+            ForecastOutcome::Real {
+                space: out_space,
+                value,
+            },
+        ) => {
+            let obs = TargetValue::new(out_space.clone(), *value);
+            let crps = mixture.crps(&obs)?;
+            let measure = DominatingMeasure::lebesgue_with_atoms(
+                mixture.quantity_space().clone(),
+                declared_atoms.clone(),
+            )?;
+            let log = mixture.log_score(&obs, &measure)?;
+            Ok((crps, Some(log), None))
         }
         _ => Err(LedgerForecastError::OutcomeLawMismatch(
             "outcome representation does not match registered law representation",

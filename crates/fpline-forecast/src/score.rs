@@ -1,8 +1,9 @@
 use crate::{
-    EventSpace, PositiveWeight, Probability, QuantitySpace, ScoreError, TargetValue,
-    numeric::MAX_POINTS, values::label,
+    Bernoulli, EventSpace, PositiveWeight, Probability, QuantitySpace, ScoreError, TargetValue,
+    numeric::{MAX_POINTS, canonical, finite, nonnegative},
+    values::label,
 };
-use fpline_core::CanonicalF64;
+use fpline_core::{CanonicalF64, pairwise_sum};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScoreRule { Crps, Winkler, FiniteQuantile, Brier, Log }
@@ -18,13 +19,14 @@ pub enum ElicitedObject {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Representation {
-    Gaussian, GaussianMixture, FiniteDiscrete, Interval, Quantiles, Probability, Density,
+    Gaussian, GaussianMixture, FiniteDiscrete, CdfGrid, Interval, Quantiles, Probability, Density,
 }
 
 impl Representation {
     pub const fn schema_name(self) -> &'static str {
         match self {
             Self::Gaussian | Self::GaussianMixture | Self::FiniteDiscrete => "cdf_closed_form",
+            Self::CdfGrid => "cdf_grid",
             Self::Interval => "interval",
             Self::Quantiles => "quantiles",
             Self::Probability => "probability",
@@ -34,17 +36,167 @@ impl Representation {
 }
 
 /// Identifies the calculation, not a claim that floating-point results are exact
-/// real arithmetic or a certified numerical quadrature.
+/// real arithmetic or a certified numerical quadrature (except `CertifiedCdfGridCrps`,
+/// which carries a [`QuadratureCertificate`] with an explicit error bound).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Evaluation {
     AnalyticGaussianCrps,
     AnalyticMixtureCrps,
     FiniteCdfIntegral,
+    CertifiedCdfGridCrps,
     WinklerFormula,
     WeightedPinball,
     BrierFormula,
     AnalyticLogDensity,
     EvaluatedLogDensity,
+}
+
+/// Registered numerical integration certificate required by R5 AM-43 (`BD-039` AC2)
+/// for any `cdf_grid` CRPS computation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QuadratureCertificate {
+    rule_id: String,
+    tail_treatment: String,
+    tolerance_id: String,
+    node_count: usize,
+    error_bound: CanonicalF64,
+}
+
+impl QuadratureCertificate {
+    /// Construct a validated numerical quadrature certificate.
+    pub fn new(
+        rule_id: &str,
+        tail_treatment: &str,
+        tolerance_id: &str,
+        node_count: usize,
+        error_bound: CanonicalF64,
+    ) -> Result<Self, ScoreError> {
+        label(rule_id)?;
+        label(tail_treatment)?;
+        label(tolerance_id)?;
+        if !(2..=MAX_POINTS).contains(&node_count) {
+            return Err(ScoreError::Invalid("quadrature certificate node_count out of bounds"));
+        }
+        if error_bound.get() < 0.0 {
+            return Err(ScoreError::Invalid("quadrature certificate error_bound must be non-negative"));
+        }
+        Ok(Self {
+            rule_id: rule_id.to_owned(),
+            tail_treatment: tail_treatment.to_owned(),
+            tolerance_id: tolerance_id.to_owned(),
+            node_count,
+            error_bound,
+        })
+    }
+    pub fn rule_id(&self) -> &str { &self.rule_id }
+    pub fn tail_treatment(&self) -> &str { &self.tail_treatment }
+    pub fn tolerance_id(&self) -> &str { &self.tolerance_id }
+    pub const fn node_count(&self) -> usize { self.node_count }
+    pub const fn error_bound(&self) -> CanonicalF64 { self.error_bound }
+}
+
+/// Monotone CDF evaluated on strictly increasing grid nodes in one declared coordinate,
+/// optionally paired with a registered [`QuadratureCertificate`] (`cdf_grid`, `BD-039` AC2).
+///
+/// Uncertified grids (`certificate: None`) refuse CRPS scoring with `FPLINE-REF-617`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CdfGrid {
+    space: QuantitySpace,
+    nodes: Vec<TargetValue>,
+    cdf: Vec<Probability>,
+    certificate: Option<QuadratureCertificate>,
+}
+
+impl CdfGrid {
+    pub fn new(
+        space: QuantitySpace,
+        nodes: Vec<TargetValue>,
+        cdf: Vec<Probability>,
+        certificate: Option<QuadratureCertificate>,
+    ) -> Result<Self, ScoreError> {
+        if nodes.len() < 2 || nodes.len() > MAX_POINTS || nodes.len() != cdf.len() {
+            return Err(ScoreError::Invalid("cdf_grid requires 2..=MAX_POINTS equal-length nodes and cdf"));
+        }
+        if nodes.iter().any(|n| n.space() != &space) {
+            return Err(ScoreError::Incompatible("cdf_grid nodes use different target coordinates"));
+        }
+        if nodes.windows(2).any(|p| p[0].raw() >= p[1].raw()) {
+            return Err(ScoreError::Invalid("cdf_grid nodes must be strictly increasing"));
+        }
+        if cdf.windows(2).any(|p| p[0].raw() > p[1].raw()) {
+            return Err(ScoreError::Invalid("cdf_grid cdf values must be non-decreasing"));
+        }
+        if let Some(ref cert) = certificate
+            && cert.node_count() != nodes.len()
+        {
+            return Err(ScoreError::Invalid("quadrature certificate node_count does not match grid length"));
+        }
+        Ok(Self { space, nodes, cdf, certificate })
+    }
+
+    pub fn space(&self) -> &QuantitySpace { &self.space }
+    pub fn nodes(&self) -> &[TargetValue] { &self.nodes }
+    pub fn cdf(&self) -> &[Probability] { &self.cdf }
+    pub fn certificate(&self) -> Option<&QuadratureCertificate> { self.certificate.as_ref() }
+
+    /// Compute certified trapezoid numerical CRPS on `[x_0, x_{K-1}]` with exact splitting at `y`
+    /// plus flat-endpoint tail terms if `y` lies strictly outside the grid bracket.
+    ///
+    /// Refuses `FPLINE-REF-617` (`ImproperScoringRule`) if no [`QuadratureCertificate`] is attached.
+    pub fn crps(&self, outcome: &TargetValue) -> Result<Score, ScoreError> {
+        if outcome.space() != &self.space {
+            return Err(ScoreError::Incompatible("cdf_grid outcome uses a different target coordinate"));
+        }
+        let Some(cert) = self.certificate.clone() else {
+            return Err(ScoreError::Invalid("uncertified numerical CRPS requires a registered QuadratureCertificate"));
+        };
+        let y = outcome.raw();
+        let mut areas = Vec::with_capacity(self.nodes.len() + 2);
+        let first_x = self.nodes[0].raw();
+        let last_x = self.nodes[self.nodes.len() - 1].raw();
+        if y < first_x {
+            let gap = finite(first_x - y)?;
+            let err = finite(self.cdf[0].raw() - 1.0)?;
+            areas.push(finite(gap * err * err)?);
+        }
+        for i in 0..self.nodes.len() - 1 {
+            let x0 = self.nodes[i].raw();
+            let x1 = self.nodes[i + 1].raw();
+            let f0 = self.cdf[i].raw();
+            let f1 = self.cdf[i + 1].raw();
+            if y > x0 && y < x1 {
+                let t = finite((y - x0) / finite(x1 - x0)?)?;
+                let fy = finite(f0 + t * finite(f1 - f0)?)?;
+                let left_dx = finite(y - x0)?;
+                let right_dx = finite(x1 - y)?;
+                areas.push(finite(0.5 * left_dx * finite(f0 * f0 + fy * fy)?)?);
+                let g_y = finite(fy - 1.0)?;
+                let g_1 = finite(f1 - 1.0)?;
+                areas.push(finite(0.5 * right_dx * finite(g_y * g_y + g_1 * g_1)?)?);
+            } else {
+                let dx = finite(x1 - x0)?;
+                let shift = if x0 >= y { 1.0 } else { 0.0 };
+                let e0 = finite(f0 - shift)?;
+                let e1 = finite(f1 - shift)?;
+                areas.push(finite(0.5 * dx * finite(e0 * e0 + e1 * e1)?)?);
+            }
+        }
+        if y > last_x {
+            let gap = finite(y - last_x)?;
+            let f_end = self.cdf[self.cdf.len() - 1].raw();
+            areas.push(finite(gap * f_end * f_end)?);
+        }
+        let loss = nonnegative(pairwise_sum(&areas)?)?;
+        Ok(Score::with_certificate(
+            ContractKind::Crps(self.space.clone()),
+            Representation::CdfGrid,
+            Evaluation::CertifiedCdfGridCrps,
+            LawSupport::NormalizedLaw,
+            Observation::Real(outcome.clone()),
+            LossValue::Finite(loss),
+            cert,
+        ))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -232,6 +384,7 @@ pub struct Score {
     law_support: LawSupport,
     observation: Observation,
     loss: LossValue,
+    certificate: Option<QuadratureCertificate>,
 }
 
 impl Score {
@@ -243,16 +396,64 @@ impl Score {
         observation: Observation,
         loss: LossValue,
     ) -> Self {
-        Self { contract: ScoreContract(contract), representation, evaluation, law_support, observation, loss }
+        Self {
+            contract: ScoreContract(contract),
+            representation,
+            evaluation,
+            law_support,
+            observation,
+            loss,
+            certificate: None,
+        }
+    }
+    pub(crate) fn with_certificate(
+        contract: ContractKind,
+        representation: Representation,
+        evaluation: Evaluation,
+        law_support: LawSupport,
+        observation: Observation,
+        loss: LossValue,
+        certificate: QuadratureCertificate,
+    ) -> Self {
+        Self {
+            contract: ScoreContract(contract),
+            representation,
+            evaluation,
+            law_support,
+            observation,
+            loss,
+            certificate: Some(certificate),
+        }
+    }
+    /// Construct a certified numerical CRPS [`Score`] from an audited loss and registered certificate.
+    pub fn certified_numerical_crps(
+        observation: TargetValue,
+        loss: CanonicalF64,
+        certificate: QuadratureCertificate,
+    ) -> Result<Self, ScoreError> {
+        let nonneg = nonnegative(loss.get())?;
+        Ok(Self::with_certificate(
+            ContractKind::Crps(observation.space().clone()),
+            Representation::CdfGrid,
+            Evaluation::CertifiedCdfGridCrps,
+            LawSupport::NormalizedLaw,
+            Observation::Real(observation),
+            LossValue::Finite(nonneg),
+            certificate,
+        ))
     }
     pub fn contract(&self) -> &ScoreContract { &self.contract }
     pub const fn representation(&self) -> Representation { self.representation }
     pub const fn evaluation(&self) -> Evaluation { self.evaluation }
     pub const fn law_support(&self) -> LawSupport { self.law_support }
     pub const fn loss(&self) -> LossValue { self.loss }
+    pub fn certificate(&self) -> Option<&QuadratureCertificate> { self.certificate.as_ref() }
+    pub fn error_bound(&self) -> Option<CanonicalF64> {
+        self.certificate.as_ref().map(QuadratureCertificate::error_bound)
+    }
 
     /// Structural pairing only. No numerical threshold comparison or tolerance
-    /// decision is performed; the eventual ledger must authenticate the question.
+    /// decision is performed; use [`contrast_scores`] to propagate certified error bounds.
     pub fn ensure_compatible_with(&self, other: &Self) -> Result<(), ScoreError> {
         self.contract.ensure_same_rule(&other.contract)?;
         if self.observation == other.observation { Ok(()) }
@@ -268,4 +469,271 @@ impl Score {
             Ok(())
         } else { Err(ScoreError::FullLawUnsupported) }
     }
+}
+
+/// Decision invariant across the joint certified numerical error box (`BD-039` AC2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContrastDecision {
+    CandidateBetter,
+    ReferenceBetter,
+    Withheld { reason: &'static str },
+}
+
+/// Result of propagating certified numerical error bounds into a `reference - candidate` contrast.
+/// Positive `nominal_lead` means `candidate` has strictly lower (better) loss than `reference`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ScoreContrast {
+    pub nominal_lead: Option<CanonicalF64>,
+    pub combined_error: CanonicalF64,
+    pub lower_gap: Option<CanonicalF64>,
+    pub upper_gap: Option<CanonicalF64>,
+    pub threshold: CanonicalF64,
+    pub decision: ContrastDecision,
+}
+
+fn decide_from_box(
+    lead: f64,
+    combined_err: f64,
+    threshold: CanonicalF64,
+) -> Result<ScoreContrast, ScoreError> {
+    let thresh = threshold.get();
+    if thresh < 0.0 {
+        return Err(ScoreError::Invalid("contrast threshold must be non-negative"));
+    }
+    let err = finite(combined_err)?;
+    if err < 0.0 {
+        return Err(ScoreError::Invalid("combined numerical error must be non-negative"));
+    }
+    let nom = canonical(lead)?;
+    let lo = canonical(finite(lead - err)?)?;
+    let hi = canonical(finite(lead + err)?)?;
+    let decision = if lo.get() > thresh {
+        ContrastDecision::CandidateBetter
+    } else if hi.get() < -thresh {
+        ContrastDecision::ReferenceBetter
+    } else {
+        ContrastDecision::Withheld {
+            reason: "joint_error_box_spans_threshold",
+        }
+    };
+    Ok(ScoreContrast {
+        nominal_lead: Some(nom),
+        combined_error: canonical(err)?,
+        lower_gap: Some(lo),
+        upper_gap: Some(hi),
+        threshold,
+        decision,
+    })
+}
+
+/// Compare two compatible scores (`reference - candidate`) against non-negative `threshold`,
+/// propagating both certified numerical error bounds across the joint box (`BD-039` AC2).
+///
+/// If `[nominal_lead - (err_cand + err_ref), nominal_lead + (err_cand + err_ref)]` does not
+/// lie strictly beyond `±threshold`, the decision is [`ContrastDecision::Withheld`].
+pub fn contrast_scores(
+    candidate: &Score,
+    reference: &Score,
+    threshold: CanonicalF64,
+) -> Result<ScoreContrast, ScoreError> {
+    candidate.ensure_compatible_with(reference)?;
+    if threshold.get() < 0.0 {
+        return Err(ScoreError::Invalid("contrast threshold must be non-negative"));
+    }
+    let c_err = candidate.error_bound().map_or(0.0, CanonicalF64::get);
+    let r_err = reference.error_bound().map_or(0.0, CanonicalF64::get);
+    let combined = finite(c_err + r_err)?;
+    match (candidate.loss(), reference.loss()) {
+        (LossValue::Finite(cl), LossValue::Finite(rl)) => {
+            decide_from_box(finite(rl.get() - cl.get())?, combined, threshold)
+        }
+        (LossValue::Finite(_), LossValue::PositiveInfinity) => Ok(ScoreContrast {
+            nominal_lead: None,
+            combined_error: canonical(combined)?,
+            lower_gap: None,
+            upper_gap: None,
+            threshold,
+            decision: ContrastDecision::CandidateBetter,
+        }),
+        (LossValue::PositiveInfinity, LossValue::Finite(_)) => Ok(ScoreContrast {
+            nominal_lead: None,
+            combined_error: canonical(combined)?,
+            lower_gap: None,
+            upper_gap: None,
+            threshold,
+            decision: ContrastDecision::ReferenceBetter,
+        }),
+        (LossValue::PositiveInfinity, LossValue::PositiveInfinity) => Ok(ScoreContrast {
+            nominal_lead: None,
+            combined_error: canonical(combined)?,
+            lower_gap: None,
+            upper_gap: None,
+            threshold,
+            decision: ContrastDecision::Withheld {
+                reason: "both_losses_infinite",
+            },
+        }),
+    }
+}
+
+fn count_to_f64(n: usize) -> Result<f64, ScoreError> {
+    let raw = u64::try_from(n).map_err(|_| ScoreError::Invalid("count exceeds u64 range"))?;
+    if raw > (1u64 << 53) {
+        return Err(ScoreError::Invalid("count exceeds exact IEEE-754 integer precision"));
+    }
+    let hi = u32::try_from(raw >> 32).map_err(|_| ScoreError::Invalid("count overflow"))?;
+    let lo = u32::try_from(raw & u64::from(u32::MAX)).map_err(|_| ScoreError::Invalid("count overflow"))?;
+    finite(f64::from(hi) * 4_294_967_296.0 + f64::from(lo))
+}
+
+/// Compare mean paired losses over a common non-empty schedule with propagated mean error bounds.
+pub fn contrast_mean_losses(
+    candidate: &[Score],
+    reference: &[Score],
+    threshold: CanonicalF64,
+) -> Result<ScoreContrast, ScoreError> {
+    if candidate.is_empty() || candidate.len() != reference.len() {
+        return Err(ScoreError::Invalid("paired contrast requires non-empty equal-length slices"));
+    }
+    let n = count_to_f64(candidate.len())?;
+    let first_contract = candidate[0].contract();
+    let mut diffs = Vec::with_capacity(candidate.len());
+    let mut errs = Vec::with_capacity(candidate.len());
+    for (c, r) in candidate.iter().zip(reference.iter()) {
+        c.contract().ensure_same_rule(first_contract)?;
+        c.ensure_compatible_with(r)?;
+        let (LossValue::Finite(cl), LossValue::Finite(rl)) = (c.loss(), r.loss()) else {
+            return Err(ScoreError::Invalid("mean paired contrast requires finite per-observation losses"));
+        };
+        diffs.push(finite(rl.get() - cl.get())?);
+        let ce = c.error_bound().map_or(0.0, CanonicalF64::get);
+        let re = r.error_bound().map_or(0.0, CanonicalF64::get);
+        errs.push(finite(ce + re)?);
+    }
+    let mean_lead = finite(pairwise_sum(&diffs)? / n)?;
+    let mean_err = finite(pairwise_sum(&errs)? / n)?;
+    decide_from_box(mean_lead, mean_err, threshold)
+}
+
+/// Skill summary `SS = 1 - S_bar_cand / S_bar_ref` over a frozen common eligible schedule.
+/// When `S_bar_ref <= 0` (e.g. zero baseline loss or negative continuous log loss), raw mean
+/// losses are returned and `skill` is `None` (`BD-039`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SkillSummary {
+    pub count: usize,
+    pub candidate_mean_loss: CanonicalF64,
+    pub reference_mean_loss: CanonicalF64,
+    pub skill: Option<CanonicalF64>,
+}
+
+/// Compute proper skill score against a paired reference (e.g. `N-CLIM` or `N-PERSIST`).
+pub fn skill_score(candidate: &[Score], reference: &[Score]) -> Result<SkillSummary, ScoreError> {
+    if candidate.is_empty() || candidate.len() != reference.len() {
+        return Err(ScoreError::Invalid("skill requires non-empty equal-length paired slices"));
+    }
+    let n = count_to_f64(candidate.len())?;
+    let first_contract = candidate[0].contract();
+    let mut c_vals = Vec::with_capacity(candidate.len());
+    let mut r_vals = Vec::with_capacity(reference.len());
+    for (c, r) in candidate.iter().zip(reference.iter()) {
+        c.contract().ensure_same_rule(first_contract)?;
+        c.ensure_compatible_with(r)?;
+        let (LossValue::Finite(cl), LossValue::Finite(rl)) = (c.loss(), r.loss()) else {
+            return Err(ScoreError::Invalid("skill summary requires finite losses"));
+        };
+        c_vals.push(cl.get());
+        r_vals.push(rl.get());
+    }
+    let c_mean = canonical(finite(pairwise_sum(&c_vals)? / n)?)?;
+    let r_mean = canonical(finite(pairwise_sum(&r_vals)? / n)?)?;
+    let skill = if r_mean.get() <= 0.0 {
+        None
+    } else {
+        Some(canonical(finite(1.0 - finite(c_mean.get() / r_mean.get())?)?)?)
+    };
+    Ok(SkillSummary {
+        count: candidate.len(),
+        candidate_mean_loss: c_mean,
+        reference_mean_loss: r_mean,
+        skill,
+    })
+}
+
+/// Construct the empirical binary climatology baseline `N-CLIM` from a non-empty historical series.
+pub fn empirical_climatology(event: EventSpace, history: &[bool]) -> Result<Bernoulli, ScoreError> {
+    if history.is_empty() {
+        return Err(ScoreError::Invalid("N-CLIM climatology requires non-empty history"));
+    }
+    let positives = count_to_f64(history.iter().filter(|&&o| o).count())?;
+    let total = count_to_f64(history.len())?;
+    let rate = canonical(finite(positives / total)?)?;
+    Ok(Bernoulli::new(event, Probability::new(rate)?))
+}
+
+/// Scorer-gate refusal summary catching `E-REFUSE` (always-refuse) arms (`BD-039` AC3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RefusalGateReport {
+    pub eligible: usize,
+    pub scored: usize,
+    pub refused: usize,
+    pub refusal_share: CanonicalF64,
+    pub passed: bool,
+}
+
+/// Evaluate refusal-rate discipline on a common eligible schedule (`E-REFUSE` control).
+/// Fails (`passed == false`) when `scored == 0` or `refused / eligible > max_refusal_share`.
+pub fn evaluate_arm_refusals(
+    scored: usize,
+    refused: usize,
+    max_refusal_share: Probability,
+) -> Result<RefusalGateReport, ScoreError> {
+    let eligible = scored
+        .checked_add(refused)
+        .ok_or(ScoreError::Invalid("eligible count overflow"))?;
+    if eligible == 0 {
+        return Err(ScoreError::Invalid("refusal evaluation requires >= 1 eligible target"));
+    }
+    let share = canonical(finite(count_to_f64(refused)? / count_to_f64(eligible)?)?)?;
+    let passed = scored > 0 && share.get() <= max_refusal_share.raw();
+    Ok(RefusalGateReport {
+        eligible,
+        scored,
+        refused,
+        refusal_share: share,
+        passed,
+    })
+}
+
+/// `§35.5` deterministic synthetic leak probe: flags a binary arm fed leaked ground truth
+/// (`candidate_mean_loss == 0` with `n >= min_cases` over non-constant outcomes).
+pub fn is_clairvoyant_leak_flagged(
+    outcomes: &[bool],
+    candidate_brier: &[Score],
+    min_cases: usize,
+) -> Result<bool, ScoreError> {
+    if outcomes.is_empty() || outcomes.len() != candidate_brier.len() {
+        return Err(ScoreError::Invalid("leak check requires non-empty equal-length outcomes and scores"));
+    }
+    let first_contract = candidate_brier[0].contract();
+    let mut losses = Vec::with_capacity(candidate_brier.len());
+    let mut all_finite = true;
+    for (o, s) in outcomes.iter().zip(candidate_brier.iter()) {
+        if s.contract().rule() != ScoreRule::Brier {
+            return Err(ScoreError::Incompatible("binary leak probe requires Brier scores"));
+        }
+        s.contract().ensure_same_rule(first_contract)?;
+        if s.observation != Observation::Binary(*o) {
+            return Err(ScoreError::Incompatible("leak probe outcome disagrees with score observation"));
+        }
+        match s.loss() {
+            LossValue::Finite(v) => losses.push(v.get()),
+            LossValue::PositiveInfinity => all_finite = false,
+        }
+    }
+    let has_true = outcomes.iter().any(|&o| o);
+    let has_false = outcomes.iter().any(|&o| !o);
+    if !all_finite || !has_true || !has_false || outcomes.len() < min_cases {
+        return Ok(false);
+    }
+    Ok(pairwise_sum(&losses)? == 0.0)
 }

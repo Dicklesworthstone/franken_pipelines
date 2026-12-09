@@ -313,9 +313,82 @@ fn true_zero_and_arithmetic_range_failure_are_distinct_log_outcomes() {
 fn unresolved_positive_cross_terms_refuse_instead_of_becoming_atoms_or_clipped_zero() {
     let unresolved = mixture(&[(0.0, 1.0, 1.0), (1.0 + f64::EPSILON, 0.0, 1.0)]);
     refusal(unresolved.crps(&target(1.0)));
-    let tiny_tail = mixture(&[(0.0, 1.0, 1.0), (1.0, 1.0, 1.0)]);
-    refusal(tiny_tail.crps(&target(40.0)));
+    // Opposite-side far-separated Gaussians have baseline == 0 and unrepresentable positive overlap.
+    let opposite_far = mixture(&[(-40.0, 1.0, 1.0), (40.0, 1.0, 1.0)]);
+    refusal(opposite_far.crps(&target(0.0)));
     refusal(mixture(&[(-f64::MAX, 0.0, 1.0)]).crps(&target(f64::MAX)));
+}
+
+#[test]
+fn separated_same_side_mixtures_preserve_exact_closed_form_crps_and_ledger_dispatch() {
+    // Independent analytic value for 0.5*N(100,1) + 0.5*delta(1) at y=0 (BD-039 Defect 1):
+    // 0.25*(100 - 1/sqrt(pi)) + 0.25*1 + 0.5*1 = 25.75 - 1/(4*sqrt(pi)) (tails ~ 10^-2133).
+    let expected_100_1 = 25.75 - 0.25 / std::f64::consts::PI.sqrt();
+    let right_sep = mixture(&[(100.0, 1.0, 0.5), (1.0, 0.0, 0.5)]);
+    mixed_close(finite(&right_sep.crps(&target(0.0)).unwrap()), expected_100_1);
+    // Mirror reflection across y=0 and translation by +50.
+    let left_sep = mixture(&[(-100.0, 1.0, 0.5), (-1.0, 0.0, 0.5)]);
+    mixed_close(finite(&left_sep.crps(&target(0.0)).unwrap()), expected_100_1);
+    let shifted = mixture(&[(150.0, 1.0, 0.5), (51.0, 0.0, 0.5)]);
+    mixed_close(finite(&shifted.crps(&target(50.0)).unwrap()), expected_100_1);
+
+    // Same-side Gaussian pair 0.5*N(0,1) + 0.5*N(1,1) at y=40 has exact baseline=39, pair_tail=T(1,sqrt(2)).
+    let pair_s = 2.0_f64.sqrt();
+    let z = 1.0 / pair_s;
+    let t_pair = pair_s
+        * (det::exp(-0.5 * z * z).unwrap() / std::f64::consts::TAU.sqrt()
+            - z * 0.5 * det::erfc(z * std::f64::consts::FRAC_1_SQRT_2).unwrap());
+    let expected_0_1_40 = 0.25 * (40.0 - 1.0 / std::f64::consts::PI.sqrt())
+        + 0.25 * (39.0 - 1.0 / std::f64::consts::PI.sqrt())
+        + 0.5 * (39.0 - t_pair);
+    let pair_far = mixture(&[(0.0, 1.0, 1.0), (1.0, 1.0, 1.0)]);
+    mixed_close(finite(&pair_far.crps(&target(40.0)).unwrap()), expected_0_1_40);
+
+    // BD-039 AC1: RegisteredLaw::GaussianMixture ledger registration + resolution dispatch.
+    let zero_inf = mixture(&[(0.0, 0.0, 0.3), (2.0, 1.0, 0.7)]);
+    let world = fpline_core::WorldId::parse("shp.deplocal").unwrap();
+    // Omitting atom 0.0 from declared_atoms must fail validation with 617!
+    let bad_reg = ForecastRegistration::freeze(
+        world.clone(), "Q-MIX-BAD", "C000101", "anc_1", "op",
+        ForecastEstimand::Observable, 1_800_000_000, "ferc:p700",
+        RegisteredLaw::GaussianMixture { mixture: zero_inf.clone(), declared_atoms: vec![] },
+        vec![], false,
+    );
+    assert_eq!(bad_reg.unwrap_err().refusal_code(), 617);
+
+    let reg = ForecastRegistration::freeze(
+        world, "Q-MIX-1", "C000101", "anc_1", "op",
+        ForecastEstimand::Observable, 1_800_000_000, "ferc:p700",
+        RegisteredLaw::GaussianMixture { mixture: zero_inf, declared_atoms: vec![target(0.0)] },
+        vec![], false,
+    ).expect("valid mixture registration");
+    let nonce = BlindingNonce::from_bytes(*fpline_core::hash::hash(b"bd039-mix-nonce-1").as_bytes()).unwrap();
+    let commit = BlindedCommitment::commit(&reg, nonce);
+    let mut proof = b"TSA-MIX:".to_vec();
+    proof.extend_from_slice(commit.commitment_digest.to_hex().as_bytes());
+    let receipt = IndependentTimeReceipt {
+        kind: TimeReceiptKind::Rfc3161Tsa {
+            authority_id: "tsa.test".into(),
+            token_digest: fpline_core::hash::hash(&proof),
+        },
+        commitment_digest: commit.commitment_digest,
+        receipt_unix_secs: 1_799_999_000,
+        trust_anchor_digest: fpline_core::hash::hash(b"ta"),
+        proof_bytes: proof,
+    };
+    let disc = DisclosureEvidence {
+        question_id: "Q-MIX-1".into(),
+        respondent_id: "C000101".into(),
+        earliest_public_disclosure_unix_secs: 1_800_100_000,
+        disclosure_locator: "ferc:accession:1".into(),
+        observation_source_digest: fpline_core::hash::hash(b"obs"),
+    };
+    let out = ForecastOutcome::Real { space: space(), value: number(0.7) };
+    let res = resolve_forecast(&reg, &commit, nonce, &receipt, &disc, Some(&out), None).expect("resolve mixture");
+    assert_eq!(res.disposition, ResolutionDisposition::Counted);
+    mixed_close(finite(res.primary_score.as_ref().unwrap()), mixed_oracle("zero_crps_p7"));
+    mixed_close(finite(res.secondary_log_score.as_ref().unwrap()), mixed_oracle("zero_log_p7"));
+    assert_eq!(res.primary_score.as_ref().unwrap().representation(), Representation::GaussianMixture);
 }
 
 #[test]

@@ -46,7 +46,9 @@ pub use receipt_verify::{
     try_encode_merkle_proof_frame, verify_merkle_inclusion_proof, verify_receipt_strict,
 };
 pub use score::{
-    DominatingMeasure, ElicitedObject, Evaluation, LawSupport, LossValue, Representation, Score,
-    ScoreContract, ScoreRule, ScoreUnits,
+    CdfGrid, ContrastDecision, DominatingMeasure, ElicitedObject, Evaluation, LawSupport,
+    LossValue, QuadratureCertificate, RefusalGateReport, Representation, Score, ScoreContract,
+    ScoreContrast, ScoreRule, ScoreUnits, SkillSummary, contrast_mean_losses, contrast_scores,
+    empirical_climatology, evaluate_arm_refusals, is_clairvoyant_leak_flagged, skill_score,
 };
 pub use values::{EventSpace, PositiveWeight, Probability, QuantitySpace, TargetScale, TargetValue};

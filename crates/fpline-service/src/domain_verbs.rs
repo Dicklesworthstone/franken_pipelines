@@ -2833,16 +2833,15 @@ impl ServiceNode {
                 fpline_forecast::RegisteredLaw::Gaussian { space, .. }
                 | fpline_forecast::RegisteredLaw::CentralInterval { space, .. } => {
                     let Some(val_str) = args.get("outcome_value").and_then(JsonValue::as_str) else { return self.reply_refusal("forecast.resolve", 201, "MissingOutcome", "forecast resolve requires outcome_value for real-valued law.", ExitCode::Usage, vec![]); };
-                    let Ok(parsed) = val_str.parse::<f64>() else {
-                        return self.reply_refusal("forecast.resolve", 201, "InvalidOutcome", "outcome_value must be a finite decimal string.", ExitCode::Usage, vec![]);
-                    };
-                    let Ok(cf) = fpline_core::CanonicalF64::new(parsed) else {
-                        return self.reply_refusal("forecast.resolve", 617, "ImproperScoringRule", "outcome_value must be finite.", ExitCode::Authorization, vec![]);
-                    };
-                    Some(fpline_forecast::ForecastOutcome::Real {
-                        space: space.clone(),
-                        value: cf,
-                    })
+                    let Ok(parsed) = val_str.parse::<f64>() else { return self.reply_refusal("forecast.resolve", 201, "InvalidOutcome", "outcome_value must be a finite decimal string.", ExitCode::Usage, vec![]); };
+                    let Ok(cf) = fpline_core::CanonicalF64::new(parsed) else { return self.reply_refusal("forecast.resolve", 617, "ImproperScoringRule", "outcome_value must be finite.", ExitCode::Authorization, vec![]); };
+                    Some(fpline_forecast::ForecastOutcome::Real { space: space.clone(), value: cf })
+                }
+                fpline_forecast::RegisteredLaw::GaussianMixture { mixture, .. } => {
+                    let Some(val_str) = args.get("outcome_value").and_then(JsonValue::as_str) else { return self.reply_refusal("forecast.resolve", 201, "MissingOutcome", "forecast resolve requires outcome_value for mixture law.", ExitCode::Usage, vec![]); };
+                    let Ok(parsed) = val_str.parse::<f64>() else { return self.reply_refusal("forecast.resolve", 201, "InvalidOutcome", "outcome_value must be a finite decimal string.", ExitCode::Usage, vec![]); };
+                    let Ok(cf) = fpline_core::CanonicalF64::new(parsed) else { return self.reply_refusal("forecast.resolve", 617, "ImproperScoringRule", "outcome_value must be finite.", ExitCode::Authorization, vec![]); };
+                    Some(fpline_forecast::ForecastOutcome::Real { space: mixture.quantity_space().clone(), value: cf })
                 }
                 fpline_forecast::RegisteredLaw::Bernoulli { event, .. } => {
                     let occurred = match args.get("outcome_occurred") {
@@ -3133,32 +3132,16 @@ impl ServiceNode {
         for stored in self.forecasts.values() {
             let reg = &stored.registration;
             let law_obj = match &reg.law {
-                fpline_forecast::RegisteredLaw::Gaussian {
-                    space,
-                    mean,
-                    std_dev,
-                } => JsonValue::Object(BTreeMap::from([
-                    ("kind".into(), JsonValue::string("gaussian")),
-                    ("quantity".into(), JsonValue::string(space.quantity())),
-                    ("unit".into(), JsonValue::string(space.unit())),
-                    ("mean_bits".into(), JsonValue::string(mean.to_bits().to_string())),
-                    ("std_dev_bits".into(), JsonValue::string(std_dev.to_bits().to_string())),
-                ])),
-                fpline_forecast::RegisteredLaw::CentralInterval {
-                    space,
-                    lower,
-                    upper,
-                    alpha,
-                } => JsonValue::Object(BTreeMap::from([
-                    ("kind".into(), JsonValue::string("interval")),
-                    ("quantity".into(), JsonValue::string(space.quantity())),
-                    ("unit".into(), JsonValue::string(space.unit())),
-                    ("lower_bits".into(), JsonValue::string(lower.to_bits().to_string())),
-                    ("upper_bits".into(), JsonValue::string(upper.to_bits().to_string())),
-                    ("alpha_bits".into(), JsonValue::string(alpha.value().to_bits().to_string())),
-                ])),
-                fpline_forecast::RegisteredLaw::Bernoulli { event, probability } => {
-                    JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("bernoulli")), ("event".into(), JsonValue::string(event.id())), ("probability_bits".into(), JsonValue::string(probability.value().to_bits().to_string()),),]))
+                fpline_forecast::RegisteredLaw::Gaussian { space, mean, std_dev } => JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("gaussian")), ("quantity".into(), JsonValue::string(space.quantity())), ("unit".into(), JsonValue::string(space.unit())), ("mean_bits".into(), JsonValue::string(mean.to_bits().to_string())), ("std_dev_bits".into(), JsonValue::string(std_dev.to_bits().to_string()))])),
+                fpline_forecast::RegisteredLaw::CentralInterval { space, lower, upper, alpha } => JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("interval")), ("quantity".into(), JsonValue::string(space.quantity())), ("unit".into(), JsonValue::string(space.unit())), ("lower_bits".into(), JsonValue::string(lower.to_bits().to_string())), ("upper_bits".into(), JsonValue::string(upper.to_bits().to_string())), ("alpha_bits".into(), JsonValue::string(alpha.value().to_bits().to_string()))])),
+                fpline_forecast::RegisteredLaw::Bernoulli { event, probability } => JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("bernoulli")), ("event".into(), JsonValue::string(event.id())), ("probability_bits".into(), JsonValue::string(probability.value().to_bits().to_string()))])),
+                fpline_forecast::RegisteredLaw::GaussianMixture { mixture, declared_atoms } => {
+                    let comps = mixture.components().iter().zip(mixture.weights()).map(|(c, w)| match c {
+                        fpline_forecast::MixtureComponent::Atom(a) => JsonValue::Object(BTreeMap::from([("t".into(), JsonValue::string("atom")), ("v".into(), JsonValue::string(a.value().to_bits().to_string())), ("w".into(), JsonValue::string(w.value().to_bits().to_string()))])),
+                        fpline_forecast::MixtureComponent::Gaussian(g) => JsonValue::Object(BTreeMap::from([("t".into(), JsonValue::string("gauss")), ("m".into(), JsonValue::string(g.mean().value().to_bits().to_string())), ("s".into(), JsonValue::string(g.standard_deviation().target().value().to_bits().to_string())), ("w".into(), JsonValue::string(w.value().to_bits().to_string()))])),
+                    }).collect();
+                    let atoms = declared_atoms.iter().map(|a| JsonValue::string(a.value().to_bits().to_string())).collect();
+                    JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("mixture")), ("quantity".into(), JsonValue::string(mixture.quantity_space().quantity())), ("unit".into(), JsonValue::string(mixture.quantity_space().unit())), ("components".into(), JsonValue::Array(comps)), ("atoms".into(), JsonValue::Array(atoms))]))
                 }
             };
             let source_digests: Vec<JsonValue> = reg
@@ -3344,16 +3327,30 @@ impl ServiceNode {
                     }
                 }
                 "bernoulli" => {
-                    let ev = law_val
-                        .get("event")
-                        .and_then(JsonValue::as_str)
-                        .ok_or("vault bernoulli missing event")?;
-                    let event = fpline_forecast::EventSpace::new(ev)
-                        .map_err(|e| format!("vault event: {e}"))?;
-                    let probability =
-                        fpline_forecast::Probability::new(parse_bits(law_val, "probability_bits")?)
-                            .map_err(|e| format!("vault probability: {e}"))?;
+                    let ev = law_val.get("event").and_then(JsonValue::as_str).ok_or("vault bernoulli missing event")?;
+                    let event = fpline_forecast::EventSpace::new(ev).map_err(|e| format!("vault event: {e}"))?;
+                    let probability = fpline_forecast::Probability::new(parse_bits(law_val, "probability_bits")?).map_err(|e| format!("vault probability: {e}"))?;
                     fpline_forecast::RegisteredLaw::Bernoulli { event, probability }
+                }
+                "mixture" => {
+                    let sp = fpline_forecast::QuantitySpace::new(law_val.get("quantity").and_then(JsonValue::as_str).ok_or("vault mix qty")?, law_val.get("unit").and_then(JsonValue::as_str).ok_or("vault mix unit")?).map_err(|e| format!("vault space: {e}"))?;
+                    let Some(JsonValue::Array(cs)) = law_val.get("components") else { return Err("vault mix components".into()); };
+                    let (mut comps, mut ws) = (Vec::with_capacity(cs.len()), Vec::with_capacity(cs.len()));
+                    for c in cs {
+                        ws.push(fpline_forecast::PositiveWeight::new(parse_bits(c, "w")?).map_err(|e| format!("vault w: {e}"))?);
+                        match c.get("t").and_then(JsonValue::as_str) {
+                            Some("atom") => comps.push(fpline_forecast::MixtureComponent::Atom(fpline_forecast::TargetValue::new(sp.clone(), parse_bits(c, "v")?))),
+                            Some("gauss") => comps.push(fpline_forecast::MixtureComponent::Gaussian(fpline_forecast::Gaussian::new(fpline_forecast::TargetValue::new(sp.clone(), parse_bits(c, "m")?), fpline_forecast::TargetScale::new(fpline_forecast::TargetValue::new(sp.clone(), parse_bits(c, "s")?)).map_err(|e| format!("vault s: {e}"))?).map_err(|e| format!("vault g: {e}"))?)),
+                            _ => return Err("vault mix comp kind".into()),
+                        }
+                    }
+                    let mut atoms = Vec::new();
+                    match law_val.get("atoms") {
+                        None | Some(JsonValue::Null) => {}
+                        Some(JsonValue::Array(av)) => { for a in av { let b: u64 = a.as_str().ok_or("vault atom")?.parse().map_err(|_| "vault atom bits")?; atoms.push(fpline_forecast::TargetValue::new(sp.clone(), fpline_core::CanonicalF64::new(f64::from_bits(b)).map_err(|e| format!("vault a: {e}"))?)); } }
+                        Some(_) => return Err("vault atoms must be array".into()),
+                    }
+                    fpline_forecast::RegisteredLaw::GaussianMixture { mixture: fpline_forecast::GaussianMixture::new(comps, ws).map_err(|e| format!("vault mix: {e}"))?, declared_atoms: atoms }
                 }
                 _ => return Err("vault entry unknown law kind".into()),
             };

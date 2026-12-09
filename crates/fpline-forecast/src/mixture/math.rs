@@ -57,10 +57,10 @@ pub(super) fn cross(
     let left_deviation = finite(left_mean - outcome.raw())?;
     let right_deviation = finite(right_mean - outcome.raw())?;
     let baseline = geometry(left_deviation, right_deviation)?;
-    let left_tail = tail(left_deviation.abs(), left_scale)?;
-    let right_tail = tail(right_deviation.abs(), right_scale)?;
+    let left_tail = tail(left_deviation.abs(), left_scale, baseline)?;
+    let right_tail = tail(right_deviation.abs(), right_scale, baseline)?;
     let pair_scale = hypot(left_scale, right_scale)?;
-    let pair_tail = tail(finite(left_mean - right_mean)?.abs(), pair_scale)?;
+    let pair_tail = tail(finite(left_mean - right_mean)?.abs(), pair_scale, baseline)?;
 
     // A(d,s)=|d|+2T(|d|,s), T(a,s)=s*phi(a/s)-a*Phi(-a/s).
     // Cancel the large geometric distances algebraically, not in binary64.
@@ -103,23 +103,71 @@ fn hypot(left: f64, right: f64) -> Result<f64, ScoreError> {
     finite(large * (1.0 + ratio * ratio).sqrt())
 }
 
-/// Gaussian positive-part tail T. erfc avoids subtracting a rounded CDF from
-/// one. Refuse when a positive tail cannot be evaluated; in particular, a
-/// zero intermediate is not treated as an actual atom or a zero probability.
-fn tail(distance: f64, sigma: f64) -> Result<f64, ScoreError> {
+/// True when the exact Mills upper bound `T(a, sigma) < sigma * phi(z) / z^2`
+/// (`z = a / sigma > 0`) proves `T(a, sigma) < baseline * exp(-100)` (`< 4e-44 * baseline`),
+/// strictly negligible even after the 32-ULP kernel cancellation guard.
+fn tail_negligible_relative_to_baseline(z: f64, sigma: f64, baseline: f64) -> Result<bool, ScoreError> {
+    if baseline <= 0.0 || z < 10.0 {
+        return Ok(false);
+    }
+    if z.is_infinite() {
+        return Ok(true);
+    }
+    let half_square = (z * 0.5) * z;
+    if half_square.is_infinite() {
+        // z > 1.34e154 => z^2/2 > 9e307 >> ln(f64::MAX / f64::MIN_POSITIVE) (~1420).
+        return Ok(true);
+    }
+    let log_bound = det::ln(sigma)? - half_square - 0.5 * det::ln(TAU)? - 2.0 * det::ln(z)?;
+    let log_base = det::ln(baseline)?;
+    Ok(log_bound.is_finite() && log_base.is_finite() && (log_bound - log_base) < -100.0)
+}
+
+/// Gaussian positive-part tail `T(a, sigma) = sigma * (phi(z) - z * Phi(-z))`.
+/// `erfc` avoids subtracting a rounded CDF from one. When `baseline == 0`
+/// (opposite-side components), any underflowing tail refuses so a positive
+/// cross kernel is never clamped to zero. When `baseline > 0` (same-side
+/// separated components), an underflowing tail that is provably below
+/// `baseline * exp(-100)` by the exact Mills ratio bound contributes zero bits
+/// to binary64 rounding and elides cleanly (BD-039 Defect 1).
+fn tail(distance: f64, sigma: f64, baseline: f64) -> Result<f64, ScoreError> {
     if sigma == 0.0 { return Ok(0.0); }
-    let z = finite(distance / sigma)?;
-    let half_square = finite((z * 0.5) * z)?;
+    let z = distance / sigma;
+    if z.is_infinite() {
+        return if tail_negligible_relative_to_baseline(z, sigma, baseline)? {
+            Ok(0.0)
+        } else {
+            Err(ScoreError::Arithmetic(fpline_core::NumericError::Overflow))
+        };
+    }
+    let half_square = (z * 0.5) * z;
+    if half_square.is_infinite() {
+        return if tail_negligible_relative_to_baseline(z, sigma, baseline)? {
+            Ok(0.0)
+        } else {
+            Err(ScoreError::Invalid("positive Gaussian cross tail is below the supported arithmetic range"))
+        };
+    }
     let pdf = det::exp(-half_square)? / TAU.sqrt();
     let survival = det::erfc(z * FRAC_1_SQRT_2)? * 0.5;
     if pdf == 0.0 || survival == 0.0 {
+        if tail_negligible_relative_to_baseline(z, sigma, baseline)? {
+            return Ok(0.0);
+        }
         return Err(ScoreError::Invalid("positive Gaussian cross tail is below the supported arithmetic range"));
     }
     let residual = finite(pdf - finite(z * survival)?)?;
     if residual <= 0.0 {
+        if tail_negligible_relative_to_baseline(z, sigma, baseline)? {
+            return Ok(0.0);
+        }
         return Err(ScoreError::Invalid("positive Gaussian tail moment was lost in subtraction"));
     }
-    positive_product(sigma, residual)
+    match positive_product(sigma, residual) {
+        Ok(v) => Ok(v),
+        Err(ScoreError::IneffectiveWeight) if tail_negligible_relative_to_baseline(z, sigma, baseline)? => Ok(0.0),
+        Err(e) => Err(e),
+    }
 }
 
 pub(super) fn weighted_kernel(
