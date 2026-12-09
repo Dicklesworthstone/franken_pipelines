@@ -26,7 +26,7 @@ use fpline_projection::{
 };
 use fpline_runtime::storage::{
     BackendManifest, BackendSupportStatus, DurabilityClass, FlushMode, IntegrityCheck,
-    publish_durable_with_fs,
+    SupportAdrRef, admit_backend_support, publish_durable_with_fs,
 };
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 use std::collections::BTreeMap;
@@ -103,34 +103,30 @@ fn fixed_time_evidence() -> TimeEvidence {
         .expect("time evidence")
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct SupportAdrRef {
-    adr_id: String,
-    qualified_manifest_digest: Digest,
-    is_m1_gate_trench_lab_01: bool,
+fn parse_flat_toml(text: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let val = v.trim().trim_matches('"').to_owned();
+            map.insert(k.trim().to_owned(), val);
+        }
+    }
+    map
 }
 
-/// Pure BDF-004 backend admission gate for candidate M0 vs qualified M1 support claims.
-fn admit_backend_support(
-    target: &BackendManifest,
-    evidence_manifest_digest: Digest,
-    evidence_is_m0_rehearsal: bool,
-    adr: Option<&SupportAdrRef>,
-) -> (&'static str, &'static str) {
-    if target.digest() != evidence_manifest_digest {
-        return ("unsupported", "manifest_digest_mismatch");
-    }
-    if evidence_is_m0_rehearsal {
-        return ("unsupported", "m0_rehearsal_cannot_close_m1_gate");
-    }
-    match adr {
-        None => ("unsupported", "missing_support_adr"),
-        Some(a) if a.adr_id.trim().is_empty() => ("unsupported", "empty_adr_id"),
-        Some(a) if !a.is_m1_gate_trench_lab_01 => ("unsupported", "adr_not_m1_gate_qualified"),
-        Some(a) if a.qualified_manifest_digest != target.digest() => {
-            ("unsupported", "adr_cites_different_backend")
-        }
-        Some(_) => ("supported", "qualified"),
+fn parse_disk_fault_mode(s: &str) -> DiskFaultMode {
+    match s {
+        "LostUnflushedWrite" => DiskFaultMode::LostUnflushedWrite,
+        "ReorderedUnflushedWrite" => DiskFaultMode::ReorderedUnflushedWrite,
+        "TornStageWrite" => DiskFaultMode::TornStageWrite,
+        "DirFlushError" => DiskFaultMode::DirFlushError,
+        "FileFlushError" => DiskFaultMode::FileFlushError,
+        "RenameError" => DiskFaultMode::RenameError,
+        other => panic!("unexpected disk_fault_mode in fixture: `{other}`"),
     }
 }
 
@@ -250,35 +246,62 @@ fn staged_tx_ambiguous() {
         fixed_time_evidence(),
     ).expect("stage cross-context");
 
-    // Inject FileFlushError inside `commit_staged_transaction_with_fs` mid-commit!
+    // Inject FileFlushError AFTER batch 0's durable flush so batch 0 lands and batch 1 fails mid-tx!
     let mut fs = FaultDurableFs::new(FlushMode::PosixFsyncDir);
-    fs.arm_fault(DiskFaultMode::FileFlushError);
+    fs.arm_fault_after(1, DiskFaultMode::FileFlushError);
     let err = store.commit_staged_transaction_with_fs(&mut fs, "tx-bd031-1").unwrap_err();
+    assert!(fs.fault_fired(), "armed mid-tx FileFlushError must fire on batch 1");
     assert_eq!(err.exit_code(), 9, "in-flight persistence fault must surface 505 exit 9, got {err:?}");
-    assert!(store.is_degraded(ContextId::CellFil).is_some(), "context must stop publication (542)");
-    assert!(store.is_degraded(ContextId::CellAud).is_some(), "all participating tx contexts must halt on mid-commit fault");
+    assert_eq!(store.head(ContextId::CellFil).seq, 1, "batch 0 committed before batch 1 fault");
+    assert_eq!(store.head(ContextId::CellAud).seq, 0, "batch 1 did not commit");
+    assert!(store.is_degraded(ContextId::CellFil).is_some(), "committed batch-0 context must halt (542)");
+    assert!(store.is_degraded(ContextId::CellAud).is_some(), "failing batch-1 context must halt (542)");
+    assert!(
+        fs.durable_files().contains_key(&store.active_segment_path(ContextId::CellFil)),
+        "batch 0 durable segment present in FaultDurableFs before crash"
+    );
+    assert!(
+        !fs.durable_files().contains_key(&store.active_segment_path(ContextId::CellAud)),
+        "unflushed batch 1 segment absent from durable view"
+    );
 
-    // Classify staged cross-context ambiguity -> F2(b) and freeze immutable repair plan.
-    let seg_bytes = store
-        .active_segment_path(ContextId::CellFil)
-        .pipe_read_or_empty();
+    // Verify intra-tx cross-context witness pre-validation (`W15-LD-1`): batch 1 witnesses batch 0's
+    // pre-tx head, so both batches succeed atomically when no fault is armed.
+    let work2 = fresh_scratch("staged_xwit");
+    let mut store2 = LedgerStore::open(work2.join("ledger"), "ext4-local").expect("open2");
+    let wf2 = head_witness(&store2, ContextId::CellFil);
+    let wa2 = head_witness(&store2, ContextId::CellAud);
+    store2.stage_cross_context(
+        "tx-bd031-xwit",
+        vec![
+            (ContextId::CellFil, "bat-x-fil".into(), "w-comb".into(), vec![sample_delta("s1", "{}")], vec![wf2.clone()]),
+            (ContextId::CellAud, "bat-x-aud".into(), "w-comb".into(), vec![sample_delta("a1", "{}")], vec![wa2, wf2]),
+        ],
+        "rev1",
+        hash(b"lock"),
+        fixed_time_evidence(),
+    ).expect("stage cross-context with cross-witness");
+    let mut fs_ok = FaultDurableFs::new(FlushMode::PosixFsyncDir);
+    let rcpts = store2.commit_staged_transaction_with_fs(&mut fs_ok, "tx-bd031-xwit").expect("intra-tx cross-witness commits");
+    assert_eq!(rcpts.len(), 2);
+    assert_eq!(store2.head(ContextId::CellFil).seq, 1);
+    assert_eq!(store2.head(ContextId::CellAud).seq, 1);
+    let _ = std::fs::remove_dir_all(&work2);
+
+    // Classify staged cross-context ambiguity -> F2(b) on real batch-0 segment bytes from FaultDurableFs.
+    let seg_bytes = fs
+        .durable_files()
+        .get(&store.active_segment_path(ContextId::CellFil))
+        .cloned()
+        .unwrap_or_default();
     let mut ambig = seg_bytes;
     ambig.extend_from_slice(b"half-committed-combiner");
-    let disp = verify_segment_bytes(ContextId::CellFil, &ambig, 0, true);
+    let disp = verify_segment_bytes(ContextId::CellFil, &ambig, 1, true);
     assert!(matches!(disp, F2Disposition::StoppedPossiblyCommitted { .. }), "{disp:?}");
-    let plan = store.repair_prepare(ContextId::CellFil, &disp, vec!["anc_0000".into()]).expect("freeze plan");
+    let plan = store.repair_prepare(ContextId::CellFil, &disp, vec!["anc_0001".into()]).expect("freeze plan");
     assert_eq!(plan.context, ContextId::CellFil);
 
     let _ = std::fs::remove_dir_all(&work);
-}
-
-trait ReadOrEmpty {
-    fn pipe_read_or_empty(self) -> Vec<u8>;
-}
-impl ReadOrEmpty for PathBuf {
-    fn pipe_read_or_empty(self) -> Vec<u8> {
-        std::fs::read(self).unwrap_or_default()
-    }
 }
 
 #[test]
@@ -621,9 +644,39 @@ fn golden_po_trench_9_and_10_fixture_files_pinned_and_complete() {
     for name in t9_files {
         let text = std::fs::read_to_string(root.join("fixtures/trench/po-trench-9").join(name))
             .unwrap_or_else(|e| panic!("missing {name}: {e}"));
-        assert!(text.contains("schema = \"fpline.trench.po_trench_9/1\""), "{name}");
-        assert!(text.contains("bead = \"BD-031\""), "{name}");
-        assert!(text.contains("support_status = \"candidate_only_unsupported\""), "{name}");
+        let kv = parse_flat_toml(&text);
+        assert_eq!(kv.get("schema").map(String::as_str), Some("fpline.trench.po_trench_9/1"), "{name}");
+        assert_eq!(kv.get("bead").map(String::as_str), Some("BD-031"), "{name}");
+        assert_eq!(kv.get("support_status").map(String::as_str), Some("candidate_only_unsupported"), "{name}");
+        let mode = parse_disk_fault_mode(kv.get("disk_fault_mode").expect("disk_fault_mode"));
+        // Execute the exact DiskFaultMode declared by the fixture against LedgerStore::append_batch_with_fs!
+        let work = fresh_scratch(kv.get("id").expect("id"));
+        let mut store = LedgerStore::open(work.join("ledger"), "ext4-local").expect("open");
+        let w = head_witness(&store, ContextId::CellFil);
+        let mut fs = FaultDurableFs::new(FlushMode::PosixFsyncDir);
+        fs.arm_fault(mode);
+        let err = store.append_batch_with_fs(
+            &mut fs,
+            ContextId::CellFil,
+            &format!("bat-{name}"),
+            "w-fil",
+            "rev1",
+            hash(b"lock"),
+            DurabilityClass::Durable,
+            vec![sample_delta("s1", "{}")],
+            vec![w],
+            Some(fixed_time_evidence()),
+            None,
+        ).unwrap_err();
+        assert!(fs.fault_fired(), "{name}: fault {mode:?} did not fire");
+        assert_eq!(err.exit_code(), 9, "{name}: expected 505 exit 9, got {err:?}");
+        assert!(store.is_degraded(ContextId::CellFil).is_some(), "{name}: expected 542 writer degraded");
+        fs.simulate_crash();
+        assert!(
+            !fs.durable_files().contains_key(&store.active_segment_path(ContextId::CellFil)),
+            "{name}: crashed unacked write must not appear in durable files"
+        );
+        let _ = std::fs::remove_dir_all(&work);
     }
 
     let t10_files = [
@@ -634,10 +687,49 @@ fn golden_po_trench_9_and_10_fixture_files_pinned_and_complete() {
     for name in t10_files {
         let text = std::fs::read_to_string(root.join("fixtures/trench/po-trench-10").join(name))
             .unwrap_or_else(|e| panic!("missing {name}: {e}"));
-        assert!(text.contains("schema = \"fpline.trench.po_trench_10/1\""), "{name}");
-        assert!(text.contains("zero_source_rewrite = true"), "{name}");
-        if name.starts_with("01_") {
-            assert!(text.contains("independent_receipt_digest = \"blake3:"), "{name}");
+        let kv = parse_flat_toml(&text);
+        assert_eq!(kv.get("schema").map(String::as_str), Some("fpline.trench.po_trench_10/1"), "{name}");
+        assert_eq!(kv.get("zero_source_rewrite").map(String::as_str), Some("true"), "{name}");
+        let expected_disp = kv.get("expected_disposition").expect("expected_disposition").as_str();
+        let work = fresh_scratch(kv.get("id").expect("id"));
+        let mut store = LedgerStore::open(work.join("ledger"), "ext4-local").expect("open");
+        let w = head_witness(&store, ContextId::CellFil);
+        store.append_batch(
+            ContextId::CellFil, "bat-t10", "w-fil", "rev1", hash(b"lock"),
+            DurabilityClass::Durable, vec![sample_delta("s1", "{\"v\":1}")], vec![w], Some(fixed_time_evidence()),
+        ).expect("seed batch");
+        let seg_path = store.active_segment_path(ContextId::CellFil);
+        let orig = std::fs::read(&seg_path).unwrap();
+        let (mutated, staged_ambig, expected_ok) = match expected_disp {
+            "F2(b)/F2(c)" => {
+                assert!(kv.get("independent_receipt_digest").is_some_and(|d| d.starts_with("blake3:")), "{name}");
+                let mut m = orig;
+                m[0] ^= 0xff;
+                (m, false, "c")
+            }
+            "F2(a)" => {
+                let mut m = orig;
+                m.extend_from_slice(b"torn-tail");
+                (m, false, "a")
+            }
+            "F2(b)" => {
+                let mut m = orig;
+                m.extend_from_slice(b"staged-ambig");
+                (m, true, "b")
+            }
+            other => panic!("unexpected expected_disposition `{other}` in {name}"),
+        };
+        std::fs::write(&seg_path, &mutated).unwrap();
+        let pre = hash(&mutated);
+        let disp = store.log_verify_segment(ContextId::CellFil, 1, staged_ambig).expect("verify on disk");
+        let post = hash(&std::fs::read(&seg_path).unwrap());
+        assert_eq!(pre, post, "{name}: log_verify_segment rewrote source bytes");
+        match expected_ok {
+            "a" => assert!(matches!(disp, F2Disposition::QuarantinedTornTail { .. }), "{name}: {disp:?}"),
+            "b" => assert!(matches!(disp, F2Disposition::StoppedPossiblyCommitted { .. }), "{name}: {disp:?}"),
+            "c" => assert!(matches!(disp, F2Disposition::RecordedLoss { .. }), "{name}: {disp:?}"),
+            _ => unreachable!(),
         }
+        let _ = std::fs::remove_dir_all(&work);
     }
 }

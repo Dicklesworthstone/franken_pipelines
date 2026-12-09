@@ -617,6 +617,29 @@ impl LedgerStore {
         combiner_tx_id: Option<String>,
         verify_os_dirs: bool,
     ) -> Result<CommitReceipt, LedgerError> {
+        self.append_batch_core(
+            fs, context, batch_id, producer, code_rev, stack_lock_digest, durability, deltas,
+            witnesses, record_time, combiner_tx_id, verify_os_dirs, false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append_batch_core<F: DurableFs>(
+        &mut self,
+        fs: &mut F,
+        context: ContextId,
+        batch_id: impl Into<String>,
+        producer: impl Into<String>,
+        code_rev: impl Into<String>,
+        stack_lock_digest: Digest,
+        durability: DurabilityClass,
+        deltas: Vec<DeltaRecord>,
+        witnesses: Vec<HeadWitness>,
+        record_time: Option<TimeEvidence>,
+        combiner_tx_id: Option<String>,
+        verify_os_dirs: bool,
+        witnesses_prevalidated: bool,
+    ) -> Result<CommitReceipt, LedgerError> {
         let batch_id = batch_id.into();
         let producer = producer.into();
         let code_rev = code_rev.into();
@@ -663,11 +686,15 @@ impl LedgerStore {
         }
 
         // 4. Validate all optimistic witnesses BEFORE consuming any sequence number.
-        self.validate_witnesses(&witnesses)?;
+        if !witnesses_prevalidated {
+            self.validate_witnesses(&witnesses)?;
+        }
 
         // 5. Construct candidate batch and run all commit-time laws (D-08).
         let current = self.head(context);
-        let next_seq = current.seq + 1;
+        let next_seq = current.seq.checked_add(1).ok_or_else(|| LedgerError::InvalidRepairPlan {
+            detail: format!("sequence overflow appending context `{context}`"),
+        })?;
         let mut sorted_deltas = deltas;
         sorted_deltas.sort();
         let mut sorted_witnesses = witnesses;
@@ -790,6 +817,11 @@ impl LedgerStore {
                 detail: format!("cross-context combiner tx `{tx_id}` must contain at least one entry"),
             });
         }
+        if self.staged_combiner.contains_key(&tx_id) {
+            return Err(LedgerError::InvalidRepairPlan {
+                detail: format!("duplicate staged combiner transaction `{tx_id}`"),
+            });
+        }
         let mut staged = Vec::with_capacity(entries.len());
         let mut seen_contexts = BTreeSet::new();
         for (ctx, batch_id, producer, mut deltas, mut witnesses) in entries {
@@ -818,12 +850,15 @@ impl LedgerStore {
             deltas.sort();
             witnesses.sort();
             let head = self.head(ctx);
+            let next_seq = head.seq.checked_add(1).ok_or_else(|| LedgerError::InvalidRepairPlan {
+                detail: format!("sequence overflow staging context `{ctx}`"),
+            })?;
             let batch = LedgerBatch {
                 batch_id,
                 context: ctx,
                 cell: 0,
                 epoch: 0,
-                seq: head.seq + 1,
+                seq: next_seq,
                 prev_hash: head.digest,
                 durability: DurabilityClass::Durable,
                 deltas,
@@ -868,14 +903,18 @@ impl LedgerStore {
         tx_id: &str,
         verify_os_dirs: bool,
     ) -> Result<Vec<CommitReceipt>, LedgerError> {
-        // Re-validate every witness, owner, and law against live heads BEFORE removing
-        // `tx_id` from `staged_combiner` so a rejected call never discards a staged tx.
+        // Re-validate every witness (against shared pre-tx snapshot), owner, law, OS dir, and
+        // segment encoding BEFORE removing `tx_id` so intra-tx cross-context witnesses stay valid
+        // and validation/encoding errors never leave partial state or drop the staged tx (`W15-LD-1`).
         {
             let Some(staged) = self.staged_combiner.get(tx_id) else {
                 return Err(LedgerError::InvalidRepairPlan {
                     detail: format!("unknown staged combiner transaction `{tx_id}`"),
                 });
             };
+            if verify_os_dirs {
+                self.verify_pinned_root_dir()?;
+            }
             for batch in staged {
                 if let Some(refusal) = self.degraded.get(&batch.context) {
                     return Err(LedgerError::WriterDegraded(refusal.clone()));
@@ -893,16 +932,26 @@ impl LedgerStore {
                 }
                 self.validate_witnesses(&batch.witnesses)?;
                 let live_head = self.head(batch.context);
-                if live_head.seq + 1 != batch.seq || live_head.digest != batch.prev_hash {
+                let expected_next = live_head.seq.checked_add(1);
+                if expected_next != Some(batch.seq) || live_head.digest != batch.prev_hash {
                     return Err(LedgerError::StaleWitness {
                         context: batch.context,
                         subject: "<context-head>".to_owned(),
-                        expected_seq: batch.seq - 1,
+                        expected_seq: batch.seq.saturating_sub(1),
                         observed_seq: live_head.seq,
                     });
                 }
                 for law in &self.laws {
                     law.check(batch).map_err(LedgerError::Law)?;
+                }
+                let mut cand = self.batches.get(&batch.context).cloned().unwrap_or_default();
+                cand.push(batch.clone());
+                let _ = encode_segment(batch.context, &cand, SEG_VERSION_POLICY.current())
+                    .map_err(LedgerError::Codec)?;
+            }
+            if verify_os_dirs {
+                for batch in staged {
+                    ensure_real_ledger_dir(&self.context_dir(batch.context), false)?;
                 }
             }
         }
@@ -913,7 +962,10 @@ impl LedgerStore {
         let participating: Vec<ContextId> = staged.iter().map(|b| b.context).collect();
         let mut receipts = Vec::with_capacity(staged.len());
         for batch in staged {
-            match self.append_batch_inner(
+            // Preserve all pre-validated witnesses (both same-context and cross-context);
+            // `witnesses_prevalidated = true` skips redundant live re-checks so committing
+            // `batch 0` does not falsely invalidate `batch 1`'s pre-tx snapshot witness.
+            match self.append_batch_core(
                 fs,
                 batch.context,
                 batch.batch_id,
@@ -926,12 +978,13 @@ impl LedgerStore {
                 Some(batch.record_time),
                 batch.combiner_tx_id,
                 verify_os_dirs,
+                true,
             ) {
                 Ok(r) => receipts.push(r),
                 Err(err) => {
-                    // On mid-commit persistence fault, halt publication across EVERY
-                    // participating context so cross-context state requires reviewed F2(b) repair.
-                    if matches!(err, LedgerError::PersistenceFault { .. }) {
+                    // On any mid-commit failure (persistence fault OR partial commit after >=1 batch),
+                    // halt publication across EVERY participating context for reviewed F2(b) repair.
+                    if matches!(err, LedgerError::PersistenceFault { .. }) || !receipts.is_empty() {
                         for ctx in &participating {
                             let verified_seq = self.head(*ctx).seq;
                             self.degraded.entry(*ctx).or_insert_with(|| {

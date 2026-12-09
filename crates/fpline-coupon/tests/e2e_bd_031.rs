@@ -377,11 +377,16 @@ fn bd031_probe_emit_e2e_log() {
     if let Some(first) = corrupt.first_mut() {
         *first ^= 0xff;
     }
-    let disp_c = verify_segment_bytes(ContextId::CellFil, &corrupt, 1, false);
-    let source_rewrites = u64::from(post_disk_dig != pre_dig);
+    std::fs::write(&seg_path, &corrupt).expect("write corrupt committed seg to disk");
+    let corrupt_pre = hash(&corrupt);
+    let disp_c = ledger.log_verify_segment(ContextId::CellFil, 1, false).expect("log verify c on disk");
+    let corrupt_post = hash(&std::fs::read(&seg_path).expect("re-read corrupt seg"));
+    let disp_c_mem = verify_segment_bytes(ContextId::CellFil, &corrupt, 1, false);
+    let source_rewrites = u64::from(post_disk_dig != pre_dig || corrupt_post != corrupt_pre);
     let f2_ok = matches!(disp_a, F2Disposition::QuarantinedTornTail { .. })
         && matches!(disp_b, F2Disposition::StoppedPossiblyCommitted { .. })
         && matches!(disp_c, F2Disposition::RecordedLoss { .. })
+        && disp_c == disp_c_mem
         && source_rewrites == 0;
     log.push_step(StepInput {
         ts: ts.clone(),
@@ -404,6 +409,66 @@ fn bd031_probe_emit_e2e_log() {
         elapsed_ms: "1".into(),
     })
     .expect("push po_trench_10");
+
+    // Exercise real LedgerStore::append_batch_with_fs under FaultDurableFs (W15-LD-3).
+    let mut fs_e2e = FaultDurableFs::new(FlushMode::PosixFsyncDir);
+    fs_e2e.arm_fault(DiskFaultMode::FileFlushError);
+    let mut ledger_fault = LedgerStore::open(work.join("ledger_fault"), "ext4-candidate").expect("open fault ledger");
+    let h_flt = ledger_fault.head(ContextId::CellFil);
+    let e2e_flt = ledger_fault
+        .append_batch_with_fs(
+            &mut fs_e2e,
+            ContextId::CellFil,
+            "bat-e2e-flt",
+            "w-fil",
+            "rev1",
+            hash(b"lock"),
+            DurabilityClass::Durable,
+            vec![DeltaRecord {
+                kind: "filing.fact".into(),
+                lane: "public".into(),
+                subject: "s-flt".into(),
+                cas_root: None,
+                refs: vec![],
+                payload: b"{}".to_vec(),
+            }],
+            vec![HeadWitness {
+                context: ContextId::CellFil,
+                subject: "*".into(),
+                expected_seq: h_flt.seq,
+                expected_digest: h_flt.digest,
+            }],
+            Some(
+                TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_731_200), None)
+                    .expect("time evidence"),
+            ),
+            None,
+        )
+        .unwrap_err();
+    let ledger_fault_ok = fs_e2e.fault_fired()
+        && e2e_flt.exit_code() == 9
+        && ledger_fault.is_degraded(ContextId::CellFil).is_some();
+    log.push_step(StepInput {
+        ts: ts.clone(),
+        gate: None,
+        stage: None,
+        step: "fault.ledger_flush_error".into(),
+        seed: Seed::Fixture("po-trench-9/05_flush_error".into()),
+        inputs: BTreeMap::new(),
+        expected: Some((TypedValue::Bool(true), "spec:BD-031".into())),
+        observed: Some(TypedValue::Bool(ledger_fault_ok)),
+        cmp: "eq".into(),
+        tolerance_id: None,
+        verdict: if ledger_fault_ok { "PASS" } else { "FAIL" }.into(),
+        decision: if ledger_fault_ok { "caught" } else { "missed" }.into(),
+        reason: (!ledger_fault_ok).then(|| "ledger_flush_error_not_degraded".into()),
+        refusal: None,
+        fault: Some(("flush_error".into(), lib_dig, 0, "writer_degraded_542_and_505".into())),
+        exec: None,
+        vt_ns: Some(3_500_000),
+        elapsed_ms: "1".into(),
+    })
+    .expect("push ledger_flush_error");
 
     let mut ctx = ValidationContext {
         fault_library: Some(&flib),
