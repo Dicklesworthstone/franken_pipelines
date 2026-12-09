@@ -79,7 +79,7 @@ retryable = true
 docs = "spec:44.4"
 "#;
 const SCHEMA: &[u8] = include_bytes!("../catalog/stack-show.schema.json");
-const FORECAST_SHOW_SCHEMA: &[u8] = br#"{
+const FORECAST_SHOW_SCHEMA: &[u8] = br##"{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:fpline:forecast.show:output:1",
   "title": "Authorized forecast opening and append-only history at the served anchor",
@@ -87,7 +87,7 @@ const FORECAST_SHOW_SCHEMA: &[u8] = br#"{
   "required": [
     "registration_id", "commitment_digest", "registration", "opening", "resolved",
     "original_resolution", "corrections", "disposition", "proof_digest",
-    "cell_fcst_seq", "receipt_authentication", "counted_eligible"
+    "cell_fcst_seq", "receipt_authentication", "effective_disposition", "counted_eligible"
   ],
   "properties": {
     "registration_id": {"type": "string"},
@@ -123,13 +123,29 @@ const FORECAST_SHOW_SCHEMA: &[u8] = br#"{
       "description": "Current proof predecessor for a correction; null before resolution."
     },
     "cell_fcst_seq": {"type": "integer", "minimum": 0},
-    "receipt_authentication": {
-      "const": "not_verified",
-      "description": "Retained receipt material does not establish independently verified receipt authentication."
-    },
-    "counted_eligible": {"const": false}
-  }
-}"#;
+    "receipt_authentication": {"enum": ["not_verified", "independently_verified"]},
+    "effective_disposition": {"enum": ["unresolved", "counted", "nowcast", "void", "withheld", "uncounted"]},
+    "counted_eligible": {"type": "boolean"},
+    "receipt_latest_unix_secs": {"type": "integer", "minimum": 1},
+    "resolved_vintage": {"type": "string", "minLength": 1},
+    "source_observation_digest": {"$ref": "#/$defs/digest"},
+    "observation_source_digest": {"$ref": "#/$defs/digest"},
+    "disclosure_proof_digest": {"$ref": "#/$defs/digest"},
+    "target_rule_digest": {"$ref": "#/$defs/digest"},
+    "history_tip": {"$ref": "#/$defs/digest"}
+  },
+  "$defs": {"digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+  "if": {"properties": {"receipt_authentication": {"const": "independently_verified"}}},
+  "then": {
+    "required": ["receipt_latest_unix_secs", "source_observation_digest", "observation_source_digest",
+                 "disclosure_proof_digest", "target_rule_digest", "history_tip", "resolved_vintage"],
+    "properties": {"resolved": {"const": true}, "original_resolution": {"type": "object"}},
+    "if": {"properties": {"effective_disposition": {"const": "counted"}}},
+    "then": {"properties": {"counted_eligible": {"const": true}}},
+    "else": {"properties": {"counted_eligible": {"const": false}}}
+  },
+  "else": {"properties": {"counted_eligible": {"const": false}}}
+}"##;
 pub const VERB: &str = "stack.show";
 
 pub type StackShowFn = fn(&Snapshot, Option<&str>) -> Option<BTreeMap<String, JsonValue>>;
@@ -330,7 +346,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "ratebase_screen_run",
         "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|ror_interval|cross-schedule-fuel).",
         vec![
-            str_arg("recipe", "Screen recipe name. pct, ror_interval, cross-schedule-fuel and keystone resolve captured sources and filing operands from owner declarations.", false),
+            str_arg("recipe", "Screen recipe name. census replays the full owner-installed Page 520 panel. pct, ror_interval, cross-schedule-fuel and keystone also resolve captured sources and filing operands.", false),
             str_arg("company_id", "Canonical FERC CID; required for source-derived screens. Keystone requires C001060.", false),
             number_arg("year", "Annual reporting year, or index year for PCT. Keystone requires 2020 through 2025 and retains its complete six-year panel."),
             str_arg("movement", "PCT requires the exact owner-declared movement interpretation ID.", false),
@@ -367,11 +383,16 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.known-answer.run",
         "ratebase_known_answer_run",
-        "Run a known-answer verification harness (KA-RB-01..04).",
+        "Run a Ratebase known answer against independent source evidence.",
         vec![
-            str_arg("ka_id", "Known-answer identifier KA-RB-01..04.", true),
-            str_arg("oracle", "Optional pinned oracle identifier.", false),
-            str_arg("index_year", "Optional oil-index year (e.g. 2026).", false),
+            Argument {
+                position: Some(0),
+                ..str_arg("ka_id", "Known-answer identifier KA-RB-01..04. KA-RB-04 (also KA-MEAS-02) replays the frozen Form 2 Page 520 census.", true)
+            },
+            str_arg("oracle", "Expected oracle identifier. KA-RB-04 accepts the SHA-256 of the independently captured comparison panel.", false),
+            number_arg("index_year", "Oil-index year for applicable known answers."),
+            str_arg("as_of", "Retained anchor for the Page 520 replay. Source material and filing evidence must be available at this cut.", false),
+            bool_arg("allow_older_cut", "Permit an explicitly retained older anchor."),
         ],
         None,
     );

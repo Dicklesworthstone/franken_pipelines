@@ -385,8 +385,20 @@ fn forecast_discovery_exposes_cut_reads_and_keyed_append_only_corrections() {
     for field in ["opening", "original_resolution", "corrections", "disposition", "proof_digest", "cell_fcst_seq"] {
         assert!(show_output.get(field).is_some(), "missing forecast history field");
     }
-    assert_eq!(show_output.get("receipt_authentication").unwrap().get("const"), Some(&JsonValue::string("not_verified")));
-    assert_eq!(show_output.get("counted_eligible").unwrap().get("const"), Some(&JsonValue::Bool(false)));
+    assert!(show_properties.get("verify").is_some());
+    assert_eq!(show_output.get("receipt_authentication").unwrap().get("enum"), Some(&JsonValue::Array(vec![
+        JsonValue::string("not_verified"), JsonValue::string("independently_verified"),
+    ])));
+    let output = show.get("output_schema").unwrap();
+    let verified = output.get("then").unwrap();
+    let Some(JsonValue::Array(proofs)) = verified.get("required") else { panic!("missing verified evidence contract"); };
+    for field in ["history_tip", "disclosure_proof_digest", "observation_source_digest", "resolved_vintage"] {
+        assert!(proofs.contains(&JsonValue::string(field)));
+    }
+    for (branch, eligible) in [(output.get("else"), false), (verified.get("else"), false), (verified.get("then"), true)] {
+        let rule = branch.unwrap().get("properties").unwrap().get("counted_eligible").unwrap();
+        assert_eq!(rule.get("const"), Some(&JsonValue::Bool(eligible)));
+    }
 
     let resolve = row("forecast.resolve");
     assert_eq!(resolve.get("class"), Some(&JsonValue::string("record")));

@@ -81,8 +81,8 @@ pub fn parse_daemon_command(
     // Keep the daemon parser and generated anchor.diff surface in agreement,
     // including the --flag=value form emitted by typed read actions.
     let mut args = BTreeMap::new();
-    let normalized = if verb == "filing.query" {
-        let (domain, transport) = filing_query_arguments(rest, catalog)?;
+    let normalized = if matches!(verb, "filing.query" | "ratebase.known_answer" | "forecast.show") {
+        let (domain, transport) = catalog_read_arguments(verb, rest, catalog)?;
         args = domain;
         Some(transport)
     } else if verb == "anchor.diff" {
@@ -377,12 +377,6 @@ pub fn parse_daemon_command(
             "--proof-hex" if i + 1 < rest.len() => {
                 args.insert("proof_hex".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
-            }
-            "--verify" if verb == "forecast.show" => {
-                if args.insert("verify".into(), JsonValue::Bool(true)).is_some() {
-                    return Err("forecast verification was requested twice");
-                }
-                i += 1;
             }
             "--registration-id" if i + 1 < rest.len() => {
                 if args.contains_key("registration_id") {
@@ -792,18 +786,11 @@ pub fn parse_daemon_command(
                 args.insert("fact_id".into(), JsonValue::string(tok));
                 i += 1;
             }
-            tok if matches!(verb, "forecast.show" | "forecast.resolve")
+            tok if verb == "forecast.resolve"
                 && !tok.starts_with('-')
                 && !args.contains_key("registration_id") =>
             {
                 args.insert("registration_id".into(), JsonValue::string(tok));
-                i += 1;
-            }
-            tok if verb == "ratebase.known_answer"
-                && !tok.starts_with('-')
-                && !args.contains_key("ka_id") =>
-            {
-                args.insert("ka_id".into(), JsonValue::string(tok));
                 i += 1;
             }
             _ => return Err("unknown or incomplete daemon option"),
@@ -894,28 +881,42 @@ fn screen_boolean(option: &str) -> Result<bool, &'static str> {
 /// Parse domain selectors with the installed catalog, which owns their names,
 /// types, duplicates and the reversible `--name=value` wire spelling. Only
 /// local transport options continue through the shared daemon client parser.
-fn filing_query_arguments(
-    words: &[&str], catalog: &fpline_verbs::SurfaceCatalog<crate::catalog::Handler>,
+fn catalog_read_arguments(
+    verb: &str, words: &[&str], catalog: &fpline_verbs::SurfaceCatalog<crate::catalog::Handler>,
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
-    let mut domain = vec!["fpline".to_owned(), "filing".to_owned(), "query".to_owned()];
+    let route: &[&str] = match verb {
+        "filing.query" => &["fpline", "filing", "query"],
+        "ratebase.known_answer" => &["fpline", "ratebase", "known-answer", "run"],
+        "forecast.show" => &["fpline", "forecast", "show"],
+        _ => return Err("unsupported catalog read"),
+    };
+    let mut domain = route.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+    let mut positions = Vec::new();
     let mut transport = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut tokens = words.iter().copied();
     while let Some(word) = tokens.next() {
         if word == "--" {
-            if tokens.next().is_some() { return Err("filing query has no positional arguments"); }
+            positions.extend(tokens);
             break;
+        }
+        if !word.starts_with("--") {
+            positions.push(word);
+            continue;
         }
         let (name, inline) = word.split_once('=').map_or((word, None), |(key, value)| (key, Some(value)));
         let name = match name { "--cid" => "--company-id", "--key" => "--idempotency-key", name => name };
-        if !name.starts_with("--") { return Err("expected a named filing query option"); }
-        if matches!(name, "--aggregate" | "--allow-older-cut") && inline.is_none() {
+        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify") && inline.is_none() {
             domain.push(name.into());
             continue;
         }
         let value = inline.or_else(|| tokens.next().filter(|next| !next.starts_with("--")))
-            .ok_or("missing filing query option value")?;
-        if matches!(name, "--socket" | "--credential-file" | "--credential-id" | "--token"
+            .ok_or("missing read option value")?;
+        if (verb == "ratebase.known_answer" && matches!(name, "--id" | "--ka-id"))
+            || (verb == "forecast.show" && name == "--registration-id")
+        {
+            positions.push(value);
+        } else if matches!(name, "--socket" | "--credential-file" | "--credential-id" | "--token"
             | "--peer-uid" | "--public-snapshot" | "--idempotency-key") {
             if value.is_empty() || !seen.insert(name) { return Err("empty or duplicate transport option"); }
             transport.push(name.to_owned()); transport.push(value.to_owned());
@@ -923,7 +924,11 @@ fn filing_query_arguments(
             domain.push(format!("{name}={value}"));
         }
     }
-    let args = catalog.parse_cli(&domain).map_err(|_| "invalid filing query arguments")?.into_arguments();
+    if !positions.is_empty() {
+        domain.push("--".into());
+        domain.extend(positions.into_iter().map(str::to_owned));
+    }
+    let args = catalog.parse_cli(&domain).map_err(|_| "invalid catalog read arguments")?.into_arguments();
     for (name, value) in &args {
         match value {
             JsonValue::Number(token) if name == "decided_at_unix_secs" => {
@@ -932,9 +937,9 @@ fn filing_query_arguments(
                 }
             }
             JsonValue::Number(token) if token.parse::<u64>().is_err() => {
-                return Err("filing query bounds and limits must be nonnegative integers");
+                return Err("numeric read option must be a nonnegative integer");
             }
-            JsonValue::String(text) if text.is_empty() => return Err("empty filing query selector"),
+            JsonValue::String(text) if text.is_empty() => return Err("empty read selector"),
             _ => {}
         }
     }
@@ -1181,6 +1186,41 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn known_answer_run_uses_the_catalog_on_the_way_to_the_daemon() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let oracle = "ee".repeat(32);
+        let argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-04", "--oracle", &oracle,
+            "--as-of", "anc_0000000000000001", "--allow-older-cut"].map(str::to_owned);
+        let command = catalog.parse_cli(&argv).unwrap();
+        let rendered = catalog.render_argv(&command).unwrap();
+        let call = super::parse_daemon_command(
+            &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+        ).unwrap().unwrap();
+        assert_eq!(call.verb, "ratebase.known_answer");
+        assert_eq!(call.args, command.into_arguments());
+        assert_eq!(call.args["ka_id"].as_str(), Some("KA-RB-04"));
+        assert_eq!(call.args["oracle"].as_str(), Some(oracle.as_str()));
+        assert_eq!(call.args["allow_older_cut"], JsonValue::Bool(true));
+
+        for alias in ["--id", "--ka-id"] {
+            let via_alias = parse_daemon_command(&["ratebase", "known-answer", alias, "KA-RB-02",
+                "--index-year=2026"]).unwrap().unwrap();
+            assert_eq!(via_alias.args["ka_id"].as_str(), Some("KA-RB-02"));
+            assert_eq!(via_alias.args["index_year"], JsonValue::unsigned(2026));
+        }
+        for invalid in [
+            vec!["KA-RB-04", "--id", "KA-RB-01"],
+            vec!["KA-RB-04", "--filings", "[]"],
+            vec!["KA-RB-04", "--as-of=a", "--as-of=b"],
+            vec!["KA-RB-02", "--index-year=2026.5"],
+        ] {
+            let mut words = vec!["ratebase", "known-answer", "run"];
+            words.extend(invalid);
+            assert!(super::parse_daemon_command(&words, &catalog).is_err());
+        }
     }
 
     #[test]
@@ -1473,7 +1513,15 @@ mod tests {
         let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
         let catalog = crate::catalog::build(&snapshot).unwrap();
         let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
-        assert_eq!(catalog.parse_cli(&argv).unwrap().into_arguments(), invocation.args);
+        let command = catalog.parse_cli(&argv).unwrap();
+        let rendered = catalog.render_argv(&command).unwrap();
+        let forwarded = super::parse_daemon_command(
+            &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+        ).unwrap().unwrap();
+        assert_eq!(forwarded.args, invocation.args);
+        assert_eq!(command.into_arguments(), invocation.args);
+        let ordinary = parse_daemon_command(&["forecast", "show", "--verify=false", "--", "fc_first"]).unwrap().unwrap();
+        assert_eq!(ordinary.args["verify"], JsonValue::Bool(false));
         assert!(parse_daemon_command(&["forecast", "show", "fc_first", "--verify", "--verify"]).is_err());
         assert!(parse_daemon_command(&["forecast", "register", "--verify"]).is_err());
     }

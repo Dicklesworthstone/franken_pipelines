@@ -118,9 +118,9 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.known-answer.run:input:1"
 output_schema = "urn:fpline:ratebase.known-answer.run:output:1"
-refusals = []
+refusals = [208, 270]
 idempotency = "none"
-examples = [{ description = "Run KA-RB-02 ceiling and PCT check for index year 2026", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-02", "--index-year", "2026"] }, { description = "Run KA-RB-01 Kahn cohort check with oracle identifier", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-01", "--oracle", "rm26-6"] }]
+examples = [{ description = "Replay the Form 2 Page 520 census against the installed independent comparison panel at a retained anchor", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-04", "--as-of", "INPUT_ANCHOR", "--allow-older-cut"] }, { description = "Run KA-RB-02 ceiling and PCT check for index year 2026", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-02", "--index-year", "2026"] }, { description = "Run KA-RB-01 Kahn cohort check with oracle identifier", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-01", "--oracle", "rm26-6"] }]
 mcp_cluster = "ratebase"
 tui_view = "ratebase"
 
