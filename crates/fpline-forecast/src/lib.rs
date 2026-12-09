@@ -22,6 +22,7 @@ mod point;
 mod quantiles;
 pub mod resolved_score;
 mod score;
+pub mod skill;
 mod values;
 
 pub use discrete::DiscreteDistribution;
