@@ -253,6 +253,7 @@ pub struct FaultDurableFs {
     /// Paths removed in `files`, awaiting parent `flush_dir` before leaving `durable_files`.
     pending_unlinks: std::collections::BTreeSet<PathBuf>,
     pending_fault: DiskFaultMode,
+    fault_skip: u64,
     fault_fired: bool,
     write_ops: u64,
     flush_ops: u64,
@@ -277,6 +278,7 @@ impl FaultDurableFs {
             flushed_inodes: BTreeMap::new(),
             pending_unlinks: std::collections::BTreeSet::new(),
             pending_fault: DiskFaultMode::None,
+            fault_skip: 0,
             fault_fired: false,
             write_ops: 0,
             flush_ops: 0,
@@ -285,9 +287,18 @@ impl FaultDurableFs {
         }
     }
 
-    /// Arm a one-shot PO-TRENCH-9 fault mode.
+    /// Arm a one-shot PO-TRENCH-9 fault mode on the next matching I/O operation.
     pub fn arm_fault(&mut self, fault: DiskFaultMode) {
         self.pending_fault = fault;
+        self.fault_skip = 0;
+        self.fault_fired = false;
+    }
+
+    /// Arm a one-shot PO-TRENCH-9 fault mode after skipping `skip` matching I/O operations
+    /// (enables injecting mid-transaction faults between cross-context batch 0 and batch 1).
+    pub fn arm_fault_after(&mut self, skip: u64, fault: DiskFaultMode) {
+        self.pending_fault = fault;
+        self.fault_skip = skip;
         self.fault_fired = false;
     }
 
@@ -334,6 +345,10 @@ impl FaultDurableFs {
 
     fn take_fault(&mut self, expected: DiskFaultMode) -> bool {
         if self.pending_fault == expected && !self.fault_fired {
+            if self.fault_skip > 0 {
+                self.fault_skip -= 1;
+                return false;
+            }
             self.fault_fired = true;
             self.pending_fault = DiskFaultMode::None;
             true
@@ -374,7 +389,11 @@ impl DurableFs for FaultDurableFs {
             });
         }
         self.write_ops += 1;
-        self.pending_unlinks.remove(&p);
+        // W15-LAB-1: keep `pending_unlinks` intact until `flush_file` promotes a flushed inode,
+        // so an unflushed overwrite of a deleted/renamed durable path never resurrects old bytes.
+        if self.durable_files.contains_key(&p) {
+            self.pending_unlinks.insert(p.clone());
+        }
         self.flushed_inodes.remove(&p);
         if self.take_fault(DiskFaultMode::TornStageWrite) {
             let kept = bytes.len() / 2;
@@ -451,7 +470,8 @@ impl DurableFs for FaultDurableFs {
                 detail: "injected PO-TRENCH-9 flush error".to_owned(),
             });
         }
-        self.flushed_inodes.insert(p, data);
+        self.flushed_inodes.insert(p.clone(), data);
+        self.pending_unlinks.remove(&p);
         Ok(())
     }
 
@@ -471,15 +491,28 @@ impl DurableFs for FaultDurableFs {
         }
         let data = self.files.remove(&src).expect("checked src exists");
         self.files.insert(dst.clone(), data);
-        if let Some(flushed) = self.flushed_inodes.remove(&src) {
+        if src == dst {
+            if let Some(flushed) = self.flushed_inodes.remove(&src) {
+                self.flushed_inodes.insert(dst.clone(), flushed);
+                self.pending_unlinks.remove(&dst);
+            }
+            return Ok(());
+        }
+        let src_was_flushed = if let Some(flushed) = self.flushed_inodes.remove(&src) {
             self.flushed_inodes.insert(dst.clone(), flushed);
+            true
         } else {
             self.flushed_inodes.remove(&dst);
-        }
+            false
+        };
         if self.durable_files.contains_key(&src) {
             self.pending_unlinks.insert(src);
         }
-        self.pending_unlinks.remove(&dst);
+        if src_was_flushed {
+            self.pending_unlinks.remove(&dst);
+        } else if self.durable_files.contains_key(&dst) {
+            self.pending_unlinks.insert(dst);
+        }
         Ok(())
     }
 

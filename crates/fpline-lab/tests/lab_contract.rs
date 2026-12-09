@@ -600,6 +600,46 @@ fn fault_durable_fs_crash_rollback_and_os_parity() {
     assert!(matches!(fs.flush_dir(Path::new(""), FlushMode::PosixFsyncDir), Err(PersistFault::InvalidPath { .. })));
     assert!(matches!(fs.flush_dir(Path::new("/a/../b"), FlushMode::PosixFsyncDir), Err(PersistFault::InvalidPath { .. })));
     assert!(matches!(fs.flush_dir(Path::new("/a/dst"), FlushMode::PosixFsyncDir), Err(PersistFault::InvalidPath { .. })));
+
+    // W15-LAB-1: unlink + unflushed recreate + flush_dir + crash must drop the un-synced file & respect unlink.
+    fs.remove_file(Path::new("/a/dst")).unwrap();
+    fs.write_temp(Path::new("/a/dst"), b"unflushed-new").unwrap();
+    fs.flush_dir(Path::new("/a"), FlushMode::PosixFsyncDir).unwrap();
+    fs.simulate_crash();
+    assert!(!fs.exists(Path::new("/a/dst")), "unflushed write_temp after unlink must not resurrect old durable bytes");
+
+    // W15-LAB-1: unflushed rename overwriting durable file + flush_dir + crash must not resurrect stale durable bytes.
+    fs.write_temp(Path::new("/a/v1.tmp"), b"v1").unwrap();
+    fs.flush_file(Path::new("/a/v1.tmp"), FlushMode::PosixFsyncDir).unwrap();
+    fs.rename(Path::new("/a/v1.tmp"), Path::new("/a/live")).unwrap();
+    fs.flush_dir(Path::new("/a"), FlushMode::PosixFsyncDir).unwrap();
+    fs.write_temp(Path::new("/a/v2.tmp"), b"v2-unflushed").unwrap();
+    fs.rename(Path::new("/a/v2.tmp"), Path::new("/a/live")).unwrap();
+    fs.flush_dir(Path::new("/a"), FlushMode::PosixFsyncDir).unwrap();
+    fs.simulate_crash();
+    assert!(!fs.exists(Path::new("/a/live")), "unflushed rename over durable + flush_dir must unlink stale v1");
+
+    // W15-LAB-1: arm_fault_after(skip=1, ...) skips the first matching flush and fires on the second.
+    fs.arm_fault_after(1, fpline_lab::DiskFaultMode::FileFlushError);
+    fs.write_temp(Path::new("/a/s0.tmp"), b"zero").unwrap();
+    fs.flush_file(Path::new("/a/s0.tmp"), FlushMode::PosixFsyncDir).unwrap();
+    assert!(!fs.fault_fired());
+    fs.write_temp(Path::new("/a/s1.tmp"), b"one").unwrap();
+    assert!(fs.flush_file(Path::new("/a/s1.tmp"), FlushMode::PosixFsyncDir).is_err());
+    assert!(fs.fault_fired());
+
+    // W15-LAB-2: plant_obligation_leak combined with halt_before: Some(Publish) still leaks and fails oracle.
+    let nof = FaultRecipe::no_fault();
+    let leak_ev = run_reference_protocol(
+        make_identity(99, &nof, "w15.leak_halt"),
+        nof,
+        &RunOptions {
+            plant_obligation_leak: true,
+            halt_before: Some(ProtocolBoundary::Publish),
+            ..RunOptions::default()
+        },
+    );
+    assert_eq!(leak_ev.verdict, CaseVerdict::Fail);
 }
 
 #[test]

@@ -62,9 +62,20 @@ BIN_RC=$?
 set -e
 
 if [[ -f "$STAGE_LOG" ]]; then
-  cp "$STAGE_LOG" "$LOG_PATH"
-  if [[ -f "${STAGE_LOG}.${RUN_ID}.crash_pack.json" ]]; then
-    cp "${STAGE_LOG}.${RUN_ID}.crash_pack.json" "${LOG_PATH}.${RUN_ID}.crash_pack.json"
+  if [[ -L "$LOG_PATH" ]]; then
+    echo "bd-029-e2e: refusing symlink at log destination $LOG_PATH" >&2
+    exit 8
+  fi
+  PUB_TMP=""
+  if PUB_TMP="$(mktemp "$(dirname -- "$LOG_PATH")/.bd029_pub.XXXXXX" 2>/dev/null)"; then
+    if cp "$STAGE_LOG" "$PUB_TMP" 2>/dev/null && mv -f "$PUB_TMP" "$LOG_PATH" 2>/dev/null; then
+      PUB_TMP=""
+    else
+      rm -f "$PUB_TMP"
+      echo "bd-029-e2e: warning: could not publish staged log to $LOG_PATH" >&2
+    fi
+  else
+    echo "bd-029-e2e: warning: could not create temp file in $(dirname -- "$LOG_PATH")" >&2
   fi
 fi
 
@@ -72,7 +83,7 @@ export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
 if [[ $BIN_RC -ne 0 ]]; then
   if [[ -f "$STAGE_LOG" ]]; then
-    python3 - "$LOG_PATH" <<'PY' >&2 || true
+    if ! python3 - "$STAGE_LOG" <<'PY' >&2
 import pathlib, sys, tomllib, testlog_v1 as tl
 p = pathlib.Path(sys.argv[1])
 ft_path = pathlib.Path("fixtures/lab/protocol-faults.toml")
@@ -82,9 +93,16 @@ for row in ft["recipe"]:
     if row["class"] != "none":
         cm.setdefault(row["class"], set()).add(row["control"])
 fl = {"library_digest": tl.blake3_bytes(ft_path.read_bytes()), "classes": {c: {"controls": sorted(v), "trials": 1} for c, v in cm.items()}}
-tl.validate_log_bytes(p.read_bytes(), expected_bead="BD-029", expected_bin_digests={}, fault_library=fl, log_path=p)
+try:
+    tl.validate_log_bytes(p.read_bytes(), expected_bead="BD-029", expected_bin_digests={}, fault_library=fl, log_path=p)
+except Exception as exc:
+    print(f"bd-029-e2e: failing log validation rejected: {exc}")
+    sys.exit(8)
 print(f"bd-029-e2e: failing log validated cleanly at {p}")
 PY
+    then
+      echo "bd-029-e2e: failing log failed FMT-TESTLOG-1 validation" >&2
+    fi
   fi
   ERR_TXT="$(cat "$ERR_FILE" 2>/dev/null || true)"
   echo "bd-029-e2e: probe exited with code $BIN_RC: $ERR_TXT" >&2

@@ -32,7 +32,8 @@ Separate from the Cx-free integer-tick discrete-event episode clock (`§39.9`).
   boundaries, catching control (or `"missed"`), all 12 runtime-fed oracle observations,
   reconciled batch ID, canonical `LabTrace`, BLAKE3 `trace_digest`, and any propagated
   target refusal code/exit.
-- Byte-stable canonical trace serialization (`to_canonical_bytes`/`from_canonical_bytes`)
+- Byte-stable canonical trace serialization (`to_canonical_bytes`/`from_canonical_bytes`,
+  `FPLINE-LAB-TRACE/1`: 7-field header, 8-column event rows including exact escaped detail fields)
   and `verify_replay` divergence diagnostics preserving both traces on mismatch.
 - `MatrixSummary` (1,000-seed CI coverage), `DporSummary` (DPOR equivalence classes and
   per-boundary visit counts), declarative `lab_test!` manifests (`LabTestManifest`), and

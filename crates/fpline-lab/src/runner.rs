@@ -626,38 +626,50 @@ pub fn run_reference_protocol(
             match recipe.class {
                 FaultClass::Cancel => {
                     observed_branch = "reserve:cancel".to_owned();
-                    let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Cancel);
-                    obligation_id = None;
+                    let aborted_ok = if opts.plant_obligation_leak {
+                        false
+                    } else {
+                        obligation_id = None;
+                        lab.state.abort_obligation(ob, ObligationAbortReason::Cancel).is_ok()
+                    };
                     cancel_proto(&mut lab, &phase, &proto_waker);
                     aborted = true;
-                    if !opts.plant_uncaught_fault {
+                    if aborted_ok && !opts.plant_uncaught_fault {
                         control = "obligation_abort_on_cancel".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Reserve), "fault.cancel", batch_id.clone(), control.clone(), None);
                 }
                 FaultClass::Crash => {
                     observed_branch = "reserve:crash".to_owned();
-                    let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Error);
-                    obligation_id = None;
+                    let aborted_ok = if opts.plant_obligation_leak {
+                        false
+                    } else {
+                        obligation_id = None;
+                        lab.state.abort_obligation(ob, ObligationAbortReason::Error).is_ok()
+                    };
                     let _ = supervisor.report_writer_failure(
                         ctx,
                         vt,
                         ChildFailure::TransientPanic { detail: "reserve crash".into() },
                     );
                     aborted = true;
-                    if !opts.plant_uncaught_fault {
+                    if aborted_ok && !opts.plant_uncaught_fault {
                         control = "supervisor_transient_restart".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Reserve), "fault.crash", batch_id.clone(), control.clone(), None);
                 }
                 FaultClass::Partition => {
                     observed_branch = "reserve:partition".to_owned();
-                    let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Cancel);
-                    obligation_id = None;
+                    let aborted_ok = if opts.plant_obligation_leak {
+                        false
+                    } else {
+                        obligation_id = None;
+                        lab.state.abort_obligation(ob, ObligationAbortReason::Cancel).is_ok()
+                    };
                     let r = RuntimeRefusal::indeterminate(ctx, &batch_id, "partition at reserve boundary");
                     let pr = PropagatedRefusal::from_runtime(&r);
                     aborted = true;
-                    if !opts.plant_uncaught_fault {
+                    if aborted_ok && !opts.plant_uncaught_fault {
                         control = "indeterminate_505_reconcile".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Reserve), "fault.partition", batch_id.clone(), control.clone(), Some((pr.code, pr.exit)));
@@ -708,41 +720,53 @@ pub fn run_reference_protocol(
             match recipe.class {
                 FaultClass::Cancel => {
                     observed_branch = "commit:cancel".to_owned();
-                    if let Some(ob) = obligation_id.take() {
-                        let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Cancel);
-                    }
+                    let aborted_ok = if opts.plant_obligation_leak {
+                        false
+                    } else if let Some(ob) = obligation_id.take() {
+                        lab.state.abort_obligation(ob, ObligationAbortReason::Cancel).is_ok()
+                    } else {
+                        false
+                    };
                     cancel_proto(&mut lab, &phase, &proto_waker);
                     aborted = true;
-                    if !opts.plant_uncaught_fault {
+                    if aborted_ok && !opts.plant_uncaught_fault {
                         control = "abort_uncommitted_obligation".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Commit), "fault.cancel", batch_id.clone(), control.clone(), None);
                 }
                 FaultClass::Crash => {
                     observed_branch = "commit:crash".to_owned();
-                    if let Some(ob) = obligation_id.take() {
-                        let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Error);
-                    }
+                    let aborted_ok = if opts.plant_obligation_leak {
+                        false
+                    } else if let Some(ob) = obligation_id.take() {
+                        lab.state.abort_obligation(ob, ObligationAbortReason::Error).is_ok()
+                    } else {
+                        true
+                    };
                     let _ = supervisor.report_writer_failure(
                         ctx,
                         vt,
                         ChildFailure::TransientPanic { detail: "commit crash".into() },
                     );
                     aborted = true;
-                    if !opts.plant_uncaught_fault {
+                    if aborted_ok && !opts.plant_uncaught_fault {
                         control = "supervisor_transient_restart".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Commit), "fault.crash", batch_id.clone(), control.clone(), None);
                 }
                 FaultClass::Partition => {
                     observed_branch = "commit:partition".to_owned();
-                    if let Some(ob) = obligation_id.take() {
-                        let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Cancel);
-                    }
+                    let aborted_ok = if opts.plant_obligation_leak {
+                        false
+                    } else if let Some(ob) = obligation_id.take() {
+                        lab.state.abort_obligation(ob, ObligationAbortReason::Cancel).is_ok()
+                    } else {
+                        true
+                    };
                     let r = RuntimeRefusal::indeterminate(ctx, &batch_id, "partition after commit submit");
                     let pr = PropagatedRefusal::from_runtime(&r);
                     aborted = true;
-                    if !opts.plant_uncaught_fault {
+                    if aborted_ok && !opts.plant_uncaught_fault {
                         control = "indeterminate_505_reconcile".to_owned();
                     }
                     trace.push(vt, Some(ProtocolBoundary::Commit), "fault.partition", batch_id.clone(), control.clone(), Some((pr.code, pr.exit)));
@@ -825,9 +849,13 @@ pub fn run_reference_protocol(
                         reached.push(ProtocolBoundary::Publish);
                         fault_applied = true;
                         observed_branch = "publish:failed_dir_publish".to_owned();
-                        if let Some(ob) = obligation_id.take() {
-                            let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Error);
-                        }
+                        let aborted_ok = if opts.plant_obligation_leak {
+                            false
+                        } else if let Some(ob) = obligation_id.take() {
+                            lab.state.abort_obligation(ob, ObligationAbortReason::Error).is_ok()
+                        } else {
+                            true
+                        };
                         let r = match supervisor.report_writer_failure(
                             ctx,
                             pvt,
@@ -837,7 +865,7 @@ pub fn run_reference_protocol(
                             Ok(_) => RuntimeRefusal::writer_degraded(ctx, 0, fault.to_string()),
                         };
                         let pr = PropagatedRefusal::from_runtime(&r);
-                        if !opts.plant_uncaught_fault && fs.fault_fired() {
+                        if aborted_ok && !opts.plant_uncaught_fault && fs.fault_fired() {
                             control = "dir_flush_fault_refusal".to_owned();
                         }
                         trace.push(pvt, Some(ProtocolBoundary::Publish), "fault.dir_publish", batch_id.clone(), control.clone(), Some((pr.code, pr.exit)));
@@ -845,9 +873,13 @@ pub fn run_reference_protocol(
                         aborted = true;
                     } else {
                         observed_branch = format!("commit:{}", recipe.class.as_str());
-                        if let Some(ob) = obligation_id.take() {
-                            let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Error);
-                        }
+                        let aborted_ok = if opts.plant_obligation_leak {
+                            false
+                        } else if let Some(ob) = obligation_id.take() {
+                            lab.state.abort_obligation(ob, ObligationAbortReason::Error).is_ok()
+                        } else {
+                            true
+                        };
                         let r = match supervisor.report_writer_failure(
                             ctx,
                             vt,
@@ -857,7 +889,7 @@ pub fn run_reference_protocol(
                             Ok(_) => RuntimeRefusal::writer_degraded(ctx, 0, fault.to_string()),
                         };
                         let pr = PropagatedRefusal::from_runtime(&r);
-                        if !opts.plant_uncaught_fault && fs.fault_fired() {
+                        if aborted_ok && !opts.plant_uncaught_fault && fs.fault_fired() {
                             control = match recipe.class {
                                 FaultClass::TornSegment => "short_write_reject_and_degrade",
                                 FaultClass::LostWrite => "checksum_mismatch_reject",
@@ -878,7 +910,9 @@ pub fn run_reference_protocol(
         }
     } else if !aborted {
         observed_branch = "halted_before_commit".to_owned();
-        if let Some(ob) = obligation_id.take() {
+        if !opts.plant_obligation_leak
+            && let Some(ob) = obligation_id.take()
+        {
             let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Cancel);
         }
         aborted = true;
@@ -1008,7 +1042,9 @@ pub fn run_reference_protocol(
         }
     } else if !aborted {
         observed_branch = "halted_before_publish".to_owned();
-        if let Some(ob) = obligation_id.take() {
+        if !opts.plant_obligation_leak
+            && let Some(ob) = obligation_id.take()
+        {
             let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Cancel);
         }
     }
@@ -1441,14 +1477,20 @@ fn run_concurrent_protocol_in_lab(
         sched.schedule(t_pub, 0);
     }
     let _ = lab.run_until_idle();
-    let committed_ok = lab.state.commit_obligation(ob).is_ok();
+    let did_commit = shared.lock().expect("dpor proto lock").committed;
+    let settled_ok = if did_commit {
+        lab.state.commit_obligation(ob).is_ok()
+    } else {
+        let _ = lab.state.abort_obligation(ob, ObligationAbortReason::Error);
+        false
+    };
     lab.scheduler.lock().schedule(ob_holder, 0);
     let _ = lab.run_until_quiescent();
     if let Some(reg) = lab.state.region(root) {
         reg.set_state(RegionState::Closed);
     }
     let g = shared.lock().expect("dpor proto lock");
-    let final_ok = committed_ok && g.invariant_ok && g.reserved && g.committed && g.published;
+    let final_ok = settled_ok && g.invariant_ok && g.reserved && g.committed && g.published;
     let seen: BTreeSet<ProtocolBoundary> = g.log.iter().map(|(b, _)| *b).collect();
     let order: Vec<&'static str> = g.log.iter().map(|(_, tag)| *tag).collect();
     (seen, order, final_ok)
@@ -1503,21 +1545,24 @@ pub fn run_dpor_exploration(base_seed: u64, max_runs: usize) -> DporSummary {
             }
             executed_runs += 1;
             dpor_classes.insert(run.fingerprint);
-            let outcome_ok = if let Some((seen, order, inv_ok)) = outcomes.get(idx) {
+            let (outcome_ok, exp_order) = if let Some((seen, order, inv_ok)) = outcomes.get(idx) {
                 for &b in seen {
                     *boundary_hits.entry(b).or_insert(0) += 1;
                 }
                 observed_orders.insert(order.clone());
-                *inv_ok
+                (*inv_ok, Some(order.as_slice()))
             } else {
-                false
+                (false, None)
             };
             // DporExplorer::run_once omits `.with_oracles(LAB_RUNTIME_FED_ORACLE_NAMES)`; replay
-            // each unique discovered seed with all 12 runtime-fed oracles enabled (`BD-029` AC-3).
-            let mut olab = LabRuntime::new(build_lab_config(run.seed, ChaosProfile::Off, 512, 4096));
-            let (_, _, o_inv_ok) = run_concurrent_protocol_in_lab(&mut olab);
+            // each unique discovered seed with all 12 runtime-fed oracles enabled (`BD-029` AC-3)
+            // and verify exact schedule-order reproduction (`W15-LAB-3`).
+            let mut olab = LabRuntime::new(build_lab_config(run.seed, ChaosProfile::Off, 4096, 4096));
+            let (_, o_order, o_inv_ok) = run_concurrent_protocol_in_lab(&mut olab);
             let orep = olab.report();
+            let order_matches = exp_order.is_some_and(|eo| eo == o_order.as_slice());
             let oracles_ok = o_inv_ok
+                && order_matches
                 && orep.invariant_violations.is_empty()
                 && extract_runtime_fed_observations(Some(&orep.oracle_report))
                     .is_ok_and(|obs| obs.len() == 12 && obs.iter().all(|o| o.passed));

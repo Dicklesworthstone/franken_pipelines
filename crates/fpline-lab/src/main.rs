@@ -108,9 +108,21 @@ fn valid_rfc3339_ms_utc(s: &str) -> bool {
 }
 
 fn current_commit_digest() -> Digest {
-    if let Ok(out) = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
+    // Anchor git inspection to this crate's repository root (never caller's arbitrary CWD)
+    // and fall back to the compiled source snapshot whenever dirty or outside git (`W15-LAB-5`).
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if let Ok(status_out) = std::process::Command::new("git")
+        .args(["-C"])
+        .arg(manifest_dir)
+        .args(["status", "--porcelain", "--untracked-files=no"])
         .output()
+        && status_out.status.success()
+        && status_out.stdout.is_empty()
+        && let Ok(out) = std::process::Command::new("git")
+            .args(["-C"])
+            .arg(manifest_dir)
+            .args(["rev-parse", "HEAD"])
+            .output()
         && out.status.success()
     {
         let sha = String::from_utf8_lossy(&out.stdout);
