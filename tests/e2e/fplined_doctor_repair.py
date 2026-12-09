@@ -337,7 +337,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             )
 
             # 6. Repair prepare, unprepared-digest refusal, repair run, and idempotent replay.
-            prep_key = f"fpline1:{WORLD}:repair:CELL-FIL:bd046plan1:NT:g0"
+            prep_key = f"fpline1:{WORLD}:rep:CELL-FIL:bd046plan1:NT:g0"
             rc_p, e_p, _, ex_p, ms_p = cli.invoke(
                 op_cred,
                 ["repair", "prepare", "--context", "CELL-FIL"],
@@ -357,7 +357,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             )
 
             bogus_dig = "d" * 64
-            bogus_key = f"fpline1:{WORLD}:repair:CELL-FIL:bd046bogus:NT:g0"
+            bogus_key = f"fpline1:{WORLD}:rep:CELL-FIL:bd046bogus:NT:g0"
             rc_b, e_b, _, ex_b, ms_b = cli.invoke(
                 op_cred,
                 ["repair", "run", "--digest", bogus_dig],
@@ -377,7 +377,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 exp_title_override="UnpreparedRepairDigest",
             )
 
-            run_key = f"fpline1:{WORLD}:repair:CELL-FIL:bd046run1:NT:g0"
+            run_key = f"fpline1:{WORLD}:rep:CELL-FIL:bd046run1:NT:g0"
             anc_pre_run = cli.current_anchor(op_cred)
             rc_r, e_r, _, ex_r, ms_r = cli.invoke(
                 op_cred,
@@ -417,7 +417,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             # 7. Prepare on CELL-FIL, advance non-degraded CELL-DEC via open.resolve -> 561 StaleAnchor on repair.run.
             # Note: ci_cred lacks RepairAdmin so daemon.repair_via_unauthorized_ci hits role-first 306 RoleNotHeld;
             # non-interactive RepairAdmin 309 MintSurface is asserted in gate_verbs_01_live_bd_102.rs.
-            prep_key2 = f"fpline1:{WORLD}:repair:CELL-FIL:bd046plan2:NT:g0"
+            prep_key2 = f"fpline1:{WORLD}:rep:CELL-FIL:bd046plan2:NT:g0"
             rc_p2, e_p2, _, _, _ = cli.invoke(
                 op_cred,
                 ["repair", "prepare", "--context", "CELL-FIL"],
@@ -447,7 +447,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                     reason=f"head-advance setup failed: rc_p2={rc_p2} rc_adv={rc_adv} pre={anc_post_rep!r} post={anc_stale!r}",
                 )
             else:
-                stale_key = f"fpline1:{WORLD}:repair:CELL-FIL:bd046runstale:NT:g0"
+                stale_key = f"fpline1:{WORLD}:rep:CELL-FIL:bd046runstale:NT:g0"
                 rc_st, e_st, _, ex_st, ms_st = cli.invoke(
                     op_cred,
                     ["repair", "run", "--digest", stale_plan],
@@ -458,7 +458,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 )
                 check_refusal("daemon.head_advance_then_run", rc_st, e_st, ex_st, ms_st, exp_exit=6, exp_codes={"FPLINE-REF-561"})
 
-            ci_key = f"fpline1:{WORLD}:repair:CELL-FIL:bd046ci:NT:g0"
+            ci_key = f"fpline1:{WORLD}:rep:CELL-FIL:bd046ci:NT:g0"
             rc_ci, e_ci, _, ex_ci, ms_ci = cli.invoke(
                 ci_cred,
                 ["repair", "run", "--digest", stale_plan or bogus_dig],

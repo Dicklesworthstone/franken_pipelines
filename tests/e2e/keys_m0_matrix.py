@@ -342,15 +342,15 @@ def run_matrix(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) 
             cli = Client(sock1, fpline_bin, fpline_dig)
 
             # Seed one initial anchor if absent so anchor_before/anchor_after assertions have concrete anchors.
-            prep_key = f"fpline1:{WORLD}:repair:CELL-FIL:plan1:NT:g0"
+            prep_key = f"fpline1:{WORLD}:rep:CELL-FIL:plan1:NT:g0"
             prep_cli = ["repair", "prepare", "--context", "CELL-FIL"]
             prep_args: dict[str, Any] = {"context": "CELL-FIL"}
 
             # --- 1. PREPARE (repair.prepare) ---
+            anc = cli.current_anchor(op_cred)
+            rc, env, raw, ex, ms = cli.invoke(op_cred, prep_cli, "repair.prepare", prep_args, None, anchor_before=anc)
+            rec_refusal("keys.prepare.missing_key", rc, env, raw, ex, ms, exp_exit=2, exp_codes={"FPLINE-REF-201"}, exp_title_override="MissingIdempotencyKey")
             if fpline_bin:
-                anc = cli.current_anchor(op_cred)
-                rc, env, raw, ex, ms = cli.invoke(op_cred, prep_cli, "repair.prepare", prep_args, None, anchor_before=anc)
-                rec_refusal("keys.prepare.missing_key", rc, env, raw, ex, ms, exp_exit=2, exp_codes={"FPLINE-REF-201"}, exp_title_override="MissingIdempotencyKey")
                 rc_d, env_d, raw_d, _, ms_d = cli.invoke(
                     op_cred, prep_cli, "repair.prepare", prep_args, prep_key, extra_cli=["--key", prep_key]
                 )
@@ -369,14 +369,15 @@ def run_matrix(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) 
                     elapsed_ms=ms_d,
                 )
 
-            for label, bad_k, exp_exit, exp_code in [
-                ("foreign_shadow", "fpline1:shp.otherdep:repair:CELL-FIL:plan1:NT:g0", 7, "FPLINE-REF-305"),
-                ("foreign_sim", "fpline1:sim.w7kq2ma.3e81c0d9:repair:CELL-FIL:plan1:NT:g0", 7, "FPLINE-REF-305"),
-                ("malformed_sim", "fpline1:sim.s1.0a1b2c3d:repair:CELL-FIL:plan1:NT:g0", 2, "FPLINE-REF-201"),
+            for label, bad_k, exp_exit, exp_code, title_ov in [
+                ("foreign_shadow", "fpline1:shp.otherdep:rep:CELL-FIL:plan1:NT:g0", 7, "FPLINE-REF-305", None),
+                ("foreign_sim", "fpline1:sim.w7kq2ma.3e81c0d9:rep:CELL-FIL:plan1:NT:g0", 7, "FPLINE-REF-305", None),
+                ("malformed_sim", "fpline1:sim.s1.0a1b2c3d:rep:CELL-FIL:plan1:NT:g0", 2, "FPLINE-REF-201", None),
+                ("wrong_family", f"fpline1:{WORLD}:repair:CELL-FIL:plan1:NT:g0", 2, "FPLINE-REF-201", "InvalidKeyFamily"),
             ]:
                 anc = cli.current_anchor(op_cred)
                 rc, env, raw, ex, ms = cli.invoke(op_cred, prep_cli, "repair.prepare", prep_args, bad_k, anchor_before=anc)
-                rec_refusal(f"keys.prepare.{label}", rc, env, raw, ex, ms, exp_exit=exp_exit, exp_codes={exp_code})
+                rec_refusal(f"keys.prepare.{label}", rc, env, raw, ex, ms, exp_exit=exp_exit, exp_codes={exp_code}, exp_title_override=title_ov)
 
             anc = cli.current_anchor(op_cred)
             rc, env_p1, _, ex, ms = cli.invoke(op_cred, prep_cli, "repair.prepare", prep_args, prep_key, anchor_before=anc)
@@ -496,33 +497,33 @@ def run_matrix(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) 
             )
 
             # --- 3. ADMIN (repair.run) ---
-            stale_key = f"fpline1:{WORLD}:repair:CELL-FIL:runstale:NT:g0"
+            stale_key = f"fpline1:{WORLD}:rep:CELL-FIL:runstale:NT:g0"
             rc, env, raw, ex, ms = cli.invoke(
                 op_cred, ["repair", "run", "--digest", plan1], "repair.run", {"digest": plan1},
                 stale_key, anchor_before=odr_anchor,
             )
             rec_refusal("keys.admin.stale_predecessor", rc, env, raw, ex, ms, exp_exit=6, exp_codes={"FPLINE-REF-561"})
 
-            prep_key2 = f"fpline1:{WORLD}:repair:CELL-FIL:plan2:NT:g0"
+            prep_key2 = f"fpline1:{WORLD}:rep:CELL-FIL:plan2:NT:g0"
             rc_p2, env_fresh_p, _, _, _ = cli.invoke(op_cred, prep_cli, "repair.prepare", prep_args, prep_key2, anchor_before=odr_anchor)
             plan2 = str((env_fresh_p.get("data") or {}).get("plan_digest", "")) if rc_p2 == 0 else ""
-            run_key = f"fpline1:{WORLD}:repair:CELL-FIL:run1:NT:g0"
+            run_key = f"fpline1:{WORLD}:rep:CELL-FIL:run1:NT:g0"
             run_cli = ["repair", "run", "--digest", plan2]
             run_args: dict[str, Any] = {"digest": plan2}
 
-            if fpline_bin:
-                anc = cli.current_anchor(op_cred)
-                rc, env, raw, ex, ms = cli.invoke(op_cred, run_cli, "repair.run", run_args, None, anchor_before=anc)
-                rec_refusal("keys.admin.missing_key", rc, env, raw, ex, ms, exp_exit=2, exp_codes={"FPLINE-REF-201"}, exp_title_override="MissingIdempotencyKey")
+            anc = cli.current_anchor(op_cred)
+            rc, env, raw, ex, ms = cli.invoke(op_cred, run_cli, "repair.run", run_args, None, anchor_before=anc)
+            rec_refusal("keys.admin.missing_key", rc, env, raw, ex, ms, exp_exit=2, exp_codes={"FPLINE-REF-201"}, exp_title_override="MissingIdempotencyKey")
 
-            for label, bad_k, exp_exit, exp_code in [
-                ("foreign_shadow", "fpline1:shp.otherdep:repair:CELL-FIL:run1:NT:g0", 7, "FPLINE-REF-305"),
-                ("foreign_sim", "fpline1:sim.w7kq2ma.3e81c0d9:repair:CELL-FIL:run1:NT:g0", 7, "FPLINE-REF-305"),
-                ("malformed_sim", "fpline1:sim.s1.0a1b2c3d:repair:CELL-FIL:run1:NT:g0", 2, "FPLINE-REF-201"),
+            for label, bad_k, exp_exit, exp_code, title_ov in [
+                ("foreign_shadow", "fpline1:shp.otherdep:rep:CELL-FIL:run1:NT:g0", 7, "FPLINE-REF-305", None),
+                ("foreign_sim", "fpline1:sim.w7kq2ma.3e81c0d9:rep:CELL-FIL:run1:NT:g0", 7, "FPLINE-REF-305", None),
+                ("malformed_sim", "fpline1:sim.s1.0a1b2c3d:rep:CELL-FIL:run1:NT:g0", 2, "FPLINE-REF-201", None),
+                ("wrong_family", f"fpline1:{WORLD}:repair:CELL-FIL:run1:NT:g0", 2, "FPLINE-REF-201", "InvalidKeyFamily"),
             ]:
                 anc = cli.current_anchor(op_cred)
                 rc, env, raw, ex, ms = cli.invoke(op_cred, run_cli, "repair.run", run_args, bad_k, anchor_before=anc)
-                rec_refusal(f"keys.admin.{label}", rc, env, raw, ex, ms, exp_exit=exp_exit, exp_codes={exp_code})
+                rec_refusal(f"keys.admin.{label}", rc, env, raw, ex, ms, exp_exit=exp_exit, exp_codes={exp_code}, exp_title_override=title_ov)
 
             anc = cli.current_anchor(op_cred)
             rc, env_r1, _, ex, ms = cli.invoke(op_cred, run_cli, "repair.run", run_args, run_key, anchor_before=anc)

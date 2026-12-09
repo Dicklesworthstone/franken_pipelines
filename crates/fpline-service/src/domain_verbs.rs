@@ -53,6 +53,20 @@ pub(crate) struct StoredForecast {
     pub resolution_digest: Option<fpline_core::Digest>,
 }
 
+fn open_item_base_fields(row: &fpline_registry::open_queue::OpenRow, eval: &OpenDecisionEval) -> BTreeMap<String, JsonValue> {
+    let sarr = |v: &[String]| JsonValue::Array(v.iter().map(JsonValue::string).collect());
+    BTreeMap::from([
+        ("id".into(), JsonValue::string(&row.id)), ("aliases".into(), sarr(&row.aliases)),
+        ("owner".into(), JsonValue::string(row.owner.as_str())), ("owner_detail".into(), JsonValue::string(&row.owner_detail)),
+        ("status".into(), JsonValue::string(row.status.as_str())), ("effective_status".into(), JsonValue::string(eval.effective_status.as_str())),
+        ("closed_by".into(), eval.closed_by.as_deref().map_or(JsonValue::Null, JsonValue::string)),
+        ("active_scopes".into(), sarr(&eval.active_scopes)), ("expired_decision_count".into(), JsonValue::unsigned(eval.expired_count as u64)),
+        ("needed_by".into(), JsonValue::string(&row.needed_by)), ("needed_by_display".into(), JsonValue::string(&row.needed_by_display)),
+        ("blocks".into(), sarr(&row.blocks)), ("blocking_milestones".into(), sarr(&row.blocking_milestones)),
+        ("default".into(), JsonValue::string(&row.default)), ("question_digest".into(), JsonValue::string(row.question_digest.to_hex())),
+    ])
+}
+
 impl ServiceNode {
     fn explain_not_found(&self, session: Option<&VerifiedSession>) -> ServiceReply {
         let msg = "Requested record was not found or is not visible at the caller's authority level.";
@@ -68,297 +82,151 @@ impl ServiceNode {
 
     /// `fpline explain <id>` (`BD-047`, IW-01): resolves refusal codes (including permanent tombstones
     /// such as `FPLINE-REF-381 -> 301`), runtime ID prefixes, and authorized live records.
+    fn reply_explain_live<const N: usize>(
+        &self, mut data: BTreeMap<String, JsonValue>, anchor: Option<String>, kind: &str,
+        fields: [(&str, JsonValue); N], human: String,
+    ) -> ServiceReply {
+        data.insert("kind".into(), JsonValue::string(kind));
+        data.insert("found_live".into(), JsonValue::Bool(true));
+        for (k, v) in fields { data.insert(k.into(), v); }
+        self.reply_ok("explain.id", anchor, data, human)
+    }
+
     pub(crate) fn handle_explain_id(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("explain.id", &e); }
         let Some(id) = args.get("id").and_then(JsonValue::as_str) else { return self.reply_refusal("explain.id", 201, "MissingId", "explain requires --id <FPLINE-REF-nnn|anc_...|fc_...|cert_...|prefix>.", ExitCode::Usage, vec![]); };
         let id = id.trim();
         if id.is_empty() { return self.reply_refusal("explain.id", 201, "EmptyId", "explain --id must not be empty.", ExitCode::Usage, vec![]); }
 
-        let mut data = BTreeMap::new();
-        data.insert("id".into(), JsonValue::string(id));
+        let mut data = BTreeMap::from([("id".into(), JsonValue::string(id))]);
+        let latest = || self.latest_anchor_id.clone();
 
         // 1. Refusal codes (`FPLINE-REF-nnn`) enriched with canonical 272-code registry + tombstones.
         if let Some(num_str) = id.strip_prefix("FPLINE-REF-")
-            && num_str.len() == 3
-            && num_str.bytes().all(|b| b.is_ascii_digit())
+            && num_str.len() == 3 && num_str.bytes().all(|b| b.is_ascii_digit())
             && let Ok(code) = num_str.parse::<u16>()
         {
             let canon_refs = CanonicalRefusals::embedded();
             data.insert("kind".into(), JsonValue::string("refusal_code"));
             data.insert("code".into(), JsonValue::unsigned(u64::from(code)));
             if let Some(tomb) = resolve_tombstone(code) {
-                data.insert("tombstoned".into(), JsonValue::Bool(true));
-                data.insert("replacement_code".into(), JsonValue::string(format!("FPLINE-REF-{:03}", tomb.replacement_code)));
-                data.insert("tombstone_reason".into(), JsonValue::string(tomb.reason));
+                data.extend([("tombstoned".into(), JsonValue::Bool(true)), ("replacement_code".into(), JsonValue::string(format!("FPLINE-REF-{:03}", tomb.replacement_code))), ("tombstone_reason".into(), JsonValue::string(tomb.reason))]);
             } else if let Some(ct) = canon_refs.tombstone(code) {
-                data.insert("tombstoned".into(), JsonValue::Bool(true));
-                data.insert("replacement_code".into(), JsonValue::string(&ct.use_instead));
-                data.insert("tombstone_reason".into(), JsonValue::string(&ct.retired_meanings));
+                data.extend([("tombstoned".into(), JsonValue::Bool(true)), ("replacement_code".into(), JsonValue::string(&ct.use_instead)), ("tombstone_reason".into(), JsonValue::string(&ct.retired_meanings))]);
             } else {
                 data.insert("tombstoned".into(), JsonValue::Bool(false));
             }
             if let Some(row) = canon_refs.by_code(code) {
-                data.insert("name".into(), JsonValue::string(&row.name));
-                data.insert("meaning".into(), JsonValue::string(&row.meaning));
-                data.insert("exit".into(), JsonValue::unsigned(u64::from(row.exit)));
-                data.insert("exit_display".into(), JsonValue::string(&row.exit_display));
-                data.insert("owner".into(), JsonValue::string(&row.owner));
+                data.extend([("name".into(), JsonValue::string(&row.name)), ("meaning".into(), JsonValue::string(&row.meaning)), ("exit".into(), JsonValue::unsigned(u64::from(row.exit))), ("exit_display".into(), JsonValue::string(&row.exit_display)), ("owner".into(), JsonValue::string(&row.owner))]);
             }
             if let Some(block) = owner_block_for(code) {
-                data.insert("family".into(), JsonValue::string(block.family));
-                data.insert("owner_section".into(), JsonValue::string(block.owner_section));
+                data.extend([("family".into(), JsonValue::string(block.family)), ("owner_section".into(), JsonValue::string(block.owner_section))]);
             }
-            let exits: Vec<JsonValue> = allowed_exits_for_code(code)
-                .iter()
-                .map(|&e| JsonValue::unsigned(u64::from(e)))
-                .collect();
-            data.insert("allowed_exits".into(), JsonValue::Array(exits));
-            let parents: Vec<JsonValue> = CAUSE_RELATIONS
-                .iter()
-                .filter(|r| r.child_code == code)
-                .map(|r| {
-                    JsonValue::Object(BTreeMap::from([("parent_code".into(), JsonValue::string(format!("FPLINE-REF-{:03}", r.parent_code)),), ("note".into(), JsonValue::string(r.note)),]))
-                })
-                .collect();
-            data.insert("cause_parents".into(), JsonValue::Array(parents));
-            let eqs: Vec<JsonValue> = equivalent_codes_for(code)
-                .into_iter()
-                .map(|c| JsonValue::string(format!("FPLINE-REF-{c:03}")))
-                .collect();
-            data.insert("equivalent_codes".into(), JsonValue::Array(eqs));
-            let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok("explain.id", anchor, data, format!("explain {id}"));
+            data.insert("allowed_exits".into(), JsonValue::Array(allowed_exits_for_code(code).iter().map(|&e| JsonValue::unsigned(u64::from(e))).collect()));
+            data.insert("cause_parents".into(), JsonValue::Array(CAUSE_RELATIONS.iter().filter(|r| r.child_code == code).map(|r| JsonValue::Object(BTreeMap::from([("parent_code".into(), JsonValue::string(format!("FPLINE-REF-{:03}", r.parent_code))), ("note".into(), JsonValue::string(r.note))]))).collect()));
+            data.insert("equivalent_codes".into(), JsonValue::Array(equivalent_codes_for(code).into_iter().map(|c| JsonValue::string(format!("FPLINE-REF-{c:03}"))).collect()));
+            return self.reply_ok_latest("explain.id", data, format!("explain {id}"));
         }
 
-        // 1b. OPEN items (canonical IDs and registered aliases from `registries/open.toml`),
-        //     supporting optional `--as-of` anchor cut and `--as-of-date` expiry evaluation.
+        // 1b. OPEN items (canonical IDs and registered aliases from `registries/open.toml`).
         if let Some(open_row) = self.open_registry.resolve_id(id) {
             let (max_dec_seq, served_anchor) = match self.resolve_dec_cut(args) { Ok(v) => v, Err(msg) => return self.reply_refusal_for(Some(session), None, "explain.id", 201, "UnknownAnchor", &msg, ExitCode::DomainLaw, vec![]) };
             let as_of_unix = match self.open_as_of(args) { Ok(v) => v, Err(msg) => return self.reply_refusal_for(Some(session), None, "explain.id", 201, "InvalidAsOfDate", &msg, ExitCode::Usage, vec![]) };
-            let decisions = self.committed_open_decisions_for(&open_row.id, max_dec_seq);
-            let eval = evaluate_open_decisions(open_row.status, &decisions, as_of_unix);
-            data.insert("as_of_unix_seconds".into(), JsonValue::Number(as_of_unix.to_string()));
-            data.insert("kind".into(), JsonValue::string("open_item"));
-            data.insert("id".into(), JsonValue::string(&open_row.id));
-            data.insert("matched_as".into(), JsonValue::string(id));
-            data.insert("aliases".into(), JsonValue::Array(open_row.aliases.iter().map(JsonValue::string).collect()));
-            data.insert("owner".into(), JsonValue::string(open_row.owner.as_str()));
-            data.insert("owner_detail".into(), JsonValue::string(&open_row.owner_detail));
-            data.insert("default".into(), JsonValue::string(&open_row.default));
-            data.insert("blocks".into(), JsonValue::Array(open_row.blocks.iter().map(JsonValue::string).collect()));
-            data.insert("blocking_milestones".into(), JsonValue::Array(open_row.blocking_milestones.iter().map(JsonValue::string).collect()));
-            data.insert("needed_by".into(), JsonValue::string(&open_row.needed_by));
-            data.insert("needed_by_display".into(), JsonValue::string(&open_row.needed_by_display));
-            data.insert("status".into(), JsonValue::string(open_row.status.as_str()));
-            data.insert("effective_status".into(), JsonValue::string(eval.effective_status.as_str()));
-            data.insert("closed_by".into(), eval.closed_by.map_or(JsonValue::Null, JsonValue::string));
-            data.insert("active_scopes".into(), JsonValue::Array(eval.active_scopes.into_iter().map(JsonValue::string).collect()));
-            data.insert("expired_decision_count".into(), JsonValue::unsigned(eval.expired_count as u64));
-            data.insert("open_registry_digest".into(), JsonValue::string(self.open_registry.digest().to_hex()));
-            data.insert("found_live".into(), JsonValue::Bool(true));
-            return self.reply_ok("explain.id", served_anchor, data, format!("explain {} (open_item {})", id, open_row.id));
+            let eval = evaluate_open_decisions(open_row.status, &self.committed_open_decisions_for(&open_row.id, max_dec_seq), as_of_unix);
+            let sarr = |v: &[String]| JsonValue::Array(v.iter().map(JsonValue::string).collect());
+            return self.reply_explain_live(data, served_anchor, "open_item", [
+                ("as_of_unix_seconds", JsonValue::Number(as_of_unix.to_string())), ("id", JsonValue::string(&open_row.id)),
+                ("matched_as", JsonValue::string(id)), ("aliases", sarr(&open_row.aliases)),
+                ("owner", JsonValue::string(open_row.owner.as_str())), ("owner_detail", JsonValue::string(&open_row.owner_detail)),
+                ("default", JsonValue::string(&open_row.default)), ("blocks", sarr(&open_row.blocks)),
+                ("blocking_milestones", sarr(&open_row.blocking_milestones)), ("needed_by", JsonValue::string(&open_row.needed_by)),
+                ("needed_by_display", JsonValue::string(&open_row.needed_by_display)), ("status", JsonValue::string(open_row.status.as_str())),
+                ("effective_status", JsonValue::string(eval.effective_status.as_str())), ("closed_by", eval.closed_by.map_or(JsonValue::Null, JsonValue::string)),
+                ("active_scopes", JsonValue::Array(eval.active_scopes.into_iter().map(JsonValue::string).collect())),
+                ("expired_decision_count", JsonValue::unsigned(eval.expired_count as u64)),
+                ("open_registry_digest", JsonValue::string(self.open_registry.digest().to_hex())),
+            ], format!("explain {} (open_item {})", id, open_row.id));
         }
 
         // 1c. Owner Decision Records (`odr_`) committed to `CELL-DEC` (BD-047).
         if id.starts_with("odr_") && id.len() > 4 {
-            let can_read_odr = session.roles.contains(&ServiceRoleCap::OperatorRead)
-                || session.roles.contains(&ServiceRoleCap::Owner);
-            if !can_read_odr { return self.explain_not_found(Some(session)); }
+            if !session.roles.contains(&ServiceRoleCap::OperatorRead) && !session.roles.contains(&ServiceRoleCap::Owner) { return self.explain_not_found(Some(session)); }
             let (max_dec_seq, served_anchor) = match self.resolve_dec_cut(args) { Ok(v) => v, Err(msg) => return self.reply_refusal_for(Some(session), None, "explain.id", 201, "UnknownAnchor", &msg, ExitCode::DomainLaw, vec![]) };
             if let Some((seq, cas_root, record)) = self.find_committed_odr(id, max_dec_seq) {
-                data.insert("kind".into(), JsonValue::string("owner_decision"));
-                data.insert("owning_context".into(), JsonValue::string("CELL-DEC (BD-047)"));
-                data.insert("cell_dec_seq".into(), JsonValue::unsigned(seq));
-                if let Some(root) = cas_root {
-                    data.insert("cas_blake3".into(), JsonValue::string(root.to_hex()));
-                }
-                data.insert("record".into(), record);
-                data.insert("found_live".into(), JsonValue::Bool(true));
-                return self.reply_ok("explain.id", served_anchor, data, format!("explain {id} (owner_decision)"));
+                if let Some(root) = cas_root { data.insert("cas_blake3".into(), JsonValue::string(root.to_hex())); }
+                return self.reply_explain_live(data, served_anchor, "owner_decision", [("owning_context", JsonValue::string("CELL-DEC (BD-047)")), ("cell_dec_seq", JsonValue::unsigned(seq)), ("record", record)], format!("explain {id} (owner_decision)"));
             }
             return self.explain_not_found(Some(session));
         }
 
-        // 2. Runtime IDs (`anc_`, `pkt_`, `fc_`, `cert_`, `ff_`) MUST resolve against real committed state
-        //    under role + record-level ownership walls (INV-SUB-32: uniform RecordNotFound for absent/walled IDs).
+        // 2. Runtime IDs (`anc_`, `pkt_`, `fc_`, `cert_`, `ff_`) under role + ownership walls (INV-SUB-32).
         if id.starts_with("anc_") && id.len() > 4 {
             let Some(anc) = self.anchor_at(id) else { return self.explain_not_found(None); };
-            data.insert("kind".into(), JsonValue::string("anchor"));
-            data.insert("owning_context".into(), JsonValue::string("CELL-ALL (FMT-ANCHOR-1)"));
-            data.insert("anchor_digest".into(), JsonValue::string(anc.digest().to_hex()));
-            data.insert("found_live".into(), JsonValue::Bool(true));
-            let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (anchor)"));
+            return self.reply_explain_live(data, latest(), "anchor", [("owning_context", JsonValue::string("CELL-ALL (FMT-ANCHOR-1)")), ("anchor_digest", JsonValue::string(anc.digest().to_hex()))], format!("explain {id} (anchor)"));
         }
-
         if id.starts_with("pkt_") && id.len() > 4 {
-            if session.roles.contains(&ServiceRoleCap::OperatorRead) {
-                for b in self.ledger.batches_for(ContextId::CellScr) {
-                    for d in &b.deltas {
-                        if d.kind == "packet.ratebase" && d.subject == id {
-                            data.insert("kind".into(), JsonValue::string("evidence_packet"));
-                            data.insert("owning_context".into(), JsonValue::string("CELL-SCR (BD-092)"));
-                            data.insert("cell_scr_seq".into(), JsonValue::unsigned(b.seq));
-                            if let Some(root) = d.cas_root {
-                                data.insert("cas_blake3".into(), JsonValue::string(root.to_hex()));
-                            }
-                            data.insert("found_live".into(), JsonValue::Bool(true));
-                            let anchor = self.latest_anchor_id.clone();
-                            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (evidence_packet)"));
-                        }
-                    }
-                }
-            }
-            return self.explain_not_found(None);
-        }
-
-        if id.starts_with("cert_") && id.len() > 5 {
-            if session.roles.contains(&ServiceRoleCap::CertRead)
-                && let Some(cert) = self.certificates.get(id)
-            {
-                data.insert("kind".into(), JsonValue::string("certificate"));
-                data.insert("owning_context".into(), JsonValue::string("CELL-DEC"));
-                data.insert("found_live".into(), JsonValue::Bool(true));
-                data.insert("gate_id".into(), JsonValue::string(&cert.gate_id));
-                data.insert("subject".into(), JsonValue::string(&cert.subject));
-                let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok("explain.id", anchor, data, format!("explain {id} (certificate)"));
-            }
-            return self.explain_not_found(None);
-        }
-
-        if id.starts_with("ff_") && id.len() > 3 {
             if session.roles.contains(&ServiceRoleCap::OperatorRead)
-                && let Ok(ans) = self.projection.query_filing_facts(&FilingQuery::default())
-                && let Some(row) = ans.value.iter().find(|r| r.fact_id == id)
+                && let Some((seq, root)) = self.ledger.batches_for(ContextId::CellScr).into_iter().flat_map(|b| b.deltas.iter().map(move |d| (b.seq, d))).find(|(_, d)| d.kind == "packet.ratebase" && d.subject == id).map(|(s, d)| (s, d.cas_root))
             {
-                data.insert("kind".into(), JsonValue::string("filing_fact"));
-                data.insert("owning_context".into(), JsonValue::string("CELL-FIL (BD-035)"));
-                data.insert("found_live".into(), JsonValue::Bool(true));
-                data.insert("company_id".into(), JsonValue::string(&row.company_id));
-                data.insert("form_kind".into(), JsonValue::string(&row.form_kind));
-                data.insert("report_year".into(), JsonValue::unsigned(u64::from(row.report_year)));
-                data.insert("amount_unit".into(), JsonValue::string(&row.amount_unit));
-                let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok("explain.id", anchor, data, format!("explain {id} (filing_fact)"));
+                if let Some(r) = root { data.insert("cas_blake3".into(), JsonValue::string(r.to_hex())); }
+                return self.reply_explain_live(data, latest(), "evidence_packet", [("owning_context", JsonValue::string("CELL-SCR (BD-092)")), ("cell_scr_seq", JsonValue::unsigned(seq))], format!("explain {id} (evidence_packet)"));
             }
             return self.explain_not_found(None);
         }
-
+        if id.starts_with("cert_") && id.len() > 5 {
+            if session.roles.contains(&ServiceRoleCap::CertRead) && let Some(cert) = self.certificates.get(id) {
+                return self.reply_explain_live(data, latest(), "certificate", [("owning_context", JsonValue::string("CELL-DEC")), ("gate_id", JsonValue::string(&cert.gate_id)), ("subject", JsonValue::string(&cert.subject))], format!("explain {id} (certificate)"));
+            }
+            return self.explain_not_found(None);
+        }
+        if id.starts_with("ff_") && id.len() > 3 {
+            if session.roles.contains(&ServiceRoleCap::OperatorRead) && let Ok(ans) = self.projection.query_filing_facts(&FilingQuery::default()) && let Some(row) = ans.value.iter().find(|r| r.fact_id == id) {
+                return self.reply_explain_live(data, latest(), "filing_fact", [("owning_context", JsonValue::string("CELL-FIL (BD-035)")), ("company_id", JsonValue::string(&row.company_id)), ("form_kind", JsonValue::string(&row.form_kind)), ("report_year", JsonValue::unsigned(u64::from(row.report_year))), ("amount_unit", JsonValue::string(&row.amount_unit))], format!("explain {id} (filing_fact)"));
+            }
+            return self.explain_not_found(None);
+        }
         if id.starts_with("fc_") && id.len() > 3 {
             #[cfg(feature = "m0")]
-            if session.roles.contains(&ServiceRoleCap::OperatorRead)
-                && let Some(fc) = self.forecasts.get(id)
-                && (fc.registration.author_principal == session.principal_id
-                    || session.roles.contains(&ServiceRoleCap::RepairAdmin))
-            {
-                data.insert("kind".into(), JsonValue::string("forecast_registration"));
-                data.insert("owning_context".into(), JsonValue::string("CELL-FCST (BD-038)"));
-                data.insert("found_live".into(), JsonValue::Bool(true));
-                data.insert("question_id".into(), JsonValue::string(&fc.registration.question_id));
-                data.insert("respondent_id".into(), JsonValue::string(&fc.registration.respondent_id));
-                data.insert("commitment_digest".into(), JsonValue::string(fc.commitment.commitment_digest.to_hex()));
-                data.insert("resolved".into(), JsonValue::Bool(fc.resolved));
-                if let Some(rd) = fc.resolution_digest {
-                    data.insert("resolution_digest".into(), JsonValue::string(rd.to_hex()));
-                }
-                let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok("explain.id", anchor, data, format!("explain {id} (forecast_registration)"));
+            if session.roles.contains(&ServiceRoleCap::OperatorRead) && let Some(fc) = self.forecasts.get(id) && (fc.registration.author_principal == session.principal_id || session.roles.contains(&ServiceRoleCap::RepairAdmin)) {
+                if let Some(rd) = fc.resolution_digest { data.insert("resolution_digest".into(), JsonValue::string(rd.to_hex())); }
+                return self.reply_explain_live(data, latest(), "forecast_registration", [("owning_context", JsonValue::string("CELL-FCST (BD-038)")), ("question_id", JsonValue::string(&fc.registration.question_id)), ("respondent_id", JsonValue::string(&fc.registration.respondent_id)), ("commitment_digest", JsonValue::string(fc.commitment.commitment_digest.to_hex())), ("resolved", JsonValue::Bool(fc.resolved))], format!("explain {id} (forecast_registration)"));
             }
             return self.explain_not_found(None);
         }
 
         // 2b. Live `gtr_` gate witness records (`CELL-GATE`) and `dec_` decisions (`CELL-DEC`).
         if id.starts_with("gtr_") && id.len() > 4 {
-            if let Some(r) = self.replay_gate_records(None).into_iter().find(|r| r.record_id == id) {
-                data.insert("kind".into(), JsonValue::string("gate_record"));
-                data.insert("owning_context".into(), JsonValue::string("CELL-GATE (BD-097)"));
-                data.insert("gate_id".into(), JsonValue::string(&r.gate_id));
-                data.insert("stage".into(), JsonValue::string(&r.stage));
-                data.insert("outcome".into(), JsonValue::string(&r.outcome_str));
-                data.insert("cell_gate_seq".into(), JsonValue::unsigned(r.seq));
-                data.insert("found_live".into(), JsonValue::Bool(true));
-                let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok("explain.id", anchor, data, format!("explain {id} (gate_record)"));
-            }
-            return self.explain_not_found(None);
+            return match self.replay_gate_records(None).into_iter().find(|r| r.record_id == id) {
+                Some(r) => self.reply_explain_live(data, latest(), "gate_record", [("owning_context", JsonValue::string("CELL-GATE (BD-097)")), ("gate_id", JsonValue::string(&r.gate_id)), ("stage", JsonValue::string(&r.stage)), ("outcome", JsonValue::string(&r.outcome_str)), ("cell_gate_seq", JsonValue::unsigned(r.seq))], format!("explain {id} (gate_record)")),
+                None => self.explain_not_found(None),
+            };
         }
         if id.starts_with("dec_") && id.len() > 4 {
-            if let Some(d) = self.replay_gate_decisions(None).into_iter().find(|d| d.decision_id == id) {
-                data.insert("kind".into(), JsonValue::string("gate_decision"));
-                data.insert("owning_context".into(), JsonValue::string("CELL-DEC (BD-310)"));
-                data.insert("decision".into(), JsonValue::string(&d.decision));
-                data.insert("gate_id".into(), JsonValue::string(&d.gate_id));
-                data.insert("cited_record_id".into(), JsonValue::string(&d.cited_record_id));
-                data.insert("cell_dec_seq".into(), JsonValue::unsigned(d.seq));
-                data.insert("found_live".into(), JsonValue::Bool(true));
-                let anchor = self.latest_anchor_id.clone();
-                return self.reply_ok("explain.id", anchor, data, format!("explain {id} (gate_decision)"));
-            }
-            return self.explain_not_found(None);
+            return match self.replay_gate_decisions(None).into_iter().find(|d| d.decision_id == id) {
+                Some(d) => self.reply_explain_live(data, latest(), "gate_decision", [("owning_context", JsonValue::string("CELL-DEC (BD-310)")), ("decision", JsonValue::string(&d.decision)), ("gate_id", JsonValue::string(&d.gate_id)), ("cited_record_id", JsonValue::string(&d.cited_record_id)), ("cell_dec_seq", JsonValue::unsigned(d.seq))], format!("explain {id} (gate_decision)")),
+                None => self.explain_not_found(None),
+            };
         }
 
         // 3. Canonical registries (`gates.toml`, `questions.toml`, `obligations.toml`, `ids.toml`, BD-047 AC #3).
-        if let Some(gate) = CanonicalGates::embedded().show(id) {
-            data.insert("kind".into(), JsonValue::string("gate"));
-            data.insert("canonical_id".into(), JsonValue::string(&gate.id));
-            data.insert("owner".into(), JsonValue::string(&gate.owner));
-            data.insert("milestone".into(), JsonValue::string(&gate.milestone));
-            data.insert("pass_rule".into(), JsonValue::string(&gate.pass_rule));
-            data.insert("found_live".into(), JsonValue::Bool(true));
-            let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (gate {})", gate.id));
+        if let Some(g) = CanonicalGates::embedded().show(id) {
+            return self.reply_explain_live(data, latest(), "gate", [("canonical_id", JsonValue::string(&g.id)), ("owner", JsonValue::string(&g.owner)), ("milestone", JsonValue::string(&g.milestone)), ("pass_rule", JsonValue::string(&g.pass_rule))], format!("explain {id} (gate {})", g.id));
         }
         if let Some(q) = CanonicalQuestions::embedded().get(id) {
-            data.insert("kind".into(), JsonValue::string("question_card"));
-            data.insert("reader".into(), JsonValue::string(&q.reader));
-            data.insert("milestone".into(), JsonValue::string(&q.milestone));
-            data.insert("status".into(), JsonValue::string(&q.status));
-            data.insert("question".into(), JsonValue::string(&q.question));
-            data.insert("found_live".into(), JsonValue::Bool(true));
-            let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (question_card)"));
+            return self.reply_explain_live(data, latest(), "question_card", [("reader", JsonValue::string(&q.reader)), ("milestone", JsonValue::string(&q.milestone)), ("status", JsonValue::string(&q.status)), ("question", JsonValue::string(&q.question))], format!("explain {id} (question_card)"));
         }
-        if let Some(ob_kind) = ObligationKind::parse(id)
-            && let Ok(bundle) = crate::question_verbs::verify_embedded_automata()
-            && let Some(row) = bundle.catalog.get(ob_kind)
-        {
-            data.insert("kind".into(), JsonValue::string("obligation"));
-            data.insert("name".into(), JsonValue::string(&row.name));
-            data.insert("automaton".into(), JsonValue::string(&row.automaton));
-            data.insert("clock".into(), JsonValue::string(&row.clock));
-            data.insert("refusal_code".into(), JsonValue::unsigned(u64::from(row.refusal_code)));
-            data.insert("d_plus_3_applicable".into(), JsonValue::Bool(row.d_plus_3_applicable));
-            data.insert("found_live".into(), JsonValue::Bool(true));
-            let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (obligation)"));
+        if let Some(ob_kind) = ObligationKind::parse(id) && let Ok(bundle) = crate::question_verbs::verify_embedded_automata() && let Some(row) = bundle.catalog.get(ob_kind) {
+            return self.reply_explain_live(data, latest(), "obligation", [("name", JsonValue::string(&row.name)), ("automaton", JsonValue::string(&row.automaton)), ("clock", JsonValue::string(&row.clock)), ("refusal_code", JsonValue::unsigned(u64::from(row.refusal_code))), ("d_plus_3_applicable", JsonValue::Bool(row.d_plus_3_applicable))], format!("explain {id} (obligation)"));
         }
         let canon_ids = CanonicalIds::embedded();
         if let Some(c) = canon_ids.crates().iter().find(|c| c.name == id) {
-            data.insert("kind".into(), JsonValue::string("crate"));
-            data.insert("layer".into(), JsonValue::string(&c.layer));
-            data.insert("subsystem".into(), JsonValue::string(&c.subsystem));
-            data.insert("milestone".into(), JsonValue::string(&c.milestone));
-            data.insert("status".into(), JsonValue::string(&c.status));
-            data.insert("found_live".into(), JsonValue::Bool(true));
-            let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (crate)"));
+            return self.reply_explain_live(data, latest(), "crate", [("layer", JsonValue::string(&c.layer)), ("subsystem", JsonValue::string(&c.subsystem)), ("milestone", JsonValue::string(&c.milestone)), ("status", JsonValue::string(&c.status))], format!("explain {id} (crate)"));
         }
         if let Some(syn) = canon_ids.retired_synonyms().iter().find(|s| s.retired == id) {
-            data.insert("kind".into(), JsonValue::string("retired_crate_synonym"));
-            data.insert("retired".into(), JsonValue::string(&syn.retired));
-            data.insert("canonical".into(), JsonValue::string(&syn.canonical));
-            data.insert("found_live".into(), JsonValue::Bool(true));
-            let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok("explain.id", anchor, data, format!("explain {id} -> {}", syn.canonical));
+            return self.reply_explain_live(data, latest(), "retired_crate_synonym", [("retired", JsonValue::string(&syn.retired)), ("canonical", JsonValue::string(&syn.canonical))], format!("explain {id} -> {}", syn.canonical));
         }
         if let Some(pref) = canon_ids.prefixes().iter().find(|p| p.prefix == id) {
-            data.insert("kind".into(), JsonValue::string("id_prefix"));
-            data.insert("prefix".into(), JsonValue::string(&pref.prefix));
-            data.insert("owner".into(), JsonValue::string(&pref.owner));
-            data.insert("found_live".into(), JsonValue::Bool(true));
-            let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok("explain.id", anchor, data, format!("explain {id} (prefix)"));
+            return self.reply_explain_live(data, latest(), "id_prefix", [("prefix", JsonValue::string(&pref.prefix)), ("owner", JsonValue::string(&pref.owner))], format!("explain {id} (prefix)"));
         }
 
         self.reply_refusal("explain.id", 201, "UnknownIdPrefix", "Unrecognized identifier; expected FPLINE-REF-nnn, OPEN-*, GATE-*/INT-*/KA-*, Q-*, OB-*, crate/prefix in ids.toml, or runtime ID.", ExitCode::DomainLaw, vec![])
@@ -396,69 +264,16 @@ impl ServiceNode {
             let empty_vec = Vec::new();
             let history = decisions_by_open.get(&row.id).unwrap_or(&empty_vec);
             let eval = evaluate_open_decisions(row.status, history, as_of_unix);
-            if let Some(wanted) = status_filter
-                && eval.effective_status != wanted
-            {
-                continue;
-            }
-            rows.push(JsonValue::Object(BTreeMap::from([
-                ("id".into(), JsonValue::string(&row.id)),
-                (
-                    "aliases".into(),
-                    JsonValue::Array(row.aliases.iter().map(JsonValue::string).collect()),
-                ),
-                ("owner".into(), JsonValue::string(row.owner.as_str())),
-                ("owner_detail".into(), JsonValue::string(&row.owner_detail)),
-                ("status".into(), JsonValue::string(row.status.as_str())),
-                (
-                    "effective_status".into(),
-                    JsonValue::string(eval.effective_status.as_str()),
-                ),
-                (
-                    "closed_by".into(),
-                    eval.closed_by.map_or(JsonValue::Null, JsonValue::string),
-                ),
-                (
-                    "active_scopes".into(),
-                    JsonValue::Array(eval.active_scopes.into_iter().map(JsonValue::string).collect()),
-                ),
-                (
-                    "expired_decision_count".into(),
-                    JsonValue::unsigned(eval.expired_count as u64),
-                ),
-                ("needed_by".into(), JsonValue::string(&row.needed_by)),
-                (
-                    "needed_by_display".into(),
-                    JsonValue::string(&row.needed_by_display),
-                ),
-                (
-                    "blocks".into(),
-                    JsonValue::Array(row.blocks.iter().map(JsonValue::string).collect()),
-                ),
-                (
-                    "blocking_milestones".into(),
-                    JsonValue::Array(
-                        row.blocking_milestones
-                            .iter()
-                            .map(JsonValue::string)
-                            .collect(),
-                    ),
-                ),
-                ("default".into(), JsonValue::string(&row.default)),
-                (
-                    "question_digest".into(),
-                    JsonValue::string(row.question_digest.to_hex()),
-                ),
-            ])));
+            if status_filter.is_some_and(|wanted| eval.effective_status != wanted) { continue; }
+            rows.push(JsonValue::Object(open_item_base_fields(row, &eval)));
         }
-
         let count = rows.len() as u64;
-        let mut data = BTreeMap::new();
-        data.insert("open_registry_digest".into(), JsonValue::string(self.open_registry.digest().to_hex()));
-        data.insert("open_authored_digest".into(), JsonValue::string(self.open_registry.authored_digest().to_hex()));
-        data.insert("count".into(), JsonValue::unsigned(count));
-        data.insert("as_of_unix_seconds".into(), JsonValue::Number(as_of_unix.to_string()));
-        data.insert("rows".into(), JsonValue::Array(rows));
+        let data = BTreeMap::from([
+            ("open_registry_digest".into(), JsonValue::string(self.open_registry.digest().to_hex())),
+            ("open_authored_digest".into(), JsonValue::string(self.open_registry.authored_digest().to_hex())),
+            ("count".into(), JsonValue::unsigned(count)), ("as_of_unix_seconds".into(), JsonValue::Number(as_of_unix.to_string())),
+            ("rows".into(), JsonValue::Array(rows)),
+        ]);
         self.reply_ok("open.list", served_anchor, data, format!("open list returned {count} item(s)"))
     }
 
@@ -466,12 +281,7 @@ impl ServiceNode {
     /// full metadata plus append-only `CELL-DEC` `odr_` decision history pinned to `--as-of`.
     pub(crate) fn handle_open_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("open.show", &e); }
-        let raw_id = args
-            .get("open_id")
-            .or_else(|| args.get("id"))
-            .and_then(JsonValue::as_str)
-            .map(str::trim)
-            .unwrap_or("");
+        let raw_id = args.get("open_id").or_else(|| args.get("id")).and_then(JsonValue::as_str).map(str::trim).unwrap_or("");
         if raw_id.is_empty() { return self.reply_refusal_for(Some(session), None, "open.show", 201, "MissingOpenId", "open show requires <OPEN-id|alias>.", ExitCode::Usage, vec![]); }
         let Some(row) = self.open_registry.resolve_id(raw_id) else { return self.reply_refusal_for(Some(session), None, "open.show", 201, "UnknownOpenId", "Requested OPEN identifier or alias does not exist in registries/open.toml.", ExitCode::DomainLaw, vec![]); };
         let (max_dec_seq, served_anchor) = match self.resolve_dec_cut(args) { Ok(v) => v, Err(msg) => return self.reply_refusal_for(Some(session), None, "open.show", 201, "UnknownAnchor", &msg, ExitCode::DomainLaw, vec![]) };
@@ -479,40 +289,18 @@ impl ServiceNode {
         let mut history = self.committed_open_decisions_for(&row.id, max_dec_seq);
         history.retain(|record| decision_time(record).is_some_and(|time| time <= as_of_unix));
         let eval = evaluate_open_decisions(row.status, &history, as_of_unix);
-
-        let mut data = BTreeMap::new();
-        data.insert("id".into(), JsonValue::string(&row.id));
-        data.insert("matched_as".into(), JsonValue::string(raw_id));
-        data.insert("as_of_unix_seconds".into(), JsonValue::Number(as_of_unix.to_string()));
-        data.insert("aliases".into(), JsonValue::Array(row.aliases.iter().map(JsonValue::string).collect()));
-        data.insert("question".into(), JsonValue::string(&row.question));
-        data.insert("question_digest".into(), JsonValue::string(row.question_digest.to_hex()));
-        data.insert("owner".into(), JsonValue::string(row.owner.as_str()));
-        data.insert("owner_detail".into(), JsonValue::string(&row.owner_detail));
-        data.insert("decided_by".into(), JsonValue::string(&row.decided_by));
-        data.insert("default".into(), JsonValue::string(&row.default));
-        data.insert("blocks".into(), JsonValue::Array(row.blocks.iter().map(JsonValue::string).collect()));
-        data.insert("blocking_milestones".into(), JsonValue::Array(row.blocking_milestones.iter().map(JsonValue::string).collect()));
-        data.insert("needed_by".into(), JsonValue::string(&row.needed_by));
-        data.insert("needed_by_display".into(), JsonValue::string(&row.needed_by_display));
-        data.insert("options".into(), JsonValue::Array(row.options.iter().map(JsonValue::string).collect()));
-        data.insert("evidence_links".into(), JsonValue::Array(row.evidence_links.iter().map(JsonValue::string).collect()));
-        data.insert("status".into(), JsonValue::string(row.status.as_str()));
-        data.insert("effective_status".into(), JsonValue::string(eval.effective_status.as_str()));
-        data.insert("closed_by".into(), eval.closed_by.map_or(JsonValue::Null, JsonValue::string));
-        data.insert("active_scopes".into(), JsonValue::Array(eval.active_scopes.into_iter().map(JsonValue::string).collect()));
-        data.insert("expired_decision_count".into(), JsonValue::unsigned(eval.expired_count as u64));
-        data.insert("open_registry_digest".into(), JsonValue::string(self.open_registry.digest().to_hex()));
-        let can_view_history = session.roles.contains(&ServiceRoleCap::OperatorRead)
-            || session.roles.contains(&ServiceRoleCap::Owner);
-        data.insert("decision_count".into(), JsonValue::unsigned(history.len() as u64));
-        if can_view_history {
-            data.insert("history_redacted".into(), JsonValue::Bool(false));
-            data.insert("decision_history".into(), JsonValue::Array(history));
-        } else {
-            data.insert("history_redacted".into(), JsonValue::Bool(true));
-            data.insert("decision_history".into(), JsonValue::Array(Vec::new()));
-        }
+        let sarr = |v: &[String]| JsonValue::Array(v.iter().map(JsonValue::string).collect());
+        let can_view_history = session.roles.contains(&ServiceRoleCap::OperatorRead) || session.roles.contains(&ServiceRoleCap::Owner);
+        let mut data = open_item_base_fields(row, &eval);
+        data.extend([
+            ("matched_as".into(), JsonValue::string(raw_id)), ("as_of_unix_seconds".into(), JsonValue::Number(as_of_unix.to_string())),
+            ("question".into(), JsonValue::string(&row.question)), ("decided_by".into(), JsonValue::string(&row.decided_by)),
+            ("options".into(), sarr(&row.options)), ("evidence_links".into(), sarr(&row.evidence_links)),
+            ("open_registry_digest".into(), JsonValue::string(self.open_registry.digest().to_hex())),
+            ("decision_count".into(), JsonValue::unsigned(history.len() as u64)),
+            ("history_redacted".into(), JsonValue::Bool(!can_view_history)),
+            ("decision_history".into(), JsonValue::Array(if can_view_history { history } else { Vec::new() })),
+        ]);
         self.reply_ok("open.show", served_anchor, data, format!("open {} ({})", row.id, eval.effective_status.as_str()))
     }
 
@@ -1272,7 +1060,7 @@ impl ServiceNode {
                 let mut data = inner.envelope.data().clone();
                 data.remove("untrusted");
                 data.insert("recipe".into(), JsonValue::string("ceiling"));
-                let anchor = self.latest_anchor_id.clone();
+                let anchor = inner.envelope.anchor().map(ToOwned::to_owned).or_else(|| self.latest_anchor_id.clone());
                 self.reply_ok("ratebase.screen", anchor, data, inner.human)
             }
             "pct" => {
@@ -1285,7 +1073,7 @@ impl ServiceNode {
                 let mut data = inner.envelope.data().clone();
                 data.remove("untrusted");
                 data.insert("recipe".into(), JsonValue::string("kahn"));
-                let anchor = self.latest_anchor_id.clone();
+                let anchor = inner.envelope.anchor().map(ToOwned::to_owned).or_else(|| self.latest_anchor_id.clone());
                 self.reply_ok("ratebase.screen", anchor, data, inner.human)
             }
             "keystone" => self.run_keystone_screen(args, "ratebase.screen"),
@@ -1397,8 +1185,10 @@ impl ServiceNode {
         {
             return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 103, "MetricBasisMismatch", "FPLINE-REF-103: filed revenue and cost-of-service reporting years must match.", ExitCode::DomainLaw, vec![]);
         }
-        // The service's filing projection has no admitted mapping, FilingSelections or
-        // LegalFact selections for the BD-081 engine. Submitted rows cannot supply them.
+        if args.get("mapping_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+            return self.run_admitted_rev_cos(session, args, verb);
+        }
+        // Without a persisted admitted mapping_id, submitted rows cannot supply BD-081 witnesses.
         self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 272, "RateBasisJoinMissing", "No admitted BD-081 Page 700 mapping and RateBasis evidence are available at this cut.", ExitCode::DomainLaw, vec![])
     }
 

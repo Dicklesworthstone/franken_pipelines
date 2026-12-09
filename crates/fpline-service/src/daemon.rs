@@ -747,6 +747,8 @@ impl ServiceNode {
             "position.event.list" => self.handle_position_event_list(&session, &req.args),
             #[cfg(feature = "m0")]
             "crosswalk.normalize" => self.handle_crosswalk_normalize(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "stamp.draft.prepare" => self.handle_stamp_draft_prepare(&session, &req.args, req.idempotency_key.as_deref()),
             "packet.prepare" => {
                 self.handle_packet_prepare(&session, &req.args, req.idempotency_key.as_deref())
             }
@@ -854,140 +856,44 @@ impl ServiceNode {
     /// §44.6 `fpline doctor`: fast non-mutating check returning `{id, status, evidence, fix}` rows.
     pub(crate) fn handle_doctor(&self, session: &VerifiedSession) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("doctor.run", &e); }
-
-        let mut checks = Vec::new();
         let backend_str = self.projection.backend_kind().as_str();
         let profile_str = match self.projection.backend_kind() {
             fpline_projection::ProjectionBackendKind::Fsqlite => "m0",
             fpline_projection::ProjectionBackendKind::SegmentsOnly => "m0-kill-fsql",
         };
-        checks.push(doctor_row(
-            "CHK-PROFILE-01",
-            "pass",
-            &format!("active_profile={profile_str}, projection_backend={backend_str}"),
-            "none",
-        ));
-
-        // OPEN-SUB-13 candidate-only durability honesty check
         let manifest = BackendManifest::current("local-posix-fs");
-        checks.push(doctor_row(
-            "CHK-DURABILITY-01",
-            "warn",
-            &format!(
-                "os={} fs={} support={:?} (OPEN-SUB-13: candidate-only pending BD-109)",
-                manifest.os, manifest.filesystem_label, manifest.support_status
-            ),
-            "Run BD-109 power-loss qualification before claiming durable production status.",
-        ));
-
-        // Supervisor health check via OperationsRegion probe
         let probe = self.supervisor.doctor_probe();
-        let sup_status = if probe.degraded_contexts.is_empty() {
-            "pass"
-        } else {
-            "degraded"
-        };
-        checks.push(doctor_row(
-            "CHK-SUPERVISOR-01",
-            sup_status,
-            &format!(
-                "active_writers={} degraded_writers={} projection_gen={}",
-                probe.active_contexts.len(),
-                probe.degraded_contexts.len(),
-                probe.projection_generation
-            ),
-            if sup_status == "pass" {
-                "none"
-            } else {
-                "fpline repair prepare --context <ctx>"
-            },
-        ));
-
-        // Ledger F2 non-mutating segment verification across all 10 service contexts (incl. CELL-GATE, CELL-AUD)
-        let mut ledger_ok = true;
-        let mut damage_notes = Vec::new();
+        let sup_status = if probe.degraded_contexts.is_empty() { "pass" } else { "degraded" };
+        let (mut ledger_ok, mut damage_notes) = (true, Vec::new());
         for ctx in ALL_SERVICE_CONTEXTS {
             match self.inspect_context_segment(ctx) {
-                Ok((F2Disposition::Healthy { last_seq, .. }, _)) => {
-                    damage_notes.push(format!("{}:healthy(seq={last_seq})", ctx.as_str()));
-                }
-                Ok((other, _)) => {
-                    ledger_ok = false;
-                    damage_notes.push(format!("{}:{other:?}", ctx.as_str()));
-                }
-                Err(e) => {
-                    ledger_ok = false;
-                    damage_notes.push(format!("{}:err({e})", ctx.as_str()));
-                }
+                Ok((F2Disposition::Healthy { last_seq, .. }, _)) => damage_notes.push(format!("{}:healthy(seq={last_seq})", ctx.as_str())),
+                Ok((other, _)) => { ledger_ok = false; damage_notes.push(format!("{}:{other:?}", ctx.as_str())); }
+                Err(e) => { ledger_ok = false; damage_notes.push(format!("{}:err({e})", ctx.as_str())); }
             }
         }
-        checks.push(doctor_row(
-            "CHK-LEDGER-F2",
-            if ledger_ok { "pass" } else { "fail" },
-            &damage_notes.join("; "),
-            if ledger_ok {
-                "none"
-            } else {
-                "fpline log verify --context <ctx>"
-            },
-        ));
-
-        // Projection digest & HWM check
         let proj_row = match self.projection.canonical_digest() {
-            Ok(d) => doctor_row(
-                "CHK-PROJECTION-01",
-                if self.projection.is_rebuilding() {
-                    "rebuilding"
-                } else {
-                    "pass"
-                },
-                &format!(
-                    "anchor={} digest={} startup={}",
-                    self.projection.cut().anchor_id,
-                    hex_bytes(&d[..8]),
-                    self.projection_warm_status,
-                ),
-                "none",
-            ),
-            Err(e) => doctor_row(
-                "CHK-PROJECTION-01",
-                "fail",
-                &e.to_string(),
-                "fpline doctor --rebuild-projections",
-            ),
+            Ok(d) => doctor_row("CHK-PROJECTION-01", if self.projection.is_rebuilding() { "rebuilding" } else { "pass" }, &format!("anchor={} digest={} startup={}", self.projection.cut().anchor_id, hex_bytes(&d[..8]), self.projection_warm_status), "none"),
+            Err(e) => doctor_row("CHK-PROJECTION-01", "fail", &e.to_string(), "fpline doctor --rebuild-projections"),
         };
-        checks.push(proj_row);
-
-        #[cfg(feature = "m0")]
-        checks.push(doctor_row(
-            "CHK-AUTHZ-CATALOG",
-            if self.role_catalog_count == 18 { "pass" } else { "fail" },
-            &format!("roles={} digest={}", self.role_catalog_count, self.role_catalog_digest.to_hex()),
-            "none",
-        ));
-
         let (ob_ledger, _, post_conserved) = self.replay_cell_post_obligations();
         let persisted_ids = self.persisted_obligation_ids(&ob_ledger, None);
-        let q_res = ob_ledger.check_quiescence(&persisted_ids);
-        let (q_status, q_detail, q_fix) = match (&q_res, post_conserved) {
+        let (q_status, q_detail, q_fix) = match (ob_ledger.check_quiescence(&persisted_ids), post_conserved) {
             (Ok(()), true) => ("pass", format!("quiescent=true live={} conserved=true", ob_ledger.list(true).len()), "none"),
             (Err(r), _) => ("fail", r.to_string(), "fpline log verify --context CELL-POST"),
             (Ok(()), false) => ("fail", "CELL-POST obligation conservation check failed".to_owned(), "fpline repair prepare --context CELL-POST"),
         };
+        let mut checks = vec![
+            doctor_row("CHK-PROFILE-01", "pass", &format!("active_profile={profile_str}, projection_backend={backend_str}"), "none"),
+            doctor_row("CHK-DURABILITY-01", "warn", &format!("os={} fs={} support={:?} (OPEN-SUB-13: candidate-only pending BD-109)", manifest.os, manifest.filesystem_label, manifest.support_status), "Run BD-109 power-loss qualification before claiming durable production status."),
+            doctor_row("CHK-SUPERVISOR-01", sup_status, &format!("active_writers={} degraded_writers={} projection_gen={}", probe.active_contexts.len(), probe.degraded_contexts.len(), probe.projection_generation), if sup_status == "pass" { "none" } else { "fpline repair prepare --context <ctx>" }),
+            doctor_row("CHK-LEDGER-F2", if ledger_ok { "pass" } else { "fail" }, &damage_notes.join("; "), if ledger_ok { "none" } else { "fpline log verify --context <ctx>" }),
+            proj_row,
+        ];
+        #[cfg(feature = "m0")]
+        checks.push(doctor_row("CHK-AUTHZ-CATALOG", if self.role_catalog_count == 18 { "pass" } else { "fail" }, &format!("roles={} digest={}", self.role_catalog_count, self.role_catalog_digest.to_hex()), "none"));
         checks.push(doctor_row("CHK-OBLIGATION-QUIESCENCE", q_status, &q_detail, q_fix));
-
-        // Role isolation check (daemon opens no outbound socket or TCP listener)
-        checks.push(doctor_row(
-            "CHK-ROLE-ISOLATION",
-            "pass",
-            &format!(
-                "role={} network_listener=none outbound_http={}",
-                self.role.as_str(),
-                self.role == ProcessRole::Harvester
-            ),
-            "none",
-        ));
-
+        checks.push(doctor_row("CHK-ROLE-ISOLATION", "pass", &format!("role={} network_listener=none outbound_http={}", self.role.as_str(), self.role == ProcessRole::Harvester), "none"));
         let mut data = BTreeMap::new();
         data.insert("role".into(), JsonValue::string(self.role.as_str()));
         data.insert("profile".into(), JsonValue::string(profile_str));
@@ -1258,8 +1164,8 @@ impl ServiceNode {
     fn handle_repair_prepare(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::RepairAdmin) { return self.reply_auth_err("repair.prepare", &e); }
         if let Err(e) = self.sessions.require_interactive_human(session) { return self.reply_auth_err("repair.prepare", &e); }
-        let scoped_opt = match self.check_optional_keyed(session, "repair.prepare", None, args, idem_key, "Idempotency key already committed with a different repair.prepare payload.") {
-            Ok(Ok((sk, rd))) => sk.map(|k| (k, rd)),
+        let (scoped_key, req_digest) = match self.check_required_keyed(session, None, "repair.prepare", "rep", args, idem_key, "Idempotency key already committed with a different repair.prepare payload.") {
+            Ok(Ok((_ck, sk, rd))) => (sk, rd),
             Ok(Err((_sk, rec))) => {
                 let anchor = match self.flush_replay_durability(session, None, "repair.prepare") { Ok(a) => a, Err(r) => return r };
                 if !self.prepared_repairs.contains_key(&rec.status_ref) && !self.executed_repairs.contains_key(&rec.status_ref) {
@@ -1291,12 +1197,10 @@ impl ServiceNode {
         let _ = self.supervisor.report_writer_failure(ctx.as_str(), 0, ChildFailure::PersistenceFault { detail: "publication stopped pending reviewed immutable repair".into() });
         let plan_hex = plan.plan_digest.to_hex();
         self.prepared_repairs.insert(plan_hex.clone(), plan.clone());
-        if let Some((sk, rd)) = scoped_opt {
-            let outcome_val = JsonValue::Object(BTreeMap::from([("plan_digest".into(), JsonValue::string(&plan_hex)), ("segment".into(), JsonValue::string(self.ledger.active_segment_name(ctx))), ("affected_anchors".into(), JsonValue::Array(plan.affected_anchors.iter().map(JsonValue::string).collect()))]));
-            let outcome_json = match json::encode(&outcome_val).map_err(|e| e.to_string()).and_then(|b| String::from_utf8(b).map_err(|e| e.to_string())) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), None, "repair.prepare", 505, "Indeterminate", &format!("repair plan {plan_hex} prepared but outcome encode failed: {e}"), ExitCode::Indeterminate, vec![]) };
-            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: sk, request_digest: rd, origin_principal: session.principal_id.clone(), status_ref: plan_hex.clone(), outcome_json });
-            if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), None, "repair.prepare", 505, "Indeterminate", &format!("repair plan {plan_hex} prepared but idempotency persist failed: {e}"), ExitCode::Indeterminate, vec![]); }
-        }
+        let outcome_val = JsonValue::Object(BTreeMap::from([("plan_digest".into(), JsonValue::string(&plan_hex)), ("segment".into(), JsonValue::string(self.ledger.active_segment_name(ctx))), ("affected_anchors".into(), JsonValue::Array(plan.affected_anchors.iter().map(JsonValue::string).collect()))]));
+        let outcome_json = match json::encode(&outcome_val).map_err(|e| e.to_string()).and_then(|b| String::from_utf8(b).map_err(|e| e.to_string())) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), None, "repair.prepare", 505, "Indeterminate", &format!("repair plan {plan_hex} prepared but outcome encode failed: {e}"), ExitCode::Indeterminate, vec![]) };
+        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: plan_hex.clone(), outcome_json });
+        if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), None, "repair.prepare", 505, "Indeterminate", &format!("repair plan {plan_hex} prepared but idempotency persist failed: {e}"), ExitCode::Indeterminate, vec![]); }
         let mut data = BTreeMap::new();
         data.insert("plan_digest".into(), JsonValue::string(&plan_hex));
         data.insert("context".into(), JsonValue::string(ctx.as_str()));
@@ -1340,24 +1244,23 @@ impl ServiceNode {
         // Authorize FIRST (§44.4) before inspecting idempotency or plans!
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::RepairAdmin) { return self.reply_auth_err("repair.run", &e); }
         if let Err(e) = self.sessions.require_interactive_human(session) { return self.reply_auth_err("repair.run", &e); }
-        let Some(digest_hex) = args.get("digest").and_then(JsonValue::as_str) else { return self.reply_refusal("repair.run", 201, "MissingDigest", "repair run requires --digest <prepared_plan_digest>.", ExitCode::Usage, vec![]); };
 
-        let (scoped_key, req_digest) = match self.check_optional_keyed(session, "repair.run", None, args, idem_key, "Idempotency key already committed with a different request digest.") {
-            Ok(Ok(pair)) => pair,
+        let (scoped_key, req_digest) = match self.check_required_keyed(session, None, "repair.run", "rep", args, idem_key, "Idempotency key already committed with a different request digest.") {
+            Ok(Ok((_ck, sk, rd))) => (sk, rd),
             Ok(Err((_key, rec))) => {
                 let anchor = match self.finish_repair_replay(session) { Ok(a) => a, Err(r) => return r };
+                let label = args.get("digest").and_then(JsonValue::as_str).unwrap_or(&rec.status_ref);
                 let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
-                return self.reply_ok("repair.run", anchor, data, format!("repair run replay (already_prepared) for {digest_hex}"));
+                return self.reply_ok("repair.run", anchor, data, format!("repair run replay (already_prepared) for {label}"));
             }
             Err(r) => return r,
         };
+        let Some(digest_hex) = args.get("digest").and_then(JsonValue::as_str) else { return self.reply_refusal("repair.run", 201, "MissingDigest", "repair run requires --digest <prepared_plan_digest>.", ExitCode::Usage, vec![]); };
 
         // Idempotent replay of an already-executed repair plan digest never switches generation twice!
         if let Some(prev) = self.executed_repairs.get(digest_hex).cloned() {
-            if let Some(key) = scoped_key {
-                let oj = json::encode(&prev).unwrap_or_default();
-                self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: format!("rep_{}", &digest_hex[..12.min(digest_hex.len())]), outcome_json: String::from_utf8_lossy(&oj).into_owned() });
-            }
+            let oj = json::encode(&prev).unwrap_or_default();
+            self.idempotency.record_committed_in_memory(StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: format!("rep_{}", &digest_hex[..12.min(digest_hex.len())]), outcome_json: String::from_utf8_lossy(&oj).into_owned() });
             let anchor = match self.finish_repair_replay(session) { Ok(a) => a, Err(r) => return r };
             let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("plan_digest".into(), JsonValue::string(digest_hex)), ("previous_receipt".into(), prev)]);
             return self.reply_ok("repair.run", anchor, data, format!("repair plan {digest_hex} already applied (no second switch)"));
@@ -1396,18 +1299,10 @@ impl ServiceNode {
         self.executed_repairs
             .insert(digest_hex.to_owned(), receipt_obj.clone());
 
-        if let Some(key) = scoped_key {
-            let outcome_json = json::encode(&receipt_obj).unwrap_or_default();
-            let rec = StoredIdempotencyRecord {
-                key,
-                request_digest: req_digest,
-                origin_principal: session.principal_id.clone(),
-                status_ref: format!("rep_{}", &digest_hex[..12.min(digest_hex.len())]),
-                outcome_json: String::from_utf8_lossy(&outcome_json).into_owned(),
-            };
-            self.idempotency.record_committed_in_memory(rec);
-            if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), Some(receipt.context.as_str()), "repair.run", 505, "Indeterminate", &format!("repair switched generation {} but idempotency persist failed (replay with same key): {e}", receipt.new_generation), ExitCode::Indeterminate, vec![]); }
-        }
+        let outcome_json = json::encode(&receipt_obj).unwrap_or_default();
+        let rec = StoredIdempotencyRecord { key: scoped_key, request_digest: req_digest, origin_principal: session.principal_id.clone(), status_ref: format!("rep_{}", &digest_hex[..12.min(digest_hex.len())]), outcome_json: String::from_utf8_lossy(&outcome_json).into_owned() };
+        self.idempotency.record_committed_in_memory(rec);
+        if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), Some(receipt.context.as_str()), "repair.run", 505, "Indeterminate", &format!("repair switched generation {} but idempotency persist failed (replay with same key): {e}", receipt.new_generation), ExitCode::Indeterminate, vec![]); }
 
         if let Err(e) = self.publish_current_anchor() { return self.reply_refusal_for(Some(session), Some(receipt.context.as_str()), "repair.run", 505, "Indeterminate", &format!("repair switched generation {} but anchor publish failed: {e}", receipt.new_generation), ExitCode::Indeterminate, vec![]); }
         self.pending_repair_anchor = false;
@@ -1491,8 +1386,12 @@ impl ServiceNode {
         if matches!(record_kind, "etariff_xml" | "dbf" | "bls" | "ecfr_xml") {
             return self.handle_filing_ingest_decoded(session, record_kind, args, scoped_key, req_digest);
         }
+        #[cfg(feature = "m0")]
+        if fpline_filing::witness_codec::is_witness_record_kind(record_kind) {
+            return self.ingest_witness_record(session, record_kind, args, scoped_key, req_digest);
+        }
         if record_kind != "fact" {
-            let msg = if cfg!(feature = "m0") { "record_kind must be fact|tariff_doc|etariff_xml|dbf|bls|ecfr_xml." } else { "record_kind must be fact|tariff_doc (enable feature 'm0' for decoded filing kinds)." };
+            let msg = if cfg!(feature = "m0") { "record_kind must be fact|tariff_doc|etariff_xml|dbf|bls|ecfr_xml|admitted_*." } else { "record_kind must be fact|tariff_doc (enable feature 'm0' for decoded filing kinds)." };
             return self.reply_refusal("filing.ingest", 201, "InvalidRecordKind", msg, ExitCode::Usage, vec![]);
         }
 
@@ -1817,6 +1716,11 @@ impl ServiceNode {
     #[cfg(feature = "m0")]
     pub(crate) fn handle_tariff_ceiling(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("tariff.ceiling", &e); }
+        if args.get("movement_id").is_some_and(|v| !matches!(v, JsonValue::Null))
+            || args.get("rollover_id").is_some_and(|v| !matches!(v, JsonValue::Null))
+        {
+            return self.handle_tariff_admitted(session, args);
+        }
         let prior_units = match args
             .get("prior_units")
             .and_then(JsonValue::as_str)
@@ -1827,89 +1731,36 @@ impl ServiceNode {
                 return self.reply_refusal("tariff.ceiling", 201, "MissingPriorUnits", "tariff ceiling requires --prior-units <i128 hundredths-of-cent per bbl>.", ExitCode::Usage, vec![]);
             }
         };
-        let mult_millionths = match args
-            .get("multiplier_millionths")
-            .and_then(JsonValue::as_str)
-            .and_then(|s| s.parse::<i128>().ok())
-        {
-            Some(v) => v,
-            None => {
-                return self.reply_refusal("tariff.ceiling", 201, "MissingMultiplier", "tariff ceiling requires --multiplier-millionths <i128 six-decimal notice factor>.", ExitCode::Usage, vec![]);
-            }
+        let Some(mult_millionths) = args.get("multiplier_millionths").and_then(JsonValue::as_str).and_then(|s| s.parse::<i128>().ok()) else {
+            return self.reply_refusal("tariff.ceiling", 201, "MissingMultiplier", "tariff ceiling requires --multiplier-millionths <i128 six-decimal notice factor>.", ExitCode::Usage, vec![]);
         };
         let source_ref = match optional_str_arg(args, "source_ref", "supplied:notice") { Ok(s) => s, Err(m) => return self.reply_refusal("tariff.ceiling", 201, "InvalidSourceRef", m, ExitCode::Usage, vec![]) };
-
         let basis_citation = format!("{source_ref}:basis");
-        let Ok(basis_id) = fpline_units::BasisId::new("BASE-BBL-60F-GSV") else {
-            return self.reply_refusal("tariff.ceiling", 180, "BasisError", "Failed to construct canonical barrel basis.", ExitCode::DomainLaw, vec![]);
-        };
-        let Ok(basis_src) =
-            fpline_units::Source::new(&basis_citation, hash(basis_citation.as_bytes()))
-        else {
-            return self.reply_refusal("tariff.ceiling", 180, "BasisSourceError", "Invalid basis source citation.", ExitCode::Usage, vec![]);
-        };
-        let Ok(basis_row) = fpline_money::BasisRow::new(
-            basis_id,
-            fpline_money::Unit::Barrel,
-            fpline_money::BasisDefinition::Liquid(fpline_money::LiqBasis::Gsv60F),
-            basis_src,
-        ) else {
-            return self.reply_refusal("tariff.ceiling", 180, "BasisMismatch", "Invalid liquid barrel basis row.", ExitCode::DomainLaw, vec![]);
-        };
-        let price = match fpline_money::Price::new(
-            fpline_money::Ccy::Usd,
-            prior_units,
-            fpline_tariff::ceiling::CEILING_SCALE,
-            fpline_units::KindAndBasis {
-                kind: "liq_volume",
-                basis: basis_row.id().clone(),
-            },
-        ) {
+        let Ok(basis_id) = fpline_units::BasisId::new("BASE-BBL-60F-GSV") else { return self.reply_refusal("tariff.ceiling", 180, "BasisError", "Failed to construct canonical barrel basis.", ExitCode::DomainLaw, vec![]); };
+        let Ok(basis_src) = fpline_units::Source::new(&basis_citation, hash(basis_citation.as_bytes())) else { return self.reply_refusal("tariff.ceiling", 180, "BasisSourceError", "Invalid basis source citation.", ExitCode::Usage, vec![]); };
+        let Ok(basis_row) = fpline_money::BasisRow::new(basis_id, fpline_money::Unit::Barrel, fpline_money::BasisDefinition::Liquid(fpline_money::LiqBasis::Gsv60F), basis_src) else { return self.reply_refusal("tariff.ceiling", 180, "BasisMismatch", "Invalid liquid barrel basis row.", ExitCode::DomainLaw, vec![]); };
+        let price = match fpline_money::Price::new(fpline_money::Ccy::Usd, prior_units, fpline_tariff::ceiling::CEILING_SCALE, fpline_units::KindAndBasis { kind: "liq_volume", basis: basis_row.id().clone() }) {
             Ok(p) => p,
-            Err(e) => {
-                return self.reply_refusal("tariff.ceiling", 182, "InvalidPrice", &e.to_string(), ExitCode::DomainLaw, vec![]);
-            }
+            Err(e) => return self.reply_refusal("tariff.ceiling", 182, "InvalidPrice", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
         let ceiling_cents = match fpline_tariff::CeilingCents::from_price(price, basis_row) { Ok(v) => v, Err(e) => return self.reply_refusal("tariff.ceiling", e.refusal_code().unwrap_or(180), "InvalidCeilingOperand", &e.to_string(), ExitCode::DomainLaw, vec![]) };
-        let Ok(prior_src) =
-            fpline_tariff::SourceIdentity::new(format!("{source_ref}:prior"), hash(source_ref.as_bytes()))
-        else {
-            return self.reply_refusal("tariff.ceiling", 201, "InvalidSourceRef", "Invalid prior ceiling source reference.", ExitCode::Usage, vec![]);
-        };
-        let Ok(notice_src) =
-            fpline_tariff::SourceIdentity::new(format!("{source_ref}:notice"), hash(source_ref.as_bytes()))
-        else {
-            return self.reply_refusal("tariff.ceiling", 201, "InvalidSourceRef", "Invalid notice source reference.", ExitCode::Usage, vec![]);
-        };
+        let Ok(prior_src) = fpline_tariff::SourceIdentity::new(format!("{source_ref}:prior"), hash(source_ref.as_bytes())) else { return self.reply_refusal("tariff.ceiling", 201, "InvalidSourceRef", "Invalid prior ceiling source reference.", ExitCode::Usage, vec![]); };
+        let Ok(notice_src) = fpline_tariff::SourceIdentity::new(format!("{source_ref}:notice"), hash(source_ref.as_bytes())) else { return self.reply_refusal("tariff.ceiling", 201, "InvalidSourceRef", "Invalid notice source reference.", ExitCode::Usage, vec![]); };
         let prior_op = fpline_tariff::CeilingOperand::new(ceiling_cents, prior_src);
-        let notice = match fpline_tariff::NoticeMultiplier::from_decimal(
-            mult_millionths,
-            fpline_tariff::ceiling::NOTICE_SCALE,
-            notice_src,
-        ) {
+        let notice = match fpline_tariff::NoticeMultiplier::from_decimal(mult_millionths, fpline_tariff::ceiling::NOTICE_SCALE, notice_src) {
             Ok(n) => n,
-            Err(e) => {
-                return self.reply_refusal("tariff.ceiling", 201, "InvalidNoticeMultiplier", &e.to_string(), ExitCode::Usage, vec![]);
-            }
+            Err(e) => return self.reply_refusal("tariff.ceiling", 201, "InvalidNoticeMultiplier", &e.to_string(), ExitCode::Usage, vec![]),
         };
         let rules = fpline_tariff::CeilingRules::v1();
         let outcome = match fpline_tariff::ceiling::next(&prior_op, &notice, &rules) { Ok(v) => v, Err(e) => return self.reply_refusal("tariff.ceiling", e.refusal_code().unwrap_or(180), "CeilingCalcFailed", &e.to_string(), ExitCode::DomainLaw, vec![]) };
-
-        let mut data = BTreeMap::new();
-        data.insert("rules_version".into(), JsonValue::string(outcome.rules().rules_version()));
-        data.insert("rounding_id".into(), JsonValue::string(outcome.rules().rounding_id()));
-        data.insert("scale".into(), JsonValue::unsigned(u64::from(fpline_tariff::ceiling::CEILING_SCALE)));
-        data.insert("unit".into(), JsonValue::string("USD/bbl"));
-        data.insert("basis".into(), JsonValue::string("BASE-BBL-60F-GSV"));
-        data.insert("rounding_tie".into(), JsonValue::Bool(outcome.rounding_tie()));
-        data.insert("lower_units".into(), JsonValue::string(outcome.lower().units().to_string()));
-        data.insert("upper_units".into(), JsonValue::string(outcome.upper().units().to_string()));
-        if let Ok(single) = outcome.single_value() {
-            data.insert("single_units".into(), JsonValue::string(single.units().to_string()));
-        } else {
-            data.insert("single_units".into(), JsonValue::Null);
-        }
-        data.insert("fingerprint".into(), JsonValue::string(outcome.fingerprint().to_hex()));
+        let mut data = BTreeMap::from([
+            ("rules_version".into(), JsonValue::string(outcome.rules().rules_version())), ("rounding_id".into(), JsonValue::string(outcome.rules().rounding_id())),
+            ("scale".into(), JsonValue::unsigned(u64::from(fpline_tariff::ceiling::CEILING_SCALE))), ("unit".into(), JsonValue::string("USD/bbl")),
+            ("basis".into(), JsonValue::string("BASE-BBL-60F-GSV")), ("rounding_tie".into(), JsonValue::Bool(outcome.rounding_tie())),
+            ("lower_units".into(), JsonValue::string(outcome.lower().units().to_string())), ("upper_units".into(), JsonValue::string(outcome.upper().units().to_string())),
+            ("single_units".into(), outcome.single_value().map_or(JsonValue::Null, |s| JsonValue::string(s.units().to_string()))),
+            ("fingerprint".into(), JsonValue::string(outcome.fingerprint().to_hex())),
+        ]);
         if let Some(raw_year) = args.get("index_year").filter(|v| !matches!(v, JsonValue::Null)) {
             let Some(year) = (match raw_year {
                 JsonValue::Number(s) | JsonValue::String(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && !(s.len() > 1 && s.starts_with('0')) => s.parse::<i32>().ok(),
@@ -2497,45 +2348,44 @@ impl ServiceNode {
         }
     }
 
-    /// Shared strict keyed-write admission guard (world, family, idempotency replay/conflict).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn begin_keyed_write(
-        &mut self,
-        session: &VerifiedSession,
-        cell: Option<&str>,
-        verb: &str,
-        expected_family: &str,
-        ref_field: &str,
-        args: &BTreeMap<String, JsonValue>,
-        idem_key: Option<&str>,
-    ) -> Result<(String, String, String), ServiceReply> {
+    /// Validate a required canonical idempotency key (world + family) and return `Fresh` or `Replay`.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn check_required_keyed(
+        &self, session: &VerifiedSession, cell: Option<&str>, verb: &str, expected_family: &str,
+        args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>, conflict_msg: &str,
+    ) -> Result<Result<(String, String, String), (String, StoredIdempotencyRecord)>, ServiceReply> {
         let Some(raw_key) = idem_key.map(str::trim).filter(|s| !s.is_empty()) else {
             return Err(self.reply_refusal_for(Some(session), cell, verb, 201, "MissingIdempotencyKey", &format!("{verb} requires --key fpline1:<world>:{expected_family}:..."), ExitCode::Usage, vec![]));
         };
-        let parsed_key = IdempotencyKey::parse(raw_key).map_err(|e| {
-            self.reply_refusal_for(Some(session), cell, verb, 201, "InvalidIdempotencyKey", &e.to_string(), ExitCode::Usage, vec![])
-        })?;
+        let parsed_key = IdempotencyKey::parse(raw_key).map_err(|e| self.reply_refusal_for(Some(session), cell, verb, 201, "InvalidIdempotencyKey", &e.to_string(), ExitCode::Usage, vec![]))?;
         if parsed_key.world() != self.sessions.active_world() { return Err(self.reply_refusal_for(Some(session), cell, verb, 305, "WorldMismatch", "Idempotency key world mismatches active service world.", ExitCode::Authorization, vec![])); }
         if parsed_key.family() != expected_family {
             return Err(self.reply_refusal_for(Some(session), cell, verb, 201, "InvalidKeyFamily", &format!("{verb} requires key family '{expected_family}'."), ExitCode::Usage, vec![]));
         }
         let canonical_key = parsed_key.to_string();
         let scoped_key = scoped_idem_key(self.sessions.active_world(), &session.principal_id, &canonical_key);
-        let req_digest = request_fingerprint(&session.principal_id, verb, args).map_err(|e| {
-            self.reply_refusal_for(Some(session), cell, verb, 201, "InvalidRequest", &e, ExitCode::Usage, vec![])
-        })?;
+        let req_digest = request_fingerprint(&session.principal_id, verb, args).map_err(|e| self.reply_refusal_for(Some(session), cell, verb, 201, "InvalidRequest", &e, ExitCode::Usage, vec![]))?;
         match self.idempotency.check(&scoped_key, &req_digest) {
-            IdempotencyDecision::Replay(rec) => {
-                let status_ref = rec.status_ref.clone();
-                let outcome_json = rec.outcome_json.clone();
+            IdempotencyDecision::Replay(rec) => Ok(Err((scoped_key, rec.clone()))),
+            IdempotencyDecision::Conflict { .. } => Err(self.reply_refusal_for(Some(session), cell, verb, 560, "KeyConflict", conflict_msg, ExitCode::Conflict, vec![])),
+            IdempotencyDecision::Fresh => Ok(Ok((canonical_key, scoped_key, req_digest))),
+        }
+    }
+
+    /// Shared strict keyed-write admission guard (world, family, idempotency replay/conflict).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn begin_keyed_write(
+        &mut self, session: &VerifiedSession, cell: Option<&str>, verb: &str, expected_family: &str,
+        ref_field: &str, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>,
+    ) -> Result<(String, String, String), ServiceReply> {
+        let msg = format!("Idempotency key already committed with a different {verb} payload.");
+        match self.check_required_keyed(session, cell, verb, expected_family, args, idem_key, &msg)? {
+            Ok(triple) => Ok(triple),
+            Err((_sk, rec)) => {
                 let anchor = self.flush_replay_durability(session, cell, verb)?;
-                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), (ref_field.into(), JsonValue::string(&status_ref)), ("outcome_json".into(), JsonValue::string(&outcome_json))]);
-                Err(self.reply_ok(verb, anchor, data, format!("{verb} replay {status_ref}")))
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), (ref_field.into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
+                Err(self.reply_ok(verb, anchor, data, format!("{verb} replay {}", rec.status_ref)))
             }
-            IdempotencyDecision::Conflict { .. } => {
-                Err(self.reply_refusal_for(Some(session), cell, verb, 560, "KeyConflict", &format!("Idempotency key already committed with a different {verb} payload."), ExitCode::Conflict, vec![]))
-            }
-            IdempotencyDecision::Fresh => Ok((canonical_key, scoped_key, req_digest)),
         }
     }
 
@@ -2602,14 +2452,12 @@ impl ServiceNode {
         self.reply_refusal_for(None, None, verb, err.refusal_code(), err.title(), &err.to_string(), ExitCode::Authorization, vec![])
     }
 
+    pub(crate) fn reply_ok_latest(&self, verb: &str, data: BTreeMap<String, JsonValue>, human: String) -> ServiceReply {
+        self.reply_ok(verb, self.latest_anchor_id.clone(), data, human)
+    }
+
     pub(crate) fn reply_refusal(
-        &self,
-        verb: &str,
-        code: u16,
-        title: &str,
-        why: &str,
-        exit: ExitCode,
-        evidence: Vec<String>,
+        &self, verb: &str, code: u16, title: &str, why: &str, exit: ExitCode, evidence: Vec<String>,
     ) -> ServiceReply {
         self.reply_refusal_for(None, None, verb, code, title, why, exit, evidence)
     }
@@ -2660,107 +2508,25 @@ impl ServiceNode {
         let has_operator = session.is_some_and(|s| s.roles.contains(&ServiceRoleCap::OperatorRead));
         let has_public = session.is_some_and(|s| s.roles.contains(&ServiceRoleCap::PublicRead));
         let principal = session.map_or("unauthenticated", |s| s.principal_id.as_str());
-
-        if code == 307 {
-            return Action::wait(
-                Disposition::Terminal,
-                "FPLINE-REF-307",
-                "Protected flags are fixed false and cannot be asserted or modified.",
-            )
-            .into_iter()
-            .collect();
-        }
-        if code == 272 && context_hint == Some("CELL-SCR") {
-            return Action::wait(
-                Disposition::Terminal,
-                "FPLINE-REF-272",
-                "The requested cut requires admitted RateBasis evidence from its producer.",
-            ).into_iter().collect();
-        }
-        if matches!(code, 305 | 306 | 309) && session.is_none() {
-            return Action::wait(
-                Disposition::AwaitOutcome,
-                format!("FPLINE-REF-{code:03}"),
-                "Authenticate with a valid session credential holding the required role and surface.",
-            )
-            .into_iter()
-            .collect();
-        }
-
+        let wait = |d, c: String, m| Action::wait(d, c, m).into_iter().collect();
+        if code == 307 { return wait(Disposition::Terminal, "FPLINE-REF-307".into(), "Protected flags are fixed false and cannot be asserted or modified."); }
+        if code == 272 && context_hint == Some("CELL-SCR") { return wait(Disposition::Terminal, "FPLINE-REF-272".into(), "The requested cut requires admitted RateBasis evidence from its producer."); }
+        if matches!(code, 305 | 306 | 309) && session.is_none() { return wait(Disposition::AwaitOutcome, format!("FPLINE-REF-{code:03}"), "Authenticate with a valid session credential holding the required role and surface."); }
+        let ctx_args = || context_hint.map(|c| BTreeMap::from([("context".into(), JsonValue::string(c))])).unwrap_or_default();
         let (verb_id, args, why) = match code {
-            540..=542 if has_operator => (
-                "doctor.run",
-                BTreeMap::new(),
-                "Inspect daemon health, ledger F2 segment integrity, and projection cut.",
-            ),
-            560 | 561 if has_operator => {
-                let mut a = BTreeMap::new();
-                if let Some(ctx) = context_hint {
-                    a.insert("context".into(), JsonValue::string(ctx));
-                }
-                (
-                    "log.show",
-                    a,
-                    "Inspect committed ledger sequence before retrying with a fresh key or witness.",
-                )
-            }
-            505 if has_operator => {
-                let mut a = BTreeMap::new();
-                if let Some(ctx) = context_hint {
-                    a.insert("context".into(), JsonValue::string(ctx));
-                }
-                (
-                    "log.show",
-                    a,
-                    "Write status is indeterminate; inspect ledger or replay the identical idempotency key.",
-                )
-            }
-            _ if has_public || session.is_none() => (
-                "explain.id",
-                BTreeMap::from([("id".into(), JsonValue::string(format!("FPLINE-REF-{code:03}")),)]),
-                "Inspect refusal code semantics, owner block, cause parents, and allowed exit codes.",
-            ),
-            _ => {
-                return Action::wait(
-                    Disposition::Terminal,
-                    format!("FPLINE-REF-{code:03}"),
-                    "Caller holds no eligible read verb for follow-up inspection.",
-                )
-                .into_iter()
-                .collect();
-            }
+            540..=542 if has_operator => ("doctor.run", BTreeMap::new(), "Inspect daemon health, ledger F2 segment integrity, and projection cut."),
+            560 | 561 if has_operator => ("log.show", ctx_args(), "Inspect committed ledger sequence before retrying with a fresh key or witness."),
+            505 if has_operator => ("log.show", ctx_args(), "Write status is indeterminate; inspect ledger or replay the identical idempotency key."),
+            _ if has_public || session.is_none() => ("explain.id", BTreeMap::from([("id".into(), JsonValue::string(format!("FPLINE-REF-{code:03}")))]), "Inspect refusal code semantics, owner block, cause parents, and allowed exit codes."),
+            _ => return wait(Disposition::Terminal, format!("FPLINE-REF-{code:03}"), "Caller holds no eligible read verb for follow-up inspection."),
         };
         let row = VerbRow {
-            id: verb_id.into(),
-            class: VerbClass::Read,
-            effect: VerbEffect::None,
-            key_family: None,
-            modes: vec![self.mode.into_registry_mode()],
-            input_schema: "fpline.read/1".into(),
-            output_schema: "fpline.env/1".into(),
-            refusals: vec![],
-            idempotency: Idempotency::None,
-            examples: vec![],
-            mcp_cluster: "none".into(),
-            tui_view: "none".into(),
-            required_principal: None,
+            id: verb_id.into(), class: VerbClass::Read, effect: VerbEffect::None, key_family: None,
+            modes: vec![self.mode.into_registry_mode()], input_schema: "fpline.read/1".into(), output_schema: "fpline.env/1".into(),
+            refusals: vec![], idempotency: Idempotency::None, examples: vec![], mcp_cluster: "none".into(), tui_view: "none".into(), required_principal: None,
         };
-        let spec = ActionSpec {
-            schema_version: 1,
-            args,
-            anchor: self.latest_anchor_id.clone(),
-            route: None,
-            key: ActionKey::None,
-            bindings: ActionBindings::default(),
-            why: why.into(),
-        };
-        let ctx = ActionContext {
-            world: self.sessions.active_world(),
-            mode: self.mode,
-            principal,
-            interactive: session.is_some_and(|s| s.surface == crate::session::CallerSurface::InteractiveHuman),
-            expected_schema_version: 1,
-        };
+        let spec = ActionSpec { schema_version: 1, args, anchor: self.latest_anchor_id.clone(), route: None, key: ActionKey::None, bindings: ActionBindings::default(), why: why.into() };
+        let ctx = ActionContext { world: self.sessions.active_world(), mode: self.mode, principal, interactive: session.is_some_and(|s| s.surface == crate::session::CallerSurface::InteractiveHuman), expected_schema_version: 1 };
         Action::from_registry(&row, spec, &ctx).into_iter().collect()
     }
 }
@@ -3310,7 +3076,7 @@ impl ServiceNode {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn commit_decoded_cell_fil(&mut self, session: &VerifiedSession, deltas: Vec<DeltaRecord>, events: Vec<ProjectionEvent>, scoped_key: Option<String>, req_digest: String, status_ref: String, mut data: BTreeMap<String, JsonValue>, human: String) -> ServiceReply {
+    pub(crate) fn commit_decoded_cell_fil(&mut self, session: &VerifiedSession, deltas: Vec<DeltaRecord>, events: Vec<ProjectionEvent>, scoped_key: Option<String>, req_digest: String, status_ref: String, mut data: BTreeMap<String, JsonValue>, human: String) -> ServiceReply {
         let head = self.ledger.head(ContextId::CellFil);
         let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let writer = self.ledger.writer_owner(ContextId::CellFil).unwrap_or("fplined-CELL-FIL").to_owned();

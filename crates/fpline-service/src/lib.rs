@@ -12,6 +12,8 @@ pub mod idempotency;
 mod question_verbs;
 pub mod session;
 pub mod socket;
+#[cfg(feature = "m0")]
+mod witness_verbs;
 
 pub use daemon::{CertificateRecord, ProcessRole, ServiceNode, ServiceReply, ServiceRequest};
 #[cfg(feature = "m0")]

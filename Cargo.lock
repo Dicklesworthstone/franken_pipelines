@@ -751,6 +751,7 @@ name = "fpline-filing"
 version = "0.0.1"
 dependencies = [
  "fpline-claim",
+ "fpline-core",
  "fpline-formats",
  "fpline-harvest",
  "fpline-money",
@@ -902,6 +903,7 @@ dependencies = [
  "fpline-registry",
  "fpline-regscreen",
  "fpline-runtime",
+ "fpline-stamp",
  "fpline-tariff",
  "fpline-time",
  "fpline-units",

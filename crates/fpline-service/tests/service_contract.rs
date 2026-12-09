@@ -368,13 +368,35 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
     assert_eq!(mcp_rep.exit, ExitCode::Authorization);
     assert_eq!(mcp_rep.envelope.refusal().unwrap().code(), 309);
 
-    let prep = node.dispatch(ServiceRequest {
+    let nokey_rep = node.dispatch(ServiceRequest {
         credential: alice_admin.clone(),
         peer_uid: 501,
         audience: "fplined".into(),
         verb: "repair.prepare".into(),
         args: BTreeMap::from([("context".into(), JsonValue::string("CELL-FIL"))]),
         idempotency_key: None,
+    });
+    assert_eq!(nokey_rep.exit, ExitCode::Usage);
+    assert_eq!(nokey_rep.envelope.refusal().unwrap().code(), 201);
+
+    let badfam_rep = node.dispatch(ServiceRequest {
+        credential: alice_admin.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "repair.prepare".into(),
+        args: BTreeMap::from([("context".into(), JsonValue::string("CELL-FIL"))]),
+        idempotency_key: Some("fpline1:sho.deptest.1:repair:CELL-FIL:p1:NT:g0".into()),
+    });
+    assert_eq!(badfam_rep.exit, ExitCode::Usage);
+    assert_eq!(badfam_rep.envelope.refusal().unwrap().code(), 201);
+
+    let prep = node.dispatch(ServiceRequest {
+        credential: alice_admin.clone(),
+        peer_uid: 501,
+        audience: "fplined".into(),
+        verb: "repair.prepare".into(),
+        args: BTreeMap::from([("context".into(), JsonValue::string("CELL-FIL"))]),
+        idempotency_key: Some("fpline1:sho.deptest.1:rep:CELL-FIL:p1:NT:g0".into()),
     });
     assert_eq!(prep.exit, ExitCode::Ok);
     let plan_digest = prep.envelope.data()["plan_digest"]
@@ -429,7 +451,7 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
         audience: "fplined".into(),
         verb: "repair.run".into(),
         args: BTreeMap::from([("digest".into(), JsonValue::string(&plan_digest))]),
-        idempotency_key: None,
+        idempotency_key: Some("fpline1:sho.deptest.1:rep:CELL-FIL:r1:NT:g0".into()),
     });
     assert_eq!(stale_run.exit, ExitCode::Conflict);
     assert_eq!(stale_run.envelope.refusal().unwrap().code(), 561);
@@ -441,7 +463,7 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
         audience: "fplined".into(),
         verb: "repair.prepare".into(),
         args: BTreeMap::from([("context".into(), JsonValue::string("CELL-FIL"))]),
-        idempotency_key: None,
+        idempotency_key: Some("fpline1:sho.deptest.1:rep:CELL-FIL:p2:NT:g0".into()),
     });
     let plan2 = prep2.envelope.data()["plan_digest"]
         .as_str()
@@ -453,7 +475,7 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
         audience: "fplined".into(),
         verb: "repair.run".into(),
         args: BTreeMap::from([("digest".into(), JsonValue::string(&plan2))]),
-        idempotency_key: None,
+        idempotency_key: Some("fpline1:sho.deptest.1:rep:CELL-FIL:r2:NT:g0".into()),
     });
     assert_eq!(run_ok.exit, ExitCode::Ok);
     let run_replay = node.dispatch(ServiceRequest {
@@ -462,7 +484,7 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
         audience: "fplined".into(),
         verb: "repair.run".into(),
         args: BTreeMap::from([("digest".into(), JsonValue::string(&plan2))]),
-        idempotency_key: None,
+        idempotency_key: Some("fpline1:sho.deptest.1:rep:CELL-FIL:r2:NT:g0".into()),
     });
     assert_eq!(run_replay.exit, ExitCode::Ok);
     assert_eq!(

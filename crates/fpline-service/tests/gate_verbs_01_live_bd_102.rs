@@ -224,7 +224,8 @@ fn gate_verbs_01_live_m0_handlers_cert_views_and_admin_309_refusal() {
     ];
 
     for (verb, args) in ok_cases {
-        let (exit, env) = invoke(&mut node, &operator, verb, args, None);
+        let key = (verb == "repair.prepare").then_some("fpline1:sho.deplocal.1:rep:CELL-FIL:bd102:p1:g0");
+        let (exit, env) = invoke(&mut node, &operator, verb, args, key);
         assert_eq!(
             exit,
             ExitCode::Ok,
