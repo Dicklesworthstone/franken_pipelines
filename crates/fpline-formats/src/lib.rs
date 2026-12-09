@@ -15,7 +15,8 @@ pub mod xml;
 pub mod json {
     pub use crate::testlog::{MAX_RECORD_BYTES as MAX_BYTES, Value, parse_source_json as parse};
 }
-mod unicode;
+/// Bounded UTF-8 NFC canonicalization helper (`BD-013`).
+pub mod unicode;
 
 pub use qty::QtyParts;
 
