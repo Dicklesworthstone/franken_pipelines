@@ -139,6 +139,9 @@ pub(crate) fn verify_retained(
     receipt.validate_for(commitment).map_err(failed)?;
     let window = match log {
         Some(log) => log.verify(commitment, receipt),
+        None if fpline_forecast::transparency::is_witnessed_log_proof(&receipt.proof_bytes) => {
+            return Err(VerificationError::Unavailable);
+        }
         None => verifier.verify_receipt(&access, commitment, receipt),
     }.map_err(failed)?;
     check_window(window, receipt, access.scope.rule.information_cutoff_unix_secs, access.scope.cut_earliest_unix_secs)?;

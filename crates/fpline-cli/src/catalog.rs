@@ -131,7 +131,7 @@ const FORECAST_SHOW_SCHEMA: &[u8] = br##"{
     "receipt_policy_digest": {"$ref": "#/$defs/digest"},
     "receipt_proof_digest": {"$ref": "#/$defs/digest"},
     "receipt_checkpoint_size": {"type": "integer", "minimum": 1},
-    "receipt_source": {"enum": ["submitted", "retained_resolution"]},
+    "receipt_source": {"enum": ["submitted", "retained_commitment", "retained_resolution"]},
     "resolved_vintage": {"type": "string", "minLength": 1},
     "source_observation_digest": {"$ref": "#/$defs/digest"},
     "observation_source_digest": {"$ref": "#/$defs/digest"},
@@ -157,7 +157,10 @@ const FORECAST_SHOW_SCHEMA: &[u8] = br##"{
                    "receipt_policy_digest", "receipt_source", "receipt_checkpoint_size"],
       "if": {"properties": {"receipt_source": {"const": "retained_resolution"}}},
       "then": {"properties": {"resolved": {"const": true}, "original_resolution": {"type": "object"}}},
-      "else": {"properties": {"resolved": {"const": false}, "original_resolution": {"type": "null"}}}
+      "else": {
+        "if": {"properties": {"receipt_source": {"const": "submitted"}}},
+        "then": {"properties": {"resolved": {"const": false}, "original_resolution": {"type": "null"}}}
+      }
     }
   }
 }"##;
@@ -572,6 +575,16 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             bool_arg("verify_receipt", "Verify the independent time window for the blinded commitment under its enrolled log policy."),
             str_arg("log_proof_hex", "Signed log proof in hexadecimal for an outstanding forecast. Resolved forecasts use the proof in the original resolution.", false),
             bool_arg("verify", "Use the node's installed verifier to authenticate the receipt, read the registered source and replay the score and corrections at this anchor."),
+        ],
+        None,
+    );
+    add_daemon(
+        "forecast.receipt.record", "forecast_receipt_record",
+        "Record an independently witnessed receipt against an unresolved, private forecast.",
+        vec![
+            Argument { position: Some(0), ..str_arg("registration_id", "Blinded forecast registration ID.", true) },
+            str_arg("log_proof_hex", "Canonical signed transparency log proof in hexadecimal.", true),
+            str_arg("expect_anchor", "Optional anchor whose CELL-FCST head must still be current.", false),
         ],
         None,
     );

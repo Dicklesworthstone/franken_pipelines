@@ -307,6 +307,20 @@ mcp_cluster = "forecast"
 tui_view = "forecast"
 
 [[verbs]]
+id = "forecast.receipt.record"
+class = "record"
+effect = "record"
+key_family = "fc"
+modes = ["S", "L"]
+input_schema = "urn:fpline:forecast.receipt.record:input:1"
+output_schema = "urn:fpline:forecast.receipt.record:output:1"
+refusals = []
+idempotency = "required"
+examples = [{ description = "Attach an enrolled log's signed proof before the outcome arrives. Substitute the actual forecast ID, proof and world-scoped key.", argv = ["fpline", "forecast", "receipt", "record", "fc_0123456789abcdef", "--log-proof-hex", "PROOF_HEX", "--key", "fpline1:sho.local.1:fc:C000118:receipt:FY2027:g0"] }]
+mcp_cluster = "forecast"
+tui_view = "forecast"
+
+[[verbs]]
 id = "forecast.resolve"
 class = "record"
 effect = "record"

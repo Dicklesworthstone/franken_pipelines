@@ -17,6 +17,9 @@ use crate::{BlindedCommitment, IndependentTimeReceipt, LedgerForecastError, Time
 
 pub use wire::LogReceiptProof;
 
+/// Recognize this receipt protocol before selecting a trusted verification implementation.
+pub fn is_witnessed_log_proof(bytes: &[u8]) -> bool { bytes.starts_with(wire::PREFIX) }
+
 type Result<T> = std::result::Result<T, LedgerForecastError>;
 
 fn invalid() -> LedgerForecastError {
@@ -67,6 +70,7 @@ impl PinnedLog {
     }
 
     pub fn policy_digest(&self) -> Digest { self.policy }
+    pub fn pinned_at_unix_secs(&self) -> i64 { self.pinned_at }
 
     /// Recover the envelope without trusting caller-supplied time or tree size,
     /// and authenticate it before making it available for recording.

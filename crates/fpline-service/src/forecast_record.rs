@@ -327,24 +327,11 @@ pub(super) fn resolution_data(resolved: &ForecastResolution) -> BTreeMap<String,
     data
 }
 
-pub(super) fn resolution_record(
-    resolved: &ForecastResolution,
-    receipt: &IndependentTimeReceipt,
-    disclosure: &DisclosureEvidence,
-    outcome: Option<&ForecastOutcome>,
-    void_reason: Option<&str>,
-) -> BTreeMap<String, JsonValue> {
-    let mut record = resolution_data(resolved);
-    record.insert("schema".into(), JsonValue::string(SCHEMA));
-    record.insert("commitment_digest".into(), JsonValue::string(resolved.commitment_digest.to_hex()));
-    record.insert("question_id".into(), JsonValue::string(&disclosure.question_id));
-    record.insert("respondent_id".into(), JsonValue::string(&disclosure.respondent_id));
+pub(super) fn receipt_fields(receipt: &IndependentTimeReceipt) -> BTreeMap<String, JsonValue> {
+    let mut record = BTreeMap::new();
     record.insert("receipt_unix_secs".into(), JsonValue::Number(receipt.receipt_unix_secs.to_string()));
-    record.insert("disclosure_unix_secs".into(), JsonValue::Number(disclosure.earliest_public_disclosure_unix_secs.to_string()));
     record.insert("trust_anchor_digest".into(), JsonValue::string(receipt.trust_anchor_digest.to_hex()));
     record.insert("proof_hex".into(), JsonValue::string(hex_bytes(&receipt.proof_bytes)));
-    record.insert("disclosure_locator".into(), JsonValue::string(&disclosure.disclosure_locator));
-    record.insert("observation_source_digest".into(), JsonValue::string(disclosure.observation_source_digest.to_hex()));
     match &receipt.kind {
         TimeReceiptKind::Rfc3161Tsa { authority_id, token_digest } => {
             record.insert("receipt_kind".into(), JsonValue::string("rfc3161_tsa"));
@@ -358,6 +345,54 @@ pub(super) fn resolution_record(
             record.insert("receipt_token_digest".into(), JsonValue::string(inclusion_proof_digest.to_hex()));
         }
     }
+    record
+}
+
+/// Recheck the committed opening and the frozen policy without consulting current keys.
+/// Each timing-verification request authenticates the retained proof under the installed policy.
+pub(super) fn replay_attached_receipt(
+    record: &JsonValue, registration: &ForecastRegistration, commitment: &BlindedCommitment,
+) -> Result<IndependentTimeReceipt, String> {
+    if text(record, "schema")? != "fpline.forecast_receipt/1"
+        || text(record, "registration_id")? != commitment.registration_id
+        || digest(record, "commitment_digest")? != commitment.commitment_digest {
+        return Err("forecast receipt names a different committed opening".into());
+    }
+    let receipt = retained_time_receipt(record, commitment)?;
+    receipt.validate_for(commitment).map_err(|error| error.to_string())?;
+    let rule = fpline_forecast::resolved_score::ForecastResolutionRule::from_registration_binding(
+        &registration.disclosure_search_rule).map_err(|error| error.to_string())?;
+    rule.validate(registration).map_err(|error| error.to_string())?;
+    if receipt.trust_anchor_digest != rule.time_policy || !matches!(receipt.kind, TimeReceiptKind::TransparencyLog { .. }) {
+        return Err("recorded forecast receipt differs from the registered log policy".into());
+    }
+    Ok(receipt)
+}
+
+pub(super) fn check_receipt_at_resolution(early: &JsonValue, resolved: &JsonValue, commitment: &BlindedCommitment)
+    -> Result<(), String> {
+    if retained_time_receipt(early, commitment)? != retained_time_receipt(resolved, commitment)? {
+        return Err("forecast resolution substituted the pre-outcome receipt".into());
+    }
+    Ok(())
+}
+
+pub(super) fn resolution_record(
+    resolved: &ForecastResolution,
+    receipt: &IndependentTimeReceipt,
+    disclosure: &DisclosureEvidence,
+    outcome: Option<&ForecastOutcome>,
+    void_reason: Option<&str>,
+) -> BTreeMap<String, JsonValue> {
+    let mut record = resolution_data(resolved);
+    record.insert("schema".into(), JsonValue::string(SCHEMA));
+    record.insert("commitment_digest".into(), JsonValue::string(resolved.commitment_digest.to_hex()));
+    record.insert("question_id".into(), JsonValue::string(&disclosure.question_id));
+    record.insert("respondent_id".into(), JsonValue::string(&disclosure.respondent_id));
+    record.insert("disclosure_unix_secs".into(), JsonValue::Number(disclosure.earliest_public_disclosure_unix_secs.to_string()));
+    record.insert("disclosure_locator".into(), JsonValue::string(&disclosure.disclosure_locator));
+    record.insert("observation_source_digest".into(), JsonValue::string(disclosure.observation_source_digest.to_hex()));
+    record.extend(receipt_fields(receipt));
     let outcome = match outcome {
         Some(ForecastOutcome::Real { space, value }) => JsonValue::Object(BTreeMap::from([
             ("kind".into(), JsonValue::string("real")),

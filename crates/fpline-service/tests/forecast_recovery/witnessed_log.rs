@@ -62,11 +62,15 @@ fn install(node: &mut ServiceNode, witness_seed: u8) -> PinnedLog {
 }
 
 fn sign(policy: &PinnedLog, commitment: Digest) -> Vec<u8> {
+    sign_at(policy, commitment, RECEIPT)
+}
+
+fn sign_at(policy: &PinnedLog, commitment: Digest, nominal: i64) -> Vec<u8> {
     let (log, witness) = keys(27);
     let mut leaf = [0;33];
     leaf[1..].copy_from_slice(commitment.as_bytes());
     let mut proof = LogReceiptProof { commitment, root: sha256_bytes(&leaf), leaf_index: 0, tree_size: 1,
-        receipt_unix_secs: RECEIPT, earliest_unix_secs: RECEIPT - 1, latest_unix_secs: RECEIPT + 1,
+        receipt_unix_secs: nominal, earliest_unix_secs: nominal - 1, latest_unix_secs: nominal + 1,
         log_signature: [0;64], witness_signature: [0;64], inclusion_path: vec![], consistency_path: vec![] };
     proof.log_signature = log.sign(&proof.checkpoint_signing_bytes(policy)).to_bytes();
     proof.witness_signature = witness.sign(&proof.witness_signing_bytes(policy)).to_bytes();
@@ -100,6 +104,21 @@ fn withheld(reply: &ServiceReply) {
     }
 }
 
+fn register_with_policy(node: &mut ServiceNode, who: &SessionCredential, policy: &PinnedLog)
+    -> (String, Digest, String) {
+    let mut args = registration_args("gaussian");
+    let mut rule = fixture_resolution_policy();
+    rule.insert("time_policy".into(), JsonValue::string(policy.policy_digest().to_hex()));
+    rule.insert("information_cutoff_unix_secs".into(), JsonValue::Number(CUTOFF.to_string()));
+    args.insert("resolution_policy".into(), JsonValue::Object(rule));
+    let registration = call(node, who, "forecast.register", args);
+    assert_eq!(registration.exit, ExitCode::Ok, "{}", registration.human);
+    let id = registration.envelope.data()["registration_id"].as_str().unwrap().to_owned();
+    let digest = Digest::parse_hex(registration.envelope.data()["commitment_digest"].as_str().unwrap()).unwrap();
+    let before = registration.envelope.anchor().unwrap().to_owned();
+    (id, digest, before)
+}
+
 #[test]
 fn native_log_authenticates_a_pending_commitment_and_replays_its_retained_receipt_at_the_same_cut() {
     let path = scratch("native-log");
@@ -107,16 +126,7 @@ fn native_log_authenticates_a_pending_commitment_and_replays_its_retained_receip
     let mut node = reopen(&path, &clock);
     let policy = install(&mut node, 27);
     let who = owner(&mut node);
-    let mut args = registration_args("gaussian");
-    let mut rule = fixture_resolution_policy();
-    rule.insert("time_policy".into(), JsonValue::string(policy.policy_digest().to_hex()));
-    rule.insert("information_cutoff_unix_secs".into(), JsonValue::Number(CUTOFF.to_string()));
-    args.insert("resolution_policy".into(), JsonValue::Object(rule));
-    let registration = call(&mut node, &who, "forecast.register", args);
-    assert_eq!(registration.exit, ExitCode::Ok, "{}", registration.human);
-    let id = registration.envelope.data()["registration_id"].as_str().unwrap().to_owned();
-    let digest = Digest::parse_hex(registration.envelope.data()["commitment_digest"].as_str().unwrap()).unwrap();
-    let before = registration.envelope.anchor().unwrap().to_owned();
+    let (id, digest, before) = register_with_policy(&mut node, &who, &policy);
     let proof = sign(&policy, digest);
     withheld(&show(&mut node, &who, &id, Some(&proof), Some(&before)));
 
@@ -163,4 +173,84 @@ fn native_log_authenticates_a_pending_commitment_and_replays_its_retained_receip
     withheld(&show(&mut node, &who, &id, None, Some(&cut)));
     install(&mut node, 27);
     assert_timing(&show(&mut node, &who, &id, None, Some(&cut)), "retained_resolution");
+}
+
+fn record(node: &mut ServiceNode, who: &SessionCredential, id: &str, proof: &[u8],
+    key: &str, anchor: &str) -> ServiceReply {
+    node.dispatch(ServiceRequest { credential: who.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: "forecast.receipt.record".into(), idempotency_key: Some(key.into()),
+        args: BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(id)),
+            ("log_proof_hex".into(), JsonValue::string(hex(proof))),
+            ("expect_anchor".into(), JsonValue::string(anchor)),
+        ]) })
+}
+
+#[test]
+fn pending_receipt_is_durable_and_resolution_inherits_the_exact_proof() {
+    let path = scratch("pending-receipt");
+    let clock = Arc::new(AtomicI64::new(REGISTERED));
+    let mut node = reopen(&path, &clock);
+    let policy = install(&mut node, 27);
+    let who = owner(&mut node);
+    let (id, digest, before) = register_with_policy(&mut node, &who, &policy);
+    let key = format!("fpline1:{}:fc:C999001:{id}:receipt:g0", world());
+    let proof = sign(&policy, digest);
+    let first = node.ledger().head(ContextId::CellFcst);
+    let early = record(&mut node, &who, &id, &proof, &key, &before);
+    assert_ne!(early.exit, ExitCode::Ok);
+    assert_eq!(node.ledger().head(ContextId::CellFcst), first);
+    clock.store(RECEIPT + 10, Ordering::SeqCst);
+    let stored = record(&mut node, &who, &id, &proof, &key, &before);
+    assert_timing(&stored, "retained_commitment");
+    assert_eq!(stored.envelope.data()["already_prepared"], JsonValue::Bool(false));
+    let receipt_root = stored.envelope.data()["cas_blake3"].clone();
+    let receipt_cut = stored.envelope.anchor().unwrap().to_owned();
+    assert_eq!(stored.envelope.data()["receipt_proof_digest"].as_str(), Some(hash(&proof).to_hex().as_str()));
+    let attached = node.ledger().head(ContextId::CellFcst);
+    assert_eq!(attached.seq, first.seq + 1);
+    assert_timing(&show(&mut node, &who, &id, None, Some(&receipt_cut)), "retained_commitment");
+    withheld(&show(&mut node, &who, &id, None, Some(&before)));
+
+    // A new independently signed time for the very same leaf cannot replace
+    // the first receipt, whether the caller reuses the request key or changes it.
+    let replacement = sign_at(&policy, digest, RECEIPT + 2);
+    for request_key in [&key, &format!("fpline1:{}:fc:C999001:{id}:receipt:g1", world())] {
+        let conflicting = record(&mut node, &who, &id, &replacement, request_key, &before);
+        assert_ne!(conflicting.exit, ExitCode::Ok);
+    }
+    assert_eq!(node.ledger().head(ContextId::CellFcst), attached);
+    drop(node);
+    let sidecar = path.join("idempotency").join("idempotency.json");
+    fs::rename(&sidecar, sidecar.with_extension("before-restart")).unwrap();
+
+    let mut node = reopen(&path, &clock);
+    install(&mut node, 27);
+    let who = owner(&mut node);
+    let replay = record(&mut node, &who, &id, &proof, &key, &before);
+    assert_timing(&replay, "retained_commitment");
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(replay.envelope.data()["cas_blake3"], receipt_root);
+    assert_eq!(node.ledger().head(ContextId::CellFcst), attached);
+
+    clock.store(DISCLOSED + 10, Ordering::SeqCst);
+    let resolved = call(&mut node, &who, "forecast.resolve", BTreeMap::from([
+        ("registration_id".into(), JsonValue::string(&id)),
+        ("disclosure_unix_secs".into(), JsonValue::Number(DISCLOSED.to_string())),
+        ("disclosure_locator".into(), JsonValue::string("fixture:forecast-recovery")),
+        ("observation_source_digest".into(), JsonValue::string(hash(b"synthetic-observation").to_hex())),
+        ("outcome_value".into(), JsonValue::string("0.5")),
+    ]));
+    assert_eq!(resolved.exit, ExitCode::Ok, "{}", resolved.human);
+    let final_cut = resolved.envelope.anchor().unwrap().to_owned();
+    let final_read = show(&mut node, &who, &id, None, Some(&final_cut));
+    assert_eq!(final_read.exit, ExitCode::Ok, "{}", final_read.human);
+    assert_eq!(final_read.envelope.data()["receipt_proof_digest"].as_str(), Some(hash(&proof).to_hex().as_str()));
+    let payload = &node.ledger().batches_for(ContextId::CellFcst).last().unwrap().deltas[0].payload;
+    let original = json::parse(payload).unwrap();
+    assert_eq!(original.get("proof_hex").and_then(JsonValue::as_str), Some(hex(&proof).as_str()));
+    assert_timing(&show(&mut node, &who, &id, None, Some(&receipt_cut)), "retained_commitment");
+    let final_head = node.ledger().head(ContextId::CellFcst);
+    assert_timing(&record(&mut node, &who, &id, &proof, &key, &before), "retained_commitment");
+    assert_eq!(node.ledger().head(ContextId::CellFcst), final_head);
 }

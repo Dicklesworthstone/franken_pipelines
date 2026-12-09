@@ -2,7 +2,7 @@
 //! big-endian encoding. A path is a one-byte count followed by SHA-256 hashes.
 use super::{Digest, PinnedLog, Result, invalid};
 
-const PREFIX: &[u8] = b"fpline.forecast.log-receipt/1\0";
+pub(super) const PREFIX: &[u8] = b"fpline.forecast.log-receipt/1\0";
 const MAX_INCLUSION: usize = 64;
 const MAX_CONSISTENCY: usize = 65;
 pub(super) const MAX_PROOF_BYTES: usize = PREFIX.len() + 32 + 16 + 32 + 24 + 128 + 2

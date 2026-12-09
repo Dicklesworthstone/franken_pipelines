@@ -31,6 +31,12 @@ Pass the blinded commitment digest to the enrolled log and obtain the canonical 
 fpline forecast show "$FORECAST_ID" --verify-receipt --log-proof-hex "$PROOF_HEX" --as-of "$ANCHOR"
 ```
 
-Use a retained anchor that includes the commitment and whose earliest time is later than the witness window. A successful response identifies the policy, proof digest, checkpoint size and both bounds of the attested window. The read leaves the forecast unresolved and `counted_eligible` false. Retain the proof for the original resolution.
+Use a retained anchor that includes the commitment and whose earliest time is later than the witness window. A successful response identifies the policy, proof digest, checkpoint size and both bounds of the attested window. The read leaves the forecast unresolved and `counted_eligible` false. To retain that proof in CELL-FCST while the forecast is open, run the following command with a fresh forecast-family idempotency key.
 
-After resolution, run `fpline forecast show "$FORECAST_ID" --verify-receipt` to use the stored proof. To verify outcome evidence and recompute the score as well, `forecast show --verify` requires an installed source verifier for the committed source policy. The native log verifier can authenticate the time evidence for that full replay.
+```sh
+fpline forecast receipt record "$FORECAST_ID" --log-proof-hex "$PROOF_HEX" --key "$RECEIPT_KEY"
+```
+
+The daemon authenticates the receipt before appending it. Retrying with the same key and request recovers the committed receipt. The original resolution can then omit all receipt arguments. A historical read at an earlier anchor shows only the evidence available there.
+
+Run `fpline forecast show "$FORECAST_ID" --verify-receipt` to verify the stored proof at any anchor that includes it. The `receipt_source` field distinguishes a receipt recorded before resolution from one first supplied with the outcome. To verify outcome evidence and recompute the score as well, `forecast show --verify` requires an installed source verifier for the committed source policy. The native log verifier can authenticate the time evidence for that full replay.

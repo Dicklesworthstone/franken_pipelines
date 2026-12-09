@@ -19,6 +19,15 @@ use crate::session::{ServiceRoleCap, VerifiedSession};
 
 use super::{StoredForecast, decode_hex_bytes, forecast_record, hex_bytes};
 
+#[path = "forecast_attest.rs"]
+mod attest;
+
+struct RecordedReceipt {
+    value: JsonValue,
+    seq: u64,
+    root: Digest,
+}
+
 struct RecordedCorrection {
     value: JsonValue,
     correction: ForecastCorrection,
@@ -28,6 +37,8 @@ struct RecordedCorrection {
 
 struct ForecastHistory {
     commit_seq: u64,
+    commit_earliest_unix_secs: i64,
+    receipt: Option<RecordedReceipt>,
     original: Option<ForecastResolution>,
     original_record: Option<JsonValue>,
     original_seq: Option<u64>,
@@ -273,14 +284,29 @@ impl ServiceNode {
                             return Err("forecast opening disagrees with its committed evidence".into());
                         }
                         history = Some(ForecastHistory {
-                            commit_seq: batch.seq, original: None, original_record: None,
+                            commit_seq: batch.seq, commit_earliest_unix_secs: batch.record_time.supported().earliest().unix_seconds(),
+                            receipt: None, original: None, original_record: None,
                             original_seq: None, original_root: None, corrections: Vec::new(),
                         });
+                    }
+                    "forecast.receipt" => {
+                        let history = history.as_mut().ok_or("forecast receipt precedes its commitment")?;
+                        if history.receipt.is_some() || history.original.is_some() {
+                            return Err("forecast receipt must occur once before resolution".into());
+                        }
+                        forecast_record::replay_attached_receipt(&record, &stored.registration, &stored.commitment)?;
+                        let key = record.get("_idem_key").and_then(JsonValue::as_str)
+                            .ok_or("forecast receipt missing idempotency key")?;
+                        if !keys.insert(key.to_owned()) { return Err("duplicate forecast operation key".into()); }
+                        history.receipt = Some(RecordedReceipt { value: record, seq: batch.seq, root });
                     }
                     "forecast.resolve" => {
                         let history = history.as_mut().ok_or("forecast resolution precedes commitment")?;
                         if history.original.is_some() {
                             return Err("duplicate forecast resolution".into());
+                        }
+                        if let Some(early) = &history.receipt {
+                            forecast_record::check_receipt_at_resolution(&early.value, &record, &stored.commitment)?;
                         }
                         history.original = Some(forecast_record::replay_resolution(
                             &record, &stored.registration, &stored.commitment, stored.nonce,
@@ -311,6 +337,30 @@ impl ServiceNode {
             return Err("forecast cut does not match a retained authority head".into());
         }
         Ok(history)
+    }
+
+    /// Fill optional resolution arguments from the immutable pre-outcome receipt.
+    /// Substitution checks happen before outcome processing or a durable write.
+    pub(super) fn forecast_resolution_args(
+        &self, stored: &StoredForecast, args: &BTreeMap<String, JsonValue>,
+    ) -> Result<Option<BTreeMap<String, JsonValue>>, Box<ServiceReply>> {
+        let history = self.forecast_history_at(stored, self.ledger.head(ContextId::CellFcst))
+            .map_err(|error| Box::new(self.reply_refusal("forecast.resolve", 542,
+                "ForecastEvidenceUnavailable", &error, ExitCode::Degraded, vec![])))?;
+        let Some(early) = history.and_then(|history| history.receipt) else { return Ok(None); };
+        let receipt = forecast_record::retained_time_receipt(&early.value, &stored.commitment)
+            .map_err(|error| Box::new(self.reply_refusal("forecast.resolve", 542,
+                "ForecastEvidenceUnavailable", &error, ExitCode::Degraded, vec![])))?;
+        let mut result = args.clone();
+        let frozen = forecast_record::receipt_fields(&receipt);
+        if args.contains_key("tsa_authority")
+            || frozen.iter().any(|(key, value)| args.get(key).is_some_and(|submitted| submitted != value)) {
+            return Err(Box::new(self.reply_refusal("forecast.resolve", 560, "ForecastReceiptConflict",
+                "The forecast already has a different retained receipt. Omit its receipt fields to reuse the original.",
+                ExitCode::Conflict, vec![])));
+        }
+        result.extend(frozen);
+        Ok(Some(result))
     }
 
     pub(crate) fn handle_forecast_show(
@@ -430,7 +480,7 @@ impl ServiceNode {
         let mut data = history.status_data();
         let mut disposition = history.disposition().to_owned();
         if verify_receipt {
-            let verified = self.verify_log_receipt_at(stored, history.original_record.as_ref(), supplied_proof,
+            let verified = self.verify_log_receipt_at(stored, &history, supplied_proof,
                 anchor.record_time.supported().earliest().unix_seconds());
             match verified {
                 Ok(fields) => data.extend(fields),
@@ -466,6 +516,12 @@ impl ServiceNode {
         data.insert("commit_seq".into(), JsonValue::unsigned(history.commit_seq));
         data.insert("cut_anchor_digest".into(), JsonValue::string(anchor.digest().to_hex()));
         if include_opening {
+            if let Some(early) = &history.receipt {
+                let mut fields = forecast_record::visible_record(&early.value);
+                fields.insert("cell_fcst_seq".into(), JsonValue::unsigned(early.seq));
+                fields.insert("cas_blake3".into(), JsonValue::string(early.root.to_hex()));
+                data.insert("recorded_receipt".into(), JsonValue::Object(fields));
+            }
             data.insert("registration".into(), JsonValue::Object(forecast_record::registration_data(&stored.registration)));
             data.insert("opening".into(), JsonValue::Object(BTreeMap::from([
                 ("canonical_record_hex".into(), JsonValue::string(hex_bytes(&stored.registration.canonical_record_bytes()))),
@@ -502,23 +558,26 @@ impl ServiceNode {
     /// Verify timing of an existing commitment even while its target is outstanding.
     /// A retained resolution fixes the proof identity. This read cannot change an outcome or eligibility.
     fn verify_log_receipt_at(
-        &self, stored: &StoredForecast, record: Option<&JsonValue>, supplied_hex: Option<&str>, cut: i64,
+        &self, stored: &StoredForecast, history: &ForecastHistory, supplied_hex: Option<&str>, cut: i64,
     ) -> Result<BTreeMap<String, JsonValue>, VerificationError> {
         use fpline_forecast::TimeReceiptKind;
         let registration = &stored.registration;
         let rule = self.frozen_verification_rule(registration)?;
         let log = self.forecast_logs.find(&registration.question_id, rule.time_policy)
             .ok_or(VerificationError::Unavailable)?;
+        if log.pinned_at_unix_secs() >= history.commit_earliest_unix_secs { return Err(VerificationError::Failed); }
+        let record = history.receipt.as_ref().map(|early| (&early.value, "retained_commitment"))
+            .or_else(|| history.original_record.as_ref().map(|record| (record, "retained_resolution")));
         let supplied = supplied_hex.map(decode_hex_bytes).transpose().map_err(|_| VerificationError::Failed)?;
         let (receipt, window, origin) = match record {
-            Some(record) => {
+            Some((record, origin)) => {
                 let receipt = forecast_record::retained_time_receipt(record, &stored.commitment)
                     .map_err(|_| VerificationError::Failed)?;
                 if supplied.as_deref().is_some_and(|bytes| bytes != receipt.proof_bytes.as_slice()) {
                     return Err(VerificationError::Failed);
                 }
                 let window = log.verify(&stored.commitment, &receipt).map_err(|_| VerificationError::Failed)?;
-                (receipt, window, "retained_resolution")
+                (receipt, window, origin)
             }
             None => {
                 let bytes = supplied.as_deref().ok_or(VerificationError::Unavailable)?;
@@ -579,6 +638,9 @@ impl ServiceNode {
             corrections: history.corrections.iter().map(|entry| entry.correction.clone()).collect(),
         };
         let log = self.forecast_logs.find(&registration.question_id, rule.time_policy);
+        if log.is_some_and(|p| p.pinned_at_unix_secs() >= history.commit_earliest_unix_secs) {
+            return Err(VerificationError::Failed);
+        }
         verify_retained(access, registration, &stored.commitment, stored.nonce, &receipt, retained, log)
     }
 

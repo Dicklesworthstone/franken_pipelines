@@ -3347,6 +3347,10 @@ impl ServiceNode {
             return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 560, "AlreadyResolved", "Forecast registration is already resolved.", ExitCode::Conflict, vec![]);
         }
 
+        let inherited = match self.forecast_resolution_args(stored, args) {
+            Ok(value) => value, Err(reply) => return *reply,
+        };
+        let args = inherited.as_ref().unwrap_or(args);
         let Some(receipt_ts) = args.get("receipt_unix_secs").and_then(json_u64).and_then(|v| i64::try_from(v).ok()) else {
             return self.reply_refusal("forecast.resolve", 201, "MissingReceiptTime", "forecast resolve requires receipt_unix_secs.", ExitCode::Usage, vec![]);
         };
@@ -3945,11 +3949,12 @@ impl ServiceNode {
     pub(crate) fn reload_forecast_vault(&mut self) -> Result<(), String> {
         let mut committed_in_ledger = BTreeMap::new();
         let mut resolved_in_ledger = BTreeMap::new();
+        let mut receipts_in_ledger = BTreeMap::new();
         let mut corrected_in_ledger: BTreeMap<String, Vec<JsonValue>> = BTreeMap::new();
         let mut correction_keys = BTreeSet::new();
         for b in self.ledger.batches_for(ContextId::CellFcst) {
             for d in &b.deltas {
-                if !matches!(d.kind.as_str(), "forecast.commit" | "forecast.resolve" | "forecast.correct") {
+                if !matches!(d.kind.as_str(), "forecast.commit" | "forecast.receipt" | "forecast.resolve" | "forecast.correct") {
                     continue;
                 }
                 let root = d.cas_root.ok_or("committed forecast record missing CAS root")?;
@@ -3966,6 +3971,15 @@ impl ServiceNode {
                 if d.kind == "forecast.commit" {
                     if committed_in_ledger.insert(d.subject.clone(), record).is_some() {
                         return Err("duplicate forecast commitment in CELL-FCST".into());
+                    }
+                } else if d.kind == "forecast.receipt" {
+                    if !committed_in_ledger.contains_key(&d.subject) || resolved_in_ledger.contains_key(&d.subject) {
+                        return Err("forecast receipt is outside the committed, unresolved interval".into());
+                    }
+                    let key = record.get("_idem_key").and_then(JsonValue::as_str)
+                        .ok_or("forecast receipt missing idempotency key")?;
+                    if !correction_keys.insert(key.to_owned()) || receipts_in_ledger.insert(d.subject.clone(), record).is_some() {
+                        return Err("duplicate committed forecast receipt or operation key".into());
                     }
                 } else if d.kind == "forecast.resolve" {
                     if !committed_in_ledger.contains_key(&d.subject) {
@@ -4175,6 +4189,12 @@ impl ServiceNode {
                 || committed.get("is_nowcast_at_issue") != Some(&JsonValue::Bool(reg.is_nowcast_at_issue))
             {
                 return Err(format!("forecast opening disagrees with committed evidence for {reg_id}"));
+            }
+            if let Some(early) = receipts_in_ledger.get(&reg_id) {
+                forecast_record::replay_attached_receipt(early, &reg, &commitment)?;
+                if let Some(record) = resolved_in_ledger.get(&reg_id) {
+                    forecast_record::check_receipt_at_resolution(early, record, &commitment)?;
+                }
             }
             let resolution = resolved_in_ledger.get(&reg_id)
                 .map(|record| forecast_record::replay_resolution(record, &reg, &commitment, nonce))

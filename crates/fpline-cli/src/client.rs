@@ -65,6 +65,7 @@ pub fn parse_daemon_command(
         ["ratebase", "known-answer", "run", rest @ ..] => ("ratebase.known_answer", rest),
         ["ratebase", "known-answer", rest @ ..] => ("ratebase.known_answer", rest),
         ["forecast", "register", rest @ ..] => ("forecast.register", rest),
+        ["forecast", "receipt", "record", rest @ ..] => ("forecast.receipt.record", rest),
         ["forecast", "show", rest @ ..] => ("forecast.show", rest),
         ["forecast", "resolve", rest @ ..] => ("forecast.resolve", rest),
         ["crosswalk", "normalize", rest @ ..] => ("crosswalk.normalize", rest),
@@ -89,7 +90,7 @@ pub fn parse_daemon_command(
         Some(normalize_anchor_diff_options(rest)?)
     } else if verb == "explain.id" {
         Some(normalize_explain_options(rest)?)
-    } else if matches!(verb, "ratebase.screen" | "ratebase.screen.register" | "forecast.register" | "forecast.resolve") {
+    } else if matches!(verb, "ratebase.screen" | "ratebase.screen.register" | "forecast.register" | "forecast.resolve" | "forecast.receipt.record") {
         Some(normalize_domain_options(verb, rest)?)
     } else {
         None
@@ -379,6 +380,12 @@ pub fn parse_daemon_command(
             }
             "--trust-anchor-digest" if i + 1 < rest.len() => {
                 args.insert("trust_anchor_digest".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--log-proof-hex" if verb == "forecast.receipt.record" && i + 1 < rest.len() => {
+                if args.insert("log_proof_hex".into(), JsonValue::string(rest[i + 1])).is_some() {
+                    return Err("duplicate log proof");
+                }
                 i += 2;
             }
             "--proof-hex" if i + 1 < rest.len() => {
@@ -800,7 +807,7 @@ pub fn parse_daemon_command(
                 args.insert("fact_id".into(), JsonValue::string(tok));
                 i += 1;
             }
-            tok if verb == "forecast.resolve"
+            tok if matches!(verb, "forecast.resolve" | "forecast.receipt.record")
                 && !tok.starts_with('-')
                 && !args.contains_key("registration_id") =>
             {
@@ -871,7 +878,7 @@ fn normalize_domain_options(verb: &str, words: &[&str]) -> Result<Vec<String>, &
             output.push(value.to_owned());
             continue;
         }
-        if word == "--" && verb == "forecast.resolve" {
+        if word == "--" && matches!(verb, "forecast.resolve" | "forecast.receipt.record") {
             let id = words.next().ok_or("missing forecast ID after --")?;
             if words.next().is_some() { return Err("forecast resolve accepts one ID after --"); }
             output.extend(["--registration-id".to_owned(), id.to_owned()]);
@@ -1609,6 +1616,23 @@ mod tests {
         let yes = parse_daemon_command(&["forecast", "resolve", "--outcome-occurred", "--", "fc_first"]).unwrap().unwrap();
         assert_eq!(yes.args["outcome_occurred"], JsonValue::Bool(true));
         assert_eq!(fields["registration_id"].as_str(), Some("fc_0123456789abcdef"));
+    }
+
+    #[test]
+    fn receipt_record_round_trips_its_key_and_write_witness_through_the_catalog() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let key = "fpline1:sho.local.1:fc:C000118:receipt:FY2027:g0";
+        let argv = ["fpline","forecast","receipt","record","fc_0123456789abcdef","--log-proof-hex","01ab",
+            "--expect-anchor","anc_0000000000000001","--key",key].map(str::to_owned);
+        let parsed = catalog.parse_cli(&argv).unwrap();
+        let generated = catalog.render_argv(&parsed).unwrap();
+        let actual = super::parse_daemon_command(
+            &generated.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+        ).unwrap().unwrap();
+        let mut args = parsed.into_arguments();
+        assert_eq!(args.remove("key").unwrap().as_str(), actual.idempotency_key.as_deref());
+        assert_eq!(actual.verb, "forecast.receipt.record");
+        assert_eq!(actual.args, args);
     }
 
     #[test]
