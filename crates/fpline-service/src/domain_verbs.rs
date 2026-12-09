@@ -2114,6 +2114,14 @@ impl ServiceNode {
                 self.reply_ok("ratebase.screen", anchor, data, inner.human)
             }
             "keystone" => self.run_keystone_screen(session, args, "ratebase.screen"),
+            "census" if !args.contains_key("filings") => {
+                self.run_frozen_page520(session, args, "ratebase.screen")
+            }
+            "census" if ["as_of", "allow_older_cut", "oracle"].iter().any(|key| args.contains_key(*key)) => {
+                self.reply_refusal("ratebase.screen", 201, "MixedCensusInputs",
+                    "Choose an installed census at a retained anchor or supply rows for a diagnostic calculation.",
+                    ExitCode::Usage, vec![])
+            }
             "census" => self.run_page520_census_screen(args, "ratebase.screen"),
             "rev_cos" | "rev-cos" => self.run_rev_cos_screen(session, args, "ratebase.screen"),
             "ror_interval" | "ror-interval" => {
@@ -2447,6 +2455,9 @@ impl ServiceNode {
         {
             return self.reply_refusal(verb, 201, "InvalidIndexYear", "index_year must be a four-digit year in 1995..=2100.", ExitCode::Usage, vec![]);
         }
+        if matches!(ka_id, "KA-RB-04" | "KA-MEAS-02") {
+            return self.run_frozen_page520(session, args, verb);
+        }
         // BD-097 has yet to publish gates.toml. Keep the installed IDs and their
         // custody requirements together until the authoritative rows exist.
         const PRODUCERS: [(&str, &str); 4] = [
@@ -2634,6 +2645,8 @@ impl ServiceNode {
         let mut data = BTreeMap::new();
         data.insert("recipe".into(), JsonValue::string("census"));
         data.insert("engine".into(), JsonValue::string("fpline-ratebase::census"));
+        data.insert("input_source".into(), JsonValue::string("caller_supplied"));
+        data.insert("independent_comparison".into(), JsonValue::Bool(false));
         data.insert("row_count".into(), JsonValue::unsigned(res.rows.len() as u64));
         data.insert("filed_arithmetic".into(), tally_obj(&res.filed_arithmetic));
         data.insert("complete_receipts".into(), tally_obj(&res.complete_receipts));

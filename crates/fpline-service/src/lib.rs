@@ -29,6 +29,14 @@ pub mod cos_compute;
 #[cfg(feature = "m0")]
 pub mod census_capture;
 #[cfg(feature = "m0")]
+mod census_inputs;
+#[cfg(feature = "m0")]
+mod census_resolve;
+#[cfg(feature = "m0")]
+mod census_wire;
+#[cfg(feature = "m0")]
+mod census_compute;
+#[cfg(feature = "m0")]
 pub mod ror_compute;
 #[cfg(feature = "m0")]
 pub mod ror_store;

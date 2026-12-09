@@ -12,6 +12,8 @@ const MAX_CONSUMER_REFS: usize = 32_768;
 pub(crate) struct ConsumerFiling {
     pub fact: FilingFactView,
     pub provenance: JsonValue,
+    /// Governed original handle checked by recover, available to bounded source readers.
+    pub source: RetainedFilingSource,
     pub committed: ContextRef,
 }
 
@@ -116,7 +118,7 @@ pub(super) fn filing_state_for_query(
             .ok_or(FilingStoreError::Integrity("guarded filing disappeared during consumer recovery"))?;
         if *actual != committed { return Err(FilingStoreError::Integrity("filing consumer reference differs from its authority")); }
         let Some(fact) = shown(fact.project(context)?)? else { return Ok(Projected::NotFound); };
-        facts.insert(event.fact, ConsumerFiling { fact, provenance: event.provenance, committed });
+        facts.insert(event.fact, ConsumerFiling { fact, provenance: event.provenance, source: event.source, committed });
     }
     Ok(Projected::Visible(FilingConsumerState { history: state.history, facts,
         restrictions: metadata.restrictions, refs: metadata.refs }))

@@ -3,6 +3,32 @@
 //! a taxonomy or producing a new admission.
 use super::*;
 
+/// Decode entity, period and dimensions of the original instance contexts.
+/// This uses the instance decoder's own lexical rules without reopening the
+/// taxonomy or reinterpreting any fact value.
+pub fn retained_instance_contexts<'a>(xml: &XmlDocument<'a>) -> Result<BTreeMap<String, XbrlContext<'a>>, XbrlError> {
+    let root = &xml.nodes()[xml.root()];
+    let limits = XbrlLimits::default();
+    if !is_name(root, INSTANCE, "xbrl") || !element_only(root) {
+        return Err(error(root, XbrlErrorKind::InvalidStructure, "expected an XBRL instance"));
+    }
+    let mut remaining = limits.max_canonical_bytes;
+    preflight_semantic_bytes(xml, &mut remaining)?;
+    let digest = sha256_bytes(xml.source().as_bytes());
+    let mut dimensions = 0;
+    let mut contexts = BTreeMap::new();
+    for &index in &root.children {
+        let node = &xml.nodes()[index];
+        if !is_name(node, INSTANCE, "context") { continue; }
+        check_count(contexts.len() + 1, limits.max_contexts, XbrlResource::Contexts, node)?;
+        let context = decode_context(xml, index, digest, &mut dimensions, limits)?;
+        if contexts.insert(context.id.clone(), context).is_some() {
+            return Err(error(node, XbrlErrorKind::DuplicateId, "duplicate source context id"));
+        }
+    }
+    Ok(contexts)
+}
+
 pub struct RetainedPeriods<'a> {
     xml: XmlDocument<'a>,
     source: [u8; 32],

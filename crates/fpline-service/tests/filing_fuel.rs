@@ -7,6 +7,7 @@
 #[path = "../../fpline-claim/tests/records_common/mod.rs"] mod records_common;
 #[path = "../../fpline-harvest/tests/source_common/mod.rs"] mod source_common;
 #[path = "filing_fuel/codec.rs"] mod codec;
+#[path = "filing_fuel/page520.rs"] mod page520;
 #[path = "filing_fuel/completeness.rs"] mod completeness;
 #[path = "filing_fuel/deployment.rs"] mod deployment;
 #[path = "filing_fuel/cer.rs"] mod cer;
@@ -63,11 +64,35 @@ fn config() -> GovernorConfig { GovernorConfig::new(vec![HostConfig { host: "exa
 struct Filing {
     xml: String, witness: String, act: LegalFact, facts: BTreeMap<String, AdmittedExtraction>, published: i64,
 }
+type FilingRow<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, &'a str, &'a str);
+
 impl Filing {
     fn new(quarter: Option<u8>, nil_annual_fuel: bool) -> Self {
+        let rows = match quarter {
+            None => vec![
+                ("north", "StationFuel", "annual", Some("North"), "508", "100"),
+                ("south", "StationFuel", "annual", Some("South"), "508", "200"),
+                ("subtotal", "StationFuel", "annual", Some("Total"), "508", "300"),
+                ("fuel", "Fuel", "annual", None, "520", "300"),
+                ("deliveries", "Deliveries", "annual", None, "520", "36500"),
+                ("peak", "Peak", "annual", None, "518", "80"),
+                ("q4", "Fuel", "q4", None, "520", "75"),
+            ],
+            Some(1) => vec![("fuel", "Fuel", "current", None, "520", "50")],
+            Some(2) => vec![("fuel", "Fuel", "current", None, "520", "125")],
+            Some(3) => vec![("fuel", "Fuel", "current", None, "520", "225")],
+            _ => panic!("only Q1 through Q3 use separate synthetic filings"),
+        };
+        Self::from_rows(quarter, nil_annual_fuel, &["StationFuel", "Fuel", "Deliveries", "Peak"], &rows)
+    }
+
+    fn from_rows(
+        quarter: Option<u8>, nil_annual_fuel: bool, concepts: &[&str],
+        rows: &[FilingRow<'_>],
+    ) -> Self {
         let published = 1 + i64::from(quarter.unwrap_or(4));
         let schema = format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" targetNamespace="{NS}">{}</xs:schema>"#,
-            ["StationFuel", "Fuel", "Deliveries", "Peak"].iter().map(|name| format!(r#"<xs:element name="{name}" type="xbrli:decimalItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>"#)).collect::<String>());
+            concepts.iter().map(|name| format!(r#"<xs:element name="{name}" type="xbrli:decimalItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>"#)).collect::<String>());
         let resources = [PinnedResource { uri: ENTRY, bytes: schema.as_bytes(), sha256: sha256_bytes(schema.as_bytes()) }];
         let mut package = PinnedTaxonomyPackage { package_id: "synthetic-fuel", version: "1", entrypoint: ENTRY,
             resources: &resources, package_sha256: [0; 32] };
@@ -84,23 +109,8 @@ entrypoint_sha256 = "sha256:{}"
 effective_from = "2025-01-01"
 effective_to = "2026-01-01"
 "#, Digest::from_bytes(pin.package_sha256), Digest::from_bytes(pin.entrypoint_sha256));
-        let rows: Vec<(&str, &str, &str, Option<&str>, &str, &str)> = match quarter {
-            None => vec![
-                ("north", "StationFuel", "annual", Some("North"), "508", "100"),
-                ("south", "StationFuel", "annual", Some("South"), "508", "200"),
-                ("subtotal", "StationFuel", "annual", Some("Total"), "508", "300"),
-                ("fuel", "Fuel", "annual", None, "520", "300"),
-                ("deliveries", "Deliveries", "annual", None, "520", "36500"),
-                ("peak", "Peak", "annual", None, "518", "80"),
-                ("q4", "Fuel", "q4", None, "520", "75"),
-            ],
-            Some(1) => vec![("fuel", "Fuel", "current", None, "520", "50")],
-            Some(2) => vec![("fuel", "Fuel", "current", None, "520", "125")],
-            Some(3) => vec![("fuel", "Fuel", "current", None, "520", "225")],
-            _ => panic!("only Q1 through Q3 use separate synthetic filings"),
-        };
         let mut contexts = BTreeMap::new(); let mut values = String::new();
-        for (slot, concept, period, station, page, amount) in &rows {
+        for (slot, concept, period, station, page, amount) in rows {
             let station_dimension = station.map_or(String::new(), |member| format!(r#", {{ axis = "{{{NS}}}StationAxis", container = "segment", member = "{{{NS}}}{member}" }}"#));
             let form = if quarter.is_some() { "3Q" } else { "2" };
             map.push_str(&format!(r#"
