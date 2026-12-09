@@ -134,6 +134,43 @@ impl ClassifiedOutput for BackendManifest {
     const OUTPUT_CLASS: OutputClass = OutputClass::BitwisePortable;
 }
 
+/// Pinned owner support-ADR reference for `BDF-004` / `OPEN-SUB-13` backend admission.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SupportAdrRef {
+    pub adr_id: String,
+    pub qualified_manifest_digest: Digest,
+    pub is_m1_gate_trench_lab_01: bool,
+}
+
+/// Pure `BDF-004` / `OPEN-SUB-13` backend deployment support admission gate.
+///
+/// Deployment status remains `"unsupported"` unless `evidence_manifest_digest` matches
+/// `target.digest()`, the evidence is an independent M1 `GATE-TRENCH-LAB-01` qualification
+/// (not an M0 rehearsal), and a matching non-empty support ADR names the exact manifest.
+#[must_use]
+pub fn admit_backend_support(
+    target: &BackendManifest,
+    evidence_manifest_digest: Digest,
+    evidence_is_m0_rehearsal: bool,
+    adr: Option<&SupportAdrRef>,
+) -> (&'static str, &'static str) {
+    if target.digest() != evidence_manifest_digest {
+        return ("unsupported", "manifest_digest_mismatch");
+    }
+    if evidence_is_m0_rehearsal {
+        return ("unsupported", "m0_rehearsal_cannot_close_m1_gate");
+    }
+    match adr {
+        None => ("unsupported", "missing_support_adr"),
+        Some(a) if a.adr_id.trim().is_empty() => ("unsupported", "empty_adr_id"),
+        Some(a) if !a.is_m1_gate_trench_lab_01 => ("unsupported", "adr_not_m1_gate_qualified"),
+        Some(a) if a.qualified_manifest_digest != target.digest() => {
+            ("unsupported", "adr_cites_different_backend")
+        }
+        Some(_) => ("supported", "qualified"),
+    }
+}
+
 /// Integrity verification applied to staged bytes before file flush and rename.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IntegrityCheck {
@@ -263,15 +300,27 @@ pub trait DurableFs {
                     &err,
                     PersistFault::WriteError { detail } if {
                         let lc = detail.to_ascii_lowercase();
-                        let mut clauses: Vec<(&str, Option<char>)> = Vec::new();
+                        let mut clauses: Vec<(usize, &str, Option<char>)> = Vec::new();
                         let mut start = 0usize;
                         for (i, ch) in lc.char_indices() {
                             if matches!(ch, ':' | ';' | ',' | '\n') {
-                                clauses.push((&lc[start..i], Some(ch)));
+                                clauses.push((start, &lc[start..i], Some(ch)));
                                 start = i + ch.len_utf8();
                             }
                         }
-                        clauses.push((&lc[start..], None));
+                        clauses.push((start, &lc[start..], None));
+                        fn unescaped_quote_count(bytes: &[u8]) -> usize {
+                            let mut count = 0usize;
+                            for (idx, &b) in bytes.iter().enumerate() {
+                                if b == b'"' {
+                                    let bs = bytes[..idx].iter().rev().take_while(|&&x| x == b'\\').count();
+                                    if bs % 2 == 0 {
+                                        count += 1;
+                                    }
+                                }
+                            }
+                            count
+                        }
                         fn is_delim(c: char) -> bool {
                             c.is_ascii_whitespace()
                                 || matches!(
@@ -299,7 +348,7 @@ pub trait DurableFs {
                         };
                         let is_false_val = |w: &str| matches!(w, "no" | "false" | "0");
                         let is_true_val = |w: &str| matches!(w, "yes" | "true" | "1");
-                        clauses.iter().enumerate().any(|(ci, &(clause, sep))| {
+                        clauses.iter().enumerate().any(|(ci, &(c_off, clause, sep))| {
                             let mut toks: Vec<(&str, bool)> = Vec::new();
                             let mut p = 0usize;
                             while p < clause.len() {
@@ -325,7 +374,7 @@ pub trait DurableFs {
                                     let after_closer = match prev_ch {
                                         Some(')' | ']' | '}' | '>') => true,
                                         Some('"') => {
-                                            let q = clause[..tok_start].bytes().filter(|&b| b == b'"').count();
+                                            let q = unescaped_quote_count(&lc.as_bytes()[..c_off + tok_start]);
                                             q > 0 && q % 2 == 0
                                         }
                                         _ => false,
@@ -347,7 +396,7 @@ pub trait DurableFs {
                                 }
                             }
                             let next_colon_false = sep == Some(':')
-                                && clauses.get(ci + 1).is_some_and(|&(nxt, _)| {
+                                && clauses.get(ci + 1).is_some_and(|&(_, nxt, _)| {
                                     let mut it = nxt
                                         .split(is_delim)
                                         .map(clean_tok)
@@ -388,7 +437,12 @@ pub trait DurableFs {
                                     if toks[k].1 {
                                         break;
                                     }
-                                    if (toks[k].0 == "!" && k + 1 == i) || is_neg(toks[k].0) {
+                                    let kt = toks[k].0;
+                                    let neg_assign_prefix = k + 1 == i
+                                        && (kt.ends_with("!=")
+                                            || kt.ends_with("!==")
+                                            || (kt.starts_with('!') && kt.ends_with('=')));
+                                    if (kt == "!" && k + 1 == i) || neg_assign_prefix || is_neg(kt) {
                                         prev_neg = true;
                                         break;
                                     }

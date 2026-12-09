@@ -916,6 +916,11 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
         "open(\"/tmp/x\") ! eexist",
         "\"! eexist\"",
         "msg: \"! file exists\"",
+        "errno!=\"eexist\"",
+        "errno!==\"eexist\"",
+        "!errno=\"eexist\"",
+        "\"say \\\"! eexist\\\"\"",
+        "\"foo: bar\" \"! eexist\"",
     ] {
         let mut pfs = PhraseFs { msg: non_exists, removed: false, calls: 0 };
         assert!(

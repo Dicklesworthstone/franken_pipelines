@@ -1358,6 +1358,7 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
                     .read_line(&mut line)
                     .is_ok()
                     && let Some(body) = line.strip_suffix('\n')
+                    && !body.contains('\r')
                     && body.len() <= json::MAX_BYTES
                     && let Ok(val) = json::parse(body.as_bytes())
                 {
