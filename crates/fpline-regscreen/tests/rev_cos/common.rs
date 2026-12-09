@@ -104,6 +104,14 @@ pub fn scenario_with(
 }
 pub fn scenario_for(
     filing_name: &str, revenue: FilingValue, cos: FilingValue, plans: Vec<BasisPlan>,
+    change: impl FnMut(&str, &mut FilingFactSpec, &mut FilingAdmission),
+) -> Scenario {
+    scenario_for_cuts(filing_name, revenue, cos, plans, cut(), cut(), 1, change)
+}
+#[allow(clippy::too_many_arguments)]
+pub fn scenario_for_cuts(
+    filing_name: &str, revenue: FilingValue, cos: FilingValue, plans: Vec<BasisPlan>,
+    filing_cut: QueryCut, legal_cut: QueryCut, legal_admitted_sequence: u64,
     mut change: impl FnMut(&str, &mut FilingFactSpec, &mut FilingAdmission),
 ) -> Scenario {
     let reader = reader(true, true);
@@ -145,7 +153,7 @@ pub fn scenario_for(
         let mut admitted = admission(1, index as u32);
         change(name, &mut spec, &mut admitted);
         queries.insert(name, FilingQuery { cell: spec.key.cell.clone(), parser: spec.extraction.clone(),
-            policy: Some(FilingVintagePolicy::LatestAsKnownAt(cut().at())), cut: cut(), mode: FilingReadMode::Operational, require_fact: None });
+            policy: Some(FilingVintagePolicy::LatestAsKnownAt(filing_cut.at())), cut: filing_cut.clone(), mode: FilingReadMode::Operational, require_fact: None });
         let fact = FilingFact::from_admitted_act(spec, &act, &source_restrictions, &Label::public()).unwrap();
         versions.push(AdmittedFilingFact { fact, admission: admitted, public_proof: None });
     }
@@ -155,7 +163,7 @@ pub fn scenario_for(
     let mut basis_bindings = Vec::new();
     let mut basis_inputs = Vec::new();
     for plan in plans {
-        let (mut binding, mut selected) = basis(plan.clone(), &reader);
+        let (mut binding, mut selected) = basis_at(plan.clone(), &reader, &legal_cut, legal_admitted_sequence);
         binding.revenue = values.get(plan.name).map(filing_binding);
         selected.revenue = values.get(plan.name).cloned();
         basis_bindings.push(binding); basis_inputs.push(selected);
@@ -164,7 +172,7 @@ pub fn scenario_for(
     admission.restrictions = source_restrictions;
     let mapping = RevenueCosMapping::from_admitted(RevenueCosMappingSpec {
         id: scope("synthetic-rev-cos-map"), mapping_digest: hash(b"synthetic admitted Page700 and movement revenue interpretation"),
-        scope: decision_scope(), cut: cut(), vintage_policy: FilingVintagePolicy::LatestAsKnownAt(cut().at()),
+        scope: decision_scope(), cut: filing_cut.clone(), legal_cut, vintage_policy: FilingVintagePolicy::LatestAsKnownAt(filing_cut.at()),
         respondent: FilingRespondent::Cid(scope("C000001")), calendar_year: 2025, reporting_utc_offset_seconds: 0,
         revenue: filing_binding(&values["revenue"]), filed_cos: filing_binding(&values["cos"]), basis: basis_bindings, admission,
     }).unwrap();
@@ -176,7 +184,9 @@ pub fn filing_binding(value: &FilingSelection) -> RevenueFilingBinding {
         source_sha256s: value.material_source_sha256s().clone() }
 }
 
-fn basis(plan: BasisPlan, reader: &Reader) -> (RevenueBasisBinding, RevenueBasisSelection) {
+pub fn basis_at(plan: BasisPlan, reader: &Reader, legal_cut: &QueryCut, admitted_sequence: u64)
+    -> (RevenueBasisBinding, RevenueBasisSelection)
+{
     let issued = plan.period.start().checked_add_seconds(-86_400).unwrap();
     let source_restrictions = restrictions(plan.confidential);
     let issuer = RecordedIssuerAct::from_admitted(IssuerAct {
@@ -198,16 +208,16 @@ fn basis(plan: BasisPlan, reader: &Reader) -> (RevenueBasisBinding, RevenueBasis
     }, &Label::public()).unwrap();
     let id = fact.id();
     let witness = hash(format!("witness:{}", plan.name).as_bytes());
-    let history = LegalHistory::from_admitted(vec![AdmittedLegalVersion { fact, admitted_sequence: 1, ordinal: 0,
+    let history = LegalHistory::from_admitted(vec![AdmittedLegalVersion { fact, admitted_sequence, ordinal: 0,
         available_to_decider: AvailabilityTime::at(issued), witness: LegalWitness { digest: witness, invalidated_at_sequence: None } }]).unwrap();
-    let selected = visible(history.project_interval(&world(), plan.period, &cut(), &reader.context()).unwrap()).unwrap();
+    let selected = visible(history.project_interval(&world(), plan.period, legal_cut, &reader.context()).unwrap()).unwrap();
     let clause = ClauseId::parse(&format!("CLAUSE-{}", plan.name)).unwrap();
     let handoff = RateBasisHandoff::new(world(), RateBasisMovement {
         carrier: "C000001".into(), origin: "synthetic-origin".into(), destination: "synthetic-destination".into(),
         service_or_tariff_item: RateBasisService::TariffItem(plan.item.into()),
         customer_scope: RateBasisCustomerScope::AllCustomers("declared customers".into()),
         effective: RateBasisInterval::new(plan.period.start().unix_seconds(), plan.period.end().unix_seconds()).unwrap(),
-    }, RateBasisKnowledgeCut { anchor: cut().anchor().clone(), sequence: cut().sequence(), at_unix_seconds: cut().at().unix_seconds() },
+    }, RateBasisKnowledgeCut { anchor: legal_cut.anchor().clone(), sequence: legal_cut.sequence(), at_unix_seconds: legal_cut.at().unix_seconds() },
         plan.disposition, vec![RateBasisEvidence {
             original_tag: Some("synthetic classification".into()), source_vintage: "v1".into(),
             receipt: "rcpt_revcos".parse().unwrap(), receipt_digest: witness,

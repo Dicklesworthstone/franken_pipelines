@@ -2,6 +2,8 @@
 //! real immutable history types. Synthetic sources do not qualify a real filer.
 #[path = "rev_cos/common.rs"]
 mod common;
+#[path = "rev_cos/cuts.rs"]
+mod cuts;
 use common::*;
 use fpline_claim::*;
 use fpline_claim::rate_basis::*;
