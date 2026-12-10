@@ -12,19 +12,33 @@ use fpline_claim::{
     ViewContext, ViewerContext,
 };
 use fpline_core::{RuntimeId, hash::hash};
-use fpline_cos::{BlankZeroRule, Page700Binding, Page700Line, Page700Rules, Page700RulesSpec};
+use fpline_cos::{
+    BlankZeroRule, CohortDeclaration, CohortError, CohortRowDeclaration, CohortRowOutcome,
+    CohortSpec, CohortThreshold, CosError, Page700Binding, Page700Line, Page700Rules,
+    Page700RulesSpec,
+};
 use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_filing::witness_codec::{
     AdmittedWitnessStore, BasisRefTemplate, MovementSeedTemplate, ParsedFilingBinding,
-    ParsedFilingSpec, ParsedMovementSpec, TariffPriceRefTemplate, WitnessEntry, WitnessError,
-    parse_disclosure_use,
+    ParsedFilingSpec, ParsedMovementSpec, ParsedP700RuleRecord, ParsedPctRateBinding,
+    TariffPriceRefTemplate, WitnessEntry, WitnessError, parse_disclosure_use,
 };
 use fpline_ledger::{ContextId, DeltaRecord};
 use fpline_money::{Ccy, Money};
 use fpline_registry::wording::TextSegment;
+use fpline_regscreen::pct::PctDisposition;
+use fpline_regscreen::pct_source::{
+    self, PctFiledTotalBinding, PctRateBinding, PctSourceError, PctSourceInputs, PctSourceMapping,
+    PctSourceMappingSpec,
+};
 use fpline_regscreen::rev_cos::{
     self, RevenueBasisBinding, RevenueBasisSelection, RevenueClauseBinding, RevenueCosError,
     RevenueCosInputs, RevenueCosMapping, RevenueCosMappingSpec, RevenueFilingBinding, RevenueRatio,
+};
+use fpline_regscreen::ror_interval::{
+    self, BaseTiming, CellPosition, ConceptReceipt, Construction, ConstructionCard,
+    ReturnCellBinding, ReturnEligibility, ReturnError, ReturnMemberInputs, ReturnMemberSpec,
+    ReturnMetric, ReturnPopulationMapping, ReturnPopulationSpec, ReturnTerm, TaxAllowanceRegime,
 };
 use fpline_stamp::{
     AssuranceGuard, Audience, ConceptMap, CrossScheduleInputs, FilingSpec, GateRecordCitation,
@@ -248,6 +262,25 @@ impl ServiceNode {
         }
     }
 
+    fn proj_legal_opt(&self, st: &AdmittedWitnessStore, s: &VerifiedSession, ctx: &str, verb: &str, lr: &fpline_filing::witness_codec::LegalIntervalRef, cut: &QueryCut, vctx: &ViewContext<'_>) -> Result<Option<LegalIntervalSelection>, ServiceReply> {
+        let p = st.project_legal_ref(lr, cut, vctx).map_err(|e| self.w_err(s, ctx, verb, e, false))?;
+        match p {
+            Projected::Visible(Ok(sel)) => Ok(Some(sel)),
+            Projected::NotFound => Ok(None),
+            other => self.unwrap_proj(s, ctx, verb, other, |e| e.refusal_code()).map(Some),
+        }
+    }
+
+    fn build_p700_rules(&self, s: &VerifiedSession, ctx: &str, v: &str, rec: &ParsedP700RuleRecord, cut: &QueryCut) -> Result<Page700Rules, ServiceReply> {
+        let bindings = rec.bindings.iter().map(|b| parse_p700_line(&b.line_code).map(|line| Page700Binding { line, cell: b.cell.clone(), extraction: b.extraction.clone() })).collect::<Result<Vec<_>, _>>().map_err(|m| self.w_usage(s, ctx, v, "InvalidPage700Line", m))?;
+        let bzs = rec.blank_zero_rules.iter().map(|r| parse_p700_line(&r.line_code).map(|line| BlankZeroRule { line, rule: r.rule.clone(), nil_reason: r.nil_reason.clone(), admission: r.admission.clone() })).collect::<Result<Vec<_>, _>>().map_err(|m| self.w_usage(s, ctx, v, "InvalidPage700Line", m))?;
+        Page700Rules::from_admitted(Page700RulesSpec {
+            rules_version: rec.rules_version.clone(), construction: rec.construction.clone(), mapping_digest: rec.mapping_digest,
+            scope: rec.scope.clone(), cut: cut.clone(), vintage_policy: rec.vintage_policy.clone(), respondent: rec.respondent.clone(),
+            calendar_year: rec.calendar_year, reporting_utc_offset_seconds: rec.reporting_utc_offset_seconds, admission: rec.admission.clone(), bindings, blank_zero_rules: bzs,
+        }).map_err(|e| self.w_code(s, ctx, v, e.refusal_code(), "InvalidP700Rules", e))
+    }
+
     fn res_basis(&self, st: &AdmittedWitnessStore, s: &VerifiedSession, v: &str, t: &BasisRefTemplate, cut: &QueryCut, vctx: &ViewContext<'_>) -> Result<SelectedMovementBasis, ServiceReply> {
         let handoff = t.handoff.bind_cut(cut).map_err(|e| self.w_err(s, "CELL-FIL", v, e, false))?;
         let sources: Vec<LegalIntervalSelection> = t.sources.iter().map(|lr| {
@@ -337,6 +370,222 @@ impl ServiceNode {
             ("coverage_available".into(), JsonValue::Bool(view.coverage().is_ok())), ("fingerprint".into(), JsonValue::string(view.fingerprint().to_hex())),
         ]);
         Ok(self.reply_ok(v, Some(aid), data, format!("rev_cos screen {mid}: {:?}", view.state())))
+    }
+
+    pub(crate) fn run_admitted_page700_cos(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, v: &str) -> ServiceReply {
+        self.run_admitted_page700_cos_inner(s, args, v).unwrap_or_else(|r| r)
+    }
+    fn run_admitted_page700_cos_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, v: &str) -> Result<ServiceReply, ServiceReply> {
+        let rid = match optional_opt_str_arg(args, "rules_id") { Ok(Some(x)) if !x.trim().is_empty() => x, _ => return Err(self.w_usage(s, "CELL-SCR", v, "InvalidRulesId", "rules_id must be non-blank.")) };
+        let (aid, fil_seq, cut, _) = self.resolve_witness_cut(s, "CELL-SCR", v, args)?;
+        let st = self.replay_witness_store(s, v, Some(fil_seq))?;
+        let rec = st.p700_rules(&rid).map_err(|e| self.w_err(s, "CELL-SCR", v, e, false))?;
+        let (viewer, usage, policy) = self.resolve_cut_and_view(&st, s, "CELL-SCR", v, args, "internal-cos", false, &cut)?;
+        let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
+        let rules = self.build_p700_rules(s, "CELL-SCR", v, rec, &cut)?;
+        let hist = st.build_filing_history(rec.scope.clone(), &rec.scope_tag).map_err(|e| self.w_err(s, "CELL-SCR", v, e, false))?;
+        let mut selections = Vec::new();
+        for b in &rec.bindings {
+            if let Some(sel) = self.proj_filing_opt(s, "CELL-SCR", v, &hist, b.cell.clone(), b.extraction.clone(), &rec.vintage_policy, &cut, b.read_mode, b.require_fact.clone(), &vctx)? { selections.push(sel); }
+        }
+        let calc = self.unwrap_proj(s, "CELL-SCR", v, fpline_cos::cos(&rules, &selections, &rec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", v, e.into(), false))?, CosError::refusal_code)?;
+        let view = self.unwrap_proj(s, "CELL-SCR", v, calc.project(&vctx).map_err(|e| self.w_err(s, "CELL-SCR", v, e.into(), false))?, CosError::refusal_code)?;
+        let comp_map: BTreeMap<String, JsonValue> = view.components().iter().map(|(l, c)| (format!("L{}", l.printed_line()), JsonValue::string(c.amount().minor().to_string()))).collect();
+        let blank_applied = view.components().values().filter(|c| c.blank_rule().is_some()).count() as u64;
+        let residual = view.residual().minor();
+        let data = BTreeMap::from([
+            ("recipe".into(), JsonValue::string("page700")), ("engine".into(), JsonValue::string("fpline-cos::cos")),
+            ("rules_id".into(), JsonValue::string(&rid)), ("status".into(), JsonValue::string(view.status().as_str())),
+            ("currency".into(), JsonValue::string("USD")), ("computed_total_cents".into(), JsonValue::string(view.computed_total().minor().to_string())),
+            ("filed_line9_cents".into(), JsonValue::string(view.filed_total().minor().to_string())), ("residual_cents".into(), JsonValue::string(residual.to_string())),
+            ("within_one_dollar".into(), JsonValue::Bool(residual.unsigned_abs() <= 100)), ("blank_rules_applied".into(), JsonValue::unsigned(blank_applied)),
+            ("components_cents".into(), JsonValue::Object(comp_map)), ("rules_fingerprint".into(), JsonValue::string(rules.fingerprint().to_hex())),
+            ("fingerprint".into(), JsonValue::string(view.fingerprint().to_hex())),
+        ]);
+        Ok(self.reply_ok(v, Some(aid), data, format!("admitted page700 cos {rid}: residual={residual}c")))
+    }
+
+    pub(crate) fn run_admitted_cos_cohort(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, v: &str) -> ServiceReply {
+        self.run_admitted_cos_cohort_inner(s, args, v).unwrap_or_else(|r| r)
+    }
+    fn run_admitted_cos_cohort_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, v: &str) -> Result<ServiceReply, ServiceReply> {
+        let cid = match optional_opt_str_arg(args, "cohort_id") { Ok(Some(x)) if !x.trim().is_empty() => x, _ => return Err(self.w_usage(s, "CELL-SCR", v, "MissingCohortId", "cos_cohort requires non-blank `cohort_id`.")) };
+        let (aid, fil_seq, cut, _) = self.resolve_witness_cut(s, "CELL-SCR", v, args)?;
+        let st = self.replay_witness_store(s, v, Some(fil_seq))?;
+        let pc = st.cos_cohort(&cid).map_err(|e| self.w_err(s, "CELL-SCR", v, e, false))?;
+        let (viewer, usage, policy) = self.resolve_cut_and_view(&st, s, "CELL-SCR", v, args, "internal-cos-cohort", false, &cut)?;
+        let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
+        let (mut decl_rows, mut inputs) = (Vec::with_capacity(pc.rows.len()), Vec::with_capacity(pc.rows.len()));
+        for row in &pc.rows {
+            let rec = st.p700_rules(&row.rules_ref).map_err(|e| self.w_err(s, "CELL-SCR", v, e, false))?;
+            let rules = self.build_p700_rules(s, "CELL-SCR", v, rec, &cut)?;
+            let hist = st.build_filing_history(rec.scope.clone(), &rec.scope_tag).map_err(|e| self.w_err(s, "CELL-SCR", v, e, false))?;
+            let mut sels = Vec::new();
+            for b in &rec.bindings {
+                if let Some(sel) = self.proj_filing_opt(s, "CELL-SCR", v, &hist, b.cell.clone(), b.extraction.clone(), &rec.vintage_policy, &cut, b.read_mode, b.require_fact.clone(), &vctx)? { sels.push(sel); }
+            }
+            decl_rows.push(CohortRowDeclaration { id: row.id.clone(), rules, source_snapshots: row.source_snapshots.clone() });
+            inputs.push((row.id.clone(), sels));
+        }
+        let decl = CohortDeclaration::from_admitted(CohortSpec {
+            candidate_revision: pc.candidate_revision.clone(), cohort_registry_sha256: pc.cohort_registry_sha256,
+            rows: decl_rows, admission: pc.admission.clone(), sender: pc.sender.clone(),
+        }).map_err(|e| self.w_code(s, "CELL-SCR", v, e.refusal_code(), "InvalidCosCohort", e))?;
+        let rep = self.unwrap_proj(s, "CELL-SCR", v, decl.evaluate(&inputs, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", v, e.into(), false))?, CohortError::refusal_code)?;
+        let view = self.unwrap_proj(s, "CELL-SCR", v, rep.project(&vctx).map_err(|e| self.w_err(s, "CELL-SCR", v, e.into(), false))?, CohortError::refusal_code)?;
+        let thr = |t: CohortThreshold| match t { CohortThreshold::NoCompleteRows => "no_complete_rows", CohortThreshold::BelowTarget => "below_target", CohortThreshold::MeetsTarget => "meets_target" };
+        let rows_j: Vec<JsonValue> = view.rows.iter().map(|r| {
+            let resp = match &r.respondent { fpline_claim::FilingRespondent::Cid(c) => c.as_str().to_owned(), fpline_claim::FilingRespondent::Opid(o) => format!("OPID:{o}") };
+            let mut m = BTreeMap::from([("id".into(), JsonValue::string(r.id.as_str())), ("respondent".into(), JsonValue::string(resp)), ("calendar_year".into(), JsonValue::Number(r.calendar_year.to_string()))]);
+            match &r.outcome {
+                CohortRowOutcome::Complete(cv) => { m.insert("outcome".into(), JsonValue::string("complete")); m.insert("computed_total_cents".into(), JsonValue::string(cv.computed_total().minor().to_string())); m.insert("filed_line9_cents".into(), JsonValue::string(cv.filed_total().minor().to_string())); m.insert("residual_cents".into(), JsonValue::string(cv.residual().minor().to_string())); }
+                CohortRowOutcome::Incomplete(err) => { m.insert("outcome".into(), JsonValue::string("incomplete")); m.insert("error".into(), JsonValue::string(err.to_string())); if let Some(rc) = err.refusal_code() { m.insert("refusal_code".into(), JsonValue::unsigned(u64::from(rc))); } }
+            }
+            JsonValue::Object(m)
+        }).collect();
+        let inc_ids: Vec<JsonValue> = view.incomplete_row_ids().into_iter().map(|i| JsonValue::string(i.as_str())).collect();
+        let data = BTreeMap::from([
+            ("recipe".into(), JsonValue::string("cos_cohort")), ("engine".into(), JsonValue::string("fpline-cos::cohort::CohortDeclaration::evaluate")),
+            ("cohort_id".into(), JsonValue::string(&cid)), ("status".into(), JsonValue::string(view.status().as_str())),
+            ("declaration_fingerprint".into(), JsonValue::string(view.declaration_fingerprint.to_hex())), ("fingerprint".into(), JsonValue::string(view.fingerprint.to_hex())),
+            ("total".into(), JsonValue::unsigned(view.total as u64)), ("complete".into(), JsonValue::unsigned(view.complete as u64)),
+            ("incomplete".into(), JsonValue::unsigned(view.incomplete as u64)), ("within_one_dollar".into(), JsonValue::unsigned(view.within_one_dollar as u64)),
+            ("exceptions".into(), JsonValue::unsigned(view.exceptions as u64)), ("threshold".into(), JsonValue::string(thr(view.threshold))),
+            ("declared_population_threshold".into(), JsonValue::string(thr(view.declared_population_threshold()))),
+            ("omission_flips_threshold".into(), JsonValue::Bool(view.omission_flips_threshold())),
+            ("incomplete_row_ids".into(), JsonValue::Array(inc_ids)), ("rows".into(), JsonValue::Array(rows_j)),
+        ]);
+        Ok(self.reply_ok(v, Some(aid), data, format!("cos_cohort {cid}: {}/{} complete, within_$1={}", view.complete, view.total, view.within_one_dollar)))
+    }
+
+    pub(crate) fn run_admitted_pct_source(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, v: &str, require_complete: bool) -> ServiceReply {
+        self.run_admitted_pct_source_inner(s, args, v, require_complete).unwrap_or_else(|r| r)
+    }
+    fn run_admitted_pct_source_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, v: &str, require_complete: bool) -> Result<ServiceReply, ServiceReply> {
+        let mid = match optional_opt_str_arg(args, "mapping_id") { Ok(Some(x)) if !x.trim().is_empty() => x, _ => return Err(self.w_usage(s, "CELL-SCR", v, "InvalidMappingId", "mapping_id must be non-blank.")) };
+        let (aid, fil_seq, cut, _) = self.resolve_witness_cut(s, "CELL-SCR", v, args)?;
+        let st = self.replay_witness_store(s, v, Some(fil_seq))?;
+        let pm = st.pct_source_mapping(&mid).map_err(|e| self.w_err(s, "CELL-SCR", v, e, false))?;
+        let (viewer, usage, policy) = self.resolve_cut_and_view(&st, s, "CELL-SCR", v, args, "internal-pct", false, &cut)?;
+        let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
+        let hist = st.build_filing_history(pm.scope.clone(), &pm.scope_tag).map_err(|e| self.w_err(s, "CELL-SCR", v, e, false))?;
+        let res_rate = |opt: Option<&ParsedPctRateBinding>| -> Result<(Option<LegalIntervalSelection>, Option<PctRateBinding>), ServiceReply> {
+            let Some(rb) = opt else { return Ok((None, None)); };
+            let sel = self.proj_legal_opt(&st, s, "CELL-SCR", v, &rb.source, &cut, &vctx)?;
+            let fp = rb.selection_fingerprint.or_else(|| sel.as_ref().map(LegalIntervalSelection::fingerprint));
+            Ok((sel, fp.map(|selection_fingerprint| PctRateBinding { movement: rb.movement.clone(), selection_fingerprint, schedule: rb.schedule.clone(), component: rb.component.clone(), denominator: rb.denominator.clone() })))
+        };
+        let (prior_sel, prior_bind) = res_rate(pm.prior_rate.as_ref())?;
+        let (prop_sel, prop_bind) = res_rate(pm.proposed_rate.as_ref())?;
+        let pf = |b: &ParsedFilingBinding| self.proj_filing_opt(s, "CELL-SCR", v, &hist, b.cell.clone(), b.extraction.clone(), &pm.vintage_policy, &cut, b.read_mode, b.require_fact.clone(), &vctx);
+        let (earlier_sel, later_sel) = (pf(&pm.earlier_total)?, pf(&pm.later_total)?);
+        let to_tot = |b: &ParsedFilingBinding| PctFiledTotalBinding { binding: Page700Binding { line: Page700Line::FiledTotal, cell: b.cell.clone(), extraction: b.extraction.clone() }, source_sha256s: b.source_sha256s.clone() };
+        let mapping = PctSourceMapping::from_admitted(PctSourceMappingSpec {
+            id: pm.id.clone(), mapping_digest: pm.mapping_digest, scope: pm.scope.clone(), cut: cut.clone(),
+            vintage_policy: pm.vintage_policy.clone(), index_year: pm.index_year, reporting_utc_offset_seconds: pm.reporting_utc_offset_seconds,
+            movement: pm.movement.clone(), prior_rate: prior_bind, proposed_rate: prop_bind,
+            earlier_total: to_tot(&pm.earlier_total), later_total: to_tot(&pm.later_total), admission: pm.admission.clone(),
+        }).map_err(|e| self.w_code(s, "CELL-SCR", v, e.refusal_code(), "InvalidPctMapping", e))?;
+        let inputs = PctSourceInputs { prior_filed_rate: prior_sel, proposed_rate: prop_sel, earlier_filed_cos: earlier_sel, later_filed_cos: later_sel };
+        let calc = self.unwrap_proj(s, "CELL-SCR", v, pct_source::assess_pct(&mapping, &inputs, &pm.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", v, e.into(), false))?, PctSourceError::refusal_code)?;
+        let view = self.unwrap_proj(s, "CELL-SCR", v, calc.project(&vctx).map_err(|e| self.w_err(s, "CELL-SCR", v, e.into(), false))?, PctSourceError::refusal_code)?;
+        let rep = view.arithmetic();
+        if require_complete && rep.disposition() == PctDisposition::Undecidable {
+            let rs: Vec<String> = rep.reasons().iter().map(|r| format!("{r:?}")).collect();
+            return Err(self.reply_refusal_for(Some(s), Some("CELL-SCR"), v, 270, "FilingIncomplete", "Admitted PCT screen requires complete operands when require_complete is set.", ExitCode::DomainLaw, rs));
+        }
+        let disp = match rep.disposition() { PctDisposition::BelowThreshold => "below_threshold", PctDisposition::AboveThreshold => "above_threshold", PctDisposition::Undecidable => "undecidable" };
+        let mut data = BTreeMap::from([
+            ("recipe".into(), JsonValue::string("pct")), ("engine".into(), JsonValue::string("fpline-regscreen::pct_source::assess_pct")),
+            ("mapping_id".into(), JsonValue::string(&mid)), ("status".into(), JsonValue::string(view.status())), ("disposition".into(), JsonValue::string(disp)),
+            ("threshold_pp".into(), JsonValue::unsigned(fpline_regscreen::pct::THRESHOLD_PERCENTAGE_POINTS as u64)),
+            ("reasons".into(), JsonValue::Array(rep.reasons().iter().map(|r| JsonValue::string(format!("{r:?}"))).collect())),
+            ("unavailable".into(), JsonValue::Array(view.unavailable().iter().map(|u| JsonValue::Object(BTreeMap::from([("role".into(), JsonValue::string(format!("{:?}", u.role))), ("reason".into(), JsonValue::string(format!("{:?}", u.reason)))]))).collect())),
+            ("mapping_fingerprint".into(), JsonValue::string(mapping.fingerprint().to_hex())), ("fingerprint".into(), JsonValue::string(view.fingerprint().to_hex())),
+            ("function_digest".into(), JsonValue::string(fpline_regscreen::pct::function_digest().to_hex())),
+        ]);
+        if let Some(rc) = rep.rate_change_percent() { data.insert("rate_change_pct_exact".into(), JsonValue::string(format!("{}/{}", rc.numerator(), rc.denominator()))); }
+        if let Some(cc) = rep.cos_change_percent() { data.insert("cos_change_pct_exact".into(), JsonValue::string(format!("{}/{}", cc.numerator(), cc.denominator()))); }
+        if let Some(gap) = rep.gap_percentage_points() { data.insert("gap_pp_exact".into(), JsonValue::string(format!("{}/{}", gap.numerator(), gap.denominator()))); }
+        Ok(self.reply_ok(v, Some(aid), data, format!("admitted pct_source {mid}: disposition={disp}")))
+    }
+
+    pub(crate) fn run_admitted_ror_interval(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, v: &str) -> ServiceReply {
+        self.run_admitted_ror_interval_inner(s, args, v).unwrap_or_else(|r| r)
+    }
+    fn run_admitted_ror_interval_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, v: &str) -> Result<ServiceReply, ServiceReply> {
+        let mid = match optional_opt_str_arg(args, "mapping_id") { Ok(Some(x)) if !x.trim().is_empty() => x, _ => return Err(self.w_usage(s, "CELL-SCR", v, "InvalidMappingId", "mapping_id must be non-blank.")) };
+        let rank_req = optional_bool_arg(args, "rank", false).map_err(|m| self.w_usage(s, "CELL-SCR", v, "InvalidRankRequest", m))?;
+        let (aid, fil_seq, cut, _) = self.resolve_witness_cut(s, "CELL-SCR", v, args)?;
+        let st = self.replay_witness_store(s, v, Some(fil_seq))?;
+        let pm = st.ror_population(&mid).map_err(|e| self.w_err(s, "CELL-SCR", v, e, false))?;
+        let (viewer, usage, policy) = self.resolve_cut_and_view(&st, s, "CELL-SCR", v, args, "internal-ror", false, &cut)?;
+        let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
+        let hist = st.build_filing_history(pm.scope.clone(), &pm.scope_tag).map_err(|e| self.w_err(s, "CELL-SCR", v, e, false))?;
+        let parse_term = |t: &str| -> Result<ReturnTerm, ServiceReply> {
+            match t {
+                "operating_income" => Ok(ReturnTerm::OperatingIncome), "income_tax_allowance" => Ok(ReturnTerm::IncomeTaxAllowance),
+                "net_utility_plant" => Ok(ReturnTerm::NetUtilityPlant), "adit" => Ok(ReturnTerm::AdIt),
+                "working_capital" => Ok(ReturnTerm::WorkingCapital), "regulatory_assets" => Ok(ReturnTerm::RegulatoryAssets),
+                "regulatory_liabilities" => Ok(ReturnTerm::RegulatoryLiabilities), "cwip" => Ok(ReturnTerm::Cwip),
+                _ => t.strip_prefix("worksheet:").and_then(|x| ScopeId::parse(x).ok()).map(ReturnTerm::WorksheetAdjustment)
+                    .ok_or_else(|| self.w_usage(s, "CELL-SCR", v, "InvalidRorTerm", format!("unknown ror term `{t}`"))),
+            }
+        };
+        let mut cards = Vec::with_capacity(pm.cards.len());
+        for c in &pm.cards {
+            let construction = match c.construction.as_str() { "C1" => Construction::C1, "C2" => Construction::C2, "C3" => Construction::C3, "C4" => Construction::C4, "C5" => Construction::C5, _ => return Err(self.w_usage(s, "CELL-SCR", v, "InvalidRorCard", "bad construction")) };
+            let metric = if c.metric == "earned_equity_return" { ReturnMetric::EarnedEquityReturn } else { ReturnMetric::ReturnOnRateBase };
+            let base_timing = if c.base_timing == "mean_opening_closing" { BaseTiming::MeanOpeningClosing } else { BaseTiming::Ending };
+            let tax_regime = match c.tax_regime.as_str() { "pass_through_no_allowance" => TaxAllowanceRegime::PassThroughNoAllowance, "pass_through_with_addendum" => TaxAllowanceRegime::PassThroughWithAddendum, _ => TaxAllowanceRegime::Corporate };
+            let mut rate_base = BTreeMap::new();
+            for (tk, w) in &c.rate_base { rate_base.insert(parse_term(tk)?, *w); }
+            let mut operating_income = BTreeMap::new();
+            for (tk, w) in &c.operating_income { operating_income.insert(parse_term(tk)?, *w); }
+            cards.push(ConstructionCard { construction, method: c.method.clone(), metric, base_timing, tax_regime, noi_definition: c.noi_definition.clone(), capital_structure_basis: c.capital_structure_basis.clone(), debt_cost_basis: c.debt_cost_basis.clone(), effective: c.effective, rate_base, operating_income, worksheet_501g: c.worksheet_501g.clone(), source_sha256: c.source_sha256, admission: c.admission.clone() });
+        }
+        let (mut members, mut inputs) = (Vec::with_capacity(pm.members.len()), Vec::with_capacity(pm.members.len()));
+        for mem in &pm.members {
+            let (mut cells, mut sels) = (Vec::with_capacity(mem.cells.len()), BTreeMap::new());
+            for cb in &mem.cells {
+                let position = match cb.position.as_str() { "annual" => CellPosition::Annual, "opening" => CellPosition::Opening, _ => CellPosition::Closing };
+                cells.push(ReturnCellBinding { id: cb.id.clone(), term: parse_term(&cb.term)?, position, part_201_account: cb.part_201_account.clone(), cell: cb.cell.clone(), extraction: cb.extraction.clone(), source_sha256s: cb.source_sha256s.clone(), concept_receipt: cb.concept_receipt.as_ref().map(|r| ConceptReceipt { concept_contract: r.concept_contract, binding_digest: r.binding_digest, independent_check_sha256: r.independent_check_sha256 }) });
+                if let Some(sel) = self.proj_filing_opt(s, "CELL-SCR", v, &hist, cb.cell.clone(), cb.extraction.clone(), &pm.vintage_policy, &cut, cb.read_mode, cb.require_fact.clone(), &vctx)? { sels.insert(cb.id.clone(), sel); }
+            }
+            members.push(ReturnMemberSpec { respondent: mem.respondent.clone(), cells });
+            inputs.push(ReturnMemberInputs { respondent: mem.respondent.clone(), selections: sels });
+        }
+        let mapping = ReturnPopulationMapping::from_admitted(ReturnPopulationSpec { id: pm.id.clone(), recipe_digest: pm.recipe_digest, scope: pm.scope.clone(), cut: cut.clone(), vintage_policy: pm.vintage_policy.clone(), calendar_year: pm.calendar_year, reporting_utc_offset_seconds: pm.reporting_utc_offset_seconds, cards, members, admission: pm.admission.clone() }).map_err(|e| self.w_code(s, "CELL-SCR", v, e.refusal_code(), "InvalidRorMapping", e))?;
+        let calc = self.unwrap_proj(s, "CELL-SCR", v, ror_interval::screen(&mapping, &inputs, &pm.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", v, e.into(), false))?, ReturnError::refusal_code)?;
+        let view = self.unwrap_proj(s, "CELL-SCR", v, calc.project(&vctx).map_err(|e| self.w_err(s, "CELL-SCR", v, e.into(), false))?, ReturnError::refusal_code)?;
+        let rat_s = |r: fpline_units::Rational| JsonValue::string(format!("{}/{}", r.numerator(), r.denominator()));
+        let medians_j: BTreeMap<String, JsonValue> = view.medians.iter().map(|(k, m)| (format!("{k:?}"), JsonValue::Object(BTreeMap::from([("value_exact".into(), rat_s(m.value)), ("population".into(), JsonValue::unsigned(m.population as u64))])))).collect();
+        let rows_j: Vec<JsonValue> = view.rows.iter().map(|row| {
+            let cons: BTreeMap<String, JsonValue> = row.constructions.iter().map(|(k, res)| (format!("{k:?}"), match res {
+                Ok(c) => JsonValue::Object(BTreeMap::from([("rate_base_exact".into(), rat_s(c.rate_base_usd_minor)), ("operating_income_exact".into(), rat_s(c.operating_income_usd_minor)), ("return_exact".into(), rat_s(c.return_fraction)), ("card_digest".into(), JsonValue::string(c.card_digest.to_hex()))])),
+                Err(u) => { let mut m = BTreeMap::from([("unavailable".into(), JsonValue::string(format!("{u:?}")))]); if let Some(rc) = u.refusal_code() { m.insert("refusal_code".into(), JsonValue::unsigned(u64::from(rc))); } JsonValue::Object(m) }
+            })).collect();
+            let rank_j = match &row.rank {
+                Ok(rm) => JsonValue::Object(rm.iter().map(|(k, r)| (format!("{k:?}"), JsonValue::Object(BTreeMap::from([("best_position".into(), JsonValue::unsigned(r.best_position as u64)), ("worst_position".into(), JsonValue::unsigned(r.worst_position as u64)), ("population".into(), JsonValue::unsigned(r.population as u64)), ("best_decile".into(), JsonValue::unsigned(u64::from(r.best_decile))), ("worst_decile".into(), JsonValue::unsigned(u64::from(r.worst_decile)))])))).collect()),
+                Err(rr) => JsonValue::Object(BTreeMap::from([("refused".into(), JsonValue::string(format!("{rr:?}"))), ("refusal_code".into(), JsonValue::unsigned(u64::from(rr.refusal_code())))])),
+            };
+            let iv_j = row.interval.map_or(JsonValue::Null, |iv| JsonValue::Object(BTreeMap::from([("lower_exact".into(), rat_s(iv.lower)), ("upper_exact".into(), rat_s(iv.upper))])));
+            let resp = match &row.respondent { fpline_claim::FilingRespondent::Cid(c) => c.as_str().to_owned(), fpline_claim::FilingRespondent::Opid(o) => format!("OPID:{o}") };
+            JsonValue::Object(BTreeMap::from([("respondent".into(), JsonValue::string(resp)), ("eligibility".into(), JsonValue::string(format!("{:?}", row.eligibility))), ("interval".into(), iv_j), ("constructions".into(), JsonValue::Object(cons)), ("rank".into(), rank_j)]))
+        }).collect();
+        let data = BTreeMap::from([
+            ("recipe".into(), JsonValue::string("ror_interval")), ("engine".into(), JsonValue::string("fpline-regscreen::ror_interval::screen")),
+            ("mapping_id".into(), JsonValue::string(&mid)), ("metric".into(), JsonValue::string("return_on_rate_base")), ("label".into(), JsonValue::string(view.label())),
+            ("status".into(), JsonValue::string(view.status())), ("declared_population".into(), JsonValue::unsigned(view.declared_population as u64)),
+            ("eligible_population".into(), JsonValue::unsigned(view.eligible_population as u64)), ("excluded_population".into(), JsonValue::unsigned(view.excluded_population as u64)),
+            ("unavailable_population".into(), JsonValue::unsigned(view.unavailable_population as u64)), ("medians".into(), JsonValue::Object(medians_j)),
+            ("rows".into(), JsonValue::Array(rows_j)), ("mapping_fingerprint".into(), JsonValue::string(mapping.fingerprint().to_hex())), ("fingerprint".into(), JsonValue::string(view.fingerprint.to_hex())),
+        ]);
+        if rank_req && (view.eligible_population == 0 || view.rows.iter().any(|r| r.eligibility == ReturnEligibility::Eligible && r.rank.is_err())) {
+            let reply = self.reply_refusal_for(Some(s), Some("CELL-SCR"), v, 271, "RankRefused", "Admitted BD-085 population rank refused for one or more eligible rows (incomplete population or interval spans median).", ExitCode::DomainLaw, vec![]);
+            return Ok(Self::screen_refusal_with_data(v, reply, data));
+        }
+        Ok(self.reply_ok(v, Some(aid), data, format!("admitted ror_interval {mid}: eligible={}/{}", view.eligible_population, view.declared_population)))
     }
 
     pub(crate) fn handle_tariff_admitted(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
@@ -436,13 +685,7 @@ impl ServiceNode {
         let fspec = to_filing_spec(&rec.filing_spec);
         let cmap_src = optional_opt_str_arg(args, "concept_map_toml").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?;
         let concept_map = ConceptMap::load(cmap_src.as_deref().unwrap_or(EMBED_CONCEPT_MAP_TOML), fspec.concept_map_sha256).map_err(|e| self.w_code(s, "CELL-DEC", v, e.refusal_code(), "ConceptMapError", e))?;
-        let bindings = rec.bindings.iter().map(|b| parse_p700_line(&b.line_code).map(|line| Page700Binding { line, cell: b.cell.clone(), extraction: b.extraction.clone() })).collect::<Result<Vec<_>, _>>().map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidPage700Line", m))?;
-        let bzs = rec.blank_zero_rules.iter().map(|r| parse_p700_line(&r.line_code).map(|line| BlankZeroRule { line, rule: r.rule.clone(), nil_reason: r.nil_reason.clone(), admission: r.admission.clone() })).collect::<Result<Vec<_>, _>>().map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidPage700Line", m))?;
-        let rules = Page700Rules::from_admitted(Page700RulesSpec {
-            rules_version: rec.rules_version.clone(), construction: rec.construction.clone(), mapping_digest: rec.mapping_digest,
-            scope: rec.scope.clone(), cut: cut.clone(), vintage_policy: rec.vintage_policy.clone(), respondent: rec.respondent.clone(),
-            calendar_year: rec.calendar_year, reporting_utc_offset_seconds: rec.reporting_utc_offset_seconds, admission: rec.admission.clone(), bindings, blank_zero_rules: bzs,
-        }).map_err(|e| self.w_code(s, "CELL-DEC", v, e.refusal_code(), "InvalidP700Rules", e))?;
+        let rules = self.build_p700_rules(s, "CELL-DEC", v, rec, &cut)?;
         let is_pub = audience == Audience::Public;
         let (viewer, usage, policy) = self.resolve_cut_and_view(&st, s, "CELL-DEC", v, args, if is_pub { "public-stamp" } else { "internal-stamp" }, is_pub, &cut)?;
         let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
@@ -937,5 +1180,115 @@ impl ServiceNode {
         if let Some(b) = rep.vintage_diff_has_ambiguity { data.insert("vintage_diff_has_ambiguity".into(), JsonValue::Bool(b)); }
         let hum = format!("boundary_coverage {}: complete={}/{} rev={}", rep.source_key, rep.complete_days, rep.total_days, rep.current_revision);
         Ok(self.reply_ok(verb, Some(aid), data, hum))
+    }
+
+    pub(crate) fn ingest_ecollection_rss(&mut self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, scoped_key: Option<String>, req_digest: String) -> ServiceReply {
+        self.ingest_ecollection_rss_inner(s, args, scoped_key, req_digest).unwrap_or_else(|r| r)
+    }
+    fn ingest_ecollection_rss_inner(&mut self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, scoped_key: Option<String>, req_digest: String) -> Result<ServiceReply, ServiceReply> {
+        use fpline_filing::ingest_codec::{EcollectionIngestMeta, parse_ecollection_rss_snapshot};
+        use fpline_harvest::ecollection::FeedScope;
+        let v = "filing.ingest";
+        let Some(raw_rss) = args.get("raw_rss").and_then(JsonValue::as_str).filter(|x| !x.is_empty()) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidRss", "ecollection_rss requires non-empty raw_rss string.")); };
+        let feed_scope = match optional_str_arg(args, "feed_scope", "current").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFeedScope", m))? {
+            "current" => FeedScope::Current,
+            "month" => FeedScope::Month { year: parse_int_arg::<i32>(args, "feed_year").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFeedScope", m))?, month: parse_int_arg::<u8>(args, "feed_month").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFeedScope", m))? },
+            _ => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidFeedScope", "feed_scope must be current|month.")),
+        };
+        let ret_unix = if args.get("retrieved_at_unix_secs").is_none_or(|x| matches!(x, JsonValue::Null)) { 1_796_252_100i64 } else { parse_int_arg::<i64>(args, "retrieved_at_unix_secs").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidRss", m))? };
+        let expected_sha256 = optional_opt_str_arg(args, "expected_sha256").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidRss", m))?;
+        let terms_digest = match optional_opt_str_arg(args, "terms_digest").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidRss", m))? {
+            None => None,
+            Some(h) => {
+                let d = fpline_core::Digest::parse_hex(h.trim()).map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidRss", "terms_digest must be 64 hex chars."))?;
+                if d.as_bytes() == &[0u8; 32] { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidRss", "terms_digest must be non-zero.")); }
+                Some(d)
+            }
+        };
+        let next_seq = self.ledger.head(ContextId::CellFil).seq + 1;
+        let mut meta = EcollectionIngestMeta { world: self.sessions.active_world().clone(), principal: "cell-fil.ecollection".into(), feed_scope, sequence: next_seq, retrieved_at_unix_secs: ret_unix, expected_sha256, terms_digest, witness_digest: hash(raw_rss.as_bytes()) };
+        parse_ecollection_rss_snapshot(raw_rss.as_bytes(), &meta).map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "EcollectionRssRefused", e))?;
+        let (cas_m, _) = self.cas.put_bytes(raw_rss.as_bytes()).map_err(|e| self.reply_refusal(v, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
+        meta.witness_digest = cas_m.root;
+        let snap = parse_ecollection_rss_snapshot(raw_rss.as_bytes(), &meta).map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "EcollectionRssRefused", e))?;
+        let sref = format!("ecol_{}", &cas_m.root.to_hex()[..16]);
+        let (src_sha, inv_dig, snap_dig) = (snap.capture().source_sha256.to_hex(), snap.inventory_digest().to_hex(), snap.fingerprint().to_hex());
+        let elig_dl: u64 = snap.items().iter().map(|i| i.eligible_files().count() as u64).sum();
+        let data = BTreeMap::from([
+            ("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("ecollection_rss")),
+            ("engine".into(), JsonValue::string("fpline-harvest::ecollection::FeedSnapshot::parse")),
+            ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())),
+            ("source_sha256".into(), JsonValue::string(&src_sha)), ("inventory_digest".into(), JsonValue::string(&inv_dig)),
+            ("snapshot_digest".into(), JsonValue::string(&snap_dig)), ("item_count".into(), JsonValue::unsigned(snap.items().len() as u64)),
+            ("gap_count".into(), JsonValue::unsigned(snap.gaps().len() as u64)), ("eligible_download_count".into(), JsonValue::unsigned(elig_dl)),
+        ]);
+        let out_s = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let mut dm = BTreeMap::from([("retrieved_at_unix_secs".into(), JsonValue::Number(ret_unix.to_string())), ("source_sha256".into(), JsonValue::string(&src_sha)), ("inventory_digest".into(), JsonValue::string(&inv_dig)), ("snapshot_digest".into(), JsonValue::string(&snap_dig))]);
+        match feed_scope {
+            FeedScope::Current => { dm.insert("feed_scope".into(), JsonValue::string("current")); }
+            FeedScope::Month { year, month } => { dm.insert("feed_scope".into(), JsonValue::string("month")); dm.insert("feed_year".into(), JsonValue::Number(year.to_string())); dm.insert("feed_month".into(), JsonValue::unsigned(u64::from(month))); }
+        }
+        if let Some(td) = terms_digest { dm.insert("terms_digest".into(), JsonValue::string(td.to_hex())); }
+        if let Some(ref key) = scoped_key { insert_idem_fields(&mut dm, key, &req_digest, &s.principal_id, &sref, Some(&out_s)); }
+        let pb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode ecollection delta.", ExitCode::FoundationIo, vec![]))?;
+        let hum = format!("ingested ecollection_rss ({} items, {} gaps, {} eligible files)", snap.items().len(), snap.gaps().len(), elig_dl);
+        Ok(self.commit_decoded_cell_fil(s, vec![DeltaRecord { kind: "filing.ecollection".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb }], Vec::new(), scoped_key, req_digest, sref, data, hum))
+    }
+
+    pub(crate) fn run_ecollection_feed_screen(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+        self.run_ecollection_feed_inner(s, args, verb).unwrap_or_else(|r| r)
+    }
+    fn run_ecollection_feed_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> Result<ServiceReply, ServiceReply> {
+        use fpline_filing::ingest_codec::{EcollectionFeedScreenReq, EcollectionIngestMeta, evaluate_ecollection_feed_screen, parse_ecollection_rss_snapshot, parse_feed_form};
+        use fpline_harvest::ecollection::FeedScope;
+        let aid = optional_opt_str_arg(args, "as_of").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidAsOf", m))?.or_else(|| self.latest_anchor_id.clone()).ok_or_else(|| self.w_code(s, "CELL-SCR", verb, Some(201), "NoAnchor", "No published anchor available."))?;
+        let anc = self.anchor_at(&aid).ok_or_else(|| self.w_code(s, "CELL-SCR", verb, Some(201), "UnknownAnchor", format!("Unknown anchor `{aid}`.")))?;
+        let fil_seq = anc.contexts.get(&ContextId::CellFil).map_or(0, |h| h.seq);
+        if fil_seq == 0 { return Err(self.w_code(s, "CELL-SCR", verb, Some(201), "NoClaimInDomain", "Pinned anchor has no committed CELL-FIL records.")); }
+        let corrupt = |m: String| self.reply_refusal_for(Some(s), Some("CELL-FIL"), verb, 542, "EcollectionReplayCorrupt", &m, ExitCode::Degraded, vec![]);
+        let (mut snaps, mut max_ret) = (Vec::new(), 1_751_328_000i64);
+        for b in self.ledger.batches_for(ContextId::CellFil) {
+            if b.seq > fil_seq { continue; }
+            for d in &b.deltas {
+                if d.kind != "filing.ecollection" { continue; }
+                let root = d.cas_root.ok_or_else(|| corrupt("filing.ecollection missing cas_root".into()))?;
+                let JsonValue::Object(dm) = json::parse(&d.payload).map_err(|e| corrupt(format!("corrupt filing.ecollection: {e}")))? else { return Err(corrupt("filing.ecollection metadata not object".into())); };
+                let ret_u = parse_int_arg::<i64>(&dm, "retrieved_at_unix_secs").map_err(corrupt)?;
+                max_ret = max_ret.max(ret_u);
+                let feed_scope = match dm.get("feed_scope").and_then(JsonValue::as_str) {
+                    Some("month") => FeedScope::Month { year: parse_int_arg::<i32>(&dm, "feed_year").map_err(corrupt)?, month: parse_int_arg::<u8>(&dm, "feed_month").map_err(corrupt)? },
+                    _ => FeedScope::Current,
+                };
+                let exp_sha = dm.get("source_sha256").and_then(JsonValue::as_str).map(ToOwned::to_owned);
+                let terms = dm.get("terms_digest").and_then(JsonValue::as_str).map(|h| fpline_core::Digest::parse_hex(h).map_err(|_| corrupt("bad terms_digest".into()))).transpose()?;
+                let (_m, bytes) = self.cas.get_verified(root).map_err(|e| corrupt(format!("CAS verify failed: {e}")))?;
+                snaps.push(parse_ecollection_rss_snapshot(&bytes, &EcollectionIngestMeta { world: self.sessions.active_world().clone(), principal: "cell-fil.ecollection".into(), feed_scope, sequence: b.seq, retrieved_at_unix_secs: ret_u, expected_sha256: exp_sha, terms_digest: terms, witness_digest: root }).map_err(|e| corrupt(format!("eCollection replay failed: {e}")))?);
+            }
+        }
+        if snaps.is_empty() { return Err(self.w_code(s, "CELL-SCR", verb, Some(201), "NoEcollectionSnapshots", "No committed filing.ecollection snapshots in CELL-FIL.")); }
+        let cut_unix = if args.get("cut_unix_secs").is_none_or(|x| matches!(x, JsonValue::Null)) { max_ret } else { parse_int_arg::<i64>(args, "cut_unix_secs").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidCutTime", m))? };
+        let cut = QueryCut::new(RuntimeId::parse(&aid).map_err(|e| self.w_usage(s, "CELL-SCR", verb, "InvalidAnchor", e))?, fil_seq, Instant::from_unix_seconds(cut_unix)).map_err(|e| self.w_usage(s, "CELL-SCR", verb, "InvalidCut", e))?;
+        let form_filter = optional_opt_str_arg(args, "form_filter").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidFormFilter", m))?.map(|f| parse_feed_form(&f).map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidFormFilter", m))).transpose()?;
+        let cid_filter = optional_opt_str_arg(args, "company_id").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidCompanyId", m))?;
+        let year_filter = if args.get("year").is_none_or(|x| matches!(x, JsonValue::Null)) { None } else { Some(parse_int_arg::<i32>(args, "year").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidYear", m))?) };
+        let only_eligible_downloads = optional_bool_arg(args, "only_eligible_downloads", false).map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidFlag", m))?;
+        let rep = evaluate_ecollection_feed_screen(snaps, self.sessions.active_world(), &s.principal_id, &cut, &EcollectionFeedScreenReq { form_filter, cid_filter, year_filter, only_eligible_downloads }).map_err(|e| self.w_code(s, "CELL-SCR", verb, Some(e.refusal_code()), "EcollectionFeedRefused", e))?;
+        let subs_j: Vec<JsonValue> = rep.submissions.iter().map(|x| JsonValue::Object(BTreeMap::from([
+            ("filing_id".into(), JsonValue::string(&x.filing_id)), ("first_seen_unix_secs".into(), JsonValue::Number(x.first_seen_unix_secs.to_string())),
+            ("cid".into(), JsonValue::string(&x.cid)), ("form".into(), JsonValue::string(x.form)), ("year".into(), JsonValue::Number(x.year.to_string())),
+            ("period".into(), JsonValue::string(&x.period)), ("status".into(), JsonValue::string(&x.status)),
+            ("evidence_count".into(), JsonValue::unsigned(x.evidence_count as u64)), ("eligible_download_count".into(), JsonValue::unsigned(x.eligible_download_count as u64)),
+        ]))).collect();
+        let data = BTreeMap::from([
+            ("recipe".into(), JsonValue::string("ecollection_feed")), ("engine".into(), JsonValue::string("fpline-harvest::ecollection::FeedHistory::project")),
+            ("cut_anchor_id".into(), JsonValue::string(&aid)), ("snapshot_count".into(), JsonValue::unsigned(rep.snapshot_count as u64)),
+            ("total_submission_count".into(), JsonValue::unsigned(rep.total_submission_count as u64)), ("filtered_submission_count".into(), JsonValue::unsigned(subs_j.len() as u64)),
+            ("transition_count".into(), JsonValue::unsigned(rep.transition_count as u64)), ("continuous_transition_count".into(), JsonValue::unsigned(rep.continuous_transition_count as u64)),
+            ("coverage_gap_count".into(), JsonValue::unsigned(rep.coverage_gap_count as u64)), ("parse_gap_count".into(), JsonValue::unsigned(rep.parse_gap_count as u64)),
+            ("inventory_digest".into(), JsonValue::string(rep.inventory_digest.to_hex())), ("fingerprint".into(), JsonValue::string(rep.fingerprint.to_hex())),
+            ("parser_digest".into(), JsonValue::string(rep.parser_digest.to_hex())), ("history_digest".into(), JsonValue::string(rep.history_digest.to_hex())),
+            ("submissions".into(), JsonValue::Array(subs_j)),
+        ]);
+        Ok(self.reply_ok(verb, Some(aid), data, format!("ecollection_feed: {}/{} submissions ({} transitions, {} gaps)", rep.submissions.len(), rep.total_submission_count, rep.transition_count, rep.coverage_gap_count)))
     }
 }

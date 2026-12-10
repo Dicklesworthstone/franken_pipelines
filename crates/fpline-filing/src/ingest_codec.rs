@@ -25,6 +25,10 @@ use fpline_harvest::cer::{
     CerCoverageRequest, CerError, CerGasHistory, CerGasSchema, CerGasSnapshot, CerHeatBasis,
     CerHeatDisposition, CerSeriesKey, CerVintageChange, CerVintageDiffRequest, CerVintageEndpoint,
 };
+use fpline_harvest::ecollection::{
+    ECOLLECTION_INVENTORY_FIELD, FeedCapture, FeedError, FeedForm, FeedHistory, FeedHistoryError,
+    FeedPeriod, FeedScope, FeedSnapshot, history_fingerprint, parser_fingerprint,
+};
 use fpline_time::{AvailabilityTime, CivilDate, Instant, TimeInterval};
 use fpline_units::Rational;
 use fpline_xbrl::sha256::sha256_bytes;
@@ -759,6 +763,312 @@ pub fn evaluate_cer_boundary_screen(
     })
 }
 
+/// Source-owner metadata for parsing a real FERC eCollection RSS 2.0 snapshot (`BD-052`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EcollectionIngestMeta {
+    pub world: WorldId,
+    pub principal: String,
+    pub feed_scope: FeedScope,
+    pub sequence: u64,
+    pub retrieved_at_unix_secs: i64,
+    pub expected_sha256: Option<String>,
+    pub terms_digest: Option<Digest>,
+    pub witness_digest: Digest,
+}
+
+fn default_ecollection_terms_digest() -> Digest {
+    hash(b"fpline.ferc.ecollection-rss-public.v1")
+}
+
+fn default_ecollection_obs_policy() -> Digest {
+    hash(b"fpline.ferc.ecollection-observation-policy.v1")
+}
+
+/// Parse a canonical form filter string into `FeedForm`.
+pub fn parse_feed_form(raw: &str) -> Result<FeedForm, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "form1" | "form-1" | "1" => Ok(FeedForm::Form1),
+        "form1f" | "form-1f" | "1f" => Ok(FeedForm::Form1F),
+        "form2" | "form-2" | "2" => Ok(FeedForm::Form2),
+        "form2a" | "form-2a" | "2a" => Ok(FeedForm::Form2A),
+        "form3qgas" | "form-3q-gas" | "3q-gas" | "3qgas" => Ok(FeedForm::Form3QGas),
+        "form3qelectric" | "form-3q-electric" | "3q-electric" | "3qelectric" => Ok(FeedForm::Form3QElectric),
+        "form6" | "form-6" | "6" => Ok(FeedForm::Form6),
+        "form6q" | "form-6q" | "6q" => Ok(FeedForm::Form6Q),
+        "form60" | "form-60" | "60" => Ok(FeedForm::Form60),
+        "form714" | "form-714" | "714" => Ok(FeedForm::Form714),
+        other => Err(format!("unknown eCollection form `{other}`")),
+    }
+}
+
+/// Canonical string label for a `FeedForm`.
+#[must_use]
+pub const fn feed_form_label(form: FeedForm) -> &'static str {
+    match form {
+        FeedForm::Form1 => "FORM-1",
+        FeedForm::Form1F => "FORM-1F",
+        FeedForm::Form2 => "FORM-2",
+        FeedForm::Form2A => "FORM-2A",
+        FeedForm::Form3QGas => "FORM-3Q-GAS",
+        FeedForm::Form3QElectric => "FORM-3Q-ELECTRIC",
+        FeedForm::Form6 => "FORM-6",
+        FeedForm::Form6Q => "FORM-6Q",
+        FeedForm::Form60 => "FORM-60",
+        FeedForm::Form714 => "FORM-714",
+    }
+}
+
+/// Parse raw FERC eCollection RSS 2.0 XML bytes via the real `fpline_harvest::ecollection::FeedSnapshot::parse`.
+pub fn parse_ecollection_rss_snapshot(
+    raw_xml: &[u8],
+    meta: &EcollectionIngestMeta,
+) -> Result<FeedSnapshot, FeedError> {
+    let declared_sha_hex = match meta.expected_sha256.as_deref() {
+        Some(h) => h.trim().to_owned(),
+        None => hex_bytes_32(&sha256_bytes(raw_xml)),
+    };
+    let source_sha256 = SourceSha256::parse_hex(&declared_sha_hex)?;
+    let terms = match meta.terms_digest {
+        Some(d) if d.as_bytes() == &[0u8; 32] => return Err(FeedError::InvalidCapture),
+        Some(d) => d,
+        None => default_ecollection_terms_digest(),
+    };
+    let decision = FilingDecisionScope {
+        world: meta.world.clone(),
+        context: ScopeId::parse("cell.fil")?,
+        principal: ScopeId::parse(&meta.principal)?,
+        observation_policy: default_ecollection_obs_policy(),
+    };
+    let rights = RightsManifest::new([SourceRights {
+        source: Digest::from_bytes(*source_sha256.as_bytes()),
+        terms,
+    }])?;
+    let retrieved_at = Instant::from_unix_seconds(meta.retrieved_at_unix_secs);
+    let admission = FilingAdmission {
+        sequence: meta.sequence,
+        ordinal: 0,
+        available_to_decider: AvailabilityTime::at(retrieved_at),
+        witness: meta.witness_digest,
+        restrictions: SourceRestrictions {
+            label: Label::public(),
+            rights,
+        },
+    };
+    let capture = FeedCapture {
+        source_sha256,
+        retrieved_at,
+        feed_scope: meta.feed_scope,
+        decision,
+        admission,
+    };
+    FeedSnapshot::parse(raw_xml, capture)
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct EcollectionFeedScreenReq {
+    pub form_filter: Option<FeedForm>,
+    pub cid_filter: Option<String>,
+    pub year_filter: Option<i32>,
+    pub only_eligible_downloads: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EcollectionSubmissionSummary {
+    pub filing_id: String,
+    pub first_seen_unix_secs: i64,
+    pub cid: String,
+    pub form: &'static str,
+    pub year: i32,
+    pub period: String,
+    pub status: String,
+    pub evidence_count: usize,
+    pub eligible_download_count: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EcollectionFeedReport {
+    pub snapshot_count: usize,
+    pub total_submission_count: usize,
+    pub submissions: Vec<EcollectionSubmissionSummary>,
+    pub transition_count: usize,
+    pub continuous_transition_count: usize,
+    pub coverage_gap_count: usize,
+    pub parse_gap_count: usize,
+    pub inventory_digest: Digest,
+    pub fingerprint: Digest,
+    pub parser_digest: Digest,
+    pub history_digest: Digest,
+}
+
+#[derive(Debug)]
+pub enum EcollectionScreenError {
+    History(FeedHistoryError),
+    Claim(ClaimError),
+    Invalid(String),
+    Redacted(Digest),
+    NotFound,
+}
+
+impl EcollectionScreenError {
+    #[must_use]
+    pub const fn refusal_code(&self) -> u16 {
+        match self {
+            Self::History(e) => match e.refusal_code() {
+                Some(c) => c,
+                None => 201,
+            },
+            Self::Claim(ClaimError::Refused(r)) => r.code.number(),
+            Self::Claim(_) | Self::Invalid(_) | Self::NotFound => 201,
+            Self::Redacted(_) => 301,
+        }
+    }
+}
+
+impl fmt::Display for EcollectionScreenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::History(e) => write!(f, "{e}"),
+            Self::Claim(e) => write!(f, "{e}"),
+            Self::Invalid(m) => f.write_str(m),
+            Self::Redacted(d) => write!(f, "redacted by disclosure policy ({d})"),
+            Self::NotFound => f.write_str("eCollection feed inventory not found or not disclosed at this cut"),
+        }
+    }
+}
+impl std::error::Error for EcollectionScreenError {}
+impl From<FeedHistoryError> for EcollectionScreenError { fn from(e: FeedHistoryError) -> Self { Self::History(e) } }
+impl From<ClaimError> for EcollectionScreenError { fn from(e: ClaimError) -> Self { Self::Claim(e) } }
+
+/// Evaluate persisted FERC eCollection RSS snapshots via the real `FeedHistory::new` & `FeedHistory::project`.
+pub fn evaluate_ecollection_feed_screen(
+    snapshots: Vec<FeedSnapshot>,
+    world: &WorldId,
+    principal: &str,
+    cut: &QueryCut,
+    req: &EcollectionFeedScreenReq,
+) -> Result<EcollectionFeedReport, EcollectionScreenError> {
+    if snapshots.is_empty() {
+        return Err(EcollectionScreenError::NotFound);
+    }
+    let snapshot_count = snapshots
+        .iter()
+        .filter(|s| {
+            let c = s.capture();
+            c.admission.sequence <= cut.sequence()
+                && c.retrieved_at <= cut.at()
+                && c.admission.available_to_decider.available_by(cut.at())
+        })
+        .count();
+    let p_scope = ScopeId::parse(principal).map_err(|e| EcollectionScreenError::Invalid(e.to_string()))?;
+    let purpose = ScopeId::parse("analysis").map_err(|e| EcollectionScreenError::Invalid(e.to_string()))?;
+    let venue = DisclosureVenue::Internal(ScopeId::parse("ratebase.screen").map_err(|e| EcollectionScreenError::Invalid(e.to_string()))?);
+    let field = ScopeId::parse(ECOLLECTION_INVENTORY_FIELD).map_err(|e| EcollectionScreenError::Invalid(e.to_string()))?;
+    let cut_sec = cut.at().unix_seconds();
+    let validity = TimeInterval::new(
+        Instant::from_unix_seconds(cut_sec.min(0)),
+        Instant::from_unix_seconds(cut_sec.saturating_add(1).max(4_102_444_800)),
+    )
+    .map_err(|e| EcollectionScreenError::Invalid(e.to_string()))?;
+    let mut rights_grants = Vec::new();
+    let mut use_sources = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for (idx, snap) in snapshots.iter().enumerate() {
+        for sr in snap.capture().admission.restrictions.rights.sources() {
+            if !seen.insert(*sr) {
+                continue;
+            }
+            rights_grants.push(RightsGrant {
+                id: ScopeId::parse(&format!("ecol.grant.{idx}.{}", seen.len()))
+                    .map_err(|e| EcollectionScreenError::Invalid(e.to_string()))?,
+                source: *sr,
+                world: world.clone(),
+                recipients: BTreeSet::from([Recipient::Principal(p_scope.clone())]),
+                purposes: BTreeSet::from([purpose.clone()]),
+                venues: BTreeSet::from([venue.clone()]),
+                forms: BTreeSet::from([DisclosureForm::TypedValue, DisclosureForm::FreeText]),
+                fields: BTreeSet::from([field.clone()]),
+                byte_objects: BTreeSet::new(),
+                reconstruction_inputs: BTreeSet::new(),
+                required_conditions: BTreeSet::new(),
+                validity,
+            });
+            use_sources.insert(
+                *sr,
+                SourceUse {
+                    fields: BTreeSet::from([field.clone()]),
+                    byte_objects: BTreeSet::new(),
+                    reconstruction_inputs: BTreeSet::new(),
+                    conditions: BTreeMap::new(),
+                },
+            );
+        }
+    }
+    let entitlement = EntitlementGrant {
+        id: ScopeId::parse("ecol.entitlement.internal").map_err(|e| EcollectionScreenError::Invalid(e.to_string()))?,
+        principal: p_scope.clone(),
+        world: world.clone(),
+        compartments: Label::public(),
+        purposes: BTreeSet::from([purpose.clone()]),
+        access: EntitlementAccess::Content,
+        validity,
+    };
+    let policy = DisclosurePolicy::new(1, vec![(world.clone(), Label::public())], vec![entitlement], rights_grants)?;
+    let usage = DisclosureUse {
+        venue,
+        form: DisclosureForm::TypedValue,
+        sources: use_sources,
+    };
+    let viewer = ViewerContext::from_resolved(world.clone(), Recipient::Principal(p_scope), purpose, cut.at());
+    let vctx = ViewContext { viewer: &viewer, policy: &policy, usage: &usage };
+    let history = FeedHistory::new(snapshots)?;
+    let inv = match history.project(cut, &Label::public(), &vctx)? {
+        Projected::Visible(Ok(v)) => v,
+        Projected::Visible(Err(e)) => return Err(EcollectionScreenError::History(e)),
+        Projected::Redacted { digest, .. } => return Err(EcollectionScreenError::Redacted(digest)),
+        Projected::NotFound => return Err(EcollectionScreenError::NotFound),
+    };
+    let total_submission_count = inv.submissions().len();
+    let mut submissions = Vec::new();
+    for sub in inv.submissions() {
+        let Some(latest_ev) = sub.evidence().last() else { continue; };
+        let item = latest_ev.item();
+        if req.form_filter.is_some_and(|f| item.form != f) { continue; }
+        if req.cid_filter.as_deref().is_some_and(|c| item.cid != c) { continue; }
+        if req.year_filter.is_some_and(|y| item.year != y) { continue; }
+        let eligible_dl = item.eligible_files().count();
+        if req.only_eligible_downloads && eligible_dl == 0 { continue; }
+        let period = match item.period {
+            FeedPeriod::Annual => "Annual".to_owned(),
+            FeedPeriod::Quarter(q) => format!("Q{q}"),
+        };
+        submissions.push(EcollectionSubmissionSummary {
+            filing_id: sub.filing_id().to_owned(),
+            first_seen_unix_secs: sub.first_seen().unix_seconds(),
+            cid: item.cid.clone(),
+            form: feed_form_label(item.form),
+            year: item.year,
+            period,
+            status: item.status.clone(),
+            evidence_count: sub.evidence().len(),
+            eligible_download_count: eligible_dl,
+        });
+    }
+    let continuous_transition_count = inv.transitions().iter().filter(|t| t.continuous()).count();
+    Ok(EcollectionFeedReport {
+        snapshot_count,
+        total_submission_count,
+        submissions,
+        transition_count: inv.transitions().len(),
+        continuous_transition_count,
+        coverage_gap_count: inv.gaps().len(),
+        parse_gap_count: inv.parse_gaps().len(),
+        inventory_digest: inv.inventory_digest(),
+        fingerprint: inv.fingerprint(),
+        parser_digest: parser_fingerprint(),
+        history_digest: history_fingerprint(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,5 +1231,53 @@ mod tests {
         assert_eq!(rep.heat_within_tolerance, Some(3));
         assert_eq!(rep.heat_outside_tolerance, Some(0));
         assert_eq!(rep.vintage_diff_changed_days, Some(1));
+    }
+
+    #[test]
+    fn ecollection_rss_ingest_history_rollover_and_refusals() {
+        let mk_item = |fid: &str, pub_rfc: &str, iso: &str| format!(
+            r#"<item><guid isPermaLink="false">g-{fid}</guid><link>https://ferc.gov/</link><title>Pipe Co</title><description>Form 6Q</description><pubDate>{pub_rfc}</pubDate><a10:updated>{iso}</a10:updated><ferc:xbrlFiling xmlns:ferc="https://ferc.gov"><ferc:FilingID>{fid}</ferc:FilingID><ferc:CID>C000633</ferc:CID><ferc:CpaCertRequired>False</ferc:CpaCertRequired><ferc:CpaCertUploaded>False</ferc:CpaCertUploaded><ferc:FormName>Form 6Q</ferc:FormName><ferc:Period>Q3</ferc:Period><ferc:PrivilegedAccessionNumber></ferc:PrivilegedAccessionNumber><ferc:Status>Accepted</ferc:Status><ferc:SubmittedOn>12/2/2026 5:54:36 PM</ferc:SubmittedOn><ferc:Year>2026</ferc:Year><ferc:xbrlFile file="{fid}-C000633-Form_6Q-2026-Q3.xbrl" type="XBRL_INSTANCE_FILE" url="https://ecollection.ferc.gov/api/DownloadDocument/{fid}/1?filename={fid}-C000633-Form_6Q-2026-Q3.xbrl" availability="Public" /><ferc:xbrlFile file="{fid}-C000633-Form_6Q-2026-Q3.html" type="HTML_RENDERING" url="https://ecollection.ferc.gov/api/DownloadDocument/{fid}/3?filename={fid}-C000633-Form_6Q-2026-Q3.html" availability="Public" /></ferc:xbrlFiling></item>"#
+        );
+        let wrap = |items: &str| format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><rss xmlns:a10="http://www.w3.org/2005/Atom" version="2.0"><channel><title>FERC</title><link>http://ferc.gov/</link><description>FERC</description>{items}</channel></rss>"#
+        );
+        let rss1 = wrap(&mk_item("393407", "Wed, 02 Dec 2026 17:54:36 -0500", "2026-12-02T17:54:36-05:00"));
+        let rss2 = wrap(&format!(
+            "{}{}",
+            mk_item("393408", "Wed, 02 Dec 2026 18:05:00 -0500", "2026-12-02T18:05:00-05:00"),
+            mk_item("393407", "Wed, 02 Dec 2026 17:54:36 -0500", "2026-12-02T17:54:36-05:00"),
+        ));
+        let world = WorldId::parse("sho.unitecol.1").expect("world");
+        let s1 = parse_ecollection_rss_snapshot(
+            rss1.as_bytes(),
+            &EcollectionIngestMeta { world: world.clone(), principal: "op".into(), feed_scope: FeedScope::Current, sequence: 1, retrieved_at_unix_secs: 1_796_252_100, expected_sha256: None, terms_digest: None, witness_digest: hash(b"e1") },
+        ).expect("rss1");
+        let s2 = parse_ecollection_rss_snapshot(
+            rss2.as_bytes(),
+            &EcollectionIngestMeta { world: world.clone(), principal: "op".into(), feed_scope: FeedScope::Current, sequence: 2, retrieved_at_unix_secs: 1_796_252_800, expected_sha256: None, terms_digest: None, witness_digest: hash(b"e2") },
+        ).expect("rss2");
+        let err = parse_ecollection_rss_snapshot(
+            rss1.as_bytes(),
+            &EcollectionIngestMeta { world: world.clone(), principal: "op".into(), feed_scope: FeedScope::Current, sequence: 1, retrieved_at_unix_secs: 1_796_252_100, expected_sha256: Some("aa".repeat(32)), terms_digest: None, witness_digest: hash(b"e1") },
+        ).expect_err("sha mismatch");
+        assert_eq!(err.refusal_code(), Some(247));
+        let zerr = parse_ecollection_rss_snapshot(
+            rss1.as_bytes(),
+            &EcollectionIngestMeta { world: world.clone(), principal: "op".into(), feed_scope: FeedScope::Current, sequence: 1, retrieved_at_unix_secs: 1_796_252_100, expected_sha256: None, terms_digest: Some(Digest::from_bytes([0u8; 32])), witness_digest: hash(b"e1") },
+        ).expect_err("zero terms");
+        assert_eq!(zerr, FeedError::InvalidCapture);
+
+        let cut = QueryCut::new(RuntimeId::parse("anc_0000000000000002").expect("a"), 2, Instant::from_unix_seconds(1_796_253_000)).expect("cut");
+        let rep = evaluate_ecollection_feed_screen(
+            vec![s1, s2], &world, "op", &cut,
+            &EcollectionFeedScreenReq { form_filter: Some(FeedForm::Form6Q), cid_filter: Some("C000633".into()), year_filter: Some(2026), only_eligible_downloads: true },
+        ).expect("eval");
+        assert_eq!(rep.snapshot_count, 2);
+        assert_eq!(rep.total_submission_count, 2);
+        assert_eq!(rep.submissions.len(), 2);
+        assert_eq!(rep.transition_count, 1);
+        assert_eq!(rep.continuous_transition_count, 1);
+        assert_eq!(rep.coverage_gap_count, 0);
+        assert_eq!(rep.parse_gap_count, 0);
     }
 }

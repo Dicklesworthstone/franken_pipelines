@@ -1175,19 +1175,19 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 push_string_array_arg(&mut args, "input_digests", rest[i + 1]);
                 i += 2;
             }
-            flag @ ("--closure-count" | "--revenue-year" | "--cos-year" | "--revision" | "--compare-revision") if i + 1 < rest.len() => {
+            flag @ ("--closure-count" | "--revenue-year" | "--cos-year" | "--revision" | "--compare-revision" | "--feed-month") if i + 1 < rest.len() => {
                 let n: u64 = rest[i + 1].parse().map_err(|_| "invalid unsigned integer flag")?;
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 args.insert(key, JsonValue::unsigned(n));
                 i += 2;
             }
-            flag @ ("--publication-unix-secs" | "--retrieved-at-unix-secs" | "--last-complete-year") if i + 1 < rest.len() => {
+            flag @ ("--publication-unix-secs" | "--retrieved-at-unix-secs" | "--last-complete-year" | "--feed-year") if i + 1 < rest.len() => {
                 let n: i64 = rest[i + 1].parse().map_err(|_| "invalid signed integer flag")?;
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 args.insert(key, JsonValue::Number(n.to_string()));
                 i += 2;
             }
-            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--require-basis-join" | "--closure-passed" | "--enforce-m0-ingested-inputs") => {
+            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--require-basis-join" | "--closure-passed" | "--enforce-m0-ingested-inputs" | "--only-eligible-downloads") => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if i + 1 < rest.len() && matches!(rest[i + 1], "true" | "false") {
                     args.insert(key, JsonValue::Bool(rest[i + 1] == "true"));
@@ -1222,13 +1222,14 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--rules-id" | "--audience" | "--pipeline-label" | "--line10-revenue-cents"
                 | "--line11-barrels" | "--line12-barrel-miles" | "--pages-600-barrels"
                 | "--pages-601-barrel-miles" | "--cer-annual-barrels" | "--concept-map-toml"
-                | "--expected-concept-map-sha256" | "--raw-csv" | "--terms-digest"
+                | "--expected-concept-map-sha256" | "--raw-csv" | "--raw-rss" | "--terms-digest"
+                | "--cohort-id" | "--feed-scope" | "--form-filter"
                 | "--pipeline" | "--point" | "--direction" | "--trade-type"
                 | "--commodity" | "--product" | "--start-date" | "--end-date"
                 | "--fixed-heat-gj-per-1000m3"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
-                if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "dbf_hex" | "payload" | "concept_map_toml") && args.contains_key(&key) {
+                if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "raw_rss" | "dbf_hex" | "payload" | "concept_map_toml") && args.contains_key(&key) {
                     return Err("duplicate or conflicting raw payload option");
                 }
                 args.insert(key, JsonValue::string(rest[i + 1]));
@@ -1273,7 +1274,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 insert_json_arg(&mut args, "request", rest[i + 1], true, false, "duplicate or conflicting --request-json / --request-file", "invalid JSON in --request-file", "--request-file must contain a JSON object")?;
                 i += 2;
             }
-            flag @ ("--raw-xbrl-file" | "--raw-csv-file" | "--concept-map-toml-file") if i + 1 < rest.len() => {
+            flag @ ("--raw-xbrl-file" | "--raw-csv-file" | "--raw-rss-file" | "--concept-map-toml-file") if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").trim_end_matches("-file").replace('-', "_");
                 if args.contains_key(&key) { return Err("duplicate or conflicting file/inline text option"); }
                 let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES).map_err(|_| "cannot safely read regular bounded input file")?;
@@ -2265,6 +2266,20 @@ mod wave20_route_tests {
         assert_eq!(bcv.verb, "ratebase.screen");
         assert_eq!(bcv.args.get("recipe"), Some(&JsonValue::string("boundary_coverage")));
         assert_eq!(bcv.args.get("compare_revision"), Some(&JsonValue::unsigned(1)));
+        let rss_f = tmp.join("feed.xml");
+        std::fs::write(&rss_f, b"<rss version=\"2.0\"/>").unwrap();
+        let rss_ing = parse_daemon_command(&["filing", "ingest", "--record-kind", "ecollection_rss", "--raw-rss-file", rss_f.to_str().unwrap(), "--feed-scope", "month", "--feed-year", "2026", "--feed-month", "12", "--retrieved-at-unix-secs", "1796252100", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(rss_ing.args.get("raw_rss"), Some(&JsonValue::string("<rss version=\"2.0\"/>")));
+        assert_eq!(rss_ing.args.get("feed_scope"), Some(&JsonValue::string("month")));
+        assert_eq!(rss_ing.args.get("feed_year"), Some(&JsonValue::Number("2026".into())));
+        assert_eq!(rss_ing.args.get("feed_month"), Some(&JsonValue::unsigned(12)));
+        assert!(parse_daemon_command(&["filing", "ingest", "--raw-rss", "<rss/>", "--raw-rss-file", rss_f.to_str().unwrap()]).is_err());
+        let ef = parse_daemon_command(&["ratebase", "screen", "--recipe", "ecollection_feed", "--form-filter", "form6q", "--only-eligible-downloads", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(ef.args.get("recipe"), Some(&JsonValue::string("ecollection_feed")));
+        assert_eq!(ef.args.get("form_filter"), Some(&JsonValue::string("form6q")));
+        assert_eq!(ef.args.get("only_eligible_downloads"), Some(&JsonValue::Bool(true)));
+        let cc = parse_daemon_command(&["ratebase", "screen", "--recipe", "cos_cohort", "--cohort-id", "coh-1", "--policy-id", "pol-1", "--cut-unix-secs", "1790000000", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(cc.args.get("cohort_id"), Some(&JsonValue::string("coh-1")));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -1381,11 +1381,15 @@ impl ServiceNode {
             return self.ingest_cer_csv(session, args, scoped_key, req_digest);
         }
         #[cfg(feature = "m0")]
+        if record_kind == "ecollection_rss" {
+            return self.ingest_ecollection_rss(session, args, scoped_key, req_digest);
+        }
+        #[cfg(feature = "m0")]
         if fpline_filing::witness_codec::is_witness_record_kind(record_kind) {
             return self.ingest_witness_record(session, record_kind, args, scoped_key, req_digest);
         }
         if record_kind != "fact" {
-            let msg = if cfg!(feature = "m0") { "record_kind must be fact|tariff_doc|etariff_xml|dbf|bls|ecfr_xml|xbrl_instance|cer_csv|admitted_*." } else { "record_kind must be fact|tariff_doc (enable feature 'm0' for decoded filing kinds)." };
+            let msg = if cfg!(feature = "m0") { "record_kind must be fact|tariff_doc|etariff_xml|dbf|bls|ecfr_xml|xbrl_instance|cer_csv|ecollection_rss|admitted_*." } else { "record_kind must be fact|tariff_doc (enable feature 'm0' for decoded filing kinds)." };
             return self.reply_refusal("filing.ingest", 201, "InvalidRecordKind", msg, ExitCode::Usage, vec![]);
         }
 

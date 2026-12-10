@@ -43,7 +43,7 @@ use fpline_units::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-/// All ten `filing.ingest` `record_kind` identifiers stored under `witness.<kind>` in `CELL-FIL`.
+/// All thirteen `filing.ingest` `record_kind` identifiers stored under `witness.<kind>` in `CELL-FIL`.
 pub const WITNESS_RECORD_KINDS: &[&str] = &[
     "admitted_legal_act",
     "admitted_legal_fact",
@@ -52,6 +52,9 @@ pub const WITNESS_RECORD_KINDS: &[&str] = &[
     "admitted_filing_order",
     "admitted_disclosure_policy",
     "admitted_p700_rules",
+    "admitted_cos_cohort",
+    "admitted_pct_source_mapping",
+    "admitted_ror_population",
     "admitted_rev_cos_mapping",
     "admitted_movement_spec",
     "admitted_rollover_spec",
@@ -330,6 +333,110 @@ pub struct ParsedRevCosMapping {
     pub sender: Label,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedCosCohortRow {
+    pub id: ScopeId,
+    pub rules_ref: String,
+    pub source_snapshots: BTreeSet<SourceSha256>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedCosCohortSpec {
+    pub candidate_revision: ScopeId,
+    pub cohort_registry_sha256: SourceSha256,
+    pub rows: Vec<ParsedCosCohortRow>,
+    pub admission: FilingAdmission,
+    pub sender: Label,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedPctRateBinding {
+    pub movement: RateBasisMovement,
+    pub source: LegalIntervalRef,
+    pub selection_fingerprint: Option<Digest>,
+    pub schedule: ScopeId,
+    pub component: ScopeId,
+    pub denominator: BasisRow,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedPctSourceMappingSpec {
+    pub id: ScopeId,
+    pub mapping_digest: Digest,
+    pub scope: FilingDecisionScope,
+    pub scope_tag: String,
+    pub vintage_policy: FilingVintagePolicy,
+    pub index_year: i32,
+    pub reporting_utc_offset_seconds: i32,
+    pub movement: RateBasisMovement,
+    pub prior_rate: Option<ParsedPctRateBinding>,
+    pub proposed_rate: Option<ParsedPctRateBinding>,
+    pub earlier_total: ParsedFilingBinding,
+    pub later_total: ParsedFilingBinding,
+    pub admission: FilingAdmission,
+    pub sender: Label,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedConceptReceipt {
+    pub concept_contract: Digest,
+    pub binding_digest: Digest,
+    pub independent_check_sha256: SourceSha256,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedRorCard {
+    pub construction: String,
+    pub method: ScopeId,
+    pub metric: String,
+    pub base_timing: String,
+    pub tax_regime: String,
+    pub noi_definition: ScopeId,
+    pub capital_structure_basis: ScopeId,
+    pub debt_cost_basis: ScopeId,
+    pub effective: TimeInterval,
+    pub rate_base: Vec<(String, Rational)>,
+    pub operating_income: Vec<(String, Rational)>,
+    pub worksheet_501g: Option<ScopeId>,
+    pub source_sha256: SourceSha256,
+    pub admission: FilingAdmission,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedRorCellBinding {
+    pub id: ScopeId,
+    pub term: String,
+    pub position: String,
+    pub part_201_account: ScopeId,
+    pub cell: FilingCell,
+    pub extraction: FilingExtraction,
+    pub source_sha256s: BTreeSet<SourceSha256>,
+    pub concept_receipt: Option<ParsedConceptReceipt>,
+    pub read_mode: FilingReadMode,
+    pub require_fact: Option<FilingFactId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedRorMember {
+    pub respondent: FilingRespondent,
+    pub cells: Vec<ParsedRorCellBinding>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParsedRorPopulationSpec {
+    pub id: ScopeId,
+    pub recipe_digest: Digest,
+    pub scope: FilingDecisionScope,
+    pub scope_tag: String,
+    pub vintage_policy: FilingVintagePolicy,
+    pub calendar_year: i32,
+    pub reporting_utc_offset_seconds: i32,
+    pub cards: Vec<ParsedRorCard>,
+    pub members: Vec<ParsedRorMember>,
+    pub admission: FilingAdmission,
+    pub sender: Label,
+}
+
 /// Deterministic in-memory witness store reconstructed strictly by replaying committed ledger entries.
 #[derive(Clone)]
 pub struct AdmittedWitnessStore {
@@ -347,6 +454,9 @@ pub struct AdmittedWitnessStore {
     filing_order_subjects: BTreeSet<String>,
     policies: BTreeMap<String, DisclosurePolicy>,
     p700_rules: BTreeMap<String, ParsedP700RuleRecord>,
+    cos_cohorts: BTreeMap<String, ParsedCosCohortSpec>,
+    pct_source_mappings: BTreeMap<String, ParsedPctSourceMappingSpec>,
+    ror_populations: BTreeMap<String, ParsedRorPopulationSpec>,
     rev_cos_mappings: BTreeMap<String, ParsedRevCosMapping>,
     movement_specs: BTreeMap<String, ParsedMovementSpec>,
     rollover_specs: BTreeMap<String, ParsedRolloverSpec>,
@@ -381,6 +491,9 @@ impl AdmittedWitnessStore {
             filing_order_subjects: BTreeSet::new(),
             policies: BTreeMap::new(),
             p700_rules: BTreeMap::new(),
+            cos_cohorts: BTreeMap::new(),
+            pct_source_mappings: BTreeMap::new(),
+            ror_populations: BTreeMap::new(),
             rev_cos_mappings: BTreeMap::new(),
             movement_specs: BTreeMap::new(),
             rollover_specs: BTreeMap::new(),
@@ -393,6 +506,15 @@ impl AdmittedWitnessStore {
     }
     pub fn p700_rules(&self, id: &str) -> Result<&ParsedP700RuleRecord, WitnessError> {
         self.p700_rules.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown p700 rules `{id}`")))
+    }
+    pub fn cos_cohort(&self, id: &str) -> Result<&ParsedCosCohortSpec, WitnessError> {
+        self.cos_cohorts.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown cos cohort `{id}`")))
+    }
+    pub fn pct_source_mapping(&self, id: &str) -> Result<&ParsedPctSourceMappingSpec, WitnessError> {
+        self.pct_source_mappings.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown pct source mapping `{id}`")))
+    }
+    pub fn ror_population(&self, id: &str) -> Result<&ParsedRorPopulationSpec, WitnessError> {
+        self.ror_populations.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown ror population `{id}`")))
     }
     pub fn rev_cos_mapping(&self, id: &str) -> Option<&ParsedRevCosMapping> {
         self.rev_cos_mappings.get(id)
@@ -655,6 +777,30 @@ impl AdmittedWitnessStore {
                 check_ingest_label(&rec.sender)?;
                 let id = rec.filing_spec.id.clone();
                 self.p700_rules.insert(entry.subject.to_owned(), rec);
+                id
+            }
+            "admitted_cos_cohort" => {
+                ensure_absent(&self.cos_cohorts, entry.subject, "cos_cohort")?;
+                let rec = parse_cos_cohort_spec(obj, entry.seq, entry.cas_digest, self)?;
+                check_ingest_label(&rec.sender)?;
+                let id = rec.candidate_revision.to_string();
+                self.cos_cohorts.insert(entry.subject.to_owned(), rec);
+                id
+            }
+            "admitted_pct_source_mapping" => {
+                ensure_absent(&self.pct_source_mappings, entry.subject, "pct_source_mapping")?;
+                let rec = parse_pct_source_mapping(obj, &self.world, entry.seq, entry.cas_digest, self)?;
+                check_ingest_label(&rec.sender)?;
+                let id = rec.id.to_string();
+                self.pct_source_mappings.insert(entry.subject.to_owned(), rec);
+                id
+            }
+            "admitted_ror_population" => {
+                ensure_absent(&self.ror_populations, entry.subject, "ror_population")?;
+                let rec = parse_ror_population_spec(obj, &self.world, entry.seq, entry.cas_digest, self)?;
+                check_ingest_label(&rec.sender)?;
+                let id = rec.id.to_string();
+                self.ror_populations.insert(entry.subject.to_owned(), rec);
                 id
             }
             "admitted_rev_cos_mapping" => {
@@ -1850,6 +1996,250 @@ fn parse_rev_cos_mapping(
     })
 }
 
+fn parse_cos_cohort_spec(
+    m: &[(String, Value)], seq: u64, cas: Digest, store: &AdmittedWitnessStore,
+) -> Result<ParsedCosCohortSpec, WitnessError> {
+    check_keys(m, &["candidate_revision", "cohort_registry_sha256", "rows", "ordinal", "available_to_decider", "admission_restrictions", "sender_label"])?;
+    let raw_rows = req_arr(m, "rows")?;
+    if raw_rows.is_empty() || raw_rows.len() > 4_096 {
+        return Err(WitnessError::Invalid("cos cohort rows must contain 1..=4096 entries".into()));
+    }
+    let mut rows = Vec::with_capacity(raw_rows.len());
+    let mut seen_ids = BTreeSet::new();
+    for item in raw_rows {
+        let rm = as_obj(item, "cos_cohort_row")?;
+        check_keys(rm, &["id", "rules_ref", "source_snapshots"])?;
+        let id = ScopeId::parse(req_str(rm, "id")?)?;
+        if !seen_ids.insert(id.clone()) {
+            return Err(WitnessError::Invalid(format!("duplicate cos cohort row id `{id}`")));
+        }
+        let rules_ref = req_str(rm, "rules_ref")?.to_owned();
+        let _ = store.p700_rules(&rules_ref)?;
+        let mut source_snapshots = BTreeSet::new();
+        for sv in req_arr(rm, "source_snapshots")? {
+            source_snapshots.insert(SourceSha256::parse_hex(as_str(sv, "source_snapshot")?)?);
+        }
+        if source_snapshots.is_empty() {
+            return Err(WitnessError::Invalid("cos cohort row requires non-empty source_snapshots".into()));
+        }
+        rows.push(ParsedCosCohortRow { id, rules_ref, source_snapshots });
+    }
+    Ok(ParsedCosCohortSpec {
+        candidate_revision: ScopeId::parse(req_str(m, "candidate_revision")?)?,
+        cohort_registry_sha256: SourceSha256::parse_hex(req_str(m, "cohort_registry_sha256")?)?,
+        rows,
+        admission: build_bound_admission(m, seq, cas)?,
+        sender: opt_label(m, "sender_label")?,
+    })
+}
+
+fn parse_pct_rate_binding(m: &[(String, Value)]) -> Result<ParsedPctRateBinding, WitnessError> {
+    check_keys(m, &["movement", "source", "selection_fingerprint", "schedule", "component", "denominator"])?;
+    Ok(ParsedPctRateBinding {
+        movement: parse_rate_basis_movement(req_obj(m, "movement")?)?,
+        source: parse_legal_ref(req_obj(m, "source")?)?,
+        selection_fingerprint: opt_str(m, "selection_fingerprint")?.map(parse_digest_str).transpose()?,
+        schedule: ScopeId::parse(req_str(m, "schedule")?)?,
+        component: ScopeId::parse(req_str(m, "component")?)?,
+        denominator: parse_basis_row(req_obj(m, "denominator")?)?,
+    })
+}
+
+fn parse_pct_source_mapping(
+    m: &[(String, Value)], world: &WorldId, seq: u64, cas: Digest, store: &AdmittedWitnessStore,
+) -> Result<ParsedPctSourceMappingSpec, WitnessError> {
+    check_keys(m, &["id", "mapping_digest", "scope", "scope_tag", "vintage_policy", "index_year", "reporting_utc_offset_seconds", "movement", "prior_rate", "proposed_rate", "earlier_total", "later_total", "ordinal", "available_to_decider", "admission_restrictions", "sender_label"])?;
+    let index_year = req_i32(m, "index_year")?;
+    if !(3..=9998).contains(&index_year) {
+        return Err(WitnessError::Invalid("pct source mapping index_year out of range 3..=9998".into()));
+    }
+    Ok(ParsedPctSourceMappingSpec {
+        id: ScopeId::parse(req_str(m, "id")?)?,
+        mapping_digest: parse_digest_str(req_str(m, "mapping_digest")?)?,
+        scope: parse_decision_scope(req_obj(m, "scope")?, world)?,
+        scope_tag: opt_str(m, "scope_tag")?.unwrap_or("default").to_owned(),
+        vintage_policy: parse_vintage_policy(req_val(m, "vintage_policy")?, store)?,
+        index_year,
+        reporting_utc_offset_seconds: opt_i32(m, "reporting_utc_offset_seconds")?.unwrap_or(0),
+        movement: parse_rate_basis_movement(req_obj(m, "movement")?)?,
+        prior_rate: opt_obj(m, "prior_rate")?.map(parse_pct_rate_binding).transpose()?,
+        proposed_rate: opt_obj(m, "proposed_rate")?.map(parse_pct_rate_binding).transpose()?,
+        earlier_total: parse_rev_filing_binding(req_obj(m, "earlier_total")?, store)?,
+        later_total: parse_rev_filing_binding(req_obj(m, "later_total")?, store)?,
+        admission: build_bound_admission(m, seq, cas)?,
+        sender: opt_label(m, "sender_label")?,
+    })
+}
+
+fn parse_rational_val(v: &Value, k: &str) -> Result<Rational, WitnessError> {
+    match v {
+        Value::Number(_) => Ok(Rational::from_integer(parse_int_token::<i128>(v, k)?)),
+        Value::String(s) => {
+            if let Some((ns, ds)) = s.split_once('/') {
+                let n: i128 = ns.trim().parse().map_err(|_| WitnessError::Invalid(format!("{k} invalid rational numerator")))?;
+                let d: u128 = ds.trim().parse().map_err(|_| WitnessError::Invalid(format!("{k} invalid rational denominator")))?;
+                Rational::new(n, d).map_err(|e| WitnessError::Invalid(format!("{k}: {e}")))
+            } else {
+                let n: i128 = s.trim().parse().map_err(|_| WitnessError::Invalid(format!("{k} invalid integer")))?;
+                Ok(Rational::from_integer(n))
+            }
+        }
+        Value::Object(om) => {
+            check_keys(om, &["num", "den"])?;
+            let n = req_i128(om, "num")?;
+            let d = parse_int_token::<u128>(req_val(om, "den")?, "den")?;
+            Rational::new(n, d).map_err(|e| WitnessError::Invalid(format!("{k}: {e}")))
+        }
+        _ => Err(WitnessError::Invalid(format!("{k} must be integer, 'n/d' string, or {{num, den}}"))),
+    }
+}
+
+fn validate_ror_term_name(name: &str) -> Result<(), WitnessError> {
+    if matches!(
+        name,
+        "operating_income"
+            | "income_tax_allowance"
+            | "net_utility_plant"
+            | "adit"
+            | "working_capital"
+            | "regulatory_assets"
+            | "regulatory_liabilities"
+            | "cwip"
+    ) {
+        return Ok(());
+    }
+    if let Some(rest) = name.strip_prefix("worksheet:") {
+        let _ = ScopeId::parse(rest)?;
+        return Ok(());
+    }
+    Err(WitnessError::Invalid(format!("unknown ror return term `{name}`")))
+}
+
+fn parse_ror_term_weights(m: &[(String, Value)], k: &str) -> Result<Vec<(String, Rational)>, WitnessError> {
+    let om = req_obj(m, k)?;
+    if om.is_empty() || om.len() > 32 {
+        return Err(WitnessError::Invalid(format!("{k} must contain 1..=32 terms")));
+    }
+    let mut out = Vec::with_capacity(om.len());
+    for (term, val) in om {
+        validate_ror_term_name(term)?;
+        out.push((term.clone(), parse_rational_val(val, term)?));
+    }
+    Ok(out)
+}
+
+fn parse_ror_population_spec(
+    m: &[(String, Value)], world: &WorldId, seq: u64, cas: Digest, store: &AdmittedWitnessStore,
+) -> Result<ParsedRorPopulationSpec, WitnessError> {
+    check_keys(m, &["id", "recipe_digest", "scope", "scope_tag", "vintage_policy", "calendar_year", "reporting_utc_offset_seconds", "cards", "members", "ordinal", "available_to_decider", "admission_restrictions", "sender_label"])?;
+    let raw_cards = req_arr(m, "cards")?;
+    if !(3..=5).contains(&raw_cards.len()) {
+        return Err(WitnessError::Invalid("ror population requires 3..=5 construction cards".into()));
+    }
+    let mut cards = Vec::with_capacity(raw_cards.len());
+    for cv in raw_cards {
+        let cm = as_obj(cv, "ror_card")?;
+        check_keys(cm, &["construction", "method", "metric", "base_timing", "tax_regime", "noi_definition", "capital_structure_basis", "debt_cost_basis", "effective", "rate_base", "operating_income", "worksheet_501g", "source_sha256", "ordinal", "available_to_decider", "admission_restrictions"])?;
+        let construction = req_str(cm, "construction")?.to_owned();
+        if !matches!(construction.as_str(), "C1" | "C2" | "C3" | "C4" | "C5") {
+            return Err(WitnessError::Invalid(format!("unknown ror construction `{construction}`")));
+        }
+        let metric = opt_str(cm, "metric")?.unwrap_or("return_on_rate_base").to_owned();
+        if !matches!(metric.as_str(), "return_on_rate_base" | "earned_equity_return") {
+            return Err(WitnessError::Invalid(format!("unknown ror metric `{metric}`")));
+        }
+        let base_timing = req_str(cm, "base_timing")?.to_owned();
+        if !matches!(base_timing.as_str(), "ending" | "mean_opening_closing") {
+            return Err(WitnessError::Invalid(format!("unknown ror base_timing `{base_timing}`")));
+        }
+        let tax_regime = req_str(cm, "tax_regime")?.to_owned();
+        if !matches!(tax_regime.as_str(), "corporate" | "pass_through_no_allowance" | "pass_through_with_addendum") {
+            return Err(WitnessError::Invalid(format!("unknown ror tax_regime `{tax_regime}`")));
+        }
+        cards.push(ParsedRorCard {
+            construction,
+            method: ScopeId::parse(req_str(cm, "method")?)?,
+            metric,
+            base_timing,
+            tax_regime,
+            noi_definition: ScopeId::parse(req_str(cm, "noi_definition")?)?,
+            capital_structure_basis: ScopeId::parse(req_str(cm, "capital_structure_basis")?)?,
+            debt_cost_basis: ScopeId::parse(req_str(cm, "debt_cost_basis")?)?,
+            effective: parse_time_interval(req_obj(cm, "effective")?)?,
+            rate_base: parse_ror_term_weights(cm, "rate_base")?,
+            operating_income: parse_ror_term_weights(cm, "operating_income")?,
+            worksheet_501g: opt_str(cm, "worksheet_501g")?.map(ScopeId::parse).transpose()?,
+            source_sha256: SourceSha256::parse_hex(req_str(cm, "source_sha256")?)?,
+            admission: build_bound_admission(cm, seq, cas)?,
+        });
+    }
+    let raw_members = req_arr(m, "members")?;
+    if raw_members.is_empty() || raw_members.len() > 4_096 {
+        return Err(WitnessError::Invalid("ror population requires 1..=4096 members".into()));
+    }
+    let mut members = Vec::with_capacity(raw_members.len());
+    for mv in raw_members {
+        let mm = as_obj(mv, "ror_member")?;
+        check_keys(mm, &["respondent", "cells"])?;
+        let raw_cells = req_arr(mm, "cells")?;
+        if raw_cells.is_empty() || raw_cells.len() > 128 {
+            return Err(WitnessError::Invalid("ror member requires 1..=128 cells".into()));
+        }
+        let mut cells = Vec::with_capacity(raw_cells.len());
+        for bv in raw_cells {
+            let bm = as_obj(bv, "ror_cell_binding")?;
+            check_keys(bm, &["id", "term", "position", "part_201_account", "cell", "extraction", "source_sha256s", "concept_receipt", "read_mode", "require_fact"])?;
+            let term = req_str(bm, "term")?.to_owned();
+            validate_ror_term_name(&term)?;
+            let position = req_str(bm, "position")?.to_owned();
+            if !matches!(position.as_str(), "annual" | "opening" | "closing") {
+                return Err(WitnessError::Invalid(format!("unknown ror cell position `{position}`")));
+            }
+            let mut source_sha256s = BTreeSet::new();
+            for sv in req_arr(bm, "source_sha256s")? {
+                source_sha256s.insert(SourceSha256::parse_hex(as_str(sv, "source_sha256")?)?);
+            }
+            let concept_receipt = opt_obj(bm, "concept_receipt")?.map(|rm| -> Result<ParsedConceptReceipt, WitnessError> {
+                check_keys(rm, &["concept_contract", "binding_digest", "independent_check_sha256"])?;
+                Ok(ParsedConceptReceipt {
+                    concept_contract: parse_digest_str(req_str(rm, "concept_contract")?)?,
+                    binding_digest: parse_digest_str(req_str(rm, "binding_digest")?)?,
+                    independent_check_sha256: SourceSha256::parse_hex(req_str(rm, "independent_check_sha256")?)?,
+                })
+            }).transpose()?;
+            cells.push(ParsedRorCellBinding {
+                id: ScopeId::parse(req_str(bm, "id")?)?,
+                term,
+                position,
+                part_201_account: ScopeId::parse(req_str(bm, "part_201_account")?)?,
+                cell: parse_filing_cell(req_obj(bm, "cell")?)?,
+                extraction: parse_filing_extraction(req_obj(bm, "extraction")?)?,
+                source_sha256s,
+                concept_receipt,
+                read_mode: parse_read_mode(opt_str(bm, "read_mode")?)?,
+                require_fact: opt_str(bm, "require_fact")?.map(|r| store.filing_fact_id(r)).transpose()?,
+            });
+        }
+        members.push(ParsedRorMember {
+            respondent: parse_respondent(req_val(mm, "respondent")?)?,
+            cells,
+        });
+    }
+    Ok(ParsedRorPopulationSpec {
+        id: ScopeId::parse(req_str(m, "id")?)?,
+        recipe_digest: parse_digest_str(req_str(m, "recipe_digest")?)?,
+        scope: parse_decision_scope(req_obj(m, "scope")?, world)?,
+        scope_tag: opt_str(m, "scope_tag")?.unwrap_or("default").to_owned(),
+        vintage_policy: parse_vintage_policy(req_val(m, "vintage_policy")?, store)?,
+        calendar_year: req_i32(m, "calendar_year")?,
+        reporting_utc_offset_seconds: opt_i32(m, "reporting_utc_offset_seconds")?.unwrap_or(0),
+        cards,
+        members,
+        admission: build_bound_admission(m, seq, cas)?,
+        sender: opt_label(m, "sender_label")?,
+    })
+}
+
 // ---------- Low-level temporal, label, and JSON field helpers ----------
 
 fn parse_supported_time_unchecked(m: &[(String, Value)]) -> Result<SupportedTime, WitnessError> {
@@ -2073,4 +2463,44 @@ fn opt_scope_set(m: &[(String, Value)], k: &str) -> Result<BTreeSet<ScopeId>, Wi
 }
 fn opt_digest_set(m: &[(String, Value)], k: &str) -> Result<BTreeSet<Digest>, WitnessError> {
     opt_arr(m, k)?.unwrap_or(&[]).iter().map(|v| parse_digest_str(as_str(v, k)?)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fpline_core::hash::hash;
+
+    #[test]
+    fn witness_codec_decodes_cos_cohort_pct_source_and_ror_population_and_rejects_bad_refs() {
+        let world = WorldId::parse("sho.unitwit.1").expect("world");
+        let mut store = AdmittedWitnessStore::new(world);
+        let d1 = "11".repeat(32);
+        let d2 = "22".repeat(32);
+        let d3 = "33".repeat(32);
+
+        // Cohort rejecting unknown rules_ref.
+        let bad_cohort = format!(r#"{{"candidate_revision":"rev-1","cohort_registry_sha256":"{d1}","rows":[{{"id":"r1","rules_ref":"missing_rules","source_snapshots":["{d2}"]}}],"available_to_decider":{{"at":1700000000}}}}"#);
+        let err = store.apply(WitnessEntry { seq: 1, record_kind: "admitted_cos_cohort", subject: "coh1", cas_digest: hash(bad_cohort.as_bytes()), payload_bytes: bad_cohort.as_bytes() }).expect_err("unknown rules_ref must fail");
+        assert!(matches!(err, WitnessError::NotFound(_)), "got {err}");
+
+        // Valid admitted_pct_source_mapping decode.
+        let pct_json = format!(r#"{{"id":"pct-map-1","mapping_digest":"{d1}","scope":{{"world":"sho.unitwit.1","context":"CELL-SCR","principal":"op","observation_policy":"{d2}"}},"vintage_policy":"as_originally_filed","index_year":2026,"movement":{{"carrier":"C000001","origin":"A","destination":"B","service":"trunk","effective":{{"start":1782864000,"end":1814400000}}}},"earlier_total":{{"cell":{{"respondent":{{"cid":"C000001"}},"form":"form6","period":{{"start":1704067200,"end":1735689600}},"locator":{{"type":"page_line","page":"700","line":"9"}}}},"extraction":{{"parser":"p","parser_version":"1"}},"source_sha256s":["{d2}"]}},"later_total":{{"cell":{{"respondent":{{"cid":"C000001"}},"form":"form6","period":{{"start":1735689600,"end":1767225600}},"locator":{{"type":"page_line","page":"700","line":"9"}}}},"extraction":{{"parser":"p","parser_version":"1"}},"source_sha256s":["{d3}"]}},"available_to_decider":{{"at":1782864000}}}}"#);
+        let ap = store.apply(WitnessEntry { seq: 2, record_kind: "admitted_pct_source_mapping", subject: "pct1", cas_digest: hash(pct_json.as_bytes()), payload_bytes: pct_json.as_bytes() }).expect("pct mapping");
+        assert_eq!(ap.canonical_id, "pct-map-1");
+        assert_eq!(store.pct_source_mapping("pct1").expect("lookup").index_year, 2026);
+
+        // Valid admitted_ror_population decode (3 cards + 1 member).
+        let mk_card = |c: &str, extra: &str| format!(r#"{{"construction":"{c}","method":"m-{c}","metric":"return_on_rate_base","base_timing":"ending","tax_regime":"corporate","noi_definition":"noi-v1","capital_structure_basis":"total-cap","debt_cost_basis":"embedded","effective":{{"start":1735689600,"end":1767225600}},"rate_base":{{"net_utility_plant":1,"adit":-1{extra}}},"operating_income":{{"operating_income":1}},"worksheet_501g":"ws-1","source_sha256":"{d1}","available_to_decider":{{"at":1767225600}}}}"#);
+        let ror_json = format!(
+            r#"{{"id":"ror-pop-1","recipe_digest":"{d1}","scope":{{"world":"sho.unitwit.1","context":"CELL-SCR","principal":"op","observation_policy":"{d2}"}},"vintage_policy":"as_originally_filed","calendar_year":2025,"cards":[{},{},{}],"members":[{{"respondent":{{"cid":"C000001"}},"cells":[{{"id":"noi","term":"operating_income","position":"annual","part_201_account":"400","cell":{{"respondent":{{"cid":"C000001"}},"form":"form2","period":{{"start":1735689600,"end":1767225600}},"locator":{{"type":"page_line","page":"114","line":"26"}}}},"extraction":{{"parser":"p","parser_version":"1"}},"source_sha256s":["{d2}"]}}]}}],"available_to_decider":{{"at":1767225600}}}}"#,
+            mk_card("C1", ""),
+            mk_card("C2", r#","working_capital":1,"regulatory_assets":1,"regulatory_liabilities":-1"#),
+            mk_card("C3", r#","worksheet:adj1":"1/2""#),
+        );
+        let ar = store.apply(WitnessEntry { seq: 3, record_kind: "admitted_ror_population", subject: "ror1", cas_digest: hash(ror_json.as_bytes()), payload_bytes: ror_json.as_bytes() }).expect("ror population");
+        assert_eq!(ar.canonical_id, "ror-pop-1");
+        let pop = store.ror_population("ror1").expect("lookup ror");
+        assert_eq!(pop.cards.len(), 3);
+        assert_eq!(pop.cards[2].rate_base[2].1, Rational::new(1, 2).unwrap());
+    }
 }

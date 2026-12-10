@@ -937,6 +937,9 @@ impl ServiceNode {
         {
             return reply;
         }
+        if args.get("mapping_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+            return self.run_admitted_pct_source(session, args, verb, require_complete);
+        }
 
         let parse_opt_i128 = |key: &str| -> Result<Option<i128>, String> {
             match args.get(key) {
@@ -1075,13 +1078,15 @@ impl ServiceNode {
             "census" => self.run_page520_census_screen(args, "ratebase.screen"),
             "rev_cos" | "rev-cos" => self.run_rev_cos_screen(session, args, "ratebase.screen"),
             "page700" | "cos" => self.run_page700_cos_screen(session, args, "ratebase.screen"),
+            "cos_cohort" | "cos-cohort" => self.run_admitted_cos_cohort(session, args, "ratebase.screen"),
             "ror_interval" | "ror-interval" => {
                 self.run_ror_interval_screen(session, args, "ratebase.screen")
             }
             "rm26_6" | "rm26-6" | "ceiling_nowcast" => self.run_rm26_6_screen(args, "ratebase.screen"),
             "boundary_coverage" | "boundary-coverage" => self.run_cer_boundary_coverage_screen(session, args, "ratebase.screen"),
+            "ecollection_feed" | "ecollection-feed" => self.run_ecollection_feed_screen(session, args, "ratebase.screen"),
             _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|ror_interval|rm26_6|boundary_coverage.", ExitCode::Usage, vec![]);
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed.", ExitCode::Usage, vec![]);
             }
         }
     }
@@ -1099,9 +1104,11 @@ impl ServiceNode {
         let recipe = match optional_str_arg(args, "recipe", "pct") {
             Ok("rev-cos") => "rev_cos",
             Ok("cos") => "page700",
+            Ok("cos-cohort") => "cos_cohort",
             Ok("ror-interval") => "ror_interval",
             Ok("rm26-6" | "ceiling_nowcast") => "rm26_6",
             Ok("boundary-coverage") => "boundary_coverage",
+            Ok("ecollection-feed") => "ecollection_feed",
             Ok(recipe) => recipe,
             Err(m) => return self.reply_refusal(verb, 201, "InvalidRecipe", m, ExitCode::Usage, vec![]),
         };
@@ -1193,6 +1200,9 @@ impl ServiceNode {
     /// Page 700 cost-of-service screen recipe wired to `fpline-cos::Page700Line` + `fpline-money`.
     #[cfg(feature = "m0")]
     fn run_page700_cos_screen(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+        if args.get("rules_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+            return self.run_admitted_page700_cos(session, args, verb);
+        }
         use fpline_cos::Page700Line;
         use fpline_money::{Ccy, Money};
         let key_for = |line: Page700Line| match line {
@@ -1244,6 +1254,9 @@ impl ServiceNode {
     fn run_ror_interval_screen(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
         let metric = match optional_str_arg(args, "metric", "return_on_rate_base") { Ok(v) => v, Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 201, "InvalidMetric", m, ExitCode::Usage, vec![]) };
         if metric != "return_on_rate_base" { return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 103, "MetricBasisMismatch", "FPLINE-REF-103: ror_interval computes total-capital return_on_rate_base only, never earned_equity_return.", ExitCode::DomainLaw, vec![]); }
+        if args.get("mapping_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+            return self.run_admitted_ror_interval(session, args, verb);
+        }
         let parse_opt_i128 = |key: &str| -> Result<Option<i128>, String> {
             match args.get(key) {
                 None | Some(JsonValue::Null) => Ok(None),
@@ -1612,7 +1625,7 @@ impl ServiceNode {
     }
 
     #[cfg(feature = "m0")]
-    fn screen_refusal_with_data(verb: &str, reply: ServiceReply, data: BTreeMap<String, JsonValue>) -> ServiceReply {
+    pub(crate) fn screen_refusal_with_data(verb: &str, reply: ServiceReply, data: BTreeMap<String, JsonValue>) -> ServiceReply {
         let mut refusal_data = reply.envelope.data().clone();
         refusal_data.extend(data);
         let envelope = Envelope::new(fpline_envelope::EnvelopeSpec {
@@ -2464,13 +2477,10 @@ impl ServiceNode {
     /// public CAS objects and `CELL-FCST` ledger deltas.
     #[cfg(feature = "m0")]
     pub(crate) fn persist_forecast_vault(&self) -> Result<(), String> {
-        use std::fs::OpenOptions;
         use std::io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         use std::sync::atomic::{AtomicU64, Ordering};
-
         static VAULT_NONCE: AtomicU64 = AtomicU64::new(1);
-
         let ops_dir = self.data_dir.join("ops");
         std::fs::create_dir_all(&ops_dir).map_err(|e| format!("create ops dir: {e}"))?;
         let mut items = Vec::with_capacity(self.forecasts.len());
@@ -2489,72 +2499,30 @@ impl ServiceNode {
                     JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("mixture")), ("quantity".into(), JsonValue::string(mixture.quantity_space().quantity())), ("unit".into(), JsonValue::string(mixture.quantity_space().unit())), ("components".into(), JsonValue::Array(comps)), ("atoms".into(), JsonValue::Array(atoms))]))
                 }
             };
-            let source_digests: Vec<JsonValue> = reg
-                .source_digests
-                .iter()
-                .map(|d| JsonValue::string(d.to_hex()))
-                .collect();
+            let source_digests = reg.source_digests.iter().map(|d| JsonValue::string(d.to_hex())).collect();
             let mut obj = BTreeMap::from([
-                ("registration_id".into(), JsonValue::string(&stored.commitment.registration_id)),
-                ("question_id".into(), JsonValue::string(&reg.question_id)),
-                ("respondent_id".into(), JsonValue::string(&reg.respondent_id)),
-                ("anchor_id".into(), JsonValue::string(&reg.anchor_id)),
-                ("author_principal".into(), JsonValue::string(&reg.author_principal)),
-                ("estimand".into(), JsonValue::string(reg.estimand.as_str())),
-                (
-                    "target_start_unix_secs".into(),
-                    JsonValue::unsigned(u64::try_from(reg.target_start_unix_secs).unwrap_or(0)),
-                ),
-                (
-                    "disclosure_search_rule".into(),
-                    JsonValue::string(&reg.disclosure_search_rule),
-                ),
-                ("law".into(), law_obj),
-                ("source_digests".into(), JsonValue::Array(source_digests)),
-                ("is_nowcast_at_issue".into(), JsonValue::Bool(reg.is_nowcast_at_issue)),
-                ("nonce_hex".into(), JsonValue::string(hex_bytes(stored.nonce.as_bytes()))),
-                (
-                    "commitment_digest".into(),
-                    JsonValue::string(stored.commitment.commitment_digest.to_hex()),
-                ),
-                ("registrar_principal".into(), JsonValue::string(&stored.registrar_principal)),
-                ("resolved".into(), JsonValue::Bool(stored.resolved)),
+                ("registration_id".into(), JsonValue::string(&stored.commitment.registration_id)), ("question_id".into(), JsonValue::string(&reg.question_id)),
+                ("respondent_id".into(), JsonValue::string(&reg.respondent_id)), ("anchor_id".into(), JsonValue::string(&reg.anchor_id)),
+                ("author_principal".into(), JsonValue::string(&reg.author_principal)), ("estimand".into(), JsonValue::string(reg.estimand.as_str())),
+                ("target_start_unix_secs".into(), JsonValue::unsigned(u64::try_from(reg.target_start_unix_secs).unwrap_or(0))),
+                ("disclosure_search_rule".into(), JsonValue::string(&reg.disclosure_search_rule)), ("law".into(), law_obj),
+                ("source_digests".into(), JsonValue::Array(source_digests)), ("is_nowcast_at_issue".into(), JsonValue::Bool(reg.is_nowcast_at_issue)),
+                ("nonce_hex".into(), JsonValue::string(hex_bytes(stored.nonce.as_bytes()))), ("commitment_digest".into(), JsonValue::string(stored.commitment.commitment_digest.to_hex())),
+                ("registrar_principal".into(), JsonValue::string(&stored.registrar_principal)), ("resolved".into(), JsonValue::Bool(stored.resolved)),
             ]);
-            if let Some(rd) = stored.resolution_digest {
-                obj.insert("resolution_digest".into(), JsonValue::string(rd.to_hex()));
-            }
+            if let Some(rd) = stored.resolution_digest { obj.insert("resolution_digest".into(), JsonValue::string(rd.to_hex())); }
             items.push(JsonValue::Object(obj));
         }
-        let doc = JsonValue::Object(BTreeMap::from([("schema".into(), JsonValue::string("fpline.forecast_vault/1")), ("entries".into(), JsonValue::Array(items)),]));
+        let doc = JsonValue::Object(BTreeMap::from([("schema".into(), JsonValue::string("fpline.forecast_vault/1")), ("entries".into(), JsonValue::Array(items))]));
         let bytes = json::encode(&doc).map_err(|e| format!("encode forecast vault: {e}"))?;
         let seq = VAULT_NONCE.fetch_add(1, Ordering::Relaxed);
-        let tag = &hash(&bytes).to_hex()[..12];
-        let staging = ops_dir.join(format!(
-            ".forecast_vault.json.staging.{}.{seq}.{tag}.tmp",
-            std::process::id()
-        ));
-        let final_path = ops_dir.join("forecast_vault.json");
-        let mut f = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&staging)
-            .map_err(|e| format!("open forecast vault staging: {e}"))?;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("chmod forecast vault staging: {e}"))?;
-        f.write_all(&bytes)
-            .and_then(|()| f.write_all(b"\n"))
-            .and_then(|()| f.sync_all())
-            .map_err(|e| format!("write forecast vault staging: {e}"))?;
+        let staging = ops_dir.join(format!(".forecast_vault.json.staging.{}.{seq}.{}.tmp", std::process::id(), &hash(&bytes).to_hex()[..12]));
+        let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&staging).map_err(|e| format!("open forecast vault staging: {e}"))?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("chmod forecast vault staging: {e}"))?;
+        f.write_all(&bytes).and_then(|()| f.write_all(b"\n")).and_then(|()| f.sync_all()).map_err(|e| format!("write forecast vault staging: {e}"))?;
         drop(f);
-        std::fs::rename(&staging, &final_path).map_err(|e| format!("rename forecast vault: {e}"))?;
-        fpline_runtime::storage::DurableFs::flush_dir(
-            &mut fpline_runtime::storage::OsDurableFs::new(),
-            &ops_dir,
-            fpline_runtime::storage::FlushMode::for_current_target(),
-        )
-        .map_err(|e| format!("sync ops dir after vault rename: {e}"))?;
-        Ok(())
+        std::fs::rename(&staging, ops_dir.join("forecast_vault.json")).map_err(|e| format!("rename forecast vault: {e}"))?;
+        fpline_runtime::storage::DurableFs::flush_dir(&mut fpline_runtime::storage::OsDurableFs::new(), &ops_dir, fpline_runtime::storage::FlushMode::for_current_target()).map_err(|e| format!("sync ops dir after vault rename: {e}"))
     }
 
     /// Reload private forecast reveal vault on daemon startup and reconcile resolved IDs
