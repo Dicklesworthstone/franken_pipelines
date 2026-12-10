@@ -12,10 +12,21 @@ fn e2e_bd_010_gate_scope() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("workspace root");
+    let canonical_root = root.canonicalize().expect("resolve workspace root");
+    let external_temp = [
+        std::env::temp_dir(),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/var/tmp"),
+    ]
+    .into_iter()
+    .filter_map(|path| path.canonicalize().ok())
+    .find(|path| path.is_dir() && !path.starts_with(&canonical_root))
+    .expect("BD-010 requires a temporary directory outside the scanned checkout");
     let self_test = Command::new("python3")
         .arg(root.join("tests/e2e/bd-010-gate-scope-01.py"))
         .arg("--self-test")
         .current_dir(root)
+        .env("TMPDIR", &external_temp)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .output()
         .expect("run BD-010 validator controls");
@@ -28,16 +39,6 @@ fn e2e_bd_010_gate_scope() {
         .duration_since(UNIX_EPOCH)
         .expect("time since epoch")
         .as_nanos();
-    let canonical_root = root.canonicalize().expect("resolve workspace root");
-    let external_temp = [
-        std::env::temp_dir(),
-        PathBuf::from("/tmp"),
-        PathBuf::from("/var/tmp"),
-    ]
-    .into_iter()
-    .filter_map(|path| path.canonicalize().ok())
-    .find(|path| path.is_dir() && !path.starts_with(&canonical_root))
-    .expect("BD-010 requires a temporary directory outside the scanned checkout");
     let log = external_temp.join(format!(
         "fpline-bd-010-{}-{started_at_ns}.ndjson",
         std::process::id()
@@ -46,6 +47,7 @@ fn e2e_bd_010_gate_scope() {
         .arg(root.join("tests/e2e/bd-010-gate-scope-01.sh"))
         .arg(&log)
         .current_dir(root)
+        .env("TMPDIR", &external_temp)
         .env("XTASK_BIN", env!("CARGO_BIN_EXE_xtask"))
         .env(
             "FPLINE_BD010_BUILD_SOURCE",

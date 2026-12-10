@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import calendar
+from fractions import Fraction
 import hashlib
 import json
 import os
@@ -59,6 +60,13 @@ def _sha(label: str) -> str:
 
 def _unix(y: int, m: int, d: int) -> int:
     return int(datetime(y, m, d, 0, 0, 0, tzinfo=timezone.utc).timestamp())
+
+
+def _refusal_obj(env: dict[str, Any]) -> dict[str, str] | None:
+    r = env.get("refusal")
+    if isinstance(r, dict) and r.get("code") and r.get("title"):
+        return {"code": str(r["code"]), "title": str(r["title"])}
+    return None
 
 
 def _short_tmp_parent() -> str | None:
@@ -403,8 +411,8 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 },
                 "quantiles": {
                     "convention": "type7",
-                    "lower_formula": {"sheet": "Summary", "a1": "B10", "raw": "PERCENTILE.INC(G2:G4,0.25)"},
-                    "upper_formula": {"sheet": "Summary", "a1": "B11", "raw": "PERCENTILE.INC(G2:G4,0.75)"},
+                    "lower_formula": {"sheet": "Summary", "a1": "B10", "raw": "=PERCENTILE.INC(G2:G4,0.1)"},
+                    "upper_formula": {"sheet": "Summary", "a1": "B11", "raw": "=PERCENTILE.INC(G2:G4,0.9)"},
                 },
                 "sources": [
                     {"source": {"type": "workbook", "digest": wp_book_sha}, "available_to_decider": {"at": wp_avail}, "admission_restrictions": {"label": [], "rights": _rights_list([wp_book_sha], terms_dig)}},
@@ -428,6 +436,8 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 raise RuntimeError(f"workpaper probe failed: rc={ex} env={wp_probe}")
             wp_content_dig = wp_probe["data"]["workpaper_content_digest"]
             wp_diff_pp = wp_probe["data"]["differential_pp"]
+            wp_diff_frac = Fraction(wp_diff_pp)
+            wp_diff_rat = f"{wp_diff_frac.numerator}/{wp_diff_frac.denominator}"
 
             def mk_oracle_payload(oid: str, retained: list[str], expected_pin: str | None = None) -> dict[str, Any]:
                 d: dict[str, Any] = {
@@ -444,7 +454,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                     "ppi_end": "220",
                     "quantile_convention": "type7",
                     "retained_cids": retained,
-                    "expected_pp": wp_diff_pp,
+                    "expected_pp": wp_diff_rat,
                     "tolerance": {"id": "TOL-KAHN-01", "value": "1/1000000000", "registry_digest": oracle_tol_reg_dig},
                     "answer_worksheet": "Summary",
                     "answer_cell": "B15",
@@ -497,7 +507,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 None,
             )
             kbp_ok = ex != 0 and kbp_env.get("event") == "refusal"
-            emit_step("w25.kahn_oracle_pin_mismatch_refused", ms, kbp_ok, "refused", why=None if kbp_ok else f"expected pin refusal: rc={ex} env={kbp_env}", exec_rec=exec_r, refusal={"code": str((kbp_env.get("refusal") or {}).get("code", "")), "title": str((kbp_env.get("refusal") or {}).get("title", ""))})
+            emit_step("w25.kahn_oracle_pin_mismatch_refused", ms, kbp_ok, "refused", why=None if kbp_ok else f"expected pin refusal: rc={ex} env={kbp_env}", exec_rec=exec_r, refusal=_refusal_obj(kbp_env))
 
             # ==================================================================
             # 2. BD-077: Lineage Reconstruction + compare_workpaper
@@ -607,6 +617,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                     "quantile_source": "src-quantiles",
                     "rows": lin_plan_rows,
                     "sources": [
+                        {"id": manifest, "pin": {"type": "artifact", "digest": lin_elig_dig}, "uri": "https://ferc.gov/rm26-6", "locator": "manifest", "available_to_decider": {"at": lin_avail}, "admission_restrictions": {"label": [], "rights": _rights_list([lin_elig_dig], terms_dig)}},
                         {"id": "src-f6-filings", "pin": {"type": "raw", "digest": lin_fil_sha}, "uri": "https://ferc.gov/f6/w25", "locator": "p700", "available_to_decider": {"at": lin_avail}, "admission_restrictions": {"label": [], "rights": _rights_list([lin_fil_sha], terms_dig)}},
                         {"id": "src-basis", "pin": {"type": "artifact", "digest": basis_bm_src}, "uri": "https://ferc.gov/basis", "locator": "bm-60f", "available_to_decider": {"at": lin_avail}, "admission_restrictions": {"label": [], "rights": _rights_list([basis_bm_src], terms_dig)}},
                         {"id": "src-ppi", "pin": {"type": "artifact", "digest": lin_ppi_dig}, "uri": "https://bls.gov/ppi", "locator": "WPUSOP3000", "available_to_decider": {"at": lin_avail}, "admission_restrictions": {"label": [], "rights": _rights_list([lin_ppi_dig], terms_dig)}},
@@ -665,7 +676,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 None,
             )
             lbp_ok = ex != 0 and lbp_env.get("event") == "refusal"
-            emit_step("w25.lineage_kahn_bad_pin_refused", ms, lbp_ok, "refused", why=None if lbp_ok else f"expected plan pin refusal: rc={ex} env={lbp_env}", exec_rec=exec_r, refusal={"code": str((lbp_env.get("refusal") or {}).get("code", "")), "title": str((lbp_env.get("refusal") or {}).get("title", ""))})
+            emit_step("w25.lineage_kahn_bad_pin_refused", ms, lbp_ok, "refused", why=None if lbp_ok else f"expected plan pin refusal: rc={ex} env={lbp_env}", exec_rec=exec_r, refusal=_refusal_obj(lbp_env))
 
             # ==================================================================
             # 3. BD-080: Keystone filing reconcile_year + reconcile_panel (6 yrs)
@@ -728,12 +739,12 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 for mo in range(1, 13):
                     obs.append({
                         "record": rec_base + (mo - 1) * 2 + 1, "year": yr, "month": mo, "product": "heavy",
-                        "company": "TransCanada Keystone Pipeline, LP", "point": "Haskett", "trade_type": "Export",
+                        "company": "TransCanada Keystone Pipeline, LP", "point": "International boundary at or near Haskett, Manitoba", "trade_type": "Export",
                         "direction": "into_us", "unit": "thousand_m3_per_day", "daily_token": "60",
                     })
                     obs.append({
                         "record": rec_base + (mo - 1) * 2 + 2, "year": yr, "month": mo, "product": "light",
-                        "company": "TransCanada Keystone Pipeline, LP", "point": "Haskett", "trade_type": "Export",
+                        "company": "TransCanada Keystone Pipeline, LP", "point": "International boundary at or near Haskett, Manitoba", "trade_type": "Export",
                         "direction": "into_us", "unit": "thousand_m3_per_day", "daily_token": "40",
                     })
                 ks_years_payload.append({
@@ -791,8 +802,8 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 {"recipe": "keystone", "mapping_id": "ks-panel-1", "panel": True, "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "disclosure_use": use_ks},
                 None,
             )
-            ksi_ok = ex != 0 and ksi_env.get("event") == "refusal" and (ksi_env.get("refusal") or {}).get("code") == 270
-            emit_step("w25.keystone_panel_incomplete_refused_270", ms, ksi_ok, "refused", why=None if ksi_ok else f"expected 270 incomplete: rc={ex} env={ksi_env}", exec_rec=exec_r, refusal={"code": str((ksi_env.get("refusal") or {}).get("code", "")), "title": str((ksi_env.get("refusal") or {}).get("title", ""))})
+            ksi_ok = ex != 0 and ksi_env.get("event") == "refusal" and (ksi_env.get("refusal") or {}).get("code") == "FPLINE-REF-270"
+            emit_step("w25.keystone_panel_incomplete_refused_270", ms, ksi_ok, "refused", why=None if ksi_ok else f"expected 270 incomplete: rc={ex} env={ksi_env}", exec_rec=exec_r, refusal=_refusal_obj(ksi_env))
 
             # ==================================================================
             # 4. BD-411/BD-084: cross_schedule_fuel Comparison C CER
@@ -821,20 +832,20 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
 
             # 2024 is leap year (366 days): Q1=91, Q2=91, Q3=92, Q4=92 days.
             # At 1000 GJ/day (~947.82 Dth/day), daily CER is below 1100 Dth/day receipts -> Coverage!
-            b_rcpt_ann = ingest_cer_dth("ff-cer-rcpt-ann", "2", "fil-cer-f2-24", "act-cer-f2-24", fy24_s, fy24_e, "1", 402_600, cer_ann_sha)
+            b_rcpt_ann = ingest_cer_dth("ff-cer-rcpt-ann", "2", "fil-cer-f2-24", "act-cer-f2-24", fy24_s, fy24_e, "16", 402_600, cer_ann_sha)
             q_days = [91, 91, 92, 92]
             q_reqs_cer = []
             for qi, ((qs, qe), nd) in enumerate(zip(q24, q_days), start=1):
                 if qi < 4:
-                    bq = ingest_cer_dth(f"ff-cer-rcpt-q{qi}", "3Q", "fil-cer-3q-24", "act-cer-3q-24", qs, qe, "1", nd * 1100, cer_q_sha)
+                    bq = ingest_cer_dth(f"ff-cer-rcpt-q{qi}", "3Q", "fil-cer-3q-24", "act-cer-3q-24", qs, qe, "16", nd * 1100, cer_q_sha)
                     q_src = cer_q_sha
                 else:
-                    bq = ingest_cer_dth("ff-cer-rcpt-q4", "2", "fil-cer-f2-24", "act-cer-f2-24", qs, qe, "1", nd * 1100, cer_ann_sha)
+                    bq = ingest_cer_dth("ff-cer-rcpt-q4", "2", "fil-cer-f2-24", "act-cer-f2-24", qs, qe, "16", nd * 1100, cer_ann_sha)
                     q_src = cer_ann_sha
                 q_reqs_cer.append({
                     "mapping_source": cer_map_sha,
                     "respondent": {"cid": "C000640"},
-                    "coordinate": {"type": "page_line", "page": "520", "line": "1", "column": "b"},
+                    "coordinate": {"type": "page_line", "page": "520", "line": "16", "column": "b"},
                     "quarter": qi,
                     "inputs": {"type": "direct", "source": bq},
                     "available_to_decider": {"at": cer_avail},
@@ -1146,8 +1157,8 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "mode": "cdf_grid_crps", "quantity": "cost", "unit": "USD",
                 "nodes": ["0", "5", "10"], "cdf": ["0", "0.5", "1"], "outcome": "5",
             })
-            cgu_ok = ex != 0 and (cgu_env.get("refusal") or {}).get("code") == 617
-            emit_step("w25.forecast_score_cdf_grid_uncertified_refused_617", ms, cgu_ok, "refused", why=None if cgu_ok else f"expected 617: rc={ex} env={cgu_env}", exec_rec=exec_r, refusal={"code": str((cgu_env.get("refusal") or {}).get("code", "")), "title": str((cgu_env.get("refusal") or {}).get("title", ""))})
+            cgu_ok = ex != 0 and (cgu_env.get("refusal") or {}).get("code") == "FPLINE-REF-617"
+            emit_step("w25.forecast_score_cdf_grid_uncertified_refused_617", ms, cgu_ok, "refused", why=None if cgu_ok else f"expected 617: rc={ex} env={cgu_env}", exec_rec=exec_r, refusal=_refusal_obj(cgu_env))
 
             ex, cw_env, exec_r, ms = call_fscore({
                 "mode": "contrast", "threshold": "0.0",
@@ -1171,37 +1182,40 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             # ==================================================================
             # 8. Restart replay determinism (--as-of) + replay.verify
             # ==================================================================
-            anc_final = tpct_env["anchor"]
+            ko_anc = ko_env["anchor"]
+            lcmp_anc = lcmp_env["anchor"]
+            ksp_anc = ksp_env["anchor"]
+            tpct_anc = tpct_env["anchor"]
             t0 = time.monotonic()
             km._stop_daemon(proc)
             proc = km._start_daemon(fplined_bin, data_dir, sock_path, cred_path, owner_cred, ci_cred)
 
             _, ko_post, _, _, _ = cli.invoke(
                 cred_path,
-                ["ratebase", "screen", "run", "--recipe", "workpaper_kahn", "--mapping-id", "wp-w25", "--oracle-id", "ko-match", "--policy-id", "pol-w25", "--cut-unix-secs", str(cut_unix), "--as-of", anc_final, "--disclosure-use-file", str(use_wp_f)],
+                ["ratebase", "screen", "run", "--recipe", "workpaper_kahn", "--mapping-id", "wp-w25", "--oracle-id", "ko-match", "--policy-id", "pol-w25", "--cut-unix-secs", str(cut_unix), "--as-of", ko_anc, "--disclosure-use-file", str(use_wp_f)],
                 "ratebase.screen",
-                {"recipe": "workpaper_kahn", "mapping_id": "wp-w25", "oracle_id": "ko-match", "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "as_of": anc_final, "disclosure_use": use_wp},
+                {"recipe": "workpaper_kahn", "mapping_id": "wp-w25", "oracle_id": "ko-match", "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "as_of": ko_anc, "disclosure_use": use_wp},
                 None,
             )
             _, lcmp_post, _, _, _ = cli.invoke(
                 cred_path,
-                ["ratebase", "screen", "run", "--recipe", "lineage_kahn", "--mapping-id", "lin-w25", "--workpaper-id", "wp-w25", "--policy-id", "pol-w25", "--cut-unix-secs", str(cut_unix), "--as-of", anc_final, "--disclosure-use-file", str(use_lin_f)],
+                ["ratebase", "screen", "run", "--recipe", "lineage_kahn", "--mapping-id", "lin-w25", "--workpaper-id", "wp-w25", "--policy-id", "pol-w25", "--cut-unix-secs", str(cut_unix), "--as-of", lcmp_anc, "--disclosure-use-file", str(use_lin_f)],
                 "ratebase.screen",
-                {"recipe": "lineage_kahn", "mapping_id": "lin-w25", "workpaper_id": "wp-w25", "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "as_of": anc_final, "disclosure_use": use_lin},
+                {"recipe": "lineage_kahn", "mapping_id": "lin-w25", "workpaper_id": "wp-w25", "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "as_of": lcmp_anc, "disclosure_use": use_lin},
                 None,
             )
             _, ksp_post, _, _, _ = cli.invoke(
                 cred_path,
-                ["ratebase", "screen", "run", "--recipe", "keystone", "--mapping-id", "ks-panel-6", "--panel", "--policy-id", "pol-w25", "--cut-unix-secs", str(cut_unix), "--as-of", anc_final, "--disclosure-use-file", str(use_ks_f)],
+                ["ratebase", "screen", "run", "--recipe", "keystone", "--mapping-id", "ks-panel-6", "--panel", "--policy-id", "pol-w25", "--cut-unix-secs", str(cut_unix), "--as-of", ksp_anc, "--disclosure-use-file", str(use_ks_f)],
                 "ratebase.screen",
-                {"recipe": "keystone", "mapping_id": "ks-panel-6", "panel": True, "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "as_of": anc_final, "disclosure_use": use_ks},
+                {"recipe": "keystone", "mapping_id": "ks-panel-6", "panel": True, "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "as_of": ksp_anc, "disclosure_use": use_ks},
                 None,
             )
             _, tpct_post, _, _, _ = cli.invoke(
                 cred_path,
-                ["ratebase", "screen", "run", "--recipe", "tariff_pct", "--mapping-id", "tpct-w25", "--policy-id", "pol-w25", "--cut-unix-secs", str(cut_unix), "--as-of", anc_final, "--disclosure-use-file", str(use_pct_f)],
+                ["ratebase", "screen", "run", "--recipe", "tariff_pct", "--mapping-id", "tpct-w25", "--policy-id", "pol-w25", "--cut-unix-secs", str(cut_unix), "--as-of", tpct_anc, "--disclosure-use-file", str(use_pct_f)],
                 "ratebase.screen",
-                {"recipe": "tariff_pct", "mapping_id": "tpct-w25", "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "as_of": anc_final, "disclosure_use": use_pct},
+                {"recipe": "tariff_pct", "mapping_id": "tpct-w25", "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "as_of": tpct_anc, "disclosure_use": use_pct},
                 None,
             )
             det_ok = (

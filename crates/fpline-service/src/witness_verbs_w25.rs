@@ -25,7 +25,10 @@ use std::collections::BTreeMap;
 fn rat_s(r: Rational) -> String { if r.denominator() == 1 { r.numerator().to_string() } else { format!("{}/{}", r.numerator(), r.denominator()) } }
 fn opt_rat(r: Option<Rational>) -> JsonValue { r.map_or(JsonValue::Null, |v| JsonValue::string(rat_s(v))) }
 fn f12(v: f64) -> JsonValue { JsonValue::string(format!("{v:.12}")) }
-fn qconv(s: &str) -> QuantileConvention { if s == "type6" { QuantileConvention::Type6 } else { QuantileConvention::Type7 } }
+fn qconv(s: &str) -> Result<QuantileConvention, String> { match s { "type7" => Ok(QuantileConvention::Type7), "type6" => Ok(QuantileConvention::Type6), _ => Err(format!("unknown quantile convention `{s}`")) } }
+fn map_cer_cause(s: &str) -> Result<csf::CerExplanationCause, String> { match s { "calendar_convention" => Ok(csf::CerExplanationCause::CalendarConvention), "entity_convention" => Ok(csf::CerExplanationCause::EntityConvention), "monchy_2020_exception" => Ok(csf::CerExplanationCause::Monchy2020Exception), _ => Err(format!("unknown cer explanation cause `{s}`")) } }
+fn opt_str_field<'a>(m: &'a BTreeMap<String, JsonValue>, k: &str, default: &'a str) -> Result<&'a str, String> { match m.get(k) { None | Some(JsonValue::Null) => Ok(default), Some(JsonValue::String(s)) => Ok(s.as_str()), Some(_) => Err(format!("`{k}` must be a string")) } }
+fn opt_usize_field(m: &BTreeMap<String, JsonValue>, k: &str, default: usize) -> Result<usize, String> { match m.get(k) { None | Some(JsonValue::Null) => Ok(default), Some(v) => json_u64(v).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| format!("`{k}` must be a non-negative integer")) } }
 fn map_lin_op(o: wc::ParsedLineageOperand) -> lin::Operand { match o { wc::ParsedLineageOperand::BaseCost => lin::Operand::BaseCost, wc::ParsedLineageOperand::EndCost => lin::Operand::EndCost, wc::ParsedLineageOperand::BaseBarrelMiles => lin::Operand::BaseBarrelMiles, wc::ParsedLineageOperand::EndBarrelMiles => lin::Operand::EndBarrelMiles } }
 fn lin_op_s(o: lin::Operand) -> &'static str { match o { lin::Operand::BaseCost => "base_cost", lin::Operand::EndCost => "end_cost", lin::Operand::BaseBarrelMiles => "base_barrel_miles", lin::Operand::EndBarrelMiles => "end_barrel_miles" } }
 fn build_fact_req(r: &wc::ParsedLineageFactReq, sels: &BTreeMap<fpline_claim::FilingFactId, FilingSelection>) -> lin::FactRequirement {
@@ -50,18 +53,18 @@ fn eval_score_entry(m: &BTreeMap<String, JsonValue>) -> Result<ff::Score, String
     let se = |e: ff::ScoreError| e.to_string();
     match m.get("kind").and_then(JsonValue::as_str).ok_or("score entry missing `kind`")? {
         "gaussian_crps" => {
-            let sp = ff::QuantitySpace::new(m.get("quantity").and_then(JsonValue::as_str).unwrap_or("x"), m.get("unit").and_then(JsonValue::as_str).unwrap_or("USD")).map_err(se)?;
+            let sp = ff::QuantitySpace::new(opt_str_field(m, "quantity", "x")?, opt_str_field(m, "unit", "USD")?).map_err(se)?;
             let g = ff::Gaussian::new(ff::TargetValue::new(sp.clone(), parse_cf64_field(m, "mean")?), ff::TargetScale::new(ff::TargetValue::new(sp.clone(), parse_cf64_field(m, "std_dev")?)).map_err(se)?).map_err(se)?;
             g.crps(&ff::TargetValue::new(sp, parse_cf64_field(m, "outcome")?)).map_err(se)
         }
         "bernoulli_brier" => {
-            let ev = ff::EventSpace::new(m.get("event").and_then(JsonValue::as_str).unwrap_or("ev")).map_err(se)?;
+            let ev = ff::EventSpace::new(opt_str_field(m, "event", "ev")?).map_err(se)?;
             let b = ff::Bernoulli::new(ev, ff::Probability::new(parse_cf64_field(m, "probability")?).map_err(se)?);
             let Some(JsonValue::Bool(occ)) = m.get("occurred") else { return Err("bernoulli_brier requires boolean `occurred`".into()); };
             b.brier(*occ).map_err(se)
         }
         "cdf_grid_crps" => {
-            let sp = ff::QuantitySpace::new(m.get("quantity").and_then(JsonValue::as_str).unwrap_or("x"), m.get("unit").and_then(JsonValue::as_str).unwrap_or("USD")).map_err(se)?;
+            let sp = ff::QuantitySpace::new(opt_str_field(m, "quantity", "x")?, opt_str_field(m, "unit", "USD")?).map_err(se)?;
             let (Some(JsonValue::Array(ns)), Some(JsonValue::Array(cs))) = (m.get("nodes"), m.get("cdf")) else { return Err("cdf_grid_crps requires `nodes` and `cdf` arrays".into()); };
             let nodes = ns.iter().map(|v| Ok(ff::TargetValue::new(sp.clone(), parse_cf64_val(v, "node")?))).collect::<Result<Vec<_>, String>>()?;
             let cdf = cs.iter().map(|v| ff::Probability::new(parse_cf64_val(v, "cdf")?).map_err(se)).collect::<Result<Vec<_>, String>>()?;
@@ -99,11 +102,12 @@ impl ServiceNode {
             adverse_heat: cc.adverse_heat.as_ref().map(|h| bc::BoundaryHeatBound { series_key: h.series_key.clone(), series_selection_digest: h.series_selection_digest, heat_basis: h.heat_basis.clone(), reporting_utc_offset_seconds: h.reporting_utc_offset_seconds, period: h.period, adverse_fraction: h.adverse_fraction, source: h.source, locator: h.locator.clone(), admission: h.admission.clone() }),
             meter_independence: cc.meter_independence,
         };
-        let explanations = cc.explanations.iter().map(|ex| {
-            let cause = match ex.cause.as_str() { "calendar_convention" => csf::CerExplanationCause::CalendarConvention, "entity_convention" => csf::CerExplanationCause::EntityConvention, _ => csf::CerExplanationCause::Monchy2020Exception };
+        let mut explanations = BTreeMap::new();
+        for ex in &cc.explanations {
+            let cause = map_cer_cause(&ex.cause).map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidCerExplanationCause", m))?;
             let affected_days = ex.affected_days.iter().map(|(&d, (src, loc))| (d, csf::CerDayCitation { source: *src, locator: loc.clone() })).collect();
-            (ex.window, csf::CerExplanation { cause, boundary_fingerprint: ex.boundary_fingerprint, source: ex.source, locator: ex.locator.clone(), admission: ex.admission.clone(), affected_days })
-        }).collect();
+            explanations.insert(ex.window, csf::CerExplanation { cause, boundary_fingerprint: ex.boundary_fingerprint, source: ex.source, locator: ex.locator.clone(), admission: ex.admission.clone(), affected_days });
+        }
         Ok(csf::CerComparisonInputs { boundary, explanations })
     }
 
@@ -123,20 +127,23 @@ impl ServiceNode {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn evaluate_workpaper_oracle(&self, s: &VerifiedSession, verb: &str, store: &wc::AdmittedWitnessStore, oid: &str, workpaper: &wp::Workpaper, cut: &QueryCut, vctx: &ViewContext<'_>) -> Result<JsonValue, ServiceReply> {
+    pub(crate) fn evaluate_workpaper_oracle(&self, s: &VerifiedSession, verb: &str, store: &wc::AdmittedWitnessStore, oid: &str, workpaper: &wp::Workpaper, wp_sender: &fpline_claim::Label, cut: &QueryCut, vctx: &ViewContext<'_>) -> Result<(wp::WorkpaperView, JsonValue), ServiceReply> {
         let ospec = store.kahn_oracle(oid).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
         let oe = |e: ko::OracleError| self.w_code(s, "CELL-SCR", verb, e.refusal_code(), "OracleRefused", e);
+        let qc = qconv(&ospec.quantile_convention).map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidOracleInput", m))?;
         let rows = ospec.expected_rows.iter().map(|r| KahnRow::new(&r.cid, r.base_cost, r.end_cost, r.base_barrel_miles, r.end_barrel_miles)).collect::<Result<Vec<_>, _>>().map_err(|e| self.w_usage(s, "CELL-SCR", verb, "InvalidOracleInput", e))?;
-        let expected_input = KahnInput::new(rows, ospec.ppi_base, ospec.ppi_end, qconv(&ospec.quantile_convention)).map_err(|e| self.w_usage(s, "CELL-SCR", verb, "InvalidOracleInput", e))?;
+        let expected_input = KahnInput::new(rows, ospec.ppi_base, ospec.ppi_end, qc).map_err(|e| self.w_usage(s, "CELL-SCR", verb, "InvalidOracleInput", e))?;
         let ks = ko::KahnOracleSpec { id: ospec.id.clone(), world: ospec.world.clone(), cut: cut.clone(), manifest_source: ospec.manifest_source, workpaper: wp::WorkpaperIdentity { source_sha256: ospec.workpaper_source_sha256, content_digest: ospec.workpaper_content_digest }, expected_input, retained_cids: ospec.retained_cids.clone(), expected_pp: ospec.expected_pp, tolerance: ospec.tolerance.clone(), answer_worksheet: ospec.answer_worksheet.clone(), answer_cell: ospec.answer_cell.clone(), admission: ospec.admission.clone() };
         let pin = match ospec.expected_pin { Some(p) => p, None => ko::KahnOracle::content_digest(&ks).map_err(&oe)? };
         let oracle = ko::KahnOracle::from_pinned(ks, pin).map_err(&oe)?;
-        let conf = self.unwrap_proj(s, "CELL-SCR", verb, ko::compare_workpaper(workpaper, &oracle, &ospec.sender, vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, ko::OracleError::refusal_code)?;
+        let sender = wp_sender.join(&ospec.sender).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?;
+        let conf = self.unwrap_proj(s, "CELL-SCR", verb, ko::compare_workpaper(workpaper, &oracle, &sender, vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, ko::OracleError::refusal_code)?;
         let view = self.unwrap_proj(s, "CELL-SCR", verb, conf.project(vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, ko::OracleError::refusal_code)?;
         let rep = view.report();
         let verdict = match rep.verdict() { ko::ComparisonVerdict::WithinTolerance => "within_tolerance", ko::ComparisonVerdict::OutsideTolerance => "outside_tolerance", ko::ComparisonVerdict::StructuralMismatch => "structural_mismatch" };
         let num = rep.numeric().map_or(JsonValue::Null, |n| JsonValue::Object(BTreeMap::from([("observed_pp".into(), f12(n.observed_pp().get())), ("expected_pp".into(), JsonValue::string(rat_s(n.expected_pp()))), ("residual_pp".into(), JsonValue::string(rat_s(n.residual_pp()))), ("absolute_error_pp".into(), JsonValue::string(rat_s(n.absolute_error_pp()))), ("within_tolerance".into(), JsonValue::Bool(n.within_tolerance())), ("observed_display_bp".into(), JsonValue::string(n.observed_display().value.to_string())), ("expected_display_bp".into(), JsonValue::string(n.expected_display().value.to_string()))])));
-        Ok(JsonValue::Object(BTreeMap::from([("oracle_id".into(), JsonValue::string(ospec.id.as_str())), ("oracle_pin".into(), JsonValue::string(oracle.pin().to_hex())), ("oracle_pin_supplied".into(), JsonValue::Bool(ospec.expected_pin.is_some())), ("verdict".into(), JsonValue::string(verdict)), ("structural_mismatch_count".into(), JsonValue::unsigned(rep.structural_mismatches().len() as u64)), ("structural_mismatches".into(), JsonValue::Array(rep.structural_mismatches().iter().map(|m| JsonValue::string(format!("{m:?}"))).collect())), ("numeric".into(), num), ("report_fingerprint".into(), JsonValue::string(rep.fingerprint().to_hex())), ("conformance_fingerprint".into(), JsonValue::string(view.fingerprint().to_hex()))])))
+        let oj = JsonValue::Object(BTreeMap::from([("oracle_id".into(), JsonValue::string(ospec.id.as_str())), ("oracle_pin".into(), JsonValue::string(oracle.pin().to_hex())), ("oracle_pin_supplied".into(), JsonValue::Bool(ospec.expected_pin.is_some())), ("verdict".into(), JsonValue::string(verdict)), ("structural_mismatch_count".into(), JsonValue::unsigned(rep.structural_mismatches().len() as u64)), ("structural_mismatches".into(), JsonValue::Array(rep.structural_mismatches().iter().map(|m| JsonValue::string(format!("{m:?}"))).collect())), ("numeric".into(), num), ("report_fingerprint".into(), JsonValue::string(rep.fingerprint().to_hex())), ("conformance_fingerprint".into(), JsonValue::string(view.fingerprint().to_hex()))]));
+        Ok((view.workpaper().clone(), oj))
     }
 
     pub(crate) fn run_lineage_kahn_screen(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply { self.run_lineage_kahn_inner(s, args, verb).unwrap_or_else(|r| r) }
@@ -172,14 +179,17 @@ impl ServiceNode {
                 },
             },
         }).collect();
-        let lspec = lin::LineagePlanSpec { scope: spec.scope.clone(), cut: cut.clone(), manifest: spec.manifest.clone(), base_period: spec.base_period, end_period: spec.end_period, barrel_mile_basis: spec.barrel_mile_basis.clone(), basis_source: spec.basis_source.clone(), ppi: lin::LineagePpi { series: spec.ppi_series.clone(), base: spec.ppi_base, end: spec.ppi_end, authority: spec.ppi_authority.clone() }, quantiles: qconv(&spec.quantiles), quantile_source: spec.quantile_source.clone(), rows, sources };
+        let qc = qconv(&spec.quantiles).map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidLineagePlan", m))?;
+        let lspec = lin::LineagePlanSpec { scope: spec.scope.clone(), cut: cut.clone(), manifest: spec.manifest.clone(), base_period: spec.base_period, end_period: spec.end_period, barrel_mile_basis: spec.barrel_mile_basis.clone(), basis_source: spec.basis_source.clone(), ppi: lin::LineagePpi { series: spec.ppi_series.clone(), base: spec.ppi_base, end: spec.ppi_end, authority: spec.ppi_authority.clone() }, quantiles: qc, quantile_source: spec.quantile_source.clone(), rows, sources };
         let le = |e: lin::LineageError| self.w_code(s, "CELL-SCR", verb, e.refusal_code(), "LineageRefused", e);
         let pin = match spec.plan_pin { Some(p) => p, None => lin::LineagePlan::content_digest(&lspec).map_err(&le)? };
         let recon = lin::Reconstruction::new(lin::LineagePlan::from_pinned(lspec, pin).map_err(&le)?, selections).map_err(&le)?;
         let mut data = BTreeMap::from([("recipe".into(), JsonValue::string("lineage_kahn")), ("cut_anchor_id".into(), JsonValue::string(&aid)), ("manifest".into(), JsonValue::string(spec.manifest.as_str())), ("plan_digest".into(), JsonValue::string(recon.plan_digest().to_hex())), ("plan_pin_supplied".into(), JsonValue::Bool(spec.plan_pin.is_some())), ("lineage_status".into(), JsonValue::string("incomplete")), ("function_digest".into(), JsonValue::string(lin::function_digest().to_hex()))]);
         if let Some(wid) = wp_id {
-            let wp_obj = self.build_workpaper_from_spec(s, verb, store.ratebase_workpaper(&wid).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?, cut)?;
-            let cmp = self.unwrap_proj(s, "CELL-SCR", verb, recon.compare_workpaper(&wp_obj, &spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, lin::LineageError::refusal_code)?;
+            let wp_spec = store.ratebase_workpaper(&wid).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
+            let wp_obj = self.build_workpaper_from_spec(s, verb, wp_spec, cut)?;
+            let sender = spec.sender.join(&wp_spec.sender).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?;
+            let cmp = self.unwrap_proj(s, "CELL-SCR", verb, recon.compare_workpaper(&wp_obj, &sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, lin::LineageError::refusal_code)?;
             let av = match cmp.arithmetic_verdict() { lin::RowComparisonVerdict::ExactTie => "exact_tie", lin::RowComparisonVerdict::Failed => "failed", lin::RowComparisonVerdict::Incomplete => "incomplete" };
             data.extend([("engine".into(), JsonValue::string("fpline-ratebase::lineage::Reconstruction::compare_workpaper")), ("arithmetic_verdict".into(), JsonValue::string(av)), ("comparison_digest".into(), JsonValue::string(cmp.digest().to_hex())), ("reconstruction_digest".into(), JsonValue::string(cmp.reconstruction().digest().to_hex())), ("mismatch_count".into(), JsonValue::unsigned(cmp.mismatches().len() as u64)), ("mismatches".into(), JsonValue::Array(cmp.mismatches().iter().map(|m| JsonValue::string(format!("{m:?}"))).collect())), ("issue_count".into(), JsonValue::unsigned(cmp.reconstruction().issues().len() as u64)), ("issues".into(), JsonValue::Array(cmp.reconstruction().issues().iter().map(|i| JsonValue::string(format!("{i:?}"))).collect())), ("row_count".into(), JsonValue::unsigned(cmp.rows().len() as u64)), ("rows".into(), JsonValue::Array(cmp.rows().iter().map(|r| JsonValue::Object(BTreeMap::from([("cid".into(), JsonValue::string(r.cid())), ("verdict".into(), JsonValue::string(format!("{:?}", r.verdict()))), ("operands".into(), JsonValue::Object(r.operands().iter().map(|(&o, oc)| (lin_op_s(o).to_owned(), JsonValue::Object(BTreeMap::from([("exact".into(), JsonValue::Bool(oc.exact())), ("expected".into(), JsonValue::string(rat_s(oc.expected()))), ("observed".into(), opt_rat(oc.observed()))])))).collect()))]))).collect()))]);
             if let Some(d) = cmp.differential() { data.insert("differential".into(), JsonValue::Object(BTreeMap::from([("observed".into(), f12(d.observed().get())), ("expected".into(), f12(d.expected().get())), ("residual".into(), f12(d.residual().get()))]))); }
@@ -203,22 +213,29 @@ impl ServiceNode {
         let (viewer, usage, policy) = self.resolve_cut_and_view(&store, s, "CELL-SCR", verb, args, "internal-keystone-filing", false, &cut)?;
         let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
         let hist = store.build_filing_history(spec.scope.clone(), &spec.scope_tag).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
-        let mut built = Vec::with_capacity(spec.years.len());
-        for y in &spec.years {
+        let build_year = |y: &wc::ParsedKeystoneYearSpec| -> Result<ks::KeystoneYear, ServiceReply> {
             let p = &y.snapshot;
             let snap = mul::SourcePin::from_supplied(mul::SourcePinSpec { world: p.world.clone(), receipt: p.receipt.clone(), receipt_digest: p.receipt_digest, source_sha256: p.source_sha256, locator: p.locator.clone(), vintage: p.vintage.clone(), publication_time: p.publication_time, available_to_decider: p.available_to_decider, sequence: p.sequence }).map_err(|e| self.w_code(s, "CELL-SCR", verb, e.refusal_code(), "InvalidSourcePin", e))?;
             let filing = self.proj_filing_opt(s, "CELL-SCR", verb, &hist, y.filing_binding.cell.clone(), y.filing_binding.extraction.clone(), &spec.vintage_policy, &cut, y.filing_binding.read_mode, y.filing_binding.require_fact.clone(), &vctx)?.ok_or_else(|| self.w_code(s, "CELL-SCR", verb, Some(270), "FilingIncomplete", format!("keystone year {} filing selection absent at cut", y.year)))?;
             let coordinate = match &y.coordinate { wc::ParsedInterstateLine::LegacyDbf { table, respondent, row, column } => ks::InterstateLine::LegacyDbf { table: table.clone(), respondent: *respondent, row: *row, column: column.clone() }, wc::ParsedInterstateLine::Xbrl { taxonomy_namespace } => ks::InterstateLine::Xbrl { taxonomy_namespace: taxonomy_namespace.clone() } };
-            let observations = y.observations.iter().map(|o| ks::CerFlow { source: snap.fingerprint(), record: o.record, period: o.period, product: if o.product == "heavy" { ks::Product::Heavy } else { ks::Product::Light }, company: o.company.clone(), point: o.point.clone(), trade_type: o.trade_type.clone(), direction: if o.direction == "into_us" { ks::BorderDirection::IntoUnitedStates } else { ks::BorderDirection::IntoCanada }, unit: if o.unit == "thousand_m3_per_day" { ks::FlowUnit::ThousandCubicMetresPerDay } else { ks::FlowUnit::CubicMetresPerDay }, daily_token: o.daily_token.clone() }).collect();
-            built.push(ks::KeystoneYear { binding: ks::Line11Binding { raw_mapping_sha256: y.raw_mapping_sha256, year: y.year, reporting_utc_offset_seconds: y.reporting_utc_offset_seconds, published_company: y.published_company.clone(), cer_snapshot: snap.fingerprint(), selected_fact: y.selected_fact.clone(), selection_digest: y.selection_digest.unwrap_or_else(|| filing.selection_digest()), filed_source_sha256: y.filed_source_sha256, coordinate, filed_basis: y.filed_basis.clone(), admission: y.binding_admission.clone() }, snapshot: snap, cer_admission: y.cer_admission.clone(), observations, filing });
-        }
-        if !force_panel && (filter_year.is_some() || built.len() == 1) {
-            let ky = if let Some(fy) = filter_year { built.iter().find(|y| y.binding.year == fy).ok_or_else(|| self.w_code(s, "CELL-SCR", verb, Some(201), "UnknownYear", format!("keystone panel {mid} has no year {fy}")))? } else { &built[0] };
-            let rec = self.unwrap_proj(s, "CELL-SCR", verb, ks::reconcile_year(ky, &spec.scope, &cut, &spec.vintage_policy, &spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, ks::KeystoneError::refusal_code)?;
+            let mut observations = Vec::with_capacity(y.observations.len());
+            for o in &y.observations {
+                let product = match o.product.as_str() { "heavy" => ks::Product::Heavy, "light" => ks::Product::Light, other => return Err(self.w_usage(s, "CELL-SCR", verb, "InvalidKeystoneObs", format!("unknown product `{other}`"))) };
+                let direction = match o.direction.as_str() { "into_us" => ks::BorderDirection::IntoUnitedStates, "into_canada" => ks::BorderDirection::IntoCanada, other => return Err(self.w_usage(s, "CELL-SCR", verb, "InvalidKeystoneObs", format!("unknown direction `{other}`"))) };
+                let unit = match o.unit.as_str() { "thousand_m3_per_day" => ks::FlowUnit::ThousandCubicMetresPerDay, "m3_per_day" => ks::FlowUnit::CubicMetresPerDay, other => return Err(self.w_usage(s, "CELL-SCR", verb, "InvalidKeystoneObs", format!("unknown unit `{other}`"))) };
+                observations.push(ks::CerFlow { source: snap.fingerprint(), record: o.record, period: o.period, product, company: o.company.clone(), point: o.point.clone(), trade_type: o.trade_type.clone(), direction, unit, daily_token: o.daily_token.clone() });
+            }
+            Ok(ks::KeystoneYear { binding: ks::Line11Binding { raw_mapping_sha256: y.raw_mapping_sha256, year: y.year, reporting_utc_offset_seconds: y.reporting_utc_offset_seconds, published_company: y.published_company.clone(), cer_snapshot: snap.fingerprint(), selected_fact: y.selected_fact.clone(), selection_digest: y.selection_digest.unwrap_or_else(|| filing.selection_digest()), filed_source_sha256: y.filed_source_sha256, coordinate, filed_basis: y.filed_basis.clone(), admission: y.binding_admission.clone() }, snapshot: snap, cer_admission: y.cer_admission.clone(), observations, filing })
+        };
+        if !force_panel && (filter_year.is_some() || spec.years.len() == 1) {
+            let target = if let Some(fy) = filter_year { spec.years.iter().find(|y| y.year == fy).ok_or_else(|| self.w_code(s, "CELL-SCR", verb, Some(201), "UnknownYear", format!("keystone panel {mid} has no year {fy}")))? } else { &spec.years[0] };
+            let ky = build_year(target)?;
+            let rec = self.unwrap_proj(s, "CELL-SCR", verb, ks::reconcile_year(&ky, &spec.scope, &cut, &spec.vintage_policy, &spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, ks::KeystoneError::refusal_code)?;
             let mut data = ks_cmp_json(&rec.comparison);
             data.extend([("recipe".into(), JsonValue::string("keystone")), ("engine".into(), JsonValue::string("fpline-regscreen::keystone::reconcile_year")), ("cut_anchor_id".into(), JsonValue::string(&aid)), ("selection_digest".into(), JsonValue::string(rec.filing.selection_digest().to_hex()))]);
             return Ok(self.reply_ok(verb, Some(aid), data, format!("keystone filing {}: within_one_percent={}", rec.comparison.year, rec.comparison.within_one_percent)));
         }
+        let built = spec.years.iter().map(build_year).collect::<Result<Vec<_>, _>>()?;
         let panel = self.unwrap_proj(s, "CELL-SCR", verb, ks::reconcile_panel(&built, &spec.scope, &cut, &spec.vintage_policy, &spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, ks::KeystoneError::refusal_code)?;
         let years_j: Vec<JsonValue> = panel.years.values().map(|r| { let mut m = ks_cmp_json(&r.comparison); m.insert("selection_digest".into(), JsonValue::string(r.filing.selection_digest().to_hex())); JsonValue::Object(m) }).collect();
         let data = BTreeMap::from([("recipe".into(), JsonValue::string("keystone")), ("engine".into(), JsonValue::string("fpline-regscreen::keystone::reconcile_panel")), ("cut_anchor_id".into(), JsonValue::string(&aid)), ("year_count".into(), JsonValue::unsigned(years_j.len() as u64)), ("all_within_one_percent".into(), JsonValue::Bool(panel.all_within_one_percent)), ("years".into(), JsonValue::Array(years_j))]);
@@ -274,7 +291,8 @@ impl ServiceNode {
                 self.reply_ok_latest(verb, data, format!("forecast_score contrast count={}", skill.count))
             }
             "climatology_and_leak" => {
-                let ev = match ff::EventSpace::new(req.get("event").and_then(JsonValue::as_str).unwrap_or("binary_event")) { Ok(v) => v, Err(e) => return bad617(e.to_string()) };
+                let ev_name = match opt_str_field(req, "event", "binary_event") { Ok(v) => v, Err(m) => return bad617(m) };
+                let ev = match ff::EventSpace::new(ev_name) { Ok(v) => v, Err(e) => return bad617(e.to_string()) };
                 let bools = |k: &str| -> Result<Vec<bool>, String> {
                     let Some(JsonValue::Array(a)) = req.get(k) else { return Err(format!("`{k}` must be boolean array")); };
                     a.iter().map(|v| match v { JsonValue::Bool(b) => Ok(*b), _ => Err(format!("`{k}` items must be booleans")) }).collect()
@@ -288,8 +306,8 @@ impl ServiceNode {
                     let p = match parse_cf64_val(pv, "prob").and_then(|c| ff::Probability::new(c).map_err(|e| e.to_string())) { Ok(v) => v, Err(m) => return bad617(m) };
                     match (ff::Bernoulli::new(ev.clone(), p).brier(o), clim.brier(o)) { (Ok(cs), Ok(rs)) => { c_scores.push(cs); r_scores.push(rs); } (Err(e), _) | (_, Err(e)) => return bad617(e.to_string()) }
                 }
-                let min_cases = req.get("min_cases").and_then(json_u64).unwrap_or(2) as usize;
-                let refused = req.get("refused_count").and_then(json_u64).unwrap_or(0) as usize;
+                let min_cases = match opt_usize_field(req, "min_cases", 2) { Ok(v) => v, Err(m) => return bad617(m) };
+                let refused = match opt_usize_field(req, "refused_count", 0) { Ok(v) => v, Err(m) => return bad617(m) };
                 let max_ref_share = match req.get("max_refusal_share") { None | Some(JsonValue::Null) => CanonicalF64::new(0.25).expect("0.25"), Some(v) => match parse_cf64_val(v, "max_refusal_share") { Ok(x) => x, Err(m) => return bad617(m) } };
                 let max_ref_prob = match ff::Probability::new(max_ref_share) { Ok(v) => v, Err(e) => return bad617(e.to_string()) };
                 let (skill, leak, ref_gate) = match (ff::skill_score(&c_scores, &r_scores), ff::is_clairvoyant_leak_flagged(&outcomes, &c_scores, min_cases), ff::evaluate_arm_refusals(c_scores.len(), refused, max_ref_prob)) { (Ok(sk), Ok(lk), Ok(rg)) => (sk, lk, rg), (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => return bad617(e.to_string()) };

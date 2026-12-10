@@ -391,9 +391,14 @@ impl ServiceNode {
         let (viewer, usage, policy) = self.resolve_cut_and_view(&store, s, "CELL-SCR", verb, args, "internal-workpaper-kahn", false, &cut)?;
         let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
         let workpaper = self.build_workpaper_from_spec(s, verb, spec, cut.clone())?;
-        let calc = self.unwrap_proj(s, "CELL-SCR", verb, workpaper.project(&spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, wp::WorkpaperError::refusal_code)?;
-        let view = self.unwrap_proj(s, "CELL-SCR", verb, calc.project(&vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, wp::WorkpaperError::refusal_code)?;
-        let oracle_j = oracle_id.as_deref().map(|oid| self.evaluate_workpaper_oracle(s, verb, &store, oid, &workpaper, &cut, &vctx)).transpose()?;
+        let (view, oracle_j) = if let Some(oid) = oracle_id.as_deref() {
+            let (wv, oj) = self.evaluate_workpaper_oracle(s, verb, &store, oid, &workpaper, &spec.sender, &cut, &vctx)?;
+            (wv, Some(oj))
+        } else {
+            let calc = self.unwrap_proj(s, "CELL-SCR", verb, workpaper.project(&spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, wp::WorkpaperError::refusal_code)?;
+            let wv = self.unwrap_proj(s, "CELL-SCR", verb, calc.project(&vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, wp::WorkpaperError::refusal_code)?;
+            (wv, None)
+        };
         let rec = view.receipt();
         let eng = if oracle_j.is_some() { "fpline-ratebase::oracle::compare_workpaper" } else { "fpline-ratebase::workpaper::Workpaper::project" };
         let mut data = BTreeMap::from([
