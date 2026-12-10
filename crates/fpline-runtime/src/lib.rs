@@ -9,6 +9,7 @@
 
 pub mod budget;
 pub mod caps;
+pub mod fs_ops;
 pub mod region;
 pub mod storage;
 

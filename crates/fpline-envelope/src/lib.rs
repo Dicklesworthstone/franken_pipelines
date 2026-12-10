@@ -11,6 +11,7 @@ mod flags;
 pub mod json;
 mod paging;
 mod stream;
+pub mod wire_args;
 
 pub use action::*;
 pub use envelope::*;

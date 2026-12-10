@@ -56,36 +56,10 @@ use std::fmt;
 
 const EMBED_CONCEPT_MAP_TOML: &str = include_str!("../../../registries/ferc_xbrl_concepts/2025-v0.toml");
 
-fn exit_for_code(code: u16) -> ExitCode {
-    match code { 300..=399 | 618 => ExitCode::Authorization, 560 | 561 => ExitCode::Conflict, 540..=542 => ExitCode::Degraded, 505 => ExitCode::Indeterminate, _ => ExitCode::DomainLaw }
-}
+pub(crate) use fpline_envelope::wire_args::parse_int_arg;
+use fpline_envelope::wire_args::{exit_for_code, parse_opt_i128_arg, parse_str_arr, parse_str_map};
 fn parse_p700_line(code: &str) -> Result<Page700Line, &'static str> {
     Page700Line::ALL.iter().copied().find(|l| l.printed_line() == code).ok_or("unknown Page 700 line code")
-}
-pub(crate) fn parse_int_arg<T: std::str::FromStr>(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<T, String> {
-    let Some(JsonValue::Number(s) | JsonValue::String(s)) = args.get(key) else {
-        return Err(format!("missing or non-integer `{key}`"));
-    };
-    let d = s.strip_prefix('-').unwrap_or(s);
-    if d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit()) || s == "-0" || (d.len() > 1 && d.starts_with('0')) { return Err(format!("`{key}` must be a canonical ASCII integer")); }
-    s.parse::<T>().map_err(|_| format!("`{key}` integer out of range"))
-}
-fn parse_str_arr(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<Vec<String>, String> {
-    match args.get(key) {
-        None | Some(JsonValue::Null) => Ok(Vec::new()),
-        Some(JsonValue::Array(a)) => a.iter().map(|v| v.as_str().map(ToOwned::to_owned).ok_or_else(|| format!("`{key}` items must be strings"))).collect(),
-        Some(_) => Err(format!("`{key}` must be an array of strings")),
-    }
-}
-fn parse_opt_i128_arg(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<Option<i128>, String> {
-    if args.get(key).is_none_or(|x| matches!(x, JsonValue::Null)) { Ok(None) } else { parse_int_arg::<i128>(args, key).map(Some) }
-}
-fn parse_str_map(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<BTreeMap<String, String>, String> {
-    match args.get(key) {
-        None | Some(JsonValue::Null) => Ok(BTreeMap::new()),
-        Some(JsonValue::Object(m)) => m.iter().map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())).ok_or_else(|| format!("`{key}.{k}` must be a string"))).collect(),
-        Some(_) => Err(format!("`{key}` must be a JSON object of strings")),
-    }
 }
 fn parse_usd_map(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<BTreeMap<String, Money>, String> {
     match args.get(key) {

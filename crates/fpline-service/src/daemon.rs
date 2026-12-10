@@ -8,7 +8,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "m0")]
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fpline_core::hash::{Hasher, hash};
@@ -908,7 +907,7 @@ impl ServiceNode {
     fn handle_log_verify(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("log.verify", &e); }
         let ctx_str = match optional_str_arg(args, "context", "CELL-FIL") { Ok(v) => v, Err(msg) => return self.reply_refusal("log.verify", 201, "InvalidContext", msg, ExitCode::Usage, vec![]) };
-        let Some(ctx) = parse_context(ctx_str) else { return self.reply_refusal("log.verify", 201, "InvalidContext", "Unknown ledger context identifier.", ExitCode::Usage, vec![]); };
+        let Some(ctx) = ContextId::parse(ctx_str) else { return self.reply_refusal("log.verify", 201, "InvalidContext", "Unknown ledger context identifier.", ExitCode::Usage, vec![]); };
         let quarantine_torn = match optional_bool_arg(args, "quarantine_torn_tail", false) { Ok(v) => v, Err(msg) => return self.reply_refusal("log.verify", 201, "InvalidFlag", msg, ExitCode::Usage, vec![]) };
 
         let (report, seg_bytes) = match self.inspect_context_segment(ctx) { Ok(v) => v, Err(e) => return self.reply_refusal("log.verify", 542, "WriterDegraded", &e, ExitCode::Degraded, vec![]) };
@@ -1005,7 +1004,7 @@ impl ServiceNode {
             (cur.context, cur.pinned_max_seq, cur.next_seq)
         } else {
             let ctx_str = match optional_str_arg(args, "context", "CELL-FIL") { Ok(v) => v, Err(msg) => return self.reply_refusal("log.show", 201, "InvalidContext", msg, ExitCode::Usage, vec![]) };
-            let Some(ctx) = parse_context(ctx_str) else { return self.reply_refusal("log.show", 201, "InvalidContext", "Unknown ledger context identifier.", ExitCode::Usage, vec![]); };
+            let Some(ctx) = ContextId::parse(ctx_str) else { return self.reply_refusal("log.show", 201, "InvalidContext", "Unknown ledger context identifier.", ExitCode::Usage, vec![]); };
             let max_seq = self.ledger.head(ctx).seq;
             (ctx, max_seq, 1)
         };
@@ -1216,7 +1215,7 @@ impl ServiceNode {
 
     fn compute_repair_candidate(&self, args: &BTreeMap<String, JsonValue>, affected: Vec<String>) -> Result<(ContextId, F2Disposition, RepairPlan), ServiceReply> {
         let ctx_str = optional_str_arg(args, "context", "CELL-FIL").map_err(|m| self.reply_refusal("repair.prepare", 201, "InvalidContext", m, ExitCode::Usage, vec![]))?;
-        let Some(ctx) = parse_context(ctx_str) else { return Err(self.reply_refusal("repair.prepare", 201, "InvalidContext", "Unknown context for repair prepare.", ExitCode::Usage, vec![])); };
+        let Some(ctx) = ContextId::parse(ctx_str) else { return Err(self.reply_refusal("repair.prepare", 201, "InvalidContext", "Unknown context for repair prepare.", ExitCode::Usage, vec![])); };
         let (disp, _) = self.inspect_context_segment(ctx).map_err(|e| self.reply_refusal("repair.prepare", 542, "RepairInspectFailed", &e, ExitCode::Degraded, vec![]))?;
         let eff = match disp {
             F2Disposition::Healthy { context, last_seq, head_digest, source_digest, .. } => F2Disposition::StoppedPossiblyCommitted { context, verified_prefix_seq: last_seq, verified_head_digest: head_digest, damaged_seq: last_seq + 1, source_digest, reason: "operator-reviewed segment generation roll".into() },
@@ -1590,8 +1589,8 @@ impl ServiceNode {
         let company_id = match optional_opt_str_arg(args, "company_id") { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]) };
         let report_year_min = match optional_u32_arg(args, "report_year_min") { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]) };
         let report_year_max = match optional_u32_arg(args, "report_year_max") { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]) };
-        let min_amount = match parse_optional_decimal_bound(args, "min_amount_mantissa", "min_amount_scale") { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidAmountBound", &msg, ExitCode::Usage, vec![]) };
-        let max_amount = match parse_optional_decimal_bound(args, "max_amount_mantissa", "max_amount_scale") { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidAmountBound", &msg, ExitCode::Usage, vec![]) };
+        let min_amount = match parse_optional_decimal_bound(args, "min_amount_mantissa", "min_amount_scale", DEFAULT_AMOUNT_SCALE) { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidAmountBound", &msg, ExitCode::Usage, vec![]) };
+        let max_amount = match parse_optional_decimal_bound(args, "max_amount_mantissa", "max_amount_scale", DEFAULT_AMOUNT_SCALE) { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidAmountBound", &msg, ExitCode::Usage, vec![]) };
         let allow_older_cut = match optional_bool_arg(args, "allow_older_cut", false) { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]) };
         let want_aggregate = match optional_bool_arg(args, "aggregate", false) { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]) };
         let query = FilingQuery {
@@ -2169,7 +2168,7 @@ impl ServiceNode {
         use fpline_units::{KindId, Rational, Unit as U, constants as c};
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("units.conversion.run", &e); }
         let raw_val = match args.get("value") { Some(JsonValue::String(s)) | Some(JsonValue::Number(s)) => s.as_str(), _ => return self.reply_refusal("units.conversion.run", 201, "InvalidValue", "value must be a plain non-scientific signed decimal string or JSON number.", ExitCode::Usage, vec![]) };
-        let Ok(val) = parse_exact_decimal_rational(raw_val) else { return self.reply_refusal("units.conversion.run", 201, "InvalidValue", "value must be a plain non-scientific finite signed decimal fitting exact i128 rational arithmetic.", ExitCode::Usage, vec![]); };
+        let Ok(val) = fpline_units::rational::parse_exact_decimal_rational(raw_val) else { return self.reply_refusal("units.conversion.run", 201, "InvalidValue", "value must be a plain non-scientific finite signed decimal fitting exact i128 rational arithmetic.", ExitCode::Usage, vec![]); };
         let (Some(fs), Some(ts)) = (args.get("from").and_then(JsonValue::as_str), args.get("to").and_then(JsonValue::as_str)) else { return self.reply_refusal("units.conversion.run", 201, "InvalidArg", "from and to unit symbols are required strings.", ExitCode::Usage, vec![]); };
         let (Ok(from), Ok(to)) = (U::parse(fs.trim()), U::parse(ts.trim())) else { return self.reply_refusal("units.conversion.run", 184, "UndeclaredUnit", "from or to is not a declared fpline-units symbol.", ExitCode::DomainLaw, vec![]); };
         let same_base = match args.get("same_base") { None | Some(JsonValue::Null) => false, Some(JsonValue::Bool(b)) => *b, Some(_) => return self.reply_refusal("units.conversion.run", 201, "InvalidArg", "same_base must be a boolean.", ExitCode::Usage, vec![]) };
@@ -2180,7 +2179,7 @@ impl ServiceNode {
         let si = |u: U| match u { U::Dth | U::Mmbtu => c::dth_it_gigajoules(), U::Hour => c::hour_seconds(), U::MechanicalHorsepower => c::mechanical_horsepower_watts(), U::Mile => c::mile_metres(), U::Mcf => c::mcf_cubic_metres(), U::ThousandCubicMetres => Rational::from_integer(1000), U::Barrel => c::barrel_cubic_metres(), _ => Rational::ONE };
         let Ok(factor) = si(from).checked_div(si(to)) else { return self.reply_refusal("units.conversion.run", 201, "NumericOverflow", "exact rational factor overflowed i128 bounds.", ExitCode::Usage, vec![]); };
         let Ok(res) = val.checked_mul(factor) else { return self.reply_refusal("units.conversion.run", 201, "NumericOverflow", "exact rational conversion overflowed i128 bounds.", ExitCode::Usage, vec![]); };
-        let dec = format_terminating_decimal(res, 18);
+        let dec = fpline_units::rational::format_terminating_decimal(res, 18);
         let data = BTreeMap::from([("from".into(), JsonValue::string(from.symbol())), ("to".into(), JsonValue::string(to.symbol())), ("kind".into(), JsonValue::string(from.kind().name())), ("value".into(), JsonValue::string(raw_val.trim())), ("factor_numerator".into(), JsonValue::string(factor.numerator().to_string())), ("factor_denominator".into(), JsonValue::string(factor.denominator().to_string())), ("result_numerator".into(), JsonValue::string(res.numerator().to_string())), ("result_denominator".into(), JsonValue::string(res.denominator().to_string())), ("exact_decimal".into(), dec.as_ref().map_or(JsonValue::Null, JsonValue::string)), ("same_base_assumed".into(), JsonValue::Bool(same_base && matches!(from.kind(), KindId::GasVolume | KindId::LiquidVolume) && from != to)), ("evidence_cap".into(), JsonValue::string("exact_definition"))]);
         self.reply_ok("units.conversion.run", self.latest_anchor_id.clone(), data, format!("{} {} = {}/{} {}", raw_val.trim(), from.symbol(), res.numerator(), res.denominator(), to.symbol()))
     }
@@ -2394,7 +2393,7 @@ impl ServiceNode {
         if self.idempotency.is_dirty() && let Err(e) = self.idempotency.persist() && cell.is_none() {
             return Err(self.reply_refusal_for(Some(session), cell, verb, 505, "Indeterminate", &format!("replay idempotency persist failed: {e}"), ExitCode::Indeterminate, vec![]));
         }
-        if cell.and_then(parse_context).is_some_and(|c| self.anchor_lags_context(c)) {
+        if cell.and_then(ContextId::parse).is_some_and(|c| self.anchor_lags_context(c)) {
             return self.publish_current_anchor().map(Some).map_err(|e| self.reply_refusal_for(Some(session), cell, verb, 505, "Indeterminate", &format!("replay anchor publish failed: {e}"), ExitCode::Indeterminate, vec![]));
         }
         Ok(self.latest_anchor_id.clone())
@@ -2549,28 +2548,24 @@ fn doctor_row(id: &str, status: &str, evidence: &str, fix: &str) -> JsonValue {
     JsonValue::Object(BTreeMap::from([("id".into(), JsonValue::string(id)), ("status".into(), JsonValue::string(status)), ("evidence".into(), JsonValue::string(evidence)), ("fix".into(), JsonValue::string(fix)),]))
 }
 
-fn parse_context(s: &str) -> Option<ContextId> {
-    match s {
-        "CELL-SRC" => Some(ContextId::CellSrc), "CELL-FIL" => Some(ContextId::CellFil),
-        "CELL-REG" => Some(ContextId::CellReg), "CELL-SCR" => Some(ContextId::CellScr),
-        "CELL-FCST" => Some(ContextId::CellFcst), "CELL-POST" => Some(ContextId::CellPost),
-        "CELL-QUAR" => Some(ContextId::CellQuar), "CELL-DEC" => Some(ContextId::CellDec),
-        "CELL-GATE" => Some(ContextId::CellGate), "CELL-AUD" => Some(ContextId::CellAud),
-        _ => None,
-    }
-}
-
-fn sanitize_envelope_token(input: &str, fallback: &str) -> String {
-    let (mut out, mut prev_space) = (String::new(), true);
-    for ch in input.chars() {
-        if out.len() >= 480 { break; }
-        if ch.is_control() || ch.is_whitespace() {
-            if !prev_space { out.push(' '); prev_space = true; }
-        } else { out.push(ch); prev_space = false; }
-    }
-    let trimmed = out.trim();
-    if trimmed.is_empty() { fallback.to_owned() } else { trimmed.to_owned() }
-}
+pub(crate) use fpline_envelope::wire_args::{
+    insert_idem_fields, json_u64, optional_bool_arg, optional_nonblank_str_arg,
+    optional_opt_str_arg, optional_str_arg, parse_strict_i128_field, parse_strict_i64_field,
+};
+use fpline_envelope::wire_args::{
+    args_contain_protected_flag_key, is_valid_wire_verb, optional_u32_arg,
+    parse_optional_decimal_bound, sanitize_envelope_token,
+};
+pub(crate) use fpline_formats::hex::encode as hex_bytes;
+pub(crate) use fpline_formats::http_endpoint::{
+    format_http_endpoint, norm_http_endpoint, parse_http_endpoint_parts,
+};
+pub use fpline_runtime::fs_ops::{ensure_harvester_dir, unique_archive_dest};
+use fpline_runtime::fs_ops::load_or_create_lane_secret;
+pub(crate) use fpline_time::chicago::{
+    CHICAGO_TZIF_BYTES, GasDayResolveErr, parse_naesb_cycle, pinned_chicago_zones,
+    resolve_chicago_gas_day,
+};
 
 pub(crate) fn scoped_idem_key(world: &WorldId, principal: &str, key: &str) -> String {
     let world_s = world.to_string();
@@ -2588,268 +2583,8 @@ pub(crate) fn request_fingerprint(principal: &str, verb: &str, args: &BTreeMap<S
     Ok(hex_bytes(h.finalize().as_bytes()))
 }
 
-pub(crate) fn json_u64(v: &JsonValue) -> Option<u64> {
-    match v { JsonValue::Number(s) => s.parse().ok(), _ => None }
-}
-
-pub(crate) fn optional_str_arg<'a>(args: &'a BTreeMap<String, JsonValue>, key: &str, default: &'a str) -> Result<&'a str, &'static str> {
-    match args.get(key) { None | Some(JsonValue::Null) => Ok(default), Some(JsonValue::String(s)) => Ok(s.as_str()), Some(_) => Err("expected string argument") }
-}
-
-pub(crate) fn optional_opt_str_arg(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<Option<String>, &'static str> {
-    match args.get(key) { None | Some(JsonValue::Null) => Ok(None), Some(JsonValue::String(s)) => Ok(Some(s.clone())), Some(_) => Err("expected string argument") }
-}
-
-pub(crate) fn optional_nonblank_str_arg(args: &BTreeMap<String, JsonValue>, key: &str, default: &str) -> Result<String, String> {
-    let s = optional_str_arg(args, key, default).map_err(str::to_owned)?;
-    if s.trim().is_empty() { Err(format!("{key} must not be blank.")) } else { Ok(s.to_owned()) }
-}
-
-pub(crate) fn insert_idem_fields(map: &mut BTreeMap<String, JsonValue>, key: &str, req_digest: &str, principal: &str, status_ref: &str, outcome: Option<&str>) {
-    for (k, v) in [("_idem_key", key), ("_idem_req_digest", req_digest), ("_idem_principal", principal), ("_idem_status_ref", status_ref)] {
-        map.insert(k.into(), JsonValue::string(v));
-    }
-    if let Some(o) = outcome { map.insert("_idem_outcome".into(), JsonValue::string(o)); }
-}
-
-pub(crate) fn optional_bool_arg(args: &BTreeMap<String, JsonValue>, key: &str, default: bool) -> Result<bool, &'static str> {
-    match args.get(key) { None | Some(JsonValue::Null) => Ok(default), Some(JsonValue::Bool(b)) => Ok(*b), Some(_) => Err("expected boolean argument") }
-}
-
-fn optional_u32_arg(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<Option<u32>, &'static str> {
-    match args.get(key) { None | Some(JsonValue::Null) => Ok(None), Some(v) => json_u64(v).and_then(|n| u32::try_from(n).ok()).map(Some).ok_or("expected unsigned 32-bit integer argument") }
-}
-
-fn parse_optional_decimal_bound(
-    args: &BTreeMap<String, JsonValue>,
-    mantissa_key: &str,
-    scale_key: &str,
-) -> Result<Option<(i128, u8)>, String> {
-    let Some(val) = args.get(mantissa_key) else {
-        return Ok(None);
-    };
-    if matches!(val, JsonValue::Null) { return Ok(None); }
-    let Some(s) = val.as_str() else {
-        return Err(format!("{mantissa_key} must be an exact signed i128 integer string"));
-    };
-    let mantissa: i128 = s
-        .parse()
-        .map_err(|_| format!("{mantissa_key} must be an exact signed i128 integer string"))?;
-    let scale = match args.get(scale_key) {
-        None | Some(JsonValue::Null) => DEFAULT_AMOUNT_SCALE,
-        Some(v) => json_u64(v)
-            .and_then(|n| u8::try_from(n).ok())
-            .ok_or_else(|| format!("{scale_key} must be an unsigned u8 integer"))?,
-    };
-    Ok(Some((mantissa, scale)))
-}
-
-const CHICAGO_TZIF_BYTES: &[u8] = include_bytes!("../../fpline-time/fixtures/iana-2026c/America_Chicago.tzif");
-const CHICAGO_TZIF_BLAKE3: &str = "c297c8c60400f9a5c0051faad0b44086318366dfd490d09753c7712627929f05";
-
-pub(crate) fn pinned_chicago_zones() -> Result<fpline_time::ZoneDatabase, String> {
-    let pin = Digest::parse_hex(CHICAGO_TZIF_BLAKE3).map_err(|_| "invalid TZif pin".to_owned())?;
-    fpline_time::ZoneDatabase::from_tzif("2026c", "America/Chicago", CHICAGO_TZIF_BYTES, pin)
-        .map_err(|e| format!("pinned America/Chicago TZif: {e}"))
-}
-
-fn parse_exact_decimal_rational(raw: &str) -> Result<fpline_units::Rational, ()> {
-    fpline_units::rational::parse_exact_decimal_rational(raw)
-}
-
-fn format_terminating_decimal(r: fpline_units::Rational, max_scale: u32) -> Option<String> {
-    fpline_units::rational::format_terminating_decimal(r, max_scale)
-}
-
-/// Return a collision-free archive path inside `dir` (rejecting path separators/`..`, preserving
-/// trailing file extensions such as `.json`, bounding retries, and keeping names `<= 255` UTF-8 bytes).
-pub fn unique_archive_dest(dir: &Path, name: &std::ffi::OsStr, content: &[u8]) -> std::io::Result<PathBuf> {
-    let mut comps = Path::new(name).components();
-    let raw = name.as_encoded_bytes();
-    if raw.iter().any(|b| matches!(b, b'/' | b'\\' | b'\0'))
-        || !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(c)), None) if c == name)
-    {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "archive filename must be a single normal path component"));
-    }
-    let base = dir.join(name);
-    match fs::symlink_metadata(&base) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(base),
-        Err(e) => return Err(e),
-        Ok(_) => {}
-    }
-    let tag = &hash(content).to_hex()[..12];
-    let lossy = name.to_string_lossy();
-    let (stem, ext) = match lossy.rfind('.') {
-        Some(dot) if dot > 0 && lossy.len() - dot <= 32 => (&lossy[..dot], &lossy[dot..]),
-        _ => (lossy.as_ref(), ""),
-    };
-    for n in 0..10_000u64 {
-        let prefix = if n == 0 { format!("{tag}.") } else { format!("{tag}.{n}.") };
-        let keep_ext = if prefix.len() + ext.len() < 255 { ext } else { "" };
-        let max_stem = 255usize.saturating_sub(prefix.len() + keep_ext.len());
-        let mut end = stem.len().min(max_stem);
-        while end > 0 && !stem.is_char_boundary(end) { end -= 1; }
-        let cand = dir.join(format!("{prefix}{}{keep_ext}", &stem[..end]));
-        match fs::symlink_metadata(&cand) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(cand),
-            Err(e) => return Err(e),
-            Ok(_) => {}
-        }
-    }
-    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "exhausted archive collision suffixes"))
-}
-
 pub fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     OsDurableFs::new().read_bytes_bounded(path, max_bytes).map_err(|e| e.to_string())
-}
-
-/// Validate (and optionally create) `<data_dir>/harvester` and an optional single normal child `sub`,
-/// refusing empty/`..` traversal paths and symlinks at `<data_dir>`, `harvester`, and `<sub>`.
-pub fn ensure_harvester_dir(data_dir: &Path, sub: Option<&str>, create: bool) -> Result<Option<PathBuf>, String> {
-    if data_dir.as_os_str().is_empty() || data_dir.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-        return Err(format!("refusing empty or parent-traversal data_dir {}", data_dir.display()));
-    }
-    let check_or_make = |p: &Path, recursive: bool, label: &str| -> Result<bool, String> {
-        match fs::symlink_metadata(p) {
-            Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(true),
-            Ok(_) => Err(format!("refusing symlink or non-directory {label} {}", p.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => Ok(false),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let r = if recursive { fs::create_dir_all(p) } else { fs::create_dir(p) };
-                if let Err(ce) = r && ce.kind() != std::io::ErrorKind::AlreadyExists {
-                    return Err(format!("create {label} {}: {ce}", p.display()));
-                }
-                match fs::symlink_metadata(p) {
-                    Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(true),
-                    Ok(_) => Err(format!("refusing symlink or non-directory {label} {}", p.display())),
-                    Err(se) => Err(format!("stat {label} {}: {se}", p.display())),
-                }
-            }
-            Err(e) => Err(format!("stat {label} {}: {e}", p.display())),
-        }
-    };
-    let root: PathBuf = data_dir.components().collect();
-    if !check_or_make(&root, true, "data_dir")? { return Ok(None); }
-    let harv = root.join("harvester");
-    if !check_or_make(&harv, false, "harvester dir")? { return Ok(None); }
-    let Some(child) = sub else { return Ok(Some(harv)); };
-    let mut cc = Path::new(child).components();
-    if !matches!((cc.next(), cc.next()), (Some(std::path::Component::Normal(_)), None)) {
-        return Err(format!("invalid harvester subdir '{child}'"));
-    }
-    let target = harv.join(child);
-    if !check_or_make(&target, false, child)? { return Ok(None); }
-    Ok(Some(target))
-}
-
-pub(crate) fn parse_http_endpoint_parts(endpoint: &str) -> Result<(String, String, Option<u16>, String), String> {
-    fpline_formats::http_endpoint::parse_http_endpoint_parts(endpoint)
-}
-
-pub(crate) fn format_http_endpoint(scheme: &str, host: &str, port: Option<u16>, path_query: &str) -> String {
-    fpline_formats::http_endpoint::format_http_endpoint(scheme, host, port, path_query)
-}
-
-pub(crate) fn parse_naesb_cycle(raw: &str) -> Option<fpline_time::Cycle> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "timely" | "tim" => Some(fpline_time::Cycle::Timely),
-        "evening" | "eve" => Some(fpline_time::Cycle::Evening),
-        "intraday1" | "id1" => Some(fpline_time::Cycle::Intraday1),
-        "intraday2" | "id2" => Some(fpline_time::Cycle::Intraday2),
-        "intraday3" | "id3" => Some(fpline_time::Cycle::Intraday3),
-        _ => None,
-    }
-}
-
-pub(crate) fn parse_strict_i128_field(m: &BTreeMap<String, JsonValue>, key: &str) -> Option<i128> {
-    match m.get(key) {
-        Some(JsonValue::Number(s) | JsonValue::String(s)) if s != "-0" => {
-            let d = s.strip_prefix('-').unwrap_or(s);
-            (!d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()) && !(d.len() > 1 && d.starts_with('0'))).then(|| s.parse::<i128>().ok()).flatten()
-        }
-        _ => None,
-    }
-}
-
-pub(crate) fn parse_strict_i64_field(m: &BTreeMap<String, JsonValue>, key: &str) -> Option<i64> {
-    parse_strict_i128_field(m, key).and_then(|v| i64::try_from(v).ok())
-}
-
-pub(crate) enum GasDayResolveErr {
-    CalendarUnavailable,
-    InvalidDate,
-}
-
-pub(crate) fn resolve_chicago_gas_day(date: fpline_time::CivilDate) -> Result<(fpline_time::ZoneDatabase, fpline_time::GasDay), GasDayResolveErr> {
-    let zones = pinned_chicago_zones().map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
-    let cal_id = fpline_core::CalendarId::parse("CAL-NAESB-CCT").map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
-    let start = fpline_time::LocalTime::new(9, 0, 0).map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
-    let ev = fpline_time::CalendarEvidence::synthetic("NAESB WGQ 1.3.1 09:00 Central reference", hash(CHICAGO_TZIF_BYTES)).map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
-    let cal = fpline_time::GasDayCalendar::new(cal_id, "America/Chicago", start, zones.snapshot(), ev).map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
-    let day = cal.day(date, &zones).map_err(|_| GasDayResolveErr::InvalidDate)?;
-    Ok((zones, day))
-}
-
-fn load_or_create_lane_secret(ops_dir: &Path, session_secret: &[u8; 32]) -> Result<[u8; 32], String> {
-    let om = fs::symlink_metadata(ops_dir).map_err(|e| format!("stat ops dir: {e}"))?;
-    if om.file_type().is_symlink() || !om.file_type().is_dir() {
-        return Err(format!("refusing symlink or non-directory ops dir {}", ops_dir.display()));
-    }
-    let key_path = ops_dir.join("lane_secret.key");
-    let mut os_fs = OsDurableFs::new();
-    let read_valid = |_fs_ref: &mut OsDurableFs| -> Result<Option<[u8; 32]>, String> {
-        #[cfg(unix)]
-        let bytes = {
-            use std::io::Read as _;
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            let mut opts = fs::OpenOptions::new();
-            opts.read(true).custom_flags(fpline_runtime::storage::unix_nofollow_nonblock_flags());
-            let file = match opts.open(&key_path) {
-                Ok(f) => f,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(format!("open lane_secret.key: {e}")),
-            };
-            let meta = file.metadata().map_err(|e| format!("fstat lane_secret.key: {e}"))?;
-            if !meta.file_type().is_file() { return Err("refusing symlink or non-file ops/lane_secret.key".into()); }
-            let mode = meta.permissions().mode();
-            if mode & 0o7177 != 0 { return Err(format!("ops/lane_secret.key has insecure permissions {:04o}; expected 0600", mode & 0o7777)); }
-            let mut buf = Vec::with_capacity(33);
-            file.take(33).read_to_end(&mut buf).map_err(|e| format!("read lane_secret.key: {e}"))?;
-            buf
-        };
-        #[cfg(not(unix))]
-        let Some(bytes) = _fs_ref.read_bytes_bounded_opt(&key_path, 64).map_err(|e| format!("read lane_secret.key: {e}"))? else { return Ok(None); };
-        let arr: [u8; 32] = bytes.try_into().map_err(|_| "corrupt ops/lane_secret.key: expected 32 bytes".to_owned())?;
-        if arr.iter().all(|&b| b == arr[0]) { return Err("degenerate constant-byte ops/lane_secret.key".into()); }
-        Ok(Some(arr))
-    };
-    if let Some(arr) = read_valid(&mut os_fs)? { return Ok(arr); }
-    let mut h = Hasher::new(); h.update(b"fpline.service.lane_secret.v1"); h.update(session_secret);
-    let mut secret = *h.finalize().as_bytes();
-    if secret.iter().all(|&b| b == secret[0]) { let mut h2 = Hasher::new(); h2.update(&secret); h2.update(&[1]); secret = *h2.finalize().as_bytes(); }
-    static LANE_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let mut staged = None;
-    for _ in 0..64 {
-        let cand = ops_dir.join(format!(".lane_secret.{}.{}.tmp", std::process::id(), LANE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        let mut opts = fs::OpenOptions::new(); opts.write(true).create_new(true);
-        #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
-        match opts.open(&cand) { Ok(f) => { staged = Some((cand, f)); break; } Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue, Err(e) => return Err(format!("stage lane_secret.key: {e}")) }
-    }
-    let (tmp, mut f) = staged.ok_or_else(|| "lane_secret.key staging collision after 64 probes".to_owned())?;
-    let still_real_dir = || fs::symlink_metadata(ops_dir).ok().is_some_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir());
-    let fail_tmp = |f_opt: Option<fs::File>, msg: String| { drop(f_opt); if still_real_dir() { let _ = fs::remove_file(&tmp); } Err(msg) };
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; if let Err(e) = f.set_permissions(fs::Permissions::from_mode(0o600)) { return fail_tmp(Some(f), format!("chmod lane_secret.key: {e}")); } }
-    use std::io::Write as _;
-    if let Err(e) = f.write_all(&secret).and_then(|()| f.sync_all()) { return fail_tmp(Some(f), format!("write lane_secret.key: {e}")); }
-    drop(f);
-    if !still_real_dir() { return Err(format!("refusing symlink or replaced ops dir {}", ops_dir.display())); }
-    let link_res = fs::hard_link(&tmp, &key_path);
-    if still_real_dir() { let _ = fs::remove_file(&tmp); }
-    match link_res {
-        Ok(()) => { fpline_runtime::storage::DurableFs::flush_dir(&mut os_fs, ops_dir, fpline_runtime::storage::FlushMode::for_current_target()).map_err(|e| format!("flush ops dir for lane_secret.key: {e}"))?; Ok(secret) }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_valid(&mut os_fs)?.ok_or_else(|| "ops/lane_secret.key vanished during concurrent open".to_owned()),
-        Err(e) => Err(format!("publish lane_secret.key: {e}")),
-    }
 }
 
 pub(crate) fn parse_business_calendar_arg(
@@ -3394,19 +3129,6 @@ impl ServiceNode {
     }
 }
 
-pub(crate) fn norm_http_endpoint(ep: &str) -> String {
-    fpline_formats::http_endpoint::norm_http_endpoint(ep)
-}
-
-pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut s, "{b:02x}");
-    }
-    s
-}
-
 fn erb_manifest_json(
     erb_id: &str,
     digest_hex: &str,
@@ -3455,41 +3177,4 @@ fn erb_report_json(rep: &fpline_formats::erb::RecoveryVerificationReport) -> Jso
         ("report_digest".into(), JsonValue::string(hex_bytes(&rep.report_digest))),
         ("classes".into(), JsonValue::Object(classes)),
     ]))
-}
-
-fn is_valid_wire_verb(value: &str) -> bool {
-    value.len() <= 256 && value.contains('.') && !value.split('.').any(|p| p.is_empty() || !p.as_bytes()[0].is_ascii_lowercase() || !p.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
-}
-
-fn normalize_flag_key(s: &str) -> String {
-    s.bytes().filter(|b| b.is_ascii_alphanumeric()).map(|b| b.to_ascii_lowercase() as char).collect()
-}
-
-fn protected_flag_key_set() -> &'static BTreeSet<String> {
-    static SET: OnceLock<BTreeSet<String>> = OnceLock::new();
-    SET.get_or_init(|| {
-        let cf = fpline_registry::canonical::CanonicalFlags::embedded();
-        let mut out = BTreeSet::new();
-        for row in cf.flags() {
-            out.insert(normalize_flag_key(&row.name));
-            if let Some((head, rest)) = row.name.split_once('_') && head.len() >= 4 && !head.ends_with("ed") && !head.ends_with("ing") {
-                out.insert(normalize_flag_key(&format!("{head}ed_{rest}")));
-            }
-            for alias in &row.retired_aliases { out.insert(normalize_flag_key(alias)); }
-        }
-        for (alias, _) in cf.retired_flags() { out.insert(normalize_flag_key(alias)); }
-        out
-    })
-}
-
-fn args_contain_protected_flag_key(args: &BTreeMap<String, JsonValue>) -> bool {
-    fn walk_obj(map: &BTreeMap<String, JsonValue>, set: &BTreeSet<String>, depth: usize) -> bool {
-        if depth > json::MAX_DEPTH { return true; }
-        map.iter().any(|(k, v)| { let n = normalize_flag_key(k); (!n.is_empty() && set.contains(&n)) || walk_val(v, set, depth + 1) })
-    }
-    fn walk_val(val: &JsonValue, set: &BTreeSet<String>, depth: usize) -> bool {
-        if depth > json::MAX_DEPTH { return true; }
-        match val { JsonValue::Object(m) => walk_obj(m, set, depth), JsonValue::Array(a) => a.iter().any(|x| walk_val(x, set, depth + 1)), _ => false }
-    }
-    walk_obj(args, protected_flag_key_set(), 0)
 }

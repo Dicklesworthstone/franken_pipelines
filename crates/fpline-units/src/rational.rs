@@ -670,6 +670,32 @@ pub fn parse_rational_str(s: &str) -> Result<Rational, String> {
     }
 }
 
+/// Exact total order over two `Rational` values using continued-fraction reduction without overflow.
+#[must_use]
+pub fn cmp_rational(a: Rational, b: Rational) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let sign = a.numerator().signum().cmp(&b.numerator().signum());
+    if sign != Ordering::Equal {
+        return sign;
+    }
+    let (mut an, mut ad) = (a.numerator().unsigned_abs(), a.denominator());
+    let (mut bn, mut bd) = (b.numerator().unsigned_abs(), b.denominator());
+    let mut reverse = a.numerator() < 0;
+    loop {
+        let order = (an / ad).cmp(&(bn / bd));
+        if order != Ordering::Equal {
+            return if reverse { order.reverse() } else { order };
+        }
+        let (ar, br) = (an % ad, bn % bd);
+        if ar == 0 || br == 0 {
+            let order = ar.cmp(&br);
+            return if reverse { order.reverse() } else { order };
+        }
+        (an, ad, bn, bd) = (ad, ar, bd, br);
+        reverse = !reverse;
+    }
+}
+
 #[cfg(test)]
 mod format_parse_tests {
     use super::*;
@@ -680,5 +706,13 @@ mod format_parse_tests {
         assert_eq!(format_terminating_decimal(r, 6).as_deref(), Some("-12.34"));
         assert_eq!(parse_rational_str("7/4").unwrap(), Rational::new(7, 4).unwrap());
         assert_eq!(format_terminating_decimal(Rational::new(1, 3).unwrap(), 6), None);
+        assert_eq!(
+            cmp_rational(Rational::new(-3, 4).unwrap(), Rational::new(-2, 3).unwrap()),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            cmp_rational(Rational::new(2, 3).unwrap(), Rational::new(3, 4).unwrap()),
+            std::cmp::Ordering::Less
+        );
     }
 }

@@ -101,6 +101,23 @@ pub enum EntityRef {
     Company(CompanyId),
     KeyPoint(KeyPointId),
 }
+impl EntityRef {
+    pub fn parse_kind_id(kind: &str, id: &str) -> Result<Self, CrosswalkError> {
+        match kind {
+            "company" => Ok(Self::Company(CompanyId::parse(id)?)),
+            "key_point" => Ok(Self::KeyPoint(KeyPointId::parse(id)?)),
+            _ => Err(CrosswalkError::Invalid(
+                "entity_kind must be company|key_point",
+            )),
+        }
+    }
+    pub fn kind_and_id(&self) -> (&'static str, &str) {
+        match self {
+            Self::Company(c) => ("company", c.as_str()),
+            Self::KeyPoint(k) => ("key_point", k.as_str()),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum IdentifierScheme {
@@ -120,6 +137,17 @@ impl IdentifierScheme {
             Self::Eia176Company => "eia176_company",
             Self::CerCompanyName => "cer_company_name",
             Self::CerKeyPoint => "cer_key_point",
+        }
+    }
+    pub fn from_wire_str(s: &str) -> Option<Self> {
+        match s {
+            "ferc_cid" => Some(Self::FercCid),
+            "ferc_dbf_respondent" => Some(Self::FercDbfRespondent),
+            "phmsa_opid" => Some(Self::PhmsaOpid),
+            "eia176_company" => Some(Self::Eia176Company),
+            "cer_company_name" => Some(Self::CerCompanyName),
+            "cer_key_point" => Some(Self::CerKeyPoint),
+            _ => None,
         }
     }
 }

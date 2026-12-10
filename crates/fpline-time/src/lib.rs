@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod business;
+pub mod chicago;
 mod civil;
 mod error;
 mod gasday;

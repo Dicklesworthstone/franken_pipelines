@@ -15,6 +15,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use fpline_core::Digest;
+use fpline_formats::http_endpoint::{
+    norm_http_endpoint as norm_ep, parse_http_endpoint_parts as parse_endpoint_parts,
+};
 use fpline_core::hash::{hash, sha256_bytes};
 use fpline_envelope::{JsonValue, json};
 use fpline_harvest::TERMS_REVIEW_SECONDS;
@@ -812,12 +815,6 @@ pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkIt
 
 pub fn parse_host_class(s: &str) -> Result<HostClass, String> {
     fpline_harvest::plan_codec::parse_host_class(s)
-}
-
-fn norm_ep(ep: &str) -> String { crate::daemon::norm_http_endpoint(ep) }
-
-fn parse_endpoint_parts(endpoint: &str) -> Result<(String, String, Option<u16>, String), String> {
-    crate::daemon::parse_http_endpoint_parts(endpoint)
 }
 
 fn parse_http_response(raw: &[u8], max_bytes: usize) -> Result<TransportResponse, String> {

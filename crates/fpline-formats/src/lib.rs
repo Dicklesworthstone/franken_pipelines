@@ -7,6 +7,7 @@
 pub mod decision_header;
 pub mod erb;
 pub mod frame;
+pub mod hex;
 pub mod http_endpoint;
 pub mod qty;
 pub mod testlog;

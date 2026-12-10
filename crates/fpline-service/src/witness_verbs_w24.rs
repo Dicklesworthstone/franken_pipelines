@@ -43,18 +43,11 @@ fn build_mset(ms: &wc::ParsedMonthlySetSpec, adms: &mut BTreeMap<Digest, FilingA
     })).collect::<Result<Vec<_>, mul::MultiplierError>>()?;
     mul::MonthlySet::from_supplied(mul::MonthlySetSpec { series_id: ms.series_id.clone(), calendar_year: ms.calendar_year, release_vintage: ms.release_vintage.clone(), source, observations })
 }
-fn parse_xw_ent(k: &str, id: &str) -> Result<xwi::EntityRef, xwi::CrosswalkError> {
-    match k { "company" => Ok(xwi::EntityRef::Company(xwi::CompanyId::parse(id)?)), "key_point" => Ok(xwi::EntityRef::KeyPoint(xwi::KeyPointId::parse(id)?)), _ => Err(xwi::CrosswalkError::Invalid("entity_kind must be company|key_point")) }
-}
+fn parse_xw_ent(k: &str, id: &str) -> Result<xwi::EntityRef, xwi::CrosswalkError> { xwi::EntityRef::parse_kind_id(k, id) }
 fn parse_xw_sch(s: &str) -> Result<xwi::IdentifierScheme, xwi::CrosswalkError> {
-    match s {
-        "ferc_cid" => Ok(xwi::IdentifierScheme::FercCid), "ferc_dbf_respondent" => Ok(xwi::IdentifierScheme::FercDbfRespondent),
-        "phmsa_opid" => Ok(xwi::IdentifierScheme::PhmsaOpid), "eia176_company" => Ok(xwi::IdentifierScheme::Eia176Company),
-        "cer_company_name" => Ok(xwi::IdentifierScheme::CerCompanyName), "cer_key_point" => Ok(xwi::IdentifierScheme::CerKeyPoint),
-        _ => Err(xwi::CrosswalkError::Invalid("unknown identifier scheme")),
-    }
+    xwi::IdentifierScheme::from_wire_str(s).ok_or(xwi::CrosswalkError::Invalid("unknown identifier scheme"))
 }
-fn ent_pair(e: &xwi::EntityRef) -> (&'static str, &str) { match e { xwi::EntityRef::Company(c) => ("company", c.as_str()), xwi::EntityRef::KeyPoint(k) => ("key_point", k.as_str()) } }
+fn ent_pair(e: &xwi::EntityRef) -> (&'static str, &str) { e.kind_and_id() }
 fn lstate_str(st: xwh::LinkState) -> &'static str { match st { xwh::LinkState::Known => "known", xwh::LinkState::Estimated => "estimated", xwh::LinkState::Conflicted => "conflicted", xwh::LinkState::Retired => "retired" } }
 fn map_wp_src(s: &wc::ParsedWorkpaperSourceId) -> wp::WorkpaperSourceId {
     match s { wc::ParsedWorkpaperSourceId::Workbook(h) => wp::WorkpaperSourceId::Workbook(*h), wc::ParsedWorkpaperSourceId::Mapping(d) => wp::WorkpaperSourceId::Mapping(*d), wc::ParsedWorkpaperSourceId::Basis(d) => wp::WorkpaperSourceId::Basis(*d), wc::ParsedWorkpaperSourceId::Exclusion(d) => wp::WorkpaperSourceId::Exclusion(*d) }

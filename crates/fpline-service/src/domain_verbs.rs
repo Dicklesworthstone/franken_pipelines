@@ -2853,146 +2853,15 @@ impl ServiceNode {
     }
 }
 
-fn parse_string_list_arg(
-    args: &BTreeMap<String, JsonValue>,
-    key: &str,
-) -> Result<Vec<String>, String> {
-    match args.get(key) {
-        None | Some(JsonValue::Null) => Ok(Vec::new()),
-        Some(JsonValue::String(s)) => Ok(s
-            .split(',')
-            .map(str::trim)
-            .filter(|part| !part.is_empty())
-            .map(ToOwned::to_owned)
-            .collect()),
-        Some(JsonValue::Array(items)) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                let Some(s) = item.as_str() else {
-                    return Err(format!("{key} array entries must be strings"));
-                };
-                if !s.trim().is_empty() {
-                    out.push(s.trim().to_owned());
-                }
-            }
-            Ok(out)
-        }
-        Some(_) => Err(format!("{key} must be a string array or comma-separated string")),
-    }
-}
-
+use fpline_envelope::wire_args::{
+    OpenDecisionEval, decision_time, evaluate_open_decisions, parse_string_list_arg,
+};
 #[cfg(feature = "m0")]
-pub(crate) fn parse_rational_str(s: &str) -> Result<fpline_units::Rational, String> {
-    fpline_units::rational::parse_rational_str(s)
-}
-
+pub(crate) use fpline_formats::hex::decode as decode_hex_bytes;
 #[cfg(feature = "m0")]
-pub(crate) fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, &'static str> {
-    let (pairs, rem) = hex.as_bytes().as_chunks::<2>();
-    if pairs.is_empty() || !rem.is_empty() { return Err("hex string must be non-empty and even-length"); }
-    let mut out = Vec::with_capacity(pairs.len());
-    for &[h, l] in pairs {
-        let hi = hex_nibble(h).ok_or("invalid hex nibble")?;
-        let lo = hex_nibble(l).ok_or("invalid hex nibble")?;
-        out.push((hi << 4) | lo);
-    }
-    Ok(out)
-}
-
+pub(crate) use fpline_units::rational::parse_rational_str;
 #[cfg(feature = "m0")]
-const fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-struct OpenDecisionEval {
-    effective_status: OpenStatus,
-    closed_by: Option<String>,
-    active_scopes: Vec<String>,
-    expired_count: usize,
-}
-
-fn decision_time(record: &JsonValue) -> Option<i64> {
-    parse_iso_timestamp_unix_secs(record.get("decided_at")?.as_str()?).ok()
-}
-
-fn evaluate_open_decisions(
-    base_status: OpenStatus,
-    history: &[JsonValue],
-    as_of_unix: i64,
-) -> OpenDecisionEval {
-    let mut superseded = BTreeSet::new();
-    let mut dated = BTreeMap::new();
-    let visible: Vec<_> = history.iter().filter_map(|record| {
-        let when = decision_time(record).filter(|when| *when <= as_of_unix)?;
-        let id = record.get("odr_id")?.as_str()?;
-        if let Some(prior) = record.get("supersedes").and_then(JsonValue::as_str)
-            && dated.get(prior).is_some_and(|&time| time <= when)
-        {
-            superseded.insert(prior);
-        }
-        dated.insert(id, when);
-        Some((id, when, record))
-    }).collect();
-
-    let mut unconditional = None;
-    let mut active_scopes = Vec::new();
-    let mut expired_count = 0;
-    for (id, when, record) in visible {
-        if let Some(expiry) = record.get("expires_at").and_then(JsonValue::as_str) {
-            let Ok(expires_at) = parse_iso_timestamp_unix_secs(expiry) else { continue };
-            if expires_at < as_of_unix {
-                expired_count += 1;
-                continue;
-            }
-        }
-        // Expiry leaves the supersession recorded. It cannot revive the prior approval.
-        if superseded.contains(id) { continue; }
-        if let Some(scope) = record.get("scope").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-            if !active_scopes.iter().any(|existing| existing == scope) {
-                active_scopes.push(scope.to_owned());
-            }
-        } else if unconditional.is_none_or(|(_, previous)| when >= previous) {
-            unconditional = Some((id, when));
-        }
-    }
-    let closed_by = unconditional.map(|(id, _)| id.to_owned());
-    let effective_status = if closed_by.is_some() {
-        OpenStatus::Resolved
-    } else if !active_scopes.is_empty() {
-        OpenStatus::Partial
-    } else {
-        base_status
-    };
-    OpenDecisionEval { effective_status, closed_by, active_scopes, expired_count }
-}
-
-#[cfg(feature = "m0")]
-fn cmp_rational(a: fpline_units::Rational, b: fpline_units::Rational) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let sign = a.numerator().signum().cmp(&b.numerator().signum());
-    if sign != Ordering::Equal { return sign; }
-    let (mut an, mut ad) = (a.numerator().unsigned_abs(), a.denominator());
-    let (mut bn, mut bd) = (b.numerator().unsigned_abs(), b.denominator());
-    let mut reverse = a.numerator() < 0;
-    loop {
-        let order = (an / ad).cmp(&(bn / bd));
-        if order != Ordering::Equal {
-            return if reverse { order.reverse() } else { order };
-        }
-        let (ar, br) = (an % ad, bn % bd);
-        if ar == 0 || br == 0 {
-            let order = ar.cmp(&br);
-            return if reverse { order.reverse() } else { order };
-        }
-        (an, ad, bn, bd) = (ad, ar, bd, br);
-        reverse = !reverse;
-    }
-}
+use fpline_units::rational::cmp_rational;
 
 #[cfg(feature = "m0")]
 fn parse_cal_date(s: &str) -> Option<fpline_ratebase::position_event::CalendarDate> {
@@ -3110,14 +2979,5 @@ fn m0_xwalk_policy() -> Result<fpline_crosswalk::normalization::NamePolicy, Stri
 
 #[cfg(feature = "m0")]
 fn parse_xwalk_scheme(s: &str) -> Option<fpline_crosswalk::identity::IdentifierScheme> {
-    use fpline_crosswalk::identity::IdentifierScheme;
-    match s {
-        "ferc_cid" => Some(IdentifierScheme::FercCid),
-        "ferc_dbf_respondent" => Some(IdentifierScheme::FercDbfRespondent),
-        "phmsa_opid" => Some(IdentifierScheme::PhmsaOpid),
-        "eia176_company" => Some(IdentifierScheme::Eia176Company),
-        "cer_company_name" => Some(IdentifierScheme::CerCompanyName),
-        "cer_key_point" => Some(IdentifierScheme::CerKeyPoint),
-        _ => None,
-    }
+    fpline_crosswalk::identity::IdentifierScheme::from_wire_str(s)
 }

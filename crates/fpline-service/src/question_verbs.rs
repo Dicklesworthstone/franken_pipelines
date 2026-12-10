@@ -9,10 +9,11 @@ use fpline_automata::{
 };
 use fpline_core::hash::{hash, sha256_bytes};
 use fpline_core::{Digest, WorldId};
+use fpline_envelope::wire_args::{expand_slot_template, question_card_full, question_card_summary};
 use fpline_envelope::{ExitCode, JsonValue, Mode, json};
 use fpline_ledger::{ContextId, DeltaRecord, HeadWitness};
 use fpline_object::RawProvenance;
-use fpline_registry::canonical::{CanonicalQuestions, QuestionCard};
+use fpline_registry::canonical::CanonicalQuestions;
 use fpline_runtime::storage::{
     DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
@@ -821,54 +822,4 @@ impl ServiceNode {
         if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 505, "Indeterminate", &format!("CELL-SRC committed seq {} but idempotency persist failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]); }
         self.reply_ok("survey.raw.register", Some(anchor), data, format!("registered manual RawObject {raw_id} ({source_key})"))
     }
-}
-
-fn question_card_summary(c: &QuestionCard) -> JsonValue {
-    JsonValue::Object(BTreeMap::from([
-        ("id".into(), JsonValue::string(&c.id)), ("reader".into(), JsonValue::string(&c.reader)),
-        ("question".into(), JsonValue::string(&c.question)), ("milestone".into(), JsonValue::string(&c.milestone)),
-        ("status".into(), JsonValue::string(&c.status)), ("fixture".into(), JsonValue::string(&c.fixture)),
-        ("modes".into(), JsonValue::Array(c.modes.iter().map(JsonValue::string).collect())),
-    ]))
-}
-
-fn question_card_full(c: &QuestionCard) -> JsonValue {
-    let slots = c.slots.iter().map(|s| JsonValue::Object(BTreeMap::from([("name".into(), JsonValue::string(&s.name)), ("kind".into(), JsonValue::string(&s.kind)), ("required".into(), JsonValue::Bool(s.required)), ("default".into(), s.default.as_ref().map_or(JsonValue::Null, JsonValue::string))]))).collect();
-    let recipe = c.recipe.iter().map(|st| JsonValue::Object(BTreeMap::from([("verb".into(), JsonValue::string(&st.verb)), ("class".into(), JsonValue::string(&st.class)), ("page_limit".into(), JsonValue::unsigned(u64::from(st.page_limit)))]))).collect();
-    JsonValue::Object(BTreeMap::from([
-        ("id".into(), JsonValue::string(&c.id)), ("reader".into(), JsonValue::string(&c.reader)),
-        ("question".into(), JsonValue::string(&c.question)), ("slots".into(), JsonValue::Array(slots)),
-        ("modes".into(), JsonValue::Array(c.modes.iter().map(JsonValue::string).collect())),
-        ("recipe".into(), JsonValue::Array(recipe)), ("answer_fields".into(), JsonValue::Array(c.answer_fields.iter().map(JsonValue::string).collect())),
-        ("expected_refusals".into(), JsonValue::Array(c.expected_refusals.iter().map(|r| JsonValue::unsigned(u64::from(*r))).collect())),
-        ("owner".into(), JsonValue::string(&c.owner)), ("milestone".into(), JsonValue::string(&c.milestone)),
-        ("fixture".into(), JsonValue::string(&c.fixture)), ("status".into(), JsonValue::string(&c.status)),
-    ]))
-}
-
-/// Single-pass `{slot}` expander: never re-expands `{...}` inside bound values, preserves literal
-/// `{` in caller values, and returns `None` if any template `{placeholder}` is unbound or unclosed.
-fn expand_slot_template(template: &str, slots: &BTreeMap<String, String>) -> Result<Option<String>, &'static str> {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    let mut missing = false;
-    while let Some(open) = rest.find('{') {
-        let prefix = &rest[..open];
-        if prefix.contains('}') { return Err("unmatched '}' in question recipe template"); }
-        if !missing { out.push_str(prefix); }
-        let after = &rest[open + 1..];
-        let Some(close) = after.find('}') else { return Err("unclosed '{' in question recipe template"); };
-        let key = &after[..close];
-        if key.is_empty() || key.contains('{') { return Err("malformed placeholder in question recipe template"); }
-        match slots.get(key) {
-            Some(val) if !missing => out.push_str(val),
-            Some(_) => {}
-            None => missing = true,
-        }
-        rest = &after[close + 1..];
-    }
-    if rest.contains('}') { return Err("unmatched '}' in question recipe template"); }
-    if missing { return Ok(None); }
-    out.push_str(rest);
-    Ok(Some(out))
 }
