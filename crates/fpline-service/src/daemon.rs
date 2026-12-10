@@ -1057,6 +1057,10 @@ impl ServiceNode {
     pub(crate) fn handle_anchor_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("anchor.show", &e); }
         let requested_aid = match optional_opt_str_arg(args, "anchor") { Ok(v) => v, Err(m) => return self.reply_refusal("anchor.show", 201, "InvalidAnchorArg", m, ExitCode::Usage, vec![]) };
+        let requested_latest = match optional_bool_arg(args, "latest", false) { Ok(v) => v, Err(m) => return self.reply_refusal("anchor.show", 201, "InvalidAnchorArg", m, ExitCode::Usage, vec![]) };
+        if requested_latest && requested_aid.is_some() {
+            return self.reply_refusal("anchor.show", 201, "ConflictingAnchorFilter", "anchor show --latest cannot be combined with --anchor.", ExitCode::Usage, vec![]);
+        }
         let anchor = if let Some(ref req_id) = requested_aid {
             let Some(a) = self.anchor_at(req_id) else { return self.reply_refusal("anchor.show", 561, "UnknownAnchor", &format!("Requested anchor '{req_id}' does not exist."), ExitCode::Conflict, vec![]); };
             a
@@ -1351,35 +1355,17 @@ impl ServiceNode {
                 Some(_) => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", "effective_utc_ns must be a signed 64-bit integer.", ExitCode::Usage, vec![]),
             };
             if body.trim().is_empty() && title.trim().is_empty() { return self.reply_refusal("filing.ingest", 201, "MissingTariffText", "tariff_doc ingest requires non-empty title or body.", ExitCode::Usage, vec![]); }
-            let mut doc_map = BTreeMap::from([
-                ("tariff_id".into(), JsonValue::string(&tariff_id)),
-                ("pipeline_id".into(), JsonValue::string(&pipeline_id)),
-                ("section_id".into(), JsonValue::string(&section_id)),
-                ("title".into(), JsonValue::string(&title)),
-                ("body".into(), JsonValue::string(&body)),
-                ("effective_utc_ns".into(), JsonValue::Number(effective_utc_ns.to_string())),
-            ]);
-            let Ok(cas_bytes) = json::encode(&JsonValue::Object(doc_map.clone())) else {
-                return self.reply_refusal("filing.ingest", 201, "InvalidTariffDoc", "cannot encode tariff_doc", ExitCode::Usage, vec![]);
-            };
+            let mut doc_map = BTreeMap::from([("tariff_id".into(), JsonValue::string(&tariff_id)), ("pipeline_id".into(), JsonValue::string(&pipeline_id)), ("section_id".into(), JsonValue::string(&section_id)), ("title".into(), JsonValue::string(&title)), ("body".into(), JsonValue::string(&body)), ("effective_utc_ns".into(), JsonValue::Number(effective_utc_ns.to_string()))]);
+            let Ok(cas_bytes) = json::encode(&JsonValue::Object(doc_map.clone())) else { return self.reply_refusal("filing.ingest", 201, "InvalidTariffDoc", "cannot encode tariff_doc", ExitCode::Usage, vec![]); };
             let (cas_m, _) = match self.cas.put_bytes(&cas_bytes) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
             let head = self.ledger.head(ContextId::CellFil);
             let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("tariff_id".into(), JsonValue::string(&tariff_id)), ("seq".into(), JsonValue::unsigned(head.seq + 1)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex()))]);
             let outcome_str = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-            if let Some(ref key) = scoped_key {
-                doc_map.insert("_idem_key".into(), JsonValue::string(key));
-                doc_map.insert("_idem_req_digest".into(), JsonValue::string(&req_digest));
-                doc_map.insert("_idem_principal".into(), JsonValue::string(&session.principal_id));
-                doc_map.insert("_idem_status_ref".into(), JsonValue::string(&tariff_id));
-                doc_map.insert("_idem_outcome".into(), JsonValue::string(&outcome_str));
-            }
-            let Ok(delta_bytes) = json::encode(&JsonValue::Object(doc_map)) else {
-                return self.reply_refusal("filing.ingest", 201, "InvalidTariffDoc", "cannot encode tariff_doc delta", ExitCode::Usage, vec![]);
-            };
+            if let Some(ref key) = scoped_key { insert_idem_fields(&mut doc_map, key, &req_digest, &session.principal_id, &tariff_id, Some(&outcome_str)); }
+            let Ok(delta_bytes) = json::encode(&JsonValue::Object(doc_map)) else { return self.reply_refusal("filing.ingest", 201, "InvalidTariffDoc", "cannot encode tariff_doc delta", ExitCode::Usage, vec![]); };
             let delta = DeltaRecord { kind: "tariff.doc".into(), lane: "operator".into(), subject: tariff_id.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: delta_bytes };
             let trow = fpline_projection::TariffTextRow { tariff_id: tariff_id.clone(), context: "CELL-FIL".into(), seq: head.seq + 1, pipeline_id, section_id, title, body, effective_utc_ns, source_cas_digest: *cas_m.root.as_bytes() };
-            let hum = format!("ingested tariff_doc {tariff_id}");
-            return self.commit_decoded_cell_fil(session, vec![delta], vec![ProjectionEvent::UpsertTariffText(trow)], scoped_key, req_digest, tariff_id, data, hum);
+            return self.commit_decoded_cell_fil(session, vec![delta], vec![ProjectionEvent::UpsertTariffText(trow)], scoped_key, req_digest, tariff_id.clone(), data, format!("ingested tariff_doc {tariff_id}"));
         }
 
         #[cfg(feature = "m0")]
@@ -1387,11 +1373,15 @@ impl ServiceNode {
             return self.handle_filing_ingest_decoded(session, record_kind, args, scoped_key, req_digest);
         }
         #[cfg(feature = "m0")]
+        if record_kind == "xbrl_instance" {
+            return self.ingest_xbrl_instance(session, args, scoped_key, req_digest);
+        }
+        #[cfg(feature = "m0")]
         if fpline_filing::witness_codec::is_witness_record_kind(record_kind) {
             return self.ingest_witness_record(session, record_kind, args, scoped_key, req_digest);
         }
         if record_kind != "fact" {
-            let msg = if cfg!(feature = "m0") { "record_kind must be fact|tariff_doc|etariff_xml|dbf|bls|ecfr_xml|admitted_*." } else { "record_kind must be fact|tariff_doc (enable feature 'm0' for decoded filing kinds)." };
+            let msg = if cfg!(feature = "m0") { "record_kind must be fact|tariff_doc|etariff_xml|dbf|bls|ecfr_xml|xbrl_instance|admitted_*." } else { "record_kind must be fact|tariff_doc (enable feature 'm0' for decoded filing kinds)." };
             return self.reply_refusal("filing.ingest", 201, "InvalidRecordKind", msg, ExitCode::Usage, vec![]);
         }
 
@@ -2265,7 +2255,9 @@ impl ServiceNode {
             _ if id.starts_with("odr_") => self.find_committed_odr(id, None).map(|(s, r, _)| ("owner_decision", "CELL-DEC", r.unwrap_or_else(|| hash(format!("odr:{s}:{id}").as_bytes())), role_lbl("role.odr_read"), "internal")),
             _ if id.starts_with("pkt_") => find_delta(ContextId::CellScr, "packet.ratebase").map(|d| ("evidence_packet", "CELL-SCR", d, mk_label(&[Restriction::Internal]), "internal")),
             _ if id.starts_with("rsc_") => find_delta(ContextId::CellScr, "screen.ratebase").map(|d| ("ratebase_screen", "CELL-SCR", d, mk_label(&[Restriction::Internal]), "internal")),
-            _ if id.starts_with("ff_") => self.projection.query_filing_facts(&FilingQuery::default()).ok().and_then(|a| a.value.into_iter().find(|r| r.fact_id == id)).map(|r| ("filing_fact", "CELL-FIL", hash(r.fact_id.as_bytes()), mk_label(&[Restriction::Internal]), "internal")),
+            _ if id.starts_with("drf_") => find_delta(ContextId::CellDec, "stamp.draft").map(|d| ("stamp_draft", "CELL-DEC", d, mk_label(&[Restriction::Internal]), "internal")),
+            _ if id.starts_with("lf_") => self.find_witness_delta("witness.admitted_legal_fact", id).map(|(s, _, r)| ("legal_fact", "CELL-FIL", r.unwrap_or_else(|| hash(format!("lf:{s}:{id}").as_bytes())), mk_label(&[Restriction::Internal]), "internal")),
+            _ if id.starts_with("ff_") => self.projection.query_filing_facts(&FilingQuery::default()).ok().and_then(|a| a.value.into_iter().find(|r| r.fact_id == id)).map(|r| ("filing_fact", "CELL-FIL", hash(r.fact_id.as_bytes()), mk_label(&[Restriction::Internal]), "internal")).or_else(|| self.find_witness_delta("witness.admitted_filing_fact", id).map(|(s, _, r)| ("filing_fact", "CELL-FIL", r.unwrap_or_else(|| hash(format!("ff:{s}:{id}").as_bytes())), mk_label(&[Restriction::Internal]), "internal"))),
             _ if id.starts_with("fc_") => self.forecasts.get(id).map(|fc| { let sc = ScopeId::parse(&format!("fc.{}", &hash(fc.registration.author_principal.as_bytes()).to_hex()[..32])).expect("hex scope"); fc_author = Some((sc.clone(), fc.registration.author_principal == session.principal_id || has_role(ServiceRoleCap::RepairAdmin))); ("forecast_registration", "CELL-FCST", fc.commitment.commitment_digest, mk_label(&[Restriction::Internal, Restriction::Restricted(sc)]), "internal") }),
             _ if id.starts_with("erb_") && (has_role(ServiceRoleCap::OperatorRead) || has_role(ServiceRoleCap::RepairAdmin)) && matches!(venue, DisclosureVenue::Internal(_)) => fpline_ledger::recovery::load_bundle_by_id_or_digest(&self.data_dir, id).ok().filter(|l| l.bundle.world_id == session.world.to_string()).map(|l| ("replay_bundle", "CELL-ALL", Digest::parse_hex(&l.bundle_digest_hex).unwrap_or_else(|_| hash(l.bundle_digest_hex.as_bytes())), role_lbl("role.erb_read"), "internal")),
             _ => None,
@@ -3050,6 +3042,36 @@ impl ServiceNode {
             }
         }
         let target_fil_seq = ctx_heads.get(&ContextId::CellFil).map_or(0, |h| h.seq);
+        let witness_deltas = self.ledger.batches_for(ContextId::CellFil).iter().take_while(|b| b.seq <= target_fil_seq).flat_map(|b| &b.deltas).filter(|d| d.kind.starts_with("witness.")).count() as u64;
+        #[cfg(feature = "m0")]
+        if witness_deltas > 0 && let Err(r) = self.replay_witness_store(session, verb, Some(target_fil_seq)) {
+            return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 614, "ReplayMismatch", &r.human, ExitCode::Verification, vec![]);
+        }
+        #[cfg(not(feature = "m0"))]
+        if witness_deltas > 0 {
+            return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 614, "ReplayMismatch", "CELL-FIL contains witness.* deltas requiring an m0-enabled node to verify.", ExitCode::Verification, vec![]);
+        }
+        let witness_records_verified = witness_deltas;
+        let target_dec_seq = ctx_heads.get(&ContextId::CellDec).map_or(0, |h| h.seq);
+        let mut stamp_drafts_verified = 0u64;
+        for b in self.ledger.batches_for(ContextId::CellDec).iter().take_while(|b| b.seq <= target_dec_seq) {
+            for d in b.deltas.iter().filter(|d| d.kind == "stamp.draft") {
+                let Some(root) = d.cas_root else { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft delta missing cas_root.", ExitCode::Verification, vec![]); };
+                let Ok((_, bytes)) = self.cas.get_verified(root) else { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft CAS verification failed.", ExitCode::Verification, vec![]); };
+                let Ok(JsonValue::Object(m)) = json::parse(&bytes) else { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft CAS payload is not a JSON object.", ExitCode::Verification, vec![]); };
+                if m.get("draft_id").and_then(JsonValue::as_str) != Some(d.subject.as_str()) { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft CAS draft_id disagrees with delta subject.", ExitCode::Verification, vec![]); }
+                match m.get("draft_bytes_cas_root") {
+                    None => {}
+                    Some(JsonValue::String(br_hex)) => {
+                        let Ok(br) = Digest::parse_hex(br_hex) else { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft draft_bytes_cas_root is not valid 64-hex.", ExitCode::Verification, vec![]); };
+                        let Ok((_, raw_b)) = self.cas.get_verified(br) else { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft canonical bytes CAS verification failed.", ExitCode::Verification, vec![]); };
+                        if m.get("canonical_bytes_digest").and_then(JsonValue::as_str) != Some(hash(&raw_b).to_hex().as_str()) { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft canonical_bytes_digest mismatch.", ExitCode::Verification, vec![]); }
+                    }
+                    Some(_) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft draft_bytes_cas_root must be a 64-hex string.", ExitCode::Verification, vec![]),
+                }
+                stamp_drafts_verified += 1;
+            }
+        }
         let (proj_batches, hwm) = match self.collect_cell_fil_projection_batches(Some(target_fil_seq)) {
             Ok(v) => v,
             Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 614, "ReplayMismatch", &m, ExitCode::Verification, vec![]),
@@ -3071,7 +3093,7 @@ impl ServiceNode {
                 return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("live projection high-water marks disagree with deterministic replay ({rebuilt_hex})."), ExitCode::Verification, vec![]);
             } else { JsonValue::Null }
         } else if !is_explicit { JsonValue::Bool(false) } else { JsonValue::Null };
-        let data = BTreeMap::from([("verified".into(), JsonValue::Bool(true)), ("anchor_id".into(), JsonValue::string(&target_anchor_id)), ("anchor_digest".into(), JsonValue::string(target_anchor_digest.to_hex())), ("contexts_verified".into(), JsonValue::unsigned(ALL_SERVICE_CONTEXTS.len() as u64)), ("batches_verified".into(), JsonValue::unsigned(batches_verified)), ("cas_objects_verified".into(), JsonValue::unsigned(checked_cas.len() as u64)), ("projection_batches_replayed".into(), JsonValue::unsigned(proj_batches.len() as u64)), ("projection_digest".into(), JsonValue::string(&rebuilt_hex)), ("live_projection_matched".into(), live_matched), ("live_projection_unchanged".into(), JsonValue::Bool(self.projection.canonical_digest().ok() == live_digest_before)), ("authority_unchanged".into(), JsonValue::Bool(self.ledger.all_heads() == heads_before))]);
+        let data = BTreeMap::from([("verified".into(), JsonValue::Bool(true)), ("anchor_id".into(), JsonValue::string(&target_anchor_id)), ("anchor_digest".into(), JsonValue::string(target_anchor_digest.to_hex())), ("contexts_verified".into(), JsonValue::unsigned(ALL_SERVICE_CONTEXTS.len() as u64)), ("batches_verified".into(), JsonValue::unsigned(batches_verified)), ("cas_objects_verified".into(), JsonValue::unsigned(checked_cas.len() as u64)), ("witness_records_verified".into(), JsonValue::unsigned(witness_records_verified)), ("stamp_drafts_verified".into(), JsonValue::unsigned(stamp_drafts_verified)), ("projection_batches_replayed".into(), JsonValue::unsigned(proj_batches.len() as u64)), ("projection_digest".into(), JsonValue::string(&rebuilt_hex)), ("live_projection_matched".into(), live_matched), ("live_projection_unchanged".into(), JsonValue::Bool(self.projection.canonical_digest().ok() == live_digest_before)), ("authority_unchanged".into(), JsonValue::Bool(self.ledger.all_heads() == heads_before))]);
         self.reply_ok(verb, reply_anc, data, format!("replay verify {target_anchor_id}: OK ({batches_verified} batches, {} CAS, proj={})", checked_cas.len(), &rebuilt_hex[..16]))
     }
 
@@ -3113,7 +3135,7 @@ impl ServiceNode {
         let attach_idem = |m: &mut BTreeMap<String, JsonValue>, status_ref: &str, out_map: &BTreeMap<String, JsonValue>| {
             if let Some(ref key) = scoped_key {
                 let os = json::encode(&JsonValue::Object(out_map.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-                for (k, v) in [("_idem_key", key.as_str()), ("_idem_req_digest", &req_digest), ("_idem_principal", &session.principal_id), ("_idem_status_ref", status_ref), ("_idem_outcome", &os)] { m.insert(k.into(), JsonValue::string(v)); }
+                insert_idem_fields(m, key, &req_digest, &session.principal_id, status_ref, Some(&os));
             }
         };
         let next_seq = self.ledger.head(ContextId::CellFil).seq + 1;

@@ -63,6 +63,48 @@ fn parse_str_arr(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<Vec<St
         Some(_) => Err(format!("`{key}` must be an array of strings")),
     }
 }
+fn parse_opt_i128_arg(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<Option<i128>, String> {
+    if args.get(key).is_none_or(|x| matches!(x, JsonValue::Null)) { Ok(None) } else { parse_int_arg::<i128>(args, key).map(Some) }
+}
+fn parse_str_map(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<BTreeMap<String, String>, String> {
+    match args.get(key) {
+        None | Some(JsonValue::Null) => Ok(BTreeMap::new()),
+        Some(JsonValue::Object(m)) => m.iter().map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())).ok_or_else(|| format!("`{key}.{k}` must be a string"))).collect(),
+        Some(_) => Err(format!("`{key}` must be a JSON object of strings")),
+    }
+}
+fn parse_usd_map(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<BTreeMap<String, Money>, String> {
+    match args.get(key) {
+        None | Some(JsonValue::Null) => Ok(BTreeMap::new()),
+        Some(JsonValue::Object(m)) => m.iter().map(|(k, _)| parse_int_arg::<i128>(m, k).map(|c| (k.clone(), Money::new(Ccy::Usd, c)))).collect(),
+        Some(_) => Err(format!("`{key}` must be a JSON object of USD minor-cent integers")),
+    }
+}
+fn parse_opt_pct(args: &BTreeMap<String, JsonValue>) -> Result<Option<fpline_stamp::pct::PctInput>, String> {
+    match args.get("pct") {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::Object(m)) => {
+            let ps = m.get("proposed_increase_pp").and_then(JsonValue::as_str).ok_or("`pct.proposed_increase_pp` must be a rational string")?;
+            let proposed_increase_pp = crate::domain_verbs::parse_rational_str(ps)?;
+            let prior_year_minus_2_cos = parse_opt_i128_arg(m, "prior_year_minus_2_cos_cents")?.map(|c| Money::new(Ccy::Usd, c));
+            let prior_year_minus_1_cos = parse_opt_i128_arg(m, "prior_year_minus_1_cos_cents")?.map(|c| Money::new(Ccy::Usd, c));
+            Ok(Some(fpline_stamp::pct::PctInput { proposed_increase_pp, prior_year_minus_2_cos, prior_year_minus_1_cos }))
+        }
+        Some(_) => Err("`pct` must be a JSON object".into()),
+    }
+}
+fn parse_opt_ceiling(args: &BTreeMap<String, JsonValue>) -> Result<Option<fpline_stamp::pct::CeilingComparison>, String> {
+    match args.get("ceiling") {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::Object(m)) => {
+            let proposed_rate_minor = Money::new(Ccy::Usd, parse_int_arg::<i128>(m, "proposed_rate_minor")?);
+            let ceiling_rate_minor = Money::new(Ccy::Usd, parse_int_arg::<i128>(m, "ceiling_rate_minor")?);
+            let Some(JsonValue::Bool(within_ceiling)) = m.get("within_ceiling") else { return Err("`ceiling.within_ceiling` must be boolean".into()); };
+            Ok(Some(fpline_stamp::pct::CeilingComparison { proposed_rate_minor, ceiling_rate_minor, within_ceiling: *within_ceiling }))
+        }
+        Some(_) => Err("`ceiling` must be a JSON object".into()),
+    }
+}
 fn to_filing_spec(s: &ParsedFilingSpec) -> FilingSpec {
     FilingSpec {
         id: s.id.clone(), form: s.form.clone(), form_year: s.form_year, rule_citation: s.rule_citation.clone(),
@@ -152,6 +194,7 @@ impl ServiceNode {
         Ok(self.commit_decoded_cell_fil(s, vec![delta], Vec::new(), scoped_key, req_digest, applied.canonical_id, data, hum))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_cut_and_view<'a>(
         &self, store: &'a AdmittedWitnessStore, s: &VerifiedSession, ctx: &str, verb: &str,
         args: &BTreeMap<String, JsonValue>, default_venue: &str, public_venue: bool, cut: &QueryCut,
@@ -195,6 +238,7 @@ impl ServiceNode {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn proj_filing_opt(&self, s: &VerifiedSession, ctx: &str, verb: &str, hist: &FilingHistory, cell: fpline_claim::FilingCell, ext: fpline_claim::FilingExtraction, pol: &FilingVintagePolicy, cut: &QueryCut, mode: fpline_claim::FilingReadMode, req: Option<fpline_claim::FilingFactId>, vctx: &ViewContext<'_>) -> Result<Option<FilingSelection>, ServiceReply> {
         let p = AdmittedWitnessStore::project_filing_binding(hist, cell, ext, pol.clone(), cut.clone(), mode, req, vctx).map_err(|e| self.w_err(s, ctx, verb, e.into(), false))?;
         match p {
@@ -379,6 +423,9 @@ impl ServiceNode {
     fn handle_stamp_inner(&mut self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> Result<ServiceReply, ServiceReply> {
         let v = "stamp.draft.prepare";
         if let Err(e) = self.sessions.require_role(s, ServiceRoleCap::FilingWrite) { return Err(self.reply_auth_err(v, &e)); }
+        if matches!(s.world, fpline_core::WorldId::Sim { .. }) {
+            return Err(self.reply_refusal_for(Some(s), Some("CELL-DEC"), v, 305, "WorldMismatch", "stamp.draft.prepare is forbidden in Gym/Sim worlds (modes S/L only).", ExitCode::Authorization, vec![]));
+        }
         let (_ck, scoped_key, req_digest) = self.begin_keyed_write(s, Some("CELL-DEC"), v, "stamp", "draft_id", args, idem_key)?;
         let Some(wording_lint) = self.wording.as_ref() else { return Err(self.reply_refusal_for(Some(s), Some("CELL-DEC"), v, 542, "WordingLintUnavailable", "Wording lint registry is not loaded on this node.", ExitCode::Degraded, vec![])); };
         let rules_id = match optional_opt_str_arg(args, "rules_id") { Ok(Some(x)) if !x.trim().is_empty() => x, _ => return Err(self.w_usage(s, "CELL-DEC", v, "MissingRulesId", "stamp.draft.prepare requires `rules_id`.")) };
@@ -405,23 +452,36 @@ impl ServiceNode {
             if let Some(sel) = self.proj_filing_opt(s, "CELL-DEC", v, &hist, b.cell.clone(), b.extraction.clone(), &rec.vintage_policy, &cut, b.read_mode, b.require_fact.clone(), &vctx)? { selections.push(sel); }
         }
         let extra = CrossScheduleInputs {
+            line10_revenue: parse_opt_i128_arg(args, "line10_revenue_cents").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?.map(|c| Money::new(Ccy::Usd, c)),
+            line11_barrels: parse_opt_i128_arg(args, "line11_barrels").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
+            line12_barrel_miles: parse_opt_i128_arg(args, "line12_barrel_miles").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
+            pages_600_barrels: parse_opt_i128_arg(args, "pages_600_barrels").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
+            pages_601_barrel_miles: parse_opt_i128_arg(args, "pages_601_barrel_miles").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
+            cer_annual_barrels: parse_opt_i128_arg(args, "cer_annual_barrels").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
+            pct: parse_opt_pct(args).map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
+            ceiling: parse_opt_ceiling(args).map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
+            plug_overrides: parse_usd_map(args, "plug_overrides").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
+            expected_concepts: parse_str_map(args, "expected_concepts").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
+            expected_amounts: parse_usd_map(args, "expected_amounts").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
             pipeline_label: optional_opt_str_arg(args, "pipeline_label").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
             record_identity_mismatch_as_edit_failure: optional_bool_arg(args, "record_identity_mismatch_as_edit_failure", false).map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
             non_gaap_labels: parse_str_arr(args, "non_gaap_labels").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
             requested_flag_assertions: parse_str_arr(args, "requested_flag_assertions").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
             notes: parse_str_arr(args, "notes").map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?.into_iter().map(TextSegment::Authored).collect(),
-            line10_revenue: args.get("line10_revenue_cents").filter(|x| !matches!(x, JsonValue::Null)).map(|_| parse_int_arg::<i128>(args, "line10_revenue_cents").map(|c| Money::new(Ccy::Usd, c))).transpose().map_err(|m| self.w_usage(s, "CELL-DEC", v, "InvalidArg", m))?,
-            ..CrossScheduleInputs::default()
         };
         let req = fpline_stamp::RenderRequest { spec: Some(&fspec), concept_map: &concept_map, rules: &rules, selections: &selections, sender: &rec.sender, view_context: &vctx, audience, assurance: self.derive_stamp_assurance(gate_seq), wording_lint, extra };
         let draft = render_form6_p700(&req).map_err(|e| self.w_code(s, "CELL-DEC", v, e.refusal_code(), "StampRefused", e))?;
         let draft_hex = draft.draft_digest.to_hex();
         let draft_id = draft.id.clone();
+        let canon_bytes = draft.canonical_bytes();
+        let canon_dig = hash(&canon_bytes).to_hex();
+        let (bytes_cas, _) = self.cas.put_bytes(&canon_bytes).map_err(|e| self.reply_refusal_for(Some(s), Some("CELL-DEC"), v, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
         let flags = JsonValue::Object(draft.flags.entries().into_iter().map(|(k, _)| (k.to_owned(), JsonValue::Bool(false))).collect());
         let om = |m: Option<Money>| m.map_or(JsonValue::Null, |x| JsonValue::string(x.minor().to_string()));
         let pure = BTreeMap::from([
             ("engine".into(), JsonValue::string("fpline-stamp::render_form6_p700")), ("draft_id".into(), JsonValue::string(&draft_id)),
-            ("draft_digest".into(), JsonValue::string(&draft_hex)), ("canonical_bytes_digest".into(), JsonValue::string(hash(&draft.canonical_bytes()).to_hex())),
+            ("draft_digest".into(), JsonValue::string(&draft_hex)), ("canonical_bytes_digest".into(), JsonValue::string(&canon_dig)),
+            ("draft_bytes_cas_root".into(), JsonValue::string(bytes_cas.root.to_hex())),
             ("filing_spec_id".into(), JsonValue::string(&draft.filing_spec_id)), ("form".into(), JsonValue::string(&draft.form)),
             ("form_year".into(), JsonValue::Number(draft.form_year.to_string())), ("respondent_cid".into(), JsonValue::string(&draft.respondent_cid)),
             ("watermark".into(), JsonValue::string(&draft.watermark)), ("assurance_disposition".into(), JsonValue::string(draft.assurance.disposition.as_str())),
@@ -430,14 +490,174 @@ impl ServiceNode {
             ("diff_count".into(), JsonValue::unsigned(draft.diffs.len() as u64)), ("edit_check_count".into(), JsonValue::unsigned(draft.edit_checks.len() as u64)),
             ("flags".into(), flags),
         ]);
+        let mut cas_obj = pure.clone();
+        let pages_j: Vec<JsonValue> = draft.pages.iter().map(|p| JsonValue::Object(BTreeMap::from([
+            ("page_number".into(), JsonValue::unsigned(u64::from(p.page_number))), ("schedule".into(), JsonValue::string(&p.schedule)), ("watermark".into(), JsonValue::string(&p.watermark)),
+            ("lines".into(), JsonValue::Array(p.lines.iter().map(|l| JsonValue::Object(BTreeMap::from([
+                ("line".into(), JsonValue::string(&l.line)), ("caption".into(), JsonValue::string(&l.caption)), ("concept".into(), JsonValue::string(&l.concept)),
+                ("sign".into(), JsonValue::string(&l.sign)), ("scale".into(), JsonValue::unsigned(u64::from(l.scale))), ("unit".into(), JsonValue::string(&l.unit)),
+                ("amount_minor".into(), om(l.amount)), ("quantity_scalar".into(), l.quantity_scalar.map_or(JsonValue::Null, |q| JsonValue::string(q.to_string()))),
+                ("source_fact_id".into(), l.source_fact_id.as_deref().map_or(JsonValue::Null, JsonValue::string)),
+                ("raw_token".into(), l.raw_token.as_deref().map_or(JsonValue::Null, JsonValue::string)), ("locator_desc".into(), JsonValue::string(&l.locator_desc)),
+            ]))).collect())),
+        ]))).collect();
+        cas_obj.extend([
+            ("pages".into(), JsonValue::Array(pages_j)),
+            ("gaps".into(), JsonValue::Array(draft.gaps.iter().map(|g| JsonValue::Object(BTreeMap::from([("line".into(), JsonValue::string(&g.line)), ("concept".into(), JsonValue::string(&g.concept)), ("reason".into(), JsonValue::string(&g.reason)), ("evidence_needed".into(), JsonValue::string(&g.evidence_needed))]))).collect())),
+            ("diffs".into(), JsonValue::Array(draft.diffs.iter().map(|d| JsonValue::Object(BTreeMap::from([("line".into(), JsonValue::string(&d.line)), ("field".into(), JsonValue::string(&d.field)), ("expected".into(), JsonValue::string(&d.expected)), ("observed".into(), JsonValue::string(&d.observed)), ("locator".into(), JsonValue::string(&d.locator))]))).collect())),
+            ("edit_checks".into(), JsonValue::Array(draft.edit_checks.iter().map(|c| JsonValue::Object(BTreeMap::from([("id".into(), JsonValue::string(&c.id)), ("rule_source".into(), JsonValue::string(&c.rule_source)), ("outcome".into(), JsonValue::string(format!("{:?}", c.outcome))), ("detail".into(), JsonValue::string(&c.detail))]))).collect())),
+        ]);
         let id_c = draft_id.clone();
         let (cas_root, seq, anc) = self.commit_keyed_cell_batch(
-            s, v, ContextId::CellDec, "stamp-draft", "stamp.draft", "operator", draft_id.clone(), pure.clone(),
+            s, v, ContextId::CellDec, "stamp-draft", "stamp.draft", "operator", draft_id.clone(), cas_obj,
             scoped_key, req_digest, draft_id.clone(), move |r, n| format!(r#"{{"draft_id":"{id_c}","seq":{n},"cas_root":"{}"}}"#, r.to_hex()),
             TimeSource::Filing, cut.at().unix_seconds(),
         )?;
         let mut data = pure;
         data.extend([("already_prepared".into(), JsonValue::Bool(false)), ("seq".into(), JsonValue::unsigned(seq)), ("cas_root".into(), JsonValue::string(cas_root.to_hex()))]);
         Ok(self.reply_ok(v, Some(anc), data, format!("prepared Form 6 Page 700 draft {draft_id} ({})", draft.assurance.disposition.as_str())))
+    }
+
+    pub(crate) fn ingest_xbrl_instance(&mut self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, scoped_key: Option<String>, req_digest: String) -> ServiceReply {
+        self.ingest_xbrl_inner(s, args, scoped_key, req_digest).unwrap_or_else(|r| r)
+    }
+    fn ingest_xbrl_inner(&mut self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, scoped_key: Option<String>, req_digest: String) -> Result<ServiceReply, ServiceReply> {
+        use fpline_claim::FilingForm;
+        use fpline_filing::extract::{CellStatus, ExtractionLimits, ExtractionRequest, MappedValue, extract_xbrl_with_limits};
+        use fpline_filing::mapping::ConceptMap as FilingConceptMap;
+        use fpline_projection::{DEFAULT_AMOUNT_SCALE, RegisteredScale};
+        use fpline_xbrl::sha256::sha256_bytes;
+        use fpline_xbrl::taxonomy::{PinnedResource, PinnedTaxonomyPackage, TaxonomyLimits, TaxonomySet, package_manifest_sha256};
+        use fpline_xbrl::xbrl::{PeriodDate, PeriodDateKind, XbrlPeriod};
+        let v = "filing.ingest";
+        let Some(raw_xbrl) = args.get("raw_xbrl").and_then(JsonValue::as_str) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidXbrl", "xbrl_instance requires `raw_xbrl` string.")); };
+        let Some(cmap_toml) = args.get("concept_map_toml").and_then(JsonValue::as_str) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidConceptMap", "xbrl_instance requires `concept_map_toml` string.")); };
+        let opt_sha = |k: &str, def: [u8; 32]| -> Result<[u8; 32], ServiceReply> {
+            match optional_opt_str_arg(args, k).map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidSha256", m))? {
+                None => Ok(def),
+                Some(h) => fpline_core::Digest::parse_hex(h.trim()).map(|d| *d.as_bytes()).map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidSha256", format!("{k} must be 64 lowercase hex chars."))),
+            }
+        };
+        let exp_sha = opt_sha("expected_sha256", sha256_bytes(raw_xbrl.as_bytes()))?;
+        let cmap_sha = opt_sha("expected_concept_map_sha256", sha256_bytes(cmap_toml.as_bytes()))?;
+        let cmap = FilingConceptMap::load(cmap_toml, cmap_sha).map_err(|e| self.w_code(s, "CELL-FIL", v, Some(e.refusal_code()), "InvalidConceptMap", e))?;
+        let Some(JsonValue::Object(tp)) = args.get("taxonomy_package") else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "xbrl_instance requires `taxonomy_package` JSON object.")); };
+        let (Some(pkg_id), Some(pkg_ver), Some(entry_uri), Some(JsonValue::Array(raw_res))) = (
+            tp.get("package_id").and_then(JsonValue::as_str), tp.get("version").and_then(JsonValue::as_str),
+            tp.get("entrypoint").and_then(JsonValue::as_str), tp.get("resources"),
+        ) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "taxonomy_package requires package_id, version, entrypoint, and resources[].")); };
+        let mut res_owned: Vec<(String, Vec<u8>, [u8; 32])> = Vec::with_capacity(raw_res.len());
+        for item in raw_res {
+            let (Some(uri), Some(xml)) = (item.get("uri").and_then(JsonValue::as_str), item.get("xml").and_then(JsonValue::as_str)) else {
+                return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "each taxonomy resource requires uri and xml strings."));
+            };
+            let rsha = match item.get("sha256") {
+                None | Some(JsonValue::Null) => sha256_bytes(xml.as_bytes()),
+                Some(JsonValue::String(h)) => *fpline_core::Digest::parse_hex(h.trim()).map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "resource sha256 must be 64 hex chars."))?.as_bytes(),
+                Some(_) => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "resource sha256 must be a 64-hex string.")),
+            };
+            res_owned.push((uri.to_owned(), xml.as_bytes().to_vec(), rsha));
+        }
+        let pinned: Vec<PinnedResource<'_>> = res_owned.iter().map(|(u, b, d)| PinnedResource { uri: u.as_str(), bytes: b.as_slice(), sha256: *d }).collect();
+        let mut pkg = PinnedTaxonomyPackage { package_id: pkg_id, version: pkg_ver, entrypoint: entry_uri, resources: &pinned, package_sha256: [0; 32] };
+        pkg.package_sha256 = match tp.get("package_sha256") {
+            None | Some(JsonValue::Null) => package_manifest_sha256(&pkg).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", e))?,
+            Some(JsonValue::String(h)) => *fpline_core::Digest::parse_hex(h.trim()).map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "package_sha256 must be 64 hex chars."))?.as_bytes(),
+            Some(_) => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "package_sha256 must be a 64-hex string.")),
+        };
+        let taxonomy = TaxonomySet::load(&[pkg], TaxonomyLimits::default()).map_err(|e| self.w_code(s, "CELL-FIL", v, Some(242), "InvalidTaxonomy", e))?;
+        let Some(JsonValue::Object(rq)) = args.get("request") else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "xbrl_instance requires `request` JSON object.")); };
+        let (Some(form_s), Some(scheme), Some(eid), Some(eff_s), Some(JsonValue::Object(p_obj))) = (
+            rq.get("form").and_then(JsonValue::as_str), rq.get("entity_scheme").and_then(JsonValue::as_str),
+            rq.get("entity_identifier").and_then(JsonValue::as_str), rq.get("effective_on").and_then(JsonValue::as_str), rq.get("periods"),
+        ) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "request requires form, entity_scheme, entity_identifier, effective_on, periods.")); };
+        let (form, form_kind) = match form_s {
+            "2" | "form2" => (FilingForm::Form2, "FORM-2"),
+            "2A" | "form2a" => (FilingForm::Form2A, "FORM-2A"),
+            "3Q" | "form3q" => (FilingForm::Form3Q, "FORM-3Q"),
+            "6" | "form6" => (FilingForm::Form6, "FORM-6"),
+            "6Q" | "form6q" => (FilingForm::Form6Q, "FORM-6Q"),
+            o => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", format!("unknown filing form `{o}`."))),
+        };
+        let effective_on = eff_s.trim().parse::<fpline_time::CivilDate>().map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "effective_on must be YYYY-MM-DD."))?;
+        let pdate = |raw: &str| PeriodDate { lexical: raw.to_owned(), kind: if raw.contains('T') { PeriodDateKind::DateTime } else { PeriodDateKind::Date } };
+        let mut periods = BTreeMap::new();
+        for (pk, pv) in p_obj {
+            let xp = match pv {
+                JsonValue::String(t) if t == "forever" => XbrlPeriod::Forever,
+                JsonValue::Object(pm) => if let Some(inst) = pm.get("instant").and_then(JsonValue::as_str) { XbrlPeriod::Instant(pdate(inst)) } else if let (Some(st), Some(en)) = (pm.get("start").and_then(JsonValue::as_str), pm.get("end").and_then(JsonValue::as_str)) { XbrlPeriod::Duration { start: pdate(st), end: pdate(en) } } else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "period requires instant or start+end.")); },
+                _ => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "invalid period entry.")),
+            };
+            periods.insert(pk.clone(), xp);
+        }
+        let req = ExtractionRequest { form, entity_scheme: scheme.to_owned(), entity_identifier: eid.to_owned(), effective_on, periods };
+        let batch = extract_xbrl_with_limits(raw_xbrl.as_bytes(), exp_sha, &taxonomy, &cmap, &req, ExtractionLimits::default())
+            .map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "XbrlExtractionRefused", e))?;
+        if optional_bool_arg(args, "require_complete", false).map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFlag", m))?
+            && let Err(e) = batch.require_complete() { return Err(self.w_code(s, "CELL-FIL", v, Some(e.refusal_code), "XbrlIncomplete", e)); }
+        // Pre-validate every projected decimal against ProjectionStore's registered amount scale BEFORE CAS/ledger writes.
+        let check_scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)
+            .map_err(|_| self.reply_refusal(v, 500, "ScaleError", "registered projection scale unavailable.", ExitCode::FoundationIo, vec![]))?;
+        for cell in batch.cells() {
+            for ef in cell.facts() {
+                if let Ok(MappedValue::Decimal(dec) | MappedValue::DurationHours(dec)) = ef.require_usable()
+                    && let Err(e) = check_scale.encode_exact(dec.mantissa, dec.scale)
+                {
+                    return Err(self.reply_refusal_for(Some(s), Some("CELL-FIL"), v, 101, "ProjectionAdmissionRefused", &format!("extracted fact `{}` exceeds registered amount scale {DEFAULT_AMOUNT_SCALE}: {e}", cell.rule_id()), ExitCode::DomainLaw, vec![]));
+                }
+            }
+        }
+        let (cas_m, _) = self.cas.put_bytes(raw_xbrl.as_bytes()).map_err(|e| self.reply_refusal(v, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
+        let next_seq = self.ledger.head(ContextId::CellFil).seq + 1;
+        let sha_hex: String = batch.source_sha256().iter().map(|b| format!("{b:02x}")).collect();
+        let sref = format!("xbrl_{}", &cas_m.root.to_hex()[..16]);
+        let ryear = u32::try_from(effective_on.year()).unwrap_or(2025);
+        let mut events = Vec::new();
+        let mut deltas = Vec::new();
+        let mut cells_j = Vec::new();
+        let mut fact_ids = Vec::new();
+        for cell in batch.cells() {
+            let rule = cmap.rules().iter().find(|r| r.id() == cell.rule_id());
+            let (sched, line_c, unit_s) = rule.map_or(("xbrl", cell.rule_id(), "UNIT"), |r| (r.address().page.as_str(), r.address().line.as_str(), r.unit().map_or("UNIT", |u| u.unit.as_str())));
+            let mut vals_j = Vec::new();
+            for (fi, ef) in cell.facts().iter().enumerate() {
+                if let Ok(mv) = ef.require_usable() {
+                    match mv {
+                        MappedValue::Decimal(dec) | MappedValue::DurationHours(dec) => {
+                            let fid = format!("ff_{}", &hash(format!("xbrl:{}:{}:{fi}", cas_m.root.to_hex(), cell.rule_id()).as_bytes()).to_hex()[..16]);
+                            let frow = fpline_projection::FilingFactRow { fact_id: fid.clone(), context: "CELL-FIL".into(), seq: next_seq, company_id: eid.to_owned(), form_kind: form_kind.to_owned(), report_year: ryear, schedule: sched.to_owned(), line_code: line_c.to_owned(), account: cell.rule_id().to_owned(), amount_mantissa: dec.mantissa, amount_scale: dec.scale, amount_unit: unit_s.to_owned(), effective_utc_ns: 1_751_328_000_000_000_000, decision_utc_ns: 1_751_328_000_000_000_000, source_cas_digest: *cas_m.root.as_bytes() };
+                            let fm = BTreeMap::from([("fact_id".into(), JsonValue::string(&fid)), ("company_id".into(), JsonValue::string(eid)), ("form_kind".into(), JsonValue::string(form_kind)), ("report_year".into(), JsonValue::unsigned(u64::from(ryear))), ("schedule".into(), JsonValue::string(sched)), ("line_code".into(), JsonValue::string(line_c)), ("account".into(), JsonValue::string(cell.rule_id())), ("amount_mantissa".into(), JsonValue::string(dec.mantissa.to_string())), ("amount_scale".into(), JsonValue::unsigned(u64::from(dec.scale))), ("amount_unit".into(), JsonValue::string(unit_s))]);
+                            let pb = json::encode(&JsonValue::Object(fm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode projected XBRL fact delta.", ExitCode::FoundationIo, vec![]))?;
+                            deltas.push(DeltaRecord { kind: "filing.fact".into(), lane: "operator".into(), subject: fid.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb });
+                            events.push(fpline_projection::ProjectionEvent::UpsertFilingFact(frow));
+                            fact_ids.push(fid.clone());
+                            vals_j.push(JsonValue::Object(BTreeMap::from([("fact_id".into(), JsonValue::string(&fid)), ("mantissa".into(), JsonValue::string(dec.mantissa.to_string())), ("scale".into(), JsonValue::unsigned(u64::from(dec.scale)))])));
+                        }
+                        MappedValue::Text(t) => vals_j.push(JsonValue::Object(BTreeMap::from([("text".into(), JsonValue::string(t))]))),
+                        MappedValue::DateSupport(ds) => vals_j.push(JsonValue::Object(BTreeMap::from([("date_support".into(), JsonValue::string(format!("{ds:?}")))]))),
+                        MappedValue::Nil => vals_j.push(JsonValue::string("nil")),
+                        MappedValue::Blank => vals_j.push(JsonValue::string("blank")),
+                    }
+                }
+            }
+            let st_s = match cell.status() { CellStatus::Present => "present", CellStatus::Absent => "absent", CellStatus::NotCollected => "not_collected" };
+            cells_j.push(JsonValue::Object(BTreeMap::from([("rule_id".into(), JsonValue::string(cell.rule_id())), ("status".into(), JsonValue::string(st_s)), ("fact_count".into(), JsonValue::unsigned(cell.facts().len() as u64)), ("values".into(), JsonValue::Array(vals_j))])));
+        }
+        let data = BTreeMap::from([
+            ("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("xbrl_instance")),
+            ("engine".into(), JsonValue::string("fpline-filing::extract::extract_xbrl_with_limits")),
+            ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())),
+            ("source_sha256".into(), JsonValue::string(&sha_hex)), ("concept_map_id".into(), JsonValue::string(cmap.id())),
+            ("cell_count".into(), JsonValue::unsigned(batch.cells().len() as u64)), ("projected_fact_count".into(), JsonValue::unsigned(fact_ids.len() as u64)),
+            ("projected_fact_ids".into(), JsonValue::Array(fact_ids.iter().map(JsonValue::string).collect())),
+            ("unmapped_count".into(), JsonValue::unsigned(batch.unmapped().len() as u64)), ("cells".into(), JsonValue::Array(cells_j)),
+        ]);
+        let out_s = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let mut dm = BTreeMap::from([("source_sha256".into(), JsonValue::string(&sha_hex)), ("concept_map_id".into(), JsonValue::string(cmap.id())), ("projected_fact_count".into(), JsonValue::unsigned(fact_ids.len() as u64))]);
+        if let Some(ref key) = scoped_key { insert_idem_fields(&mut dm, key, &req_digest, &s.principal_id, &sref, Some(&out_s)); }
+        let mpb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode xbrl_instance metadata delta.", ExitCode::FoundationIo, vec![]))?;
+        deltas.insert(0, DeltaRecord { kind: "filing.xbrl".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: mpb });
+        let hum = format!("ingested xbrl_instance ({} cells, {} projected facts, {} unmapped)", batch.cells().len(), fact_ids.len(), batch.unmapped().len());
+        Ok(self.commit_decoded_cell_fil(s, deltas, events, scoped_key, req_digest, sref, data, hum))
     }
 }

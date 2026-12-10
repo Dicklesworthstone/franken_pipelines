@@ -197,10 +197,12 @@ fn wave20_live_witness_persistence_and_four_m0_engines_end_to_end() {
         );
         ingest(node, &cred, "admitted_filing_fact", subj, &pj);
     };
+    let (p700_l1_id, _) = ingest(&mut node, &cred, "admitted_filing_fact", "p700-l1", &format!(
+        r#"{{"world":"{WORLD}","key":{{"cell":{{"respondent":"C001060","form":"6","period":{{"start":{a_start},"end":{a_end}}},"locator":{{"type":"page_line","page":"700","line":"1","column":"current-year"}}}},"vintage":"originally_filed"}},"filing_id":"f6-2025","filing_act_ref":"f6-act-2025","value":{{"type":"money","ccy":"USD","minor":"30000"}},"publication_time":{{"at":{pub_ts}}},"raw_token":"30000","source_sha256":"{SOURCE_SHA}","extraction":{{"parser":"xbrl","parser_version":"v1"}},"available_to_decider":{{"at":{pub_ts}}}}}"#
+    ));
     // Page 700 balanced COS lines: 1+2+3+4+7c+8 = 100_000 (USD $1,000.00), line 9 = 100_000, line 10 rev = 84_000.
     for (subj, line, val) in [
-        ("p700-l1", "1", 30_000i128),
-        ("p700-l2", "2", 20_000),
+        ("p700-l2", "2", 20_000i128),
         ("p700-l3", "3", 5_000),
         ("p700-l4", "4", 5_000),
         ("p700-l7c", "7c", 25_000),
@@ -210,6 +212,12 @@ fn wave20_live_witness_persistence_and_four_m0_engines_end_to_end() {
     ] {
         ingest_cell(&mut node, subj, "700", line, val);
     }
+    // Wave-21: gas_volume / GasBase witness decodes cleanly via witness_codec.
+    let gas_basis_dig = h("w21-gas-base");
+    let gas_fact_json = format!(
+        r#"{{"world":"{WORLD}","key":{{"cell":{{"respondent":"C001060","form":"2","period":{{"start":{a_start},"end":{a_end}}},"locator":{{"type":"page_line","page":"520","line":"16","column":"current-year"}}}},"vintage":"originally_filed"}},"filing_id":"f6-2025","filing_act_ref":"f6-act-2025","value":{{"type":"quantity","kind":"gas_volume","mantissa":"125000","scale":0,"basis":{{"id":"BASE-GAS-1473-60F-DRY","unit":"Mcf","definition":"gas","pressure_num":"1473","pressure_den":"100","pressure_unit":"psia","temp_num":"60","temp_den":"1","temp_unit":"f","water_basis":"dry","source_ref":"w21:gas-base","source_digest":"{gas_basis_dig}"}}}},"publication_time":{{"at":{pub_ts}}},"raw_token":"125000","source_sha256":"{SOURCE_SHA}","extraction":{{"parser":"xbrl","parser_version":"v1"}},"available_to_decider":{{"at":{pub_ts}}}}}"#
+    );
+    ingest(&mut node, &cred, "admitted_filing_fact", "f2-gas-l16", &gas_fact_json);
     ingest_cell(&mut node, "rev-neg-1", "detail", "neg-1", 84_000);
 
     // Negotiated tariff basis legal fact for rev_cos::screen.
@@ -436,6 +444,8 @@ fn wave20_live_witness_persistence_and_four_m0_engines_end_to_end() {
     let sd = jget(&st_env, &["data"]);
     assert_eq!(jget(sd, &["engine"]), &JsonValue::string("fpline-stamp::render_form6_p700"));
     assert!(jget(sd, &["draft_id"]).as_str().is_some_and(|id| id.starts_with("drf_")), "{sd:?}");
+    let draft_id = jget(sd, &["draft_id"]).as_str().unwrap().to_owned();
+    assert!(jget(sd, &["draft_bytes_cas_root"]).as_str().is_some_and(|h| h.len() == 64), "{sd:?}");
     assert_eq!(jget(sd, &["assurance_disposition"]), &JsonValue::string("screen-only"));
     assert_eq!(jget(sd, &["computed_total_cos_minor"]), &JsonValue::string("100000"));
     assert_eq!(jget(sd, &["filed_total_cos_minor"]), &JsonValue::string("100000"));
@@ -462,13 +472,58 @@ fn wave20_live_witness_persistence_and_four_m0_engines_end_to_end() {
     assert_eq!(ng_ex, ExitCode::DomainLaw, "{ng_env:?}");
     assert_eq!(jget(&ng_env, &["refusal", "code"]), &JsonValue::string("FPLINE-REF-796"));
 
+    // Negative: plug_overrides rejected 107 PlugForbidden (newly wired CrossScheduleInputs).
+    let mut plug_args = stamp_args.clone();
+    plug_args.insert("plug_overrides".into(), jparse(r#"{"1":"500"}"#));
+    let (pl_ex, pl_env) = call(&mut node, &cred, "stamp.draft.prepare", plug_args, Some(&format!("fpline1:{WORLD}:stamp:C001060:plug:FY2025:g0")));
+    assert_eq!(pl_ex, ExitCode::DomainLaw, "{pl_env:?}");
+    assert_eq!(jget(&pl_env, &["refusal", "code"]), &JsonValue::string("FPLINE-REF-107"));
+
     // Negative: public audience with pipeline_label rejected 346 RealPipelineNamed.
-    let mut pub_args = stamp_args;
+    let mut pub_args = stamp_args.clone();
     pub_args.insert("audience".into(), JsonValue::string("public"));
     pub_args.insert("pipeline_label".into(), JsonValue::string("Keystone Pipeline"));
     let (pn_ex, pn_env) = call(&mut node, &cred, "stamp.draft.prepare", pub_args, Some(&format!("fpline1:{WORLD}:stamp:C001060:pub:FY2025:g0")));
     assert_eq!(pn_ex, ExitCode::Authorization, "{pn_env:?}");
     assert_eq!(jget(&pn_env, &["refusal", "code"]), &JsonValue::string("FPLINE-REF-346"));
+
+    // Wave-21: explain.id and lane.show resolve drf_, lf_, and admitted ff_ under OperatorRead & public suppression walls.
+    let pub_only = node.sessions_mut().issue("pub-only-w21", BTreeSet::from([ServiceRoleCap::PublicRead]), CallerSurface::InteractiveHuman, "fplined", 1_000);
+    for (id, exp_kind) in [(&draft_id, "stamp_draft"), (&neg_lf_id, "legal_fact"), (&p700_l1_id, "filing_fact")] {
+        let (ex_ok, env_ok) = call(&mut node, &cred, "explain.id", BTreeMap::from([("id".into(), JsonValue::string(id))]), None);
+        assert_eq!(ex_ok, ExitCode::Ok, "explain.id {id} failed: {env_ok:?}");
+        assert_eq!(jget(&env_ok, &["data", "kind"]), &JsonValue::string(exp_kind));
+        let (ex_no, _) = call(&mut node, &pub_only, "explain.id", BTreeMap::from([("id".into(), JsonValue::string(id))]), None);
+        assert_ne!(ex_no, ExitCode::Ok);
+        let (ln_ok, ln_env) = call(&mut node, &cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(id))]), None);
+        assert_eq!(ln_ok, ExitCode::Ok, "lane.show {id} failed: {ln_env:?}");
+        assert_eq!(jget(&ln_env, &["data", "projection"]), &JsonValue::string("visible"));
+        assert_eq!(jget(&ln_env, &["data", "object_kind"]), &JsonValue::string(exp_kind));
+        let (ln_pub, ln_pub_env) = call(&mut node, &cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(id)), ("venue".into(), JsonValue::string("public"))]), None);
+        assert_eq!(ln_pub, ExitCode::Ok);
+        assert_eq!(jget(&ln_pub_env, &["data", "projection"]), &JsonValue::string("not_found"));
+    }
+
+    // Wave-21: replay.verify validates all witness.* deltas and stamp.draft CAS blobs + canonical bytes digest.
+    let (rv_ex, rv_env) = call(&mut node, &cred, "replay.verify", BTreeMap::new(), None);
+    assert_eq!(rv_ex, ExitCode::Ok, "replay.verify failed: {rv_env:?}");
+    assert_eq!(jget(&rv_env, &["data", "verified"]), &JsonValue::Bool(true));
+    let w_cnt = match jget(&rv_env, &["data", "witness_records_verified"]) {
+        JsonValue::Number(s) => s.parse::<u64>().unwrap_or(0),
+        _ => 0,
+    };
+    assert!(w_cnt >= 18, "{rv_env:?}");
+    assert_eq!(jget(&rv_env, &["data", "stamp_drafts_verified"]), &JsonValue::unsigned(1));
+
+    // Wave-21: Gym/Sim world refuses stamp.draft.prepare with 305 WorldMismatch (modes S/L only).
+    let sim_dir = temp_dir("sim-stamp");
+    let sim_world = WorldId::parse("sim.w7kq2ma.000f7fff").unwrap();
+    let mut sim_node = ServiceNode::open(ProcessRole::Daemon, &sim_dir, sim_world, [0x43; 32], Some(WORDING_TOML)).expect("open sim");
+    let sim_cred = sim_node.sessions_mut().issue(PRINCIPAL, all_roles(), CallerSurface::InteractiveHuman, "fplined", 1_000);
+    let (sim_ex, sim_env) = call(&mut sim_node, &sim_cred, "stamp.draft.prepare", stamp_args, Some("fpline1:sim.w7kq2ma.000f7fff:stamp:C001060:p700-2025:FY2025:g0"));
+    assert_eq!(sim_ex, ExitCode::Authorization, "{sim_env:?}");
+    assert_eq!(jget(&sim_env, &["refusal", "code"]), &JsonValue::string("FPLINE-REF-305"));
+    let _ = fs::remove_dir_all(&sim_dir);
 
     // 5. Reopen ServiceNode from disk and verify witness replay from persisted CELL-FIL + CAS succeeds identically!
     drop(node);
@@ -493,6 +548,111 @@ fn wave20_live_witness_persistence_and_four_m0_engines_end_to_end() {
     assert_eq!(rc2_ex, ExitCode::Ok, "post-restart rev_cos failed: {rc2_env:?}");
     assert_eq!(jget(&rc2_env, &["anchor"]), &rc_anchor);
     assert_eq!(jget(&rc2_env, &["data", "fingerprint"]), jget(&rc_env, &["data", "fingerprint"]));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wave21_live_xbrl_instance_extraction_projection_and_replay() {
+    use fpline_xbrl::sha256::sha256_bytes;
+    use fpline_xbrl::taxonomy::{PinnedResource, PinnedTaxonomyPackage, package_manifest_sha256};
+
+    let dir = temp_dir("xbrl");
+    let world = WorldId::parse(WORLD).unwrap();
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, world, [0x44; 32], Some(WORDING_TOML)).expect("open");
+    let cred = node.sessions_mut().issue(PRINCIPAL, all_roles(), CallerSurface::InteractiveHuman, "fplined", 1_000);
+
+    let entry = "https://example.invalid/w21.xsd";
+    let schema = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:t="urn:w21" targetNamespace="urn:w21"><xs:element name="Receipts" type="xbrli:decimalItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/></xs:schema>"#;
+    let res = [PinnedResource { uri: entry, bytes: schema.as_bytes(), sha256: sha256_bytes(schema.as_bytes()) }];
+    let pkg = PinnedTaxonomyPackage { package_id: "w21-pkg", version: "2025", entrypoint: entry, resources: &res, package_sha256: [0; 32] };
+    let pkg_sha = package_manifest_sha256(&pkg).unwrap();
+    let entry_sha = sha256_bytes(schema.as_bytes());
+    let hx = |b: [u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let cmap = format!(
+        "schema_version = 1\nid = \"w21-map\"\npackage_id = \"w21-pkg\"\ntaxonomy_version = \"2025\"\nentrypoint = \"{entry}\"\npackage_sha256 = \"sha256:{}\"\nentrypoint_sha256 = \"sha256:{}\"\neffective_from = \"2025-01-01\"\neffective_to = \"2026-01-01\"\n\n[[concepts]]\nid = \"receipts\"\nform = \"2\"\npage = \"520\"\nline = \"16\"\ncolumn = \"current\"\nperiod = \"current\"\nrequired = true\ncollected = true\nconcept = \"{{urn:w21}}Receipts\"\ndeclared_type = \"{{http://www.xbrl.org/2003/instance}}decimalItemType\"\ntransform = \"decimal\"\nunit = {{ measures = [\"{{urn:w21}}Dth\"], output = \"Dth\", basis = \"BTU-IT\" }}\ndimensions = []\nauthority = \"synthetic:w21\"\n",
+        hx(pkg_sha), hx(entry_sha),
+    );
+    let xbrl = format!(
+        r#"<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:t="urn:w21"><link:schemaRef xlink:type="simple" xlink:href="{entry}"/><xbrli:context id="c1"><xbrli:entity><xbrli:identifier scheme="urn:w21:entity">C001060</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period></xbrli:context><xbrli:unit id="u1"><xbrli:measure>t:Dth</xbrli:measure></xbrli:unit><t:Receipts contextRef="c1" unitRef="u1" decimals="0">425000</t:Receipts></xbrli:xbrl>"#
+    );
+    let tax_pkg = JsonValue::Object(BTreeMap::from([
+        ("package_id".into(), JsonValue::string("w21-pkg")),
+        ("version".into(), JsonValue::string("2025")),
+        ("entrypoint".into(), JsonValue::string(entry)),
+        ("resources".into(), JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
+            ("uri".into(), JsonValue::string(entry)),
+            ("xml".into(), JsonValue::string(schema)),
+        ]))])),
+    ]));
+    let req_obj = jparse(r#"{"form":"2","entity_scheme":"urn:w21:entity","entity_identifier":"C001060","effective_on":"2025-07-01","periods":{"current":{"start":"2025-01-01","end":"2025-12-31"}}}"#);
+
+    let (ex, env) = call(
+        &mut node,
+        &cred,
+        "filing.ingest",
+        BTreeMap::from([
+            ("record_kind".into(), JsonValue::string("xbrl_instance")),
+            ("raw_xbrl".into(), JsonValue::string(&xbrl)),
+            ("concept_map_toml".into(), JsonValue::string(&cmap)),
+            ("taxonomy_package".into(), tax_pkg.clone()),
+            ("request".into(), req_obj.clone()),
+            ("require_complete".into(), JsonValue::Bool(true)),
+        ]),
+        Some(&format!("fpline1:{WORLD}:raw:w21:xbrl1:FY2025:g0")),
+    );
+    assert_eq!(ex, ExitCode::Ok, "xbrl_instance ingest failed: {env:?}");
+    assert_eq!(jget(&env, &["data", "engine"]), &JsonValue::string("fpline-filing::extract::extract_xbrl_with_limits"));
+    assert_eq!(jget(&env, &["data", "projected_fact_count"]), &JsonValue::unsigned(1));
+    let JsonValue::Array(fids) = jget(&env, &["data", "projected_fact_ids"]) else { panic!("fact ids") };
+    let fid = fids[0].as_str().unwrap().to_owned();
+    assert!(fid.starts_with("ff_"));
+
+    // Extracted fact is live in explain.id and passes replay.verify!
+    let (ex_e, env_e) = call(&mut node, &cred, "explain.id", BTreeMap::from([("id".into(), JsonValue::string(&fid))]), None);
+    assert_eq!(ex_e, ExitCode::Ok, "{env_e:?}");
+    assert_eq!(jget(&env_e, &["data", "company_id"]), &JsonValue::string("C001060"));
+    let (rv_ex, rv_env) = call(&mut node, &cred, "replay.verify", BTreeMap::new(), None);
+    assert_eq!(rv_ex, ExitCode::Ok, "replay.verify after xbrl_instance failed: {rv_env:?}");
+    assert_eq!(jget(&rv_env, &["data", "verified"]), &JsonValue::Bool(true));
+
+    // Negative: wrong expected_sha256 refuses 247 SourceDigestMismatch.
+    let (bad_ex, bad_env) = call(
+        &mut node,
+        &cred,
+        "filing.ingest",
+        BTreeMap::from([
+            ("record_kind".into(), JsonValue::string("xbrl_instance")),
+            ("raw_xbrl".into(), JsonValue::string(&xbrl)),
+            ("expected_sha256".into(), JsonValue::string(SOURCE_SHA)),
+            ("concept_map_toml".into(), JsonValue::string(&cmap)),
+            ("taxonomy_package".into(), tax_pkg.clone()),
+            ("request".into(), req_obj.clone()),
+        ]),
+        None,
+    );
+    assert_eq!(bad_ex, ExitCode::DomainLaw, "{bad_env:?}");
+    assert_eq!(jget(&bad_env, &["refusal", "code"]), &JsonValue::string("FPLINE-REF-247"));
+
+    // Negative: decimal with scale > 6 (DEFAULT_AMOUNT_SCALE) is refused BEFORE CAS/ledger write (zero projection poisoning).
+    let xbrl_hi_scale = xbrl.replace(">425000<", ">425.1234567<").replace("decimals=\"0\"", "decimals=\"7\"");
+    let (sc_ex, sc_env) = call(
+        &mut node,
+        &cred,
+        "filing.ingest",
+        BTreeMap::from([
+            ("record_kind".into(), JsonValue::string("xbrl_instance")),
+            ("raw_xbrl".into(), JsonValue::string(&xbrl_hi_scale)),
+            ("concept_map_toml".into(), JsonValue::string(&cmap)),
+            ("taxonomy_package".into(), tax_pkg),
+            ("request".into(), req_obj),
+        ]),
+        None,
+    );
+    assert_eq!(sc_ex, ExitCode::DomainLaw, "scale>6 must refuse cleanly: {sc_env:?}");
+    assert_eq!(jget(&sc_env, &["refusal", "code"]), &JsonValue::string("FPLINE-REF-101"));
+    let (rv2_ex, rv2_env) = call(&mut node, &cred, "replay.verify", BTreeMap::new(), None);
+    assert_eq!(rv2_ex, ExitCode::Ok, "replay.verify must remain healthy after scale>6 refusal: {rv2_env:?}");
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -180,8 +180,30 @@ impl ServiceNode {
             return self.explain_not_found(None);
         }
         if id.starts_with("ff_") && id.len() > 3 {
-            if session.roles.contains(&ServiceRoleCap::OperatorRead) && let Ok(ans) = self.projection.query_filing_facts(&FilingQuery::default()) && let Some(row) = ans.value.iter().find(|r| r.fact_id == id) {
-                return self.reply_explain_live(data, latest(), "filing_fact", [("owning_context", JsonValue::string("CELL-FIL (BD-035)")), ("company_id", JsonValue::string(&row.company_id)), ("form_kind", JsonValue::string(&row.form_kind)), ("report_year", JsonValue::unsigned(u64::from(row.report_year))), ("amount_unit", JsonValue::string(&row.amount_unit))], format!("explain {id} (filing_fact)"));
+            if session.roles.contains(&ServiceRoleCap::OperatorRead) {
+                if let Ok(ans) = self.projection.query_filing_facts(&FilingQuery::default()) && let Some(row) = ans.value.iter().find(|r| r.fact_id == id) {
+                    return self.reply_explain_live(data, latest(), "filing_fact", [("owning_context", JsonValue::string("CELL-FIL (BD-035)")), ("company_id", JsonValue::string(&row.company_id)), ("form_kind", JsonValue::string(&row.form_kind)), ("report_year", JsonValue::unsigned(u64::from(row.report_year))), ("amount_unit", JsonValue::string(&row.amount_unit))], format!("explain {id} (filing_fact)"));
+                }
+                if let Some((seq, subj, root)) = self.find_witness_delta("witness.admitted_filing_fact", id) {
+                    if let Some(r) = root { data.insert("cas_blake3".into(), JsonValue::string(r.to_hex())); }
+                    return self.reply_explain_live(data, latest(), "filing_fact", [("owning_context", JsonValue::string("CELL-FIL (BD-035)")), ("cell_fil_seq", JsonValue::unsigned(seq)), ("subject", JsonValue::string(&subj))], format!("explain {id} (filing_fact)"));
+                }
+            }
+            return self.explain_not_found(None);
+        }
+        if id.starts_with("lf_") && id.len() > 3 {
+            if session.roles.contains(&ServiceRoleCap::OperatorRead) && let Some((seq, subj, root)) = self.find_witness_delta("witness.admitted_legal_fact", id) {
+                if let Some(r) = root { data.insert("cas_blake3".into(), JsonValue::string(r.to_hex())); }
+                return self.reply_explain_live(data, latest(), "legal_fact", [("owning_context", JsonValue::string("CELL-FIL (BD-033)")), ("cell_fil_seq", JsonValue::unsigned(seq)), ("subject", JsonValue::string(&subj))], format!("explain {id} (legal_fact)"));
+            }
+            return self.explain_not_found(None);
+        }
+        if id.starts_with("drf_") && id.len() > 4 {
+            if session.roles.contains(&ServiceRoleCap::OperatorRead)
+                && let Some((seq, root)) = self.ledger.batches_for(ContextId::CellDec).iter().flat_map(|b| b.deltas.iter().map(move |d| (b.seq, d))).find(|(_, d)| d.kind == "stamp.draft" && d.subject == id).map(|(s, d)| (s, d.cas_root))
+            {
+                if let Some(r) = root { data.insert("cas_blake3".into(), JsonValue::string(r.to_hex())); }
+                return self.reply_explain_live(data, latest(), "stamp_draft", [("owning_context", JsonValue::string("CELL-DEC (BD-091)")), ("cell_dec_seq", JsonValue::unsigned(seq))], format!("explain {id} (stamp_draft)"));
             }
             return self.explain_not_found(None);
         }
@@ -674,6 +696,14 @@ impl ServiceNode {
             .unwrap_or_default()
     }
 
+    pub(crate) fn find_witness_delta(&self, kind: &str, id: &str) -> Option<(u64, String, Option<Digest>)> {
+        self.ledger.batches_for(ContextId::CellFil).iter().flat_map(|b| b.deltas.iter().map(move |d| (b.seq, d))).find_map(|(seq, d)| {
+            if d.kind != kind { return None; }
+            let matched = d.subject == id || json::parse(&d.payload).ok().and_then(|v| v.get("canonical_id").and_then(JsonValue::as_str).map(|s| s == id)).unwrap_or(false);
+            matched.then(|| (seq, d.subject.clone(), d.cas_root))
+        })
+    }
+
     pub(crate) fn find_committed_odr(&self, odr_id: &str, max_seq: Option<u64>) -> Option<(u64, Option<Digest>, JsonValue)> {
         for b in self.ledger.batches_for(ContextId::CellDec) {
             if max_seq.is_some_and(|cap| b.seq > cap) { break; }
@@ -830,85 +860,50 @@ impl ServiceNode {
 
         if facts.is_empty() { return self.reply_refusal("packet.prepare", 201, "NoAdmittedFacts", "Cannot prepare a ratebase evidence packet with zero admitted filing facts.", ExitCode::DomainLaw, vec![]); }
 
-        let fact_refs: Vec<JsonValue> = facts
-            .iter()
-            .map(|r| {
-                JsonValue::Object(BTreeMap::from([
-                    ("fact_id".into(), JsonValue::string(&r.fact_id)),
-                    ("company_id".into(), JsonValue::string(&r.company_id)),
-                    ("form_kind".into(), JsonValue::string(&r.form_kind)),
-                    ("report_year".into(), JsonValue::unsigned(u64::from(r.report_year))),
-                    ("amount_mantissa".into(), JsonValue::string(r.amount_mantissa.to_string())),
-                    ("amount_scale".into(), JsonValue::unsigned(u64::from(r.amount_scale))),
-                    ("source_cas_digest".into(), JsonValue::string(hex_bytes(&r.source_cas_digest))),
-                ]))
-            })
-            .collect();
+        let fact_refs: Vec<JsonValue> = facts.iter().map(|r| JsonValue::Object(BTreeMap::from([
+            ("fact_id".into(), JsonValue::string(&r.fact_id)), ("company_id".into(), JsonValue::string(&r.company_id)),
+            ("form_kind".into(), JsonValue::string(&r.form_kind)), ("report_year".into(), JsonValue::unsigned(u64::from(r.report_year))),
+            ("amount_mantissa".into(), JsonValue::string(r.amount_mantissa.to_string())), ("amount_scale".into(), JsonValue::unsigned(u64::from(r.amount_scale))),
+            ("source_cas_digest".into(), JsonValue::string(hex_bytes(&r.source_cas_digest))),
+        ]))).collect();
         let mut packet_map = BTreeMap::from([
-            ("schema".into(), JsonValue::string("fpline.packet.ratebase/1")),
-            ("status".into(), JsonValue::string("screen-only-internal-draft")),
-            ("anchor".into(), JsonValue::string(cut_id)),
-            ("cut_anchor_digest".into(), JsonValue::string(&cut_digest)),
-            ("cell_fil_seq".into(), JsonValue::unsigned(cut_seq)),
-            ("company_id".into(), JsonValue::string(cid)),
-            ("report_year".into(), JsonValue::unsigned(year)),
-            ("prepared_by".into(), JsonValue::string(&session.principal_id)),
-            ("summary_note".into(), JsonValue::string(summary_note)),
-            ("fact_count".into(), JsonValue::unsigned(fact_refs.len() as u64)),
-            ("facts".into(), JsonValue::Array(fact_refs)),
+            ("schema".into(), JsonValue::string("fpline.packet.ratebase/1")), ("status".into(), JsonValue::string("screen-only-internal-draft")),
+            ("anchor".into(), JsonValue::string(cut_id)), ("cut_anchor_digest".into(), JsonValue::string(&cut_digest)),
+            ("cell_fil_seq".into(), JsonValue::unsigned(cut_seq)), ("company_id".into(), JsonValue::string(cid)),
+            ("report_year".into(), JsonValue::unsigned(year)), ("prepared_by".into(), JsonValue::string(&session.principal_id)),
+            ("summary_note".into(), JsonValue::string(summary_note)), ("fact_count".into(), JsonValue::unsigned(fact_refs.len() as u64)),
+            ("facts".into(), JsonValue::Array(fact_refs)), ("screen_ref".into(), JsonValue::string(sref)),
+            ("screen_cell_scr_seq".into(), JsonValue::unsigned(screen_commit.seq)), ("screen_cas_blake3".into(), JsonValue::string(screen_cas.to_hex())),
+            ("write_key_digest".into(), JsonValue::string(fpline_core::hash::hash(scoped_key.as_bytes()).to_hex())),
         ]);
-        if let Some(ref title) = title_opt {
-            packet_map.insert("title".into(), JsonValue::string(title));
-        }
-        packet_map.insert("screen_ref".into(), JsonValue::string(sref));
-        packet_map.insert("screen_cell_scr_seq".into(), JsonValue::unsigned(screen_commit.seq));
-        packet_map.insert("screen_cas_blake3".into(), JsonValue::string(screen_cas.to_hex()));
+        if let Some(ref title) = title_opt { packet_map.insert("title".into(), JsonValue::string(title)); }
         let decision_hdr_meta = match args.get("decision_header") {
             None | Some(JsonValue::Null) => None,
             Some(hv @ JsonValue::Object(_)) => {
                 let Ok(hb) = json::encode(hv) else { return self.reply_refusal(verb, 201, "InvalidDecisionHeader", "cannot encode decision_header JSON.", ExitCode::Usage, vec![]); };
-                let hdr = match fpline_formats::decision_header::ManifoldDecisionHeader::from_json_bytes(&hb) {
-                    Ok(h) => h,
-                    Err(e) => return self.reply_refusal(verb, 201, "InvalidDecisionHeader", &format!("BD-396 decision_header validation failed: {e}"), ExitCode::DomainLaw, vec![]),
-                };
-                let (Ok(cid_h), Ok(cdig_h), Ok(canon_b)) = (hdr.content_id(), hdr.content_digest(), hdr.to_canonical_json_bytes()) else {
-                    return self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed computing canonical validated decision_header.", ExitCode::Degraded, vec![]);
-                };
-                let Ok(canon_v) = json::parse(&canon_b) else {
-                    return self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed parsing canonical decision_header.", ExitCode::Degraded, vec![]);
-                };
+                let hdr = match fpline_formats::decision_header::ManifoldDecisionHeader::from_json_bytes(&hb) { Ok(h) => h, Err(e) => return self.reply_refusal(verb, 201, "InvalidDecisionHeader", &format!("BD-396 decision_header validation failed: {e}"), ExitCode::DomainLaw, vec![]) };
+                let (Ok(cid_h), Ok(cdig_h), Ok(canon_b)) = (hdr.content_id(), hdr.content_digest(), hdr.to_canonical_json_bytes()) else { return self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed computing canonical validated decision_header.", ExitCode::Degraded, vec![]); };
+                let Ok(canon_v) = json::parse(&canon_b) else { return self.reply_refusal(verb, 542, "DecisionHeaderDigestFailed", "failed parsing canonical decision_header.", ExitCode::Degraded, vec![]); };
                 Some((cid_h, hex_bytes(&cdig_h), canon_v))
             }
             Some(_) => return self.reply_refusal(verb, 201, "InvalidDecisionHeader", "decision_header must be a JSON object.", ExitCode::Usage, vec![]),
         };
         if let Some((ref hid, ref hdig, ref hval)) = decision_hdr_meta {
-            packet_map.insert("decision_header_id".into(), JsonValue::string(hid));
-            packet_map.insert("decision_header_digest".into(), JsonValue::string(hdig));
-            packet_map.insert("decision_header".into(), hval.clone());
+            packet_map.extend([("decision_header_id".into(), JsonValue::string(hid)), ("decision_header_digest".into(), JsonValue::string(hdig)), ("decision_header".into(), hval.clone())]);
         }
-        packet_map.insert("write_key_digest".into(), JsonValue::string(fpline_core::hash::hash(scoped_key.as_bytes()).to_hex()));
         let packet_bytes = match json::encode(&JsonValue::Object(packet_map.clone())) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "packet.prepare", 542, "PacketEncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let (cas_manifest, _) = match self.cas.put_bytes(&packet_bytes) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "packet.prepare", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let packet_id = format!("pkt_{}", &cas_manifest.root.to_hex()[..16]);
-
-        let head = self.ledger.head(ContextId::CellScr);
-        let next_seq = head.seq + 1;
-        let mut data = BTreeMap::new();
-        data.insert("already_prepared".into(), JsonValue::Bool(false));
-        data.insert("packet_id".into(), JsonValue::string(&packet_id));
-        data.insert("kind".into(), JsonValue::string(kind));
-        data.insert("status".into(), JsonValue::string("screen-only-internal-draft"));
-        data.insert("fact_count".into(), JsonValue::unsigned(facts.len() as u64));
-        data.insert("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()));
-        data.insert("cell_scr_seq".into(), JsonValue::unsigned(next_seq));
-        data.insert("screen_ref".into(), JsonValue::string(sref));
-        data.insert("screen_cell_scr_seq".into(), JsonValue::unsigned(screen_commit.seq));
-        data.insert("cut_anchor_id".into(), JsonValue::string(cut_id));
-        data.insert("cut_anchor_digest".into(), JsonValue::string(&cut_digest));
-        data.insert("cell_fil_seq".into(), JsonValue::unsigned(cut_seq));
+        let next_seq = self.ledger.head(ContextId::CellScr).seq + 1;
+        let mut data = BTreeMap::from([
+            ("already_prepared".into(), JsonValue::Bool(false)), ("packet_id".into(), JsonValue::string(&packet_id)), ("kind".into(), JsonValue::string(kind)),
+            ("status".into(), JsonValue::string("screen-only-internal-draft")), ("fact_count".into(), JsonValue::unsigned(facts.len() as u64)),
+            ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex())), ("cell_scr_seq".into(), JsonValue::unsigned(next_seq)),
+            ("screen_ref".into(), JsonValue::string(sref)), ("screen_cell_scr_seq".into(), JsonValue::unsigned(screen_commit.seq)),
+            ("cut_anchor_id".into(), JsonValue::string(cut_id)), ("cut_anchor_digest".into(), JsonValue::string(&cut_digest)), ("cell_fil_seq".into(), JsonValue::unsigned(cut_seq)),
+        ]);
         if let Some((ref hid, ref hdig, _)) = decision_hdr_meta {
-            data.insert("decision_header_id".into(), JsonValue::string(hid));
-            data.insert("decision_header_digest".into(), JsonValue::string(hdig));
+            data.extend([("decision_header_id".into(), JsonValue::string(hid)), ("decision_header_digest".into(), JsonValue::string(hdig))]);
         }
 
         let outcome_json = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
@@ -1685,311 +1680,118 @@ impl ServiceNode {
 
     #[cfg(feature = "m0")]
     fn run_keystone_screen(&self, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
-        use fpline_regscreen::keystone::{
-            BorderDirection, CerFlow, FlowUnit, HASKETT, Product, compare_volumes,
-        };
+        use fpline_regscreen::keystone::{BorderDirection, CerFlow, FlowUnit, HASKETT, Product, compare_volumes};
         use fpline_regscreen::multiplier::{SourcePin, SourcePinSpec};
         use fpline_time::{AvailabilityTime, Month, SupportedTime};
-
-        let year_u = match args.get("year").and_then(json_u64) {
-            Some(y) if (2020..=2025).contains(&y) => y as i32,
-            _ => {
-                return self.reply_refusal(verb, 201, "InvalidYear", "keystone screen requires year in 2020..=2025.", ExitCode::Usage, vec![]);
-            }
-        };
-        let company = match optional_str_arg(args, "company", "TransCanada Keystone Pipeline, LP") {
-            Ok(s) if !s.trim().is_empty() => s,
-            _ => {
-                return self.reply_refusal(verb, 201, "InvalidCompany", "company must be a non-empty string.", ExitCode::Usage, vec![]);
-            }
-        };
+        let year_u = match args.get("year").and_then(json_u64) { Some(y) if (2020..=2025).contains(&y) => y as i32, _ => return self.reply_refusal(verb, 201, "InvalidYear", "keystone screen requires year in 2020..=2025.", ExitCode::Usage, vec![]) };
+        let company = match optional_str_arg(args, "company", "TransCanada Keystone Pipeline, LP") { Ok(s) if !s.trim().is_empty() => s, _ => return self.reply_refusal(verb, 201, "InvalidCompany", "company must be a non-empty string.", ExitCode::Usage, vec![]) };
         let Some(filed_str) = args.get("filed_barrels").and_then(JsonValue::as_str) else { return self.reply_refusal(verb, 201, "MissingFiledBarrels", "keystone screen requires filed_barrels rational string.", ExitCode::Usage, vec![]); };
-        let Ok(filed_barrels) = parse_rational_str(filed_str) else {
-            return self.reply_refusal(verb, 201, "InvalidFiledBarrels", "filed_barrels must be an exact integer or num/den rational.", ExitCode::Usage, vec![]);
-        };
+        let Ok(filed_barrels) = parse_rational_str(filed_str) else { return self.reply_refusal(verb, 201, "InvalidFiledBarrels", "filed_barrels must be an exact integer or num/den rational.", ExitCode::Usage, vec![]); };
         let Some(JsonValue::Array(raw_flows)) = args.get("cer_flows") else { return self.reply_refusal(verb, 270, "FilingIncomplete", "keystone screen requires cer_flows array (24 Heavy/Light monthly records).", ExitCode::DomainLaw, vec![]); };
         let locator = match crate::daemon::optional_str_arg(args, "snapshot_locator", "cer:open-canada:crude-oil-exports-haskett") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidSourcePin", m, ExitCode::Usage, vec![]) };
         let vintage = match crate::daemon::optional_str_arg(args, "snapshot_vintage", "2025-12-31") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidSourcePin", m, ExitCode::Usage, vec![]) };
         let sha_digest = match parse_nonzero_hex_pin(args, "source_sha256") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "MissingSourcePin", &m, ExitCode::Usage, vec![]) };
         let receipt_digest = match parse_nonzero_hex_pin(args, "receipt_digest") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "MissingSourcePin", &m, ExitCode::Usage, vec![]) };
-        let Ok(receipt_id) = fpline_units::RuntimeId::parse("rcpt_m0_keystone") else {
-            return self.reply_refusal(verb, 542, "InternalReceiptId", "invalid internal receipt id", ExitCode::Degraded, vec![]);
-        };
+        let Ok(receipt_id) = fpline_units::RuntimeId::parse("rcpt_m0_keystone") else { return self.reply_refusal(verb, 542, "InternalReceiptId", "invalid internal receipt id", ExitCode::Degraded, vec![]); };
         let pub_ts = Instant::from_unix_seconds(1_751_328_000);
         let snapshot = match SourcePin::from_supplied(SourcePinSpec {
-            world: self.sessions.active_world().clone(),
-            receipt: receipt_id,
-            receipt_digest,
-            source_sha256: *sha_digest.as_bytes(),
-            locator: locator.to_owned(),
-            vintage: vintage.to_owned(),
-            publication_time: SupportedTime::at(pub_ts),
-            available_to_decider: AvailabilityTime::at(pub_ts),
-            sequence: 1,
-        }) {
-            Ok(s) => s,
-            Err(e) => {
-                return self.reply_refusal(verb, e.refusal_code().unwrap_or(201), "InvalidSourcePin", &e.to_string(), ExitCode::DomainLaw, vec![]);
-            }
-        };
-
+            world: self.sessions.active_world().clone(), receipt: receipt_id, receipt_digest, source_sha256: *sha_digest.as_bytes(),
+            locator: locator.to_owned(), vintage: vintage.to_owned(), publication_time: SupportedTime::at(pub_ts), available_to_decider: AvailabilityTime::at(pub_ts), sequence: 1,
+        }) { Ok(s) => s, Err(e) => return self.reply_refusal(verb, e.refusal_code().unwrap_or(201), "InvalidSourcePin", &e.to_string(), ExitCode::DomainLaw, vec![]) };
         let mut flows = Vec::with_capacity(raw_flows.len());
         for (idx, item) in raw_flows.iter().enumerate() {
             let record = item.get("record").and_then(json_u64).unwrap_or((idx + 1) as u64);
             let Some(month_u) = item.get("month").and_then(json_u64).and_then(|m| u8::try_from(m).ok()) else { return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry missing month 1..=12.", ExitCode::Usage, vec![]); };
-            let row_year = match item.get("year") {
-                None | Some(JsonValue::Null) => year_u,
-                Some(v) => match json_u64(v).and_then(|y| i32::try_from(y).ok()) {
-                    Some(y) => y,
-                    None => return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry has invalid year.", ExitCode::Usage, vec![]),
-                },
-            };
-            let Ok(period) = Month::new(row_year, month_u) else {
-                return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry has invalid year/month.", ExitCode::Usage, vec![]);
-            };
-            let product = match item.get("product").and_then(JsonValue::as_str) {
-                Some("heavy" | "Heavy") => Product::Heavy,
-                Some("light" | "Light") => Product::Light,
-                _ => {
-                    return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows product must be heavy|light.", ExitCode::Usage, vec![]);
-                }
-            };
-            let row_company = item
-                .get("company")
-                .and_then(JsonValue::as_str)
-                .unwrap_or(company);
-            let point = item
-                .get("point")
-                .and_then(JsonValue::as_str)
-                .unwrap_or(HASKETT);
-            let trade_type = item
-                .get("trade_type")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("Export");
-            let direction = match item
-                .get("direction")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("into_us")
-            {
-                "into_us" | "IntoUnitedStates" => BorderDirection::IntoUnitedStates,
-                "into_canada" | "IntoCanada" => BorderDirection::IntoCanada,
-                _ => {
-                    return self.reply_refusal(verb, 201, "InvalidCerFlow", "direction must be into_us|into_canada.", ExitCode::Usage, vec![]);
-                }
-            };
-            let unit = match item
-                .get("unit")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("thousand_m3_per_day")
-            {
-                "thousand_m3_per_day" | "ThousandCubicMetresPerDay" => {
-                    FlowUnit::ThousandCubicMetresPerDay
-                }
-                "m3_per_day" | "CubicMetresPerDay" => FlowUnit::CubicMetresPerDay,
-                _ => {
-                    return self.reply_refusal(verb, 201, "InvalidCerFlow", "unit must be thousand_m3_per_day|m3_per_day.", ExitCode::Usage, vec![]);
-                }
-            };
+            let row_year = match item.get("year") { None | Some(JsonValue::Null) => year_u, Some(v) => match json_u64(v).and_then(|y| i32::try_from(y).ok()) { Some(y) => y, None => return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry has invalid year.", ExitCode::Usage, vec![]) } };
+            let Ok(period) = Month::new(row_year, month_u) else { return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry has invalid year/month.", ExitCode::Usage, vec![]); };
+            let product = match item.get("product").and_then(JsonValue::as_str) { Some("heavy" | "Heavy") => Product::Heavy, Some("light" | "Light") => Product::Light, _ => return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows product must be heavy|light.", ExitCode::Usage, vec![]) };
+            let direction = match item.get("direction").and_then(JsonValue::as_str).unwrap_or("into_us") { "into_us" | "IntoUnitedStates" => BorderDirection::IntoUnitedStates, "into_canada" | "IntoCanada" => BorderDirection::IntoCanada, _ => return self.reply_refusal(verb, 201, "InvalidCerFlow", "direction must be into_us|into_canada.", ExitCode::Usage, vec![]) };
+            let unit = match item.get("unit").and_then(JsonValue::as_str).unwrap_or("thousand_m3_per_day") { "thousand_m3_per_day" | "ThousandCubicMetresPerDay" => FlowUnit::ThousandCubicMetresPerDay, "m3_per_day" | "CubicMetresPerDay" => FlowUnit::CubicMetresPerDay, _ => return self.reply_refusal(verb, 201, "InvalidCerFlow", "unit must be thousand_m3_per_day|m3_per_day.", ExitCode::Usage, vec![]) };
             let Some(daily_token) = item.get("daily_token").and_then(JsonValue::as_str) else { return self.reply_refusal(verb, 201, "InvalidCerFlow", "cer_flows entry missing daily_token decimal string.", ExitCode::Usage, vec![]); };
             flows.push(CerFlow {
-                source: snapshot.fingerprint(),
-                record,
-                period,
-                product,
-                company: row_company.to_owned(),
-                point: point.to_owned(),
-                trade_type: trade_type.to_owned(),
-                direction,
-                unit,
-                daily_token: daily_token.to_owned(),
+                source: snapshot.fingerprint(), record, period, product, company: item.get("company").and_then(JsonValue::as_str).unwrap_or(company).to_owned(),
+                point: item.get("point").and_then(JsonValue::as_str).unwrap_or(HASKETT).to_owned(), trade_type: item.get("trade_type").and_then(JsonValue::as_str).unwrap_or("Export").to_owned(),
+                direction, unit, daily_token: daily_token.to_owned(),
             });
         }
-
         let cmp = match compare_volumes(year_u, company, &snapshot, &flows, filed_barrels) {
             Ok(c) => c,
-            Err(e) => {
-                let code = e.refusal_code().unwrap_or(101);
-                let exit = if code == 380 {
-                    ExitCode::Authorization
-                } else {
-                    ExitCode::DomainLaw
-                };
-                return self.reply_refusal(verb, code, "KeystoneCheckRefused", &e.to_string(), exit, vec![]);
-            }
+            Err(e) => { let code = e.refusal_code().unwrap_or(101); return self.reply_refusal(verb, code, "KeystoneCheckRefused", &e.to_string(), if code == 380 { ExitCode::Authorization } else { ExitCode::DomainLaw }, vec![]); }
         };
-
         let (abs_num, abs_den) = cmp.absolute_relative_residual();
-        let mut data = BTreeMap::new();
-        data.insert("recipe".into(), JsonValue::string("keystone"));
-        data.insert("engine".into(), JsonValue::string("fpline-regscreen::keystone"));
-        data.insert("year".into(), JsonValue::unsigned(year_u as u64));
-        data.insert("row_count".into(), JsonValue::unsigned(cmp.rows.len() as u64));
-        data.insert("cubic_metres_exact".into(), JsonValue::string(format!("{}/{}", cmp.cubic_metres.numerator(), cmp.cubic_metres.denominator())));
-        data.insert("cer_barrels_exact".into(), JsonValue::string(format!("{}/{}", cmp.cer_barrels.numerator(), cmp.cer_barrels.denominator())));
-        data.insert("filed_barrels_exact".into(), JsonValue::string(format!("{}/{}", cmp.filed_barrels.numerator(), cmp.filed_barrels.denominator())));
-        data.insert("signed_relative_residual_exact".into(), JsonValue::string(format!("{}/{}", cmp.signed_relative_residual.numerator(), cmp.signed_relative_residual.denominator())));
-        data.insert("abs_relative_residual_exact".into(), JsonValue::string(format!("{abs_num}/{abs_den}")));
-        data.insert("within_one_percent".into(), JsonValue::Bool(cmp.within_one_percent));
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(verb, anchor, data, format!("keystone volume reconciliation {year_u}: within_one_percent={}", cmp.within_one_percent))
+        let data = BTreeMap::from([
+            ("recipe".into(), JsonValue::string("keystone")), ("engine".into(), JsonValue::string("fpline-regscreen::keystone")),
+            ("year".into(), JsonValue::unsigned(year_u as u64)), ("row_count".into(), JsonValue::unsigned(cmp.rows.len() as u64)),
+            ("cubic_metres_exact".into(), JsonValue::string(format!("{}/{}", cmp.cubic_metres.numerator(), cmp.cubic_metres.denominator()))),
+            ("cer_barrels_exact".into(), JsonValue::string(format!("{}/{}", cmp.cer_barrels.numerator(), cmp.cer_barrels.denominator()))),
+            ("filed_barrels_exact".into(), JsonValue::string(format!("{}/{}", cmp.filed_barrels.numerator(), cmp.filed_barrels.denominator()))),
+            ("signed_relative_residual_exact".into(), JsonValue::string(format!("{}/{}", cmp.signed_relative_residual.numerator(), cmp.signed_relative_residual.denominator()))),
+            ("abs_relative_residual_exact".into(), JsonValue::string(format!("{abs_num}/{abs_den}"))), ("within_one_percent".into(), JsonValue::Bool(cmp.within_one_percent)),
+        ]);
+        self.reply_ok_latest(verb, data, format!("keystone volume reconciliation {year_u}: within_one_percent={}", cmp.within_one_percent))
     }
 
     #[cfg(feature = "m0")]
     fn run_page520_census_screen(&self, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
         use fpline_claim::{FilingDimensionValue, ScopeId, SourceSha256};
         use fpline_ratebase::census::{CensusKey, CensusPins, FiledDth, Page520Filing, run_page520};
-
         let Some(JsonValue::Array(raw_filings)) = args.get("filings") else { return self.reply_refusal(verb, 270, "FilingIncomplete", "census screen requires filings array.", ExitCode::DomainLaw, vec![]); };
-        let cut_secs = args
-            .get("cut_unix_secs")
-            .and_then(json_u64)
-            .and_then(|u| i64::try_from(u).ok())
-            .unwrap_or(1_751_328_000);
-        let snapshot_pin = match parse_nonzero_hex_pin(args, "snapshot_sha256")
-            .and_then(|d| SourceSha256::parse_hex(&d.to_hex()).map_err(|e| e.to_string()))
-        {
-            Ok(p) => p,
-            Err(m) => {
-                return self.reply_refusal(verb, 201, "MissingSourcePin", &m, ExitCode::Usage, vec![]);
-            }
+        let cut_secs = args.get("cut_unix_secs").and_then(json_u64).and_then(|u| i64::try_from(u).ok()).unwrap_or(1_751_328_000);
+        let pin = |k| parse_nonzero_hex_pin(args, k).and_then(|d| SourceSha256::parse_hex(&d.to_hex()).map_err(|e| e.to_string()));
+        let (snapshot, linkbase, tolerance_row) = match (pin("snapshot_sha256"), pin("linkbase_sha256"), pin("tolerance_sha256")) {
+            (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+            (Err(m), _, _) | (_, Err(m), _) | (_, _, Err(m)) => return self.reply_refusal(verb, 201, "MissingSourcePin", &m, ExitCode::Usage, vec![]),
         };
-        let linkbase_pin = match parse_nonzero_hex_pin(args, "linkbase_sha256")
-            .and_then(|d| SourceSha256::parse_hex(&d.to_hex()).map_err(|e| e.to_string()))
-        {
-            Ok(p) => p,
-            Err(m) => {
-                return self.reply_refusal(verb, 201, "MissingSourcePin", &m, ExitCode::Usage, vec![]);
-            }
-        };
-        let tolerance_pin = match parse_nonzero_hex_pin(args, "tolerance_sha256")
-            .and_then(|d| SourceSha256::parse_hex(&d.to_hex()).map_err(|e| e.to_string()))
-        {
-            Ok(p) => p,
-            Err(m) => {
-                return self.reply_refusal(verb, 201, "MissingSourcePin", &m, ExitCode::Usage, vec![]);
-            }
-        };
-        let pins = CensusPins {
-            snapshot: snapshot_pin,
-            linkbase: linkbase_pin,
-            tolerance_row: tolerance_pin,
-        };
-
         let parse_dth = |item: &JsonValue, field: &str, row_source: &SourceSha256| -> Result<FiledDth, String> {
             let fact_digest = |suffix: &str| -> Result<Digest, String> {
                 let explicit_key = format!("{field}_fact_digest");
                 if let Some(hex_s) = item.get(&explicit_key).and_then(JsonValue::as_str) {
-                    let d = Digest::parse_hex(hex_s.trim())
-                        .map_err(|_| format!("{explicit_key} must be 64 lowercase hex chars"))?;
-                    if d.as_bytes() == &[0u8; 32] {
-                        return Err(format!("{explicit_key} must not be all-zero"));
-                    }
+                    let d = Digest::parse_hex(hex_s.trim()).map_err(|_| format!("{explicit_key} must be 64 lowercase hex chars"))?;
+                    if d.as_bytes() == &[0u8; 32] { return Err(format!("{explicit_key} must not be all-zero")); }
                     return Ok(d);
                 }
                 let mut buf = b"fpline.census.fact.v1\0".to_vec();
-                buf.extend_from_slice(row_source.as_bytes());
-                buf.push(0);
-                buf.extend_from_slice(field.as_bytes());
-                buf.push(0);
-                buf.extend_from_slice(suffix.as_bytes());
+                buf.extend_from_slice(row_source.as_bytes()); buf.push(0); buf.extend_from_slice(field.as_bytes()); buf.push(0); buf.extend_from_slice(suffix.as_bytes());
                 Ok(hash(&buf))
             };
             match item.get(field) {
                 None => Ok(FiledDth::Absent),
-                Some(JsonValue::Null) => Ok(FiledDth::Nil {
-                    fact: fact_digest("nil")?,
-                }),
+                Some(JsonValue::Null) => Ok(FiledDth::Nil { fact: fact_digest("nil")? }),
                 Some(JsonValue::String(s)) if s.eq_ignore_ascii_case("absent") => Ok(FiledDth::Absent),
-                Some(JsonValue::String(s)) if s.eq_ignore_ascii_case("nil") => Ok(FiledDth::Nil {
-                    fact: fact_digest("nil")?,
-                }),
-                Some(JsonValue::String(s)) => {
-                    let dth = parse_rational_str(s)?;
-                    Ok(FiledDth::Value {
-                        dth,
-                        fact: fact_digest(s)?,
-                    })
-                }
+                Some(JsonValue::String(s)) if s.eq_ignore_ascii_case("nil") => Ok(FiledDth::Nil { fact: fact_digest("nil")? }),
+                Some(JsonValue::String(s)) => Ok(FiledDth::Value { dth: parse_rational_str(s)?, fact: fact_digest(s)? }),
                 Some(_) => Err(format!("{field} must be rational string, \"nil\", \"absent\", or null")),
             }
         };
-
         let mut filings = Vec::with_capacity(raw_filings.len());
         for (idx, item) in raw_filings.iter().enumerate() {
             let Some(cid_s) = item.get("cid").and_then(JsonValue::as_str) else { return self.reply_refusal(verb, 201, "InvalidFiling", "census filing missing cid.", ExitCode::Usage, vec![]); };
-            let Ok(cid) = ScopeId::parse(cid_s) else {
-                return self.reply_refusal(verb, 201, "InvalidFiling", "invalid census cid token.", ExitCode::Usage, vec![]);
-            };
+            let Ok(cid) = ScopeId::parse(cid_s) else { return self.reply_refusal(verb, 201, "InvalidFiling", "invalid census cid token.", ExitCode::Usage, vec![]); };
             let Some(year_u) = item.get("year").and_then(json_u64) else { return self.reply_refusal(verb, 201, "InvalidFiling", "census filing missing year.", ExitCode::Usage, vec![]); };
             let Some(src_hex) = item.get("source_sha256").and_then(JsonValue::as_str) else { return self.reply_refusal(verb, 201, "MissingSourcePin", "each census filing requires explicit non-zero 64-hex source_sha256.", ExitCode::Usage, vec![]); };
-            let Ok(row_source) = SourceSha256::parse_hex(src_hex.trim()) else {
-                return self.reply_refusal(verb, 201, "MissingSourcePin", "census filing source_sha256 must be non-zero 64-hex.", ExitCode::Usage, vec![]);
-            };
-            let system_s = item
-                .get("system")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("system-default");
-            let fid_s = item
-                .get("filing_id")
-                .and_then(JsonValue::as_str)
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| format!("fil-{idx}"));
-            let Ok(filing_id) = ScopeId::parse(&fid_s) else {
-                return self.reply_refusal(verb, 201, "InvalidFiling", "invalid census filing_id token.", ExitCode::Usage, vec![]);
-            };
-            let pub_ts = item
-                .get("published_unix_secs")
-                .and_then(json_u64)
-                .and_then(|u| i64::try_from(u).ok())
-                .unwrap_or(cut_secs);
-            let total_member = matches!(
-                item.get("total_or_default_member"),
-                Some(JsonValue::Bool(true))
-            );
-            let (Ok(r16), Ok(d30), Ok(l32), Ok(t34)) = (
-                parse_dth(item, "receipts_16", &row_source),
-                parse_dth(item, "deliveries_30", &row_source),
-                parse_dth(item, "lauf_32", &row_source),
-                parse_dth(item, "filed_total_34", &row_source),
-            ) else {
+            let Ok(row_source) = SourceSha256::parse_hex(src_hex.trim()) else { return self.reply_refusal(verb, 201, "MissingSourcePin", "census filing source_sha256 must be non-zero 64-hex.", ExitCode::Usage, vec![]); };
+            let fid_s = item.get("filing_id").and_then(JsonValue::as_str).map(ToOwned::to_owned).unwrap_or_else(|| format!("fil-{idx}"));
+            let Ok(filing_id) = ScopeId::parse(&fid_s) else { return self.reply_refusal(verb, 201, "InvalidFiling", "invalid census filing_id token.", ExitCode::Usage, vec![]); };
+            let (Ok(r16), Ok(d30), Ok(l32), Ok(t34)) = (parse_dth(item, "receipts_16", &row_source), parse_dth(item, "deliveries_30", &row_source), parse_dth(item, "lauf_32", &row_source), parse_dth(item, "filed_total_34", &row_source)) else {
                 return self.reply_refusal(verb, 201, "InvalidFilingLine", "invalid rational or fact digest in census filing line.", ExitCode::Usage, vec![]);
             };
-            let Ok(year_i32) = i32::try_from(year_u) else {
-                return self.reply_refusal(verb, 201, "InvalidFiling", "census filing year exceeds i32 bounds.", ExitCode::Usage, vec![]);
-            };
+            let Ok(year_i32) = i32::try_from(year_u) else { return self.reply_refusal(verb, 201, "InvalidFiling", "census filing year exceeds i32 bounds.", ExitCode::Usage, vec![]); };
+            let pub_ts = item.get("published_unix_secs").and_then(json_u64).and_then(|u| i64::try_from(u).ok()).unwrap_or(cut_secs);
             filings.push(Page520Filing {
-                key: CensusKey {
-                    cid,
-                    year: year_i32,
-                    system: FilingDimensionValue::Typed(system_s.to_owned()),
-                },
-                filing_id,
-                published: Instant::from_unix_seconds(pub_ts),
-                source: row_source,
-                total_or_default_member: total_member,
-                receipts_16: r16,
-                deliveries_30: d30,
-                lauf_32: l32,
-                filed_total_34: t34,
+                key: CensusKey { cid, year: year_i32, system: FilingDimensionValue::Typed(item.get("system").and_then(JsonValue::as_str).unwrap_or("system-default").to_owned()) },
+                filing_id, published: Instant::from_unix_seconds(pub_ts), source: row_source, total_or_default_member: matches!(item.get("total_or_default_member"), Some(JsonValue::Bool(true))),
+                receipts_16: r16, deliveries_30: d30, lauf_32: l32, filed_total_34: t34,
             });
         }
-
-        let res = match run_page520(&filings, Instant::from_unix_seconds(cut_secs), pins) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 101, "CensusFailed", &format!("{e:?}"), ExitCode::DomainLaw, vec![]) };
-
-        let tally_obj = |t: &fpline_ratebase::census::CensusTally| -> JsonValue {
-            JsonValue::Object(BTreeMap::from([("matched".into(), JsonValue::unsigned(t.matched.len() as u64)), ("denominator".into(), JsonValue::unsigned(t.denominator.len() as u64)),]))
-        };
-        let mut data = BTreeMap::new();
-        data.insert("recipe".into(), JsonValue::string("census"));
-        data.insert("engine".into(), JsonValue::string("fpline-ratebase::census"));
-        data.insert("row_count".into(), JsonValue::unsigned(res.rows.len() as u64));
-        data.insert("filed_arithmetic".into(), tally_obj(&res.filed_arithmetic));
-        data.insert("complete_receipts".into(), tally_obj(&res.complete_receipts));
-        data.insert("zero_fill_receipts".into(), tally_obj(&res.zero_fill_receipts));
-        data.insert("missing_line_30_count".into(), JsonValue::unsigned(res.missing_line_30.len() as u64));
-        data.insert("missing_line_32_count".into(), JsonValue::unsigned(res.missing_line_32.len() as u64));
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(verb, anchor, data, format!("page 520 census: {} rows, complete_receipts={}/{}", res.rows.len(), res.complete_receipts.matched.len(), res.complete_receipts.denominator.len()))
+        let res = match run_page520(&filings, Instant::from_unix_seconds(cut_secs), CensusPins { snapshot, linkbase, tolerance_row }) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 101, "CensusFailed", &format!("{e:?}"), ExitCode::DomainLaw, vec![]) };
+        let tally_obj = |t: &fpline_ratebase::census::CensusTally| JsonValue::Object(BTreeMap::from([("matched".into(), JsonValue::unsigned(t.matched.len() as u64)), ("denominator".into(), JsonValue::unsigned(t.denominator.len() as u64))]));
+        let data = BTreeMap::from([
+            ("recipe".into(), JsonValue::string("census")), ("engine".into(), JsonValue::string("fpline-ratebase::census")),
+            ("row_count".into(), JsonValue::unsigned(res.rows.len() as u64)), ("filed_arithmetic".into(), tally_obj(&res.filed_arithmetic)),
+            ("complete_receipts".into(), tally_obj(&res.complete_receipts)), ("zero_fill_receipts".into(), tally_obj(&res.zero_fill_receipts)),
+            ("missing_line_30_count".into(), JsonValue::unsigned(res.missing_line_30.len() as u64)), ("missing_line_32_count".into(), JsonValue::unsigned(res.missing_line_32.len() as u64)),
+        ]);
+        self.reply_ok_latest(verb, data, format!("page 520 census: {} rows, complete_receipts={}/{}", res.rows.len(), res.complete_receipts.matched.len(), res.complete_receipts.denominator.len()))
     }
 
     /// Exact D-11 / RM26-6 five-year Kahn oil-index calculation wired to `fpline-ratebase::kahn::compute_kahn`.
@@ -2078,185 +1880,74 @@ impl ServiceNode {
 
         let Some(question_id) = args.get("question_id").and_then(JsonValue::as_str) else { return self.reply_refusal("forecast.register", 201, "MissingQuestionId", "forecast register requires question_id.", ExitCode::Usage, vec![]); };
         let Some(respondent_id) = args.get("respondent_id").and_then(JsonValue::as_str) else { return self.reply_refusal("forecast.register", 201, "MissingRespondentId", "forecast register requires respondent_id.", ExitCode::Usage, vec![]); };
-        let Some(target_start_unix_secs) = args
-            .get("target_start_unix_secs")
-            .and_then(json_u64)
-            .and_then(|v| i64::try_from(v).ok())
-        else {
-            return self.reply_refusal("forecast.register", 201, "MissingTargetStart", "forecast register requires positive target_start_unix_secs.", ExitCode::Usage, vec![]);
-        };
-        let disclosure_rule = match optional_str_arg(
-            args,
-            "disclosure_search_rule",
-            "ferc.ecollection:earliest-public-filing",
-        ) {
-            Ok(s) => s,
-            Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
-        };
+        let Some(target_start_unix_secs) = args.get("target_start_unix_secs").and_then(json_u64).and_then(|v| i64::try_from(v).ok()) else { return self.reply_refusal("forecast.register", 201, "MissingTargetStart", "forecast register requires positive target_start_unix_secs.", ExitCode::Usage, vec![]); };
+        let disclosure_rule = match optional_str_arg(args, "disclosure_search_rule", "ferc.ecollection:earliest-public-filing") { Ok(s) => s, Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         let estimand_str = match optional_str_arg(args, "estimand", "observable") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         let Some(estimand) = fpline_forecast::ForecastEstimand::parse(estimand_str) else { return self.reply_refusal("forecast.register", 201, "InvalidEstimand", "estimand must be observable|interventional|counterfactual.", ExitCode::Usage, vec![]); };
         let is_nowcast = match optional_bool_arg(args, "nowcast", false) { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         let law_kind = match optional_str_arg(args, "law_kind", "gaussian") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
-
         let parse_f64 = |key: &str| -> Result<fpline_core::CanonicalF64, String> {
-            let s = args
-                .get(key)
-                .and_then(JsonValue::as_str)
-                .ok_or_else(|| format!("{key} must be a finite decimal string"))?;
+            let s = args.get(key).and_then(JsonValue::as_str).ok_or_else(|| format!("{key} must be a finite decimal string"))?;
             let v: f64 = s.parse().map_err(|_| format!("{key} is not a valid f64"))?;
             fpline_core::CanonicalF64::new(v).map_err(|e| e.to_string())
         };
-
         let law = match law_kind {
             "gaussian" => {
                 let qty = match optional_str_arg(args, "quantity", "page700_cos") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
                 let unit = match optional_str_arg(args, "unit", "USD") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
-                let (Ok(space), Ok(mean), Ok(std_dev)) = (
-                    fpline_forecast::QuantitySpace::new(qty, unit),
-                    parse_f64("mean"),
-                    parse_f64("std_dev"),
-                ) else {
-                    return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "gaussian registration requires valid quantity, unit, mean, and positive std_dev.", ExitCode::Authorization, vec![]);
-                };
-                fpline_forecast::RegisteredLaw::Gaussian {
-                    space,
-                    mean,
-                    std_dev,
-                }
+                let (Ok(space), Ok(mean), Ok(std_dev)) = (fpline_forecast::QuantitySpace::new(qty, unit), parse_f64("mean"), parse_f64("std_dev")) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "gaussian registration requires valid quantity, unit, mean, and positive std_dev.", ExitCode::Authorization, vec![]); };
+                fpline_forecast::RegisteredLaw::Gaussian { space, mean, std_dev }
             }
             "interval" => {
                 let qty = match optional_str_arg(args, "quantity", "page700_cos") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
                 let unit = match optional_str_arg(args, "unit", "USD") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
-                let (Ok(space), Ok(lower), Ok(upper), Ok(alpha_raw)) = (
-                    fpline_forecast::QuantitySpace::new(qty, unit),
-                    parse_f64("lower"),
-                    parse_f64("upper"),
-                    parse_f64("alpha"),
-                ) else {
-                    return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "interval registration requires valid quantity, unit, lower <= upper, and alpha in (0,1).", ExitCode::Authorization, vec![]);
-                };
-                let Ok(alpha) = fpline_forecast::Probability::new(alpha_raw) else {
-                    return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "alpha must lie strictly between 0 and 1.", ExitCode::Authorization, vec![]);
-                };
-                fpline_forecast::RegisteredLaw::CentralInterval {
-                    space,
-                    lower,
-                    upper,
-                    alpha,
-                }
+                let (Ok(space), Ok(lower), Ok(upper), Ok(alpha_raw)) = (fpline_forecast::QuantitySpace::new(qty, unit), parse_f64("lower"), parse_f64("upper"), parse_f64("alpha")) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "interval registration requires valid quantity, unit, lower <= upper, and alpha in (0,1).", ExitCode::Authorization, vec![]); };
+                let Ok(alpha) = fpline_forecast::Probability::new(alpha_raw) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "alpha must lie strictly between 0 and 1.", ExitCode::Authorization, vec![]); };
+                fpline_forecast::RegisteredLaw::CentralInterval { space, lower, upper, alpha }
             }
             "bernoulli" => {
                 let ev_name = match optional_str_arg(args, "event", question_id) { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
-                let (Ok(event), Ok(p_raw)) = (
-                    fpline_forecast::EventSpace::new(ev_name),
-                    parse_f64("probability"),
-                ) else {
-                    return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "bernoulli registration requires valid event and probability in [0,1].", ExitCode::Authorization, vec![]);
-                };
-                let Ok(probability) = fpline_forecast::Probability::new(p_raw) else {
-                    return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "probability must lie in [0, 1].", ExitCode::Authorization, vec![]);
-                };
+                let (Ok(event), Ok(p_raw)) = (fpline_forecast::EventSpace::new(ev_name), parse_f64("probability")) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "bernoulli registration requires valid event and probability in [0,1].", ExitCode::Authorization, vec![]); };
+                let Ok(probability) = fpline_forecast::Probability::new(p_raw) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "probability must lie in [0, 1].", ExitCode::Authorization, vec![]); };
                 fpline_forecast::RegisteredLaw::Bernoulli { event, probability }
             }
-            _ => {
-                return self.reply_refusal("forecast.register", 201, "InvalidLawKind", "law_kind must be gaussian|interval|bernoulli.", ExitCode::Usage, vec![]);
-            }
+            _ => return self.reply_refusal("forecast.register", 201, "InvalidLawKind", "law_kind must be gaussian|interval|bernoulli.", ExitCode::Usage, vec![]),
         };
-
-        let anchor_id = self
-            .latest_anchor_id
-            .clone()
-            .unwrap_or_else(|| "anc_0000000000000001".to_owned());
+        let anchor_id = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000001".to_owned());
         let source_digests: Vec<Digest> = match args.get("source_digests") {
             None | Some(JsonValue::Null) => Vec::new(),
             Some(JsonValue::Array(items)) => {
                 let mut set = std::collections::BTreeSet::new();
                 for it in items {
-                    let Some(d) = it.as_str().and_then(|s| Digest::parse_hex(s.trim()).ok()).filter(|d| d.as_bytes() != &[0u8; 32]) else {
-                        return self.reply_refusal("forecast.register", 201, "InvalidSourceDigests", "source_digests entries must be non-zero 64-hex BLAKE3 digests.", ExitCode::Usage, vec![]);
-                    };
-                    if !set.insert(d) {
-                        return self.reply_refusal("forecast.register", 201, "InvalidSourceDigests", "source_digests must not contain duplicate digests.", ExitCode::Usage, vec![]);
-                    }
+                    let Some(d) = it.as_str().and_then(|s| Digest::parse_hex(s.trim()).ok()).filter(|d| d.as_bytes() != &[0u8; 32]) else { return self.reply_refusal("forecast.register", 201, "InvalidSourceDigests", "source_digests entries must be non-zero 64-hex BLAKE3 digests.", ExitCode::Usage, vec![]); };
+                    if !set.insert(d) { return self.reply_refusal("forecast.register", 201, "InvalidSourceDigests", "source_digests must not contain duplicate digests.", ExitCode::Usage, vec![]); }
                 }
                 set.into_iter().collect()
             }
             Some(_) => return self.reply_refusal("forecast.register", 201, "InvalidSourceDigests", "source_digests must be an array of 64-hex digests.", ExitCode::Usage, vec![]),
         };
-        let reg = match fpline_forecast::ForecastRegistration::freeze(
-            self.sessions.active_world().clone(),
-            question_id,
-            respondent_id,
-            &anchor_id,
-            &session.principal_id,
-            estimand,
-            target_start_unix_secs,
-            disclosure_rule,
-            law,
-            source_digests,
-            is_nowcast,
-        ) {
+        let reg = match fpline_forecast::ForecastRegistration::freeze(self.sessions.active_world().clone(), question_id, respondent_id, &anchor_id, &session.principal_id, estimand, target_start_unix_secs, disclosure_rule, law, source_digests, is_nowcast) {
             Ok(r) => r,
-            Err(e) => {
-                return self.reply_refusal("forecast.register", e.refusal_code(), "ForecastRegistrationRefused", &e.to_string(), ExitCode::try_from(e.exit_code()).unwrap_or(ExitCode::DomainLaw), vec![]);
-            }
+            Err(e) => return self.reply_refusal("forecast.register", e.refusal_code(), "ForecastRegistrationRefused", &e.to_string(), ExitCode::try_from(e.exit_code()).unwrap_or(ExitCode::DomainLaw), vec![]),
         };
-
         let mut nonce_bytes = [0u8; 32];
         if let Err(e) = File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut nonce_bytes)) { return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "EntropyUnavailable", &format!("failed reading 256-bit blinding nonce from /dev/urandom: {e}"), ExitCode::Degraded, vec![]); }
-        let Ok(nonce) = fpline_forecast::BlindingNonce::from_bytes(nonce_bytes) else {
-            return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "WeakNonce", "entropy check failed.", ExitCode::Degraded, vec![]);
-        };
+        let Ok(nonce) = fpline_forecast::BlindingNonce::from_bytes(nonce_bytes) else { return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "WeakNonce", "entropy check failed.", ExitCode::Degraded, vec![]); };
         let commitment = fpline_forecast::BlindedCommitment::commit(&reg, nonce);
         let reg_id = commitment.registration_id.clone();
         let commit_hex = commitment.commitment_digest.to_hex();
-
-        // VAULT-BEFORE-LEDGER: persist the private 0o600 reveal vault BEFORE committing to CELL-FCST
-        // so an interruption after ledger commit NEVER strands an unopenable blinded commitment!
-        self.forecasts.insert(
-            reg_id.clone(),
-            StoredForecast {
-                registration: reg,
-                registrar_principal: session.principal_id.clone(),
-                nonce,
-                commitment: commitment.clone(),
-                resolved: false,
-                resolution_digest: None,
-            },
-        );
+        self.forecasts.insert(reg_id.clone(), StoredForecast { registration: reg, registrar_principal: session.principal_id.clone(), nonce, commitment: commitment.clone(), resolved: false, resolution_digest: None });
         if let Err(e) = self.persist_forecast_vault() {
             self.forecasts.remove(&reg_id);
             return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "VaultPersistFailed", &e, ExitCode::Degraded, vec![]);
         }
-
-        // Publish ONLY the pure blinded commitment to CAS (no `_idem_*` leakage); embed
-        // idempotency metadata only in the `CELL-FCST` ledger delta for restart recovery.
         let mut commit_map = BTreeMap::from([("registration_id".into(), JsonValue::string(&reg_id)), ("commitment_digest".into(), JsonValue::string(&commit_hex)), ("anchor_id".into(), JsonValue::string(&anchor_id)), ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast))]);
-        let cas_bytes = match json::encode(&JsonValue::Object(commit_map.clone())) {
-            Ok(b) => b,
-            Err(e) => {
-                self.forecasts.remove(&reg_id);
-                let _ = self.persist_forecast_vault();
-                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
-        };
-        let (cas_manifest, _) = match self.cas.put_bytes(&cas_bytes) {
-            Ok(m) => m,
-            Err(e) => {
-                self.forecasts.remove(&reg_id);
-                let _ = self.persist_forecast_vault();
-                return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]);
-            }
-        };
+        let cas_bytes = match json::encode(&JsonValue::Object(commit_map.clone())) { Ok(b) => b, Err(e) => { self.forecasts.remove(&reg_id); let _ = self.persist_forecast_vault(); return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]); } };
+        let (cas_manifest, _) = match self.cas.put_bytes(&cas_bytes) { Ok(m) => m, Err(e) => { self.forecasts.remove(&reg_id); let _ = self.persist_forecast_vault(); return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]); } };
         let head = self.ledger.head(ContextId::CellFcst);
-        let next_seq = head.seq + 1;
         let prelim_outcome = json::encode(&JsonValue::Object(BTreeMap::from([
-            ("already_prepared".into(), JsonValue::Bool(false)),
-            ("registration_id".into(), JsonValue::string(&reg_id)),
-            ("commitment_digest".into(), JsonValue::string(&commit_hex)),
-            ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex())),
-            ("cell_fcst_seq".into(), JsonValue::unsigned(next_seq)),
-            ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast)),
+            ("already_prepared".into(), JsonValue::Bool(false)), ("registration_id".into(), JsonValue::string(&reg_id)), ("commitment_digest".into(), JsonValue::string(&commit_hex)),
+            ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex())), ("cell_fcst_seq".into(), JsonValue::unsigned(head.seq + 1)), ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast)),
         ]))).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         if let Some(ref key) = scoped_key {
             crate::daemon::insert_idem_fields(&mut commit_map, key, &req_digest, &session.principal_id, &reg_id, Some(&prelim_outcome));
@@ -3386,7 +3077,7 @@ fn parse_string_list_arg(
 }
 
 #[cfg(feature = "m0")]
-fn parse_rational_str(s: &str) -> Result<fpline_units::Rational, String> {
+pub(crate) fn parse_rational_str(s: &str) -> Result<fpline_units::Rational, String> {
     if let Some((n_str, d_str)) = s.split_once('/') {
         let n: i128 = n_str
             .trim()
