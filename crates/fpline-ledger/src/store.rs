@@ -1486,25 +1486,24 @@ impl LedgerStore {
 }
 
 /// Decode all `LedgerBatch` frames from raw `.seg` bytes without creating or mutating any files.
-pub fn read_segment_batches_readonly(bytes: &[u8]) -> Result<Vec<LedgerBatch>, LedgerError> {
+pub fn read_segment_batches_readonly(bytes: &[u8]) -> Result<Vec<LedgerBatch>, String> {
     let mut cursor = 0usize;
     let mut out = Vec::new();
     while cursor < bytes.len() {
         if cursor + 4 > bytes.len() {
-            return Err(LedgerError::CorruptSegment("truncated record length header".into()));
+            return Err("truncated record length header".into());
         }
         let frame_len = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
         cursor += 4;
         if cursor.saturating_add(frame_len) > bytes.len() {
-            return Err(LedgerError::CorruptSegment("truncated record payload".into()));
+            return Err("truncated record payload".into());
         }
         let slice = &bytes[cursor..cursor + frame_len];
         cursor += frame_len;
         if SegmentFooter::decode_frame(slice).is_ok() {
             continue;
         }
-        let (batch, _) = LedgerBatch::decode_frame(slice)
-            .map_err(|e| LedgerError::CorruptSegment(e.to_string()))?;
+        let (batch, _) = LedgerBatch::decode_frame(slice).map_err(|e| e.to_string())?;
         out.push(batch);
     }
     Ok(out)

@@ -1238,6 +1238,8 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--screen-purpose" | "--history-id" | "--link-id"
                 | "--valid-at-unix-secs" | "--join-floor"
                 | "--workpaper-id" | "--oracle-id"
+                | "--census-id" | "--panel-id" | "--manifest-id" | "--workbook-hex"
+                | "--rm26-report-json" | "--crosswalk-json"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "raw_rss" | "dbf_hex" | "payload" | "concept_map_toml") && args.contains_key(&key) {
@@ -1291,6 +1293,20 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES).map_err(|_| "cannot safely read regular bounded input file")?;
                 let txt = String::from_utf8(bytes).map_err(|_| "input file must be valid UTF-8")?;
                 args.insert(key, JsonValue::string(txt));
+                i += 2;
+            }
+            "--rm26-report-file" if i + 1 < rest.len() => {
+                if args.contains_key("rm26_report_json") { return Err("duplicate or conflicting --rm26-report-json / --rm26-report-file"); }
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES).map_err(|_| "cannot safely read regular bounded --rm26-report-file")?;
+                let txt = String::from_utf8(bytes).map_err(|_| "--rm26-report-file must be valid UTF-8")?;
+                args.insert("rm26_report_json".into(), JsonValue::string(txt));
+                i += 2;
+            }
+            "--crosswalk-file" if i + 1 < rest.len() => {
+                if args.contains_key("crosswalk_json") { return Err("duplicate or conflicting --crosswalk-json / --crosswalk-file"); }
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES).map_err(|_| "cannot safely read regular bounded --crosswalk-file")?;
+                let txt = String::from_utf8(bytes).map_err(|_| "--crosswalk-file must be valid UTF-8")?;
+                args.insert("crosswalk_json".into(), JsonValue::string(txt));
                 i += 2;
             }
             "--panel" => {

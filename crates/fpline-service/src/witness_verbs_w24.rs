@@ -414,6 +414,9 @@ impl ServiceNode {
             ("upper_quantile".into(), JsonValue::string(format!("{:.12}", rec.upper_quantile().value().get()))),
         ]);
         if let Some(oj) = oracle_j { data.insert("oracle_conformance".into(), oj); }
+        if let Some(manifest_id) = optional_opt_str_arg(args, "manifest_id").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidManifestId", m))? {
+            data.insert("manifest_comparison".into(), self.compare_receipt_against_manifest(s, verb, &store, &manifest_id, args, rec)?);
+        }
         Ok(self.reply_ok(verb, Some(aid), data, format!("workpaper_kahn {}: eligible={} retained={} diff_pp={:.6}", spec.accession, rec.eligible_count(), rec.retained_count(), rec.differential_pp().get())))
     }
 }

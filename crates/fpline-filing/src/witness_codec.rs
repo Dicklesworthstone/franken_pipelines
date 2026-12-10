@@ -45,10 +45,12 @@ use std::fmt;
 
 mod w24;
 mod w25;
+mod w26;
 pub use w24::*;
 pub use w25::*;
+pub use w26::*;
 
-/// All twenty-one `filing.ingest` `record_kind` identifiers stored under `witness.<kind>` in `CELL-FIL`.
+/// All twenty-four `filing.ingest` `record_kind` identifiers stored under `witness.<kind>` in `CELL-FIL`.
 pub const WITNESS_RECORD_KINDS: &[&str] = &[
     "admitted_legal_act",
     "admitted_legal_fact",
@@ -71,6 +73,9 @@ pub const WITNESS_RECORD_KINDS: &[&str] = &[
     "admitted_kahn_oracle",
     "admitted_keystone_panel",
     "admitted_tariff_pct",
+    "admitted_page520_census",
+    "admitted_frozen_census",
+    "admitted_workpaper_manifest",
 ];
 
 #[must_use]
@@ -481,6 +486,9 @@ pub struct AdmittedWitnessStore {
     kahn_oracles: BTreeMap<String, ParsedKahnOracleSpec>,
     keystone_panels: BTreeMap<String, ParsedKeystonePanelSpec>,
     tariff_pcts: BTreeMap<String, ParsedTariffPctSpec>,
+    page520_censuses: BTreeMap<String, ParsedPage520CensusSpec>,
+    frozen_census_panels: BTreeMap<String, ParsedFrozenCensusPanelSpec>,
+    workpaper_manifests: BTreeMap<String, ParsedWorkpaperManifestSpec>,
 }
 
 impl fmt::Debug for AdmittedWitnessStore {
@@ -526,6 +534,9 @@ impl AdmittedWitnessStore {
             kahn_oracles: BTreeMap::new(),
             keystone_panels: BTreeMap::new(),
             tariff_pcts: BTreeMap::new(),
+            page520_censuses: BTreeMap::new(),
+            frozen_census_panels: BTreeMap::new(),
+            workpaper_manifests: BTreeMap::new(),
         }
     }
 
@@ -577,6 +588,15 @@ impl AdmittedWitnessStore {
     }
     pub fn tariff_pct(&self, id: &str) -> Result<&ParsedTariffPctSpec, WitnessError> {
         self.tariff_pcts.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown tariff_pct `{id}`")))
+    }
+    pub fn page520_census(&self, id: &str) -> Result<&ParsedPage520CensusSpec, WitnessError> {
+        self.page520_censuses.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown page520_census `{id}`")))
+    }
+    pub fn frozen_census_panel(&self, id: &str) -> Result<&ParsedFrozenCensusPanelSpec, WitnessError> {
+        self.frozen_census_panels.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown frozen_census_panel `{id}`")))
+    }
+    pub fn workpaper_manifest(&self, id: &str) -> Result<&ParsedWorkpaperManifestSpec, WitnessError> {
+        self.workpaper_manifests.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown workpaper_manifest `{id}`")))
     }
     pub fn legal_fact_id(&self, reference: &str) -> Result<LegalFactId, WitnessError> {
         if let Some((id, _)) = self.legal_subjects.get(reference) {
@@ -935,6 +955,27 @@ impl AdmittedWitnessStore {
                 let rec = parse_tariff_pct_spec(obj, &self.world, entry.seq, entry.cas_digest, self)?;
                 check_ingest_label(&rec.sender)?;
                 self.tariff_pcts.insert(entry.subject.to_owned(), rec);
+                entry.subject.to_owned()
+            }
+            "admitted_page520_census" => {
+                ensure_absent(&self.page520_censuses, entry.subject, "page520_census")?;
+                let rec = parse_page520_census_spec(obj, &self.world, self)?;
+                check_ingest_label(&rec.sender)?;
+                self.page520_censuses.insert(entry.subject.to_owned(), rec);
+                entry.subject.to_owned()
+            }
+            "admitted_frozen_census" => {
+                ensure_absent(&self.frozen_census_panels, entry.subject, "frozen_census_panel")?;
+                let rec = parse_frozen_census_panel_spec(obj)?;
+                check_ingest_label(&rec.sender)?;
+                self.frozen_census_panels.insert(entry.subject.to_owned(), rec);
+                entry.subject.to_owned()
+            }
+            "admitted_workpaper_manifest" => {
+                ensure_absent(&self.workpaper_manifests, entry.subject, "workpaper_manifest")?;
+                let rec = parse_workpaper_manifest_spec(obj, &self.world, entry.seq, entry.cas_digest)?;
+                check_ingest_label(&rec.sender)?;
+                self.workpaper_manifests.insert(entry.subject.to_owned(), rec);
                 entry.subject.to_owned()
             }
             other => return Err(WitnessError::Invalid(format!("unsupported witness record_kind `{other}`"))),

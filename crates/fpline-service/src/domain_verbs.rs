@@ -1077,7 +1077,7 @@ impl ServiceNode {
                 self.reply_ok("ratebase.screen", anchor, data, inner.human)
             }
             "keystone" => self.run_keystone_screen(session, args, "ratebase.screen"),
-            "census" => self.run_page520_census_screen(args, "ratebase.screen"),
+            "census" => self.run_page520_census_screen(session, args, "ratebase.screen"),
             "rev_cos" | "rev-cos" => self.run_rev_cos_screen(session, args, "ratebase.screen"),
             "page700" | "cos" => self.run_page700_cos_screen(session, args, "ratebase.screen"),
             "cos_cohort" | "cos-cohort" => self.run_admitted_cos_cohort(session, args, "ratebase.screen"),
@@ -1093,8 +1093,11 @@ impl ServiceNode {
             "lineage_kahn" | "lineage-kahn" => self.run_lineage_kahn_screen(session, args, "ratebase.screen"),
             "tariff_pct" | "tariff-pct" => self.run_tariff_pct_screen(session, args, "ratebase.screen"),
             "forecast_score" | "forecast-score" => self.run_forecast_score_screen(session, args, "ratebase.screen"),
+            "rm26_report" | "rm26-report" => self.run_rm26_report_screen(session, args, "ratebase.screen"),
+            "crosswalk_candidates" | "crosswalk-candidates" => self.run_crosswalk_candidates_screen(session, args, "ratebase.screen"),
+            "crosswalk_em" | "crosswalk-em" => self.run_crosswalk_em_screen(session, args, "ratebase.screen"),
             _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score.", ExitCode::Usage, vec![]);
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em.", ExitCode::Usage, vec![]);
             }
         }
     }
@@ -1123,6 +1126,9 @@ impl ServiceNode {
             Ok("lineage-kahn") => "lineage_kahn",
             Ok("tariff-pct") => "tariff_pct",
             Ok("forecast-score") => "forecast_score",
+            Ok("rm26-report") => "rm26_report",
+            Ok("crosswalk-candidates") => "crosswalk_candidates",
+            Ok("crosswalk-em") => "crosswalk_em",
             Ok(recipe) => recipe,
             Err(m) => return self.reply_refusal(verb, 201, "InvalidRecipe", m, ExitCode::Usage, vec![]),
         };
@@ -1614,26 +1620,29 @@ impl ServiceNode {
             .map(str::trim)
             .unwrap_or("");
         let verb = "ratebase.known_answer";
-        if let Err(message) = optional_opt_str_arg(args, "oracle") { return self.reply_refusal(verb, 201, "InvalidOracle", message, ExitCode::Usage, vec![]); }
-        if let Some(value) = args.get("index_year")
-            && !matches!(value, JsonValue::Null)
-            && !json_u64(value).is_some_and(|year| (1995..=2100).contains(&year))
-        {
-            return self.reply_refusal(verb, 201, "InvalidIndexYear", "index_year must be a four-digit year in 1995..=2100.", ExitCode::Usage, vec![]);
-        }
-        // Look up committed CELL-GATE witness first; refuse 270 unless an eligible PASS receipt exists.
-        const PRODUCERS: [(&str, &str); 4] = [
+        let oracle = match optional_opt_str_arg(args, "oracle") { Ok(v) => v, Err(message) => return self.reply_refusal(verb, 201, "InvalidOracle", message, ExitCode::Usage, vec![]) };
+        let index_year = match args.get("index_year") {
+            None | Some(JsonValue::Null) => None,
+            Some(value) => match json_u64(value).filter(|year| (1995..=2100).contains(year)) {
+                Some(y) => Some(y),
+                None => return self.reply_refusal(verb, 201, "InvalidIndexYear", "index_year must be a four-digit year in 1995..=2100.", ExitCode::Usage, vec![]),
+            },
+        };
+        const PRODUCERS: [(&str, &str); 6] = [
             ("KA-RB-01", "pinned proposed/final workpapers and independent replay receipts from BD-076 and BD-060"),
+            ("KA-RB-01R", "BD-077's Form 6 lineage replay and independently verified Kahn workpaper receipts"),
             ("KA-RB-02", "pinned effective-index and comparable-basis inputs with independent ceiling and PCT receipts from BD-078, BD-079 and BD-062"),
             ("KA-RB-03", "BD-080's pinned Keystone reconciliation and independently bound CER and filing receipts"),
             ("KA-RB-04", "BD-083's frozen Page 520 census and independent snapshot, linkbase and denominator receipts"),
+            ("KA-RB-GAS", "BD-086's Form 2 Page 520/320 gas cost-of-service and fuel replay receipts"),
         ];
         if let Some((_, requirement)) = PRODUCERS.iter().find(|(id, _)| *id == ka_id) {
             let passing: Vec<_> = self.replay_gate_records(None).into_iter()
                 .filter(|r| (r.gate_id == ka_id || r.subject == ka_id) && r.outcome_str == "PASS" && r.log_valid && r.measured_denominators > 0)
+                .filter(|r| oracle.as_deref().is_none_or(|o| r.subject == o || r.gate_id == o || r.stage.contains(o)))
                 .collect();
             if let Some(latest) = passing.last() {
-                let data = BTreeMap::from([
+                let mut data = BTreeMap::from([
                     ("ka_id".into(), JsonValue::string(ka_id)),
                     ("status".into(), JsonValue::string("verified_gate_receipt")),
                     ("record_id".into(), JsonValue::string(&latest.record_id)),
@@ -1645,9 +1654,24 @@ impl ServiceNode {
                     ("measured_denominators".into(), JsonValue::unsigned(latest.measured_denominators)),
                     ("matching_pass_receipts".into(), JsonValue::unsigned(passing.len() as u64)),
                 ]);
+                if let Some(ref o) = oracle { data.insert("oracle".into(), JsonValue::string(o)); }
+                if let Some(iy) = index_year { data.insert("index_year".into(), JsonValue::unsigned(iy)); }
                 return self.reply_ok(verb, Some(latest.anchor_id.clone()), data, format!("{ka_id} verified by {}", latest.record_id));
             }
-            return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 270, "IndependentReceiptRequired", &format!("{ka_id} requires {requirement}."), ExitCode::DomainLaw, vec![]);
+            if ka_id == "KA-RB-01" && args.get("manifest_id").is_some_and(|v| !matches!(v, JsonValue::Null)) && args.get("mapping_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+                let inner = self.run_workpaper_kahn_screen(session, args, verb);
+                if inner.exit != ExitCode::Ok { return inner; }
+                let mut data = inner.envelope.data().clone();
+                data.insert("ka_id".into(), JsonValue::string(ka_id));
+                data.insert("status".into(), JsonValue::string("screen_comparison_not_gate_receipt"));
+                if let Some(ref o) = oracle { data.insert("oracle".into(), JsonValue::string(o)); }
+                if let Some(iy) = index_year { data.insert("index_year".into(), JsonValue::unsigned(iy)); }
+                return self.reply_ok(verb, inner.envelope.anchor().map(ToOwned::to_owned).or_else(|| self.latest_anchor_id.clone()), data, format!("{ka_id} screen comparison (not a gate receipt)"));
+            }
+            let mut detail = format!("{ka_id} requires {requirement}.");
+            if let Some(ref o) = oracle { detail.push_str(&format!(" (oracle filter: {o})")); }
+            if let Some(iy) = index_year { detail.push_str(&format!(" (index_year: {iy})")); }
+            return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 270, "IndependentReceiptRequired", &detail, ExitCode::DomainLaw, vec![]);
         }
         let installed = PRODUCERS.map(|(id, _)| id).join(", ");
         self.reply_refusal(verb, 201, "UnknownKnownAnswer", &format!("Choose an installed M0 known answer: {installed}."), ExitCode::Usage, vec![])
@@ -1710,7 +1734,10 @@ impl ServiceNode {
     }
 
     #[cfg(feature = "m0")]
-    fn run_page520_census_screen(&self, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+    fn run_page520_census_screen(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+        if args.get("census_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+            return self.run_admitted_page520_census_screen(session, args, verb);
+        }
         use fpline_claim::{FilingDimensionValue, ScopeId, SourceSha256};
         use fpline_ratebase::census::{CensusKey, CensusPins, FiledDth, Page520Filing, run_page520};
         let Some(JsonValue::Array(raw_filings)) = args.get("filings") else { return self.reply_refusal(verb, 270, "FilingIncomplete", "census screen requires filings array.", ExitCode::DomainLaw, vec![]); };
@@ -1761,14 +1788,21 @@ impl ServiceNode {
                 receipts_16: r16, deliveries_30: d30, lauf_32: l32, filed_total_34: t34,
             });
         }
-        let res = match run_page520(&filings, Instant::from_unix_seconds(cut_secs), CensusPins { snapshot, linkbase, tolerance_row }) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 101, "CensusFailed", &format!("{e:?}"), ExitCode::DomainLaw, vec![]) };
+        let pins = CensusPins { snapshot, linkbase, tolerance_row };
+        let res = match run_page520(&filings, Instant::from_unix_seconds(cut_secs), pins) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 101, "CensusFailed", &format!("{e:?}"), ExitCode::DomainLaw, vec![]) };
         let tally_obj = |t: &fpline_ratebase::census::CensusTally| JsonValue::Object(BTreeMap::from([("matched".into(), JsonValue::unsigned(t.matched.len() as u64)), ("denominator".into(), JsonValue::unsigned(t.denominator.len() as u64))]));
-        let data = BTreeMap::from([
+        let mut data = BTreeMap::from([
             ("recipe".into(), JsonValue::string("census")), ("engine".into(), JsonValue::string("fpline-ratebase::census")),
             ("row_count".into(), JsonValue::unsigned(res.rows.len() as u64)), ("filed_arithmetic".into(), tally_obj(&res.filed_arithmetic)),
             ("complete_receipts".into(), tally_obj(&res.complete_receipts)), ("zero_fill_receipts".into(), tally_obj(&res.zero_fill_receipts)),
             ("missing_line_30_count".into(), JsonValue::unsigned(res.missing_line_30.len() as u64)), ("missing_line_32_count".into(), JsonValue::unsigned(res.missing_line_32.len() as u64)),
         ]);
+        if let Some(pid) = match optional_opt_str_arg(args, "panel_id") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidPanelId", m, ExitCode::Usage, vec![]) } {
+            match self.compare_inline_filings_against_panel(session, verb, args, &filings, Instant::from_unix_seconds(cut_secs), pins, &pid) {
+                Ok(fc) => { data.insert("frozen_comparison".into(), fc); }
+                Err(r) => return r,
+            }
+        }
         self.reply_ok_latest(verb, data, format!("page 520 census: {} rows, complete_receipts={}/{}", res.rows.len(), res.complete_receipts.matched.len(), res.complete_receipts.denominator.len()))
     }
 
@@ -2872,7 +2906,7 @@ fn parse_nonzero_hex_pin(
 }
 
 #[cfg(feature = "m0")]
-fn m0_xwalk_policy() -> Result<fpline_crosswalk::normalization::NamePolicy, String> {
+pub(crate) fn m0_xwalk_policy() -> Result<fpline_crosswalk::normalization::NamePolicy, String> {
     let scope = fpline_claim::ScopeId::parse("xwalk.m0.corporate_suffixes").map_err(|e| e.to_string())?;
     let suffixes = ["llc", "l.l.c.", "l.p.", "lp", "inc", "corp", "corporation", "company", "co", "limited", "ltd"];
     fpline_crosswalk::normalization::NamePolicy::from_admitted(

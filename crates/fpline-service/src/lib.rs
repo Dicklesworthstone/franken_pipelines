@@ -18,6 +18,8 @@ mod witness_verbs;
 mod witness_verbs_w24;
 #[cfg(feature = "m0")]
 mod witness_verbs_w25;
+#[cfg(feature = "m0")]
+mod witness_verbs_w26;
 
 pub use daemon::{CertificateRecord, ProcessRole, ServiceNode, ServiceReply, ServiceRequest};
 #[cfg(feature = "m0")]
