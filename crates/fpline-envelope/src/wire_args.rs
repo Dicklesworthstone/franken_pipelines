@@ -643,8 +643,10 @@ mod tests {
 
     #[test]
     fn protected_flag_keys_detect_nested_and_past_tense() {
+        let canonical = fpline_registry::canonical::CanonicalFlags::embedded();
+        let first_flag = canonical.flags().first().expect("canonical flag").name.clone();
         let mut nested = BTreeMap::new();
-        nested.insert("execution_authorized".into(), JsonValue::Bool(false));
+        nested.insert(first_flag, JsonValue::Bool(false));
         let args = BTreeMap::from([("wrap".into(), JsonValue::Object(nested))]);
         assert!(args_contain_protected_flag_key(&args));
         let safe = BTreeMap::from([("recipe".into(), JsonValue::string("kahn"))]);

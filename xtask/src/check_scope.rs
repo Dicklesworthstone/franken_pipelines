@@ -1417,13 +1417,14 @@ pub fn run(args: &[String]) -> ExitCode {
             reports.push(row);
             continue;
         }
+        let crate_root = common.fixture_root.as_deref().unwrap_or(&common.repo_root);
         let report = match load_metadata_for_profile(
             profile, &common.metadata_map, common.metadata_dir.as_deref(),
             common.fixture_root.as_deref(), common.allow_live, &common.repo_root,
         ) {
             Ok((meta, inv)) => evaluate_profile_scope_with_catalog(&meta, &ScopeEvalOptions {
                 profile, invocation: &inv, registry: &registry, variances: &variances,
-                budget_adrs: &budget_adrs, adr_dir: &adr_dir, repo_root: &common.repo_root,
+                budget_adrs: &budget_adrs, adr_dir: &adr_dir, repo_root: crate_root,
                 lifts_path: &lifts_resolved, budgets_digest: &budgets_dig,
                 profiles_digest: &manifest.canonical_digest, stack_lock_digest: stack_dig.as_deref(),
                 loc_overrides: None, extra_closures: &extra_refs,
