@@ -2654,32 +2654,11 @@ pub(crate) fn pinned_chicago_zones() -> Result<fpline_time::ZoneDatabase, String
 }
 
 fn parse_exact_decimal_rational(raw: &str) -> Result<fpline_units::Rational, ()> {
-    let s = raw.trim();
-    let (neg, body) = match s.as_bytes().first() { Some(b'-') => (true, &s[1..]), Some(b'+') => (false, &s[1..]), Some(_) => (false, s), None => return Err(()) };
-    let (int_p, frac_raw) = match body.split_once('.') { Some((a, b)) if !a.is_empty() && !b.is_empty() => (a, b), Some(_) => return Err(()), None if !body.is_empty() => (body, ""), None => return Err(()) };
-    if !int_p.bytes().all(|b| b.is_ascii_digit()) || !frac_raw.bytes().all(|b| b.is_ascii_digit()) { return Err(()); }
-    let frac_p = frac_raw.trim_end_matches('0');
-    let scale = u8::try_from(frac_p.len()).map_err(|_| ())?;
-    let mut mag = 0u128;
-    for b in int_p.bytes().chain(frac_p.bytes()) { mag = mag.checked_mul(10).and_then(|v| v.checked_add(u128::from(b - b'0'))).ok_or(())?; }
-    let mantissa = if neg && mag == 1u128 << 127 { i128::MIN } else { let m = i128::try_from(mag).map_err(|_| ())?; if neg { -m } else { m } };
-    fpline_units::Rational::from_decimal(mantissa, scale).map_err(|_| ())
+    fpline_units::rational::parse_exact_decimal_rational(raw)
 }
 
 fn format_terminating_decimal(r: fpline_units::Rational, max_scale: u32) -> Option<String> {
-    let den = r.denominator();
-    if den == 0 { return None; }
-    let (mut d, mut c2, mut c5) = (den, 0u32, 0u32);
-    while d.is_multiple_of(2) { d /= 2; c2 += 1; }
-    while d.is_multiple_of(5) { d /= 5; c5 += 1; }
-    let k = c2.max(c5);
-    if d != 1 || k > max_scale { return None; }
-    let abs = r.numerator().unsigned_abs();
-    let (int_p, rem) = (abs / den, abs % den);
-    let sign = if r.numerator() < 0 { "-" } else { "" };
-    if k == 0 { return Some(format!("{sign}{int_p}")); }
-    let frac = rem.checked_mul(2u128.checked_pow(k - c2)?)?.checked_mul(5u128.checked_pow(k - c5)?)?;
-    Some(format!("{sign}{int_p}.{frac:0>width$}", width = k as usize))
+    fpline_units::rational::format_terminating_decimal(r, max_scale)
 }
 
 /// Return a collision-free archive path inside `dir` (rejecting path separators/`..`, preserving
@@ -3102,41 +3081,27 @@ impl ServiceNode {
                 let Some(raw_xml) = args.get("raw_xml").and_then(JsonValue::as_str) else { return bad("InvalidEtariffXml", "etariff_xml requires raw_xml string."); };
                 let def_pipe = match optional_str_arg(args, "pipeline_id", "FERC-ETARIFF") { Ok(s) if !s.trim().is_empty() => s.trim().to_owned(), _ => return bad("InvalidTariffField", "pipeline_id must be non-empty.") };
                 let exp_sha = match parse_opt_sha(raw_xml.as_bytes()) { Ok(s) => s, Err(m) => return bad("InvalidEtariffXml", m) };
-                if fpline_xbrl::sha256::sha256_bytes(raw_xml.as_bytes()) != exp_sha { return bad("InvalidEtariffXml", "etariff_xml source SHA-256 does not match expected_sha256."); }
-                let doc = match fpline_filing::etariff::decode_etariff_with_limits(raw_xml.as_bytes(), fpline_filing::etariff::EtariffLimits::default()) {
+                let pre = match fpline_filing::ingest_codec::decode_etariff_ingest(raw_xml.as_bytes(), &def_pipe, exp_sha, "probe") {
                     Ok(d) => d,
-                    Err(e) => return bad("InvalidEtariffXml", &format!("fpline-filing eTariff decode failed: {e}")),
+                    Err(e) => return bad("InvalidEtariffXml", &e),
                 };
-                let sha_hex = hex_bytes(&doc.source_sha256());
                 let (cas_m, _) = match self.cas.put_bytes(raw_xml.as_bytes()) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
-                let cas_pfx = &cas_m.root.to_hex()[..12];
-                let mut ids = Vec::new();
-                let mut rows = Vec::new();
-                let mut dmaps = Vec::new();
-                for (ti, t) in doc.tariffs().iter().enumerate() {
-                    let pipe = t.field("company_id").and_then(|f| f.value()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&def_pipe).to_owned();
-                    let t_num = t.field("tariff_id").and_then(|f| f.value()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("0");
-                    for (ri, r) in t.records().iter().enumerate() {
-                        let rec_id = r.field("record_id").and_then(|f| f.value()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("0");
-                        let tid = format!("etrf-{cas_pfx}-{t_num}-{rec_id}-{ti}-{ri}");
-                        let ne = |k: &str| r.field(k).and_then(|f| f.value()).map(str::trim).filter(|s| !s.is_empty());
-                        let sec = ne("record_content_desc").or_else(|| ne("record_title")).unwrap_or(rec_id).to_owned();
-                        let title = ne("record_title").unwrap_or("").to_owned();
-                        let body = ne("record_plain_text")
-                            .or_else(|| r.payload().filter(|p| p.kind() == fpline_filing::etariff::EtariffPayloadKind::Opaque).and_then(|p| std::str::from_utf8(p.bytes()).ok()).map(str::trim).filter(|s| !s.is_empty()))
-                            .unwrap_or("").to_owned();
-                        let title = if title.is_empty() && body.is_empty() { format!("eTariff {t_num}/{rec_id}") } else { title };
-                        let dm = BTreeMap::from([("tariff_id".into(), JsonValue::string(&tid)), ("pipeline_id".into(), JsonValue::string(&pipe)), ("section_id".into(), JsonValue::string(&sec)), ("title".into(), JsonValue::string(&title)), ("body".into(), JsonValue::string(&body)), ("effective_utc_ns".into(), JsonValue::string("1751328000000000000"))]);
-                        rows.push(ProjectionEvent::UpsertTariffText(fpline_projection::TariffTextRow { tariff_id: tid.clone(), context: "CELL-FIL".into(), seq: next_seq, pipeline_id: pipe.clone(), section_id: sec, title, body, effective_utc_ns: 1_751_328_000_000_000_000, source_cas_digest: *cas_m.root.as_bytes() }));
-                        ids.push(tid);
-                        dmaps.push(dm);
-                    }
+                let doc = match fpline_filing::ingest_codec::decode_etariff_ingest(raw_xml.as_bytes(), &def_pipe, exp_sha, &cas_m.root.to_hex()[..12]) {
+                    Ok(d) => d,
+                    Err(e) => return self.reply_refusal("filing.ingest", 201, "InvalidEtariffXml", &e, ExitCode::Usage, vec![]),
+                };
+                let sha_hex = hex_bytes(&pre.source_sha256);
+                let (mut ids, mut rows, mut dmaps) = (Vec::new(), Vec::new(), Vec::new());
+                for r in doc.records {
+                    dmaps.push(BTreeMap::from([("tariff_id".into(), JsonValue::string(&r.tariff_id)), ("pipeline_id".into(), JsonValue::string(&r.pipeline_id)), ("section_id".into(), JsonValue::string(&r.section_id)), ("title".into(), JsonValue::string(&r.title)), ("body".into(), JsonValue::string(&r.body)), ("effective_utc_ns".into(), JsonValue::string("1751328000000000000"))]));
+                    ids.push(r.tariff_id.clone());
+                    rows.push(ProjectionEvent::UpsertTariffText(fpline_projection::TariffTextRow { tariff_id: r.tariff_id, context: "CELL-FIL".into(), seq: next_seq, pipeline_id: r.pipeline_id, section_id: r.section_id, title: r.title, body: r.body, effective_utc_ns: 1_751_328_000_000_000_000, source_cas_digest: *cas_m.root.as_bytes() }));
                 }
                 let sref = format!("etrf_{}", &cas_m.root.to_hex()[..16]);
-                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("etariff_xml")), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("source_sha256".into(), JsonValue::string(&sha_hex)), ("tariff_count".into(), JsonValue::unsigned(doc.tariffs().len() as u64)), ("record_count".into(), JsonValue::unsigned(doc.record_count() as u64)), ("indexed_tariff_ids".into(), JsonValue::Array(ids.iter().map(JsonValue::string).collect()))]);
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("etariff_xml")), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("source_sha256".into(), JsonValue::string(&sha_hex)), ("tariff_count".into(), JsonValue::unsigned(doc.tariff_count as u64)), ("record_count".into(), JsonValue::unsigned(doc.record_count as u64)), ("indexed_tariff_ids".into(), JsonValue::Array(ids.iter().map(JsonValue::string).collect()))]);
                 let mut deltas = Vec::new();
                 if dmaps.is_empty() {
-                    let mut m = BTreeMap::from([("source_sha256".into(), JsonValue::string(&sha_hex)), ("tariff_count".into(), JsonValue::unsigned(doc.tariffs().len() as u64)), ("record_count".into(), JsonValue::unsigned(0))]);
+                    let mut m = BTreeMap::from([("source_sha256".into(), JsonValue::string(&sha_hex)), ("tariff_count".into(), JsonValue::unsigned(doc.tariff_count as u64)), ("record_count".into(), JsonValue::unsigned(0))]);
                     attach_idem(&mut m, &sref, &data);
                     let Ok(pb) = json::encode(&JsonValue::Object(m)) else { return self.reply_refusal("filing.ingest", 201, "InvalidEtariffXml", "cannot encode eTariff metadata delta.", ExitCode::Usage, vec![]); };
                     deltas.push(DeltaRecord { kind: "filing.etariff".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb });
@@ -3147,8 +3112,7 @@ impl ServiceNode {
                         deltas.push(DeltaRecord { kind: "tariff.doc".into(), lane: "operator".into(), subject: tid.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb });
                     }
                 }
-                let hum = format!("ingested etariff_xml ({} tariffs, {} records)", doc.tariffs().len(), doc.record_count());
-                self.commit_decoded_cell_fil(session, deltas, rows, scoped_key, req_digest, sref, data, hum)
+                self.commit_decoded_cell_fil(session, deltas, rows, scoped_key, req_digest, sref, data, format!("ingested etariff_xml ({} tariffs, {} records)", doc.tariff_count, doc.record_count))
             }
             "dbf" => {
                 if args.get("schedule_map").is_some_and(|v| !matches!(v, JsonValue::Null)) {

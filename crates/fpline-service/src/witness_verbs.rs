@@ -62,7 +62,7 @@ fn exit_for_code(code: u16) -> ExitCode {
 fn parse_p700_line(code: &str) -> Result<Page700Line, &'static str> {
     Page700Line::ALL.iter().copied().find(|l| l.printed_line() == code).ok_or("unknown Page 700 line code")
 }
-fn parse_int_arg<T: std::str::FromStr>(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<T, String> {
+pub(crate) fn parse_int_arg<T: std::str::FromStr>(args: &BTreeMap<String, JsonValue>, key: &str) -> Result<T, String> {
     let Some(JsonValue::Number(s) | JsonValue::String(s)) = args.get(key) else {
         return Err(format!("missing or non-integer `{key}`"));
     };
@@ -131,14 +131,14 @@ fn to_rev_fb(b: &ParsedFilingBinding) -> RevenueFilingBinding {
 }
 
 impl ServiceNode {
-    fn w_usage(&self, s: &VerifiedSession, ctx: &str, verb: &str, title: &str, msg: impl fmt::Display) -> ServiceReply {
+    pub(crate) fn w_usage(&self, s: &VerifiedSession, ctx: &str, verb: &str, title: &str, msg: impl fmt::Display) -> ServiceReply {
         self.reply_refusal_for(Some(s), Some(ctx), verb, 201, title, &msg.to_string(), ExitCode::Usage, vec![])
     }
-    fn w_code(&self, s: &VerifiedSession, ctx: &str, verb: &str, code: Option<u16>, title: &str, msg: impl fmt::Display) -> ServiceReply {
+    pub(crate) fn w_code(&self, s: &VerifiedSession, ctx: &str, verb: &str, code: Option<u16>, title: &str, msg: impl fmt::Display) -> ServiceReply {
         let c = code.unwrap_or(201);
         self.reply_refusal_for(Some(s), Some(ctx), verb, c, title, &msg.to_string(), exit_for_code(c), vec![])
     }
-    fn w_err(&self, s: &VerifiedSession, ctx: &str, verb: &str, err: WitnessError, usage_invalid: bool) -> ServiceReply {
+    pub(crate) fn w_err(&self, s: &VerifiedSession, ctx: &str, verb: &str, err: WitnessError, usage_invalid: bool) -> ServiceReply {
         let (title, exit) = match &err {
             WitnessError::WorldMismatch(_) => ("WorldMismatch", ExitCode::Authorization),
             WitnessError::NotFound(_) => ("NoClaimInDomain", ExitCode::DomainLaw),
@@ -209,7 +209,7 @@ impl ServiceNode {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn resolve_cut_and_view<'a>(
+    pub(crate) fn resolve_cut_and_view<'a>(
         &self, store: &'a AdmittedWitnessStore, s: &VerifiedSession, ctx: &str, verb: &str,
         args: &BTreeMap<String, JsonValue>, default_venue: &str, public_venue: bool, cut: &QueryCut,
     ) -> Result<(ViewerContext, DisclosureUse, &'a DisclosurePolicy), ServiceReply> {
@@ -230,7 +230,7 @@ impl ServiceNode {
         Ok((viewer, usage, policy))
     }
 
-    fn resolve_witness_cut(&self, s: &VerifiedSession, ctx: &str, verb: &str, args: &BTreeMap<String, JsonValue>) -> Result<(String, u64, QueryCut, Option<u64>), ServiceReply> {
+    pub(crate) fn resolve_witness_cut(&self, s: &VerifiedSession, ctx: &str, verb: &str, args: &BTreeMap<String, JsonValue>) -> Result<(String, u64, QueryCut, Option<u64>), ServiceReply> {
         let aid = optional_opt_str_arg(args, "as_of").map_err(|m| self.w_usage(s, ctx, verb, "InvalidAsOf", m))?
             .or_else(|| self.latest_anchor_id.clone())
             .ok_or_else(|| self.w_code(s, ctx, verb, Some(201), "NoAnchor", "No published anchor available."))?;
@@ -243,7 +243,7 @@ impl ServiceNode {
         Ok((aid, fil_seq, cut, Some(anc.contexts.get(&ContextId::CellGate).map_or(0, |h| h.seq))))
     }
 
-    fn unwrap_proj<T, E: fmt::Display>(&self, s: &VerifiedSession, ctx: &str, verb: &str, p: Projected<Result<T, E>>, code_fn: impl FnOnce(&E) -> Option<u16>) -> Result<T, ServiceReply> {
+    pub(crate) fn unwrap_proj<T, E: fmt::Display>(&self, s: &VerifiedSession, ctx: &str, verb: &str, p: Projected<Result<T, E>>, code_fn: impl FnOnce(&E) -> Option<u16>) -> Result<T, ServiceReply> {
         match p {
             Projected::Visible(Ok(v)) => Ok(v),
             Projected::Visible(Err(e)) => Err(self.w_code(s, ctx, verb, code_fn(&e), "EngineRefused", e)),
@@ -253,7 +253,7 @@ impl ServiceNode {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn proj_filing_opt(&self, s: &VerifiedSession, ctx: &str, verb: &str, hist: &FilingHistory, cell: fpline_claim::FilingCell, ext: fpline_claim::FilingExtraction, pol: &FilingVintagePolicy, cut: &QueryCut, mode: fpline_claim::FilingReadMode, req: Option<fpline_claim::FilingFactId>, vctx: &ViewContext<'_>) -> Result<Option<FilingSelection>, ServiceReply> {
+    pub(crate) fn proj_filing_opt(&self, s: &VerifiedSession, ctx: &str, verb: &str, hist: &FilingHistory, cell: fpline_claim::FilingCell, ext: fpline_claim::FilingExtraction, pol: &FilingVintagePolicy, cut: &QueryCut, mode: fpline_claim::FilingReadMode, req: Option<fpline_claim::FilingFactId>, vctx: &ViewContext<'_>) -> Result<Option<FilingSelection>, ServiceReply> {
         let p = AdmittedWitnessStore::project_filing_binding(hist, cell, ext, pol.clone(), cut.clone(), mode, req, vctx).map_err(|e| self.w_err(s, ctx, verb, e.into(), false))?;
         match p {
             Projected::Visible(Ok(sel)) => Ok(Some(sel)),
@@ -765,13 +765,9 @@ impl ServiceNode {
         self.ingest_xbrl_inner(s, args, scoped_key, req_digest).unwrap_or_else(|r| r)
     }
     fn ingest_xbrl_inner(&mut self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, scoped_key: Option<String>, req_digest: String) -> Result<ServiceReply, ServiceReply> {
-        use fpline_claim::FilingForm;
-        use fpline_filing::extract::{CellStatus, ExtractionLimits, ExtractionRequest, MappedValue, extract_xbrl_with_limits};
-        use fpline_filing::mapping::ConceptMap as FilingConceptMap;
+        use fpline_filing::extract::{CellStatus, MappedValue};
         use fpline_projection::{DEFAULT_AMOUNT_SCALE, RegisteredScale};
         use fpline_xbrl::sha256::sha256_bytes;
-        use fpline_xbrl::taxonomy::{PinnedResource, PinnedTaxonomyPackage, TaxonomyLimits, TaxonomySet, package_manifest_sha256};
-        use fpline_xbrl::xbrl::{PeriodDate, PeriodDateKind, XbrlPeriod};
         let v = "filing.ingest";
         let Some(raw_xbrl) = args.get("raw_xbrl").and_then(JsonValue::as_str) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidXbrl", "xbrl_instance requires `raw_xbrl` string.")); };
         let Some(cmap_toml) = args.get("concept_map_toml").and_then(JsonValue::as_str) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidConceptMap", "xbrl_instance requires `concept_map_toml` string.")); };
@@ -783,61 +779,15 @@ impl ServiceNode {
         };
         let exp_sha = opt_sha("expected_sha256", sha256_bytes(raw_xbrl.as_bytes()))?;
         let cmap_sha = opt_sha("expected_concept_map_sha256", sha256_bytes(cmap_toml.as_bytes()))?;
-        let cmap = FilingConceptMap::load(cmap_toml, cmap_sha).map_err(|e| self.w_code(s, "CELL-FIL", v, Some(e.refusal_code()), "InvalidConceptMap", e))?;
-        let Some(JsonValue::Object(tp)) = args.get("taxonomy_package") else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "xbrl_instance requires `taxonomy_package` JSON object.")); };
-        let (Some(pkg_id), Some(pkg_ver), Some(entry_uri), Some(JsonValue::Array(raw_res))) = (
-            tp.get("package_id").and_then(JsonValue::as_str), tp.get("version").and_then(JsonValue::as_str),
-            tp.get("entrypoint").and_then(JsonValue::as_str), tp.get("resources"),
-        ) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "taxonomy_package requires package_id, version, entrypoint, and resources[].")); };
-        let mut res_owned: Vec<(String, Vec<u8>, [u8; 32])> = Vec::with_capacity(raw_res.len());
-        for item in raw_res {
-            let (Some(uri), Some(xml)) = (item.get("uri").and_then(JsonValue::as_str), item.get("xml").and_then(JsonValue::as_str)) else {
-                return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "each taxonomy resource requires uri and xml strings."));
-            };
-            let rsha = match item.get("sha256") {
-                None | Some(JsonValue::Null) => sha256_bytes(xml.as_bytes()),
-                Some(JsonValue::String(h)) => *fpline_core::Digest::parse_hex(h.trim()).map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "resource sha256 must be 64 hex chars."))?.as_bytes(),
-                Some(_) => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "resource sha256 must be a 64-hex string.")),
-            };
-            res_owned.push((uri.to_owned(), xml.as_bytes().to_vec(), rsha));
-        }
-        let pinned: Vec<PinnedResource<'_>> = res_owned.iter().map(|(u, b, d)| PinnedResource { uri: u.as_str(), bytes: b.as_slice(), sha256: *d }).collect();
-        let mut pkg = PinnedTaxonomyPackage { package_id: pkg_id, version: pkg_ver, entrypoint: entry_uri, resources: &pinned, package_sha256: [0; 32] };
-        pkg.package_sha256 = match tp.get("package_sha256") {
-            None | Some(JsonValue::Null) => package_manifest_sha256(&pkg).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", e))?,
-            Some(JsonValue::String(h)) => *fpline_core::Digest::parse_hex(h.trim()).map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "package_sha256 must be 64 hex chars."))?.as_bytes(),
-            Some(_) => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "package_sha256 must be a 64-hex string.")),
-        };
-        let taxonomy = TaxonomySet::load(&[pkg], TaxonomyLimits::default()).map_err(|e| self.w_code(s, "CELL-FIL", v, Some(242), "InvalidTaxonomy", e))?;
-        let Some(JsonValue::Object(rq)) = args.get("request") else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "xbrl_instance requires `request` JSON object.")); };
-        let (Some(form_s), Some(scheme), Some(eid), Some(eff_s), Some(JsonValue::Object(p_obj))) = (
-            rq.get("form").and_then(JsonValue::as_str), rq.get("entity_scheme").and_then(JsonValue::as_str),
-            rq.get("entity_identifier").and_then(JsonValue::as_str), rq.get("effective_on").and_then(JsonValue::as_str), rq.get("periods"),
-        ) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "request requires form, entity_scheme, entity_identifier, effective_on, periods.")); };
-        let (form, form_kind) = match form_s {
-            "2" | "form2" => (FilingForm::Form2, "FORM-2"),
-            "2A" | "form2a" => (FilingForm::Form2A, "FORM-2A"),
-            "3Q" | "form3q" => (FilingForm::Form3Q, "FORM-3Q"),
-            "6" | "form6" => (FilingForm::Form6, "FORM-6"),
-            "6Q" | "form6q" => (FilingForm::Form6Q, "FORM-6Q"),
-            o => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", format!("unknown filing form `{o}`."))),
-        };
-        let effective_on = eff_s.trim().parse::<fpline_time::CivilDate>().map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "effective_on must be YYYY-MM-DD."))?;
-        let pdate = |raw: &str| PeriodDate { lexical: raw.to_owned(), kind: if raw.contains('T') { PeriodDateKind::DateTime } else { PeriodDateKind::Date } };
-        let mut periods = BTreeMap::new();
-        for (pk, pv) in p_obj {
-            let xp = match pv {
-                JsonValue::String(t) if t == "forever" => XbrlPeriod::Forever,
-                JsonValue::Object(pm) => if let Some(inst) = pm.get("instant").and_then(JsonValue::as_str) { XbrlPeriod::Instant(pdate(inst)) } else if let (Some(st), Some(en)) = (pm.get("start").and_then(JsonValue::as_str), pm.get("end").and_then(JsonValue::as_str)) { XbrlPeriod::Duration { start: pdate(st), end: pdate(en) } } else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "period requires instant or start+end.")); },
-                _ => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "invalid period entry.")),
-            };
-            periods.insert(pk.clone(), xp);
-        }
-        let req = ExtractionRequest { form, entity_scheme: scheme.to_owned(), entity_identifier: eid.to_owned(), effective_on, periods };
-        let batch = extract_xbrl_with_limits(raw_xbrl.as_bytes(), exp_sha, &taxonomy, &cmap, &req, ExtractionLimits::default())
-            .map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "XbrlExtractionRefused", e))?;
-        if optional_bool_arg(args, "require_complete", false).map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFlag", m))?
-            && let Err(e) = batch.require_complete() { return Err(self.w_code(s, "CELL-FIL", v, Some(e.refusal_code), "XbrlIncomplete", e)); }
+        let Some(tp @ JsonValue::Object(_)) = args.get("taxonomy_package") else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", "xbrl_instance requires `taxonomy_package` JSON object.")); };
+        let Some(rq @ JsonValue::Object(_)) = args.get("request") else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", "xbrl_instance requires `request` JSON object.")); };
+        let tax_b = json::encode(tp).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidTaxonomyPackage", e))?;
+        let req_b = json::encode(rq).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidExtractionRequest", e))?;
+        let req_comp = optional_bool_arg(args, "require_complete", false).map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFlag", m))?;
+        let dec = fpline_filing::ingest_codec::decode_xbrl_ingest_json(raw_xbrl, cmap_toml, exp_sha, cmap_sha, &tax_b, &req_b, req_comp)
+            .map_err(|e| if e.is_usage { self.w_usage(s, "CELL-FIL", v, e.title, e.message) } else { self.w_code(s, "CELL-FIL", v, e.code, e.title, e.message) })?;
+        let (cmap, batch, form_kind, ryear) = (dec.cmap, dec.batch, dec.form_kind, dec.report_year);
+        let eid = dec.entity_identifier.as_str();
         // Pre-validate every projected decimal against ProjectionStore's registered amount scale BEFORE CAS/ledger writes.
         let check_scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)
             .map_err(|_| self.reply_refusal(v, 500, "ScaleError", "registered projection scale unavailable.", ExitCode::FoundationIo, vec![]))?;
@@ -854,7 +804,6 @@ impl ServiceNode {
         let next_seq = self.ledger.head(ContextId::CellFil).seq + 1;
         let sha_hex: String = batch.source_sha256().iter().map(|b| format!("{b:02x}")).collect();
         let sref = format!("xbrl_{}", &cas_m.root.to_hex()[..16]);
-        let ryear = u32::try_from(effective_on.year()).unwrap_or(2025);
         let mut events = Vec::new();
         let mut deltas = Vec::new();
         let mut cells_j = Vec::new();

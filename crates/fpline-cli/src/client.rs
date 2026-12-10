@@ -1227,6 +1227,8 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--pipeline" | "--point" | "--direction" | "--trade-type"
                 | "--commodity" | "--product" | "--start-date" | "--end-date"
                 | "--fixed-heat-gj-per-1000m3"
+                | "--screen-purpose" | "--history-id" | "--link-id"
+                | "--valid-at-unix-secs" | "--join-floor"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "raw_rss" | "dbf_hex" | "payload" | "concept_map_toml") && args.contains_key(&key) {
@@ -2280,6 +2282,15 @@ mod wave20_route_tests {
         assert_eq!(ef.args.get("only_eligible_downloads"), Some(&JsonValue::Bool(true)));
         let cc = parse_daemon_command(&["ratebase", "screen", "--recipe", "cos_cohort", "--cohort-id", "coh-1", "--policy-id", "pol-1", "--cut-unix-secs", "1790000000", "--peer-uid", "1000"]).unwrap().unwrap();
         assert_eq!(cc.args.get("cohort_id"), Some(&JsonValue::string("coh-1")));
+        let csf = parse_daemon_command(&["ratebase", "screen", "--recipe", "cross_schedule_fuel", "--mapping-id", "csf-1", "--policy-id", "pol-1", "--cut-unix-secs", "1790000000", "--screen-purpose", "meter_bias", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(csf.args.get("screen_purpose"), Some(&JsonValue::string("meter_bias")));
+        let xwg = parse_daemon_command(&["alignment", "xwalk", "get", "--history-id", "xw-1", "--scheme", "ferc_cid", "--identifier", "C000640", "--policy-id", "pol-1", "--cut-unix-secs", "1790000000", "--valid-at-unix-secs", "1750000000", "--join-floor", "0.95", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(xwg.verb, "alignment.xwalk.get");
+        assert_eq!(xwg.args.get("history_id"), Some(&JsonValue::string("xw-1")));
+        assert_eq!(xwg.args.get("join_floor"), Some(&JsonValue::string("0.95")));
+        let xwe = parse_daemon_command(&["alignment", "xwalk", "explain", "--history-id", "xw-1", "--link-id", "l1", "--policy-id", "pol-1", "--cut-unix-secs", "1790000000", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(xwe.verb, "alignment.xwalk.explain");
+        assert_eq!(xwe.args.get("link_id"), Some(&JsonValue::string("l1")));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

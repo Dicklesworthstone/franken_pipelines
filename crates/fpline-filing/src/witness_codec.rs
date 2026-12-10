@@ -43,7 +43,10 @@ use fpline_units::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-/// All thirteen `filing.ingest` `record_kind` identifiers stored under `witness.<kind>` in `CELL-FIL`.
+mod w24;
+pub use w24::*;
+
+/// All seventeen `filing.ingest` `record_kind` identifiers stored under `witness.<kind>` in `CELL-FIL`.
 pub const WITNESS_RECORD_KINDS: &[&str] = &[
     "admitted_legal_act",
     "admitted_legal_fact",
@@ -58,6 +61,10 @@ pub const WITNESS_RECORD_KINDS: &[&str] = &[
     "admitted_rev_cos_mapping",
     "admitted_movement_spec",
     "admitted_rollover_spec",
+    "admitted_cross_schedule_fuel",
+    "admitted_multiplier_notice",
+    "admitted_crosswalk_history",
+    "admitted_ratebase_workpaper",
 ];
 
 #[must_use]
@@ -460,6 +467,10 @@ pub struct AdmittedWitnessStore {
     rev_cos_mappings: BTreeMap<String, ParsedRevCosMapping>,
     movement_specs: BTreeMap<String, ParsedMovementSpec>,
     rollover_specs: BTreeMap<String, ParsedRolloverSpec>,
+    cross_schedule_fuels: BTreeMap<String, ParsedCrossScheduleFuelSpec>,
+    multiplier_notices: BTreeMap<String, ParsedMultiplierNoticeSpec>,
+    crosswalk_histories: BTreeMap<String, ParsedCrosswalkHistorySpec>,
+    ratebase_workpapers: BTreeMap<String, ParsedRatebaseWorkpaperSpec>,
 }
 
 impl fmt::Debug for AdmittedWitnessStore {
@@ -497,6 +508,10 @@ impl AdmittedWitnessStore {
             rev_cos_mappings: BTreeMap::new(),
             movement_specs: BTreeMap::new(),
             rollover_specs: BTreeMap::new(),
+            cross_schedule_fuels: BTreeMap::new(),
+            multiplier_notices: BTreeMap::new(),
+            crosswalk_histories: BTreeMap::new(),
+            ratebase_workpapers: BTreeMap::new(),
         }
     }
 
@@ -524,6 +539,18 @@ impl AdmittedWitnessStore {
     }
     pub fn rollover_spec(&self, id: &str) -> Result<&ParsedRolloverSpec, WitnessError> {
         self.rollover_specs.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown rollover spec `{id}`")))
+    }
+    pub fn cross_schedule_fuel(&self, id: &str) -> Result<&ParsedCrossScheduleFuelSpec, WitnessError> {
+        self.cross_schedule_fuels.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown cross_schedule_fuel `{id}`")))
+    }
+    pub fn multiplier_notice(&self, id: &str) -> Result<&ParsedMultiplierNoticeSpec, WitnessError> {
+        self.multiplier_notices.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown multiplier_notice `{id}`")))
+    }
+    pub fn crosswalk_history(&self, id: &str) -> Result<&ParsedCrosswalkHistorySpec, WitnessError> {
+        self.crosswalk_histories.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown crosswalk_history `{id}`")))
+    }
+    pub fn ratebase_workpaper(&self, id: &str) -> Result<&ParsedRatebaseWorkpaperSpec, WitnessError> {
+        self.ratebase_workpapers.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown ratebase_workpaper `{id}`")))
     }
     pub fn legal_fact_id(&self, reference: &str) -> Result<LegalFactId, WitnessError> {
         if let Some((id, _)) = self.legal_subjects.get(reference) {
@@ -822,6 +849,37 @@ impl AdmittedWitnessStore {
                 let rec = parse_rollover_spec(obj, &self.world, entry.seq, entry.cas_digest, self)?;
                 self.rollover_specs.insert(entry.subject.to_owned(), rec);
                 entry.subject.to_owned()
+            }
+            "admitted_cross_schedule_fuel" => {
+                ensure_absent(&self.cross_schedule_fuels, entry.subject, "cross_schedule_fuel")?;
+                let rec = parse_cross_schedule_fuel_spec(obj, &self.world, entry.seq, entry.cas_digest, self)?;
+                check_ingest_label(&rec.sender)?;
+                let id = rec.id.to_string();
+                self.cross_schedule_fuels.insert(entry.subject.to_owned(), rec);
+                id
+            }
+            "admitted_multiplier_notice" => {
+                ensure_absent(&self.multiplier_notices, entry.subject, "multiplier_notice")?;
+                let rec = parse_multiplier_notice_spec(obj, &self.world, entry.seq, entry.cas_digest, self)?;
+                check_ingest_label(&rec.sender)?;
+                let id = format!("{}/{}", rec.accession, rec.notice_version);
+                self.multiplier_notices.insert(entry.subject.to_owned(), rec);
+                id
+            }
+            "admitted_crosswalk_history" => {
+                ensure_absent(&self.crosswalk_histories, entry.subject, "crosswalk_history")?;
+                let rec = parse_crosswalk_history_spec(obj, &self.world, entry.seq, entry.cas_digest, self)?;
+                check_ingest_label(&rec.sender)?;
+                self.crosswalk_histories.insert(entry.subject.to_owned(), rec);
+                entry.subject.to_owned()
+            }
+            "admitted_ratebase_workpaper" => {
+                ensure_absent(&self.ratebase_workpapers, entry.subject, "ratebase_workpaper")?;
+                let rec = parse_ratebase_workpaper_spec(obj, &self.world, entry.seq, entry.cas_digest)?;
+                check_ingest_label(&rec.sender)?;
+                let id = format!("{}/{}", rec.accession, rec.vintage);
+                self.ratebase_workpapers.insert(entry.subject.to_owned(), rec);
+                id
             }
             other => return Err(WitnessError::Invalid(format!("unsupported witness record_kind `{other}`"))),
         };

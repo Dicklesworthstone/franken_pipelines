@@ -1069,6 +1069,293 @@ pub fn evaluate_ecollection_feed_screen(
     })
 }
 
+/// Decoded `etariff_xml` record ready for `CELL-FIL` projection and delta creation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecodedEtariffRecord {
+    pub tariff_id: String,
+    pub pipeline_id: String,
+    pub section_id: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// Decoded `etariff_xml` document summary + normalized records.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DecodedEtariffDoc {
+    pub source_sha256: [u8; 32],
+    pub tariff_count: usize,
+    pub record_count: usize,
+    pub records: Vec<DecodedEtariffRecord>,
+}
+
+/// Verify SHA-256 and decode `etariff_xml` into deterministic tariff text records.
+pub fn decode_etariff_ingest(
+    raw_xml: &[u8],
+    default_pipeline_id: &str,
+    expected_sha256: [u8; 32],
+    cas_prefix: &str,
+) -> Result<DecodedEtariffDoc, String> {
+    if fpline_xbrl::sha256::sha256_bytes(raw_xml) != expected_sha256 {
+        return Err("etariff_xml source SHA-256 does not match expected_sha256.".into());
+    }
+    let doc = crate::etariff::decode_etariff_with_limits(raw_xml, crate::etariff::EtariffLimits::default())
+        .map_err(|e| format!("fpline-filing eTariff decode failed: {e}"))?;
+    let mut records = Vec::new();
+    for (ti, t) in doc.tariffs().iter().enumerate() {
+        let pipe = t
+            .field("company_id")
+            .and_then(|f| f.value())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_pipeline_id)
+            .to_owned();
+        let t_num = t
+            .field("tariff_id")
+            .and_then(|f| f.value())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("0");
+        for (ri, r) in t.records().iter().enumerate() {
+            let rec_id = r
+                .field("record_id")
+                .and_then(|f| f.value())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("0");
+            let tariff_id = format!("etrf-{cas_prefix}-{t_num}-{rec_id}-{ti}-{ri}");
+            let ne = |k: &str| {
+                r.field(k)
+                    .and_then(|f| f.value())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            };
+            let section_id = ne("record_content_desc")
+                .or_else(|| ne("record_title"))
+                .unwrap_or(rec_id)
+                .to_owned();
+            let title = ne("record_title").unwrap_or("").to_owned();
+            let body = ne("record_plain_text")
+                .or_else(|| {
+                    r.payload()
+                        .filter(|p| p.kind() == crate::etariff::EtariffPayloadKind::Opaque)
+                        .and_then(|p| std::str::from_utf8(p.bytes()).ok())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or("")
+                .to_owned();
+            let title = if title.is_empty() && body.is_empty() {
+                format!("eTariff {t_num}/{rec_id}")
+            } else {
+                title
+            };
+            records.push(DecodedEtariffRecord {
+                tariff_id,
+                pipeline_id: pipe.clone(),
+                section_id,
+                title,
+                body,
+            });
+        }
+    }
+    Ok(DecodedEtariffDoc {
+        source_sha256: doc.source_sha256(),
+        tariff_count: doc.tariffs().len(),
+        record_count: doc.record_count(),
+        records,
+    })
+}
+
+/// Error from parsing & running JSON-supplied XBRL taxonomy + extraction request.
+#[derive(Debug)]
+pub struct XbrlIngestError {
+    pub code: Option<u16>,
+    pub title: &'static str,
+    pub message: String,
+    pub is_usage: bool,
+}
+
+/// Parsed + extracted XBRL batch together with canonical form metadata.
+pub struct DecodedXbrlIngest<'a> {
+    pub cmap: crate::mapping::ConceptMap,
+    pub batch: crate::extract::ExtractionBatch<'a>,
+    pub entity_identifier: String,
+    pub form_kind: &'static str,
+    pub report_year: u32,
+}
+
+/// Parse JSON-encoded `taxonomy_package` and `request` objects, load `ConceptMap` & `TaxonomySet`,
+/// and run `extract_xbrl_with_limits` (plus optional `require_complete`).
+#[allow(clippy::too_many_arguments)]
+pub fn decode_xbrl_ingest_json<'a>(
+    raw_xbrl: &'a str,
+    cmap_toml: &str,
+    exp_sha: [u8; 32],
+    cmap_sha: [u8; 32],
+    tax_json: &[u8],
+    req_json: &[u8],
+    require_complete: bool,
+) -> Result<DecodedXbrlIngest<'a>, XbrlIngestError> {
+    use fpline_xbrl::taxonomy::{
+        PinnedResource, PinnedTaxonomyPackage, TaxonomyLimits, TaxonomySet, package_manifest_sha256,
+    };
+    use fpline_xbrl::xbrl::{PeriodDate, PeriodDateKind, XbrlPeriod};
+    fn usage(title: &'static str, msg: impl Into<String>) -> XbrlIngestError {
+        XbrlIngestError {
+            code: Some(201),
+            title,
+            message: msg.into(),
+            is_usage: true,
+        }
+    }
+    let cmap = crate::mapping::ConceptMap::load(cmap_toml, cmap_sha).map_err(|e| XbrlIngestError {
+        code: Some(e.refusal_code()),
+        title: "InvalidConceptMap",
+        message: e.to_string(),
+        is_usage: false,
+    })?;
+    let tp = fpline_formats::json::parse(tax_json)
+        .map_err(|e| usage("InvalidTaxonomyPackage", format!("invalid taxonomy_package JSON: {e}")))?;
+    let (Some(pkg_id), Some(pkg_ver), Some(entry_uri), Some(fpline_formats::json::Value::Array(raw_res))) = (
+        tp.get("package_id").and_then(fpline_formats::json::Value::as_str),
+        tp.get("version").and_then(fpline_formats::json::Value::as_str),
+        tp.get("entrypoint").and_then(fpline_formats::json::Value::as_str),
+        tp.get("resources"),
+    ) else {
+        return Err(usage("InvalidTaxonomyPackage", "taxonomy_package requires package_id, version, entrypoint, and resources[]."));
+    };
+    let mut res_owned: Vec<(String, Vec<u8>, [u8; 32])> = Vec::with_capacity(raw_res.len());
+    for item in raw_res {
+        let (Some(uri), Some(xml)) = (
+            item.get("uri").and_then(fpline_formats::json::Value::as_str),
+            item.get("xml").and_then(fpline_formats::json::Value::as_str),
+        ) else {
+            return Err(usage("InvalidTaxonomyPackage", "each taxonomy resource requires uri and xml strings."));
+        };
+        let rsha = match item.get("sha256") {
+            None | Some(fpline_formats::json::Value::Null) => sha256_bytes(xml.as_bytes()),
+            Some(fpline_formats::json::Value::String(h)) => {
+                *Digest::parse_hex(h.trim())
+                    .map_err(|_| usage("InvalidTaxonomyPackage", "resource sha256 must be 64 hex chars."))?
+                    .as_bytes()
+            }
+            Some(_) => return Err(usage("InvalidTaxonomyPackage", "resource sha256 must be a 64-hex string.")),
+        };
+        res_owned.push((uri.to_owned(), xml.as_bytes().to_vec(), rsha));
+    }
+    let pinned: Vec<PinnedResource<'_>> = res_owned
+        .iter()
+        .map(|(u, b, d)| PinnedResource { uri: u.as_str(), bytes: b.as_slice(), sha256: *d })
+        .collect();
+    let mut pkg = PinnedTaxonomyPackage {
+        package_id: pkg_id,
+        version: pkg_ver,
+        entrypoint: entry_uri,
+        resources: &pinned,
+        package_sha256: [0; 32],
+    };
+    pkg.package_sha256 = match tp.get("package_sha256") {
+        None | Some(fpline_formats::json::Value::Null) => {
+            package_manifest_sha256(&pkg).map_err(|e| usage("InvalidTaxonomyPackage", e.to_string()))?
+        }
+        Some(fpline_formats::json::Value::String(h)) => {
+            *Digest::parse_hex(h.trim())
+                .map_err(|_| usage("InvalidTaxonomyPackage", "package_sha256 must be 64 hex chars."))?
+                .as_bytes()
+        }
+        Some(_) => return Err(usage("InvalidTaxonomyPackage", "package_sha256 must be a 64-hex string.")),
+    };
+    let taxonomy = TaxonomySet::load(&[pkg], TaxonomyLimits::default()).map_err(|e| XbrlIngestError {
+        code: Some(242),
+        title: "InvalidTaxonomy",
+        message: e.to_string(),
+        is_usage: false,
+    })?;
+    let rq = fpline_formats::json::parse(req_json)
+        .map_err(|e| usage("InvalidExtractionRequest", format!("invalid request JSON: {e}")))?;
+    let (Some(form_s), Some(scheme), Some(eid), Some(eff_s), Some(fpline_formats::json::Value::Object(p_obj))) = (
+        rq.get("form").and_then(fpline_formats::json::Value::as_str),
+        rq.get("entity_scheme").and_then(fpline_formats::json::Value::as_str),
+        rq.get("entity_identifier").and_then(fpline_formats::json::Value::as_str),
+        rq.get("effective_on").and_then(fpline_formats::json::Value::as_str),
+        rq.get("periods"),
+    ) else {
+        return Err(usage("InvalidExtractionRequest", "request requires form, entity_scheme, entity_identifier, effective_on, periods."));
+    };
+    let (form, form_kind) = match form_s {
+        "2" | "form2" => (FilingForm::Form2, "FORM-2"),
+        "2A" | "form2a" => (FilingForm::Form2A, "FORM-2A"),
+        "3Q" | "form3q" => (FilingForm::Form3Q, "FORM-3Q"),
+        "6" | "form6" => (FilingForm::Form6, "FORM-6"),
+        "6Q" | "form6q" => (FilingForm::Form6Q, "FORM-6Q"),
+        o => return Err(usage("InvalidExtractionRequest", format!("unknown filing form `{o}`."))),
+    };
+    let effective_on = eff_s
+        .trim()
+        .parse::<CivilDate>()
+        .map_err(|_| usage("InvalidExtractionRequest", "effective_on must be YYYY-MM-DD."))?;
+    let pdate = |raw: &str| PeriodDate {
+        lexical: raw.to_owned(),
+        kind: if raw.contains('T') { PeriodDateKind::DateTime } else { PeriodDateKind::Date },
+    };
+    let mut periods = BTreeMap::new();
+    for (pk, pv) in p_obj {
+        let xp = match pv {
+            fpline_formats::json::Value::String(t) if t == "forever" => XbrlPeriod::Forever,
+            fpline_formats::json::Value::Object(_) => {
+                if let Some(inst) = pv.get("instant").and_then(fpline_formats::json::Value::as_str) {
+                    XbrlPeriod::Instant(pdate(inst))
+                } else if let (Some(st), Some(en)) = (
+                    pv.get("start").and_then(fpline_formats::json::Value::as_str),
+                    pv.get("end").and_then(fpline_formats::json::Value::as_str),
+                ) {
+                    XbrlPeriod::Duration { start: pdate(st), end: pdate(en) }
+                } else {
+                    return Err(usage("InvalidExtractionRequest", "period requires instant or start+end."));
+                }
+            }
+            _ => return Err(usage("InvalidExtractionRequest", "invalid period entry.")),
+        };
+        periods.insert(pk.clone(), xp);
+    }
+    let req = crate::extract::ExtractionRequest {
+        form,
+        entity_scheme: scheme.to_owned(),
+        entity_identifier: eid.to_owned(),
+        effective_on,
+        periods,
+    };
+    let batch = crate::extract::extract_xbrl_with_limits(
+        raw_xbrl.as_bytes(),
+        exp_sha,
+        &taxonomy,
+        &cmap,
+        &req,
+        crate::extract::ExtractionLimits::default(),
+    )
+    .map_err(|e| XbrlIngestError {
+        code: e.refusal_code(),
+        title: "XbrlExtractionRefused",
+        message: e.to_string(),
+        is_usage: false,
+    })?;
+    if require_complete && let Err(e) = batch.require_complete() {
+        return Err(XbrlIngestError {
+            code: Some(e.refusal_code),
+            title: "XbrlIncomplete",
+            message: e.to_string(),
+            is_usage: false,
+        });
+    }
+    Ok(DecodedXbrlIngest {
+        cmap,
+        batch,
+        entity_identifier: eid.to_owned(),
+        form_kind,
+        report_year: u32::try_from(effective_on.year()).unwrap_or(2025),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

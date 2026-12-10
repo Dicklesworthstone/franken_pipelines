@@ -1085,8 +1085,11 @@ impl ServiceNode {
             "rm26_6" | "rm26-6" | "ceiling_nowcast" => self.run_rm26_6_screen(args, "ratebase.screen"),
             "boundary_coverage" | "boundary-coverage" => self.run_cer_boundary_coverage_screen(session, args, "ratebase.screen"),
             "ecollection_feed" | "ecollection-feed" => self.run_ecollection_feed_screen(session, args, "ratebase.screen"),
+            "cross_schedule_fuel" | "cross-schedule-fuel" => self.run_cross_schedule_fuel_screen(session, args, "ratebase.screen"),
+            "multiplier_notice" | "multiplier-notice" => self.run_multiplier_notice_screen(session, args, "ratebase.screen"),
+            "workpaper_kahn" | "workpaper-kahn" => self.run_workpaper_kahn_screen(session, args, "ratebase.screen"),
             _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed.", ExitCode::Usage, vec![]);
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn.", ExitCode::Usage, vec![]);
             }
         }
     }
@@ -1109,6 +1112,9 @@ impl ServiceNode {
             Ok("rm26-6" | "ceiling_nowcast") => "rm26_6",
             Ok("boundary-coverage") => "boundary_coverage",
             Ok("ecollection-feed") => "ecollection_feed",
+            Ok("cross-schedule-fuel") => "cross_schedule_fuel",
+            Ok("multiplier-notice") => "multiplier_notice",
+            Ok("workpaper-kahn") => "workpaper_kahn",
             Ok(recipe) => recipe,
             Err(m) => return self.reply_refusal(verb, 201, "InvalidRecipe", m, ExitCode::Usage, vec![]),
         };
@@ -2348,6 +2354,9 @@ impl ServiceNode {
     pub(crate) fn handle_alignment_xwalk_get(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         let verb = "alignment.xwalk.get";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
+        if args.get("history_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+            return self.run_crosswalk_history_query(session, args, verb, false);
+        }
         let name_opt = match optional_opt_str_arg(args, "name") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidName", m, ExitCode::Usage, vec![]) };
         let scheme_opt = match optional_opt_str_arg(args, "scheme") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidScheme", m, ExitCode::Usage, vec![]) };
         let id_opt = match optional_opt_str_arg(args, "identifier") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidIdentifier", m, ExitCode::Usage, vec![]) };
@@ -2415,6 +2424,9 @@ impl ServiceNode {
     pub(crate) fn handle_alignment_xwalk_explain(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         let verb = "alignment.xwalk.explain";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
+        if args.get("history_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+            return self.run_crosswalk_history_query(session, args, verb, true);
+        }
         let left_raw = match optional_opt_str_arg(args, "left_name") { Ok(Some(v)) => v, _ => return self.reply_refusal(verb, 201, "MissingLeftName", "alignment xwalk explain requires --left-name.", ExitCode::Usage, vec![]) };
         let right_raw = match optional_opt_str_arg(args, "right_name") { Ok(Some(v)) => v, _ => return self.reply_refusal(verb, 201, "MissingRightName", "alignment xwalk explain requires --right-name.", ExitCode::Usage, vec![]) };
         let Ok(policy) = m0_xwalk_policy() else { return self.reply_refusal(verb, 542, "PolicyError", "Invalid crosswalk suffix policy.", ExitCode::Degraded, vec![]); };
@@ -2871,23 +2883,7 @@ fn parse_string_list_arg(
 
 #[cfg(feature = "m0")]
 pub(crate) fn parse_rational_str(s: &str) -> Result<fpline_units::Rational, String> {
-    if let Some((n_str, d_str)) = s.split_once('/') {
-        let n: i128 = n_str
-            .trim()
-            .parse()
-            .map_err(|_| "invalid rational numerator".to_owned())?;
-        let d: u128 = d_str
-            .trim()
-            .parse()
-            .map_err(|_| "invalid rational denominator".to_owned())?;
-        fpline_units::Rational::new(n, d).map_err(|e| e.to_string())
-    } else {
-        let n: i128 = s
-            .trim()
-            .parse()
-            .map_err(|_| "invalid rational integer".to_owned())?;
-        Ok(fpline_units::Rational::from_integer(n))
-    }
+    fpline_units::rational::parse_rational_str(s)
 }
 
 #[cfg(feature = "m0")]

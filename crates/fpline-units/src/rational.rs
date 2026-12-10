@@ -581,3 +581,104 @@ fn round_factor_ratio(
         .try_fold(Wide::from(1), Wide::checked_mul_u128)?;
     round_product_wide(numerator, denominator, negative, mode)
 }
+
+/// Parse an exact signed decimal string (`[-]digits[.digits]`) into a `Rational` without floating-point intermediates.
+pub fn parse_exact_decimal_rational(raw: &str) -> Result<Rational, ()> {
+    let s = raw.trim();
+    let (neg, body) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        Some(_) => (false, s),
+        None => return Err(()),
+    };
+    let (int_p, frac_raw) = match body.split_once('.') {
+        Some((a, b)) if !a.is_empty() && !b.is_empty() => (a, b),
+        Some(_) => return Err(()),
+        None if !body.is_empty() => (body, ""),
+        None => return Err(()),
+    };
+    if !int_p.bytes().all(|b| b.is_ascii_digit()) || !frac_raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(());
+    }
+    let frac_p = frac_raw.trim_end_matches('0');
+    let scale = u8::try_from(frac_p.len()).map_err(|_| ())?;
+    let mut mag = 0u128;
+    for b in int_p.bytes().chain(frac_p.bytes()) {
+        mag = mag
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(u128::from(b - b'0')))
+            .ok_or(())?;
+    }
+    let mantissa = if neg && mag == 1u128 << 127 {
+        i128::MIN
+    } else {
+        let m = i128::try_from(mag).map_err(|_| ())?;
+        if neg { -m } else { m }
+    };
+    Rational::from_decimal(mantissa, scale).map_err(|_| ())
+}
+
+/// Format a `Rational` as an exact terminating decimal string if its denominator is of the form `2^a * 5^b` with `max(a, b) <= max_scale`.
+pub fn format_terminating_decimal(r: Rational, max_scale: u32) -> Option<String> {
+    let den = r.denominator();
+    if den == 0 {
+        return None;
+    }
+    let (mut d, mut c2, mut c5) = (den, 0u32, 0u32);
+    while d.is_multiple_of(2) {
+        d /= 2;
+        c2 += 1;
+    }
+    while d.is_multiple_of(5) {
+        d /= 5;
+        c5 += 1;
+    }
+    let k = c2.max(c5);
+    if d != 1 || k > max_scale {
+        return None;
+    }
+    let abs = r.numerator().unsigned_abs();
+    let (int_p, rem) = (abs / den, abs % den);
+    let sign = if r.numerator() < 0 { "-" } else { "" };
+    if k == 0 {
+        return Some(format!("{sign}{int_p}"));
+    }
+    let frac = rem
+        .checked_mul(2u128.checked_pow(k - c2)?)?
+        .checked_mul(5u128.checked_pow(k - c5)?)?;
+    Some(format!("{sign}{int_p}.{frac:0>width$}", width = k as usize))
+}
+
+/// Parse an integer or `num/den` rational string into an exact `Rational`.
+pub fn parse_rational_str(s: &str) -> Result<Rational, String> {
+    if let Some((n_str, d_str)) = s.split_once('/') {
+        let n: i128 = n_str
+            .trim()
+            .parse()
+            .map_err(|_| "invalid rational numerator".to_owned())?;
+        let d: u128 = d_str
+            .trim()
+            .parse()
+            .map_err(|_| "invalid rational denominator".to_owned())?;
+        Rational::new(n, d).map_err(|e| e.to_string())
+    } else {
+        let n: i128 = s
+            .trim()
+            .parse()
+            .map_err(|_| "invalid rational integer".to_owned())?;
+        Ok(Rational::from_integer(n))
+    }
+}
+
+#[cfg(test)]
+mod format_parse_tests {
+    use super::*;
+
+    #[test]
+    fn exact_decimal_and_rational_string_roundtrips() {
+        let r = parse_exact_decimal_rational("-12.3400").unwrap();
+        assert_eq!(format_terminating_decimal(r, 6).as_deref(), Some("-12.34"));
+        assert_eq!(parse_rational_str("7/4").unwrap(), Rational::new(7, 4).unwrap());
+        assert_eq!(format_terminating_decimal(Rational::new(1, 3).unwrap(), 6), None);
+    }
+}
