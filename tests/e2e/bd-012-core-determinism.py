@@ -735,7 +735,7 @@ def run_cargo_clippy_fixture(
         "bin": "cargo",
         "bin_digest": cargo_digest,
         "argv": ["cargo", *argv],
-        "env": {"CLIPPY_CONF_DIR": ws_dir},
+        "env": {},
         "exit": exit_code,
         "signal": sig,
         "outcome": "signal" if sig is not None else "exit_no_envelope",
