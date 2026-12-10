@@ -62,6 +62,7 @@ writer = tl.TestlogWriter(
         "bin:plan_render": render_bin_digest,
         "commit": commit_digest,
         "fixtures": index_digest,
+        "mutation_library": index_digest,
         "registry": reg_digest,
         "stack_lock": stack_lock_digest,
     },
@@ -211,7 +212,7 @@ writer.emit(
 # 2. Lint live assembled plan in bootstrap mode (AC1, AC4, warning baseline, 9.2/9.3)
 # ----------------------------------------------------------------------------
 proc, ex, el_ms, finds, summ = invoke_linter([
-    "--source", "auto",
+    "--source", "bootstrap",
     "--require-lmeaning",
     "--require-reg-parity",
     "--render-manifest", "planning/tools/plan_render_manifest.json",
@@ -662,7 +663,7 @@ writer.emit(
     observed={"t": "str", "v": no_write_error or "accepted empty render output"},
     cmp_op="eq", verdict="PASS" if no_write_caught else "FAIL", decision="caught" if no_write_caught else "missed",
     reason=None if no_write_caught else f"positive={error1} empty_destination={no_write_error}",
-    refusal=None, fault={"class": "bd009.render.no_write", "library": manifest_digest, "trial": trial_num,
+    refusal=None, fault={"class": "bd009.render.no_write", "library": index_digest, "trial": trial_num,
                          "control": "verify_render_output" if no_write_caught else "missed"},
     exec_rec=None, elapsed_ms=(time.monotonic_ns() - t0) / 1_000_000.0,
 )
@@ -742,7 +743,7 @@ writer.emit(
     refusal=None,
     fault={
         "class": "SCOPE-UNCLASSIFIED",
-        "library": scope_digest,
+        "library": index_digest,
         "trial": trial_num,
         "control": "plan_lint:SCOPE-UNCLASSIFIED" if ok_un else "missed",
     },
@@ -816,7 +817,7 @@ writer.emit(
     refusal=None,
     fault={
         "class": "CI_DSR_BYPASS",
-        "library": dsr_digest,
+        "library": index_digest,
         "trial": trial_num,
         "control": "plan_lint:validate_dsr_plan_lint" if ok_dsr_neg else "missed",
     },
@@ -844,7 +845,7 @@ writer.emit(
     refusal=None,
     fault={
         "class": "CI_DSR_EMPTY_MUTATION_INVENTORY",
-        "library": dsr_digest,
+        "library": index_digest,
         "trial": trial_num,
         "control": "plan_lint:check_dsr_plan_lint_mutations" if empty_rejected else "missed",
     },

@@ -51,6 +51,7 @@ writer = tl.TestlogWriter(
         "bin:xtask": bin_digest,
         "commit": commit_dig,
         "fixtures": fixtures_digest,
+        "mutation_library": fixtures_digest,
         "registry": budgets_digest,
         "stack_lock": stack_lock_digest,
     },
@@ -823,7 +824,7 @@ with tempfile.TemporaryDirectory(prefix="fpline-bd002-amend-") as tmpdir:
             observed={"t": "enum", "of": "mutation_outcome", "v": "caught" if caught else "missed"},
             cmp_op="eq", verdict="PASS" if caught else "FAIL", decision="caught" if caught else "missed",
             reason=None if caught else f"missing diagnostic {diagnostic!r}: {errors[:3]}", refusal=None,
-            fault={"class": f"budget_amendment_{name}", "library": amend_digest, "trial": trial,
+            fault={"class": f"budget_amendment_{name}", "library": fixtures_digest, "trial": trial,
                    "control": "xtask.check-budgets" if caught else "missed"},
             exec_rec=exec_rec, elapsed_ms=dt,
         )

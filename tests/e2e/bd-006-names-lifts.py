@@ -76,6 +76,7 @@ writer = tl.TestlogWriter(
         "commit": commit_dig,
         "fixtures": fixtures_digest,
         "lifts": lifts_digest,
+        "mutation_library": fixtures_digest,
         "registry": budgets_digest,
         "stack_lock": stack_lock_digest,
     },

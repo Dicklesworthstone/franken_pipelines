@@ -47,6 +47,7 @@ writer = tl.TestlogWriter(
         "bin:xtask": bin_digest,
         "commit": commit_dig,
         "fixtures": manifest_digest,
+        "mutation_library": manifest_digest,
         "registry": profiles_digest,
         "stack_lock": stack_lock_digest,
         "toolchain": toolchain_digest,

@@ -54,6 +54,7 @@ writer = tl.TestlogWriter(
         "bin:plan_render": bin_digest,
         "commit": commit_digest,
         "fixtures": pins_digest,
+        "mutation_library": pins_digest,
         "registry": manifest_digest,
         "stack_lock": stack_lock_digest,
     },

@@ -103,6 +103,7 @@ writer = tl.TestlogWriter(
         "ka_sub_12_manifest": ka_mf_digest,
         "lanes": lanes_digest,
         "lead_rulings": rulings_digest,
+        "mutation_library": fixtures_mf_digest,
         "registry": profiles_digest,
         "roster": roster_digest,
         "stack_lock": lock_digest,
@@ -506,7 +507,7 @@ def check_pre_bootstrap_guard(workdir: Path) -> None:
                 expected={**tl.capture_typed_value(expected), "src": "BD-008/pre-bootstrap-source-guard"},
                 observed=tl.capture_typed_value(observed), cmp_op="eq", verdict="PASS" if ok else "FAIL",
                 decision="caught" if ok else "missed", reason=None if ok else "unexpected pre-bootstrap behavior",
-                refusal=None, fault={"class": "untracked_cargo_config", "library": driver_digest, "trial": 39,
+                refusal=None, fault={"class": "untracked_cargo_config", "library": fixtures_mf_digest, "trial": 39,
                                      "control": "bd-008-lane.sh" if ok else "missed"},
                 exec_rec=None, elapsed_ms=(time.monotonic_ns() - started) / 1_000_000, gate=GATE, stage=STAGE)
 

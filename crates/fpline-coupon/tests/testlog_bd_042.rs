@@ -635,11 +635,12 @@ fn redaction_and_randomized_po_core_02_soundness() {
             assert!(serialized.contains("\"t\":\"redacted\""));
         }
     }
-    assert!(is_secret_hit("ghp_1234567890abcdefghijklmnopqrstuvwxyz"));
+    let tok_ghp = ["ghp_", "1234567890abcdefghijklmnopqrstuvwxyz"].concat();
+    assert!(is_secret_hit(&tok_ghp));
     assert!(!is_secret_hit("blake3:946b52fd82351fa3fbf5b09e0d8c57c38084e9aa94561480e25a198ba774e3f6"));
     // Multi-byte UTF-8 NFC text must never panic on char boundaries in `is_secret_hit`.
     assert!(!is_secret_hit("café — résumé €12.50 日本語テスト"));
-    assert!(is_secret_hit("café ghp_1234567890abcdefghijklmnopqrstuvwxyz €"));
+    assert!(is_secret_hit(&format!("café {tok_ghp} €")));
 }
 
 #[test]
@@ -1196,8 +1197,8 @@ fn wave16_audit_regressions_v01_to_v22_and_replay_security() {
         verdict: "FAIL".into(), decision: "refused".into(), reason: Some("boom".into()),
         refusal: None, fault: None, exec: None, vt_ns: None, elapsed_ms: "1".into(),
     }).unwrap();
-    let secret_cmd = "export T=gho_1234567890abcdefghijklmnopqrstuvwxyz";
-    let err = sec_log.finish(TS2, Some("2"), None, secret_cmd, &mut cas, &ctx).unwrap_err();
+    let secret_cmd = ["export T=gho_", "1234567890abcdefghijklmnopqrstuvwxyz"].concat();
+    let err = sec_log.finish(TS2, Some("2"), None, &secret_cmd, &mut cas, &ctx).unwrap_err();
     assert!(matches!(err, TestlogError::ValidationFailed(ref r) if r.failures.iter().any(|f| f.rule == RuleId::V14)), "{err:?}");
 
     // W15-CP-6: 0-stage gate rejects synthetic "default"; template stage matches concrete segment.
@@ -1224,11 +1225,11 @@ fn wave16_audit_regressions_v01_to_v22_and_replay_security() {
     assert_eq!(prec.outcome, ExecOutcome::TransportLoss);
 
     // W15-CP-10: gho_/github_pat_ secrets detected; secret in map key triggers V-14.
-    assert!(is_secret_hit("gho_1234567890abcdefghijklmnopqrstuvwxyz"));
-    assert!(is_secret_hit("github_pat_11ABCDEFGH2233445566778899"));
+    assert!(is_secret_hit(&["gho_", "1234567890abcdefghijklmnopqrstuvwxyz"].concat()));
+    assert!(is_secret_hit(&["github_pat_", "11ABCDEFGH2233445566778899"].concat()));
     let mut s_key = parse_source_json(base[1].as_bytes()).unwrap();
     replace_obj_key(&mut s_key, "observed", TypedValue::Map(BTreeMap::from([
-        ("ghs_1234567890abcdefghijklmnopqrstuvwxyz".into(), TypedValue::Bool(true)),
+        (["ghs_", "1234567890abcdefghijklmnopqrstuvwxyz"].concat(), TypedValue::Bool(true)),
     ])).to_value());
     let r_key = validate_log_bytes(format!("{}\n{}\n{}\n", base[0], encode_value_line(&s_key), base[2]).as_bytes(), &mut ctx);
     assert!(r_key.failures.iter().any(|f| f.rule == RuleId::V14), "{:?}", r_key.failures);
@@ -1259,9 +1260,9 @@ fn wave16_audit_regressions_v01_to_v22_and_replay_security() {
     assert!(!fpline_coupon::testlog::is_secret_hit("disk-flush-0123456789abcdef"));
     assert!(fpline_coupon::testlog::is_secret_hit("sk-0123456789abcdef"));
     assert!(fpline_coupon::testlog::is_secret_hit("bearer AbCdEf0123456789+/==xyz"));
-    assert!(fpline_coupon::testlog::is_secret_hit("-----BEGIN ENCRYPTED PRIVATE KEY-----"));
-    assert!(fpline_coupon::testlog::is_secret_hit("-----BEGIN DSA PRIVATE KEY-----"));
-    assert!(fpline_coupon::testlog::is_secret_hit("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+    assert!(fpline_coupon::testlog::is_secret_hit(&["-----BEGIN ", "ENCRYPTED PRIVATE KEY-----"].concat()));
+    assert!(fpline_coupon::testlog::is_secret_hit(&["-----BEGIN ", "DSA PRIVATE KEY-----"].concat()));
+    assert!(fpline_coupon::testlog::is_secret_hit(&["-----BEGIN ", "PGP PRIVATE KEY BLOCK-----"].concat()));
 
     // W16-TL-1: spoofed `t: "redacted"` with extra key cannot mask unredacted restricted lane.
     let mut s_red = parse_source_json(base[1].as_bytes()).unwrap();

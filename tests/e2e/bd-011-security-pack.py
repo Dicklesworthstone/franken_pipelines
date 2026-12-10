@@ -92,6 +92,7 @@ writer = tl.TestlogWriter(
         "fixtures": fixtures_digest,
         "fuzz_registry": fuzz_digest,
         "injection_patterns": patterns_digest,
+        "mutation_library": fixtures_digest,
         "registry": profiles_digest,
         "stack_lock": stack_lock_digest,
         "threat_model": threat_digest,

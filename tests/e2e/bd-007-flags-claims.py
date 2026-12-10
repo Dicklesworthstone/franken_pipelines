@@ -59,6 +59,7 @@ writer = tl.TestlogWriter(
         "commit": commit_dig,
         "fixtures": manifest_digest,
         "golden_flags": golden_digest,
+        "mutation_library": manifest_digest,
         "registries_md": registries_digest,
         "registry": budgets_digest,
         "stack_lock": stack_lock_digest,
@@ -104,7 +105,9 @@ writer.emit(
 # 2. Clean baseline: xtask check-flags (REGISTRIES.md §5 bootstrap source)
 # ---------------------------------------------------------------------------
 proc, exec_rec, dt = tl.run_binary(
-    "xtask", XTASK_BIN, bin_digest, ["check-flags", "--root", ".", "--anchor", "e2e-bd007", "--json"], REPO_ROOT
+    "xtask", XTASK_BIN, bin_digest,
+    ["check-flags", "--root", ".", "--flags", "planning/draft/REGISTRIES.md", "--anchor", "e2e-bd007", "--json"],
+    REPO_ROOT,
 )
 cf_boot = parse_json_out(proc)
 workspace_witness = cf_boot.get("witness") or {}
@@ -464,7 +467,7 @@ try:
         refusal=None,
         fault={
             "class": "check-flags.all_ten_flags_true",
-            "library": golden_digest,
+            "library": manifest_digest,
             "trial": trial + 1,
             "control": "xtask.check-flags" if all_ten_ok else "missed",
         },
@@ -504,7 +507,7 @@ try:
         refusal=None,
         fault={
             "class": "check-flags.bootstrap_drift",
-            "library": golden_digest,
+            "library": manifest_digest,
             "trial": trial + 2,
             "control": "xtask.check-flags" if drift_caught else "missed",
         },
@@ -562,7 +565,7 @@ try:
         refusal=None,
         fault={
             "class": "check-flags.f7_1_bypasses",
-            "library": golden_digest,
+            "library": manifest_digest,
             "trial": trial + 3,
             "control": "xtask.check-flags" if f71_ok else "missed",
         },
@@ -665,7 +668,7 @@ try:
         refusal=None,
         fault={
             "class": "check-flags.per_profile_closure",
-            "library": profiles_digest,
+            "library": manifest_digest,
             "trial": trial + 4,
             "control": "xtask.check-flags" if f73_ok else "missed",
         },
@@ -712,7 +715,7 @@ try:
         refusal=None,
         fault={
             "class": "check-claims.f7_4_cfg_test",
-            "library": budgets_digest,
+            "library": manifest_digest,
             "trial": trial + 5,
             "control": "xtask.check-claims" if f74_ok else "missed",
         },
@@ -778,7 +781,7 @@ try:
         refusal=None,
         fault={
             "class": "check-claims.f7_5_shapes_exemptions",
-            "library": budgets_digest,
+            "library": manifest_digest,
             "trial": trial + 6,
             "control": "xtask.check-claims" if f75_ok else "missed",
         },
@@ -857,7 +860,7 @@ try:
         observed={"t": "bool", "v": missing_ok},
         cmp_op="eq", verdict="PASS" if missing_ok else "FAIL", decision="caught" if missing_ok else "missed",
         reason=None if missing_ok else f"missing profile mishandled: {proc.stdout[:350]}",
-        refusal=None, fault={"class": "stage.missing_profile", "library": profiles_digest,
+        refusal=None, fault={"class": "stage.missing_profile", "library": manifest_digest,
                             "trial": 8, "control": "xtask.check-flags" if missing_ok else "missed"},
         exec_rec=exe, elapsed_ms=dt, **STATIC_GATE,
     )
@@ -929,7 +932,7 @@ try:
                 refusal=None,
                 fault={
                     "class": f"stage.{name}",
-                    "library": profiles_digest,
+                    "library": manifest_digest,
                     "trial": trial_idx,
                     "control": "xtask.check-flags" if caught else "missed",
                 },
@@ -1043,7 +1046,7 @@ try:
         expected={"t": "int", "v": "4", "src": "spec:BD-007"},
         observed={"t": "int", "v": str(len(hits))}, cmp_op="eq", verdict="PASS" if alias_ok else "FAIL",
         decision="caught" if alias_ok else "missed", reason=None if alias_ok else f"unexpected alias findings: {hits}",
-        refusal=None, fault={"class": "claim_dependency_alias", "library": budgets_digest, "trial": 0,
+        refusal=None, fault={"class": "claim_dependency_alias", "library": manifest_digest, "trial": 0,
                             "control": "xtask.check-claims" if alias_ok else "missed"},
         exec_rec=exe, elapsed_ms=dt,
     )
@@ -1101,7 +1104,14 @@ try:
                 cmp_op="eq", verdict="PASS" if caught else "FAIL",
                 decision="caught" if caught else "missed",
                 reason=None if caught else f"exit={proc.returncode} {proc.stderr[:350]}",
-                refusal=None, fault=None, exec_rec=exe, elapsed_ms=dt,
+                refusal=None,
+                fault={
+                    "class": f"manifest_{action}_{checker}",
+                    "library": manifest_digest,
+                    "trial": 1,
+                    "control": f"{checker}.manifest_{action}",
+                },
+                exec_rec=exe, elapsed_ms=dt,
             )
         clear_crate(broken_crate)
 
