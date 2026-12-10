@@ -12,6 +12,7 @@ mod catalog;
 pub mod cer;
 pub mod ecollection;
 pub mod governor;
+pub mod http_frame;
 mod error;
 mod identity;
 mod link_plan;

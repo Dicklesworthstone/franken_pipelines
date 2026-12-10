@@ -5,11 +5,11 @@
 //! and dispatches requests through `ServiceNode`.
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -199,106 +199,24 @@ fn main() -> process::ExitCode {
         }
     };
 
-    let all_roles: BTreeSet<ServiceRoleCap> = [
-        ServiceRoleCap::PublicRead,
-        ServiceRoleCap::OperatorRead,
-        ServiceRoleCap::FilingWrite,
-        ServiceRoleCap::CertRead,
-        ServiceRoleCap::RepairAdmin,
-        ServiceRoleCap::Harvester,
-    ]
-    .into_iter()
-    .collect();
-    let bootstrap_cred = node.sessions_mut().issue(
-        "operator-local",
-        all_roles,
-        CallerSurface::InteractiveHuman,
-        "fplined",
-        effective_uid,
-    );
+    let mut issue_cred = |principal: &str, roles: &[ServiceRoleCap], surface: CallerSurface, path: &Path, label: Option<&str>| -> Result<String, process::ExitCode> {
+        let cred = node.sessions_mut().issue(principal, roles.iter().copied().collect(), surface, "fplined", effective_uid);
+        if let Err(e) = write_0600_credential(path, &cred.credential_id, &cred.token, effective_uid, &socket_path, label) {
+            eprintln!("fplined failed writing 0600 {} credential file: {e}", label.unwrap_or("bootstrap"));
+            return Err(process::ExitCode::from(5));
+        }
+        Ok(cred.credential_id)
+    };
     let cred_path = credential_out.unwrap_or_else(|| data_dir.join("operator.cred.json"));
-    if let Err(e) = write_0600_credential(
-        &cred_path,
-        &bootstrap_cred.credential_id,
-        &bootstrap_cred.token,
-        effective_uid,
-        &socket_path,
-        None,
-    ) {
-        eprintln!("fplined failed writing 0600 bootstrap credential file: {e}");
-        return process::ExitCode::from(5);
-    }
-    eprintln!(
-        "fplined daemon listening on unix:{} (bootstrap credential_id={} written 0600 to {})",
-        socket_path.display(),
-        bootstrap_cred.credential_id,
-        cred_path.display()
-    );
-
+    let Ok(bootstrap_id) = issue_cred("operator-local", &[ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite, ServiceRoleCap::CertRead, ServiceRoleCap::RepairAdmin, ServiceRoleCap::Harvester], CallerSurface::InteractiveHuman, &cred_path, None) else { return process::ExitCode::from(5); };
+    eprintln!("fplined daemon listening on unix:{} (bootstrap credential_id={bootstrap_id} written 0600 to {})", socket_path.display(), cred_path.display());
     if let Some(owner_path) = owner_credential_out {
-        let owner_roles: BTreeSet<ServiceRoleCap> = [
-            ServiceRoleCap::PublicRead,
-            ServiceRoleCap::OperatorRead,
-            ServiceRoleCap::Owner,
-            ServiceRoleCap::LeadDecision,
-        ]
-        .into_iter()
-        .collect();
-        let owner_cred = node.sessions_mut().issue(
-            "owner-local",
-            owner_roles,
-            CallerSurface::InteractiveHuman,
-            "fplined",
-            effective_uid,
-        );
-        if let Err(e) = write_0600_credential(
-            &owner_path,
-            &owner_cred.credential_id,
-            &owner_cred.token,
-            effective_uid,
-            &socket_path,
-            Some("owner"),
-        ) {
-            eprintln!("fplined failed writing 0600 owner credential file: {e}");
-            return process::ExitCode::from(5);
-        }
-        eprintln!(
-            "fplined owner credential_id={} written 0600 to {}",
-            owner_cred.credential_id,
-            owner_path.display()
-        );
+        let Ok(owner_id) = issue_cred("owner-local", &[ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::Owner, ServiceRoleCap::LeadDecision], CallerSurface::InteractiveHuman, &owner_path, Some("owner")) else { return process::ExitCode::from(5); };
+        eprintln!("fplined owner credential_id={owner_id} written 0600 to {}", owner_path.display());
     }
-
     if let Some(ci_path) = ci_credential_out {
-        let ci_roles: BTreeSet<ServiceRoleCap> = [
-            ServiceRoleCap::PublicRead,
-            ServiceRoleCap::CiGateRunner,
-        ]
-        .into_iter()
-        .collect();
-        let ci_cred = node.sessions_mut().issue(
-            "ci-local",
-            ci_roles,
-            CallerSurface::Service,
-            "fplined",
-            effective_uid,
-        );
-        if let Err(e) = write_0600_credential(
-            &ci_path,
-            &ci_cred.credential_id,
-            &ci_cred.token,
-            effective_uid,
-            &socket_path,
-            Some("ci"),
-        ) {
-            eprintln!("fplined failed writing 0600 ci credential file: {e}");
-            return process::ExitCode::from(5);
-        }
-        eprintln!(
-            "fplined ci credential_id={} written 0600 to {}",
-            ci_cred.credential_id,
-            ci_path.display()
-        );
+        let Ok(ci_id) = issue_cred("ci-local", &[ServiceRoleCap::PublicRead, ServiceRoleCap::CiGateRunner], CallerSurface::Service, &ci_path, Some("ci")) else { return process::ExitCode::from(5); };
+        eprintln!("fplined ci credential_id={ci_id} written 0600 to {}", ci_path.display());
     }
 
     match serve_unix_socket(&mut node, &socket_path, max_requests) {
