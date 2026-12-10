@@ -5,10 +5,11 @@
 //! and dispatches requests through `ServiceNode`.
 #![forbid(unsafe_code)]
 
+mod credential_file;
+
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::fs::File;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process;
 
@@ -266,36 +267,7 @@ fn main() -> process::ExitCode {
         ),
     ]));
     match json::encode(&cred_json).map_err(|e| e.to_string()).and_then(|bytes| {
-        let staging = cred_path.with_file_name(format!(
-            ".{}.staging.{}.tmp",
-            cred_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("operator.cred.json"),
-            process::id()
-        ));
-        let mut f = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&staging)
-            .map_err(|e| e.to_string())?;
-        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| e.to_string())?;
-        f.write_all(&bytes)
-            .and_then(|()| f.write_all(b"\n"))
-            .and_then(|()| f.sync_all())
-            .map_err(|e| e.to_string())?;
-        drop(f);
-        std::fs::rename(&staging, &cred_path).map_err(|e| e.to_string())?;
-        if let Some(parent) = cred_path.parent()
-            && !parent.as_os_str().is_empty()
-            && let Ok(dir) = File::open(parent)
-        {
-            let _ = dir.sync_all();
-        }
-        Ok(())
+        credential_file::write(&cred_path, &bytes).map_err(|e| e.to_string())
     }) {
         Ok(()) => {}
         Err(e) => {
@@ -346,36 +318,7 @@ fn main() -> process::ExitCode {
             ("role".into(), JsonValue::string("owner")),
         ]));
         if let Err(e) = json::encode(&owner_json).map_err(|e| e.to_string()).and_then(|bytes| {
-            let staging = owner_path.with_file_name(format!(
-                ".{}.staging.{}.tmp",
-                owner_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("owner.cred.json"),
-                process::id()
-            ));
-            let mut f = OpenOptions::new()
-                .create(true)
-                .truncate(true)
-                .write(true)
-                .mode(0o600)
-                .open(&staging)
-                .map_err(|e| e.to_string())?;
-            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| e.to_string())?;
-            f.write_all(&bytes)
-                .and_then(|()| f.write_all(b"\n"))
-                .and_then(|()| f.sync_all())
-                .map_err(|e| e.to_string())?;
-            drop(f);
-            std::fs::rename(&staging, &owner_path).map_err(|e| e.to_string())?;
-            if let Some(parent) = owner_path.parent()
-                && !parent.as_os_str().is_empty()
-                && let Ok(dir) = File::open(parent)
-            {
-                let _ = dir.sync_all();
-            }
-            Ok(())
+            credential_file::write(&owner_path, &bytes).map_err(|e| e.to_string())
         }) {
             eprintln!("fplined failed writing 0600 owner credential file: {e}");
             return process::ExitCode::from(5);
