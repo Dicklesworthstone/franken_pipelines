@@ -846,3 +846,87 @@ impl ServiceNode {
         self.reply_ok("survey.raw.register", Some(anchor), data, format!("registered manual RawObject {raw_id} ({source_key})"))
     }
 }
+
+#[cfg(test)]
+mod w25_question_parity_tests {
+    use super::*;
+    use crate::session::{CallerSurface, ProcessRole};
+    use fpline_core::{DeploymentId, Opid};
+    use std::collections::BTreeSet;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn dispatch_read_or_compute_step_routes_w25_parity_verbs_without_mutating_authority() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "fpline_w25_qparity_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let world = WorldId::ShadowOperator {
+            deployment: DeploymentId::new("deplocal").expect("dep"),
+            opid: Opid::new(1).expect("opid"),
+        };
+        let mut node =
+            ServiceNode::open(ProcessRole::Daemon, &dir, world, [7u8; 32], None).expect("open");
+        let roles: BTreeSet<ServiceRoleCap> = [
+            ServiceRoleCap::PublicRead,
+            ServiceRoleCap::OperatorRead,
+            ServiceRoleCap::CertRead,
+        ]
+        .into_iter()
+        .collect();
+        let cred = node
+            .sessions_mut()
+            .issue("op-qparity", roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+        let session = node
+            .sessions()
+            .verify(&cred, 1000, "fplined")
+            .expect("verify");
+        let heads_before = node.ledger().all_heads();
+        let empty = BTreeMap::new();
+
+        let p_reply = node.dispatch_read_or_compute_step(&session, "principal.show", &empty);
+        assert_eq!(p_reply.exit, ExitCode::Ok, "principal.show must succeed");
+
+        let bogus = node.dispatch_read_or_compute_step(&session, "bogus.unknown.step", &empty);
+        assert_ne!(bogus.exit, ExitCode::Ok);
+        let bogus_line = String::from_utf8(bogus.envelope.encode_line().expect("enc")).expect("utf8");
+        assert!(bogus_line.contains("StepUnavailable"), "bogus verb must return StepUnavailable: {bogus_line}");
+
+        #[cfg(feature = "m0")]
+        {
+            for ok_verb in ["reg.list", "survey.source.list", "position.event.list"] {
+                let r = node.dispatch_read_or_compute_step(&session, ok_verb, &empty);
+                assert_eq!(r.exit, ExitCode::Ok, "{ok_verb} must succeed in question.run");
+            }
+            for wired_verb in [
+                "alignment.xwalk.get",
+                "alignment.xwalk.explain",
+                "reg.show",
+                "reg.diff",
+                "survey.source.show",
+                "survey.source.check",
+                "survey.terms.show",
+                "forecast.real_lane.evaluate",
+            ] {
+                let r = node.dispatch_read_or_compute_step(&session, wired_verb, &empty);
+                let line = String::from_utf8(r.envelope.encode_line().expect("enc")).expect("utf8");
+                assert!(
+                    !line.contains("StepUnavailable"),
+                    "{wired_verb} must dispatch to handler, got: {line}"
+                );
+            }
+        }
+
+        assert_eq!(
+            node.ledger().all_heads(),
+            heads_before,
+            "read/compute steps must never mutate ledger authority"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

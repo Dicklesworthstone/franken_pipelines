@@ -162,16 +162,21 @@ fn parse_lineage_fact_req(
     let selection_digest = opt_str(m, "selection_digest")?
         .map(parse_digest_str)
         .transpose()?;
+    let key = parse_filing_key(req_obj(m, "key")?)?;
+    let reporting_scope = match opt_str(m, "reporting_scope")? {
+        Some(rs) => ScopeId::parse(rs)?,
+        None => ScopeId::parse(&format!("filing-cell.{}", key.cell.digest()?))?,
+    };
     Ok(ParsedLineageFactReq {
         fact_id,
         selection_digest,
-        key: parse_filing_key(req_obj(m, "key")?)?,
+        key,
         filing_id: ScopeId::parse(req_str(m, "filing_id")?)?,
         publication_time: parse_availability(req_obj(m, "publication_time")?)?,
         source: ScopeId::parse(req_str(m, "source")?)?,
         extraction: parse_filing_extraction(req_obj(m, "extraction")?)?,
         policy: parse_vintage_policy(req_val(m, "policy")?, store)?,
-        reporting_scope: ScopeId::parse(req_str(m, "reporting_scope")?)?,
+        reporting_scope,
         lexical_scale: req_u8(m, "lexical_scale")?,
         source_scale: req_u8(m, "source_scale")?,
         reporting_scale: opt_u8(m, "reporting_scale")?,
@@ -860,9 +865,7 @@ pub(super) fn parse_cer_comparison_inputs(
         });
     }
     let mut material_witnesses = opt_digest_set(sm, "material_witnesses")?;
-    if material_witnesses.is_empty() {
-        material_witnesses.insert(cas);
-    }
+    material_witnesses.insert(cas);
     let series = ParsedBoundarySeries {
         key: opt_obj(sm, "key")?.map(parse_boundary_series_key).transpose()?.unwrap_or_else(|| series_key.clone()),
         kind,
