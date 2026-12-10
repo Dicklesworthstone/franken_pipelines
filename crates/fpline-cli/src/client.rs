@@ -810,7 +810,20 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("measured_denominators".into(), JsonValue::unsigned(n));
                 i += 2;
             }
+            "--latest" => {
+                if verb != "anchor.show" {
+                    return Err("--latest is only valid for anchor show");
+                }
+                if args.contains_key("anchor") {
+                    return Err("--latest cannot be combined with --anchor");
+                }
+                args.insert("latest".into(), JsonValue::Bool(true));
+                i += 1;
+            }
             "--anchor" | "--cut" if i + 1 < rest.len() => {
+                if verb == "anchor.show" && args.get("latest") == Some(&JsonValue::Bool(true)) {
+                    return Err("--anchor cannot be combined with --latest");
+                }
                 args.insert("anchor".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
@@ -1201,13 +1214,39 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--payload" | "--mapping-id" | "--policy-id" | "--cut-unix-secs"
                 | "--evaluated-at-unix-secs" | "--purpose" | "--movement-id" | "--rollover-id"
                 | "--rules-id" | "--audience" | "--pipeline-label" | "--line10-revenue-cents"
-                | "--concept-map-toml"
+                | "--line11-barrels" | "--line12-barrel-miles" | "--pages-600-barrels"
+                | "--pages-601-barrel-miles" | "--cer-annual-barrels" | "--concept-map-toml"
+                | "--expected-concept-map-sha256"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
-                if matches!(key.as_str(), "raw_xml" | "raw_json") && args.contains_key(&key) {
+                if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "payload" | "concept_map_toml") && args.contains_key(&key) {
                     return Err("duplicate or conflicting raw payload option");
                 }
                 args.insert(key, JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--payload-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "payload", rest[i + 1], true, false, "duplicate or conflicting --payload / --payload-file", "invalid JSON in --payload-file", "--payload-file must contain a JSON object")?;
+                i += 2;
+            }
+            "--disclosure-use-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "disclosure_use", rest[i + 1], true, false, "duplicate or conflicting --disclosure-use-json / --disclosure-use-file", "invalid JSON in --disclosure-use-file", "--disclosure-use-file must contain a JSON object")?;
+                i += 2;
+            }
+            "--taxonomy-package-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "taxonomy_package", rest[i + 1], true, false, "duplicate or conflicting --taxonomy-package-json / --taxonomy-package-file", "invalid JSON in --taxonomy-package-file", "--taxonomy-package-file must contain a JSON object")?;
+                i += 2;
+            }
+            "--request-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "request", rest[i + 1], true, false, "duplicate or conflicting --request-json / --request-file", "invalid JSON in --request-file", "--request-file must contain a JSON object")?;
+                i += 2;
+            }
+            flag @ ("--raw-xbrl-file" | "--concept-map-toml-file") if i + 1 < rest.len() => {
+                let key = flag.trim_start_matches("--").trim_end_matches("-file").replace('-', "_");
+                if args.contains_key(&key) { return Err("duplicate or conflicting file/inline text option"); }
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES).map_err(|_| "cannot safely read regular bounded input file")?;
+                let txt = String::from_utf8(bytes).map_err(|_| "input file must be valid UTF-8")?;
+                args.insert(key, JsonValue::string(txt));
                 i += 2;
             }
             "--record-identity-mismatch-as-edit-failure" => {
@@ -1217,11 +1256,14 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
             flag @ (
                 "--reconcile-movement-ids-json" | "--non-gaap-labels-json"
                 | "--requested-flag-assertions-json" | "--notes-json" | "--disclosure-use-json"
+                | "--plug-overrides-json" | "--expected-concepts-json" | "--expected-amounts-json"
+                | "--pct-json" | "--ceiling-json" | "--taxonomy-package-json" | "--request-json"
             ) if i + 1 < rest.len() => {
                 let parsed = json::parse(rest[i + 1].as_bytes())
                     .map_err(|_| "invalid JSON in witness/stamp structured option")?;
                 let key = flag.trim_start_matches("--").trim_end_matches("-json").replace('-', "_");
-                let ok_shape = if key == "disclosure_use" { matches!(parsed, JsonValue::Object(_)) } else { matches!(parsed, JsonValue::Array(_)) };
+                let expect_obj = matches!(key.as_str(), "disclosure_use" | "plug_overrides" | "expected_concepts" | "expected_amounts" | "pct" | "ceiling" | "taxonomy_package" | "request");
+                let ok_shape = if expect_obj { matches!(parsed, JsonValue::Object(_)) } else { matches!(parsed, JsonValue::Array(_)) };
                 if !ok_shape { return Err("unexpected JSON type for witness/stamp structured option"); }
                 if args.insert(key, parsed).is_some() { return Err("duplicate witness/stamp structured option"); }
                 i += 2;
@@ -2146,5 +2188,33 @@ mod wave20_route_tests {
         assert!(parse_daemon_command(&["tariff", "ceiling", "run", "--rollover-id", "rol-2025", "--reconcile-movement-ids-json", r#"{"not":"an-array"}"#]).is_err());
         assert!(parse_daemon_command(&["stamp", "draft", "prepare", "--notes", "a", "--notes-json", r#"["b"]"#, "--key", key]).is_err());
         assert!(parse_daemon_command(&["stamp", "draft", "prepare", "--notes-json", r#"["b"]"#, "--notes", "a", "--key", key]).is_err());
+
+        let tmp = std::env::temp_dir().join(format!("fpl-w21-cli-flags-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let p_file = tmp.join("payload.json");
+        let u_file = tmp.join("use.json");
+        let c_file = tmp.join("cmap.toml");
+        std::fs::write(&p_file, br#"{"epoch":1}"#).unwrap();
+        std::fs::write(&u_file, br#"{"venue":{"type":"internal","name":"internal-stamp"},"form":"typed_value"}"#).unwrap();
+        std::fs::write(&c_file, b"# cmap\n").unwrap();
+        let pf = p_file.to_str().unwrap();
+        let uf = u_file.to_str().unwrap();
+        let cf = c_file.to_str().unwrap();
+        let ing = parse_daemon_command(&["filing", "ingest", "--record-kind", "admitted_disclosure_policy", "--subject", "p1", "--payload-file", pf]).unwrap().unwrap();
+        assert_eq!(ing.verb, "filing.ingest");
+        assert!(matches!(ing.args.get("payload"), Some(JsonValue::Object(_))));
+        assert!(parse_daemon_command(&["filing", "ingest", "--payload", "{}", "--payload-file", pf]).is_err());
+        let st2 = parse_daemon_command(&["stamp", "draft", "prepare", "--rules-id", "r1", "--policy-id", "p1", "--cut-unix-secs", "100", "--disclosure-use-file", uf, "--concept-map-toml-file", cf, "--plug-overrides-json", r#"{"1":"100"}"#, "--key", key]).unwrap().unwrap();
+        assert!(matches!(st2.args.get("disclosure_use"), Some(JsonValue::Object(_))));
+        assert_eq!(st2.args.get("concept_map_toml"), Some(&JsonValue::string("# cmap\n")));
+        assert!(matches!(st2.args.get("plug_overrides"), Some(JsonValue::Object(_))));
+        assert!(parse_daemon_command(&["stamp", "draft", "prepare", "--disclosure-use-file", uf, "--disclosure-use-json", "{}", "--key", key]).is_err());
+        assert!(parse_daemon_command(&["stamp", "draft", "prepare", "--concept-map-toml", "x", "--concept-map-toml-file", cf, "--key", key]).is_err());
+        let anc_latest = parse_daemon_command(&["anchor", "show", "--latest", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(anc_latest.verb, "anchor.show");
+        assert_eq!(anc_latest.args.get("latest"), Some(&JsonValue::Bool(true)));
+        assert!(parse_daemon_command(&["anchor", "show", "--latest", "--anchor", "anc_0000000000000001"]).is_err());
+        assert!(parse_daemon_command(&["anchor", "show", "--anchor", "anc_0000000000000001", "--latest"]).is_err());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

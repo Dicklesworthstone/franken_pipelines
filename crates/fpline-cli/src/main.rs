@@ -44,14 +44,9 @@ impl Reply {
     }
 }
 
-fn invoke(
-    args: &[String],
-    catalog: &SurfaceCatalog<Handler>,
-    snapshot: &Snapshot,
-) -> Result<Reply, SurfaceError> {
-    let words: Vec<_> = args.iter().map(String::as_str).collect();
-
-    // Bare `fpline` (NS-10 orientation, BD-048): dispatch to daemon when configured, else offline orientation.
+fn fast_daemon_dispatch(words: &[&str]) -> Option<Result<Reply, SurfaceError>> {
+    // Bare `fpline` (NS-10 orientation, BD-048): dispatch directly to daemon when configured,
+    // bypassing offline catalog/registry parsing on the SLO-SUB-06 cold-start hot path.
     if words.is_empty() {
         let daemon_configured = std::env::var("FPLINE_SOCKET").is_ok()
             || std::env::var("FPLINE_CREDENTIAL_FILE").is_ok();
@@ -59,14 +54,44 @@ fn invoke(
             && let Ok(Some(daemon_inv)) = client::parse_daemon_command(&["world", "show"])
         {
             let outcome = client::execute_daemon_invocation(&daemon_inv);
-            return Ok(Reply {
+            return Some(Ok(Reply {
                 verb: daemon_inv.verb,
                 data: Fields::new(),
                 exit: outcome.exit,
                 human: outcome.human,
                 pre_encoded: Some(outcome.envelope_line),
-            });
+            }));
         }
+        return None;
+    }
+    // Registry-driven `--schema` and `--help` always use the offline catalog.
+    if words.len() >= 2 && matches!(words.last(), Some(&"--schema" | &"--help")) {
+        return None;
+    }
+    match client::parse_daemon_command(words) {
+        Ok(Some(daemon_inv)) => {
+            let outcome = client::execute_daemon_invocation(&daemon_inv);
+            Some(Ok(Reply {
+                verb: daemon_inv.verb,
+                data: Fields::new(),
+                exit: outcome.exit,
+                human: outcome.human,
+                pre_encoded: Some(outcome.envelope_line),
+            }))
+        }
+        Ok(None) => None,
+        Err(_) => Some(Err(SurfaceError::InvalidArgument)),
+    }
+}
+
+fn invoke(
+    args: &[String],
+    words: &[&str],
+    catalog: &SurfaceCatalog<Handler>,
+    snapshot: &Snapshot,
+) -> Result<Reply, SurfaceError> {
+    // Bare `fpline` offline orientation when daemon is not configured.
+    if words.is_empty() {
         let qs = CanonicalQuestions::embedded();
         let top3: Vec<JsonValue> = qs
             .cards()
@@ -132,28 +157,12 @@ fn invoke(
         });
     }
 
-    // Check daemon-backed M0 verbs first (never touches ambient files unless a daemon verb was named).
-    match client::parse_daemon_command(&words) {
-        Ok(Some(daemon_inv)) => {
-            let outcome = client::execute_daemon_invocation(&daemon_inv);
-            return Ok(Reply {
-                verb: daemon_inv.verb,
-                data: Fields::new(),
-                exit: outcome.exit,
-                human: outcome.human,
-                pre_encoded: Some(outcome.envelope_line),
-            });
-        }
-        Ok(None) => {}
-        Err(_) => return Err(SurfaceError::InvalidArgument),
-    }
-
     let mut data = Fields::new();
-    let (verb, human) = match words.as_slice() {
+    let (verb, human) = match words {
         ["--help"] => {
             let help = catalog.help(VERB)?;
             let human = format!(
-                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, stack verify, log show|verify, anchor show|diff, repair prepare|run, replay verify, replay bundle prepare|show|verify, replay restore run, filing get|ingest|query, tariff search|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, gate list|show|check|run|register|decision register, obligation list|register, question list|show|run, world show|explain, principal show, survey raw register, survey slot register, survey source check|list|show|harvest, survey terms show, reg show|diff|list, open list|show|resolve, forecast register|resolve|real-lane evaluate, position event register|list, crosswalk normalize, alignment xwalk get|explain, packet prepare, time gasday show, units basis list|conversion run, lane show <id> [--venue V], explain <id>, cert show, snapshot export-public"
+                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, stack verify, log show|verify, anchor show|diff, repair prepare|run, replay verify, replay bundle prepare|show|verify, replay restore run, filing get|ingest|query, tariff search|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, stamp draft prepare, gate list|show|check|run|register|decision register, obligation list|register, question list|show|run, world show|explain, principal show, survey raw register, survey slot register, survey source check|list|show|harvest, survey terms show, reg show|diff|list, open list|show|resolve, forecast register|resolve|real-lane evaluate, position event register|list, crosswalk normalize, alignment xwalk get|explain, packet prepare, time gasday show, units basis list|conversion run, lane show <id> [--venue V], explain <id>, cert show, snapshot export-public"
             );
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)
@@ -249,6 +258,10 @@ fn output_options() -> Result<(Vec<String>, bool), SurfaceError> {
 }
 
 fn run(args: &[String]) -> Reply {
+    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    if let Some(res) = fast_daemon_dispatch(&words) {
+        return res.unwrap_or_else(|error| Reply::diagnostic(ExitCode::Usage, &error.to_string()));
+    }
     let Ok(snapshot) = Snapshot::embedded() else {
         return Reply::diagnostic(
             ExitCode::FoundationIo,
@@ -261,7 +274,7 @@ fn run(args: &[String]) -> Reply {
             "The embedded command catalog is invalid.",
         );
     };
-    invoke(args, &catalog, &snapshot)
+    invoke(args, &words, &catalog, &snapshot)
         .unwrap_or_else(|error| Reply::diagnostic(ExitCode::Usage, &error.to_string()))
 }
 
