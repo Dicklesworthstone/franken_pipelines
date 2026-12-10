@@ -1417,7 +1417,10 @@ pub fn run(args: &[String]) -> ExitCode {
             reports.push(row);
             continue;
         }
-        let crate_root = common.fixture_root.as_deref().unwrap_or(&common.repo_root);
+        let crate_root = match common.fixture_root.as_deref() {
+            Some(fr) if crate::rust_scan::resolve_contained_path(&common.repo_root, fr).is_err() => fr,
+            _ => &common.repo_root,
+        };
         let report = match load_metadata_for_profile(
             profile, &common.metadata_map, common.metadata_dir.as_deref(),
             common.fixture_root.as_deref(), common.allow_live, &common.repo_root,
