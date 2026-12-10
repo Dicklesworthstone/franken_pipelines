@@ -1079,8 +1079,9 @@ impl ServiceNode {
                 self.run_ror_interval_screen(session, args, "ratebase.screen")
             }
             "rm26_6" | "rm26-6" | "ceiling_nowcast" => self.run_rm26_6_screen(args, "ratebase.screen"),
+            "boundary_coverage" | "boundary-coverage" => self.run_cer_boundary_coverage_screen(session, args, "ratebase.screen"),
             _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|ror_interval|rm26_6.", ExitCode::Usage, vec![]);
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|ror_interval|rm26_6|boundary_coverage.", ExitCode::Usage, vec![]);
             }
         }
     }
@@ -1100,6 +1101,7 @@ impl ServiceNode {
             Ok("cos") => "page700",
             Ok("ror-interval") => "ror_interval",
             Ok("rm26-6" | "ceiling_nowcast") => "rm26_6",
+            Ok("boundary-coverage") => "boundary_coverage",
             Ok(recipe) => recipe,
             Err(m) => return self.reply_refusal(verb, 201, "InvalidRecipe", m, ExitCode::Usage, vec![]),
         };
@@ -2095,27 +2097,13 @@ impl ServiceNode {
         let Some(receipt_ts) = args.get("receipt_unix_secs").and_then(json_u64).and_then(|v| i64::try_from(v).ok()) else { return self.reply_refusal("forecast.resolve", 201, "MissingReceiptTime", "forecast resolve requires receipt_unix_secs.", ExitCode::Usage, vec![]); };
         let Some(disclosure_ts) = args.get("disclosure_unix_secs").and_then(json_u64).and_then(|v| i64::try_from(v).ok()) else { return self.reply_refusal("forecast.resolve", 201, "MissingDisclosureTime", "forecast resolve requires disclosure_unix_secs.", ExitCode::Usage, vec![]); };
         let receipt_kind_str = match optional_str_arg(args, "receipt_kind", "rfc3161_tsa") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
-        let late = |why: &str| {
-            self.reply_refusal("forecast.resolve", 608, "LateRegistration", why, ExitCode::Authorization, vec![])
-        };
-        let Some(trust_hex) = args.get("trust_anchor_digest").and_then(JsonValue::as_str) else {
-            return late("FPLINE-REF-608: forecast resolve requires 64-hex pinned trust_anchor_digest.");
-        };
-        let Ok(trust_anchor_digest) = fpline_core::Digest::parse_hex(trust_hex.trim()) else {
-            return late("FPLINE-REF-608: trust_anchor_digest must be a 64-character hex digest.");
-        };
-        let Some(proof_hex) = args.get("proof_hex").and_then(JsonValue::as_str) else {
-            return late("FPLINE-REF-608: forecast resolve requires hex-encoded pinned proof_hex bytes.");
-        };
-        let Ok(proof_bytes) = decode_hex_bytes(proof_hex.trim()) else {
-            return late("FPLINE-REF-608: proof_hex is not valid hex.");
-        };
-        let Some(token_hex) = args.get("receipt_token_digest").and_then(JsonValue::as_str) else {
-            return late("FPLINE-REF-608: forecast resolve requires 64-hex receipt_token_digest matching BLAKE3(proof_bytes).");
-        };
-        let Ok(token_digest) = fpline_core::Digest::parse_hex(token_hex.trim()) else {
-            return late("FPLINE-REF-608: receipt_token_digest must be a 64-character hex digest.");
-        };
+        let late = |why: &str| self.reply_refusal("forecast.resolve", 608, "LateRegistration", why, ExitCode::Authorization, vec![]);
+        let Some(trust_hex) = args.get("trust_anchor_digest").and_then(JsonValue::as_str) else { return late("FPLINE-REF-608: forecast resolve requires 64-hex pinned trust_anchor_digest."); };
+        let Ok(trust_anchor_digest) = fpline_core::Digest::parse_hex(trust_hex.trim()) else { return late("FPLINE-REF-608: trust_anchor_digest must be a 64-character hex digest."); };
+        let Some(proof_hex) = args.get("proof_hex").and_then(JsonValue::as_str) else { return late("FPLINE-REF-608: forecast resolve requires hex-encoded pinned proof_hex bytes."); };
+        let Ok(proof_bytes) = decode_hex_bytes(proof_hex.trim()) else { return late("FPLINE-REF-608: proof_hex is not valid hex."); };
+        let Some(token_hex) = args.get("receipt_token_digest").and_then(JsonValue::as_str) else { return late("FPLINE-REF-608: forecast resolve requires 64-hex receipt_token_digest matching BLAKE3(proof_bytes)."); };
+        let Ok(token_digest) = fpline_core::Digest::parse_hex(token_hex.trim()) else { return late("FPLINE-REF-608: receipt_token_digest must be a 64-character hex digest."); };
         let receipt_kind = match receipt_kind_str {
             "rfc3161_tsa" => {
                 let tsa_id = match optional_str_arg(args, "tsa_authority", "rfc3161.tsa.verified") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
@@ -2123,51 +2111,24 @@ impl ServiceNode {
             }
             "transparency_log" => {
                 let log_id = match optional_str_arg(args, "log_id", "tlog.public.v1") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
-                let Some(checkpoint_index) = args.get("checkpoint_index").and_then(json_u64) else {
-                    return late("FPLINE-REF-608: transparency_log receipt requires checkpoint_index.");
-                };
+                let Some(checkpoint_index) = args.get("checkpoint_index").and_then(json_u64) else { return late("FPLINE-REF-608: transparency_log receipt requires checkpoint_index."); };
                 fpline_forecast::TimeReceiptKind::TransparencyLog { log_id: log_id.to_owned(), checkpoint_index, inclusion_proof_digest: token_digest }
             }
             _ => return self.reply_refusal("forecast.resolve", 201, "InvalidReceiptKind", "receipt_kind must be rfc3161_tsa|transparency_log.", ExitCode::Usage, vec![]),
         };
         let locator = match optional_str_arg(args, "disclosure_locator", "ferc:elibrary:realized") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
-        let disc_question = match optional_str_arg(args, "question_id", &stored.registration.question_id) {
-            Ok(s) => s.to_owned(),
-            Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
-        };
-        let disc_respondent = match optional_str_arg(args, "respondent_id", &stored.registration.respondent_id) {
-            Ok(s) => s.to_owned(),
-            Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]),
-        };
-        let Some(obs_hex) = args.get("observation_source_digest").and_then(JsonValue::as_str) else {
-            return late("FPLINE-REF-608: forecast resolve requires 64-hex observation_source_digest.");
-        };
-        let Ok(observation_source_digest) = fpline_core::Digest::parse_hex(obs_hex.trim()) else {
-            return late("FPLINE-REF-608: observation_source_digest must be a 64-character hex digest.");
-        };
+        let disc_question = match optional_str_arg(args, "question_id", &stored.registration.question_id) { Ok(s) => s.to_owned(), Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let disc_respondent = match optional_str_arg(args, "respondent_id", &stored.registration.respondent_id) { Ok(s) => s.to_owned(), Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+        let Some(obs_hex) = args.get("observation_source_digest").and_then(JsonValue::as_str) else { return late("FPLINE-REF-608: forecast resolve requires 64-hex observation_source_digest."); };
+        let Ok(observation_source_digest) = fpline_core::Digest::parse_hex(obs_hex.trim()) else { return late("FPLINE-REF-608: observation_source_digest must be a 64-character hex digest."); };
         let void_reason = match optional_opt_str_arg(args, "void_reason") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
-
-        let receipt = fpline_forecast::IndependentTimeReceipt {
-            commitment_digest: stored.commitment.commitment_digest,
-            receipt_unix_secs: receipt_ts,
-            trust_anchor_digest,
-            proof_bytes,
-            kind: receipt_kind,
-        };
-        let disclosure = fpline_forecast::DisclosureEvidence {
-            question_id: disc_question.clone(),
-            respondent_id: disc_respondent.clone(),
-            earliest_public_disclosure_unix_secs: disclosure_ts,
-            disclosure_locator: locator.to_owned(),
-            observation_source_digest,
-        };
-
+        let receipt = fpline_forecast::IndependentTimeReceipt { commitment_digest: stored.commitment.commitment_digest, receipt_unix_secs: receipt_ts, trust_anchor_digest, proof_bytes, kind: receipt_kind };
+        let disclosure = fpline_forecast::DisclosureEvidence { question_id: disc_question.clone(), respondent_id: disc_respondent.clone(), earliest_public_disclosure_unix_secs: disclosure_ts, disclosure_locator: locator.to_owned(), observation_source_digest };
         let outcome = if void_reason.is_some() {
             None
         } else {
             match &stored.registration.law {
-                fpline_forecast::RegisteredLaw::Gaussian { space, .. }
-                | fpline_forecast::RegisteredLaw::CentralInterval { space, .. } => {
+                fpline_forecast::RegisteredLaw::Gaussian { space, .. } | fpline_forecast::RegisteredLaw::CentralInterval { space, .. } => {
                     let Some(val_str) = args.get("outcome_value").and_then(JsonValue::as_str) else { return self.reply_refusal("forecast.resolve", 201, "MissingOutcome", "forecast resolve requires outcome_value for real-valued law.", ExitCode::Usage, vec![]); };
                     let Ok(parsed) = val_str.parse::<f64>() else { return self.reply_refusal("forecast.resolve", 201, "InvalidOutcome", "outcome_value must be a finite decimal string.", ExitCode::Usage, vec![]); };
                     let Ok(cf) = fpline_core::CanonicalF64::new(parsed) else { return self.reply_refusal("forecast.resolve", 617, "ImproperScoringRule", "outcome_value must be finite.", ExitCode::Authorization, vec![]); };
@@ -2182,12 +2143,8 @@ impl ServiceNode {
                 fpline_forecast::RegisteredLaw::Bernoulli { event, .. } => {
                     let occurred = match args.get("outcome_occurred") {
                         Some(JsonValue::Bool(b)) => *b,
-                        None | Some(JsonValue::Null) => {
-                            return self.reply_refusal("forecast.resolve", 201, "MissingOutcome", "bernoulli resolve requires outcome_occurred boolean.", ExitCode::Usage, vec![]);
-                        }
-                        Some(_) => {
-                            return self.reply_refusal("forecast.resolve", 201, "InvalidOutcome", "outcome_occurred must be boolean.", ExitCode::Usage, vec![]);
-                        }
+                        None | Some(JsonValue::Null) => return self.reply_refusal("forecast.resolve", 201, "MissingOutcome", "bernoulli resolve requires outcome_occurred boolean.", ExitCode::Usage, vec![]),
+                        Some(_) => return self.reply_refusal("forecast.resolve", 201, "InvalidOutcome", "outcome_occurred must be boolean.", ExitCode::Usage, vec![]),
                     };
                     Some(fpline_forecast::ForecastOutcome::Binary { event: event.clone(), occurred })
                 }
@@ -2272,36 +2229,32 @@ impl ServiceNode {
             (r, mode, latest_ts)
         };
 
-        let mut data = BTreeMap::new();
-        data.insert("registration_id".into(), JsonValue::string(&resolved.registration_id));
-        data.insert("disposition".into(), JsonValue::string(resolved.disposition.as_str()));
+        let mut data = BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(&resolved.registration_id)),
+            ("disposition".into(), JsonValue::string(resolved.disposition.as_str())),
+            ("resolution_digest".into(), JsonValue::string(resolved.resolution_digest.to_hex())),
+            ("receipt_verification_mode".into(), JsonValue::string(receipt_verification_mode)),
+        ]);
         if let Some(r) = resolved.disposition.reason() { data.insert("disposition_reason".into(), JsonValue::string(r)); }
-        data.insert("resolution_digest".into(), JsonValue::string(resolved.resolution_digest.to_hex()));
-        data.insert("receipt_verification_mode".into(), JsonValue::string(receipt_verification_mode));
         if let Some(ref s) = resolved.primary_score {
             data.insert("rule".into(), JsonValue::string(format!("{:?}", s.contract().rule())));
-            data.insert("primary_loss".into(), match s.loss().finite() { Some(v) => JsonValue::string(format!("{:.12}", v.get())), None => JsonValue::string("+inf"), });
+            data.insert("primary_loss".into(), match s.loss().finite() { Some(v) => JsonValue::string(format!("{:.12}", v.get())), None => JsonValue::string("+inf") });
         }
         if let Some(ref s) = resolved.secondary_log_score {
-            data.insert("log_loss".into(), match s.loss().finite() { Some(v) => JsonValue::string(format!("{:.12}", v.get())), None => JsonValue::string("+inf"), });
+            data.insert("log_loss".into(), match s.loss().finite() { Some(v) => JsonValue::string(format!("{:.12}", v.get())), None => JsonValue::string("+inf") });
         }
-
-        if let Some(cov) = resolved.coverage_diagnostic {
-            data.insert("interval_covered".into(), JsonValue::Bool(cov.covered()));
-        }
-
-        // Persist all inputs needed to independently replay `resolution_digest` in CAS + CELL-FCST.
+        if let Some(cov) = resolved.coverage_diagnostic { data.insert("interval_covered".into(), JsonValue::Bool(cov.covered())); }
         let mut cas_map = data.clone();
-        cas_map.insert("question_id".into(), JsonValue::string(&disc_question));
-        cas_map.insert("respondent_id".into(), JsonValue::string(&disc_respondent));
-        cas_map.insert("receipt_unix_secs".into(), JsonValue::unsigned(u64::try_from(receipt_ts).unwrap_or(0)),);
-        cas_map.insert("effective_latest_receipt_unix_secs".into(), JsonValue::unsigned(u64::try_from(effective_latest_ts).unwrap_or(0)),);
-        cas_map.insert("disclosure_unix_secs".into(), JsonValue::unsigned(u64::try_from(disclosure_ts).unwrap_or(0)),);
-        cas_map.insert("trust_anchor_digest".into(), JsonValue::string(trust_anchor_digest.to_hex()));
-        cas_map.insert("receipt_token_digest".into(), JsonValue::string(token_digest.to_hex()));
-        cas_map.insert("proof_hex".into(), JsonValue::string(proof_hex.trim()));
-        cas_map.insert("disclosure_locator".into(), JsonValue::string(locator));
-        cas_map.insert("observation_source_digest".into(), JsonValue::string(observation_source_digest.to_hex()),);
+        cas_map.extend([
+            ("question_id".into(), JsonValue::string(&disc_question)), ("respondent_id".into(), JsonValue::string(&disc_respondent)),
+            ("receipt_unix_secs".into(), JsonValue::unsigned(u64::try_from(receipt_ts).unwrap_or(0))),
+            ("effective_latest_receipt_unix_secs".into(), JsonValue::unsigned(u64::try_from(effective_latest_ts).unwrap_or(0))),
+            ("disclosure_unix_secs".into(), JsonValue::unsigned(u64::try_from(disclosure_ts).unwrap_or(0))),
+            ("trust_anchor_digest".into(), JsonValue::string(trust_anchor_digest.to_hex())),
+            ("receipt_token_digest".into(), JsonValue::string(token_digest.to_hex())),
+            ("proof_hex".into(), JsonValue::string(proof_hex.trim())), ("disclosure_locator".into(), JsonValue::string(locator)),
+            ("observation_source_digest".into(), JsonValue::string(observation_source_digest.to_hex())),
+        ]);
         let cas_bytes = match json::encode(&JsonValue::Object(cas_map.clone())) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let (cas_manifest, _) = match self.cas.put_bytes(&cas_bytes) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let head = self.ledger.head(ContextId::CellFcst);
@@ -2610,122 +2563,43 @@ impl ServiceNode {
     pub(crate) fn reload_forecast_vault(&mut self) -> Result<(), String> {
         let path = self.data_dir.join("ops/forecast_vault.json");
         if matches!(std::fs::symlink_metadata(&path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Ok(()); }
-        let raw = fpline_runtime::storage::DurableFs::read_bytes(&fpline_runtime::storage::OsDurableFs::new(), &path)
-            .map_err(|e| format!("read forecast vault: {e}"))?;
+        let raw = fpline_runtime::storage::DurableFs::read_bytes(&fpline_runtime::storage::OsDurableFs::new(), &path).map_err(|e| format!("read forecast vault: {e}"))?;
         let val = json::parse(&raw).map_err(|e| format!("parse forecast vault: {e}"))?;
-        let Some(JsonValue::Array(entries)) = val.get("entries") else {
-            return Err("forecast vault missing entries array".into());
-        };
-        let mut committed_in_ledger = std::collections::BTreeSet::new();
-        let mut resolved_in_ledger: BTreeMap<String, fpline_core::Digest> = BTreeMap::new();
+        let Some(JsonValue::Array(entries)) = val.get("entries") else { return Err("forecast vault missing entries array".into()); };
+        let (mut committed_in_ledger, mut resolved_in_ledger) = (std::collections::BTreeSet::new(), BTreeMap::<String, fpline_core::Digest>::new());
         for b in self.ledger.batches_for(ContextId::CellFcst) {
             for d in &b.deltas {
-                if d.kind == "forecast.commit" {
-                    committed_in_ledger.insert(d.subject.clone());
-                } else if matches!(d.kind.as_str(), "forecast.resolve" | "forecast.correction") {
+                if d.kind == "forecast.commit" { committed_in_ledger.insert(d.subject.clone()); }
+                else if matches!(d.kind.as_str(), "forecast.resolve" | "forecast.correction") {
                     let key = if d.kind == "forecast.resolve" { "resolution_digest" } else { "correction_digest" };
-                    let rd = json::parse(&d.payload)
-                        .ok()
-                        .and_then(|v| v.get(key).and_then(JsonValue::as_str).and_then(|s| fpline_core::Digest::parse_hex(s).ok()))
+                    let rd = json::parse(&d.payload).ok().and_then(|v| v.get(key).and_then(JsonValue::as_str).and_then(|s| fpline_core::Digest::parse_hex(s).ok()))
                         .ok_or_else(|| format!("corrupt {} delta for '{}' at CELL-FCST seq {}: missing valid {key}", d.kind, d.subject, b.seq))?;
                     resolved_in_ledger.insert(d.subject.clone(), rd);
                 }
             }
         }
+        fn gstr<'a>(obj: &'a JsonValue, k: &str, msg: &'static str) -> Result<&'a str, &'static str> { obj.get(k).and_then(JsonValue::as_str).ok_or(msg) }
         let parse_bits = |obj: &JsonValue, key: &str| -> Result<fpline_core::CanonicalF64, String> {
-            let s = obj
-                .get(key)
-                .and_then(JsonValue::as_str)
-                .ok_or_else(|| format!("vault entry missing {key}"))?;
-            let bits: u64 = s.parse().map_err(|_| format!("invalid u64 bits for {key}"))?;
-            fpline_core::CanonicalF64::new(f64::from_bits(bits))
-                .map_err(|e| format!("invalid f64 for {key}: {e}"))
+            let bits: u64 = obj.get(key).and_then(JsonValue::as_str).ok_or_else(|| format!("vault entry missing {key}"))?.parse().map_err(|_| format!("invalid u64 bits for {key}"))?;
+            fpline_core::CanonicalF64::new(f64::from_bits(bits)).map_err(|e| format!("invalid f64 for {key}: {e}"))
         };
-
         for item in entries {
-            let question_id = item
-                .get("question_id")
-                .and_then(JsonValue::as_str)
-                .ok_or("vault entry missing question_id")?;
-            let respondent_id = item
-                .get("respondent_id")
-                .and_then(JsonValue::as_str)
-                .ok_or("vault entry missing respondent_id")?;
-            let anchor_id = item
-                .get("anchor_id")
-                .and_then(JsonValue::as_str)
-                .ok_or("vault entry missing anchor_id")?;
-            let author_principal = item
-                .get("author_principal")
-                .and_then(JsonValue::as_str)
-                .ok_or("vault entry missing author_principal")?;
-            let estimand_str = item
-                .get("estimand")
-                .and_then(JsonValue::as_str)
-                .ok_or("vault entry missing estimand")?;
-            let estimand = fpline_forecast::ForecastEstimand::parse(estimand_str)
-                .ok_or("vault entry invalid estimand")?;
-            let target_start_unix_secs = item
-                .get("target_start_unix_secs")
-                .and_then(json_u64)
-                .and_then(|v| i64::try_from(v).ok())
-                .ok_or("vault entry missing target_start_unix_secs")?;
-            let disclosure_rule = item
-                .get("disclosure_search_rule")
-                .and_then(JsonValue::as_str)
-                .ok_or("vault entry missing disclosure_search_rule")?;
+            let (question_id, respondent_id, anchor_id, author_principal, estimand_str, disclosure_rule) = (
+                gstr(item, "question_id", "vault entry missing question_id")?, gstr(item, "respondent_id", "vault entry missing respondent_id")?,
+                gstr(item, "anchor_id", "vault entry missing anchor_id")?, gstr(item, "author_principal", "vault entry missing author_principal")?,
+                gstr(item, "estimand", "vault entry missing estimand")?, gstr(item, "disclosure_search_rule", "vault entry missing disclosure_search_rule")?,
+            );
+            let estimand = fpline_forecast::ForecastEstimand::parse(estimand_str).ok_or("vault entry invalid estimand")?;
+            let target_start_unix_secs = item.get("target_start_unix_secs").and_then(json_u64).and_then(|v| i64::try_from(v).ok()).ok_or("vault entry missing target_start_unix_secs")?;
             let is_nowcast = matches!(item.get("is_nowcast_at_issue"), Some(JsonValue::Bool(true)));
             let law_val = item.get("law").ok_or("vault entry missing law")?;
-            let law_kind = law_val
-                .get("kind")
-                .and_then(JsonValue::as_str)
-                .ok_or("vault law missing kind")?;
-            let law = match law_kind {
-                "gaussian" => {
-                    let qty = law_val
-                        .get("quantity")
-                        .and_then(JsonValue::as_str)
-                        .ok_or("vault gaussian missing quantity")?;
-                    let unit = law_val
-                        .get("unit")
-                        .and_then(JsonValue::as_str)
-                        .ok_or("vault gaussian missing unit")?;
-                    let space = fpline_forecast::QuantitySpace::new(qty, unit)
-                        .map_err(|e| format!("vault space: {e}"))?;
-                    fpline_forecast::RegisteredLaw::Gaussian {
-                        space,
-                        mean: parse_bits(law_val, "mean_bits")?,
-                        std_dev: parse_bits(law_val, "std_dev_bits")?,
-                    }
-                }
-                "interval" => {
-                    let qty = law_val
-                        .get("quantity")
-                        .and_then(JsonValue::as_str)
-                        .ok_or("vault interval missing quantity")?;
-                    let unit = law_val
-                        .get("unit")
-                        .and_then(JsonValue::as_str)
-                        .ok_or("vault interval missing unit")?;
-                    let space = fpline_forecast::QuantitySpace::new(qty, unit)
-                        .map_err(|e| format!("vault space: {e}"))?;
-                    let alpha = fpline_forecast::Probability::new(parse_bits(law_val, "alpha_bits")?)
-                        .map_err(|e| format!("vault alpha: {e}"))?;
-                    fpline_forecast::RegisteredLaw::CentralInterval {
-                        space,
-                        lower: parse_bits(law_val, "lower_bits")?,
-                        upper: parse_bits(law_val, "upper_bits")?,
-                        alpha,
-                    }
-                }
-                "bernoulli" => {
-                    let ev = law_val.get("event").and_then(JsonValue::as_str).ok_or("vault bernoulli missing event")?;
-                    let event = fpline_forecast::EventSpace::new(ev).map_err(|e| format!("vault event: {e}"))?;
-                    let probability = fpline_forecast::Probability::new(parse_bits(law_val, "probability_bits")?).map_err(|e| format!("vault probability: {e}"))?;
-                    fpline_forecast::RegisteredLaw::Bernoulli { event, probability }
-                }
+            let qspace = |lv: &JsonValue, mq: &'static str, mu: &'static str| fpline_forecast::QuantitySpace::new(gstr(lv, "quantity", mq)?, gstr(lv, "unit", mu)?).map_err(|e| format!("vault space: {e}"));
+            let law = match gstr(law_val, "kind", "vault law missing kind")? {
+                "gaussian" => fpline_forecast::RegisteredLaw::Gaussian { space: qspace(law_val, "vault gaussian missing quantity", "vault gaussian missing unit")?, mean: parse_bits(law_val, "mean_bits")?, std_dev: parse_bits(law_val, "std_dev_bits")? },
+                "interval" => fpline_forecast::RegisteredLaw::CentralInterval { space: qspace(law_val, "vault interval missing quantity", "vault interval missing unit")?, lower: parse_bits(law_val, "lower_bits")?, upper: parse_bits(law_val, "upper_bits")?, alpha: fpline_forecast::Probability::new(parse_bits(law_val, "alpha_bits")?).map_err(|e| format!("vault alpha: {e}"))? },
+                "bernoulli" => fpline_forecast::RegisteredLaw::Bernoulli { event: fpline_forecast::EventSpace::new(gstr(law_val, "event", "vault bernoulli missing event")?).map_err(|e| format!("vault event: {e}"))?, probability: fpline_forecast::Probability::new(parse_bits(law_val, "probability_bits")?).map_err(|e| format!("vault probability: {e}"))? },
                 "mixture" => {
-                    let sp = fpline_forecast::QuantitySpace::new(law_val.get("quantity").and_then(JsonValue::as_str).ok_or("vault mix qty")?, law_val.get("unit").and_then(JsonValue::as_str).ok_or("vault mix unit")?).map_err(|e| format!("vault space: {e}"))?;
+                    let sp = qspace(law_val, "vault mix qty", "vault mix unit")?;
                     let Some(JsonValue::Array(cs)) = law_val.get("components") else { return Err("vault mix components".into()); };
                     let (mut comps, mut ws) = (Vec::with_capacity(cs.len()), Vec::with_capacity(cs.len()));
                     for c in cs {
@@ -2745,72 +2619,23 @@ impl ServiceNode {
             };
             let mut source_digests = Vec::new();
             if let Some(JsonValue::Array(arr)) = item.get("source_digests") {
-                for s in arr {
-                    let hex_s = s.as_str().ok_or("vault source_digest must be string")?;
-                    let d = fpline_core::Digest::parse_hex(hex_s)
-                        .map_err(|e| format!("vault source_digest: {e}"))?;
-                    source_digests.push(d);
-                }
+                for s in arr { source_digests.push(fpline_core::Digest::parse_hex(s.as_str().ok_or("vault source_digest must be string")?).map_err(|e| format!("vault source_digest: {e}"))?); }
             }
-            let reg = fpline_forecast::ForecastRegistration::freeze(
-                self.sessions.active_world().clone(),
-                question_id,
-                respondent_id,
-                anchor_id,
-                author_principal,
-                estimand,
-                target_start_unix_secs,
-                disclosure_rule,
-                law,
-                source_digests,
-                is_nowcast,
-            )
-            .map_err(|e| format!("vault registration: {e}"))?;
-            let nonce_hex = item
-                .get("nonce_hex")
-                .and_then(JsonValue::as_str)
-                .ok_or("vault entry missing nonce_hex")?;
-            let nonce_digest = fpline_core::Digest::parse_hex(nonce_hex)
-                .map_err(|e| format!("vault nonce_hex: {e}"))?;
-            let nonce = fpline_forecast::BlindingNonce::from_bytes(*nonce_digest.as_bytes())
-                .map_err(|e| format!("vault nonce: {e}"))?;
+            let reg = fpline_forecast::ForecastRegistration::freeze(self.sessions.active_world().clone(), question_id, respondent_id, anchor_id, author_principal, estimand, target_start_unix_secs, disclosure_rule, law, source_digests, is_nowcast).map_err(|e| format!("vault registration: {e}"))?;
+            let nonce_digest = fpline_core::Digest::parse_hex(gstr(item, "nonce_hex", "vault entry missing nonce_hex")?).map_err(|e| format!("vault nonce_hex: {e}"))?;
+            let nonce = fpline_forecast::BlindingNonce::from_bytes(*nonce_digest.as_bytes()).map_err(|e| format!("vault nonce: {e}"))?;
             let commitment = fpline_forecast::BlindedCommitment::commit(&reg, nonce);
             let reg_id = commitment.registration_id.clone();
-            if let Some(expected_id) = item.get("registration_id").and_then(JsonValue::as_str)
-                && expected_id != reg_id
-            {
-                return Err(format!(
-                    "forecast vault integrity failure: stored registration_id '{expected_id}' disagrees with blinded ID '{reg_id}'"
-                ));
-            }
-            if let Some(expected_commit) = item.get("commitment_digest").and_then(JsonValue::as_str)
-                && commitment.commitment_digest.to_hex() != expected_commit
-            {
-                return Err(format!(
-                    "forecast vault integrity failure for {reg_id}: recomputed commitment does not match stored commitment"
-                ));
-            }
-            // Ignore uncommitted vault drafts from a crash before CELL-FCST append;
-            // committed forecasts are always present in both vault and CELL-FCST.
+            if let Some(expected_id) = item.get("registration_id").and_then(JsonValue::as_str) && expected_id != reg_id { return Err(format!("forecast vault integrity failure: stored registration_id '{expected_id}' disagrees with blinded ID '{reg_id}'")); }
+            if let Some(expected_commit) = item.get("commitment_digest").and_then(JsonValue::as_str) && commitment.commitment_digest.to_hex() != expected_commit { return Err(format!("forecast vault integrity failure for {reg_id}: recomputed commitment does not match stored commitment")); }
             if !committed_in_ledger.contains(&reg_id) { continue; }
             let resolution_digest = resolved_in_ledger.get(&reg_id).copied();
-            let resolved = resolution_digest.is_some();
             let registrar_principal = match item.get("registrar_principal") {
                 None => reg.author_principal.clone(),
                 Some(JsonValue::String(s)) if !s.trim().is_empty() => s.clone(),
                 Some(_) => return Err(format!("corrupt forecast vault entry for {reg_id}: invalid registrar_principal")),
             };
-            self.forecasts.insert(
-                reg_id,
-                StoredForecast {
-                    registration: reg,
-                    registrar_principal,
-                    nonce,
-                    commitment,
-                    resolved,
-                    resolution_digest,
-                },
-            );
+            self.forecasts.insert(reg_id, StoredForecast { registration: reg, registrar_principal, nonce, commitment, resolved: resolution_digest.is_some(), resolution_digest });
         }
         Ok(())
     }

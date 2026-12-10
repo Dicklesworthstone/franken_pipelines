@@ -139,86 +139,35 @@ pub enum HarvestItemOutcome {
 impl HarvestItemOutcome {
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        let mut m = BTreeMap::new();
-        match self {
-            Self::Stored {
-                request_id,
-                source_key,
-                endpoint,
-                cas_root,
-                raw_sha256,
-                bytes,
-                cell_src_seq,
-                receipt_digest,
-            } => {
-                m.insert("status".into(), JsonValue::string("stored"));
-                m.insert("request_id".into(), JsonValue::string(request_id));
-                m.insert("source_key".into(), JsonValue::string(source_key));
-                m.insert("endpoint".into(), JsonValue::string(endpoint));
-                m.insert("cas_root".into(), JsonValue::string(cas_root));
-                m.insert("raw_sha256".into(), JsonValue::string(raw_sha256));
-                m.insert("bytes".into(), JsonValue::unsigned(*bytes));
-                m.insert("cell_src_seq".into(), JsonValue::unsigned(*cell_src_seq));
-                m.insert("receipt_digest".into(), JsonValue::string(receipt_digest));
-                m.insert("network_attempted".into(), JsonValue::Bool(true));
-            }
-            Self::AlreadyCompleted {
-                request_id,
-                source_key,
-            } => {
-                m.insert("status".into(), JsonValue::string("already_completed"));
-                m.insert("request_id".into(), JsonValue::string(request_id));
-                m.insert("source_key".into(), JsonValue::string(source_key));
-                m.insert("network_attempted".into(), JsonValue::Bool(false));
-            }
-            Self::Refused {
-                request_id,
-                source_key,
-                code,
-                title,
-                detail,
-                network_attempted,
-            } => {
-                m.insert("status".into(), JsonValue::string("refused"));
-                m.insert("request_id".into(), JsonValue::string(request_id));
-                m.insert("source_key".into(), JsonValue::string(source_key));
-                m.insert("refusal_code".into(), JsonValue::unsigned(u64::from(*code)));
-                m.insert("title".into(), JsonValue::string(title));
-                m.insert("detail".into(), JsonValue::string(detail));
-                m.insert("network_attempted".into(), JsonValue::Bool(*network_attempted));
-            }
-            Self::HttpError {
-                request_id,
-                source_key,
-                status,
-                consecutive_failures,
-                paused,
-            } => {
-                m.insert("status".into(), JsonValue::string("http_error"));
-                m.insert("request_id".into(), JsonValue::string(request_id));
-                m.insert("source_key".into(), JsonValue::string(source_key));
-                m.insert("http_status".into(), JsonValue::unsigned(u64::from(*status)));
-                m.insert("consecutive_failures".into(), JsonValue::unsigned(u64::from(*consecutive_failures)),);
-                m.insert("paused".into(), JsonValue::Bool(*paused));
-                m.insert("network_attempted".into(), JsonValue::Bool(true));
-            }
-            Self::TransportError {
-                request_id,
-                source_key,
-                detail,
-                consecutive_failures,
-                paused,
-            } => {
-                m.insert("status".into(), JsonValue::string("transport_error"));
-                m.insert("request_id".into(), JsonValue::string(request_id));
-                m.insert("source_key".into(), JsonValue::string(source_key));
-                m.insert("detail".into(), JsonValue::string(detail));
-                m.insert("consecutive_failures".into(), JsonValue::unsigned(u64::from(*consecutive_failures)),);
-                m.insert("paused".into(), JsonValue::Bool(*paused));
-                m.insert("network_attempted".into(), JsonValue::Bool(true));
-            }
-        }
-        JsonValue::Object(m)
+        let j = |s: &str| JsonValue::string(s);
+        let u = |v: u64| JsonValue::unsigned(v);
+        JsonValue::Object(match self {
+            Self::Stored { request_id, source_key, endpoint, cas_root, raw_sha256, bytes, cell_src_seq, receipt_digest } => BTreeMap::from([
+                ("status".into(), j("stored")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
+                ("endpoint".into(), j(endpoint)), ("cas_root".into(), j(cas_root)), ("raw_sha256".into(), j(raw_sha256)),
+                ("bytes".into(), u(*bytes)), ("cell_src_seq".into(), u(*cell_src_seq)),
+                ("receipt_digest".into(), j(receipt_digest)), ("network_attempted".into(), JsonValue::Bool(true)),
+            ]),
+            Self::AlreadyCompleted { request_id, source_key } => BTreeMap::from([
+                ("status".into(), j("already_completed")), ("request_id".into(), j(request_id)),
+                ("source_key".into(), j(source_key)), ("network_attempted".into(), JsonValue::Bool(false)),
+            ]),
+            Self::Refused { request_id, source_key, code, title, detail, network_attempted } => BTreeMap::from([
+                ("status".into(), j("refused")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
+                ("refusal_code".into(), u(u64::from(*code))), ("title".into(), j(title)), ("detail".into(), j(detail)),
+                ("network_attempted".into(), JsonValue::Bool(*network_attempted)),
+            ]),
+            Self::HttpError { request_id, source_key, status, consecutive_failures, paused } => BTreeMap::from([
+                ("status".into(), j("http_error")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
+                ("http_status".into(), u(u64::from(*status))), ("consecutive_failures".into(), u(u64::from(*consecutive_failures))),
+                ("paused".into(), JsonValue::Bool(*paused)), ("network_attempted".into(), JsonValue::Bool(true)),
+            ]),
+            Self::TransportError { request_id, source_key, detail, consecutive_failures, paused } => BTreeMap::from([
+                ("status".into(), j("transport_error")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
+                ("detail".into(), j(detail)), ("consecutive_failures".into(), u(u64::from(*consecutive_failures))),
+                ("paused".into(), JsonValue::Bool(*paused)), ("network_attempted".into(), JsonValue::Bool(true)),
+            ]),
+        })
     }
 }
 
@@ -237,30 +186,12 @@ impl HarvestRunReport {
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
         JsonValue::Object(BTreeMap::from([
-            (
-                "items".into(),
-                JsonValue::Array(self.items.iter().map(HarvestItemOutcome::to_json).collect()),
-            ),
-            (
-                "stored_count".into(),
-                JsonValue::unsigned(self.stored_count as u64),
-            ),
-            (
-                "refused_count".into(),
-                JsonValue::unsigned(self.refused_count as u64),
-            ),
-            (
-                "error_count".into(),
-                JsonValue::unsigned(self.error_count as u64),
-            ),
-            (
-                "already_completed_count".into(),
-                JsonValue::unsigned(self.already_completed_count as u64),
-            ),
-            (
-                "governor_checkpoint_digest".into(),
-                JsonValue::string(&self.governor_checkpoint_digest),
-            ),
+            ("items".into(), JsonValue::Array(self.items.iter().map(HarvestItemOutcome::to_json).collect())),
+            ("stored_count".into(), JsonValue::unsigned(self.stored_count as u64)),
+            ("refused_count".into(), JsonValue::unsigned(self.refused_count as u64)),
+            ("error_count".into(), JsonValue::unsigned(self.error_count as u64)),
+            ("already_completed_count".into(), JsonValue::unsigned(self.already_completed_count as u64)),
+            ("governor_checkpoint_digest".into(), JsonValue::string(&self.governor_checkpoint_digest)),
         ]))
     }
 }
@@ -942,7 +873,6 @@ fn req_str(m: &BTreeMap<String, JsonValue>, key: &str) -> Result<String, String>
         _ => Err(format!("missing required string field '{key}'")),
     }
 }
-
 fn opt_str<'a>(m: &'a BTreeMap<String, JsonValue>, key: &str, default: &'a str) -> Result<&'a str, String> {
     match m.get(key) {
         None => Ok(default),
@@ -951,35 +881,20 @@ fn opt_str<'a>(m: &'a BTreeMap<String, JsonValue>, key: &str, default: &'a str) 
         Some(_) => Err(format!("field '{key}' must be a string")),
     }
 }
-
 fn json_bool(m: &BTreeMap<String, JsonValue>, key: &str, default: bool) -> Result<bool, String> {
-    match m.get(key) {
-        None => Ok(default),
-        Some(JsonValue::Bool(b)) => Ok(*b),
-        Some(_) => Err(format!("field '{key}' must be a boolean")),
-    }
+    match m.get(key) { None => Ok(default), Some(JsonValue::Bool(b)) => Ok(*b), Some(_) => Err(format!("field '{key}' must be a boolean")) }
 }
-
 fn opt_u32(m: &BTreeMap<String, JsonValue>, key: &str, default: u32) -> Result<u32, String> {
     match m.get(key) {
         None => Ok(default),
-        Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
-            s.parse::<u32>().map_err(|_| format!("field '{key}' exceeds u32 range"))
-        }
+        Some(JsonValue::Number(s) | JsonValue::String(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s.parse::<u32>().map_err(|_| format!("field '{key}' exceeds u32 range")),
         Some(_) => Err(format!("field '{key}' must be an unsigned u32 integer")),
     }
 }
-
 fn opt_i64(m: &BTreeMap<String, JsonValue>, key: &str, default: i64) -> Result<i64, String> {
     match m.get(key) {
         None => Ok(default),
-        Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => {
-            let digits = s.strip_prefix('-').unwrap_or(s);
-            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(format!("field '{key}' must be an integer"));
-            }
-            s.parse::<i64>().map_err(|_| format!("field '{key}' exceeds i64 range"))
-        }
+        Some(JsonValue::Number(s) | JsonValue::String(s)) if !s.strip_prefix('-').unwrap_or(s).is_empty() && s.strip_prefix('-').unwrap_or(s).bytes().all(|b| b.is_ascii_digit()) => s.parse::<i64>().map_err(|_| format!("field '{key}' exceeds i64 range")),
         Some(_) => Err(format!("field '{key}' must be an integer")),
     }
 }

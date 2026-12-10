@@ -660,4 +660,282 @@ impl ServiceNode {
         let hum = format!("ingested xbrl_instance ({} cells, {} projected facts, {} unmapped)", batch.cells().len(), fact_ids.len(), batch.unmapped().len());
         Ok(self.commit_decoded_cell_fil(s, deltas, events, scoped_key, req_digest, sref, data, hum))
     }
+
+    pub(crate) fn ingest_dbf_mapped(&mut self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, scoped_key: Option<String>, req_digest: String) -> ServiceReply {
+        self.ingest_dbf_mapped_inner(s, args, scoped_key, req_digest).unwrap_or_else(|r| r)
+    }
+
+    fn ingest_dbf_mapped_inner(&mut self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, scoped_key: Option<String>, req_digest: String) -> Result<ServiceReply, ServiceReply> {
+        use fpline_filing::dbf::{DbfCellStatus, DbfExtractionLimits, DbfExtractionRequest, extract_dbf, structure_sha256};
+        use fpline_filing::ingest_codec::{dbf_form_kind_label, parse_dbf_schedule_map};
+        use fpline_projection::{DEFAULT_AMOUNT_SCALE, RegisteredScale};
+        use fpline_xbrl::dbf::{DbfLimits, decode_dbf_with_limits};
+        use fpline_xbrl::sha256::sha256_bytes;
+        let v = "filing.ingest";
+        let Some(dh) = args.get("dbf_hex").and_then(JsonValue::as_str) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidDbf", "dbf requires dbf_hex string.")); };
+        let dbf_bytes = crate::domain_verbs::decode_hex_bytes(dh.trim()).map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidDbf", "dbf_hex is not valid hex."))?;
+        let fpt_bytes = match optional_opt_str_arg(args, "fpt_hex").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidDbf", m))? {
+            None => None,
+            Some(fh) => Some(crate::domain_verbs::decode_hex_bytes(fh.trim()).map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidDbf", "fpt_hex is not valid hex."))?),
+        };
+        let map_bytes = match args.get("schedule_map") {
+            Some(JsonValue::String(raw)) => raw.as_bytes().to_vec(),
+            Some(obj @ JsonValue::Object(_)) => json::encode(obj).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidDbfMapping", e))?,
+            _ => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidDbfMapping", "schedule_map must be a JSON object or string.")),
+        };
+        let exp_sha = match optional_opt_str_arg(args, "expected_sha256").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidDbf", m))? {
+            Some(h) => *fpline_core::Digest::parse_hex(h.trim()).map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidDbf", "expected_sha256 must be 64 hex chars."))?.as_bytes(),
+            None => sha256_bytes(&dbf_bytes),
+        };
+        if sha256_bytes(&dbf_bytes) != exp_sha {
+            return Err(self.w_code(s, "CELL-FIL", v, fpline_filing::dbf::DbfExtractionError::SourceMismatch.refusal_code(), "DbfExtractionRefused", fpline_filing::dbf::DbfExtractionError::SourceMismatch));
+        }
+        let tbl = decode_dbf_with_limits(&dbf_bytes, fpt_bytes.as_deref(), DbfLimits::default()).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidDbf", format!("fpline-xbrl DBF decode failed: {e}")))?;
+        let ssha = structure_sha256(&tbl);
+        let parsed = parse_dbf_schedule_map(&map_bytes, ssha).map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "DbfMappingRefused", e))?;
+        let req = DbfExtractionRequest { table: parsed.map.spec().table.clone(), respondent: parsed.respondent, report_year: parsed.report_year, source_sha256: exp_sha, memo_sha256: fpt_bytes.as_deref().map(sha256_bytes) };
+        let batch = extract_dbf(&dbf_bytes, fpt_bytes.as_deref(), &parsed.map, &req, DbfExtractionLimits::default()).map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "DbfExtractionRefused", e))?;
+        if (parsed.require_complete || optional_bool_arg(args, "require_complete", false).map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFlag", m))?)
+            && let Err(e) = batch.require_complete() { return Err(self.w_code(s, "CELL-FIL", v, e.refusal_code(), "DbfIncomplete", e)); }
+        let check_scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).map_err(|_| self.reply_refusal(v, 500, "ScaleError", "registered projection scale unavailable.", ExitCode::FoundationIo, vec![]))?;
+        for cell in batch.cells() {
+            if let Ok(obs) = cell.require_usable() && let Some(dec) = obs.value() {
+                if let Err(e) = check_scale.encode_exact(dec.mantissa, dec.scale) {
+                    return Err(self.reply_refusal_for(Some(s), Some("CELL-FIL"), v, 101, "ProjectionAdmissionRefused", &format!("DBF cell `{}` exceeds registered amount scale {DEFAULT_AMOUNT_SCALE}: {e}", cell.rule_id()), ExitCode::DomainLaw, vec![]));
+                }
+                if u32::try_from(cell.reporting_year()).is_err() {
+                    return Err(self.w_usage(s, "CELL-FIL", v, "InvalidReportYear", "DBF cell reporting year out of u32 range."));
+                }
+            }
+        }
+        let cid_s = optional_opt_str_arg(args, "company_id").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidCompanyId", m))?.unwrap_or_else(|| format!("RESP-{}", parsed.respondent));
+        let (cas_m, _) = self.cas.put_bytes(&dbf_bytes).map_err(|e| self.reply_refusal(v, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
+        let fpt_stored = if let Some(ref fpt) = fpt_bytes {
+            let (fm, _) = self.cas.put_bytes(fpt).map_err(|e| self.reply_refusal(v, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
+            Some((fm.root, sha256_bytes(fpt).iter().map(|b| format!("{b:02x}")).collect::<String>()))
+        } else { None };
+        let next_seq = self.ledger.head(ContextId::CellFil).seq + 1;
+        let sref = format!("dbf_{}", &cas_m.root.to_hex()[..16]);
+        let src_sha: String = exp_sha.iter().map(|b| format!("{b:02x}")).collect();
+        let struct_sha: String = ssha.iter().map(|b| format!("{b:02x}")).collect();
+        let map_sha: String = parsed.map.sha256().iter().map(|b| format!("{b:02x}")).collect();
+        let (mut deltas, mut events, mut cells_j, mut fact_ids) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for cell in batch.cells() {
+            let rule = parsed.map.rule(cell.rule_id());
+            let (fk, pg, lc, un) = rule.map_or(("FORM-6", "dbf", cell.rule_id(), "UNIT"), |r| (dbf_form_kind_label(&r.address.form), r.address.page.as_str(), r.address.line.as_str(), r.unit.unit.as_str()));
+            let st_s = match cell.status() { DbfCellStatus::Present => "present", DbfCellStatus::Blank => "blank", DbfCellStatus::Absent => "absent", DbfCellStatus::NotCollected => "not_collected", DbfCellStatus::Conflicted => "conflicted" };
+            let mut cm = BTreeMap::from([("rule_id".into(), JsonValue::string(cell.rule_id())), ("reporting_year".into(), JsonValue::Number(cell.reporting_year().to_string())), ("status".into(), JsonValue::string(st_s)), ("observation_count".into(), JsonValue::unsigned(cell.observations().len() as u64))]);
+            if let Ok(obs) = cell.require_usable() && let Some(dec) = obs.value() {
+                let ryear = u32::try_from(cell.reporting_year()).unwrap_or(2025);
+                let fid = format!("ff_{}", &hash(format!("dbf:{}:{}:{}:{}:{}", cas_m.root.to_hex(), parsed.respondent, cid_s, cell.rule_id(), ryear).as_bytes()).to_hex()[..16]);
+                let frow = fpline_projection::FilingFactRow { fact_id: fid.clone(), context: "CELL-FIL".into(), seq: next_seq, company_id: cid_s.clone(), form_kind: fk.to_owned(), report_year: ryear, schedule: pg.to_owned(), line_code: lc.to_owned(), account: cell.rule_id().to_owned(), amount_mantissa: dec.mantissa, amount_scale: dec.scale, amount_unit: un.to_owned(), effective_utc_ns: 1_751_328_000_000_000_000, decision_utc_ns: 1_751_328_000_000_000_000, source_cas_digest: *cas_m.root.as_bytes() };
+                let fm = BTreeMap::from([("fact_id".into(), JsonValue::string(&fid)), ("company_id".into(), JsonValue::string(&cid_s)), ("form_kind".into(), JsonValue::string(fk)), ("report_year".into(), JsonValue::unsigned(u64::from(ryear))), ("schedule".into(), JsonValue::string(pg)), ("line_code".into(), JsonValue::string(lc)), ("account".into(), JsonValue::string(cell.rule_id())), ("amount_mantissa".into(), JsonValue::string(dec.mantissa.to_string())), ("amount_scale".into(), JsonValue::unsigned(u64::from(dec.scale))), ("amount_unit".into(), JsonValue::string(un))]);
+                let pb = json::encode(&JsonValue::Object(fm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode projected DBF fact delta.", ExitCode::FoundationIo, vec![]))?;
+                deltas.push(DeltaRecord { kind: "filing.fact".into(), lane: "operator".into(), subject: fid.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb });
+                events.push(fpline_projection::ProjectionEvent::UpsertFilingFact(frow));
+                fact_ids.push(fid.clone());
+                cm.insert("fact_id".into(), JsonValue::string(&fid));
+                cm.insert("mantissa".into(), JsonValue::string(dec.mantissa.to_string()));
+                cm.insert("scale".into(), JsonValue::unsigned(u64::from(dec.scale)));
+                cm.insert("record_index".into(), JsonValue::unsigned(obs.record_index() as u64));
+            }
+            cells_j.push(JsonValue::Object(cm));
+        }
+        let mut data = BTreeMap::from([
+            ("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("dbf")),
+            ("engine".into(), JsonValue::string("fpline-filing::dbf::extract_dbf")),
+            ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())),
+            ("source_sha256".into(), JsonValue::string(&src_sha)), ("structure_sha256".into(), JsonValue::string(&struct_sha)),
+            ("mapping_sha256".into(), JsonValue::string(&map_sha)), ("field_count".into(), JsonValue::unsigned(batch.table().fields().len() as u64)),
+            ("record_count".into(), JsonValue::unsigned(batch.table().records().len() as u64)), ("cell_count".into(), JsonValue::unsigned(batch.cells().len() as u64)),
+            ("projected_fact_count".into(), JsonValue::unsigned(fact_ids.len() as u64)),
+            ("projected_fact_ids".into(), JsonValue::Array(fact_ids.iter().map(JsonValue::string).collect())),
+            ("unmatched_record_count".into(), JsonValue::unsigned(batch.unmatched_records().len() as u64)), ("cells".into(), JsonValue::Array(cells_j)),
+        ]);
+        let mut dm = BTreeMap::from([("source_sha256".into(), JsonValue::string(&src_sha)), ("structure_sha256".into(), JsonValue::string(&struct_sha)), ("mapping_sha256".into(), JsonValue::string(&map_sha)), ("projected_fact_count".into(), JsonValue::unsigned(fact_ids.len() as u64))]);
+        if let Some((froot, fsha)) = fpt_stored {
+            data.insert("fpt_cas_root".into(), JsonValue::string(froot.to_hex()));
+            data.insert("fpt_sha256".into(), JsonValue::string(&fsha));
+            dm.insert("fpt_cas_root".into(), JsonValue::string(froot.to_hex()));
+            dm.insert("fpt_sha256".into(), JsonValue::string(&fsha));
+            deltas.push(DeltaRecord { kind: "filing.dbf.memo".into(), lane: "operator".into(), subject: format!("{sref}:fpt"), cas_root: Some(froot), refs: Vec::new(), payload: Vec::new() });
+        }
+        let out_s = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        if let Some(ref key) = scoped_key { insert_idem_fields(&mut dm, key, &req_digest, &s.principal_id, &sref, Some(&out_s)); }
+        let mpb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode DBF metadata delta.", ExitCode::FoundationIo, vec![]))?;
+        deltas.insert(0, DeltaRecord { kind: "filing.dbf".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: mpb });
+        let hum = format!("ingested mapped dbf ({} cells, {} projected facts, {} unmatched)", batch.cells().len(), fact_ids.len(), batch.unmatched_records().len());
+        Ok(self.commit_decoded_cell_fil(s, deltas, events, scoped_key, req_digest, sref, data, hum))
+    }
+
+    pub(crate) fn ingest_cer_csv(&mut self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, scoped_key: Option<String>, req_digest: String) -> ServiceReply {
+        self.ingest_cer_csv_inner(s, args, scoped_key, req_digest).unwrap_or_else(|r| r)
+    }
+
+    fn ingest_cer_csv_inner(&mut self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, scoped_key: Option<String>, req_digest: String) -> Result<ServiceReply, ServiceReply> {
+        use fpline_filing::ingest_codec::{CerIngestMeta, parse_cer_csv_snapshot};
+        let v = "filing.ingest";
+        let Some(raw_csv) = args.get("raw_csv").and_then(JsonValue::as_str).filter(|x| !x.is_empty()) else {
+            return Err(self.w_usage(s, "CELL-FIL", v, "InvalidCerCsv", "cer_csv requires non-empty raw_csv string."));
+        };
+        let source_key = optional_str_arg(args, "source_key", "cer.throughput.daily-gas").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidCerCsv", m))?.to_owned();
+        let revision = if args.get("revision").is_none_or(|x| matches!(x, JsonValue::Null)) { 1u64 } else { parse_int_arg::<u64>(args, "revision").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidCerCsv", m))? };
+        let pub_unix = if args.get("publication_unix_secs").is_none_or(|x| matches!(x, JsonValue::Null)) { 1_751_328_000i64 } else { parse_int_arg::<i64>(args, "publication_unix_secs").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidCerCsv", m))? };
+        let ret_unix = if args.get("retrieved_at_unix_secs").is_none_or(|x| matches!(x, JsonValue::Null)) { pub_unix } else { parse_int_arg::<i64>(args, "retrieved_at_unix_secs").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidCerCsv", m))? };
+        let expected_sha256 = optional_opt_str_arg(args, "expected_sha256").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidCerCsv", m))?;
+        let schema_headers = if args.get("schema_headers").is_none_or(|x| matches!(x, JsonValue::Null)) { None } else { Some(parse_str_arr(args, "schema_headers").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidCerCsv", m))?) };
+        let terms_digest = match optional_opt_str_arg(args, "terms_digest").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidCerCsv", m))? {
+            None => None,
+            Some(h) => {
+                let d = fpline_core::Digest::parse_hex(h.trim()).map_err(|_| self.w_usage(s, "CELL-FIL", v, "InvalidCerCsv", "terms_digest must be 64 hex chars."))?;
+                if d.as_bytes() == &[0u8; 32] { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidCerCsv", "terms_digest must be non-zero.")); }
+                Some(d)
+            }
+        };
+        let next_seq = self.ledger.head(ContextId::CellFil).seq + 1;
+        let mut meta = CerIngestMeta { world: self.sessions.active_world().clone(), principal: s.principal_id.clone(), source_key: source_key.clone(), revision, sequence: next_seq, publication_unix_secs: pub_unix, retrieved_at_unix_secs: ret_unix, expected_sha256, schema_headers: schema_headers.clone(), terms_digest, witness_digest: hash(raw_csv.as_bytes()) };
+        // Validate BEFORE writing CAS or ledger.
+        parse_cer_csv_snapshot(raw_csv.as_bytes(), &meta).map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "CerCsvRefused", e))?;
+        let (cas_m, _) = self.cas.put_bytes(raw_csv.as_bytes()).map_err(|e| self.reply_refusal(v, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
+        meta.witness_digest = cas_m.root;
+        let snap = parse_cer_csv_snapshot(raw_csv.as_bytes(), &meta).map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "CerCsvRefused", e))?;
+        let sref = format!("cer_{}", &cas_m.root.to_hex()[..16]);
+        let src_sha = snap.capture().source_sha256.to_hex();
+        let schema_dig = snap.schema().fingerprint().to_hex();
+        let snap_dig = snap.fingerprint().to_hex();
+        let min_d = snap.rows().iter().map(|r| r.date).min().map(|d| d.to_string()).unwrap_or_default();
+        let max_d = snap.rows().iter().map(|r| r.date).max().map(|d| d.to_string()).unwrap_or_default();
+        let keys_set: BTreeSet<_> = snap.rows().iter().map(|r| &r.key).collect();
+        let keys_j: Vec<JsonValue> = keys_set.iter().map(|k| JsonValue::Object(BTreeMap::from([("company".into(), JsonValue::string(&k.company)), ("pipeline".into(), JsonValue::string(&k.pipeline)), ("point".into(), JsonValue::string(&k.point)), ("direction".into(), JsonValue::string(&k.direction)), ("trade_type".into(), JsonValue::string(&k.trade_type))]))).collect();
+        let data = BTreeMap::from([
+            ("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("cer_csv")),
+            ("engine".into(), JsonValue::string("fpline-harvest::cer::CerGasSnapshot::parse")),
+            ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())),
+            ("source_key".into(), JsonValue::string(&source_key)), ("revision".into(), JsonValue::unsigned(revision)),
+            ("source_sha256".into(), JsonValue::string(&src_sha)), ("schema_digest".into(), JsonValue::string(&schema_dig)),
+            ("snapshot_digest".into(), JsonValue::string(&snap_dig)), ("row_count".into(), JsonValue::unsigned(snap.rows().len() as u64)),
+            ("series_count".into(), JsonValue::unsigned(keys_j.len() as u64)), ("series_keys".into(), JsonValue::Array(keys_j)),
+            ("min_date".into(), JsonValue::string(&min_d)), ("max_date".into(), JsonValue::string(&max_d)),
+        ]);
+        let out_s = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let mut dm = BTreeMap::from([
+            ("source_key".into(), JsonValue::string(&source_key)), ("principal".into(), JsonValue::string(&s.principal_id)),
+            ("revision".into(), JsonValue::unsigned(revision)), ("publication_unix_secs".into(), JsonValue::Number(pub_unix.to_string())),
+            ("retrieved_at_unix_secs".into(), JsonValue::Number(ret_unix.to_string())), ("source_sha256".into(), JsonValue::string(&src_sha)),
+            ("schema_digest".into(), JsonValue::string(&schema_dig)), ("snapshot_digest".into(), JsonValue::string(&snap_dig)),
+            ("row_count".into(), JsonValue::unsigned(snap.rows().len() as u64)),
+        ]);
+        if let Some(hdrs) = schema_headers { dm.insert("schema_headers".into(), JsonValue::Array(hdrs.into_iter().map(JsonValue::string).collect())); }
+        if let Some(td) = terms_digest { dm.insert("terms_digest".into(), JsonValue::string(td.to_hex())); }
+        if let Some(ref key) = scoped_key { insert_idem_fields(&mut dm, key, &req_digest, &s.principal_id, &sref, Some(&out_s)); }
+        let pb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode CER metadata delta.", ExitCode::FoundationIo, vec![]))?;
+        let hum = format!("ingested cer_csv {source_key} rev={revision} ({} rows, {} series)", snap.rows().len(), keys_set.len());
+        Ok(self.commit_decoded_cell_fil(s, vec![DeltaRecord { kind: "filing.cer".into(), lane: "operator".into(), subject: sref.clone(), cas_root: Some(cas_m.root), refs: Vec::new(), payload: pb }], Vec::new(), scoped_key, req_digest, sref, data, hum))
+    }
+
+    pub(crate) fn run_cer_boundary_coverage_screen(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+        self.run_cer_boundary_coverage_inner(s, args, verb).unwrap_or_else(|r| r)
+    }
+
+    fn run_cer_boundary_coverage_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> Result<ServiceReply, ServiceReply> {
+        use fpline_filing::ingest_codec::{CerBoundaryScreenReq, CerIngestMeta, evaluate_cer_boundary_screen, parse_cer_csv_snapshot};
+        use fpline_harvest::cer::{CerCoverageQuantity, CerSeriesKey};
+        let aid = optional_opt_str_arg(args, "as_of").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidAsOf", m))?
+            .or_else(|| self.latest_anchor_id.clone())
+            .ok_or_else(|| self.w_code(s, "CELL-SCR", verb, Some(201), "NoAnchor", "No published anchor available."))?;
+        let anc = self.anchor_at(&aid).ok_or_else(|| self.w_code(s, "CELL-SCR", verb, Some(201), "UnknownAnchor", format!("Unknown anchor `{aid}`.")))?;
+        let fil_seq = anc.contexts.get(&ContextId::CellFil).map_or(0, |h| h.seq);
+        if fil_seq == 0 { return Err(self.w_code(s, "CELL-SCR", verb, Some(201), "NoClaimInDomain", "Pinned anchor has no committed CELL-FIL records.")); }
+        let want_sk = optional_opt_str_arg(args, "source_key").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidSourceKey", m))?;
+        let corrupt = |m: String| self.reply_refusal_for(Some(s), Some("CELL-FIL"), verb, 542, "CerReplayCorrupt", &m, ExitCode::Degraded, vec![]);
+        let mut by_key: BTreeMap<String, Vec<fpline_harvest::cer::CerGasSnapshot>> = BTreeMap::new();
+        let mut max_ret: i64 = 1_751_328_000;
+        for b in self.ledger.batches_for(ContextId::CellFil) {
+            if b.seq > fil_seq { continue; }
+            for d in &b.deltas {
+                if d.kind != "filing.cer" { continue; }
+                let root = d.cas_root.ok_or_else(|| corrupt("filing.cer delta missing cas_root".into()))?;
+                let JsonValue::Object(dm) = json::parse(&d.payload).map_err(|e| corrupt(format!("corrupt filing.cer metadata: {e}")))? else { return Err(corrupt("filing.cer metadata is not object".into())); };
+                let sk = dm.get("source_key").and_then(JsonValue::as_str).ok_or_else(|| corrupt("missing source_key".into()))?.to_owned();
+                if want_sk.as_deref().is_some_and(|w| w != sk) { continue; }
+                let rev = parse_int_arg::<u64>(&dm, "revision").map_err(corrupt)?;
+                let pub_u = parse_int_arg::<i64>(&dm, "publication_unix_secs").map_err(corrupt)?;
+                let ret_u = parse_int_arg::<i64>(&dm, "retrieved_at_unix_secs").map_err(corrupt)?;
+                max_ret = max_ret.max(ret_u).max(pub_u);
+                let exp_sha = dm.get("source_sha256").and_then(JsonValue::as_str).map(ToOwned::to_owned);
+                let hdrs = if dm.get("schema_headers").is_none_or(|x| matches!(x, JsonValue::Null)) { None } else { Some(parse_str_arr(&dm, "schema_headers").map_err(corrupt)?) };
+                let terms = dm.get("terms_digest").and_then(JsonValue::as_str).map(|h| fpline_core::Digest::parse_hex(h).map_err(|_| corrupt("bad terms_digest".into()))).transpose()?;
+                let (_m, bytes) = self.cas.get_verified(root).map_err(|e| corrupt(format!("CAS verify failed: {e}")))?;
+                let snap = parse_cer_csv_snapshot(&bytes, &CerIngestMeta { world: self.sessions.active_world().clone(), principal: s.principal_id.clone(), source_key: sk.clone(), revision: rev, sequence: b.seq, publication_unix_secs: pub_u, retrieved_at_unix_secs: ret_u, expected_sha256: exp_sha, schema_headers: hdrs, terms_digest: terms, witness_digest: root }).map_err(|e| corrupt(format!("CER replay failed: {e}")))?;
+                by_key.entry(sk).or_default().push(snap);
+            }
+        }
+        let snaps = match by_key.len() {
+            0 => return Err(self.w_code(s, "CELL-SCR", verb, Some(201), "NoCerSnapshots", "No matching committed filing.cer snapshots in CELL-FIL.")),
+            1 => by_key.into_values().next().expect("single source_key"),
+            _ => return Err(self.w_usage(s, "CELL-SCR", verb, "AmbiguousSourceKey", "Multiple CER source_keys committed; specify --source-key.")),
+        };
+        let cut_unix = if args.get("cut_unix_secs").is_none_or(|x| matches!(x, JsonValue::Null)) { max_ret } else { parse_int_arg::<i64>(args, "cut_unix_secs").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidCutTime", m))? };
+        let rid = RuntimeId::parse(&aid).map_err(|e| self.w_usage(s, "CELL-SCR", verb, "InvalidAnchor", e))?;
+        let cut = QueryCut::new(rid, fil_seq, Instant::from_unix_seconds(cut_unix)).map_err(|e| self.w_usage(s, "CELL-SCR", verb, "InvalidCut", e))?;
+        let req_f = |k: &str| optional_opt_str_arg(args, k).map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidSeriesKey", m))?.ok_or_else(|| self.w_usage(s, "CELL-SCR", verb, "InvalidSeriesKey", format!("boundary_coverage requires `{k}`.")));
+        let key = CerSeriesKey { company: req_f("company")?, pipeline: req_f("pipeline")?, point: req_f("point")?, direction: req_f("direction")?, trade_type: req_f("trade_type")?, commodity: optional_opt_str_arg(args, "commodity").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidSeriesKey", m))?, product: optional_opt_str_arg(args, "product").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidSeriesKey", m))? };
+        let start = req_f("start_date")?.trim().parse::<fpline_time::CivilDate>().map_err(|_| self.w_usage(s, "CELL-SCR", verb, "InvalidDate", "start_date must be YYYY-MM-DD."))?;
+        let end_exclusive = req_f("end_date")?.trim().parse::<fpline_time::CivilDate>().map_err(|_| self.w_usage(s, "CELL-SCR", verb, "InvalidDate", "end_date must be YYYY-MM-DD."))?;
+        let req_qs = if args.get("required_quantities").is_none_or(|x| matches!(x, JsonValue::Null)) {
+            BTreeSet::from([CerCoverageQuantity::Energy, CerCoverageQuantity::Volume])
+        } else {
+            let mut set = BTreeSet::new();
+            for q in parse_str_arr(args, "required_quantities").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidQuantities", m))? {
+                match q.as_str() {
+                    "volume" => { set.insert(CerCoverageQuantity::Volume); }
+                    "energy" => { set.insert(CerCoverageQuantity::Energy); }
+                    "capacity_volume" => { set.insert(CerCoverageQuantity::CapacityVolume); }
+                    "capacity_energy" => { set.insert(CerCoverageQuantity::CapacityEnergy); }
+                    _ => return Err(self.w_usage(s, "CELL-SCR", verb, "InvalidQuantities", "required_quantities entries must be volume|energy|capacity_volume|capacity_energy.")),
+                }
+            }
+            set
+        };
+        let last_complete_year = if args.get("last_complete_year").is_none_or(|x| matches!(x, JsonValue::Null)) { None } else { Some(parse_int_arg::<i32>(args, "last_complete_year").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidYear", m))?) };
+        let utc_off = if args.get("utc_offset_seconds").is_none_or(|x| matches!(x, JsonValue::Null)) { 0i32 } else { parse_int_arg::<i32>(args, "utc_offset_seconds").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidUtcOffset", m))? };
+        let fixed_heat = match optional_opt_str_arg(args, "fixed_heat_gj_per_1000m3").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidHeatBasis", m))? {
+            None => None,
+            Some(r) => Some(crate::domain_verbs::parse_rational_str(&r).map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidHeatBasis", m))?),
+        };
+        let compare_revision = if args.get("compare_revision").is_none_or(|x| matches!(x, JsonValue::Null)) { None } else { Some(parse_int_arg::<u64>(args, "compare_revision").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidRevision", m))?) };
+        let req = CerBoundaryScreenReq { key, start, end_exclusive, required: req_qs, last_complete_year, reporting_utc_offset_seconds: utc_off, fixed_heat_gj_per_1000m3: fixed_heat, compare_revision };
+        let rep = evaluate_cer_boundary_screen(snaps, self.sessions.active_world(), &s.principal_id, &cut, &req)
+            .map_err(|e| self.w_code(s, "CELL-SCR", verb, Some(e.refusal_code()), "BoundaryCoverageRefused", e))?;
+        let gaps_j: Vec<JsonValue> = rep.missing_windows.iter().map(|g| JsonValue::Object(BTreeMap::from([("start".into(), JsonValue::string(g.start.to_string())), ("end_exclusive".into(), JsonValue::string(g.end_exclusive.to_string()))]))).collect();
+        let mut data = BTreeMap::from([
+            ("recipe".into(), JsonValue::string("boundary_coverage")),
+            ("engine".into(), JsonValue::string("fpline-harvest::cer::CerGasHistory+fpline-filing::boundary_coverage::project_cer_series")),
+            ("cut_anchor_id".into(), JsonValue::string(&aid)), ("source_key".into(), JsonValue::string(&rep.source_key)),
+            ("schema_digest".into(), JsonValue::string(rep.schema_digest.to_hex())),
+            ("current_revision".into(), JsonValue::unsigned(rep.current_revision)),
+            ("current_source_sha256".into(), JsonValue::string(&rep.current_source_sha256)),
+            ("current_snapshot_digest".into(), JsonValue::string(rep.current_snapshot_digest.to_hex())),
+            ("last_complete_revision".into(), rep.last_complete_revision.map_or(JsonValue::Null, JsonValue::unsigned)),
+            ("is_complete".into(), JsonValue::Bool(rep.is_complete)), ("complete_days".into(), JsonValue::unsigned(rep.complete_days as u64)),
+            ("total_days".into(), JsonValue::unsigned(rep.total_days as u64)), ("missing_windows".into(), JsonValue::Array(gaps_j)),
+            ("coverage_digest".into(), JsonValue::string(rep.coverage_digest.to_hex())), ("parser_digest".into(), JsonValue::string(rep.parser_digest.to_hex())),
+            ("selection_digest".into(), JsonValue::string(rep.selection_digest.to_hex())), ("selected_row_count".into(), JsonValue::unsigned(rep.selected_row_count as u64)),
+            ("withdrawn_date_count".into(), JsonValue::unsigned(rep.withdrawn_date_count as u64)),
+            ("last_available_date".into(), rep.last_available_date.map_or(JsonValue::Null, |d| JsonValue::string(d.to_string()))),
+        ]);
+        if let Some(n) = rep.boundary_day_count { data.insert("boundary_day_count".into(), JsonValue::unsigned(n as u64)); }
+        if let Some(r) = rep.boundary_energy_gj_total {
+            data.insert("boundary_energy_gj_num".into(), JsonValue::string(r.numerator().to_string()));
+            data.insert("boundary_energy_gj_den".into(), JsonValue::string(r.denominator().to_string()));
+        }
+        if let Some(n) = rep.heat_within_tolerance { data.insert("heat_within_tolerance".into(), JsonValue::unsigned(n as u64)); }
+        if let Some(n) = rep.heat_outside_tolerance { data.insert("heat_outside_tolerance".into(), JsonValue::unsigned(n as u64)); }
+        if let Some(n) = rep.heat_missing { data.insert("heat_missing".into(), JsonValue::unsigned(n as u64)); }
+        if let Some(n) = rep.vintage_diff_changed_days { data.insert("vintage_diff_changed_days".into(), JsonValue::unsigned(n as u64)); }
+        if let Some(b) = rep.vintage_diff_lineage_changed { data.insert("vintage_diff_lineage_changed".into(), JsonValue::Bool(b)); }
+        if let Some(b) = rep.vintage_diff_has_ambiguity { data.insert("vintage_diff_has_ambiguity".into(), JsonValue::Bool(b)); }
+        let hum = format!("boundary_coverage {}: complete={}/{} rev={}", rep.source_key, rep.complete_days, rep.total_days, rep.current_revision);
+        Ok(self.reply_ok(verb, Some(aid), data, hum))
+    }
 }

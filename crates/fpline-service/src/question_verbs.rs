@@ -575,22 +575,16 @@ impl ServiceNode {
             if !step_ok { break; }
         }
 
-        // Verify INV-BD-048: zero authority ledger mutation occurred during question.run!
-        let heads_after = self.ledger.all_heads();
-        let authority_unchanged = heads_before == heads_after;
-
-        let mut data = BTreeMap::new();
-        data.insert("question_id".into(), JsonValue::string(&card.id));
-        data.insert("reader".into(), JsonValue::string(&card.reader));
-        data.insert("question".into(), JsonValue::string(&card.question));
-        data.insert("pinned_anchor".into(), pinned_anchor.as_ref().map_or(JsonValue::Null, JsonValue::string));
-        data.insert("authority_unchanged".into(), JsonValue::Bool(authority_unchanged));
-        data.insert("answered_by_expected_refusal".into(), JsonValue::Bool(answered_by_expected_refusal));
-        data.insert("steps_executed".into(), JsonValue::unsigned(step_results.len() as u64));
-        data.insert("steps".into(), JsonValue::Array(step_results));
-        data.insert("next_action".into(), next_action.unwrap_or(JsonValue::Null));
-        data.insert("expected_refusals".into(), JsonValue::Array(card.expected_refusals.iter().map(|c| JsonValue::unsigned(u64::from(*c))).collect()),);
-        self.reply_ok("question.run", pinned_anchor, data, format!("question run {}: authority_unchanged={authority_unchanged}", card.id),)
+        let authority_unchanged = heads_before == self.ledger.all_heads();
+        let data = BTreeMap::from([
+            ("question_id".into(), JsonValue::string(&card.id)), ("reader".into(), JsonValue::string(&card.reader)),
+            ("question".into(), JsonValue::string(&card.question)), ("pinned_anchor".into(), pinned_anchor.as_ref().map_or(JsonValue::Null, JsonValue::string)),
+            ("authority_unchanged".into(), JsonValue::Bool(authority_unchanged)), ("answered_by_expected_refusal".into(), JsonValue::Bool(answered_by_expected_refusal)),
+            ("steps_executed".into(), JsonValue::unsigned(step_results.len() as u64)), ("steps".into(), JsonValue::Array(step_results)),
+            ("next_action".into(), next_action.unwrap_or(JsonValue::Null)),
+            ("expected_refusals".into(), JsonValue::Array(card.expected_refusals.iter().map(|c| JsonValue::unsigned(u64::from(*c))).collect())),
+        ]);
+        self.reply_ok("question.run", pinned_anchor, data, format!("question run {}: authority_unchanged={authority_unchanged}", card.id))
     }
 
     fn dispatch_read_or_compute_step(&mut self, session: &VerifiedSession, verb: &str, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
@@ -640,61 +634,35 @@ impl ServiceNode {
         let stop = self.compute_stop_obligation();
         let (ob_ledger, legacy_rows, conservation_verified) = self.replay_cell_post_obligations();
         let post_open = ob_ledger.list(true).len()
-            + legacy_rows
-                .iter()
-                .filter(|v| matches!(v.get("state").and_then(JsonValue::as_str), Some("open" | "live" | "overdue")))
-                .count();
+            + legacy_rows.iter().filter(|v| matches!(v.get("state").and_then(JsonValue::as_str), Some("open" | "live" | "overdue"))).count();
         let total_open_obligations = u64::from(stop.open) + (post_open as u64);
-        let probe = self.supervisor.doctor_probe();
-        let health = if probe.degraded_contexts.is_empty() && !stop.open && conservation_verified {
-            "healthy"
-        } else {
-            "degraded"
-        };
-        let mode_str = match self.mode {
-            Mode::Gym => "G",
-            Mode::Shadow => "S",
-            Mode::LiveAdvisory => "L",
-        };
+        let health = if self.supervisor.doctor_probe().degraded_contexts.is_empty() && !stop.open && conservation_verified { "healthy" } else { "degraded" };
+        let mode_str = match self.mode { Mode::Gym => "G", Mode::Shadow => "S", Mode::LiveAdvisory => "L" };
         let qs = CanonicalQuestions::embedded();
-        let top3: Vec<JsonValue> = qs
-            .cards()
-            .iter()
+        let top3: Vec<JsonValue> = qs.cards().iter()
             .filter(|c| c.status == "active" && c.milestone == "M0" && c.modes.iter().any(|m| m == mode_str))
             .take(3)
-            .map(|c| {
-                JsonValue::Object(BTreeMap::from([("verb".into(), JsonValue::string("question.run")), ("question_id".into(), JsonValue::string(&c.id)), ("question".into(), JsonValue::string(&c.question)), ("cli".into(), JsonValue::string(format!("fpline question run {}", c.id))),]))
-            })
+            .map(|c| JsonValue::Object(BTreeMap::from([("verb".into(), JsonValue::string("question.run")), ("question_id".into(), JsonValue::string(&c.id)), ("question".into(), JsonValue::string(&c.question)), ("cli".into(), JsonValue::string(format!("fpline question run {}", c.id)))])))
             .collect();
-        let mut heads = BTreeMap::new();
-        let mut since_last_anchor = BTreeMap::new();
+        let (mut heads, mut since_last_anchor) = (BTreeMap::new(), BTreeMap::new());
         let latest_anchor_ref = self.latest_anchor_id.as_deref().and_then(|id| self.anchor_at(id));
         for (ctx, h) in self.ledger.all_heads() {
             heads.insert(ctx.as_str().to_owned(), JsonValue::unsigned(h.seq));
-            let base_seq = latest_anchor_ref
-                .and_then(|a| a.contexts.get(&ctx))
-                .map_or(0, |ah| ah.seq);
-            since_last_anchor.insert(
-                ctx.as_str().to_owned(),
-                JsonValue::unsigned(h.seq.saturating_sub(base_seq)),
-            );
+            let base_seq = latest_anchor_ref.and_then(|a| a.contexts.get(&ctx)).map_or(0, |ah| ah.seq);
+            since_last_anchor.insert(ctx.as_str().to_owned(), JsonValue::unsigned(h.seq.saturating_sub(base_seq)));
         }
-
-        let mut data = BTreeMap::new();
-        data.insert("mode".into(), JsonValue::string(mode_str));
-        data.insert("world".into(), JsonValue::string(session.world.to_string()));
-        data.insert("principal".into(), JsonValue::string(&session.principal_id));
-        data.insert("roles".into(), JsonValue::Array(session.roles.iter().map(|r| JsonValue::string(r.as_str())).collect()),);
-        data.insert("latest_anchor".into(), self.latest_anchor_id.as_ref().map_or(JsonValue::Null, JsonValue::string),);
-        data.insert("health".into(), JsonValue::string(health));
-        data.insert("open_obligations".into(), JsonValue::unsigned(total_open_obligations));
-        data.insert("conservation_verified".into(), JsonValue::Bool(conservation_verified));
-        data.insert("questions_registry_digest".into(), JsonValue::string(qs.digest().to_hex()));
-        data.insert("since_last_anchor".into(), JsonValue::Object(since_last_anchor));
-        data.insert("context_heads".into(), JsonValue::Object(heads));
-        data.insert("next_actions".into(), JsonValue::Array(top3));
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok("world.show", anchor, data, format!("franken_pipelines ({mode_str}) principal={} world={} health={health} open_obligations={total_open_obligations}", session.principal_id, session.world),)
+        let data = BTreeMap::from([
+            ("mode".into(), JsonValue::string(mode_str)), ("world".into(), JsonValue::string(session.world.to_string())),
+            ("principal".into(), JsonValue::string(&session.principal_id)),
+            ("roles".into(), JsonValue::Array(session.roles.iter().map(|r| JsonValue::string(r.as_str())).collect())),
+            ("latest_anchor".into(), self.latest_anchor_id.as_ref().map_or(JsonValue::Null, JsonValue::string)),
+            ("health".into(), JsonValue::string(health)), ("open_obligations".into(), JsonValue::unsigned(total_open_obligations)),
+            ("conservation_verified".into(), JsonValue::Bool(conservation_verified)),
+            ("questions_registry_digest".into(), JsonValue::string(qs.digest().to_hex())),
+            ("since_last_anchor".into(), JsonValue::Object(since_last_anchor)), ("context_heads".into(), JsonValue::Object(heads)),
+            ("next_actions".into(), JsonValue::Array(top3)),
+        ]);
+        self.reply_ok("world.show", self.latest_anchor_id.clone(), data, format!("franken_pipelines ({mode_str}) principal={} world={} health={health} open_obligations={total_open_obligations}", session.principal_id, session.world))
     }
 
     /// Daemon-side `survey.source.harvest` (`BD-953`): strictly ZERO outbound network I/O in `ProcessRole::Daemon`.
@@ -744,22 +712,13 @@ impl ServiceNode {
                     return self.reply_refusal("survey.source.harvest", 201, "InvalidRequestId", "request_id must match [A-Za-z0-9_.-]{1,128} with no path separators or '..'.", ExitCode::Usage, vec![],);
                 }
             };
-            let plan = JsonValue::Object(BTreeMap::from([
-                (
-                    "items".into(),
-                    JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
-                        ("request_id".into(), JsonValue::string(&req_id)),
-                        ("source_key".into(), JsonValue::string(source_key)),
-                        ("feed".into(), JsonValue::string(feed)),
-                        ("endpoint".into(), JsonValue::string(&endpoint)),
-                        ("host_class".into(), JsonValue::string(host_class)),
-                        ("requires_api_key".into(), JsonValue::Bool(false)),
-                        ("terms_resolved".into(), JsonValue::Bool(terms_resolved)),
-                        ("terms_reviewed_at_unix".into(), JsonValue::Number(now_unix.to_string())),
-                        ("robots_disallowed".into(), JsonValue::Bool(false)),
-                    ]))]),
-                ),
-            ]));
+            let plan = JsonValue::Object(BTreeMap::from([("items".into(), JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
+                ("request_id".into(), JsonValue::string(&req_id)), ("source_key".into(), JsonValue::string(source_key)),
+                ("feed".into(), JsonValue::string(feed)), ("endpoint".into(), JsonValue::string(&endpoint)),
+                ("host_class".into(), JsonValue::string(host_class)), ("requires_api_key".into(), JsonValue::Bool(false)),
+                ("terms_resolved".into(), JsonValue::Bool(terms_resolved)), ("terms_reviewed_at_unix".into(), JsonValue::Number(now_unix.to_string())),
+                ("robots_disallowed".into(), JsonValue::Bool(false)),
+            ]))]))]));
             let bytes = match json::encode(&plan) { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.harvest", 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]) };
             let pending_dir = match crate::daemon::ensure_harvester_dir(&self.data_dir, Some("pending_plans"), true) {
                 Ok(Some(d)) => d,
@@ -767,25 +726,11 @@ impl ServiceNode {
                 Err(e) => return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", &e, ExitCode::FoundationIo, vec![]),
             };
             let filename = format!("{req_id}.json");
-            let mut fs_impl = OsDurableFs::default();
-            if let Err(e) = publish_durable_with_fs(
-                &mut fs_impl,
-                &pending_dir,
-                &filename,
-                &bytes,
-                IntegrityCheck::Blake3(hash(&bytes)),
-                DurabilityClass::Durable,
-                false,
-            ) {
+            if let Err(e) = publish_durable_with_fs(&mut OsDurableFs::default(), &pending_dir, &filename, &bytes, IntegrityCheck::Blake3(hash(&bytes)), DurabilityClass::Durable, false) {
                 return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]);
             }
-            let mut data = BTreeMap::new();
-            data.insert("staged".into(), JsonValue::Bool(true));
-            data.insert("daemon_outbound_network".into(), JsonValue::Bool(false));
-            data.insert("request_id".into(), JsonValue::string(&req_id));
-            data.insert("plan_file".into(), JsonValue::string(pending_dir.join(&filename).display().to_string()));
-            let anchor = self.latest_anchor_id.clone();
-            return self.reply_ok("survey.source.harvest", anchor, data, format!("staged harvest plan {req_id} for fplined --role harvester (zero daemon outbound network)"),);
+            let data = BTreeMap::from([("staged".into(), JsonValue::Bool(true)), ("daemon_outbound_network".into(), JsonValue::Bool(false)), ("request_id".into(), JsonValue::string(&req_id)), ("plan_file".into(), JsonValue::string(pending_dir.join(&filename).display().to_string()))]);
+            return self.reply_ok("survey.source.harvest", self.latest_anchor_id.clone(), data, format!("staged harvest plan {req_id} for fplined --role harvester (zero daemon outbound network)"));
         }
 
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("survey.source.harvest", &e); }
@@ -880,36 +825,24 @@ impl ServiceNode {
 
 fn question_card_summary(c: &QuestionCard) -> JsonValue {
     JsonValue::Object(BTreeMap::from([
-        ("id".into(), JsonValue::string(&c.id)),
-        ("reader".into(), JsonValue::string(&c.reader)),
-        ("question".into(), JsonValue::string(&c.question)),
-        ("milestone".into(), JsonValue::string(&c.milestone)),
-        ("status".into(), JsonValue::string(&c.status)),
-        ("fixture".into(), JsonValue::string(&c.fixture)),
+        ("id".into(), JsonValue::string(&c.id)), ("reader".into(), JsonValue::string(&c.reader)),
+        ("question".into(), JsonValue::string(&c.question)), ("milestone".into(), JsonValue::string(&c.milestone)),
+        ("status".into(), JsonValue::string(&c.status)), ("fixture".into(), JsonValue::string(&c.fixture)),
         ("modes".into(), JsonValue::Array(c.modes.iter().map(JsonValue::string).collect())),
     ]))
 }
 
 fn question_card_full(c: &QuestionCard) -> JsonValue {
-    let slots = c.slots.iter().map(|s| {
-        JsonValue::Object(BTreeMap::from([("name".into(), JsonValue::string(&s.name)), ("kind".into(), JsonValue::string(&s.kind)), ("required".into(), JsonValue::Bool(s.required)), ("default".into(), s.default.as_ref().map_or(JsonValue::Null, JsonValue::string)),]))
-    }).collect();
-    let recipe = c.recipe.iter().map(|st| {
-        JsonValue::Object(BTreeMap::from([("verb".into(), JsonValue::string(&st.verb)), ("class".into(), JsonValue::string(&st.class)), ("page_limit".into(), JsonValue::unsigned(u64::from(st.page_limit))),]))
-    }).collect();
+    let slots = c.slots.iter().map(|s| JsonValue::Object(BTreeMap::from([("name".into(), JsonValue::string(&s.name)), ("kind".into(), JsonValue::string(&s.kind)), ("required".into(), JsonValue::Bool(s.required)), ("default".into(), s.default.as_ref().map_or(JsonValue::Null, JsonValue::string))]))).collect();
+    let recipe = c.recipe.iter().map(|st| JsonValue::Object(BTreeMap::from([("verb".into(), JsonValue::string(&st.verb)), ("class".into(), JsonValue::string(&st.class)), ("page_limit".into(), JsonValue::unsigned(u64::from(st.page_limit)))]))).collect();
     JsonValue::Object(BTreeMap::from([
-        ("id".into(), JsonValue::string(&c.id)),
-        ("reader".into(), JsonValue::string(&c.reader)),
-        ("question".into(), JsonValue::string(&c.question)),
-        ("slots".into(), JsonValue::Array(slots)),
+        ("id".into(), JsonValue::string(&c.id)), ("reader".into(), JsonValue::string(&c.reader)),
+        ("question".into(), JsonValue::string(&c.question)), ("slots".into(), JsonValue::Array(slots)),
         ("modes".into(), JsonValue::Array(c.modes.iter().map(JsonValue::string).collect())),
-        ("recipe".into(), JsonValue::Array(recipe)),
-        ("answer_fields".into(), JsonValue::Array(c.answer_fields.iter().map(JsonValue::string).collect())),
+        ("recipe".into(), JsonValue::Array(recipe)), ("answer_fields".into(), JsonValue::Array(c.answer_fields.iter().map(JsonValue::string).collect())),
         ("expected_refusals".into(), JsonValue::Array(c.expected_refusals.iter().map(|r| JsonValue::unsigned(u64::from(*r))).collect())),
-        ("owner".into(), JsonValue::string(&c.owner)),
-        ("milestone".into(), JsonValue::string(&c.milestone)),
-        ("fixture".into(), JsonValue::string(&c.fixture)),
-        ("status".into(), JsonValue::string(&c.status)),
+        ("owner".into(), JsonValue::string(&c.owner)), ("milestone".into(), JsonValue::string(&c.milestone)),
+        ("fixture".into(), JsonValue::string(&c.fixture)), ("status".into(), JsonValue::string(&c.status)),
     ]))
 }
 

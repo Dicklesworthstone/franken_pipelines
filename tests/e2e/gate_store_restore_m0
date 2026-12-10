@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# BD-100 (GATE-STORE-01) & BD-239 (GATE-RESTORE-01) real-binary dual-profile E2E:
+# Runs compiled fplined + fpline over Unix socket across high-scale/negative/boundary
+# filings, tariff search, blinded forecast, CELL-GATE authority, warm-start restart,
+# ledger+cas-only clean-host recovery, and snapshot.fproj bitflip self-healing, emitting
+# a validated FMT-TESTLOG-1 log.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+CALLER_PWD="$(pwd)"
+
+abs_from_caller() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *)  printf '%s/%s\n' "$CALLER_PWD" "$1" ;;
+  esac
+}
+
+DEFAULT_LOG_DIR="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/fpline-e2e"
+RAW_LOG_PATH="${1:-${FPLINE_TESTLOG_OUT:-$DEFAULT_LOG_DIR/bd-100-239-store-restore.ndjson}}"
+while [[ "$RAW_LOG_PATH" != "/" && "$RAW_LOG_PATH" == */ ]]; do
+  RAW_LOG_PATH="${RAW_LOG_PATH%/}"
+done
+LOG_PATH="$(abs_from_caller "$RAW_LOG_PATH")"
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "gate_store_restore_m0: log path must not be a symlink or directory: $LOG_PATH" >&2
+  exit 1
+fi
+LOG_DIR="$(dirname -- "$LOG_PATH")"
+mkdir -p "$LOG_DIR"
+
+RAW_FPLINED_BIN="${FPLINED_BIN:-${XTASK_BIN:-}}"
+if [[ -z "$RAW_FPLINED_BIN" ]]; then
+  echo "gate_store_restore_m0: set FPLINED_BIN (or run via cargo test -p fpline-service --features fpline-service/m0 --test e2e_bd_100_239)" >&2
+  exit 1
+fi
+FPLINED_RESOLVED="$(abs_from_caller "$RAW_FPLINED_BIN")"
+if [[ ! -f "$FPLINED_RESOLVED" || ! -x "$FPLINED_RESOLVED" ]]; then
+  echo "gate_store_restore_m0: fplined binary not executable file at $FPLINED_RESOLVED" >&2
+  exit 1
+fi
+
+FPLINE_RESOLVED=""
+if [[ -n "${FPLINE_BIN:-}" ]]; then
+  FPLINE_RESOLVED="$(abs_from_caller "$FPLINE_BIN")"
+  if [[ ! -f "$FPLINE_RESOLVED" || ! -x "$FPLINE_RESOLVED" ]]; then
+    echo "gate_store_restore_m0: fpline binary not executable file at $FPLINE_RESOLVED" >&2
+    exit 1
+  fi
+elif [[ "${FPLINE_REQUIRE_CLI_BIN:-0}" == "1" ]]; then
+  echo "gate_store_restore_m0: FPLINE_REQUIRE_CLI_BIN=1 but FPLINE_BIN is unset" >&2
+  exit 1
+fi
+
+TMP_LOG="$(mktemp "$LOG_DIR/.bd100_store.XXXXXX")"
+trap 'rm -f "$TMP_LOG" "${TMP_LOG}".*.crash_pack.json' EXIT
+
+export PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+python3 "$SCRIPT_DIR/gate_store_restore_m0.py" "$REPO_ROOT" "$TMP_LOG" "$FPLINED_RESOLVED" "$FPLINE_RESOLVED"
+
+if [[ -L "$LOG_PATH" || -d "$LOG_PATH" ]]; then
+  echo "gate_store_restore_m0: log path became a symlink or directory: $LOG_PATH" >&2
+  exit 1
+fi
+mv -f "$TMP_LOG" "$LOG_PATH"
+if [[ ! -f "$LOG_PATH" || -L "$LOG_PATH" ]]; then
+  echo "gate_store_restore_m0: staged log destination is not a regular file: $LOG_PATH" >&2
+  exit 1
+fi

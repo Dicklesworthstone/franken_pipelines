@@ -1377,11 +1377,15 @@ impl ServiceNode {
             return self.ingest_xbrl_instance(session, args, scoped_key, req_digest);
         }
         #[cfg(feature = "m0")]
+        if record_kind == "cer_csv" {
+            return self.ingest_cer_csv(session, args, scoped_key, req_digest);
+        }
+        #[cfg(feature = "m0")]
         if fpline_filing::witness_codec::is_witness_record_kind(record_kind) {
             return self.ingest_witness_record(session, record_kind, args, scoped_key, req_digest);
         }
         if record_kind != "fact" {
-            let msg = if cfg!(feature = "m0") { "record_kind must be fact|tariff_doc|etariff_xml|dbf|bls|ecfr_xml|xbrl_instance|admitted_*." } else { "record_kind must be fact|tariff_doc (enable feature 'm0' for decoded filing kinds)." };
+            let msg = if cfg!(feature = "m0") { "record_kind must be fact|tariff_doc|etariff_xml|dbf|bls|ecfr_xml|xbrl_instance|cer_csv|admitted_*." } else { "record_kind must be fact|tariff_doc (enable feature 'm0' for decoded filing kinds)." };
             return self.reply_refusal("filing.ingest", 201, "InvalidRecordKind", msg, ExitCode::Usage, vec![]);
         }
 
@@ -3077,9 +3081,26 @@ impl ServiceNode {
             Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 614, "ReplayMismatch", &m, ExitCode::Verification, vec![]),
         };
         let Ok(scale) = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE) else { return self.reply_refusal(verb, 500, "ScaleError", "registered projection scale unavailable.", ExitCode::FoundationIo, vec![]); };
+        #[cfg(feature = "projection-fsqlite")]
+        let mut candidate = match ProjectionStore::open_fsqlite_deterministic(scale.clone(), 1, 1, 1) {
+            Ok(p) => p,
+            Err(e) => return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("failed opening deterministic fsqlite projection: {e}"), ExitCode::Verification, vec![]),
+        };
+        #[cfg(not(feature = "projection-fsqlite"))]
         let mut candidate = ProjectionStore::open_segments(scale);
-        if let Err(e) = candidate.rebuild_from_log(&proj_batches, ProjectionCut::from_heads(target_anchor_id.clone(), hwm.clone())) { return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("disposable projection rebuild failed: {e}"), ExitCode::Verification, vec![]); }
+        let target_cut = ProjectionCut::from_heads(target_anchor_id.clone(), hwm.clone());
+        #[cfg(feature = "projection-fsqlite")]
+        let rebuild_cut = target_cut.clone();
+        #[cfg(not(feature = "projection-fsqlite"))]
+        let rebuild_cut = target_cut;
+        if let Err(e) = candidate.rebuild_from_log(&proj_batches, rebuild_cut) { return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("disposable projection rebuild failed: {e}"), ExitCode::Verification, vec![]); }
         let Ok(rebuilt_raw) = candidate.canonical_digest() else { return self.reply_refusal(verb, 614, "ReplayMismatch", "failed computing rebuilt projection digest.", ExitCode::Verification, vec![]); };
+        #[cfg(feature = "projection-fsqlite")]
+        {
+            let mut seg = ProjectionStore::open_segments(scale);
+            if let Err(e) = seg.rebuild_from_log(&proj_batches, target_cut) { return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("segments-only parity rebuild failed: {e}"), ExitCode::Verification, vec![]); }
+            if seg.canonical_digest().ok() != Some(rebuilt_raw) { return self.reply_refusal(verb, 614, "ReplayMismatch", "fsqlite vs segments-only projection digest parity mismatch.", ExitCode::Verification, vec![]); }
+        }
         let rebuilt_hex = hex_bytes(&rebuilt_raw);
         if let Some(exp) = expected_proj && exp.as_bytes() != &rebuilt_raw { return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("projection digest mismatch: expected {}, rebuilt {rebuilt_hex}.", exp.to_hex()), ExitCode::Verification, vec![]); }
         let live_matched = if !self.projection.is_rebuilding() {
@@ -3093,7 +3114,7 @@ impl ServiceNode {
                 return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("live projection high-water marks disagree with deterministic replay ({rebuilt_hex})."), ExitCode::Verification, vec![]);
             } else { JsonValue::Null }
         } else if !is_explicit { JsonValue::Bool(false) } else { JsonValue::Null };
-        let data = BTreeMap::from([("verified".into(), JsonValue::Bool(true)), ("anchor_id".into(), JsonValue::string(&target_anchor_id)), ("anchor_digest".into(), JsonValue::string(target_anchor_digest.to_hex())), ("contexts_verified".into(), JsonValue::unsigned(ALL_SERVICE_CONTEXTS.len() as u64)), ("batches_verified".into(), JsonValue::unsigned(batches_verified)), ("cas_objects_verified".into(), JsonValue::unsigned(checked_cas.len() as u64)), ("witness_records_verified".into(), JsonValue::unsigned(witness_records_verified)), ("stamp_drafts_verified".into(), JsonValue::unsigned(stamp_drafts_verified)), ("projection_batches_replayed".into(), JsonValue::unsigned(proj_batches.len() as u64)), ("projection_digest".into(), JsonValue::string(&rebuilt_hex)), ("live_projection_matched".into(), live_matched), ("live_projection_unchanged".into(), JsonValue::Bool(self.projection.canonical_digest().ok() == live_digest_before)), ("authority_unchanged".into(), JsonValue::Bool(self.ledger.all_heads() == heads_before))]);
+        let data = BTreeMap::from([("verified".into(), JsonValue::Bool(true)), ("anchor_id".into(), JsonValue::string(&target_anchor_id)), ("anchor_digest".into(), JsonValue::string(target_anchor_digest.to_hex())), ("projection_backend".into(), JsonValue::string(self.projection.backend_kind().as_str())), ("dual_backend_parity".into(), JsonValue::Bool(cfg!(feature = "projection-fsqlite"))), ("contexts_verified".into(), JsonValue::unsigned(ALL_SERVICE_CONTEXTS.len() as u64)), ("batches_verified".into(), JsonValue::unsigned(batches_verified)), ("cas_objects_verified".into(), JsonValue::unsigned(checked_cas.len() as u64)), ("witness_records_verified".into(), JsonValue::unsigned(witness_records_verified)), ("stamp_drafts_verified".into(), JsonValue::unsigned(stamp_drafts_verified)), ("projection_batches_replayed".into(), JsonValue::unsigned(proj_batches.len() as u64)), ("projection_digest".into(), JsonValue::string(&rebuilt_hex)), ("live_projection_matched".into(), live_matched), ("live_projection_unchanged".into(), JsonValue::Bool(self.projection.canonical_digest().ok() == live_digest_before)), ("authority_unchanged".into(), JsonValue::Bool(self.ledger.all_heads() == heads_before))]);
         self.reply_ok(verb, reply_anc, data, format!("replay verify {target_anchor_id}: OK ({batches_verified} batches, {} CAS, proj={})", checked_cas.len(), &rebuilt_hex[..16]))
     }
 
@@ -3193,6 +3214,9 @@ impl ServiceNode {
                 self.commit_decoded_cell_fil(session, deltas, rows, scoped_key, req_digest, sref, data, hum)
             }
             "dbf" => {
+                if args.get("schedule_map").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+                    return self.ingest_dbf_mapped(session, args, scoped_key, req_digest);
+                }
                 let Some(dh) = args.get("dbf_hex").and_then(JsonValue::as_str) else { return bad("InvalidDbf", "dbf requires dbf_hex string."); };
                 let Ok(dbf_bytes) = crate::domain_verbs::decode_hex_bytes(dh.trim()) else { return bad("InvalidDbf", "dbf_hex is not valid hex."); };
                 let fpt_bytes = match optional_opt_str_arg(args, "fpt_hex") {

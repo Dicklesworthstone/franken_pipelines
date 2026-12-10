@@ -1175,10 +1175,16 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 push_string_array_arg(&mut args, "input_digests", rest[i + 1]);
                 i += 2;
             }
-            flag @ ("--closure-count" | "--revenue-year" | "--cos-year") if i + 1 < rest.len() => {
+            flag @ ("--closure-count" | "--revenue-year" | "--cos-year" | "--revision" | "--compare-revision") if i + 1 < rest.len() => {
                 let n: u64 = rest[i + 1].parse().map_err(|_| "invalid unsigned integer flag")?;
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 args.insert(key, JsonValue::unsigned(n));
+                i += 2;
+            }
+            flag @ ("--publication-unix-secs" | "--retrieved-at-unix-secs" | "--last-complete-year") if i + 1 < rest.len() => {
+                let n: i64 = rest[i + 1].parse().map_err(|_| "invalid signed integer flag")?;
+                let key = flag.trim_start_matches("--").replace('-', "_");
+                args.insert(key, JsonValue::Number(n.to_string()));
                 i += 2;
             }
             flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--require-basis-join" | "--closure-passed" | "--enforce-m0-ingested-inputs") => {
@@ -1216,13 +1222,39 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--rules-id" | "--audience" | "--pipeline-label" | "--line10-revenue-cents"
                 | "--line11-barrels" | "--line12-barrel-miles" | "--pages-600-barrels"
                 | "--pages-601-barrel-miles" | "--cer-annual-barrels" | "--concept-map-toml"
-                | "--expected-concept-map-sha256"
+                | "--expected-concept-map-sha256" | "--raw-csv" | "--terms-digest"
+                | "--pipeline" | "--point" | "--direction" | "--trade-type"
+                | "--commodity" | "--product" | "--start-date" | "--end-date"
+                | "--fixed-heat-gj-per-1000m3"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
-                if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "payload" | "concept_map_toml") && args.contains_key(&key) {
+                if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "dbf_hex" | "payload" | "concept_map_toml") && args.contains_key(&key) {
                     return Err("duplicate or conflicting raw payload option");
                 }
                 args.insert(key, JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--raw-dbf-file" if i + 1 < rest.len() => {
+                if args.contains_key("dbf_hex") { return Err("duplicate or conflicting --dbf-hex / --raw-dbf-file"); }
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES / 2).map_err(|_| "cannot safely read regular bounded --raw-dbf-file")?;
+                let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                args.insert("dbf_hex".into(), JsonValue::string(hex));
+                i += 2;
+            }
+            "--schedule-map-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "schedule_map", rest[i + 1], true, false, "duplicate or conflicting --schedule-map-json / --schedule-map-file", "invalid JSON in --schedule-map-file", "--schedule-map-file must contain a JSON object")?;
+                i += 2;
+            }
+            "--schedule-map-json" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "schedule_map", rest[i + 1], false, false, "duplicate or conflicting --schedule-map-json / --schedule-map-file", "invalid JSON in --schedule-map-json", "--schedule-map-json must be a JSON object")?;
+                i += 2;
+            }
+            "--schema-headers-json" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "schema_headers", rest[i + 1], false, true, "duplicate --schema-headers-json", "invalid JSON in --schema-headers-json", "--schema-headers-json must be a JSON array")?;
+                i += 2;
+            }
+            "--required-quantities-json" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "required_quantities", rest[i + 1], false, true, "duplicate --required-quantities-json", "invalid JSON in --required-quantities-json", "--required-quantities-json must be a JSON array")?;
                 i += 2;
             }
             "--payload-file" if i + 1 < rest.len() => {
@@ -1241,7 +1273,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 insert_json_arg(&mut args, "request", rest[i + 1], true, false, "duplicate or conflicting --request-json / --request-file", "invalid JSON in --request-file", "--request-file must contain a JSON object")?;
                 i += 2;
             }
-            flag @ ("--raw-xbrl-file" | "--concept-map-toml-file") if i + 1 < rest.len() => {
+            flag @ ("--raw-xbrl-file" | "--raw-csv-file" | "--concept-map-toml-file") if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").trim_end_matches("-file").replace('-', "_");
                 if args.contains_key(&key) { return Err("duplicate or conflicting file/inline text option"); }
                 let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES).map_err(|_| "cannot safely read regular bounded input file")?;
@@ -2215,6 +2247,24 @@ mod wave20_route_tests {
         assert_eq!(anc_latest.args.get("latest"), Some(&JsonValue::Bool(true)));
         assert!(parse_daemon_command(&["anchor", "show", "--latest", "--anchor", "anc_0000000000000001"]).is_err());
         assert!(parse_daemon_command(&["anchor", "show", "--anchor", "anc_0000000000000001", "--latest"]).is_err());
+        let dbf_f = tmp.join("sample.dbf");
+        let map_f = tmp.join("map.json");
+        let csv_f = tmp.join("cer.csv");
+        std::fs::write(&dbf_f, b"\x03\x00").unwrap();
+        std::fs::write(&map_f, br#"{"table":"T"}"#).unwrap();
+        std::fs::write(&csv_f, b"Date,Company\n").unwrap();
+        let dbf_ing = parse_daemon_command(&["filing", "ingest", "--record-kind", "dbf", "--raw-dbf-file", dbf_f.to_str().unwrap(), "--schedule-map-file", map_f.to_str().unwrap(), "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(dbf_ing.args.get("dbf_hex"), Some(&JsonValue::string("0300")));
+        assert!(matches!(dbf_ing.args.get("schedule_map"), Some(JsonValue::Object(_))));
+        assert!(parse_daemon_command(&["filing", "ingest", "--dbf-hex", "0300", "--raw-dbf-file", dbf_f.to_str().unwrap()]).is_err());
+        let cer_ing = parse_daemon_command(&["filing", "ingest", "--record-kind", "cer_csv", "--raw-csv-file", csv_f.to_str().unwrap(), "--source-key", "cer.throughput.test", "--revision", "2", "--publication-unix-secs", "1736000000", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(cer_ing.args.get("raw_csv"), Some(&JsonValue::string("Date,Company\n")));
+        assert_eq!(cer_ing.args.get("revision"), Some(&JsonValue::unsigned(2)));
+        assert!(parse_daemon_command(&["filing", "ingest", "--raw-csv", "a", "--raw-csv-file", csv_f.to_str().unwrap()]).is_err());
+        let bcv = parse_daemon_command(&["ratebase", "screen", "--recipe", "boundary_coverage", "--company", "Foothills", "--pipeline", "Foothills", "--point", "Monchy", "--direction", "export", "--trade-type", "int-export", "--start-date", "2024-01-01", "--end-date", "2024-01-04", "--last-complete-year", "2024", "--fixed-heat-gj-per-1000m3", "38", "--compare-revision", "1", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(bcv.verb, "ratebase.screen");
+        assert_eq!(bcv.args.get("recipe"), Some(&JsonValue::string("boundary_coverage")));
+        assert_eq!(bcv.args.get("compare_revision"), Some(&JsonValue::unsigned(1)));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
