@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn protected_flag_keys_detect_nested_and_past_tense() {
         let mut nested = BTreeMap::new();
-        nested.insert("live_trading".into(), JsonValue::Bool(false));
+        nested.insert("execution_authorized".into(), JsonValue::Bool(false));
         let args = BTreeMap::from([("wrap".into(), JsonValue::Object(nested))]);
         assert!(args_contain_protected_flag_key(&args));
         let safe = BTreeMap::from([("recipe".into(), JsonValue::string("kahn"))]);

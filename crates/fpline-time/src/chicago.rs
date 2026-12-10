@@ -61,8 +61,11 @@ mod tests {
         assert_eq!(parse_naesb_cycle("TIM"), Some(Cycle::Timely));
         assert_eq!(parse_naesb_cycle("id3"), Some(Cycle::Intraday3));
         assert_eq!(parse_naesb_cycle("bogus"), None);
-        let d: CivilDate = "2026-03-08".parse().unwrap();
-        let (_z, day) = resolve_chicago_gas_day(d).unwrap();
+        let spring_gas_day: CivilDate = "2026-03-07".parse().unwrap();
+        let (_z, day) = resolve_chicago_gas_day(spring_gas_day).unwrap();
         assert_eq!(day.duration_seconds(), 23 * 3600);
+        let after_dst: CivilDate = "2026-03-08".parse().unwrap();
+        let (_z2, day2) = resolve_chicago_gas_day(after_dst).unwrap();
+        assert_eq!(day2.duration_seconds(), 24 * 3600);
     }
 }
