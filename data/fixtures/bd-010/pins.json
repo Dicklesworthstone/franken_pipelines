@@ -34,7 +34,7 @@
   "data/fixtures/bd-003/workspace_clean/crates/fpline-projection/CONTRACT.md": "blake3:ee01933a04cb312fd69497804896a76da9ac1a8ef354fda16f1de657bb7533bb",
   "data/fixtures/bd-003/workspace_clean/crates/fpline-projection/Cargo.toml": "blake3:0dff38ddd9c743e42dec62b08e620d0fe9df598a7ad66f80cd464ae1d8aa25f0",
   "data/fixtures/bd-003/workspace_clean/crates/fpline-projection/src/lib.rs": "blake3:1d7d76bb232a71a929fba166125573d76d59d2dc5e0d36b53d0dbdc5aac3970e",
-  "data/fixtures/bd-003/workspace_clean/crates/fpline-registry/CONTRACT.md": "blake3:67d56ec9f1d14423ce64cfea6c6ee61cb144845bbe7956d430e206d6e6aafced",
+  "data/fixtures/bd-003/workspace_clean/crates/fpline-registry/CONTRACT.md": "blake3:443cd0df08da32a19b209a227c47c07b3790d5eef5b9551244610a8c3daca41f",
   "data/fixtures/bd-003/workspace_clean/crates/fpline-registry/Cargo.toml": "blake3:ef9ca5d18f65f0ae86fcc35e693bcae6d160bd809490ae7e382bc20980cbed1f",
   "data/fixtures/bd-003/workspace_clean/crates/fpline-registry/src/lib.rs": "blake3:4376053de3bd8d9a980dbe6225f873cf0de222270ba4e8a574f83b25c2e93d93",
   "data/fixtures/bd-003/workspace_clean/crates/fpline-runtime/CONTRACT.md": "blake3:d74394c4c9548f4d36788d640b4dec1511f62dce177498606dd7811675782f1c",

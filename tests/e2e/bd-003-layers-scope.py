@@ -1044,6 +1044,7 @@ writer = tl.TestlogWriter(
         "bin:xtask": bin_digest,
         "commit": commit_dig,
         "fixtures": manifest_digest,
+        "mutation_library": manifest_digest,
         "registry": budgets_digest,
         "registry:build_profiles": profiles_digest,
         "registry:lifts": lifts_digest,
@@ -1304,7 +1305,7 @@ def run_case(case: dict, step_prefix: str, trial_idx: int | None) -> None:
             verdict="PASS" if verdict_ok else "FAIL",
             decision="accepted" if verdict_ok else "refused",
             reason=None if verdict_ok else (
-                f"{extra_note} {' | '.join(scope_failures) or combined}"
+                f"{extra_note} {' | '.join(scope_failures) or combined.strip() or f'rc={proc.returncode} verdict={observed_verdict}'}"
             ).strip()[:500],
             refusal=None,
             fault=None,
