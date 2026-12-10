@@ -2591,41 +2591,9 @@ pub(crate) fn parse_business_calendar_arg(
     args: &BTreeMap<String, JsonValue>,
     expected_zone: &str,
 ) -> Result<Option<(fpline_time::business::BusinessCalendarRegistry, fpline_time::business::CalendarRequest)>, String> {
-    use fpline_time::business::{BusinessCalendarRegistry, BusinessCalendarSpec, BusinessDayCalendar, CalendarRequest, CalendarScope, CalendarSource, DateRange, HolidayObservance, RollConvention};
     let Some(val) = args.get("business_calendar").filter(|v| !matches!(v, JsonValue::Null)) else { return Ok(None); };
-    let JsonValue::Object(m) = val else { return Err("business_calendar must be a JSON object.".into()); };
-    if let Some(k) = m.keys().find(|k| !matches!(k.as_str(), "calendar_id" | "jurisdiction" | "authority" | "rule" | "zone" | "epoch" | "effective_from" | "effective_to" | "weekend" | "holidays" | "observance" | "roll" | "sources")) { return Err(format!("unknown business_calendar field '{k}'.")); }
-    let req_s = |k: &str| m.get(k).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| format!("business_calendar.{k} must be a non-empty string."));
-    let cal_id = fpline_core::CalendarId::parse(req_s("calendar_id")?).map_err(|e| format!("invalid calendar_id: {e:?}"))?;
-    let scope = CalendarScope::new(req_s("jurisdiction")?, req_s("authority")?, req_s("rule")?).map_err(|e| format!("invalid scope: {e}"))?;
-    let zone = match m.get("zone") { None | Some(JsonValue::Null) => expected_zone, Some(JsonValue::String(s)) if !s.trim().is_empty() => s.trim(), _ => return Err("business_calendar.zone must be a non-empty string.".into()) };
-    let epoch = match m.get("epoch") { None | Some(JsonValue::Null) => 1u64, _ => parse_strict_i128_field(m, "epoch").and_then(|v| u64::try_from(v).ok()).ok_or("business_calendar.epoch must be a non-negative u64 integer.")? };
-    let ef: fpline_time::CivilDate = req_s("effective_from")?.parse().map_err(|_| "invalid business_calendar.effective_from (YYYY-MM-DD).")?;
-    let et: fpline_time::CivilDate = req_s("effective_to")?.parse().map_err(|_| "invalid business_calendar.effective_to (YYYY-MM-DD).")?;
-    let effective = DateRange::new(ef, et).map_err(|e| format!("invalid effective interval: {e}"))?;
-    let Some(JsonValue::Array(wk_raw)) = m.get("weekend") else { return Err("business_calendar.weekend must be an explicit JSON array of ISO weekday numbers (1..=7).".into()); };
-    let weekend: Vec<u8> = wk_raw.iter().map(|item| match item { JsonValue::Number(s) | JsonValue::String(s) if matches!(s.as_str(), "1" | "2" | "3" | "4" | "5" | "6" | "7") => s.parse::<u8>().ok(), _ => None }.ok_or("weekend entries must be canonical integers 1..=7.")).collect::<Result<_, _>>()?;
-    let holidays: Vec<fpline_time::CivilDate> = match m.get("holidays") {
-        None | Some(JsonValue::Null) => Vec::new(),
-        Some(JsonValue::Array(hs)) => hs.iter().map(|h| h.as_str().and_then(|s| s.trim().parse().ok()).ok_or("holidays entries must be YYYY-MM-DD strings.")).collect::<Result<_, _>>()?,
-        Some(_) => return Err("business_calendar.holidays must be a JSON array.".into()),
-    };
-    let observance = match m.get("observance") { None | Some(JsonValue::Null) => HolidayObservance::ListedDates, Some(JsonValue::String(s)) => match s.trim() { "listed_dates" => HolidayObservance::ListedDates, "nearest_weekday" => HolidayObservance::NearestWeekday, "following_monday" => HolidayObservance::FollowingMonday, _ => return Err("invalid observance (listed_dates|nearest_weekday|following_monday).".into()) }, _ => return Err("observance must be a string.".into()) };
-    let roll = match m.get("roll") { None | Some(JsonValue::Null) => RollConvention::Following, Some(JsonValue::String(s)) => match s.trim() { "following" => RollConvention::Following, "preceding" => RollConvention::Preceding, "unadjusted" => RollConvention::Unadjusted, _ => return Err("invalid roll (following|preceding|unadjusted).".into()) }, _ => return Err("roll must be a string.".into()) };
-    let Some(JsonValue::Array(src_raw)) = m.get("sources") else { return Err("business_calendar.sources must be a non-empty array of {reference, digest}.".into()); };
-    let mut sources = Vec::with_capacity(src_raw.len());
-    for s in src_raw {
-        let JsonValue::Object(sm) = s else { return Err("business_calendar.sources entry must be an object.".into()); };
-        if sm.keys().any(|k| !matches!(k.as_str(), "reference" | "digest")) { return Err("unknown field in business_calendar.sources entry.".into()); }
-        let r = sm.get("reference").and_then(JsonValue::as_str).map(str::trim).filter(|v| !v.is_empty()).ok_or("source.reference required.")?;
-        let d = sm.get("digest").and_then(JsonValue::as_str).and_then(|v| Digest::parse_hex(v.trim()).ok()).filter(|d| d.as_bytes() != &[0u8; 32]).ok_or("source.digest must be a non-zero 64-hex digest.")?;
-        sources.push(CalendarSource::new(r, d).map_err(|e| format!("invalid source: {e}"))?);
-    }
-    let cal_req = CalendarRequest::new(cal_id.clone(), scope.clone(), zone).map_err(|e| format!("invalid calendar zone: {e}"))?;
-    let lookup_req = CalendarRequest::new(cal_id, scope, expected_zone).map_err(|e| format!("invalid calendar request: {e}"))?;
-    let cal = BusinessDayCalendar::new(BusinessCalendarSpec { request: cal_req, epoch, effective, weekend, holidays, observance, roll, sources }).map_err(|e| format!("invalid business calendar: {e}"))?;
-    let reg = BusinessCalendarRegistry::new(vec![cal]).map_err(|e| format!("calendar registry error: {e}"))?;
-    Ok(Some((reg, lookup_req)))
+    let raw = json::encode(val).map_err(|e| format!("encode business_calendar: {e}"))?;
+    fpline_projection::calendar_codec::parse_business_calendar_json(&raw, expected_zone)
 }
 
 impl ServiceNode {
@@ -3135,46 +3103,12 @@ fn erb_manifest_json(
     b: &fpline_formats::erb::EvidenceRecoveryBundle,
 ) -> BTreeMap<String, JsonValue> {
     let rc = fpline_registry::canonical::CanonicalReplayClasses::embedded();
-    BTreeMap::from([
-        ("erb_id".into(), JsonValue::string(erb_id)),
-        ("bundle_digest".into(), JsonValue::string(digest_hex)),
-        ("anchor_id".into(), JsonValue::string(&b.anchor_id)),
-        ("world_id".into(), JsonValue::string(&b.world_id)),
-        ("requested_class".into(), JsonValue::string(b.requested_class.as_str())),
-        ("segment_count".into(), JsonValue::unsigned(b.segments.len() as u64)),
-        ("cas_count".into(), JsonValue::unsigned(b.cas_objects.len() as u64)),
-        ("receipt_count".into(), JsonValue::unsigned(b.external_receipts.len() as u64)),
-        ("blinding_vault_included".into(), JsonValue::Bool(b.blinding_vault_included)),
-        ("failure_domain_id".into(), JsonValue::string(&b.failure_domain_id)),
-        ("lane_tags".into(), JsonValue::Array(b.lane_tags.iter().map(JsonValue::string).collect())),
-        ("absence_list".into(), JsonValue::Array(b.absence_list.iter().map(|a| JsonValue::Object(BTreeMap::from([("object_ref".into(), JsonValue::string(&a.object_ref)), ("reason".into(), JsonValue::string(&a.reason)),]))).collect())),
-        ("m0_qualified_classes".into(), JsonValue::Array(rc.m0_qualified_classes().into_iter().map(|c| JsonValue::string(&c.id)).collect())),
-    ])
+    let m0: Vec<&str> = rc.m0_qualified_classes().into_iter().map(|c| c.id.as_str()).collect();
+    let bytes = fpline_formats::erb::encode_manifest_json(erb_id, digest_hex, b, &m0).unwrap_or_else(|_| b"{}".to_vec());
+    match json::parse(&bytes) { Ok(JsonValue::Object(m)) => m, _ => BTreeMap::new() }
 }
 
 fn erb_report_json(rep: &fpline_formats::erb::RecoveryVerificationReport) -> JsonValue {
-    let mut classes = BTreeMap::new();
-    for (cls, st) in &rep.class_statuses {
-        let mut obj = BTreeMap::from([("status".into(), JsonValue::string(st.tag()))]);
-        match st {
-            fpline_formats::erb::ReplayClassStatus::Met => {}
-            fpline_formats::erb::ReplayClassStatus::Partial { missing } => {
-                obj.insert("missing".into(), JsonValue::Array(missing.iter().map(JsonValue::string).collect()));
-            }
-            fpline_formats::erb::ReplayClassStatus::NotMet { reason } => {
-                obj.insert("reason".into(), JsonValue::string(reason));
-            }
-        }
-        classes.insert(cls.as_str().to_owned(), JsonValue::Object(obj));
-    }
-    JsonValue::Object(BTreeMap::from([
-        ("erb_id".into(), JsonValue::string(&rep.erb_id)),
-        ("anchor_id".into(), JsonValue::string(&rep.anchor_id)),
-        ("separate_failure_domain".into(), JsonValue::Bool(rep.separate_failure_domain)),
-        ("projections_rebuilt_from_genesis".into(), JsonValue::Bool(rep.projections_rebuilt_from_genesis)),
-        ("copied_projections_ignored".into(), JsonValue::unsigned(rep.copied_projections_ignored as u64)),
-        ("effective_lane_tags".into(), JsonValue::Array(rep.effective_lane_tags.iter().map(JsonValue::string).collect())),
-        ("report_digest".into(), JsonValue::string(hex_bytes(&rep.report_digest))),
-        ("classes".into(), JsonValue::Object(classes)),
-    ]))
+    let bytes = fpline_formats::erb::encode_report_json(rep).unwrap_or_else(|_| b"{}".to_vec());
+    json::parse(&bytes).unwrap_or(JsonValue::Null)
 }

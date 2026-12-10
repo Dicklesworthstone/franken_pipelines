@@ -277,3 +277,41 @@ pub fn load_or_create_lane_secret(
         Err(e) => Err(format!("publish lane_secret.key: {e}")),
     }
 }
+
+/// Atomically persist a private (`0o600`) file inside `dir` via unique staging file, `sync_all`,
+/// `rename`, and parent-directory durability flush (`BD-954`).
+pub fn write_atomic_private(dir: &Path, filename: &str, content: &[u8]) -> Result<(), String> {
+    let mut cc = Path::new(filename).components();
+    if !matches!((cc.next(), cc.next()), (Some(Component::Normal(_)), None)) {
+        return Err(format!("invalid private filename '{filename}'"));
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("create dir {}: {e}", dir.display()))?;
+    static NONCE: AtomicU64 = AtomicU64::new(1);
+    let seq = NONCE.fetch_add(1, Ordering::Relaxed);
+    let tag = &hash(content).to_hex()[..12];
+    let staging = dir.join(format!(".{filename}.staging.{}.{seq}.{tag}.tmp", std::process::id()));
+    let mut opts = fs::OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts
+        .open(&staging)
+        .map_err(|e| format!("open {filename} staging: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("chmod {filename} staging: {e}"))?;
+    }
+    f.write_all(content)
+        .and_then(|()| f.sync_all())
+        .map_err(|e| format!("write {filename} staging: {e}"))?;
+    drop(f);
+    fs::rename(&staging, dir.join(filename)).map_err(|e| format!("rename {filename}: {e}"))?;
+    OsDurableFs::new()
+        .flush_dir(dir, FlushMode::for_current_target())
+        .map_err(|e| format!("sync dir after {filename} rename: {e}"))
+}

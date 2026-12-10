@@ -22,13 +22,12 @@ use fpline_time::Instant;
 use fpline_units::Rational;
 use std::collections::BTreeMap;
 
-fn rat_s(r: Rational) -> String { if r.denominator() == 1 { r.numerator().to_string() } else { format!("{}/{}", r.numerator(), r.denominator()) } }
+use fpline_envelope::wire_args::{opt_str_field, opt_usize_field, parse_f64_field, parse_f64_val};
+use fpline_units::rational::format_rational as rat_s;
 fn opt_rat(r: Option<Rational>) -> JsonValue { r.map_or(JsonValue::Null, |v| JsonValue::string(rat_s(v))) }
 fn f12(v: f64) -> JsonValue { JsonValue::string(format!("{v:.12}")) }
 fn qconv(s: &str) -> Result<QuantileConvention, String> { match s { "type7" => Ok(QuantileConvention::Type7), "type6" => Ok(QuantileConvention::Type6), _ => Err(format!("unknown quantile convention `{s}`")) } }
 fn map_cer_cause(s: &str) -> Result<csf::CerExplanationCause, String> { match s { "calendar_convention" => Ok(csf::CerExplanationCause::CalendarConvention), "entity_convention" => Ok(csf::CerExplanationCause::EntityConvention), "monchy_2020_exception" => Ok(csf::CerExplanationCause::Monchy2020Exception), _ => Err(format!("unknown cer explanation cause `{s}`")) } }
-fn opt_str_field<'a>(m: &'a BTreeMap<String, JsonValue>, k: &str, default: &'a str) -> Result<&'a str, String> { match m.get(k) { None | Some(JsonValue::Null) => Ok(default), Some(JsonValue::String(s)) => Ok(s.as_str()), Some(_) => Err(format!("`{k}` must be a string")) } }
-fn opt_usize_field(m: &BTreeMap<String, JsonValue>, k: &str, default: usize) -> Result<usize, String> { match m.get(k) { None | Some(JsonValue::Null) => Ok(default), Some(v) => json_u64(v).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| format!("`{k}` must be a non-negative integer")) } }
 fn map_lin_op(o: wc::ParsedLineageOperand) -> lin::Operand { match o { wc::ParsedLineageOperand::BaseCost => lin::Operand::BaseCost, wc::ParsedLineageOperand::EndCost => lin::Operand::EndCost, wc::ParsedLineageOperand::BaseBarrelMiles => lin::Operand::BaseBarrelMiles, wc::ParsedLineageOperand::EndBarrelMiles => lin::Operand::EndBarrelMiles } }
 fn lin_op_s(o: lin::Operand) -> &'static str { match o { lin::Operand::BaseCost => "base_cost", lin::Operand::EndCost => "end_cost", lin::Operand::BaseBarrelMiles => "base_barrel_miles", lin::Operand::EndBarrelMiles => "end_barrel_miles" } }
 fn build_fact_req(r: &wc::ParsedLineageFactReq, sels: &BTreeMap<fpline_claim::FilingFactId, FilingSelection>) -> lin::FactRequirement {
@@ -40,11 +39,8 @@ fn ks_cmp_json(c: &ks::VolumeComparison) -> BTreeMap<String, JsonValue> {
     let (an, ad) = c.absolute_relative_residual();
     BTreeMap::from([("year".into(), JsonValue::Number(c.year.to_string())), ("row_count".into(), JsonValue::unsigned(c.rows.len() as u64)), ("cubic_metres_exact".into(), JsonValue::string(rat_s(c.cubic_metres))), ("cer_barrels_exact".into(), JsonValue::string(rat_s(c.cer_barrels))), ("filed_barrels_exact".into(), JsonValue::string(rat_s(c.filed_barrels))), ("signed_relative_residual_exact".into(), JsonValue::string(rat_s(c.signed_relative_residual))), ("abs_relative_residual_exact".into(), JsonValue::string(format!("{an}/{ad}"))), ("within_one_percent".into(), JsonValue::Bool(c.within_one_percent))])
 }
-fn parse_cf64_val(v: &JsonValue, label: &str) -> Result<CanonicalF64, String> {
-    let s = match v { JsonValue::String(s) | JsonValue::Number(s) => s.as_str(), _ => return Err(format!("{label} must be finite decimal string or number")) };
-    CanonicalF64::new(s.trim().parse::<f64>().map_err(|_| format!("{label} is not a valid f64"))?).map_err(|e| format!("{label}: {e}"))
-}
-fn parse_cf64_field(m: &BTreeMap<String, JsonValue>, k: &str) -> Result<CanonicalF64, String> { m.get(k).ok_or_else(|| format!("missing `{k}`")).and_then(|v| parse_cf64_val(v, k)) }
+fn parse_cf64_val(v: &JsonValue, label: &str) -> Result<CanonicalF64, String> { CanonicalF64::new(parse_f64_val(v, label)?).map_err(|e| format!("{label}: {e}")) }
+fn parse_cf64_field(m: &BTreeMap<String, JsonValue>, k: &str) -> Result<CanonicalF64, String> { CanonicalF64::new(parse_f64_field(m, k)?).map_err(|e| format!("{k}: {e}")) }
 fn contrast_json(c: &ff::ScoreContrast) -> JsonValue {
     let opt = |v: Option<CanonicalF64>| v.map_or(JsonValue::Null, |x| f12(x.get()));
     let (dec, why) = match c.decision { ff::ContrastDecision::CandidateBetter => ("candidate_better", None), ff::ContrastDecision::ReferenceBetter => ("reference_better", None), ff::ContrastDecision::Withheld { reason } => ("withheld", Some(reason)) };

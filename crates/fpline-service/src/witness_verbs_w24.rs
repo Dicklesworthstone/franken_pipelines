@@ -21,7 +21,7 @@ use fpline_time::Instant;
 use fpline_units::Rational;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn rat_str(r: Rational) -> String { if r.denominator() == 1 { r.numerator().to_string() } else { format!("{}/{}", r.numerator(), r.denominator()) } }
+use fpline_units::rational::format_rational as rat_str;
 fn fuel_class_str(c: csf::FuelScreenClass) -> String {
     match c { csf::FuelScreenClass::Consistent => "consistent".into(), csf::FuelScreenClass::ExplainedSubtotal => "explained_subtotal".into(), csf::FuelScreenClass::IssuerDiscrepancy => "issuer_discrepancy".into(), csf::FuelScreenClass::MissingInputs => "missing_inputs".into(), csf::FuelScreenClass::Unsupported(u) => format!("unsupported:{u:?}") }
 }

@@ -1413,51 +1413,24 @@ impl ServiceNode {
             };
             self.reply_refusal(verb, c, "RealLaneError", &msg, ex, vec![])
         };
-        let p_i128 = crate::daemon::parse_strict_i128_field;
-        let p_dig = |m: &BTreeMap<String, JsonValue>, k: &str| m.get(k).and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s.trim()).ok()).filter(|d| d.as_bytes() != &[0u8; 32]);
-        let p_u16 = |m: &BTreeMap<String, JsonValue>, k: &str| crate::daemon::parse_strict_i64_field(m, k).and_then(|v| u16::try_from(v).ok());
-        let p_kind = |s: &str| match s { "oil.page700.cos" => Some(CardKind::OilPage700Cos), "oil.page700.revenue" => Some(CardKind::OilPage700Revenue), "oil.page700.barrel_miles" => Some(CardKind::OilPage700BarrelMiles), "gas.page520.fuel" => Some(CardKind::GasPage520Fuel), "gas.page520.filed_lauf" => Some(CardKind::GasPage520FiledLauf), _ => None };
-        let Some(JsonValue::Array(raw_cards)) = args.get("cards") else { return bad("cards array is required."); };
+        let def_anc = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
+        let raw_req = match json::encode(&JsonValue::Object(args.clone())) { Ok(b) => b, Err(e) => return bad(&format!("encode args: {e}")) };
+        let parsed = match fpline_filing::vault_codec::decode_real_lane_request_json(&raw_req, &def_anc) { Ok(p) => p, Err(m) => return bad(&m) };
         let mut reg = CohortRegistry::new();
         let mut frozen_by_key: BTreeMap<String, RealLaneQuestion> = BTreeMap::new();
-        let def_anc = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".into());
-        for rc in raw_cards {
-            let JsonValue::Object(cm) = rc else { return bad("card entry must be a JSON object."); };
-            let (Some(ck), Some(kind), Some(name), Some(cid), Some(hk), Some(yr), Some(unit), Some(cut), Some(pol)) = (
-                cm.get("card_key").and_then(JsonValue::as_str), cm.get("kind").and_then(JsonValue::as_str).and_then(p_kind),
-                cm.get("internal_respondent_name").and_then(JsonValue::as_str), cm.get("internal_cid").and_then(JsonValue::as_str),
-                cm.get("horizon_kind").and_then(JsonValue::as_str), p_u16(cm, "year"),
-                cm.get("unit").and_then(JsonValue::as_str), crate::daemon::parse_strict_i64_field(cm, "cutoff_unix_secs"),
-                cm.get("resolution_policy").and_then(JsonValue::as_str),
-            ) else { return bad("card missing required fields."); };
-            let horizon = match hk {
-                "annual_unconditioned" => EstimandHorizon::AnnualUnconditioned { year: yr },
-                "q4_exact" => {
-                    let (Some(fid), Some(fd)) = (cm.get("ytd_q3_fact_id").and_then(JsonValue::as_str), p_dig(cm, "ytd_q3_digest")) else { return bad("q4_exact requires ytd_q3_fact_id and ytd_q3_digest."); };
-                    EstimandHorizon::Q4Exact { year: yr, ytd_q3_fact_id: fid.into(), ytd_q3_digest: fd }
-                }
-                "ytd_conditioned" => {
-                    let (Some(q), Some(yv), Some(fid), Some(fd)) = (crate::daemon::parse_strict_i64_field(cm, "ytd_quarter").and_then(|v| u8::try_from(v).ok()), p_i128(cm, "ytd_value_minor"), cm.get("ytd_fact_id").and_then(JsonValue::as_str), p_dig(cm, "ytd_digest")) else { return bad("ytd_conditioned requires ytd_quarter, ytd_value_minor, ytd_fact_id, ytd_digest."); };
-                    EstimandHorizon::YtdConditioned { year: yr, ytd_quarter: q, ytd_value_minor: yv, ytd_fact_id: fid.into(), ytd_digest: fd }
-                }
-                _ => return bad("horizon_kind must be annual_unconditioned|q4_exact|ytd_conditioned."),
+        for c in parsed.cards {
+            let kind = match c.kind.as_str() { "oil.page700.cos" => CardKind::OilPage700Cos, "oil.page700.revenue" => CardKind::OilPage700Revenue, "oil.page700.barrel_miles" => CardKind::OilPage700BarrelMiles, "gas.page520.fuel" => CardKind::GasPage520Fuel, _ => CardKind::GasPage520FiledLauf };
+            let horizon = match c.horizon {
+                fpline_filing::vault_codec::ParsedRlHorizon::AnnualUnconditioned { year } => EstimandHorizon::AnnualUnconditioned { year },
+                fpline_filing::vault_codec::ParsedRlHorizon::Q4Exact { year, ytd_q3_fact_id, ytd_q3_digest } => EstimandHorizon::Q4Exact { year, ytd_q3_fact_id, ytd_q3_digest },
+                fpline_filing::vault_codec::ParsedRlHorizon::YtdConditioned { year, ytd_quarter, ytd_value_minor, ytd_fact_id, ytd_digest } => EstimandHorizon::YtdConditioned { year, ytd_quarter, ytd_value_minor, ytd_fact_id, ytd_digest },
             };
-            let (Ok(ytd_p), Ok(ann_l), Ok(is_t1)) = (optional_bool_arg(cm, "ytd_vintage_present", false), optional_bool_arg(cm, "is_annual_labelled", false), optional_bool_arg(cm, "is_t1_nowcast", true)) else { return bad("card boolean flags must be booleans."); };
-            let anc = match optional_str_arg(cm, "anchor_id", &def_anc) { Ok(s) => s.to_owned(), Err(m) => return bad(m) };
-            let card = RealLaneQuestion { card_id: String::new(), card_key: ck.into(), kind, internal_respondent_name: name.into(), internal_cid: cid.into(), horizon, ytd_vintage_present: ytd_p, is_annual_labelled: ann_l, is_t1_nowcast: is_t1, unit: unit.into(), anchor_id: anc, cutoff_unix_secs: cut, resolution_policy: pol.into(), digest: Digest::from_bytes([0u8; 32]) };
-            match reg.admit(card) { Ok(fr) => { frozen_by_key.insert(ck.into(), fr); } Err(e) => return rl_err(e) }
+            let card = RealLaneQuestion { card_id: String::new(), card_key: c.card_key.clone(), kind, internal_respondent_name: c.internal_respondent_name, internal_cid: c.internal_cid, horizon, ytd_vintage_present: c.ytd_vintage_present, is_annual_labelled: c.is_annual_labelled, is_t1_nowcast: c.is_t1_nowcast, unit: c.unit, anchor_id: c.anchor_id, cutoff_unix_secs: c.cutoff_unix_secs, resolution_policy: c.resolution_policy, digest: Digest::from_bytes([0u8; 32]) };
+            match reg.admit(card) { Ok(fr) => { frozen_by_key.insert(c.card_key, fr); } Err(e) => return rl_err(e) }
         }
-        match args.get("exclusions") {
-            None | Some(JsonValue::Null) => {}
-            Some(JsonValue::Array(exs)) => {
-                for rx in exs {
-                    let JsonValue::Object(xm) = rx else { return bad("exclusion must be an object."); };
-                    let sec = match xm.get("sector").and_then(JsonValue::as_str) { Some("oil") => RealLaneSector::Oil, Some("gas") => RealLaneSector::Gas, _ => return bad("exclusion sector must be oil|gas.") };
-                    let (Some(cid), Some(rsn), Some(ed)) = (xm.get("internal_cid").and_then(JsonValue::as_str), xm.get("reason").and_then(JsonValue::as_str), p_dig(xm, "evidence_digest")) else { return bad("exclusion requires internal_cid, reason, evidence_digest."); };
-                    if let Err(e) = reg.record_exclusion(CohortExclusion { internal_cid: cid.into(), sector: sec, reason: rsn.into(), evidence_digest: ed }) { return rl_err(e); }
-                }
-            }
-            Some(_) => return bad("exclusions must be a JSON array."),
+        for ex in parsed.exclusions {
+            let sec = if ex.sector == "oil" { RealLaneSector::Oil } else { RealLaneSector::Gas };
+            if let Err(e) = reg.record_exclusion(CohortExclusion { internal_cid: ex.internal_cid, sector: sec, reason: ex.reason, evidence_digest: ex.evidence_digest }) { return rl_err(e); }
         }
         let den = reg.denominators();
         let pubs = match reg.public_summaries(&self.lane_secret) { Ok(p) => p, Err(e) => return rl_err(e) };
@@ -1475,57 +1448,30 @@ impl ServiceNode {
                 ("public_digest".into(), JsonValue::string(s.public_digest.to_hex())),
             ]))).collect())),
         ]);
-        match args.get("baseline") {
-            None | Some(JsonValue::Null) => {}
-            Some(JsonValue::Object(bm)) => {
-                let (Some(ck), Some(rid), Some(iref), Some(prule), Some(cw), Some(mc), Some(JsonValue::Array(rh))) = (
-                    bm.get("card_key").and_then(JsonValue::as_str), bm.get("recipe_id").and_then(JsonValue::as_str), bm.get("index_ref").and_then(JsonValue::as_str),
-                    bm.get("persistence_rule").and_then(JsonValue::as_str), crate::daemon::parse_strict_i64_field(bm, "climatology_window_years").and_then(|v| usize::try_from(v).ok()),
-                    crate::daemon::parse_strict_i64_field(bm, "min_clim_history_years").and_then(|v| usize::try_from(v).ok()), bm.get("history"),
-                ) else { return bad("baseline missing required fields."); };
-                let Some(card) = frozen_by_key.get(ck) else { return bad("baseline card_key not in admitted cards."); };
-                let mult = match bm.get("index_multiplier_millionths") { None | Some(JsonValue::Null) => None, _ => match crate::daemon::parse_strict_i128_field(bm, "index_multiplier_millionths").and_then(|v| u64::try_from(v).ok()) { Some(v) => Some(v), None => return bad("invalid index_multiplier_millionths.") } };
-                let mut hist = Vec::with_capacity(rh.len());
-                for ho in rh {
-                    let JsonValue::Object(hm) = ho else { return bad("history entry must be an object."); };
-                    let (Some(y), Some(vm), Some(fid), Some(fd), Some(pu)) = (p_u16(hm, "year"), p_i128(hm, "value_minor"), hm.get("fact_id").and_then(JsonValue::as_str), p_dig(hm, "fact_digest"), crate::daemon::parse_strict_i64_field(hm, "published_at_unix_secs")) else { return bad("history entry missing required fields."); };
-                    hist.push(HistoricalObservation { year: y, value_minor: vm, fact_id: fid.into(), fact_digest: fd, published_at_unix_secs: pu });
-                }
-                let recipe = ComparatorRecipe { recipe_id: rid.into(), index_ref: iref.into(), index_multiplier_millionths: mult, persistence_rule: prule.into(), climatology_window_years: cw, min_clim_history_years: mc, anchor_id: card.anchor_id.clone(), cutoff_unix_secs: card.cutoff_unix_secs };
-                let bundle = match evaluate_baseline_arms(card, &recipe, &hist) { Ok(b) => b, Err(e) => return rl_err(e) };
-                let blinded = match card.public_render(&self.lane_secret) { Ok(p) => p.card_id, Err(e) => return rl_err(e) };
-                let arms_obj: BTreeMap<String, JsonValue> = bundle.arms.into_iter().map(|(k, v)| (k.as_str().to_owned(), match v {
-                    ArmOutcome::Forecast { value_minor, source_years, .. } => JsonValue::Object(BTreeMap::from([("status".into(), JsonValue::string("forecast")), ("value_minor".into(), JsonValue::string(value_minor.to_string())), ("source_years".into(), JsonValue::Array(source_years.into_iter().map(|y| JsonValue::unsigned(u64::from(y))).collect()))])),
-                    ArmOutcome::InsufficientHistory { observed_periods, required_periods } => JsonValue::Object(BTreeMap::from([("status".into(), JsonValue::string("insufficient_history")), ("observed_periods".into(), JsonValue::unsigned(observed_periods as u64)), ("required_periods".into(), JsonValue::unsigned(required_periods as u64))])),
-                    ArmOutcome::MissingIndex { observed_periods } => JsonValue::Object(BTreeMap::from([("status".into(), JsonValue::string("missing_index")), ("observed_periods".into(), JsonValue::unsigned(observed_periods as u64))])),
-                })).collect();
-                let mut bh = fpline_core::hash::Hasher::new();
-                bh.update(b"fpline.real_lane.blinded_bundle.v1\0");
-                bh.update(&self.lane_secret);
-                bh.update(bundle.bundle_digest.as_bytes());
-                let blinded_bundle_digest = bh.finalize().to_hex();
-                data.insert("baseline_bundle".into(), JsonValue::Object(BTreeMap::from([("card_id".into(), JsonValue::string(blinded)), ("recipe_digest".into(), JsonValue::string(bundle.recipe_digest.to_hex())), ("bundle_digest".into(), JsonValue::string(blinded_bundle_digest)), ("arms".into(), JsonValue::Object(arms_obj))])));
-            }
-            Some(_) => return bad("baseline must be a JSON object."),
+        if let Some(bm) = parsed.baseline {
+            let Some(card) = frozen_by_key.get(&bm.card_key) else { return bad("baseline card_key not in admitted cards."); };
+            let hist: Vec<HistoricalObservation> = bm.history.into_iter().map(|h| HistoricalObservation { year: h.year, value_minor: h.value_minor, fact_id: h.fact_id, fact_digest: h.fact_digest, published_at_unix_secs: h.published_at_unix_secs }).collect();
+            let recipe = ComparatorRecipe { recipe_id: bm.recipe_id, index_ref: bm.index_ref, index_multiplier_millionths: bm.index_multiplier_millionths, persistence_rule: bm.persistence_rule, climatology_window_years: bm.climatology_window_years, min_clim_history_years: bm.min_clim_history_years, anchor_id: card.anchor_id.clone(), cutoff_unix_secs: card.cutoff_unix_secs };
+            let bundle = match evaluate_baseline_arms(card, &recipe, &hist) { Ok(b) => b, Err(e) => return rl_err(e) };
+            let blinded = match card.public_render(&self.lane_secret) { Ok(p) => p.card_id, Err(e) => return rl_err(e) };
+            let arms_obj: BTreeMap<String, JsonValue> = bundle.arms.into_iter().map(|(k, v)| (k.as_str().to_owned(), match v {
+                ArmOutcome::Forecast { value_minor, source_years, .. } => JsonValue::Object(BTreeMap::from([("status".into(), JsonValue::string("forecast")), ("value_minor".into(), JsonValue::string(value_minor.to_string())), ("source_years".into(), JsonValue::Array(source_years.into_iter().map(|y| JsonValue::unsigned(u64::from(y))).collect()))])),
+                ArmOutcome::InsufficientHistory { observed_periods, required_periods } => JsonValue::Object(BTreeMap::from([("status".into(), JsonValue::string("insufficient_history")), ("observed_periods".into(), JsonValue::unsigned(observed_periods as u64)), ("required_periods".into(), JsonValue::unsigned(required_periods as u64))])),
+                ArmOutcome::MissingIndex { observed_periods } => JsonValue::Object(BTreeMap::from([("status".into(), JsonValue::string("missing_index")), ("observed_periods".into(), JsonValue::unsigned(observed_periods as u64))])),
+            })).collect();
+            let mut bh = fpline_core::hash::Hasher::new();
+            bh.update(b"fpline.real_lane.blinded_bundle.v1\0"); bh.update(&self.lane_secret); bh.update(bundle.bundle_digest.as_bytes());
+            data.insert("baseline_bundle".into(), JsonValue::Object(BTreeMap::from([("card_id".into(), JsonValue::string(blinded)), ("recipe_digest".into(), JsonValue::string(bundle.recipe_digest.to_hex())), ("bundle_digest".into(), JsonValue::string(bh.finalize().to_hex())), ("arms".into(), JsonValue::Object(arms_obj))])));
         }
-        match args.get("schedules") {
-            None | Some(JsonValue::Null) => {}
-            Some(JsonValue::Array(raw_sc)) => {
-                let mut svs = Vec::with_capacity(raw_sc.len());
-                for rs in raw_sc {
-                    let JsonValue::Object(sm) = rs else { return bad("schedule entry must be an object."); };
-                    let fam = match sm.get("family").and_then(JsonValue::as_str) { Some("early_q1") => ForecastFamily::EarlyQ1, Some("calendar_2027") => ForecastFamily::Calendar2027, Some("t1_nowcast") => ForecastFamily::T1Nowcast, _ => return bad("schedule family must be early_q1|calendar_2027|t1_nowcast.") };
-                    let sc = match sm.get("scoring_claim").and_then(JsonValue::as_str) { Some("central_interval_winkler") => ScoringClaimKind::CentralIntervalWinkler, Some("full_law_crps") => ScoringClaimKind::FullLawCrps, Some("binary_brier_log") => ScoringClaimKind::BinaryBrierLog, Some("endpoint_only_crps") => ScoringClaimKind::EndpointOnlyCrps, _ => return bad("invalid scoring_claim.") };
-                    let (Some(sk), Some(cid), Some(ts), Some(epd), Some(cd)) = (sm.get("schedule_key").and_then(JsonValue::as_str), sm.get("card_id").and_then(JsonValue::as_str), crate::daemon::parse_strict_i64_field(sm, "target_start_unix_secs"), crate::daemon::parse_strict_i64_field(sm, "earliest_public_disclosure_unix_secs"), p_dig(sm, "commitment_digest")) else { return bad("schedule entry missing required fields."); };
-                    let ico = match sm.get("information_cutoff_unix_secs") { None | Some(JsonValue::Null) => None, _ => match crate::daemon::parse_strict_i64_field(sm, "information_cutoff_unix_secs") { Some(v) => Some(v), None => return bad("invalid information_cutoff_unix_secs.") } };
-                    let rts = match sm.get("receipt_unix_secs") { None | Some(JsonValue::Null) => None, _ => match crate::daemon::parse_strict_i64_field(sm, "receipt_unix_secs") { Some(v) => Some(v), None => return bad("invalid receipt_unix_secs.") } };
-                    let syn = match optional_bool_arg(sm, "is_synthetic_receipt", false) { Ok(b) => b, Err(m) => return bad(m) };
-                    let v = match classify_pre_period_forecast(&ScheduledFilingForecast { schedule_key: sk.into(), family: fam, card_id: cid.into(), target_start_unix_secs: ts, earliest_public_disclosure_unix_secs: epd, information_cutoff_unix_secs: ico, scoring_claim: sc, receipt_unix_secs: rts, is_synthetic_receipt: syn, commitment_digest: cd }) { Ok(v) => v, Err(e) => return rl_err(e) };
-                    svs.push(JsonValue::Object(BTreeMap::from([("entry_id".into(), JsonValue::string(&v.entry_id)), ("disposition".into(), JsonValue::string(format!("{:?}", v.disposition))), ("counted_eligible".into(), JsonValue::Bool(v.counted_eligible)), ("refusal_code".into(), v.refusal_code.map_or(JsonValue::Null, |c| JsonValue::unsigned(u64::from(c)))), ("digest".into(), JsonValue::string(v.digest.to_hex()))])));
-                }
-                data.insert("schedule_verdicts".into(), JsonValue::Array(svs));
+        if !parsed.schedules.is_empty() {
+            let mut svs = Vec::with_capacity(parsed.schedules.len());
+            for rs in parsed.schedules {
+                let fam = match rs.family.as_str() { "early_q1" => ForecastFamily::EarlyQ1, "calendar_2027" => ForecastFamily::Calendar2027, _ => ForecastFamily::T1Nowcast };
+                let sc = match rs.scoring_claim.as_str() { "central_interval_winkler" => ScoringClaimKind::CentralIntervalWinkler, "full_law_crps" => ScoringClaimKind::FullLawCrps, "binary_brier_log" => ScoringClaimKind::BinaryBrierLog, _ => ScoringClaimKind::EndpointOnlyCrps };
+                let v = match classify_pre_period_forecast(&ScheduledFilingForecast { schedule_key: rs.schedule_key, family: fam, card_id: rs.card_id, target_start_unix_secs: rs.target_start_unix_secs, earliest_public_disclosure_unix_secs: rs.earliest_public_disclosure_unix_secs, information_cutoff_unix_secs: rs.information_cutoff_unix_secs, scoring_claim: sc, receipt_unix_secs: rs.receipt_unix_secs, is_synthetic_receipt: rs.is_synthetic_receipt, commitment_digest: rs.commitment_digest }) { Ok(v) => v, Err(e) => return rl_err(e) };
+                svs.push(JsonValue::Object(BTreeMap::from([("entry_id".into(), JsonValue::string(&v.entry_id)), ("disposition".into(), JsonValue::string(format!("{:?}", v.disposition))), ("counted_eligible".into(), JsonValue::Bool(v.counted_eligible)), ("refusal_code".into(), v.refusal_code.map_or(JsonValue::Null, |c| JsonValue::unsigned(u64::from(c)))), ("digest".into(), JsonValue::string(v.digest.to_hex()))])));
             }
-            Some(_) => return bad("schedules must be a JSON array."),
+            data.insert("schedule_verdicts".into(), JsonValue::Array(svs));
         }
         self.reply_ok(verb, self.latest_anchor_id.clone(), data, format!("real_lane: oil={} gas={} excluded={}", den.oil_distinct_filers, den.gas_distinct_filers, den.excluded_count))
     }
@@ -2535,63 +2481,42 @@ impl ServiceNode {
     /// public CAS objects and `CELL-FCST` ledger deltas.
     #[cfg(feature = "m0")]
     pub(crate) fn persist_forecast_vault(&self) -> Result<(), String> {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static VAULT_NONCE: AtomicU64 = AtomicU64::new(1);
-        let ops_dir = self.data_dir.join("ops");
-        std::fs::create_dir_all(&ops_dir).map_err(|e| format!("create ops dir: {e}"))?;
-        let mut items = Vec::with_capacity(self.forecasts.len());
-        for stored in self.forecasts.values() {
+        use fpline_filing::vault_codec::{ForecastLawWire, ForecastVaultEntryWire, MixtureCompWire};
+        let entries: Vec<ForecastVaultEntryWire> = self.forecasts.values().map(|stored| {
             let reg = &stored.registration;
-            let law_obj = match &reg.law {
-                fpline_forecast::RegisteredLaw::Gaussian { space, mean, std_dev } => JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("gaussian")), ("quantity".into(), JsonValue::string(space.quantity())), ("unit".into(), JsonValue::string(space.unit())), ("mean_bits".into(), JsonValue::string(mean.to_bits().to_string())), ("std_dev_bits".into(), JsonValue::string(std_dev.to_bits().to_string()))])),
-                fpline_forecast::RegisteredLaw::CentralInterval { space, lower, upper, alpha } => JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("interval")), ("quantity".into(), JsonValue::string(space.quantity())), ("unit".into(), JsonValue::string(space.unit())), ("lower_bits".into(), JsonValue::string(lower.to_bits().to_string())), ("upper_bits".into(), JsonValue::string(upper.to_bits().to_string())), ("alpha_bits".into(), JsonValue::string(alpha.value().to_bits().to_string()))])),
-                fpline_forecast::RegisteredLaw::Bernoulli { event, probability } => JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("bernoulli")), ("event".into(), JsonValue::string(event.id())), ("probability_bits".into(), JsonValue::string(probability.value().to_bits().to_string()))])),
-                fpline_forecast::RegisteredLaw::GaussianMixture { mixture, declared_atoms } => {
-                    let comps = mixture.components().iter().zip(mixture.weights()).map(|(c, w)| match c {
-                        fpline_forecast::MixtureComponent::Atom(a) => JsonValue::Object(BTreeMap::from([("t".into(), JsonValue::string("atom")), ("v".into(), JsonValue::string(a.value().to_bits().to_string())), ("w".into(), JsonValue::string(w.value().to_bits().to_string()))])),
-                        fpline_forecast::MixtureComponent::Gaussian(g) => JsonValue::Object(BTreeMap::from([("t".into(), JsonValue::string("gauss")), ("m".into(), JsonValue::string(g.mean().value().to_bits().to_string())), ("s".into(), JsonValue::string(g.standard_deviation().target().value().to_bits().to_string())), ("w".into(), JsonValue::string(w.value().to_bits().to_string()))])),
-                    }).collect();
-                    let atoms = declared_atoms.iter().map(|a| JsonValue::string(a.value().to_bits().to_string())).collect();
-                    JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("mixture")), ("quantity".into(), JsonValue::string(mixture.quantity_space().quantity())), ("unit".into(), JsonValue::string(mixture.quantity_space().unit())), ("components".into(), JsonValue::Array(comps)), ("atoms".into(), JsonValue::Array(atoms))]))
-                }
+            let law = match &reg.law {
+                fpline_forecast::RegisteredLaw::Gaussian { space, mean, std_dev } => ForecastLawWire::Gaussian { quantity: space.quantity().into(), unit: space.unit().into(), mean_bits: mean.to_bits(), std_dev_bits: std_dev.to_bits() },
+                fpline_forecast::RegisteredLaw::CentralInterval { space, lower, upper, alpha } => ForecastLawWire::Interval { quantity: space.quantity().into(), unit: space.unit().into(), lower_bits: lower.to_bits(), upper_bits: upper.to_bits(), alpha_bits: alpha.value().to_bits() },
+                fpline_forecast::RegisteredLaw::Bernoulli { event, probability } => ForecastLawWire::Bernoulli { event: event.id().into(), probability_bits: probability.value().to_bits() },
+                fpline_forecast::RegisteredLaw::GaussianMixture { mixture, declared_atoms } => ForecastLawWire::Mixture {
+                    quantity: mixture.quantity_space().quantity().into(), unit: mixture.quantity_space().unit().into(),
+                    components: mixture.components().iter().zip(mixture.weights()).map(|(c, w)| match c {
+                        fpline_forecast::MixtureComponent::Atom(a) => MixtureCompWire::Atom { v_bits: a.value().to_bits(), w_bits: w.value().to_bits() },
+                        fpline_forecast::MixtureComponent::Gaussian(g) => MixtureCompWire::Gauss { m_bits: g.mean().value().to_bits(), s_bits: g.standard_deviation().target().value().to_bits(), w_bits: w.value().to_bits() },
+                    }).collect(),
+                    atoms_bits: declared_atoms.iter().map(|a| a.value().to_bits()).collect(),
+                },
             };
-            let source_digests = reg.source_digests.iter().map(|d| JsonValue::string(d.to_hex())).collect();
-            let mut obj = BTreeMap::from([
-                ("registration_id".into(), JsonValue::string(&stored.commitment.registration_id)), ("question_id".into(), JsonValue::string(&reg.question_id)),
-                ("respondent_id".into(), JsonValue::string(&reg.respondent_id)), ("anchor_id".into(), JsonValue::string(&reg.anchor_id)),
-                ("author_principal".into(), JsonValue::string(&reg.author_principal)), ("estimand".into(), JsonValue::string(reg.estimand.as_str())),
-                ("target_start_unix_secs".into(), JsonValue::unsigned(u64::try_from(reg.target_start_unix_secs).unwrap_or(0))),
-                ("disclosure_search_rule".into(), JsonValue::string(&reg.disclosure_search_rule)), ("law".into(), law_obj),
-                ("source_digests".into(), JsonValue::Array(source_digests)), ("is_nowcast_at_issue".into(), JsonValue::Bool(reg.is_nowcast_at_issue)),
-                ("nonce_hex".into(), JsonValue::string(hex_bytes(stored.nonce.as_bytes()))), ("commitment_digest".into(), JsonValue::string(stored.commitment.commitment_digest.to_hex())),
-                ("registrar_principal".into(), JsonValue::string(&stored.registrar_principal)), ("resolved".into(), JsonValue::Bool(stored.resolved)),
-            ]);
-            if let Some(rd) = stored.resolution_digest { obj.insert("resolution_digest".into(), JsonValue::string(rd.to_hex())); }
-            items.push(JsonValue::Object(obj));
-        }
-        let doc = JsonValue::Object(BTreeMap::from([("schema".into(), JsonValue::string("fpline.forecast_vault/1")), ("entries".into(), JsonValue::Array(items))]));
-        let bytes = json::encode(&doc).map_err(|e| format!("encode forecast vault: {e}"))?;
-        let seq = VAULT_NONCE.fetch_add(1, Ordering::Relaxed);
-        let staging = ops_dir.join(format!(".forecast_vault.json.staging.{}.{seq}.{}.tmp", std::process::id(), &hash(&bytes).to_hex()[..12]));
-        let mut f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&staging).map_err(|e| format!("open forecast vault staging: {e}"))?;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("chmod forecast vault staging: {e}"))?;
-        f.write_all(&bytes).and_then(|()| f.write_all(b"\n")).and_then(|()| f.sync_all()).map_err(|e| format!("write forecast vault staging: {e}"))?;
-        drop(f);
-        std::fs::rename(&staging, ops_dir.join("forecast_vault.json")).map_err(|e| format!("rename forecast vault: {e}"))?;
-        fpline_runtime::storage::DurableFs::flush_dir(&mut fpline_runtime::storage::OsDurableFs::new(), &ops_dir, fpline_runtime::storage::FlushMode::for_current_target()).map_err(|e| format!("sync ops dir after vault rename: {e}"))
+            ForecastVaultEntryWire {
+                registration_id: Some(stored.commitment.registration_id.clone()), question_id: reg.question_id.clone(), respondent_id: reg.respondent_id.clone(), anchor_id: reg.anchor_id.clone(),
+                author_principal: reg.author_principal.clone(), estimand: reg.estimand.as_str().into(), target_start_unix_secs: reg.target_start_unix_secs, disclosure_search_rule: reg.disclosure_search_rule.clone(),
+                law, source_digests: reg.source_digests.clone(), is_nowcast_at_issue: reg.is_nowcast_at_issue, nonce_bytes: *stored.nonce.as_bytes(),
+                commitment_digest: Some(stored.commitment.commitment_digest), registrar_principal: stored.registrar_principal.clone(), resolved: stored.resolved, resolution_digest: stored.resolution_digest,
+            }
+        }).collect();
+        let bytes = fpline_filing::vault_codec::encode_forecast_vault_json(&entries)?;
+        fpline_runtime::fs_ops::write_atomic_private(&self.data_dir.join("ops"), "forecast_vault.json", &bytes)
     }
 
     /// Reload private forecast reveal vault on daemon startup and reconcile resolved IDs
     /// against committed `CELL-FCST` `forecast.resolve` deltas.
     #[cfg(feature = "m0")]
     pub(crate) fn reload_forecast_vault(&mut self) -> Result<(), String> {
+        use fpline_filing::vault_codec::{ForecastLawWire, MixtureCompWire};
         let path = self.data_dir.join("ops/forecast_vault.json");
         if matches!(std::fs::symlink_metadata(&path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Ok(()); }
         let raw = fpline_runtime::storage::DurableFs::read_bytes(&fpline_runtime::storage::OsDurableFs::new(), &path).map_err(|e| format!("read forecast vault: {e}"))?;
-        let val = json::parse(&raw).map_err(|e| format!("parse forecast vault: {e}"))?;
-        let Some(JsonValue::Array(entries)) = val.get("entries") else { return Err("forecast vault missing entries array".into()); };
+        let entries = fpline_filing::vault_codec::decode_forecast_vault_json(&raw)?;
         let (mut committed_in_ledger, mut resolved_in_ledger) = (std::collections::BTreeSet::new(), BTreeMap::<String, fpline_core::Digest>::new());
         for b in self.ledger.batches_for(ContextId::CellFcst) {
             for d in &b.deltas {
@@ -2604,64 +2529,35 @@ impl ServiceNode {
                 }
             }
         }
-        fn gstr<'a>(obj: &'a JsonValue, k: &str, msg: &'static str) -> Result<&'a str, &'static str> { obj.get(k).and_then(JsonValue::as_str).ok_or(msg) }
-        let parse_bits = |obj: &JsonValue, key: &str| -> Result<fpline_core::CanonicalF64, String> {
-            let bits: u64 = obj.get(key).and_then(JsonValue::as_str).ok_or_else(|| format!("vault entry missing {key}"))?.parse().map_err(|_| format!("invalid u64 bits for {key}"))?;
-            fpline_core::CanonicalF64::new(f64::from_bits(bits)).map_err(|e| format!("invalid f64 for {key}: {e}"))
-        };
+        let cf64 = |bits: u64, k: &str| fpline_core::CanonicalF64::new(f64::from_bits(bits)).map_err(|e| format!("invalid f64 for {k}: {e}"));
         for item in entries {
-            let (question_id, respondent_id, anchor_id, author_principal, estimand_str, disclosure_rule) = (
-                gstr(item, "question_id", "vault entry missing question_id")?, gstr(item, "respondent_id", "vault entry missing respondent_id")?,
-                gstr(item, "anchor_id", "vault entry missing anchor_id")?, gstr(item, "author_principal", "vault entry missing author_principal")?,
-                gstr(item, "estimand", "vault entry missing estimand")?, gstr(item, "disclosure_search_rule", "vault entry missing disclosure_search_rule")?,
-            );
-            let estimand = fpline_forecast::ForecastEstimand::parse(estimand_str).ok_or("vault entry invalid estimand")?;
-            let target_start_unix_secs = item.get("target_start_unix_secs").and_then(json_u64).and_then(|v| i64::try_from(v).ok()).ok_or("vault entry missing target_start_unix_secs")?;
-            let is_nowcast = matches!(item.get("is_nowcast_at_issue"), Some(JsonValue::Bool(true)));
-            let law_val = item.get("law").ok_or("vault entry missing law")?;
-            let qspace = |lv: &JsonValue, mq: &'static str, mu: &'static str| fpline_forecast::QuantitySpace::new(gstr(lv, "quantity", mq)?, gstr(lv, "unit", mu)?).map_err(|e| format!("vault space: {e}"));
-            let law = match gstr(law_val, "kind", "vault law missing kind")? {
-                "gaussian" => fpline_forecast::RegisteredLaw::Gaussian { space: qspace(law_val, "vault gaussian missing quantity", "vault gaussian missing unit")?, mean: parse_bits(law_val, "mean_bits")?, std_dev: parse_bits(law_val, "std_dev_bits")? },
-                "interval" => fpline_forecast::RegisteredLaw::CentralInterval { space: qspace(law_val, "vault interval missing quantity", "vault interval missing unit")?, lower: parse_bits(law_val, "lower_bits")?, upper: parse_bits(law_val, "upper_bits")?, alpha: fpline_forecast::Probability::new(parse_bits(law_val, "alpha_bits")?).map_err(|e| format!("vault alpha: {e}"))? },
-                "bernoulli" => fpline_forecast::RegisteredLaw::Bernoulli { event: fpline_forecast::EventSpace::new(gstr(law_val, "event", "vault bernoulli missing event")?).map_err(|e| format!("vault event: {e}"))?, probability: fpline_forecast::Probability::new(parse_bits(law_val, "probability_bits")?).map_err(|e| format!("vault probability: {e}"))? },
-                "mixture" => {
-                    let sp = qspace(law_val, "vault mix qty", "vault mix unit")?;
-                    let Some(JsonValue::Array(cs)) = law_val.get("components") else { return Err("vault mix components".into()); };
-                    let (mut comps, mut ws) = (Vec::with_capacity(cs.len()), Vec::with_capacity(cs.len()));
-                    for c in cs {
-                        ws.push(fpline_forecast::PositiveWeight::new(parse_bits(c, "w")?).map_err(|e| format!("vault w: {e}"))?);
-                        match c.get("t").and_then(JsonValue::as_str) {
-                            Some("atom") => comps.push(fpline_forecast::MixtureComponent::Atom(fpline_forecast::TargetValue::new(sp.clone(), parse_bits(c, "v")?))),
-                            Some("gauss") => comps.push(fpline_forecast::MixtureComponent::Gaussian(fpline_forecast::Gaussian::new(fpline_forecast::TargetValue::new(sp.clone(), parse_bits(c, "m")?), fpline_forecast::TargetScale::new(fpline_forecast::TargetValue::new(sp.clone(), parse_bits(c, "s")?)).map_err(|e| format!("vault s: {e}"))?).map_err(|e| format!("vault g: {e}"))?)),
-                            _ => return Err("vault mix comp kind".into()),
+            let estimand = fpline_forecast::ForecastEstimand::parse(&item.estimand).ok_or("vault entry invalid estimand")?;
+            let law = match item.law {
+                ForecastLawWire::Gaussian { quantity, unit, mean_bits, std_dev_bits } => fpline_forecast::RegisteredLaw::Gaussian { space: fpline_forecast::QuantitySpace::new(&quantity, &unit).map_err(|e| format!("vault space: {e}"))?, mean: cf64(mean_bits, "mean_bits")?, std_dev: cf64(std_dev_bits, "std_dev_bits")? },
+                ForecastLawWire::Interval { quantity, unit, lower_bits, upper_bits, alpha_bits } => fpline_forecast::RegisteredLaw::CentralInterval { space: fpline_forecast::QuantitySpace::new(&quantity, &unit).map_err(|e| format!("vault space: {e}"))?, lower: cf64(lower_bits, "lower_bits")?, upper: cf64(upper_bits, "upper_bits")?, alpha: fpline_forecast::Probability::new(cf64(alpha_bits, "alpha_bits")?).map_err(|e| format!("vault alpha: {e}"))? },
+                ForecastLawWire::Bernoulli { event, probability_bits } => fpline_forecast::RegisteredLaw::Bernoulli { event: fpline_forecast::EventSpace::new(&event).map_err(|e| format!("vault event: {e}"))?, probability: fpline_forecast::Probability::new(cf64(probability_bits, "probability_bits")?).map_err(|e| format!("vault probability: {e}"))? },
+                ForecastLawWire::Mixture { quantity, unit, components, atoms_bits } => {
+                    let sp = fpline_forecast::QuantitySpace::new(&quantity, &unit).map_err(|e| format!("vault space: {e}"))?;
+                    let (mut comps, mut ws) = (Vec::with_capacity(components.len()), Vec::with_capacity(components.len()));
+                    for c in components {
+                        match c {
+                            MixtureCompWire::Atom { v_bits, w_bits } => { ws.push(fpline_forecast::PositiveWeight::new(cf64(w_bits, "w")?).map_err(|e| format!("vault w: {e}"))?); comps.push(fpline_forecast::MixtureComponent::Atom(fpline_forecast::TargetValue::new(sp.clone(), cf64(v_bits, "v")?))); }
+                            MixtureCompWire::Gauss { m_bits, s_bits, w_bits } => { ws.push(fpline_forecast::PositiveWeight::new(cf64(w_bits, "w")?).map_err(|e| format!("vault w: {e}"))?); comps.push(fpline_forecast::MixtureComponent::Gaussian(fpline_forecast::Gaussian::new(fpline_forecast::TargetValue::new(sp.clone(), cf64(m_bits, "m")?), fpline_forecast::TargetScale::new(fpline_forecast::TargetValue::new(sp.clone(), cf64(s_bits, "s")?)).map_err(|e| format!("vault s: {e}"))?).map_err(|e| format!("vault g: {e}"))?)); }
                         }
                     }
-                    let Some(JsonValue::Array(av)) = law_val.get("atoms") else { return Err("vault atoms must be array".into()); };
-                    let mut atoms = Vec::with_capacity(av.len());
-                    for a in av { let b: u64 = a.as_str().ok_or("vault atom")?.parse().map_err(|_| "vault atom bits")?; atoms.push(fpline_forecast::TargetValue::new(sp.clone(), fpline_core::CanonicalF64::new(f64::from_bits(b)).map_err(|e| format!("vault a: {e}"))?)); }
+                    let atoms = atoms_bits.into_iter().map(|b| Ok::<_, String>(fpline_forecast::TargetValue::new(sp.clone(), cf64(b, "a")?))).collect::<Result<Vec<_>, _>>()?;
                     fpline_forecast::RegisteredLaw::GaussianMixture { mixture: fpline_forecast::GaussianMixture::new(comps, ws).map_err(|e| format!("vault mix: {e}"))?, declared_atoms: atoms }
                 }
-                _ => return Err("vault entry unknown law kind".into()),
             };
-            let mut source_digests = Vec::new();
-            if let Some(JsonValue::Array(arr)) = item.get("source_digests") {
-                for s in arr { source_digests.push(fpline_core::Digest::parse_hex(s.as_str().ok_or("vault source_digest must be string")?).map_err(|e| format!("vault source_digest: {e}"))?); }
-            }
-            let reg = fpline_forecast::ForecastRegistration::freeze(self.sessions.active_world().clone(), question_id, respondent_id, anchor_id, author_principal, estimand, target_start_unix_secs, disclosure_rule, law, source_digests, is_nowcast).map_err(|e| format!("vault registration: {e}"))?;
-            let nonce_digest = fpline_core::Digest::parse_hex(gstr(item, "nonce_hex", "vault entry missing nonce_hex")?).map_err(|e| format!("vault nonce_hex: {e}"))?;
-            let nonce = fpline_forecast::BlindingNonce::from_bytes(*nonce_digest.as_bytes()).map_err(|e| format!("vault nonce: {e}"))?;
+            let reg = fpline_forecast::ForecastRegistration::freeze(self.sessions.active_world().clone(), &item.question_id, &item.respondent_id, &item.anchor_id, &item.author_principal, estimand, item.target_start_unix_secs, &item.disclosure_search_rule, law, item.source_digests, item.is_nowcast_at_issue).map_err(|e| format!("vault registration: {e}"))?;
+            let nonce = fpline_forecast::BlindingNonce::from_bytes(item.nonce_bytes).map_err(|e| format!("vault nonce: {e}"))?;
             let commitment = fpline_forecast::BlindedCommitment::commit(&reg, nonce);
             let reg_id = commitment.registration_id.clone();
-            if let Some(expected_id) = item.get("registration_id").and_then(JsonValue::as_str) && expected_id != reg_id { return Err(format!("forecast vault integrity failure: stored registration_id '{expected_id}' disagrees with blinded ID '{reg_id}'")); }
-            if let Some(expected_commit) = item.get("commitment_digest").and_then(JsonValue::as_str) && commitment.commitment_digest.to_hex() != expected_commit { return Err(format!("forecast vault integrity failure for {reg_id}: recomputed commitment does not match stored commitment")); }
+            if let Some(ref expected_id) = item.registration_id && expected_id != &reg_id { return Err(format!("forecast vault integrity failure: stored registration_id '{expected_id}' disagrees with blinded ID '{reg_id}'")); }
+            if let Some(expected_commit) = item.commitment_digest && commitment.commitment_digest != expected_commit { return Err(format!("forecast vault integrity failure for {reg_id}: recomputed commitment does not match stored commitment")); }
             if !committed_in_ledger.contains(&reg_id) { continue; }
             let resolution_digest = resolved_in_ledger.get(&reg_id).copied();
-            let registrar_principal = match item.get("registrar_principal") {
-                None => reg.author_principal.clone(),
-                Some(JsonValue::String(s)) if !s.trim().is_empty() => s.clone(),
-                Some(_) => return Err(format!("corrupt forecast vault entry for {reg_id}: invalid registrar_principal")),
-            };
-            self.forecasts.insert(reg_id, StoredForecast { registration: reg, registrar_principal, nonce, commitment, resolved: resolution_digest.is_some(), resolution_digest });
+            self.forecasts.insert(reg_id, StoredForecast { registration: reg, registrar_principal: item.registrar_principal, nonce, commitment, resolved: resolution_digest.is_some(), resolution_digest });
         }
         Ok(())
     }
@@ -2910,89 +2806,59 @@ pub(crate) use fpline_units::rational::parse_rational_str;
 use fpline_units::rational::cmp_rational;
 
 #[cfg(feature = "m0")]
-fn parse_cal_date(s: &str) -> Option<fpline_ratebase::position_event::CalendarDate> {
-    let t = s.trim();
-    let mut it = t.split('-');
-    let (ys, ms, ds) = (it.next()?, it.next()?, it.next()?);
-    if it.next().is_some() || ys.len() != 4 || ms.len() != 2 || ds.len() != 2 || ![ys, ms, ds].iter().all(|p| p.bytes().all(|b| b.is_ascii_digit())) { return None; }
-    fpline_ratebase::position_event::CalendarDate::new(ys.parse().ok()?, ms.parse().ok()?, ds.parse().ok()?)
-}
-
-#[cfg(feature = "m0")]
 fn decode_position_coverage_map(m: &BTreeMap<String, JsonValue>) -> Result<fpline_ratebase::position_event::SettlementCoverageRow, &'static str> {
-    let sk = m.get("system_key").and_then(JsonValue::as_str).ok_or("missing system_key")?;
-    let oc = match m.get("outcome") { None | Some(JsonValue::Null) => "none_found", Some(JsonValue::String(s)) => s.as_str(), _ => return Err("outcome must be a string") };
-    let sd = m.get("search_record_digest").and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s.trim()).ok()).ok_or("invalid search_record_digest")?;
-    let av = crate::daemon::parse_strict_i64_field(m, "available_at_unix_secs").filter(|&v| v < i64::MAX).ok_or("invalid available_at_unix_secs")?;
-    Ok(fpline_ratebase::position_event::SettlementCoverageRow { system_key: sk.into(), outcome: oc.into(), search_record_digest: sd, available_at_unix_secs: av })
+    let raw = json::encode(&JsonValue::Object(m.clone())).map_err(|_| "encode coverage")?;
+    let p = fpline_filing::vault_codec::decode_position_coverage_json(&raw)?;
+    Ok(fpline_ratebase::position_event::SettlementCoverageRow { system_key: p.system_key, outcome: p.outcome, search_record_digest: p.search_record_digest, available_at_unix_secs: p.available_at_unix_secs })
 }
 
 #[cfg(feature = "m0")]
 fn decode_position_event_map(m: &BTreeMap<String, JsonValue>) -> Result<fpline_ratebase::position_event::PositionEvent, &'static str> {
-    use fpline_ratebase::position_event::{EffectiveDateRoute, LegalStatusKind, PositionEvent, PositionEventKind};
-    let ek = m.get("event_key").and_then(JsonValue::as_str).ok_or("missing event_key")?;
-    let ver = crate::daemon::parse_strict_i64_field(m, "version").and_then(|v| u32::try_from(v).ok()).ok_or("invalid version")?;
-    let sup = match m.get("supersedes") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) => Some(s.clone()), _ => return Err("supersedes must be a string") };
-    let rid = m.get("right_id").and_then(JsonValue::as_str).ok_or("missing right_id")?;
-    let sk = m.get("system_key").and_then(JsonValue::as_str).ok_or("missing system_key")?;
-    let kind = match m.get("kind").and_then(JsonValue::as_str) {
-        Some("oil_index_ceiling_effective") => {
-            let iys = m.get("index_year_start").and_then(JsonValue::as_str).and_then(parse_cal_date).ok_or("invalid index_year_start")?;
-            let route = match m.get("route_kind").and_then(JsonValue::as_str) {
-                Some("order") => EffectiveDateRoute::Order { docket: m.get("route_ref").and_then(JsonValue::as_str).ok_or("missing route_ref")?.into() },
-                Some("oil_notice_342_3a") => EffectiveDateRoute::OilNotice342_3a { notice_ref: m.get("route_ref").and_then(JsonValue::as_str).ok_or("missing route_ref")?.into() },
-                Some("withheld") => EffectiveDateRoute::Withheld { reason: m.get("route_ref").and_then(JsonValue::as_str).ok_or("missing route_ref")?.into() },
-                _ => return Err("route_kind must be order|oil_notice_342_3a|withheld"),
-            };
-            PositionEventKind::OilIndexCeilingEffective { index_year_start: iys, route }
-        }
-        Some("settlement_moratorium_end") => PositionEventKind::SettlementMoratoriumEnd { elibrary_accession: m.get("elibrary_accession").and_then(JsonValue::as_str).ok_or("missing elibrary_accession")?.into() },
-        Some("settlement_comeback") => PositionEventKind::SettlementComeback { elibrary_accession: m.get("elibrary_accession").and_then(JsonValue::as_str).ok_or("missing elibrary_accession")?.into() },
-        Some("contract_expiry") => PositionEventKind::ContractExpiry { source_selection_rule: m.get("source_selection_rule").and_then(JsonValue::as_str).ok_or("missing source_selection_rule")?.into() },
-        _ => return Err("invalid position event kind"),
+    use fpline_filing::vault_codec::{ParsedEffectiveDateRoute as PR, ParsedPositionEventKind as PK};
+    use fpline_ratebase::position_event::{CalendarDate, EffectiveDateRoute, LegalStatusKind, PositionEvent, PositionEventKind};
+    let raw = json::encode(&JsonValue::Object(m.clone())).map_err(|_| "encode event")?;
+    let p = fpline_filing::vault_codec::decode_position_event_json(&raw)?;
+    let cd = |(y, mo, d)| CalendarDate::new(y, mo, d);
+    let kind = match p.kind {
+        PK::OilIndexCeilingEffective { index_year_start, route } => PositionEventKind::OilIndexCeilingEffective {
+            index_year_start: cd(index_year_start).ok_or("invalid index_year_start")?,
+            route: match route { PR::Order(docket) => EffectiveDateRoute::Order { docket }, PR::OilNotice342_3a(notice_ref) => EffectiveDateRoute::OilNotice342_3a { notice_ref }, PR::Withheld(reason) => EffectiveDateRoute::Withheld { reason } },
+        },
+        PK::SettlementMoratoriumEnd(elibrary_accession) => PositionEventKind::SettlementMoratoriumEnd { elibrary_accession },
+        PK::SettlementComeback(elibrary_accession) => PositionEventKind::SettlementComeback { elibrary_accession },
+        PK::ContractExpiry(source_selection_rule) => PositionEventKind::ContractExpiry { source_selection_rule },
     };
-    let ed = match m.get("event_date") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) => Some(parse_cal_date(s).ok_or("invalid event_date")?), _ => return Err("event_date must be YYYY-MM-DD or null") };
-    let lfid = m.get("legal_fact_id").and_then(JsonValue::as_str).ok_or("missing legal_fact_id")?;
-    let lfdig = m.get("legal_fact_digest").and_then(JsonValue::as_str).and_then(|s| Digest::parse_hex(s.trim()).ok()).ok_or("invalid legal_fact_digest")?;
-    let ls = match m.get("legal_status").and_then(JsonValue::as_str) {
-        Some("effective") => LegalStatusKind::Effective, Some("effective_subject_to_refund") => LegalStatusKind::EffectiveSubjectToRefund,
-        Some("final") => LegalStatusKind::Final, Some("suspended") => LegalStatusKind::Suspended, Some("proposed") => LegalStatusKind::Proposed,
-        Some("draft") => LegalStatusKind::Draft, Some("withdrawn") => LegalStatusKind::Withdrawn, Some("vacated") => LegalStatusKind::Vacated,
+    let event_date = match p.event_date { None => None, Some(ymd) => Some(cd(ymd).ok_or("invalid event_date")?) };
+    let legal_status = match p.legal_status.as_str() {
+        "effective" => LegalStatusKind::Effective, "effective_subject_to_refund" => LegalStatusKind::EffectiveSubjectToRefund,
+        "final" => LegalStatusKind::Final, "suspended" => LegalStatusKind::Suspended, "proposed" => LegalStatusKind::Proposed,
+        "draft" => LegalStatusKind::Draft, "withdrawn" => LegalStatusKind::Withdrawn, "vacated" => LegalStatusKind::Vacated,
         _ => return Err("invalid legal_status"),
     };
-    let av = crate::daemon::parse_strict_i64_field(m, "available_at_unix_secs").filter(|&v| v < i64::MAX).ok_or("invalid available_at_unix_secs")?;
-    Ok(PositionEvent { event_id: String::new(), event_key: ek.into(), version: ver, supersedes: sup, right_id: rid.into(), system_key: sk.into(), kind, event_date: ed, legal_fact_id: lfid.into(), legal_fact_digest: lfdig, legal_status: ls, available_at_unix_secs: av, digest: Digest::from_bytes([0u8; 32]) })
+    Ok(PositionEvent { event_id: String::new(), event_key: p.event_key, version: p.version, supersedes: p.supersedes, right_id: p.right_id, system_key: p.system_key, kind, event_date, legal_fact_id: p.legal_fact_id, legal_fact_digest: p.legal_fact_digest, legal_status, available_at_unix_secs: p.available_at_unix_secs, digest: Digest::from_bytes([0u8; 32]) })
 }
 
 #[cfg(feature = "m0")]
 fn encode_position_event_map(e: &fpline_ratebase::position_event::PositionEvent) -> BTreeMap<String, JsonValue> {
+    use fpline_filing::vault_codec::{ParsedEffectiveDateRoute as PR, ParsedPositionEvent, ParsedPositionEventKind as PK};
     use fpline_ratebase::position_event::{EffectiveDateRoute, LegalStatusKind, PositionEventKind};
-    let ls = match e.legal_status {
+    let legal_status = match e.legal_status {
         LegalStatusKind::Effective => "effective", LegalStatusKind::EffectiveSubjectToRefund => "effective_subject_to_refund",
         LegalStatusKind::Final => "final", LegalStatusKind::Suspended => "suspended", LegalStatusKind::Proposed => "proposed",
         LegalStatusKind::Draft => "draft", LegalStatusKind::Withdrawn => "withdrawn", LegalStatusKind::Vacated => "vacated",
+    }.to_owned();
+    let kind = match &e.kind {
+        PositionEventKind::OilIndexCeilingEffective { index_year_start, route } => PK::OilIndexCeilingEffective {
+            index_year_start: (index_year_start.year, index_year_start.month, index_year_start.day),
+            route: match route { EffectiveDateRoute::Order { docket } => PR::Order(docket.clone()), EffectiveDateRoute::OilNotice342_3a { notice_ref } => PR::OilNotice342_3a(notice_ref.clone()), EffectiveDateRoute::Withheld { reason } => PR::Withheld(reason.clone()) },
+        },
+        PositionEventKind::SettlementMoratoriumEnd { elibrary_accession } => PK::SettlementMoratoriumEnd(elibrary_accession.clone()),
+        PositionEventKind::SettlementComeback { elibrary_accession } => PK::SettlementComeback(elibrary_accession.clone()),
+        PositionEventKind::ContractExpiry { source_selection_rule } => PK::ContractExpiry(source_selection_rule.clone()),
     };
-    let mut m = BTreeMap::from([
-        ("event_id".into(), JsonValue::string(&e.event_id)), ("event_key".into(), JsonValue::string(&e.event_key)),
-        ("version".into(), JsonValue::unsigned(u64::from(e.version))), ("supersedes".into(), e.supersedes.as_ref().map_or(JsonValue::Null, JsonValue::string)),
-        ("right_id".into(), JsonValue::string(&e.right_id)), ("system_key".into(), JsonValue::string(&e.system_key)),
-        ("event_date".into(), e.event_date.map_or(JsonValue::Null, |d| JsonValue::string(d.iso()))),
-        ("legal_fact_id".into(), JsonValue::string(&e.legal_fact_id)), ("legal_fact_digest".into(), JsonValue::string(e.legal_fact_digest.to_hex())),
-        ("legal_status".into(), JsonValue::string(ls)), ("available_at_unix_secs".into(), JsonValue::Number(e.available_at_unix_secs.to_string())),
-        ("digest".into(), JsonValue::string(e.digest.to_hex())),
-    ]);
-    match &e.kind {
-        PositionEventKind::OilIndexCeilingEffective { index_year_start, route } => {
-            m.insert("kind".into(), JsonValue::string("oil_index_ceiling_effective"));
-            m.insert("index_year_start".into(), JsonValue::string(index_year_start.iso()));
-            let (rk, rr) = match route { EffectiveDateRoute::Order { docket } => ("order", docket), EffectiveDateRoute::OilNotice342_3a { notice_ref } => ("oil_notice_342_3a", notice_ref), EffectiveDateRoute::Withheld { reason } => ("withheld", reason) };
-            m.insert("route_kind".into(), JsonValue::string(rk)); m.insert("route_ref".into(), JsonValue::string(rr));
-        }
-        PositionEventKind::SettlementMoratoriumEnd { elibrary_accession } => { m.insert("kind".into(), JsonValue::string("settlement_moratorium_end")); m.insert("elibrary_accession".into(), JsonValue::string(elibrary_accession)); }
-        PositionEventKind::SettlementComeback { elibrary_accession } => { m.insert("kind".into(), JsonValue::string("settlement_comeback")); m.insert("elibrary_accession".into(), JsonValue::string(elibrary_accession)); }
-        PositionEventKind::ContractExpiry { source_selection_rule } => { m.insert("kind".into(), JsonValue::string("contract_expiry")); m.insert("source_selection_rule".into(), JsonValue::string(source_selection_rule)); }
-    }
-    m
+    let wire = ParsedPositionEvent { event_key: e.event_key.clone(), version: e.version, supersedes: e.supersedes.clone(), right_id: e.right_id.clone(), system_key: e.system_key.clone(), kind, event_date: e.event_date.map(|d| (d.year, d.month, d.day)), legal_fact_id: e.legal_fact_id.clone(), legal_fact_digest: e.legal_fact_digest, legal_status, available_at_unix_secs: e.available_at_unix_secs };
+    let bytes = fpline_filing::vault_codec::encode_position_event_json(&wire, &e.event_id, e.digest).unwrap_or_else(|_| b"{}".to_vec());
+    match json::parse(&bytes) { Ok(JsonValue::Object(m)) => m, _ => BTreeMap::new() }
 }
 
 #[cfg(feature = "m0")]

@@ -741,8 +741,7 @@ impl HarvesterEngine {
         let bind_res = (|| -> Result<(), String> {
             let b_dir = crate::daemon::ensure_harvester_dir(&self.config.data_dir, Some("bindings"), true)?
                 .ok_or_else(|| "missing harvester bindings".to_owned())?;
-            let bp_str = String::from_utf8(json::encode(&JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&canon_ep))]))).map_err(|e| format!("encode binding payload: {e}"))?).map_err(|e| format!("utf8 binding: {e}"))?;
-            let benv = json::encode(&JsonValue::Object(BTreeMap::from([("payload_blake3".into(), JsonValue::string(hash(bp_str.as_bytes()).to_hex())), ("payload_json".into(), JsonValue::string(&bp_str))]))).map_err(|e| format!("encode binding env: {e}"))?;
+            let benv = fpline_harvest::plan_codec::encode_harvest_binding_envelope(&item.request_id, &item.source_key, &item.feed, &canon_ep)?;
             let mut fs_idx = OsDurableFs::default();
             let dur = publish_durable_with_fs(&mut fs_idx, &b_dir, &format!("{}.json", req_digest.to_hex()), &benv, IntegrityCheck::Blake3(hash(&benv)), DurabilityClass::Durable, true).map_err(|e| format!("publish harvester binding: {e}"))?;
             if dur.preserved_existing { fs_idx.flush_dir(&b_dir, fs_idx.flush_mode()).map_err(|e| format!("flush harvester bindings dir: {e}"))?; }
@@ -775,19 +774,7 @@ impl HarvesterEngine {
         let b_path = b_dir.join(format!("{}.json", req_digest.to_hex()));
         if matches!(fs::symlink_metadata(&b_path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return Ok(None); }
         let raw = crate::daemon::read_bounded_regular_file(&b_path, json::MAX_BYTES)?;
-        let env = json::parse(&raw).map_err(|e| format!("corrupt binding JSON {}: {e}", b_path.display()))?;
-        let ps = env.get("payload_json").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_json in {}", b_path.display()))?;
-        let exp = env.get("payload_blake3").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_blake3 in {}", b_path.display()))?;
-        if hash(ps.as_bytes()).to_hex() != exp { return Err(format!("corrupt binding checksum in {}", b_path.display())); }
-        let v = json::parse(ps.as_bytes()).map_err(|e| format!("corrupt binding payload in {}: {e}", b_path.display()))?;
-        if v.get("request_id").and_then(JsonValue::as_str) != Some(item.request_id.as_str()) {
-            return Err(format!("binding request_id mismatch in {}", b_path.display()));
-        }
-        Ok(Some(
-            v.get("endpoint").and_then(JsonValue::as_str).is_some_and(|ep| norm_ep(ep) == canon_ep)
-                && v.get("source_key").and_then(JsonValue::as_str) == Some(item.source_key.as_str())
-                && v.get("feed").and_then(JsonValue::as_str) == Some(item.feed.as_str()),
-        ))
+        fpline_harvest::plan_codec::verify_harvest_binding_envelope(&raw, &b_path.display().to_string(), &item.request_id, &item.source_key, &item.feed, canon_ep).map(Some)
     }
 }
 

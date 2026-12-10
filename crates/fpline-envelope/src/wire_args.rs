@@ -611,6 +611,52 @@ pub fn encode_idempotency_table_json(
     json::encode(&JsonValue::Array(arr)).map_err(|e| format!("encode idempotency table: {e}"))
 }
 
+pub fn opt_str_field<'a>(
+    m: &'a BTreeMap<String, JsonValue>,
+    k: &str,
+    default: &'a str,
+) -> Result<&'a str, String> {
+    match m.get(k) {
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(JsonValue::String(s)) => Ok(s.as_str()),
+        Some(_) => Err(format!("`{k}` must be a string")),
+    }
+}
+
+pub fn opt_usize_field(
+    m: &BTreeMap<String, JsonValue>,
+    k: &str,
+    default: usize,
+) -> Result<usize, String> {
+    match m.get(k) {
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(v) => json_u64(v)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| format!("`{k}` must be a non-negative integer")),
+    }
+}
+
+pub fn parse_f64_val(v: &JsonValue, label: &str) -> Result<f64, String> {
+    let s = match v {
+        JsonValue::String(s) | JsonValue::Number(s) => s.as_str(),
+        _ => return Err(format!("{label} must be finite decimal string or number")),
+    };
+    let parsed = s
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("{label} is not a valid f64"))?;
+    if !parsed.is_finite() {
+        return Err(format!("{label} must be finite"));
+    }
+    Ok(parsed)
+}
+
+pub fn parse_f64_field(m: &BTreeMap<String, JsonValue>, k: &str) -> Result<f64, String> {
+    m.get(k)
+        .ok_or_else(|| format!("missing `{k}`"))
+        .and_then(|v| parse_f64_val(v, k))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

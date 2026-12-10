@@ -175,6 +175,61 @@ fn opt_i64(obj: &JsonValue, key: &str, default: i64) -> Result<i64, String> {
     }
 }
 
+/// Encode a checksummed per-request harvester binding JSON envelope (`BD-954`).
+pub fn encode_harvest_binding_envelope(
+    request_id: &str,
+    source_key: &str,
+    feed: &str,
+    canon_endpoint: &str,
+) -> Result<Vec<u8>, String> {
+    let payload_val = JsonValue::Object(vec![
+        ("request_id".into(), JsonValue::string(request_id)),
+        ("source_key".into(), JsonValue::string(source_key)),
+        ("feed".into(), JsonValue::string(feed)),
+        ("endpoint".into(), JsonValue::string(canon_endpoint)),
+    ]);
+    let bp_bytes = json::encode_sorted(&payload_val).map_err(|e| format!("encode binding payload: {e}"))?;
+    let bp_str = String::from_utf8(bp_bytes).map_err(|e| format!("utf8 binding: {e}"))?;
+    let env_val = JsonValue::Object(vec![
+        ("payload_blake3".into(), JsonValue::string(fpline_core::hash::hash(bp_str.as_bytes()).to_hex())),
+        ("payload_json".into(), JsonValue::string(bp_str)),
+    ]);
+    json::encode_sorted(&env_val).map_err(|e| format!("encode binding env: {e}"))
+}
+
+/// Verify a checksummed harvester binding JSON envelope against an expected item (`BD-954`).
+pub fn verify_harvest_binding_envelope(
+    raw: &[u8],
+    path_label: &str,
+    request_id: &str,
+    source_key: &str,
+    feed: &str,
+    canon_endpoint: &str,
+) -> Result<bool, String> {
+    let env = json::parse(raw).map_err(|e| format!("corrupt binding JSON {path_label}: {e}"))?;
+    let ps = env
+        .get("payload_json")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| format!("missing payload_json in {path_label}"))?;
+    let exp = env
+        .get("payload_blake3")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| format!("missing payload_blake3 in {path_label}"))?;
+    if fpline_core::hash::hash(ps.as_bytes()).to_hex() != exp {
+        return Err(format!("corrupt binding checksum in {path_label}"));
+    }
+    let v = json::parse(ps.as_bytes())
+        .map_err(|e| format!("corrupt binding payload in {path_label}: {e}"))?;
+    if v.get("request_id").and_then(JsonValue::as_str) != Some(request_id) {
+        return Err(format!("binding request_id mismatch in {path_label}"));
+    }
+    Ok(v.get("endpoint")
+        .and_then(JsonValue::as_str)
+        .is_some_and(|ep| fpline_formats::http_endpoint::norm_http_endpoint(ep) == canon_endpoint)
+        && v.get("source_key").and_then(JsonValue::as_str) == Some(source_key)
+        && v.get("feed").and_then(JsonValue::as_str) == Some(feed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

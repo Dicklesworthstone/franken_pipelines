@@ -670,6 +670,16 @@ pub fn parse_rational_str(s: &str) -> Result<Rational, String> {
     }
 }
 
+/// Render an exact rational as `"n"` when denominator is 1, else `"n/d"`.
+#[must_use]
+pub fn format_rational(r: Rational) -> String {
+    if r.denominator() == 1 {
+        r.numerator().to_string()
+    } else {
+        format!("{}/{}", r.numerator(), r.denominator())
+    }
+}
+
 /// Exact total order over two `Rational` values using continued-fraction reduction without overflow.
 #[must_use]
 pub fn cmp_rational(a: Rational, b: Rational) -> std::cmp::Ordering {

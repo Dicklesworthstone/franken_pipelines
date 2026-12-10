@@ -839,3 +839,93 @@ impl<'a> Cursor<'a> {
         Ok(set)
     }
 }
+
+/// Encode an ERB manifest summary object as canonical sorted JSON bytes (`BD-954`).
+pub fn encode_manifest_json(
+    erb_id: &str,
+    digest_hex: &str,
+    b: &EvidenceRecoveryBundle,
+    m0_qualified_classes: &[&str],
+) -> Result<Vec<u8>, CodecError> {
+    use crate::json::{Value, encode_sorted};
+    let val = Value::Object(vec![
+        ("erb_id".into(), Value::string(erb_id)),
+        ("bundle_digest".into(), Value::string(digest_hex)),
+        ("anchor_id".into(), Value::string(&b.anchor_id)),
+        ("world_id".into(), Value::string(&b.world_id)),
+        ("requested_class".into(), Value::string(b.requested_class.as_str())),
+        ("segment_count".into(), Value::unsigned(b.segments.len() as u64)),
+        ("cas_count".into(), Value::unsigned(b.cas_objects.len() as u64)),
+        ("receipt_count".into(), Value::unsigned(b.external_receipts.len() as u64)),
+        ("blinding_vault_included".into(), Value::Bool(b.blinding_vault_included)),
+        ("failure_domain_id".into(), Value::string(&b.failure_domain_id)),
+        (
+            "lane_tags".into(),
+            Value::Array(b.lane_tags.iter().map(Value::string).collect()),
+        ),
+        (
+            "absence_list".into(),
+            Value::Array(
+                b.absence_list
+                    .iter()
+                    .map(|a| {
+                        Value::Object(vec![
+                            ("object_ref".into(), Value::string(&a.object_ref)),
+                            ("reason".into(), Value::string(&a.reason)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        (
+            "m0_qualified_classes".into(),
+            Value::Array(m0_qualified_classes.iter().map(|c| Value::string(*c)).collect()),
+        ),
+    ]);
+    encode_sorted(&val)
+}
+
+/// Encode a `RecoveryVerificationReport` object as canonical sorted JSON bytes (`BD-954`).
+pub fn encode_report_json(rep: &RecoveryVerificationReport) -> Result<Vec<u8>, CodecError> {
+    use crate::json::{Value, encode_sorted};
+    let mut classes = Vec::with_capacity(rep.class_statuses.len());
+    for (cls, st) in &rep.class_statuses {
+        let mut obj = vec![("status".into(), Value::string(st.tag()))];
+        match st {
+            ReplayClassStatus::Met => {}
+            ReplayClassStatus::Partial { missing } => {
+                obj.push((
+                    "missing".into(),
+                    Value::Array(missing.iter().map(Value::string).collect()),
+                ));
+            }
+            ReplayClassStatus::NotMet { reason } => {
+                obj.push(("reason".into(), Value::string(reason)));
+            }
+        }
+        classes.push((cls.as_str().to_owned(), Value::Object(obj)));
+    }
+    let val = Value::Object(vec![
+        ("erb_id".into(), Value::string(&rep.erb_id)),
+        ("anchor_id".into(), Value::string(&rep.anchor_id)),
+        ("separate_failure_domain".into(), Value::Bool(rep.separate_failure_domain)),
+        (
+            "projections_rebuilt_from_genesis".into(),
+            Value::Bool(rep.projections_rebuilt_from_genesis),
+        ),
+        (
+            "copied_projections_ignored".into(),
+            Value::unsigned(rep.copied_projections_ignored as u64),
+        ),
+        (
+            "effective_lane_tags".into(),
+            Value::Array(rep.effective_lane_tags.iter().map(Value::string).collect()),
+        ),
+        (
+            "report_digest".into(),
+            Value::string(crate::hex::encode(&rep.report_digest)),
+        ),
+        ("classes".into(), Value::Object(classes)),
+    ]);
+    encode_sorted(&val)
+}
