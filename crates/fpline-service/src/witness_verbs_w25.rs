@@ -33,7 +33,8 @@ fn map_lin_op(o: wc::ParsedLineageOperand) -> lin::Operand { match o { wc::Parse
 fn lin_op_s(o: lin::Operand) -> &'static str { match o { lin::Operand::BaseCost => "base_cost", lin::Operand::EndCost => "end_cost", lin::Operand::BaseBarrelMiles => "base_barrel_miles", lin::Operand::EndBarrelMiles => "end_barrel_miles" } }
 fn build_fact_req(r: &wc::ParsedLineageFactReq, sels: &BTreeMap<fpline_claim::FilingFactId, FilingSelection>) -> lin::FactRequirement {
     let selection_digest = r.selection_digest.unwrap_or_else(|| sels.get(&r.fact_id).map_or(Digest::from_bytes([0xff; 32]), FilingSelection::selection_digest));
-    lin::FactRequirement { fact_id: r.fact_id.clone(), selection_digest, key: r.key.clone(), filing_id: r.filing_id.clone(), publication_time: r.publication_time, source: r.source.clone(), extraction: r.extraction.clone(), policy: r.policy.clone(), reporting_scope: r.reporting_scope.clone(), lexical_scale: r.lexical_scale, source_scale: r.source_scale, reporting_scale: r.reporting_scale }
+    let reporting_scope = r.reporting_scope.clone().unwrap_or_else(|| sels.get(&r.fact_id).map_or_else(|| r.filing_id.clone(), |sel| sel.fact().reporting_scope().clone()));
+    lin::FactRequirement { fact_id: r.fact_id.clone(), selection_digest, key: r.key.clone(), filing_id: r.filing_id.clone(), publication_time: r.publication_time, source: r.source.clone(), extraction: r.extraction.clone(), policy: r.policy.clone(), reporting_scope, lexical_scale: r.lexical_scale, source_scale: r.source_scale, reporting_scale: r.reporting_scale }
 }
 fn ks_cmp_json(c: &ks::VolumeComparison) -> BTreeMap<String, JsonValue> {
     let (an, ad) = c.absolute_relative_residual();

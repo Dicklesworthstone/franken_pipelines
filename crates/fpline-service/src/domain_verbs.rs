@@ -8,7 +8,9 @@
 //! - `forecast.register` & `forecast.resolve` (`BD-038`/`BD-039`): blinded commitments + `CELL-FCST` + `FPLINE-REF-608` + proper scores
 //! - `crosswalk.normalize` (`BD-072`): issuer identifier validation + Unicode suffix policy via `fpline-crosswalk`
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(feature = "m0")]
+use std::collections::BTreeSet;
 
 use fpline_core::{Digest, WorldId};
 #[cfg(feature = "m0")]

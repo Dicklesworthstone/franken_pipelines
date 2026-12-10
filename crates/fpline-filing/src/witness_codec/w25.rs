@@ -57,7 +57,8 @@ pub struct ParsedLineageFactReq {
     pub source: ScopeId,
     pub extraction: FilingExtraction,
     pub policy: FilingVintagePolicy,
-    pub reporting_scope: ScopeId,
+    /// Optional explicit reporting scope; when `None`, resolved from the live projected selection.
+    pub reporting_scope: Option<ScopeId>,
     pub lexical_scale: u8,
     pub source_scale: u8,
     pub reporting_scale: Option<u8>,
@@ -163,19 +164,9 @@ fn parse_lineage_fact_req(
         .map(parse_digest_str)
         .transpose()?;
     let key = parse_filing_key(req_obj(m, "key")?)?;
-    let reporting_scope = match opt_str(m, "reporting_scope")? {
-        Some(rs) => ScopeId::parse(rs)?,
-        None => store
-            .filing_facts
-            .get(&fact_id)
-            .map(|f| f.reporting_scope().clone())
-            .ok_or_else(|| {
-                WitnessError::Invalid(
-                    "reporting_scope required when lineage fact_id is not yet admitted in store"
-                        .into(),
-                )
-            })?,
-    };
+    let reporting_scope = opt_str(m, "reporting_scope")?
+        .map(ScopeId::parse)
+        .transpose()?;
     Ok(ParsedLineageFactReq {
         fact_id,
         selection_digest,
