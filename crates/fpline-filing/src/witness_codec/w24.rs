@@ -1442,7 +1442,7 @@ mod w24_tests {
 
     #[test]
     fn recognizes_all_seventeen_witness_record_kinds() {
-        assert_eq!(WITNESS_RECORD_KINDS.len(), 21);
+        assert_eq!(WITNESS_RECORD_KINDS.len(), 25);
         for k in [
             "admitted_cross_schedule_fuel",
             "admitted_multiplier_notice",

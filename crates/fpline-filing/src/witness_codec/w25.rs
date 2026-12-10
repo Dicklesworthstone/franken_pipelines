@@ -1101,7 +1101,7 @@ mod w25_tests {
 
     #[test]
     fn recognizes_all_twenty_one_witness_record_kinds() {
-        assert_eq!(WITNESS_RECORD_KINDS.len(), 21);
+        assert_eq!(WITNESS_RECORD_KINDS.len(), 25);
         for k in [
             "admitted_lineage_plan",
             "admitted_kahn_oracle",

@@ -636,5 +636,14 @@ mod tests {
         }"#;
         let em = decode_crosswalk_em_json(em_raw).unwrap();
         assert_eq!(em.observations.len(), 1);
+        assert_eq!(WITNESS_RECORD_KINDS.len(), 25);
+        for k in [
+            "admitted_page520_census",
+            "admitted_frozen_census",
+            "admitted_workpaper_manifest",
+            "admitted_xbrl_extraction",
+        ] {
+            assert!(is_witness_record_kind(k), "missing Wave-26 witness kind {k}");
+        }
     }
 }
