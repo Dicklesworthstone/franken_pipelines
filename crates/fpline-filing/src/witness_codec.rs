@@ -36,8 +36,9 @@ use fpline_time::{
 };
 use fpline_units::{
     BasisDefinition, BasisRow, BtuDef, DurationKind, EnergyKind, ExactQty, FractionDeltaKind,
-    FractionKind, KindAndBasis, LengthKind, LiqBasis, LiquidVolume, PowerKind, PressureKind,
-    Rational, Registry, Source, TempAbsKind, TempDeltaKind, Unit, VolumeDistance,
+    FractionKind, GasBase, GasVolume, KindAndBasis, LengthKind, LiqBasis, LiquidVolume, PowerKind,
+    PressureAbs, PressureKind, PressureUnit, Rational, Registry, Source, TempAbs, TempAbsKind,
+    TempDeltaKind, Unit, VolumeDistance, WaterBasis,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -930,6 +931,7 @@ fn parse_quantity_dispatch(m: &[(String, Value)], for_filing: bool) -> Result<Qt
         }};
     }
     Ok(match kind {
+        "gas_volume" => build!(GasVolume),
         "energy" => build!(EnergyKind),
         "liq_volume" => build!(LiquidVolume),
         "volume_distance" => build!(VolumeDistance),
@@ -1002,10 +1004,42 @@ fn parse_liq_basis(s: &str) -> Result<LiqBasis, WitnessError> {
 }
 
 fn parse_basis_row(m: &[(String, Value)]) -> Result<BasisRow, WitnessError> {
-    check_keys(m, &["id", "unit", "definition", "liq_basis", "btu", "joules_num", "joules_den", "source_ref", "source_digest"])?;
+    check_keys(m, &[
+        "id", "unit", "definition", "liq_basis", "btu", "joules_num", "joules_den",
+        "pressure_num", "pressure_den", "pressure_unit", "temp_num", "temp_den", "temp_unit",
+        "water_basis", "source_ref", "source_digest",
+    ])?;
     let id = BasisId::parse(req_str(m, "id")?).map_err(|e| WitnessError::Invalid(e.to_string()))?;
     let unit = Unit::parse(req_str(m, "unit")?).map_err(|e| WitnessError::Invalid(format!("{e}")))?;
+    let source = Source::new(req_str(m, "source_ref")?, parse_digest_str(req_str(m, "source_digest")?)?)
+        .map_err(|e| WitnessError::Invalid(format!("{e}")))?;
     let def = match req_str(m, "definition")? {
+        "gas" => {
+            let p_rat = Rational::new(req_i128(m, "pressure_num")?, parse_int_token::<u128>(req_val(m, "pressure_den")?, "pressure_den")?)
+                .map_err(|e| WitnessError::Invalid(format!("{e}")))?;
+            let pu = match req_str(m, "pressure_unit")? {
+                "pa" => PressureUnit::Pascal,
+                "kpa" => PressureUnit::Kilopascal,
+                "psi" | "psia" => PressureUnit::Psi,
+                other => return Err(WitnessError::Invalid(format!("unknown pressure_unit `{other}`"))),
+            };
+            let pressure = PressureAbs::new(p_rat, pu).map_err(|e| WitnessError::Invalid(format!("{e}")))?;
+            let t_rat = Rational::new(req_i128(m, "temp_num")?, parse_int_token::<u128>(req_val(m, "temp_den")?, "temp_den")?)
+                .map_err(|e| WitnessError::Invalid(format!("{e}")))?;
+            let temperature = match req_str(m, "temp_unit")? {
+                "k" => TempAbs::kelvin(t_rat),
+                "c" => TempAbs::celsius(t_rat),
+                "f" => TempAbs::fahrenheit(t_rat),
+                other => return Err(WitnessError::Invalid(format!("unknown temp_unit `{other}`"))),
+            }.map_err(|e| WitnessError::Invalid(format!("{e}")))?;
+            let water = match req_str(m, "water_basis")? {
+                "dry" => WaterBasis::Dry,
+                "saturated" => WaterBasis::Saturated,
+                "as_delivered" => WaterBasis::AsDelivered,
+                other => return Err(WitnessError::Invalid(format!("unknown water_basis `{other}`"))),
+            };
+            BasisDefinition::Gas(GasBase { pressure, temperature, water, source: source.clone() })
+        }
         "liquid" => BasisDefinition::Liquid(parse_liq_basis(req_str(m, "liq_basis")?)?),
         "volume_distance" => BasisDefinition::VolumeDistance(parse_liq_basis(req_str(m, "liq_basis")?)?),
         "energy" => {
@@ -1030,8 +1064,6 @@ fn parse_basis_row(m: &[(String, Value)]) -> Result<BasisRow, WitnessError> {
         "length" => BasisDefinition::Length,
         other => return Err(WitnessError::Invalid(format!("unsupported basis definition `{other}`"))),
     };
-    let source = Source::new(req_str(m, "source_ref")?, parse_digest_str(req_str(m, "source_digest")?)?)
-        .map_err(|e| WitnessError::Invalid(format!("{e}")))?;
     BasisRow::new(id, unit, def, source).map_err(|e| WitnessError::Invalid(format!("{e}")))
 }
 
