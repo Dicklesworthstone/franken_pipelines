@@ -21,11 +21,11 @@ mod model;
 pub mod plan;
 mod policy;
 pub mod response;
-mod robots;
+pub mod robots;
 mod url;
 
 pub use admission::{AdmissionData, AdmissionView, CheckedPermission, HistoricalAdmissionView, SourceAdmission};
-pub use catalog::{BoundSource, DryRunCheckResult, SourceCatalog};
+pub use catalog::{BoundSource, DryRunCheckResult, DryRunLinkCheckResult, DryRunLinkEntry, SourceCatalog};
 pub use error::{HarvestError, SourceRefusal};
 pub use link_plan::{
     LinkAlert, LinkAlertReason, LinkCheckEntry, LinkCheckObservation, LinkCheckOutcome, LinkCheckPlan,

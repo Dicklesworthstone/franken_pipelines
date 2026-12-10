@@ -774,7 +774,35 @@ impl ServiceNode {
                 }
             }
         }
+        // Optional Survey-to-Plumb atomic witness admission (`fpline-filing::admission::admit_xbrl`, BD-055).
+        let adm_bundle = match (args.get("admission_context"), optional_opt_str_arg(args, "legal_fact_ref").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidLegalFactRef", m))?) {
+            (None | Some(JsonValue::Null), None) => None,
+            (Some(ac @ JsonValue::Object(_)), Some(lf_ref)) if !lf_ref.trim().is_empty() => {
+                let mut bm = BTreeMap::from([
+                    ("raw_xbrl".into(), JsonValue::string(raw_xbrl)),
+                    ("concept_map_toml".into(), JsonValue::string(cmap_toml)),
+                    ("expected_sha256".into(), JsonValue::string(crate::daemon::hex_bytes(&exp_sha))),
+                    ("expected_concept_map_sha256".into(), JsonValue::string(crate::daemon::hex_bytes(&cmap_sha))),
+                    ("taxonomy_package".into(), tp.clone()), ("request".into(), rq.clone()),
+                    ("admission_context".into(), ac.clone()), ("legal_fact_ref".into(), JsonValue::string(&lf_ref)),
+                ]);
+                for k in ["bases", "confidentiality", "rights", "sender_label", "ordinal", "available_to_decider", "admission_restrictions", "public_proof"] {
+                    if let Some(val) = args.get(k) && !matches!(val, JsonValue::Null) { bm.insert(k.into(), val.clone()); }
+                }
+                let b_bytes = json::encode(&JsonValue::Object(bm)).map_err(|e| self.w_usage(s, "CELL-FIL", v, "InvalidAdmissionBundle", e))?;
+                let next_seq_p = self.ledger.head(ContextId::CellFil).seq + 1;
+                let mut probe = self.replay_witness_store(s, v, None)?;
+                let applied = probe.apply(WitnessEntry { seq: next_seq_p, record_kind: "admitted_xbrl_extraction", subject: "xbrl_adm_probe", cas_digest: hash(&b_bytes), payload_bytes: &b_bytes })
+                    .map_err(|e| self.w_err(s, "CELL-FIL", v, e, true))?;
+                Some((b_bytes, applied.canonical_id))
+            }
+            _ => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidAdmissionBundle", "Survey-to-Plumb XBRL admission requires both `admission_context` object and non-blank `legal_fact_ref`.")),
+        };
         let (cas_m, _) = self.cas.put_bytes(raw_xbrl.as_bytes()).map_err(|e| self.reply_refusal(v, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
+        let adm_committed = if let Some((ref b_bytes, ref first_id)) = adm_bundle {
+            let (am, _) = self.cas.put_bytes(b_bytes).map_err(|e| self.reply_refusal(v, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
+            Some((format!("xbrl_adm_{}", &am.root.to_hex()[..16]), am.root, first_id.clone()))
+        } else { None };
         let next_seq = self.ledger.head(ContextId::CellFil).seq + 1;
         let sha_hex: String = batch.source_sha256().iter().map(|b| format!("{b:02x}")).collect();
         let sref = format!("xbrl_{}", &cas_m.root.to_hex()[..16]);
@@ -809,7 +837,7 @@ impl ServiceNode {
             let st_s = match cell.status() { CellStatus::Present => "present", CellStatus::Absent => "absent", CellStatus::NotCollected => "not_collected" };
             cells_j.push(JsonValue::Object(BTreeMap::from([("rule_id".into(), JsonValue::string(cell.rule_id())), ("status".into(), JsonValue::string(st_s)), ("fact_count".into(), JsonValue::unsigned(cell.facts().len() as u64)), ("values".into(), JsonValue::Array(vals_j))])));
         }
-        let data = BTreeMap::from([
+        let mut data = BTreeMap::from([
             ("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("xbrl_instance")),
             ("engine".into(), JsonValue::string("fpline-filing::extract::extract_xbrl_with_limits")),
             ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())),
@@ -818,6 +846,14 @@ impl ServiceNode {
             ("projected_fact_ids".into(), JsonValue::Array(fact_ids.iter().map(JsonValue::string).collect())),
             ("unmapped_count".into(), JsonValue::unsigned(batch.unmapped().len() as u64)), ("cells".into(), JsonValue::Array(cells_j)),
         ]);
+        if let Some((ref asubj, aroot, ref afid)) = adm_committed {
+            let wm = BTreeMap::from([("record_kind".into(), JsonValue::string("admitted_xbrl_extraction")), ("subject".into(), JsonValue::string(asubj)), ("canonical_id".into(), JsonValue::string(afid))]);
+            let wb = json::encode(&JsonValue::Object(wm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode admitted_xbrl_extraction delta.", ExitCode::FoundationIo, vec![]))?;
+            deltas.push(DeltaRecord { kind: "witness.admitted_xbrl_extraction".into(), lane: "operator".into(), subject: asubj.clone(), cas_root: Some(aroot), refs: Vec::new(), payload: wb });
+            data.insert("admitted_witness_subject".into(), JsonValue::string(asubj));
+            data.insert("admitted_witness_first_fact_id".into(), JsonValue::string(afid));
+            data.insert("admitted_witness_cas_root".into(), JsonValue::string(aroot.to_hex()));
+        }
         let out_s = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let mut dm = BTreeMap::from([("source_sha256".into(), JsonValue::string(&sha_hex)), ("concept_map_id".into(), JsonValue::string(cmap.id())), ("projected_fact_count".into(), JsonValue::unsigned(fact_ids.len() as u64))]);
         if let Some(ref key) = scoped_key { insert_idem_fields(&mut dm, key, &req_digest, &s.principal_id, &sref, Some(&out_s)); }

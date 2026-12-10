@@ -1368,11 +1368,22 @@ impl ServiceNode {
                 Some(_) => return self.reply_refusal("filing.ingest", 201, "InvalidTariffField", "effective_utc_ns must be a signed 64-bit integer.", ExitCode::Usage, vec![]),
             };
             if body.trim().is_empty() && title.trim().is_empty() { return self.reply_refusal("filing.ingest", 201, "MissingTariffText", "tariff_doc ingest requires non-empty title or body.", ExitCode::Usage, vec![]); }
+            #[cfg(feature = "m0")]
+            let gtext = {
+                let combined = format!("{title}\n{body}");
+                match self.check_gtext_quarantine("filing.ingest", args, hash(combined.as_bytes()), &tariff_id, combined.as_bytes(), &section_id) {
+                    Ok(v) => v,
+                    Err(r) => return r,
+                }
+            };
             let mut doc_map = BTreeMap::from([("tariff_id".into(), JsonValue::string(&tariff_id)), ("pipeline_id".into(), JsonValue::string(&pipeline_id)), ("section_id".into(), JsonValue::string(&section_id)), ("title".into(), JsonValue::string(&title)), ("body".into(), JsonValue::string(&body)), ("effective_utc_ns".into(), JsonValue::Number(effective_utc_ns.to_string()))]);
             let Ok(cas_bytes) = json::encode(&JsonValue::Object(doc_map.clone())) else { return self.reply_refusal("filing.ingest", 201, "InvalidTariffDoc", "cannot encode tariff_doc", ExitCode::Usage, vec![]); };
             let (cas_m, _) = match self.cas.put_bytes(&cas_bytes) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
             let head = self.ledger.head(ContextId::CellFil);
-            let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("tariff_id".into(), JsonValue::string(&tariff_id)), ("seq".into(), JsonValue::unsigned(head.seq + 1)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex()))]);
+            #[allow(unused_mut)]
+            let mut data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("tariff_id".into(), JsonValue::string(&tariff_id)), ("seq".into(), JsonValue::unsigned(head.seq + 1)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex()))]);
+            #[cfg(feature = "m0")]
+            data.insert("g_text_quarantine".into(), gtext);
             let outcome_str = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
             if let Some(ref key) = scoped_key { insert_idem_fields(&mut doc_map, key, &req_digest, &session.principal_id, &tariff_id, Some(&outcome_str)); }
             let Ok(delta_bytes) = json::encode(&JsonValue::Object(doc_map)) else { return self.reply_refusal("filing.ingest", 201, "InvalidTariffDoc", "cannot encode tariff_doc delta", ExitCode::Usage, vec![]); };
@@ -1631,55 +1642,18 @@ impl ServiceNode {
             }
         };
 
-        let rows: Vec<JsonValue> = ans
-            .value
-            .iter()
-            .map(|r| {
-                JsonValue::Object(BTreeMap::from([
-                    ("fact_id".into(), JsonValue::string(&r.fact_id)),
-                    ("company_id".into(), JsonValue::string(&r.company_id)),
-                    ("form_kind".into(), JsonValue::string(&r.form_kind)),
-                    ("report_year".into(), JsonValue::unsigned(u64::from(r.report_year))),
-                    ("schedule".into(), JsonValue::string(&r.schedule)),
-                    ("line_code".into(), JsonValue::string(&r.line_code)),
-                    ("account".into(), JsonValue::string(&r.account)),
-                    ("amount_mantissa".into(), JsonValue::string(r.amount_mantissa.to_string())),
-                    ("amount_scale".into(), JsonValue::unsigned(u64::from(r.amount_scale))),
-                    ("amount_unit".into(), JsonValue::string(&r.amount_unit)),
-                ]))
-            })
-            .collect();
-        let mut data = BTreeMap::new();
-        data.insert("rows".into(), JsonValue::Array(rows));
+        let rows_val = fpline_projection::delta_codec::encode_filing_rows_json(&ans.value)
+            .ok().and_then(|b| json::parse(&b).ok()).unwrap_or(JsonValue::Array(Vec::new()));
+        let mut data = BTreeMap::from([("rows".into(), rows_val)]);
         if want_aggregate {
             match self.projection.aggregate_filing_amounts(&query) {
                 Ok(agg_ans) => {
-                    let a = agg_ans.value;
-                    data.insert(
-                        "aggregate".into(),
-                        JsonValue::Object(BTreeMap::from([
-                            ("count".into(), JsonValue::unsigned(a.count)),
-                            ("scale".into(), JsonValue::unsigned(u64::from(a.scale))),
-                            ("sum_mantissa".into(), JsonValue::string(a.sum_mantissa.to_string())),
-                            (
-                                "mean_quotient_mantissa".into(),
-                                JsonValue::string(a.mean_quotient_mantissa.to_string()),
-                            ),
-                            (
-                                "mean_remainder".into(),
-                                JsonValue::string(a.mean_remainder.to_string()),
-                            ),
-                            ("min_mantissa".into(), JsonValue::string(a.min_mantissa.to_string())),
-                            ("max_mantissa".into(), JsonValue::string(a.max_mantissa.to_string())),
-                        ])),
-                    );
+                    let av = fpline_projection::delta_codec::encode_filing_aggregate_json(&agg_ans.value)
+                        .ok().and_then(|b| json::parse(&b).ok()).unwrap_or(JsonValue::Null);
+                    data.insert("aggregate".into(), av);
                 }
-                Err(_) if ans.value.is_empty() => {
-                    data.insert("aggregate".into(), JsonValue::Null);
-                }
-                Err(e) => {
-                    return self.reply_refusal("filing.query", 101, "AggregateFailed", &e.to_string(), ExitCode::DomainLaw, vec![]);
-                }
+                Err(_) if ans.value.is_empty() => { data.insert("aggregate".into(), JsonValue::Null); }
+                Err(e) => return self.reply_refusal("filing.query", 101, "AggregateFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
             }
         }
         data.insert("projection_backend".into(), JsonValue::string(ans.backend.as_str()));
@@ -1720,6 +1694,15 @@ impl ServiceNode {
             .collect();
         let mut data = BTreeMap::new();
         data.insert("rows".into(), JsonValue::Array(rows));
+        #[cfg(feature = "m0")]
+        {
+            let joined = ans.value.iter().map(|r| format!("{}\n{}", r.title, r.body)).collect::<Vec<_>>().join("\n");
+            let gtext = match self.check_gtext_quarantine("tariff.search", args, hash(joined.as_bytes()), "tariff-search", joined.as_bytes(), "search-results") {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            data.insert("g_text_quarantine".into(), gtext);
+        }
         self.reply_ok("tariff.search", Some(ans.anchor.anchor_id), data, format!("tariff search returned {} row(s)", ans.value.len()))
     }
 
@@ -2840,6 +2823,10 @@ impl ServiceNode {
                     Ok(d) => d,
                     Err(e) => return bad("InvalidEtariffXml", &e),
                 };
+                let gtext = match self.check_gtext_quarantine("filing.ingest", args, hash(raw_xml.as_bytes()), &def_pipe, raw_xml.as_bytes(), "etariff_xml") {
+                    Ok(v) => v,
+                    Err(r) => return r,
+                };
                 let (cas_m, _) = match self.cas.put_bytes(raw_xml.as_bytes()) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
                 let doc = match fpline_filing::ingest_codec::decode_etariff_ingest(raw_xml.as_bytes(), &def_pipe, exp_sha, &cas_m.root.to_hex()[..12]) {
                     Ok(d) => d,
@@ -2853,7 +2840,7 @@ impl ServiceNode {
                     rows.push(ProjectionEvent::UpsertTariffText(fpline_projection::TariffTextRow { tariff_id: r.tariff_id, context: "CELL-FIL".into(), seq: next_seq, pipeline_id: r.pipeline_id, section_id: r.section_id, title: r.title, body: r.body, effective_utc_ns: 1_751_328_000_000_000_000, source_cas_digest: *cas_m.root.as_bytes() }));
                 }
                 let sref = format!("etrf_{}", &cas_m.root.to_hex()[..16]);
-                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("etariff_xml")), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("source_sha256".into(), JsonValue::string(&sha_hex)), ("tariff_count".into(), JsonValue::unsigned(doc.tariff_count as u64)), ("record_count".into(), JsonValue::unsigned(doc.record_count as u64)), ("indexed_tariff_ids".into(), JsonValue::Array(ids.iter().map(JsonValue::string).collect()))]);
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("etariff_xml")), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("source_sha256".into(), JsonValue::string(&sha_hex)), ("tariff_count".into(), JsonValue::unsigned(doc.tariff_count as u64)), ("record_count".into(), JsonValue::unsigned(doc.record_count as u64)), ("indexed_tariff_ids".into(), JsonValue::Array(ids.iter().map(JsonValue::string).collect())), ("g_text_quarantine".into(), gtext)]);
                 let mut deltas = Vec::new();
                 if dmaps.is_empty() {
                     let mut m = BTreeMap::from([("source_sha256".into(), JsonValue::string(&sha_hex)), ("tariff_count".into(), JsonValue::unsigned(doc.tariff_count as u64)), ("record_count".into(), JsonValue::unsigned(0))]);
@@ -2942,10 +2929,14 @@ impl ServiceNode {
                     Ok(d) => d,
                     Err(e) => return bad("InvalidEcfrXml", &format!("fpline-filing eCFR decode failed: {e}")),
                 };
+                let gtext = match self.check_gtext_quarantine("filing.ingest", args, hash(raw_xml.as_bytes()), part, raw_xml.as_bytes(), &format!("{title}-cfr-{part}")) {
+                    Ok(v) => v,
+                    Err(r) => return r,
+                };
                 let (cas_m, _) = match self.cas.put_bytes(raw_xml.as_bytes()) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
                 let sha_hex = hex_bytes(&sha);
                 let sref = format!("ecfr_{}", &cas_m.root.to_hex()[..16]);
-                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("ecfr_xml")), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("source_sha256".into(), JsonValue::string(&sha_hex)), ("title".into(), JsonValue::unsigned(u64::from(title))), ("part".into(), JsonValue::string(part)), ("edition".into(), JsonValue::string(edition.to_string())), ("division_count".into(), JsonValue::unsigned(doc.divisions().len() as u64)), ("section_count".into(), JsonValue::unsigned(doc.sections().len() as u64))]);
+                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("ecfr_xml")), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())), ("source_sha256".into(), JsonValue::string(&sha_hex)), ("title".into(), JsonValue::unsigned(u64::from(title))), ("part".into(), JsonValue::string(part)), ("edition".into(), JsonValue::string(edition.to_string())), ("division_count".into(), JsonValue::unsigned(doc.divisions().len() as u64)), ("section_count".into(), JsonValue::unsigned(doc.sections().len() as u64)), ("g_text_quarantine".into(), gtext)]);
                 let mut dm = BTreeMap::from([("source_sha256".into(), JsonValue::string(&sha_hex)), ("title".into(), JsonValue::unsigned(u64::from(title))), ("part".into(), JsonValue::string(part)), ("edition".into(), JsonValue::string(edition.to_string())), ("section_count".into(), JsonValue::unsigned(doc.sections().len() as u64))]);
                 attach_idem(&mut dm, &sref, &data);
                 let Ok(pb) = json::encode(&JsonValue::Object(dm)) else { return self.reply_refusal("filing.ingest", 201, "InvalidEcfrXml", "cannot encode eCFR metadata delta.", ExitCode::Usage, vec![]); };
@@ -2954,6 +2945,19 @@ impl ServiceNode {
             }
         }
     }
+    #[cfg(feature = "m0")]
+    pub(crate) fn check_gtext_quarantine(&self, verb: &str, args: &BTreeMap<String, JsonValue>, cas_digest: Digest, source_ref: &str, raw_bytes: &[u8], locator: &str) -> Result<JsonValue, ServiceReply> {
+        let reject = optional_bool_arg(args, "reject_quarantined", false).map_err(|m| self.reply_refusal(verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]))?;
+        let anchor_id = self.latest_anchor_id.as_deref().unwrap_or("anc_gtext_00000001");
+        let seq = self.ledger.head(ContextId::CellFil).seq.max(1);
+        let (quarantined, raw) = fpline_filing::w26_bridge::scan_untrusted_text_gtext_json(self.sessions.active_world(), anchor_id, seq, cas_digest, source_ref, raw_bytes, locator)
+            .map_err(|m| self.reply_refusal(verb, 542, "GTextScanFailed", &m, ExitCode::Degraded, vec![]))?;
+        if reject && quarantined {
+            return Err(self.reply_refusal(verb, 483, "ToolRoutingInData", "UntrustedText G-TEXT quarantine flagged prompt-injection or tool-routing pattern in source text.", ExitCode::Authorization, vec![]));
+        }
+        Ok(json::parse(&raw).unwrap_or(JsonValue::Null))
+    }
+
     pub(crate) fn persisted_obligation_ids(&self, ob_ledger: &fpline_automata::ObligationLedger, max_seq: Option<u64>) -> BTreeSet<String> {
         let matches_batch = |seq: u64, dig: Digest| -> bool {
             if seq == 0 { return true; }

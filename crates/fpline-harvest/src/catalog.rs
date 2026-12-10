@@ -12,6 +12,37 @@ use fpline_registry::{AccessTerms, Registry, RegistryKind, Rows, SourceCard};
 use fpline_time::{CivilDate, Instant};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// One endpoint disposition inside a dry-run `LinkCheckPlan` (`survey.source.check --link-check`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DryRunLinkEntry {
+    pub target: &'static str,
+    pub endpoint: String,
+    pub attempt: bool,
+    pub admission_fingerprint: Option<Digest>,
+    pub refusal_code: Option<u16>,
+    pub refusal_title: Option<String>,
+}
+
+/// Structured result of a zero-network `LinkCheckPlan` dry-run (`BD-049` / `fpline-harvest::link_plan`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DryRunLinkCheckResult {
+    Planned {
+        source_key: String,
+        catalog_digest: Digest,
+        terms_digest: Digest,
+        plan_fingerprint: Digest,
+        entries: Vec<DryRunLinkEntry>,
+    },
+    Refused {
+        code: u16,
+        title: String,
+        exit_code: u8,
+        detail: String,
+        owner_ruling_refs: Vec<String>,
+        catalog_digest: Digest,
+    },
+}
+
 /// Structured result of a §47.3 dry-run source admission check (`survey.source.check`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DryRunCheckResult {
@@ -292,6 +323,215 @@ impl SourceCatalog {
                 catalog_digest: self.pin.digest,
             }),
         }
+    }
+
+    /// Execute a zero-network `SourceCatalog::link_check_plan` + `LinkCheckPlan::project`
+    /// check over `[Data, Terms, Robots]` under an honest fail-closed `SourcePolicy`.
+    pub fn dry_run_link_check(
+        &self,
+        world: &WorldId,
+        source_key: &str,
+        parameters: &BTreeMap<String, String>,
+        at: Instant,
+    ) -> Result<DryRunLinkCheckResult, HarvestError> {
+        let Some(entry) = self.sources.get(source_key) else {
+            return Ok(DryRunLinkCheckResult::Refused {
+                code: SourceRefusal::NoSourceCard.number(),
+                title: SourceRefusal::NoSourceCard.title().to_owned(),
+                exit_code: SourceRefusal::NoSourceCard.exit_code(),
+                detail: format!("no SourceCard for `{source_key}` in registries/sources.toml"),
+                owner_ruling_refs: Vec::new(),
+                catalog_digest: self.pin.digest,
+            });
+        };
+        let owner_refs = entry.terms.owner_ruling_refs.clone();
+        if let Err(err) = crate::url::expand(&entry.card.url_template, parameters) {
+            return Ok(DryRunLinkCheckResult::Refused {
+                code: 201,
+                title: "InvalidTemplateParameter".to_owned(),
+                exit_code: 2,
+                detail: err.to_string(),
+                owner_ruling_refs: owner_refs,
+                catalog_digest: self.pin.digest,
+            });
+        }
+        let sid = |s: &str| ScopeId::parse(s).map_err(HarvestError::from);
+        let mut states = Vec::with_capacity(self.sources.len());
+        for card in self.cards() {
+            let route = if card.source_key.starts_with("ebb.") {
+                SourceRoute::EbbArchive { operator: sid("operator")?, dataset: sid("archive")? }
+            } else if card.source_key == "sec.edgar" {
+                SourceRoute::SecEdgar
+            } else {
+                SourceRoute::Standard
+            };
+            states.push(SourceState {
+                source_key: card.source_key.clone(),
+                route,
+                label: Label::public(),
+                reading: None,
+                current: None,
+                access: AccessObservation {
+                    state: AccessBarrier::NoneObserved,
+                    observed_at: at,
+                    receipt: hash(card.source_key.as_bytes()),
+                },
+                cease: None,
+                key: None,
+                contact: None,
+            });
+        }
+        let policy = SourcePolicy::from_admitted(
+            self,
+            SourcePolicySpec {
+                epoch: self.pin.epoch,
+                catalog: self.pin,
+                states,
+                permissions: Vec::new(),
+                owner_decisions: Vec::new(),
+            },
+        )?;
+        let disclosure = DisclosurePolicy::new(1, vec![(world.clone(), Label::public())], vec![], vec![])?;
+        let viewer = ViewerContext::from_resolved(
+            world.clone(),
+            Recipient::Principal(sid("harvester")?),
+            sid("analysis")?,
+            at,
+        );
+        let bound = self.bind_source(source_key, &entry.terms.artifact_scope, hash(source_key.as_bytes()))?;
+        let rights = RightsManifest::new([bound.rights()])?;
+        let usage = DisclosureUse {
+            venue: DisclosureVenue::Internal(sid("research")?),
+            form: DisclosureForm::Artifact,
+            sources: BTreeMap::from([(
+                bound.rights(),
+                SourceUse {
+                    fields: BTreeSet::from([sid("raw")?]),
+                    byte_objects: BTreeSet::from([bound.rights().source]),
+                    reconstruction_inputs: BTreeSet::from([hash(b"dry_run_link_check")]),
+                    conditions: BTreeMap::new(),
+                },
+            )]),
+        };
+        let req = SourceRequest::new(SourceRequestSpec {
+            world: world.clone(),
+            primary: bound,
+            inputs: Vec::new(),
+            material_rights: rights,
+            sender: Label::public(),
+            operation: SourceOperation::Acquire,
+            action: Some(AcquisitionAction::LinkCheck),
+            target: EndpointTarget::Data,
+            parameters: parameters.clone(),
+            credential: None,
+            output_licence: None,
+        })?;
+        let ctx = ViewContext { policy: &disclosure, viewer: &viewer, usage: &usage };
+        let plan = match self.link_check_plan(&req, &policy, &ctx) {
+            Ok(Projected::Visible(Ok(p))) => p,
+            Ok(Projected::Visible(Err(HarvestError::Refused(r)))) => {
+                return Ok(DryRunLinkCheckResult::Refused {
+                    code: r.number(),
+                    title: r.title().to_owned(),
+                    exit_code: r.exit_code(),
+                    detail: format!("link_check_plan refused for `{source_key}`: {}", r.title()),
+                    owner_ruling_refs: owner_refs,
+                    catalog_digest: self.pin.digest,
+                });
+            }
+            Ok(Projected::Visible(Err(other))) => {
+                return Ok(DryRunLinkCheckResult::Refused {
+                    code: other.refusal_code().unwrap_or(201),
+                    title: "LinkPlanInvalid".to_owned(),
+                    exit_code: 2,
+                    detail: other.to_string(),
+                    owner_ruling_refs: owner_refs,
+                    catalog_digest: self.pin.digest,
+                });
+            }
+            Err(ClaimError::Refused(r)) => {
+                return Ok(DryRunLinkCheckResult::Refused {
+                    code: r.code.number(),
+                    title: r.code.title().to_owned(),
+                    exit_code: 7,
+                    detail: r.reason,
+                    owner_ruling_refs: owner_refs,
+                    catalog_digest: self.pin.digest,
+                });
+            }
+            Err(other) => return Err(HarvestError::Claim(other)),
+            Ok(Projected::NotFound | Projected::Redacted { .. }) => {
+                return Ok(DryRunLinkCheckResult::Refused {
+                    code: SourceRefusal::TermsUnresolved.number(),
+                    title: SourceRefusal::TermsUnresolved.title().to_owned(),
+                    exit_code: SourceRefusal::TermsUnresolved.exit_code(),
+                    detail: format!("source `{source_key}` unresolvable or redacted for link_check_plan"),
+                    owner_ruling_refs: owner_refs,
+                    catalog_digest: self.pin.digest,
+                });
+            }
+        };
+        let view = match plan.project(self, &policy, &ctx) {
+            Ok(Projected::Visible(Ok(v))) => v,
+            Ok(Projected::Visible(Err(HarvestError::Refused(r)))) => {
+                return Ok(DryRunLinkCheckResult::Refused {
+                    code: r.number(),
+                    title: r.title().to_owned(),
+                    exit_code: r.exit_code(),
+                    detail: format!("link_check_plan project refused: {}", r.title()),
+                    owner_ruling_refs: owner_refs,
+                    catalog_digest: self.pin.digest,
+                });
+            }
+            Ok(Projected::Visible(Err(other))) => return Err(other),
+            Err(other) => return Err(HarvestError::Claim(other)),
+            Ok(Projected::NotFound | Projected::Redacted { .. }) => {
+                return Ok(DryRunLinkCheckResult::Refused {
+                    code: SourceRefusal::TermsUnresolved.number(),
+                    title: SourceRefusal::TermsUnresolved.title().to_owned(),
+                    exit_code: SourceRefusal::TermsUnresolved.exit_code(),
+                    detail: format!("link_check_plan projection redacted for `{source_key}`"),
+                    owner_ruling_refs: owner_refs,
+                    catalog_digest: self.pin.digest,
+                });
+            }
+        };
+        let entries = view
+            .entries
+            .into_iter()
+            .map(|e| {
+                let target = match e.target {
+                    EndpointTarget::Data => "data",
+                    EndpointTarget::Terms => "terms",
+                    EndpointTarget::Robots => "robots",
+                };
+                match e.disposition {
+                    crate::LinkDisposition::Attempt { admission } => DryRunLinkEntry {
+                        target,
+                        endpoint: e.endpoint,
+                        attempt: true,
+                        admission_fingerprint: Some(admission.fingerprint),
+                        refusal_code: None,
+                        refusal_title: None,
+                    },
+                    crate::LinkDisposition::Unattempted { refusal } => DryRunLinkEntry {
+                        target,
+                        endpoint: e.endpoint,
+                        attempt: false,
+                        admission_fingerprint: None,
+                        refusal_code: Some(refusal.number()),
+                        refusal_title: Some(refusal.title().to_owned()),
+                    },
+                }
+            })
+            .collect();
+        Ok(DryRunLinkCheckResult::Planned {
+            source_key: source_key.to_owned(),
+            catalog_digest: self.pin.digest,
+            terms_digest: entry.terms_digest,
+            plan_fingerprint: view.fingerprint,
+            entries,
+        })
     }
 
     /// Bind an already admitted material-source identity (or a declared

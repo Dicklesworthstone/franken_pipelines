@@ -15,9 +15,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use fpline_core::Digest;
-use fpline_formats::http_endpoint::{
-    norm_http_endpoint as norm_ep, parse_http_endpoint_parts as parse_endpoint_parts,
-};
+use fpline_formats::http_endpoint::parse_http_endpoint_parts as parse_endpoint_parts;
 use fpline_core::hash::{hash, sha256_bytes};
 use fpline_envelope::{JsonValue, json};
 use fpline_harvest::TERMS_REVIEW_SECONDS;
@@ -43,6 +41,7 @@ pub struct HarvesterConfig {
     pub allow_ebb: bool,
     pub allow_keyed: bool,
     pub outbox_mode: bool,
+    pub check_robots: bool,
     pub max_bytes: usize,
     pub user_agent: String,
     pub curl_bin: PathBuf,
@@ -57,6 +56,7 @@ impl HarvesterConfig {
             allow_ebb: false,
             allow_keyed: false,
             outbox_mode: false,
+            check_robots: false,
             max_bytes: DEFAULT_MAX_HARVEST_BYTES,
             user_agent: DEFAULT_HARVESTER_UA.to_owned(),
             curl_bin: PathBuf::from("/usr/bin/curl"),
@@ -96,6 +96,16 @@ pub trait HarvestTransport {
         user_agent: &str,
         max_bytes: usize,
     ) -> Result<TransportResponse, String>;
+
+    fn get_with_headers(
+        &self,
+        endpoint: &str,
+        user_agent: &str,
+        max_bytes: usize,
+        _extra_headers: &[(&str, &str)],
+    ) -> Result<TransportResponse, String> {
+        self.get(endpoint, user_agent, max_bytes)
+    }
 }
 
 /// Outcome recorded for one work item during a harvest run.
@@ -110,6 +120,15 @@ pub enum HarvestItemOutcome {
         bytes: u64,
         cell_src_seq: u64,
         receipt_digest: String,
+    },
+    NotModified {
+        request_id: String,
+        source_key: String,
+        endpoint: String,
+        cached_cas_root: String,
+        cached_raw_sha256: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
     },
     AlreadyCompleted {
         request_id: String,
@@ -140,37 +159,21 @@ pub enum HarvestItemOutcome {
 }
 
 impl HarvestItemOutcome {
+    fn as_wire(&self) -> fpline_harvest::plan_codec::HarvestOutcomeWire<'_> {
+        use fpline_harvest::plan_codec::HarvestOutcomeWire as W;
+        match self {
+            Self::Stored { request_id, source_key, endpoint, cas_root, raw_sha256, bytes, cell_src_seq, receipt_digest } => W::Stored { request_id, source_key, endpoint, cas_root, raw_sha256, bytes: *bytes, cell_src_seq: *cell_src_seq, receipt_digest },
+            Self::NotModified { request_id, source_key, endpoint, cached_cas_root, cached_raw_sha256, etag, last_modified } => W::NotModified { request_id, source_key, endpoint, cached_cas_root, cached_raw_sha256, etag: etag.as_deref(), last_modified: last_modified.as_deref() },
+            Self::AlreadyCompleted { request_id, source_key } => W::AlreadyCompleted { request_id, source_key },
+            Self::Refused { request_id, source_key, code, title, detail, network_attempted } => W::Refused { request_id, source_key, code: *code, title, detail, network_attempted: *network_attempted },
+            Self::HttpError { request_id, source_key, status, consecutive_failures, paused } => W::HttpError { request_id, source_key, status: *status, consecutive_failures: *consecutive_failures, paused: *paused },
+            Self::TransportError { request_id, source_key, detail, consecutive_failures, paused } => W::TransportError { request_id, source_key, detail, consecutive_failures: *consecutive_failures, paused: *paused },
+        }
+    }
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        let j = |s: &str| JsonValue::string(s);
-        let u = |v: u64| JsonValue::unsigned(v);
-        JsonValue::Object(match self {
-            Self::Stored { request_id, source_key, endpoint, cas_root, raw_sha256, bytes, cell_src_seq, receipt_digest } => BTreeMap::from([
-                ("status".into(), j("stored")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
-                ("endpoint".into(), j(endpoint)), ("cas_root".into(), j(cas_root)), ("raw_sha256".into(), j(raw_sha256)),
-                ("bytes".into(), u(*bytes)), ("cell_src_seq".into(), u(*cell_src_seq)),
-                ("receipt_digest".into(), j(receipt_digest)), ("network_attempted".into(), JsonValue::Bool(true)),
-            ]),
-            Self::AlreadyCompleted { request_id, source_key } => BTreeMap::from([
-                ("status".into(), j("already_completed")), ("request_id".into(), j(request_id)),
-                ("source_key".into(), j(source_key)), ("network_attempted".into(), JsonValue::Bool(false)),
-            ]),
-            Self::Refused { request_id, source_key, code, title, detail, network_attempted } => BTreeMap::from([
-                ("status".into(), j("refused")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
-                ("refusal_code".into(), u(u64::from(*code))), ("title".into(), j(title)), ("detail".into(), j(detail)),
-                ("network_attempted".into(), JsonValue::Bool(*network_attempted)),
-            ]),
-            Self::HttpError { request_id, source_key, status, consecutive_failures, paused } => BTreeMap::from([
-                ("status".into(), j("http_error")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
-                ("http_status".into(), u(u64::from(*status))), ("consecutive_failures".into(), u(u64::from(*consecutive_failures))),
-                ("paused".into(), JsonValue::Bool(*paused)), ("network_attempted".into(), JsonValue::Bool(true)),
-            ]),
-            Self::TransportError { request_id, source_key, detail, consecutive_failures, paused } => BTreeMap::from([
-                ("status".into(), j("transport_error")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
-                ("detail".into(), j(detail)), ("consecutive_failures".into(), u(u64::from(*consecutive_failures))),
-                ("paused".into(), JsonValue::Bool(*paused)), ("network_attempted".into(), JsonValue::Bool(true)),
-            ]),
-        })
+        fpline_harvest::plan_codec::encode_harvest_outcome_json(&self.as_wire())
+            .ok().and_then(|b| json::parse(&b).ok()).unwrap_or(JsonValue::Null)
     }
 }
 
@@ -179,6 +182,7 @@ impl HarvestItemOutcome {
 pub struct HarvestRunReport {
     pub items: Vec<HarvestItemOutcome>,
     pub stored_count: usize,
+    pub not_modified_count: usize,
     pub refused_count: usize,
     pub error_count: usize,
     pub already_completed_count: usize,
@@ -188,15 +192,19 @@ pub struct HarvestRunReport {
 impl HarvestRunReport {
     #[must_use]
     pub fn to_json(&self) -> JsonValue {
-        JsonValue::Object(BTreeMap::from([
-            ("items".into(), JsonValue::Array(self.items.iter().map(HarvestItemOutcome::to_json).collect())),
-            ("stored_count".into(), JsonValue::unsigned(self.stored_count as u64)),
-            ("refused_count".into(), JsonValue::unsigned(self.refused_count as u64)),
-            ("error_count".into(), JsonValue::unsigned(self.error_count as u64)),
-            ("already_completed_count".into(), JsonValue::unsigned(self.already_completed_count as u64)),
-            ("governor_checkpoint_digest".into(), JsonValue::string(&self.governor_checkpoint_digest)),
-        ]))
+        let ws: Vec<_> = self.items.iter().map(HarvestItemOutcome::as_wire).collect();
+        fpline_harvest::plan_codec::encode_harvest_report_json(&ws, self.stored_count, self.not_modified_count, self.refused_count, self.error_count, self.already_completed_count, &self.governor_checkpoint_digest)
+            .ok().and_then(|b| json::parse(&b).ok()).unwrap_or(JsonValue::Null)
     }
+}
+
+fn validate_extra_headers(extra_headers: &[(&str, &str)]) -> Result<(), String> {
+    for &(k, v) in extra_headers {
+        if k.is_empty() || k.bytes().any(|b| b <= 0x20 || b == b':' || b >= 0x7f) || v.bytes().any(|b| b == b'\r' || b == b'\n' || b < 0x20 || b == 0x7f) {
+            return Err("invalid HTTP request header name or value".into());
+        }
+    }
+    Ok(())
 }
 
 /// Pure-Rust HTTP/1.1 loopback transport restricted strictly to `127.0.0.1` / `localhost`.
@@ -205,39 +213,32 @@ pub struct LoopbackHttpTransport;
 
 impl HarvestTransport for LoopbackHttpTransport {
     fn get(&self, endpoint: &str, user_agent: &str, max_bytes: usize) -> Result<TransportResponse, String> {
+        self.get_with_headers(endpoint, user_agent, max_bytes, &[])
+    }
+    fn get_with_headers(&self, endpoint: &str, user_agent: &str, max_bytes: usize, extra_headers: &[(&str, &str)]) -> Result<TransportResponse, String> {
         if user_agent.bytes().any(|b| b == b'\r' || b == b'\n' || b < 0x20 || b == 0x7f) { return Err("invalid control character in user_agent".into()); }
+        validate_extra_headers(extra_headers)?;
         let (scheme, host, port, path_query) = parse_endpoint_parts(endpoint)?;
         if scheme != "http" || (host != "127.0.0.1" && host != "localhost") {
-            return Err(format!(
-                "loopback transport only permits http://127.0.0.1 or http://localhost, got {endpoint}"
-            ));
+            return Err(format!("loopback transport only permits http://127.0.0.1 or http://localhost, got {endpoint}"));
         }
         let port = port.unwrap_or(80);
-        let addr: SocketAddr = format!("127.0.0.1:{port}")
-            .parse()
-            .map_err(|e| format!("invalid loopback address: {e}"))?;
-        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
-            .map_err(|e| format!("connect {addr}: {e}"))?;
+        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().map_err(|e| format!("invalid loopback address: {e}"))?;
+        let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| format!("connect {addr}: {e}"))?;
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-
-        let req = format!(
-            "GET {path_query} HTTP/1.1\r\nHost: {host}:{port}\r\nUser-Agent: {user_agent}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
-        );
-        stream
-            .write_all(req.as_bytes())
-            .map_err(|e| format!("write request: {e}"))?;
+        let mut req = format!("GET {path_query} HTTP/1.1\r\nHost: {host}:{port}\r\nUser-Agent: {user_agent}\r\nAccept-Encoding: identity\r\n");
+        for &(k, v) in extra_headers { req.push_str(&format!("{k}: {v}\r\n")); }
+        req.push_str("Connection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).map_err(|e| format!("write request: {e}"))?;
         stream.flush().map_err(|e| format!("flush request: {e}"))?;
-
         let cap = max_bytes.saturating_add(65_536);
         let mut raw = Vec::new();
         let mut buf = [0u8; 8192];
         loop {
             let n = stream.read(&mut buf).map_err(|e| format!("read response: {e}"))?;
             if n == 0 { break; }
-            if raw.len().saturating_add(n) > cap {
-                return Err(format!("response exceeded {max_bytes} byte limit"));
-            }
+            if raw.len().saturating_add(n) > cap { return Err(format!("response exceeded {max_bytes} byte limit")); }
             raw.extend_from_slice(&buf[..n]);
         }
         parse_http_response(&raw, max_bytes)
@@ -252,31 +253,28 @@ pub struct PinnedCurlTransport {
 
 impl HarvestTransport for PinnedCurlTransport {
     fn get(&self, endpoint: &str, user_agent: &str, max_bytes: usize) -> Result<TransportResponse, String> {
+        self.get_with_headers(endpoint, user_agent, max_bytes, &[])
+    }
+    fn get_with_headers(&self, endpoint: &str, user_agent: &str, max_bytes: usize, extra_headers: &[(&str, &str)]) -> Result<TransportResponse, String> {
         if user_agent.bytes().any(|b| b == b'\r' || b == b'\n' || b < 0x20 || b == 0x7f) { return Err("invalid control character in user_agent".into()); }
+        validate_extra_headers(extra_headers)?;
         let (scheme, host, port, path_query) = parse_endpoint_parts(endpoint)?;
-        if scheme != "https" {
-            return Err(format!(
-                "pinned curl transport requires https:// endpoint, got {endpoint}"
-            ));
-        }
+        if scheme != "https" { return Err(format!("pinned curl transport requires https:// endpoint, got {endpoint}")); }
         let canon_url = crate::daemon::format_http_endpoint(&scheme, &host, port, &path_query);
         if !fs::metadata(&self.curl_bin).is_ok_and(|m| m.file_type().is_file()) {
             return Err(format!("pinned curl binary not found at {}", self.curl_bin.display()));
         }
-        let mut child = Command::new(&self.curl_bin)
-            .args([
-                "-q", "--globoff", "--no-netrc", "--silent", "--show-error", "--include", "--raw",
-                "--max-redirs", "0", "--proto", "=https", "--proto-redir", "=https",
-                "--connect-timeout", "10", "--max-time", "30",
-                "--max-filesize", &max_bytes.to_string(),
-                "-H", "Accept-Encoding: identity",
-                "-H", &format!("User-Agent: {user_agent}"),
-                "--", &canon_url,
-            ])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("spawn curl: {e}"))?;
+        let mut cmd = Command::new(&self.curl_bin);
+        cmd.args([
+            "-q", "--globoff", "--no-netrc", "--silent", "--show-error", "--include", "--raw",
+            "--max-redirs", "0", "--proto", "=https", "--proto-redir", "=https",
+            "--connect-timeout", "10", "--max-time", "30",
+            "--max-filesize", &max_bytes.to_string(),
+            "-H", "Accept-Encoding: identity",
+            "-H", &format!("User-Agent: {user_agent}"),
+        ]);
+        for &(k, v) in extra_headers { cmd.args(["-H", &format!("{k}: {v}")]); }
+        let mut child = cmd.args(["--", &canon_url]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("spawn curl: {e}"))?;
         let stderr_pipe = child.stderr.take();
         let stderr_thr = std::thread::spawn(move || {
             let mut buf = Vec::new();
@@ -323,19 +321,17 @@ pub struct DefaultHarvesterTransport {
 
 impl HarvestTransport for DefaultHarvesterTransport {
     fn get(&self, endpoint: &str, user_agent: &str, max_bytes: usize) -> Result<TransportResponse, String> {
+        self.get_with_headers(endpoint, user_agent, max_bytes, &[])
+    }
+    fn get_with_headers(&self, endpoint: &str, user_agent: &str, max_bytes: usize, extra_headers: &[(&str, &str)]) -> Result<TransportResponse, String> {
         let (scheme, host, _, _) = parse_endpoint_parts(endpoint)?;
         if scheme == "http" {
             if !self.allow_loopback || (host != "127.0.0.1" && host != "localhost") {
-                return Err(format!(
-                    "non-HTTPS endpoint '{endpoint}' refused (loopback requires explicit --loopback-allow)"
-                ));
+                return Err(format!("non-HTTPS endpoint '{endpoint}' refused (loopback requires explicit --loopback-allow)"));
             }
-            LoopbackHttpTransport.get(endpoint, user_agent, max_bytes)
+            LoopbackHttpTransport.get_with_headers(endpoint, user_agent, max_bytes, extra_headers)
         } else {
-            PinnedCurlTransport {
-                curl_bin: self.curl_bin.clone(),
-            }
-            .get(endpoint, user_agent, max_bytes)
+            PinnedCurlTransport { curl_bin: self.curl_bin.clone() }.get_with_headers(endpoint, user_agent, max_bytes, extra_headers)
         }
     }
 }
@@ -349,6 +345,8 @@ pub struct HarvesterEngine {
     ledger: Option<LedgerStore>,
     governor: Governor,
     stack_lock_digest: Digest,
+    validators: BTreeMap<String, fpline_harvest::plan_codec::CachedHttpValidator>,
+    robots_cache: BTreeMap<String, Result<fpline_harvest::robots::RobotsRules, String>>,
 }
 
 impl HarvesterEngine {
@@ -374,12 +372,19 @@ impl HarvesterEngine {
         } else {
             Governor::new(gov_cfg, Instant::from_unix_seconds(now_unix))
         };
+        let val_path = harv_dir.join("validators.json");
+        let validators = if !matches!(fs::symlink_metadata(&val_path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
+            let vb = crate::daemon::read_bounded_regular_file(&val_path, json::MAX_BYTES)?;
+            fpline_harvest::plan_codec::load_validator_cache_json(&vb)?
+        } else { BTreeMap::new() };
         let mut engine = Self {
             config,
             cas,
             ledger,
             governor,
             stack_lock_digest: hash(include_bytes!("../../../franken-stack.lock")),
+            validators,
+            robots_cache: BTreeMap::new(),
         };
         engine.persist_governor_checkpoint()?;
         Ok(engine)
@@ -422,20 +427,16 @@ impl HarvesterEngine {
     pub fn execute_batch<T: HarvestTransport>(&mut self, items: &[HarvestWorkItem], transport: &T, now_unix: i64) -> Result<HarvestRunReport, String> {
         let now = Instant::from_unix_seconds(now_unix);
         let mut outcomes = Vec::with_capacity(items.len());
-        let mut stored_count = 0usize;
-        let mut refused_count = 0usize;
-        let mut error_count = 0usize;
-        let mut already_completed_count = 0usize;
+        let (mut stored_count, mut not_modified_count, mut refused_count, mut error_count, mut already_completed_count) = (0usize, 0usize, 0usize, 0usize, 0usize);
 
         for item in items {
             let outcome = self.execute_item(item, transport, now)?;
             match &outcome {
                 HarvestItemOutcome::Stored { .. } => stored_count += 1,
+                HarvestItemOutcome::NotModified { .. } => not_modified_count += 1,
                 HarvestItemOutcome::AlreadyCompleted { .. } => already_completed_count += 1,
                 HarvestItemOutcome::Refused { .. } => refused_count += 1,
-                HarvestItemOutcome::HttpError { .. } | HarvestItemOutcome::TransportError { .. } => {
-                    error_count += 1;
-                }
+                HarvestItemOutcome::HttpError { .. } | HarvestItemOutcome::TransportError { .. } => error_count += 1,
             }
             outcomes.push(outcome);
         }
@@ -444,6 +445,7 @@ impl HarvesterEngine {
         Ok(HarvestRunReport {
             items: outcomes,
             stored_count,
+            not_modified_count,
             refused_count,
             error_count,
             already_completed_count,
@@ -490,27 +492,40 @@ impl HarvesterEngine {
         if scheme == "http" && (!self.config.allow_loopback || (host != "127.0.0.1" && host != "localhost")) {
             return refuse(342, "InsecureEndpoint", "http:// endpoints are forbidden outside explicit loopback test mode".into(), false);
         }
+        // 5b. Live `/robots.txt` fetch + `fpline_harvest::robots::RobotsRules` enforcement when enabled.
+        if self.config.check_robots {
+            let origin = format!("{scheme}://{host}{}", port.map(|p| format!(":{p}")).unwrap_or_default());
+            if !self.robots_cache.contains_key(&origin) {
+                let raw_tok = self.config.user_agent.split('/').next().unwrap_or("fpline").trim();
+                let client = if !raw_tok.is_empty() && raw_tok.len() <= 128 && raw_tok.bytes().all(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'-')) { raw_tok } else { "fpline" };
+                let parsed = match transport.get(&format!("{origin}/robots.txt"), &self.config.user_agent, fpline_harvest::MAX_ROBOTS_BYTES) {
+                    Ok(r) if r.status == 200 && r.transfer_complete => fpline_harvest::robots::RobotsRules::parse(&r.body, client).map_err(|e| format!("malformed robots.txt: {e}")),
+                    Ok(r) if matches!(r.status, 404 | 410) => Ok(fpline_harvest::robots::RobotsRules { client: client.to_ascii_lowercase(), rules: Vec::new() }),
+                    Ok(r) => Err(format!("robots.txt returned HTTP {} (fail closed)", r.status)),
+                    Err(e) => Err(format!("robots.txt fetch failed (fail closed): {e}")),
+                };
+                self.robots_cache.insert(origin.clone(), parsed);
+            }
+            match self.robots_cache.get(&origin) {
+                Some(Ok(rules)) if rules.allows(&path_query) => {}
+                Some(Ok(_)) => return refuse(341, "RobotsDisallowed", format!("live robots.txt at {origin}/robots.txt disallows {path_query}"), true),
+                Some(Err(msg)) => return refuse(341, "RobotsDisallowed", msg.clone(), true),
+                None => return refuse(341, "RobotsDisallowed", "robots.txt evaluation unavailable".into(), true),
+            }
+        }
 
         // 6. Unified idempotent completion guard across governor, CELL-SRC, outbox/, processed_outbox/,
         //    and per-request bindings/ (runs even when governor.chk is absent/reinitialized!).
         let req_digest = hash(format!("fpline.harvest.req.v1:{}", item.request_id).as_bytes());
         let gov_completed = self.governor.completed(req_digest);
-        let same_binding = |v: &JsonValue| {
-            v.get("endpoint").and_then(JsonValue::as_str).is_some_and(|ep| norm_ep(ep) == canon_ep)
-                && v.get("source_key").and_then(JsonValue::as_str) == Some(item.source_key.as_str())
-                && v.get("feed").and_then(JsonValue::as_str) == Some(item.feed.as_str())
-        };
         let (mut matched, mut conflicting, mut first_scan_err) = (false, false, None::<String>);
         if let Some(ref l) = self.ledger {
             for d in l.batches_for(ContextId::CellSrc).into_iter().flat_map(|b| b.deltas.iter()).filter(|d| d.kind == "harvest.run") {
-                match json::parse(&d.payload) {
-                    Ok(v) => match v.get("request_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) {
-                        Some(rid) if rid == item.request_id.as_str() => { if same_binding(&v) { matched = true; } else { conflicting = true; break; } }
-                        Some(_) => {}
-                        None if first_scan_err.is_none() => { first_scan_err = Some("missing request_id in CELL-SRC harvest.run delta".into()); }
-                        None => {}
-                    },
-                    Err(e) if first_scan_err.is_none() => { first_scan_err = Some(format!("corrupt CELL-SRC harvest.run delta: {e}")); }
+                match fpline_harvest::plan_codec::check_harvest_payload_binding(&d.payload, &item.request_id, &item.source_key, &item.feed, &canon_ep, "CELL-SRC harvest.run delta") {
+                    Ok(Some(true)) => matched = true,
+                    Ok(Some(false)) => { conflicting = true; break; }
+                    Ok(None) => {}
+                    Err(e) if first_scan_err.is_none() => first_scan_err = Some(e),
                     Err(_) => {}
                 }
             }
@@ -534,21 +549,14 @@ impl HarvesterEngine {
                 }
                 json_paths.sort();
                 for p in json_paths {
-                    let parsed = crate::daemon::read_bounded_regular_file(&p, json::MAX_BYTES).and_then(|raw| {
-                        let env = json::parse(&raw).map_err(|e| format!("corrupt {sub} JSON {}: {e}", p.display()))?;
-                        let ps = env.get("payload_json").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_json in {}", p.display()))?;
-                        let exp = env.get("payload_blake3").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_blake3 in {}", p.display()))?;
-                        if hash(ps.as_bytes()).to_hex() != exp { return Err(format!("corrupt payload_blake3 in {}", p.display())); }
-                        json::parse(ps.as_bytes()).map_err(|e| format!("corrupt payload in {}: {e}", p.display()))
+                    let res = crate::daemon::read_bounded_regular_file(&p, json::MAX_BYTES).and_then(|raw| {
+                        fpline_harvest::plan_codec::verify_outbox_payload_binding(&raw, sub, &p.display().to_string(), &item.request_id, &item.source_key, &item.feed, &canon_ep)
                     });
-                    match parsed {
-                        Ok(v) => match v.get("request_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) {
-                            Some(rid) if rid == item.request_id.as_str() => { if same_binding(&v) { matched = true; } else { conflicting = true; break; } }
-                            Some(_) => {}
-                            None if first_scan_err.is_none() => { first_scan_err = Some(format!("missing request_id in {sub} {}", p.display())); }
-                            None => {}
-                        },
-                        Err(e) if first_scan_err.is_none() => { first_scan_err = Some(e); }
+                    match res {
+                        Ok(Some(true)) => matched = true,
+                        Ok(Some(false)) => { conflicting = true; break; }
+                        Ok(None) => {}
+                        Err(e) if first_scan_err.is_none() => first_scan_err = Some(e),
                         Err(_) => {}
                     }
                 }
@@ -620,8 +628,14 @@ impl HarvesterEngine {
             return Err(format!("persist governor checkpoint: {fault}"));
         }
 
-        // 8. Dispatch bounded, non-redirecting HTTP GET.
-        let resp = match transport.get(&canon_ep, &self.config.user_agent, self.config.max_bytes) {
+        // 8. Dispatch bounded, non-redirecting HTTP GET (attaching conditional ETag / Last-Modified validators).
+        let cached_val = self.validators.get(&canon_ep).cloned();
+        let mut cond_hdrs: Vec<(&str, &str)> = Vec::new();
+        if let Some(ref cv) = cached_val {
+            if let Some(ref et) = cv.etag { cond_hdrs.push(("If-None-Match", et.as_str())); }
+            if let Some(ref lm) = cv.last_modified { cond_hdrs.push(("If-Modified-Since", lm.as_str())); }
+        }
+        let resp = match transport.get_with_headers(&canon_ep, &self.config.user_agent, self.config.max_bytes, &cond_hdrs) {
             Ok(r) => r,
             Err(detail) => {
                 let comp = self
@@ -676,6 +690,26 @@ impl HarvesterEngine {
                 detail: "response transfer incomplete or exceeded max_bytes".into(),
                 consecutive_failures: comp.consecutive_failures,
                 paused: comp.paused_until.is_some(),
+            });
+        }
+
+        if resp.status == 304 && let Some(mut cached) = cached_val {
+            if let Some(et) = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "etag") { cached.etag = Some(et.to_owned()); }
+            if let Some(lm) = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "last-modified") { cached.last_modified = Some(lm.to_owned()); }
+            cached.retrieved_at_unix = now_secs;
+            self.validators.insert(canon_ep.clone(), cached.clone());
+            if let Ok(Some(hdir)) = crate::daemon::ensure_harvester_dir(&self.config.data_dir, None, true)
+                && let Ok(vb) = fpline_harvest::plan_codec::encode_validator_cache_json(&self.validators)
+            {
+                let _ = fpline_runtime::fs_ops::write_atomic_private(&hdir, "validators.json", &vb);
+            }
+            let _ = self.governor.complete(&reservation, TransportOutcome::Http(304), retry_after, now)
+                .map_err(|e| format!("governor complete 304: {e}"))?;
+            self.persist_governor_checkpoint()?;
+            return Ok(HarvestItemOutcome::NotModified {
+                request_id: item.request_id.clone(), source_key: item.source_key.clone(), endpoint: canon_ep,
+                cached_cas_root: cached.cas_root, cached_raw_sha256: cached.raw_sha256,
+                etag: cached.etag, last_modified: cached.last_modified,
             });
         }
 
@@ -757,6 +791,19 @@ impl HarvesterEngine {
             (Err(be), Err(ge)) => return Err(format!("{be}; additionally {ge}")),
         }
 
+        let etag = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "etag").map(ToOwned::to_owned);
+        let last_modified = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "last-modified").map(ToOwned::to_owned);
+        if etag.is_some() || last_modified.is_some() {
+            self.validators.insert(canon_ep.clone(), fpline_harvest::plan_codec::CachedHttpValidator {
+                etag, last_modified, cas_root: cas_receipt.root.to_hex(), raw_sha256: sha256_hex.clone(),
+                bytes: cas_receipt.total_bytes, retrieved_at_unix: now_secs,
+            });
+            if let Ok(Some(hdir)) = crate::daemon::ensure_harvester_dir(&self.config.data_dir, None, true)
+                && let Ok(vb) = fpline_harvest::plan_codec::encode_validator_cache_json(&self.validators)
+            {
+                let _ = fpline_runtime::fs_ops::write_atomic_private(&hdir, "validators.json", &vb);
+            }
+        }
         Ok(HarvestItemOutcome::Stored {
             request_id: item.request_id.clone(),
             source_key: item.source_key.clone(),

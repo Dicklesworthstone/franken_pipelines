@@ -8,9 +8,9 @@ use crate::{HarvestError, MAX_ROBOTS_BYTES, MAX_ROBOTS_RULES};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub(crate) struct Rule { pub path: String, pub allow: bool }
+pub struct Rule { pub path: String, pub allow: bool }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct RobotsRules {
+pub struct RobotsRules {
     pub client: String,
     pub rules: Vec<Rule>,
 }
@@ -92,6 +92,33 @@ impl RobotsRules {
             }
         }
         best.is_none_or(|(_, allow)| allow)
+    }
+
+    /// Evaluate the catalog's recorded `robots.disallow` set for `source_key` against `path_query`
+    /// using the real `RobotsRules` matcher. Returns `Ok(true)` when disallowed.
+    pub fn catalog_disallows(
+        catalog: &crate::SourceCatalog,
+        source_key: &str,
+        path_query: &str,
+        client: &str,
+    ) -> bool {
+        let Some(terms) = catalog.terms(source_key) else {
+            return false;
+        };
+        if terms.robots.disallow.is_empty() {
+            return false;
+        }
+        let mut doc = String::from("User-agent: *\n");
+        for p in &terms.robots.disallow {
+            doc.push_str("Disallow: ");
+            doc.push_str(p);
+            doc.push('\n');
+        }
+        let effective_client = if client_valid(client) { client } else { "fpline" };
+        match Self::parse(doc.as_bytes(), effective_client) {
+            Ok(rules) => !rules.allows(path_query),
+            Err(_) => true,
+        }
     }
 }
 

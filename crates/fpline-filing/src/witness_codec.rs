@@ -50,7 +50,7 @@ pub use w24::*;
 pub use w25::*;
 pub use w26::*;
 
-/// All twenty-four `filing.ingest` `record_kind` identifiers stored under `witness.<kind>` in `CELL-FIL`.
+/// All twenty-five `filing.ingest` `record_kind` identifiers stored under `witness.<kind>` in `CELL-FIL`.
 pub const WITNESS_RECORD_KINDS: &[&str] = &[
     "admitted_legal_act",
     "admitted_legal_fact",
@@ -76,6 +76,7 @@ pub const WITNESS_RECORD_KINDS: &[&str] = &[
     "admitted_page520_census",
     "admitted_frozen_census",
     "admitted_workpaper_manifest",
+    "admitted_xbrl_extraction",
 ];
 
 #[must_use]
@@ -977,6 +978,56 @@ impl AdmittedWitnessStore {
                 check_ingest_label(&rec.sender)?;
                 self.workpaper_manifests.insert(entry.subject.to_owned(), rec);
                 entry.subject.to_owned()
+            }
+            "admitted_xbrl_extraction" => {
+                check_keys(obj, &[
+                    "raw_xbrl", "concept_map_toml", "expected_sha256", "expected_concept_map_sha256",
+                    "taxonomy_package", "request", "admission_context", "legal_fact_ref",
+                    "bases", "confidentiality", "rights", "sender_label",
+                    "ordinal", "available_to_decider", "admission_restrictions", "public_proof",
+                ])?;
+                let raw_xbrl = req_str(obj, "raw_xbrl")?;
+                let cmap_toml = req_str(obj, "concept_map_toml")?;
+                let exp_sha = *SourceSha256::parse_hex(req_str(obj, "expected_sha256")?)?.as_bytes();
+                let exp_cmap = *SourceSha256::parse_hex(req_str(obj, "expected_concept_map_sha256")?)?.as_bytes();
+                let tax_b = json::encode_sorted(req_val(obj, "taxonomy_package")?)
+                    .map_err(|e| WitnessError::Invalid(format!("encode taxonomy_package: {e}")))?;
+                let req_b = json::encode_sorted(req_val(obj, "request")?)
+                    .map_err(|e| WitnessError::Invalid(format!("encode request: {e}")))?;
+                let adm_obj = req_obj(obj, "admission_context")?;
+                let act_id = self.legal_fact_id(req_str(obj, "legal_fact_ref")?)?;
+                let (act, _) = &self.legal_facts[&act_id];
+                let mut bases = Vec::new();
+                for b in opt_arr(obj, "bases")?.unwrap_or(&[]) {
+                    bases.push(parse_basis_row(as_obj(b, "basis row")?)?);
+                }
+                let src_res = SourceRestrictions {
+                    label: opt_label(obj, "confidentiality")?,
+                    rights: opt_rights_manifest(obj, "rights")?,
+                };
+                let sender = opt_label(obj, "sender_label")?;
+                check_ingest_label(&sender)?;
+                let bundle = crate::w26_bridge::admit_xbrl_from_bundle(
+                    raw_xbrl, cmap_toml, exp_sha, exp_cmap, &tax_b, &req_b, adm_obj, act, &self.world,
+                    bases, &src_res, &sender,
+                ).map_err(|(_, m)| WitnessError::Invalid(m))?;
+                let admission = build_bound_admission(obj, entry.seq, entry.cas_digest)?;
+                let public_proof = opt_obj(obj, "public_proof")?.map(|m| parse_public_proof(m, entry.cas_digest)).transpose()?;
+                let mut first_id = entry.subject.to_owned();
+                for (idx, (subj, extr)) in bundle.facts.into_iter().enumerate() {
+                    let fact = extr.fact().clone();
+                    let id = fact.id().clone();
+                    if self.filing_facts.contains_key(&id) {
+                        return Err(WitnessError::Duplicate(format!("admitted xbrl filing fact `{id}` already exists")));
+                    }
+                    let admitted = AdmittedFilingFact { fact: fact.clone(), admission: admission.clone(), public_proof: public_proof.clone() };
+                    self.probe_filing_history(&bundle.scope_tag, Some(admitted.clone()), None, None)?;
+                    self.filing_versions.push((bundle.scope_tag.clone(), admitted));
+                    self.filing_facts.insert(id.clone(), fact);
+                    self.filing_subjects.insert(subj, id.clone());
+                    if idx == 0 { first_id = id.to_string(); }
+                }
+                first_id
             }
             other => return Err(WitnessError::Invalid(format!("unsupported witness record_kind `{other}`"))),
         };

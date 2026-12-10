@@ -50,6 +50,7 @@ fn main() -> process::ExitCode {
     let mut once = false;
     let mut allow_loopback = false;
     let mut outbox_mode = false;
+    let mut check_robots = false;
     let mut max_bytes: Option<usize> = None;
     let mut curl_bin: Option<PathBuf> = None;
     let mut now_unix: Option<i64> = None;
@@ -113,6 +114,10 @@ fn main() -> process::ExitCode {
                 outbox_mode = true;
                 i += 1;
             }
+            "--check-robots" => {
+                check_robots = true;
+                i += 1;
+            }
             "--max-bytes" if i + 1 < args.len() => {
                 match args[i + 1].parse::<usize>() {
                     Ok(n) if n > 0 => max_bytes = Some(n),
@@ -158,6 +163,7 @@ fn main() -> process::ExitCode {
             once,
             allow_loopback,
             outbox_mode,
+            check_robots,
             max_bytes,
             curl_bin,
             now_unix,
@@ -285,12 +291,14 @@ fn write_0600_credential(
 }
 
 #[cfg(feature = "m0")]
+#[allow(clippy::too_many_arguments)]
 fn run_harvester_role(
     data_dir: &std::path::Path,
     plan_path: Option<&std::path::Path>,
     once: bool,
     allow_loopback: bool,
     outbox_mode: bool,
+    check_robots: bool,
     max_bytes: Option<usize>,
     curl_bin: Option<PathBuf>,
     now_unix: Option<i64>,
@@ -308,6 +316,7 @@ fn run_harvester_role(
     let mut cfg = HarvesterConfig::new(data_dir.to_path_buf());
     cfg.allow_loopback = allow_loopback;
     cfg.outbox_mode = outbox_mode;
+    cfg.check_robots = check_robots;
     if let Some(mb) = max_bytes {
         cfg.max_bytes = mb;
     }
@@ -436,12 +445,14 @@ fn run_harvester_role(
 }
 
 #[cfg(not(feature = "m0"))]
+#[allow(clippy::too_many_arguments)]
 fn run_harvester_role(
     _data_dir: &std::path::Path,
     _plan_path: Option<&std::path::Path>,
     _once: bool,
     _allow_loopback: bool,
     _outbox_mode: bool,
+    _check_robots: bool,
     _max_bytes: Option<usize>,
     _curl_bin: Option<PathBuf>,
     _now_unix: Option<i64>,

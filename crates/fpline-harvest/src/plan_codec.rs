@@ -230,6 +230,300 @@ pub fn verify_harvest_binding_envelope(
         && v.get("feed").and_then(JsonValue::as_str) == Some(feed))
 }
 
+/// Persisted HTTP conditional-GET validator (`ETag` / `Last-Modified`) per canonical endpoint.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CachedHttpValidator {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub cas_root: String,
+    pub raw_sha256: String,
+    pub bytes: u64,
+    pub retrieved_at_unix: i64,
+}
+
+pub fn header_value_ci<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+}
+
+pub fn load_validator_cache_json(
+    raw: &[u8],
+) -> Result<std::collections::BTreeMap<String, CachedHttpValidator>, String> {
+    let val = json::parse(raw).map_err(|e| format!("parse validator cache: {e}"))?;
+    let JsonValue::Object(entries) = val else {
+        return Err("validator cache root must be object".into());
+    };
+    let mut out = std::collections::BTreeMap::new();
+    for (ep, v) in entries {
+        let cas_root = v.get("cas_root").and_then(JsonValue::as_str).ok_or("validator missing cas_root")?.to_owned();
+        let raw_sha256 = v.get("raw_sha256").and_then(JsonValue::as_str).ok_or("validator missing raw_sha256")?.to_owned();
+        let bytes = v.get("bytes").and_then(|n| match n { JsonValue::Number(s) => s.parse::<u64>().ok(), _ => None }).unwrap_or(0);
+        let retrieved_at_unix = v.get("retrieved_at_unix").and_then(|n| match n { JsonValue::Number(s) => s.parse::<i64>().ok(), _ => None }).unwrap_or(0);
+        let etag = v.get("etag").and_then(JsonValue::as_str).map(ToOwned::to_owned);
+        let last_modified = v.get("last_modified").and_then(JsonValue::as_str).map(ToOwned::to_owned);
+        out.insert(ep, CachedHttpValidator { etag, last_modified, cas_root, raw_sha256, bytes, retrieved_at_unix });
+    }
+    Ok(out)
+}
+
+pub fn encode_validator_cache_json(
+    cache: &std::collections::BTreeMap<String, CachedHttpValidator>,
+) -> Result<Vec<u8>, String> {
+    let mut entries = Vec::with_capacity(cache.len());
+    for (ep, v) in cache {
+        let mut fields = vec![
+            ("cas_root".into(), JsonValue::string(&v.cas_root)),
+            ("raw_sha256".into(), JsonValue::string(&v.raw_sha256)),
+            ("bytes".into(), JsonValue::unsigned(v.bytes)),
+            ("retrieved_at_unix".into(), JsonValue::Number(v.retrieved_at_unix.to_string())),
+        ];
+        if let Some(ref e) = v.etag { fields.push(("etag".into(), JsonValue::string(e))); }
+        if let Some(ref lm) = v.last_modified { fields.push(("last_modified".into(), JsonValue::string(lm))); }
+        entries.push((ep.clone(), JsonValue::Object(fields)));
+    }
+    let mut bytes = json::encode_sorted(&JsonValue::Object(entries)).map_err(|e| format!("encode validator cache: {e}"))?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// Wire projection of one harvester item outcome (keeps JSON codec in `fpline-harvest`).
+pub enum HarvestOutcomeWire<'a> {
+    Stored {
+        request_id: &'a str,
+        source_key: &'a str,
+        endpoint: &'a str,
+        cas_root: &'a str,
+        raw_sha256: &'a str,
+        bytes: u64,
+        cell_src_seq: u64,
+        receipt_digest: &'a str,
+    },
+    NotModified {
+        request_id: &'a str,
+        source_key: &'a str,
+        endpoint: &'a str,
+        cached_cas_root: &'a str,
+        cached_raw_sha256: &'a str,
+        etag: Option<&'a str>,
+        last_modified: Option<&'a str>,
+    },
+    AlreadyCompleted {
+        request_id: &'a str,
+        source_key: &'a str,
+    },
+    Refused {
+        request_id: &'a str,
+        source_key: &'a str,
+        code: u16,
+        title: &'a str,
+        detail: &'a str,
+        network_attempted: bool,
+    },
+    HttpError {
+        request_id: &'a str,
+        source_key: &'a str,
+        status: u16,
+        consecutive_failures: u32,
+        paused: bool,
+    },
+    TransportError {
+        request_id: &'a str,
+        source_key: &'a str,
+        detail: &'a str,
+        consecutive_failures: u32,
+        paused: bool,
+    },
+}
+
+fn outcome_wire_value(o: &HarvestOutcomeWire<'_>) -> JsonValue {
+    let j = |s: &str| JsonValue::string(s);
+    let u = JsonValue::unsigned;
+    JsonValue::Object(match o {
+        HarvestOutcomeWire::Stored { request_id, source_key, endpoint, cas_root, raw_sha256, bytes, cell_src_seq, receipt_digest } => vec![
+            ("status".into(), j("stored")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
+            ("endpoint".into(), j(endpoint)), ("cas_root".into(), j(cas_root)), ("raw_sha256".into(), j(raw_sha256)),
+            ("bytes".into(), u(*bytes)), ("cell_src_seq".into(), u(*cell_src_seq)),
+            ("receipt_digest".into(), j(receipt_digest)), ("network_attempted".into(), JsonValue::Bool(true)),
+        ],
+        HarvestOutcomeWire::NotModified { request_id, source_key, endpoint, cached_cas_root, cached_raw_sha256, etag, last_modified } => {
+            let mut v = vec![
+                ("status".into(), j("not_modified")), ("http_status".into(), u(304)), ("request_id".into(), j(request_id)),
+                ("source_key".into(), j(source_key)), ("endpoint".into(), j(endpoint)),
+                ("cached_cas_root".into(), j(cached_cas_root)), ("cached_raw_sha256".into(), j(cached_raw_sha256)),
+                ("network_attempted".into(), JsonValue::Bool(true)),
+            ];
+            if let Some(e) = etag { v.push(("etag".into(), j(e))); }
+            if let Some(lm) = last_modified { v.push(("last_modified".into(), j(lm))); }
+            v
+        }
+        HarvestOutcomeWire::AlreadyCompleted { request_id, source_key } => vec![
+            ("status".into(), j("already_completed")), ("request_id".into(), j(request_id)),
+            ("source_key".into(), j(source_key)), ("network_attempted".into(), JsonValue::Bool(false)),
+        ],
+        HarvestOutcomeWire::Refused { request_id, source_key, code, title, detail, network_attempted } => vec![
+            ("status".into(), j("refused")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
+            ("refusal_code".into(), u(u64::from(*code))), ("title".into(), j(title)), ("detail".into(), j(detail)),
+            ("network_attempted".into(), JsonValue::Bool(*network_attempted)),
+        ],
+        HarvestOutcomeWire::HttpError { request_id, source_key, status, consecutive_failures, paused } => vec![
+            ("status".into(), j("http_error")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
+            ("http_status".into(), u(u64::from(*status))), ("consecutive_failures".into(), u(u64::from(*consecutive_failures))),
+            ("paused".into(), JsonValue::Bool(*paused)), ("network_attempted".into(), JsonValue::Bool(true)),
+        ],
+        HarvestOutcomeWire::TransportError { request_id, source_key, detail, consecutive_failures, paused } => vec![
+            ("status".into(), j("transport_error")), ("request_id".into(), j(request_id)), ("source_key".into(), j(source_key)),
+            ("detail".into(), j(detail)), ("consecutive_failures".into(), u(u64::from(*consecutive_failures))),
+            ("paused".into(), JsonValue::Bool(*paused)), ("network_attempted".into(), JsonValue::Bool(true)),
+        ],
+    })
+}
+
+pub fn encode_harvest_outcome_json(o: &HarvestOutcomeWire<'_>) -> Result<Vec<u8>, String> {
+    json::encode_sorted(&outcome_wire_value(o)).map_err(|e| format!("encode harvest outcome: {e}"))
+}
+
+pub fn encode_harvest_report_json(
+    items: &[HarvestOutcomeWire<'_>],
+    stored_count: usize,
+    not_modified_count: usize,
+    refused_count: usize,
+    error_count: usize,
+    already_completed_count: usize,
+    governor_checkpoint_digest: &str,
+) -> Result<Vec<u8>, String> {
+    let val = JsonValue::Object(vec![
+        ("items".into(), JsonValue::Array(items.iter().map(outcome_wire_value).collect())),
+        ("stored_count".into(), JsonValue::unsigned(stored_count as u64)),
+        ("not_modified_count".into(), JsonValue::unsigned(not_modified_count as u64)),
+        ("refused_count".into(), JsonValue::unsigned(refused_count as u64)),
+        ("error_count".into(), JsonValue::unsigned(error_count as u64)),
+        ("already_completed_count".into(), JsonValue::unsigned(already_completed_count as u64)),
+        ("governor_checkpoint_digest".into(), JsonValue::string(governor_checkpoint_digest)),
+    ]);
+    json::encode_sorted(&val).map_err(|e| format!("encode harvest report: {e}"))
+}
+
+/// Check a raw `harvest.run` JSON payload against expected `(request_id, source_key, feed, canon_endpoint)`.
+/// Returns `Ok(Some(true))` on match, `Ok(Some(false))` on conflict, `Ok(None)` if different request_id.
+pub fn check_harvest_payload_binding(
+    raw: &[u8],
+    request_id: &str,
+    source_key: &str,
+    feed: &str,
+    canon_endpoint: &str,
+    label: &str,
+) -> Result<Option<bool>, String> {
+    let v = json::parse(raw).map_err(|e| format!("corrupt {label}: {e}"))?;
+    let Some(rid) = v.get("request_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else {
+        return Err(format!("missing request_id in {label}"));
+    };
+    if rid != request_id { return Ok(None); }
+    let same = v.get("endpoint").and_then(JsonValue::as_str)
+        .is_some_and(|ep| fpline_formats::http_endpoint::norm_http_endpoint(ep) == canon_endpoint)
+        && v.get("source_key").and_then(JsonValue::as_str) == Some(source_key)
+        && v.get("feed").and_then(JsonValue::as_str) == Some(feed);
+    Ok(Some(same))
+}
+
+/// Verify a checksummed outbox receipt envelope and check its binding against an expected item.
+pub fn verify_outbox_payload_binding(
+    raw: &[u8],
+    sub: &str,
+    path_label: &str,
+    request_id: &str,
+    source_key: &str,
+    feed: &str,
+    canon_endpoint: &str,
+) -> Result<Option<bool>, String> {
+    let env = json::parse(raw).map_err(|e| format!("corrupt {sub} JSON {path_label}: {e}"))?;
+    let ps = env.get("payload_json").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_json in {path_label}"))?;
+    let exp = env.get("payload_blake3").and_then(JsonValue::as_str).ok_or_else(|| format!("missing payload_blake3 in {path_label}"))?;
+    if fpline_core::hash::hash(ps.as_bytes()).to_hex() != exp { return Err(format!("corrupt payload_blake3 in {path_label}")); }
+    check_harvest_payload_binding(ps.as_bytes(), request_id, source_key, feed, canon_endpoint, &format!("{sub} {path_label}"))
+}
+
+pub fn encode_survey_source_list_json(cat: &crate::SourceCatalog, tag_filter: Option<&str>) -> Result<(u64, Vec<u8>), String> {
+    let rows: Vec<JsonValue> = cat.cards().filter(|c| tag_filter.is_none_or(|t| c.tag == t)).map(|c| {
+        let valid = cat.terms(&c.source_key).is_some_and(|t| t.valid);
+        JsonValue::Object(vec![
+            ("source_key".into(), JsonValue::string(&c.source_key)), ("publisher".into(), JsonValue::string(&c.publisher)),
+            ("access".into(), JsonValue::string(c.access.as_str())), ("access_terms".into(), JsonValue::string(&c.access_terms)),
+            ("terms_valid".into(), JsonValue::Bool(valid)), ("tag".into(), JsonValue::string(&c.tag)),
+            ("last_verified".into(), JsonValue::string(c.last_verified.as_str())),
+        ])
+    }).collect();
+    let count = rows.len() as u64;
+    let bytes = json::encode_sorted(&JsonValue::Object(vec![
+        ("catalog_epoch".into(), JsonValue::unsigned(cat.pin().epoch)),
+        ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())),
+        ("count".into(), JsonValue::unsigned(count)), ("sources".into(), JsonValue::Array(rows)),
+    ])).map_err(|e| format!("encode survey.source.list: {e}"))?;
+    Ok((count, bytes))
+}
+
+pub fn encode_survey_source_show_json(cat: &crate::SourceCatalog, key: &str) -> Result<Option<(String, bool, Vec<u8>)>, String> {
+    let Some(c) = cat.source(key) else { return Ok(None); };
+    let valid = cat.terms(key).is_some_and(|t| t.valid);
+    let bytes = json::encode_sorted(&JsonValue::Object(vec![
+        ("source_key".into(), JsonValue::string(&c.source_key)), ("publisher".into(), JsonValue::string(&c.publisher)),
+        ("url_template".into(), JsonValue::string(&c.url_template)), ("content".into(), JsonValue::string(&c.content)),
+        ("granularity".into(), JsonValue::string(&c.granularity)), ("format".into(), JsonValue::string(&c.format)),
+        ("access".into(), JsonValue::string(c.access.as_str())), ("access_terms".into(), JsonValue::string(&c.access_terms)),
+        ("terms_valid".into(), JsonValue::Bool(valid)), ("feeds".into(), JsonValue::Array(c.feeds.iter().map(JsonValue::string).collect())),
+        ("parser_ids".into(), JsonValue::Array(c.parser_ids.iter().map(JsonValue::string).collect())),
+        ("tag".into(), JsonValue::string(&c.tag)), ("last_verified".into(), JsonValue::string(c.last_verified.as_str())),
+        ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())),
+    ])).map_err(|e| format!("encode survey.source.show: {e}"))?;
+    Ok(Some((c.access.as_str().to_owned(), valid, bytes)))
+}
+
+pub fn encode_survey_terms_show_json(cat: &crate::SourceCatalog, key: &str) -> Result<Option<(String, bool, usize, Vec<u8>)>, String> {
+    let (Some(t), Some(td)) = (cat.terms(key), cat.terms_digest(key)) else { return Ok(None); };
+    let bytes = json::encode_sorted(&JsonValue::Object(vec![
+        ("source_key".into(), JsonValue::string(key)), ("terms_id".into(), JsonValue::string(&t.id)),
+        ("terms_digest".into(), JsonValue::string(td.to_hex())), ("licence_class".into(), JsonValue::string(t.licence_class.as_str())),
+        ("artifact_scope".into(), JsonValue::string(&t.artifact_scope)), ("rights_holder".into(), JsonValue::string(&t.rights_holder)),
+        ("terms_url".into(), JsonValue::string(&t.terms_url)), ("terms_sha256".into(), JsonValue::string(&t.terms_sha256)),
+        ("licence_sha256".into(), JsonValue::string(&t.licence_sha256)), ("access_method".into(), JsonValue::string(t.access_method.as_str())),
+        ("automated_access".into(), JsonValue::string(t.automated_access.as_str())), ("key_requirement".into(), JsonValue::string(t.key_requirement.as_str())),
+        ("robots_agent".into(), JsonValue::string(&t.robots.agent)), ("robots_fetched_at".into(), JsonValue::string(t.robots.fetched_at.as_str())),
+        ("robots_sha256".into(), JsonValue::string(&t.robots.sha256)),
+        ("robots_disallow".into(), JsonValue::Array(t.robots.disallow.iter().map(JsonValue::string).collect())),
+        ("grants_count".into(), JsonValue::unsigned(t.grants.len() as u64)),
+        ("permission_refs".into(), JsonValue::Array(t.permission_refs.iter().map(JsonValue::string).collect())),
+        ("owner_ruling_refs".into(), JsonValue::Array(t.owner_ruling_refs.iter().map(JsonValue::string).collect())),
+        ("valid".into(), JsonValue::Bool(t.valid)),
+    ])).map_err(|e| format!("encode survey.terms.show: {e}"))?;
+    Ok(Some((t.id.clone(), t.valid, t.grants.len(), bytes)))
+}
+
+pub fn encode_link_check_plan_json(
+    source_key: &str,
+    catalog_digest: fpline_core::Digest,
+    terms_digest: fpline_core::Digest,
+    plan_fingerprint: fpline_core::Digest,
+    entries: &[crate::DryRunLinkEntry],
+) -> Result<Vec<u8>, String> {
+    let ej: Vec<JsonValue> = entries.iter().map(|e| JsonValue::Object(vec![
+        ("target".into(), JsonValue::string(e.target)), ("endpoint".into(), JsonValue::string(&e.endpoint)),
+        ("attempt".into(), JsonValue::Bool(e.attempt)),
+        ("admission_fingerprint".into(), e.admission_fingerprint.map_or(JsonValue::Null, |d| JsonValue::string(d.to_hex()))),
+        ("refusal_code".into(), e.refusal_code.map_or(JsonValue::Null, |c| JsonValue::unsigned(u64::from(c)))),
+        ("refusal_title".into(), e.refusal_title.as_deref().map_or(JsonValue::Null, JsonValue::string)),
+    ])).collect();
+    json::encode_sorted(&JsonValue::Object(vec![
+        ("engine".into(), JsonValue::string("fpline-harvest::link_plan::LinkCheckPlan")),
+        ("source_key".into(), JsonValue::string(source_key)),
+        ("catalog_digest".into(), JsonValue::string(catalog_digest.to_hex())),
+        ("terms_digest".into(), JsonValue::string(terms_digest.to_hex())),
+        ("plan_fingerprint".into(), JsonValue::string(plan_fingerprint.to_hex())),
+        ("entry_count".into(), JsonValue::unsigned(ej.len() as u64)), ("entries".into(), JsonValue::Array(ej)),
+    ])).map_err(|e| format!("encode link_check_plan: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1195,7 +1195,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert(key, JsonValue::Number(n.to_string()));
                 i += 2;
             }
-            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--require-basis-join" | "--closure-passed" | "--enforce-m0-ingested-inputs" | "--only-eligible-downloads") => {
+            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--require-basis-join" | "--closure-passed" | "--enforce-m0-ingested-inputs" | "--only-eligible-downloads" | "--reject-quarantined" | "--link-check") => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if i + 1 < rest.len() && matches!(rest[i + 1], "true" | "false") {
                     args.insert(key, JsonValue::Bool(rest[i + 1] == "true"));
@@ -1240,6 +1240,8 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--workpaper-id" | "--oracle-id"
                 | "--census-id" | "--panel-id" | "--manifest-id" | "--workbook-hex"
                 | "--rm26-report-json" | "--crosswalk-json"
+                | "--before-cas" | "--after-cas" | "--before-xml" | "--after-xml"
+                | "--legal-fact-ref"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "raw_rss" | "dbf_hex" | "payload" | "concept_map_toml") && args.contains_key(&key) {
@@ -1287,12 +1289,20 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 insert_json_arg(&mut args, "request", rest[i + 1], true, false, "duplicate or conflicting --request-json / --request-file", "invalid JSON in --request-file", "--request-file must contain a JSON object")?;
                 i += 2;
             }
-            flag @ ("--raw-xbrl-file" | "--raw-csv-file" | "--raw-rss-file" | "--concept-map-toml-file") if i + 1 < rest.len() => {
+            flag @ ("--raw-xbrl-file" | "--raw-csv-file" | "--raw-rss-file" | "--concept-map-toml-file" | "--before-xml-file" | "--after-xml-file") if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").trim_end_matches("-file").replace('-', "_");
                 if args.contains_key(&key) { return Err("duplicate or conflicting file/inline text option"); }
                 let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES).map_err(|_| "cannot safely read regular bounded input file")?;
                 let txt = String::from_utf8(bytes).map_err(|_| "input file must be valid UTF-8")?;
                 args.insert(key, JsonValue::string(txt));
+                i += 2;
+            }
+            "--admission-context-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "admission_context", rest[i + 1], true, false, "duplicate or conflicting --admission-context-json / --admission-context-file", "invalid JSON in --admission-context-file", "--admission-context-file must contain a JSON object")?;
+                i += 2;
+            }
+            "--bases-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "bases", rest[i + 1], true, true, "duplicate or conflicting --bases-json / --bases-file", "invalid JSON in --bases-file", "--bases-file must contain a JSON array")?;
                 i += 2;
             }
             "--rm26-report-file" if i + 1 < rest.len() => {
@@ -1327,11 +1337,12 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--plug-overrides-json" | "--expected-concepts-json" | "--expected-amounts-json"
                 | "--pct-json" | "--ceiling-json" | "--taxonomy-package-json" | "--request-json"
                 | "--components-json" | "--declared-atoms-json"
+                | "--admission-context-json" | "--bases-json"
             ) if i + 1 < rest.len() => {
                 let parsed = json::parse(rest[i + 1].as_bytes())
                     .map_err(|_| "invalid JSON in witness/stamp structured option")?;
                 let key = flag.trim_start_matches("--").trim_end_matches("-json").replace('-', "_");
-                let expect_obj = matches!(key.as_str(), "disclosure_use" | "plug_overrides" | "expected_concepts" | "expected_amounts" | "pct" | "ceiling" | "taxonomy_package" | "request");
+                let expect_obj = matches!(key.as_str(), "disclosure_use" | "plug_overrides" | "expected_concepts" | "expected_amounts" | "pct" | "ceiling" | "taxonomy_package" | "request" | "admission_context");
                 let ok_shape = if expect_obj { matches!(parsed, JsonValue::Object(_)) } else { matches!(parsed, JsonValue::Array(_)) };
                 if !ok_shape { return Err("unexpected JSON type for witness/stamp structured option"); }
                 if args.insert(key, parsed).is_some() { return Err("duplicate witness/stamp structured option"); }

@@ -409,66 +409,24 @@ impl ServiceNode {
             }
         };
 
+        let opt_j = |o: &Option<String>| o.as_deref().map_or(JsonValue::Null, JsonValue::string);
+        let s_arr = |v: &[String]| JsonValue::Array(v.iter().map(JsonValue::string).collect());
         let payload_map = BTreeMap::from([
-            ("schema".into(), JsonValue::string("fpline.odr/1")),
-            ("odr_id".into(), JsonValue::string(&odr.odr_id)),
-            ("open_id".into(), JsonValue::string(&odr.open_id)),
-            (
-                "question_digest".into(),
-                JsonValue::string(odr.question_digest.to_hex()),
-            ),
-            ("decision".into(), JsonValue::string(&odr.decision)),
-            ("decider_role".into(), JsonValue::string(&odr.decider_role)),
-            ("decider_principal".into(), JsonValue::string(&session.principal_id)),
-            ("decided_at".into(), JsonValue::string(&odr.decided_at)),
-            (
-                "evidence".into(),
-                JsonValue::Array(odr.evidence.iter().map(|d| JsonValue::string(d.to_hex())).collect()),
-            ),
-            (
-                "supersedes".into(),
-                odr.supersedes
-                    .as_deref()
-                    .map_or(JsonValue::Null, JsonValue::string),
-            ),
-            (
-                "affected_sections".into(),
-                JsonValue::Array(odr.affected_sections.iter().map(JsonValue::string).collect()),
-            ),
-            (
-                "gates_rerun".into(),
-                JsonValue::Array(odr.gates_rerun.iter().map(JsonValue::string).collect()),
-            ),
-            (
-                "cell_gate_seq_at_decision".into(),
-                JsonValue::unsigned(self.ledger.head(ContextId::CellGate).seq),
-            ),
-            (
-                "adr".into(),
-                odr.adr.as_deref().map_or(JsonValue::Null, JsonValue::string),
-            ),
-            (
-                "scope".into(),
-                odr.scope.as_deref().map_or(JsonValue::Null, JsonValue::string),
-            ),
-            (
-                "expires_at".into(),
-                odr.expires_at
-                    .as_deref()
-                    .map_or(JsonValue::Null, JsonValue::string),
-            ),
+            ("schema".into(), JsonValue::string("fpline.odr/1")), ("odr_id".into(), JsonValue::string(&odr.odr_id)),
+            ("open_id".into(), JsonValue::string(&odr.open_id)), ("question_digest".into(), JsonValue::string(odr.question_digest.to_hex())),
+            ("decision".into(), JsonValue::string(&odr.decision)), ("decider_role".into(), JsonValue::string(&odr.decider_role)),
+            ("decider_principal".into(), JsonValue::string(&session.principal_id)), ("decided_at".into(), JsonValue::string(&odr.decided_at)),
+            ("evidence".into(), JsonValue::Array(odr.evidence.iter().map(|d| JsonValue::string(d.to_hex())).collect())),
+            ("supersedes".into(), opt_j(&odr.supersedes)), ("affected_sections".into(), s_arr(&odr.affected_sections)),
+            ("gates_rerun".into(), s_arr(&odr.gates_rerun)), ("cell_gate_seq_at_decision".into(), JsonValue::unsigned(self.ledger.head(ContextId::CellGate).seq)),
+            ("adr".into(), opt_j(&odr.adr)), ("scope".into(), opt_j(&odr.scope)), ("expires_at".into(), opt_j(&odr.expires_at)),
             ("open_registry_digest".into(), JsonValue::string(self.open_registry.digest().to_hex())),
         ]);
         let mut data = BTreeMap::from([
-            ("already_prepared".into(), JsonValue::Bool(false)),
-            ("odr_id".into(), JsonValue::string(&odr.odr_id)),
-            ("open_id".into(), JsonValue::string(&odr.open_id)),
-            ("question_digest".into(), JsonValue::string(odr.question_digest.to_hex())),
-            ("decider_role".into(), JsonValue::string(&odr.decider_role)),
-            ("decided_at".into(), JsonValue::string(&odr.decided_at)),
-            ("scope".into(), odr.scope.as_deref().map_or(JsonValue::Null, JsonValue::string)),
-            ("expires_at".into(), odr.expires_at.as_deref().map_or(JsonValue::Null, JsonValue::string)),
-            ("gates_rerun".into(), JsonValue::Array(odr.gates_rerun.iter().map(JsonValue::string).collect())),
+            ("already_prepared".into(), JsonValue::Bool(false)), ("odr_id".into(), JsonValue::string(&odr.odr_id)),
+            ("open_id".into(), JsonValue::string(&odr.open_id)), ("question_digest".into(), JsonValue::string(odr.question_digest.to_hex())),
+            ("decider_role".into(), JsonValue::string(&odr.decider_role)), ("decided_at".into(), JsonValue::string(&odr.decided_at)),
+            ("scope".into(), opt_j(&odr.scope)), ("expires_at".into(), opt_j(&odr.expires_at)), ("gates_rerun".into(), s_arr(&odr.gates_rerun)),
         ]);
         let outcome_base = data.clone();
         let (cas_root, cell_seq, new_anchor) = match self.commit_keyed_cell_batch(session, "open.resolve", ContextId::CellDec, "batch-dec", "open.decision", "operator", odr.odr_id.clone(), payload_map, scoped_key, req_digest, odr.odr_id.clone(), move |cr, seq| {
@@ -1738,58 +1696,25 @@ impl ServiceNode {
         if args.get("census_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
             return self.run_admitted_page520_census_screen(session, args, verb);
         }
-        use fpline_claim::{FilingDimensionValue, ScopeId, SourceSha256};
+        use fpline_filing::w26_bridge::{ParsedInlineFiledDth as PD, decode_inline_census_args_json};
         use fpline_ratebase::census::{CensusKey, CensusPins, FiledDth, Page520Filing, run_page520};
-        let Some(JsonValue::Array(raw_filings)) = args.get("filings") else { return self.reply_refusal(verb, 270, "FilingIncomplete", "census screen requires filings array.", ExitCode::DomainLaw, vec![]); };
-        let cut_secs = args.get("cut_unix_secs").and_then(json_u64).and_then(|u| i64::try_from(u).ok()).unwrap_or(1_751_328_000);
-        let pin = |k| parse_nonzero_hex_pin(args, k).and_then(|d| SourceSha256::parse_hex(&d.to_hex()).map_err(|e| e.to_string()));
-        let (snapshot, linkbase, tolerance_row) = match (pin("snapshot_sha256"), pin("linkbase_sha256"), pin("tolerance_sha256")) {
-            (Ok(a), Ok(b), Ok(c)) => (a, b, c),
-            (Err(m), _, _) | (_, Err(m), _) | (_, _, Err(m)) => return self.reply_refusal(verb, 201, "MissingSourcePin", &m, ExitCode::Usage, vec![]),
+        let Ok(raw) = json::encode(&JsonValue::Object(args.clone())) else {
+            return self.reply_refusal(verb, 201, "InvalidCensusArgs", "cannot encode census args.", ExitCode::Usage, vec![]);
         };
-        let parse_dth = |item: &JsonValue, field: &str, row_source: &SourceSha256| -> Result<FiledDth, String> {
-            let fact_digest = |suffix: &str| -> Result<Digest, String> {
-                let explicit_key = format!("{field}_fact_digest");
-                if let Some(hex_s) = item.get(&explicit_key).and_then(JsonValue::as_str) {
-                    let d = Digest::parse_hex(hex_s.trim()).map_err(|_| format!("{explicit_key} must be 64 lowercase hex chars"))?;
-                    if d.as_bytes() == &[0u8; 32] { return Err(format!("{explicit_key} must not be all-zero")); }
-                    return Ok(d);
-                }
-                let mut buf = b"fpline.census.fact.v1\0".to_vec();
-                buf.extend_from_slice(row_source.as_bytes()); buf.push(0); buf.extend_from_slice(field.as_bytes()); buf.push(0); buf.extend_from_slice(suffix.as_bytes());
-                Ok(hash(&buf))
-            };
-            match item.get(field) {
-                None => Ok(FiledDth::Absent),
-                Some(JsonValue::Null) => Ok(FiledDth::Nil { fact: fact_digest("nil")? }),
-                Some(JsonValue::String(s)) if s.eq_ignore_ascii_case("absent") => Ok(FiledDth::Absent),
-                Some(JsonValue::String(s)) if s.eq_ignore_ascii_case("nil") => Ok(FiledDth::Nil { fact: fact_digest("nil")? }),
-                Some(JsonValue::String(s)) => Ok(FiledDth::Value { dth: parse_rational_str(s)?, fact: fact_digest(s)? }),
-                Some(_) => Err(format!("{field} must be rational string, \"nil\", \"absent\", or null")),
-            }
+        let parsed = match decode_inline_census_args_json(&raw) {
+            Ok(v) => v,
+            Err((code, title, msg)) => return self.reply_refusal(verb, code, title, &msg, if code == 270 { ExitCode::DomainLaw } else { ExitCode::Usage }, vec![]),
         };
-        let mut filings = Vec::with_capacity(raw_filings.len());
-        for (idx, item) in raw_filings.iter().enumerate() {
-            let Some(cid_s) = item.get("cid").and_then(JsonValue::as_str) else { return self.reply_refusal(verb, 201, "InvalidFiling", "census filing missing cid.", ExitCode::Usage, vec![]); };
-            let Ok(cid) = ScopeId::parse(cid_s) else { return self.reply_refusal(verb, 201, "InvalidFiling", "invalid census cid token.", ExitCode::Usage, vec![]); };
-            let Some(year_u) = item.get("year").and_then(json_u64) else { return self.reply_refusal(verb, 201, "InvalidFiling", "census filing missing year.", ExitCode::Usage, vec![]); };
-            let Some(src_hex) = item.get("source_sha256").and_then(JsonValue::as_str) else { return self.reply_refusal(verb, 201, "MissingSourcePin", "each census filing requires explicit non-zero 64-hex source_sha256.", ExitCode::Usage, vec![]); };
-            let Ok(row_source) = SourceSha256::parse_hex(src_hex.trim()) else { return self.reply_refusal(verb, 201, "MissingSourcePin", "census filing source_sha256 must be non-zero 64-hex.", ExitCode::Usage, vec![]); };
-            let fid_s = item.get("filing_id").and_then(JsonValue::as_str).map(ToOwned::to_owned).unwrap_or_else(|| format!("fil-{idx}"));
-            let Ok(filing_id) = ScopeId::parse(&fid_s) else { return self.reply_refusal(verb, 201, "InvalidFiling", "invalid census filing_id token.", ExitCode::Usage, vec![]); };
-            let (Ok(r16), Ok(d30), Ok(l32), Ok(t34)) = (parse_dth(item, "receipts_16", &row_source), parse_dth(item, "deliveries_30", &row_source), parse_dth(item, "lauf_32", &row_source), parse_dth(item, "filed_total_34", &row_source)) else {
-                return self.reply_refusal(verb, 201, "InvalidFilingLine", "invalid rational or fact digest in census filing line.", ExitCode::Usage, vec![]);
-            };
-            let Ok(year_i32) = i32::try_from(year_u) else { return self.reply_refusal(verb, 201, "InvalidFiling", "census filing year exceeds i32 bounds.", ExitCode::Usage, vec![]); };
-            let pub_ts = item.get("published_unix_secs").and_then(json_u64).and_then(|u| i64::try_from(u).ok()).unwrap_or(cut_secs);
-            filings.push(Page520Filing {
-                key: CensusKey { cid, year: year_i32, system: FilingDimensionValue::Typed(item.get("system").and_then(JsonValue::as_str).unwrap_or("system-default").to_owned()) },
-                filing_id, published: Instant::from_unix_seconds(pub_ts), source: row_source, total_or_default_member: matches!(item.get("total_or_default_member"), Some(JsonValue::Bool(true))),
-                receipts_16: r16, deliveries_30: d30, lauf_32: l32, filed_total_34: t34,
-            });
-        }
-        let pins = CensusPins { snapshot, linkbase, tolerance_row };
-        let res = match run_page520(&filings, Instant::from_unix_seconds(cut_secs), pins) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 101, "CensusFailed", &format!("{e:?}"), ExitCode::DomainLaw, vec![]) };
+        let map_dth = |d: PD| match d { PD::Absent => FiledDth::Absent, PD::Nil { fact } => FiledDth::Nil { fact }, PD::Value { dth, fact } => FiledDth::Value { dth, fact } };
+        let filings: Vec<Page520Filing> = parsed.rows.into_iter().map(|r| Page520Filing {
+            key: CensusKey { cid: r.cid, year: r.year, system: r.system }, filing_id: r.filing_id, published: r.published,
+            source: r.source, total_or_default_member: r.total_or_default_member,
+            receipts_16: map_dth(r.receipts_16), deliveries_30: map_dth(r.deliveries_30),
+            lauf_32: map_dth(r.lauf_32), filed_total_34: map_dth(r.filed_total_34),
+        }).collect();
+        let pins = CensusPins { snapshot: parsed.snapshot, linkbase: parsed.linkbase, tolerance_row: parsed.tolerance_row };
+        let cut_inst = Instant::from_unix_seconds(parsed.cut_unix_secs);
+        let res = match run_page520(&filings, cut_inst, pins) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 101, "CensusFailed", &format!("{e:?}"), ExitCode::DomainLaw, vec![]) };
         let tally_obj = |t: &fpline_ratebase::census::CensusTally| JsonValue::Object(BTreeMap::from([("matched".into(), JsonValue::unsigned(t.matched.len() as u64)), ("denominator".into(), JsonValue::unsigned(t.denominator.len() as u64))]));
         let mut data = BTreeMap::from([
             ("recipe".into(), JsonValue::string("census")), ("engine".into(), JsonValue::string("fpline-ratebase::census")),
@@ -1798,7 +1723,7 @@ impl ServiceNode {
             ("missing_line_30_count".into(), JsonValue::unsigned(res.missing_line_30.len() as u64)), ("missing_line_32_count".into(), JsonValue::unsigned(res.missing_line_32.len() as u64)),
         ]);
         if let Some(pid) = match optional_opt_str_arg(args, "panel_id") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidPanelId", m, ExitCode::Usage, vec![]) } {
-            match self.compare_inline_filings_against_panel(session, verb, args, &filings, Instant::from_unix_seconds(cut_secs), pins, &pid) {
+            match self.compare_inline_filings_against_panel(session, verb, args, &filings, cut_inst, pins, &pid) {
                 Ok(fc) => { data.insert("frozen_comparison".into(), fc); }
                 Err(r) => return r,
             }
@@ -1810,72 +1735,34 @@ impl ServiceNode {
     #[cfg(feature = "m0")]
     pub(crate) fn handle_ratebase_kahn(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("ratebase.kahn", &e); }
-        let parse_rat = |val: &JsonValue, label: &str| -> Result<fpline_units::Rational, String> {
-            let Some(s) = val.as_str() else {
-                return Err(format!("{label} must be an integer or 'num/den' string"));
-            };
-            if let Some((n_str, d_str)) = s.split_once('/') {
-                let n: i128 = n_str.trim().parse().map_err(|_| format!("invalid numerator in {label}"))?;
-                let d: u128 = d_str.trim().parse().map_err(|_| format!("invalid denominator in {label}"))?;
-                fpline_units::Rational::new(n, d).map_err(|e| e.to_string())
-            } else {
-                let n: i128 = s.trim().parse().map_err(|_| format!("invalid integer in {label}"))?;
-                Ok(fpline_units::Rational::from_integer(n))
-            }
+        let Ok(raw) = json::encode(&JsonValue::Object(args.clone())) else {
+            return self.reply_refusal("ratebase.kahn", 201, "InvalidKahnArgs", "cannot encode kahn args.", ExitCode::Usage, vec![]);
         };
-
-        let Some(ppi_base_v) = args.get("ppi_base") else { return self.reply_refusal("ratebase.kahn", 201, "MissingPpiBase", "ratebase kahn requires ppi_base.", ExitCode::Usage, vec![]); };
-        let Some(ppi_end_v) = args.get("ppi_end") else { return self.reply_refusal("ratebase.kahn", 201, "MissingPpiEnd", "ratebase kahn requires ppi_end.", ExitCode::Usage, vec![]); };
-        let Some(JsonValue::Array(raw_rows)) = args.get("rows") else { return self.reply_refusal("ratebase.kahn", 201, "MissingRows", "ratebase kahn requires rows array.", ExitCode::Usage, vec![]); };
-
-        let ppi_base = match parse_rat(ppi_base_v, "ppi_base") { Ok(v) => v, Err(m) => return self.reply_refusal("ratebase.kahn", 201, "InvalidPpi", &m, ExitCode::Usage, vec![]) };
-        let ppi_end = match parse_rat(ppi_end_v, "ppi_end") { Ok(v) => v, Err(m) => return self.reply_refusal("ratebase.kahn", 201, "InvalidPpi", &m, ExitCode::Usage, vec![]) };
-
-        let mut rows = Vec::with_capacity(raw_rows.len());
-        for item in raw_rows {
-            let Some(cid) = item.get("cid").and_then(JsonValue::as_str) else { return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "row missing cid", ExitCode::Usage, vec![]); };
-            let Some(bc_v) = item.get("base_cost") else { return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "row missing base_cost", ExitCode::Usage, vec![]); };
-            let Some(ec_v) = item.get("end_cost") else { return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "row missing end_cost", ExitCode::Usage, vec![]); };
-            let Some(bbm_v) = item.get("base_barrel_miles") else { return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "row missing base_barrel_miles", ExitCode::Usage, vec![]); };
-            let Some(ebm_v) = item.get("end_barrel_miles") else { return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "row missing end_barrel_miles", ExitCode::Usage, vec![]); };
-            let (Ok(bc), Ok(ec), Ok(bbm), Ok(ebm)) = (
-                parse_rat(bc_v, "base_cost"),
-                parse_rat(ec_v, "end_cost"),
-                parse_rat(bbm_v, "base_barrel_miles"),
-                parse_rat(ebm_v, "end_barrel_miles"),
-            ) else {
-                return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "invalid rational operand in Kahn row", ExitCode::Usage, vec![]);
-            };
-            match fpline_ratebase::kahn::KahnRow::new(cid, bc, ec, bbm, ebm) {
-                Ok(r) => rows.push(r),
-                Err(e) => {
-                    return self.reply_refusal("ratebase.kahn", 101, "InvalidKahnRow", &e.to_string(), ExitCode::DomainLaw, vec![]);
-                }
+        let parsed = match fpline_filing::w26_bridge::decode_inline_kahn_args_json(&raw) {
+            Ok(v) => v,
+            Err((title, msg)) => return self.reply_refusal("ratebase.kahn", 201, title, &msg, ExitCode::Usage, vec![]),
+        };
+        let mut rows = Vec::with_capacity(parsed.rows.len());
+        for r in parsed.rows {
+            match fpline_ratebase::kahn::KahnRow::new(&r.cid, r.base_cost, r.end_cost, r.base_barrel_miles, r.end_barrel_miles) {
+                Ok(kr) => rows.push(kr),
+                Err(e) => return self.reply_refusal("ratebase.kahn", 101, "InvalidKahnRow", &e.to_string(), ExitCode::DomainLaw, vec![]),
             }
         }
-
-        let input = match fpline_ratebase::kahn::KahnInput::new(
-            rows,
-            ppi_base,
-            ppi_end,
-            fpline_ratebase::kahn::QuantileConvention::Type7,
-        ) {
+        let input = match fpline_ratebase::kahn::KahnInput::new(rows, parsed.ppi_base, parsed.ppi_end, fpline_ratebase::kahn::QuantileConvention::Type7) {
             Ok(i) => i,
-            Err(e) => {
-                return self.reply_refusal("ratebase.kahn", 101, "InvalidKahnInput", &e.to_string(), ExitCode::DomainLaw, vec![]);
-            }
+            Err(e) => return self.reply_refusal("ratebase.kahn", 101, "InvalidKahnInput", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
         let receipt = match fpline_ratebase::kahn::compute_kahn(&input) { Ok(v) => v, Err(e) => return self.reply_refusal("ratebase.kahn", 101, "KahnComputeFailed", &e.to_string(), ExitCode::DomainLaw, vec![]) };
-
-        let mut data = BTreeMap::new();
-        data.insert("eligible_count".into(), JsonValue::unsigned(receipt.eligible_count() as u64));
-        data.insert("retained_count".into(), JsonValue::unsigned(receipt.retained_count() as u64));
-        data.insert("differential_pp".into(), JsonValue::string(format!("{:.12}", receipt.differential_pp().get())));
-        data.insert("input_digest".into(), JsonValue::string(receipt.input_digest().to_hex()));
-        data.insert("function_digest".into(), JsonValue::string(receipt.function_digest().to_hex()));
-        data.insert("receipt_digest".into(), JsonValue::string(receipt.digest().to_hex()));
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok("ratebase.kahn", anchor, data, format!("kahn cohort {}/{} retained, differential_pp={:.6}", receipt.retained_count(), receipt.eligible_count(), receipt.differential_pp().get()))
+        let data = BTreeMap::from([
+            ("eligible_count".into(), JsonValue::unsigned(receipt.eligible_count() as u64)),
+            ("retained_count".into(), JsonValue::unsigned(receipt.retained_count() as u64)),
+            ("differential_pp".into(), JsonValue::string(format!("{:.12}", receipt.differential_pp().get()))),
+            ("input_digest".into(), JsonValue::string(receipt.input_digest().to_hex())),
+            ("function_digest".into(), JsonValue::string(receipt.function_digest().to_hex())),
+            ("receipt_digest".into(), JsonValue::string(receipt.digest().to_hex())),
+        ]);
+        self.reply_ok_latest("ratebase.kahn", data, format!("kahn cohort {}/{} retained, differential_pp={:.6}", receipt.retained_count(), receipt.eligible_count(), receipt.differential_pp().get()))
     }
 
     /// `fpline forecast register` (`BD-038`): freezes a `ForecastRegistration`,
@@ -2609,80 +2496,52 @@ impl ServiceNode {
 
     #[cfg(feature = "m0")]
     pub(crate) fn handle_reg_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
-        use fpline_filing::reg_quote::{RegCitationCatalog, format_sha256};
+        use fpline_filing::reg_quote::RegCitationCatalog;
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("reg.show", &e); }
         let Some(cite) = args.get("cite").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("reg.show", 201, "MissingCite", "reg show requires <cite>.", ExitCode::Usage, vec![]); };
         let as_of = match optional_opt_str_arg(args, "as_of") {
-            Ok(Some(s)) => match s.parse::<fpline_time::CivilDate>() {
-                Ok(d) => Some(d),
-                Err(_) => return self.reply_refusal("reg.show", 201, "InvalidDate", "reg show --as-of must be YYYY-MM-DD.", ExitCode::Usage, vec![]),
-            },
+            Ok(Some(s)) => match s.parse::<fpline_time::CivilDate>() { Ok(d) => Some(d), Err(_) => return self.reply_refusal("reg.show", 201, "InvalidDate", "reg show --as-of must be YYYY-MM-DD.", ExitCode::Usage, vec![]) },
             Ok(None) => None,
             Err(m) => return self.reply_refusal("reg.show", 201, "InvalidDate", m, ExitCode::Usage, vec![]),
         };
         let cat = match RegCitationCatalog::embedded() { Ok(c) => c, Err(e) => return self.reply_reg_err("reg.show", e) };
         let res = match cat.show(cite, as_of) { Ok(r) => r, Err(e) => return self.reply_reg_err("reg.show", e) };
-        let paras: Vec<JsonValue> = res.paragraphs.iter().map(|p| JsonValue::Object(BTreeMap::from([
-            ("paragraph".into(), JsonValue::string(&p.paragraph)),
-            ("text".into(), JsonValue::string(&p.text)),
-            ("text_sha256".into(), JsonValue::string(format_sha256(p.text_sha256))),
-            ("raw_sha256".into(), JsonValue::string(format_sha256(p.raw_sha256))),
-            ("locator_path".into(), JsonValue::string(&p.locator.element_path)),
-            ("status".into(), JsonValue::string(p.status.as_str())),
-        ]))).collect();
-        let notices: Vec<JsonValue> = res.pending_notices.iter().map(|n| JsonValue::Object(BTreeMap::from([("citation_id".into(), JsonValue::string(&n.citation_id)), ("docket".into(), JsonValue::string(&n.docket)), ("fr_cite".into(), JsonValue::string(&n.fr_cite)), ("comments_close".into(), JsonValue::string(n.comments_close.to_string())),]))).collect();
-        let data = BTreeMap::from([
-            ("cite".into(), JsonValue::string(&res.cite)),
-            ("edition".into(), JsonValue::string(res.edition.to_string())),
-            ("as_of".into(), JsonValue::string(res.as_of.to_string())),
-            ("effective_from".into(), JsonValue::string(res.effective_from.to_string())),
-            ("superseded_on".into(), res.superseded_on.map(|d| JsonValue::string(d.to_string())).unwrap_or(JsonValue::Null)),
-            ("heading".into(), res.heading.as_deref().map(JsonValue::string).unwrap_or(JsonValue::Null)),
-            ("source_sha256".into(), JsonValue::string(format_sha256(res.source_sha256))),
-            ("provenance".into(), JsonValue::string(&res.provenance)),
-            ("regime_pending".into(), JsonValue::Bool(res.regime_pending)),
-            ("pending_notices".into(), JsonValue::Array(notices)),
-            ("paragraphs".into(), JsonValue::Array(paras)),
-        ]);
+        let joined_text = res.paragraphs.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
+        let gtext = match self.check_gtext_quarantine("reg.show", args, Digest::from_bytes(res.source_sha256), &res.cite, joined_text.as_bytes(), &res.cite) { Ok(v) => v, Err(r) => return r };
+        let Ok(JsonValue::Object(mut data)) = fpline_filing::w26_bridge::encode_reg_show_json(&res).ok().and_then(|b| json::parse(&b).ok()).ok_or(()) else { return self.reply_refusal("reg.show", 542, "EncodeFailed", "cannot encode reg.show.", ExitCode::Degraded, vec![]); };
+        data.insert("g_text_quarantine".into(), gtext);
         self.reply_ok_latest("reg.show", data, format!("{} @ {} ({} paragraphs, regime_pending={})", res.cite, res.edition, res.paragraphs.len(), res.regime_pending))
     }
 
     #[cfg(feature = "m0")]
     pub(crate) fn handle_reg_diff(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
-        use fpline_filing::reg_quote::{RegCitationCatalog, format_sha256};
+        use fpline_filing::reg_quote::RegCitationCatalog;
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("reg.diff", &e); }
+        if args.get("kind").and_then(JsonValue::as_str) == Some("etariff") {
+            let load_side = |cas_k: &str, xml_k: &str| -> Result<Vec<u8>, ServiceReply> {
+                if let Some(hex_s) = optional_opt_str_arg(args, cas_k).map_err(|m| self.reply_refusal("reg.diff", 201, "InvalidCasDigest", m, ExitCode::Usage, vec![]))? {
+                    if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return Err(self.reply_auth_err("reg.diff", &e)); }
+                    let dig = Digest::parse_hex(hex_s.trim()).map_err(|_| self.reply_refusal("reg.diff", 201, "InvalidCasDigest", "CAS digest must be 64 lowercase hex chars.", ExitCode::Usage, vec![]))?;
+                    let (_, bytes) = self.cas.get_verified(dig).map_err(|e| self.reply_refusal("reg.diff", 201, "CasObjectMissing", &format!("CAS read {cas_k} failed: {e}"), ExitCode::DomainLaw, vec![]))?;
+                    return Ok(bytes);
+                }
+                if let Some(xml) = args.get(xml_k).and_then(JsonValue::as_str).filter(|s| !s.is_empty()) { return Ok(xml.as_bytes().to_vec()); }
+                Err(self.reply_refusal("reg.diff", 201, "MissingEtariffInput", &format!("reg diff --kind etariff requires --{cas_k} or --{xml_k}."), ExitCode::Usage, vec![]))
+            };
+            let (before, after) = match (load_side("before_cas", "before_xml"), load_side("after_cas", "after_xml")) { (Ok(a), Ok(b)) => (a, b), (Err(r), _) | (_, Err(r)) => return r };
+            let raw = match fpline_filing::w26_bridge::diff_etariff_xml_json(&before, &after) { Ok(b) => b, Err(m) => return self.reply_refusal("reg.diff", 201, "EtariffDiffFailed", &m, ExitCode::DomainLaw, vec![]) };
+            let Ok(JsonValue::Object(data)) = json::parse(&raw) else { return self.reply_refusal("reg.diff", 542, "EncodeFailed", "cannot decode etariff diff JSON.", ExitCode::Degraded, vec![]); };
+            let total = data.get("total_changes").and_then(json_u64).unwrap_or(0);
+            return self.reply_ok_latest("reg.diff", data, format!("etariff diff ({total} change(s))"));
+        }
         let Some(cite) = args.get("cite").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("reg.diff", 201, "MissingCite", "reg diff requires <cite>.", ExitCode::Usage, vec![]); };
         let parse_opt_date = |k: &str| -> Result<Option<fpline_time::CivilDate>, String> {
-            match optional_opt_str_arg(args, k)? {
-                Some(s) => s.parse().map(Some).map_err(|_| format!("--{k} must be YYYY-MM-DD")),
-                None => Ok(None),
-            }
+            match optional_opt_str_arg(args, k)? { Some(s) => s.parse().map(Some).map_err(|_| format!("--{k} must be YYYY-MM-DD")), None => Ok(None) }
         };
-        let from_d = match parse_opt_date("from") { Ok(v) => v, Err(m) => return self.reply_refusal("reg.diff", 201, "InvalidDate", &m, ExitCode::Usage, vec![]) };
-        let to_d = match parse_opt_date("to") { Ok(v) => v, Err(m) => return self.reply_refusal("reg.diff", 201, "InvalidDate", &m, ExitCode::Usage, vec![]) };
+        let (from_d, to_d) = match (parse_opt_date("from"), parse_opt_date("to")) { (Ok(a), Ok(b)) => (a, b), (Err(m), _) | (_, Err(m)) => return self.reply_refusal("reg.diff", 201, "InvalidDate", &m, ExitCode::Usage, vec![]) };
         let cat = match RegCitationCatalog::embedded() { Ok(c) => c, Err(e) => return self.reply_reg_err("reg.diff", e) };
         let res = match cat.diff(cite, from_d, to_d) { Ok(r) => r, Err(e) => return self.reply_reg_err("reg.diff", e) };
-        let entries: Vec<JsonValue> = res.entries.iter().map(|e| JsonValue::Object(BTreeMap::from([
-            ("ordinal".into(), JsonValue::unsigned(e.ordinal as u64)),
-            ("change".into(), JsonValue::string(e.change)),
-            ("from_text".into(), e.from_text.as_deref().map(JsonValue::string).unwrap_or(JsonValue::Null)),
-            ("to_text".into(), e.to_text.as_deref().map(JsonValue::string).unwrap_or(JsonValue::Null)),
-            ("from_raw_sha256".into(), e.from_raw_sha256.map(|h| JsonValue::string(format_sha256(h))).unwrap_or(JsonValue::Null)),
-            ("to_raw_sha256".into(), e.to_raw_sha256.map(|h| JsonValue::string(format_sha256(h))).unwrap_or(JsonValue::Null)),
-            ("from_text_sha256".into(), e.from_text_sha256.map(|h| JsonValue::string(format_sha256(h))).unwrap_or(JsonValue::Null)),
-            ("to_text_sha256".into(), e.to_text_sha256.map(|h| JsonValue::string(format_sha256(h))).unwrap_or(JsonValue::Null)),
-            ("from_locator".into(), e.from_locator.as_ref().map(|l| JsonValue::string(&l.element_path)).unwrap_or(JsonValue::Null)),
-            ("to_locator".into(), e.to_locator.as_ref().map(|l| JsonValue::string(&l.element_path)).unwrap_or(JsonValue::Null)),
-        ]))).collect();
-        let data = BTreeMap::from([
-            ("cite".into(), JsonValue::string(&res.cite)),
-            ("from_edition".into(), JsonValue::string(res.from_edition.to_string())),
-            ("to_edition".into(), JsonValue::string(res.to_edition.to_string())),
-            ("from_source_sha256".into(), JsonValue::string(format_sha256(res.from_source_sha256))),
-            ("to_source_sha256".into(), JsonValue::string(format_sha256(res.to_source_sha256))),
-            ("changed_count".into(), JsonValue::unsigned(res.changed_count as u64)),
-            ("entries".into(), JsonValue::Array(entries)),
-        ]);
+        let Ok(JsonValue::Object(data)) = fpline_filing::w26_bridge::encode_reg_diff_json(&res).ok().and_then(|b| json::parse(&b).ok()).ok_or(()) else { return self.reply_refusal("reg.diff", 542, "EncodeFailed", "cannot encode reg.diff.", ExitCode::Degraded, vec![]); };
         self.reply_ok_latest("reg.diff", data, format!("{} diff {} -> {} ({} changed)", res.cite, res.from_edition, res.to_edition, res.changed_count))
     }
 
@@ -2692,17 +2551,9 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("reg.list", &e); }
         let pending_only = match optional_bool_arg(args, "pending", false) { Ok(v) => v, Err(m) => return self.reply_refusal("reg.list", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let cat = match RegCitationCatalog::embedded() { Ok(c) => c, Err(e) => return self.reply_reg_err("reg.list", e) };
-        let rows: Vec<JsonValue> = cat.list(pending_only).into_iter().map(|r| JsonValue::Object(BTreeMap::from([
-            ("id".into(), JsonValue::string(&r.id)),
-            ("cite".into(), JsonValue::string(&r.cite)),
-            ("edition".into(), JsonValue::string(r.edition.to_string())),
-            ("owning_row".into(), JsonValue::string(&r.owning_row)),
-            ("status".into(), JsonValue::string(r.status.as_str())),
-            ("regime_pending".into(), JsonValue::Bool(r.regime_pending)),
-        ]))).collect();
-        let n = rows.len();
-        let data = BTreeMap::from([("pending_only".into(), JsonValue::Bool(pending_only)), ("count".into(), JsonValue::unsigned(n as u64)), ("citations".into(), JsonValue::Array(rows)),]);
-        self.reply_ok_latest("reg.list", data, format!("{n} regulatory citation row(s)"))
+        let rows = cat.list(pending_only);
+        let Ok(JsonValue::Object(data)) = fpline_filing::w26_bridge::encode_reg_list_json(pending_only, &rows).ok().and_then(|b| json::parse(&b).ok()).ok_or(()) else { return self.reply_refusal("reg.list", 542, "EncodeFailed", "cannot encode reg.list.", ExitCode::Degraded, vec![]); };
+        self.reply_ok_latest("reg.list", data, format!("{} regulatory citation row(s)", rows.len()))
     }
 
     #[cfg(feature = "m0")]
@@ -2710,23 +2561,8 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.source.list", &e); }
         let tag_filter = match optional_opt_str_arg(args, "tag") { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.list", 201, "InvalidFilter", m, ExitCode::Usage, vec![]) };
         let cat = match fpline_harvest::SourceCatalog::embedded() { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.list", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
-        let rows: Vec<JsonValue> = cat.cards()
-            .filter(|c| tag_filter.as_deref().is_none_or(|t| c.tag == t))
-            .map(|c| {
-                let valid = cat.terms(&c.source_key).is_some_and(|t| t.valid);
-                JsonValue::Object(BTreeMap::from([
-                    ("source_key".into(), JsonValue::string(&c.source_key)),
-                    ("publisher".into(), JsonValue::string(&c.publisher)),
-                    ("access".into(), JsonValue::string(c.access.as_str())),
-                    ("access_terms".into(), JsonValue::string(&c.access_terms)),
-                    ("terms_valid".into(), JsonValue::Bool(valid)),
-                    ("tag".into(), JsonValue::string(&c.tag)),
-                    ("last_verified".into(), JsonValue::string(c.last_verified.as_str())),
-                ]))
-            })
-            .collect();
-        let count = rows.len() as u64;
-        let data = BTreeMap::from([("catalog_epoch".into(), JsonValue::unsigned(cat.pin().epoch)), ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())), ("count".into(), JsonValue::unsigned(count)), ("sources".into(), JsonValue::Array(rows)),]);
+        let Ok((count, raw)) = fpline_harvest::plan_codec::encode_survey_source_list_json(&cat, tag_filter.as_deref()) else { return self.reply_refusal("survey.source.list", 542, "EncodeFailed", "cannot encode survey.source.list.", ExitCode::Degraded, vec![]); };
+        let Ok(JsonValue::Object(data)) = json::parse(&raw) else { return self.reply_refusal("survey.source.list", 542, "EncodeFailed", "cannot decode survey.source.list.", ExitCode::Degraded, vec![]); };
         self.reply_ok_latest("survey.source.list", data, format!("{count} registered source card(s)"))
     }
 
@@ -2735,25 +2571,9 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.source.show", &e); }
         let Some(key) = args.get("source_key").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("survey.source.show", 201, "MissingSourceKey", "survey source show requires <source_key>.", ExitCode::Usage, vec![]); };
         let cat = match fpline_harvest::SourceCatalog::embedded() { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.show", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
-        let Some(c) = cat.source(key) else { return self.reply_refusal("survey.source.show", 240, "NoSourceCard", &format!("no SourceCard for `{key}` in registries/sources.toml"), ExitCode::DomainLaw, vec![]); };
-        let terms_valid = cat.terms(key).is_some_and(|t| t.valid);
-        let data = BTreeMap::from([
-            ("source_key".into(), JsonValue::string(&c.source_key)),
-            ("publisher".into(), JsonValue::string(&c.publisher)),
-            ("url_template".into(), JsonValue::string(&c.url_template)),
-            ("content".into(), JsonValue::string(&c.content)),
-            ("granularity".into(), JsonValue::string(&c.granularity)),
-            ("format".into(), JsonValue::string(&c.format)),
-            ("access".into(), JsonValue::string(c.access.as_str())),
-            ("access_terms".into(), JsonValue::string(&c.access_terms)),
-            ("terms_valid".into(), JsonValue::Bool(terms_valid)),
-            ("feeds".into(), JsonValue::Array(c.feeds.iter().map(JsonValue::string).collect())),
-            ("parser_ids".into(), JsonValue::Array(c.parser_ids.iter().map(JsonValue::string).collect())),
-            ("tag".into(), JsonValue::string(&c.tag)),
-            ("last_verified".into(), JsonValue::string(c.last_verified.as_str())),
-            ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())),
-        ]);
-        self.reply_ok_latest("survey.source.show", data, format!("source {} ({}, terms_valid={terms_valid})", c.source_key, c.access.as_str()))
+        let Ok(Some((acc, valid, raw))) = fpline_harvest::plan_codec::encode_survey_source_show_json(&cat, key) else { return self.reply_refusal("survey.source.show", 240, "NoSourceCard", &format!("no SourceCard for `{key}` in registries/sources.toml"), ExitCode::DomainLaw, vec![]); };
+        let Ok(JsonValue::Object(data)) = json::parse(&raw) else { return self.reply_refusal("survey.source.show", 542, "EncodeFailed", "cannot decode survey.source.show.", ExitCode::Degraded, vec![]); };
+        self.reply_ok_latest("survey.source.show", data, format!("source {key} ({acc}, terms_valid={valid})"))
     }
 
     #[cfg(feature = "m0")]
@@ -2761,32 +2581,9 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.terms.show", &e); }
         let Some(key) = args.get("source_key").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("survey.terms.show", 201, "MissingSourceKey", "survey terms show requires <source_key>.", ExitCode::Usage, vec![]); };
         let cat = match fpline_harvest::SourceCatalog::embedded() { Ok(v) => v, Err(e) => return self.reply_refusal("survey.terms.show", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
-        let (Some(t), Some(td)) = (cat.terms(key), cat.terms_digest(key)) else {
-            return self.reply_refusal("survey.terms.show", 240, "NoSourceCard", &format!("no AccessTerms bound to `{key}` in registries/sources.toml"), ExitCode::DomainLaw, vec![]);
-        };
-        let data = BTreeMap::from([
-            ("source_key".into(), JsonValue::string(key)),
-            ("terms_id".into(), JsonValue::string(&t.id)),
-            ("terms_digest".into(), JsonValue::string(td.to_hex())),
-            ("licence_class".into(), JsonValue::string(t.licence_class.as_str())),
-            ("artifact_scope".into(), JsonValue::string(&t.artifact_scope)),
-            ("rights_holder".into(), JsonValue::string(&t.rights_holder)),
-            ("terms_url".into(), JsonValue::string(&t.terms_url)),
-            ("terms_sha256".into(), JsonValue::string(&t.terms_sha256)),
-            ("licence_sha256".into(), JsonValue::string(&t.licence_sha256)),
-            ("access_method".into(), JsonValue::string(t.access_method.as_str())),
-            ("automated_access".into(), JsonValue::string(t.automated_access.as_str())),
-            ("key_requirement".into(), JsonValue::string(t.key_requirement.as_str())),
-            ("robots_agent".into(), JsonValue::string(&t.robots.agent)),
-            ("robots_fetched_at".into(), JsonValue::string(t.robots.fetched_at.as_str())),
-            ("robots_sha256".into(), JsonValue::string(&t.robots.sha256)),
-            ("robots_disallow".into(), JsonValue::Array(t.robots.disallow.iter().map(JsonValue::string).collect())),
-            ("grants_count".into(), JsonValue::unsigned(t.grants.len() as u64)),
-            ("permission_refs".into(), JsonValue::Array(t.permission_refs.iter().map(JsonValue::string).collect())),
-            ("owner_ruling_refs".into(), JsonValue::Array(t.owner_ruling_refs.iter().map(JsonValue::string).collect())),
-            ("valid".into(), JsonValue::Bool(t.valid)),
-        ]);
-        self.reply_ok_latest("survey.terms.show", data, format!("terms {} for {key} (valid={}, grants={})", t.id, t.valid, t.grants.len()))
+        let Ok(Some((tid, valid, grants, raw))) = fpline_harvest::plan_codec::encode_survey_terms_show_json(&cat, key) else { return self.reply_refusal("survey.terms.show", 240, "NoSourceCard", &format!("no AccessTerms bound to `{key}` in registries/sources.toml"), ExitCode::DomainLaw, vec![]); };
+        let Ok(JsonValue::Object(data)) = json::parse(&raw) else { return self.reply_refusal("survey.terms.show", 542, "EncodeFailed", "cannot decode survey.terms.show.", ExitCode::Degraded, vec![]); };
+        self.reply_ok_latest("survey.terms.show", data, format!("terms {tid} for {key} (valid={valid}, grants={grants})"))
     }
 
     #[cfg(feature = "m0")]
@@ -2800,8 +2597,20 @@ impl ServiceNode {
                 params.insert(k.clone(), s.to_owned());
             }
         }
+        let link_check = match optional_bool_arg(args, "link_check", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.check", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let cat = match fpline_harvest::SourceCatalog::embedded() { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.check", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let now = Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_796_083_200));
+        if link_check {
+            return match cat.dry_run_link_check(&session.world, key, &params, now) {
+                Ok(fpline_harvest::DryRunLinkCheckResult::Planned { source_key, catalog_digest, terms_digest, plan_fingerprint, entries }) => {
+                    let n = entries.len();
+                    let Ok(JsonValue::Object(data)) = fpline_harvest::plan_codec::encode_link_check_plan_json(&source_key, catalog_digest, terms_digest, plan_fingerprint, &entries).ok().and_then(|b| json::parse(&b).ok()).ok_or(()) else { return self.reply_refusal("survey.source.check", 542, "EncodeFailed", "cannot encode link-check plan.", ExitCode::Degraded, vec![]); };
+                    self.reply_ok_latest("survey.source.check", data, format!("source link-check plan {source_key}: {n} target(s)"))
+                }
+                Ok(fpline_harvest::DryRunLinkCheckResult::Refused { code, title, exit_code, detail, owner_ruling_refs, .. }) => self.reply_refusal("survey.source.check", code, &title, &detail, ExitCode::try_from(exit_code).unwrap_or(ExitCode::Authorization), owner_ruling_refs),
+                Err(e) => self.reply_refusal("survey.source.check", 542, "LinkPlanError", &e.to_string(), ExitCode::Degraded, vec![]),
+            };
+        }
         match cat.dry_run_check(&session.world, key, &params, now) {
             Ok(fpline_harvest::DryRunCheckResult::Admitted { source_key, endpoint, catalog_digest, terms_digest, admission_fingerprint }) => {
                 let data = BTreeMap::from([

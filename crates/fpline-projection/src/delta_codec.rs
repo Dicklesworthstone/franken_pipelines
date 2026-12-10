@@ -151,6 +151,30 @@ pub fn decode_filing_delta_payload(
     })
 }
 
+/// Encode `FilingFactRow` slice to canonical JSON array bytes (`BD-954`).
+pub fn encode_filing_rows_json(rows: &[FilingFactRow]) -> Result<Vec<u8>, String> {
+    let arr: Vec<JsonValue> = rows.iter().map(|r| JsonValue::Object(vec![
+        ("fact_id".into(), JsonValue::string(&r.fact_id)), ("company_id".into(), JsonValue::string(&r.company_id)),
+        ("form_kind".into(), JsonValue::string(&r.form_kind)), ("report_year".into(), JsonValue::unsigned(u64::from(r.report_year))),
+        ("schedule".into(), JsonValue::string(&r.schedule)), ("line_code".into(), JsonValue::string(&r.line_code)),
+        ("account".into(), JsonValue::string(&r.account)), ("amount_mantissa".into(), JsonValue::string(r.amount_mantissa.to_string())),
+        ("amount_scale".into(), JsonValue::unsigned(u64::from(r.amount_scale))), ("amount_unit".into(), JsonValue::string(&r.amount_unit)),
+    ])).collect();
+    json::encode_sorted(&JsonValue::Array(arr)).map_err(|e| format!("encode filing rows: {e}"))
+}
+
+/// Encode `ExactAggregate` to canonical JSON object bytes (`BD-954`).
+pub fn encode_filing_aggregate_json(a: &crate::keys::ExactAggregate) -> Result<Vec<u8>, String> {
+    json::encode_sorted(&JsonValue::Object(vec![
+        ("count".into(), JsonValue::unsigned(a.count)), ("scale".into(), JsonValue::unsigned(u64::from(a.scale))),
+        ("sum_mantissa".into(), JsonValue::string(a.sum_mantissa.to_string())),
+        ("mean_quotient_mantissa".into(), JsonValue::string(a.mean_quotient_mantissa.to_string())),
+        ("mean_remainder".into(), JsonValue::string(a.mean_remainder.to_string())),
+        ("min_mantissa".into(), JsonValue::string(a.min_mantissa.to_string())),
+        ("max_mantissa".into(), JsonValue::string(a.max_mantissa.to_string())),
+    ])).map_err(|e| format!("encode filing aggregate: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

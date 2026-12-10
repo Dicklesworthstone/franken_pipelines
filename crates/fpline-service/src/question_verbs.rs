@@ -739,12 +739,20 @@ impl ServiceNode {
                     return self.reply_refusal("survey.source.harvest", 201, "InvalidRequestId", "request_id must match [A-Za-z0-9_.-]{1,128} with no path separators or '..'.", ExitCode::Usage, vec![],);
                 }
             };
+            let caller_robots = match optional_bool_arg(args, "robots_disallowed", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidRobotsFlag", m, ExitCode::Usage, vec![]) };
+            #[cfg(feature = "m0")]
+            let catalog_robots = fpline_harvest::SourceCatalog::embedded()
+                .map(|cat| fpline_harvest::robots::RobotsRules::catalog_disallows(&cat, source_key, &ep_pq, "fpline"))
+                .unwrap_or(false);
+            #[cfg(not(feature = "m0"))]
+            let catalog_robots = false;
+            let robots_disallowed = caller_robots || catalog_robots;
             let plan = JsonValue::Object(BTreeMap::from([("items".into(), JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
                 ("request_id".into(), JsonValue::string(&req_id)), ("source_key".into(), JsonValue::string(source_key)),
                 ("feed".into(), JsonValue::string(feed)), ("endpoint".into(), JsonValue::string(&endpoint)),
                 ("host_class".into(), JsonValue::string(host_class)), ("requires_api_key".into(), JsonValue::Bool(false)),
                 ("terms_resolved".into(), JsonValue::Bool(terms_resolved)), ("terms_reviewed_at_unix".into(), JsonValue::Number(now_unix.to_string())),
-                ("robots_disallowed".into(), JsonValue::Bool(false)),
+                ("robots_disallowed".into(), JsonValue::Bool(robots_disallowed)),
             ]))]))]));
             let bytes = match json::encode(&plan) { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.harvest", 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]) };
             let pending_dir = match crate::daemon::ensure_harvester_dir(&self.data_dir, Some("pending_plans"), true) {

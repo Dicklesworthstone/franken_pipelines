@@ -18,4 +18,5 @@ pub mod mapping;
 pub mod quarters;
 pub mod reg_quote;
 pub mod vault_codec;
+pub mod w26_bridge;
 pub mod witness_codec;
