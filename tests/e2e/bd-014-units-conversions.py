@@ -86,6 +86,7 @@ def run(case):
         os.environ.pop("FPLINE_E2E_UNITS_CASE", None)
     # This one allowlisted, non-secret selector makes the call reproducible.
     record["env"]["FPLINE_E2E_UNITS_CASE"] = case
+    record["env"] = dict(sorted(record["env"].items()))
     data = {}
     for line in proc.stdout.splitlines():
         if line.startswith("BD014\t"):
