@@ -165,7 +165,16 @@ fn parse_lineage_fact_req(
     let key = parse_filing_key(req_obj(m, "key")?)?;
     let reporting_scope = match opt_str(m, "reporting_scope")? {
         Some(rs) => ScopeId::parse(rs)?,
-        None => ScopeId::parse(&format!("filing-cell.{}", key.cell.digest()?))?,
+        None => store
+            .filing_facts
+            .get(&fact_id)
+            .map(|f| f.reporting_scope().clone())
+            .ok_or_else(|| {
+                WitnessError::Invalid(
+                    "reporting_scope required when lineage fact_id is not yet admitted in store"
+                        .into(),
+                )
+            })?,
     };
     Ok(ParsedLineageFactReq {
         fact_id,
