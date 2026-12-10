@@ -42,6 +42,9 @@ use crate::session::{ServiceRoleCap, VerifiedSession};
 #[path = "explain_evidence.rs"]
 mod explain_evidence;
 
+#[path = "screen_diagnostics.rs"]
+mod screen_diagnostics;
+
 #[cfg(feature = "m0")]
 #[path = "forecast_mixture.rs"]
 mod forecast_mixture;
@@ -1512,15 +1515,16 @@ impl ServiceNode {
             == Some(session.principal_id.as_str());
         metadata.retain(|key, _| !key.starts_with("_idem_"));
         let encoded = json::encode(&JsonValue::Object(metadata.clone())).ok()?;
-        let source_screen = matches!(metadata.get("recipe").and_then(JsonValue::as_str),
-            Some("ror_interval" | "cross_schedule_fuel" | "keystone"))
-            || matches!((metadata.get("recipe").and_then(JsonValue::as_str),
-                metadata.get("source_evidence_schema").and_then(JsonValue::as_str)),
-                (Some("pct"), Some("fpline.pct-source/1"))
-                    | (Some("rev_cos"), Some("fpline.rev-cos-source/1"))
-                    | (Some("ceiling"), Some("fpline.ceiling-source/1")));
-        // Legacy calculations have no per-source disclosure manifest.
-        if !source_screen && !is_originator { return None; }
+        let source_screen = match screen_diagnostics::archive_route(&metadata) {
+            screen_diagnostics::ArchiveRoute::Source => true,
+            // Legacy caller calculations have no per-source disclosure
+            // manifest. Only their originator may recover them.
+            screen_diagnostics::ArchiveRoute::LegacyDiagnostic if is_originator => false,
+            // An installed census is source-backed, but its archive does not
+            // yet have current-policy reprojection. Originator ownership is
+            // not continuing permission to disclose its captured panel.
+            _ => return None,
+        };
         #[cfg(feature = "m0")]
         let fresh = if source_screen {
             // Verify the entire current source/owner scope and
@@ -2095,22 +2099,12 @@ impl ServiceNode {
                 };
                 self.evaluate_ratebase_pct_reply(session, args, "ratebase.screen", require_complete)
             }
-            "kahn" => {
-                let inner = self.handle_ratebase_kahn(session, args);
-                if inner.exit != ExitCode::Ok {
-                    return inner;
-                }
-                let mut data = inner.envelope.data().clone();
-                data.remove("untrusted");
-                data.insert("recipe".into(), JsonValue::string("kahn"));
-                let anchor = self.latest_anchor_id.clone();
-                self.reply_ok("ratebase.screen", anchor, data, inner.human)
-            }
+            "kahn" => self.evaluate_ratebase_kahn(session, args, "ratebase.screen"),
             "keystone" => self.run_keystone_screen(session, args, "ratebase.screen"),
             "census" if !args.contains_key("filings") => {
                 self.run_frozen_page520(session, args, "ratebase.screen")
             }
-            "census" if ["as_of", "allow_older_cut", "oracle", "limit", "row_offset"].iter().any(|key| args.contains_key(*key)) => {
+            "census" if screen_diagnostics::census_has_source_selectors(args) => {
                 self.reply_refusal("ratebase.screen", 201, "MixedCensusInputs",
                     "Choose an installed census at a retained anchor or supply rows for a diagnostic calculation.",
                     ExitCode::Usage, vec![])
@@ -2189,11 +2183,11 @@ impl ServiceNode {
                     data.insert("screen_cas_blake3".into(), JsonValue::string(root.to_hex()));
                     return self.reply_ok(verb, anchor, data, format!("screen record replay for {}", rec.status_ref));
                 }
-                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos" | "ceiling") { return self.source_screen_unavailable(session, verb, recipe); }
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos" | "ceiling" | "census") { return self.source_screen_unavailable(session, verb, recipe); }
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 505, "Indeterminate", "Committed screen receipt is unavailable.", ExitCode::Indeterminate, vec![]);
             }
             IdempotencyDecision::Conflict { existing_digest, .. } => {
-                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos" | "ceiling") {
+                if matches!(recipe, "ror_interval" | "cross_schedule_fuel" | "keystone" | "pct" | "rev_cos" | "ceiling" | "census") {
                     let visible = match self.idempotency.check(&key, &existing_digest) {
                         IdempotencyDecision::Replay(record) => self.find_committed_screen(session, &record.status_ref).is_some(),
                         _ => false,
@@ -2203,6 +2197,22 @@ impl ServiceNode {
                 return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 560, "KeyConflict", "Idempotency key already committed with a different screen payload.", ExitCode::Conflict, vec![]);
             }
             IdempotencyDecision::Fresh => {}
+        }
+        // A numeric diagnostic is not an admission from CELL-FIL. Preserve
+        // originator-only replay of existing diagnostic records above, but do
+        // not attach an arbitrary CID, filing year or source cut to new ones.
+        // The installed census is also compute-only until it has the same
+        // current-rights archive/replay path as the supported source recipes.
+        if !screen_diagnostics::has_source_archive(recipe) {
+            if !matches!(recipe, "kahn" | "census") {
+                return self.reply_refusal(verb, 201, "UnknownScreenRecipe",
+                    "Choose a registered screen recipe.", ExitCode::Usage, vec![]);
+            }
+            return self.reply_refusal_for(
+                Some(session), Some("CELL-SCR"), verb, 270, "SourceScreenRequired",
+                "Durable screen registration requires a source-backed recipe with current-permission archive replay. Kahn and census remain compute-only.",
+                ExitCode::DomainLaw, vec![],
+            );
         }
         let cut = match optional_opt_str_arg(args, "as_of") {
             Ok(cut) => cut.or_else(|| self.latest_anchor_id.clone()),
@@ -2620,10 +2630,9 @@ impl ServiceNode {
             "missing_line_32_count".into(),
             JsonValue::unsigned(res.missing_line_32.len() as u64),
         );
-        let anchor = self.latest_anchor_id.clone();
         self.reply_ok(
             verb,
-            anchor,
+            None,
             data,
             format!(
                 "page 520 census: {} rows, complete_receipts={}/{}",
@@ -2634,143 +2643,33 @@ impl ServiceNode {
         )
     }
 
-    /// Exact D-11 / RM26-6 five-year Kahn oil-index calculation wired to `fpline-ratebase::kahn::compute_kahn`.
+    /// Caller-supplied D-11 arithmetic; this route admits no filing evidence.
     #[cfg(feature = "m0")]
     pub(crate) fn handle_ratebase_kahn(
         &self,
         session: &VerifiedSession,
         args: &BTreeMap<String, JsonValue>,
     ) -> ServiceReply {
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
-            return self.reply_auth_err("ratebase.kahn", &e);
+        self.evaluate_ratebase_kahn(session, args, "ratebase.kahn")
+    }
+
+    /// Keep both successful diagnostics and refusals on the requested surface.
+    #[cfg(feature = "m0")]
+    fn evaluate_ratebase_kahn(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+        verb: &str,
+    ) -> ServiceReply {
+        if let Err(error) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err(verb, &error);
         }
-        let parse_rat = |val: &JsonValue, label: &str| -> Result<fpline_units::Rational, String> {
-            let Some(s) = val.as_str() else {
-                return Err(format!("{label} must be an integer or 'num/den' string"));
-            };
-            if let Some((n_str, d_str)) = s.split_once('/') {
-                let n: i128 = n_str.trim().parse().map_err(|_| format!("invalid numerator in {label}"))?;
-                let d: u128 = d_str.trim().parse().map_err(|_| format!("invalid denominator in {label}"))?;
-                fpline_units::Rational::new(n, d).map_err(|e| e.to_string())
-            } else {
-                let n: i128 = s.trim().parse().map_err(|_| format!("invalid integer in {label}"))?;
-                Ok(fpline_units::Rational::from_integer(n))
-            }
-        };
-
-        let Some(ppi_base_v) = args.get("ppi_base") else {
-            return self.reply_refusal("ratebase.kahn", 201, "MissingPpiBase", "ratebase kahn requires ppi_base.", ExitCode::Usage, vec![]);
-        };
-        let Some(ppi_end_v) = args.get("ppi_end") else {
-            return self.reply_refusal("ratebase.kahn", 201, "MissingPpiEnd", "ratebase kahn requires ppi_end.", ExitCode::Usage, vec![]);
-        };
-        let Some(JsonValue::Array(raw_rows)) = args.get("rows") else {
-            return self.reply_refusal("ratebase.kahn", 201, "MissingRows", "ratebase kahn requires rows array.", ExitCode::Usage, vec![]);
-        };
-
-        let ppi_base = match parse_rat(ppi_base_v, "ppi_base") {
-            Ok(r) => r,
-            Err(m) => return self.reply_refusal("ratebase.kahn", 201, "InvalidPpi", &m, ExitCode::Usage, vec![]),
-        };
-        let ppi_end = match parse_rat(ppi_end_v, "ppi_end") {
-            Ok(r) => r,
-            Err(m) => return self.reply_refusal("ratebase.kahn", 201, "InvalidPpi", &m, ExitCode::Usage, vec![]),
-        };
-
-        let mut rows = Vec::with_capacity(raw_rows.len());
-        for item in raw_rows {
-            let Some(cid) = item.get("cid").and_then(JsonValue::as_str) else {
-                return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "row missing cid", ExitCode::Usage, vec![]);
-            };
-            let Some(bc_v) = item.get("base_cost") else {
-                return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "row missing base_cost", ExitCode::Usage, vec![]);
-            };
-            let Some(ec_v) = item.get("end_cost") else {
-                return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "row missing end_cost", ExitCode::Usage, vec![]);
-            };
-            let Some(bbm_v) = item.get("base_barrel_miles") else {
-                return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "row missing base_barrel_miles", ExitCode::Usage, vec![]);
-            };
-            let Some(ebm_v) = item.get("end_barrel_miles") else {
-                return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "row missing end_barrel_miles", ExitCode::Usage, vec![]);
-            };
-            let (Ok(bc), Ok(ec), Ok(bbm), Ok(ebm)) = (
-                parse_rat(bc_v, "base_cost"),
-                parse_rat(ec_v, "end_cost"),
-                parse_rat(bbm_v, "base_barrel_miles"),
-                parse_rat(ebm_v, "end_barrel_miles"),
-            ) else {
-                return self.reply_refusal("ratebase.kahn", 201, "InvalidRow", "invalid rational operand in Kahn row", ExitCode::Usage, vec![]);
-            };
-            match fpline_ratebase::kahn::KahnRow::new(cid, bc, ec, bbm, ebm) {
-                Ok(r) => rows.push(r),
-                Err(e) => {
-                    return self.reply_refusal(
-                        "ratebase.kahn",
-                        101,
-                        "InvalidKahnRow",
-                        &e.to_string(),
-                        ExitCode::DomainLaw,
-                        vec![],
-                    );
-                }
-            }
-        }
-
-        let input = match fpline_ratebase::kahn::KahnInput::new(
-            rows,
-            ppi_base,
-            ppi_end,
-            fpline_ratebase::kahn::QuantileConvention::Type7,
-        ) {
-            Ok(i) => i,
-            Err(e) => {
-                return self.reply_refusal(
-                    "ratebase.kahn",
-                    101,
-                    "InvalidKahnInput",
-                    &e.to_string(),
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
-            }
-        };
-        let receipt = match fpline_ratebase::kahn::compute_kahn(&input) {
-            Ok(r) => r,
-            Err(e) => {
-                return self.reply_refusal(
-                    "ratebase.kahn",
-                    101,
-                    "KahnComputeFailed",
-                    &e.to_string(),
-                    ExitCode::DomainLaw,
-                    vec![],
-                );
-            }
-        };
-
-        let mut data = BTreeMap::new();
-        data.insert("eligible_count".into(), JsonValue::unsigned(receipt.eligible_count() as u64));
-        data.insert("retained_count".into(), JsonValue::unsigned(receipt.retained_count() as u64));
-        data.insert(
-            "differential_pp".into(),
-            JsonValue::string(format!("{:.12}", receipt.differential_pp().get())),
-        );
-        data.insert("input_digest".into(), JsonValue::string(receipt.input_digest().to_hex()));
-        data.insert("function_digest".into(), JsonValue::string(receipt.function_digest().to_hex()));
-        data.insert("receipt_digest".into(), JsonValue::string(receipt.digest().to_hex()));
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok(
-            "ratebase.kahn",
-            anchor,
-            data,
-            format!(
-                "kahn cohort {}/{} retained, differential_pp={:.6}",
-                receipt.retained_count(),
-                receipt.eligible_count(),
-                receipt.differential_pp().get()
+        match screen_diagnostics::compute_kahn(args) {
+            Ok(diagnostic) => self.reply_ok(verb, None, diagnostic.data, diagnostic.human),
+            Err(error) => self.reply_refusal(
+                verb, error.code, error.title, &error.message, error.exit, vec![],
             ),
-        )
+        }
     }
 
     /// `fpline forecast register` (`BD-038`): freezes a `ForecastRegistration`,
