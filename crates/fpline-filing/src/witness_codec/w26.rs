@@ -3,8 +3,12 @@
 //! - `BD-060`/`BD-076` (`admitted_workpaper_manifest` -> `WorkpaperManifest::compare_workpaper` & `admit_rm26_report`)
 //! - `BD-072`/`BD-073` (`crosswalk_candidates` -> `CandidateIndex::generate`, `crosswalk_em` -> `fit_em`).
 
-use super::w24::{ParsedWorkpaperRow, ParsedWorkpaperSourceId, parse_wp_row, parse_wp_src_id};
+use super::w24::{ParsedWorkpaperDisposition, ParsedWorkpaperRow, ParsedWorkpaperSourceId, parse_wb_cell, parse_wp_source_id};
 use super::*;
+
+fn find_val<'a>(m: &'a [(String, Value)], k: &str) -> Option<&'a Value> {
+    m.iter().find(|(name, _)| name == k).map(|(_, v)| v)
+}
 
 // ============================================================================
 // 1. BD-083: admitted_page520_census & admitted_frozen_census
@@ -238,7 +242,7 @@ pub struct ParsedManifestRow {
     pub retained: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ParsedRm26AdmissionMeta {
     pub report_digest: Digest,
     pub map_sha256: SourceSha256,
@@ -255,7 +259,7 @@ pub struct ParsedRm26AdmissionMeta {
     pub quantile_convention: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ParsedWorkpaperManifestSpec {
     pub workpaper: String,
     pub workbook_blake3: Digest,
@@ -304,7 +308,7 @@ pub(super) fn parse_workpaper_manifest_spec(
             let sm = as_obj(s, "rm26 source")?;
             check_keys(sm, &["id", "ordinal", "available_to_decider", "admission_restrictions"])?;
             sources.push((
-                parse_wp_src_id(req_obj(sm, "id")?)?,
+                parse_wp_source_id(req_obj(sm, "id")?)?,
                 build_bound_admission(sm, seq, cas_digest)?,
             ));
         }
@@ -314,7 +318,19 @@ pub(super) fn parse_workpaper_manifest_spec(
         }
         let mut exclusions = Vec::new();
         for ex in opt_arr(rm, "exclusions")?.unwrap_or(&[]) {
-            exclusions.push(parse_wp_row(as_obj(ex, "rm26 exclusion")?)?);
+            let em = as_obj(ex, "rm26 exclusion")?;
+            check_keys(em, &["cid", "reason", "evidence"])?;
+            let mut evidence = Vec::new();
+            for ev in req_arr(em, "evidence")? {
+                evidence.push(parse_wp_source_id(as_obj(ev, "exclusion evidence")?)?);
+            }
+            exclusions.push(ParsedWorkpaperRow {
+                cid: parse_wb_cell(req_obj(em, "cid")?)?,
+                disposition: ParsedWorkpaperDisposition::Excluded {
+                    reason: parse_wb_cell(req_obj(em, "reason")?)?,
+                    evidence,
+                },
+            });
         }
         Some(ParsedRm26AdmissionMeta {
             report_digest: parse_digest_str(req_str(rm, "report_digest")?)?,

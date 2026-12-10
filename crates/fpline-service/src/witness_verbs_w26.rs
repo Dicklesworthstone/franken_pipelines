@@ -4,11 +4,10 @@
 use crate::daemon::{ServiceNode, ServiceReply, optional_opt_str_arg};
 use crate::domain_verbs::{decode_hex_bytes, m0_xwalk_policy};
 use crate::session::VerifiedSession;
-use fpline_claim::{FilingSelection, Projected, QueryCut, ViewContext};
-use fpline_core::Digest;
+use fpline_claim::{FilingSelection, Projected, ViewContext};
 use fpline_crosswalk::candidates as xwc;
 use fpline_crosswalk::matching as xwm;
-use fpline_envelope::{ExitCode, JsonValue, json};
+use fpline_envelope::{JsonValue, json};
 use fpline_filing::witness_codec as wc;
 use fpline_ratebase::capture as rcap;
 use fpline_ratebase::census as rc;
@@ -88,7 +87,7 @@ impl ServiceNode {
         let wp_kind = map_wp_kind(&mspec.workpaper).map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidManifestWorkpaper", m))?;
         let wb_hex = optional_opt_str_arg(args, "workbook_hex").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidWorkbookHex", m))?
             .ok_or_else(|| self.w_usage(s, "CELL-SCR", verb, "MissingWorkbookHex", "manifest comparison requires --workbook-hex."))?;
-        let wb_bytes = decode_hex_bytes(&wb_hex).ok_or_else(|| self.w_usage(s, "CELL-SCR", verb, "InvalidWorkbookHex", "workbook_hex must be valid hex"))?;
+        let wb_bytes = decode_hex_bytes(&wb_hex).map_err(|_| self.w_usage(s, "CELL-SCR", verb, "InvalidWorkbookHex", "workbook_hex must be valid hex"))?;
         let rows = mspec.rows.iter().map(|r| rcmp::ExpectedRow { cid: r.cid.clone(), base_barrel_miles: r.base_barrel_miles, retained: r.retained }).collect();
         let manifest = rcmp::WorkpaperManifest::new(wp_kind, mspec.workbook_blake3, mspec.extracted_input_digest, rows)
             .map_err(|e| self.w_code(s, "CELL-SCR", verb, Some(270), "ManifestInvalid", format!("{e:?}")))?;
@@ -159,9 +158,9 @@ impl ServiceNode {
         };
         let proj = snap.project(&spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?;
         let res = match proj {
-            Projected::Value(Ok(r)) => r,
-            Projected::Value(Err(e)) => return Err(self.w_code(s, "CELL-SCR", verb, Some(270), "SourceCensusRefused", format!("{e:?}"))),
-            Projected::Denied(r) => return Err(self.w_code(s, "CELL-SCR", verb, Some(r.refusal_code()), "DisclosureRefused", format!("{r:?}"))),
+            Projected::Visible(Ok(r)) => r,
+            Projected::Visible(Err(e)) => return Err(self.w_code(s, "CELL-SCR", verb, Some(270), "SourceCensusRefused", format!("{e:?}"))),
+            Projected::Redacted { .. } => return Err(self.w_code(s, "CELL-SCR", verb, Some(406), "DisclosureRefused", "census redacted by disclosure policy")),
             Projected::NotFound => return Err(self.w_code(s, "CELL-SCR", verb, Some(270), "CensusNotFound", "census snapshot unavailable or exceeds cap")),
         };
         let mut data = census_result_fields(&res);
@@ -194,10 +193,10 @@ impl ServiceNode {
         let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
         let we = |e: wp::WorkpaperError| self.w_code(s, "CELL-SCR", verb, e.refusal_code(), "Rm26ReportRefused", e);
         let map_src = |id: &wc::ParsedWorkpaperSourceId| match id {
-            wc::ParsedWorkpaperSourceId::Workbook => wp::WorkpaperSourceId::Workbook,
-            wc::ParsedWorkpaperSourceId::Mapping => wp::WorkpaperSourceId::Mapping,
-            wc::ParsedWorkpaperSourceId::Accession(a) => wp::WorkpaperSourceId::Accession(a.clone()),
-            wc::ParsedWorkpaperSourceId::PpiSeries(p) => wp::WorkpaperSourceId::PpiSeries(p.clone()),
+            wc::ParsedWorkpaperSourceId::Workbook(s) => wp::WorkpaperSourceId::Workbook(*s),
+            wc::ParsedWorkpaperSourceId::Mapping(d) => wp::WorkpaperSourceId::Mapping(*d),
+            wc::ParsedWorkpaperSourceId::Basis(d) => wp::WorkpaperSourceId::Basis(*d),
+            wc::ParsedWorkpaperSourceId::Exclusion(d) => wp::WorkpaperSourceId::Exclusion(*d),
         };
         let mut sources = BTreeMap::new();
         for (sid, adm) in &meta.sources { sources.insert(map_src(sid), adm.clone()); }
@@ -253,7 +252,7 @@ impl ServiceNode {
         let pairs: Vec<JsonValue> = receipt.pairs().iter().map(|pair| {
             let comps: BTreeMap<String, JsonValue> = pair.comparisons().iter().map(|(&f, c)| (xwm_feat_s(f).into(), match c { xwm::Comparison::Agree => JsonValue::string("agree"), xwm::Comparison::Disagree => JsonValue::string("disagree"), xwm::Comparison::Unavailable(r) => JsonValue::string(format!("unavailable:{}", r.as_str())) })).collect();
             let details: BTreeMap<String, JsonValue> = pair.details().iter().map(|(&f, d)| (xwm_feat_s(f).into(), match d {
-                xwc::ComparisonDetail::Names { query, candidate } => JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("names")), ("query".into(), JsonValue::string(query.canonical())), ("candidate".into(), JsonValue::string(candidate.canonical()))])),
+                xwc::ComparisonDetail::Names { query, candidate } => JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("names")), ("query".into(), JsonValue::string(query.as_str())), ("candidate".into(), JsonValue::string(candidate.as_str()))])),
                 xwc::ComparisonDetail::SetOverlap { scheme, intersection, union, jaccard } => JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("set_overlap")), ("scheme".into(), JsonValue::string(scheme.as_str())), ("intersection".into(), JsonValue::unsigned(*intersection as u64)), ("union".into(), JsonValue::unsigned(*union as u64)), ("jaccard".into(), JsonValue::string(rat_s(*jaccard)))])),
                 xwc::ComparisonDetail::AngularCoordinates { reference, latitude_delta_microdegrees, longitude_delta_microdegrees } => JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("angular_coordinates")), ("reference".into(), JsonValue::string(reference.as_str())), ("lat_delta_microdegrees".into(), JsonValue::unsigned(u64::from(*latitude_delta_microdegrees))), ("lon_delta_microdegrees".into(), JsonValue::unsigned(u64::from(*longitude_delta_microdegrees)))])),
                 xwc::ComparisonDetail::Unavailable { reason, .. } => JsonValue::Object(BTreeMap::from([("kind".into(), JsonValue::string("unavailable")), ("reason".into(), JsonValue::string(format!("{reason:?}")))])),

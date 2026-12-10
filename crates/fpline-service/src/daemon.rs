@@ -1977,7 +1977,7 @@ impl ServiceNode {
     }
 
     fn verify_disposable_projection_rebuild(&self, dir: &Path, anchor_id: &str) -> Result<[u8; 32], String> {
-        let mut store = ProjectionStore::open_segments(RegisteredScale::DEFAULT);
+        let mut store = ProjectionStore::open_segments(self.projection.amount_scale().clone());
         let mut batches = Vec::new();
         let fil_dir = dir.join("ledger").join(ContextId::CellFil.as_str());
         if let Ok(rd) = fs::read_dir(&fil_dir) {
@@ -1991,13 +1991,14 @@ impl ServiceNode {
                         if delta.kind == "filing.fact" && let Some(row) = decode_filing_delta(batch.seq, delta) { events.push(ProjectionEvent::UpsertFilingFact(row)); }
                         else if delta.kind == "tariff.text" && let Some(row) = decode_tariff_delta(batch.seq, delta) { events.push(ProjectionEvent::UpsertTariffText(row)); }
                     }
-                    batches.push(ProjectionBatch { seq: batch.seq, events });
+                    batches.push(ProjectionBatch { context: ContextId::CellFil.as_str().to_owned(), seq: batch.seq, batch_digest: *batch.digest().as_bytes(), events });
                 }
             }
         }
         let max_seq = batches.iter().map(|b| b.seq).max().unwrap_or(0);
-        let receipt = store.rebuild_from_log(&batches, ProjectionCut { anchor_id: anchor_id.to_owned(), cell_fil_seq: max_seq }).map_err(|e| e.to_string())?;
-        Ok(receipt.canonical_digest)
+        let cut = ProjectionCut { anchor_id: anchor_id.to_owned(), anchor_digest: *hash(anchor_id.as_bytes()).as_bytes(), context_heads: BTreeMap::from([(ContextId::CellFil.as_str().to_owned(), max_seq)]) };
+        let receipt = store.rebuild_from_log(&batches, cut).map_err(|e| e.to_string())?;
+        Ok(receipt.projection_digest)
     }
 
     fn handle_replay_restore_run(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {

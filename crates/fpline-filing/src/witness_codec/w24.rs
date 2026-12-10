@@ -1276,7 +1276,7 @@ pub struct ParsedRatebaseWorkpaperSpec {
     pub sender: Label,
 }
 
-fn parse_wb_cell(m: &[(String, Value)]) -> Result<ParsedWorkbookCellVal, WitnessError> {
+pub(super) fn parse_wb_cell(m: &[(String, Value)]) -> Result<ParsedWorkbookCellVal, WitnessError> {
     check_keys(m, &["sheet", "a1", "raw"])?;
     Ok(ParsedWorkbookCellVal {
         sheet: req_str(m, "sheet")?.to_owned(),
@@ -1285,7 +1285,7 @@ fn parse_wb_cell(m: &[(String, Value)]) -> Result<ParsedWorkbookCellVal, Witness
     })
 }
 
-fn parse_wp_source_id(m: &[(String, Value)]) -> Result<ParsedWorkpaperSourceId, WitnessError> {
+pub(super) fn parse_wp_source_id(m: &[(String, Value)]) -> Result<ParsedWorkpaperSourceId, WitnessError> {
     check_keys(m, &["type", "digest"])?;
     match req_str(m, "type")? {
         "workbook" => Ok(ParsedWorkpaperSourceId::Workbook(SourceSha256::parse_hex(req_str(m, "digest")?)?)),
