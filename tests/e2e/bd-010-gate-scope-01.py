@@ -1079,10 +1079,17 @@ def load_matrix():
         raise ValueError("unsupported BD-010 matrix")
     if sorted(row["id"] for row in rows) != list(range(1, 29)) or len({r["name"] for r in rows}) != len(rows):
         raise ValueError("BD-010 matrix must uniquely cover the 23 specified and five added rows")
+    # Downstream M0 gate checks owned by later beads (BD-240/BD-097/BD-066/BD-049),
+    # intentionally outside the 28-row GATE-SCOPE-01 bootstrap/workspace matrix.
+    non_scope_checks = {"check-closure", "check-facts", "check-quotes", "check-sources"}
     cli = set(re.findall(r'Command\s*\{\s*name:\s*"(check-[a-z-]+)"', text(ROOT / "xtask/src/main.rs")))
+    missing_exempt = sorted(non_scope_checks - cli)
+    if missing_exempt:
+        raise ValueError(f"BD-010 stale non-scope xtask exemptions: {missing_exempt}")
+    scope_cli = cli - non_scope_checks
     controls = {row["check"] for row in rows}
-    if cli | {"plan_lint"} != controls or set(LIVE) != controls:
-        raise ValueError(f"BD-010 matrix/CLI roster drift: {sorted(controls ^ (cli | {'plan_lint'}))}")
+    if scope_cli | {"plan_lint"} != controls or set(LIVE) != controls:
+        raise ValueError(f"BD-010 matrix/CLI roster drift: {sorted(controls ^ (scope_cli | {'plan_lint'}))}")
     if len({step_key(check) for check in controls}) != len(controls):
         raise ValueError("BD-010 checks collide in the testlog step namespace")
     return rows

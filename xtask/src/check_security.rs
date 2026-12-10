@@ -1165,6 +1165,7 @@ pub fn scan_text_for_secrets(file_label: &str, text: &str, salt: &str) -> Vec<Se
 
 const RCH_PROCESS_TEMP_DIR: &str = ".rch-tmp";
 const CARGO_TARGET_TOOL_STATE: &str = "target";
+const RCH_CLEAN_OVERLAY_TAR: &str = ".rch-clean-overlay-base.tar";
 
 struct SecretScan {
     scanned_files: usize,
@@ -1185,7 +1186,7 @@ fn scan_has_ancestor(paths: &[PathBuf], directory: &Path) -> Result<bool, String
     Ok(false)
 }
 
-fn archived_tool_state_tree(root: &Path) -> Option<String> {
+fn archived_tool_state_tree(root: &Path, relative: &str) -> Option<String> {
     // An exact RCH archive has no index. Use only the dispatcher's preflight
     // bound at compile time to the same source revision and checkout path.
     let build_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?.canonicalize().ok()?;
@@ -1195,11 +1196,15 @@ fn archived_tool_state_tree(root: &Path) -> Option<String> {
     let proof = json::parse(option_env!("FPLINE_TOOL_STATE_TREE_PROOF")?).ok()?;
     let candidate = proof.get("candidate")?.as_str()?;
     let tree = proof.get("tree")?.as_str()?;
+    let untracked = proof.get("untracked")?.as_array()?;
+    let valid_roster = untracked == [jstr(RCH_PROCESS_TEMP_DIR), jstr(CARGO_TARGET_TOOL_STATE)]
+        || untracked == [jstr(RCH_PROCESS_TEMP_DIR), jstr(CARGO_TARGET_TOOL_STATE), jstr(RCH_CLEAN_OVERLAY_TAR)];
     if proof.get("schema")?.as_str()? != "fpline.secret_scan_tool_state/1"
         || candidate != option_env!("RCH_BUILD_SOURCE")?
         || !is_full_40_hex(candidate)
         || !is_full_40_hex(tree)
-        || proof.get("untracked")?.as_array()? != [jstr(RCH_PROCESS_TEMP_DIR), jstr(CARGO_TARGET_TOOL_STATE)]
+        || !valid_roster
+        || !untracked.contains(&jstr(relative))
     {
         return None;
     }
@@ -1247,7 +1252,7 @@ fn verify_untracked_tool_state(root: &Path, relative: &str) -> Result<Option<Str
         )
     };
     if !candidate_has_own_git_index(root) {
-        return archived_tool_state_tree(root).map(Some).ok_or_else(unavailable);
+        return archived_tool_state_tree(root, relative).map(Some).ok_or_else(unavailable);
     }
     let output = tool_state_git_output(root, &["--literal-pathspecs", "ls-files", "--cached", "-z", "--", relative])
         .ok_or_else(unavailable)?;
@@ -1310,6 +1315,19 @@ fn scan_paths_for_secrets(paths: &[PathBuf], salt: &str, workspace: Option<&Path
                 .or(tool_state_candidate_tree);
             tool_state.push(temp);
             process_temp_tool_state = Some(RCH_PROCESS_TEMP_DIR);
+        }
+        let overlay_tar = root.join(RCH_CLEAN_OVERLAY_TAR);
+        if overlay_tar.symlink_metadata().is_ok_and(|m| m.file_type().is_file())
+            && scan_has_ancestor(paths, &overlay_tar)?
+        {
+            let canon_tar = overlay_tar.canonicalize()
+                .map_err(|e| format!("secret_scan_tool_state_identity: {}: {e}", overlay_tar.display()))?;
+            if canon_tar != overlay_tar {
+                return Err(format!("secret_scan_tool_state_identity: {} is not canonical tool state", overlay_tar.display()));
+            }
+            tool_state_candidate_tree = verify_untracked_tool_state(&root, RCH_CLEAN_OVERLAY_TAR)?
+                .or(tool_state_candidate_tree);
+            tool_state.push(canon_tar);
         }
     }
     let mut files = Vec::new();
@@ -4150,6 +4168,45 @@ mod tests {
         assert!(error.contains("rch exec --base") && error.contains("python3 tests/e2e/bd-011-tool-state-proof.py "), "{error}");
     }
 
+    #[test]
+    fn clean_overlay_tar_is_skipped_only_when_untracked_and_refused_if_tracked() {
+        struct TempCleanup(PathBuf);
+        impl Drop for TempCleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("bd011-overlay-tar-{}-{stamp}", std::process::id()));
+        let _cleanup = TempCleanup(dir.clone());
+        fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        tool_state_git_output(&dir, &["init", "--quiet"]).expect("git init");
+        fs::write(dir.join("clean.txt"), "harmless source\n").unwrap();
+        let fake_secret = ["AK", "IA", "IOSFODNN7EXAMPLE"].concat();
+        let tar_path = dir.join(RCH_CLEAN_OVERLAY_TAR);
+        fs::write(&tar_path, format!("archive payload {fake_secret}\n")).unwrap();
+
+        // Untracked `.rch-clean-overlay-base.tar` is skipped when scanning the workspace root.
+        let scan = scan_paths_for_secrets(std::slice::from_ref(&dir), "ov-salt", Some(&dir))
+            .expect("untracked overlay tar should be skipped as tool state");
+        assert_eq!(scan.scanned_files, 1);
+        assert!(scan.findings.is_empty(), "expected clean scan, got {:?}", scan.findings);
+
+        // Explicitly targeting the file itself STILL scans it.
+        let direct = scan_paths_for_secrets(std::slice::from_ref(&tar_path), "ov-salt", Some(&dir))
+            .expect("explicit target must still be scanned");
+        assert_eq!(direct.scanned_files, 1);
+        assert!(!direct.findings.is_empty(), "explicit scan of overlay tar must find secret");
+
+        // Tracking `.rch-clean-overlay-base.tar` in git MUST fail closed.
+        tool_state_git_output(&dir, &["add", "--", RCH_CLEAN_OVERLAY_TAR]).expect("git add tar");
+        let err = scan_paths_for_secrets(std::slice::from_ref(&dir), "ov-salt", Some(&dir))
+            .err()
+            .expect("tracked overlay tar must fail closed");
+        assert!(err.starts_with("secret_scan_tracked_tool_state: .rch-clean-overlay-base.tar"), "{err}");
+    }
+
     type SbomFixtureInputs = (
         BuildProfile,
         CargoMetadata,
@@ -4657,6 +4714,7 @@ mod tests {
             root.join("registries/fuzz_targets.toml"),
             root.join("registries/injection_patterns.toml"),
             root.join("data/fixtures/bd-011"),
+            root.join("data/fixtures/testlog"),
             root.join("data/golden/bd-011"),
         ];
         let SecretScan { scanned_files: scanned, findings, .. } =

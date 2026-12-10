@@ -385,7 +385,8 @@ findings = parsed.get("findings", [])
 tool_state_evidence = {"process_temp_tool_state": process_temp_tool_state, "target_dir_tool_state": target_dir_tool_state}
 temp_evidence_ok = all(key in parsed and parsed[key] == value for key, value in tool_state_evidence.items())
 preflight_tree = parsed.get("tool_state_candidate_tree")
-if not os.path.lexists(fpath(".git")) and any(tool_state_evidence.values()):
+overlay_tar_tool_state = os.path.isfile(fpath(".rch-clean-overlay-base.tar")) and not os.path.islink(fpath(".rch-clean-overlay-base.tar"))
+if not os.path.lexists(fpath(".git")) and (any(tool_state_evidence.values()) or overlay_tar_tool_state):
     tree_evidence_ok = (
         isinstance(preflight_tree, str) and len(preflight_tree) == 40
         and all(digit in "0123456789abcdef" for digit in preflight_tree)
