@@ -110,10 +110,15 @@ fn discover_xtask_bin() -> Option<PathBuf> {
             return Some(pb);
         }
     }
+    let bin_name = format!("xtask{}", std::env::consts::EXE_SUFFIX);
     let self_exe = std::env::current_exe().ok()?;
-    let target_dir = self_exe.parent()?.parent()?;
-    let cand = target_dir.join(format!("xtask{}", std::env::consts::EXE_SUFFIX));
-    cand.is_file().then_some(cand)
+    for anc in self_exe.ancestors().skip(1).take(6) {
+        let cand = anc.join(&bin_name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
 }
 
 #[test]
@@ -571,6 +576,13 @@ fn e2e_bd_042_harness_sample_and_protocol() {
     let self_exe = std::env::current_exe().expect("current_exe");
     let work = fresh_scratch("runner");
     let xtask_bin = discover_xtask_bin();
+    let require_xtask = std::env::var("FPLINE_REQUIRE_XTASK_BIN").as_deref() == Ok("1");
+    if require_xtask {
+        assert!(
+            xtask_bin.is_some(),
+            "FPLINE_REQUIRE_XTASK_BIN=1 but xtask binary was not found via FPLINE_XTASK_BIN/XTASK_BIN or sibling target dir"
+        );
+    }
     for (script, out_name) in [
         ("tests/e2e/harness_sample", "sample.ndjson"),
         ("tests/e2e/harness_protocol", "protocol.ndjson"),
@@ -583,6 +595,9 @@ fn e2e_bd_042_harness_sample_and_protocol() {
         if let Some(ref xb) = xtask_bin {
             cmd.env("FPLINE_XTASK_BIN", xb);
         }
+        if require_xtask && script == "tests/e2e/harness_sample" {
+            cmd.env("FPLINE_REQUIRE_XTASK_BIN", "1");
+        }
         let output = cmd.output().expect("spawn e2e script");
         assert!(
             output.status.success(),
@@ -592,6 +607,13 @@ fn e2e_bd_042_harness_sample_and_protocol() {
             String::from_utf8_lossy(&output.stderr),
         );
         assert!(out_path.is_file(), "missing emitted log at {}", out_path.display());
+        if require_xtask && script == "tests/e2e/harness_sample" {
+            let txt = std::fs::read_to_string(&out_path).expect("read sample.ndjson");
+            assert!(txt.contains("\"step\":\"exec.xtask_check_layers\""), "missing exec.xtask_check_layers in sample.ndjson");
+            assert!(txt.contains("\"step\":\"exec.xtask_check_scope\""), "missing exec.xtask_check_scope in sample.ndjson");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stdout.contains("\"xtask_ran\":true"), "expected xtask_ran=true in harness_sample summary: {stdout}");
+        }
     }
     let _ = std::fs::remove_dir_all(&work);
 }

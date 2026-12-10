@@ -45,6 +45,10 @@ if [[ -n "${FPLINE_XTASK_BIN:-}" ]]; then
 elif [[ -n "${FPLINE_BD042_PROBE_BIN:-}" && -n "${XTASK_BIN:-}" ]]; then
   XTASK_OPT="$(abs_from_caller "$XTASK_BIN")"
 fi
+if [[ "${FPLINE_REQUIRE_XTASK_BIN:-0}" == "1" && -z "$XTASK_OPT" ]]; then
+  echo "harness_sample: FPLINE_REQUIRE_XTASK_BIN=1 but FPLINE_XTASK_BIN/XTASK_BIN not set" >&2
+  exit 1
+fi
 if [[ -n "$XTASK_OPT" && ( ! -f "$XTASK_OPT" || ! -x "$XTASK_OPT" ) ]]; then
   echo "harness_sample: xtask binary not executable file at $XTASK_OPT" >&2
   exit 1
