@@ -29,12 +29,24 @@ fn e2e_bd_281_keys_m0_matrix() {
         .env("FPLINED_BIN", &fplined_bin);
 
     if std::env::var_os("FPLINE_BIN").is_none()
-        && let Some(sibling) = fplined_bin.parent().map(|d| d.join("fpline"))
-        && sibling.is_file()
-        && {
-            use std::os::unix::fs::PermissionsExt;
-            sibling.metadata().map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
-        }
+        && let Some(sibling) = fplined_bin
+            .ancestors()
+            .skip(1)
+            .take(6)
+            .map(|d| d.join("fpline"))
+            .find(|cand| {
+                cand.is_file() && {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        cand.metadata().map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        true
+                    }
+                }
+            })
     {
         cmd.env("FPLINE_BIN", sibling);
     }

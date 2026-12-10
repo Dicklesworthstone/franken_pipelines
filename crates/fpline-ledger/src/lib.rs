@@ -26,5 +26,5 @@ pub use law::{
 };
 pub use store::{
     CommitReceipt, ContextHead, F2Disposition, LedgerError, LedgerStore, RepairPlan, RepairReceipt,
-    verify_segment_bytes,
+    read_segment_batches_readonly, verify_segment_bytes,
 };

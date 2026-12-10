@@ -11,7 +11,23 @@
 //!   `pass > 0`, and counts matching the observed step records.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Find a temporary directory outside `repo_root` so RCH's repo-local `TMPDIR`
+/// never causes scanner E2Es (`BD-002`/`003`/`006`/`007`/`010`/`011`) to scan their own scratch fixtures.
+#[allow(dead_code)]
+pub fn external_temp_dir(repo_root: &Path) -> PathBuf {
+    let canonical_root = repo_root.canonicalize().expect("resolve checkout path");
+    [
+        std::env::temp_dir(),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/var/tmp"),
+    ]
+    .into_iter()
+    .filter_map(|path| path.canonicalize().ok())
+    .find(|path| path.is_dir() && !path.starts_with(&canonical_root))
+    .expect("E2E test requires a temporary directory outside the scanned checkout")
+}
 
 #[allow(dead_code)]
 #[path = "../../src/json.rs"]

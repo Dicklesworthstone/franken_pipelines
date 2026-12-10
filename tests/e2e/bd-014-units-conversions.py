@@ -52,6 +52,7 @@ pins["fixtures"] = tl.blake3_bytes(tl.canonical_json({
 pins["registry"] = tl.blake3_bytes(tl.canonical_json({
     key: pins[key] for key in ("ka_tolerances", "round_trip_tolerances")
 }).encode())
+pins["mutation_library"] = bin_digest
 commit, commit_digest = tl.commit_digest(str(REPO), list(pins.values()))
 pins["commit"] = commit_digest
 writer = tl.TestlogWriter(
@@ -62,11 +63,12 @@ writer = tl.TestlogWriter(
 
 def emit(step, expected, observed, good, elapsed, *, record=None, refusal=None,
          tolerance=None, seed=None, fault=None, decision="accepted"):
+    fail_decision = "missed" if fault is not None else "refused"
     writer.emit(
         step=step, gate=GATE, stage="M0", inputs=pins,
         expected={**tl.capture_typed_value(expected), "src": f"spec:{BEAD}"},
         observed=tl.capture_typed_value(observed), cmp_op="tol" if tolerance else "eq",
-        verdict="PASS" if good else "FAIL", decision=decision if good else "missed",
+        verdict="PASS" if good else "FAIL", decision=decision if good else fail_decision,
         reason=None if good else "probe output or exit differs from BD-014 expectations",
         refusal=refusal, fault=fault, exec_rec=record, elapsed_ms=elapsed,
         tolerance_id=tolerance, seed=seed,
@@ -163,7 +165,7 @@ def check_known_answer(case, scale, amount, kind, basis, rounding, factors,
     fields, record, elapsed, rc = run(case)
     good = rc == 0 and contains(fields, expected) and complete_receipt(fields, factors)
     if tolerance is not None:
-        expected.update(tolerance_id=tolerance, tolerance=bound, center=center)
+        expected.update(tolerance_id=tolerance, bound=bound, center=center)
         try:
             within = abs(Fraction(fields[measured]) - Fraction(center)) <= Fraction(bound)
         except (KeyError, ValueError, ZeroDivisionError):
@@ -233,10 +235,12 @@ def main():
 
     tolerance = "TOL-BD014-ROUNDTRIP"
     fields, record, elapsed, rc = run("round_trip")
+    check_fields = {"pairs": PAIR_COUNT, "cases": CASE_COUNT, "seed": SEED,
+                    "tolerance": "1/1", "tolerance_id": tolerance}
     expected = {"pairs": PAIR_COUNT, "cases": CASE_COUNT, "seed": SEED,
-                "tolerance": "1/1", "tolerance_id": tolerance}
+                "bound": "1/1", "tolerance_id": tolerance}
     error = fields.get("max_error")
-    good = rc == 0 and contains(fields, expected) and type(error) is int and 0 <= error <= 1
+    good = rc == 0 and contains(fields, check_fields) and type(error) is int and 0 <= error <= 1
     emit("round_trip", {**expected, "max_error": 0}, fields, good, elapsed, record=record,
          tolerance=tolerance, seed={"kind": "generator", "value": str(SEED)})
 

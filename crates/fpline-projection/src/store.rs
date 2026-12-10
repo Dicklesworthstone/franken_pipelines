@@ -237,6 +237,12 @@ impl ProjectionStore {
         }
     }
 
+    /// Return the last verified projection digest, if anchored by commit, restore, rebuild, or doctor.
+    #[must_use]
+    pub fn last_verified_digest(&self) -> Option<[u8; 32]> {
+        self.last_verified_digest
+    }
+
     /// Compute the deterministic canonical BLAKE3 digest of the entire projected state.
     pub fn canonical_digest(&self) -> Result<[u8; 32], ProjectionError> {
         match &self.engine {

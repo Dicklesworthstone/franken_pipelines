@@ -186,6 +186,14 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert("quarantine_torn_tail".into(), JsonValue::Bool(true));
                 i += 1;
             }
+            "--rebuild-projections" => {
+                args.insert("rebuild_projections".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--verify-rebuild" => {
+                args.insert("verify_rebuild".into(), JsonValue::Bool(true));
+                i += 1;
+            }
             "--from" if i + 1 < rest.len() => {
                 args.insert("from".into(), JsonValue::string(rest[i + 1]));
                 i += 2;

@@ -10,7 +10,7 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 #[test]
@@ -26,22 +26,14 @@ fn e2e_bd_011_security_pack() {
         script.display()
     );
 
-    let canonical_root = repo_root.canonicalize().expect("resolve checkout path");
-    let external_temp = [
-        std::env::temp_dir(),
-        PathBuf::from("/tmp"),
-        PathBuf::from("/var/tmp"),
-    ]
-    .into_iter()
-    .filter_map(|path| path.canonicalize().ok())
-    .find(|path| path.is_dir() && !path.starts_with(&canonical_root))
-    .expect("BD-011 requires a temporary directory outside the scanned checkout");
+    let external_temp = common::external_temp_dir(repo_root);
     let log_path = external_temp.join(format!("fpline-e2e-bd-011-{}.ndjson", std::process::id()));
 
     let output = Command::new("bash")
         .arg(&script)
         .arg(&log_path)
         .current_dir(repo_root)
+        .env("TMPDIR", &external_temp)
         .env("XTASK_BIN", env!("CARGO_BIN_EXE_xtask"))
         .output()
         .expect("failed to launch bash for BD-011 e2e script");

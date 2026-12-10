@@ -26,7 +26,8 @@ fn e2e_bd_002_contract_budgets() {
         script.display()
     );
 
-    let log_path = std::env::temp_dir().join(format!(
+    let external_temp = common::external_temp_dir(repo_root);
+    let log_path = external_temp.join(format!(
         "fpline-e2e-bd-002-{}.ndjson",
         std::process::id()
     ));
@@ -35,6 +36,7 @@ fn e2e_bd_002_contract_budgets() {
         .arg(&script)
         .arg(&log_path)
         .current_dir(repo_root)
+        .env("TMPDIR", &external_temp)
         .env("XTASK_BIN", env!("CARGO_BIN_EXE_xtask"))
         .output()
         .expect("failed to launch bash for BD-002 e2e script");

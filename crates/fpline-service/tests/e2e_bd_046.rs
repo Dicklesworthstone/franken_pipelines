@@ -29,19 +29,24 @@ fn e2e_bd_046_fplined_doctor_repair() {
         .env("FPLINE_EXPECT_M0", if cfg!(feature = "m0") { "1" } else { "0" });
 
     if std::env::var_os("FPLINE_BIN").is_none()
-        && let Some(sibling) = fplined_bin.parent().map(|d| d.join("fpline"))
-        && sibling.is_file()
-        && {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                sibling.metadata().map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
-            }
-            #[cfg(not(unix))]
-            {
-                true
-            }
-        }
+        && let Some(sibling) = fplined_bin
+            .ancestors()
+            .skip(1)
+            .take(6)
+            .map(|d| d.join("fpline"))
+            .find(|cand| {
+                cand.is_file() && {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        cand.metadata().map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        true
+                    }
+                }
+            })
     {
         cmd.env("FPLINE_BIN", sibling);
     }

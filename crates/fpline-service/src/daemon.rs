@@ -699,7 +699,7 @@ impl ServiceNode {
         if args_contain_protected_flag_key(&req.args) { return self.reply_refusal_for(Some(&session), None, &req.verb, 307, "FlagAssertion", "Protected D-02 flags are hard-false and cannot be set or asserted by caller input.", ExitCode::Authorization, vec![]); }
 
         match req.verb.as_str() {
-            "doctor.run" => self.handle_doctor(&session),
+            "doctor.run" => self.handle_doctor(&session, &req.args),
             "log.verify" => self.handle_log_verify(&session, &req.args),
             "log.show" => self.handle_log_show(&session, &req.args),
             "anchor.show" => self.handle_anchor_show(&session, &req.args),
@@ -852,9 +852,20 @@ impl ServiceNode {
         Ok((disp, bytes))
     }
 
-    /// §44.6 `fpline doctor`: fast non-mutating check returning `{id, status, evidence, fix}` rows.
-    pub(crate) fn handle_doctor(&self, session: &VerifiedSession) -> ServiceReply {
+    /// §44.6 `fpline doctor`: fast non-mutating check returning `{id, status, evidence, fix}` rows,
+    /// plus RepairAdmin-gated `--rebuild-projections` recovery when drift or rebuild is requested.
+    pub(crate) fn handle_doctor(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("doctor.run", &e); }
+        let rebuild_req = match optional_bool_arg(args, "rebuild_projections", false) {
+            Ok(v) => v,
+            Err(m) => return self.reply_refusal("doctor.run", 201, "InvalidFlag", m, ExitCode::Usage, vec![]),
+        };
+        if rebuild_req {
+            if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::RepairAdmin) { return self.reply_auth_err("doctor.run", &e); }
+            if let Err(e) = self.rebuild_projection_from_ledger() {
+                return self.reply_refusal_for(Some(session), None, "doctor.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]);
+            }
+        }
         let backend_str = self.projection.backend_kind().as_str();
         let profile_str = match self.projection.backend_kind() {
             fpline_projection::ProjectionBackendKind::Fsqlite => "m0",
@@ -871,8 +882,10 @@ impl ServiceNode {
                 Err(e) => { ledger_ok = false; damage_notes.push(format!("{}:err({e})", ctx.as_str())); }
             }
         }
-        let proj_row = match self.projection.canonical_digest() {
-            Ok(d) => doctor_row("CHK-PROJECTION-01", if self.projection.is_rebuilding() { "rebuilding" } else { "pass" }, &format!("anchor={} digest={} startup={}", self.projection.cut().anchor_id, hex_bytes(&d[..8]), self.projection_warm_status), "none"),
+        let expected_proj = self.projection.last_verified_digest().or_else(|| self.projection.canonical_digest().ok());
+        let proj_row = match expected_proj.map(|exp| self.projection.doctor_verify_digest(exp)).transpose() {
+            Ok(Some(d)) => doctor_row("CHK-PROJECTION-01", if self.projection.is_rebuilding() { "rebuilding" } else { "pass" }, &format!("anchor={} digest={} startup={} verified=true", self.projection.cut().anchor_id, hex_bytes(&d[..8]), self.projection_warm_status), "none"),
+            Ok(None) => doctor_row("CHK-PROJECTION-01", "fail", "unable to compute canonical projection digest", "fpline doctor --rebuild-projections"),
             Err(e) => doctor_row("CHK-PROJECTION-01", "fail", &e.to_string(), "fpline doctor --rebuild-projections"),
         };
         let (ob_ledger, _, post_conserved) = self.replay_cell_post_obligations();
@@ -897,14 +910,15 @@ impl ServiceNode {
         data.insert("role".into(), JsonValue::string(self.role.as_str()));
         data.insert("profile".into(), JsonValue::string(profile_str));
         data.insert("projection_backend".into(), JsonValue::string(backend_str));
+        data.insert("projections_rebuilt".into(), JsonValue::Bool(rebuild_req));
         data.insert("checks".into(), JsonValue::Array(checks));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok("doctor.run", anchor, data, format!("doctor: profile={profile_str} backend={backend_str} ledger_ok={ledger_ok}"))
+        self.reply_ok("doctor.run", anchor, data, format!("doctor: profile={profile_str} backend={backend_str} ledger_ok={ledger_ok} rebuilt={rebuild_req}"))
     }
 
     /// Non-mutating §39.11 F2 verification; quarantines proven uncommitted F2(a) torn tail
     /// while preserving its bytes; never auto-repairs F2(b) or F2(c).
-    fn handle_log_verify(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+    pub(crate) fn handle_log_verify(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("log.verify", &e); }
         let ctx_str = match optional_str_arg(args, "context", "CELL-FIL") { Ok(v) => v, Err(msg) => return self.reply_refusal("log.verify", 201, "InvalidContext", msg, ExitCode::Usage, vec![]) };
         let Some(ctx) = ContextId::parse(ctx_str) else { return self.reply_refusal("log.verify", 201, "InvalidContext", "Unknown ledger context identifier.", ExitCode::Usage, vec![]); };
@@ -1904,7 +1918,7 @@ impl ServiceNode {
         self.reply_ok(verb, Some(anchor.anchor_id), data, format!("prepared {} ({})", prepared.erb_id, requested_class.as_str()))
     }
 
-    fn handle_replay_bundle_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+    pub(crate) fn handle_replay_bundle_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         let verb = "replay.bundle.show";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
         let Some(needle) = args.get("erb_id").or_else(|| args.get("digest")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingErbId", "replay bundle show requires <erb_id|digest>.", ExitCode::Usage, vec![]); };
@@ -1914,11 +1928,12 @@ impl ServiceNode {
         self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("erb {}", loaded.erb_id))
     }
 
-    fn handle_replay_bundle_verify(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+    pub(crate) fn handle_replay_bundle_verify(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         let verb = "replay.bundle.verify";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
         let Some(needle) = args.get("erb_id").or_else(|| args.get("digest")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingErbId", "replay bundle verify requires <erb_id|digest>.", ExitCode::Usage, vec![]); };
         let dest_opt = match optional_opt_str_arg(args, "destination") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidDestination", m, ExitCode::Usage, vec![]) };
+        let verify_rebuild = match optional_bool_arg(args, "verify_rebuild", false) { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let dest_dir = dest_opt.map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
         let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&dest_dir, needle)
             .or_else(|_| fpline_ledger::recovery::load_bundle_by_id_or_digest(&self.data_dir, needle))
@@ -1934,6 +1949,12 @@ impl ServiceNode {
         } else {
             dest_dom_opt.as_deref().unwrap_or(&loaded.bundle.failure_domain_id)
         };
+        let copied_projections = count_regular_files_readonly(&dest_dir.join("projection"));
+        let rebuilt_ok = if verify_rebuild {
+            self.verify_disposable_projection_rebuild(&dest_dir, &loaded.bundle.anchor_id).is_ok()
+        } else {
+            false
+        };
         let live_vers = BTreeSet::from([1u16, 2u16]);
         let epochs = self.erb_registry_epochs();
         match fpline_ledger::recovery::verify_bundle_at_destination(
@@ -1943,8 +1964,8 @@ impl ServiceNode {
             dest_domain,
             &live_vers,
             &epochs,
-            false,
-            0,
+            rebuilt_ok,
+            copied_projections,
         ) {
             Ok(rep) => {
                 let mut data = BTreeMap::new();
@@ -1953,6 +1974,30 @@ impl ServiceNode {
             }
             Err(e) => self.reply_refusal(verb, 201, "ErbVerifyFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         }
+    }
+
+    fn verify_disposable_projection_rebuild(&self, dir: &Path, anchor_id: &str) -> Result<[u8; 32], String> {
+        let mut store = ProjectionStore::open_segments(RegisteredScale::DEFAULT);
+        let mut batches = Vec::new();
+        let fil_dir = dir.join("ledger").join(ContextId::CellFil.as_str());
+        if let Ok(rd) = fs::read_dir(&fil_dir) {
+            let mut segs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|s| s.to_str()) == Some("seg")).collect();
+            segs.sort();
+            for p in segs {
+                let bytes = read_bounded_regular_file(&p, 64 * 1024 * 1024)?;
+                for batch in fpline_ledger::read_segment_batches_readonly(&bytes).map_err(|e| format!("decode seg: {e}"))? {
+                    let mut events = Vec::new();
+                    for delta in &batch.deltas {
+                        if delta.kind == "filing.fact" && let Some(row) = decode_filing_delta(batch.seq, delta) { events.push(ProjectionEvent::UpsertFilingFact(row)); }
+                        else if delta.kind == "tariff.text" && let Some(row) = decode_tariff_delta(batch.seq, delta) { events.push(ProjectionEvent::UpsertTariffText(row)); }
+                    }
+                    batches.push(ProjectionBatch { seq: batch.seq, events });
+                }
+            }
+        }
+        let max_seq = batches.iter().map(|b| b.seq).max().unwrap_or(0);
+        let receipt = store.rebuild_from_log(&batches, ProjectionCut { anchor_id: anchor_id.to_owned(), cell_fil_seq: max_seq }).map_err(|e| e.to_string())?;
+        Ok(receipt.canonical_digest)
     }
 
     fn handle_replay_restore_run(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
@@ -1984,10 +2029,16 @@ impl ServiceNode {
             &epochs,
             |restored_dir| {
                 let rebuilt = ServiceNode::open(ProcessRole::Daemon, restored_dir, world, secret, None)?;
+                for seg in &loaded.bundle.segments {
+                    let ctx = ContextId::parse(&seg.context).ok_or_else(|| format!("unknown restored context {}", seg.context))?;
+                    if rebuilt.ledger.head(ctx).seq < seg.seq {
+                        return Err(format!("restored ledger missing {} seq {} (head={})", seg.context, seg.seq, rebuilt.ledger.head(ctx).seq));
+                    }
+                }
                 let expected_anc = &loaded.bundle.anchor_id;
                 let has_anchor = rebuilt.anchor_at(expected_anc)
                     .is_some_and(|a| *a.digest().as_bytes() == loaded.bundle.anchor_digest);
-                if !has_anchor && !rebuilt.anchors.is_empty() {
+                if !has_anchor && (!rebuilt.anchors.is_empty() || (loaded.bundle.segments.is_empty() && expected_anc != "anc_0000000000000000")) {
                     return Err(format!("restored anchor digest mismatch for {expected_anc}"));
                 }
                 let _ = rebuilt.projection.canonical_digest().map_err(|e| e.to_string())?;
@@ -3095,6 +3146,22 @@ impl ServiceNode {
             }
         }
     }
+}
+
+fn count_regular_files_readonly(dir: &Path) -> usize {
+    let Ok(meta) = fs::symlink_metadata(dir) else { return 0; };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() { return 0; }
+    let Ok(rd) = fs::read_dir(dir) else { return 0; };
+    let mut n = 0usize;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if let Ok(m) = fs::symlink_metadata(&p) {
+            if m.file_type().is_symlink() { continue; }
+            if m.file_type().is_dir() { n = n.saturating_add(count_regular_files_readonly(&p)); }
+            else if m.file_type().is_file() { n = n.saturating_add(1); }
+        }
+    }
+    n
 }
 
 fn erb_manifest_json(

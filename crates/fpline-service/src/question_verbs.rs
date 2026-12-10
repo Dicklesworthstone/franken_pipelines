@@ -521,7 +521,7 @@ impl ServiceNode {
                     step_args.insert(k.clone(), JsonValue::Bool(true));
                 } else if val == "false" {
                     step_args.insert(k.clone(), JsonValue::Bool(false));
-                } else if matches!(k.as_str(), "limit" | "report_year_min" | "report_year_max")
+                } else if matches!(k.as_str(), "limit" | "report_year_min" | "report_year_max" | "year" | "index_year")
                     && let Ok(n) = val.parse::<u64>()
                 {
                     step_args.insert(k.clone(), JsonValue::unsigned(n));
@@ -592,9 +592,12 @@ impl ServiceNode {
         match verb {
             "anchor.show" => self.handle_anchor_show(session, args),
             "anchor.diff" => self.handle_anchor_diff(session, args),
-            "doctor.run" => self.handle_doctor(session),
+            "doctor.run" => self.handle_doctor(session, &BTreeMap::new()),
             "replay.verify" => self.handle_replay_verify(session, args),
+            "replay.bundle.show" => self.handle_replay_bundle_show(session, args),
+            "replay.bundle.verify" => self.handle_replay_bundle_verify(session, args),
             "log.show" => self.handle_log_show(session, args),
+            "log.verify" => self.handle_log_verify(session, args),
             "filing.query" => self.handle_filing_query(session, args),
             "filing.get" => self.handle_filing_get(session, args),
             "open.list" => self.handle_open_list(session, args),

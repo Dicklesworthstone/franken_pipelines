@@ -2610,8 +2610,7 @@ impl ServiceNode {
             ("pending_notices".into(), JsonValue::Array(notices)),
             ("paragraphs".into(), JsonValue::Array(paras)),
         ]);
-        let anchor = Some(self.projection.cut().anchor_id.clone());
-        self.reply_ok("reg.show", anchor, data, format!("{} @ {} ({} paragraphs, regime_pending={})", res.cite, res.edition, res.paragraphs.len(), res.regime_pending))
+        self.reply_ok_latest("reg.show", data, format!("{} @ {} ({} paragraphs, regime_pending={})", res.cite, res.edition, res.paragraphs.len(), res.regime_pending))
     }
 
     #[cfg(feature = "m0")]
@@ -2650,8 +2649,7 @@ impl ServiceNode {
             ("changed_count".into(), JsonValue::unsigned(res.changed_count as u64)),
             ("entries".into(), JsonValue::Array(entries)),
         ]);
-        let anchor = Some(self.projection.cut().anchor_id.clone());
-        self.reply_ok("reg.diff", anchor, data, format!("{} diff {} -> {} ({} changed)", res.cite, res.from_edition, res.to_edition, res.changed_count))
+        self.reply_ok_latest("reg.diff", data, format!("{} diff {} -> {} ({} changed)", res.cite, res.from_edition, res.to_edition, res.changed_count))
     }
 
     #[cfg(feature = "m0")]
@@ -2670,8 +2668,7 @@ impl ServiceNode {
         ]))).collect();
         let n = rows.len();
         let data = BTreeMap::from([("pending_only".into(), JsonValue::Bool(pending_only)), ("count".into(), JsonValue::unsigned(n as u64)), ("citations".into(), JsonValue::Array(rows)),]);
-        let anchor = Some(self.projection.cut().anchor_id.clone());
-        self.reply_ok("reg.list", anchor, data, format!("{n} regulatory citation row(s)"))
+        self.reply_ok_latest("reg.list", data, format!("{n} regulatory citation row(s)"))
     }
 
     #[cfg(feature = "m0")]
@@ -2696,8 +2693,7 @@ impl ServiceNode {
             .collect();
         let count = rows.len() as u64;
         let data = BTreeMap::from([("catalog_epoch".into(), JsonValue::unsigned(cat.pin().epoch)), ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())), ("count".into(), JsonValue::unsigned(count)), ("sources".into(), JsonValue::Array(rows)),]);
-        let anchor = Some(self.projection.cut().anchor_id.clone());
-        self.reply_ok("survey.source.list", anchor, data, format!("{count} registered source card(s)"))
+        self.reply_ok_latest("survey.source.list", data, format!("{count} registered source card(s)"))
     }
 
     #[cfg(feature = "m0")]
@@ -2723,8 +2719,7 @@ impl ServiceNode {
             ("last_verified".into(), JsonValue::string(c.last_verified.as_str())),
             ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())),
         ]);
-        let anchor = Some(self.projection.cut().anchor_id.clone());
-        self.reply_ok("survey.source.show", anchor, data, format!("source {} ({}, terms_valid={terms_valid})", c.source_key, c.access.as_str()))
+        self.reply_ok_latest("survey.source.show", data, format!("source {} ({}, terms_valid={terms_valid})", c.source_key, c.access.as_str()))
     }
 
     #[cfg(feature = "m0")]
@@ -2757,8 +2752,7 @@ impl ServiceNode {
             ("owner_ruling_refs".into(), JsonValue::Array(t.owner_ruling_refs.iter().map(JsonValue::string).collect())),
             ("valid".into(), JsonValue::Bool(t.valid)),
         ]);
-        let anchor = Some(self.projection.cut().anchor_id.clone());
-        self.reply_ok("survey.terms.show", anchor, data, format!("terms {} for {key} (valid={}, grants={})", t.id, t.valid, t.grants.len()))
+        self.reply_ok_latest("survey.terms.show", data, format!("terms {} for {key} (valid={}, grants={})", t.id, t.valid, t.grants.len()))
     }
 
     #[cfg(feature = "m0")]
@@ -2784,7 +2778,7 @@ impl ServiceNode {
                     ("terms_digest".into(), JsonValue::string(terms_digest.to_hex())),
                     ("admission_fingerprint".into(), JsonValue::string(admission_fingerprint.to_hex())),
                 ]);
-                self.reply_ok("survey.source.check", Some(self.projection.cut().anchor_id.clone()), data, format!("source check {source_key}: admitted ({endpoint})"))
+                self.reply_ok_latest("survey.source.check", data, format!("source check {source_key}: admitted ({endpoint})"))
             }
             Ok(fpline_harvest::DryRunCheckResult::Refused { code, title, exit_code, detail, owner_ruling_refs, .. }) => {
                 let exit = ExitCode::try_from(exit_code).unwrap_or(ExitCode::Authorization);

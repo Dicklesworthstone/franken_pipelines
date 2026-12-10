@@ -150,7 +150,7 @@ def _run_suite(
             cmp_op="eq",
             verdict="PASS" if cond else "FAIL",
             decision=decision,
-            reason=None if cond else (why or f"{step_id} failed"),
+            reason=None if cond else ((why or f"{step_id} failed")[:500]),
             refusal=refusal,
             fault=fault,
             exec_rec=exec_rec,

@@ -124,7 +124,7 @@ def allowed_env() -> dict:
     for k in sorted(os.environ.keys()):
         if k in ("TZ", "LANG") or (
             k.startswith("FPLINE_")
-            and not any(s in k.upper() for s in ("TOKEN", "SECRET", "KEY", "PASS"))
+            and not any(s in k.upper() for s in ("TOKEN", "SECRET", "KEY", "PASS", "CREDENTIAL", "SEED"))
             and not k.startswith("FPLINE_E2E_")
         ):
             out[k] = os.environ[k]
@@ -541,6 +541,7 @@ start_inputs = {
     "commit": git_head_digest(),
     "fixtures": blake3_file(FIXTURES_DIR / "manifest.toml"),
     "manifest": sha256_file(MANIFEST_PATH),
+    "mutation_library": HARNESS_DIGEST,
     "registry": blake3_file(REPO_ROOT / "data/fixtures/bd-001/build_profiles.toml"),
     "stack_lock": blake3_file(REPO_ROOT / "franken-stack.lock"),
     "terms": sha256_file(TERMS_FILE),
