@@ -791,112 +791,27 @@ impl HarvesterEngine {
 /// Parse a JSON harvest plan file (`{ "hosts": [...], "items": [...] }`).
 pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkItem>), String> {
     let bytes = crate::daemon::read_bounded_regular_file(path, json::MAX_BYTES)?;
-    let val = json::parse(&bytes).map_err(|e| format!("parse harvest plan JSON: {e}"))?;
-    let JsonValue::Object(root) = val else {
-        return Err("harvest plan root must be a JSON object".into());
-    };
-    let mut hosts = Vec::new();
-    match root.get("hosts") {
-        None | Some(JsonValue::Null) => {}
-        Some(JsonValue::Array(arr)) => {
-            for h in arr {
-                let JsonValue::Object(hm) = h else { return Err("host entry must be a JSON object".into()); };
-                let host = req_str(hm, "host")?;
-                let class = parse_host_class(opt_str(hm, "class", "federal_bulk")?)?;
-                let initial = opt_u32(hm, "initial_backoff_seconds", 2)?;
-                let max = opt_u32(hm, "maximum_backoff_seconds", 60)?;
-                hosts.push(HostConfig { host, class, initial_backoff_seconds: initial, maximum_backoff_seconds: max });
-            }
-        }
-        Some(_) => return Err("field 'hosts' must be a JSON array".into()),
-    }
-    let Some(JsonValue::Array(raw_items)) = root.get("items") else {
-        return Err("harvest plan must contain an 'items' array".into());
-    };
-    let infer_hosts = hosts.is_empty();
-    let mut items = Vec::with_capacity(raw_items.len());
-    for raw in raw_items {
-        let JsonValue::Object(im) = raw else {
-            return Err("harvest item must be a JSON object".into());
-        };
-        let endpoint_raw = req_str(im, "endpoint")?;
-        let parsed_ep = parse_endpoint_parts(&endpoint_raw).ok();
-        let endpoint = match parsed_ep {
-            Some((ref s, ref h, p, ref pq)) => crate::daemon::format_http_endpoint(s, h, p, pq),
-            None => endpoint_raw,
-        };
-        let host_class = parse_host_class(opt_str(im, "host_class", "federal_bulk")?)?;
-        let item = HarvestWorkItem {
-            request_id: req_str(im, "request_id")?,
-            source_key: req_str(im, "source_key")?,
-            feed: opt_str(im, "feed", "public.feed")?.to_owned(),
-            endpoint,
-            host_class,
-            requires_api_key: json_bool(im, "requires_api_key", false)?,
-            terms_resolved: json_bool(im, "terms_resolved", false)?,
-            terms_reviewed_at_unix: opt_i64(im, "terms_reviewed_at_unix", 0)?,
-            robots_disallowed: json_bool(im, "robots_disallowed", false)?,
-            expected_format: opt_str(im, "expected_format", "application/octet-stream")?.to_owned(),
-        };
-        if infer_hosts
-            && let Some((_, host, _, _)) = parsed_ep
-            && !hosts.iter().any(|h| h.host == host)
-        {
-            hosts.push(HostConfig {
-                host,
-                class: host_class,
-                initial_backoff_seconds: 2,
-                maximum_backoff_seconds: 60,
-            });
-        }
-        items.push(item);
-    }
-    if hosts.is_empty() { return Err("harvest plan requires at least one host configuration".into()); }
+    let (hosts, raw_items) = fpline_harvest::plan_codec::parse_harvest_plan_json(&bytes)?;
+    let items = raw_items
+        .into_iter()
+        .map(|i| HarvestWorkItem {
+            request_id: i.request_id,
+            source_key: i.source_key,
+            feed: i.feed,
+            endpoint: i.endpoint,
+            host_class: i.host_class,
+            requires_api_key: i.requires_api_key,
+            terms_resolved: i.terms_resolved,
+            terms_reviewed_at_unix: i.terms_reviewed_at_unix,
+            robots_disallowed: i.robots_disallowed,
+            expected_format: i.expected_format,
+        })
+        .collect();
     Ok((hosts, items))
 }
 
 pub fn parse_host_class(s: &str) -> Result<HostClass, String> {
-    match s {
-        "ebb" => Ok(HostClass::Ebb),
-        "sec_edgar" => Ok(HostClass::SecEdgar),
-        "eia_api" => Ok(HostClass::EiaApi),
-        "federal_bulk" => Ok(HostClass::FederalBulk),
-        "elibrary" => Ok(HostClass::ELibrary),
-        other => Err(format!("unknown host_class '{other}'")),
-    }
-}
-
-fn req_str(m: &BTreeMap<String, JsonValue>, key: &str) -> Result<String, String> {
-    match m.get(key) {
-        Some(JsonValue::String(s)) if !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f) => Ok(s.clone()),
-        Some(JsonValue::String(_)) => Err(format!("field '{key}' must be a non-empty trimmed control-free string")),
-        _ => Err(format!("missing required string field '{key}'")),
-    }
-}
-fn opt_str<'a>(m: &'a BTreeMap<String, JsonValue>, key: &str, default: &'a str) -> Result<&'a str, String> {
-    match m.get(key) {
-        None => Ok(default),
-        Some(JsonValue::String(s)) if !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f) => Ok(s.as_str()),
-        Some(JsonValue::String(_)) => Err(format!("field '{key}' must be a non-empty trimmed control-free string")),
-        Some(_) => Err(format!("field '{key}' must be a string")),
-    }
-}
-fn json_bool(m: &BTreeMap<String, JsonValue>, key: &str, default: bool) -> Result<bool, String> {
-    match m.get(key) { None => Ok(default), Some(JsonValue::Bool(b)) => Ok(*b), Some(_) => Err(format!("field '{key}' must be a boolean")) }
-}
-fn opt_u32(m: &BTreeMap<String, JsonValue>, key: &str, default: u32) -> Result<u32, String> {
-    match m.get(key) {
-        None => Ok(default),
-        Some(JsonValue::Number(s) | JsonValue::String(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => s.parse::<u32>().map_err(|_| format!("field '{key}' exceeds u32 range")),
-        Some(_) => Err(format!("field '{key}' must be an unsigned u32 integer")),
-    }
-}
-fn opt_i64(m: &BTreeMap<String, JsonValue>, key: &str, default: i64) -> Result<i64, String> {
-    match m.get(key) {
-        None => Ok(default),
-        Some(JsonValue::Number(s) | JsonValue::String(s)) if !s.strip_prefix('-').unwrap_or(s).is_empty() && s.strip_prefix('-').unwrap_or(s).bytes().all(|b| b.is_ascii_digit()) => s.parse::<i64>().map_err(|_| format!("field '{key}' exceeds i64 range")),
-        Some(_) => Err(format!("field '{key}' must be an integer")),
-    }
+    fpline_harvest::plan_codec::parse_host_class(s)
 }
 
 fn norm_ep(ep: &str) -> String { crate::daemon::norm_http_endpoint(ep) }

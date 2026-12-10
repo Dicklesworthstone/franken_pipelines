@@ -8,9 +8,10 @@ use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 use fpline_core::hash::{self, Digest, Hasher};
 use fpline_formats::CodecError;
 use fpline_formats::frame::{self, VersionPolicy};
+use fpline_formats::json::{self, Value as JsonValue};
 use fpline_time::{
     CutMembership, DecisionTimeFilter, EffectiveTimeFilter, Instant, LegalTime, QuadTemporalStamp,
-    TimeEvidence,
+    TimeEvidence, TimeSource,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -649,4 +650,200 @@ fn read_str(buf: &[u8], cursor: &mut usize) -> Result<String, CodecError> {
         .to_owned();
     *cursor = end;
     Ok(s)
+}
+
+/// Parse a canonical 16-digit zero-padded anchor identifier (`anc_0000000000000001`).
+pub fn anchor_number(id: &str) -> Option<u64> {
+    let counter = id.strip_prefix("anc_")?.parse().ok()?;
+    (id == format!("anc_{counter:016}")).then_some(counter)
+}
+
+/// Encode a durable `fpline.service.anchor/1` JSON archive envelope with canonical
+/// sorted-key `body` and matching `body_blake3` digest.
+pub fn encode_stored_anchor_json(
+    anchor: &Anchor,
+    observed_at: i64,
+    world_str: &str,
+) -> Result<Vec<u8>, String> {
+    let contexts: Vec<(String, JsonValue)> = anchor
+        .contexts
+        .iter()
+        .map(|(&context, head)| {
+            let root = anchor
+                .state_roots
+                .get(&context)
+                .ok_or_else(|| format!("missing state_root for {}", context.as_str()))?;
+            Ok((
+                context.as_str().to_owned(),
+                JsonValue::Array(vec![
+                    JsonValue::unsigned(head.seq),
+                    JsonValue::string(head.digest.to_hex()),
+                    JsonValue::string(root.to_hex()),
+                ]),
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let time_source = match anchor.record_time.source() {
+        TimeSource::Gnss => "gnss",
+        TimeSource::Ntp => "ntp",
+        TimeSource::DeviceRtc => "device-rtc",
+        TimeSource::Filing => "filing",
+        TimeSource::Manual => "manual",
+    };
+    let body = JsonValue::Object(vec![
+        ("code_rev".into(), JsonValue::string(&anchor.code_rev)),
+        ("commit_head".into(), JsonValue::string(anchor.commit_record_head.to_hex())),
+        ("contexts".into(), JsonValue::Object(contexts)),
+        ("id".into(), JsonValue::string(&anchor.anchor_id)),
+        ("observed_at".into(), JsonValue::Number(observed_at.to_string())),
+        ("policy_epoch".into(), JsonValue::unsigned(anchor.policy_epoch)),
+        ("record_bound".into(), JsonValue::unsigned(anchor.record_time.offset_bound())),
+        ("record_source".into(), JsonValue::string(time_source)),
+        (
+            "record_time".into(),
+            JsonValue::Number(anchor.record_time.observed_at().unix_seconds().to_string()),
+        ),
+        ("registry_epoch".into(), JsonValue::unsigned(anchor.registry_epoch)),
+        ("schema".into(), JsonValue::string("fpline.service.anchor/1")),
+        ("schema_epoch".into(), JsonValue::unsigned(anchor.schema_epoch)),
+        ("stack_lock".into(), JsonValue::string(anchor.stack_lock_digest.to_hex())),
+        ("tz_snapshot".into(), JsonValue::string(anchor.tz_snapshot.to_hex())),
+        ("world".into(), JsonValue::string(world_str)),
+    ]);
+    let body_bytes = json::encode_sorted(&body).map_err(|e| format!("encode anchor body: {e}"))?;
+    let outer = JsonValue::Object(vec![
+        ("body".into(), body),
+        ("body_blake3".into(), JsonValue::string(hash::hash(&body_bytes).to_hex())),
+    ]);
+    json::encode_sorted(&outer).map_err(|e| format!("encode anchor archive: {e}"))
+}
+
+/// Decode and integrity-verify a durable `fpline.service.anchor/1` JSON archive envelope.
+pub fn decode_stored_anchor_json(
+    bytes: &[u8],
+    expected_id: &str,
+    expected_world: &str,
+) -> Option<(i64, Anchor)> {
+    let record = json::parse(bytes).ok()?;
+    let body = record.get("body")?;
+    let text = |key: &str| body.get(key)?.as_str();
+    let unsigned = |key: &str| match body.get(key)? {
+        JsonValue::Number(s) => s.parse::<u64>().ok(),
+        _ => None,
+    };
+    let seconds = |key: &str| match body.get(key)? {
+        JsonValue::Number(value) => value.parse::<i64>().ok(),
+        _ => None,
+    };
+    let digest = |key: &str| Digest::parse_hex(text(key)?).ok();
+    if text("schema")? != "fpline.service.anchor/1"
+        || text("world")? != expected_world
+        || text("id")? != expected_id
+        || record.get("body_blake3")?.as_str()?
+            != hash::hash(&json::encode_sorted(body).ok()?).to_hex()
+    {
+        return None;
+    }
+    let JsonValue::Object(rows) = body.get("contexts")? else {
+        return None;
+    };
+    if rows.is_empty() {
+        return None;
+    }
+    let mut contexts = BTreeMap::new();
+    let mut state_roots = BTreeMap::new();
+    for (label, value) in rows {
+        let context = ContextId::parse(label)?;
+        let JsonValue::Array(fields) = value else {
+            return None;
+        };
+        let [seq, head, root] = fields.as_slice() else {
+            return None;
+        };
+        let JsonValue::Number(seq_s) = seq else {
+            return None;
+        };
+        contexts.insert(
+            context,
+            ContextHead {
+                seq: seq_s.parse::<u64>().ok()?,
+                digest: Digest::parse_hex(head.as_str()?).ok()?,
+            },
+        );
+        state_roots.insert(context, Digest::parse_hex(root.as_str()?).ok()?);
+    }
+    let source = match text("record_source")? {
+        "gnss" => TimeSource::Gnss,
+        "ntp" => TimeSource::Ntp,
+        "device-rtc" => TimeSource::DeviceRtc,
+        "filing" => TimeSource::Filing,
+        "manual" => TimeSource::Manual,
+        _ => return None,
+    };
+    let record_time = TimeEvidence::new(
+        source,
+        Instant::from_unix_seconds(seconds("record_time")?),
+        Some(unsigned("record_bound")?),
+    )
+    .ok()?;
+    Some((
+        seconds("observed_at")?,
+        Anchor {
+            anchor_id: expected_id.into(),
+            contexts,
+            state_roots,
+            record_time,
+            commit_record_head: digest("commit_head")?,
+            registry_epoch: unsigned("registry_epoch")?,
+            schema_epoch: unsigned("schema_epoch")?,
+            policy_epoch: unsigned("policy_epoch")?,
+            tz_snapshot: digest("tz_snapshot")?,
+            stack_lock_digest: digest("stack_lock")?,
+            code_rev: text("code_rev")?.into(),
+        },
+    ))
+}
+
+#[cfg(test)]
+mod stored_anchor_tests {
+    use super::*;
+
+    #[test]
+    fn stored_anchor_json_roundtrip_and_tamper_rejection() {
+        assert_eq!(anchor_number("anc_0000000000000007"), Some(7));
+        assert_eq!(anchor_number("anc_7"), None);
+        let mut contexts = BTreeMap::new();
+        let mut state_roots = BTreeMap::new();
+        contexts.insert(
+            ContextId::CellFil,
+            ContextHead {
+                seq: 3,
+                digest: hash::hash(b"head-fil"),
+            },
+        );
+        state_roots.insert(ContextId::CellFil, hash::hash(b"root-fil"));
+        let anchor = Anchor {
+            anchor_id: "anc_0000000000000007".into(),
+            contexts,
+            state_roots,
+            commit_record_head: hash::hash(b"commit"),
+            registry_epoch: 1,
+            schema_epoch: 2,
+            policy_epoch: 3,
+            tz_snapshot: hash::hash(b"tz"),
+            stack_lock_digest: hash::hash(b"lock"),
+            code_rev: "rev-test".into(),
+            record_time: TimeEvidence::new(TimeSource::Ntp, Instant::from_unix_seconds(1_750_000_000), Some(1)).unwrap(),
+        };
+        let bytes = encode_stored_anchor_json(&anchor, 1_750_000_001, "live:prod").unwrap();
+        let (obs, decoded) = decode_stored_anchor_json(&bytes, "anc_0000000000000007", "live:prod").unwrap();
+        assert_eq!(obs, 1_750_000_001);
+        assert_eq!(decoded, anchor);
+        assert!(decode_stored_anchor_json(&bytes, "anc_0000000000000007", "sim:other").is_none());
+        let mut tampered = bytes.clone();
+        if let Some(pos) = tampered.windows(8).position(|w| w == b"rev-test") {
+            tampered[pos] = b'x';
+        }
+        assert!(decode_stored_anchor_json(&tampered, "anc_0000000000000007", "live:prod").is_none());
+    }
 }

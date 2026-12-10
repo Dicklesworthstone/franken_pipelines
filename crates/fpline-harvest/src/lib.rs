@@ -13,6 +13,7 @@ pub mod cer;
 pub mod ecollection;
 pub mod governor;
 pub mod http_frame;
+pub mod plan_codec;
 mod error;
 mod identity;
 mod link_plan;

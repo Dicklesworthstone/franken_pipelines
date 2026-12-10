@@ -902,6 +902,35 @@ fn json_bytes(value: &Value) -> Result<Vec<u8>, CodecError> {
     Ok(writer.out.into_bytes())
 }
 
+fn sort_object_keys(value: &Value, depth: usize) -> Result<Value, CodecError> {
+    if depth > MAX_DEPTH {
+        return Err(CodecError::DepthLimit);
+    }
+    match value {
+        Value::Array(items) => Ok(Value::Array(
+            items
+                .iter()
+                .map(|item| sort_object_keys(item, depth + 1))
+                .collect::<Result<Vec<_>, _>>()?,
+        )),
+        Value::Object(entries) => {
+            let mut sorted: Vec<(String, Value)> = entries
+                .iter()
+                .map(|(k, v)| Ok((k.clone(), sort_object_keys(v, depth + 1)?)))
+                .collect::<Result<Vec<_>, CodecError>>()?;
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            Ok(Value::Object(sorted))
+        }
+        other => Ok(other.clone()),
+    }
+}
+
+/// Encode a JSON value with recursively sorted object keys and bounded canonical spelling.
+pub fn encode_sorted_json(value: &Value) -> Result<Vec<u8>, CodecError> {
+    let sorted = sort_object_keys(value, 0)?;
+    json_bytes(&sorted)
+}
+
 struct Writer {
     out: String,
 }

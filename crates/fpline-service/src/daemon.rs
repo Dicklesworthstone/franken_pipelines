@@ -2764,78 +2764,11 @@ pub fn ensure_harvester_dir(data_dir: &Path, sub: Option<&str>, create: bool) ->
 }
 
 pub(crate) fn parse_http_endpoint_parts(endpoint: &str) -> Result<(String, String, Option<u16>, String), String> {
-    if endpoint.len() > 4_096
-        || !endpoint.is_ascii()
-        || endpoint.bytes().any(|b| {
-            b <= 0x20 || b == 0x7f
-                || matches!(b, b'\\' | b'#' | b'{' | b'}' | b'*' | b'$' | b'"' | b'<' | b'>' | b'^' | b'`' | b'|' | b'[' | b']')
-        })
-    {
-        return Err("endpoint contains forbidden characters, fragment, non-ASCII, or exceeds 4096 bytes".into());
-    }
-    let (scheme, rest) = endpoint.split_once("://").ok_or_else(|| format!("missing scheme in '{endpoint}'"))?;
-    if !matches!(scheme, "http" | "https") { return Err(format!("unsupported scheme '{scheme}'")); }
-    let split = rest.find(['/', '?']).unwrap_or(rest.len());
-    let (authority, suffix) = (&rest[..split], &rest[split..]);
-    if authority.is_empty() || authority.contains(['@', '%']) {
-        return Err(format!("invalid authority in '{endpoint}'"));
-    }
-    let (host, port) = match authority.split_once(':') {
-        Some((h, p)) => {
-            if h.is_empty() || p.is_empty() || p.starts_with('0') || !p.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(format!("invalid host or port '{p}' in '{endpoint}'"));
-            }
-            let num = p.parse::<u16>().map_err(|_| format!("invalid port '{p}'"))?;
-            if num == 0 || (scheme == "http" && num == 80) || (scheme == "https" && num == 443) {
-                return Err(format!("non-canonical or zero port '{p}' in '{endpoint}'"));
-            }
-            (h.to_owned(), Some(num))
-        }
-        None => (authority.to_owned(), None),
-    };
-    if host.len() > 253
-        || host.split('.').any(|part| {
-            part.is_empty()
-                || part.len() > 63
-                || part.starts_with('-')
-                || part.ends_with('-')
-                || !part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
-    {
-        return Err(format!("invalid lowercase DNS host '{host}' in '{endpoint}'"));
-    }
-    let raw_pq = if suffix.is_empty() { "/".into() } else if suffix.starts_with('?') { format!("/{suffix}") } else { suffix.to_owned() };
-    let hex_nib = |b: u8| match b { b'0'..=b'9' => Some(b - b'0'), b'a'..=b'f' => Some(b - b'a' + 10), b'A'..=b'F' => Some(b - b'A' + 10), _ => None };
-    let mut path_query = String::with_capacity(raw_pq.len());
-    let pb = raw_pq.as_bytes();
-    let mut off = 0usize;
-    while off < pb.len() {
-        if pb[off] != b'%' { path_query.push(char::from(pb[off])); off += 1; continue; }
-        let (Some(hi), Some(lo)) = (pb.get(off + 1).copied().and_then(hex_nib), pb.get(off + 2).copied().and_then(hex_nib)) else {
-            return Err(format!("invalid percent-escape in '{endpoint}'"));
-        };
-        let dec = hi * 16 + lo;
-        if dec <= b' ' || dec == 127 || matches!(dec, b'/' | b'\\' | b'%' | b'#' | b'?') {
-            return Err(format!("forbidden percent-encoded byte in '{endpoint}'"));
-        }
-        if dec.is_ascii_alphanumeric() || matches!(dec, b'-' | b'.' | b'_' | b'~') {
-            path_query.push(char::from(dec));
-        } else {
-            path_query.push('%');
-            path_query.push(char::from(b"0123456789ABCDEF"[usize::from(hi)]));
-            path_query.push(char::from(b"0123456789ABCDEF"[usize::from(lo)]));
-        }
-        off += 3;
-    }
-    let path_only = path_query.split('?').next().unwrap_or(&path_query);
-    if path_only.contains("//") || path_only.split('/').any(|part| matches!(part, "." | "..")) {
-        return Err(format!("non-canonical path in '{endpoint}'"));
-    }
-    Ok((scheme.to_owned(), host, port, path_query))
+    fpline_formats::http_endpoint::parse_http_endpoint_parts(endpoint)
 }
 
 pub(crate) fn format_http_endpoint(scheme: &str, host: &str, port: Option<u16>, path_query: &str) -> String {
-    match port { Some(p) => format!("{scheme}://{host}:{p}{path_query}"), None => format!("{scheme}://{host}{path_query}") }
+    fpline_formats::http_endpoint::format_http_endpoint(scheme, host, port, path_query)
 }
 
 pub(crate) fn parse_naesb_cycle(raw: &str) -> Option<fpline_time::Cycle> {
@@ -3377,106 +3310,11 @@ impl ServiceNode {
 }
 
 pub(crate) fn decode_tariff_delta(seq: u64, delta: &DeltaRecord) -> Option<fpline_projection::TariffTextRow> {
-    let source_cas_digest = delta.cas_root.map(|d| *d.as_bytes()).unwrap_or_else(|| *hash(&delta.payload).as_bytes());
-    let JsonValue::Object(map) = json::parse(&delta.payload).ok()? else { return None; };
-    let opt_str = |k: &str, default: &str| match map.get(k) {
-        None | Some(JsonValue::Null) => Some(default.to_owned()),
-        Some(JsonValue::String(s)) => Some(s.clone()),
-        _ => None,
-    };
-    let effective_utc_ns = match map.get("effective_utc_ns") {
-        None | Some(JsonValue::Null) => 1_751_328_000_000_000_000,
-        Some(JsonValue::Number(s) | JsonValue::String(s)) => s.parse::<i64>().ok()?,
-        _ => return None,
-    };
-    let tariff_id = map.get("tariff_id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty())?.to_owned();
-    let pipeline_id = opt_str("pipeline_id", "FERC-001").filter(|s| !s.trim().is_empty())?;
-    let section_id = opt_str("section_id", "S1").filter(|s| !s.trim().is_empty())?;
-    let title = opt_str("title", "")?;
-    let body = opt_str("body", "")?;
-    if title.trim().is_empty() && body.trim().is_empty() { return None; }
-    Some(fpline_projection::TariffTextRow { tariff_id, context: "CELL-FIL".into(), seq, pipeline_id, section_id, title, body, effective_utc_ns, source_cas_digest })
+    fpline_projection::delta_codec::decode_tariff_delta_payload(seq, delta.cas_root, &delta.payload)
 }
 
 pub(crate) fn decode_filing_delta(seq: u64, delta: &DeltaRecord) -> Option<FilingFactRow> {
-    let source_cas_digest = delta
-        .cas_root
-        .map(|d| *d.as_bytes())
-        .unwrap_or_else(|| *hash(&delta.payload).as_bytes());
-    if let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) {
-        let fact_id = map.get("fact_id").and_then(JsonValue::as_str)?.to_owned();
-        let company_id = map.get("company_id").and_then(JsonValue::as_str)?.to_owned();
-        let form_kind = map.get("form_kind").and_then(JsonValue::as_str)?.to_owned();
-        let report_year = u32::try_from(json_u64(map.get("report_year")?)?).ok()?;
-        let schedule = map
-            .get("schedule")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("S110")
-            .to_owned();
-        let line_code = map
-            .get("line_code")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("L01")
-            .to_owned();
-        let account = map
-            .get("account")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("101")
-            .to_owned();
-        let amount_mantissa = map
-            .get("amount_mantissa")
-            .and_then(JsonValue::as_str)?
-            .parse::<i128>()
-            .ok()?;
-        let amount_scale = u8::try_from(json_u64(map.get("amount_scale")?)?).ok()?;
-        let amount_unit = map
-            .get("amount_unit")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("USD")
-            .to_owned();
-        return Some(FilingFactRow {
-            fact_id,
-            context: "CELL-FIL".into(),
-            seq,
-            company_id,
-            form_kind,
-            report_year,
-            schedule,
-            line_code,
-            account,
-            amount_mantissa,
-            amount_scale,
-            amount_unit,
-            source_cas_digest,
-            effective_utc_ns: 1_751_328_000_000_000_000,
-            decision_utc_ns: 1_751_328_000_000_000_000,
-        });
-    }
-    // Backward-compatible fallback for legacy pipe-delimited filing payloads.
-    let text = std::str::from_utf8(&delta.payload).ok()?;
-    let parts: Vec<&str> = text.split('|').collect();
-    if parts.len() != 5 { return None; }
-    let report_year = parts[3].parse::<u32>().ok()?;
-    let (m_str, s_str) = parts[4].split_once("e-")?;
-    let amount_mantissa = m_str.parse::<i128>().ok()?;
-    let amount_scale = s_str.parse::<u8>().ok()?;
-    Some(FilingFactRow {
-        fact_id: parts[0].to_owned(),
-        context: "CELL-FIL".into(),
-        seq,
-        company_id: parts[1].to_owned(),
-        form_kind: parts[2].to_owned(),
-        report_year,
-        schedule: "S110".into(),
-        line_code: "L01".into(),
-        account: "101".into(),
-        amount_mantissa,
-        amount_scale,
-        amount_unit: "USD".into(),
-        source_cas_digest,
-        effective_utc_ns: 1_751_328_000_000_000_000,
-        decision_utc_ns: 1_751_328_000_000_000_000,
-    })
+    fpline_projection::delta_codec::decode_filing_delta_payload(seq, delta.cas_root, &delta.payload)
 }
 
 fn load_anchor_counter(ops_dir: &Path) -> u64 {
@@ -3497,8 +3335,7 @@ pub(crate) fn wall_clock_seconds() -> Result<i64, String> {
 }
 
 fn anchor_number(id: &str) -> Option<u64> {
-    let counter = id.strip_prefix("anc_")?.parse().ok()?;
-    (id == format!("anc_{counter:016}")).then_some(counter)
+    fpline_ledger::anchor::anchor_number(id)
 }
 
 fn load_anchors(dir: &Path, world: &WorldId) -> Result<BTreeMap<String, StoredAnchor>, String> {
@@ -3525,101 +3362,16 @@ fn load_anchors(dir: &Path, world: &WorldId) -> Result<BTreeMap<String, StoredAn
 
 impl StoredAnchor {
     fn persist(&self, dir: &Path, world: &WorldId) -> Result<(), String> {
-        let anchor = &self.anchor;
-        let contexts = anchor.contexts.iter().map(|(&context, head)| {
-            (context.as_str().to_owned(), JsonValue::Array(vec![
-                JsonValue::unsigned(head.seq),
-                JsonValue::string(head.digest.to_hex()),
-                JsonValue::string(anchor.state_roots[&context].to_hex()),
-            ]))
-        }).collect();
-        let time_source = match anchor.record_time.source() {
-            TimeSource::Gnss => "gnss",
-            TimeSource::Ntp => "ntp",
-            TimeSource::DeviceRtc => "device-rtc",
-            TimeSource::Filing => "filing",
-            TimeSource::Manual => "manual",
-        };
-        let body = JsonValue::Object(BTreeMap::from([
-            ("schema".into(), JsonValue::string("fpline.service.anchor/1")),
-            ("world".into(), JsonValue::string(world.to_string())),
-            ("id".into(), JsonValue::string(&anchor.anchor_id)),
-            ("observed_at".into(), JsonValue::Number(self.observed_at.to_string())),
-            ("contexts".into(), JsonValue::Object(contexts)),
-            ("commit_head".into(), JsonValue::string(anchor.commit_record_head.to_hex())),
-            ("registry_epoch".into(), JsonValue::unsigned(anchor.registry_epoch)),
-            ("schema_epoch".into(), JsonValue::unsigned(anchor.schema_epoch)),
-            ("policy_epoch".into(), JsonValue::unsigned(anchor.policy_epoch)),
-            ("tz_snapshot".into(), JsonValue::string(anchor.tz_snapshot.to_hex())),
-            ("stack_lock".into(), JsonValue::string(anchor.stack_lock_digest.to_hex())),
-            ("code_rev".into(), JsonValue::string(&anchor.code_rev)),
-            ("record_time".into(), JsonValue::Number(anchor.record_time.observed_at().unix_seconds().to_string())),
-            ("record_bound".into(), JsonValue::unsigned(anchor.record_time.offset_bound())),
-            ("record_source".into(), JsonValue::string(time_source)),
-        ]));
-        let body_bytes = json::encode(&body).map_err(|e| format!("encode anchor body: {e}"))?;
-        let bytes = json::encode(&JsonValue::Object(BTreeMap::from([("body".into(), body), ("body_blake3".into(), JsonValue::string(hash(&body_bytes).to_hex())),]))).map_err(|e| format!("encode anchor archive: {e}"))?;
+        let bytes = fpline_ledger::anchor::encode_stored_anchor_json(&self.anchor, self.observed_at, &world.to_string())?;
         publish_durable(
-            dir, &format!("{}.json", anchor.anchor_id), &bytes,
+            dir, &format!("{}.json", self.anchor.anchor_id), &bytes,
             IntegrityCheck::Blake3(hash(&bytes)), DurabilityClass::Durable, true,
-        ).map(|_| ()).map_err(|e| format!("persist durable anchor {}: {e}", anchor.anchor_id))
+        ).map(|_| ()).map_err(|e| format!("persist durable anchor {}: {e}", self.anchor.anchor_id))
     }
 
     fn decode(bytes: &[u8], id: &str, world: &WorldId) -> Option<Self> {
-        let record = json::parse(bytes).ok()?;
-        let body = record.get("body")?;
-        let text = |key| body.get(key)?.as_str();
-        let unsigned = |key| json_u64(body.get(key)?);
-        let seconds = |key| match body.get(key)? {
-            JsonValue::Number(value) => value.parse::<i64>().ok(),
-            _ => None,
-        };
-        let digest = |key| Digest::parse_hex(text(key)?).ok();
-        if text("schema")? != "fpline.service.anchor/1"
-            || text("world")? != world.to_string()
-            || text("id")? != id
-            || record.get("body_blake3")?.as_str()? != hash(&json::encode(body).ok()?).to_hex()
-        {
-            return None;
-        }
-        let JsonValue::Object(rows) = body.get("contexts")? else { return None };
-        if rows.is_empty() { return None; }
-        let mut contexts = BTreeMap::new();
-        let mut state_roots = BTreeMap::new();
-        for (label, value) in rows {
-            let context = ContextId::parse(label)?;
-            let JsonValue::Array(fields) = value else { return None };
-            let [seq, head, root] = fields.as_slice() else { return None };
-            contexts.insert(context, ContextHead {
-                seq: json_u64(seq)?,
-                digest: Digest::parse_hex(head.as_str()?).ok()?,
-            });
-            state_roots.insert(context, Digest::parse_hex(root.as_str()?).ok()?);
-        }
-        let source = match text("record_source")? {
-            "gnss" => TimeSource::Gnss,
-            "ntp" => TimeSource::Ntp,
-            "device-rtc" => TimeSource::DeviceRtc,
-            "filing" => TimeSource::Filing,
-            "manual" => TimeSource::Manual,
-            _ => return None,
-        };
-        let record_time = TimeEvidence::new(
-            source, Instant::from_unix_seconds(seconds("record_time")?), Some(unsigned("record_bound")?),
-        ).ok()?;
-        Some(Self {
-            observed_at: seconds("observed_at")?,
-            anchor: Anchor {
-                anchor_id: id.into(), contexts, state_roots, record_time,
-                commit_record_head: digest("commit_head")?,
-                registry_epoch: unsigned("registry_epoch")?,
-                schema_epoch: unsigned("schema_epoch")?,
-                policy_epoch: unsigned("policy_epoch")?,
-                tz_snapshot: digest("tz_snapshot")?,
-                stack_lock_digest: digest("stack_lock")?,
-                code_rev: text("code_rev")?.into(),
-            },
-        })
+        let (observed_at, anchor) = fpline_ledger::anchor::decode_stored_anchor_json(bytes, id, &world.to_string())?;
+        Some(Self { anchor, observed_at })
     }
 }
 
@@ -3679,17 +3431,7 @@ impl ServiceNode {
 }
 
 pub(crate) fn norm_http_endpoint(ep: &str) -> String {
-    if ep.len() > 4_096 { return ep.to_owned(); }
-    let cand = ep.split_once("://").map_or_else(|| ep.to_owned(), |(sc, rest)| {
-        let (sl, sp) = (sc.to_ascii_lowercase(), rest.find(['/', '?']).unwrap_or(rest.len()));
-        let al = rest[..sp].to_ascii_lowercase();
-        let auth = match (sl.as_str(), al.strip_suffix(":80"), al.strip_suffix(":443")) {
-            ("http", Some(h), _) | ("https", _, Some(h)) if !h.contains(':') => h,
-            _ => al.as_str(),
-        };
-        format!("{sl}://{auth}{}", &rest[sp..])
-    });
-    parse_http_endpoint_parts(&cand).map_or_else(|_| ep.to_owned(), |(sc, ho, po, pa)| format_http_endpoint(&sc, &ho, po, &pa))
+    fpline_formats::http_endpoint::norm_http_endpoint(ep)
 }
 
 pub(crate) fn hex_bytes(bytes: &[u8]) -> String {

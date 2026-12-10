@@ -8,6 +8,7 @@
 //! with checked `i128` arithmetic, never SQL `SUM`/`AVG`.
 #![forbid(unsafe_code)]
 
+pub mod delta_codec;
 #[cfg(feature = "fsqlite")]
 pub mod fsqlite_engine;
 pub mod keys;

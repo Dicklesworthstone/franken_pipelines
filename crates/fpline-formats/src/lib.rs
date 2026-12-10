@@ -7,13 +7,17 @@
 pub mod decision_header;
 pub mod erb;
 pub mod frame;
+pub mod http_endpoint;
 pub mod qty;
 pub mod testlog;
 /// Bounded source-document XML with namespaces and exact byte locations.
 pub mod xml;
 /// Bounded source-document JSON with exact number spellings.
 pub mod json {
-    pub use crate::testlog::{MAX_RECORD_BYTES as MAX_BYTES, Value, parse_source_json as parse};
+    pub use crate::testlog::{
+        MAX_RECORD_BYTES as MAX_BYTES, Value, encode_sorted_json as encode_sorted,
+        parse_source_json as parse,
+    };
 }
 /// UTF-8 NFC normalization predicate (`BD-013`).
 pub mod unicode;
