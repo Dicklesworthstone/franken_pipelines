@@ -359,8 +359,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("question_id", "Forecast question identifier.", true),
             str_arg("respondent_id", "Respondent identifier.", true),
-            str_arg("law_kind", "Registered law kind (gaussian|bernoulli|interval|mixture|discrete|quantiles).", false),
-            str_arg("estimand", "Forecast estimand (observable|policy_conditional).", false),
+            str_arg("law_kind", "Registered law kind (gaussian|interval|bernoulli|mixture).", false),
+            str_arg("estimand", "Forecast estimand (observable|interventional|counterfactual).", false),
             str_arg("disclosure_search_rule", "Earliest verifiable disclosure search rule.", false),
             num_arg("target_start_unix_secs", "Target period start UTC Unix seconds.", false),
             str_arg("quantity", "Quantity label for continuous/discrete/interval laws.", false),
@@ -383,7 +383,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "Open and score a registered forecast against independent time evidence and optional pinned Ed25519 trust anchors (BD-038/BD-095).",
         vec![
             str_arg("registration_id", "Forecast registration ID (fc_...).", true),
-            str_arg("receipt_kind", "External receipt kind (rfc3161|transparency_log).", false),
+            str_arg("receipt_kind", "External receipt kind (rfc3161_tsa|transparency_log).", false),
             num_arg("receipt_unix_secs", "External receipt UTC Unix seconds.", false),
             num_arg("disclosure_unix_secs", "Earliest verifiable disclosure UTC Unix seconds.", false),
             str_arg("tsa_authority", "RFC 3161 TSA authority identifier.", false),
