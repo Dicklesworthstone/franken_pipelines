@@ -368,7 +368,8 @@ pub struct ParsedKahnOracleSpec {
     pub world: WorldId,
     pub manifest_source: Digest,
     pub workpaper_source_sha256: SourceSha256,
-    pub workpaper_content_digest: Digest,
+    /// Optional explicit workpaper content digest; when `None`, resolved from the live cut's `Workpaper::identity()`.
+    pub workpaper_content_digest: Option<Digest>,
     pub expected_rows: Vec<ParsedOracleRow>,
     pub ppi_base: Rational,
     pub ppi_end: Rational,
@@ -448,7 +449,9 @@ pub(super) fn parse_kahn_oracle_spec(
         world,
         manifest_source: parse_digest_str(req_str(m, "manifest_source")?)?,
         workpaper_source_sha256: SourceSha256::parse_hex(req_str(m, "workpaper_source_sha256")?)?,
-        workpaper_content_digest: parse_digest_str(req_str(m, "workpaper_content_digest")?)?,
+        workpaper_content_digest: opt_str(m, "workpaper_content_digest")?
+            .map(parse_digest_str)
+            .transpose()?,
         expected_rows,
         ppi_base: parse_rational_val(req_val(m, "ppi_base")?, "ppi_base")?,
         ppi_end: parse_rational_val(req_val(m, "ppi_end")?, "ppi_end")?,

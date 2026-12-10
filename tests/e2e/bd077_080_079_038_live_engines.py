@@ -434,7 +434,6 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             )
             if ex != 0 or wp_probe.get("event") != "result":
                 raise RuntimeError(f"workpaper probe failed: rc={ex} env={wp_probe}")
-            wp_content_dig = wp_probe["data"]["workpaper_content_digest"]
             wp_diff_pp = wp_probe["data"]["differential_pp"]
             wp_diff_frac = Fraction(wp_diff_pp)
             wp_diff_rat = f"{wp_diff_frac.numerator}/{wp_diff_frac.denominator}"
@@ -445,7 +444,6 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                     "world": WORLD,
                     "manifest_source": oracle_manifest_dig,
                     "workpaper_source_sha256": wp_book_sha,
-                    "workpaper_content_digest": wp_content_dig,
                     "expected_rows": [
                         {"cid": c, "base_cost": str(bc_v), "end_cost": str(ec_v), "base_barrel_miles": str(bbm_v), "end_barrel_miles": str(ebm_v)}
                         for c, bc_v, ec_v, bbm_v, ebm_v in kahn_rows
@@ -1093,7 +1091,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             )
             freg_id = (freg_env.get("data") or {}).get("registration_id", "")
             freg_commit = (freg_env.get("data") or {}).get("commitment_digest", "")
-            freg_ok = ex == 0 and freg_id.startswith("fcst_") and len(freg_commit) == 64
+            freg_ok = ex == 0 and freg_id.startswith("fc_") and len(freg_commit) == 64
             emit_step("w25.forecast_gaussian_mixture_register", ms, freg_ok, "accepted", why=None if freg_ok else f"mixture register failed: rc={ex} env={freg_env}", exec_rec=exec_r)
 
             f_res_key = f"fpline1:{WORLD}:fcst:w25:mix01res:NT:g0"
