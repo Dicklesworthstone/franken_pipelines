@@ -850,7 +850,8 @@ impl ServiceNode {
 #[cfg(test)]
 mod w25_question_parity_tests {
     use super::*;
-    use crate::session::{CallerSurface, ProcessRole};
+    use crate::ProcessRole;
+    use crate::session::CallerSurface;
     use fpline_core::{DeploymentId, Opid};
     use std::collections::BTreeSet;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -884,8 +885,9 @@ mod w25_question_parity_tests {
             .issue("op-qparity", roles, CallerSurface::InteractiveHuman, "fplined", 1000);
         let session = node
             .sessions()
-            .verify(&cred, 1000, "fplined")
-            .expect("verify");
+            .authenticate(&cred, 1000, "fplined")
+            .expect("authenticate")
+            .clone();
         let heads_before = node.ledger().all_heads();
         let empty = BTreeMap::new();
 
