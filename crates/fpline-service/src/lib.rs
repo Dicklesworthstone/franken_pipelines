@@ -16,6 +16,8 @@ pub mod socket;
 mod witness_verbs;
 #[cfg(feature = "m0")]
 mod witness_verbs_w24;
+#[cfg(feature = "m0")]
+mod witness_verbs_w25;
 
 pub use daemon::{CertificateRecord, ProcessRole, ServiceNode, ServiceReply, ServiceRequest};
 #[cfg(feature = "m0")]

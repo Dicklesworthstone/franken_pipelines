@@ -1229,6 +1229,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--fixed-heat-gj-per-1000m3"
                 | "--screen-purpose" | "--history-id" | "--link-id"
                 | "--valid-at-unix-secs" | "--join-floor"
+                | "--workpaper-id" | "--oracle-id"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "raw_rss" | "dbf_hex" | "payload" | "concept_map_toml") && args.contains_key(&key) {
@@ -1284,6 +1285,14 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 args.insert(key, JsonValue::string(txt));
                 i += 2;
             }
+            "--panel" => {
+                args.insert("panel".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--components-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "components", rest[i + 1], true, true, "duplicate or conflicting --components-json / --components-file", "invalid JSON in --components-file", "--components-file must contain a JSON array")?;
+                i += 2;
+            }
             "--record-identity-mismatch-as-edit-failure" => {
                 args.insert("record_identity_mismatch_as_edit_failure".into(), JsonValue::Bool(true));
                 i += 1;
@@ -1293,6 +1302,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--requested-flag-assertions-json" | "--notes-json" | "--disclosure-use-json"
                 | "--plug-overrides-json" | "--expected-concepts-json" | "--expected-amounts-json"
                 | "--pct-json" | "--ceiling-json" | "--taxonomy-package-json" | "--request-json"
+                | "--components-json" | "--declared-atoms-json"
             ) if i + 1 < rest.len() => {
                 let parsed = json::parse(rest[i + 1].as_bytes())
                     .map_err(|_| "invalid JSON in witness/stamp structured option")?;

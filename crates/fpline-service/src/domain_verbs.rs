@@ -1074,7 +1074,7 @@ impl ServiceNode {
                 let anchor = inner.envelope.anchor().map(ToOwned::to_owned).or_else(|| self.latest_anchor_id.clone());
                 self.reply_ok("ratebase.screen", anchor, data, inner.human)
             }
-            "keystone" => self.run_keystone_screen(args, "ratebase.screen"),
+            "keystone" => self.run_keystone_screen(session, args, "ratebase.screen"),
             "census" => self.run_page520_census_screen(args, "ratebase.screen"),
             "rev_cos" | "rev-cos" => self.run_rev_cos_screen(session, args, "ratebase.screen"),
             "page700" | "cos" => self.run_page700_cos_screen(session, args, "ratebase.screen"),
@@ -1088,8 +1088,11 @@ impl ServiceNode {
             "cross_schedule_fuel" | "cross-schedule-fuel" => self.run_cross_schedule_fuel_screen(session, args, "ratebase.screen"),
             "multiplier_notice" | "multiplier-notice" => self.run_multiplier_notice_screen(session, args, "ratebase.screen"),
             "workpaper_kahn" | "workpaper-kahn" => self.run_workpaper_kahn_screen(session, args, "ratebase.screen"),
+            "lineage_kahn" | "lineage-kahn" => self.run_lineage_kahn_screen(session, args, "ratebase.screen"),
+            "tariff_pct" | "tariff-pct" => self.run_tariff_pct_screen(session, args, "ratebase.screen"),
+            "forecast_score" | "forecast-score" => self.run_forecast_score_screen(session, args, "ratebase.screen"),
             _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn.", ExitCode::Usage, vec![]);
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score.", ExitCode::Usage, vec![]);
             }
         }
     }
@@ -1115,6 +1118,9 @@ impl ServiceNode {
             Ok("cross-schedule-fuel") => "cross_schedule_fuel",
             Ok("multiplier-notice") => "multiplier_notice",
             Ok("workpaper-kahn") => "workpaper_kahn",
+            Ok("lineage-kahn") => "lineage_kahn",
+            Ok("tariff-pct") => "tariff_pct",
+            Ok("forecast-score") => "forecast_score",
             Ok(recipe) => recipe,
             Err(m) => return self.reply_refusal(verb, 201, "InvalidRecipe", m, ExitCode::Usage, vec![]),
         };
@@ -1700,7 +1706,10 @@ impl ServiceNode {
     }
 
     #[cfg(feature = "m0")]
-    fn run_keystone_screen(&self, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+    fn run_keystone_screen(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+        if args.get("mapping_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+            return self.run_admitted_keystone_screen(session, args, verb);
+        }
         use fpline_regscreen::keystone::{BorderDirection, CerFlow, FlowUnit, HASKETT, Product, compare_volumes};
         use fpline_regscreen::multiplier::{SourcePin, SourcePinSpec};
         use fpline_time::{AvailabilityTime, Month, SupportedTime};
@@ -1932,7 +1941,42 @@ impl ServiceNode {
                 let Ok(probability) = fpline_forecast::Probability::new(p_raw) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "probability must lie in [0, 1].", ExitCode::Authorization, vec![]); };
                 fpline_forecast::RegisteredLaw::Bernoulli { event, probability }
             }
-            _ => return self.reply_refusal("forecast.register", 201, "InvalidLawKind", "law_kind must be gaussian|interval|bernoulli.", ExitCode::Usage, vec![]),
+            "mixture" => {
+                let qty = match optional_str_arg(args, "quantity", "page700_cos") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+                let unit = match optional_str_arg(args, "unit", "USD") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.register", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
+                let Ok(space) = fpline_forecast::QuantitySpace::new(qty, unit) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "mixture registration requires valid quantity and unit.", ExitCode::Authorization, vec![]); };
+                let Some(JsonValue::Array(raw_cs)) = args.get("components") else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "mixture registration requires non-empty `components` array.", ExitCode::Authorization, vec![]); };
+                let p_f64 = |v: &JsonValue| match v { JsonValue::String(s) | JsonValue::Number(s) => s.trim().parse::<f64>().ok().and_then(|f| fpline_core::CanonicalF64::new(f).ok()), _ => None };
+                let (mut comps, mut ws) = (Vec::with_capacity(raw_cs.len()), Vec::with_capacity(raw_cs.len()));
+                for c in raw_cs {
+                    let Some(w) = c.get("weight").and_then(&p_f64).and_then(|f| fpline_forecast::PositiveWeight::new(f).ok()) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "each mixture component requires positive finite `weight`.", ExitCode::Authorization, vec![]); };
+                    ws.push(w);
+                    match c.get("kind").and_then(JsonValue::as_str) {
+                        Some("atom") => {
+                            let Some(val) = c.get("value").and_then(&p_f64) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "atom component requires finite `value`.", ExitCode::Authorization, vec![]); };
+                            comps.push(fpline_forecast::MixtureComponent::Atom(fpline_forecast::TargetValue::new(space.clone(), val)));
+                        }
+                        Some("gauss" | "gaussian") => {
+                            let (Some(m), Some(sd)) = (c.get("mean").and_then(&p_f64), c.get("std_dev").and_then(&p_f64)) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "gaussian component requires finite `mean` and positive `std_dev`.", ExitCode::Authorization, vec![]); };
+                            let Ok(g) = fpline_forecast::TargetScale::new(fpline_forecast::TargetValue::new(space.clone(), sd)).and_then(|s| fpline_forecast::Gaussian::new(fpline_forecast::TargetValue::new(space.clone(), m), s)) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "invalid gaussian mixture component parameters.", ExitCode::Authorization, vec![]); };
+                            comps.push(fpline_forecast::MixtureComponent::Gaussian(g));
+                        }
+                        _ => return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "mixture component `kind` must be atom|gaussian.", ExitCode::Authorization, vec![]),
+                    }
+                }
+                let mut declared_atoms = Vec::new();
+                if let Some(JsonValue::Array(av)) = args.get("declared_atoms") {
+                    for a in av {
+                        let Some(v) = p_f64(a) else { return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "declared_atoms entries must be finite numbers.", ExitCode::Authorization, vec![]); };
+                        declared_atoms.push(fpline_forecast::TargetValue::new(space.clone(), v));
+                    }
+                } else if args.get("declared_atoms").is_some_and(|v| !matches!(v, JsonValue::Null)) {
+                    return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", "declared_atoms must be a JSON array.", ExitCode::Authorization, vec![]);
+                }
+                let mixture = match fpline_forecast::GaussianMixture::new(comps, ws) { Ok(m) => m, Err(e) => return self.reply_refusal("forecast.register", 617, "ImproperScoringRule", &e.to_string(), ExitCode::Authorization, vec![]) };
+                fpline_forecast::RegisteredLaw::GaussianMixture { mixture, declared_atoms }
+            }
+            _ => return self.reply_refusal("forecast.register", 201, "InvalidLawKind", "law_kind must be gaussian|interval|bernoulli|mixture.", ExitCode::Usage, vec![]),
         };
         let anchor_id = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000001".to_owned());
         let source_digests: Vec<Digest> = match args.get("source_digests") {

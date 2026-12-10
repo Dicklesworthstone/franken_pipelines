@@ -8,19 +8,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fpline_core::hash::hash;
-use fpline_envelope::{JsonValue, json};
+pub use fpline_envelope::wire_args::StoredIdempotencyRecord;
+use fpline_envelope::wire_args::{encode_idempotency_table_json, parse_idempotency_table_json};
 use fpline_runtime::storage::{
     DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StoredIdempotencyRecord {
-    pub key: String,
-    pub request_digest: String,
-    pub origin_principal: String,
-    pub status_ref: String,
-    pub outcome_json: String,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IdempotencyDecision {
@@ -47,50 +39,12 @@ impl IdempotencyTable {
     pub fn open(dir: &Path) -> Result<Self, String> {
         fs::create_dir_all(dir).map_err(|e| format!("create idempotency dir: {e}"))?;
         let file = dir.join("idempotency.json");
-        let mut records = BTreeMap::new();
-        if !matches!(fs::symlink_metadata(&file), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
+        let records = if !matches!(fs::symlink_metadata(&file), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
             let bytes = OsDurableFs::new().read_bytes(&file).map_err(|e| format!("read idempotency table: {e}"))?;
-            let parsed = json::parse(&bytes).map_err(|e| format!("parse idempotency table: {e}"))?;
-            if let JsonValue::Array(items) = parsed {
-                for item in items {
-                    let key = item
-                        .get("key")
-                        .and_then(JsonValue::as_str)
-                        .ok_or("idempotency entry missing key")?
-                        .to_owned();
-                    let request_digest = item
-                        .get("request_digest")
-                        .and_then(JsonValue::as_str)
-                        .ok_or("idempotency entry missing request_digest")?
-                        .to_owned();
-                    let origin_principal = item
-                        .get("origin_principal")
-                        .and_then(JsonValue::as_str)
-                        .ok_or("idempotency entry missing origin_principal")?
-                        .to_owned();
-                    let status_ref = item
-                        .get("status_ref")
-                        .and_then(JsonValue::as_str)
-                        .ok_or("idempotency entry missing status_ref")?
-                        .to_owned();
-                    let outcome_json = item
-                        .get("outcome_json")
-                        .and_then(JsonValue::as_str)
-                        .ok_or("idempotency entry missing outcome_json")?
-                        .to_owned();
-                    records.insert(
-                        key.clone(),
-                        StoredIdempotencyRecord {
-                            key,
-                            request_digest,
-                            origin_principal,
-                            status_ref,
-                            outcome_json,
-                        },
-                    );
-                }
-            }
-        }
+            parse_idempotency_table_json(&bytes)?
+        } else {
+            BTreeMap::new()
+        };
         Ok(Self {
             dir: dir.to_path_buf(),
             records,
@@ -135,21 +89,7 @@ impl IdempotencyTable {
 
     /// Persist the current in-memory table durably to `idempotency.json`.
     pub fn persist(&self) -> Result<(), String> {
-        let arr: Vec<JsonValue> = self
-            .records
-            .values()
-            .map(|r| {
-                JsonValue::Object(BTreeMap::from([
-                    ("key".into(), JsonValue::string(&r.key)),
-                    ("origin_principal".into(), JsonValue::string(&r.origin_principal)),
-                    ("outcome_json".into(), JsonValue::string(&r.outcome_json)),
-                    ("request_digest".into(), JsonValue::string(&r.request_digest)),
-                    ("status_ref".into(), JsonValue::string(&r.status_ref)),
-                ]))
-            })
-            .collect();
-        let bytes = json::encode(&JsonValue::Array(arr))
-            .map_err(|e| format!("encode idempotency table: {e}"))?;
+        let bytes = encode_idempotency_table_json(&self.records)?;
         let digest = hash(&bytes);
         let mut fs = OsDurableFs::default();
         publish_durable_with_fs(

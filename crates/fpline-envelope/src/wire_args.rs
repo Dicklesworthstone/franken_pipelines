@@ -557,6 +557,60 @@ pub fn expand_slot_template(
     Ok(Some(out))
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoredIdempotencyRecord {
+    pub key: String,
+    pub request_digest: String,
+    pub origin_principal: String,
+    pub status_ref: String,
+    pub outcome_json: String,
+}
+
+pub fn parse_idempotency_table_json(
+    bytes: &[u8],
+) -> Result<BTreeMap<String, StoredIdempotencyRecord>, String> {
+    let parsed = json::parse(bytes).map_err(|e| format!("parse idempotency table: {e}"))?;
+    let mut records = BTreeMap::new();
+    if let JsonValue::Array(items) = parsed {
+        for item in items {
+            let req = |k: &str| {
+                item.get(k)
+                    .and_then(JsonValue::as_str)
+                    .map(ToOwned::to_owned)
+                    .ok_or_else(|| format!("idempotency entry missing {k}"))
+            };
+            let key = req("key")?;
+            let rec = StoredIdempotencyRecord {
+                key: key.clone(),
+                request_digest: req("request_digest")?,
+                origin_principal: req("origin_principal")?,
+                status_ref: req("status_ref")?,
+                outcome_json: req("outcome_json")?,
+            };
+            records.insert(key, rec);
+        }
+    }
+    Ok(records)
+}
+
+pub fn encode_idempotency_table_json(
+    records: &BTreeMap<String, StoredIdempotencyRecord>,
+) -> Result<Vec<u8>, String> {
+    let arr: Vec<JsonValue> = records
+        .values()
+        .map(|r| {
+            JsonValue::Object(BTreeMap::from([
+                ("key".into(), JsonValue::string(&r.key)),
+                ("origin_principal".into(), JsonValue::string(&r.origin_principal)),
+                ("outcome_json".into(), JsonValue::string(&r.outcome_json)),
+                ("request_digest".into(), JsonValue::string(&r.request_digest)),
+                ("status_ref".into(), JsonValue::string(&r.status_ref)),
+            ]))
+        })
+        .collect();
+    json::encode(&JsonValue::Array(arr)).map_err(|e| format!("encode idempotency table: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -60,7 +60,7 @@ fn wp_ep(ep: &wc::ParsedWorkpaperEndpoint) -> Result<wp::WorkpaperEndpoint, wp::
 
 impl ServiceNode {
     #[allow(clippy::too_many_arguments)]
-    fn resolve_qsrc(&self, s: &VerifiedSession, ctx: &str, verb: &str, hist: &FilingHistory, b: &wc::ParsedFilingBinding, pol: &fpline_claim::FilingVintagePolicy, cut: &QueryCut, vctx: &ViewContext<'_>) -> Result<FilingQuarterSource, ServiceReply> {
+    pub(crate) fn resolve_qsrc(&self, s: &VerifiedSession, ctx: &str, verb: &str, hist: &FilingHistory, b: &wc::ParsedFilingBinding, pol: &fpline_claim::FilingVintagePolicy, cut: &QueryCut, vctx: &ViewContext<'_>) -> Result<FilingQuarterSource, ServiceReply> {
         let selected = self.proj_filing_opt(s, ctx, verb, hist, b.cell.clone(), b.extraction.clone(), pol, cut, b.read_mode, b.require_fact.clone(), vctx)?;
         Ok(FilingQuarterSource { binding: FilingQuarterBinding { cell: b.cell.clone(), extraction: b.extraction.clone(), source_sha256s: b.source_sha256s.clone(), expected_fact: b.require_fact.clone() }, selected })
     }
@@ -82,6 +82,7 @@ impl ServiceNode {
         let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
         let hist = store.build_filing_history(spec.scope.clone(), &spec.scope_tag).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
         let mut cases = Vec::with_capacity(spec.cases.len());
+        let mut cer_map = BTreeMap::new();
         for c in &spec.cases {
             let system = match &c.system_scope {
                 wc::ParsedFuelSystemScope::LegacyPageLines => csf::FuelSystemScope::LegacyPageLines,
@@ -119,10 +120,14 @@ impl ServiceNode {
             let peak_day = c.peak_day.as_ref().map(|(del, pk)| -> Result<csf::PeakDayInputs, ServiceReply> {
                 Ok(csf::PeakDayInputs { page520_deliveries_including_fuel: self.resolve_qsrc(s, "CELL-SCR", verb, &hist, del, &spec.vintage_policy, &cut, &vctx)?, page518_reported_peak_day: self.resolve_qsrc(s, "CELL-SCR", verb, &hist, pk, &spec.vintage_policy, &cut, &vctx)? })
             }).transpose()?;
-            cases.push(csf::CrossScheduleCase { key: csf::FuelCaseKey { cid: c.cid.clone(), year: c.year, system: c.system.clone() }, system, family: c.family, vintage: c.vintage.clone(), annual_filing_id: c.annual_filing_id.clone(), annual_source: c.annual_source, station_fuel, annual_quarters, peak_day });
+            let key = csf::FuelCaseKey { cid: c.cid.clone(), year: c.year, system: c.system.clone() };
+            if let Some(cc) = &c.cer_comparison {
+                cer_map.insert(key.clone(), self.build_cer_inputs(s, verb, &hist, spec, &c.vintage, cc, &cut, &vctx)?);
+            }
+            cases.push(csf::CrossScheduleCase { key, system, family: c.family, vintage: c.vintage.clone(), annual_filing_id: c.annual_filing_id.clone(), annual_source: c.annual_source, station_fuel, annual_quarters, peak_day });
         }
         let snap = csf::CrossScheduleSnapshot { id: spec.id.clone(), mapping_source: spec.mapping_source, tolerance_source: spec.tolerance_source, admission: spec.admission.clone(), decision: spec.scope.clone(), cut, policy: spec.vintage_policy.clone(), reporting_utc_offset_seconds: spec.reporting_utc_offset_seconds, energy_basis: spec.energy_basis.clone(), cases };
-        let view = self.unwrap_proj(s, "CELL-SCR", verb, snap.project_for(sp, &spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, csf::CrossScheduleError::refusal_code)?;
+        let view = self.unwrap_proj(s, "CELL-SCR", verb, snap.project_for_with_cer(sp, &cer_map, &spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, csf::CrossScheduleError::refusal_code)?;
         let opt_r = |r: Option<Rational>| r.map_or(JsonValue::Null, |v| JsonValue::string(rat_str(v)));
         let cases_j: Vec<JsonValue> = view.cases.iter().map(|(k, cv)| {
             let mut cm = BTreeMap::from([("cid".into(), JsonValue::string(k.cid.as_str())), ("year".into(), JsonValue::Number(k.year.to_string())), ("system".into(), JsonValue::string(k.system.as_str()))]);
@@ -142,9 +147,11 @@ impl ServiceNode {
                     Err(e) => BTreeMap::from([("error".into(), JsonValue::string(e.to_string()))]),
                 }));
             }
+            cm.insert("cer_comparison".into(), Self::serialize_cer_comparison(&cv.cer_comparison));
             JsonValue::Object(cm)
         }).collect();
-        let data = BTreeMap::from([("recipe".into(), JsonValue::string("cross_schedule_fuel")), ("engine".into(), JsonValue::string("fpline-regscreen::cross_schedule_fuel::CrossScheduleSnapshot::project_for")), ("cut_anchor_id".into(), JsonValue::string(&aid)), ("snapshot_id".into(), JsonValue::string(view.snapshot.id.as_str())), ("case_count".into(), JsonValue::unsigned(cases_j.len() as u64)), ("cases".into(), JsonValue::Array(cases_j))]);
+        let eng = if cer_map.is_empty() { "fpline-regscreen::cross_schedule_fuel::CrossScheduleSnapshot::project_for" } else { "fpline-regscreen::cross_schedule_fuel::CrossScheduleSnapshot::project_for_with_cer" };
+        let data = BTreeMap::from([("recipe".into(), JsonValue::string("cross_schedule_fuel")), ("engine".into(), JsonValue::string(eng)), ("cut_anchor_id".into(), JsonValue::string(&aid)), ("snapshot_id".into(), JsonValue::string(view.snapshot.id.as_str())), ("case_count".into(), JsonValue::unsigned(cases_j.len() as u64)), ("cases".into(), JsonValue::Array(cases_j))]);
         Ok(self.reply_ok(verb, Some(aid), data, format!("cross_schedule_fuel {}: {} case(s)", view.snapshot.id, view.cases.len())))
     }
 
@@ -349,16 +356,7 @@ impl ServiceNode {
         Ok(self.reply_ok(verb, Some(aid), data, format!("crosswalk history {hid} {}: {} candidate(s)", view.identifier().value(), view.candidates().len())))
     }
 
-    pub(crate) fn run_workpaper_kahn_screen(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
-        self.run_workpaper_kahn_inner(s, args, verb).unwrap_or_else(|r| r)
-    }
-    fn run_workpaper_kahn_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> Result<ServiceReply, ServiceReply> {
-        let mid = optional_opt_str_arg(args, "mapping_id").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidMappingId", m))?.ok_or_else(|| self.w_usage(s, "CELL-SCR", verb, "MissingMappingId", "workpaper_kahn requires --mapping-id."))?;
-        let (aid, fil_seq, cut, _) = self.resolve_witness_cut(s, "CELL-SCR", verb, args)?;
-        let store = self.replay_witness_store(s, verb, Some(fil_seq))?;
-        let spec = store.ratebase_workpaper(&mid).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
-        let (viewer, usage, policy) = self.resolve_cut_and_view(&store, s, "CELL-SCR", verb, args, "internal-workpaper-kahn", false, &cut)?;
-        let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
+    pub(crate) fn build_workpaper_from_spec(&self, s: &VerifiedSession, verb: &str, spec: &wc::ParsedRatebaseWorkpaperSpec, cut: QueryCut) -> Result<wp::Workpaper, ServiceReply> {
         let we = |e: wp::WorkpaperError| self.w_code(s, "CELL-SCR", verb, e.refusal_code(), "WorkpaperRefused", e);
         let rows = spec.rows.iter().map(|r| Ok(wp::WorkpaperRow {
             cid: wb_txt(&r.cid)?,
@@ -371,19 +369,35 @@ impl ServiceNode {
         for (sid, adm) in &spec.sources {
             if sources.insert(map_wp_src(sid), adm.clone()).is_some() { return Err(self.w_usage(s, "CELL-SCR", verb, "DuplicateWorkpaperSource", "duplicate workpaper source id")); }
         }
-        let workpaper = wp::Workpaper::from_admitted(wp::WorkpaperSpec {
+        wp::Workpaper::from_admitted(wp::WorkpaperSpec {
             schema_version: wp::WORKPAPER_SCHEMA, world: spec.world.clone(), cut, source_sha256: spec.source_sha256, accession: spec.accession.clone(),
             vintage: spec.vintage.clone(), publication_time: spec.publication_time, admission: spec.admission.clone(), mapping_digest: spec.mapping_digest,
             base_year: spec.base_year, end_year: spec.end_year, declared_cids: spec.declared_cids.clone(), rows,
             ppi: wp::WorkpaperPpi { series: wb_txt(&spec.ppi.series).map_err(&we)?, base_year: spec.ppi.base_year, end_year: spec.ppi.end_year, base: wb_dec(&spec.ppi.base).map_err(&we)?, end: wb_dec(&spec.ppi.end).map_err(&we)? },
             quantiles: wp::WorkpaperQuantiles { convention: if spec.quantiles.convention == "type6" { QuantileConvention::Type6 } else { QuantileConvention::Type7 }, lower_formula: wb_txt(&spec.quantiles.lower_formula).map_err(&we)?, upper_formula: wb_txt(&spec.quantiles.upper_formula).map_err(&we)? },
             sources,
-        }).map_err(&we)?;
+        }).map_err(&we)
+    }
+
+    pub(crate) fn run_workpaper_kahn_screen(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+        self.run_workpaper_kahn_inner(s, args, verb).unwrap_or_else(|r| r)
+    }
+    fn run_workpaper_kahn_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> Result<ServiceReply, ServiceReply> {
+        let mid = optional_opt_str_arg(args, "mapping_id").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidMappingId", m))?.ok_or_else(|| self.w_usage(s, "CELL-SCR", verb, "MissingMappingId", "workpaper_kahn requires --mapping-id."))?;
+        let oracle_id = optional_opt_str_arg(args, "oracle_id").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidOracleId", m))?;
+        let (aid, fil_seq, cut, _) = self.resolve_witness_cut(s, "CELL-SCR", verb, args)?;
+        let store = self.replay_witness_store(s, verb, Some(fil_seq))?;
+        let spec = store.ratebase_workpaper(&mid).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
+        let (viewer, usage, policy) = self.resolve_cut_and_view(&store, s, "CELL-SCR", verb, args, "internal-workpaper-kahn", false, &cut)?;
+        let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
+        let workpaper = self.build_workpaper_from_spec(s, verb, spec, cut.clone())?;
         let calc = self.unwrap_proj(s, "CELL-SCR", verb, workpaper.project(&spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, wp::WorkpaperError::refusal_code)?;
         let view = self.unwrap_proj(s, "CELL-SCR", verb, calc.project(&vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, wp::WorkpaperError::refusal_code)?;
+        let oracle_j = oracle_id.as_deref().map(|oid| self.evaluate_workpaper_oracle(s, verb, &store, oid, &workpaper, &cut, &vctx)).transpose()?;
         let rec = view.receipt();
-        let data = BTreeMap::from([
-            ("recipe".into(), JsonValue::string("workpaper_kahn")), ("engine".into(), JsonValue::string("fpline-ratebase::workpaper::Workpaper::project")),
+        let eng = if oracle_j.is_some() { "fpline-ratebase::oracle::compare_workpaper" } else { "fpline-ratebase::workpaper::Workpaper::project" };
+        let mut data = BTreeMap::from([
+            ("recipe".into(), JsonValue::string("workpaper_kahn")), ("engine".into(), JsonValue::string(eng)),
             ("status".into(), JsonValue::string("screen-only")), ("cut_anchor_id".into(), JsonValue::string(&aid)), ("accession".into(), JsonValue::string(&spec.accession)),
             ("vintage".into(), JsonValue::string(&spec.vintage)), ("base_year".into(), JsonValue::Number(spec.base_year.to_string())), ("end_year".into(), JsonValue::Number(spec.end_year.to_string())),
             ("workpaper_content_digest".into(), JsonValue::string(view.identity().content_digest.to_hex())), ("function_digest".into(), JsonValue::string(view.function_digest().to_hex())),
@@ -394,6 +408,7 @@ impl ServiceNode {
             ("annualized_ppi".into(), JsonValue::string(format!("{:.12}", rec.annualized().ppi.get()))), ("lower_quantile".into(), JsonValue::string(format!("{:.12}", rec.lower_quantile().value().get()))),
             ("upper_quantile".into(), JsonValue::string(format!("{:.12}", rec.upper_quantile().value().get()))),
         ]);
+        if let Some(oj) = oracle_j { data.insert("oracle_conformance".into(), oj); }
         Ok(self.reply_ok(verb, Some(aid), data, format!("workpaper_kahn {}: eligible={} retained={} diff_pp={:.6}", spec.accession, rec.eligible_count(), rec.retained_count(), rec.differential_pp().get())))
     }
 }

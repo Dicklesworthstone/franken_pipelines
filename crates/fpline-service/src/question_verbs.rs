@@ -611,6 +611,7 @@ impl ServiceNode {
             "time.gasday.show" => self.handle_time_gasday_show(session, args),
             "units.basis.list" => self.handle_units_basis_list(session, args),
             "units.conversion.run" => self.handle_units_conversion_run(session, args),
+            "principal.show" => self.handle_principal_show(session),
             #[cfg(feature = "m0")]
             "lane.show" => self.handle_lane_show(session, args),
             #[cfg(feature = "m0")]
@@ -622,9 +623,31 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             "ratebase.screen" | "ratebase.screen.run" => self.handle_ratebase_screen(session, args),
             #[cfg(feature = "m0")]
-            "ratebase.known_answer" | "ratebase.known-answer.run" => self.handle_ratebase_known_answer(session, args),
+            "ratebase.known_answer" | "ratebase.known_answer.run" | "ratebase.known-answer.run" => self.handle_ratebase_known_answer(session, args),
             #[cfg(feature = "m0")]
             "crosswalk.normalize" => self.handle_crosswalk_normalize(session, args),
+            #[cfg(feature = "m0")]
+            "alignment.xwalk.get" => self.handle_alignment_xwalk_get(session, args),
+            #[cfg(feature = "m0")]
+            "alignment.xwalk.explain" => self.handle_alignment_xwalk_explain(session, args),
+            #[cfg(feature = "m0")]
+            "reg.show" => self.handle_reg_show(session, args),
+            #[cfg(feature = "m0")]
+            "reg.diff" => self.handle_reg_diff(session, args),
+            #[cfg(feature = "m0")]
+            "reg.list" => self.handle_reg_list(session, args),
+            #[cfg(feature = "m0")]
+            "survey.source.list" => self.handle_survey_source_list(session, args),
+            #[cfg(feature = "m0")]
+            "survey.source.show" => self.handle_survey_source_show(session, args),
+            #[cfg(feature = "m0")]
+            "survey.source.check" => self.handle_survey_source_check(session, args),
+            #[cfg(feature = "m0")]
+            "survey.terms.show" => self.handle_survey_terms_show(session, args),
+            #[cfg(feature = "m0")]
+            "position.event.list" => self.handle_position_event_list(session, args),
+            #[cfg(feature = "m0")]
+            "forecast.real_lane.evaluate" => self.handle_forecast_real_lane_evaluate(session, args),
             other => self.reply_refusal("question.run", 201, "StepUnavailable", &format!("Read/compute step '{other}' is not installed in this M0 service."), ExitCode::DomainLaw, vec![],),
         }
     }

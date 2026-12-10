@@ -44,9 +44,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 mod w24;
+mod w25;
 pub use w24::*;
+pub use w25::*;
 
-/// All seventeen `filing.ingest` `record_kind` identifiers stored under `witness.<kind>` in `CELL-FIL`.
+/// All twenty-one `filing.ingest` `record_kind` identifiers stored under `witness.<kind>` in `CELL-FIL`.
 pub const WITNESS_RECORD_KINDS: &[&str] = &[
     "admitted_legal_act",
     "admitted_legal_fact",
@@ -65,6 +67,10 @@ pub const WITNESS_RECORD_KINDS: &[&str] = &[
     "admitted_multiplier_notice",
     "admitted_crosswalk_history",
     "admitted_ratebase_workpaper",
+    "admitted_lineage_plan",
+    "admitted_kahn_oracle",
+    "admitted_keystone_panel",
+    "admitted_tariff_pct",
 ];
 
 #[must_use]
@@ -471,6 +477,10 @@ pub struct AdmittedWitnessStore {
     multiplier_notices: BTreeMap<String, ParsedMultiplierNoticeSpec>,
     crosswalk_histories: BTreeMap<String, ParsedCrosswalkHistorySpec>,
     ratebase_workpapers: BTreeMap<String, ParsedRatebaseWorkpaperSpec>,
+    lineage_plans: BTreeMap<String, ParsedLineagePlanSpec>,
+    kahn_oracles: BTreeMap<String, ParsedKahnOracleSpec>,
+    keystone_panels: BTreeMap<String, ParsedKeystonePanelSpec>,
+    tariff_pcts: BTreeMap<String, ParsedTariffPctSpec>,
 }
 
 impl fmt::Debug for AdmittedWitnessStore {
@@ -512,6 +522,10 @@ impl AdmittedWitnessStore {
             multiplier_notices: BTreeMap::new(),
             crosswalk_histories: BTreeMap::new(),
             ratebase_workpapers: BTreeMap::new(),
+            lineage_plans: BTreeMap::new(),
+            kahn_oracles: BTreeMap::new(),
+            keystone_panels: BTreeMap::new(),
+            tariff_pcts: BTreeMap::new(),
         }
     }
 
@@ -551,6 +565,18 @@ impl AdmittedWitnessStore {
     }
     pub fn ratebase_workpaper(&self, id: &str) -> Result<&ParsedRatebaseWorkpaperSpec, WitnessError> {
         self.ratebase_workpapers.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown ratebase_workpaper `{id}`")))
+    }
+    pub fn lineage_plan(&self, id: &str) -> Result<&ParsedLineagePlanSpec, WitnessError> {
+        self.lineage_plans.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown lineage_plan `{id}`")))
+    }
+    pub fn kahn_oracle(&self, id: &str) -> Result<&ParsedKahnOracleSpec, WitnessError> {
+        self.kahn_oracles.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown kahn_oracle `{id}`")))
+    }
+    pub fn keystone_panel(&self, id: &str) -> Result<&ParsedKeystonePanelSpec, WitnessError> {
+        self.keystone_panels.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown keystone_panel `{id}`")))
+    }
+    pub fn tariff_pct(&self, id: &str) -> Result<&ParsedTariffPctSpec, WitnessError> {
+        self.tariff_pcts.get(id).ok_or_else(|| WitnessError::NotFound(format!("unknown tariff_pct `{id}`")))
     }
     pub fn legal_fact_id(&self, reference: &str) -> Result<LegalFactId, WitnessError> {
         if let Some((id, _)) = self.legal_subjects.get(reference) {
@@ -880,6 +906,36 @@ impl AdmittedWitnessStore {
                 let id = format!("{}/{}", rec.accession, rec.vintage);
                 self.ratebase_workpapers.insert(entry.subject.to_owned(), rec);
                 id
+            }
+            "admitted_lineage_plan" => {
+                ensure_absent(&self.lineage_plans, entry.subject, "lineage_plan")?;
+                let rec = parse_lineage_plan_spec(obj, &self.world, entry.seq, entry.cas_digest, self)?;
+                check_ingest_label(&rec.sender)?;
+                let id = rec.manifest.to_string();
+                self.lineage_plans.insert(entry.subject.to_owned(), rec);
+                id
+            }
+            "admitted_kahn_oracle" => {
+                ensure_absent(&self.kahn_oracles, entry.subject, "kahn_oracle")?;
+                let rec = parse_kahn_oracle_spec(obj, &self.world, entry.seq, entry.cas_digest)?;
+                check_ingest_label(&rec.sender)?;
+                let id = rec.id.to_string();
+                self.kahn_oracles.insert(entry.subject.to_owned(), rec);
+                id
+            }
+            "admitted_keystone_panel" => {
+                ensure_absent(&self.keystone_panels, entry.subject, "keystone_panel")?;
+                let rec = parse_keystone_panel_spec(obj, &self.world, entry.seq, entry.cas_digest, self)?;
+                check_ingest_label(&rec.sender)?;
+                self.keystone_panels.insert(entry.subject.to_owned(), rec);
+                entry.subject.to_owned()
+            }
+            "admitted_tariff_pct" => {
+                ensure_absent(&self.tariff_pcts, entry.subject, "tariff_pct")?;
+                let rec = parse_tariff_pct_spec(obj, &self.world, entry.seq, entry.cas_digest, self)?;
+                check_ingest_label(&rec.sender)?;
+                self.tariff_pcts.insert(entry.subject.to_owned(), rec);
+                entry.subject.to_owned()
             }
             other => return Err(WitnessError::Invalid(format!("unsupported witness record_kind `{other}`"))),
         };

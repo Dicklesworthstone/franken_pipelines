@@ -267,7 +267,7 @@ impl ServiceNode {
         let p = st.project_legal_ref(&t.source, cut, vctx).map_err(|e| self.w_err(s, "CELL-FIL", v, e, false))?;
         Ok(SelectedTariffPrice { movement: t.movement.clone(), selection: self.unwrap_proj(s, "CELL-FIL", v, p, |e| e.refusal_code())?, schedule: t.schedule.clone(), component: t.component.clone(), denominator: t.denominator.clone() })
     }
-    fn build_movement(&self, st: &AdmittedWitnessStore, s: &VerifiedSession, v: &str, pm: &ParsedMovementSpec, cut: &QueryCut, eval_at: Instant, vctx: &ViewContext<'_>) -> Result<MovementCeiling, ServiceReply> {
+    pub(crate) fn build_movement(&self, st: &AdmittedWitnessStore, s: &VerifiedSession, v: &str, pm: &ParsedMovementSpec, cut: &QueryCut, eval_at: Instant, vctx: &ViewContext<'_>) -> Result<MovementCeiling, ServiceReply> {
         let seed = match &pm.seed {
             MovementSeedTemplate::Indexed { previous_basis, prior_ceiling, prior_rate } => MovementCeilingSeed::Indexed {
                 previous_basis: self.res_basis(st, s, v, previous_basis, cut, vctx)?,

@@ -98,6 +98,7 @@ pub struct ParsedFuelCaseSpec {
     pub station_fuel: Option<ParsedStationFuelInputs>,
     pub annual_quarters: Vec<ParsedAnnualQuarterLine>,
     pub peak_day: Option<(ParsedFilingBinding, ParsedFilingBinding)>,
+    pub cer_comparison: Option<ParsedCerComparisonInputs>,
 }
 
 #[derive(Clone, Debug)]
@@ -115,7 +116,7 @@ pub struct ParsedCrossScheduleFuelSpec {
     pub sender: Label,
 }
 
-fn parse_quarter_family(s: &str) -> Result<FilingQuarterFamily, WitnessError> {
+pub(super) fn parse_quarter_family(s: &str) -> Result<FilingQuarterFamily, WitnessError> {
     match s {
         "gas_form2" | "form2" => Ok(FilingQuarterFamily::GasForm2),
         "gas_form2a" | "form2a" => Ok(FilingQuarterFamily::GasForm2A),
@@ -145,7 +146,7 @@ fn parse_quantity_coordinate(m: &[(String, Value)]) -> Result<FilingQuantityCoor
     }
 }
 
-fn parse_quarter_request(
+pub(super) fn parse_quarter_request(
     m: &[(String, Value)],
     seq: u64,
     cas: Digest,
@@ -246,6 +247,7 @@ pub(super) fn parse_cross_schedule_fuel_spec(
                 "station_fuel",
                 "annual_quarters",
                 "peak_day",
+                "cer_comparison",
             ],
         )?;
         let system_scope = match opt_obj(cm, "system_scope")? {
@@ -349,6 +351,9 @@ pub(super) fn parse_cross_schedule_fuel_spec(
                 ))
             })
             .transpose()?;
+        let cer_comparison = opt_obj(cm, "cer_comparison")?
+            .map(|cc| super::w25::parse_cer_comparison_inputs(cc, seq, cas, store))
+            .transpose()?;
         cases.push(ParsedFuelCaseSpec {
             cid: ScopeId::parse(req_str(cm, "cid")?)?,
             year: req_i32(cm, "year")?,
@@ -361,6 +366,7 @@ pub(super) fn parse_cross_schedule_fuel_spec(
             station_fuel,
             annual_quarters,
             peak_day,
+            cer_comparison,
         });
     }
     Ok(ParsedCrossScheduleFuelSpec {
@@ -526,7 +532,7 @@ fn parse_rounding_mode_str(s: &str) -> Result<RoundingMode, WitnessError> {
     }
 }
 
-fn parse_source_pin_spec(
+pub(super) fn parse_source_pin_spec(
     m: &[(String, Value)],
     expected_world: &WorldId,
     seq: u64,
@@ -900,7 +906,7 @@ pub struct ParsedCrosswalkHistorySpec {
     pub sender: Label,
 }
 
-fn req_str_set(m: &[(String, Value)], k: &str) -> Result<BTreeSet<String>, WitnessError> {
+pub(super) fn req_str_set(m: &[(String, Value)], k: &str) -> Result<BTreeSet<String>, WitnessError> {
     let mut out = BTreeSet::new();
     for v in req_arr(m, k)? {
         out.insert(as_str(v, k)?.to_owned());
@@ -1436,7 +1442,7 @@ mod w24_tests {
 
     #[test]
     fn recognizes_all_seventeen_witness_record_kinds() {
-        assert_eq!(WITNESS_RECORD_KINDS.len(), 17);
+        assert_eq!(WITNESS_RECORD_KINDS.len(), 21);
         for k in [
             "admitted_cross_schedule_fuel",
             "admitted_multiplier_notice",
