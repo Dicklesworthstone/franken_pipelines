@@ -888,7 +888,7 @@ fn gate_rerun_invalidation_multi_fail_stop_and_explain_id_resolution() {
     );
     assert_eq!(ex_q, ExitCode::Ok, "{env_q:?}");
     let next_args = jpath(&env_q, &["data", "next_action", "args"]);
-    assert_eq!(next_args.get("year"), Some(&JsonValue::string("2024")));
+    assert_eq!(next_args.get("year"), Some(&JsonValue::unsigned(2024)));
 }
 
 #[cfg(feature = "m0")]
