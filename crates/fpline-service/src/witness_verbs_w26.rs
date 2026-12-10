@@ -135,7 +135,7 @@ impl ServiceNode {
         let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
         let hist = store.build_filing_history(spec.decision.clone(), &spec.scope_tag).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
         let mut roster = Vec::with_capacity(spec.roster.len());
-        let mut proj_opt = |opt: &Option<wc::ParsedFilingBinding>| -> Result<Option<FilingSelection>, ServiceReply> {
+        let proj_opt = |opt: &Option<wc::ParsedFilingBinding>| -> Result<Option<FilingSelection>, ServiceReply> {
             let Some(b) = opt else { return Ok(None); };
             let p = wc::AdmittedWitnessStore::project_filing_binding(&hist, b.cell.clone(), b.extraction.clone(), spec.vintage_policy.clone(), cut.clone(), b.read_mode, b.require_fact.clone(), &vctx)
                 .map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?;

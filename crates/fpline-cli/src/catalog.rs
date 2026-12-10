@@ -30,6 +30,18 @@ fn str_arg(name: &str, description: &str, required: bool) -> Argument {
     }
 }
 
+fn num_arg(name: &str, description: &str, required: bool) -> Argument {
+    Argument {
+        name: name.into(),
+        kind: ArgumentKind::Number,
+        description: description.into(),
+        unit: None,
+        basis: None,
+        required,
+        position: None,
+    }
+}
+
 fn bool_arg(name: &str, description: &str) -> Argument {
     Argument {
         name: name.into(),
@@ -136,8 +148,10 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "doctor.run",
         "doctor_run",
-        "Run live daemon diagnostics across all 10 ledger contexts, CAS, projection digest, authz role catalog, and stack lock.",
-        vec![],
+        "Run live daemon diagnostics across all 10 ledger contexts, CAS, projection digest drift check, authz role catalog, and stack lock (optional RepairAdmin projection rebuild).",
+        vec![
+            bool_arg("rebuild_projections", "Rebuild projections from ledger genesis and verify digest parity (requires RepairAdmin)."),
+        ],
         None,
     );
     add_daemon(
@@ -182,17 +196,31 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
-        "Run an M0 Ratebase screen recipe (ceiling|rm26_6|pct|kahn|keystone|census|page700|rev_cos|ror_interval).",
+        "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em).",
         vec![
-            str_arg("recipe", "Screen recipe name.", false),
+            str_arg("recipe", "Screen recipe name (one of 21 M0 recipes).", false),
             bool_arg("require_complete", "Refuse 270 when required operands are missing."),
             bool_arg("rank", "Request a rank from the ROR screen."),
+            bool_arg("panel", "Run full multi-year panel reconciliation (keystone)."),
             str_arg("comparison_median", "Optional exact comparison for a rank refusal diagnostic.", false),
-            str_arg("mapping_id", "Admitted CELL-FIL rev_cos mapping subject for BD-081 live execution.", false),
-            str_arg("policy_id", "Admitted CELL-FIL disclosure policy subject (required with mapping_id).", false),
-            str_arg("cut_unix_secs", "Explicit integer UTC Unix seconds knowledge cut (required with mapping_id).", false),
+            str_arg("mapping_id", "Admitted CELL-FIL mapping/plan subject for live witness screens.", false),
+            str_arg("rules_id", "Admitted CELL-FIL rules subject (page700/cross_schedule_fuel/multiplier_notice).", false),
+            str_arg("cohort_id", "Admitted CELL-FIL cohort subject (cos_cohort).", false),
+            str_arg("workpaper_id", "Admitted CELL-FIL workpaper subject (workpaper_kahn/lineage_kahn).", false),
+            str_arg("oracle_id", "Admitted CELL-FIL KahnOracle subject (workpaper_kahn).", false),
+            str_arg("census_id", "Admitted CELL-FIL Page520Snapshot census subject (census).", false),
+            str_arg("panel_id", "Admitted CELL-FIL Page520Snapshot comparison baseline subject (census).", false),
+            str_arg("manifest_id", "Admitted CELL-FIL WorkpaperManifest subject (workpaper_kahn/KA-RB-01).", false),
+            str_arg("workbook_hex", "Optional hex-encoded raw workbook bytes for WorkpaperManifest verification.", false),
+            str_arg("rm26_report_json", "RM26-6 report JSON payload or file for rm26_report.", false),
+            str_arg("crosswalk_json", "Crosswalk entity/candidate JSON payload or file for crosswalk_candidates/crosswalk_em.", false),
+            str_arg("policy_id", "Admitted CELL-FIL disclosure policy subject (required with witness-backed recipes).", false),
+            str_arg("cut_unix_secs", "Explicit integer UTC Unix seconds knowledge cut.", false),
+            str_arg("evaluated_at_unix_secs", "Optional integer UTC Unix seconds evaluation timestamp.", false),
+            num_arg("year", "Optional 4-digit report year filter.", false),
             str_arg("as_of", "Optional published anchor ID capping CELL-FIL witness replay.", false),
             str_arg("purpose", "Optional disclosure purpose label (defaults to analysis).", false),
+            object_arg("request", "Structured JSON request payload (--request-json / --request-file, e.g. forecast_score)."),
             object_arg("disclosure_use", "Optional disclosure venue, form, and declared source-rights usage."),
         ],
         None,
@@ -204,7 +232,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("recipe", "Screen recipe name.", false),
             str_arg("company_id", "Company CID.", true),
-            str_arg("year", "Screen filing year.", true),
+            num_arg("year", "Four-digit screen filing year (1900..=9999).", true),
             str_arg("as_of", "Anchor ID cut.", false),
             str_arg("expect_anchor", "Anchor supplying the expected CELL-SCR write head.", false),
         ],
@@ -213,11 +241,16 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.known-answer.run",
         "ratebase_known_answer_run",
-        "Run a known-answer verification harness (KA-RB-01..04).",
+        "Run a known-answer verification harness (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS).",
         vec![
-            str_arg("ka_id", "Known-answer identifier KA-RB-01..04.", true),
-            str_arg("oracle", "Optional pinned oracle identifier.", false),
-            str_arg("index_year", "Optional oil-index year (e.g. 2026).", false),
+            str_arg("ka_id", "Known-answer identifier (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS).", true),
+            str_arg("oracle", "Optional pinned oracle identifier (e.g. rm26-6-final-order|nopr|2021-index|p700-oil-2024|p520-gas-2024).", false),
+            num_arg("index_year", "Optional oil-index year (e.g. 2026).", false),
+            str_arg("manifest_id", "Optional admitted CELL-FIL WorkpaperManifest subject for KA-RB-01 comparison.", false),
+            str_arg("mapping_id", "Optional admitted CELL-FIL witness subject for live KA-RB evaluation.", false),
+            str_arg("policy_id", "Optional admitted CELL-FIL disclosure policy subject.", false),
+            str_arg("cut_unix_secs", "Optional integer UTC Unix seconds knowledge cut.", false),
+            str_arg("as_of", "Optional published anchor ID capping witness replay.", false),
         ],
         None,
     );
@@ -322,18 +355,52 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "forecast.register",
         "forecast_register",
-        "Register a blinded probabilistic forecast in CELL-FCST.",
+        "Register a nonce-blinded probabilistic forecast in CELL-FCST with full law/estimand validation (BD-038).",
         vec![
             str_arg("question_id", "Forecast question identifier.", true),
             str_arg("respondent_id", "Respondent identifier.", true),
+            str_arg("law_kind", "Registered law kind (gaussian|bernoulli|interval|mixture|discrete|quantiles).", false),
+            str_arg("estimand", "Forecast estimand (observable|policy_conditional).", false),
+            str_arg("disclosure_search_rule", "Earliest verifiable disclosure search rule.", false),
+            num_arg("target_start_unix_secs", "Target period start UTC Unix seconds.", false),
+            str_arg("quantity", "Quantity label for continuous/discrete/interval laws.", false),
+            str_arg("unit", "Unit label for continuous/discrete/interval laws.", false),
+            str_arg("mean", "Gaussian mean value.", false),
+            str_arg("std_dev", "Gaussian positive standard deviation.", false),
+            str_arg("lower", "Central interval lower bound.", false),
+            str_arg("upper", "Central interval upper bound.", false),
+            str_arg("alpha", "Central interval alpha in (0, 1).", false),
+            str_arg("event", "Binary event identifier for Bernoulli law.", false),
+            str_arg("probability", "Bernoulli probability in [0, 1].", false),
+            array_arg("components", "Mixture component array (--components-json / --components-file)."),
+            bool_arg("nowcast", "Explicitly mark registration as a nowcast."),
         ],
         None,
     );
     add_daemon(
         "forecast.resolve",
         "forecast_resolve",
-        "Open and score a registered forecast against independent time evidence.",
-        vec![str_arg("registration_id", "Forecast registration ID (fc_...).", true)],
+        "Open and score a registered forecast against independent time evidence and optional pinned Ed25519 trust anchors (BD-038/BD-095).",
+        vec![
+            str_arg("registration_id", "Forecast registration ID (fc_...).", true),
+            str_arg("receipt_kind", "External receipt kind (rfc3161|transparency_log).", false),
+            num_arg("receipt_unix_secs", "External receipt UTC Unix seconds.", false),
+            num_arg("disclosure_unix_secs", "Earliest verifiable disclosure UTC Unix seconds.", false),
+            str_arg("tsa_authority", "RFC 3161 TSA authority identifier.", false),
+            str_arg("log_id", "Transparency log identifier.", false),
+            num_arg("checkpoint_index", "Transparency log checkpoint leaf index.", false),
+            str_arg("trust_anchor_digest", "64-hex BLAKE3 digest of pinned authority/log trust anchor.", false),
+            str_arg("receipt_token_digest", "Optional 64-hex receipt token digest.", false),
+            str_arg("proof_hex", "Hex-encoded RFC 3161 TSTInfo DER or FPLMKL01 Merkle/Ed25519 STH proof frame.", false),
+            bool_arg("strict_receipt", "Require strict cryptographic receipt verification via pinned trust anchors."),
+            str_arg("disclosure_locator", "Verifiable disclosure locator URI.", false),
+            str_arg("observation_source_digest", "64-hex BLAKE3 digest of admitted observation source.", false),
+            str_arg("outcome_value", "Observed numeric outcome for real-valued laws.", false),
+            bool_arg("outcome_occurred", "Observed boolean outcome for Bernoulli laws."),
+            str_arg("void_reason", "Explicit void reason when closing without an observation.", false),
+            str_arg("correct_disposition", "Optional correction disposition when amending a prior resolution.", false),
+            str_arg("correction_reason", "Reason for post-resolution correction.", false),
+        ],
         None,
     );
     add_daemon(
@@ -488,10 +555,11 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "survey.source.check",
         "survey_source_check",
-        "Dry-run §47.3 source admission via fpline-harvest::SourceCatalog::admit returning scoped plan or typed §47.12 refusal (zero network I/O).",
+        "Dry-run §47.3 source admission via fpline-harvest::SourceCatalog::admit (or --link-check LinkCheckPlan) returning scoped plan or typed §47.12 refusal (zero network I/O).",
         vec![
-            str_arg("source_key", "Source key identifier (e.g. ferc.ecollection).", true),
-            str_arg("params", "Template parameters passed as repeatable --param key=value pairs.", false),
+            str_arg("source_key", "Source key identifier (e.g. ferc.ecollection; optional with --link-check).", false),
+            object_arg("params", "Template parameters passed as repeatable --param key=value pairs."),
+            bool_arg("link_check", "Emit deterministic LinkCheckPlan dry-run targets (all 3 canonical targets or filtered by --source-key)."),
         ],
         None,
     );
@@ -502,6 +570,12 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("source_key", "Source key identifier.", false),
             str_arg("endpoint", "Target URL when staging a plan.", false),
+            str_arg("feed", "Optional feed identifier when staging a plan.", false),
+            str_arg("host_class", "Host class (defaults to federal_bulk; ebb refuses 340).", false),
+            str_arg("request_id", "Unique request identifier for the staged plan.", false),
+            bool_arg("terms_resolved", "True only when AccessTerms are resolved (false refuses 340)."),
+            bool_arg("requires_api_key", "True when source requires an API key (refuses 340 until OPEN-DATA-KEY)."),
+            bool_arg("robots_disallowed", "True when robots.txt disallows harvest (refuses 341)."),
             bool_arg("stage_plan", "Stage a plan file (requires Harvester role; daemon never opens outbound sockets)."),
         ],
         None,
@@ -530,21 +604,27 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "reg.show",
         "reg_show",
-        "Show exact pinned eCFR regulation text at an as-of edition preserving raw text hashes and locators (BD-066).",
+        "Show exact pinned eCFR regulation text at an as-of edition preserving raw text hashes, locators, and G-TEXT untrusted-text screening (BD-066).",
         vec![
             str_arg("cite", "CFR citation (e.g. '18 CFR 342.3' or '49 CFR 192.933').", true),
             str_arg("as_of", "Required YYYY-MM-DD as-of date (omission refuses 221 VintageUnspecified).", true),
+            bool_arg("reject_quarantined", "Refuse 483 PromptInjectionQuarantined if G-TEXT detects injection patterns."),
         ],
         None,
     );
     add_daemon(
         "reg.diff",
         "reg_diff",
-        "Diff two pinned eCFR editions of a CFR section preserving raw/text SHA-256 digests and locators (BD-066).",
+        "Diff two pinned eCFR editions (default) or two FERC eTariff XML exports (--kind etariff) preserving raw/text SHA-256 digests and locators (BD-066).",
         vec![
-            str_arg("cite", "CFR citation (e.g. '18 CFR 342.3').", true),
-            str_arg("from", "Baseline pinned edition date (YYYY-MM-DD).", true),
-            str_arg("to", "Target pinned edition date (YYYY-MM-DD).", true),
+            str_arg("kind", "Diff kind: ecfr (default) or etariff.", false),
+            str_arg("cite", "CFR citation (required for ecfr diff, e.g. '18 CFR 342.3').", false),
+            str_arg("from", "Baseline pinned edition date YYYY-MM-DD (ecfr diff).", false),
+            str_arg("to", "Target pinned edition date YYYY-MM-DD (ecfr diff).", false),
+            str_arg("before_cas", "64-hex CAS digest of baseline eTariff XML export (--kind etariff).", false),
+            str_arg("after_cas", "64-hex CAS digest of target eTariff XML export (--kind etariff).", false),
+            str_arg("before_xml", "Inline or --before-xml-file baseline eTariff XML (--kind etariff).", false),
+            str_arg("after_xml", "Inline or --after-xml-file target eTariff XML (--kind etariff).", false),
         ],
         None,
     );
@@ -578,11 +658,12 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "replay.bundle.verify",
         "replay_bundle_verify",
-        "Verify a sealed FMT-ERB-1 bundle against bytes on a separate failure-domain destination (BD-308).",
+        "Verify a sealed FMT-ERB-1 bundle against bytes on a separate failure-domain destination, with optional clean-room projection rebuild check (BD-308).",
         vec![
             str_arg("erb_id", "Bundle ID (erb_...) or 64-hex bundle digest.", true),
             str_arg("destination", "Backup directory path to verify.", false),
             str_arg("destination_domain", "Separate failure-domain host identifier.", false),
+            bool_arg("verify_rebuild", "Rebuild projections from bundle ledger segments into a clean temp dir and verify digest match."),
         ],
         None,
     );
@@ -696,11 +777,18 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "alignment.xwalk.get",
         "alignment_xwalk_get",
-        "Validate a jurisdictional entity identifier and/or normalize a legal name via fpline-crosswalk and count matching admitted filing facts at the active cut (BD-072).",
+        "Validate a jurisdictional entity identifier, normalize a legal name, or query an admitted bitemporal CrosswalkHistory via fpline-crosswalk (BD-072).",
         vec![
             str_arg("name", "Optional legal entity name to normalize under the M0 suffix policy.", false),
             str_arg("scheme", "Identifier scheme (ferc_cid|ferc_dbf_respondent|phmsa_opid|eia176_company|cer_company_name|cer_key_point).", false),
             str_arg("identifier", "Raw entity identifier paired with --scheme.", false),
+            str_arg("history_id", "Optional admitted CELL-FIL crosswalk_history subject.", false),
+            str_arg("policy_id", "Disclosure policy subject (required with history_id).", false),
+            str_arg("cut_unix_secs", "Knowledge cut UTC Unix seconds (required with history_id).", false),
+            str_arg("valid_at_unix_secs", "Valid-time UTC Unix seconds for bitemporal crosswalk lookup.", false),
+            str_arg("join_floor", "Optional minimum CrosswalkJoinFloor (verified|probable|candidate).", false),
+            str_arg("as_of", "Optional published anchor ID capping witness replay.", false),
+            str_arg("purpose", "Optional disclosure purpose label (defaults to analysis).", false),
             bool_arg("require_admitted", "Refuse FPLINE-REF-201 if zero admitted filing facts match."),
         ],
         None,
@@ -708,14 +796,22 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "alignment.xwalk.explain",
         "alignment_xwalk_explain",
-        "Normalize two legal entity names and explain exact rational token Jaccard overlap (plus optional canonical identifier equality) via fpline-crosswalk (BD-072).",
+        "Explain exact rational token Jaccard overlap, identifier match, or an admitted CrosswalkHistory link's evidence and join floor via fpline-crosswalk (BD-072).",
         vec![
-            str_arg("left_name", "Left legal entity name.", true),
-            str_arg("right_name", "Right legal entity name.", true),
+            str_arg("left_name", "Left legal entity name (direct pair mode).", false),
+            str_arg("right_name", "Right legal entity name (direct pair mode).", false),
             str_arg("left_scheme", "Optional left identifier scheme.", false),
             str_arg("left_id", "Optional left identifier.", false),
             str_arg("right_scheme", "Optional right identifier scheme.", false),
             str_arg("right_id", "Optional right identifier.", false),
+            str_arg("history_id", "Optional admitted CELL-FIL crosswalk_history subject.", false),
+            str_arg("link_id", "Link identifier within history_id to explain.", false),
+            str_arg("policy_id", "Disclosure policy subject (required with history_id).", false),
+            str_arg("cut_unix_secs", "Knowledge cut UTC Unix seconds (required with history_id).", false),
+            str_arg("valid_at_unix_secs", "Valid-time UTC Unix seconds.", false),
+            str_arg("join_floor", "Optional minimum CrosswalkJoinFloor.", false),
+            str_arg("as_of", "Optional published anchor ID capping witness replay.", false),
+            str_arg("purpose", "Optional disclosure purpose label.", false),
         ],
         None,
     );
@@ -752,4 +848,76 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         Some("draft"),
     );
     Ok(SurfaceCatalog::new(&verbs, &refusals, bindings, handlers, outputs)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::client::parse_daemon_command;
+    use fpline_verbs::DocsFilter;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn catalog_and_daemon_cli_flag_parity_wave26() {
+        let snap = Snapshot::embedded().expect("embedded stack snapshot");
+        let cat = build(&snap).expect("catalog builds cleanly");
+        let raw = cat.robot_docs(DocsFilter::All).expect("robot_docs JSON");
+        let parsed = json::parse(&raw).expect("parse robot_docs");
+        let JsonValue::Array(verbs) = parsed.get("verbs").expect("verbs array") else {
+            panic!("missing verbs array");
+        };
+        let mut descs = BTreeMap::new();
+        let mut args_by_verb: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for v in verbs {
+            let id = v.get("id").and_then(JsonValue::as_str).expect("verb id").to_owned();
+            let desc = v.get("description").and_then(JsonValue::as_str).unwrap_or("").to_owned();
+            let mut arg_names = BTreeSet::new();
+            if let Some(JsonValue::Object(input)) = v.get("input")
+                && let Some(JsonValue::Array(arr)) = input.get("arguments")
+            {
+                for a in arr {
+                    if let Some(name) = a.get("name").and_then(JsonValue::as_str) {
+                        arg_names.insert(name.to_owned());
+                    }
+                }
+            }
+            descs.insert(id.clone(), desc);
+            args_by_verb.insert(id, arg_names);
+        }
+
+        for recipe in [
+            "ceiling", "pct", "kahn", "keystone", "census", "rev_cos", "page700", "cos_cohort",
+            "ror_interval", "rm26_6", "boundary_coverage", "ecollection_feed", "cross_schedule_fuel",
+            "multiplier_notice", "workpaper_kahn", "lineage_kahn", "tariff_pct", "forecast_score",
+            "rm26_report", "crosswalk_candidates", "crosswalk_em",
+        ] {
+            let rb_desc = descs.get("ratebase.screen.run").expect("ratebase.screen.run");
+            assert!(rb_desc.contains(recipe), "missing recipe `{recipe}` in catalog description");
+        }
+
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            ("doctor.run", &["doctor", "run", "--rebuild-projections", "--peer-uid", "1000"], &["rebuild_projections"]),
+            ("replay.bundle.verify", &["replay", "bundle", "verify", "erb_1234", "--verify-rebuild", "--peer-uid", "1000"], &["erb_id", "verify_rebuild"]),
+            ("reg.show", &["reg", "show", "18 CFR 342.3", "--as-of", "2025-07-01", "--reject-quarantined", "--peer-uid", "1000"], &["cite", "as_of", "reject_quarantined"]),
+            ("reg.diff", &["reg", "diff", "--kind", "etariff", "--before-xml", "<a/>", "--after-xml", "<b/>", "--peer-uid", "1000"], &["kind", "before_xml", "after_xml"]),
+            ("survey.source.check", &["survey", "source", "check", "--link-check", "--peer-uid", "1000"], &["link_check"]),
+            ("survey.source.harvest", &["survey", "source", "harvest", "--source-key", "ferc.ecollection", "--endpoint", "https://example.invalid/x", "--feed", "f1", "--host-class", "federal_bulk", "--request-id", "req-1", "--terms-resolved", "--stage-plan", "--peer-uid", "1000"], &["source_key", "endpoint", "feed", "host_class", "request_id", "terms_resolved", "stage_plan"]),
+            ("ratebase.screen.run", &["ratebase", "screen", "run", "--recipe", "census", "--census-id", "c1", "--panel-id", "p1", "--manifest-id", "m1", "--workbook-hex", "aabb", "--rm26-report-json", "{}", "--crosswalk-json", "{}", "--request-json", "{\"mode\":\"score\"}", "--peer-uid", "1000"], &["recipe", "census_id", "panel_id", "manifest_id", "workbook_hex", "rm26_report_json", "crosswalk_json", "request"]),
+            ("ratebase.known-answer.run", &["ratebase", "known-answer", "run", "KA-RB-01R", "--oracle", "nopr", "--index-year", "2026", "--manifest-id", "m1", "--peer-uid", "1000"], &["ka_id", "oracle", "index_year", "manifest_id"]),
+            ("forecast.resolve", &["forecast", "resolve", "--registration-id", "fc_1", "--strict-receipt", "--proof-hex", "aa", "--log-id", "rekor-1", "--checkpoint-index", "0", "--peer-uid", "1000"], &["registration_id", "strict_receipt", "proof_hex", "log_id", "checkpoint_index"]),
+            ("alignment.xwalk.get", &["alignment", "xwalk", "get", "--history-id", "xh1", "--policy-id", "pol1", "--cut-unix-secs", "1700000000", "--valid-at-unix-secs", "1700000000", "--join-floor", "verified", "--peer-uid", "1000"], &["history_id", "policy_id", "cut_unix_secs", "valid_at_unix_secs", "join_floor"]),
+            ("alignment.xwalk.explain", &["alignment", "xwalk", "explain", "--history-id", "xh1", "--link-id", "lk1", "--policy-id", "pol1", "--cut-unix-secs", "1700000000", "--peer-uid", "1000"], &["history_id", "link_id", "policy_id", "cut_unix_secs"]),
+        ];
+
+        for &(catalog_verb, argv, required_keys) in cases {
+            let declared = args_by_verb.get(catalog_verb).unwrap_or_else(|| panic!("missing catalog verb {catalog_verb}"));
+            let inv = parse_daemon_command(argv)
+                .unwrap_or_else(|e| panic!("failed parsing {argv:?}: {e}"))
+                .unwrap_or_else(|| panic!("not routed as daemon command: {argv:?}"));
+            for &k in required_keys {
+                assert!(inv.args.contains_key(k), "parsed args for {catalog_verb} missing `{k}`");
+                assert!(declared.contains(k), "catalog schema for {catalog_verb} missing `{k}`");
+            }
+        }
+    }
 }

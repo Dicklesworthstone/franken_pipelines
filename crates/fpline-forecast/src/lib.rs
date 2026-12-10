@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod discrete;
+pub mod ed25519;
 mod error;
 mod gaussian;
 pub mod ledger;
@@ -26,6 +27,10 @@ mod score;
 mod values;
 
 pub use discrete::DiscreteDistribution;
+pub use ed25519::{
+    PinnedReceiptVerifier, PinnedTrustAnchor, ed25519_pubkey_from_seed, sha512, sign_ed25519,
+    verify_ed25519,
+};
 pub use error::ScoreError;
 pub use gaussian::Gaussian;
 pub use ledger::{

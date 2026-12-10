@@ -54,6 +54,7 @@ fn main() -> process::ExitCode {
     let mut max_bytes: Option<usize> = None;
     let mut curl_bin: Option<PathBuf> = None;
     let mut now_unix: Option<i64> = None;
+    let mut receipt_trust_anchors: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -142,9 +143,13 @@ fn main() -> process::ExitCode {
                 }
                 i += 2;
             }
+            "--receipt-trust-anchors" if i + 1 < args.len() => {
+                receipt_trust_anchors = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             "--help" | "-h" => {
                 eprintln!(
-                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
+                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--receipt-trust-anchors <json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--check-robots] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
                 );
                 return process::ExitCode::from(0);
             }
@@ -204,6 +209,11 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(5);
         }
     };
+    if let Some(anchors_path) = receipt_trust_anchors {
+        if let Err(code) = attach_receipt_trust_anchors(&mut node, &anchors_path) {
+            return code;
+        }
+    }
 
     let mut issue_cred = |principal: &str, roles: &[ServiceRoleCap], surface: CallerSurface, path: &Path, label: Option<&str>| -> Result<String, process::ExitCode> {
         let cred = node.sessions_mut().issue(principal, roles.iter().copied().collect(), surface, "fplined", effective_uid);
@@ -288,6 +298,24 @@ fn write_0600_credential(
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(feature = "m0")]
+fn attach_receipt_trust_anchors(node: &mut ServiceNode, path: &Path) -> Result<(), process::ExitCode> {
+    let fail = |stage: &str, err: String| { eprintln!("fplined --receipt-trust-anchors {stage} ({}): {err}", path.display()); process::ExitCode::from(2) };
+    let bytes = fpline_service::daemon::read_bounded_regular_file(path, json::MAX_BYTES).map_err(|e| fail("read", e))?;
+    let parsed = fpline_filing::score_codec::decode_receipt_trust_anchors_json(&bytes).map_err(|e| fail("decode", e))?;
+    let anchors = parsed.into_iter().map(|a| fpline_forecast::PinnedTrustAnchor::new(a.authority_or_log_id, a.public_key, a.expected_digest).map_err(|e| fail("anchor", e.to_owned()))).collect::<Result<Vec<_>, _>>()?;
+    let verifier = fpline_forecast::PinnedReceiptVerifier::from_anchors(anchors).map_err(|e| fail("verifier", e.to_owned()))?;
+    eprintln!("fplined attached {} pinned Ed25519 receipt trust anchor(s) from {}", verifier.len(), path.display());
+    node.set_receipt_signature_verifier(Some(std::sync::Arc::new(verifier)));
+    Ok(())
+}
+
+#[cfg(not(feature = "m0"))]
+fn attach_receipt_trust_anchors(_node: &mut ServiceNode, _path: &Path) -> Result<(), process::ExitCode> {
+    eprintln!("fplined --receipt-trust-anchors requires feature 'm0' (fpline-forecast)");
+    Err(process::ExitCode::from(2))
 }
 
 #[cfg(feature = "m0")]

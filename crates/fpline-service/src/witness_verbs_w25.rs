@@ -1,6 +1,6 @@
 //! Wave-25 live adapters: `BD-077` (`lineage_kahn`), `BD-076` (`KahnOracle::compare_workpaper`),
 //! `BD-080` (`keystone` year/panel), `BD-411`/`BD-084` Comparison C CER, `BD-079` (`tariff_pct`), and `BD-039` (`forecast_score`).
-use crate::daemon::{ServiceNode, ServiceReply, json_u64, optional_bool_arg, optional_opt_str_arg};
+use crate::daemon::{ServiceNode, ServiceReply, optional_bool_arg, optional_opt_str_arg};
 use crate::session::VerifiedSession;
 use crate::witness_verbs::parse_int_arg;
 use fpline_claim::boundary_coverage as bc;
@@ -8,7 +8,7 @@ use fpline_claim::filing_quarters::{FilingQuarterContract, FilingQuarterInputs, 
 use fpline_claim::{FilingHistory, FilingSelection, FilingVintage, QueryCut, ViewContext};
 use fpline_core::{CanonicalF64, Digest};
 use fpline_envelope::{ExitCode, JsonValue};
-use fpline_filing::witness_codec as wc;
+use fpline_filing::{score_codec as sc, witness_codec as wc};
 use fpline_forecast as ff;
 use fpline_ratebase::kahn::{KahnInput, KahnRow, QuantileConvention};
 use fpline_ratebase::lineage as lin;
@@ -22,7 +22,7 @@ use fpline_time::Instant;
 use fpline_units::Rational;
 use std::collections::BTreeMap;
 
-use fpline_envelope::wire_args::{opt_str_field, opt_usize_field, parse_f64_field, parse_f64_val};
+use fpline_envelope::wire_args::{opt_str_field, opt_usize_field, parse_f64_val, parse_opt_i128_arg};
 use fpline_units::rational::format_rational as rat_s;
 fn opt_rat(r: Option<Rational>) -> JsonValue { r.map_or(JsonValue::Null, |v| JsonValue::string(rat_s(v))) }
 fn f12(v: f64) -> JsonValue { JsonValue::string(format!("{v:.12}")) }
@@ -40,39 +40,64 @@ fn ks_cmp_json(c: &ks::VolumeComparison) -> BTreeMap<String, JsonValue> {
     BTreeMap::from([("year".into(), JsonValue::Number(c.year.to_string())), ("row_count".into(), JsonValue::unsigned(c.rows.len() as u64)), ("cubic_metres_exact".into(), JsonValue::string(rat_s(c.cubic_metres))), ("cer_barrels_exact".into(), JsonValue::string(rat_s(c.cer_barrels))), ("filed_barrels_exact".into(), JsonValue::string(rat_s(c.filed_barrels))), ("signed_relative_residual_exact".into(), JsonValue::string(rat_s(c.signed_relative_residual))), ("abs_relative_residual_exact".into(), JsonValue::string(format!("{an}/{ad}"))), ("within_one_percent".into(), JsonValue::Bool(c.within_one_percent))])
 }
 fn parse_cf64_val(v: &JsonValue, label: &str) -> Result<CanonicalF64, String> { CanonicalF64::new(parse_f64_val(v, label)?).map_err(|e| format!("{label}: {e}")) }
-fn parse_cf64_field(m: &BTreeMap<String, JsonValue>, k: &str) -> Result<CanonicalF64, String> { CanonicalF64::new(parse_f64_field(m, k)?).map_err(|e| format!("{k}: {e}")) }
+fn cf64(v: f64) -> Result<CanonicalF64, String> { CanonicalF64::new(v).map_err(|e| e.to_string()) }
+fn tv(sp: &ff::QuantitySpace, v: f64) -> Result<ff::TargetValue, String> { Ok(ff::TargetValue::new(sp.clone(), cf64(v)?)) }
+fn pr(v: f64) -> Result<ff::Probability, String> { ff::Probability::new(cf64(v)?).map_err(|e| e.to_string()) }
+fn pw(v: f64) -> Result<ff::PositiveWeight, String> { ff::PositiveWeight::new(cf64(v)?).map_err(|e| e.to_string()) }
 fn contrast_json(c: &ff::ScoreContrast) -> JsonValue {
     let opt = |v: Option<CanonicalF64>| v.map_or(JsonValue::Null, |x| f12(x.get()));
     let (dec, why) = match c.decision { ff::ContrastDecision::CandidateBetter => ("candidate_better", None), ff::ContrastDecision::ReferenceBetter => ("reference_better", None), ff::ContrastDecision::Withheld { reason } => ("withheld", Some(reason)) };
     JsonValue::Object(BTreeMap::from([("decision".into(), JsonValue::string(dec)), ("withheld_reason".into(), why.map_or(JsonValue::Null, JsonValue::string)), ("nominal_lead".into(), opt(c.nominal_lead)), ("combined_error".into(), f12(c.combined_error.get())), ("lower_gap".into(), opt(c.lower_gap)), ("upper_gap".into(), opt(c.upper_gap)), ("threshold".into(), f12(c.threshold.get()))]))
 }
-fn eval_score_entry(m: &BTreeMap<String, JsonValue>) -> Result<ff::Score, String> {
+fn build_mix(sp: &ff::QuantitySpace, comps: Vec<sc::ParsedMixtureComp>) -> Result<ff::GaussianMixture, String> {
     let se = |e: ff::ScoreError| e.to_string();
-    match m.get("kind").and_then(JsonValue::as_str).ok_or("score entry missing `kind`")? {
-        "gaussian_crps" => {
-            let sp = ff::QuantitySpace::new(opt_str_field(m, "quantity", "x")?, opt_str_field(m, "unit", "USD")?).map_err(se)?;
-            let g = ff::Gaussian::new(ff::TargetValue::new(sp.clone(), parse_cf64_field(m, "mean")?), ff::TargetScale::new(ff::TargetValue::new(sp.clone(), parse_cf64_field(m, "std_dev")?)).map_err(se)?).map_err(se)?;
-            g.crps(&ff::TargetValue::new(sp, parse_cf64_field(m, "outcome")?)).map_err(se)
+    let (mut cs, mut ws) = (Vec::with_capacity(comps.len()), Vec::with_capacity(comps.len()));
+    for c in comps {
+        match c {
+            sc::ParsedMixtureComp::Atom { value, weight } => { cs.push(ff::MixtureComponent::Atom(tv(sp, value)?)); ws.push(pw(weight)?); }
+            sc::ParsedMixtureComp::Gaussian { mean, std_dev, weight } => { cs.push(ff::MixtureComponent::Gaussian(ff::Gaussian::new(tv(sp, mean)?, ff::TargetScale::new(tv(sp, std_dev)?).map_err(se)?).map_err(se)?)); ws.push(pw(weight)?); }
         }
-        "bernoulli_brier" => {
-            let ev = ff::EventSpace::new(opt_str_field(m, "event", "ev")?).map_err(se)?;
-            let b = ff::Bernoulli::new(ev, ff::Probability::new(parse_cf64_field(m, "probability")?).map_err(se)?);
-            let Some(JsonValue::Bool(occ)) = m.get("occurred") else { return Err("bernoulli_brier requires boolean `occurred`".into()); };
-            b.brier(*occ).map_err(se)
+    }
+    ff::GaussianMixture::new(cs, ws).map_err(se)
+}
+fn eval_score_entry(m: &BTreeMap<String, JsonValue>) -> Result<(ff::Score, Option<bool>), String> {
+    let raw = fpline_envelope::json::encode(&JsonValue::Object(m.clone())).map_err(|e| e.to_string())?;
+    let se = |e: ff::ScoreError| e.to_string();
+    match sc::decode_score_spec_json(&raw)? {
+        sc::ParsedScoreSpec::GaussianCrps { quantity, unit, mean, std_dev, outcome } => { let sp = ff::QuantitySpace::new(&quantity, &unit).map_err(se)?; Ok((ff::Gaussian::new(tv(&sp, mean)?, ff::TargetScale::new(tv(&sp, std_dev)?).map_err(se)?).map_err(se)?.crps(&tv(&sp, outcome)?).map_err(se)?, None)) }
+        sc::ParsedScoreSpec::GaussianLog { quantity, unit, mean, std_dev, outcome } => { let sp = ff::QuantitySpace::new(&quantity, &unit).map_err(se)?; Ok((ff::Gaussian::new(tv(&sp, mean)?, ff::TargetScale::new(tv(&sp, std_dev)?).map_err(se)?).map_err(se)?.log_score(&tv(&sp, outcome)?).map_err(se)?, None)) }
+        sc::ParsedScoreSpec::BernoulliBrier { event, probability, occurred } => Ok((ff::Bernoulli::new(ff::EventSpace::new(&event).map_err(se)?, pr(probability)?).brier(occurred).map_err(se)?, None)),
+        sc::ParsedScoreSpec::BernoulliLog { event, probability, occurred } => Ok((ff::Bernoulli::new(ff::EventSpace::new(&event).map_err(se)?, pr(probability)?).log_score(occurred).map_err(se)?, None)),
+        sc::ParsedScoreSpec::CdfGridCrps { quantity, unit, nodes, cdf, cert, outcome } => {
+            let sp = ff::QuantitySpace::new(&quantity, &unit).map_err(se)?;
+            let ns = nodes.into_iter().map(|v| tv(&sp, v)).collect::<Result<Vec<_>, _>>()?;
+            let cs = cdf.into_iter().map(pr).collect::<Result<Vec<_>, _>>()?;
+            let c = cert.map(|q| ff::QuadratureCertificate::new(&q.rule_id, &q.tail_treatment, &q.tolerance_id, q.node_count, cf64(q.error_bound)?).map_err(se)).transpose()?;
+            Ok((ff::CdfGrid::new(sp.clone(), ns, cs, c).map_err(se)?.crps(&tv(&sp, outcome)?).map_err(se)?, None))
         }
-        "cdf_grid_crps" => {
-            let sp = ff::QuantitySpace::new(opt_str_field(m, "quantity", "x")?, opt_str_field(m, "unit", "USD")?).map_err(se)?;
-            let (Some(JsonValue::Array(ns)), Some(JsonValue::Array(cs))) = (m.get("nodes"), m.get("cdf")) else { return Err("cdf_grid_crps requires `nodes` and `cdf` arrays".into()); };
-            let nodes = ns.iter().map(|v| Ok(ff::TargetValue::new(sp.clone(), parse_cf64_val(v, "node")?))).collect::<Result<Vec<_>, String>>()?;
-            let cdf = cs.iter().map(|v| ff::Probability::new(parse_cf64_val(v, "cdf")?).map_err(se)).collect::<Result<Vec<_>, String>>()?;
-            let cert = match m.get("certificate") {
-                None | Some(JsonValue::Null) => None,
-                Some(JsonValue::Object(cm)) => Some(ff::QuadratureCertificate::new(cm.get("rule_id").and_then(JsonValue::as_str).ok_or("certificate.rule_id required")?, cm.get("tail_treatment").and_then(JsonValue::as_str).ok_or("certificate.tail_treatment required")?, cm.get("tolerance_id").and_then(JsonValue::as_str).ok_or("certificate.tolerance_id required")?, cm.get("node_count").and_then(json_u64).and_then(|u| usize::try_from(u).ok()).ok_or("certificate.node_count required")?, parse_cf64_field(cm, "error_bound")?).map_err(se)?),
-                Some(_) => return Err("certificate must be object or null".into()),
-            };
-            ff::CdfGrid::new(sp.clone(), nodes, cdf, cert).map_err(se)?.crps(&ff::TargetValue::new(sp, parse_cf64_field(m, "outcome")?)).map_err(se)
+        sc::ParsedScoreSpec::QuantilePinball { quantity, unit, levels, weights, values, outcome } => {
+            let sp = ff::QuantitySpace::new(&quantity, &unit).map_err(se)?;
+            let rule = ff::QuantileRule::new(sp.clone(), levels.into_iter().map(pr).collect::<Result<_, _>>()?, weights.into_iter().map(pw).collect::<Result<_, _>>()?).map_err(se)?;
+            Ok((ff::QuantileForecast::new(rule, values.into_iter().map(|v| tv(&sp, v)).collect::<Result<_, _>>()?).map_err(se)?.score(&tv(&sp, outcome)?).map_err(se)?, None))
         }
-        other => Err(format!("unsupported forecast_score entry kind `{other}`")),
+        sc::ParsedScoreSpec::DiscreteCrps { quantity, unit, support, weights, outcome } => { let sp = ff::QuantitySpace::new(&quantity, &unit).map_err(se)?; Ok((ff::DiscreteDistribution::new(support.into_iter().map(|v| tv(&sp, v)).collect::<Result<_, _>>()?, weights.into_iter().map(pw).collect::<Result<_, _>>()?).map_err(se)?.crps(&tv(&sp, outcome)?).map_err(se)?, None)) }
+        sc::ParsedScoreSpec::DiscreteLog { quantity, unit, support, weights, outcome } => { let sp = ff::QuantitySpace::new(&quantity, &unit).map_err(se)?; Ok((ff::DiscreteDistribution::new(support.into_iter().map(|v| tv(&sp, v)).collect::<Result<_, _>>()?, weights.into_iter().map(pw).collect::<Result<_, _>>()?).map_err(se)?.log_score(&tv(&sp, outcome)?).map_err(se)?, None)) }
+        sc::ParsedScoreSpec::IntervalWinkler { quantity, unit, lower, upper, alpha, outcome } => {
+            let sp = ff::QuantitySpace::new(&quantity, &unit).map_err(se)?;
+            let iv = ff::CentralInterval::new(tv(&sp, lower)?, tv(&sp, upper)?, pr(alpha)?).map_err(se)?;
+            let y = tv(&sp, outcome)?;
+            Ok((iv.winkler(&y).map_err(se)?, Some(iv.coverage(&y).map_err(se)?.covered())))
+        }
+        sc::ParsedScoreSpec::MixtureCrps { quantity, unit, components, outcome } => { let sp = ff::QuantitySpace::new(&quantity, &unit).map_err(se)?; Ok((build_mix(&sp, components)?.crps(&tv(&sp, outcome)?).map_err(se)?, None)) }
+        sc::ParsedScoreSpec::MixtureLog { quantity, unit, components, declared_atoms, outcome } => {
+            let sp = ff::QuantitySpace::new(&quantity, &unit).map_err(se)?;
+            let dm = ff::DominatingMeasure::lebesgue_with_atoms(sp.clone(), declared_atoms.into_iter().map(|v| tv(&sp, v)).collect::<Result<_, _>>()?).map_err(se)?;
+            Ok((build_mix(&sp, components)?.log_score(&tv(&sp, outcome)?, &dm).map_err(se)?, None))
+        }
+        sc::ParsedScoreSpec::EvaluatedDensityLog { value, sample_space, measure, observation_id } => {
+            let dm = ff::DominatingMeasure::named(&sample_space, &measure).map_err(se)?;
+            Ok((ff::EvaluatedDensity::new(cf64(value)?, dm, &observation_id).map_err(se)?.log_score().map_err(se)?, None))
+        }
     }
 }
 
@@ -269,23 +294,51 @@ impl ServiceNode {
         let Some(mode) = req.get("mode").and_then(JsonValue::as_str) else { return self.w_usage(s, "CELL-FCST", verb, "InvalidMode", "forecast_score request requires `mode`."); };
         let bad617 = |msg: String| self.reply_refusal_for(Some(s), Some("CELL-FCST"), verb, 617, "ImproperScoringRule", &msg, ExitCode::Authorization, vec![]);
         match mode {
-            "cdf_grid_crps" => {
-                let mut entry = req.clone(); entry.insert("kind".into(), JsonValue::string("cdf_grid_crps"));
-                let sc = match eval_score_entry(&entry) { Ok(v) => v, Err(m) => return bad617(m) };
+            "cdf_grid_crps" | "score" => {
+                let mut entry = req.clone();
+                if mode == "cdf_grid_crps" { entry.insert("kind".into(), JsonValue::string("cdf_grid_crps")); }
+                let (sc, cov) = match eval_score_entry(&entry) { Ok(v) => v, Err(m) => return bad617(m) };
                 let loss = match sc.loss() { ff::LossValue::Finite(v) => f12(v.get()), ff::LossValue::PositiveInfinity => JsonValue::string("+inf") };
-                let data = BTreeMap::from([("recipe".into(), JsonValue::string("forecast_score")), ("mode".into(), JsonValue::string("cdf_grid_crps")), ("engine".into(), JsonValue::string("fpline-forecast::score::CdfGrid::crps")), ("loss".into(), loss), ("error_bound".into(), sc.error_bound().map_or(JsonValue::Null, |e| f12(e.get()))), ("evaluation".into(), JsonValue::string(format!("{:?}", sc.evaluation())))]);
-                self.reply_ok_latest(verb, data, format!("forecast_score cdf_grid_crps evaluated ({:?})", sc.evaluation()))
+                let mut data = BTreeMap::from([("recipe".into(), JsonValue::string("forecast_score")), ("mode".into(), JsonValue::string(mode)), ("engine".into(), JsonValue::string(if mode == "cdf_grid_crps" { "fpline-forecast::score::CdfGrid::crps" } else { "fpline-forecast::score" })), ("loss".into(), loss), ("error_bound".into(), sc.error_bound().map_or(JsonValue::Null, |e| f12(e.get()))), ("evaluation".into(), JsonValue::string(format!("{:?}", sc.evaluation()))), ("representation".into(), JsonValue::string(sc.representation().schema_name())), ("law_support".into(), JsonValue::string(format!("{:?}", sc.law_support()))), ("rule".into(), JsonValue::string(format!("{:?}", sc.contract().rule())))]);
+                if let Some(c) = cov { data.insert("interval_covered".into(), JsonValue::Bool(c)); }
+                self.reply_ok_latest(verb, data, format!("forecast_score {mode} evaluated ({:?})", sc.evaluation()))
             }
             "contrast" => {
                 let thresh = match req.get("threshold") { None | Some(JsonValue::Null) => CanonicalF64::new(0.0).expect("0.0"), Some(v) => match parse_cf64_val(v, "threshold") { Ok(x) => x, Err(m) => return bad617(m) } };
                 let parse_list = |k: &str| -> Result<Vec<ff::Score>, String> {
-                    match req.get(k) { Some(JsonValue::Object(o)) => Ok(vec![eval_score_entry(o)?]), Some(JsonValue::Array(arr)) => arr.iter().map(|v| match v { JsonValue::Object(o) => eval_score_entry(o), _ => Err(format!("`{k}` items must be objects")) }).collect(), _ => Err(format!("contrast requires `{k}` object or array")) }
+                    match req.get(k) { Some(JsonValue::Object(o)) => Ok(vec![eval_score_entry(o)?.0]), Some(JsonValue::Array(arr)) => arr.iter().map(|v| match v { JsonValue::Object(o) => Ok(eval_score_entry(o)?.0), _ => Err(format!("`{k}` items must be objects")) }).collect(), _ => Err(format!("contrast requires `{k}` object or array")) }
                 };
                 let (cands, refs) = match (parse_list("candidate"), parse_list("reference")) { (Ok(c), Ok(r)) => (c, r), (Err(m), _) | (_, Err(m)) => return bad617(m) };
                 let contrast = match if cands.len() == 1 && refs.len() == 1 { ff::contrast_scores(&cands[0], &refs[0], thresh) } else { ff::contrast_mean_losses(&cands, &refs, thresh) } { Ok(v) => v, Err(e) => return bad617(e.to_string()) };
                 let skill = match ff::skill_score(&cands, &refs) { Ok(v) => v, Err(e) => return bad617(e.to_string()) };
                 let data = BTreeMap::from([("recipe".into(), JsonValue::string("forecast_score")), ("mode".into(), JsonValue::string("contrast")), ("engine".into(), JsonValue::string("fpline-forecast::score::{contrast_scores,skill_score}")), ("count".into(), JsonValue::unsigned(skill.count as u64)), ("candidate_mean_loss".into(), f12(skill.candidate_mean_loss.get())), ("reference_mean_loss".into(), f12(skill.reference_mean_loss.get())), ("skill".into(), skill.skill.map_or(JsonValue::Null, |v| f12(v.get()))), ("contrast".into(), contrast_json(&contrast))]);
                 self.reply_ok_latest(verb, data, format!("forecast_score contrast count={}", skill.count))
+            }
+            "m0_register_info" => {
+                let target_key = match optional_opt_str_arg(req, "target_key") { Ok(v) => v, Err(m) => return self.w_usage(s, "CELL-FCST", verb, "InvalidTargetKey", m) };
+                let is_hindcast = match optional_bool_arg(req, "is_hindcast", false) { Ok(v) => v, Err(m) => return self.w_usage(s, "CELL-FCST", verb, "InvalidHindcastFlag", m) };
+                if target_key.is_some() || is_hindcast {
+                    if let Err(e) = ff::m0_register::reject_hindcast_as_prospective_skill(target_key.as_deref().unwrap_or(""), is_hindcast) {
+                        return self.w_code(s, "CELL-FCST", verb, Some(e.refusal_code()), "HindcastAsSkill", format!("{e:?}"));
+                    }
+                }
+                let p1 = match parse_opt_i128_arg(req, "ppi_prev_scaled") { Ok(v) => v, Err(m) => return self.w_usage(s, "CELL-FCST", verb, "InvalidPpi", m) };
+                let p2 = match parse_opt_i128_arg(req, "ppi_prev2_scaled") { Ok(v) => v, Err(m) => return self.w_usage(s, "CELL-FCST", verb, "InvalidPpi", m) };
+                let prev_c = match parse_opt_i128_arg(req, "prev_ceiling_hundredths_cent") { Ok(v) => v, Err(m) => return self.w_usage(s, "CELL-FCST", verb, "InvalidCeiling", m) };
+                let batch = ff::m0_register::M0RegistrationBatch::new();
+                let holdouts: Vec<JsonValue> = ff::m0_register::canonical_gtn_xpress_holdouts().into_iter().map(|h| JsonValue::Object(BTreeMap::from([("item_key".into(), JsonValue::string(h.item_key)), ("station_or_scope".into(), JsonValue::string(h.station_or_scope)), ("docket".into(), JsonValue::string(h.docket)), ("status".into(), JsonValue::string(h.status)), ("reason".into(), JsonValue::string(h.reason))]))).collect();
+                let mut data = BTreeMap::from([("recipe".into(), JsonValue::string("forecast_score")), ("mode".into(), JsonValue::string("m0_register_info")), ("engine".into(), JsonValue::string("fpline-forecast::m0_register")), ("holdout_count".into(), JsonValue::unsigned(holdouts.len() as u64)), ("holdouts".into(), JsonValue::Array(holdouts)), ("empty_batch_manifest_digest".into(), JsonValue::string(batch.manifest_digest().to_hex())), ("public_manifest_count".into(), JsonValue::unsigned(batch.public_manifest().len() as u64)), ("rm26_6_adder_millionths".into(), JsonValue::Number(ff::m0_register::RM26_6_ADDER_MILLIONTHS.to_string())), ("m0_end_cutoff_utc".into(), JsonValue::Number(ff::m0_register::M0_END_CUTOFF_2027_02_26_UTC.to_string()))]);
+                if let (Some(a), Some(b)) = (p1, p2) {
+                    let mult = match ff::m0_register::compute_rm26_6_multiplier_millionths(a, b) { Ok(v) => v, Err(e) => return self.w_code(s, "CELL-FCST", verb, Some(e.refusal_code()), "M0RegisterRefused", format!("{e:?}")) };
+                    data.insert("multiplier_millionths".into(), JsonValue::unsigned(mult));
+                    if let Some(pc) = prev_c {
+                        let ceil = match ff::m0_register::compute_ceiling_hundredths_cent(pc, mult) { Ok(v) => v, Err(e) => return self.w_code(s, "CELL-FCST", verb, Some(e.refusal_code()), "M0RegisterRefused", format!("{e:?}")) };
+                        data.insert("ceiling_hundredths_cent".into(), JsonValue::Number(ceil.to_string()));
+                    }
+                } else if p1.is_some() || p2.is_some() {
+                    return self.w_usage(s, "CELL-FCST", verb, "MissingPpiOperand", "m0_register_info requires both ppi_prev_scaled and ppi_prev2_scaled when computing multiplier.");
+                }
+                self.reply_ok_latest(verb, data, "forecast_score m0_register_info evaluated".into())
             }
             "climatology_and_leak" => {
                 let ev_name = match opt_str_field(req, "event", "binary_event") { Ok(v) => v, Err(m) => return bad617(m) };
@@ -311,7 +364,7 @@ impl ServiceNode {
                 let data = BTreeMap::from([("recipe".into(), JsonValue::string("forecast_score")), ("mode".into(), JsonValue::string("climatology_and_leak")), ("engine".into(), JsonValue::string("fpline-forecast::score::{empirical_climatology,is_clairvoyant_leak_flagged,evaluate_arm_refusals,skill_score}")), ("climatology_prob".into(), f12(clim.probability().value().get())), ("clairvoyant_leak_flagged".into(), JsonValue::Bool(leak)), ("refusal_gate_passed".into(), JsonValue::Bool(ref_gate.passed)), ("refusal_share".into(), f12(ref_gate.refusal_share.get())), ("candidate_mean_brier".into(), f12(skill.candidate_mean_loss.get())), ("climatology_mean_brier".into(), f12(skill.reference_mean_loss.get())), ("brier_skill_score".into(), skill.skill.map_or(JsonValue::Null, |v| f12(v.get())))]);
                 self.reply_ok_latest(verb, data, format!("forecast_score climatology_and_leak: leak={leak} refusal_gate_passed={}", ref_gate.passed))
             }
-            _ => self.w_usage(s, "CELL-FCST", verb, "InvalidMode", "forecast_score mode must be cdf_grid_crps|contrast|climatology_and_leak."),
+            _ => self.w_usage(s, "CELL-FCST", verb, "InvalidMode", "forecast_score mode must be score|cdf_grid_crps|contrast|climatology_and_leak|m0_register_info."),
         }
     }
 }
