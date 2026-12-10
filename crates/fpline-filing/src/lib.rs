@@ -12,6 +12,7 @@ pub mod dbf;
 pub mod ecfr;
 pub mod etariff;
 pub mod extract;
+pub mod ingest_codec;
 pub mod lexical;
 pub mod mapping;
 pub mod quarters;
