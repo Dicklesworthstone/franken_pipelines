@@ -806,6 +806,7 @@ writer = tl.TestlogWriter(
         "commit": commit_dig,
         "fd_core_00_toml": fd_core_toml_digest,
         "fixtures": fixtures_bundle_digest,
+        "mutation_library": fixtures_bundle_digest,
         "registry": budgets_digest,
         "stack_lock": stack_lock_digest,
         "toolchain": toolchain_digest,

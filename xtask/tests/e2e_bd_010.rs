@@ -3,7 +3,7 @@
 mod common;
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -28,7 +28,17 @@ fn e2e_bd_010_gate_scope() {
         .duration_since(UNIX_EPOCH)
         .expect("time since epoch")
         .as_nanos();
-    let log = std::env::temp_dir().join(format!(
+    let canonical_root = root.canonicalize().expect("resolve workspace root");
+    let external_temp = [
+        std::env::temp_dir(),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/var/tmp"),
+    ]
+    .into_iter()
+    .filter_map(|path| path.canonicalize().ok())
+    .find(|path| path.is_dir() && !path.starts_with(&canonical_root))
+    .expect("BD-010 requires a temporary directory outside the scanned checkout");
+    let log = external_temp.join(format!(
         "fpline-bd-010-{}-{started_at_ns}.ndjson",
         std::process::id()
     ));

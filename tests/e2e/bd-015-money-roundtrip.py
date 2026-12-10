@@ -120,6 +120,7 @@ def probe(binary, binary_digest, case):
     finally:
         os.environ.pop("FPLINE_E2E_MONEY_CASE", None)
     record["env"]["FPLINE_E2E_MONEY_CASE"] = case
+    record["env"] = dict(sorted(record["env"].items()))
     observed = {}
     for row in result.stdout.splitlines():
         if not row.startswith("BD015\t"):

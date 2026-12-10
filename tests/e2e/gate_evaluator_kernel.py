@@ -107,6 +107,7 @@ def run_kernel_probe(binary: Path, bin_pin: str, case: str):
         os.environ.pop(env_key, None)
 
     record["env"][env_key] = case
+    record["env"] = dict(sorted(record["env"].items()))
     _, marker, rest = result.stdout.partition("\nBD397\t")
     if not marker:
         return result.returncode, None, "missing BD397 probe frame", record, elapsed
@@ -152,6 +153,7 @@ def main() -> int:
     pins = {
         f"bin:{BIN}": bin_pin,
         "fixtures": fixtures_dig,
+        "mutation_library": fixtures_dig,
         "link_manifest:cli": cli_manifest_dig,
         "link_manifest:ci": ci_manifest_dig,
         "registry": tl.blake3_file(str(ROOT / "crates/fpline-registry/src/gate_eval.rs")),

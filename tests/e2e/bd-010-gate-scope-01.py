@@ -476,6 +476,7 @@ class Producer:
                 "commit": digest(binding["candidate_commit"].encode()),
                 "stack_lock": binding["stack_lock_digest"], "registry": binding["profiles_digest"],
                 "fixtures": binding["fixture_manifest_digest"],
+                "mutation_library": binding["fixture_manifest_digest"],
                 **{k: v for k, v in binding.items() if k.endswith("_digest")},
             },
             git_label=binding["candidate_commit"],

@@ -80,6 +80,7 @@ def run_probe(binary, pin, operation, args):
     finally:
         os.environ.pop(env_key, None)
     record["env"][env_key] = tl.canonical_json(request)
+    record["env"] = dict(sorted(record["env"].items()))
     _, start, body = result.stdout.partition("\nBD017\tstdout\n")
     out, stderr, tail = body.partition("\nBD017\tstderr\n")
     err, end, _ = tail.partition("\nBD017\tend\n")
@@ -109,7 +110,8 @@ def main():
     bin_pin = tl.blake3_file(str(binary))
     fixture_pins = {f"{family}.{name}": tl.blake3_file(str(GOLDEN / family / name))
                     for family in digest_pins for name in ("input.toml", "invalid.toml", "canonical.toml")}
-    pins = {f"bin:{BIN}": bin_pin, "fixtures": hash_text(tl.canonical_json(fixture_pins)),
+    fixtures_dig = hash_text(tl.canonical_json(fixture_pins))
+    pins = {f"bin:{BIN}": bin_pin, "fixtures": fixtures_dig, "mutation_library": fixtures_dig,
             "registry": tl.blake3_file(str(digests_path)), "chicago_tzif": tl.blake3_file(str(TZIF)),
             "stack_lock": tl.blake3_file(str(ROOT / "franken-stack.lock"))}
     label, pins["commit"] = tl.commit_digest(str(ROOT), list(pins.values()))
