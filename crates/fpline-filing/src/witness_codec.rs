@@ -1001,31 +1001,60 @@ impl AdmittedWitnessStore {
                 for b in opt_arr(obj, "bases")?.unwrap_or(&[]) {
                     bases.push(parse_basis_row(as_obj(b, "basis row")?)?);
                 }
+                let has_key = |m: &[(String, Value)], k: &str| m.iter().any(|(n, _)| n == k);
+                let meta_obj = |k: &str| if has_key(obj, k) { obj } else { adm_obj };
                 let src_res = SourceRestrictions {
-                    label: opt_label(obj, "confidentiality")?,
-                    rights: opt_rights_manifest(obj, "rights")?,
+                    label: opt_label(meta_obj("confidentiality"), "confidentiality")?,
+                    rights: opt_rights_manifest(meta_obj("rights"), "rights")?,
                 };
-                let sender = opt_label(obj, "sender_label")?;
+                let sender = opt_label(meta_obj("sender_label"), "sender_label")?;
                 check_ingest_label(&sender)?;
                 let bundle = crate::w26_bridge::admit_xbrl_from_bundle(
                     raw_xbrl, cmap_toml, exp_sha, exp_cmap, &tax_b, &req_b, adm_obj, act, &self.world,
                     bases, &src_res, &sender,
                 ).map_err(|(_, m)| WitnessError::Invalid(m))?;
-                let admission = build_bound_admission(obj, entry.seq, entry.cas_digest)?;
-                let public_proof = opt_obj(obj, "public_proof")?.map(|m| parse_public_proof(m, entry.cas_digest)).transpose()?;
-                let mut first_id = entry.subject.to_owned();
+                let adm_src = if has_key(obj, "available_to_decider") { obj } else { adm_obj };
+                let base_admission = build_bound_admission(adm_src, entry.seq, entry.cas_digest)?;
+                let public_proof = opt_obj(meta_obj("public_proof"), "public_proof")?
+                    .map(|m| parse_public_proof(m, entry.cas_digest))
+                    .transpose()?;
+                let mut staged = Vec::with_capacity(bundle.facts.len());
+                let mut seen_ids = BTreeSet::new();
+                let mut seen_subjs = BTreeSet::new();
                 for (idx, (subj, extr)) in bundle.facts.into_iter().enumerate() {
                     let fact = extr.fact().clone();
                     let id = fact.id().clone();
-                    if self.filing_facts.contains_key(&id) {
+                    if self.filing_facts.contains_key(&id) || !seen_ids.insert(id.clone()) {
                         return Err(WitnessError::Duplicate(format!("admitted xbrl filing fact `{id}` already exists")));
                     }
-                    let admitted = AdmittedFilingFact { fact: fact.clone(), admission: admission.clone(), public_proof: public_proof.clone() };
-                    self.probe_filing_history(&bundle.scope_tag, Some(admitted.clone()), None, None)?;
+                    if self.filing_subjects.contains_key(&subj) || !seen_subjs.insert(subj.clone()) {
+                        return Err(WitnessError::Duplicate(format!("admitted xbrl filing subject `{subj}` already exists")));
+                    }
+                    let offset = u32::try_from(idx).map_err(|_| WitnessError::Invalid("xbrl batch ordinal overflow".into()))?;
+                    let mut fact_adm = base_admission.clone();
+                    fact_adm.ordinal = base_admission.ordinal.checked_add(offset)
+                        .ok_or_else(|| WitnessError::Invalid("xbrl batch ordinal overflow".into()))?;
+                    staged.push((subj, id, fact.clone(), AdmittedFilingFact { fact, admission: fact_adm, public_proof: public_proof.clone() }));
+                }
+                // Validate the entire staged batch atomically against FilingHistory before mutating self.
+                {
+                    let mut versions: Vec<_> = self.filing_versions.iter().filter(|(t, _)| t == &bundle.scope_tag).map(|(_, v)| v.clone()).collect();
+                    let revisions: Vec<_> = self.filing_revisions.iter().filter(|(t, _)| t == &bundle.scope_tag).map(|(_, r)| r.clone()).collect();
+                    let orders: Vec<_> = self.filing_orders.iter().filter(|(t, _)| t == &bundle.scope_tag).map(|(_, o)| o.clone()).collect();
+                    versions.extend(staged.iter().map(|(_, _, _, adm)| adm.clone()));
+                    let scope = FilingDecisionScope {
+                        world: self.world.clone(),
+                        context: ScopeId::parse("CELL-FIL")?,
+                        principal: ScopeId::parse("ingest-probe")?,
+                        observation_policy: Digest::from_bytes([1u8; 32]),
+                    };
+                    let _ = FilingHistory::from_admitted(scope, versions, revisions, orders)?;
+                }
+                let first_id = staged.first().map_or_else(|| entry.subject.to_owned(), |(_, id, _, _)| id.to_string());
+                for (subj, id, fact, admitted) in staged {
                     self.filing_versions.push((bundle.scope_tag.clone(), admitted));
                     self.filing_facts.insert(id.clone(), fact);
-                    self.filing_subjects.insert(subj, id.clone());
-                    if idx == 0 { first_id = id.to_string(); }
+                    self.filing_subjects.insert(subj, id);
                 }
                 first_id
             }

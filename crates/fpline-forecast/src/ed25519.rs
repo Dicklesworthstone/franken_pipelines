@@ -515,6 +515,9 @@ pub fn verify_ed25519(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64
     let Some(r_pt) = ExtPoint::decompress(&r_bytes, d) else {
         return false;
     };
+    if r_pt.double(d2).double(d2).double(d2).is_identity() {
+        return false;
+    }
     let k_hash = sha512_parts(&[&r_bytes, public_key, message]);
     let k = reduce_mod_l(&k_hash);
     let lhs = ExtPoint::basepoint(d).mul_scalar(&s_bytes, d2);
@@ -762,10 +765,14 @@ mod tests {
             true,
         )
         .unwrap();
-        let nonce = BlindingNonce::from_bytes([7u8; 32]).unwrap();
+        let nonce = BlindingNonce::from_bytes(hex32("0123456789abcdef1032547698badcfe2468ace013579bdf0f1e2d3c4b5a6978")).unwrap();
         let commit = BlindedCommitment::commit(&reg, nonce);
-        let leaf_root = merkle_leaf_hash_blake3(commit.commitment_digest.as_bytes());
-        let sth_bytes = encode_sth_signed_bytes("rekor-m0-log", 1, 1_790_000_000, &leaf_root);
+        let rcpt_ts: i64 = 1_790_000_000;
+        let mut leaf_payload = Vec::with_capacity(40);
+        leaf_payload.extend_from_slice(commit.commitment_digest.as_bytes());
+        leaf_payload.extend_from_slice(&rcpt_ts.to_le_bytes());
+        let leaf_root = merkle_leaf_hash_blake3(&leaf_payload);
+        let sth_bytes = encode_sth_signed_bytes("rekor-m0-log", 1, rcpt_ts, &leaf_root);
         let (_, sig) = sign_ed25519(&seed, &sth_bytes);
         let frame = encode_merkle_proof_frame(&ParsedMerkleProof {
             leaf_index: 0,

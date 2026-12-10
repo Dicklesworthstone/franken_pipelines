@@ -241,12 +241,20 @@ pub struct CachedHttpValidator {
     pub retrieved_at_unix: i64,
 }
 
+pub fn sanitize_http_validator_val(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 1024 || trimmed.bytes().any(|b| b < 0x20 || b >= 0x7f) {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 pub fn header_value_ci<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.trim())
-        .filter(|v| !v.is_empty())
+        .and_then(|(_, v)| sanitize_http_validator_val(v))
 }
 
 pub fn load_validator_cache_json(
@@ -262,8 +270,8 @@ pub fn load_validator_cache_json(
         let raw_sha256 = v.get("raw_sha256").and_then(JsonValue::as_str).ok_or("validator missing raw_sha256")?.to_owned();
         let bytes = v.get("bytes").and_then(|n| match n { JsonValue::Number(s) => s.parse::<u64>().ok(), _ => None }).unwrap_or(0);
         let retrieved_at_unix = v.get("retrieved_at_unix").and_then(|n| match n { JsonValue::Number(s) => s.parse::<i64>().ok(), _ => None }).unwrap_or(0);
-        let etag = v.get("etag").and_then(JsonValue::as_str).map(ToOwned::to_owned);
-        let last_modified = v.get("last_modified").and_then(JsonValue::as_str).map(ToOwned::to_owned);
+        let etag = v.get("etag").and_then(JsonValue::as_str).and_then(sanitize_http_validator_val).map(ToOwned::to_owned);
+        let last_modified = v.get("last_modified").and_then(JsonValue::as_str).and_then(sanitize_http_validator_val).map(ToOwned::to_owned);
         out.insert(ep, CachedHttpValidator { etag, last_modified, cas_root, raw_sha256, bytes, retrieved_at_unix });
     }
     Ok(out)

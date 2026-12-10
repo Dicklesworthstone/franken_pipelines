@@ -1244,7 +1244,7 @@ pub fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, 
                 | "--legal-fact-ref"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
-                if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "raw_rss" | "dbf_hex" | "payload" | "concept_map_toml") && args.contains_key(&key) {
+                if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "raw_rss" | "dbf_hex" | "payload" | "concept_map_toml" | "before_xml" | "after_xml") && args.contains_key(&key) {
                     return Err("duplicate or conflicting raw payload option");
                 }
                 args.insert(key, JsonValue::string(rest[i + 1]));

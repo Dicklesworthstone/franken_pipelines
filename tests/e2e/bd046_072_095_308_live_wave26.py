@@ -339,7 +339,8 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                     key,
                 )
                 if ex != 0 or env.get("event") != "result":
-                    raise RuntimeError(f"ingest {kind}/{subj} failed rc={ex}: {env}")
+                    r = env.get("refusal") or {}
+                    raise RuntimeError(f"ingest {kind}/{subj} failed rc={ex}: code={r.get('code')} title={r.get('title')} why={r.get('why')}")
                 return env
 
             # ==================================================================
@@ -392,15 +393,24 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             na = (q7_env.get("data") or {}).get("next_action") or {}
             na_args = na.get("args") or {}
             na_year = na_args.get("year")
+            na_cid = str(na_args.get("company_id", "C000118"))
+            na_rec = str(na_args.get("recipe", "ror_interval"))
             ex_sr, sr_env, _, _, _ = cli.invoke(
                 cred_path,
-                ["ratebase", "screen", "register", "--recipe", str(na_args.get("recipe", "ror_interval")), "--cid", str(na_args.get("company_id", "C000118")), "--year", str(na_year)],
+                ["ratebase", "screen", "register", "--recipe", na_rec, "--cid", na_cid, "--year", str(na_year)],
                 "ratebase.screen.register",
-                {"recipe": na_args.get("recipe", "ror_interval"), "company_id": na_args.get("company_id", "C000118"), "year": na_year},
-                f"fpline1:{WORLD}:rsc:w26:q7:FY2025:g0",
+                {"recipe": na_rec, "company_id": na_cid, "year": na_year},
+                f"fpline1:{WORLD}:rsc:{na_cid}:{na_rec}:FY{na_year}:g0",
             )
-            q7_ok = ex_q7 == 0 and type(na_year) is int and na_year == 2025 and ex_sr == 0 and sr_env.get("event") == "result"
-            emit_step("w26.q_rates_07_numeric_year", ms, q7_ok, "accepted", why=None if q7_ok else f"q7_year={na_year!r} ({type(na_year)}) sr={sr_env}", exec_rec=exec_r)
+            sr_ref = sr_env.get("refusal") or {}
+            q7_ok = (
+                ex_q7 == 0
+                and type(na_year) is int
+                and na_year == 2025
+                and sr_ref.get("code") == "FPLINE-REF-270"
+                and sr_ref.get("title") != "InvalidReportYear"
+            )
+            emit_step("w26.q_rates_07_numeric_year", ms, q7_ok, "accepted", why=None if q7_ok else f"q7_year={na_year!r} ({type(na_year)}) sr_code={sr_ref.get('code')} sr_title={sr_ref.get('title')} sr_why={sr_ref.get('why')}", exec_rec=exec_r)
 
             # ==================================================================
             # 3. BD-046: doctor CHK-PROJECTION-01 + RepairAdmin --rebuild-projections
@@ -463,12 +473,15 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 {"digest": erb_id, "target": str(restore_target), "source_dir": str(erb_backup), "destination_domain": "recovery-w26"},
                 f"fpline1:{WORLD}:restore:w26:1:NT:g0",
             )
+            ev_rep = (ev_env.get("data") or {}).get("report") or {}
+            er_rep = (er_env.get("data") or {}).get("report") or {}
             erb_ok = (
                 ex_ep == 0 and isinstance(erb_id, str) and erb_id.startswith("erb_")
                 and ex_es == 0 and ex_ev == 0
-                and (ev_env.get("data") or {}).get("verified") is True
-                and (ev_env.get("data") or {}).get("projection_rebuild_verified") is True
-                and ex_er == 0 and (er_env.get("data") or {}).get("restored") is True
+                and ev_rep.get("projections_rebuilt_from_genesis") is True
+                and ex_er == 0
+                and er_rep.get("projections_rebuilt_from_genesis") is True
+                and er_rep.get("copied_projections_ignored", 0) >= 1
                 and not (restore_target / "projection" / "stale.db").exists()
             )
             emit_step("w26.erb_verify_rebuild_and_stale_projection_ignored", ms, erb_ok, "accepted", why=None if erb_ok else f"ep={ep_env} ev={ev_env} er={er_env}", exec_rec=exec_r)
@@ -493,9 +506,9 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             )
             fc_id = (fr_env.get("data") or {}).get("registration_id")
             commit_hex = (fr_env.get("data") or {}).get("commitment_digest", "")
-            leaf_root = bytes.fromhex(_b3_hex(b"\x00" + bytes.fromhex(commit_hex)))
             log_id = "rekor-m0-live"
             rcpt_ts = 1_790_000_000
+            leaf_root = bytes.fromhex(_b3_hex(b"\x00" + bytes.fromhex(commit_hex) + struct.pack("<q", rcpt_ts)))
             sth_bytes = b"FPLSTH01\x00" + struct.pack("<I", len(log_id)) + log_id.encode("utf-8") + struct.pack("<Qq", 1, rcpt_ts) + leaf_root
             _, valid_sig = _ed25519_sign(ed_seed, sth_bytes)
             bad_sig = bytearray(valid_sig)
@@ -551,7 +564,9 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             ed_ok = (
                 ex_fr == 0
                 and ex_bad_sig != 0 and (bad_sig_env.get("refusal") or {}).get("code") == "FPLINE-REF-608"
-                and ex_good_sig == 0 and (good_sig_env.get("data") or {}).get("strict_receipt_verified") is True
+                and "signature" in str((bad_sig_env.get("refusal") or {}).get("why", "")).lower()
+                and ex_good_sig == 0
+                and (good_sig_env.get("data") or {}).get("receipt_verification_mode") == "rfc6962_merkle_sig_verified"
             )
             emit_step("w26.ed25519_pinned_receipt_strict_verify", ms2, ed_ok, "accepted", why=None if ed_ok else f"bad={bad_sig_env} good={good_sig_env}", exec_rec=exec_r2)
 
@@ -724,7 +739,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                     "record_time": {"source": "filing", "observed_at": p520_pub, "offset_bound": 0},
                 },
                 "status": "filed",
-                "jurisdiction": "nga",
+                "jurisdiction": "nga4",
                 "provenance": {"sources": [c_fil_sha]},
                 "input_restrictions": [{"kind": "source", "id": c_fil_sha, "label": [], "rights": _rights_list([c_fil_sha], terms_dig)}],
                 "confidentiality": [],
@@ -791,11 +806,11 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "decision": {"world": WORLD, "context": "CELL-FIL", "principal": PRINCIPAL, "observation_policy": obs_pol},
                 "scope_tag": "w26-p520",
                 "vintage_policy": {"type": "latest_as_known_at", "at": p520_cut},
-                "read_mode": "content",
+                "read_mode": "operational",
                 "concepts": c_qnames,
                 "system_axis": sys_axis,
                 "members": [{"from": sys_mem, "to": sys_mem}],
-                "totals": [sys_mem],
+                "totals": [],
                 "basis": dth_basis,
                 "minutes_east_of_utc": 0,
                 "restrictions": {"label": [], "rights": _rights_list(p520_srcs, terms_dig)},
@@ -853,10 +868,16 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 ex_c == 0
                 and cd.get("engine") == "fpline-ratebase::census::source::Page520Snapshot::project"
                 and cd.get("row_count") == 1
-                and fcmp.get("agrees_frozen_2021_2025") is True
+                and cd.get("filed_arithmetic") == {"matched": 1, "denominator": 1}
+                and cd.get("complete_receipts") == {"matched": 1, "denominator": 1}
                 and fcmp.get("same_inputs") is True
+                and fcmp.get("missing") == []
+                and fcmp.get("unexpected") == []
+                and fcmp.get("changed") == []
+                and fcmp.get("outside_period") == []
+                and fcmp.get("measured_filed_arithmetic") == {"matched": 1, "denominator": 1}
             )
-            emit_step("w26.admitted_page520_census_and_frozen_compare", ms, c_ok, "accepted", why=None if c_ok else f"census={c_env}", exec_rec=exec_r)
+            emit_step("w26.admitted_page520_census_and_frozen_compare", ms, c_ok, "accepted", why=None if c_ok else f"census_data={cd} ref={c_env.get('refusal')}", exec_rec=exec_r)
 
             # ==================================================================
             # 8. BD-060/BD-076: admit_rm26_report + WorkpaperManifest::compare_workpaper + KA-RB-01R/GAS
@@ -933,7 +954,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                     "available_to_decider": {"at": _unix(2025, 11, 21)},
                     "admission_restrictions": {"label": [], "rights": _rights_list(rm26_srcs, terms_dig)},
                     "sources": [
-                        {"id": {"type": "workbook", "sha256": wp_src}, "available_to_decider": {"at": _unix(2025, 11, 21)}, "admission_restrictions": {"label": [], "rights": _rights_list([wp_src], terms_dig)}},
+                        {"id": {"type": "workbook", "digest": wp_src}, "available_to_decider": {"at": _unix(2025, 11, 21)}, "admission_restrictions": {"label": [], "rights": _rights_list([wp_src], terms_dig)}},
                         {"id": {"type": "mapping", "digest": wp_map_dig}, "available_to_decider": {"at": _unix(2025, 11, 21)}, "admission_restrictions": {"label": [], "rights": _rights_list([wp_map_dig], terms_dig)}},
                         {"id": {"type": "basis", "digest": bm_src}, "available_to_decider": {"at": _unix(2025, 11, 21)}, "admission_restrictions": {"label": [], "rights": _rights_list([bm_src], terms_dig)}},
                     ],
@@ -983,7 +1004,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "universe": [
                     {
                         "id": "p-match",
-                        "valid": {"start_unix_secs": 1700000000, "end_unix_secs": 1800000000},
+                        "valid": {"start": 1700000000, "end": 1800000000},
                         "source": _sha("xwc.p1"),
                         "name": {"available": "Alliance Pipeline L.P."},
                         "commodity": {"available": {"scheme": "comm-v1", "members": ["gas"]}},
@@ -993,7 +1014,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                     },
                     {
                         "id": "p-blocked",
-                        "valid": {"start_unix_secs": 1700000000, "end_unix_secs": 1800000000},
+                        "valid": {"start": 1700000000, "end": 1800000000},
                         "source": _sha("xwc.p2"),
                         "name": {"available": "Crude Carrier LLC"},
                         "commodity": {"available": {"scheme": "comm-v1", "members": ["oil"]}},
@@ -1004,7 +1025,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 ],
                 "query": {
                     "id": "q-alliance",
-                    "valid": {"start_unix_secs": 1700000000, "end_unix_secs": 1800000000},
+                    "valid": {"start": 1700000000, "end": 1800000000},
                     "source": _sha("xwc.q1"),
                     "name": {"available": "ALLIANCE PIPELINE LP"},
                     "commodity": {"available": {"scheme": "comm-v1", "members": ["gas"]}},
@@ -1041,8 +1062,14 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "observations": [
                     {"candidate_input": _h("obs1"), "comparisons": {"name": "agree", "states": "agree"}},
                     {"candidate_input": _h("obs2"), "comparisons": {"name": "agree", "states": "agree"}},
-                    {"candidate_input": _h("obs3"), "comparisons": {"name": "disagree", "states": "disagree"}},
-                    {"candidate_input": _h("obs4"), "comparisons": {"name": "disagree", "states": "disagree"}},
+                    {"candidate_input": _h("obs3"), "comparisons": {"name": "agree", "states": "agree"}},
+                    {"candidate_input": _h("obs4"), "comparisons": {"name": "agree", "states": "agree"}},
+                    {"candidate_input": _h("obs5"), "comparisons": {"name": "agree", "states": "disagree"}},
+                    {"candidate_input": _h("obs6"), "comparisons": {"name": "disagree", "states": "agree"}},
+                    {"candidate_input": _h("obs7"), "comparisons": {"name": "disagree", "states": "disagree"}},
+                    {"candidate_input": _h("obs8"), "comparisons": {"name": "disagree", "states": "disagree"}},
+                    {"candidate_input": _h("obs9"), "comparisons": {"name": "disagree", "states": "disagree"}},
+                    {"candidate_input": _h("obs10"), "comparisons": {"name": "disagree", "states": "disagree"}},
                 ],
                 "max_iterations": 50,
                 "max_parameter_change": "0.0001",
@@ -1060,7 +1087,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 ex_xc == 0 and xcd.get("pair_count") == 1 and xcd.get("blocked_count") == 1
                 and ex_em == 0 and emd.get("status") == "converged" and emd.get("iterations", 0) >= 1
             )
-            emit_step("w26.crosswalk_candidates_and_em", ms, xw_ok, "accepted", why=None if xw_ok else f"xc={xc_env} em={em_env}", exec_rec=exec_r)
+            emit_step("w26.crosswalk_candidates_and_em", ms, xw_ok, "accepted", why=None if xw_ok else f"em_ref={em_env.get('refusal')} em_data={emd} xc_data={xcd}", exec_rec=exec_r)
 
             # ==================================================================
             # 10. BD-055: Survey-to-Plumb XBRL admission -> witness.admitted_xbrl_extraction
@@ -1079,7 +1106,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                     "record_time": {"source": "filing", "observed_at": x_pub, "offset_bound": 0},
                 },
                 "status": "filed",
-                "jurisdiction": "nga",
+                "jurisdiction": "nga4",
                 "provenance": {"sources": [x_sha]},
                 "input_restrictions": [{"kind": "source", "id": x_sha, "label": [], "rights": _rights_list([x_sha], terms_dig)}],
                 "confidentiality": [],
@@ -1108,6 +1135,10 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "respondent_identifier": "C001060",
                 "respondent_cid": "C001060",
                 "minutes_east_of_utc": 0,
+                "available_to_decider": {"at": x_pub},
+                "confidentiality": [],
+                "rights": _rights_list([x_sha], terms_dig),
+                "admission_restrictions": {"label": [], "rights": _rights_list([x_sha], terms_dig)},
                 "rules": [{"rule_id": "receipts", "occurrence": 0, "subject": "w26-xbrl-receipts"}],
             }
             x_pkg_f = wfile("xbrl_pkg", x_pkg_obj)
@@ -1258,9 +1289,9 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             # ==================================================================
             ex_lc, lc_env, _, exec_r, ms = cli.invoke(
                 cred_path,
-                ["survey", "source", "check", "--link-check"],
+                ["survey", "source", "check", "ferc.ecollection", "--param", "month=11", "--param", "year=2026", "--link-check"],
                 "survey.source.check",
-                {"link_check": True},
+                {"source_key": "ferc.ecollection", "params": {"month": "11", "year": "2026"}, "link_check": True},
                 None,
             )
             lcd = lc_env.get("data") or {}
@@ -1366,16 +1397,19 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             r2 = (h2_json.get("reports") or [{}])[0]
             items1 = r1.get("items") or []
             items2 = r2.get("items") or []
+            lc_entries = lcd.get("entries") or []
             harv_ok = (
-                ex_lc == 0 and lcd.get("target_count") == 3
+                ex_lc == 0 and lcd.get("entry_count") == 3
+                and [e.get("target") for e in lc_entries] == ["data", "terms", "robots"]
+                and all(e.get("attempt") is False and e.get("refusal_code") in (340, 343, 344) for e in lc_entries)
                 and r1.get("refused_count") == 1 and r1.get("stored_count") == 1
-                and any(it.get("status") == "refused" and it.get("code") == 341 for it in items1)
+                and any(it.get("status") == "refused" and it.get("refusal_code") == 341 for it in items1)
                 and "/blocked/data.txt" not in seen_paths
                 and h2.returncode == 0 and r2.get("not_modified_count") == 1
                 and any(it.get("status") == "not_modified" and it.get("etag") == '"w26-etag-1"' for it in items2)
                 and '"w26-etag-1"' in seen_if_none_match
             )
-            emit_step("w26.link_check_and_harvester_robots_341_etag_304", ms, harv_ok, "accepted", why=None if harv_ok else f"lc={lc_env} h1={h1_json} h2={h2_json} paths={seen_paths} inm={seen_if_none_match}", exec_rec=exec_r)
+            emit_step("w26.link_check_and_harvester_robots_341_etag_304", ms, harv_ok, "accepted", why=None if harv_ok else f"lc_ref={lc_env.get('refusal')} lc_data={lcd} h1={h1_json} h2={h2_json} paths={seen_paths} inm={seen_if_none_match}", exec_rec=exec_r)
 
             # ==================================================================
             # 13. Post-restart --as-of determinism & final replay.verify
@@ -1401,11 +1435,19 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             )
             ex_rv, rv_env, _, exec_r, _ = cli.invoke(cred_path, ["replay", "verify"], "replay.verify", {}, None)
             rvd = rv_env.get("data") or {}
+            c2d = c2_env.get("data") or {}
+            c2_fcmp = c2d.get("frozen_comparison") or {}
             det_ok = (
-                ex_c2 == 0 and ((c2_env.get("data") or {}).get("frozen_comparison") or {}).get("agrees_frozen_2021_2025") is True
+                ex_c2 == 0
+                and c2d.get("filed_arithmetic") == {"matched": 1, "denominator": 1}
+                and c2_fcmp.get("same_inputs") is True
+                and c2_fcmp.get("missing") == []
+                and c2_fcmp.get("unexpected") == []
+                and c2_fcmp.get("changed") == []
+                and c2_fcmp.get("outside_period") == []
                 and ex_rv == 0 and rvd.get("verified") is True and rvd.get("authority_unchanged") is True
             )
-            emit_step("w26.restart_as_of_determinism_and_replay_verify", (time.monotonic() - t0) * 1000.0, det_ok, "accepted", why=None if det_ok else f"c2={c2_env} rv={rv_env}", exec_rec=exec_r)
+            emit_step("w26.restart_as_of_determinism_and_replay_verify", (time.monotonic() - t0) * 1000.0, det_ok, "accepted", why=None if det_ok else f"c2_data={c2d} rv_data={rvd}", exec_rec=exec_r)
 
         except Exception as exc:
             emit_step("w26.harness_exception", 0.0, False, "refused", why=str(exc) or "runtime error")

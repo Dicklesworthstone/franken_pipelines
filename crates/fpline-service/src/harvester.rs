@@ -492,30 +492,9 @@ impl HarvesterEngine {
         if scheme == "http" && (!self.config.allow_loopback || (host != "127.0.0.1" && host != "localhost")) {
             return refuse(342, "InsecureEndpoint", "http:// endpoints are forbidden outside explicit loopback test mode".into(), false);
         }
-        // 5b. Live `/robots.txt` fetch + `fpline_harvest::robots::RobotsRules` enforcement when enabled.
-        if self.config.check_robots {
-            let origin = format!("{scheme}://{host}{}", port.map(|p| format!(":{p}")).unwrap_or_default());
-            if !self.robots_cache.contains_key(&origin) {
-                let raw_tok = self.config.user_agent.split('/').next().unwrap_or("fpline").trim();
-                let client = if !raw_tok.is_empty() && raw_tok.len() <= 128 && raw_tok.bytes().all(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'-')) { raw_tok } else { "fpline" };
-                let parsed = match transport.get(&format!("{origin}/robots.txt"), &self.config.user_agent, fpline_harvest::MAX_ROBOTS_BYTES) {
-                    Ok(r) if r.status == 200 && r.transfer_complete => fpline_harvest::robots::RobotsRules::parse(&r.body, client).map_err(|e| format!("malformed robots.txt: {e}")),
-                    Ok(r) if matches!(r.status, 404 | 410) => Ok(fpline_harvest::robots::RobotsRules { client: client.to_ascii_lowercase(), rules: Vec::new() }),
-                    Ok(r) => Err(format!("robots.txt returned HTTP {} (fail closed)", r.status)),
-                    Err(e) => Err(format!("robots.txt fetch failed (fail closed): {e}")),
-                };
-                self.robots_cache.insert(origin.clone(), parsed);
-            }
-            match self.robots_cache.get(&origin) {
-                Some(Ok(rules)) if rules.allows(&path_query) => {}
-                Some(Ok(_)) => return refuse(341, "RobotsDisallowed", format!("live robots.txt at {origin}/robots.txt disallows {path_query}"), true),
-                Some(Err(msg)) => return refuse(341, "RobotsDisallowed", msg.clone(), true),
-                None => return refuse(341, "RobotsDisallowed", "robots.txt evaluation unavailable".into(), true),
-            }
-        }
 
         // 6. Unified idempotent completion guard across governor, CELL-SRC, outbox/, processed_outbox/,
-        //    and per-request bindings/ (runs even when governor.chk is absent/reinitialized!).
+        //    and per-request bindings/ (runs BEFORE any live /robots.txt or GET network I/O!).
         let req_digest = hash(format!("fpline.harvest.req.v1:{}", item.request_id).as_bytes());
         let gov_completed = self.governor.completed(req_digest);
         let (mut matched, mut conflicting, mut first_scan_err) = (false, false, None::<String>);
@@ -580,6 +559,28 @@ impl HarvesterEngine {
         }
         if gov_completed {
             return Ok(HarvestItemOutcome::Refused { request_id: item.request_id.clone(), source_key: item.source_key.clone(), code: 560, title: "KeyConflict".into(), detail: "request_id already consumed governor budget without a durable receipt; allocate a fresh request_id to retry".into(), network_attempted: false });
+        }
+
+        // 6b. Live `/robots.txt` fetch + `fpline_harvest::robots::RobotsRules` enforcement (after local idempotency).
+        if self.config.check_robots {
+            let origin = format!("{scheme}://{host}{}", port.map(|p| format!(":{p}")).unwrap_or_default());
+            if !self.robots_cache.contains_key(&origin) {
+                let raw_tok = self.config.user_agent.split('/').next().unwrap_or("fpline").trim();
+                let client = if !raw_tok.is_empty() && raw_tok.len() <= 128 && raw_tok.bytes().all(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'-')) { raw_tok } else { "fpline" };
+                let parsed = match transport.get(&format!("{origin}/robots.txt"), &self.config.user_agent, fpline_harvest::MAX_ROBOTS_BYTES) {
+                    Ok(r) if r.status == 200 && r.transfer_complete => fpline_harvest::robots::RobotsRules::parse(&r.body, client).map_err(|e| format!("malformed robots.txt: {e}")),
+                    Ok(r) if matches!(r.status, 404 | 410) => Ok(fpline_harvest::robots::RobotsRules { client: client.to_ascii_lowercase(), rules: Vec::new() }),
+                    Ok(r) => Err(format!("robots.txt returned HTTP {} (fail closed)", r.status)),
+                    Err(e) => Err(format!("robots.txt fetch failed (fail closed): {e}")),
+                };
+                self.robots_cache.insert(origin.clone(), parsed);
+            }
+            match self.robots_cache.get(&origin) {
+                Some(Ok(rules)) if rules.allows(&path_query) => {}
+                Some(Ok(_)) => return refuse(341, "RobotsDisallowed", format!("live robots.txt at {origin}/robots.txt disallows {path_query}"), true),
+                Some(Err(msg)) => return refuse(341, "RobotsDisallowed", msg.clone(), true),
+                None => return refuse(341, "RobotsDisallowed", "robots.txt evaluation unavailable".into(), true),
+            }
         }
 
         // 7. Spend governor budget AND checkpoint write-ahead BEFORE sending any network bytes.
@@ -698,11 +699,7 @@ impl HarvesterEngine {
             if let Some(lm) = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "last-modified") { cached.last_modified = Some(lm.to_owned()); }
             cached.retrieved_at_unix = now_secs;
             self.validators.insert(canon_ep.clone(), cached.clone());
-            if let Ok(Some(hdir)) = crate::daemon::ensure_harvester_dir(&self.config.data_dir, None, true)
-                && let Ok(vb) = fpline_harvest::plan_codec::encode_validator_cache_json(&self.validators)
-            {
-                let _ = fpline_runtime::fs_ops::write_atomic_private(&hdir, "validators.json", &vb);
-            }
+            self.persist_validators()?;
             let _ = self.governor.complete(&reservation, TransportOutcome::Http(304), retry_after, now)
                 .map_err(|e| format!("governor complete 304: {e}"))?;
             self.persist_governor_checkpoint()?;
@@ -798,11 +795,7 @@ impl HarvesterEngine {
                 etag, last_modified, cas_root: cas_receipt.root.to_hex(), raw_sha256: sha256_hex.clone(),
                 bytes: cas_receipt.total_bytes, retrieved_at_unix: now_secs,
             });
-            if let Ok(Some(hdir)) = crate::daemon::ensure_harvester_dir(&self.config.data_dir, None, true)
-                && let Ok(vb) = fpline_harvest::plan_codec::encode_validator_cache_json(&self.validators)
-            {
-                let _ = fpline_runtime::fs_ops::write_atomic_private(&hdir, "validators.json", &vb);
-            }
+            self.persist_validators()?;
         }
         Ok(HarvestItemOutcome::Stored {
             request_id: item.request_id.clone(),
@@ -814,6 +807,14 @@ impl HarvesterEngine {
             cell_src_seq,
             receipt_digest,
         })
+    }
+
+    fn persist_validators(&self) -> Result<(), String> {
+        let hdir = crate::daemon::ensure_harvester_dir(&self.config.data_dir, None, true)?
+            .ok_or_else(|| "missing harvester dir for validators.json".to_owned())?;
+        let vb = fpline_harvest::plan_codec::encode_validator_cache_json(&self.validators)?;
+        fpline_runtime::fs_ops::write_atomic_private(&hdir, "validators.json", &vb).map_err(|e| format!("persist validators.json: {e}"))?;
+        Ok(())
     }
 
     fn check_binding_file(data_dir: &Path, req_digest: Digest, item: &HarvestWorkItem, canon_ep: &str) -> Result<Option<bool>, String> {

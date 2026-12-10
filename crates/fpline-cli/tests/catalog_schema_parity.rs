@@ -1,4 +1,4 @@
-//! Wave-26 compiled-binary `--docs --json` surface schema parity test (`BD-045`, `BD-102`).
+//! Wave-26 compiled-binary `robot-docs --json` surface schema parity test (`BD-045`, `BD-102`).
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 
@@ -8,17 +8,23 @@ use fpline_verbs::wire::{JsonValue, json};
 fn fpline_binary_robot_docs_declares_all_wave26_recipes_and_args() {
     let bin = env!("CARGO_BIN_EXE_fpline");
     let out = Command::new(bin)
-        .args(["--docs", "--json"])
+        .args(["robot-docs", "--json"])
         .output()
-        .expect("run fpline --docs --json");
+        .expect("run fpline robot-docs --json");
     assert!(
         out.status.success(),
-        "fpline --docs --json failed: {}",
-        String::from_utf8_lossy(&out.stderr)
+        "fpline robot-docs --json failed (status={:?}): stderr={} stdout={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout),
     );
-    let parsed = json::parse(&out.stdout).expect("parse robot docs JSON");
-    let JsonValue::Array(verbs) = parsed.get("verbs").expect("verbs array") else {
-        panic!("missing verbs array in fpline --docs --json");
+    let parsed = json::parse(&out.stdout).expect("parse robot docs envelope JSON");
+    let catalog = parsed
+        .get("data")
+        .and_then(|d| d.get("catalog"))
+        .expect("data.catalog in fpline robot-docs --json envelope");
+    let JsonValue::Array(verbs) = catalog.get("verbs").expect("verbs array") else {
+        panic!("missing verbs array in fpline robot-docs --json");
     };
     let mut descs = BTreeMap::new();
     let mut args_by_verb: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -26,13 +32,11 @@ fn fpline_binary_robot_docs_declares_all_wave26_recipes_and_args() {
         let id = v.get("id").and_then(JsonValue::as_str).expect("verb id").to_owned();
         let desc = v.get("description").and_then(JsonValue::as_str).unwrap_or("").to_owned();
         let mut names = BTreeSet::new();
-        if let Some(JsonValue::Object(input)) = v.get("input")
-            && let Some(JsonValue::Array(arr)) = input.get("arguments")
+        if let Some(JsonValue::Object(input)) = v.get("input_schema")
+            && let Some(JsonValue::Object(props)) = input.get("properties")
         {
-            for a in arr {
-                if let Some(name) = a.get("name").and_then(JsonValue::as_str) {
-                    names.insert(name.to_owned());
-                }
+            for name in props.keys() {
+                names.insert(name.clone());
             }
         }
         descs.insert(id.clone(), desc);

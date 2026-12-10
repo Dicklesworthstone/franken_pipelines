@@ -62,13 +62,21 @@ fn e2e_bd_046_072_095_308_live_wave26() {
     let output = cmd
         .output()
         .expect("execute tests/e2e/bd046_072_095_308_live_wave26");
-    assert!(
-        output.status.success(),
-        "bd046_072_095_308_live_wave26 failed ({:?}):\nstdout={}\nstderr={}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr),
-    );
+    if !output.status.success() {
+        let fails = std::fs::read_to_string(&out_log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"verdict\":\"FAIL\""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        panic!(
+            "bd046_072_095_308_live_wave26 failed ({:?}):\nstdout={}\nstderr={}\nfailed_steps:\n{}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+            fails,
+        );
+    }
     let raw = std::fs::read(&out_log).expect("read Wave-26 output log");
     let digest = format!("blake3:{}", hash(&raw).to_hex());
     let stdout = String::from_utf8_lossy(&output.stdout);

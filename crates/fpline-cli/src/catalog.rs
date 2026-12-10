@@ -557,9 +557,9 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "survey_source_check",
         "Dry-run §47.3 source admission via fpline-harvest::SourceCatalog::admit (or --link-check LinkCheckPlan) returning scoped plan or typed §47.12 refusal (zero network I/O).",
         vec![
-            str_arg("source_key", "Source key identifier (e.g. ferc.ecollection; optional with --link-check).", false),
+            str_arg("source_key", "Source key identifier (e.g. ferc.ecollection).", true),
             object_arg("params", "Template parameters passed as repeatable --param key=value pairs."),
-            bool_arg("link_check", "Emit deterministic LinkCheckPlan dry-run targets (all 3 canonical targets or filtered by --source-key)."),
+            bool_arg("link_check", "Emit deterministic LinkCheckPlan dry-run targets (Data, Terms, Robots) for --source-key."),
         ],
         None,
     );
@@ -872,13 +872,11 @@ mod tests {
             let id = v.get("id").and_then(JsonValue::as_str).expect("verb id").to_owned();
             let desc = v.get("description").and_then(JsonValue::as_str).unwrap_or("").to_owned();
             let mut arg_names = BTreeSet::new();
-            if let Some(JsonValue::Object(input)) = v.get("input")
-                && let Some(JsonValue::Array(arr)) = input.get("arguments")
+            if let Some(JsonValue::Object(input)) = v.get("input_schema")
+                && let Some(JsonValue::Object(props)) = input.get("properties")
             {
-                for a in arr {
-                    if let Some(name) = a.get("name").and_then(JsonValue::as_str) {
-                        arg_names.insert(name.to_owned());
-                    }
+                for name in props.keys() {
+                    arg_names.insert(name.clone());
                 }
             }
             descs.insert(id.clone(), desc);
@@ -900,7 +898,7 @@ mod tests {
             ("replay.bundle.verify", &["replay", "bundle", "verify", "erb_1234", "--verify-rebuild", "--peer-uid", "1000"], &["erb_id", "verify_rebuild"]),
             ("reg.show", &["reg", "show", "18 CFR 342.3", "--as-of", "2025-07-01", "--reject-quarantined", "--peer-uid", "1000"], &["cite", "as_of", "reject_quarantined"]),
             ("reg.diff", &["reg", "diff", "--kind", "etariff", "--before-xml", "<a/>", "--after-xml", "<b/>", "--peer-uid", "1000"], &["kind", "before_xml", "after_xml"]),
-            ("survey.source.check", &["survey", "source", "check", "--link-check", "--peer-uid", "1000"], &["link_check"]),
+            ("survey.source.check", &["survey", "source", "check", "ferc.ecollection", "--param", "month=11", "--param", "year=2026", "--link-check", "--peer-uid", "1000"], &["source_key", "params", "link_check"]),
             ("survey.source.harvest", &["survey", "source", "harvest", "--source-key", "ferc.ecollection", "--endpoint", "https://example.invalid/x", "--feed", "f1", "--host-class", "federal_bulk", "--request-id", "req-1", "--terms-resolved", "--stage-plan", "--peer-uid", "1000"], &["source_key", "endpoint", "feed", "host_class", "request_id", "terms_resolved", "stage_plan"]),
             ("ratebase.screen.run", &["ratebase", "screen", "run", "--recipe", "census", "--census-id", "c1", "--panel-id", "p1", "--manifest-id", "m1", "--workbook-hex", "aabb", "--rm26-report-json", "{}", "--crosswalk-json", "{}", "--request-json", "{\"mode\":\"score\"}", "--peer-uid", "1000"], &["recipe", "census_id", "panel_id", "manifest_id", "workbook_hex", "rm26_report_json", "crosswalk_json", "request"]),
             ("ratebase.known-answer.run", &["ratebase", "known-answer", "run", "KA-RB-01R", "--oracle", "nopr", "--index-year", "2026", "--manifest-id", "m1", "--peer-uid", "1000"], &["ka_id", "oracle", "index_year", "manifest_id"]),

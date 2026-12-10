@@ -593,7 +593,7 @@ mod tests {
         let cand_raw = br#"{
             "universe": [{
                 "id": "p1",
-                "valid": {"start_unix_secs": 1700000000, "end_unix_secs": 1800000000},
+                "valid": {"start": 1700000000, "end": 1800000000},
                 "source": "1111111111111111111111111111111111111111111111111111111111111111",
                 "name": {"available": "Alpha Pipe LLC"},
                 "commodity": {"available": {"scheme": "comm-v1", "members": ["gas"]}},
@@ -603,7 +603,7 @@ mod tests {
             }],
             "query": {
                 "id": "q1",
-                "valid": {"start_unix_secs": 1700000000, "end_unix_secs": 1800000000},
+                "valid": {"start": 1700000000, "end": 1800000000},
                 "source": "2222222222222222222222222222222222222222222222222222222222222222",
                 "name": {"available": "ALPHA PIPE"},
                 "commodity": {"available": {"scheme": "comm-v1", "members": ["gas"]}},

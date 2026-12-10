@@ -267,4 +267,30 @@ fn live_sources_toml_refuses_automated_acquisition_while_uncaptured_and_unapprov
         ),
         "expected fail-closed refusal carrying OPEN-010, got {ebb_chk:?}"
     );
+
+    // Prove SourceCatalog::dry_run_link_check produces a real 3-target [data, terms, robots]
+    // LinkCheckPlan under fail-closed SourcePolicy (every entry Unattempted with 340/343/344).
+    let link_plan = catalog
+        .dry_run_link_check(
+            &world,
+            "ferc.ecollection",
+            &BTreeMap::from([("month".into(), "11".into()), ("year".into(), "2026".into())]),
+            at(0),
+        )
+        .expect("dry_run_link_check ferc.ecollection");
+    match link_plan {
+        fpline_harvest::DryRunLinkCheckResult::Planned { entries, .. } => {
+            assert_eq!(entries.len(), 3, "expected [data, terms, robots], got {entries:?}");
+            let targets: Vec<&str> = entries.iter().map(|e| e.target).collect();
+            assert_eq!(targets, vec!["data", "terms", "robots"]);
+            for entry in &entries {
+                assert!(!entry.attempt, "uncaptured source must stay fail-closed: {entry:?}");
+                assert!(
+                    matches!(entry.refusal_code, Some(340 | 343 | 344)),
+                    "expected fail-closed terms/rights refusal on {entry:?}"
+                );
+            }
+        }
+        other => panic!("expected Planned LinkCheckPlan for ferc.ecollection, got {other:?}"),
+    }
 }

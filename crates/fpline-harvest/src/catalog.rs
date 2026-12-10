@@ -5,11 +5,12 @@ use crate::{
 };
 use fpline_claim::{
     ClaimError, DisclosureForm, DisclosurePolicy, DisclosureUse, DisclosureVenue, Label, Projected,
-    Recipient, RightsManifest, ScopeId, SourceRights, SourceUse, ViewContext, ViewerContext,
+    Recipient, RightsGrant, RightsManifest, ScopeId, SourceRights, SourceUse, ViewContext,
+    ViewerContext,
 };
 use fpline_core::{Digest, WorldId, hash::hash};
 use fpline_registry::{AccessTerms, Registry, RegistryKind, Rows, SourceCard};
-use fpline_time::{CivilDate, Instant};
+use fpline_time::{CivilDate, Instant, TimeInterval};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One endpoint disposition inside a dry-run `LinkCheckPlan` (`survey.source.check --link-check`).
@@ -391,7 +392,6 @@ impl SourceCatalog {
                 owner_decisions: Vec::new(),
             },
         )?;
-        let disclosure = DisclosurePolicy::new(1, vec![(world.clone(), Label::public())], vec![], vec![])?;
         let viewer = ViewerContext::from_resolved(
             world.clone(),
             Recipient::Principal(sid("harvester")?),
@@ -400,6 +400,33 @@ impl SourceCatalog {
         );
         let bound = self.bind_source(source_key, &entry.terms.artifact_scope, hash(source_key.as_bytes()))?;
         let rights = RightsManifest::new([bound.rights()])?;
+        let validity = TimeInterval::new(
+            at.checked_add_seconds(-60).map_err(|_| HarvestError::invalid("link_check_window", "timestamp underflow"))?,
+            at.checked_add_seconds(60).map_err(|_| HarvestError::invalid("link_check_window", "timestamp overflow"))?,
+        ).map_err(|_| HarvestError::invalid("link_check_window", "invalid validity interval"))?;
+        // Grant internal dry-run plan-inspection rights to the `harvester` viewer ONLY so
+        // `link_check_plan` executes its fail-closed `SourcePolicy` evaluation over [Data, Terms, Robots].
+        // `SourcePolicy` itself carries zero permissions/readings, so uncaptured sources remain refused.
+        let plan_view_grant = RightsGrant {
+            id: sid("dryrun.linkcheck.plan")?,
+            source: bound.rights(),
+            world: world.clone(),
+            recipients: BTreeSet::from([Recipient::Principal(sid("harvester")?)]),
+            purposes: BTreeSet::from([sid("analysis")?]),
+            venues: BTreeSet::from([DisclosureVenue::Internal(sid("research")?)]),
+            forms: BTreeSet::from([DisclosureForm::Artifact]),
+            fields: BTreeSet::from([sid("raw")?]),
+            byte_objects: BTreeSet::from([bound.rights().source]),
+            reconstruction_inputs: BTreeSet::from([hash(b"dry_run_link_check")]),
+            required_conditions: BTreeSet::new(),
+            validity,
+        };
+        let disclosure = DisclosurePolicy::new(
+            1,
+            vec![(world.clone(), Label::public())],
+            vec![],
+            vec![plan_view_grant],
+        )?;
         let usage = DisclosureUse {
             venue: DisclosureVenue::Internal(sid("research")?),
             form: DisclosureForm::Artifact,

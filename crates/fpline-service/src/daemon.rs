@@ -1934,7 +1934,7 @@ impl ServiceNode {
         };
         let copied_projections = count_regular_files_readonly(&dest_dir.join("projection"));
         let rebuilt_ok = if verify_rebuild {
-            self.verify_disposable_projection_rebuild(&dest_dir, &loaded.bundle.anchor_id).is_ok()
+            self.verify_disposable_projection_rebuild(&dest_dir, &loaded.bundle).is_ok()
         } else {
             false
         };
@@ -1959,29 +1959,39 @@ impl ServiceNode {
         }
     }
 
-    fn verify_disposable_projection_rebuild(&self, dir: &Path, anchor_id: &str) -> Result<[u8; 32], String> {
+    fn verify_disposable_projection_rebuild(&self, dir: &Path, bundle: &fpline_formats::erb::EvidenceRecoveryBundle) -> Result<[u8; 32], String> {
         let mut store = ProjectionStore::open_segments(self.projection.amount_scale().clone());
         let mut batches = Vec::new();
         let fil_dir = dir.join("ledger").join(ContextId::CellFil.as_str());
-        if let Ok(rd) = fs::read_dir(&fil_dir) {
-            let mut segs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|s| s.to_str()) == Some("seg")).collect();
-            segs.sort();
-            for p in segs {
-                let bytes = read_bounded_regular_file(&p, 64 * 1024 * 1024)?;
-                for batch in fpline_ledger::read_segment_batches_readonly(&bytes).map_err(|e| format!("decode seg: {e}"))? {
-                    let mut events = Vec::new();
-                    for delta in &batch.deltas {
-                        if delta.kind == "filing.fact" && let Some(row) = decode_filing_delta(batch.seq, delta) { events.push(ProjectionEvent::UpsertFilingFact(row)); }
-                        else if delta.kind == "tariff.text" && let Some(row) = decode_tariff_delta(batch.seq, delta) { events.push(ProjectionEvent::UpsertTariffText(row)); }
-                    }
-                    batches.push(ProjectionBatch { context: ContextId::CellFil.as_str().to_owned(), seq: batch.seq, batch_digest: *batch.digest().as_bytes(), events });
+        let has_fil = bundle.segments.iter().any(|s| s.context == ContextId::CellFil.as_str());
+        match fs::symlink_metadata(&fil_dir) {
+            Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {
+                let mut best: Option<(u64, PathBuf)> = None;
+                for ent in fs::read_dir(&fil_dir).map_err(|e| format!("read CELL-FIL dir: {e}"))? {
+                    let p = ent.map_err(|e| format!("CELL-FIL entry: {e}"))?.path();
+                    let gen_id = p.file_name().and_then(|s| s.to_str()).and_then(|n| n.strip_prefix("gen-")?.strip_suffix(".seg"))
+                        .filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_digit())).and_then(|d| d.parse::<u64>().ok());
+                    if let Some(g) = gen_id && best.as_ref().is_none_or(|(cur, _)| g > *cur) { best = Some((g, p)); }
                 }
+                if let Some((_, seg_path)) = best {
+                    let bytes = read_bounded_regular_file(&seg_path, 64 * 1024 * 1024)?;
+                    for batch in fpline_ledger::read_segment_batches_readonly(&bytes).map_err(|e| format!("decode seg: {e}"))? {
+                        let mut events = Vec::new();
+                        for delta in &batch.deltas {
+                            if delta.kind == "filing.fact" { events.push(ProjectionEvent::UpsertFilingFact(decode_filing_delta(batch.seq, delta).ok_or("corrupt filing.fact delta")?)); }
+                            else if delta.kind == "tariff.doc" { events.push(ProjectionEvent::UpsertTariffText(decode_tariff_delta(batch.seq, delta).ok_or("corrupt tariff.doc delta")?)); }
+                        }
+                        batches.push(ProjectionBatch { context: ContextId::CellFil.as_str().to_owned(), seq: batch.seq, batch_digest: *batch.digest().as_bytes(), events });
+                    }
+                } else if has_fil { return Err("ERB declares CELL-FIL segment but no canonical gen-*.seg exists".into()); }
             }
+            Ok(_) => return Err("CELL-FIL ledger path is symlink or non-directory".into()),
+            Err(_) if !has_fil => {}
+            Err(e) => return Err(format!("missing CELL-FIL dir for ERB segment: {e}")),
         }
         let max_seq = batches.iter().map(|b| b.seq).max().unwrap_or(0);
-        let cut = ProjectionCut { anchor_id: anchor_id.to_owned(), anchor_digest: *hash(anchor_id.as_bytes()).as_bytes(), context_heads: BTreeMap::from([(ContextId::CellFil.as_str().to_owned(), max_seq)]) };
-        let receipt = store.rebuild_from_log(&batches, cut).map_err(|e| e.to_string())?;
-        Ok(receipt.projection_digest)
+        let cut = ProjectionCut { anchor_id: bundle.anchor_id.clone(), anchor_digest: bundle.anchor_digest, context_heads: BTreeMap::from([(ContextId::CellFil.as_str().to_owned(), max_seq)]) };
+        Ok(store.rebuild_from_log(&batches, cut).map_err(|e| e.to_string())?.projection_digest)
     }
 
     fn handle_replay_restore_run(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
@@ -2015,14 +2025,19 @@ impl ServiceNode {
                 let rebuilt = ServiceNode::open(ProcessRole::Daemon, restored_dir, world, secret, None)?;
                 for seg in &loaded.bundle.segments {
                     let ctx = ContextId::parse(&seg.context).ok_or_else(|| format!("unknown restored context {}", seg.context))?;
-                    if rebuilt.ledger.head(ctx).seq < seg.seq {
-                        return Err(format!("restored ledger missing {} seq {} (head={})", seg.context, seg.seq, rebuilt.ledger.head(ctx).seq));
+                    if rebuilt.ledger.is_degraded(ctx).is_some() {
+                        return Err(format!("restored context {} is degraded", seg.context));
+                    }
+                    let seg_p = restored_dir.join("ledger").join(ctx.as_str()).join(format!("gen-{:06}.seg", seg.seq));
+                    if !fs::symlink_metadata(&seg_p).is_ok_and(|m| m.file_type().is_file()) {
+                        return Err(format!("restored ledger missing {}", seg_p.display()));
                     }
                 }
                 let expected_anc = &loaded.bundle.anchor_id;
-                let has_anchor = rebuilt.anchor_at(expected_anc)
-                    .is_some_and(|a| *a.digest().as_bytes() == loaded.bundle.anchor_digest);
-                if !has_anchor && (!rebuilt.anchors.is_empty() || (loaded.bundle.segments.is_empty() && expected_anc != "anc_0000000000000000")) {
+                let ev = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).map_err(|e| e.to_string())?;
+                let ep = loaded.bundle.registry_epochs.get("gates.toml").copied().unwrap_or(rebuilt.sessions.policy_epoch()).max(1);
+                let recomputed = publish_anchor(&rebuilt.ledger, expected_anc, 1, 1, ep, rebuilt.tz_snapshot_digest, rebuilt.stack_lock_digest, "m0-dev", ev).map_err(|e| e.to_string())?;
+                if *recomputed.digest().as_bytes() != loaded.bundle.anchor_digest {
                     return Err(format!("restored anchor digest mismatch for {expected_anc}"));
                 }
                 let _ = rebuilt.projection.canonical_digest().map_err(|e| e.to_string())?;
