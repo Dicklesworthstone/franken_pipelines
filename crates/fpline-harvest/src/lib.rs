@@ -10,11 +10,13 @@
 mod admission;
 mod catalog;
 pub mod cer;
+pub mod data_api;
 pub mod ecollection;
 pub mod eia;
 pub mod governor;
 pub mod http_frame;
 pub mod plan_codec;
+pub mod pudl;
 mod error;
 mod identity;
 mod link_plan;

@@ -3649,6 +3649,26 @@ impl ServiceNode {
         let link_check = match optional_bool_arg(args, "link_check", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.check", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let cat = match fpline_harvest::SourceCatalog::embedded() { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.check", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let now = Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_796_083_200));
+        if key.starts_with("ferc.data_api.") {
+            return match fpline_harvest::data_api::DataApiDataset::from_source_key(key).and_then(|ds| {
+                fpline_harvest::data_api::plan_request(ds, fpline_harvest::data_api::DataApiFormat::Json, &session.world, now, None, None, true)
+            }) {
+                Ok(_) => unreachable!("unapproved default data_api check never plans a request"),
+                Err(fpline_harvest::data_api::DataApiError::AccessControlPresent { dataset, repairs, reason }) => {
+                    let mut evidence = vec!["OPEN-008".to_owned(), format!("dataset={}", dataset.id())];
+                    for r in &repairs {
+                        evidence.push(format!("repair.{}: {} ({})", r.rank, r.target_source, r.summary));
+                    }
+                    self.reply_refusal_for(Some(session), Some("CELL-SURV"), "survey.source.check", 342, "AccessControlPresent", reason, ExitCode::Authorization, evidence)
+                }
+                Err(err) => {
+                    let code = err.refusal_code().unwrap_or(201);
+                    let title = err.refusal_title().unwrap_or("InvalidSourceKey");
+                    let exit = ExitCode::try_from(err.exit_code()).unwrap_or(ExitCode::DomainLaw);
+                    self.reply_refusal_for(Some(session), Some("CELL-SURV"), "survey.source.check", code, title, &err.to_string(), exit, vec!["OPEN-008".to_owned()])
+                }
+            };
+        }
         if link_check {
             return match cat.dry_run_link_check(&session.world, key, &params, now) {
                 Ok(fpline_harvest::DryRunLinkCheckResult::Planned { source_key, catalog_digest, terms_digest, plan_fingerprint, entries }) => {
