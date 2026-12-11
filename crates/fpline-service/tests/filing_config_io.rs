@@ -328,3 +328,36 @@ fn real_binary_refuses_invalid_config_without_logging_it_or_issuing_credentials(
     assert!(!socket.exists());
     assert!(!root.join("data").exists(), "parse failure precedes opening any service state");
 }
+
+#[test]
+fn real_binary_prints_forecast_source_policy_without_opening_service_state() {
+    let root = private_dir("forecast-source-policy");
+    let config = root.join("owner.json");
+    let value = bundle(1, 1);
+    write_file(&config, &json::encode(&value).unwrap());
+    let data = root.join("data");
+    let credential = root.join("operator.json");
+    let socket = root.join("daemon.sock");
+    let result = Command::new(env!("CARGO_BIN_EXE_fplined"))
+        .arg("--role").arg("daemon")
+        .arg("--filing-config").arg(&config)
+        .arg("--print-filing-forecast-policies")
+        .arg("--data-dir").arg(&data)
+        .arg("--credential-out").arg(&credential)
+        .arg("--socket").arg(&socket).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(json::parse(&result.stdout).unwrap(), parsed(&value).forecast_filing_manifest());
+    assert!(!data.exists());
+    assert!(!credential.exists());
+    assert!(!socket.exists());
+
+    for args in [
+        vec!["--print-filing-forecast-policies"],
+        vec!["--role", "harvester", "--filing-config", config.to_str().unwrap(), "--print-filing-forecast-policies"],
+        vec!["--filing-config", config.to_str().unwrap(), "--print-filing-forecast-policies", "--print-forecast-log-policies"],
+    ] {
+        let refused = Command::new(env!("CARGO_BIN_EXE_fplined")).args(args).output().unwrap();
+        assert_eq!(refused.status.code(), Some(2));
+        assert!(refused.stdout.is_empty());
+    }
+}

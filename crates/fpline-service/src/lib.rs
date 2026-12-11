@@ -24,6 +24,8 @@ pub mod filing_access;
 #[cfg(feature = "m0")]
 pub mod forecast_verify;
 #[cfg(feature = "m0")]
+pub mod forecast_filing;
+#[cfg(feature = "m0")]
 pub mod forecast_skill;
 #[cfg(feature = "m0")]
 pub mod forecast_log;
@@ -139,6 +141,8 @@ pub use harvester::{
 pub use filing_access::{FilingReadConfig, FilingReader};
 #[cfg(feature = "m0")]
 pub use filing_config::{FilingConfigError, FilingDeploymentConfig};
+#[cfg(feature = "m0")]
+pub use forecast_filing::FilingForecastSource;
 #[cfg(feature = "m0")]
 pub use workpaper_capture::WorkpaperKnownAnswer;
 #[cfg(feature = "m0")]

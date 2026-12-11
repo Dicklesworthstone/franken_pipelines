@@ -56,6 +56,7 @@ fn main() -> process::ExitCode {
     let mut filing_config_path: Option<PathBuf> = None;
     let mut log_config_path: Option<PathBuf> = None;
     let mut print_log_policies = false;
+    let mut print_filing_forecast_policies = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -99,6 +100,10 @@ fn main() -> process::ExitCode {
             }
             "--print-forecast-log-policies" => {
                 print_log_policies = true;
+                i += 1;
+            }
+            "--print-filing-forecast-policies" => {
+                print_filing_forecast_policies = true;
                 i += 1;
             }
             "--filing-config" if i + 1 < args.len() => {
@@ -168,7 +173,7 @@ fn main() -> process::ExitCode {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--ci-credential-out <0600-json>] [--filing-config <owner-json>] [--forecast-log-config <owner-json>] [--print-forecast-log-policies] [--receipt-trust-anchors <json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--outbox] [--check-robots] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
+                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--ci-credential-out <0600-json>] [--filing-config <owner-json>] [--forecast-log-config <owner-json>] [--print-forecast-log-policies] [--print-filing-forecast-policies] [--receipt-trust-anchors <json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--outbox] [--check-robots] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
                 );
                 return process::ExitCode::from(0);
             }
@@ -179,6 +184,12 @@ fn main() -> process::ExitCode {
         }
     }
 
+    if print_filing_forecast_policies
+        && (filing_config_path.is_none() || role != ProcessRole::Daemon || print_log_policies)
+    {
+        eprintln!("--print-filing-forecast-policies requires daemon mode and --filing-config; select one policy manifest at a time");
+        return process::ExitCode::from(2);
+    }
     if (print_log_policies && log_config_path.is_none())
         || (role == ProcessRole::Harvester && log_config_path.is_some()) {
         eprintln!("forecast log policies require daemon mode and --forecast-log-config <owner-json>");
@@ -243,6 +254,23 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(5);
         }
     };
+    #[cfg(feature = "m0")]
+    if print_filing_forecast_policies {
+        let Some(config) = &filing_config else {
+            eprintln!("filing forecast source policy configuration is unavailable");
+            return process::ExitCode::from(5);
+        };
+        return match fpline_envelope::json::encode(&config.forecast_filing_manifest()) {
+            Ok(bytes) => {
+                println!("{}", String::from_utf8_lossy(&bytes));
+                process::ExitCode::SUCCESS
+            }
+            Err(_) => {
+                eprintln!("filing forecast policy manifest exceeds its encoding bound");
+                process::ExitCode::from(5)
+            }
+        };
+    }
     let Ok(deployment) = DeploymentId::new("deplocal") else {
         return process::ExitCode::from(5);
     };

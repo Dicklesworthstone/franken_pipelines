@@ -504,3 +504,92 @@ fn historical_schema_upgrade_preserves_the_version_eleven_authorization_digest()
     assert!(FilingDeploymentConfig::parse(&json::encode(&previous).unwrap()).is_err(),
         "an older schema cannot silently ignore historical source authority");
 }
+
+fn forecast_source_selector() -> JsonValue {
+    object([
+        ("reader", text("reader")), ("question_id", text("page700-2027")),
+        ("source_locator", text("ferc.ecollection:form6:C999001:p700.line9:FY2027")),
+        ("respondent_id", text("C999001")),
+        ("target_start_unix_secs", JsonValue::unsigned(1_798_761_600)),
+        ("target_end_unix_secs", JsonValue::unsigned(1_830_297_600)),
+        ("parser", object([("parser", text("ferc-form6")), ("parser_version", text("v1"))])),
+        ("mapping_sha256", text("12".repeat(32))),
+        ("column", text("current-year")), ("member_role", text("reported")),
+    ])
+}
+
+fn forecast_configuration() -> JsonValue {
+    let mut value = historical_configuration();
+    *path(&mut value, &["schema"]) = text("fpline.filing-deployment/13");
+    map(&mut value).insert("forecast_filing_sources".into(), JsonValue::Array(vec![forecast_source_selector()]));
+    value
+}
+
+#[test]
+fn forecast_source_selectors_freeze_every_coordinate_without_supplying_an_outcome() {
+    let value = forecast_configuration();
+    let original = parse(&value);
+    let manifest = original.forecast_filing_manifest();
+    assert_eq!(manifest.get("schema").and_then(JsonValue::as_str), Some("fpline.filing-forecast-policies/1"));
+    let JsonValue::Array(sources) = manifest.get("sources").unwrap() else { panic!("source array"); };
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].get("first_disclosure_search").and_then(JsonValue::as_str),
+        Some(fpline_service::forecast_filing::FILING_FORECAST_DISCLOSURE_SEARCH));
+    assert_eq!(sources[0].get("vintage").and_then(JsonValue::as_str), Some("first_published"));
+    assert_eq!(sources[0].get("quantity").and_then(JsonValue::as_str), Some("page700_cos"));
+    let source_policy = sources[0].get("source_policy").unwrap();
+    assert_ne!(source_policy.as_str(), Some(Digest::from_bytes([0; 32]).to_hex().as_str()));
+    assert!(sources[0].get("outcome").is_none());
+    assert!(sources[0].get("disclosure_time").is_none());
+    for (coordinate, replacement) in [
+        (vec!["question_id"], text("a-different-question")),
+        (vec!["source_locator"], text("a-different-source")),
+        (vec!["respondent_id"], text("C999002")),
+        (vec!["target_start_unix_secs"], JsonValue::unsigned(1_798_761_601)),
+        (vec!["target_end_unix_secs"], JsonValue::unsigned(1_830_297_601)),
+        (vec!["parser", "parser_version"], text("v2")),
+        (vec!["mapping_sha256"], text("21".repeat(32))),
+        (vec!["column"], text("prior-year")),
+        (vec!["member_role"], text("total")),
+    ] {
+        let mut changed = value.clone();
+        *path(path(&mut changed, &["forecast_filing_sources", "0"]), &coordinate) = replacement;
+        let changed = parse(&changed);
+        assert_eq!(original.policy_digest(), changed.policy_digest());
+        assert_ne!(original.authorization_digest(), changed.authorization_digest(), "unfenced {coordinate:?}");
+        let changed_manifest = changed.forecast_filing_manifest();
+        let JsonValue::Array(rows) = changed_manifest.get("sources").unwrap() else { panic!("source array"); };
+        assert_ne!(rows[0].get("source_policy").unwrap(), source_policy,
+            "a changed {coordinate:?} must not reinterpret the earlier frozen rule");
+    }
+}
+
+#[test]
+fn forecast_source_configuration_rejects_ambiguous_or_caller_supplied_truth() {
+    let value = forecast_configuration();
+    for (coordinate, replacement) in [
+        (vec!["reader"], text("unconfigured-reader")),
+        (vec!["respondent_id"], text("SYS-LIQ-1")),
+        (vec!["target_start_unix_secs"], JsonValue::unsigned(0)),
+        (vec!["target_end_unix_secs"], JsonValue::unsigned(1_798_761_600)),
+        (vec!["mapping_sha256"], text("00".repeat(32))),
+        (vec!["column"], text("")),
+        (vec!["member_role"], text("member")),
+    ] {
+        let mut changed = value.clone();
+        *path(path(&mut changed, &["forecast_filing_sources", "0"]), &coordinate) = replacement;
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err(), "accepted {coordinate:?}");
+    }
+    for key in ["outcome", "source_digest", "publication_time", "receipt_time", "fact_id"] {
+        let mut changed = value.clone();
+        map(path(&mut changed, &["forecast_filing_sources", "0"])).insert(key.into(), text("caller-supplied"));
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err(), "accepted {key}");
+    }
+    let mut duplicate = value.clone();
+    *path(&mut duplicate, &["forecast_filing_sources"]) = JsonValue::Array(vec![forecast_source_selector(); 2]);
+    assert!(FilingDeploymentConfig::parse(&json::encode(&duplicate).unwrap()).is_err());
+    let mut missing = value.clone(); map(&mut missing).remove("forecast_filing_sources");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&missing).unwrap()).is_err());
+    let mut old = value; *path(&mut old, &["schema"]) = text("fpline.filing-deployment/12");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&old).unwrap()).is_err());
+}
