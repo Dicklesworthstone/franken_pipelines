@@ -55,7 +55,7 @@ pub struct FilingDeploymentConfig {
 }
 
 impl FilingDeploymentConfig {
-    /// Parse fpline.filing-deployment/1 through /13. Version 2 additionally requires
+    /// Parse fpline.filing-deployment/1 through /14. Version 2 additionally requires
     /// return_mappings, selecting retained complete annual populations. Version
     /// 3 also requires canonical cross_schedule_inputs owner declarations, and
     /// version 4 requires keystone_inputs for captured monthly reconciliations.
@@ -71,19 +71,22 @@ impl FilingDeploymentConfig {
     /// notice roster and its exact retained replay cuts.
     /// Version 13 adds source-only selectors for original Page 700 forecast
     /// outcome verification using independently enrolled transparency logs.
+    /// Version 14 adds explicit measure, physical basis and dimension selectors
+    /// for original oil revenue/barrel-mile and gas fuel/LAUF observations.
+    /// An explicit null observation preserves an existing version-13 COS policy.
     /// All fields are required, unknown fields and duplicate identities are
     /// rejected, and every nested world must equal the deployment world. Grant
     /// validity is half-open; no field can select the current disclosure time.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value = json::parse(bytes).map_err(|_| bad("configuration must be bounded valid JSON"))?;
         let schema = text(get(&value, "schema")?)?;
-        let has_census_panels = matches!(schema, "fpline.filing-deployment/6" | "fpline.filing-deployment/7" | "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13");
-        let has_ceiling_inputs = matches!(schema, "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13");
-        let has_workpaper_inputs = matches!(schema, "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13");
-        let has_notice_inputs = matches!(schema, "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13");
-        let has_index_known_answers = matches!(schema, "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13");
-        let has_notice_history = matches!(schema, "fpline.filing-deployment/12" | "fpline.filing-deployment/13");
-        let has_forecast_sources = schema == "fpline.filing-deployment/13";
+        let has_census_panels = matches!(schema, "fpline.filing-deployment/6" | "fpline.filing-deployment/7" | "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
+        let has_ceiling_inputs = matches!(schema, "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
+        let has_workpaper_inputs = matches!(schema, "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
+        let has_notice_inputs = matches!(schema, "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
+        let has_index_known_answers = matches!(schema, "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
+        let has_notice_history = matches!(schema, "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
+        let has_forecast_sources = matches!(schema, "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
         let (has_return_mappings, has_cross_schedule_inputs, has_keystone_inputs, has_pct_inputs, has_rev_cos_inputs) = match schema {
             "fpline.filing-deployment/1" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
@@ -133,7 +136,7 @@ impl FilingDeploymentConfig {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers", "notice_history_known_answers"])?;
                 (true, true, true, true, true)
             },
-            "fpline.filing-deployment/13" => {
+            "fpline.filing-deployment/13" | "fpline.filing-deployment/14" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers", "notice_history_known_answers", "forecast_filing_sources"])?;
                 (true, true, true, true, true)
             },
@@ -313,7 +316,8 @@ impl FilingDeploymentConfig {
             }
         }
         let forecast_filing_sources = if has_forecast_sources {
-            forecast::load(get(&value, "forecast_filing_sources")?, &readers)?
+            forecast::load(get(&value, "forecast_filing_sources")?, &readers, &registry.registry,
+                schema == "fpline.filing-deployment/14")?
         } else {
             Vec::new()
         };
@@ -394,8 +398,8 @@ impl FilingDeploymentConfig {
                 ("source_policy".into(), JsonValue::string(source.source_policy_digest().to_hex())),
                 ("first_disclosure_search".into(), JsonValue::string(crate::forecast_filing::FILING_FORECAST_DISCLOSURE_SEARCH)),
                 ("vintage".into(), JsonValue::string("first_published")),
-                ("quantity".into(), JsonValue::string("page700_cos")),
-                ("unit".into(), JsonValue::string("USD")),
+                ("quantity".into(), JsonValue::string(source.measure().quantity())),
+                ("unit".into(), JsonValue::string(source.measure().unit())),
             ]))
         }).collect();
         JsonValue::Object(BTreeMap::from([

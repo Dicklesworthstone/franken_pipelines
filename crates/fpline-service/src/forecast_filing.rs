@@ -1,4 +1,4 @@
-//! Source-derived forecast verification over admitted Form 6 Page 700 filings.
+//! Source-derived forecast verification over admitted annual Form 6/2 filings.
 //!
 //! The owner installs selectors, never an outcome. Each verification repeats the
 //! current filing disclosure checks, selects the original issuer vintage at the
@@ -8,8 +8,9 @@
 use std::collections::BTreeMap;
 
 use fpline_claim::{
-    FilingDecisionScope, FilingExtraction, FilingForm, FilingPeriod, FilingReadMode,
-    FilingRespondent, FilingVintage, FilingVintagePolicy, Projected, ScopeId, SourceSha256,
+    FilingAccuracyDeclaration, FilingDecisionScope, FilingDimensionValue, FilingExtraction,
+    FilingForm, FilingLocator, FilingPeriod, FilingQName, FilingReadMode, FilingRespondent,
+    FilingValueView, FilingVintage, FilingVintagePolicy, Projected, ScopeId, SourceSha256,
 };
 use fpline_core::{CanonicalF64, Digest, WorldId, hash::{hash, sha256_bytes}};
 use fpline_filing::{admission::ExtractionCoordinate, mapping::MemberRole};
@@ -23,6 +24,7 @@ use fpline_forecast::{
 use fpline_ledger::{Anchor, ContextId};
 use fpline_money::Ccy;
 use fpline_time::{Instant, TimeInterval};
+use fpline_units::{BasisDefinition, BasisRow, BtuDef, KindId, LiqBasis, Registry};
 
 use crate::{
     ServiceNode, VerifiedSession,
@@ -37,6 +39,161 @@ use crate::{
 pub const FILING_FORECAST_DISCLOSURE_SEARCH: &str = "ferc.ecollection.original-publication/1";
 const MAX_SOURCES: usize = 1024;
 const MAX_TEXT: usize = 4096;
+const MAX_DIMENSIONS: usize = 256;
+
+/// A filed observation, never a computed receipt/delivery residual or a
+/// conversion from a different quantity. Its schedule and coordinate are fixed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FilingForecastMeasure {
+    Page700Cos,
+    Page700Revenue,
+    Page700BarrelMiles,
+    Page520Fuel,
+    Page520FiledLauf,
+}
+
+impl FilingForecastMeasure {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Page700Cos => "page700_cos",
+            Self::Page700Revenue => "page700_revenue",
+            Self::Page700BarrelMiles => "page700_barrel_miles",
+            Self::Page520Fuel => "page520_fuel",
+            Self::Page520FiledLauf => "page520_filed_lauf",
+        }
+    }
+    pub const fn quantity(self) -> &'static str { self.name() }
+    pub const fn unit(self) -> &'static str {
+        match self {
+            Self::Page700Cos | Self::Page700Revenue => "USD",
+            Self::Page700BarrelMiles => "bbl-mi",
+            Self::Page520Fuel | Self::Page520FiledLauf => "Dth",
+        }
+    }
+    pub(crate) const fn quantity_kind(self) -> Option<KindId> {
+        match self {
+            Self::Page700Cos | Self::Page700Revenue => None,
+            Self::Page700BarrelMiles => Some(KindId::VolumeDistance),
+            Self::Page520Fuel | Self::Page520FiledLauf => Some(KindId::Energy),
+        }
+    }
+    fn form(self) -> FilingForm {
+        match self {
+            Self::Page700Cos | Self::Page700Revenue | Self::Page700BarrelMiles => FilingForm::Form6,
+            Self::Page520Fuel | Self::Page520FiledLauf => FilingForm::Form2,
+        }
+    }
+    const fn page(self) -> &'static str {
+        match self {
+            Self::Page700Cos | Self::Page700Revenue | Self::Page700BarrelMiles => "700",
+            Self::Page520Fuel | Self::Page520FiledLauf => "520",
+        }
+    }
+    const fn line(self) -> &'static str {
+        match self {
+            Self::Page700Cos => "9", Self::Page700Revenue => "10",
+            Self::Page700BarrelMiles => "12", Self::Page520Fuel => "28",
+            Self::Page520FiledLauf => "32",
+        }
+    }
+}
+
+/// The future filing's exact dimensional scope and declared physical basis.
+/// Empty dimensions mean no XBRL dimensions, not a wildcard. Context IDs
+/// are document-local names and therefore are not predicted before publication.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FilingForecastObservation {
+    pub measure: FilingForecastMeasure,
+    pub basis: Option<BasisRow>,
+    pub dimensions: BTreeMap<FilingQName, FilingDimensionValue>,
+}
+
+impl FilingForecastObservation {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let basis_matches = match (self.measure.quantity_kind(), &self.basis) {
+            (None, None) => true,
+            (Some(kind), Some(basis)) => basis.unit().kind() == kind
+                && basis.unit().symbol() == self.measure.unit()
+                && matches!((self.measure, basis.definition()),
+                    (FilingForecastMeasure::Page700BarrelMiles, BasisDefinition::VolumeDistance(_))
+                    | (FilingForecastMeasure::Page520Fuel | FilingForecastMeasure::Page520FiledLauf,
+                        BasisDefinition::Energy { .. })),
+            _ => false,
+        };
+        if !basis_matches { return Err("forecast filing measure requires its exact declared currency or physical basis"); }
+        if self.dimensions.len() > MAX_DIMENSIONS || self.dimensions.iter().any(|(axis, member)| {
+            !valid_name(axis) || match member {
+                FilingDimensionValue::Explicit(name) => !valid_name(name),
+                FilingDimensionValue::Typed(value) => value.trim().is_empty() || value.len() > MAX_TEXT,
+            }
+        }) {
+            return Err("forecast filing dimensions require bounded unique expanded names and exact member values");
+        }
+        Ok(())
+    }
+
+    fn current_basis_matches(&self, registry: &Registry) -> bool {
+        match (self.measure.quantity_kind(), &self.basis) {
+            (None, None) => true,
+            (Some(kind), Some(basis)) => registry.basis_for(kind, basis.id()).is_ok_and(|row| row == basis),
+            _ => false,
+        }
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        put_text(out, self.measure.name());
+        match &self.basis {
+            None => out.push(0),
+            Some(basis) => {
+                out.push(1);
+                put_text(out, basis.id().as_str());
+                put_text(out, basis.unit().symbol());
+                match basis.definition() {
+                    BasisDefinition::Energy { btu, joules_per_btu } => {
+                        out.push(0);
+                        out.push(match btu { BtuDef::It => 0, BtuDef::F59 => 1,
+                            BtuDef::F60 => 2, BtuDef::Thermochemical => 3 });
+                        out.extend_from_slice(&joules_per_btu.numerator().to_le_bytes());
+                        out.extend_from_slice(&joules_per_btu.denominator().to_le_bytes());
+                    }
+                    BasisDefinition::VolumeDistance(basis) => {
+                        out.push(1);
+                        out.push(match basis { LiqBasis::Gsv60F => 0, LiqBasis::Nsv60F => 1,
+                            LiqBasis::Gsv15C => 2, LiqBasis::Nsv15C => 3, LiqBasis::Observed => 4 });
+                    }
+                    // No such basis can pass validate or qualify a source read.
+                    _ => out.push(255),
+                }
+                put_text(out, basis.source().reference());
+                out.extend_from_slice(basis.source().digest().as_bytes());
+            }
+        }
+        out.extend_from_slice(&(self.dimensions.len() as u64).to_le_bytes());
+        for (axis, member) in &self.dimensions {
+            put_name(out, axis);
+            match member {
+                FilingDimensionValue::Explicit(name) => { out.push(0); put_name(out, name); }
+                FilingDimensionValue::Typed(value) => { out.push(1); put_text(out, value); }
+            }
+        }
+    }
+}
+
+fn valid_name(name: &FilingQName) -> bool {
+    !name.namespace.is_empty() && name.namespace.len() <= MAX_TEXT
+        && !name.local_name.is_empty() && name.local_name.len() <= MAX_TEXT
+        && !name.namespace.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !name.local_name.chars().any(|c| c.is_control() || c.is_whitespace() || c == ':')
+}
+
+fn put_text(out: &mut Vec<u8>, value: &str) {
+    out.extend_from_slice(&(value.len() as u64).to_le_bytes());
+    out.extend_from_slice(value.as_bytes());
+}
+
+fn put_name(out: &mut Vec<u8>, value: &FilingQName) {
+    put_text(out, &value.namespace); put_text(out, &value.local_name);
+}
 
 /// Owner-selected identity and extraction policy for a future filed observation.
 /// The declaration contains no fact ID, source amount, publication time, outcome
@@ -53,6 +210,9 @@ pub struct FilingForecastSource {
     pub mapping_sha256: SourceSha256,
     pub column: String,
     pub member_role: MemberRole,
+    /// None preserves the original schema-13 Page 700 COS policy byte for byte.
+    /// New declarations bind an explicit typed observation under policy v2.
+    pub observation: Option<FilingForecastObservation>,
 }
 
 impl FilingForecastSource {
@@ -66,18 +226,29 @@ impl FilingForecastSource {
             || !text(&self.question_id) || !text(&self.source_locator) || !text(&self.column)
             || self.mapping_sha256.as_bytes() == &[0; 32]
             || self.target_start_unix_secs <= 0 || self.target_end_unix_secs <= self.target_start_unix_secs
-            || !matches!(self.member_role, MemberRole::Reported | MemberRole::Total)
+            || (self.member_role == MemberRole::Member
+                && self.observation.as_ref().is_none_or(|value| value.dimensions.is_empty()))
         {
             return Err("forecast filing source requires a complete original-filing identity, parser, mapping and configured decision scope");
         }
+        if let Some(observation) = &self.observation { observation.validate()?; }
         Ok(())
+    }
+
+    pub fn measure(&self) -> FilingForecastMeasure {
+        self.observation.as_ref().map_or(FilingForecastMeasure::Page700Cos, |value| value.measure)
     }
 
     /// Bind every source-selection coordinate into the preregistered policy.
     /// Replacing a map, parser, source, period, respondent or owner scope cannot
     /// reinterpret an existing forecast under its earlier policy digest.
     pub fn source_policy_digest(&self) -> Digest {
-        let mut out = b"fpline.forecast.filing-source.v1\0".to_vec();
+        let domain: &[u8] = if self.observation.is_some() {
+            b"fpline.forecast.filing-source.v2\0"
+        } else {
+            b"fpline.forecast.filing-source.v1\0"
+        };
+        let mut out = domain.to_vec();
         let world = self.scope.world.to_string();
         for value in [
             world.as_str(), self.scope.context.as_str(),
@@ -93,6 +264,7 @@ impl FilingForecastSource {
         out.extend_from_slice(&self.target_end_unix_secs.to_le_bytes());
         out.extend_from_slice(self.mapping_sha256.as_bytes());
         out.push(match self.member_role { MemberRole::Reported => 0, MemberRole::Total => 1, MemberRole::Member => 2 });
+        if let Some(observation) = &self.observation { observation.encode(&mut out); }
         hash(&out)
     }
 
@@ -118,17 +290,22 @@ impl FilingForecastSource {
         provenance: &fpline_filing::admission::ExtractionProvenance) -> bool {
         let Ok(period) = TimeInterval::new(Instant::from_unix_seconds(self.target_start_unix_secs),
             Instant::from_unix_seconds(self.target_end_unix_secs)) else { return false; };
+        let measure = self.measure();
         fact.world() == &self.scope.world
             && fact.key().cell.respondent == FilingRespondent::Cid(self.respondent_id.clone())
-            && fact.key().cell.form == FilingForm::Form6
+            && fact.key().cell.form == measure.form()
             && fact.key().cell.period == FilingPeriod::Duration(period)
             && fact.extraction() == &self.parser
             && provenance.parser == self.parser
             && provenance.mapping_sha256 == *self.mapping_sha256.as_bytes()
-            && provenance.address.form == FilingForm::Form6
-            && provenance.address.page == "700" && provenance.address.line == "9"
+            && provenance.address.form == measure.form()
+            && provenance.address.page == measure.page() && provenance.address.line == measure.line()
             && provenance.address.column == self.column && provenance.member_role == self.member_role
             && matches!(&provenance.coordinate, ExtractionCoordinate::Xbrl { .. })
+            && self.observation.as_ref().is_none_or(|observation| {
+                matches!(&fact.key().cell.locator, FilingLocator::Xbrl { dimensions, .. }
+                    if dimensions == &observation.dimensions)
+            })
     }
 }
 
@@ -236,6 +413,9 @@ impl ServiceNode {
                 .filter(|source| source.scope == reader.scope && source.matches_rule(scope.rule));
             let source = candidates.next().ok_or(VerificationError::Unavailable)?;
             if candidates.next().is_some() { return Err(VerificationError::Failed); }
+            if source.observation.as_ref().is_some_and(|value| !value.current_basis_matches(registry)) {
+                return Err(VerificationError::Failed);
+            }
             let query = FilingDiscovery { at: Instant::from_unix_seconds(scope.cut_earliest_unix_secs),
                 mode: FilingReadMode::Operational, parser: source.parser.clone(),
                 policy: FilingVintagePolicy::AsOriginallyFiled };
@@ -246,7 +426,7 @@ impl ServiceNode {
                 _ => return Err(VerificationError::Denied),
             };
             let [view] = views.as_slice() else { return Err(VerificationError::Unavailable); };
-            let (bytes, resolution) = self.filing_forecast_outcome(scope, source, view, expected_source)?;
+            let (bytes, resolution) = self.filing_forecast_outcome(scope, source, view, registry, expected_source)?;
             Ok(FilingForecastVerifier {
                 principal: scope.session.principal_id.clone(), world: scope.session.world.clone(),
                 anchor_id: scope.anchor_id.into(), anchor: scope.anchor_digest,
@@ -257,7 +437,7 @@ impl ServiceNode {
     }
 
     fn filing_forecast_outcome(&self, scope: &ForecastReadScope<'_>, source: &FilingForecastSource,
-        view: &StoredFilingView, expected_source: Option<Digest>)
+        view: &StoredFilingView, registry: &Registry, expected_source: Option<Digest>)
         -> Result<(Vec<u8>, SourceResolution), VerificationError> {
         let selection = view.selection.as_ref().ok_or(VerificationError::Failed)?;
         if selection.require_operational().is_err() || selection.scope() != &source.scope
@@ -280,13 +460,9 @@ impl ServiceNode {
             || hash(&witness) != proof.witness {
             return Err(VerificationError::Failed);
         }
-        let (amount, _) = view.fact.value().exact_money().map_err(|_| VerificationError::Failed)?;
-        if amount.ccy() != Ccy::Usd { return Err(VerificationError::Failed); }
-        let magnitude = amount.minor().unsigned_abs();
-        let decimal = format!("{}{}.{:02}", if amount.minor() < 0 { "-" } else { "" }, magnitude / 100, magnitude % 100);
-        let value = decimal.parse::<f64>().ok().and_then(|value| CanonicalF64::new(value).ok())
-            .ok_or(VerificationError::Failed)?;
-        let space = QuantitySpace::new("page700_cos", "USD").map_err(|_| VerificationError::Failed)?;
+        let value = filing_value(source, view.fact.value(), registry)?;
+        let space = QuantitySpace::new(source.measure().quantity(), source.measure().unit())
+            .map_err(|_| VerificationError::Failed)?;
         let resolution = SourceResolution {
             target: scope.rule.target.clone(), observation_source: hash(&bytes),
             resolved_vintage: "originally_filed".into(), disclosure_locator: source.source_locator.clone(),
@@ -294,5 +470,183 @@ impl ServiceNode {
             outcome: SourceOutcome::Observed(ForecastOutcome::Real { space, value }),
         };
         Ok((bytes, resolution))
+    }
+}
+
+/// Preserve the exact filed decimal and basis until the sole binary64 scoring
+/// boundary. No float division, inferred heat content, absolute-value transform
+/// or receipt-minus-delivery substitution is involved.
+fn filing_value(source: &FilingForecastSource, value: &FilingValueView, registry: &Registry)
+    -> Result<CanonicalF64, VerificationError> {
+    let (mantissa, scale) = match source.measure().quantity_kind() {
+        None => {
+            let (amount, _) = value.exact_money().map_err(|_| VerificationError::Failed)?;
+            if amount.ccy() != Ccy::Usd { return Err(VerificationError::Failed); }
+            (amount.minor(), 2)
+        }
+        Some(kind) => {
+            let expected = source.observation.as_ref().and_then(|value| value.basis.as_ref())
+                .ok_or(VerificationError::Failed)?;
+            let (mantissa, scale, unit, basis) = match value {
+                FilingValueView::Quantity { quantity, unit, basis } => {
+                    if quantity.validate().is_err() || quantity.kind != kind.name()
+                        || quantity.basis != basis.id().as_str() || quantity.currency.is_some() {
+                        return Err(VerificationError::Failed);
+                    }
+                    (quantity.mantissa, quantity.scale, unit, basis)
+                }
+                FilingValueView::ReportedQuantity { quantity, unit, basis, accuracy } => {
+                    if accuracy.declaration() == FilingAccuracyDeclaration::Precision(0)
+                        || quantity.source_scale > 38 {
+                        return Err(VerificationError::Failed);
+                    }
+                    (quantity.mantissa, quantity.scale, unit, basis)
+                }
+                _ => return Err(VerificationError::Failed),
+            };
+            if basis != expected || unit != source.measure().unit()
+                || basis.unit().symbol() != unit || basis.unit().kind() != kind
+                || !registry.basis_for(kind, basis.id()).is_ok_and(|row| row == basis) {
+                return Err(VerificationError::Failed);
+            }
+            (mantissa, scale)
+        }
+    };
+    if scale > 38 { return Err(VerificationError::Failed); }
+    format!("{mantissa}e-{scale}").parse::<f64>().ok()
+        .and_then(|value| CanonicalF64::new(value).ok()).ok_or(VerificationError::Failed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fpline_claim::{FilingAccuracy, FilingDecimal};
+    use fpline_core::BasisId;
+    use fpline_units::{Source, Unit, constants};
+
+    fn id(value: &str) -> ScopeId { ScopeId::parse(value).unwrap() }
+
+    fn legacy_source() -> FilingForecastSource {
+        FilingForecastSource {
+            scope: FilingDecisionScope {
+                world: WorldId::parse("shp.forecast-compat").unwrap(), context: id("CELL-FIL"),
+                principal: id("reader"), observation_policy: Digest::from_bytes([1; 32]),
+            },
+            question_id: "Q-COMPAT".into(), source_locator: "ferc:annual".into(),
+            respondent_id: id("C001060"), target_start_unix_secs: 1000, target_end_unix_secs: 2000,
+            parser: FilingExtraction { parser: id("ferc-xbrl"), parser_version: id("v1") },
+            mapping_sha256: SourceSha256::parse_hex(&"02".repeat(32)).unwrap(),
+            column: "current".into(), member_role: MemberRole::Reported, observation: None,
+        }
+    }
+
+    fn energy(unit: Unit, citation: &str) -> BasisRow {
+        BasisRow::new(BasisId::parse("BTU-IT").unwrap(), unit,
+            BasisDefinition::Energy { btu: BtuDef::It, joules_per_btu: constants::btu_it_joules() },
+            Source::new(citation, hash(citation.as_bytes())).unwrap()).unwrap()
+    }
+
+    fn physical(measure: FilingForecastMeasure, basis: &BasisRow) -> FilingForecastSource {
+        let mut source = legacy_source();
+        source.observation = Some(FilingForecastObservation {
+            measure, basis: Some(basis.clone()), dimensions: BTreeMap::new(),
+        });
+        source
+    }
+
+    fn quantity(basis: &BasisRow, mantissa: i128, scale: u8) -> FilingValueView {
+        FilingValueView::Quantity {
+            quantity: fpline_units::formats::QtyParts {
+                mantissa, scale, source_scale: scale, reporting_scale: scale,
+                kind: basis.unit().kind().name().into(), basis: basis.id().to_string(), currency: None,
+            },
+            unit: basis.unit().symbol().into(), basis: basis.clone(),
+        }
+    }
+
+    #[test]
+    fn schema13_policy_matches_the_frozen_pre_extension_encoding() {
+        // The 310-byte v1 preimage is pinned from the pre-extension wire contract
+        // at 526c241. It is not regenerated by the candidate's source encoder.
+        let hex = concat!(
+            "66706c696e652e666f7265636173742e66696c696e672d736f757263652e76310013000000000000007368702e666f726563",
+            "6173742d636f6d706174080000000000000043454c4c2d46494c06000000000000007265616465720800000000000000512d",
+            "434f4d5041540b00000000000000666572633a616e6e75616c07000000000000004330303130363009000000000000006665",
+            "72632d7862726c02000000000000007631070000000000000063757272656e742700000000000000666572632e65636f6c6c",
+            "656374696f6e2e6f726967696e616c2d7075626c69636174696f6e2f31010101010101010101010101010101010101010101",
+            "0101010101010101010101e803000000000000d0070000000000000202020202020202020202020202020202020202020202",
+            "02020202020202020200",
+        );
+        let bytes: Vec<_> = (0..hex.len()).step_by(2)
+            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap()).collect();
+        assert_eq!(bytes.len(), 310);
+        let mut source = legacy_source();
+        source.validate().unwrap();
+        let digest = source.source_policy_digest();
+        assert_eq!(digest, hash(&bytes));
+        source.observation = Some(FilingForecastObservation {
+            measure: FilingForecastMeasure::Page700Cos, basis: None, dimensions: BTreeMap::new(),
+        });
+        assert_ne!(source.source_policy_digest(), digest);
+    }
+
+    #[test]
+    fn physical_values_keep_signed_decimals_and_refuse_other_units_or_unknown_values() {
+        let basis = energy(Unit::Dth, "synthetic canonical IT basis");
+        let registry = Registry::new([basis.clone()], []).unwrap();
+        let source = physical(FilingForecastMeasure::Page520FiledLauf, &basis);
+        source.validate().unwrap();
+        assert_eq!(filing_value(&source, &quantity(&basis, -12_345, 3), &registry).unwrap().get(), -12.345);
+        assert_eq!(filing_value(&source, &quantity(&basis, 0, 0), &registry).unwrap().get().to_bits(), 0);
+        let reported = FilingValueView::ReportedQuantity {
+            quantity: FilingDecimal { mantissa: -12_345, scale: 3, source_scale: 3 },
+            unit: "Dth".into(), basis: basis.clone(),
+            accuracy: FilingAccuracy::from_xbrl(Some("-2"), None).unwrap(),
+        };
+        // Source accuracy never replaces the exact lexical amount with rounded
+        // output or converts a signed filed loss to its absolute value.
+        assert_eq!(filing_value(&source, &reported, &registry).unwrap().get(), -12.345);
+        let mut unknown = reported.clone();
+        if let FilingValueView::ReportedQuantity { accuracy, .. } = &mut unknown {
+            *accuracy = FilingAccuracy::from_xbrl(None, Some("0")).unwrap();
+        }
+        for value in [unknown, FilingValueView::Nil { reason: id("nil") },
+            FilingValueView::Withdrawn { reason: id("withdrawn") },
+            quantity(&energy(Unit::Mmbtu, "synthetic canonical IT basis"), -12_345, 3)] {
+            assert!(filing_value(&source, &value, &registry).is_err());
+        }
+        let mut wrong_kind = quantity(&basis, 1, 0);
+        if let FilingValueView::Quantity { quantity, .. } = &mut wrong_kind {
+            quantity.kind = KindId::GasVolume.name().into();
+        }
+        assert!(filing_value(&source, &wrong_kind, &registry).is_err());
+        assert!(physical(FilingForecastMeasure::Page520Fuel, &energy(Unit::Mmbtu, "declared"))
+            .validate().is_err());
+    }
+
+    #[test]
+    fn full_basis_and_exact_dimensions_participate_in_new_policy_identity() {
+        let basis = energy(Unit::Dth, "first basis citation");
+        let source = physical(FilingForecastMeasure::Page520Fuel, &basis);
+        let digest = source.source_policy_digest();
+        let rebound = energy(Unit::Dth, "rebound basis citation");
+        let registry = Registry::new([rebound.clone()], []).unwrap();
+        assert!(!source.observation.as_ref().unwrap().current_basis_matches(&registry));
+        assert!(filing_value(&source, &quantity(&basis, 10, 0), &registry).is_err());
+        assert_ne!(physical(FilingForecastMeasure::Page520Fuel, &rebound).source_policy_digest(), digest);
+        assert_ne!(physical(FilingForecastMeasure::Page520FiledLauf, &basis).source_policy_digest(), digest);
+
+        let mut dimensioned = source.clone();
+        dimensioned.member_role = MemberRole::Member;
+        assert!(dimensioned.validate().is_err());
+        let axis = FilingQName { namespace: "urn:synthetic".into(), local_name: "SystemAxis".into() };
+        dimensioned.observation.as_mut().unwrap().dimensions.insert(axis.clone(),
+            FilingDimensionValue::Explicit(FilingQName { namespace: "urn:synthetic".into(), local_name: "Main".into() }));
+        dimensioned.validate().unwrap();
+        let explicit = dimensioned.source_policy_digest();
+        assert_ne!(explicit, digest);
+        dimensioned.observation.as_mut().unwrap().dimensions.insert(axis,
+            FilingDimensionValue::Typed("<system>Main</system>".into()));
+        assert_ne!(dimensioned.source_policy_digest(), explicit);
     }
 }

@@ -3,6 +3,8 @@
 #![cfg(feature = "m0")]
 
 mod cos_rpc_common;
+#[path = "forecast_filing/common.rs"] mod metric_common;
+#[path = "forecast_filing/metrics.rs"] mod metrics;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -102,6 +104,7 @@ fn prepare(publication: bool) -> (Rig, Registered) {
                 target_end_unix_secs: 1_767_225_600, parser: fact.extraction().clone(),
                 mapping_sha256: SourceSha256::parse_hex(&mapping.to_hex()).unwrap(),
                 column: "current".into(), member_role: MemberRole::Reported,
+                observation: None,
             };
             let config = FilingReadConfig::new(registry(), fixture.disclosure.clone(), BTreeMap::from([
                 (id("reader"), FilingReader { scope: scope.clone(), purpose: id("analysis"), usage: fixture.usage.clone() }),

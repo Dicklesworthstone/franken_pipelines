@@ -593,3 +593,187 @@ fn forecast_source_configuration_rejects_ambiguous_or_caller_supplied_truth() {
     let mut old = value; *path(&mut old, &["schema"]) = text("fpline.filing-deployment/12");
     assert!(FilingDeploymentConfig::parse(&json::encode(&old).unwrap()).is_err());
 }
+
+fn typed_forecast_configuration(measure: &str, basis: Option<&str>) -> JsonValue {
+    let mut value = forecast_configuration();
+    *path(&mut value, &["schema"]) = text("fpline.filing-deployment/14");
+    map(path(&mut value, &["forecast_filing_sources", "0"])).insert("observation".into(), object([
+        ("measure", text(measure)),
+        ("basis", basis.map_or(JsonValue::Null, text)),
+        ("dimensions", JsonValue::Array(vec![])),
+    ]));
+    if measure.starts_with("page520_") {
+        *path(&mut value, &["forecast_filing_sources", "0", "parser", "parser"]) = text("ferc-form2");
+    }
+    if measure == "page700_barrel_miles" {
+        let bases = path(&mut value, &["registry", "bases_toml"]).as_str().unwrap().to_owned();
+        *path(&mut value, &["registry", "bases_toml"]) = text(format!("{bases}\n\
+[[bases]]\n\
+id = \"BASE-SYNTHETIC-BBL-MILES\"\n\
+kind = \"volume_distance\"\n\
+liquid_basis = \"gsv_60f\"\n\
+source = {{ reference = \"SPEC-FIXTURE-BBL-MILES\", locator = \"fixture:barrel-miles.txt\", digest = {{ algorithm = \"sha256\", hex = \"{}\" }}, origin = \"synthetic\" }}\n", "12".repeat(32)));
+        let JsonValue::Array(bindings) = path(&mut value, &["registry", "bindings"]) else { panic!("bindings"); };
+        bindings.push(object([("basis", text("BASE-SYNTHETIC-BBL-MILES")), ("unit", text("bbl-mi"))]));
+    }
+    value
+}
+
+fn forecast_dimension(axis: &str, member: &str) -> JsonValue {
+    object([
+        ("axis", object([("namespace", text("urn:synthetic:forecast")), ("local_name", text(axis))])),
+        ("member", object([("explicit", object([
+            ("namespace", text("urn:synthetic:forecast")), ("local_name", text(member)),
+        ]))])),
+    ])
+}
+
+fn forecast_manifest_source(value: &JsonValue) -> JsonValue {
+    let manifest = parse(value).forecast_filing_manifest();
+    let JsonValue::Array(rows) = manifest.get("sources").unwrap() else { panic!("source array"); };
+    rows[0].clone()
+}
+
+#[test]
+fn typed_forecast_manifest_reports_each_oil_and_gas_measure() {
+    for (measure, basis, unit) in [
+        ("page700_cos", None, "USD"),
+        ("page700_revenue", None, "USD"),
+        ("page700_barrel_miles", Some("BASE-SYNTHETIC-BBL-MILES"), "bbl-mi"),
+        ("page520_fuel", Some("BTU-IT"), "Dth"),
+        ("page520_filed_lauf", Some("BTU-IT"), "Dth"),
+    ] {
+        let value = typed_forecast_configuration(measure, basis);
+        let source = forecast_manifest_source(&value);
+        assert_eq!(source.get("quantity").and_then(JsonValue::as_str), Some(measure));
+        assert_eq!(source.get("unit").and_then(JsonValue::as_str), Some(unit));
+        assert!(source.get("outcome").is_none());
+    }
+}
+
+#[test]
+fn typed_forecast_policy_freezes_dimensions_and_the_full_physical_basis() {
+    let value = typed_forecast_configuration("page520_fuel", Some("BTU-IT"));
+    let original = forecast_manifest_source(&value);
+    let original_policy = original.get("source_policy").unwrap();
+    let mut dimensions = value.clone();
+    *path(&mut dimensions, &["forecast_filing_sources", "0", "observation", "dimensions"]) =
+        JsonValue::Array(vec![forecast_dimension("SystemAxis", "NorthSystemMember")]);
+    assert_ne!(forecast_manifest_source(&dimensions).get("source_policy").unwrap(), original_policy);
+    assert_ne!(parse(&dimensions).authorization_digest(), parse(&value).authorization_digest());
+
+    let mut different_member = dimensions.clone();
+    *path(&mut different_member, &["forecast_filing_sources", "0", "observation", "dimensions", "0", "member", "explicit", "local_name"]) =
+        text("SouthSystemMember");
+    assert_ne!(forecast_manifest_source(&different_member).get("source_policy"),
+        forecast_manifest_source(&dimensions).get("source_policy"));
+
+    // Retaining a basis ID must not permit its physical definition or citation
+    // to reinterpret the frozen forecast. These changes also engage the existing
+    // separate bases-registry epoch fence when installed.
+    for (before, after) in [
+        ("SPEC-FIXTURE-BTU", "SPEC-FIXTURE-BTU-REVISED"),
+        ("fixture:source.txt", "fixture:revised-source.txt"),
+    ] {
+        let mut changed = value.clone();
+        let bases = path(&mut changed, &["registry", "bases_toml"]).as_str().unwrap().replace(before, after);
+        *path(&mut changed, &["registry", "bases_toml"]) = text(bases);
+        assert_ne!(forecast_manifest_source(&changed).get("source_policy").unwrap(), original_policy,
+            "the complete physical basis must be frozen: {before}");
+    }
+
+    let barrel = typed_forecast_configuration("page700_barrel_miles", Some("BASE-SYNTHETIC-BBL-MILES"));
+    let mut net_barrel = barrel.clone();
+    let bases = path(&mut net_barrel, &["registry", "bases_toml"]).as_str().unwrap().replace("gsv_60f", "nsv_60f");
+    *path(&mut net_barrel, &["registry", "bases_toml"]) = text(bases);
+    assert_ne!(forecast_manifest_source(&barrel).get("source_policy"),
+        forecast_manifest_source(&net_barrel).get("source_policy"),
+        "gross and net standard barrel-miles cannot share a frozen observation policy");
+
+    let mut different_measure = value.clone();
+    *path(&mut different_measure, &["forecast_filing_sources", "0", "observation", "measure"]) =
+        text("page520_filed_lauf");
+    assert_ne!(forecast_manifest_source(&different_measure).get("source_policy").unwrap(), original_policy);
+}
+
+#[test]
+fn typed_forecast_configuration_rejects_missing_or_ambiguous_observations() {
+    let value = typed_forecast_configuration("page520_fuel", Some("BTU-IT"));
+    for (coordinate, replacement) in [
+        (vec!["measure"], text("gas_without_a_schedule")),
+        (vec!["basis"], JsonValue::Null),
+        (vec!["basis"], text("BASE-UNDECLARED")),
+        (vec!["basis"], text("BASE-US-1473-60F-DRY")),
+        (vec!["dimensions"], JsonValue::Array(vec![
+            forecast_dimension("SystemAxis", "NorthSystemMember"),
+            forecast_dimension("SystemAxis", "SouthSystemMember"),
+        ])),
+        (vec!["dimensions"], JsonValue::Array(vec![forecast_dimension("", "NorthSystemMember")])),
+    ] {
+        let mut changed = value.clone();
+        *path(path(&mut changed, &["forecast_filing_sources", "0", "observation"]), &coordinate) = replacement;
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err(), "accepted {coordinate:?}");
+    }
+    let mut wrong_unit = value.clone();
+    *path(&mut wrong_unit, &["registry", "bindings", "0", "unit"]) = text("MMBtu");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&wrong_unit).unwrap()).is_err(),
+        "a Dth outcome cannot silently reuse another unit on the same named basis");
+    let mut corrupt_basis = value.clone();
+    let bases = path(&mut corrupt_basis, &["registry", "bases_toml"]).as_str().unwrap()
+        .replace("52752792631", "52752792633");
+    *path(&mut corrupt_basis, &["registry", "bases_toml"]) = text(bases);
+    assert!(FilingDeploymentConfig::parse(&json::encode(&corrupt_basis).unwrap()).is_err(),
+        "a different conversion constant cannot be declared as the IT Btu definition");
+    let monetary_with_basis = typed_forecast_configuration("page700_revenue", Some("BTU-IT"));
+    assert!(FilingDeploymentConfig::parse(&json::encode(&monetary_with_basis).unwrap()).is_err());
+
+    let mut missing = value.clone();
+    map(path(&mut missing, &["forecast_filing_sources", "0"])).remove("observation");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&missing).unwrap()).is_err());
+    let mut unknown = value.clone();
+    map(path(&mut unknown, &["forecast_filing_sources", "0", "observation"])).insert("outcome".into(), text("1"));
+    assert!(FilingDeploymentConfig::parse(&json::encode(&unknown).unwrap()).is_err());
+    let mut old = value;
+    *path(&mut old, &["schema"]) = text("fpline.filing-deployment/13");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&old).unwrap()).is_err(),
+        "the old schema cannot ignore typed observation authority");
+}
+
+#[test]
+fn typed_forecast_schema_preserves_legacy_cost_of_service_authority() {
+    let legacy = forecast_configuration();
+    let JsonValue::Object(fields) = &legacy else { unreachable!() };
+    let authority = JsonValue::Object(fields.iter().filter(|(key, _)| key.as_str() != "registry")
+        .map(|(key, value)| (key.clone(), value.clone())).collect());
+    assert_eq!(parse(&legacy).authorization_digest(), hash(&json::encode(&authority).unwrap()));
+
+    let typed = typed_forecast_configuration("page700_cos", None);
+    assert_ne!(forecast_manifest_source(&legacy).get("source_policy"),
+        forecast_manifest_source(&typed).get("source_policy"),
+        "explicit dimension matching is a new source policy, not a reinterpretation of legacy COS");
+    assert_ne!(parse(&legacy).authorization_digest(), parse(&typed).authorization_digest());
+}
+
+#[test]
+fn typed_forecast_deployment_can_keep_existing_cost_of_service_registrations() {
+    let legacy = forecast_configuration();
+    let legacy_policy = forecast_manifest_source(&legacy).get("source_policy").unwrap().clone();
+    let mut upgraded = legacy.clone();
+    *path(&mut upgraded, &["schema"]) = text("fpline.filing-deployment/14");
+    map(path(&mut upgraded, &["forecast_filing_sources", "0"])).insert("observation".into(), JsonValue::Null);
+    assert_eq!(forecast_manifest_source(&upgraded).get("source_policy"), Some(&legacy_policy),
+        "an explicit legacy row must keep the policy frozen by existing registrations");
+
+    let mut gas = typed_forecast_configuration("page520_fuel", Some("BTU-IT"));
+    let mut gas_source = path(&mut gas, &["forecast_filing_sources", "0"]).clone();
+    *path(&mut gas_source, &["question_id"]) = text("page520-fuel-2027");
+    let JsonValue::Array(sources) = path(&mut upgraded, &["forecast_filing_sources"]) else { panic!("sources"); };
+    sources.push(gas_source);
+    let manifest = parse(&upgraded).forecast_filing_manifest();
+    let JsonValue::Array(sources) = manifest.get("sources").unwrap() else { panic!("sources"); };
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources[0].get("source_policy"), Some(&legacy_policy));
+    assert_eq!(sources[1].get("quantity").and_then(JsonValue::as_str), Some("page520_fuel"));
+    assert_ne!(parse(&legacy).authorization_digest(), parse(&upgraded).authorization_digest(),
+        "keeping an old source policy does not bypass the deployment's authorization fence");
+}

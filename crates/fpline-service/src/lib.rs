@@ -142,7 +142,7 @@ pub use filing_access::{FilingReadConfig, FilingReader};
 #[cfg(feature = "m0")]
 pub use filing_config::{FilingConfigError, FilingDeploymentConfig};
 #[cfg(feature = "m0")]
-pub use forecast_filing::FilingForecastSource;
+pub use forecast_filing::{FilingForecastMeasure, FilingForecastObservation, FilingForecastSource};
 #[cfg(feature = "m0")]
 pub use workpaper_capture::WorkpaperKnownAnswer;
 #[cfg(feature = "m0")]

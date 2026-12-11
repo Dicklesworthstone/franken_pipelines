@@ -1,9 +1,9 @@
-# Verify forecast scores against original Page 700 filings
+# Verify forecast scores against original oil and gas filings
 
-The daemon can verify a registered Page 700 cost-of-service forecast directly
-against retained, source-extracted Form 6 filings. The owner installs source
+The daemon can verify registered oil and gas forecasts directly against
+retained, source-extracted Form 6 and Form 2 filings. The owner installs source
 selectors before the outcome exists. `forecast show --verify` then selects the
-original issuer vintage, recovers the actual monetary observation, checks its
+original issuer vintage, recovers the exact declared observation, checks its
 publication witness, verifies the independently witnessed transparency-log
 receipt, and recomputes the score and counted disposition.
 
@@ -12,10 +12,11 @@ An explicitly installed custom verifier continues to take precedence.
 
 ## Configure a source before publication
 
-Use owner deployment schema `fpline.filing-deployment/13`. It retains every field
-from version 12 and requires `forecast_filing_sources`, which may be empty. A row
-selects an already configured reader and freezes the interpretation of a future
-filing. For example, the following is one row in that array, with synthetic
+Use owner deployment schema `fpline.filing-deployment/14`. It retains the
+`forecast_filing_sources` array introduced in version 13 and requires an explicit
+`observation` in every row. An object selects a typed observation; `null` retains
+the legacy cost-of-service policy described below. The array may be empty. A row selects an already
+configured reader and freezes the interpretation of a future filing. For example, the following is one row in that array, with synthetic
 identities and an illustrative mapping digest:
 
 ```json
@@ -29,15 +30,72 @@ identities and an illustrative mapping digest:
   "parser": {"parser": "ferc-form6", "parser_version": "v1"},
   "mapping_sha256": "1212121212121212121212121212121212121212121212121212121212121212",
   "column": "current-year",
-  "member_role": "reported"
+  "member_role": "reported",
+  "observation": {
+    "measure": "page700_cos",
+    "basis": null,
+    "dimensions": []
+  }
 }
 ```
 
 Use the actual reviewed mapping SHA-256, parser identity and column for the
-deployment. `member_role` accepts `reported` or `total`; individual component
-members cannot replace the filed total. The supported target is the USD monetary
-value at Form 6, Page 700, line 9, with quantity `page700_cos`. The respondent,
-exact duration, parser, map, column and role must match the admitted extraction.
+deployment. The supported annual observations are:
+
+| `observation.measure` and forecast quantity | Filed coordinate | Exact unit | Basis |
+|---|---|---|---|
+| `page700_cos` | Form 6, Page 700, line 9 | `USD` | `null` |
+| `page700_revenue` | Form 6, Page 700, line 10 | `USD` | `null` |
+| `page700_barrel_miles` | Form 6, Page 700, line 12 | `bbl-mi` | Declared volume-distance basis ID |
+| `page520_fuel` | Form 2, Page 520, line 28 | `Dth` | Declared energy basis ID |
+| `page520_filed_lauf` | Form 2, Page 520, line 32 | `Dth` | Declared energy basis ID |
+
+The respondent, exact annual duration, parser, map, column, member role and
+dimension set must match the admitted extraction. `member_role` accepts
+`reported` or `total`; `member` is accepted only with an explicit, nonempty
+dimension selection. A component cannot silently substitute for a different
+filed population.
+
+Physical observations select a basis ID from the deployment's `registry`.
+The selected row must have the measure's exact quantity kind and unit. The
+source policy freezes the entire row, including the physical definition and
+source citation, and the admitted observation must retain that same row. An
+energy row bound to `MMBtu` cannot supply a `Dth` outcome. The adapter performs
+no inferred unit or basis conversion.
+
+An empty `dimensions` array selects only dimensionless XBRL contexts. For a
+member observation, declare every dimension using the retained expanded names:
+
+```json
+{
+  "measure": "page520_fuel",
+  "basis": "BTU-IT",
+  "dimensions": [
+    {
+      "axis": {"namespace": "urn:example:filing", "local_name": "SystemAxis"},
+      "member": {
+        "explicit": {"namespace": "urn:example:filing", "local_name": "NorthSystemMember"}
+      }
+    }
+  ]
+}
+```
+
+Those names are illustrative; use the exact names from the reviewed mapping and
+source context. A typed member uses `{"typed": "<exact retained serialization>"}`
+instead of `explicit`. It is matched as the admitted serialized string, without
+normalizing or reconstructing its contents. Duplicate axes refuse.
+
+Version 13 remains supported with its original field set and original
+cost-of-service source-policy digest. It rejects `observation` rather than
+ignoring new authority. Migrating to version 14 creates a new source-policy
+identity even for cost of service, because the explicit dimension selection is
+part of that policy. To keep existing registrations verifiable while adding new
+measures, copy each legacy row into the version-14 bundle with
+`"observation": null`. That explicit compatibility form preserves the original
+source-policy digest and selection behavior. New typed rows can coexist with
+legacy rows for different questions. The deployment migration still requires an
+authorization-epoch advance; it does not rewrite any frozen resolution rule.
 
 The configuration accepts no outcome value, fact ID, publication timestamp,
 source-result digest or receipt. It grants no source permission. The configured
@@ -52,7 +110,7 @@ fplined --role daemon --forecast-log-config log-policy.json --print-forecast-log
 
 These are separate local configuration reads. The first prints
 `fpline.filing-forecast-policies/1` with each question, respondent, target period,
-source locator and `source_policy` digest. It opens no service state and issues
+source locator, forecast quantity, unit and `source_policy` digest. It opens no service state and issues
 no credentials. The second prints the independently pinned log policies using
 the existing [forecast log configuration](forecast-log-receipts.md).
 
@@ -63,7 +121,9 @@ The registration's `resolution_policy` freezes the source manifest's
 registration's information cutoff and the enrolled log's `time_policy` as well.
 The registration's question, respondent and target start must match the source
 declaration. Source policy identity binds all selectors and the original decision
-scope; changing any of them cannot reinterpret an earlier frozen forecast.
+scope, and version 14 additionally binds the measure, complete basis row and
+exact dimension set. Changing any of them cannot reinterpret an earlier frozen
+forecast.
 
 For owner integrations, `FilingForecastSource::source_policy_digest()` and
 `resolution_rule(information_cutoff, time_policy)` expose the same contract.
@@ -100,7 +160,7 @@ replace the illustrative world, respondent and question coordinates with the
 deployment's values, and retain each key for retries of the same request.
 `--from-source` requires that attached receipt. It selects the
 original filing under the frozen source policy, authenticates the receipt and
-its complete verified time window, and derives the monetary outcome, source
+its complete verified time window, and derives the declared outcome, source
 digest and first-disclosure evidence. Caller-supplied outcome, disclosure,
 receipt and correction fields are refused in this mode.
 
@@ -134,7 +194,10 @@ Each verification:
    authority and source headers before source CAS reads.
 3. Selects exactly one matching `AsOriginallyFiled` observation at the operational
    cut. Ambiguous, missing, later-admitted or wrong-selector data cannot supply
-   the outcome.
+   the outcome. Nil facts, unknown precision and withdrawn observations refuse.
+   Signed filed LAUF remains signed; no absolute-value or balancing rewrite is
+   applied. Decimal mantissa and scale survive source selection and are converted
+   once at the forecast scorer's canonical floating-point boundary.
 4. Checks the retained raw source's BLAKE3 and SHA-256 identities and the actual
    publication-witness bytes. It uses the earliest supported public timestamp
    for the strict-precedence comparison and requires the complete publication
@@ -150,9 +213,10 @@ authorization-epoch restart fence.
 
 ## Scope and evidence
 
-The built-in adapter currently supports original Form 6 Page 700 line 9 USD
-observations with XBRL extraction provenance and an enrolled, independently
-witnessed transparency log. It does not supply a fallback TSA verifier or accept
+The built-in adapter supports the five annual observations listed above with
+XBRL extraction provenance and an enrolled, independently witnessed transparency
+log. It does not derive a fourth quarter, difference year-to-date values, infer a
+missing member total, or convert an undeclared physical basis. It does not supply a fallback TSA verifier or accept
 a local clock as independent timing. Other sources can continue to use an
 explicitly installed verifier.
 
@@ -170,6 +234,7 @@ admissions and signed independent-log fixtures. They cover source-derived writes
 causal source references, idempotent replay and restart, current source revocation,
 earlier cuts, conflicting caller fields, missing receipts, receipt windows
 crossing the target start, altered outcomes and source digests, missing
-publication evidence, and selector rebinding. They establish behavior when
-executed; synthetic evidence does not qualify an official source, a live forecast
-family or a gate.
+publication evidence, selector rebinding, physical basis mismatches, exact
+dimension selection and signed filed LAUF. They establish behavior when executed;
+synthetic evidence does not qualify an official source, a live forecast family
+or a gate.
