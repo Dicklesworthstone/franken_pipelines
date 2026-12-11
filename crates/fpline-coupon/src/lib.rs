@@ -6,6 +6,7 @@ pub mod archive_monitor;
 #[cfg(feature = "m0-ratebase")]
 pub mod bls;
 pub mod export_fuzz;
+pub mod harvest_fixture;
 pub mod live_dependency;
 pub mod metamorphic;
 pub mod mutation;

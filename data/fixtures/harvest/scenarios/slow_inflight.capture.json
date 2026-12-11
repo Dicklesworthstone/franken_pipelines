@@ -1,0 +1,22 @@
+{
+  "bead_ref": "BD-283",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd283_fixtures.py --seed 20261211",
+  "exercises": "In-flight request held open across revocation fence or crash boundary",
+  "inputs_digest": "blake3:c29e37ea9223724febe55f56fce9f5b099e32fbb7ee4dbf77bad6ea7275db727",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-283-SCENARIO-slow_inflight",
+  "outputs_digest": "blake3:c29e37ea9223724febe55f56fce9f5b099e32fbb7ee4dbf77bad6ea7275db727",
+  "payload_bytes": 563,
+  "publisher_version": "bd-283-fixture-pack/1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "sha256": "sha256:69937a02cbf80a7493f9c66ab82c732d9069ddc7b85ec6867f6c82bd18426a10",
+  "source": "synthetic:loopback-fixture:data/fixtures/harvest/scenarios/slow_inflight.toml",
+  "target_path": "data/fixtures/harvest/scenarios/slow_inflight.toml",
+  "version": 1
+}

@@ -1,0 +1,22 @@
+{
+  "bead_ref": "BD-283",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd283_fixtures.py --seed 20261211",
+  "exercises": "FPLINE-REF-342; access controls and CAPTCHAs never defeated (INV-DATA-06)",
+  "inputs_digest": "blake3:f048252b34a8dc7f47f70510a3d2dd300bbb880cded23b5df9ea3a4254d5c119",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-283-SCENARIO-access_control",
+  "outputs_digest": "blake3:f048252b34a8dc7f47f70510a3d2dd300bbb880cded23b5df9ea3a4254d5c119",
+  "payload_bytes": 960,
+  "publisher_version": "bd-283-fixture-pack/1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "sha256": "sha256:05f5921ced2048a264cf15fa2a992bc50addd081e5643a8b0c14e535cd3c93fd",
+  "source": "synthetic:loopback-fixture:data/fixtures/harvest/scenarios/access_control.toml",
+  "target_path": "data/fixtures/harvest/scenarios/access_control.toml",
+  "version": 1
+}

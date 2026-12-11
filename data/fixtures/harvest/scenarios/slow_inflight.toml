@@ -1,0 +1,20 @@
+schema = "fpline.harvest_scenario/1"
+scenario_id = "slow_inflight"
+bind_host = "127.0.0.1"
+description = "Response held open for a configured interval to test in-flight requests at a fence or crash."
+
+[[hosts]]
+alias = "federal-bulk.fixture"
+host_class = "federal_bulk"
+robots_txt = "User-agent: *\nAllow: /\n"
+terms_path = "/terms"
+terms_body = "Synthetic slow-inflight scenario terms v1."
+
+[[responses]]
+host_alias = "federal-bulk.fixture"
+path = "/slow"
+ordinal = 1
+status = 200
+delay_ms = 250
+content_type = "text/plain"
+body = "delayed-inflight-response-v1"

@@ -1,0 +1,31 @@
+{
+  "bead_ref": "BD-283",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd283_fixtures.py --seed 20261211",
+  "expected_summary": {
+    "admitted": 193,
+    "coverage_advances": 192,
+    "over_budget": 0,
+    "refused_policy_or_cooldown": 17,
+    "total_requests": 210
+  },
+  "inputs_digest": "blake3:1a6660015110655d62f8004091deaf04f24ae6511a47c9b7323e65c985098d92",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-283-REPLAY-30D",
+  "outputs_digest": "blake3:1a6660015110655d62f8004091deaf04f24ae6511a47c9b7323e65c985098d92",
+  "payload_bytes": 40650,
+  "publisher_version": "bd-283-fixture-pack/1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "seed_blake3": "blake3:7051b0952f97aee83d959836a5585ce93afc71cb391bf1765f69f86c24ca0300",
+  "sha256": "sha256:1e321a7381bb6b4167b87a90402f9971f17b99f752518cdd3d59187ac2a92904",
+  "source": "synthetic:loopback-fixture:data/fixtures/harvest/replay-30d/corpus.json",
+  "target_path": "data/fixtures/harvest/replay-30d/corpus.json",
+  "trajectory_blake3": "blake3:89a9b7f6e3cbbb7c123ef8148415486378d380fd012b0decab12a0d9947856a5",
+  "trajectory_sha256": "sha256:0063b65b299f14b46a07c79c59fcaab6a38eb90bd8f9084857adadf761d2c0a7",
+  "version": 1
+}

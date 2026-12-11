@@ -1,0 +1,22 @@
+{
+  "bead_ref": "BD-283",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd283_fixtures.py --seed 20261211",
+  "exercises": "Admission revalidated per redirect; off-list and unapproved cross-host targets never requested",
+  "inputs_digest": "blake3:3b6ad046120d342d0e4b8ee709b512448f5fcb643fb4eff5fc70740a5c97a584",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-283-SCENARIO-redirect_chain",
+  "outputs_digest": "blake3:3b6ad046120d342d0e4b8ee709b512448f5fcb643fb4eff5fc70740a5c97a584",
+  "payload_bytes": 1592,
+  "publisher_version": "bd-283-fixture-pack/1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "sha256": "sha256:81ff659f49985076b1c2ae0214d2badb7dc2fd2d484f2639a0252b49399fb75f",
+  "source": "synthetic:loopback-fixture:data/fixtures/harvest/scenarios/redirect_chain.toml",
+  "target_path": "data/fixtures/harvest/scenarios/redirect_chain.toml",
+  "version": 1
+}

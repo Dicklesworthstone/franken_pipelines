@@ -1,0 +1,65 @@
+schema = "fpline.harvest_scenario/1"
+scenario_id = "retry_after"
+bind_host = "127.0.0.1"
+description = "429 and 503 with Retry-After in HTTP-date and integer-seconds forms, including ordinal 3 of /oac returning 503 Retry-After: 120, followed by 6 consecutive failures."
+
+[[hosts]]
+alias = "ebb-onehost.fixture"
+host_class = "ebb_archive"
+robots_txt = "User-agent: *\nAllow: /\n"
+terms_path = "/terms"
+terms_body = "Synthetic rate-limit and backoff terms v1."
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/oac"
+ordinal = 1
+status = 429
+retry_after = "Wed, 21 Oct 2026 07:28:00 GMT"
+content_type = "text/plain"
+body = "rate limited (http-date)"
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/oac"
+ordinal = 2
+status = 429
+retry_after = "30"
+content_type = "text/plain"
+body = "rate limited (seconds)"
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/oac"
+ordinal = 3
+status = 503
+retry_after = "120"
+content_type = "text/plain"
+body = "service unavailable retry after 120"
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/oac"
+ordinal = 4
+status = 503
+retry_after = "60"
+content_type = "text/plain"
+body = "consecutive failure 4"
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/oac"
+ordinal = 5
+status = 503
+retry_after = "60"
+content_type = "text/plain"
+body = "consecutive failure 5"
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/oac"
+ordinal = 6
+status = 503
+retry_after = "60"
+content_type = "text/plain"
+body = "consecutive failure 6 triggers 24h pause and alert"

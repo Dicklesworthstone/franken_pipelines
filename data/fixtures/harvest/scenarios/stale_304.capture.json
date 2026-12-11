@@ -1,0 +1,22 @@
+{
+  "bead_ref": "BD-283",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd283_fixtures.py --seed 20261211",
+  "exercises": "304 Not Modified and identical 200 payloads never advance coverage",
+  "inputs_digest": "blake3:9ee9903ca6e83e7381689fd5b8af84ec1532e6d69e728f440dbab1d815ae042a",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-283-SCENARIO-stale_304",
+  "outputs_digest": "blake3:9ee9903ca6e83e7381689fd5b8af84ec1532e6d69e728f440dbab1d815ae042a",
+  "payload_bytes": 1068,
+  "publisher_version": "bd-283-fixture-pack/1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "sha256": "sha256:2256426344639705879fc0df1d07884988eb04140ac955445fbaa56d5ea81eb7",
+  "source": "synthetic:loopback-fixture:data/fixtures/harvest/scenarios/stale_304.toml",
+  "target_path": "data/fixtures/harvest/scenarios/stale_304.toml",
+  "version": 1
+}

@@ -1,0 +1,25 @@
+schema = "fpline.harvest_scenario/1"
+scenario_id = "cease"
+bind_host = "127.0.0.1"
+description = "Cease notice event for one source halting collection within 24h."
+
+[[hosts]]
+alias = "federal-bulk.fixture"
+host_class = "federal_bulk"
+robots_txt = "User-agent: *\nAllow: /\n"
+terms_path = "/terms"
+terms_body = "Synthetic cease-notice scenario terms v1."
+
+[[responses]]
+host_alias = "federal-bulk.fixture"
+path = "/feed"
+ordinal = 1
+status = 200
+content_type = "application/xml"
+body = "<rss><channel><item>day-1</item></channel></rss>"
+
+[[events]]
+day = 5
+kind = "cease_notice"
+host_alias = "federal-bulk.fixture"
+detail = "Operator cease notice received; FPLINE-REF-347 stops collection within 24h."

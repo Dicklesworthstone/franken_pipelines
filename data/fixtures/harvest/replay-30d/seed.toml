@@ -1,0 +1,5 @@
+schema = "fpline.harvest_seed/1"
+prng = "splitmix64"
+jitter_seed = 20261211
+virtual_days = 30
+workers = 4

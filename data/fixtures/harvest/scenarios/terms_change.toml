@@ -1,0 +1,40 @@
+schema = "fpline.harvest_scenario/1"
+scenario_id = "terms_change"
+bind_host = "127.0.0.1"
+description = "Terms page bytes change on day 9; robots.txt adds Disallow on day 14; terms become prohibited on day 20."
+
+[[hosts]]
+alias = "cer-bulk.fixture"
+host_class = "federal_bulk"
+robots_txt = "User-agent: *\nAllow: /dataset\n"
+terms_path = "/terms"
+terms_body = "Synthetic open data terms v1 (days 1..8)."
+
+[[responses]]
+host_alias = "cer-bulk.fixture"
+path = "/dataset"
+ordinal = 1
+status = 200
+content_type = "text/csv"
+body = "date,throughput_mcf\n2026-11-01,42000\n"
+
+[[events]]
+day = 9
+kind = "terms_change"
+host_alias = "cer-bulk.fixture"
+detail = "Terms page bytes changed -> hash-change invalidation (FPLINE-REF-340)."
+new_body = "Synthetic open data terms v2 (changed on day 9; requires re-reading)."
+
+[[events]]
+day = 14
+kind = "robots_change"
+host_alias = "cer-bulk.fixture"
+detail = "robots.txt adds Disallow: /dataset -> FPLINE-REF-341."
+new_body = "User-agent: *\nDisallow: /dataset\n"
+
+[[events]]
+day = 20
+kind = "terms_prohibited"
+host_alias = "cer-bulk.fixture"
+detail = "Terms updated to prohibited -> stop within 24h (INV-DATA-07)."
+new_body = "Synthetic terms v3: automated collection prohibited."

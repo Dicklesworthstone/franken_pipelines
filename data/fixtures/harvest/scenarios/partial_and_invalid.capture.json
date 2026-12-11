@@ -1,0 +1,22 @@
+{
+  "bead_ref": "BD-283",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd283_fixtures.py --seed 20261211",
+  "exercises": "Content validated before CAS admission; truncated/wrong-media/empty 200 never advance coverage",
+  "inputs_digest": "blake3:2afadd57723c307751a4519faaff6a95794409b005b6917939859498dd6e1af9",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-283-SCENARIO-partial_and_invalid",
+  "outputs_digest": "blake3:2afadd57723c307751a4519faaff6a95794409b005b6917939859498dd6e1af9",
+  "payload_bytes": 966,
+  "publisher_version": "bd-283-fixture-pack/1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "sha256": "sha256:70628290a2fb31a7e5e2b8b5e592514fbff461aab1a7efb575828e49cfc47379",
+  "source": "synthetic:loopback-fixture:data/fixtures/harvest/scenarios/partial_and_invalid.toml",
+  "target_path": "data/fixtures/harvest/scenarios/partial_and_invalid.toml",
+  "version": 1
+}

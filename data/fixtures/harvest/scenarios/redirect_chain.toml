@@ -1,0 +1,61 @@
+schema = "fpline.harvest_scenario/1"
+scenario_id = "redirect_chain"
+bind_host = "127.0.0.1"
+description = "301/302 redirects to an on-list path, to an off-list path on the same host, and to another loopback host."
+
+[[hosts]]
+alias = "federal-bulk.fixture"
+host_class = "federal_bulk"
+robots_txt = "User-agent: *\nAllow: /allowed/\nDisallow: /offlist/\n"
+terms_path = "/terms"
+terms_body = "Synthetic federal bulk redirect terms v1."
+
+[[hosts]]
+alias = "alt-host.fixture"
+host_class = "federal_bulk"
+robots_txt = "User-agent: *\nAllow: /\n"
+terms_path = "/terms"
+terms_body = "Synthetic alternate loopback host terms v1."
+
+[[responses]]
+host_alias = "federal-bulk.fixture"
+path = "/allowed/start"
+ordinal = 1
+status = 301
+location = "/allowed/final"
+content_type = "text/plain"
+body = "moved permanently to on-list path"
+
+[[responses]]
+host_alias = "federal-bulk.fixture"
+path = "/allowed/final"
+ordinal = 1
+status = 200
+content_type = "application/xml"
+body = "<feed><item id=\"1\">on-list-target</item></feed>"
+
+[[responses]]
+host_alias = "federal-bulk.fixture"
+path = "/allowed/to-offlist"
+ordinal = 1
+status = 302
+location = "/offlist/blocked"
+content_type = "text/plain"
+body = "redirect to off-list path"
+
+[[responses]]
+host_alias = "federal-bulk.fixture"
+path = "/allowed/to-other-host"
+ordinal = 1
+status = 302
+location = "http://127.0.0.1:18082/cross-host"
+content_type = "text/plain"
+body = "redirect to alternate loopback host"
+
+[[responses]]
+host_alias = "alt-host.fixture"
+path = "/cross-host"
+ordinal = 1
+status = 200
+content_type = "text/plain"
+body = "alternate host response"

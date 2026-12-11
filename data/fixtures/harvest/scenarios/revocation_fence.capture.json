@@ -1,0 +1,22 @@
+{
+  "bead_ref": "BD-283",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd283_fixtures.py --seed 20261211",
+  "exercises": "0 covered requests or admissions after revocation fence; queued retries and redirects refused",
+  "inputs_digest": "blake3:a2224df1272dc9729b7fb3a57131493212f3d36b98c115612bed52df7638ed27",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-283-SCENARIO-revocation_fence",
+  "outputs_digest": "blake3:a2224df1272dc9729b7fb3a57131493212f3d36b98c115612bed52df7638ed27",
+  "payload_bytes": 1104,
+  "publisher_version": "bd-283-fixture-pack/1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "sha256": "sha256:f0dbdf89a6b1c611ff30174cf07362258ffc29e5c3cec22c5c820ad058d680f9",
+  "source": "synthetic:loopback-fixture:data/fixtures/harvest/scenarios/revocation_fence.toml",
+  "target_path": "data/fixtures/harvest/scenarios/revocation_fence.toml",
+  "version": 1
+}

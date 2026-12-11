@@ -1,0 +1,27 @@
+schema = "fpline.harvest_scenario/1"
+scenario_id = "archive_and_ioc_one_host"
+bind_host = "127.0.0.1"
+description = "Single loopback host serving an off-by-default EBB-style archive (/oac) alongside an independently admitted 284.13(c) customer index (/ioc)."
+
+[[hosts]]
+alias = "ebb-onehost.fixture"
+host_class = "ebb_archive"
+robots_txt = "User-agent: *\nAllow: /ioc\nDisallow: /oac-private\n"
+terms_path = "/terms"
+terms_body = "Synthetic one-host terms v1: customer index public under 18 CFR 284.13(c); operational archive requires owner authorization."
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/oac"
+ordinal = 1
+status = 200
+content_type = "text/csv"
+body = "gas_day,cycle,point,oac_dth\n2026-11-01,timely,P001,125000\n"
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/ioc"
+ordinal = 1
+status = 200
+content_type = "text/csv"
+body = "quarter,shipper_code,contract_id,mdq_dth\n2026Q3,SHP-01,K-1001,50000\n"

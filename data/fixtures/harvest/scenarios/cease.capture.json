@@ -1,0 +1,22 @@
+{
+  "bead_ref": "BD-283",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd283_fixtures.py --seed 20261211",
+  "exercises": "FPLINE-REF-347 cease notice halts collection within 24h",
+  "inputs_digest": "blake3:2db5662ad5c978d0047d5567a43699dc4ba30763f5e5adc39a89e95208814a0a",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-283-SCENARIO-cease",
+  "outputs_digest": "blake3:2db5662ad5c978d0047d5567a43699dc4ba30763f5e5adc39a89e95208814a0a",
+  "payload_bytes": 701,
+  "publisher_version": "bd-283-fixture-pack/1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "sha256": "sha256:506d4a8945ee4f6c15cfda638e339cf532f2fd6dfae7a89536217101ee32b1dd",
+  "source": "synthetic:loopback-fixture:data/fixtures/harvest/scenarios/cease.toml",
+  "target_path": "data/fixtures/harvest/scenarios/cease.toml",
+  "version": 1
+}

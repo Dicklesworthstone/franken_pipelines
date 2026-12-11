@@ -1,0 +1,22 @@
+{
+  "bead_ref": "BD-283",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd283_fixtures.py --seed 20261211",
+  "exercises": "Backoff formula, Retry-After integer + HTTP-date honoured, ordinal 3 /oac -> 503 Retry-After: 120, 6 consecutive failures -> 24h pause",
+  "inputs_digest": "blake3:66949eb279acabdc9e9b6dcb910e53389e8f3a59ac089cc7299a48c2ecf22195",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-283-SCENARIO-retry_after",
+  "outputs_digest": "blake3:66949eb279acabdc9e9b6dcb910e53389e8f3a59ac089cc7299a48c2ecf22195",
+  "payload_bytes": 1536,
+  "publisher_version": "bd-283-fixture-pack/1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "sha256": "sha256:04365c1cf779f5af0759dc0496c3274d02c8a494c5d4ac8fc2cef34cb1190229",
+  "source": "synthetic:loopback-fixture:data/fixtures/harvest/scenarios/retry_after.toml",
+  "target_path": "data/fixtures/harvest/scenarios/retry_after.toml",
+  "version": 1
+}

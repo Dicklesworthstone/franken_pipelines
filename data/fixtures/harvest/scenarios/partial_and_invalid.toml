@@ -1,0 +1,37 @@
+schema = "fpline.harvest_scenario/1"
+scenario_id = "partial_and_invalid"
+bind_host = "127.0.0.1"
+description = "Truncated body with Content-Length mismatch, wrong media type, and empty 200."
+
+[[hosts]]
+alias = "federal-bulk.fixture"
+host_class = "federal_bulk"
+robots_txt = "User-agent: *\nAllow: /\n"
+terms_path = "/terms"
+terms_body = "Synthetic partial/invalid response terms v1."
+
+[[responses]]
+host_alias = "federal-bulk.fixture"
+path = "/filing.xml"
+ordinal = 1
+status = 200
+content_type = "application/xml"
+declared_content_length = 200
+truncate_bytes = 24
+body = "<xbrl><fact>truncated-body-payload-that-is-cut-short</fact></xbrl>"
+
+[[responses]]
+host_alias = "federal-bulk.fixture"
+path = "/filing.xml"
+ordinal = 2
+status = 200
+content_type = "text/html"
+body = "<html><body>unexpected html error page</body></html>"
+
+[[responses]]
+host_alias = "federal-bulk.fixture"
+path = "/filing.xml"
+ordinal = 3
+status = 200
+content_type = "application/xml"
+body = ""

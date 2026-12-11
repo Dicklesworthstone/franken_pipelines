@@ -1,0 +1,266 @@
+{
+  "bead": "BD-283",
+  "bootstrap": {
+    "fixtures": [
+      {
+        "blake3": "blake3:62718ca8246c7721e6c9625214aebd160c8cab1e342bc62fc259336856f195d6",
+        "bytes": 11713,
+        "capture_blake3": "blake3:3c58235365b2b08009701e3f40c30721977dbd1e96ef3527856ddb26e3286d96",
+        "capture_path": "bootstrap/clean_week.capture.json",
+        "capture_sha256": "sha256:f83a0dae42fc25d89bc8f6108613e2b70df16534bf9121398cb2f753fee951b6",
+        "expected_decision": "accepted",
+        "expected_error_code": null,
+        "expected_fail_seq": null,
+        "fixture_id": "clean_week",
+        "path": "bootstrap/clean_week.ndjson",
+        "sha256": "sha256:ffa4035d9de0fc4c0ae2089570c3b793e1296962d5761229471bcea6345e85c5"
+      },
+      {
+        "blake3": "blake3:408848c39cad3b688cd14eef7d55b4fab5c741d92f975a4f91b3604e3f6cacf8",
+        "bytes": 3165,
+        "capture_blake3": "blake3:288a07139dafafd3ed4f74d7378ad73da62765b06a43c3036be41879deb71f8e",
+        "capture_path": "bootstrap/fenced_inflight.capture.json",
+        "capture_sha256": "sha256:7a47ab4d0c72eced4d91643e95fdfc2f9251eae5b689631d5e1f2f64d2cff22b",
+        "expected_decision": "accepted",
+        "expected_error_code": null,
+        "expected_fail_seq": null,
+        "fixture_id": "fenced_inflight",
+        "path": "bootstrap/fenced_inflight.ndjson",
+        "sha256": "sha256:71d2bef3be9254539da3d524e31e7a6e7897676dd47048f8889fe21d6192dd70"
+      },
+      {
+        "blake3": "blake3:c1b466a564baac1afec5f81533c0601862692da870da805436c9e4e4f6547eb1",
+        "bytes": 3298,
+        "capture_blake3": "blake3:26d6a9560baa680d0b97aed66e718125845f5c586c7e1a3afa928fde76717a19",
+        "capture_path": "bootstrap/restarted_drain.capture.json",
+        "capture_sha256": "sha256:de118e2b3cd4caf83d9437521bb2d69d911e62b82febf889d8befcad7e62a31c",
+        "expected_decision": "accepted",
+        "expected_error_code": null,
+        "expected_fail_seq": null,
+        "fixture_id": "restarted_drain",
+        "path": "bootstrap/restarted_drain.ndjson",
+        "sha256": "sha256:77b94e92b83f5f88f9008a6720fcb1d8915662f944ffb5d08699a68f8f7eed44"
+      },
+      {
+        "blake3": "blake3:5eed5216018962013fc5bdf4ee6d0402c74e0dd6e0b1f34b1fb0c614f546cf4f",
+        "bytes": 3295,
+        "capture_blake3": "blake3:c65990f6a59a9696996e57dbed30be0127cdb48d9cac27f911993266e67970ed",
+        "capture_path": "bootstrap/corrupted_object.capture.json",
+        "capture_sha256": "sha256:a8d81efee49e8cb4c37fd0140b61bcf910682bf84a4f1aee88fa73db64008812",
+        "expected_decision": "refused",
+        "expected_error_code": "object_sha256_mismatch",
+        "expected_fail_seq": 1,
+        "fixture_id": "corrupted_object",
+        "path": "bootstrap/corrupted_object.ndjson",
+        "sha256": "sha256:d896a17be55e4ba63a489ebe79b958b4dca9c98af458de22e4dc88a081f4f291"
+      },
+      {
+        "blake3": "blake3:fca5c11b129e6bf42fe1c868231790b78484cd813bf687f0f545f5b12a4b9570",
+        "bytes": 4961,
+        "capture_blake3": "blake3:3598030c141be93654f4978b7b410ce979f8cdf8f30880ba7234a79ff119732a",
+        "capture_path": "bootstrap/truncated_tail.capture.json",
+        "capture_sha256": "sha256:089d3a2d4eb5743e44abf7e060ecf4f7e47a73ba0f9d2e686191d415af55c509",
+        "expected_decision": "refused",
+        "expected_error_code": "capturelog_truncated",
+        "expected_fail_seq": 2,
+        "fixture_id": "truncated_tail",
+        "path": "bootstrap/truncated_tail.ndjson",
+        "sha256": "sha256:461a17ebaf04a69d7edb1734bb180caf68c4695e10dc0a098d4916f5aae657c2"
+      },
+      {
+        "blake3": "blake3:38efba632b61ae79ba40dc61bee199f8067f8514cf7a6b0de8fa855d722c35be",
+        "bytes": 4561,
+        "capture_blake3": "blake3:36fede3a9caf0e9b1f8130469e5b5653e3134961d0dd199ccc3f8959b5ff86ed",
+        "capture_path": "bootstrap/gaps_refused_not_modified.capture.json",
+        "capture_sha256": "sha256:8220a2dcdb6a7ec97b32f23e09b9bda3577af696a1db1d333a3a0fd0a9cadbdf",
+        "expected_decision": "accepted",
+        "expected_error_code": null,
+        "expected_fail_seq": null,
+        "fixture_id": "gaps_refused_not_modified",
+        "path": "bootstrap/gaps_refused_not_modified.ndjson",
+        "sha256": "sha256:48c9b1b9ed8c482b1b37b695abef2b125b55b8075b1c87c2b0ad00456616a1d8"
+      },
+      {
+        "blake3": "blake3:6a1dc4e58af605568069c25e3e40333add41638860b0a212de08acd9c063a153",
+        "bytes": 1505,
+        "capture_blake3": "blake3:3ce386be25a5185fc38b9fcd1311911543d4cc86f7b60270a9493fa104bde9d9",
+        "capture_path": "bootstrap/cooldown_residual_budget.capture.json",
+        "capture_sha256": "sha256:ab7c1a90e670d0ad0aab9b36da526204c3e2f434b4038181c1f3a2b338dc8538",
+        "expected_decision": "accepted",
+        "expected_error_code": null,
+        "expected_fail_seq": null,
+        "fixture_id": "cooldown_residual_budget",
+        "path": "bootstrap/cooldown_residual_budget.ndjson",
+        "sha256": "sha256:a8207004c5cbbfb0889956984ab3eb379180774e271fedc4637f4e9a46d9985a"
+      },
+      {
+        "blake3": "blake3:7b33db2b7e3c3c6759df589d05dea5bbb2322ab8b0ad1a11463ec536763b5c33",
+        "bytes": 3295,
+        "capture_blake3": "blake3:5059cf704fdf8e486af5ede51b4e1c9f3b74e6fabb6f4e5dea01e21e22878c3b",
+        "capture_path": "bootstrap/client_digest_mismatch.capture.json",
+        "capture_sha256": "sha256:6aee234b1729b0664a1a9a7c22df7590d771cf28906d59c29bbb923e238f7255",
+        "expected_decision": "refused",
+        "expected_error_code": "client_binary_digest_mismatch",
+        "expected_fail_seq": 1,
+        "fixture_id": "client_digest_mismatch",
+        "path": "bootstrap/client_digest_mismatch.ndjson",
+        "sha256": "sha256:be760ea9c81f06cf28ee60aea627334a73b851e9abcbf464a7605b480e314ec7"
+      },
+      {
+        "blake3": "blake3:948aa53d9b563b3fb3a4f97016a532f62b735d435233dfacaaaabc1ef265225e",
+        "bytes": 3224,
+        "capture_blake3": "blake3:d45616fe00222f339627217b75275966b80ac0c4a3566040b9fc58196a35065e",
+        "capture_path": "bootstrap/missing_profile_digest.capture.json",
+        "capture_sha256": "sha256:ccc08e682d70146db4163979af86c08db145ad4bd903447202e63f3ae63ccc86",
+        "expected_decision": "refused",
+        "expected_error_code": "missing_invocation_profile_digest",
+        "expected_fail_seq": 1,
+        "fixture_id": "missing_profile_digest",
+        "path": "bootstrap/missing_profile_digest.ndjson",
+        "sha256": "sha256:0edadd4e6b002de89064b9f2efd51e4439e0b1f5243825ab6b71ea906c176f53"
+      },
+      {
+        "blake3": "blake3:f55ec195c84e7cf1f80a689c649fcd2ac85d604d2c786f23bd3b097658f526f6",
+        "bytes": 3310,
+        "capture_blake3": "blake3:3afbde15c63fae3c21b7b2af8281b0657b81b0fc8d66675bf1e2f51d2bb73c6f",
+        "capture_path": "bootstrap/unchanged_admissible_replay.capture.json",
+        "capture_sha256": "sha256:27f401349741031f2b67da9a6d08633160838b5a08a8b58aeed981a43d79aad1",
+        "expected_decision": "accepted",
+        "expected_error_code": null,
+        "expected_fail_seq": null,
+        "fixture_id": "unchanged_admissible_replay",
+        "path": "bootstrap/unchanged_admissible_replay.ndjson",
+        "sha256": "sha256:788b0661fc44115e6d93e88e288b53f3a38d21ec070d5cc7bfc06d8a6d13c540"
+      }
+    ],
+    "manifest_blake3": "blake3:20a25aa87e060c3fb39b7736b1da090d451e82147bda266a69b1684ba161df4a",
+    "manifest_path": "bootstrap/manifest.json",
+    "manifest_sha256": "sha256:050bde6080881ac4bb4839fe03f7ac791cffdb4411d333c610435faa2a022deb"
+  },
+  "captured_by": "agy-build-1",
+  "replay_30d": {
+    "capture_blake3": "blake3:860716fad9107cbd9ed1c7381e2f656343f555276db026c10977e0af38c55c7b",
+    "capture_path": "replay-30d/capture.json",
+    "capture_sha256": "sha256:be8b48779f502ea578a2c02038cc5a1cb2de1c7fb7173dd99fe0a85516a69f41",
+    "corpus_blake3": "blake3:1a6660015110655d62f8004091deaf04f24ae6511a47c9b7323e65c985098d92",
+    "corpus_path": "replay-30d/corpus.json",
+    "corpus_sha256": "sha256:1e321a7381bb6b4167b87a90402f9971f17b99f752518cdd3d59187ac2a92904",
+    "expected_summary": {
+      "admitted": 193,
+      "coverage_advances": 192,
+      "over_budget": 0,
+      "refused_policy_or_cooldown": 17,
+      "total_requests": 210
+    },
+    "seed_blake3": "blake3:7051b0952f97aee83d959836a5585ce93afc71cb391bf1765f69f86c24ca0300",
+    "seed_path": "replay-30d/seed.toml",
+    "trajectory_blake3": "blake3:89a9b7f6e3cbbb7c123ef8148415486378d380fd012b0decab12a0d9947856a5",
+    "trajectory_path": "replay-30d/expected_trajectory.ndjson",
+    "trajectory_sha256": "sha256:0063b65b299f14b46a07c79c59fcaab6a38eb90bd8f9084857adadf761d2c0a7"
+  },
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "scenarios": [
+    {
+      "blake3": "blake3:f048252b34a8dc7f47f70510a3d2dd300bbb880cded23b5df9ea3a4254d5c119",
+      "bytes": 960,
+      "capture_blake3": "blake3:b12caa38496f863dfebf06ff93bae65e2e770eb1743ec3d67f6708fdcca69038",
+      "capture_path": "scenarios/access_control.capture.json",
+      "capture_sha256": "sha256:5eb76ae8f7ef107e3456010f84e0f01c1651ab5f5400599521b179e69cc4fcb7",
+      "path": "scenarios/access_control.toml",
+      "scenario_id": "access_control",
+      "sha256": "sha256:05f5921ced2048a264cf15fa2a992bc50addd081e5643a8b0c14e535cd3c93fd"
+    },
+    {
+      "blake3": "blake3:83088457d96e0ee8804c1c294db7b0d4b514eefabdc117e5a330b803821f2f66",
+      "bytes": 937,
+      "capture_blake3": "blake3:ee877b9ca432a377d1a8e0b31af335b03e7311dd990a8c75cc1eb147bb0e9b8f",
+      "capture_path": "scenarios/archive_and_ioc_one_host.capture.json",
+      "capture_sha256": "sha256:accb04a2cd6d7d5391d98272c2bdddd4a7686718e965da1da7831d65207258fb",
+      "path": "scenarios/archive_and_ioc_one_host.toml",
+      "scenario_id": "archive_and_ioc_one_host",
+      "sha256": "sha256:d0162646f052ed2c31b000f199587e1529f6ddf5bbf042c6f67a411173d0f985"
+    },
+    {
+      "blake3": "blake3:2db5662ad5c978d0047d5567a43699dc4ba30763f5e5adc39a89e95208814a0a",
+      "bytes": 701,
+      "capture_blake3": "blake3:10b4e365fdd734925c2c7d088fb0cc6d1eb46b0b581b6e108dee9f5b1577db4b",
+      "capture_path": "scenarios/cease.capture.json",
+      "capture_sha256": "sha256:4e605836fe406bdefbef81ba1a066839d6991e3ca6f8707fd61a66876b74b99e",
+      "path": "scenarios/cease.toml",
+      "scenario_id": "cease",
+      "sha256": "sha256:506d4a8945ee4f6c15cfda638e339cf532f2fd6dfae7a89536217101ee32b1dd"
+    },
+    {
+      "blake3": "blake3:2afadd57723c307751a4519faaff6a95794409b005b6917939859498dd6e1af9",
+      "bytes": 966,
+      "capture_blake3": "blake3:12ec9e311511edff3df1abb8c3abce99ab540b18a8bac01f29ef5786fdda6316",
+      "capture_path": "scenarios/partial_and_invalid.capture.json",
+      "capture_sha256": "sha256:9f7addcef921ff008c1cac60a0e764fdd7593e27543c07322fca7d7c25114d1b",
+      "path": "scenarios/partial_and_invalid.toml",
+      "scenario_id": "partial_and_invalid",
+      "sha256": "sha256:70628290a2fb31a7e5e2b8b5e592514fbff461aab1a7efb575828e49cfc47379"
+    },
+    {
+      "blake3": "blake3:3b6ad046120d342d0e4b8ee709b512448f5fcb643fb4eff5fc70740a5c97a584",
+      "bytes": 1592,
+      "capture_blake3": "blake3:5d694609dcc9d47fbff3ecaabd613cfae4725bc75e28fbdfdc13418f26994d90",
+      "capture_path": "scenarios/redirect_chain.capture.json",
+      "capture_sha256": "sha256:fadb57fdad88d6a96e38a046b1302a6d66516c773375461786043df0f746947e",
+      "path": "scenarios/redirect_chain.toml",
+      "scenario_id": "redirect_chain",
+      "sha256": "sha256:81ff659f49985076b1c2ae0214d2badb7dc2fd2d484f2639a0252b49399fb75f"
+    },
+    {
+      "blake3": "blake3:66949eb279acabdc9e9b6dcb910e53389e8f3a59ac089cc7299a48c2ecf22195",
+      "bytes": 1536,
+      "capture_blake3": "blake3:46ad13aa5efe49ccbdf848a08e592a76cfd203627f9c634184306debbdc2c54c",
+      "capture_path": "scenarios/retry_after.capture.json",
+      "capture_sha256": "sha256:875332ff9b7ce5e355821f092202a467d7b0c841166e939d41bd0e5b4d785051",
+      "path": "scenarios/retry_after.toml",
+      "scenario_id": "retry_after",
+      "sha256": "sha256:04365c1cf779f5af0759dc0496c3274d02c8a494c5d4ac8fc2cef34cb1190229"
+    },
+    {
+      "blake3": "blake3:a2224df1272dc9729b7fb3a57131493212f3d36b98c115612bed52df7638ed27",
+      "bytes": 1104,
+      "capture_blake3": "blake3:45e5aab59979f2c961ee39577627b0755d09c7f9494ed4eca9e64de0c67f9b1b",
+      "capture_path": "scenarios/revocation_fence.capture.json",
+      "capture_sha256": "sha256:c5a978ade3addaba79a83834f5292478ea295ccfa5db641a433a28944c1f1797",
+      "path": "scenarios/revocation_fence.toml",
+      "scenario_id": "revocation_fence",
+      "sha256": "sha256:f0dbdf89a6b1c611ff30174cf07362258ffc29e5c3cec22c5c820ad058d680f9"
+    },
+    {
+      "blake3": "blake3:c29e37ea9223724febe55f56fce9f5b099e32fbb7ee4dbf77bad6ea7275db727",
+      "bytes": 563,
+      "capture_blake3": "blake3:4cdc45c9e229255b42a5c4aa044b4ee6f509df5d2b688ee7fefaa30e711008de",
+      "capture_path": "scenarios/slow_inflight.capture.json",
+      "capture_sha256": "sha256:541a501c56d64f69921077455c07ea41db8e293dd0ec0e04ce33e4fc78078adc",
+      "path": "scenarios/slow_inflight.toml",
+      "scenario_id": "slow_inflight",
+      "sha256": "sha256:69937a02cbf80a7493f9c66ab82c732d9069ddc7b85ec6867f6c82bd18426a10"
+    },
+    {
+      "blake3": "blake3:9ee9903ca6e83e7381689fd5b8af84ec1532e6d69e728f440dbab1d815ae042a",
+      "bytes": 1068,
+      "capture_blake3": "blake3:e3a67710ba59e8399f49f2ae41ae3816871113f55779f341c05bbdcc8bcc7c21",
+      "capture_path": "scenarios/stale_304.capture.json",
+      "capture_sha256": "sha256:016a7cb6baacb9a8c2acb5bf88c1632de5fc071551bdd250d5af2e1b92544120",
+      "path": "scenarios/stale_304.toml",
+      "scenario_id": "stale_304",
+      "sha256": "sha256:2256426344639705879fc0df1d07884988eb04140ac955445fbaa56d5ea81eb7"
+    },
+    {
+      "blake3": "blake3:d709e45ceec1c866e652b91c09d633974aababb94a295ec214e856771f7adb58",
+      "bytes": 1216,
+      "capture_blake3": "blake3:8c0eb6675ade18b3c8118f9060482ab40f2101648b5beca7f3bb1cb3602415f1",
+      "capture_path": "scenarios/terms_change.capture.json",
+      "capture_sha256": "sha256:a9677ffd4398fafe00354bb42ef797a8d99fae65893e69bb587a4cacfcef10a2",
+      "path": "scenarios/terms_change.toml",
+      "scenario_id": "terms_change",
+      "sha256": "sha256:28ae488af59a038258d5edd2c7e9db972c0c2573df4840ae5a35eff2c93d455a"
+    }
+  ],
+  "schema": "fpline.harvest_fixture_pack/1"
+}

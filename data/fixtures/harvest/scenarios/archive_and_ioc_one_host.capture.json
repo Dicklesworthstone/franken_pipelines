@@ -1,0 +1,22 @@
+{
+  "bead_ref": "BD-283",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd283_fixtures.py --seed 20261211",
+  "exercises": "OPEN-EBB-HARVEST default refusal on /oac across all paths while /ioc remains independently admissible",
+  "inputs_digest": "blake3:83088457d96e0ee8804c1c294db7b0d4b514eefabdc117e5a330b803821f2f66",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-283-SCENARIO-archive_and_ioc_one_host",
+  "outputs_digest": "blake3:83088457d96e0ee8804c1c294db7b0d4b514eefabdc117e5a330b803821f2f66",
+  "payload_bytes": 937,
+  "publisher_version": "bd-283-fixture-pack/1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "sha256": "sha256:d0162646f052ed2c31b000f199587e1529f6ddf5bbf042c6f67a411173d0f985",
+  "source": "synthetic:loopback-fixture:data/fixtures/harvest/scenarios/archive_and_ioc_one_host.toml",
+  "target_path": "data/fixtures/harvest/scenarios/archive_and_ioc_one_host.toml",
+  "version": 1
+}

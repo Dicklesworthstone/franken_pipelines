@@ -1,0 +1,1964 @@
+{
+  "events": [
+    {
+      "at_ms": 345601000,
+      "day": 5,
+      "host": "ebb-onehost.fixture",
+      "kind": "scoped_approval_grant",
+      "path": "/oac"
+    },
+    {
+      "at_ms": 777605000,
+      "day": 10,
+      "host": "federal-bulk.fixture",
+      "kind": "retry_after",
+      "seconds": 120
+    },
+    {
+      "at_ms": 1123205000,
+      "day": 14,
+      "host": "cer-bulk.fixture",
+      "kind": "stale_304",
+      "path": "/series.csv"
+    },
+    {
+      "at_ms": 1468801000,
+      "day": 18,
+      "host": "ebb-onehost.fixture",
+      "kind": "revocation_fence",
+      "path": "/oac"
+    }
+  ],
+  "expected_summary": {
+    "admitted": 193,
+    "coverage_advances": 192,
+    "over_budget": 0,
+    "refused_policy_or_cooldown": 17,
+    "total_requests": 210
+  },
+  "hosts": [
+    {
+      "alias": "federal-bulk.fixture",
+      "archive_off_by_default": false,
+      "burst": 2,
+      "daily_cap": 1000,
+      "host_class": "federal_bulk",
+      "rate_den": 2,
+      "rate_num": 1
+    },
+    {
+      "alias": "cer-bulk.fixture",
+      "archive_off_by_default": false,
+      "burst": 2,
+      "daily_cap": 1000,
+      "host_class": "federal_bulk",
+      "rate_den": 2,
+      "rate_num": 1
+    },
+    {
+      "alias": "ebb-onehost.fixture",
+      "archive_off_by_default": true,
+      "burst": 3,
+      "daily_cap": 60,
+      "host_class": "ebb_archive",
+      "rate_den": 10,
+      "rate_num": 1
+    }
+  ],
+  "jitter_seed": 20261211,
+  "requests": [
+    {
+      "at_ms": 3600000,
+      "day": 1,
+      "host": "federal-bulk.fixture",
+      "id": "r0001",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 3600500,
+      "day": 1,
+      "host": "cer-bulk.fixture",
+      "id": "r0004",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 3601000,
+      "day": 1,
+      "host": "ebb-onehost.fixture",
+      "id": "r0006",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 3603000,
+      "day": 1,
+      "host": "federal-bulk.fixture",
+      "id": "r0002",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 3603000,
+      "day": 1,
+      "host": "cer-bulk.fixture",
+      "id": "r0005",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 3606000,
+      "day": 1,
+      "host": "federal-bulk.fixture",
+      "id": "r0003",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 3616000,
+      "day": 1,
+      "host": "ebb-onehost.fixture",
+      "id": "r0007",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 90000000,
+      "day": 2,
+      "host": "federal-bulk.fixture",
+      "id": "r0008",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 90000500,
+      "day": 2,
+      "host": "cer-bulk.fixture",
+      "id": "r0011",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 90001000,
+      "day": 2,
+      "host": "ebb-onehost.fixture",
+      "id": "r0013",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 90003000,
+      "day": 2,
+      "host": "federal-bulk.fixture",
+      "id": "r0009",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 90003000,
+      "day": 2,
+      "host": "cer-bulk.fixture",
+      "id": "r0012",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 90006000,
+      "day": 2,
+      "host": "federal-bulk.fixture",
+      "id": "r0010",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 90016000,
+      "day": 2,
+      "host": "ebb-onehost.fixture",
+      "id": "r0014",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 176400000,
+      "day": 3,
+      "host": "federal-bulk.fixture",
+      "id": "r0015",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 176400500,
+      "day": 3,
+      "host": "cer-bulk.fixture",
+      "id": "r0018",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 176401000,
+      "day": 3,
+      "host": "ebb-onehost.fixture",
+      "id": "r0020",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 176403000,
+      "day": 3,
+      "host": "federal-bulk.fixture",
+      "id": "r0016",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 176403000,
+      "day": 3,
+      "host": "cer-bulk.fixture",
+      "id": "r0019",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 176406000,
+      "day": 3,
+      "host": "federal-bulk.fixture",
+      "id": "r0017",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 176416000,
+      "day": 3,
+      "host": "ebb-onehost.fixture",
+      "id": "r0021",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 262800000,
+      "day": 4,
+      "host": "federal-bulk.fixture",
+      "id": "r0022",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 262800500,
+      "day": 4,
+      "host": "cer-bulk.fixture",
+      "id": "r0025",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 262801000,
+      "day": 4,
+      "host": "ebb-onehost.fixture",
+      "id": "r0027",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 262803000,
+      "day": 4,
+      "host": "federal-bulk.fixture",
+      "id": "r0023",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 262803000,
+      "day": 4,
+      "host": "cer-bulk.fixture",
+      "id": "r0026",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 262806000,
+      "day": 4,
+      "host": "federal-bulk.fixture",
+      "id": "r0024",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 262816000,
+      "day": 4,
+      "host": "ebb-onehost.fixture",
+      "id": "r0028",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 349200000,
+      "day": 5,
+      "host": "federal-bulk.fixture",
+      "id": "r0029",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 349200500,
+      "day": 5,
+      "host": "cer-bulk.fixture",
+      "id": "r0032",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 349201000,
+      "day": 5,
+      "host": "ebb-onehost.fixture",
+      "id": "r0034",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 349203000,
+      "day": 5,
+      "host": "federal-bulk.fixture",
+      "id": "r0030",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 349203000,
+      "day": 5,
+      "host": "cer-bulk.fixture",
+      "id": "r0033",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 349206000,
+      "day": 5,
+      "host": "federal-bulk.fixture",
+      "id": "r0031",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 349216000,
+      "day": 5,
+      "host": "ebb-onehost.fixture",
+      "id": "r0035",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 435600000,
+      "day": 6,
+      "host": "federal-bulk.fixture",
+      "id": "r0036",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 435600500,
+      "day": 6,
+      "host": "cer-bulk.fixture",
+      "id": "r0039",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 435601000,
+      "day": 6,
+      "host": "ebb-onehost.fixture",
+      "id": "r0041",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 435603000,
+      "day": 6,
+      "host": "federal-bulk.fixture",
+      "id": "r0037",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 435603000,
+      "day": 6,
+      "host": "cer-bulk.fixture",
+      "id": "r0040",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 435606000,
+      "day": 6,
+      "host": "federal-bulk.fixture",
+      "id": "r0038",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 435616000,
+      "day": 6,
+      "host": "ebb-onehost.fixture",
+      "id": "r0042",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 522000000,
+      "day": 7,
+      "host": "federal-bulk.fixture",
+      "id": "r0043",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 522000500,
+      "day": 7,
+      "host": "cer-bulk.fixture",
+      "id": "r0046",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 522001000,
+      "day": 7,
+      "host": "ebb-onehost.fixture",
+      "id": "r0048",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 522003000,
+      "day": 7,
+      "host": "federal-bulk.fixture",
+      "id": "r0044",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 522003000,
+      "day": 7,
+      "host": "cer-bulk.fixture",
+      "id": "r0047",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 522006000,
+      "day": 7,
+      "host": "federal-bulk.fixture",
+      "id": "r0045",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 522016000,
+      "day": 7,
+      "host": "ebb-onehost.fixture",
+      "id": "r0049",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 608400000,
+      "day": 8,
+      "host": "federal-bulk.fixture",
+      "id": "r0050",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 608400500,
+      "day": 8,
+      "host": "cer-bulk.fixture",
+      "id": "r0053",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 608401000,
+      "day": 8,
+      "host": "ebb-onehost.fixture",
+      "id": "r0055",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 608403000,
+      "day": 8,
+      "host": "federal-bulk.fixture",
+      "id": "r0051",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 608403000,
+      "day": 8,
+      "host": "cer-bulk.fixture",
+      "id": "r0054",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 608406000,
+      "day": 8,
+      "host": "federal-bulk.fixture",
+      "id": "r0052",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 608416000,
+      "day": 8,
+      "host": "ebb-onehost.fixture",
+      "id": "r0056",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 694800000,
+      "day": 9,
+      "host": "federal-bulk.fixture",
+      "id": "r0057",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 694800500,
+      "day": 9,
+      "host": "cer-bulk.fixture",
+      "id": "r0060",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 694801000,
+      "day": 9,
+      "host": "ebb-onehost.fixture",
+      "id": "r0062",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 694803000,
+      "day": 9,
+      "host": "federal-bulk.fixture",
+      "id": "r0058",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 694803000,
+      "day": 9,
+      "host": "cer-bulk.fixture",
+      "id": "r0061",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 694806000,
+      "day": 9,
+      "host": "federal-bulk.fixture",
+      "id": "r0059",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 694816000,
+      "day": 9,
+      "host": "ebb-onehost.fixture",
+      "id": "r0063",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 777730000,
+      "day": 10,
+      "host": "federal-bulk.fixture",
+      "id": "r0065",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 781200000,
+      "day": 10,
+      "host": "federal-bulk.fixture",
+      "id": "r0064",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 781200500,
+      "day": 10,
+      "host": "cer-bulk.fixture",
+      "id": "r0067",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 781201000,
+      "day": 10,
+      "host": "ebb-onehost.fixture",
+      "id": "r0069",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 781203000,
+      "day": 10,
+      "host": "cer-bulk.fixture",
+      "id": "r0068",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 781206000,
+      "day": 10,
+      "host": "federal-bulk.fixture",
+      "id": "r0066",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 781216000,
+      "day": 10,
+      "host": "ebb-onehost.fixture",
+      "id": "r0070",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 867600000,
+      "day": 11,
+      "host": "federal-bulk.fixture",
+      "id": "r0071",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 867600500,
+      "day": 11,
+      "host": "cer-bulk.fixture",
+      "id": "r0074",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 867601000,
+      "day": 11,
+      "host": "ebb-onehost.fixture",
+      "id": "r0076",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 867603000,
+      "day": 11,
+      "host": "federal-bulk.fixture",
+      "id": "r0072",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 867603000,
+      "day": 11,
+      "host": "cer-bulk.fixture",
+      "id": "r0075",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 867606000,
+      "day": 11,
+      "host": "federal-bulk.fixture",
+      "id": "r0073",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 867616000,
+      "day": 11,
+      "host": "ebb-onehost.fixture",
+      "id": "r0077",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 954000000,
+      "day": 12,
+      "host": "federal-bulk.fixture",
+      "id": "r0078",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 954000500,
+      "day": 12,
+      "host": "cer-bulk.fixture",
+      "id": "r0081",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 954001000,
+      "day": 12,
+      "host": "ebb-onehost.fixture",
+      "id": "r0083",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 954003000,
+      "day": 12,
+      "host": "federal-bulk.fixture",
+      "id": "r0079",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 954003000,
+      "day": 12,
+      "host": "cer-bulk.fixture",
+      "id": "r0082",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 954006000,
+      "day": 12,
+      "host": "federal-bulk.fixture",
+      "id": "r0080",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 954016000,
+      "day": 12,
+      "host": "ebb-onehost.fixture",
+      "id": "r0084",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1040400000,
+      "day": 13,
+      "host": "federal-bulk.fixture",
+      "id": "r0085",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1040400500,
+      "day": 13,
+      "host": "cer-bulk.fixture",
+      "id": "r0088",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1040401000,
+      "day": 13,
+      "host": "ebb-onehost.fixture",
+      "id": "r0090",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1040403000,
+      "day": 13,
+      "host": "federal-bulk.fixture",
+      "id": "r0086",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1040403000,
+      "day": 13,
+      "host": "cer-bulk.fixture",
+      "id": "r0089",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1040406000,
+      "day": 13,
+      "host": "federal-bulk.fixture",
+      "id": "r0087",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1040416000,
+      "day": 13,
+      "host": "ebb-onehost.fixture",
+      "id": "r0091",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1126800000,
+      "day": 14,
+      "host": "federal-bulk.fixture",
+      "id": "r0092",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1126800500,
+      "day": 14,
+      "host": "cer-bulk.fixture",
+      "id": "r0095",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1126801000,
+      "day": 14,
+      "host": "ebb-onehost.fixture",
+      "id": "r0097",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1126803000,
+      "day": 14,
+      "host": "federal-bulk.fixture",
+      "id": "r0093",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1126803000,
+      "day": 14,
+      "host": "cer-bulk.fixture",
+      "id": "r0096",
+      "path": "/series.csv",
+      "response_status": 304,
+      "worker": 1
+    },
+    {
+      "at_ms": 1126806000,
+      "day": 14,
+      "host": "federal-bulk.fixture",
+      "id": "r0094",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1126816000,
+      "day": 14,
+      "host": "ebb-onehost.fixture",
+      "id": "r0098",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1213200000,
+      "day": 15,
+      "host": "federal-bulk.fixture",
+      "id": "r0099",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1213200500,
+      "day": 15,
+      "host": "cer-bulk.fixture",
+      "id": "r0102",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1213201000,
+      "day": 15,
+      "host": "ebb-onehost.fixture",
+      "id": "r0104",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1213203000,
+      "day": 15,
+      "host": "federal-bulk.fixture",
+      "id": "r0100",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1213203000,
+      "day": 15,
+      "host": "cer-bulk.fixture",
+      "id": "r0103",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1213206000,
+      "day": 15,
+      "host": "federal-bulk.fixture",
+      "id": "r0101",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1213216000,
+      "day": 15,
+      "host": "ebb-onehost.fixture",
+      "id": "r0105",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1299600000,
+      "day": 16,
+      "host": "federal-bulk.fixture",
+      "id": "r0106",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1299600500,
+      "day": 16,
+      "host": "cer-bulk.fixture",
+      "id": "r0109",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1299601000,
+      "day": 16,
+      "host": "ebb-onehost.fixture",
+      "id": "r0111",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1299603000,
+      "day": 16,
+      "host": "federal-bulk.fixture",
+      "id": "r0107",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1299603000,
+      "day": 16,
+      "host": "cer-bulk.fixture",
+      "id": "r0110",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1299606000,
+      "day": 16,
+      "host": "federal-bulk.fixture",
+      "id": "r0108",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1299616000,
+      "day": 16,
+      "host": "ebb-onehost.fixture",
+      "id": "r0112",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1386000000,
+      "day": 17,
+      "host": "federal-bulk.fixture",
+      "id": "r0113",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1386000500,
+      "day": 17,
+      "host": "cer-bulk.fixture",
+      "id": "r0116",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1386001000,
+      "day": 17,
+      "host": "ebb-onehost.fixture",
+      "id": "r0118",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1386003000,
+      "day": 17,
+      "host": "federal-bulk.fixture",
+      "id": "r0114",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1386003000,
+      "day": 17,
+      "host": "cer-bulk.fixture",
+      "id": "r0117",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1386006000,
+      "day": 17,
+      "host": "federal-bulk.fixture",
+      "id": "r0115",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1386016000,
+      "day": 17,
+      "host": "ebb-onehost.fixture",
+      "id": "r0119",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1472400000,
+      "day": 18,
+      "host": "federal-bulk.fixture",
+      "id": "r0120",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1472400500,
+      "day": 18,
+      "host": "cer-bulk.fixture",
+      "id": "r0123",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1472401000,
+      "day": 18,
+      "host": "ebb-onehost.fixture",
+      "id": "r0125",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1472403000,
+      "day": 18,
+      "host": "federal-bulk.fixture",
+      "id": "r0121",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1472403000,
+      "day": 18,
+      "host": "cer-bulk.fixture",
+      "id": "r0124",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1472406000,
+      "day": 18,
+      "host": "federal-bulk.fixture",
+      "id": "r0122",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1472416000,
+      "day": 18,
+      "host": "ebb-onehost.fixture",
+      "id": "r0126",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1558800000,
+      "day": 19,
+      "host": "federal-bulk.fixture",
+      "id": "r0127",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1558800500,
+      "day": 19,
+      "host": "cer-bulk.fixture",
+      "id": "r0130",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1558801000,
+      "day": 19,
+      "host": "ebb-onehost.fixture",
+      "id": "r0132",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1558803000,
+      "day": 19,
+      "host": "federal-bulk.fixture",
+      "id": "r0128",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1558803000,
+      "day": 19,
+      "host": "cer-bulk.fixture",
+      "id": "r0131",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1558806000,
+      "day": 19,
+      "host": "federal-bulk.fixture",
+      "id": "r0129",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1558816000,
+      "day": 19,
+      "host": "ebb-onehost.fixture",
+      "id": "r0133",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1645200000,
+      "day": 20,
+      "host": "federal-bulk.fixture",
+      "id": "r0134",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1645200500,
+      "day": 20,
+      "host": "cer-bulk.fixture",
+      "id": "r0137",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1645201000,
+      "day": 20,
+      "host": "ebb-onehost.fixture",
+      "id": "r0139",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1645203000,
+      "day": 20,
+      "host": "federal-bulk.fixture",
+      "id": "r0135",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1645203000,
+      "day": 20,
+      "host": "cer-bulk.fixture",
+      "id": "r0138",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1645206000,
+      "day": 20,
+      "host": "federal-bulk.fixture",
+      "id": "r0136",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1645216000,
+      "day": 20,
+      "host": "ebb-onehost.fixture",
+      "id": "r0140",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1731600000,
+      "day": 21,
+      "host": "federal-bulk.fixture",
+      "id": "r0141",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1731600500,
+      "day": 21,
+      "host": "cer-bulk.fixture",
+      "id": "r0144",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1731601000,
+      "day": 21,
+      "host": "ebb-onehost.fixture",
+      "id": "r0146",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1731603000,
+      "day": 21,
+      "host": "federal-bulk.fixture",
+      "id": "r0142",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1731603000,
+      "day": 21,
+      "host": "cer-bulk.fixture",
+      "id": "r0145",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1731606000,
+      "day": 21,
+      "host": "federal-bulk.fixture",
+      "id": "r0143",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1731616000,
+      "day": 21,
+      "host": "ebb-onehost.fixture",
+      "id": "r0147",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1818000000,
+      "day": 22,
+      "host": "federal-bulk.fixture",
+      "id": "r0148",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1818000500,
+      "day": 22,
+      "host": "cer-bulk.fixture",
+      "id": "r0151",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1818001000,
+      "day": 22,
+      "host": "ebb-onehost.fixture",
+      "id": "r0153",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1818003000,
+      "day": 22,
+      "host": "federal-bulk.fixture",
+      "id": "r0149",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1818003000,
+      "day": 22,
+      "host": "cer-bulk.fixture",
+      "id": "r0152",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1818006000,
+      "day": 22,
+      "host": "federal-bulk.fixture",
+      "id": "r0150",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1818016000,
+      "day": 22,
+      "host": "ebb-onehost.fixture",
+      "id": "r0154",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1904400000,
+      "day": 23,
+      "host": "federal-bulk.fixture",
+      "id": "r0155",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1904400500,
+      "day": 23,
+      "host": "cer-bulk.fixture",
+      "id": "r0158",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1904401000,
+      "day": 23,
+      "host": "ebb-onehost.fixture",
+      "id": "r0160",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1904403000,
+      "day": 23,
+      "host": "federal-bulk.fixture",
+      "id": "r0156",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1904403000,
+      "day": 23,
+      "host": "cer-bulk.fixture",
+      "id": "r0159",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1904406000,
+      "day": 23,
+      "host": "federal-bulk.fixture",
+      "id": "r0157",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1904416000,
+      "day": 23,
+      "host": "ebb-onehost.fixture",
+      "id": "r0161",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 1990800000,
+      "day": 24,
+      "host": "federal-bulk.fixture",
+      "id": "r0162",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1990800500,
+      "day": 24,
+      "host": "cer-bulk.fixture",
+      "id": "r0165",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1990801000,
+      "day": 24,
+      "host": "ebb-onehost.fixture",
+      "id": "r0167",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 1990803000,
+      "day": 24,
+      "host": "federal-bulk.fixture",
+      "id": "r0163",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1990803000,
+      "day": 24,
+      "host": "cer-bulk.fixture",
+      "id": "r0166",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 1990806000,
+      "day": 24,
+      "host": "federal-bulk.fixture",
+      "id": "r0164",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 1990816000,
+      "day": 24,
+      "host": "ebb-onehost.fixture",
+      "id": "r0168",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 2077200000,
+      "day": 25,
+      "host": "federal-bulk.fixture",
+      "id": "r0169",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2077200500,
+      "day": 25,
+      "host": "cer-bulk.fixture",
+      "id": "r0172",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2077201000,
+      "day": 25,
+      "host": "ebb-onehost.fixture",
+      "id": "r0174",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 2077203000,
+      "day": 25,
+      "host": "federal-bulk.fixture",
+      "id": "r0170",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2077203000,
+      "day": 25,
+      "host": "cer-bulk.fixture",
+      "id": "r0173",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2077206000,
+      "day": 25,
+      "host": "federal-bulk.fixture",
+      "id": "r0171",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2077216000,
+      "day": 25,
+      "host": "ebb-onehost.fixture",
+      "id": "r0175",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 2163600000,
+      "day": 26,
+      "host": "federal-bulk.fixture",
+      "id": "r0176",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2163600500,
+      "day": 26,
+      "host": "cer-bulk.fixture",
+      "id": "r0179",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2163601000,
+      "day": 26,
+      "host": "ebb-onehost.fixture",
+      "id": "r0181",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 2163603000,
+      "day": 26,
+      "host": "federal-bulk.fixture",
+      "id": "r0177",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2163603000,
+      "day": 26,
+      "host": "cer-bulk.fixture",
+      "id": "r0180",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2163606000,
+      "day": 26,
+      "host": "federal-bulk.fixture",
+      "id": "r0178",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2163616000,
+      "day": 26,
+      "host": "ebb-onehost.fixture",
+      "id": "r0182",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 2250000000,
+      "day": 27,
+      "host": "federal-bulk.fixture",
+      "id": "r0183",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2250000500,
+      "day": 27,
+      "host": "cer-bulk.fixture",
+      "id": "r0186",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2250001000,
+      "day": 27,
+      "host": "ebb-onehost.fixture",
+      "id": "r0188",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 2250003000,
+      "day": 27,
+      "host": "federal-bulk.fixture",
+      "id": "r0184",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2250003000,
+      "day": 27,
+      "host": "cer-bulk.fixture",
+      "id": "r0187",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2250006000,
+      "day": 27,
+      "host": "federal-bulk.fixture",
+      "id": "r0185",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2250016000,
+      "day": 27,
+      "host": "ebb-onehost.fixture",
+      "id": "r0189",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 2336400000,
+      "day": 28,
+      "host": "federal-bulk.fixture",
+      "id": "r0190",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2336400500,
+      "day": 28,
+      "host": "cer-bulk.fixture",
+      "id": "r0193",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2336401000,
+      "day": 28,
+      "host": "ebb-onehost.fixture",
+      "id": "r0195",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 2336403000,
+      "day": 28,
+      "host": "federal-bulk.fixture",
+      "id": "r0191",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2336403000,
+      "day": 28,
+      "host": "cer-bulk.fixture",
+      "id": "r0194",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2336406000,
+      "day": 28,
+      "host": "federal-bulk.fixture",
+      "id": "r0192",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2336416000,
+      "day": 28,
+      "host": "ebb-onehost.fixture",
+      "id": "r0196",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 2422800000,
+      "day": 29,
+      "host": "federal-bulk.fixture",
+      "id": "r0197",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2422800500,
+      "day": 29,
+      "host": "cer-bulk.fixture",
+      "id": "r0200",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2422801000,
+      "day": 29,
+      "host": "ebb-onehost.fixture",
+      "id": "r0202",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 2422803000,
+      "day": 29,
+      "host": "federal-bulk.fixture",
+      "id": "r0198",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2422803000,
+      "day": 29,
+      "host": "cer-bulk.fixture",
+      "id": "r0201",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2422806000,
+      "day": 29,
+      "host": "federal-bulk.fixture",
+      "id": "r0199",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2422816000,
+      "day": 29,
+      "host": "ebb-onehost.fixture",
+      "id": "r0203",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    },
+    {
+      "at_ms": 2509200000,
+      "day": 30,
+      "host": "federal-bulk.fixture",
+      "id": "r0204",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2509200500,
+      "day": 30,
+      "host": "cer-bulk.fixture",
+      "id": "r0207",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2509201000,
+      "day": 30,
+      "host": "ebb-onehost.fixture",
+      "id": "r0209",
+      "path": "/ioc",
+      "response_status": 200,
+      "worker": 2
+    },
+    {
+      "at_ms": 2509203000,
+      "day": 30,
+      "host": "federal-bulk.fixture",
+      "id": "r0205",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2509203000,
+      "day": 30,
+      "host": "cer-bulk.fixture",
+      "id": "r0208",
+      "path": "/series.csv",
+      "response_status": 200,
+      "worker": 1
+    },
+    {
+      "at_ms": 2509206000,
+      "day": 30,
+      "host": "federal-bulk.fixture",
+      "id": "r0206",
+      "path": "/feed",
+      "response_status": 200,
+      "worker": 0
+    },
+    {
+      "at_ms": 2509216000,
+      "day": 30,
+      "host": "ebb-onehost.fixture",
+      "id": "r0210",
+      "path": "/oac",
+      "response_status": 200,
+      "worker": 3
+    }
+  ],
+  "schema": "fpline.harvest_replay_30d/1",
+  "virtual_days": 30,
+  "workers": 4
+}

@@ -1,0 +1,22 @@
+{
+  "bead_ref": "BD-283",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd283_fixtures.py --seed 20261211",
+  "exercises": "Hash-change invalidation (340), robots disallow (341), stop within 24h (INV-DATA-07)",
+  "inputs_digest": "blake3:d709e45ceec1c866e652b91c09d633974aababb94a295ec214e856771f7adb58",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-283-SCENARIO-terms_change",
+  "outputs_digest": "blake3:d709e45ceec1c866e652b91c09d633974aababb94a295ec214e856771f7adb58",
+  "payload_bytes": 1216,
+  "publisher_version": "bd-283-fixture-pack/1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "sha256": "sha256:28ae488af59a038258d5edd2c7e9db972c0c2573df4840ae5a35eff2c93d455a",
+  "source": "synthetic:loopback-fixture:data/fixtures/harvest/scenarios/terms_change.toml",
+  "target_path": "data/fixtures/harvest/scenarios/terms_change.toml",
+  "version": 1
+}

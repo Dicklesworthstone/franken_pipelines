@@ -1,0 +1,41 @@
+schema = "fpline.harvest_scenario/1"
+scenario_id = "stale_304"
+bind_host = "127.0.0.1"
+description = "Validators on ordinal 1, 304 Not Modified after expected update on ordinal 2, repeated identical 200 payload on ordinal 3."
+
+[[hosts]]
+alias = "cer-bulk.fixture"
+host_class = "federal_bulk"
+robots_txt = "User-agent: *\nAllow: /\n"
+terms_path = "/terms"
+terms_body = "Synthetic conditional-GET terms v1."
+
+[[responses]]
+host_alias = "cer-bulk.fixture"
+path = "/series.csv"
+ordinal = 1
+status = 200
+etag = "\"v2026-11-01\""
+last_modified = "Sun, 01 Nov 2026 00:00:00 GMT"
+content_type = "text/csv"
+body = "date,value\n2026-11-01,100\n"
+
+[[responses]]
+host_alias = "cer-bulk.fixture"
+path = "/series.csv"
+ordinal = 2
+status = 304
+etag = "\"v2026-11-01\""
+last_modified = "Sun, 01 Nov 2026 00:00:00 GMT"
+content_type = "text/csv"
+body = ""
+
+[[responses]]
+host_alias = "cer-bulk.fixture"
+path = "/series.csv"
+ordinal = 3
+status = 200
+etag = "\"v2026-11-01\""
+last_modified = "Sun, 01 Nov 2026 00:00:00 GMT"
+content_type = "text/csv"
+body = "date,value\n2026-11-01,100\n"

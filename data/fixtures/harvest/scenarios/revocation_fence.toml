@@ -1,0 +1,42 @@
+schema = "fpline.harvest_scenario/1"
+scenario_id = "revocation_fence"
+bind_host = "127.0.0.1"
+description = "Scoped approval revoked mid-run; queued retries and redirects under prior plan must refuse after revocation fence."
+
+[[hosts]]
+alias = "ebb-onehost.fixture"
+host_class = "ebb_archive"
+robots_txt = "User-agent: *\nAllow: /\n"
+terms_path = "/terms"
+terms_body = "Synthetic scoped approval terms v1."
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/oac"
+ordinal = 1
+status = 200
+content_type = "text/csv"
+body = "gas_day,cycle,oac_dth\n2026-11-01,timely,100000\n"
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/oac"
+ordinal = 2
+status = 302
+location = "/oac-next"
+content_type = "text/plain"
+body = "redirecting"
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/oac-next"
+ordinal = 1
+status = 200
+content_type = "text/csv"
+body = "gas_day,cycle,oac_dth\n2026-11-02,timely,99000\n"
+
+[[events]]
+day = 12
+kind = "revocation_fence"
+host_alias = "ebb-onehost.fixture"
+detail = "Owner decision revoking scoped archive approval; 0 covered requests permitted after fence."

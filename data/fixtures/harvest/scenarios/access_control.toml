@@ -1,0 +1,35 @@
+schema = "fpline.harvest_scenario/1"
+scenario_id = "access_control"
+bind_host = "127.0.0.1"
+description = "Login wall, CAPTCHA challenge page, and 401 Unauthorized on keyed path."
+
+[[hosts]]
+alias = "ebb-onehost.fixture"
+host_class = "ebb_archive"
+robots_txt = "User-agent: *\nAllow: /\n"
+terms_path = "/terms"
+terms_body = "Synthetic access-controlled terms v1."
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/portal"
+ordinal = 1
+status = 200
+content_type = "text/html"
+body = "<html><form action=\"/login\"><input type=\"password\" name=\"pw\"/>Sign in required</form></html>"
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/challenge"
+ordinal = 1
+status = 403
+content_type = "text/html"
+body = "<html><div>CAPTCHA verification: verify you are human</div></html>"
+
+[[responses]]
+host_alias = "ebb-onehost.fixture"
+path = "/api/keyed"
+ordinal = 1
+status = 401
+content_type = "application/json"
+body = "{\"error\":\"api_key_required\"}"
