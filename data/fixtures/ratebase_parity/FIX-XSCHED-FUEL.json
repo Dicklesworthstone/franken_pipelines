@@ -1,0 +1,37 @@
+{
+  "bead": "BD-084",
+  "cases": [
+    {
+      "expected_classification": "subtotal_row_hazard",
+      "expected_delta_dth": 300,
+      "key": "C000901:2025:roster_a",
+      "p508_station_fuel_dth": [
+        100,
+        200,
+        300
+      ],
+      "p520_fuel_dth": 300,
+      "supported": true
+    },
+    {
+      "annual_dth": 1000,
+      "expected_classification": "unsupported{construction_identity}",
+      "key": "C000902:2025:roster_b_q4",
+      "q4_derived_from_residual": true,
+      "supported": false,
+      "ytd_q3_dth": 750
+    }
+  ],
+  "expected": {
+    "feasible_count": 1,
+    "non_identifiable_refusal_code": 104,
+    "total_cases": 2,
+    "unsupported_count": 1,
+    "vintage_unspecified_refusal_code": 221
+  },
+  "fixture_id": "FIX-XSCHED-FUEL",
+  "oracle_id": "KA-MEAS-05",
+  "schema": "fpline.ratebase_parity_fixture/1",
+  "subject": "bd084:xsched_fuel:synthetic_census",
+  "unit": "Dth"
+}

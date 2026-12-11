@@ -1,0 +1,46 @@
+{
+  "bead_ref": "BD-420",
+  "captured_by": "agy-build-1",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd420_fixtures.py --seed 20261211",
+  "files": {
+    "FIX-KA-RB-04-keys.json": {
+      "blake3": "blake3:53725d28050c957ff04aaeae632f5f1552dd56a948f7199d70298d0b00657f4b",
+      "bytes": 1625,
+      "sha256": "sha256:9b9b14dcdda3ac328aef139a42921e60dc6657a67b4e2d4010253f106986ad11"
+    },
+    "FIX-KA-RB-GAS-cards.json": {
+      "blake3": "blake3:9a1c6fff4b97586f8f51ccfe29334fc6fc872a11939b964a1ceebf30f679b8b2",
+      "bytes": 514,
+      "sha256": "sha256:88b53393767aea8c7fb276a739bb22a29cff154de8aff3b58fc8b3a3946a88e9"
+    },
+    "FIX-ROR-C1-B5Q5.json": {
+      "blake3": "blake3:40494fd9ac9e2f1b49953a85cafab4765cb1c71953f3d6adeba935a0c18f5302",
+      "bytes": 1285,
+      "sha256": "sha256:1ab92b34dc862779655b260da1ebc84db3c6f406ae867a11fbb70c3eb00b3036"
+    },
+    "FIX-XSCHED-FUEL.json": {
+      "blake3": "blake3:6ec83359a0b3e0a2e6001655996f6368470593acbeadddc294e51d4dd133c045",
+      "bytes": 915,
+      "sha256": "sha256:4c0348d7fca2acbd95c1feff641bcdfe78e5cf91300db4e1ae35ae4e80dcf709"
+    },
+    "manifest.json": {
+      "blake3": "blake3:a22e515a88dae9bb6f8f8e3024e1346d68535772ac873c60bb4a1351fced0c2d",
+      "bytes": 4471,
+      "sha256": "sha256:b61e7b09f3b05c0faca17653b6bad16fe5877daa7c84aa8881f03faf21bc3f3a"
+    }
+  },
+  "inputs_digest": "blake3:a22e515a88dae9bb6f8f8e3024e1346d68535772ac873c60bb4a1351fced0c2d",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "BD-420-RATEBASE-PARITY",
+  "outputs_digest": "blake3:a22e515a88dae9bb6f8f8e3024e1346d68535772ac873c60bb4a1351fced0c2d",
+  "payload_bytes": 8810,
+  "publisher_version": "bd420-ratebase-parity/v1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "source": "synthetic:bd420-parity-manifest:BD-083,BD-084,BD-085,BD-086,BD-092,BD-097",
+  "version": 1
+}

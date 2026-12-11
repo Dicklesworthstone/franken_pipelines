@@ -12,6 +12,7 @@ pub mod metamorphic;
 pub mod mutation;
 pub mod oracle;
 pub mod provenance_gate;
+pub mod ratebase_parity;
 pub mod runner;
 #[cfg(feature = "testlog")]
 pub mod testlog;

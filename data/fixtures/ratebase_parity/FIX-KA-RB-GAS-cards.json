@@ -1,0 +1,19 @@
+{
+  "bead": "BD-086",
+  "expected": {
+    "acceptance_class": "record",
+    "cli_known_answer_decision": "non_shipped",
+    "gate_id": "KA-RB-GAS",
+    "gate_read_verb": "gate.show",
+    "measured_denominators": 12,
+    "stage": "replay"
+  },
+  "fixture_id": "FIX-KA-RB-GAS-cards",
+  "measured_denominators": 12,
+  "oracle_id": "KA-RB-GAS",
+  "schema": "fpline.ratebase_parity_fixture/1",
+  "subject": "bd086:staff_roe_replay:record_only",
+  "supported_cases": 10,
+  "unit": "tenths_pp",
+  "unresolved_cases": 2
+}

@@ -1,0 +1,121 @@
+{
+  "bead": "BD-420",
+  "captured_by": "agy-build-1",
+  "cases": [
+    {
+      "bead": "BD-083",
+      "case_id": "fix_ka_rb_04_keys",
+      "expected": {
+        "complete_receipts_denominator": 2,
+        "complete_receipts_matched": 2,
+        "filed_arithmetic_denominator": 2,
+        "filed_arithmetic_matched": 2,
+        "missing_line_30_count": 0,
+        "missing_line_32_count": 0,
+        "row_count": 2
+      },
+      "expected_cli_decision": "joined",
+      "fixture_blake3": "blake3:53725d28050c957ff04aaeae632f5f1552dd56a948f7199d70298d0b00657f4b",
+      "fixture_file": "FIX-KA-RB-04-keys.json",
+      "fixture_id": "FIX-KA-RB-04-keys",
+      "fixture_sha256": "sha256:9b9b14dcdda3ac328aef139a42921e60dc6657a67b4e2d4010253f106986ad11",
+      "gate": "KA-RB-04",
+      "handler_version": "m0/bd-092/v1",
+      "oracle_digest": "blake3:b2d1de9b0d5002ce835859ed6606f350edccabeb2687d1d318f77fe6c9d19242",
+      "oracle_id": "KA-RB-04",
+      "shipped_recipe": "census",
+      "shipped_verb": "ratebase.screen",
+      "stage": "m0",
+      "subject": "bd083:p520_census:synthetic_pair",
+      "unit": "Dth"
+    },
+    {
+      "bead": "BD-084",
+      "case_id": "fix_xsched_fuel",
+      "expected": {
+        "feasible_count": 1,
+        "non_identifiable_refusal_code": 104,
+        "total_cases": 2,
+        "unsupported_count": 1,
+        "vintage_unspecified_refusal_code": 221
+      },
+      "expected_cli_decision": "withheld",
+      "fixture_blake3": "blake3:6ec83359a0b3e0a2e6001655996f6368470593acbeadddc294e51d4dd133c045",
+      "fixture_file": "FIX-XSCHED-FUEL.json",
+      "fixture_id": "FIX-XSCHED-FUEL",
+      "fixture_sha256": "sha256:4c0348d7fca2acbd95c1feff641bcdfe78e5cf91300db4e1ae35ae4e80dcf709",
+      "gate": "KA-MEAS-05",
+      "handler_version": "m0/bd-092/v1",
+      "oracle_digest": "blake3:3438f04d10265aa8e7922c44c20de29aa2e37edfdb31c37f95bcfd074414b072",
+      "oracle_id": "KA-MEAS-05",
+      "shipped_recipe": "cross_schedule_fuel",
+      "shipped_verb": "ratebase.screen",
+      "stage": "m0",
+      "subject": "bd084:xsched_fuel:synthetic_census",
+      "unit": "Dth"
+    },
+    {
+      "bead": "BD-085",
+      "case_id": "fix_ror_c1_b5q5",
+      "expected": {
+        "gate": null,
+        "incomplete_refusal_code": 270,
+        "interval_lower": "3/40",
+        "interval_upper": "9/100",
+        "metric": "return_on_rate_base",
+        "rank_refusal_code": 271,
+        "stage": null
+      },
+      "expected_cli_decision": "refused",
+      "fixture_blake3": "blake3:40494fd9ac9e2f1b49953a85cafab4765cb1c71953f3d6adeba935a0c18f5302",
+      "fixture_file": "FIX-ROR-C1-B5Q5.json",
+      "fixture_id": "FIX-ROR-C1-B5Q5",
+      "fixture_sha256": "sha256:1ab92b34dc862779655b260da1ebc84db3c6f406ae867a11fbb70c3eb00b3036",
+      "gate": null,
+      "handler_version": "m0/bd-092/v1",
+      "oracle_digest": "blake3:b418824a69982599f793380bfc323c577480e0ae4d384215fd7d309be3094f95",
+      "oracle_id": "FIX-ROR-C1-B5Q5",
+      "shipped_recipe": "ror_interval",
+      "shipped_verb": "ratebase.screen",
+      "stage": null,
+      "subject": "bd085:ror_interval:construction_cards",
+      "unit": "return_on_rate_base"
+    },
+    {
+      "bead": "BD-086",
+      "case_id": "fix_ka_rb_gas_cards",
+      "expected": {
+        "acceptance_class": "record",
+        "cli_known_answer_decision": "non_shipped",
+        "gate_id": "KA-RB-GAS",
+        "gate_read_verb": "gate.show",
+        "measured_denominators": 12,
+        "stage": "replay"
+      },
+      "expected_cli_decision": "non_shipped",
+      "fixture_blake3": "blake3:9a1c6fff4b97586f8f51ccfe29334fc6fc872a11939b964a1ceebf30f679b8b2",
+      "fixture_file": "FIX-KA-RB-GAS-cards.json",
+      "fixture_id": "FIX-KA-RB-GAS-cards",
+      "fixture_sha256": "sha256:88b53393767aea8c7fb276a739bb22a29cff154de8aff3b58fc8b3a3946a88e9",
+      "gate": "KA-RB-GAS",
+      "handler_version": "m0/bd-092/v1",
+      "oracle_digest": "blake3:e832d04b1259e7b662dc4970fe0d1f698e2973ca61b179182c42fc319432e94b",
+      "oracle_id": "KA-RB-GAS",
+      "shipped_recipe": "KA-RB-GAS",
+      "shipped_verb": "ratebase.known_answer",
+      "stage": "replay",
+      "subject": "bd086:staff_roe_replay:record_only",
+      "unit": "tenths_pp"
+    }
+  ],
+  "manifest_id": "BD-420-RATEBASE-PARITY-V1",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "fpline.ratebase_parity_manifest/1",
+  "volatile_fields": [
+    "ts",
+    "elapsed_ms",
+    "run_id",
+    "anchor"
+  ]
+}

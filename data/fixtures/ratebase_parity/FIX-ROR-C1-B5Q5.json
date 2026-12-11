@@ -1,0 +1,45 @@
+{
+  "bead": "BD-085",
+  "expected": {
+    "gate": null,
+    "incomplete_refusal_code": 270,
+    "interval_lower": "3/40",
+    "interval_upper": "9/100",
+    "metric": "return_on_rate_base",
+    "rank_refusal_code": 271,
+    "stage": null
+  },
+  "fixture_id": "FIX-ROR-C1-B5Q5",
+  "oracle_id": "FIX-ROR-C1-B5Q5",
+  "schema": "fpline.ratebase_parity_fixture/1",
+  "subcases": [
+    {
+      "c1_rate_base_usd_minor": 10000000000,
+      "c2_rate_base_usd_minor": 12000000000,
+      "expected_interval_lower": "3/40",
+      "expected_interval_upper": "9/100",
+      "expected_refusal_code": null,
+      "expected_status": "screen-only",
+      "operating_income_usd_minor": 900000000,
+      "subcase": "eligible_three_constructions"
+    },
+    {
+      "expected_refusal_code": 270,
+      "expected_refusal_title": "FilingIncomplete",
+      "missing_cell": "WorkingCapital-Closing",
+      "subcase": "missing_required_cell_refuses_270"
+    },
+    {
+      "expected_refusal_code": 271,
+      "expected_refusal_title": "RankRefused",
+      "population_income_usd_minor": [
+        300000000,
+        900000000,
+        1800000000
+      ],
+      "subcase": "median_spanning_interval_refuses_271"
+    }
+  ],
+  "subject": "bd085:ror_interval:construction_cards",
+  "unit": "return_on_rate_base"
+}

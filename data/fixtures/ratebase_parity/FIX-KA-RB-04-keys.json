@@ -1,0 +1,49 @@
+{
+  "bead": "BD-083",
+  "cut_unix_secs": 1796947200,
+  "expected": {
+    "complete_receipts_denominator": 2,
+    "complete_receipts_matched": 2,
+    "filed_arithmetic_denominator": 2,
+    "filed_arithmetic_matched": 2,
+    "missing_line_30_count": 0,
+    "missing_line_32_count": 0,
+    "row_count": 2
+  },
+  "filings": [
+    {
+      "cid": "C000901",
+      "deliveries_30": "995000",
+      "filed_total_34": "1000000",
+      "filing_id": "fil-parity-901-2025",
+      "lauf_32": "5000",
+      "published_unix_secs": 1776297600,
+      "receipts_16": "1000000",
+      "source_sha256": "380d688647719553e7e9456ab96dd7e118644772e75e533247e84374218d2663",
+      "system": "SYS-PARITY-A",
+      "total_or_default_member": false,
+      "year": 2025
+    },
+    {
+      "cid": "C000902",
+      "deliveries_30": "497000",
+      "filed_total_34": "500000",
+      "filing_id": "fil-parity-902-2025",
+      "lauf_32": "3000",
+      "published_unix_secs": 1776297600,
+      "receipts_16": "500000",
+      "source_sha256": "b346d039b3044a57c0d4397a7d9bf2827e70dffd6d61f0c697c24b7145176b01",
+      "system": "SYS-PARITY-B",
+      "total_or_default_member": false,
+      "year": 2025
+    }
+  ],
+  "fixture_id": "FIX-KA-RB-04-keys",
+  "linkbase_sha256": "46c280f2dc31bc505f7bb747e0efaa38a1872e5456fcdb98a573fde76b2b4a40",
+  "oracle_id": "KA-RB-04",
+  "schema": "fpline.ratebase_parity_fixture/1",
+  "snapshot_sha256": "66f97f87009157ed9b493bebc286a58798574f7b9745a5f0107e660aaefe528f",
+  "subject": "bd083:p520_census:synthetic_pair",
+  "tolerance_sha256": "a45abea1a376791bc1cb8821f2f1cfa8b6b324c21f48a30f25c13a087a8cf178",
+  "unit": "Dth"
+}
