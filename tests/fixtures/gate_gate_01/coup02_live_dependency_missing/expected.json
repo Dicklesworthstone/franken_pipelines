@@ -1,0 +1,20 @@
+{
+  "case_id": "coup02_live_dependency_missing",
+  "category": "m0_membership",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§52.3 GATE-COUP-02",
+    "§52.3 GATE-GATE-01"
+  ],
+  "rule_id": "coup02_live_dependency_missing",
+  "stages": {
+    "GATE-COUP-02/M0/live_dependency": {
+      "branch": null,
+      "exclusion_codes": [],
+      "missing_reason": "no_eligible_witness",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "case_id": "replacement_oracle",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": true,
+  "plan_clauses": [
+    "§51.10",
+    "INV-COUP-02"
+  ],
+  "rule_id": "replacement_oracle_satisfied",
+  "stages": {
+    "GATE-CONS-01/m0": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_cons_v2"
+    },
+    "KA-ORACLE-01/m0": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_oracle_v2"
+    }
+  }
+}

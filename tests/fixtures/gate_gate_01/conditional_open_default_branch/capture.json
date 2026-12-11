@@ -1,0 +1,47 @@
+{
+  "bd097_implementer": "claude-orchestrator",
+  "bead_ref": "BD-304",
+  "captured_by": "agy-build-1",
+  "case_id": "conditional_open_default_branch",
+  "cfr_edition": null,
+  "command": "python3 -I generate_bd304_corpus.py --seed 20261211",
+  "files": {
+    "cut.json": {
+      "blake3": "blake3:79e9fc35eaf025e2db4cd29cf89721ecd0e4078ddbf045e2037c59ed5150a82f",
+      "bytes": 1308,
+      "sha256": "sha256:bbd73a12589ab34bb6583ba9b5cec4173631c3438c39b901b93846ac494416cf"
+    },
+    "expected.json": {
+      "blake3": "blake3:882388141083918d8fe9ec639253239d9e36d897c8b33506d73af5638cbd45f0",
+      "bytes": 447,
+      "sha256": "sha256:905f4d006507f7d8679de7a174fd641cacfd2407142b492b1960a771ab63cdf8"
+    },
+    "gates.toml": {
+      "blake3": "blake3:6959b25fccf0c75e3c89d248c6c96494f4723ebd6936b162f353ff004fe55359",
+      "bytes": 690,
+      "sha256": "sha256:098000a9148d8bb42e0466188169e22526ab8894f8b62d23fdbfc628c85600c7"
+    },
+    "records.ndjson": {
+      "blake3": "blake3:af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+      "bytes": 0,
+      "sha256": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "inputs_digest": "blake3:d39b5e196a2bc8662d05b8deca669ada9a1b7cc2f7bca6273ff2de83d61fbf53",
+  "licence": "synthetic-test-fixture-cc0",
+  "oracle_id": "FIX-GATE-GATE-01:conditional_open_default_branch",
+  "outputs_digest": "blake3:882388141083918d8fe9ec639253239d9e36d897c8b33506d73af5638cbd45f0",
+  "payload_bytes": 2445,
+  "plan_clauses": [
+    "§51.10",
+    "D-12"
+  ],
+  "publisher_version": "fix-gate-gate-01/v1",
+  "regulation_derived": false,
+  "retrieved_at": "2026-12-11T00:00:00Z",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "FMT-ORACLE-1",
+  "source": "plan:COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md:§51.10,D-12",
+  "version": 1
+}

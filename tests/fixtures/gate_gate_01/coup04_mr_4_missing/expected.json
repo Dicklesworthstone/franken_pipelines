@@ -1,0 +1,41 @@
+{
+  "case_id": "coup04_mr_4_missing",
+  "category": "m0_membership",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§52.3 GATE-COUP-04",
+    "§52.3 GATE-GATE-01"
+  ],
+  "rule_id": "coup04_missing_mr_4",
+  "stages": {
+    "GATE-COUP-04/M0/mr_1": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_mr_1"
+    },
+    "GATE-COUP-04/M0/mr_2": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_mr_2"
+    },
+    "GATE-COUP-04/M0/mr_3": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_mr_3"
+    },
+    "GATE-COUP-04/M0/mr_4": {
+      "branch": null,
+      "exclusion_codes": [],
+      "missing_reason": "no_eligible_witness",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "case_id": "valid_t1_kill",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": true,
+  "plan_clauses": [
+    "§51.10",
+    "§52.3"
+  ],
+  "rule_id": "kill_fallback",
+  "stages": {
+    "KILL-FSQL/m0": {
+      "branch": "kill_fallback",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_kill_1"
+    }
+  }
+}

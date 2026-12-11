@@ -1,0 +1,23 @@
+{
+  "case_id": "gtr_cites_invalid_log",
+  "category": "log_binding",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10",
+    "§57.2",
+    "BD-042"
+  ],
+  "rule_id": "log_invalid:V-01",
+  "stages": {
+    "GATE-CORE-01/m0": {
+      "branch": null,
+      "exclusion_codes": [
+        "log_invalid:V-01"
+      ],
+      "missing_reason": "log_invalid:V-01",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

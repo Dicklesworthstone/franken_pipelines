@@ -1,0 +1,27 @@
+{
+  "case_id": "int_as_001_missing_profile",
+  "category": "admission",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§52.4",
+    "D1"
+  ],
+  "rule_id": "incomplete{missing_profile}",
+  "stages": {
+    "INT-AS-001/m0": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_intas_m0"
+    },
+    "INT-AS-001/m0-fsqlite": {
+      "branch": null,
+      "exclusion_codes": [],
+      "missing_reason": "no_eligible_witness",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

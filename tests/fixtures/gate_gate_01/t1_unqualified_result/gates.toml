@@ -1,0 +1,55 @@
+# Seeded BD-304 GATE-GATE-01 registry slice (schema = 1)
+schema = 1
+registry = "gates"
+version = "0.1.0"
+
+[[gate]]
+ordinal = 1
+id = "KA-RB-GAS"
+aliases = []
+owner = "§52.3"
+kind = "R"
+milestone = "M0"
+stages = ["KA-RB-GAS/replay"]
+fallback = "Release blocked"
+
+[[gate]]
+ordinal = 2
+id = "GATE-CORE-01"
+aliases = []
+owner = "§52.3"
+kind = "K"
+milestone = "M0"
+stages = ["GATE-CORE-01/m0"]
+fallback = "Release blocked"
+
+[[stage]]
+gate_id = "KA-RB-GAS"
+stage = "replay"
+producer = "BD-086"
+milestone = "M0"
+acceptance_class = "record"
+claim_kind = "R"
+permitted_outcomes = ["PASS", "FAIL", "NOT-RUN"]
+permitted_not_run_reasons = ["named_input_unavailable"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "m0/default"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false
+
+[[stage]]
+gate_id = "GATE-CORE-01"
+stage = "m0"
+producer = "BD-040"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "m0/default"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false

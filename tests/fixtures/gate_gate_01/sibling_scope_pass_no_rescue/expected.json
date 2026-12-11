@@ -1,0 +1,21 @@
+{
+  "case_id": "sibling_scope_pass_no_rescue",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10"
+  ],
+  "rule_id": "incompatible_scope",
+  "stages": {
+    "GATE-CORE-01/m0": {
+      "branch": null,
+      "exclusion_codes": [
+        "incompatible_scope"
+      ],
+      "missing_reason": "incompatible_scope",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

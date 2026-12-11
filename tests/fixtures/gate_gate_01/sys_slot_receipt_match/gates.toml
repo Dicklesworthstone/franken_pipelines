@@ -1,0 +1,44 @@
+# Seeded BD-304 GATE-GATE-01 registry slice (schema = 1)
+schema = 1
+registry = "gates"
+version = "0.1.0"
+
+[[gate]]
+ordinal = 1
+id = "GATE-SYS-SLOT"
+aliases = []
+owner = "§52.3"
+kind = "K"
+milestone = "M0"
+stages = ["GATE-SYS-SLOT/slot_v1", "GATE-SYS-SLOT/consumer"]
+fallback = "Release blocked"
+
+[[stage]]
+gate_id = "GATE-SYS-SLOT"
+stage = "slot_v1"
+producer = "BD-092"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "sys/slot/v1"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false
+
+[[stage]]
+gate_id = "GATE-SYS-SLOT"
+stage = "consumer"
+producer = "BD-097"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "sys/slot/v1"
+forbidden_scopes = ["fixture-only"]
+prerequisites = ["GATE-SYS-SLOT/slot_v1"]
+allow_earlier_commit_equivalence = false

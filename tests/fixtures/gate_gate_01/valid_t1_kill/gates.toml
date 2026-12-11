@@ -1,0 +1,32 @@
+# Seeded BD-304 GATE-GATE-01 registry slice (schema = 1)
+schema = 1
+registry = "gates"
+version = "0.1.0"
+
+[[gate]]
+ordinal = 1
+id = "KILL-FSQL"
+aliases = []
+owner = "§52.3"
+kind = "F"
+milestone = "M0"
+stages = ["KILL-FSQL/m0"]
+fallback = "Release blocked"
+
+[[stage]]
+gate_id = "KILL-FSQL"
+stage = "m0"
+producer = "BD-040"
+milestone = "M0"
+acceptance_class = "kill"
+claim_kind = "F"
+permitted_outcomes = ["PASS", "KILL-TRIGGERED"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "m0/default"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false
+trigger_id = "TRIG-FSQL"
+required_fallback_id = "FB-SEGMENTS"
+fallback_producer = "BD-097"

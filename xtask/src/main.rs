@@ -22,6 +22,7 @@ mod check_security;
 mod check_sources;
 mod check_stack_lock;
 mod corpus_check;
+mod gate_corpus_check;
 mod hash;
 mod int_as;
 mod json;
@@ -62,6 +63,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "spec-bundle", summary: "Build, offline-verify, and explain the release specification bundle (GATE-SPEC-02, BD-243, BD-421)", run: spec_bundle::run },
     Command { name: "int-as", summary: "Run per-BuildProfile isolated INT-AS-001 admission matrix and native/parser inventory (BD-238)", run: int_as::run },
     Command { name: "corpus-check", summary: "Validate GATE-WORD-01 wording corpus schema, digests, coverage, naming, and independence (BD-264)", run: corpus_check::run },
+    Command { name: "gate-corpus-check", summary: "Validate FIX-GATE-GATE-01 seeded-case corpus schema, coverage, digests, and independence (BD-304)", run: gate_corpus_check::run },
 ];
 
 fn print_usage() {

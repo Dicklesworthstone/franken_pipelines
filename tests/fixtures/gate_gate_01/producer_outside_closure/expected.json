@@ -1,0 +1,11 @@
+{
+  "case_id": "producer_outside_closure",
+  "category": "import_validation",
+  "evaluation_kind": "import_validation",
+  "plan_clauses": [
+    "§51.10",
+    "§52.3"
+  ],
+  "rule_id": "producer_outside_closure",
+  "valid": false
+}

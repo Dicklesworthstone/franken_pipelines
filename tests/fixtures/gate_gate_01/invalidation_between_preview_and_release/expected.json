@@ -1,0 +1,21 @@
+{
+  "case_id": "invalidation_between_preview_and_release",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10"
+  ],
+  "rule_id": "superseded_by_invalidation",
+  "stages": {
+    "GATE-CORE-01/m0": {
+      "branch": null,
+      "exclusion_codes": [
+        "superseded_by_invalidation"
+      ],
+      "missing_reason": "superseded_by_invalidation",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

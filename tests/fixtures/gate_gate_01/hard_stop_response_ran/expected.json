@@ -1,0 +1,20 @@
+{
+  "case_id": "hard_stop_response_ran",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10",
+    "§52.3 GATE-RB-04"
+  ],
+  "rule_id": "superseded_by_failure",
+  "stages": {
+    "GATE-RB-04/m0": {
+      "branch": null,
+      "exclusion_codes": [],
+      "missing_reason": "superseded_by_failure",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

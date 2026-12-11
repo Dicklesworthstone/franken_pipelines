@@ -1,0 +1,29 @@
+{
+  "case_id": "sys_slot_receipt_mismatch",
+  "category": "m0_membership",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§52.3 GATE-GATE-01",
+    "§51.10"
+  ],
+  "rule_id": "stale_prerequisite",
+  "stages": {
+    "GATE-SYS-SLOT/consumer": {
+      "branch": null,
+      "exclusion_codes": [
+        "stale_prerequisite"
+      ],
+      "missing_reason": "stale_prerequisite",
+      "satisfied": false,
+      "selected_record_id": null
+    },
+    "GATE-SYS-SLOT/slot_v1": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_sys_slot_v1"
+    }
+  }
+}

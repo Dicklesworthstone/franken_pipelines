@@ -1,0 +1,31 @@
+{
+  "case_id": "unchanged_consumer_invalidated_oracle",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10",
+    "INV-COUP-02"
+  ],
+  "rule_id": "stale_prerequisite",
+  "stages": {
+    "GATE-CONS-01/m0": {
+      "branch": null,
+      "exclusion_codes": [
+        "stale_prerequisite"
+      ],
+      "missing_reason": "stale_prerequisite",
+      "satisfied": false,
+      "selected_record_id": null
+    },
+    "KA-ORACLE-01/m0": {
+      "branch": null,
+      "exclusion_codes": [
+        "superseded_by_invalidation"
+      ],
+      "missing_reason": "superseded_by_invalidation",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

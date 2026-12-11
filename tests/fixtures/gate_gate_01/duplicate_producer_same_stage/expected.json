@@ -1,0 +1,11 @@
+{
+  "case_id": "duplicate_producer_same_stage",
+  "category": "import_validation",
+  "evaluation_kind": "import_validation",
+  "plan_clauses": [
+    "§52.3 GATE-GATE-01",
+    "§51.10"
+  ],
+  "rule_id": "duplicate_producer_same_stage",
+  "valid": false
+}

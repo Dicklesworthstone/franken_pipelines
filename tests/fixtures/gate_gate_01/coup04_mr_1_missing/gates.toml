@@ -1,0 +1,74 @@
+# Seeded BD-304 GATE-GATE-01 registry slice (schema = 1)
+schema = 1
+registry = "gates"
+version = "0.1.0"
+
+[[gate]]
+ordinal = 1
+id = "GATE-COUP-04"
+aliases = []
+owner = "§52.3"
+kind = "K"
+milestone = "M0"
+stages = ["GATE-COUP-04/M0/mr_1", "GATE-COUP-04/M0/mr_2", "GATE-COUP-04/M0/mr_3", "GATE-COUP-04/M0/mr_4"]
+fallback = "Release blocked"
+
+[[stage]]
+gate_id = "GATE-COUP-04"
+stage = "M0/mr_1"
+producer = "BD-041"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "m0/M0/mr_1"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false
+
+[[stage]]
+gate_id = "GATE-COUP-04"
+stage = "M0/mr_2"
+producer = "BD-041"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "m0/M0/mr_2"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false
+
+[[stage]]
+gate_id = "GATE-COUP-04"
+stage = "M0/mr_3"
+producer = "BD-041"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "m0/M0/mr_3"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false
+
+[[stage]]
+gate_id = "GATE-COUP-04"
+stage = "M0/mr_4"
+producer = "BD-041"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "m0/M0/mr_4"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false

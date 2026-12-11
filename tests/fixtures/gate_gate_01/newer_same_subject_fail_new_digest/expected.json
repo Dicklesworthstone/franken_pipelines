@@ -1,0 +1,21 @@
+{
+  "case_id": "newer_same_subject_fail_new_digest",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10"
+  ],
+  "rule_id": "superseded_by_failure",
+  "stages": {
+    "GATE-CORE-01/m0": {
+      "branch": null,
+      "exclusion_codes": [
+        "superseded_by_failure"
+      ],
+      "missing_reason": "superseded_by_failure",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

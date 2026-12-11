@@ -1,0 +1,14 @@
+{
+  "case_id": "coupon_link_in_production_closure",
+  "category": "m0_membership",
+  "evaluation_kind": "link_boundary",
+  "forbidden_crates": [
+    "fpline-coupon"
+  ],
+  "plan_clauses": [
+    "INV-COUP-01",
+    "§52.3 GATE-GATE-01"
+  ],
+  "rule_id": "coupon_in_production_closure",
+  "valid": false
+}

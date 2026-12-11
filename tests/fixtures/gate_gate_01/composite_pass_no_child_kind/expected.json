@@ -1,0 +1,29 @@
+{
+  "case_id": "composite_pass_no_child_kind",
+  "category": "typed_results",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "A-10",
+    "§51.2 rule 1"
+  ],
+  "rule_id": "stale_prerequisite",
+  "stages": {
+    "GATE-STORE-01/composite": {
+      "branch": null,
+      "exclusion_codes": [
+        "stale_prerequisite"
+      ],
+      "missing_reason": "stale_prerequisite",
+      "satisfied": false,
+      "selected_record_id": null
+    },
+    "GATE-STORE-01/correctness": {
+      "branch": null,
+      "exclusion_codes": [],
+      "missing_reason": "no_eligible_witness",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

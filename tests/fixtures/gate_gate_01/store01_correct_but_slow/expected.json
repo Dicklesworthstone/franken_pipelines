@@ -1,0 +1,27 @@
+{
+  "case_id": "store01_correct_but_slow",
+  "category": "typed_results",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "A-10",
+    "§51.2 rule 1"
+  ],
+  "rule_id": "conjunction_failed_perf",
+  "stages": {
+    "GATE-STORE-01/correctness": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_s01_corr_ok"
+    },
+    "GATE-STORE-01/perf": {
+      "branch": null,
+      "exclusion_codes": [],
+      "missing_reason": "superseded_by_failure",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

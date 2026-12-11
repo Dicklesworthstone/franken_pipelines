@@ -1,0 +1,40 @@
+{
+  "anchor_digest": "d867475222389b98164681d4ef8c6f2419c046f179591527d2fdf82f209444af",
+  "anchor_id": "anc_0000000000000100",
+  "build_profile": "m0",
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "cut_seq": 100,
+  "cut_unix_secs": 1796947200,
+  "fallbacks": [],
+  "link_manifest": null,
+  "m0_closure_beads": [
+    "BD-007",
+    "BD-018",
+    "BD-040",
+    "BD-041",
+    "BD-042",
+    "BD-049",
+    "BD-078",
+    "BD-079",
+    "BD-082",
+    "BD-084",
+    "BD-086",
+    "BD-092",
+    "BD-097",
+    "BD-101",
+    "BD-107",
+    "BD-238",
+    "BD-310",
+    "BD-397"
+  ],
+  "owner_decisions": [],
+  "registry_digest": "9818e2866a2bec6aae00ca57569aa7731bb41ea95310c86e01e6a37f35404bf9",
+  "registry_revision": "bd304-seeded-v1",
+  "requested_scopes": {},
+  "required_stages": [
+    "GATE-RB-04/m0"
+  ],
+  "schema": "fpline.gate_cut/1",
+  "subject": "m0-candidate",
+  "target_record_id": null
+}

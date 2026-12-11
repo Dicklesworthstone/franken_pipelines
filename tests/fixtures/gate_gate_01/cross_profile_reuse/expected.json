@@ -1,0 +1,22 @@
+{
+  "case_id": "cross_profile_reuse",
+  "category": "m0_membership",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10",
+    "§52.4"
+  ],
+  "rule_id": "build_profile_mismatch",
+  "stages": {
+    "GATE-CORE-01/m0": {
+      "branch": null,
+      "exclusion_codes": [
+        "build_profile_mismatch"
+      ],
+      "missing_reason": "no_eligible_witness",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

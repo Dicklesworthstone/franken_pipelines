@@ -1,0 +1,22 @@
+{
+  "case_id": "stage_class_relabelled",
+  "category": "m0_membership",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10",
+    "§52.3 GATE-GATE-01"
+  ],
+  "rule_id": "outcome_not_permitted",
+  "stages": {
+    "GATE-CORE-01/m0": {
+      "branch": null,
+      "exclusion_codes": [
+        "outcome_not_permitted"
+      ],
+      "missing_reason": "outcome_not_permitted",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

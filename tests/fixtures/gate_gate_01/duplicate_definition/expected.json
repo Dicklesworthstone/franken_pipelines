@@ -1,0 +1,10 @@
+{
+  "case_id": "duplicate_definition",
+  "category": "import_validation",
+  "evaluation_kind": "import_validation",
+  "plan_clauses": [
+    "§51.10"
+  ],
+  "rule_id": "duplicate_definition",
+  "valid": false
+}

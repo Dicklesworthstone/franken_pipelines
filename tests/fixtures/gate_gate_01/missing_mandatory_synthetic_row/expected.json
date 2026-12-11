@@ -1,0 +1,20 @@
+{
+  "case_id": "missing_mandatory_synthetic_row",
+  "category": "m0_membership",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10",
+    "§52.3"
+  ],
+  "rule_id": "missing_mandatory_synthetic_row",
+  "stages": {
+    "GATE-SYNTH-01/m0": {
+      "branch": null,
+      "exclusion_codes": [],
+      "missing_reason": "no_eligible_witness",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

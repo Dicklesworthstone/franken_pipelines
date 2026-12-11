@@ -1,0 +1,52 @@
+# Seeded BD-304 GATE-GATE-01 registry slice (schema = 1)
+schema = 1
+registry = "gates"
+version = "0.1.0"
+
+[[gate]]
+ordinal = 1
+id = "INT-AS-001"
+aliases = []
+owner = "§52.3"
+kind = "K"
+milestone = "M0"
+stages = ["INT-AS-001/m0", "INT-AS-001/m0-fsqlite"]
+fallback = "Release blocked"
+
+[[admission]]
+id = "INT-AS-001"
+foundation = "asupersync"
+milestone = "M0"
+profiles = ["m0", "m0-fsqlite"]
+
+[[stage]]
+gate_id = "INT-AS-001"
+stage = "m0"
+producer = "BD-238"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "profile:m0"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false
+declared_build_profile = "m0"
+
+[[stage]]
+gate_id = "INT-AS-001"
+stage = "m0-fsqlite"
+producer = "BD-238"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "profile:m0-fsqlite"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false
+declared_build_profile = "m0-fsqlite"

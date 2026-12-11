@@ -1,0 +1,10 @@
+{
+  "case_id": "family_unexpanded",
+  "category": "import_validation",
+  "evaluation_kind": "import_validation",
+  "plan_clauses": [
+    "§52.3"
+  ],
+  "rule_id": "family_unexpanded",
+  "valid": false
+}

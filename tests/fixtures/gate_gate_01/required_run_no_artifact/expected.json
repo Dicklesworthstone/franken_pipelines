@@ -1,0 +1,21 @@
+{
+  "case_id": "required_run_no_artifact",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10"
+  ],
+  "rule_id": "log_missing",
+  "stages": {
+    "GATE-CORE-01/m0": {
+      "branch": null,
+      "exclusion_codes": [
+        "log_missing"
+      ],
+      "missing_reason": "log_missing",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

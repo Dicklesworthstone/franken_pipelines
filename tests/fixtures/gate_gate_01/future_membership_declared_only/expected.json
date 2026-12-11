@@ -1,0 +1,20 @@
+{
+  "case_id": "future_membership_declared_only",
+  "category": "m0_membership",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": true,
+  "plan_clauses": [
+    "§51.10",
+    "§52.3"
+  ],
+  "rule_id": "future_membership_declared_only",
+  "stages": {
+    "GATE-CORE-01/m0": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_m0_only_ok"
+    }
+  }
+}

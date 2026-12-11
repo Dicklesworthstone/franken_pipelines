@@ -1,0 +1,27 @@
+{
+  "case_id": "child_without_own_evidence",
+  "category": "typed_results",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "A-10",
+    "§51.2 rule 1"
+  ],
+  "rule_id": "no_eligible_witness",
+  "stages": {
+    "GATE-STORE-01/correctness": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_corr_only"
+    },
+    "GATE-STORE-01/perf": {
+      "branch": null,
+      "exclusion_codes": [],
+      "missing_reason": "no_eligible_witness",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

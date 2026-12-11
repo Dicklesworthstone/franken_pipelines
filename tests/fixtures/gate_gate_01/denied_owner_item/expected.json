@@ -1,0 +1,20 @@
+{
+  "case_id": "denied_owner_item",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": true,
+  "plan_clauses": [
+    "§51.10",
+    "D-12"
+  ],
+  "rule_id": "owner_default_fallback",
+  "stages": {
+    "GATE-OPEN-COND/m0": {
+      "branch": "owner_default_fallback",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": null
+    }
+  }
+}

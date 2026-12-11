@@ -1,0 +1,29 @@
+{
+  "case_id": "rb01_stage_f_as_k",
+  "category": "m0_membership",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§52.3 GATE-RB-01",
+    "INV-COUP-03"
+  ],
+  "rule_id": "claim_kind_mismatch",
+  "stages": {
+    "GATE-RB-01/provenance": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_rb01_prov"
+    },
+    "GATE-RB-01/replay": {
+      "branch": null,
+      "exclusion_codes": [
+        "claim_kind_mismatch"
+      ],
+      "missing_reason": "claim_kind_mismatch",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

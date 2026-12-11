@@ -1,0 +1,26 @@
+{
+  "case_id": "t1_unqualified_result",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10"
+  ],
+  "rule_id": "record_only_closes_on_record_row",
+  "stages": {
+    "GATE-CORE-01/m0": {
+      "branch": null,
+      "exclusion_codes": [],
+      "missing_reason": "superseded_by_failure",
+      "satisfied": false,
+      "selected_record_id": null
+    },
+    "KA-RB-GAS/replay": {
+      "branch": "record",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_gas_fail_rec"
+    }
+  }
+}

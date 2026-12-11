@@ -1,0 +1,21 @@
+{
+  "case_id": "not_run_unpermitted_reason",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10"
+  ],
+  "rule_id": "unregistered_not_run_reason",
+  "stages": {
+    "KA-RB-04/m0": {
+      "branch": null,
+      "exclusion_codes": [
+        "unregistered_not_run_reason"
+      ],
+      "missing_reason": "unregistered_not_run_reason",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "case_id": "impossible_branch_reachable_bead",
+  "category": "import_validation",
+  "evaluation_kind": "import_validation",
+  "plan_clauses": [
+    "§51.10",
+    "§52.3"
+  ],
+  "rule_id": "impossible_branch_reachable_bead",
+  "valid": false
+}

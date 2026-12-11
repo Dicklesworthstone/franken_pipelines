@@ -1,0 +1,20 @@
+{
+  "case_id": "record_only_unavailable_named_input",
+  "category": "m0_membership",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": true,
+  "plan_clauses": [
+    "§51.10",
+    "§52.3"
+  ],
+  "rule_id": "record_unavailable_named_input_allowed",
+  "stages": {
+    "KA-RB-GAS/replay": {
+      "branch": "record",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_named_unavail"
+    }
+  }
+}

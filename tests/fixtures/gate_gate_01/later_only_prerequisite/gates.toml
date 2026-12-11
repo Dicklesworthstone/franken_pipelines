@@ -1,0 +1,54 @@
+# Seeded BD-304 GATE-GATE-01 registry slice (schema = 1)
+schema = 1
+registry = "gates"
+version = "0.1.0"
+
+[[gate]]
+ordinal = 1
+id = "GATE-M1-ONLY"
+aliases = []
+owner = "§52.3"
+kind = "K"
+milestone = "M1"
+stages = ["GATE-M1-ONLY/m1"]
+fallback = "Release blocked"
+
+[[gate]]
+ordinal = 2
+id = "GATE-DLV-00"
+aliases = []
+owner = "§52.3"
+kind = "K"
+milestone = "M0"
+stages = ["GATE-DLV-00/m0"]
+fallback = "Release blocked"
+
+[[stage]]
+gate_id = "GATE-M1-ONLY"
+stage = "m1"
+producer = "BD-128"
+milestone = "M1"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "m0/default"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false
+
+[[stage]]
+gate_id = "GATE-DLV-00"
+stage = "m0"
+producer = "BD-107"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "m0/default"
+forbidden_scopes = ["fixture-only"]
+prerequisites = ["GATE-M1-ONLY/m1"]
+allow_earlier_commit_equivalence = false

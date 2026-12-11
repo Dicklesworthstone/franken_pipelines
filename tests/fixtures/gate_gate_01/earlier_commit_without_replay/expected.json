@@ -1,0 +1,21 @@
+{
+  "case_id": "earlier_commit_without_replay",
+  "category": "gate_check",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§51.10"
+  ],
+  "rule_id": "earlier_commit_unverified",
+  "stages": {
+    "GATE-CORE-01/m0": {
+      "branch": null,
+      "exclusion_codes": [
+        "earlier_commit_unverified"
+      ],
+      "missing_reason": "earlier_commit_unverified",
+      "satisfied": false,
+      "selected_record_id": null
+    }
+  }
+}

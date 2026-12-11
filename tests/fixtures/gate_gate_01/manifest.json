@@ -1,0 +1,823 @@
+{
+  "bd097_implementer": "claude-orchestrator",
+  "bead": "BD-304",
+  "captured_by": "agy-build-1",
+  "case_count": 63,
+  "cases": [
+    {
+      "capture_blake3": "blake3:aca1a561d713f8a740753f68c48b8c87fb322452b7f1824b5c82a7fc1854b983",
+      "case_id": "alias_not_canonical",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:32410ee71a9d1d952bd29936a3c93470d30f233838fac9b89dea6503ead84992",
+      "inputs_digest": "blake3:bd899544077608aa4fabfb7c2d4635eff2c3f6cc4095511765cfd89fe65cbfd2",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3"
+      ],
+      "rule_id": "alias_not_canonical"
+    },
+    {
+      "capture_blake3": "blake3:8773d700328c87a35e93f6b8166cb8f83b2af1e42f21107d44bb2774d12fc733",
+      "case_id": "cadence_only_requirement",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:d46e415328f9544f956a13d627c9b03310aeea3ccc388ae8fec5b359aef725ce",
+      "inputs_digest": "blake3:66acbead21f7f75de6df306ac902ae2bc7602ff7e8d69c6bb73299fc1719c6be",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "cadence_only_requirement"
+    },
+    {
+      "capture_blake3": "blake3:8b571df27ed2d0f6e5f53bac9e1fbdf20c5485b38cb5913bee0e9e46544864fc",
+      "case_id": "child_without_own_evidence",
+      "category": "typed_results",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:9d379d8633ee941ace533483b8a4fc509654c4194063c1abcd6638b6b42b6cea",
+      "inputs_digest": "blake3:0f9adf9a9ea94de273a11128570287d6e5746157c24be32cdd3d2682076e8ed8",
+      "plan_clauses": [
+        "A-10",
+        "§51.2 rule 1"
+      ],
+      "rule_id": "no_eligible_witness"
+    },
+    {
+      "capture_blake3": "blake3:5e5d6c5fdfe54efc39be0033ee5c86adb3d37c5f252a5a0fd84ad8f43082891e",
+      "case_id": "cited_receipt_now_invalid_stage",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:3f63c67b625a5e91c2583539c0c961f96386773f6761f06a1dfd2c5fdd86a22b",
+      "inputs_digest": "blake3:444aa3469956e2657d42841219e8f020c5ebcf9aa3aba07f888b51315068c4ca",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "stale_prerequisite"
+    },
+    {
+      "capture_blake3": "blake3:165e11b67371ebda69809ed7c412c4df1662f8a780ef174e227c70b684169c8a",
+      "case_id": "composite_pass_no_child_kind",
+      "category": "typed_results",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:e3c8f93eeb468741f5a7041a71571a49a4f8557d52880621408c14c2a9252507",
+      "inputs_digest": "blake3:d108cdef953339d7eb85df55da3f6fa8023c55433646f5d34ac59c6396f1f404",
+      "plan_clauses": [
+        "A-10",
+        "§51.2 rule 1"
+      ],
+      "rule_id": "stale_prerequisite"
+    },
+    {
+      "capture_blake3": "blake3:e952db61d950855f7856c7ae9b9e98ea95adc7de5691ccfc7a3fa8ae83320327",
+      "case_id": "conditional_open_default_branch",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:882388141083918d8fe9ec639253239d9e36d897c8b33506d73af5638cbd45f0",
+      "inputs_digest": "blake3:d39b5e196a2bc8662d05b8deca669ada9a1b7cc2f7bca6273ff2de83d61fbf53",
+      "plan_clauses": [
+        "§51.10",
+        "D-12"
+      ],
+      "rule_id": "owner_default_fallback"
+    },
+    {
+      "capture_blake3": "blake3:7d0fd087b26112c0856bafe967618221b862432ab1269e2ab48d1f1bfef1e752",
+      "case_id": "core02_all_three_pass",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:1a815dc6d04600164dfc292d1f6d53edf8447c515886dba03393902b7007eddb",
+      "inputs_digest": "blake3:302ac1c9c099fdda990ffe1348c79cb47e6b9aee53c31dd505d5a21bc14c83f1",
+      "plan_clauses": [
+        "§52.3 GATE-CORE-02",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "core02_all_three_pass"
+    },
+    {
+      "capture_blake3": "blake3:4aa5ec389b95e880cff3ea243b41da49affade01e55360cbc408e81bd5686251",
+      "case_id": "core02_child_failing",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:299b625c2a870e800e246eac40ef2c0c513316b407d4b3dade7c826e473566af",
+      "inputs_digest": "blake3:8b5042f2fd559211baa5ffb51cc4d3c24e9e585b4a0e07d442564157056e315f",
+      "plan_clauses": [
+        "§52.3 GATE-CORE-02",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "superseded_by_failure"
+    },
+    {
+      "capture_blake3": "blake3:2bd0a5d88fda0528932be9903f863ff42ba57b554b03d82be959d45cb2aec395",
+      "case_id": "core02_child_missing_export_fuzz",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:f6575c30b6e2e29092ec4e3d56837ea368639a3a3dee501ce9050e867768cc30",
+      "inputs_digest": "blake3:d424d6d3771b73064ddac121517e5a0f60a10655fa04c26c6b6cb3ae52954c50",
+      "plan_clauses": [
+        "§52.3 GATE-CORE-02",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "core02_missing_export_fuzz"
+    },
+    {
+      "capture_blake3": "blake3:c4b86884180be088efd8671327f54c8aca20e4d63a1322b450810f772a4f36a5",
+      "case_id": "core02_child_missing_golden",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:a61cc22ce7d94a8567c722d237e15546f9ef2107ffdf46d4ece3d63b82602364",
+      "inputs_digest": "blake3:f9f5f6a00d86ed4836ee7f2fcd16f8818ff7a070d34790fcac86084ee2e6d208",
+      "plan_clauses": [
+        "§52.3 GATE-CORE-02",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "core02_missing_golden"
+    },
+    {
+      "capture_blake3": "blake3:924388bc259804e63a5957ae189daf722fb00bcaff2937d10baa18b90b4657ae",
+      "case_id": "core02_child_missing_static",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:d1d6c636fa4d03c51b2b67f4b9bdbbb3438c733b2b5d32c848d44e3de4e6037d",
+      "inputs_digest": "blake3:6aa4f9fc39efbf8afcd034641f5206a5967ef85625d1fbdb5cfe38c8e92c6e09",
+      "plan_clauses": [
+        "§52.3 GATE-CORE-02",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "core02_missing_static"
+    },
+    {
+      "capture_blake3": "blake3:59778c2365aa02b112bd95fbd2d8f835428549e4477ef9a2988a22bbe04663e3",
+      "case_id": "count_mismatch",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:d1e1b7bb6e06f5cfb236c07b1e7fc6bf9e0fd75ba83f40d3cf5db2ac32ee6c2a",
+      "inputs_digest": "blake3:280aa7dccc5dce1a8aa6a1f03c37b5e6d79ee5483050f2785933398aa877272b",
+      "plan_clauses": [
+        "§52.6"
+      ],
+      "rule_id": "count_mismatch"
+    },
+    {
+      "capture_blake3": "blake3:e3f77345548ea85e1d682d37038fd3f8623f6de3b7df17af4e97b7fb1c765354",
+      "case_id": "coup02_live_dependency_missing",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:223e43ab28ca66cadb0a4566fc22ad0142b8b7db00fe41d9cfd267abbd6537a4",
+      "inputs_digest": "blake3:6d815071a10883c5264d85d80be304e9a460a8e344f16c84550dce8041551973",
+      "plan_clauses": [
+        "§52.3 GATE-COUP-02",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "coup02_live_dependency_missing"
+    },
+    {
+      "capture_blake3": "blake3:016275ff3ed3b84c5672bed2e0cdeda068c279465ca168da66987a32d35de496",
+      "case_id": "coup04_mr_1_missing",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:f9b3b4fef002000f4f33fc416f3d45df747d7e618541bbf1448970b11607cd52",
+      "inputs_digest": "blake3:6aa3a6371c47c345a22f0c98ceded865f21c89047e28c26121eec9d7cacfc663",
+      "plan_clauses": [
+        "§52.3 GATE-COUP-04",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "coup04_missing_mr_1"
+    },
+    {
+      "capture_blake3": "blake3:a73e5063b76c9a0f4dab02ceb71f970f65e69f836f8d8790d0eeabb0a061d871",
+      "case_id": "coup04_mr_2_missing",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:8bdf7d7618b42fd9427edc689edfb6d83ab107ca084cfe40200fe78b4df4d5a6",
+      "inputs_digest": "blake3:a08b3d3392cff19bc36f7b1b24e4d29eda89a3797f45c0e652d75526db566f2a",
+      "plan_clauses": [
+        "§52.3 GATE-COUP-04",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "coup04_missing_mr_2"
+    },
+    {
+      "capture_blake3": "blake3:fedcfaaa95a94d7b950ce23affb3169d3fd11d87f2ca78d01932a2273ff3976a",
+      "case_id": "coup04_mr_3_missing",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:d5cac1e32065033dd445a8b6993beb142f8f484bc27a94e511a4a99148a9b353",
+      "inputs_digest": "blake3:712599f93be8b99ca042004d96f0a6ee1ed58fa4c7bbd9b7ba09515895864efe",
+      "plan_clauses": [
+        "§52.3 GATE-COUP-04",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "coup04_missing_mr_3"
+    },
+    {
+      "capture_blake3": "blake3:1cfb4b3f0a073f32b420e5261351c3cbe9ac3dbb8628e7d3e20e741ffe0381da",
+      "case_id": "coup04_mr_4_missing",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:54e5d64f96252d0bc90d43440396a15effbb8da1065e77cd6ce4ecc310d36e47",
+      "inputs_digest": "blake3:089062e16148d0e1740213b177f8cdfa839b9e2e6bcbbdfa941d49f42a384606",
+      "plan_clauses": [
+        "§52.3 GATE-COUP-04",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "coup04_missing_mr_4"
+    },
+    {
+      "capture_blake3": "blake3:72105e8c7f9d83e58d551a82b9aa143a229ef76b1afc93e9375d6687430945ea",
+      "case_id": "coupon_link_in_production_closure",
+      "category": "m0_membership",
+      "evaluation_kind": "link_boundary",
+      "expected_blake3": "blake3:263065d322be8c79b92a842039ece04bae9c0a1a5074a2f222c78fd679e17011",
+      "inputs_digest": "blake3:3daa328eda156840d18499eb2a8d75e9f42fe709dfedb1218c2bbbe4e7807d55",
+      "plan_clauses": [
+        "INV-COUP-01",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "coupon_in_production_closure"
+    },
+    {
+      "capture_blake3": "blake3:7c9d0e4f59460f679f4bbb159f191d64fee4b4e54ad16b4f7a9b1b6405a46c5b",
+      "case_id": "cross_profile_reuse",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:97b76b881b3132fc05168b0b6d9a842d47a0f273173ba9e170e1e01f8195faee",
+      "inputs_digest": "blake3:84e35849146b3d871991b8217a7a861c902f8427586d4a537531632466eea1e1",
+      "plan_clauses": [
+        "§51.10",
+        "§52.4"
+      ],
+      "rule_id": "build_profile_mismatch"
+    },
+    {
+      "capture_blake3": "blake3:a53772c934fe5c10c694140dad38ad65092a26e75eb2a943be404aa4fa867884",
+      "case_id": "cycle_through_milestone",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:00be79323c1a42cf9ba0f0b13106bb5af7e445301e2ec9141a9b25fd447a5daf",
+      "inputs_digest": "blake3:9cab5e9235ee7205905de96d0dd9ea26d48d904b9a686ac295acc4f31040027b",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "cycle_through_milestone"
+    },
+    {
+      "capture_blake3": "blake3:f55d5d51c7827c80e1ddddf7d69ebe48c1ec7d35320833cee8a6885fb6c121bd",
+      "case_id": "denied_owner_item",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:fe602905984babaac5efce79a3f27a4d8e360b06399d6aacd08d3e6df4776060",
+      "inputs_digest": "blake3:fff2430f1f82affeba521172a162616a4cc2e12652f707352cef7cb56d1284f8",
+      "plan_clauses": [
+        "§51.10",
+        "D-12"
+      ],
+      "rule_id": "owner_default_fallback"
+    },
+    {
+      "capture_blake3": "blake3:d85f8fe94bc3bf448226ac6e59213cbd6a21e3759c41eebeb270e3f5cc0fc98c",
+      "case_id": "dlv_own_input",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:d3b48cab86981e7c416baadc3b18d8f604568e8fafb58ce1e98651a061eb68b0",
+      "inputs_digest": "blake3:c143ec62669611b319f41a84105c1312eccf9f7bab82714a538e4f1ddcaf1494",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "dlv_own_input"
+    },
+    {
+      "capture_blake3": "blake3:58d985861ddd5e3ce431a4279c5f2f4a26fe8bee4d2e8cd11270ace8ee3158d1",
+      "case_id": "duplicate_definition",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:6cdd3eb813db8e23bc3411b9708c2d7aec9f1f025f434a95d5d9ec41dd7da54e",
+      "inputs_digest": "blake3:ce670fced72a90fc6513c972a80a40751626f59b56e66b50779f9075ba758f8c",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "duplicate_definition"
+    },
+    {
+      "capture_blake3": "blake3:941bd92ae79048d7a861a07a01cf3d5b27dc0656955965c7a183e3c39722fdef",
+      "case_id": "duplicate_producer_same_stage",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:805aa21ea147146cc72bbddfe39d5df3423c477405b13639dcf2c1565f3960a7",
+      "inputs_digest": "blake3:ff8d2ad9925eab7fedf754752e526e207bb869386ec56edbb2c6fe21f5c0f199",
+      "plan_clauses": [
+        "§52.3 GATE-GATE-01",
+        "§51.10"
+      ],
+      "rule_id": "duplicate_producer_same_stage"
+    },
+    {
+      "capture_blake3": "blake3:4738545f5dc2bfd1ceaad62cbab56c370489a1ee7ea0bdba3f081e4fc5ef1131",
+      "case_id": "earlier_commit_without_replay",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:0f19615de54b53814c00d3a6e5e1c05fc19cfba57005cf632951c6d956de9ad9",
+      "inputs_digest": "blake3:ca999d7a03e398bf4cfc5e7a2052382fa5b14b6acc75b0412d28d40d0901b147",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "earlier_commit_unverified"
+    },
+    {
+      "capture_blake3": "blake3:e8068137a56db8ad012c1d3a92d9c20763d2a0cc08e316e15ab45efd07d4f6b4",
+      "case_id": "fallback_without_independent_producer",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:15f7117cc293659e60faf6dcdd99f57f907cf764519e131fe80aa148f19af53b",
+      "inputs_digest": "blake3:194f5bed4aaac09cd5d074d5d975270c59d2b0326c64d20e6b1b192735da6f95",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3"
+      ],
+      "rule_id": "fallback_without_independent_producer"
+    },
+    {
+      "capture_blake3": "blake3:3e8a26f38dbfd894d9e960bbf4c2413ca760a4d1feaeff0f3fc893ac1061f4e5",
+      "case_id": "family_unexpanded",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:65eeb131693e95df3a17d61038b08f920feb317880a8de6f32ce9af418b03ec9",
+      "inputs_digest": "blake3:862e2d3e45a37aa419c841128ddd99284674ddd3c154fdcaee65ba9a8cf8a2a4",
+      "plan_clauses": [
+        "§52.3"
+      ],
+      "rule_id": "family_unexpanded"
+    },
+    {
+      "capture_blake3": "blake3:8c8663ef11029581dfc5ba0241b4379c484c1eb6130214a6c0cece6d305cbb08",
+      "case_id": "future_membership_declared_only",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:1c8891aaa6fd8868e88e4dcd634d10f54399794d84c1ccef8be446e9287d21f0",
+      "inputs_digest": "blake3:f44ee7c8454f1be3571bb6c974faaffeb40108fab1fea2132d3028f327d2caed",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3"
+      ],
+      "rule_id": "future_membership_declared_only"
+    },
+    {
+      "capture_blake3": "blake3:569a71dda07a285bd9bf8e048c2b9909dfd73b85c79a5f0e5c2a6ecdc05d4e66",
+      "case_id": "gtr_cites_invalid_log",
+      "category": "log_binding",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:0d1321f3d75304f1137288067bb756e5e8085573ab472d4b4176e8e94a2f6890",
+      "inputs_digest": "blake3:5f1fa8c9e3351efd8cb99dfbabd79fe64203406b9f3e3ca816e8ba13bab0819c",
+      "plan_clauses": [
+        "§51.10",
+        "§57.2",
+        "BD-042"
+      ],
+      "rule_id": "log_invalid:V-01"
+    },
+    {
+      "capture_blake3": "blake3:b67f7cd50fe2af0aee994bb0abf00e890e76efaf03f1f28dbd106803eb8c14fd",
+      "case_id": "hard_stop_response_ran",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:4613b582989c5bd090686db68fdef2ecfb03b2aeb1dc3b84350b79df827054d5",
+      "inputs_digest": "blake3:59dbe4d27e35db03b1fe7b38ee5cc46460570bcfc5966c34549def43d0c3754e",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3 GATE-RB-04"
+      ],
+      "rule_id": "superseded_by_failure"
+    },
+    {
+      "capture_blake3": "blake3:e4926dd7bcc065ae216d2731840b4659ee82200ea413ee9e9a2fa33a861d5b5b",
+      "case_id": "impossible_branch_reachable_bead",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:5b658e90256a9f9310becf97661d5a5edc2a7de0452e76676185007f28ae0bae",
+      "inputs_digest": "blake3:ca1c711d29d29cb11caa7a1abe25cd6de98e501b47b1cad318d84cef4a6a6135",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3"
+      ],
+      "rule_id": "impossible_branch_reachable_bead"
+    },
+    {
+      "capture_blake3": "blake3:0ec89e456574f79b620fd8a7ae026c6be129d94a316f42f11443c7ff7767695b",
+      "case_id": "indirect_dependency_on_receipt",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:eb9b3c681222197105e3b1660696df20472ba830376dd3c1c8a0190a4a38411c",
+      "inputs_digest": "blake3:62924e412d66faaabc727d8b67e2c377419a8ca6f121d1eb9dd3e993ac76b9ca",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "indirect_dependency_on_receipt"
+    },
+    {
+      "capture_blake3": "blake3:3d6d50c457fb700386c4f50ab18ec4d884f630e598f65f92deb5510f15eb5f5e",
+      "case_id": "int_as_001_both_profiles_pass",
+      "category": "admission",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:2a6a7a70d515eebfd6529ad6b9c05f6c85dee7bcac44bee0364be75cb19597c9",
+      "inputs_digest": "blake3:9deec983df027464af1f575ad08c2cd1c7b4dccc4a66a27b412739f6f345fb91",
+      "plan_clauses": [
+        "§52.4",
+        "D1"
+      ],
+      "rule_id": "both_profiles_pass"
+    },
+    {
+      "capture_blake3": "blake3:1ca7e2023c1c6017f211cf7941dde02cc2a4686f9f38fd70ea7a63f54024c643",
+      "case_id": "int_as_001_missing_profile",
+      "category": "admission",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:dfa1ee3891e8bf233a0d6deca74f266339f26183e89b577b44dcedb28757b443",
+      "inputs_digest": "blake3:b9fbad8f0f11b2958c0d47cd8172d848d971352196498951ccfd2475797d2c4e",
+      "plan_clauses": [
+        "§52.4",
+        "D1"
+      ],
+      "rule_id": "incomplete{missing_profile}"
+    },
+    {
+      "capture_blake3": "blake3:e910a5d717e97312a0ae9617beaff1bd2827c82341ccfbe432538337366794ff",
+      "case_id": "int_as_001_wrong_profile",
+      "category": "admission",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:77597fff5b83a5a0d6a18967cc7c11a4d3ba6db9e93435a01b63efc7073998b6",
+      "inputs_digest": "blake3:00b72f7847eec2ceb31339709eaa2c145784f7d4443500d291bcc72464faf9e4",
+      "plan_clauses": [
+        "§52.4",
+        "D1"
+      ],
+      "rule_id": "subject_selector_mismatch"
+    },
+    {
+      "capture_blake3": "blake3:e71ddccc597c2d5a2a0a21ae2ac303970704334de29ed37ef059aa48fe73eea3",
+      "case_id": "invalidation_between_preview_and_release",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:4b8e8a759fe42f1708948e4582b8c1e0f393552a083108117773498c80edbea7",
+      "inputs_digest": "blake3:ea292dab0f8965af7416409cc8ab908e9ca241e14a148f9c4ddd1f410b7f1700",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "superseded_by_invalidation"
+    },
+    {
+      "capture_blake3": "blake3:6f49f6cc3cba069efebeae6e7da980badc4091905db6e824dc53dfe5ab1826cc",
+      "case_id": "later_only_prerequisite",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:4c719a5e58f1a360b9c2491932d5b757091e8729f261e40ab1f885660f4eddee",
+      "inputs_digest": "blake3:286bc129945b32fcf70678d95bf402ef5590f7b60637f8b8853ed8341dcff4bb",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3"
+      ],
+      "rule_id": "later_only_prerequisite"
+    },
+    {
+      "capture_blake3": "blake3:45cbf9cc09c32c5baa029c126bcb3e088946dfdfe94fc5c98292fb789ceff339",
+      "case_id": "m2_unresolved_child_without_parent",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:600ac54d2be8619c63a44b143164017c7b9d6673da0034310395e39f666c8e12",
+      "inputs_digest": "blake3:ca5175c4d8156e5445dfecf383af98e8058cec5845b5ef09aeca0af388bdb9cf",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3"
+      ],
+      "rule_id": "m2_unresolved_child_without_parent"
+    },
+    {
+      "capture_blake3": "blake3:7fce781f39437418282317168162a673ed2df774e2ecb8ea8bba91a3ebc67fe4",
+      "case_id": "missing_mandatory_synthetic_row",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:d43dce6edca643f60e8c052f6ca9be8026a6862c754bdefddd01a79759a6c137",
+      "inputs_digest": "blake3:83d9af6e0d688f7cdd15b2b75877ed682d3ba7a4e10561b5e16a1556bdaaa523",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3"
+      ],
+      "rule_id": "missing_mandatory_synthetic_row"
+    },
+    {
+      "capture_blake3": "blake3:a6a35490ab665451f540f59d48b4407a674494daa5586191ef1c70fe43b7d807",
+      "case_id": "missing_producer",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:4de079b20ef5fe63b1feda866a26c21825efbb4e0950b085fe4939b8e58bb6e9",
+      "inputs_digest": "blake3:d7807cdab77ac1a86479c86afe79262ab23568f42498c7c3bb05984c8b1ed05d",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "missing_producer"
+    },
+    {
+      "capture_blake3": "blake3:87bae18a1d605d8a5dfd9e2321bf0e2f1a12eba60004ad2f29da0d76bb9212d5",
+      "case_id": "newer_same_subject_fail_new_digest",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:2f8077254157d35145974f1081904b9754fdb56e0c809d9e966e95e5e4c26420",
+      "inputs_digest": "blake3:b261c513095e55dc5df42157d977a6956ac6522e4259402e0c5e21b2d9008c06",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "superseded_by_failure"
+    },
+    {
+      "capture_blake3": "blake3:d7e1641bf020e2e4b39d8b3c20901908ba7a4ddc979e19ddced7329dcc42f272",
+      "case_id": "not_run_permitted_reason",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:294654623780e5037792590a75333705a7bf3f4ed3347317937b1711429354a1",
+      "inputs_digest": "blake3:3976703bb214b618d777fcf9181db7def0d0c787139f5f179f3fb03afe105e05",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "record_not_run_permitted"
+    },
+    {
+      "capture_blake3": "blake3:424b27e0000e2e298b2bbb80bc5ac1bccfed9f5f44155d924ee78c2342610edd",
+      "case_id": "not_run_unpermitted_reason",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:b1c2199a5d78f9d0d8c5cbfb5b745331d025a027e333b3d968ae2496cf335e38",
+      "inputs_digest": "blake3:87cdaec52be73bdade230121cf27b814336aa6894e9c1c868711cba24a0fe67c",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "unregistered_not_run_reason"
+    },
+    {
+      "capture_blake3": "blake3:9c27c6860346af63b281f1ef68f3bc839ea4290b69eef5638c689f44bf769ef9",
+      "case_id": "orphan_id",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:d4a33114795bdf4df57df3a9dca33889ad9620e64afd5942f3f786bd638f3952",
+      "inputs_digest": "blake3:43a93e7d0e24c358fdd64ca01efab97161552721c93b8b3d4765429ce5630fa6",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3"
+      ],
+      "rule_id": "orphan_id"
+    },
+    {
+      "capture_blake3": "blake3:6799a16c70d8dbcb8b204613d04d7b4117cb3fb13b728bbce1149cc909aa59bb",
+      "case_id": "producer_outside_closure",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:4f7370da3d2348875acb7ecf83865d6a525bc7a22121e91888de733a3385ae62",
+      "inputs_digest": "blake3:0e8b161fb5be1fb37e8c0e810d48b6cc77bc14a57170571e1c63a677eb1ca976",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3"
+      ],
+      "rule_id": "producer_outside_closure"
+    },
+    {
+      "capture_blake3": "blake3:0f19046cf4ff01510a68a79d24aac1afe238ce955f1385dceb1913aee8b5d6f5",
+      "case_id": "rb01_cross_cut",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:5484e781cb77c3760c5b235e3ff426bd61986abac47772c718d39213d0923c37",
+      "inputs_digest": "blake3:2cbf90dfc132560e82855bd9d8291e2c157f1001f3dd70c15794e6164f07c295",
+      "plan_clauses": [
+        "§52.3 GATE-RB-01",
+        "§51.10"
+      ],
+      "rule_id": "anchor_mismatch"
+    },
+    {
+      "capture_blake3": "blake3:bb0aa688fcbc72b4d63b3488ca94936bb55c20a50ffdd889edcc38024dd8d5f0",
+      "case_id": "rb01_provenance_root_hole",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:b86dec96b62cd8517264edc4c980af32bbc8c09c00eb87e299939a6b1af261df",
+      "inputs_digest": "blake3:a26c421f4c5eca154f4059335ba6c2dda9d455cedfadba2894768173cc01fd8a",
+      "plan_clauses": [
+        "§52.3 GATE-RB-01",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "rb01_provenance_hole"
+    },
+    {
+      "capture_blake3": "blake3:d55a53cd78ef2c85a6d0970323f8c8f76f38648c9b223cdc3b422de354412cf2",
+      "case_id": "rb01_replay_root_hole",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:776462f108b49de7c9f75c0d6e881fb7134725c6a3381a6674dfae73d7c34dee",
+      "inputs_digest": "blake3:4dc6c702895f722b49339f60356de6c0db3318a52b0045aac3a22a914bbc2b79",
+      "plan_clauses": [
+        "§52.3 GATE-RB-01",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "rb01_replay_hole"
+    },
+    {
+      "capture_blake3": "blake3:846909a08ba3337c39133643e84b1c30bf71a5d507f960d5b726412d26b23b82",
+      "case_id": "rb01_stage_f_as_k",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:8c51208f4b3c485fdd069bb90deac61608533a5efe93cbdf4ce004bb33a0ea65",
+      "inputs_digest": "blake3:477804c3e19687b7f33550926217f3d47e56e9f264bf8102bf4a932ad6df426d",
+      "plan_clauses": [
+        "§52.3 GATE-RB-01",
+        "INV-COUP-03"
+      ],
+      "rule_id": "claim_kind_mismatch"
+    },
+    {
+      "capture_blake3": "blake3:8587edaee905265c4120c7be035918c9338e7547b6c8e32d007ae00eeea7f754",
+      "case_id": "rb01_wrong_subject_lineage_root",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:aba25085b7fa2581ba93fedda9c9f525e0a3f111cb76d937ea1df3d374f4f9c1",
+      "inputs_digest": "blake3:605f971505f6972693cbc15662dadc635ea3705d2e99e05a94d9e25d3ee4cf9a",
+      "plan_clauses": [
+        "§52.3 GATE-RB-01",
+        "§51.10"
+      ],
+      "rule_id": "unrelated_subject"
+    },
+    {
+      "capture_blake3": "blake3:44468727b5ea966980576b7db6718a309689898c537e133282141d87a60fc52f",
+      "case_id": "record_only_unavailable_named_input",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:aa000ae9a4e279e41a5ed6a5380013df983525aa1b702be98cbf0eeff526eb1e",
+      "inputs_digest": "blake3:279fcf201f9aef0854c1cf305697625685954996ee2cdc01333b5aef5653ca11",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3"
+      ],
+      "rule_id": "record_unavailable_named_input_allowed"
+    },
+    {
+      "capture_blake3": "blake3:06847d125851cbc3bd884f20ebc938a00e053327c1bab1f84f813f8f0d359b45",
+      "case_id": "replacement_oracle",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:b30e0e7695b6b7832378b5d92270139fd4ad22c712be92e10013927564be98ed",
+      "inputs_digest": "blake3:9ddaeb5374879403fd4ef9117cbfa70177369cce86bea953cc01bacca0dd66e8",
+      "plan_clauses": [
+        "§51.10",
+        "INV-COUP-02"
+      ],
+      "rule_id": "replacement_oracle_satisfied"
+    },
+    {
+      "capture_blake3": "blake3:c0c07e877261035117317dec80c4a667ca77b5a8929f5f57213c8c59e00af7b4",
+      "case_id": "required_run_no_artifact",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:76fbb84857a195446b31916f6efe453da33b67044d166116154cebadfb45ebce",
+      "inputs_digest": "blake3:b632aae1316f413ac4703361ab399e063358002718fe562e8dfcc52b5982cdf1",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "log_missing"
+    },
+    {
+      "capture_blake3": "blake3:583d456dfbf74ad40aa58c9fe0d77b1e2532f0c55d4ecd8bb5b34be4b80cfd04",
+      "case_id": "sibling_scope_pass_no_rescue",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:29c931ada94ea7e703357b378ebd9cf99fff6a4ea1edd7fc2b4238970dcec399",
+      "inputs_digest": "blake3:c17dcdf60b574e6f5f6e5e42897bb7cc7e46ea3a16b33863f9eaffc414f62faa",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "incompatible_scope"
+    },
+    {
+      "capture_blake3": "blake3:24e8e793529a7922d046882381714f3cc63d990827792c76d3e39d459de57ef9",
+      "case_id": "stage_class_relabelled",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:a899fb535f84e95d9f13ad049e84e1ddb492c731bb8c52be7b829ade580edd20",
+      "inputs_digest": "blake3:690a848051aab096f0f161f9e253d7e243e9dd40b4fd35fc6747991c2a42bd64",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3 GATE-GATE-01"
+      ],
+      "rule_id": "outcome_not_permitted"
+    },
+    {
+      "capture_blake3": "blake3:fd9aa83cc548a49052dcf53be240c25728fea3e6359c43e840b8ea26b27e229d",
+      "case_id": "stage_rendered_twice",
+      "category": "import_validation",
+      "evaluation_kind": "import_validation",
+      "expected_blake3": "blake3:663735d9821044626792b5e24b32656c1437cecba320dc4a83c655c5a8eb4635",
+      "inputs_digest": "blake3:3f6982d3af873a41c1166d4d64312c879dde11f99e4ef0c781820adb4ef071a8",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "stage_rendered_twice"
+    },
+    {
+      "capture_blake3": "blake3:d263ecf4dcf5129d7dc5d5d2761e14de4dc6ccb887e31ddc3e231397bee353f7",
+      "case_id": "store01_correct_but_slow",
+      "category": "typed_results",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:9daff669012f8be0233390a17155468fb2a6f5bd4125607257e8f60ab6837100",
+      "inputs_digest": "blake3:e3316672d0f228cfaa37d6c44bd0196cb0245b532cb0c10ca9ad47a541b9ff58",
+      "plan_clauses": [
+        "A-10",
+        "§51.2 rule 1"
+      ],
+      "rule_id": "conjunction_failed_perf"
+    },
+    {
+      "capture_blake3": "blake3:505ca0717e0c06cb7fe30940e1525c2ca73c953583bbd76e7f9d0e6f3f114557",
+      "case_id": "store01_fast_but_wrong",
+      "category": "typed_results",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:fd0351a78bcb8b3ddb53e0f10ed8d02c3666188116d56cbff16b190bae24fb67",
+      "inputs_digest": "blake3:5e61c62d02ca4f3ac06949e36c9a75cbc6b952016c761cd11417f28264818d21",
+      "plan_clauses": [
+        "A-10",
+        "§51.2 rule 1"
+      ],
+      "rule_id": "conjunction_failed_correctness"
+    },
+    {
+      "capture_blake3": "blake3:f88c698711ae7abfbeb4801e660ac590d6c43dd0be6674aade87e99de5774b23",
+      "case_id": "sys_slot_receipt_match",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:b738962b9076cecbc331dfe73361b2a77ece89746a286fd47fbb2e7b52fe9d09",
+      "inputs_digest": "blake3:8e7edf1ff5e81ff2ec765a5433729ca22085389ecc5ef45afd9d869811fdda40",
+      "plan_clauses": [
+        "§52.3 GATE-GATE-01",
+        "§51.10"
+      ],
+      "rule_id": "sys_slot_match"
+    },
+    {
+      "capture_blake3": "blake3:5b3113759b28ee7a830cff13bb94c8f050f382c2995eec05471853a3519e27eb",
+      "case_id": "sys_slot_receipt_mismatch",
+      "category": "m0_membership",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:5f4134060bdad88709bc953222697f9b0734e7c68bd7e4e37f8c66d5a16b24bd",
+      "inputs_digest": "blake3:1fd86b31bf05c5ccd065fff98c65fb5e9666d77b1e0b2ea0f147cf0ef7d83c85",
+      "plan_clauses": [
+        "§52.3 GATE-GATE-01",
+        "§51.10"
+      ],
+      "rule_id": "stale_prerequisite"
+    },
+    {
+      "capture_blake3": "blake3:8993c1a95ca062115e623ade95a06fae8e7165ebdd7d7f8dc03d3b60ace20e36",
+      "case_id": "t1_unqualified_result",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:409a0971732e5203e7724af72c11b8a08cb978ff0201d24959ece13bbd13554a",
+      "inputs_digest": "blake3:5a5152426981f7d8098f2aacc89ca0147322c64e8c49e0e09968bcc16a917fa5",
+      "plan_clauses": [
+        "§51.10"
+      ],
+      "rule_id": "record_only_closes_on_record_row"
+    },
+    {
+      "capture_blake3": "blake3:9831b36dab6ae8cf7c362d5be003ba30af43ca9a0064e9bb35fad713b50a515e",
+      "case_id": "unchanged_consumer_invalidated_oracle",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:5f4d9436b3c33da19a030119edfe88621a96ff4b09395e4907c7ffb4200bacde",
+      "inputs_digest": "blake3:515767519de35b1272916aaa18630fe50d8093452aff62d7cf811ee9ca8d91a9",
+      "plan_clauses": [
+        "§51.10",
+        "INV-COUP-02"
+      ],
+      "rule_id": "stale_prerequisite"
+    },
+    {
+      "capture_blake3": "blake3:b3ddd7ee225fb7d51e2b1d64d7e72965e702a90645ee2e7d3f9ba49bb245b123",
+      "case_id": "valid_t1_kill",
+      "category": "gate_check",
+      "evaluation_kind": "gate_check",
+      "expected_blake3": "blake3:dabb603c551c096d5268ec3661afaa9d795b7a596904d7fdab456afe86006a79",
+      "inputs_digest": "blake3:69c9de59f400f5a65a78b40d1bcbbf845762c7fa470f23fc6383e27439ab9f05",
+      "plan_clauses": [
+        "§51.10",
+        "§52.3"
+      ],
+      "rule_id": "kill_fallback"
+    }
+  ],
+  "corpus_id": "FIX-GATE-GATE-01",
+  "gate": "GATE-GATE-01",
+  "review_status": "pending_independent_review",
+  "reviewer": "",
+  "schema": "fpline.gate_gate_01_manifest/1",
+  "section_52_6_counts": {
+    "ids": 375,
+    "int_rows": 9,
+    "records": 337
+  },
+  "stage": "m0",
+  "version": "v1"
+}

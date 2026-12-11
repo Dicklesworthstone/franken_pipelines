@@ -1,0 +1,34 @@
+{
+  "case_id": "core02_child_failing",
+  "category": "m0_membership",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§52.3 GATE-CORE-02",
+    "§52.3 GATE-GATE-01"
+  ],
+  "rule_id": "superseded_by_failure",
+  "stages": {
+    "GATE-CORE-02/M0/export_fuzz": {
+      "branch": null,
+      "exclusion_codes": [],
+      "missing_reason": "superseded_by_failure",
+      "satisfied": false,
+      "selected_record_id": null
+    },
+    "GATE-CORE-02/M0/golden": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_c02_golden"
+    },
+    "GATE-CORE-02/M0/static": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_c02_static"
+    }
+  }
+}

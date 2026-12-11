@@ -1,0 +1,27 @@
+{
+  "case_id": "rb01_provenance_root_hole",
+  "category": "m0_membership",
+  "evaluation_kind": "gate_check",
+  "overall_satisfied": false,
+  "plan_clauses": [
+    "§52.3 GATE-RB-01",
+    "§52.3 GATE-GATE-01"
+  ],
+  "rule_id": "rb01_provenance_hole",
+  "stages": {
+    "GATE-RB-01/provenance": {
+      "branch": null,
+      "exclusion_codes": [],
+      "missing_reason": "superseded_by_failure",
+      "satisfied": false,
+      "selected_record_id": null
+    },
+    "GATE-RB-01/replay": {
+      "branch": "pass",
+      "exclusion_codes": [],
+      "missing_reason": null,
+      "satisfied": true,
+      "selected_record_id": "gtr_rb01_rep"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "case_id": "indirect_dependency_on_receipt",
+  "category": "import_validation",
+  "evaluation_kind": "import_validation",
+  "plan_clauses": [
+    "§51.10"
+  ],
+  "rule_id": "indirect_dependency_on_receipt",
+  "valid": false
+}

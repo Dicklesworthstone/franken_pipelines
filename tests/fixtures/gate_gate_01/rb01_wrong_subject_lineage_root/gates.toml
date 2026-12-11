@@ -1,0 +1,44 @@
+# Seeded BD-304 GATE-GATE-01 registry slice (schema = 1)
+schema = 1
+registry = "gates"
+version = "0.1.0"
+
+[[gate]]
+ordinal = 1
+id = "GATE-RB-01"
+aliases = []
+owner = "§52.3"
+kind = "K"
+milestone = "M0"
+stages = ["GATE-RB-01/provenance", "GATE-RB-01/replay"]
+fallback = "Release blocked"
+
+[[stage]]
+gate_id = "GATE-RB-01"
+stage = "provenance"
+producer = "BD-092"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "m0/rb01/prov"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false
+
+[[stage]]
+gate_id = "GATE-RB-01"
+stage = "replay"
+producer = "BD-092"
+milestone = "M0"
+acceptance_class = "pass"
+claim_kind = "K"
+permitted_outcomes = ["PASS"]
+not_run_preserves_prior_pass = false
+required_subject = "m0-candidate"
+required_scope = "m0/rb01/replay"
+forbidden_scopes = ["fixture-only"]
+prerequisites = []
+allow_earlier_commit_equivalence = false

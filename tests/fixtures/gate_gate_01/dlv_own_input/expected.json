@@ -1,0 +1,10 @@
+{
+  "case_id": "dlv_own_input",
+  "category": "import_validation",
+  "evaluation_kind": "import_validation",
+  "plan_clauses": [
+    "§51.10"
+  ],
+  "rule_id": "dlv_own_input",
+  "valid": false
+}

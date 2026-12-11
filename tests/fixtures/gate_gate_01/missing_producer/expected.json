@@ -1,0 +1,11 @@
+{
+  "case_id": "missing_producer",
+  "category": "import_validation",
+  "evaluation_kind": "import_validation",
+  "plan_clauses": [
+    "§51.10",
+    "§52.3 GATE-GATE-01"
+  ],
+  "rule_id": "missing_producer",
+  "valid": false
+}
