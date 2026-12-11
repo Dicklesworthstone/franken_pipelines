@@ -14,3 +14,11 @@ pub mod pct;
 pub mod pct_source;
 pub mod rev_cos;
 pub mod ror_interval;
+pub mod staff_roe;
+
+/// Canonical recipe entrypoints (`BD-086` `KA-RB-GAS` replay path).
+pub mod recipes {
+    pub mod staff_roe_replay {
+        pub use crate::staff_roe::*;
+    }
+}
