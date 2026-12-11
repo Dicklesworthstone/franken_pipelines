@@ -417,3 +417,90 @@ fn version_three_requires_explicit_declarations_and_preserves_earlier_epoch_fing
         assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err());
     }
 }
+
+fn historical_configuration() -> JsonValue {
+    let mut value = minimal();
+    *path(&mut value, &["schema"]) = text("fpline.filing-deployment/12");
+    for name in ["return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs",
+        "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs",
+        "index_known_answers", "notice_history_known_answers"] {
+        map(&mut value).insert(name.into(), JsonValue::Array(vec![]));
+    }
+    value
+}
+
+// Canonical synthetic handles exercise configuration decoding only. They are
+// deliberately unadmitted and cannot produce a historical comparison result.
+fn historical_roster_selector() -> JsonValue {
+    let source = "11".repeat(32);
+    object([
+        ("reader", text("reader")),
+        ("captures", object([("manifest", object([
+            ("world", text(world())), ("request", text(hash(b"synthetic roster request"))),
+            ("sha256", text(&source)), ("root", text(hash(b"synthetic roster CAS root"))),
+            ("content", text(hash(b"synthetic roster bytes"))),
+            ("committed", object([("context", text("CELL-SRC")), ("seq", JsonValue::unsigned(7)),
+                ("digest", text(hash(b"synthetic roster admission")))])),
+            ("restrictions", object([("label", JsonValue::Array(vec![])),
+                ("rights", JsonValue::Array(vec![object([("source", text(source)),
+                    ("terms", text(hash(b"synthetic roster terms")))])]))])),
+            ("material", JsonValue::Null),
+        ]))])),
+    ])
+}
+
+#[test]
+fn historical_roster_configuration_is_explicit_bounded_and_bound_to_authorization() {
+    let mut value = historical_configuration();
+    let empty = parse(&value);
+    let selector = historical_roster_selector();
+    *path(&mut value, &["notice_history_known_answers"]) = JsonValue::Array(vec![selector.clone()]);
+    let configured = parse(&value);
+    assert_eq!(empty.policy_digest(), configured.policy_digest());
+    assert_ne!(empty.authorization_digest(), configured.authorization_digest());
+
+    for (coordinate, replacement) in [
+        (vec!["captures", "manifest", "sha256"], text("22".repeat(32))),
+        (vec!["captures", "manifest", "root"], text(hash(b"changed retained roster root"))),
+        (vec!["captures", "manifest", "committed", "seq"], JsonValue::unsigned(8)),
+    ] {
+        let mut changed = value.clone();
+        *path(path(&mut changed, &["notice_history_known_answers", "0"]), &coordinate) = replacement;
+        assert_ne!(configured.authorization_digest(), parse(&changed).authorization_digest(),
+            "every historical capture identity is part of the restart fence");
+    }
+    for malformed in [
+        JsonValue::Null, JsonValue::Array(vec![object([])]),
+        JsonValue::Array(vec![selector.clone(), selector.clone()]),
+        JsonValue::Array(vec![selector; 129]),
+    ] {
+        let mut changed = value.clone();
+        *path(&mut changed, &["notice_history_known_answers"]) = malformed;
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err());
+    }
+    let mut unknown_reader = value.clone();
+    *path(&mut unknown_reader, &["notice_history_known_answers", "0", "reader"]) = text("unconfigured-reader");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&unknown_reader).unwrap()).is_err());
+    let mut numeric_injection = value.clone();
+    map(path(&mut numeric_injection, &["notice_history_known_answers", "0"]))
+        .insert("expected_multiplier".into(), text("1.014290"));
+    assert!(FilingDeploymentConfig::parse(&json::encode(&numeric_injection).unwrap()).is_err());
+    let mut missing = value;
+    map(&mut missing).remove("notice_history_known_answers");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&missing).unwrap()).is_err());
+}
+
+#[test]
+fn historical_schema_upgrade_preserves_the_version_eleven_authorization_digest() {
+    let mut previous = historical_configuration();
+    *path(&mut previous, &["schema"]) = text("fpline.filing-deployment/11");
+    map(&mut previous).remove("notice_history_known_answers");
+    let JsonValue::Object(fields) = &previous else { unreachable!() };
+    let authority = JsonValue::Object(fields.iter().filter(|(key, _)| key.as_str() != "registry")
+        .map(|(key, value)| (key.clone(), value.clone())).collect());
+    assert_eq!(parse(&previous).authorization_digest(), hash(&json::encode(&authority).unwrap()));
+    assert_ne!(parse(&previous).authorization_digest(), parse(&historical_configuration()).authorization_digest());
+    map(&mut previous).insert("notice_history_known_answers".into(), JsonValue::Array(vec![]));
+    assert!(FilingDeploymentConfig::parse(&json::encode(&previous).unwrap()).is_err(),
+        "an older schema cannot silently ignore historical source authority");
+}

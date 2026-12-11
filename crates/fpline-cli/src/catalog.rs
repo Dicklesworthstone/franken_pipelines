@@ -406,11 +406,11 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             Argument {
                 position: Some(0),
-                ..str_arg("ka_id", "Known-answer identifier (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS). KA-RB-01 compares RM26-6 workpapers; KA-RB-02 compares captured notice multipliers or annual movement cohorts; KA-RB-04 (also KA-MEAS-02) replays the Form 2 Page 520 census.", true)
+                ..str_arg("ka_id", "Known-answer identifier (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS). KA-RB-01 compares RM26-6 workpapers; KA-RB-02 compares selected notices, the full historical notice roster or annual movement cohorts; KA-RB-04 (also KA-MEAS-02) replays the Form 2 Page 520 census.", true)
             },
-            str_arg("oracle", "KA-RB-01 requires nopr or final. KA-RB-02 multipliers optionally selects a notice declaration ID; movements optionally pins its independent oracle SHA-256. KA-RB-04 accepts its captured panel SHA-256.", false),
-            choice_arg("stage", "KA-RB-02 stage: multipliers (default) reconstructs notices; movements compares the complete installed annual ceiling/PCT cohort.", &["multipliers", "movements"]),
-            number_arg("index_year", "Required by KA-RB-02: 2017 through 2026 for multipliers, or the installed movement cohort year from 1995 through 2100."),
+            str_arg("oracle", "KA-RB-01 requires nopr or final. KA-RB-02 multipliers optionally selects a notice declaration ID; movements and historical optionally pin their captured oracle or roster SHA-256. KA-RB-04 accepts its captured panel SHA-256.", false),
+            choice_arg("stage", "KA-RB-02 stage: multipliers (default) reconstructs selected notices; historical compares all fourteen notice versions; movements compares the complete installed annual ceiling/PCT cohort.", &["multipliers", "movements", "historical"]),
+            number_arg("index_year", "Required by KA-RB-02 multipliers (2017 through 2026) and movements (installed cohort year, 1995 through 2100). Omit for the complete historical roster."),
             str_arg("as_of", "Retained anchor for source-backed replay. All selected source material must be available at this cut; current source rights still apply.", false),
             bool_arg("allow_older_cut", "Permit an explicitly retained older anchor."),
             number_arg("limit", "Maximum evidence keys in this Page 520 response. All tallies cover the complete panel."),

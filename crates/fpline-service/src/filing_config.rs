@@ -54,7 +54,7 @@ pub struct FilingDeploymentConfig {
 }
 
 impl FilingDeploymentConfig {
-    /// Parse fpline.filing-deployment/1 through /11. Version 2 additionally requires
+    /// Parse fpline.filing-deployment/1 through /12. Version 2 additionally requires
     /// return_mappings, selecting retained complete annual populations. Version
     /// 3 also requires canonical cross_schedule_inputs owner declarations, and
     /// version 4 requires keystone_inputs for captured monthly reconciliations.
@@ -66,17 +66,20 @@ impl FilingDeploymentConfig {
     /// Version 10 adds standalone captured annual notice/BLS comparisons.
     /// Version 11 adds captured annual movement/PCT comparison cohorts while
     /// retaining the standalone annual notice declarations.
+    /// Version 12 adds the independently captured fourteen-version historical
+    /// notice roster and its exact retained replay cuts.
     /// All fields are required, unknown fields and duplicate identities are
     /// rejected, and every nested world must equal the deployment world. Grant
     /// validity is half-open; no field can select the current disclosure time.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value = json::parse(bytes).map_err(|_| bad("configuration must be bounded valid JSON"))?;
         let schema = text(get(&value, "schema")?)?;
-        let has_census_panels = matches!(schema, "fpline.filing-deployment/6" | "fpline.filing-deployment/7" | "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11");
-        let has_ceiling_inputs = matches!(schema, "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11");
-        let has_workpaper_inputs = matches!(schema, "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11");
-        let has_notice_inputs = matches!(schema, "fpline.filing-deployment/10" | "fpline.filing-deployment/11");
-        let has_index_known_answers = schema == "fpline.filing-deployment/11";
+        let has_census_panels = matches!(schema, "fpline.filing-deployment/6" | "fpline.filing-deployment/7" | "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12");
+        let has_ceiling_inputs = matches!(schema, "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12");
+        let has_workpaper_inputs = matches!(schema, "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12");
+        let has_notice_inputs = matches!(schema, "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12");
+        let has_index_known_answers = matches!(schema, "fpline.filing-deployment/11" | "fpline.filing-deployment/12");
+        let has_notice_history = schema == "fpline.filing-deployment/12";
         let (has_return_mappings, has_cross_schedule_inputs, has_keystone_inputs, has_pct_inputs, has_rev_cos_inputs) = match schema {
             "fpline.filing-deployment/1" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
@@ -120,6 +123,10 @@ impl FilingDeploymentConfig {
             },
             "fpline.filing-deployment/11" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers"])?;
+                (true, true, true, true, true)
+            },
+            "fpline.filing-deployment/12" => {
+                keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers", "notice_history_known_answers"])?;
                 (true, true, true, true, true)
             },
             _ => return Err(bad("unsupported filing deployment schema")),
@@ -286,6 +293,17 @@ impl FilingDeploymentConfig {
                 ).map_err(|_| bad("invalid annual index comparison capture handles"))?);
             }
         }
+        let mut notice_history_known_answers = Vec::new();
+        if has_notice_history {
+            for row in array(get(&value, "notice_history_known_answers")?, 128)? {
+                keys(row, &["reader", "captures"])?;
+                let reader = readers.get(&id(get(row, "reader")?)?)
+                    .ok_or_else(|| bad("historical notice comparison references an unconfigured reader"))?;
+                notice_history_known_answers.push(crate::notice_history_capture::NoticeHistoryKnownAnswer::from_handles(
+                    reader.scope.clone(), get(row, "captures")?,
+                ).map_err(|_| bad("invalid historical notice comparison capture handles"))?);
+            }
+        }
         let policy_epoch = policy.epoch();
         let policy_digest = policy.digest();
         // Bind the full owner authority selection, including which authenticated
@@ -303,6 +321,7 @@ impl FilingDeploymentConfig {
             .chain(has_workpaper_inputs.then_some("workpaper_inputs"))
             .chain(has_notice_inputs.then_some("notice_inputs"))
             .chain(has_index_known_answers.then_some("index_known_answers"))
+            .chain(has_notice_history.then_some("notice_history_known_answers"))
             .map(|key| Ok((key.to_owned(), get(&value, key)?.clone())))
             .collect::<Result<BTreeMap<_, _>>>()?);
         let authorization_digest = hash(&json::encode(&authorization)
@@ -318,7 +337,8 @@ impl FilingDeploymentConfig {
             .with_ceiling_inputs(ceiling_inputs).map_err(bad)?
             .with_workpaper_inputs(workpaper_inputs).map_err(bad)?
             .with_notice_inputs(notice_inputs).map_err(bad)?
-            .with_index_known_answers(index_known_answers).map_err(bad)?;
+            .with_index_known_answers(index_known_answers).map_err(bad)?
+            .with_notice_history_known_answers(notice_history_known_answers).map_err(bad)?;
         Ok(Self { world, policy_epoch, policy_digest, authorization_digest,
             bases_epoch: registry.epoch, bases_digest: registry.bases_digest,
             registry_digest: registry.digest, reads })
@@ -331,7 +351,8 @@ impl FilingDeploymentConfig {
     /// also binds reader scopes, source uses, durable mapping selectors and
     /// complete cross-schedule, Keystone, PCT, census, revenue/COS, ceiling and
     /// fixed workpaper and annual notice declarations, plus annual movement/PCT
-    /// comparison captures, including original cuts and source pins.
+    /// comparison captures and historical notice rosters, including original
+    /// cuts and source pins.
     pub const fn authorization_digest(&self) -> Digest { self.authorization_digest }
     pub const fn bases_epoch(&self) -> u64 { self.bases_epoch }
     pub const fn bases_digest(&self) -> Digest { self.bases_digest }

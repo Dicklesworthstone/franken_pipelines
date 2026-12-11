@@ -1940,13 +1940,14 @@ impl ServiceNode {
             };
             return match stage {
                 Some("movements") => self.run_index_known_answer(session, args, verb),
+                Some("historical") => self.run_notice_history_known_answer(session, args, verb),
                 Some("multipliers") => {
                     let mut notice_args = args.clone();
                     notice_args.remove("stage");
                     self.run_notice_known_answer(session, &notice_args, verb)
                 }
                 _ => self.reply_refusal(verb, 201, "InvalidKnownAnswerStage",
-                    "KA-RB-02 stage must be multipliers or movements.", ExitCode::Usage, vec![]),
+                    "KA-RB-02 stage must be multipliers, movements or historical.", ExitCode::Usage, vec![]),
             };
         }
         if ka_id == "KA-RB-03" && self.filing_reads.is_some() {

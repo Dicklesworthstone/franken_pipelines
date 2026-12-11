@@ -2248,6 +2248,30 @@ mod tests {
     }
 
     #[test]
+    fn historical_notice_roster_round_trips_without_a_caller_selected_year() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let oracle = "ca".repeat(32);
+        let argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-02",
+            "--stage", "historical", "--oracle", &oracle,
+            "--as-of", "anc_0000000000000042", "--allow-older-cut"].map(str::to_owned);
+        let parsed = catalog.parse_cli(&argv).unwrap();
+        let rendered = catalog.render_argv(&parsed).unwrap();
+        let call = super::parse_daemon_command(
+            &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+        ).unwrap().unwrap();
+        assert_eq!(call.verb, "ratebase.known_answer");
+        assert_eq!(call.args, parsed.into_arguments());
+        assert_eq!(call.args["stage"].as_str(), Some("historical"));
+        assert_eq!(call.args["oracle"].as_str(), Some(oracle.as_str()));
+        assert_eq!(call.args["allow_older_cut"], JsonValue::Bool(true));
+        assert!(!call.args.contains_key("index_year"));
+        for operand in ["--versions=[]", "--expected-multiplier=1.014290", "--monthly-values=[]"] {
+            assert!(super::parse_daemon_command(&["ratebase", "known-answer", "run", "KA-RB-02",
+                "--stage=historical", operand], &catalog).is_err());
+        }
+    }
+
+    #[test]
     fn known_answer_run_uses_the_catalog_on_the_way_to_the_daemon() {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         let oracle = "ee".repeat(32);

@@ -58,6 +58,10 @@ pub mod index_capture;
 #[cfg(feature = "m0")]
 mod index_known_answer;
 #[cfg(feature = "m0")]
+pub mod notice_history_capture;
+#[cfg(feature = "m0")]
+mod notice_history;
+#[cfg(feature = "m0")]
 pub mod ror_compute;
 #[cfg(feature = "m0")]
 pub mod ror_store;
@@ -139,6 +143,8 @@ pub use filing_config::{FilingConfigError, FilingDeploymentConfig};
 pub use workpaper_capture::WorkpaperKnownAnswer;
 #[cfg(feature = "m0")]
 pub use index_capture::IndexKnownAnswer;
+#[cfg(feature = "m0")]
+pub use notice_history_capture::NoticeHistoryKnownAnswer;
 #[cfg(feature = "m0")]
 pub use cos_compute::{Page700InputSet, Page700MappingSelector};
 #[cfg(feature = "m0")]
