@@ -2,6 +2,7 @@
 //! receipts, `docs/delivery/` measured-only renderer, and Ratebase source replay (BD-041, BD-078).
 #![forbid(unsafe_code)]
 
+pub mod archive_monitor;
 #[cfg(feature = "m0-ratebase")]
 pub mod bls;
 pub mod export_fuzz;
@@ -9,6 +10,7 @@ pub mod live_dependency;
 pub mod metamorphic;
 pub mod mutation;
 pub mod oracle;
+pub mod provenance_gate;
 pub mod runner;
 #[cfg(feature = "testlog")]
 pub mod testlog;
