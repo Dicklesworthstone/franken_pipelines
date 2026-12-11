@@ -790,6 +790,9 @@ fn version_two_declaration_roundtrip_retains_exact_cer_sources_and_restart_resul
     use fpline_service::fuel_inputs::{decode_cross_schedule_input, encode_cross_schedule_input};
     let (rig, input, anchor) = setup_cer(vec![csv(None, None, false)], true);
     let encoded = encode_cross_schedule_input(&input).unwrap();
+    let empty = input.clone().with_documentary_explanations(BTreeMap::new(), &[]).unwrap();
+    assert_eq!(empty.fingerprint().unwrap(), input.fingerprint().unwrap());
+    assert_eq!(encode_cross_schedule_input(&empty).unwrap(), encoded);
     let value = json::parse(&encoded).unwrap();
     assert_eq!(
         value.get("schema"),

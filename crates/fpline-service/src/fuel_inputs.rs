@@ -7,6 +7,7 @@
 
 pub(crate) mod codec;
 mod identity;
+mod explanations;
 
 pub use codec::{decode_cross_schedule_input, encode_cross_schedule_input, MAX_CROSS_SCHEDULE_DECLARATION_BYTES};
 
@@ -25,7 +26,8 @@ use fpline_ledger::{Anchor, ContextId, ContextRef, LedgerStore};
 use fpline_object::CasStore;
 use fpline_regscreen::cross_schedule_fuel::{
     CrossScheduleError, CrossScheduleSnapshot, CrossScheduleView, MAX_FUEL_CASES,
-    FuelCaseKey, MAX_QUARTER_LINES, MAX_SOURCE_SLOTS, MAX_STATION_ROWS, StationRowRole,
+    FuelCaseKey, FuelComparison, FuelComparisonKey, FuelExplanation, MAX_FUEL_EXPLANATIONS,
+    MAX_QUARTER_LINES, MAX_SOURCE_SLOTS, MAX_STATION_ROWS, StationRowRole,
 };
 use fpline_units::{Registry, RuntimeId};
 
@@ -63,6 +65,7 @@ pub struct CrossScheduleInput {
     tolerance: RetainedSourceInput,
     evidence: Vec<RetainedSourceInput>,
     pub(crate) cer: BTreeMap<FuelCaseKey, FuelCerInput>,
+    explanations: BTreeMap<FuelComparisonKey, FuelExplanation>,
 }
 
 impl CrossScheduleInput {
@@ -72,7 +75,7 @@ impl CrossScheduleInput {
     ) -> Result<Self, FuelInputError> {
         let input = Self { snapshot, sender_taint,
             mapping: retain_source_input(mapping)?, tolerance: retain_source_input(tolerance)?, evidence: Vec::new(),
-            cer: BTreeMap::new() };
+            cer: BTreeMap::new(), explanations: BTreeMap::new() };
         validate_input(&input).map_err(FuelInputError::Invalid)?;
         Ok(input)
     }
@@ -111,6 +114,37 @@ impl CrossScheduleInput {
     }
 
     pub fn cer_inputs(&self) -> &BTreeMap<FuelCaseKey, FuelCerInput> { &self.cer }
+
+    /// Add owner-admitted documentary causes for exact observed comparisons.
+    /// First retain every cited document with `with_evidence`. A source right,
+    /// arbitrary request text, or a matching residual is not capture authority.
+    pub fn with_explanations(mut self, explanations: BTreeMap<FuelComparisonKey, FuelExplanation>) -> Result<Self, FuelInputError> {
+        self.explanations = explanations;
+        validate_input(&self).map_err(FuelInputError::Invalid)?;
+        Ok(self)
+    }
+
+    pub fn explanations(&self) -> &BTreeMap<FuelComparisonKey, FuelExplanation> { &self.explanations }
+
+    /// Retain new documentary captures without replacing the existing filing,
+    /// missing-cell or subtotal evidence. The entire declaration is installed
+    /// atomically, subject to the same bounded capture and source checks.
+    pub fn with_documentary_explanations(
+        mut self, explanations: BTreeMap<FuelComparisonKey, FuelExplanation>, evidence: &[&CapturedBytes],
+    ) -> Result<Self, FuelInputError> {
+        if evidence.len() > MAX_CAPTURE_INPUTS - 2 {
+            return Err(FuelInputError::Invalid("documentary supporting captures exceed their bound"));
+        }
+        self.evidence.extend(evidence.iter().map(|capture| retain_source_input(capture)).collect::<Result<Vec<_>, _>>()?);
+        self.evidence.sort_by_key(|source| (source.raw.source_sha256, source.committed));
+        self.evidence.dedup();
+        if self.evidence.windows(2).any(|pair|
+            (pair[0].raw.source_sha256, pair[0].committed) == (pair[1].raw.source_sha256, pair[1].committed))
+        { return Err(FuelInputError::Invalid("documentary source capture has ambiguous material evidence")); }
+        self.explanations = explanations;
+        validate_input(&self).map_err(FuelInputError::Invalid)?;
+        Ok(self)
+    }
 
     pub fn mapping_capture(&self) -> RetainedFilingSource {
         RetainedFilingSource { raw: self.mapping.raw.clone(), committed: self.mapping.committed }
@@ -261,6 +295,17 @@ fn validate_input(input: &CrossScheduleInput) -> Result<(), &'static str> {
         count = count.checked_add(cer.filing_sources().len()).ok_or("cross-schedule source slot overflow")?;
         if count > MAX_SOURCE_SLOTS { return Err("cross-schedule receipt selectors exceed their bound"); }
     }
+    for (key, explanation) in &input.explanations {
+        let case = snapshot.cases.iter().find(|case| case.key == key.case)
+            .ok_or("documentary explanation must name a declared cross-schedule case")?;
+        let present = match &key.comparison {
+            FuelComparison::StationFuel => case.station_fuel.is_some(),
+            FuelComparison::AnnualQuarters(id) => case.annual_quarters.iter().any(|line| &line.id == id),
+        };
+        if !present || explanation.validate().is_err()
+            || !input.evidence.iter().any(|source| source.raw.source_sha256 == explanation.source)
+        { return Err("documentary explanation requires an exact comparison, valid admission and separately retained supporting capture"); }
+    }
     Ok(())
 }
 
@@ -299,6 +344,9 @@ pub(crate) fn resolve_cross_schedule(
     if !within_bounds(input) { return Ok(Projected::NotFound); }
     let Some(mut restrictions) = declared_restrictions(input) else { return Ok(Projected::NotFound); };
     if !permitted(scope, &restrictions, context) { return Ok(Projected::NotFound); }
+    if !matches!(explanations::guard_explanations(ledger, input, context)?, Projected::Visible(())) {
+        return Ok(Projected::NotFound);
+    }
     // Complete every CER text/typed/source-field guard before revealing input
     // diagnostics or opening any of the base, filing or CER CAS objects.
     for cer in input.cer.values() {
@@ -404,7 +452,7 @@ pub(crate) fn resolve_cross_schedule(
     }
     if refs.len() > MAX_REFS { return Err(FuelInputError::Invalid("cross-schedule evidence exceeds its reference bound")); }
     if !permitted(scope, &restrictions, context) { return Ok(Projected::NotFound); }
-    match snapshot.project_with_cer(&comparisons, &input.sender_taint, context)? {
+    match snapshot.project_with_explanations(&comparisons, &input.explanations, &input.sender_taint, context)? {
         Projected::Visible(Ok(view)) => Ok(Projected::Visible(ResolvedCrossSchedule {
             view, restrictions, sources, evidence_refs: refs.into_iter().collect(), input_anchor_digest: anchor.digest(),
             cer_provenance,
@@ -416,7 +464,7 @@ pub(crate) fn resolve_cross_schedule(
 
 fn within_bounds(input: &CrossScheduleInput) -> bool {
     if input.snapshot.cases.len() > MAX_FUEL_CASES || input.evidence.len() > MAX_CAPTURE_INPUTS - 2
-        || input.cer.len() > MAX_FUEL_CASES { return false; }
+        || input.cer.len() > MAX_FUEL_CASES || input.explanations.len() > MAX_FUEL_EXPLANATIONS { return false; }
     let mut slots = 0usize;
     for case in &input.snapshot.cases {
         if case.annual_quarters.len() > MAX_QUARTER_LINES { return false; }
@@ -445,6 +493,9 @@ fn declared_restrictions(input: &CrossScheduleInput) -> Option<SourceRestriction
     restrictions = join(&restrictions, &input.mapping.restrictions).ok()?;
     restrictions = join(&restrictions, &input.tolerance.restrictions).ok()?;
     for evidence in &input.evidence { restrictions = join(&restrictions, &evidence.restrictions).ok()?; }
+    for explanation in input.explanations.values() {
+        restrictions = join(&restrictions, &explanation.admission.restrictions).ok()?;
+    }
     for case in &snapshot.cases {
         for line in &case.annual_quarters {
             for quarter in &line.quarters {
@@ -461,6 +512,7 @@ fn declared_restrictions(input: &CrossScheduleInput) -> Option<SourceRestriction
     let covered = |sha: &fpline_claim::SourceSha256| sha.as_bytes() != &[0; 32]
         && restrictions.rights.sources().iter().any(|right| right.source.as_bytes() == sha.as_bytes());
     if !covered(&snapshot.mapping_source) || !covered(&snapshot.tolerance_source) { return None; }
+    if input.explanations.values().any(|explanation| !covered(&explanation.source)) { return None; }
     for case in &snapshot.cases {
         if !covered(&case.annual_source) || case_sources(case).iter().any(|source|
             !source.source_pins_are_valid() || !source.binding.source_sha256s.iter().all(covered))

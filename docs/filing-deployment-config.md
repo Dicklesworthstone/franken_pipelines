@@ -420,9 +420,11 @@ admission procedure, provenance fields, retained cuts and packet replay.
 
 ## Cross-schedule fuel declarations
 
-Versions 3 and 4 load complete `fpline.cross-schedule-input/1` or `/2` declaration
-objects in `cross_schedule_inputs`. Version `/2` adds a nonempty matched CER
-capture/receipts declaration; inputs without CER keep their exact `/1` identity.
+Deployment versions 3 through 14 load complete `fpline.cross-schedule-input/1`,
+`/2` or `/3` declaration objects in `cross_schedule_inputs`. Inner version `/2`
+adds a nonempty matched CER capture/receipts declaration. Inner version `/3`
+retains cited documentary explanations for exact station-fuel or annual-quarter
+comparisons. Inputs without explanations keep their exact `/1` or `/2` identity.
 The owner constructs each `CrossScheduleInput` from
 actual `CapturedBytes` mapping, tolerance and supporting evidence, with unresolved
 filing selectors, and serializes it using
@@ -451,7 +453,10 @@ screen still verifies actual retained captures and the complete filing scope
 under current rights before reading source bytes, then resolves actual filing
 operands at the requested cut. See
 [source-derived fuel screening](source-fuel-screening.md) for commands, result
-dispositions and retained packet behavior.
+dispositions and retained packet behavior. The
+[documentary explanation guide](source-cross-schedule-explanations.md) describes
+the allowed causes, exact comparison pins, retained source handoffs and current
+permission checks. Documentary evidence never supplies replacement operands.
 
 ## Captured Keystone declarations
 

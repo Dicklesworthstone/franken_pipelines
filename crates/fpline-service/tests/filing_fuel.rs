@@ -11,6 +11,7 @@
 #[path = "filing_fuel/completeness.rs"] mod completeness;
 #[path = "filing_fuel/deployment.rs"] mod deployment;
 #[path = "filing_fuel/cer.rs"] mod cer;
+#[path = "filing_fuel/explanations.rs"] mod explanations;
 
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicI64, AtomicU64, Ordering}}, time::{SystemTime, UNIX_EPOCH}};
@@ -355,6 +356,9 @@ fn setup(nil: bool, missing: Option<&str>) -> (Rig, CrossScheduleInput, String) 
 }
 fn setup_with_unavailable(nil: bool, missing: Option<&str>, unavailable: Option<&str>) -> (Rig, CrossScheduleInput, String) {
     let filings = [Filing::new(None, nil), Filing::new(Some(1), false), Filing::new(Some(2), false), Filing::new(Some(3), false)];
+    setup_filings(filings, missing, unavailable)
+}
+fn setup_filings(filings: [Filing; 4], missing: Option<&str>, unavailable: Option<&str>) -> (Rig, CrossScheduleInput, String) {
     let mut rig = Rig::new(&filings);
     let mapping = rig.capture(MAPPING, 0); let tolerance = rig.capture(TOLERANCE, 10);
     let mut captures = rig.material(&[&mapping, &tolerance], 20).into_iter();
