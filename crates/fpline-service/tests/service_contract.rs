@@ -2611,6 +2611,18 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             assert_eq!(selected.exit, ExitCode::DomainLaw);
             assert_eq!(selected.envelope.refusal().unwrap().code(), 270);
         }
+        for ka_req in [
+            BTreeMap::from([("ka_id".into(), JsonValue::string("KA-RB-01"))]),
+            BTreeMap::from([
+                ("ka_id".into(), JsonValue::string("KA-RB-01")),
+                ("oracle".into(), JsonValue::string("rm26-6")),
+            ]),
+            BTreeMap::from([("ka_id".into(), JsonValue::string("KA-RB-02"))]),
+        ] {
+            let unconfigured = node.dispatch(invoke("ratebase.known_answer", ka_req, None));
+            assert_eq!(unconfigured.exit, ExitCode::DomainLaw);
+            assert_eq!(unconfigured.envelope.refusal().unwrap().code(), 270);
+        }
         let exact_pct = node.dispatch(invoke("ratebase.pct", BTreeMap::from([
             ("prior_rate_units".into(), JsonValue::string("10000")),
             ("proposed_rate_units".into(), JsonValue::string("11500")),

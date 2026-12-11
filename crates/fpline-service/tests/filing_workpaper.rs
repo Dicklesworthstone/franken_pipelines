@@ -26,7 +26,7 @@ use fpline_service::{CallerSurface, FilingDeploymentConfig, ProcessRole, Service
 use fpline_time::{TimeEvidence, TimeInterval, TimeSource};
 use fpline_units::{Rational, RuntimeId};
 use source_common::{Fixture, at, id, world};
-use rig::{Rig, Setup};
+use rig::Setup;
 
 type Args = BTreeMap<String, JsonValue>;
 

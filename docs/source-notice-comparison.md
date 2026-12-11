@@ -160,8 +160,9 @@ never becomes an admitted ceiling factor. `NoticeViewTooLarge` means the bounded
 response exceeds 768 KiB; select one installed notice ID with `--oracle`.
 
 `known_answer_qualified`, `multiplier_stage_qualified`,
-`movement_stage_qualified`, `full_multiplier_roster_complete` and
-`tariff_effectiveness_claim` remain false. The required full historical roster is
+`movement_stage_qualified` and `full_multiplier_roster_complete` remain false in
+`data`, while the `FMT-ENV-1` envelope's structural `flags` block keeps all ten
+D-02 hard-false flags (including `tariff_effectiveness_claim`) false. The required full historical roster is
 14 versions, including superseded/reinstated regimes; installed or matched row
 counts do not establish that coverage. `movement_comparison.state` remains
 `not_compared`: the sealed movement/PCT comparator and both eligible stage

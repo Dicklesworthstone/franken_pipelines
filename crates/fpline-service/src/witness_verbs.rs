@@ -523,9 +523,22 @@ impl ServiceNode {
         let mut cards = Vec::with_capacity(pm.cards.len());
         for c in &pm.cards {
             let construction = match c.construction.as_str() { "C1" => Construction::C1, "C2" => Construction::C2, "C3" => Construction::C3, "C4" => Construction::C4, "C5" => Construction::C5, _ => return Err(self.w_usage(s, "CELL-SCR", v, "InvalidRorCard", "bad construction")) };
-            let metric = if c.metric == "earned_equity_return" { ReturnMetric::EarnedEquityReturn } else { ReturnMetric::ReturnOnRateBase };
-            let base_timing = if c.base_timing == "mean_opening_closing" { BaseTiming::MeanOpeningClosing } else { BaseTiming::Ending };
-            let tax_regime = match c.tax_regime.as_str() { "pass_through_no_allowance" => TaxAllowanceRegime::PassThroughNoAllowance, "pass_through_with_addendum" => TaxAllowanceRegime::PassThroughWithAddendum, _ => TaxAllowanceRegime::Corporate };
+            let metric = match c.metric.as_str() {
+                "return_on_rate_base" => ReturnMetric::ReturnOnRateBase,
+                "earned_equity_return" => ReturnMetric::EarnedEquityReturn,
+                _ => return Err(self.w_usage(s, "CELL-SCR", v, "InvalidRorCard", "bad metric")),
+            };
+            let base_timing = match c.base_timing.as_str() {
+                "ending" => BaseTiming::Ending,
+                "mean_opening_closing" => BaseTiming::MeanOpeningClosing,
+                _ => return Err(self.w_usage(s, "CELL-SCR", v, "InvalidRorCard", "bad base_timing")),
+            };
+            let tax_regime = match c.tax_regime.as_str() {
+                "corporate" => TaxAllowanceRegime::Corporate,
+                "pass_through_no_allowance" => TaxAllowanceRegime::PassThroughNoAllowance,
+                "pass_through_with_addendum" => TaxAllowanceRegime::PassThroughWithAddendum,
+                _ => return Err(self.w_usage(s, "CELL-SCR", v, "InvalidRorCard", "bad tax_regime")),
+            };
             let mut rate_base = BTreeMap::new();
             for (tk, w) in &c.rate_base { rate_base.insert(parse_term(tk)?, *w); }
             let mut operating_income = BTreeMap::new();
@@ -536,7 +549,12 @@ impl ServiceNode {
         for mem in &pm.members {
             let (mut cells, mut sels) = (Vec::with_capacity(mem.cells.len()), BTreeMap::new());
             for cb in &mem.cells {
-                let position = match cb.position.as_str() { "annual" => CellPosition::Annual, "opening" => CellPosition::Opening, _ => CellPosition::Closing };
+                let position = match cb.position.as_str() {
+                    "annual" => CellPosition::Annual,
+                    "opening" => CellPosition::Opening,
+                    "closing" => CellPosition::Closing,
+                    _ => return Err(self.w_usage(s, "CELL-SCR", v, "InvalidRorCell", "bad cell position")),
+                };
                 cells.push(ReturnCellBinding { id: cb.id.clone(), term: parse_term(&cb.term)?, position, part_201_account: cb.part_201_account.clone(), cell: cb.cell.clone(), extraction: cb.extraction.clone(), source_sha256s: cb.source_sha256s.clone(), concept_receipt: cb.concept_receipt.as_ref().map(|r| ConceptReceipt { concept_contract: r.concept_contract, binding_digest: r.binding_digest, independent_check_sha256: r.independent_check_sha256 }) });
                 if let Some(sel) = self.proj_filing_opt(s, "CELL-SCR", v, &hist, cb.cell.clone(), cb.extraction.clone(), &pm.vintage_policy, &cut, cb.read_mode, cb.require_fact.clone(), &vctx)? { sels.insert(cb.id.clone(), sel); }
             }

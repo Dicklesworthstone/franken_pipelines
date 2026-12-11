@@ -135,7 +135,7 @@ fn original_interpretation_caps_cannot_be_replaced_with_source_or_legal_sequence
     assert_eq!(baseline.view.reset_base.as_ref().unwrap().units(), 14_184);
     for (sequence, instant, availability) in [
         (0, initial.spec.cut.at(), initial.spec.admission.available_to_decider),
-        (1, at(initial.spec.cut.at().unix_seconds() - 1), initial.spec.admission.available_to_decider),
+        (1, Instant::from_unix_seconds(initial.spec.cut.at().unix_seconds() - 1), initial.spec.admission.available_to_decider),
         (1, at(100), AvailabilityTime::at(at(100))),
     ] {
         let mut changed = initial.clone();

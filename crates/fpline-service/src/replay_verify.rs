@@ -307,7 +307,13 @@ impl ServiceNode {
                 let mut check_ref = reference;
                 let exp_live = check_ref.seal_cut(self.projection.cut().clone());
                 match (exp_live, live_digest_before) {
-                    (Ok(ed), Some(ld)) if ld == ed => ("matched", JsonValue::Bool(true)),
+                    (Ok(ed), Some(ld))
+                        if ld == ed
+                            && self.projection.check_read_gates(None, false).is_ok()
+                            && self.projection.sealed_digest() == Some(ed) =>
+                    {
+                        ("matched", JsonValue::Bool(true))
+                    }
                     _ => return self.replay_mismatch(session, &cut),
                 }
             } else if !self.projection.is_rebuilding() {
@@ -321,8 +327,14 @@ impl ServiceNode {
             let mut check_ref = reference;
             let exp_live = check_ref.seal_cut(self.projection.cut().clone());
             match (exp_live, live_digest_before) {
-                (Ok(ed), Some(ld)) if ld == ed => ("matched", JsonValue::Bool(true)),
-                _ => ("historical_reconstruction", JsonValue::Null),
+                (Ok(ed), Some(ld))
+                    if ld == ed
+                        && self.projection.check_read_gates(None, false).is_ok()
+                        && self.projection.sealed_digest() == Some(ed) =>
+                {
+                    ("matched", JsonValue::Bool(true))
+                }
+                _ => ("historical_reconstruction", JsonValue::Bool(false)),
             }
         } else {
             // Old anchor archives carry ledger roots, not historical projection seals.
@@ -370,6 +382,8 @@ impl ServiceNode {
         candidate.seal_cut(cut.clone())?;
         candidate.doctor_verify_digest(digest)?;
         self.projection = candidate;
+        let proj_dir = self.data_dir.join("projection");
+        let _ = self.projection.persist_warm_checkpoint(&proj_dir, "snapshot.fproj");
         if self.ledger.is_degraded(ContextId::CellFil).is_none() {
             self.supervisor.set_projection_ready(seq);
         }
@@ -533,5 +547,42 @@ mod tests {
             assert_eq!(verify(&mut node, &public, id).envelope.refusal().unwrap().code(), 306);
         }
         assert_eq!(verify(&mut node, &credential, "anc_8888888888888888").envelope.refusal().unwrap().code(), 561);
+    }
+
+    #[test]
+    fn explicit_same_hwm_anchor_matches_and_rebuild_heals_checkpoint() {
+        let (mut node, credential) = setup();
+        let (first, first_digest, _) = ingest(&mut node, &credential, "23");
+        // Publish a fresh anchor over identical CELL-FIL HWM, then gate and rebuild
+        // onto `latest` so `node.projection.cut().anchor_id == latest != first`.
+        let latest = node.publish_current_anchor().unwrap();
+        assert_ne!(first, latest);
+        let snap = node.data_dir.join("projection").join("snapshot.fproj");
+        fs::write(&snap, b"corrupt-snapshot").unwrap();
+        node.projection.begin_rebuild("test rebuild to latest anchor");
+        let healed = verify(&mut node, &credential, &latest);
+        assert_eq!(healed.exit, ExitCode::Ok, "{}", healed.human);
+        assert_eq!(healed.envelope.data()["filing_projection"].as_str(), Some("rebuilt"));
+        assert_eq!(node.projection.cut().anchor_id, latest);
+        assert_ne!(fs::read(&snap).unwrap(), b"corrupt-snapshot");
+
+        // Explicit verify on `first` (different anchor ID, identical CELL-FIL HWM)
+        // must hit the same-HWM branch and report matched=true with `first_digest`.
+        let ok_reply = verify(&mut node, &credential, &first);
+        assert_eq!(ok_reply.exit, ExitCode::Ok, "{}", ok_reply.human);
+        assert_eq!(ok_reply.envelope.data()["projection_digest"].as_str(), Some(first_digest.as_str()));
+        assert_eq!(ok_reply.envelope.data()["filing_projection"].as_str(), Some("matched"));
+        assert_eq!(ok_reply.envelope.data()["live_projection_matched"], JsonValue::Bool(true));
+
+        #[cfg(feature = "projection-fsqlite")]
+        {
+            // Corrupt live projection in-place without gating it first: explicit verify on
+            // same-HWM anchor must report live_projection_matched = false (not null/true).
+            node.projection.inject_test_drift_corrupt_account("ff_replay", "drifted-account").unwrap();
+            let drift_reply = verify(&mut node, &credential, &first);
+            assert_eq!(drift_reply.exit, ExitCode::Ok, "{}", drift_reply.human);
+            assert_eq!(drift_reply.envelope.data()["filing_projection"].as_str(), Some("historical_reconstruction"));
+            assert_eq!(drift_reply.envelope.data()["live_projection_matched"], JsonValue::Bool(false));
+        }
     }
 }

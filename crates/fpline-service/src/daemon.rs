@@ -3292,20 +3292,6 @@ impl ServiceNode {
         Ok(anchor)
     }
 
-    /// Fingerprint `args` and check an already-scoped idempotency key, flushing replay durability on hit.
-    pub(crate) fn check_scoped_idem_replay(&mut self, session: &VerifiedSession, ctx: Option<&str>, verb: &str, scoped_key: &str, args: &BTreeMap<String, JsonValue>, conflict_msg: &str) -> Result<Result<String, StoredIdempotencyRecord>, ServiceReply> {
-        let req_digest = request_fingerprint(&session.principal_id, verb, args).map_err(|e| self.reply_refusal(verb, 201, "InvalidRequestPayload", &e, ExitCode::Usage, vec![]))?;
-        match self.idempotency.check(scoped_key, &req_digest) {
-            IdempotencyDecision::Replay(rec) => {
-                let rec = rec.clone();
-                let _ = self.flush_replay_durability(session, ctx, verb)?;
-                Ok(Err(rec))
-            }
-            IdempotencyDecision::Conflict { .. } => Err(self.reply_refusal_for(Some(session), ctx, verb, 560, "KeyConflict", conflict_msg, ExitCode::Conflict, vec![])),
-            IdempotencyDecision::Fresh => Ok(Ok(req_digest)),
-        }
-    }
-
     #[allow(clippy::type_complexity)]
     pub(crate) fn check_optional_keyed(&mut self, session: &VerifiedSession, verb: &str, ctx: Option<&str>, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>, conflict_msg: &str) -> Result<Result<(Option<String>, String), (String, StoredIdempotencyRecord)>, ServiceReply> {
         let clean_key = idem_key.map(str::trim).filter(|s| !s.is_empty());

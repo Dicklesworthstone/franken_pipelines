@@ -20,8 +20,8 @@ use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicI64, AtomicU64, Ordering}}, time::{SystemTime, UNIX_EPOCH}};
 use fpline_claim::*;
 use fpline_claim::{filing_quarters::{FilingQuarterBinding, FilingQuarterSource}, rate_basis::*};
-use fpline_core::{Digest, WorldId, hash::{hash, sha256_bytes}};
-use fpline_filing::{admission::*, etariff::{EtariffRecordKey, decode_etariff}};
+use fpline_core::{Digest, hash::{hash, sha256_bytes}};
+use fpline_filing::{admission::*, etariff::decode_etariff};
 use fpline_harvest::{AcquisitionAction, ConditionalGet, HarvestCadence, HarvestPlanSpec,
     SourceOperation, governor::{GovernorConfig, HostClass, HostConfig}, response::ReceivedResponse};
 use fpline_ledger::{ContextId, ContextRef};
@@ -34,7 +34,7 @@ use fpline_service::{CallerSurface, ProcessRole, ServiceNode, ServiceRoleCap, Se
 use fpline_tariff::{CeilingComparison, DecreaseDisposition, MovementChange};
 use fpline_time::{AvailabilityTime, CivilDate, Instant, LegalTime, SupportedTime, TimeEvidence, TimeInterval, TimeSource};
 use fpline_units::{BasisDefinition, BasisId, BasisRow, ClauseId, KindAndBasis, LiqBasis,
-    Rational, Registry, RoundingMode, RuntimeId, Source, Unit};
+    Registry, RoundingMode, RuntimeId, Source, Unit};
 use source_common::{Fixture, at, id, world};
 use legal_fixture::Rig;
 use fixture::{Case, Setup, setup};

@@ -115,18 +115,6 @@ fn str_arg(name: &str, description: &str, required: bool) -> Argument {
     }
 }
 
-fn num_arg(name: &str, description: &str, required: bool) -> Argument {
-    Argument {
-        name: name.into(),
-        kind: ArgumentKind::Number,
-        description: description.into(),
-        unit: None,
-        basis: None,
-        required,
-        position: None,
-    }
-}
-
 fn bool_arg(name: &str, description: &str) -> Argument {
     Argument {
         name: name.into(),

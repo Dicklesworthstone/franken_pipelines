@@ -137,7 +137,6 @@ pub(crate) fn resolve(node: &ServiceNode, inputs: &[&NoticeInput], scope: &Filin
         ("known_answer_qualified".into(), JsonValue::Bool(false)),
         ("multiplier_stage_qualified".into(), JsonValue::Bool(false)),
         ("movement_stage_qualified".into(), JsonValue::Bool(false)),
-        ("tariff_effectiveness_claim".into(), JsonValue::Bool(false)),
         ("full_multiplier_roster_complete".into(), JsonValue::Bool(false)),
         ("required_multiplier_versions".into(), number(14)),
         ("selected_case_count".into(), number(inputs.len())), ("resolved_case_count".into(), number(resolved_count)),

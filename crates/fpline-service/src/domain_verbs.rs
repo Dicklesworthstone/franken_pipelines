@@ -1909,19 +1909,21 @@ impl ServiceNode {
             && !(args.get("manifest_id").is_some_and(|v| !matches!(v, JsonValue::Null))
                 && args.get("mapping_id").is_some_and(|v| !matches!(v, JsonValue::Null)))
             && (self.filing_reads.is_some()
-                || !self.replay_gate_records(None).iter().any(|r| {
-                    (r.gate_id == ka_id || r.subject == ka_id)
-                        && r.outcome_str == "PASS"
-                        && r.log_valid
-                        && r.measured_denominators > 0
-                }))
+                || (matches!(oracle.as_deref(), Some("nopr" | "final"))
+                    && !self.replay_gate_records(None).iter().any(|r| {
+                        (r.gate_id == ka_id || r.subject == ka_id)
+                            && r.outcome_str == "PASS"
+                            && r.log_valid
+                            && r.measured_denominators > 0
+                    })))
         {
             return self.run_rm26_known_answer(session, args, verb);
         }
         if ka_id == "KA-RB-02"
             && (self.filing_reads.is_some()
                 || args.contains_key("stage")
-                || (!args.contains_key("prior_units")
+                || (index_year.is_some()
+                    && !args.contains_key("prior_units")
                     && !args.contains_key("multiplier_millionths")
                     && !self.replay_gate_records(None).iter().any(|r| {
                         (r.gate_id == ka_id || r.subject == ka_id)
@@ -3741,22 +3743,6 @@ fn encode_position_event_map(e: &fpline_ratebase::position_event::PositionEvent)
     let wire = ParsedPositionEvent { event_key: e.event_key.clone(), version: e.version, supersedes: e.supersedes.clone(), right_id: e.right_id.clone(), system_key: e.system_key.clone(), kind, event_date: e.event_date.map(|d| (d.year, d.month, d.day)), legal_fact_id: e.legal_fact_id.clone(), legal_fact_digest: e.legal_fact_digest, legal_status, available_at_unix_secs: e.available_at_unix_secs };
     let bytes = fpline_filing::vault_codec::encode_position_event_json(&wire, &e.event_id, e.digest).unwrap_or_else(|_| b"{}".to_vec());
     match json::parse(&bytes) { Ok(JsonValue::Object(m)) => m, _ => BTreeMap::new() }
-}
-
-#[cfg(feature = "m0")]
-fn parse_nonzero_hex_pin(
-    args: &BTreeMap<String, JsonValue>,
-    key: &str,
-) -> Result<Digest, String> {
-    let Some(hex_s) = args.get(key).and_then(JsonValue::as_str) else {
-        return Err(format!("missing required non-zero 64-hex pin '{key}'"));
-    };
-    let d = Digest::parse_hex(hex_s.trim())
-        .map_err(|_| format!("'{key}' must be 64 lowercase hexadecimal characters"))?;
-    if d.as_bytes() == &[0u8; 32] {
-        return Err(format!("'{key}' must not be all-zero"));
-    }
-    Ok(d)
 }
 
 #[cfg(feature = "m0")]

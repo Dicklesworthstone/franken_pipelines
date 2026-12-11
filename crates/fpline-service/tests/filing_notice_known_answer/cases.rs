@@ -6,8 +6,13 @@ fn case(reply: &ServiceReply) -> &JsonValue {
 }
 fn bounded_qualification(reply: &ServiceReply) {
     for key in ["known_answer_qualified", "multiplier_stage_qualified", "movement_stage_qualified",
-        "full_multiplier_roster_complete", "tariff_effectiveness_claim"] {
+        "full_multiplier_roster_complete"] {
         assert_eq!(reply.envelope.data()[key], JsonValue::Bool(false), "{key}");
+    }
+    let wire = json::parse(&reply.envelope.encode_line().unwrap()).unwrap();
+    let flags = wire.get("flags").unwrap();
+    for flag in fpline_registry::canonical::CanonicalFlags::embedded().flags() {
+        assert_eq!(flags.get(flag.name.as_str()), Some(&JsonValue::Bool(false)), "{}", flag.name);
     }
     assert_eq!(reply.envelope.data()["required_multiplier_versions"], JsonValue::unsigned(14));
     assert_eq!(reply.envelope.data()["movement_comparison"], object([
