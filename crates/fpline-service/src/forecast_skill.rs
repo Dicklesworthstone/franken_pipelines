@@ -78,7 +78,7 @@ impl PairedSkillError {
         match self {
             Self::WorldMismatch => 305,
             Self::Unauthorized(_) => 302,
-            Self::UnknownAnchor => 201,
+            Self::UnknownAnchor => 561,
             Self::OwnerUnavailable
             | Self::VerificationDenied { .. }
             | Self::VerificationUnavailable { .. }
@@ -148,7 +148,7 @@ impl ServiceNode {
         session: &VerifiedSession,
         req: &PairedSkillRequest,
     ) -> Result<PairedSkill, PairedSkillError> {
-        if matches!(session.world, WorldId::Sim { .. }) {
+        if matches!(session.world, WorldId::Sim { .. }) || &session.world != self.sessions.active_world() {
             return Err(PairedSkillError::WorldMismatch);
         }
         self.sessions

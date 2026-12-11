@@ -126,11 +126,18 @@ impl DataApiDataset {
         }
     }
 
-    /// Parse a qualified key such as `"ferc.data_api.34"`. Refuses EBB archive routes (`340`).
+    /// Parse a qualified key such as `"ferc.data_api.34"`. Refuses EBB archive routes (`340`)
+    /// while keeping the keyless posted `ebb.ioc` route distinct.
     pub fn from_source_key(key: &str) -> Result<Self, DataApiError> {
         let lower = key.trim().to_ascii_lowercase();
-        if lower.contains("ebb.archive") || lower.starts_with("ebb.") {
+        if lower == "ebb.archive" || lower.starts_with("ebb.archive.") || lower.contains(".ebb.archive") {
             return Err(DataApiError::EbbArchiveRouteRefused);
+        }
+        if lower == "ebb.ioc" || lower.starts_with("ebb.ioc.") {
+            return Err(DataApiError::Invalid {
+                field: "source_key",
+                reason: "ebb.ioc is the distinct keyless 284.13(c) customer-index route, not ferc.data_api",
+            });
         }
         let Some(suffix) = lower.strip_prefix("ferc.data_api.") else {
             return Err(DataApiError::Invalid {
@@ -508,6 +515,16 @@ pub fn plan_request(
             reason: "owner OPEN-DATA-KEY decision has been revoked",
         });
     }
+    if !grant.owner_decision_id.starts_with("odr_")
+        || grant.owner_decision_id.len() <= 4
+        || bounded(&grant.owner_decision_id, "owner_decision_id").is_err()
+        || !nonzero(grant.decision_digest)
+    {
+        return Err(DataApiError::Invalid {
+            field: "owner_decision_id",
+            reason: "owner decision grant requires valid odr_* id and non-zero decision_digest",
+        });
+    }
     if &grant.world != world {
         return Err(DataApiError::WorldMismatch);
     }
@@ -629,20 +646,24 @@ fn req_str(obj: &Value, key: &'static str) -> Result<String, DataApiError> {
             field: key,
             reason: "missing required string field",
         })?;
-    bounded(s, key).map_err(|_| DataApiError::Invalid {
-        field: key,
-        reason: "field must be bounded non-empty text",
-    })?;
+    if s.trim().is_empty() || bounded(s, key).is_err() {
+        return Err(DataApiError::Invalid {
+            field: key,
+            reason: "field must be bounded non-blank text",
+        });
+    }
     Ok(s.to_owned())
 }
 
 fn req_token(obj: &Value, key: &'static str) -> Result<String, DataApiError> {
     match obj.get(key) {
         Some(Value::String(s)) | Some(Value::Number(s)) => {
-            bounded(s, key).map_err(|_| DataApiError::Invalid {
-                field: key,
-                reason: "token must be bounded non-empty text",
-            })?;
+            if s.trim().is_empty() || bounded(s, key).is_err() {
+                return Err(DataApiError::Invalid {
+                    field: key,
+                    reason: "token must be bounded non-blank text",
+                });
+            }
             Ok(s.clone())
         }
         _ => Err(DataApiError::Invalid {
@@ -669,6 +690,12 @@ fn req_str_list(obj: &Value, key: &'static str) -> Result<Vec<String>, DataApiEr
             reason: "missing required string array",
         });
     };
+    if arr.len() > 1_024 {
+        return Err(DataApiError::Invalid {
+            field: key,
+            reason: "string array exceeds 1024-entry bound",
+        });
+    }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let Some(s) = item.as_str() else {
@@ -677,10 +704,12 @@ fn req_str_list(obj: &Value, key: &'static str) -> Result<Vec<String>, DataApiEr
                 reason: "array elements must be strings",
             });
         };
-        bounded(s, key).map_err(|_| DataApiError::Invalid {
-            field: key,
-            reason: "array element must be bounded non-empty text",
-        })?;
+        if s.trim().is_empty() || bounded(s, key).is_err() {
+            return Err(DataApiError::Invalid {
+                field: key,
+                reason: "array element must be bounded non-blank text",
+            });
+        }
         out.push(s.to_owned());
     }
     out.sort();
@@ -836,6 +865,12 @@ pub fn parse_549b_json(
     }
     let mut by_digest = BTreeMap::new();
     for item in items {
+        if !matches!(item, Value::Object(_)) {
+            return Err(DataApiError::Invalid {
+                field: "rows",
+                reason: "Form 549B row entry must be a JSON object",
+            });
+        }
         let agent = match item.get("agent_or_asset_manager") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) if s.trim().is_empty() => None,
@@ -920,6 +955,12 @@ pub fn parse_552_json(
     }
     let mut by_digest = BTreeMap::new();
     for item in items {
+        if !matches!(item, Value::Object(_)) {
+            return Err(DataApiError::Invalid {
+                field: "rows",
+                reason: "Form 552 row entry must be a JSON object",
+            });
+        }
         let year_str = req_token(item, "reporting_year")?;
         let reporting_year: i32 = year_str.parse().map_err(|_| DataApiError::Invalid {
             field: "reporting_year",

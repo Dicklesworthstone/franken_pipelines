@@ -65,10 +65,15 @@ fn dataset_routes_and_no_alias_golden() {
         assert_eq!(err.refusal_code(), Some(240));
     }
 
-    // EBB archive route attempted through this adapter -> 340 TermsUnresolved.
+    // EBB archive route attempted through this adapter -> 340 TermsUnresolved;
+    // keyless `ebb.ioc` remains distinct (Invalid, NOT EbbArchiveRouteRefused).
     let ebb_err = DataApiDataset::from_source_key("ebb.archive.nng").unwrap_err();
     assert_eq!(ebb_err, DataApiError::EbbArchiveRouteRefused);
     assert_eq!(ebb_err.refusal_code(), Some(340));
+
+    let ioc_err = DataApiDataset::from_source_key("ebb.ioc").unwrap_err();
+    assert!(matches!(ioc_err, DataApiError::Invalid { field: "source_key", .. }));
+    assert_ne!(ioc_err, DataApiError::EbbArchiveRouteRefused);
 }
 
 #[test]
@@ -245,6 +250,20 @@ fn form552_two_gate_matrix_grant_scope_revocation_and_key_redaction() {
             .refusal_code(),
         Some(342)
     );
+
+    // 7. Struct-tampered approval (mutated owner_decision_id / zero digest) refused in plan_request.
+    let mut tampered = key_only.clone();
+    tampered.owner_decision_id = "forged".into();
+    assert!(matches!(
+        plan_request(DataApiDataset::Form549bIndexOfCustomers, DataApiFormat::Json, &w, now(), Some(&tampered), Some(&secret), true),
+        Err(DataApiError::Invalid { field: "owner_decision_id", .. })
+    ));
+    let mut zero_dig = key_only;
+    zero_dig.decision_digest = Digest::from_bytes([0; 32]);
+    assert!(matches!(
+        plan_request(DataApiDataset::Form549bIndexOfCustomers, DataApiFormat::Json, &w, now(), Some(&zero_dig), Some(&secret), true),
+        Err(DataApiError::Invalid { field: "owner_decision_id", .. })
+    ));
 }
 
 #[test]
@@ -366,4 +385,8 @@ fn parse_549b_and_552_offline_order_invariance_http403_and_oracle_refusal() {
     assert_eq!(p0.rows[0].reporting_year, 2025);
     assert_eq!(p1.rows.len(), 1);
     assert_eq!(p1.rows[0].fact_kind, "index_price_report");
+
+    // Non-object row entries refused in both offline parsers.
+    assert!(parse_549b_json(br#"{"rows":["not-an-object"]}"#, None).is_err());
+    assert!(parse_552_json(DataApiDataset::Form552PurchaseSales, br#"{"rows":[42]}"#, None).is_err());
 }

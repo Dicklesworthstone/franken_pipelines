@@ -265,6 +265,9 @@ impl ServiceNode {
             if seg.rebuild_from_log(&seg_batches, cut.clone()).is_err()
                 || seg.canonical_digest().ok() != Some(digest)
             {
+                if active {
+                    self.projection.begin_rebuild("dual-backend projection parity mismatch");
+                }
                 return self.replay_mismatch(session, &cut);
             }
         }

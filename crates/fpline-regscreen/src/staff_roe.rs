@@ -204,7 +204,7 @@ impl DisplayPrecisionTolerance {
         max_abs_display_residual_tenths_pp: i64,
     ) -> Result<Self, StaffRoeError> {
         let tolerance_id = tolerance_id.into();
-        if !nonempty(&tolerance_id) || !tolerance_id.starts_with("TOL-") {
+        if !nonempty(&tolerance_id) || !tolerance_id.starts_with("TOL-") || tolerance_id.len() <= 4 {
             return Err(StaffRoeError::ToleranceUnregistered(
                 "tolerance_id must reference a registered TOL-* row",
             ));
@@ -229,6 +229,7 @@ impl DisplayPrecisionTolerance {
     pub fn validate(&self) -> Result<(), StaffRoeError> {
         if !nonempty(&self.tolerance_id)
             || !self.tolerance_id.starts_with("TOL-")
+            || self.tolerance_id.len() <= 4
             || !nonzero(self.registry_row_digest)
             || self.max_abs_display_residual_tenths_pp < 0
         {
@@ -416,6 +417,11 @@ impl StaffRoeOracleManifest {
 
     /// Recomputes and verifies the manifest digest (rejects post-pinning edits with 247).
     pub fn verify_integrity(&self) -> Result<(), StaffRoeError> {
+        if !nonempty(&self.oracle_id) || !nonempty(&self.captured_by) || !nonempty(&self.reviewer) {
+            return Err(StaffRoeError::Invalid(
+                "oracle_id, captured_by, and reviewer must be non-empty",
+            ));
+        }
         if self.oracle_class != ORACLE_CLASS_STAFF_APPENDICES {
             return Err(StaffRoeError::Invalid("KA-RB-GAS oracle_class must be 3"));
         }
@@ -428,8 +434,15 @@ impl StaffRoeOracleManifest {
                 observed: self.cases.len(),
             });
         }
-        for c in self.cases.values() {
+        let mut seen_keys = BTreeSet::new();
+        for (key, c) in &self.cases {
+            if key != &c.case_id {
+                return Err(StaffRoeError::Invalid("manifest map key disagrees with case_id"));
+            }
             c.validate()?;
+            if !seen_keys.insert((c.cid.as_str(), c.year)) {
+                return Err(StaffRoeError::Invalid("duplicate (cid, year) in manifest"));
+            }
         }
         if self.compute_digest() != self.manifest_digest {
             return Err(StaffRoeError::IntegrityMismatch(
@@ -574,6 +587,7 @@ impl StaffRoeCard {
             StaffRoeInputs::Supported {
                 rate_base,
                 debt_share,
+                debt_cost,
                 equity_share,
                 dollar_scale_factor,
                 citations,
@@ -584,6 +598,9 @@ impl StaffRoeCard {
                 }
                 if equity_share.numerator() <= 0 || debt_share.numerator() < 0 {
                     return Err(StaffRoeError::Invalid("invalid capital structure shares"));
+                }
+                if debt_cost.numerator() < 0 {
+                    return Err(StaffRoeError::Invalid("debt_cost must be non-negative"));
                 }
                 let share_sum = debt_share
                     .checked_add(*equity_share)
@@ -596,17 +613,31 @@ impl StaffRoeCard {
                 if dollar_scale_factor.numerator() <= 0 {
                     return Err(StaffRoeError::Invalid("dollar_scale_factor must be positive"));
                 }
-                if citations.is_empty() {
+                if citations.is_empty() || citations.len() > 64 {
                     return Err(StaffRoeError::Invalid(
-                        "supported replay card requires appendix page/row citations",
+                        "supported replay card requires 1..=64 appendix page/row citations",
                     ));
+                }
+                for (k, v) in citations {
+                    if !nonempty(k) || !nonempty(v) {
+                        return Err(StaffRoeError::Invalid(
+                            "appendix citation keys and values must be bounded non-empty text",
+                        ));
+                    }
                 }
             }
             StaffRoeInputs::Undisclosed { missing_terms, .. } => {
-                if missing_terms.is_empty() {
+                if missing_terms.is_empty() || missing_terms.len() > 64 {
                     return Err(StaffRoeError::Invalid(
-                        "undisclosed replay card must list at least one missing term",
+                        "undisclosed replay card must list 1..=64 missing terms",
                     ));
+                }
+                for term in missing_terms {
+                    if !nonempty(term) {
+                        return Err(StaffRoeError::Invalid(
+                            "missing_terms entries must be bounded non-empty text",
+                        ));
+                    }
                 }
             }
         }
@@ -766,7 +797,10 @@ impl FrozenCardBundle {
                 observed: self.cards.len(),
             });
         }
-        for card in self.cards.values() {
+        for (key, card) in &self.cards {
+            if key != &card.case_id {
+                return Err(StaffRoeError::Invalid("card bundle map key disagrees with case_id"));
+            }
             card.validate()?;
         }
         if self.compute_digest() != self.bundle_digest {
@@ -938,7 +972,8 @@ impl KaResult {
         }
         let lower = text.to_ascii_lowercase();
         for rec in self.cases.values() {
-            if lower.contains(&rec.pipeline_name.to_ascii_lowercase()) {
+            let needle = rec.pipeline_name.to_ascii_lowercase();
+            if contains_identifier_word(&lower, &needle) {
                 return Err(StaffRoeError::RealPipelineNamed {
                     pipeline: rec.pipeline_name.clone(),
                 });
@@ -946,6 +981,29 @@ impl KaResult {
         }
         Ok(())
     }
+}
+
+/// ASCII alphanumeric word-boundary matcher so short pipeline names (e.g. `"WIC"`)
+/// reject `"WIC"`, `"(WIC)"`, `"WIC's"`, and `"WIC-2014"` without false-positiving
+/// on unrelated English words such as `"twice"` or `"switching"`.
+fn contains_identifier_word(haystack_lower: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return false;
+    }
+    let hb = haystack_lower.as_bytes();
+    let nlen = needle_lower.len();
+    let mut start = 0;
+    while let Some(rel) = haystack_lower[start..].find(needle_lower) {
+        let pos = start + rel;
+        let end = pos + nlen;
+        let left_ok = pos == 0 || !hb[pos - 1].is_ascii_alphanumeric();
+        let right_ok = end == hb.len() || !hb[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
 }
 
 /// Detect unquoted banned wording (`over-earning`, `overearning`, `over-earned`, `staff-comparable`)
@@ -971,11 +1029,19 @@ pub fn check_banned_wording(text: &str) -> Result<(), StaffRoeError> {
     let lower = unquoted.to_ascii_lowercase();
     for phrase in [
         "over-earning",
+        "over earning",
+        "over\u{2013}earning",
+        "over\u{2014}earning",
         "overearning",
         "over-earned",
+        "over earned",
+        "over\u{2013}earned",
+        "over\u{2014}earned",
         "overearned",
         "staff-comparable",
         "staff comparable",
+        "staff\u{2013}comparable",
+        "staff\u{2014}comparable",
     ] {
         if lower.contains(phrase) {
             return Err(StaffRoeError::BannedWording { phrase });
@@ -1101,6 +1167,8 @@ pub fn run(
     let mut digest_buf = b"fpline.regscreen.ka_rb_gas.result.v1\0".to_vec();
     put_str(&mut digest_buf, anchor_id);
     digest_buf.extend_from_slice(anchor_digest.as_bytes());
+    put_str(&mut digest_buf, &manifest.oracle_id);
+    put_str(&mut digest_buf, manifest.evidence_origin.as_str());
     digest_buf.extend_from_slice(manifest.manifest_digest.as_bytes());
     digest_buf.extend_from_slice(cards.bundle_digest.as_bytes());
     put_str(&mut digest_buf, &tolerance.tolerance_id);
@@ -1116,25 +1184,41 @@ pub fn run(
         match &rec.outcome {
             CaseOutcome::Match {
                 recomputed_display_tenths_pp,
+                unrounded_residual_pp,
                 display_residual_tenths_pp,
                 ..
             } => {
                 digest_buf.push(1);
                 digest_buf.extend_from_slice(&recomputed_display_tenths_pp.to_le_bytes());
                 digest_buf.extend_from_slice(&display_residual_tenths_pp.to_le_bytes());
+                put_rat(&mut digest_buf, *unrounded_residual_pp);
             }
             CaseOutcome::Mismatch {
                 recomputed_display_tenths_pp,
+                unrounded_residual_pp,
                 display_residual_tenths_pp,
                 ..
             } => {
                 digest_buf.push(2);
                 digest_buf.extend_from_slice(&recomputed_display_tenths_pp.to_le_bytes());
                 digest_buf.extend_from_slice(&display_residual_tenths_pp.to_le_bytes());
+                put_rat(&mut digest_buf, *unrounded_residual_pp);
             }
             CaseOutcome::Unresolved { reason } => {
                 digest_buf.push(3);
                 put_str(&mut digest_buf, reason.as_str());
+            }
+        }
+        match &rec.attribution_status {
+            AttributionStatus::NotLinked => digest_buf.push(0),
+            AttributionStatus::Qualified { concept_id } => {
+                digest_buf.push(1);
+                put_str(&mut digest_buf, concept_id);
+            }
+            AttributionStatus::Withheld { concept_id, reason } => {
+                digest_buf.push(2);
+                put_str(&mut digest_buf, concept_id);
+                put_str(&mut digest_buf, reason);
             }
         }
     }

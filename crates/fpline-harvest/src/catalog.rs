@@ -186,12 +186,25 @@ impl SourceCatalog {
         };
         let owner_refs = entry.terms.owner_ruling_refs.clone();
         // Validate URL template expansion first so missing placeholders report a crisp usage error.
-        if let Err(err) = crate::url::expand(&entry.card.url_template, parameters) {
+        let expanded = match crate::url::expand(&entry.card.url_template, parameters) {
+            Ok(u) => u,
+            Err(err) => {
+                return Ok(DryRunCheckResult::Refused {
+                    code: 201,
+                    title: "InvalidTemplateParameter".to_owned(),
+                    exit_code: 2,
+                    detail: err.to_string(),
+                    owner_ruling_refs: owner_refs,
+                    catalog_digest: self.pin.digest,
+                });
+            }
+        };
+        if let Err(detail) = check_pudl_pin_params(source_key, parameters, expanded.text.as_str()) {
             return Ok(DryRunCheckResult::Refused {
                 code: 201,
-                title: "InvalidTemplateParameter".to_owned(),
+                title: "UnpinnedRelease".to_owned(),
                 exit_code: 2,
-                detail: err.to_string(),
+                detail,
                 owner_ruling_refs: owner_refs,
                 catalog_digest: self.pin.digest,
             });
@@ -199,7 +212,12 @@ impl SourceCatalog {
         let sid = |s: &str| ScopeId::parse(s).map_err(HarvestError::from);
         let mut states = Vec::with_capacity(self.sources.len());
         for card in self.cards() {
-            let route = if card.source_key.starts_with("ebb.") {
+            let route = if card.source_key == "ebb.ioc" {
+                SourceRoute::CustomerIndex {
+                    operator: sid("operator")?,
+                    dataset: sid("ioc")?,
+                }
+            } else if card.source_key.starts_with("ebb.") {
                 SourceRoute::EbbArchive {
                     operator: sid("operator")?,
                     dataset: sid("archive")?,
@@ -346,12 +364,25 @@ impl SourceCatalog {
             });
         };
         let owner_refs = entry.terms.owner_ruling_refs.clone();
-        if let Err(err) = crate::url::expand(&entry.card.url_template, parameters) {
+        let expanded = match crate::url::expand(&entry.card.url_template, parameters) {
+            Ok(u) => u,
+            Err(err) => {
+                return Ok(DryRunLinkCheckResult::Refused {
+                    code: 201,
+                    title: "InvalidTemplateParameter".to_owned(),
+                    exit_code: 2,
+                    detail: err.to_string(),
+                    owner_ruling_refs: owner_refs,
+                    catalog_digest: self.pin.digest,
+                });
+            }
+        };
+        if let Err(detail) = check_pudl_pin_params(source_key, parameters, expanded.text.as_str()) {
             return Ok(DryRunLinkCheckResult::Refused {
                 code: 201,
-                title: "InvalidTemplateParameter".to_owned(),
+                title: "UnpinnedRelease".to_owned(),
                 exit_code: 2,
-                detail: err.to_string(),
+                detail,
                 owner_ruling_refs: owner_refs,
                 catalog_digest: self.pin.digest,
             });
@@ -359,7 +390,9 @@ impl SourceCatalog {
         let sid = |s: &str| ScopeId::parse(s).map_err(HarvestError::from);
         let mut states = Vec::with_capacity(self.sources.len());
         for card in self.cards() {
-            let route = if card.source_key.starts_with("ebb.") {
+            let route = if card.source_key == "ebb.ioc" {
+                SourceRoute::CustomerIndex { operator: sid("operator")?, dataset: sid("ioc")? }
+            } else if card.source_key.starts_with("ebb.") {
                 SourceRoute::EbbArchive { operator: sid("operator")?, dataset: sid("archive")? }
             } else if card.source_key == "sec.edgar" {
                 SourceRoute::SecEdgar
@@ -605,6 +638,23 @@ impl SourceCatalog {
             EndpointTarget::Robots => Url::parse(&data.robots_url()),
         }
     }
+}
+
+fn check_pudl_pin_params(
+    source_key: &str,
+    parameters: &BTreeMap<String, String>,
+    expanded_url: &str,
+) -> Result<(), String> {
+    if source_key != "ferc.pudl" {
+        return Ok(());
+    }
+    let rel = parameters
+        .get("release")
+        .map(String::as_str)
+        .ok_or_else(|| "ferc.pudl requires a pinned versioned `release` parameter".to_owned())?;
+    crate::pudl::validate_release_tag(rel).map_err(|e| e.to_string())?;
+    crate::pudl::validate_pinned_artifact_url(expanded_url, rel).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub(crate) fn conditions(entry: &Entry, grant: usize) -> Result<BTreeMap<ScopeId, String>, HarvestError> {

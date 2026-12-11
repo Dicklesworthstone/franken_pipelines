@@ -371,6 +371,23 @@ fn negative_guards_metric_freeze_tamper_tolerance_wording_and_public_naming() {
             .refusal_code(),
         Some(187)
     );
+    assert_eq!(
+        DisplayPrecisionTolerance::new("TOL-", hash(b"x"), 0)
+            .unwrap_err()
+            .refusal_code(),
+        Some(187)
+    );
+    // Negative debt_cost or blank citation values refused on freeze.
+    let mut bad_debt = cards.clone();
+    if let StaffRoeInputs::Supported { ref mut debt_cost, .. } = bad_debt[0].inputs {
+        *debt_cost = Rational::new(-1, 100).unwrap();
+    }
+    assert!(FrozenCardBundle::freeze(Instant::from_unix_seconds(1_796_000_000), bad_debt).is_err());
+    let mut bad_cit = cards.clone();
+    if let StaffRoeInputs::Supported { ref mut citations, .. } = bad_cit[0].inputs {
+        citations.insert("empty".into(), "   ".into());
+    }
+    assert!(FrozenCardBundle::freeze(Instant::from_unix_seconds(1_796_000_000), bad_cit).is_err());
 
     let res = run(
         "anc_0000000000000001",
@@ -417,6 +434,9 @@ fn negative_guards_metric_freeze_tamper_tolerance_wording_and_public_naming() {
             .refusal_code(),
         Some(618)
     );
+    for variant in ["shows over earning", "over\u{2013}earning", "staff\u{2014}comparable"] {
+        assert_eq!(check_banned_wording(variant).unwrap_err().refusal_code(), Some(618));
+    }
     assert!(check_banned_wording("order quotes \"over-earning\" as statutory term").is_ok());
 
     // 8. Public export uses unnamed aliases; real pipeline name without odr_ -> 346 RealPipelineNamed.
@@ -425,6 +445,22 @@ fn negative_guards_metric_freeze_tamper_tolerance_wording_and_public_naming() {
         .unwrap();
     assert!(public_text.contains("GAS-S5-01"));
     assert!(!public_text.contains("Columbia Gulf"));
+    // Word-boundary check: English words containing "wic" (twice, switching) must NOT false-positive,
+    // while token mentions of "WIC" / "(WIC)" / "WIC's" / "WIC-2014" MUST refuse with 346.
+    assert!(
+        res.validate_public_export_text(
+            "GAS-S5-09 was checked twice after switching rounding modes",
+            None,
+        )
+        .is_ok()
+    );
+    for leaked in ["mentioning WIC here", "pipeline (WIC)", "WIC's appendix", "WIC-2014"] {
+        assert_eq!(
+            res.validate_public_export_text(leaked, None).unwrap_err().refusal_code(),
+            Some(346),
+            "expected 346 for {leaked:?}"
+        );
+    }
     assert_eq!(
         res.validate_public_export_text("Public note mentioning Columbia Gulf", None)
             .unwrap_err()
@@ -438,6 +474,22 @@ fn negative_guards_metric_freeze_tamper_tolerance_wording_and_public_naming() {
         )
         .is_ok()
     );
+
+    // 9. Result digest binds attribution status & evidence origin.
+    let mut no_attr_cards = cards.clone();
+    no_attr_cards[0].c2_c3_attribution = None;
+    let frozen_no_attr =
+        FrozenCardBundle::freeze(Instant::from_unix_seconds(1_796_000_500), no_attr_cards).unwrap();
+    let res_no_attr = run(
+        "anc_0000000000000001",
+        hash(b"anc1"),
+        Instant::from_unix_seconds(1_796_000_600),
+        &manifest,
+        &frozen_no_attr,
+        &tol,
+    )
+    .unwrap();
+    assert_ne!(res.result_digest, res_no_attr.result_digest);
 }
 
 #[test]

@@ -14,8 +14,8 @@ use fpline_core::{Digest, WorldId};
 #[cfg(feature = "m0")]
 use fpline_core::hash::hash;
 use fpline_envelope::{
-    Action, ActionBindings, ActionContext, ActionKey, ActionSpec, Envelope, ExitCode, IdempotencyKey,
-    JsonValue, McpRoute, Refusal, json,
+    Action, ActionBindings, ActionContext, ActionKey, ActionSpec, Disposition, Envelope, ExitCode,
+    IdempotencyKey, JsonValue, McpRoute, Refusal, json,
 };
 use fpline_ledger::{ContextHead, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError};
 use fpline_projection::FilingQuery;
@@ -1352,8 +1352,9 @@ impl ServiceNode {
             "rm26_report" | "rm26-report" => self.run_rm26_report_screen(session, args, "ratebase.screen"),
             "crosswalk_candidates" | "crosswalk-candidates" => self.run_crosswalk_candidates_screen(session, args, "ratebase.screen"),
             "crosswalk_em" | "crosswalk-em" => self.run_crosswalk_em_screen(session, args, "ratebase.screen"),
+            "staff_roe_replay" | "staff-roe-replay" => self.run_staff_roe_replay_screen(session, args, "ratebase.screen"),
             _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em.", ExitCode::Usage, vec![]);
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay.", ExitCode::Usage, vec![]);
             }
         }
     }
@@ -1385,6 +1386,7 @@ impl ServiceNode {
             Ok("rm26-report") => "rm26_report",
             Ok("crosswalk-candidates") => "crosswalk_candidates",
             Ok("crosswalk-em") => "crosswalk_em",
+            Ok("staff-roe-replay") => "staff_roe_replay",
             Ok(recipe) => recipe,
             Err(m) => return self.reply_refusal(verb, 201, "InvalidRecipe", m, ExitCode::Usage, vec![]),
         };
@@ -3649,17 +3651,38 @@ impl ServiceNode {
         let link_check = match optional_bool_arg(args, "link_check", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.check", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let cat = match fpline_harvest::SourceCatalog::embedded() { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.check", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let now = Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_796_083_200));
-        if key.starts_with("ferc.data_api.") {
+        if key.to_ascii_lowercase().starts_with("ferc.data_api.") {
             return match fpline_harvest::data_api::DataApiDataset::from_source_key(key).and_then(|ds| {
                 fpline_harvest::data_api::plan_request(ds, fpline_harvest::data_api::DataApiFormat::Json, &session.world, now, None, None, true)
             }) {
-                Ok(_) => unreachable!("unapproved default data_api check never plans a request"),
+                Ok(_) => self.reply_refusal_for(Some(session), Some("CELL-SURV"), "survey.source.check", 542, "UnexpectedDataApiPlan", "Unapproved default ferc.data_api check unexpectedly planned a request.", ExitCode::Degraded, vec!["OPEN-008".to_owned()]),
                 Err(fpline_harvest::data_api::DataApiError::AccessControlPresent { dataset, repairs, reason }) => {
                     let mut evidence = vec!["OPEN-008".to_owned(), format!("dataset={}", dataset.id())];
+                    let mut fixes = Vec::new();
                     for r in &repairs {
                         evidence.push(format!("repair.{}: {} ({})", r.rank, r.target_source, r.summary));
+                        let why = format!("rank {}: {}", r.rank, r.summary);
+                        if r.target_source.contains('/') {
+                            if let Ok(act) = Action::wait(Disposition::AwaitOutcome, r.target_source, &why) {
+                                fixes.push(act);
+                            }
+                        } else if let Some(act) = self.build_read_action(
+                            session,
+                            "survey.source.check",
+                            BTreeMap::from([("source_key".into(), JsonValue::string(r.target_source))]),
+                            &why,
+                        ) {
+                            fixes.push(act);
+                        }
                     }
-                    self.reply_refusal_for(Some(session), Some("CELL-SURV"), "survey.source.check", 342, "AccessControlPresent", reason, ExitCode::Authorization, evidence)
+                    if let Ok(act) = Action::wait(
+                        Disposition::AwaitOutcome,
+                        "OPEN-008",
+                        "Record owner OPEN-008 decision and dataset-scoped API key grant before keyed pull.",
+                    ) {
+                        fixes.push(act);
+                    }
+                    self.reply_refusal_with_actions("survey.source.check", 342, "AccessControlPresent", reason, ExitCode::Authorization, evidence, fixes)
                 }
                 Err(err) => {
                     let code = err.refusal_code().unwrap_or(201);

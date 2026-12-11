@@ -438,4 +438,164 @@ impl ServiceNode {
             _ => self.w_usage(s, "CELL-FCST", verb, "InvalidMode", "forecast_score mode must be score|cdf_grid_crps|cubic_cdf_crps|contrast|climatology_and_leak|m0_register_info."),
         }
     }
+
+    pub(crate) fn run_staff_roe_replay_screen(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+        use fpline_filing::staff_roe_codec as src;
+        use fpline_regscreen::recipes::staff_roe_replay as sr;
+        use fpline_regscreen::ror_interval::ReturnMetric;
+        let Some(JsonValue::Object(req_obj)) = args.get("request") else {
+            return self.w_usage(s, "CELL-SCR", verb, "MissingRequest", "staff_roe_replay requires --request-json or --request-file object.");
+        };
+        let raw = match fpline_envelope::json::encode(&JsonValue::Object(req_obj.clone())) {
+            Ok(b) => b,
+            Err(e) => return self.w_usage(s, "CELL-SCR", verb, "InvalidRequest", &e.to_string()),
+        };
+        let parsed = match src::decode_staff_roe_request_json(&raw) {
+            Ok(p) => p,
+            Err(m) => return self.w_usage(s, "CELL-SCR", verb, "InvalidStaffRoeRequest", &m),
+        };
+        let map_err = |e: sr::StaffRoeError| {
+            let code = e.refusal_code().unwrap_or(201);
+            let title = e.refusal_title().unwrap_or("StaffRoeInvalid");
+            let exit = match code {
+                103 | 187 => ExitCode::DomainLaw,
+                247 => ExitCode::Verification,
+                346 | 618 => ExitCode::Authorization,
+                _ => ExitCode::Usage,
+            };
+            self.reply_refusal_for(Some(s), Some("CELL-SCR"), verb, code, title, &e.to_string(), exit, vec!["KA-RB-GAS".into()])
+        };
+        let map_reason = |r: src::ParsedUnresolvedReason| match r {
+            src::ParsedUnresolvedReason::InputNotDisclosed => sr::UnresolvedReason::InputNotDisclosed,
+            src::ParsedUnresolvedReason::AppendixTermAmbiguous => sr::UnresolvedReason::AppendixTermAmbiguous,
+        };
+        let origin = match parsed.evidence_origin {
+            src::ParsedEvidenceOrigin::AuthenticCapturedBd064 => sr::EvidenceOrigin::AuthenticCapturedBd064,
+            src::ParsedEvidenceOrigin::SyntheticUnitFixture => sr::EvidenceOrigin::SyntheticUnitFixture,
+        };
+        let mut targets = Vec::with_capacity(parsed.cases.len());
+        let mut cards = Vec::with_capacity(parsed.cases.len());
+        for c in parsed.cases {
+            targets.push(sr::StaffRoeCaseTarget {
+                case_id: c.case_id.clone(), pipeline_name: c.pipeline_name, public_alias: c.public_alias,
+                cid: c.cid, year: c.year, docket: c.docket, order_locator: c.order_locator,
+                order_vintage: c.order_vintage, appendix_page_row: c.appendix_page_row,
+                source_sha256: c.source_sha256,
+                expected: match c.expected {
+                    src::ParsedCaseExpectation::DisplayedTenthsPp(t) => sr::CaseExpectation::DisplayedTenthsPp(t),
+                    src::ParsedCaseExpectation::Unresolved(r) => sr::CaseExpectation::Unresolved(map_reason(r)),
+                },
+            });
+            cards.push(sr::StaffRoeCard {
+                case_id: c.case_id, version: c.card_version,
+                metric: match c.metric {
+                    src::ParsedReturnMetric::EarnedEquityReturn => ReturnMetric::EarnedEquityReturn,
+                    src::ParsedReturnMetric::ReturnOnRateBase => ReturnMetric::ReturnOnRateBase,
+                },
+                rounding_mode: c.rounding_mode, author: c.author, reviewer: c.reviewer,
+                inputs: match c.inputs {
+                    src::ParsedStaffRoeInputs::Supported { operating_income, tax_and_other_adjustment, rate_base, debt_share, debt_cost, equity_share, dollar_scale_factor, citations } =>
+                        sr::StaffRoeInputs::Supported { operating_income, tax_and_other_adjustment, rate_base, debt_share, debt_cost, equity_share, dollar_scale_factor, citations },
+                    src::ParsedStaffRoeInputs::Undisclosed { missing_terms, reason } =>
+                        sr::StaffRoeInputs::Undisclosed { missing_terms, reason: map_reason(reason) },
+                },
+                c2_c3_attribution: c.c2_c3_attribution.map(|a| sr::C2C3AttributionCheck {
+                    concept_id: a.concept_id, balance_sheet_locator: a.balance_sheet_locator,
+                    expected_vintage: a.expected_vintage, actual_vintage: a.actual_vintage,
+                    independent_support_sha256: a.independent_support_sha256,
+                }),
+            });
+        }
+        let mut manifest = match sr::StaffRoeOracleManifest::from_cases(&parsed.oracle_id, &parsed.captured_by, &parsed.reviewer, origin, targets) {
+            Ok(m) => m, Err(e) => return map_err(e),
+        };
+        if let Some(exp) = parsed.expected_manifest_digest { manifest.manifest_digest = exp; }
+        let mut frozen = match sr::FrozenCardBundle::freeze(Instant::from_unix_seconds(parsed.frozen_at_unix_secs), cards) {
+            Ok(f) => f, Err(e) => return map_err(e),
+        };
+        if let Some(exp) = parsed.expected_bundle_digest { frozen.bundle_digest = exp; }
+        let tol = match sr::DisplayPrecisionTolerance::new(&parsed.tolerance_id, parsed.tolerance_row_digest, parsed.tolerance_max_tenths_pp) {
+            Ok(t) => t, Err(e) => return map_err(e),
+        };
+        let Some(anc_id) = self.latest_anchor_id.clone() else {
+            return self.reply_refusal_for(Some(s), Some("CELL-SCR"), verb, 561, "StaleAnchor", "No retained anchor available.", ExitCode::Conflict, vec![]);
+        };
+        let Some(anc) = self.anchor_at(&anc_id) else {
+            return self.reply_refusal_for(Some(s), Some("CELL-SCR"), verb, 561, "StaleAnchor", "Retained anchor unavailable.", ExitCode::Conflict, vec![]);
+        };
+        let res = match sr::run(&anc_id, anc.digest(), Instant::from_unix_seconds(parsed.compared_at_unix_secs), &manifest, &frozen, &tol) {
+            Ok(r) => r, Err(e) => return map_err(e),
+        };
+        let audience = if parsed.audience_internal {
+            sr::RenderAudience::Internal
+        } else {
+            sr::RenderAudience::Public { naming_odr: parsed.naming_odr.clone() }
+        };
+        let summary = match res.render_summary(audience, parsed.note.as_deref()) {
+            Ok(txt) => txt, Err(e) => return map_err(e),
+        };
+        let expose_names = parsed.audience_internal
+            || parsed.naming_odr.as_deref().is_some_and(|id| id.starts_with("odr_") && id.len() > 4);
+        let cases_json: Vec<JsonValue> = res.cases.values().map(|rec| {
+            let mut row = BTreeMap::from([
+                ("public_alias".into(), JsonValue::string(&rec.public_alias)),
+                ("year".into(), JsonValue::Number(rec.year.to_string())),
+                ("card_version".into(), JsonValue::unsigned(u64::from(rec.card_version))),
+                ("card_digest".into(), JsonValue::string(rec.card_digest.to_hex())),
+                ("outcome".into(), match &rec.outcome {
+                    sr::CaseOutcome::Match { recomputed_display_tenths_pp, expected_display_tenths_pp, display_residual_tenths_pp, .. } => JsonValue::Object(BTreeMap::from([
+                        ("status".into(), JsonValue::string("match")),
+                        ("recomputed_display_tenths_pp".into(), JsonValue::Number(recomputed_display_tenths_pp.to_string())),
+                        ("expected_display_tenths_pp".into(), JsonValue::Number(expected_display_tenths_pp.to_string())),
+                        ("display_residual_tenths_pp".into(), JsonValue::Number(display_residual_tenths_pp.to_string())),
+                    ])),
+                    sr::CaseOutcome::Mismatch { recomputed_display_tenths_pp, expected_display_tenths_pp, display_residual_tenths_pp, .. } => JsonValue::Object(BTreeMap::from([
+                        ("status".into(), JsonValue::string("mismatch")),
+                        ("recomputed_display_tenths_pp".into(), JsonValue::Number(recomputed_display_tenths_pp.to_string())),
+                        ("expected_display_tenths_pp".into(), JsonValue::Number(expected_display_tenths_pp.to_string())),
+                        ("display_residual_tenths_pp".into(), JsonValue::Number(display_residual_tenths_pp.to_string())),
+                    ])),
+                    sr::CaseOutcome::Unresolved { reason } => JsonValue::Object(BTreeMap::from([
+                        ("status".into(), JsonValue::string("unresolved")),
+                        ("reason".into(), JsonValue::string(reason.as_str())),
+                    ])),
+                }),
+                ("attribution_status".into(), match &rec.attribution_status {
+                    sr::AttributionStatus::NotLinked => JsonValue::string("not_linked"),
+                    sr::AttributionStatus::Qualified { concept_id } => JsonValue::string(format!("qualified:{concept_id}")),
+                    sr::AttributionStatus::Withheld { reason, .. } => JsonValue::string(format!("withheld:{reason}")),
+                }),
+            ]);
+            if expose_names {
+                row.insert("case_id".into(), JsonValue::string(&rec.case_id));
+                row.insert("pipeline_name".into(), JsonValue::string(&rec.pipeline_name));
+                row.insert("cid".into(), JsonValue::string(&rec.cid));
+                row.insert("docket".into(), JsonValue::string(&rec.docket));
+            }
+            JsonValue::Object(row)
+        }).collect();
+        let data = BTreeMap::from([
+            ("recipe".into(), JsonValue::string("staff_roe_replay")),
+            ("engine".into(), JsonValue::string("fpline-regscreen::recipes::staff_roe_replay::run")),
+            ("gate_id".into(), JsonValue::string(res.gate_id)),
+            ("stage".into(), JsonValue::string(res.stage)),
+            ("claim_kind".into(), JsonValue::string(res.claim_kind)),
+            ("gate_class".into(), JsonValue::string(res.gate_class)),
+            ("determinism_class".into(), JsonValue::string(res.determinism_class)),
+            ("staff_comparable_claim".into(), JsonValue::Bool(res.staff_comparable_claim)),
+            ("evidence_origin".into(), JsonValue::string(res.evidence_origin.as_str())),
+            ("oracle_id".into(), JsonValue::string(&res.oracle_id)),
+            ("oracle_manifest_digest".into(), JsonValue::string(res.oracle_manifest_digest.to_hex())),
+            ("frozen_cards_digest".into(), JsonValue::string(res.frozen_cards_digest.to_hex())),
+            ("result_digest".into(), JsonValue::string(res.result_digest.to_hex())),
+            ("matched".into(), JsonValue::unsigned(res.matched as u64)),
+            ("mismatched".into(), JsonValue::unsigned(res.mismatched as u64)),
+            ("unresolved".into(), JsonValue::unsigned(res.unresolved as u64)),
+            ("denominator_all".into(), JsonValue::unsigned(res.denominator_all as u64)),
+            ("denominator_supported".into(), JsonValue::unsigned(res.denominator_supported as u64)),
+            ("summary".into(), JsonValue::string(&summary)),
+            ("cases".into(), JsonValue::Array(cases_json)),
+        ]);
+        self.reply_ok(verb, Some(anc_id), data, format!("staff_roe_replay KA-RB-GAS: {}/{} all, {}/{} supported ({} unresolved)", res.matched, res.denominator_all, res.matched, res.denominator_supported, res.unresolved))
+    }
 }

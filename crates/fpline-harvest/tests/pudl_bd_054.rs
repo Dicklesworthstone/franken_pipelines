@@ -113,21 +113,27 @@ fn pin_vs_nightly_and_terms_enforcement() {
         assert!(matches!(err, PudlError::UnpinnedRelease(_)), "{bad_tag}: {err:?}");
     }
 
-    // Valid tag but mutable URL path -> refused.
-    let err = PudlReleasePin::new(
-        "v2026.11.0",
-        attribution(),
-        vec![PudlArtifactPin {
-            artifact_name: "ferc6_xbrl.sqlite".into(),
-            url: "https://s3.us-west-2.amazonaws.com/pudl.catalyst.coop/nightly/ferc6_xbrl.sqlite".into(),
-            sha256: sha(bytes),
-            size_bytes: bytes.len() as u64,
-            retrieved_at: Instant::from_unix_seconds(1_796_000_000),
-            receipt_digest: hash(b"receipt"),
-        }],
-    )
-    .unwrap_err();
-    assert!(matches!(err, PudlError::UnpinnedRelease(_)));
+    // Valid tag but mutable URL path, query-string tag spoof, or dot-segment traversal -> refused.
+    for bad_url in [
+        "https://s3.us-west-2.amazonaws.com/pudl.catalyst.coop/nightly/ferc6_xbrl.sqlite",
+        "https://s3.us-west-2.amazonaws.com/pudl.catalyst.coop/evil/ferc6_xbrl.sqlite?x=/v2026.11.0/",
+        "https://s3.us-west-2.amazonaws.com/pudl.catalyst.coop/v2026.11.0/../other/ferc6_xbrl.sqlite",
+    ] {
+        let err = PudlReleasePin::new(
+            "v2026.11.0",
+            attribution(),
+            vec![PudlArtifactPin {
+                artifact_name: "ferc6_xbrl.sqlite".into(),
+                url: bad_url.into(),
+                sha256: sha(bytes),
+                size_bytes: bytes.len() as u64,
+                retrieved_at: Instant::from_unix_seconds(1_796_000_000),
+                receipt_digest: hash(b"receipt"),
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(err, PudlError::UnpinnedRelease(_)), "url={bad_url}: {err:?}");
+    }
 
     // Missing AccessTerms witness -> 340 TermsUnresolved.
     let bad_terms = PudlAttribution::new("Catalyst Cooperative CC-BY-4.0", fpline_core::Digest::from_bytes([0; 32]))
@@ -161,6 +167,14 @@ fn reingest_is_digest_stable_and_same_tag_drift_quarantines_without_overwriting(
         first.cas_blake3
     );
 
+    // Same raw bytes but altered pin sha256 under the same release tag -> also quarantined (242).
+    let drifted_pin = sample_pin("v2026.11.0", drifted);
+    let pin_drift_err = store
+        .ingest_artifact(&drifted_pin, "ferc6_xbrl.sqlite", bytes)
+        .unwrap_err();
+    assert_eq!(pin_drift_err.refusal_code(), Some(242));
+    assert_eq!(store.quarantine_records().len(), 2);
+
     // Table schema fingerprinting & schema drift quarantine.
     let s1 = PudlTableSchema::new(
         "raw_ferc6_xbrl__annual_cost_of_service_700",
@@ -185,7 +199,7 @@ fn reingest_is_digest_stable_and_same_tag_drift_quarantines_without_overwriting(
     .unwrap();
     let s_err = store.register_schema("v2026.11.0", s2).unwrap_err();
     assert_eq!(s_err.refusal_code(), Some(242));
-    assert_eq!(store.quarantine_records().len(), 2);
+    assert_eq!(store.quarantine_records().len(), 3);
     assert_eq!(
         store
             .schema("v2026.11.0", "raw_ferc6_xbrl__annual_cost_of_service_700")
@@ -256,16 +270,25 @@ fn duration_instant_join_and_bd075_binding() {
         row_id: 43,
     };
 
-    // Seed an unmatched staged row with wrong filing_id; must never enter join.
+    // Seed an unmatched staged row with wrong filing_id and a verified Prior-column instant row;
+    // neither may join with the Current-column duration row.
     let mut unmatched_inst = inst_row.clone();
     unmatched_inst.filing_id = "unverified-rogue-filing".into();
+    let mut prior_inst = inst_row.clone();
+    prior_inst.column = PudlColumnPeriod::Prior;
+    prior_inst.context_id = "ctx_2025_inst_prior".into();
 
     let mut idx = PudlStagingIndex::new("v2026.11.0", PUDL_PARSER_ID, attribution()).unwrap();
     idx.insert(dur_row.clone()).unwrap();
     idx.insert(inst_row.clone()).unwrap();
     idx.insert(unmatched_inst).unwrap();
+    idx.insert(prior_inst.clone()).unwrap();
 
-    let official_keys = vec![matching_official(&dur_row), matching_official(&inst_row)];
+    let official_keys = vec![
+        matching_official(&dur_row),
+        matching_official(&inst_row),
+        matching_official(&prior_inst),
+    ];
     let joined = idx
         .join_page700_duration_to_instant(
             &official_keys,
@@ -346,4 +369,33 @@ fn vintage_pair_dbf_locator_iso_duration_and_row_order_invariance() {
     let dbf_rows = idx_a.query_respondent(&PudlRespondentId::DbfRespondent(42), None).unwrap();
     assert_eq!(dbf_rows.len(), 1);
     assert!(matches!(dbf_rows[0].locator, PudlTableLocator::LegacyDbf { respondent_id: 42, .. }));
+
+    // Multi-year LatestPublished keeps the latest vintage for EACH reporting period (FY2024 + FY2025).
+    let mut fy24 = orig.clone();
+    fy24.filing_id = "nw-2025-04-18-orig".into();
+    fy24.filing_name = "northwest_form2_2024_orig.xbrl".into();
+    fy24.pudl_claimed_pub_time = Instant::from_unix_seconds(1_744_934_400);
+    fy24.period = PudlPeriod::Duration {
+        start_date: "2024-01-01".into(),
+        end_date: "2024-12-31".into(),
+    };
+    idx_a.insert(fy24).unwrap();
+    let multi_year_latest = idx_a
+        .query_respondent(&nw, Some(PudlVintagePolicy::LatestPublished))
+        .unwrap();
+    assert_eq!(multi_year_latest.len(), 2);
+
+    // Impossible calendar dates & blank dimensions refused; leap day accepted.
+    for bad_date in ["2025-02-29", "2025-02-31", "2025-04-31"] {
+        let mut bad = sample_row(bytes);
+        bad.period = PudlPeriod::Instant { date: bad_date.into() };
+        assert!(bad.validate().is_err(), "expected invalid date {bad_date}");
+    }
+    let mut leap = sample_row(bytes);
+    leap.period = PudlPeriod::Instant { date: "2024-02-29".into() };
+    assert!(leap.validate().is_ok());
+
+    let mut bad_dim = sample_row(bytes);
+    bad_dim.dimensions.insert("axis".into(), "   ".into());
+    assert!(bad_dim.validate().is_err());
 }

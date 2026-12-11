@@ -2830,6 +2830,21 @@ impl ServiceNode {
         exit: ExitCode,
         evidence: Vec<String>,
     ) -> ServiceReply {
+        let next_actions = self.eligible_next_actions_for_refusal(session, context_hint, code);
+        self.reply_refusal_with_actions(verb, code, title, why, exit, evidence, next_actions)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reply_refusal_with_actions(
+        &self,
+        verb: &str,
+        code: u16,
+        title: &str,
+        why: &str,
+        exit: ExitCode,
+        evidence: Vec<String>,
+        next_actions: Vec<Action>,
+    ) -> ServiceReply {
         let safe_title = sanitize_envelope_token(title, "ServiceRefusal");
         let safe_why = sanitize_envelope_token(why, "Operation refused.");
         let safe_evidence: Vec<String> = evidence
@@ -2837,7 +2852,6 @@ impl ServiceNode {
             .map(|e| sanitize_envelope_token(e, "evidence"))
             .collect();
         let safe_verb = if is_valid_wire_verb(verb) { verb } else { "service.dispatch" };
-        let next_actions = self.eligible_next_actions_for_refusal(session, context_hint, code);
         let refusal = Refusal::new(code, &safe_title, &safe_why, safe_evidence, next_actions.clone())
             .expect("sanitized FMT-ENV-1 refusal");
         let envelope = Envelope::from_outcome(
@@ -2853,6 +2867,47 @@ impl ServiceNode {
             exit,
             human: format!("FPLINE-REF-{code:03} {safe_title}: {safe_why}"),
         }
+    }
+
+    pub(crate) fn build_read_action(
+        &self,
+        session: &VerifiedSession,
+        verb_id: &str,
+        args: BTreeMap<String, JsonValue>,
+        why: &str,
+    ) -> Option<Action> {
+        let row = VerbRow {
+            id: verb_id.into(),
+            class: VerbClass::Read,
+            effect: VerbEffect::None,
+            key_family: None,
+            modes: vec![self.mode.into_registry_mode()],
+            input_schema: "fpline.read/1".into(),
+            output_schema: "fpline.env/1".into(),
+            refusals: vec![],
+            idempotency: Idempotency::None,
+            examples: vec![],
+            mcp_cluster: "none".into(),
+            tui_view: "none".into(),
+            required_principal: None,
+        };
+        let spec = ActionSpec {
+            schema_version: 1,
+            args,
+            anchor: self.latest_anchor_id.clone(),
+            route: None,
+            key: ActionKey::None,
+            bindings: ActionBindings::default(),
+            why: sanitize_envelope_token(why, "Follow-up read action."),
+        };
+        let ctx = ActionContext {
+            world: self.sessions.active_world(),
+            mode: self.mode,
+            principal: session.principal_id.as_str(),
+            interactive: session.surface == crate::session::CallerSurface::InteractiveHuman,
+            expected_schema_version: 1,
+        };
+        Action::from_registry(&row, spec, &ctx).ok()
     }
 
     /// Build caller-eligible typed `FMT-ENV-1` `next_actions`:

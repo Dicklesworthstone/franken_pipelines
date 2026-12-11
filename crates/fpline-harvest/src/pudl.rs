@@ -195,7 +195,7 @@ fn is_forbidden_mutable_tag(tag_or_segment: &str) -> bool {
         || lower.contains("latest")
 }
 
-fn validate_release_tag(tag: &str) -> Result<(), PudlError> {
+pub fn validate_release_tag(tag: &str) -> Result<(), PudlError> {
     if tag.is_empty() || tag.len() > 128 {
         return Err(PudlError::UnpinnedRelease("release tag must be 1..=128 chars"));
     }
@@ -220,7 +220,7 @@ fn validate_release_tag(tag: &str) -> Result<(), PudlError> {
     Ok(())
 }
 
-fn validate_pinned_artifact_url(url: &str, release_tag: &str) -> Result<(), PudlError> {
+pub fn validate_pinned_artifact_url(url: &str, release_tag: &str) -> Result<(), PudlError> {
     if !url.starts_with("https://") || url.len() > 1_024 || url.chars().any(char::is_control) {
         return Err(PudlError::UnpinnedRelease("artifact URL must be bounded HTTPS"));
     }
@@ -229,7 +229,15 @@ fn validate_pinned_artifact_url(url: &str, release_tag: &str) -> Result<(), Pudl
         return Err(PudlError::UnpinnedRelease("artifact URL missing path"));
     };
     let path_and_query = &after_scheme[path_idx..];
-    for seg in path_and_query.split(['/', '?', '&', '=']) {
+    let path_only = path_and_query.split(['?', '#']).next().unwrap_or("");
+    for seg in path_only.split('/') {
+        if seg == "." || seg == ".." {
+            return Err(PudlError::UnpinnedRelease(
+                "artifact URL path must not contain dot-segment traversal",
+            ));
+        }
+    }
+    for seg in path_and_query.split(['/', '?', '&', '=', '#']) {
         if !seg.is_empty() && is_forbidden_mutable_tag(seg) {
             return Err(PudlError::UnpinnedRelease(
                 "artifact URL contains mutable nightly/latest segment",
@@ -237,7 +245,7 @@ fn validate_pinned_artifact_url(url: &str, release_tag: &str) -> Result<(), Pudl
         }
     }
     let tag_needle = format!("/{release_tag}/");
-    if !path_and_query.contains(&tag_needle) {
+    if !path_only.contains(&tag_needle) {
         return Err(PudlError::UnpinnedRelease(
             "artifact URL path must explicitly pin the declared release tag",
         ));
@@ -491,20 +499,27 @@ impl PudlReleaseStore {
             if existing.sha256 == observed_sha
                 && existing.cas_blake3 == observed_blake3
                 && existing.size_bytes == raw_bytes.len() as u64
+                && existing.sha256 == spec.sha256
+                && existing.size_bytes == spec.size_bytes
             {
                 return Ok(existing.clone());
             }
+            let drift_obs = if existing.sha256 != observed_sha {
+                Digest::from_bytes(*observed_sha.as_bytes())
+            } else {
+                Digest::from_bytes(*spec.sha256.as_bytes())
+            };
             self.quarantine.push(QuarantineRecord {
                 release_tag: pin.release_tag().to_owned(),
                 target: artifact_name.to_owned(),
                 expected_digest: Digest::from_bytes(*existing.sha256.as_bytes()),
-                observed_digest: Digest::from_bytes(*observed_sha.as_bytes()),
-                reason: "artifact bytes changed under already-admitted release tag",
+                observed_digest: drift_obs,
+                reason: "artifact bytes or pin changed under already-admitted release tag",
             });
             return Err(PudlError::SchemaDrift {
                 release_tag: pin.release_tag().to_owned(),
                 target: artifact_name.to_owned(),
-                reason: "artifact bytes changed under already-admitted release tag",
+                reason: "artifact bytes or pin changed under already-admitted release tag",
             });
         }
 
@@ -674,10 +689,24 @@ fn validate_iso_date(date: &str) -> Result<i32, PudlError> {
         field: "period",
         reason: "invalid day",
     })?;
-    if !(1900..=2200).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !(1900..=2200).contains(&year) || !(1..=12).contains(&month) {
         return Err(PudlError::Invalid {
             field: "period",
             reason: "calendar date out of bounds",
+        });
+    }
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => 0,
+    };
+    if !(1..=max_day).contains(&day) {
+        return Err(PudlError::Invalid {
+            field: "period",
+            reason: "calendar day invalid for month/year",
         });
     }
     Ok(year)
@@ -917,10 +946,32 @@ impl PudlStagedRow {
             ("unit", self.unit.as_str()),
             ("raw_token", self.raw_token.as_str()),
         ] {
-            bounded(val, field).map_err(|_| PudlError::Invalid {
-                field,
-                reason: "staged row field must be bounded non-empty text",
-            })?;
+            if val.trim().is_empty() || bounded(val, field).is_err() {
+                return Err(PudlError::Invalid {
+                    field,
+                    reason: "staged row field must be bounded non-blank text",
+                });
+            }
+        }
+        if self.dimensions.len() > 64 {
+            return Err(PudlError::Invalid {
+                field: "dimensions",
+                reason: "staged row exceeds 64 dimensions",
+            });
+        }
+        for (k, v) in &self.dimensions {
+            if k.trim().is_empty() || bounded(k, "dimensions").is_err() {
+                return Err(PudlError::Invalid {
+                    field: "dimensions",
+                    reason: "dimension key must be bounded non-blank text",
+                });
+            }
+            if v.trim().is_empty() || bounded(v, "dimensions").is_err() {
+                return Err(PudlError::Invalid {
+                    field: "dimensions",
+                    reason: "dimension value must be bounded non-blank text",
+                });
+            }
         }
         self.period.validate()?;
         self.locator.validate()?;
@@ -1165,13 +1216,13 @@ impl PudlStagingIndex {
                 reason: "staged row release_tag differs from staging index release_tag",
             });
         }
-        if self.rows.len() >= MAX_PUDL_ROWS {
+        let digest = row.canonical_digest();
+        if !self.rows.contains_key(&digest) && self.rows.len() >= MAX_PUDL_ROWS {
             return Err(PudlError::Invalid {
                 field: "rows",
                 reason: "staging index row limit exceeded",
             });
         }
-        let digest = row.canonical_digest();
         self.rows.insert(digest, row);
         Ok(digest)
     }
@@ -1224,20 +1275,40 @@ impl PudlStagingIndex {
                 .filter(|r| r.vintage == PudlVintage::Original)
                 .collect()),
             PudlVintagePolicy::LatestPublished => {
-                let latest = matched
-                    .iter()
-                    .map(|r| (r.pudl_claimed_pub_time.unix_seconds(), r.filing_name.as_str()))
-                    .max();
-                match latest {
-                    Some((ts, fname)) => Ok(matched
-                        .into_iter()
-                        .filter(|r| {
-                            r.pudl_claimed_pub_time.unix_seconds() == ts
-                                && r.filing_name.as_str() == fname
-                        })
-                        .collect()),
-                    None => Ok(Vec::new()),
+                // Retain the latest published vintage per (period, line_or_concept, column, dimensions)
+                // slice so multi-year staging indexes do not silently drop earlier reporting years.
+                let mut best: BTreeMap<
+                    (&PudlPeriod, &str, PudlColumnPeriod, &BTreeMap<String, String>),
+                    (i64, &str),
+                > = BTreeMap::new();
+                for r in &matched {
+                    let slice_key = (
+                        &r.period,
+                        r.line_or_concept.as_str(),
+                        r.column,
+                        &r.dimensions,
+                    );
+                    let rank = (r.pudl_claimed_pub_time.unix_seconds(), r.filing_name.as_str());
+                    match best.get(&slice_key) {
+                        Some(&cur) if cur >= rank => {}
+                        _ => {
+                            best.insert(slice_key, rank);
+                        }
+                    }
                 }
+                Ok(matched
+                    .into_iter()
+                    .filter(|r| {
+                        let slice_key = (
+                            &r.period,
+                            r.line_or_concept.as_str(),
+                            r.column,
+                            &r.dimensions,
+                        );
+                        best.get(&slice_key)
+                            == Some(&(r.pudl_claimed_pub_time.unix_seconds(), r.filing_name.as_str()))
+                    })
+                    .collect())
             }
         }
     }
@@ -1294,7 +1365,10 @@ impl PudlStagingIndex {
                 .iter()
                 .filter(|(i_row, _, _, i_date)| {
                     i_row.respondent == d_row.respondent
+                        && i_row.filing_id == d_row.filing_id
                         && i_row.filing_name == d_row.filing_name
+                        && i_row.vintage == d_row.vintage
+                        && i_row.column == d_row.column
                         && i_row.pudl_claimed_pub_time == d_row.pudl_claimed_pub_time
                         && *i_date == end_date
                 })

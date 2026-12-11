@@ -177,11 +177,15 @@ pub fn decode_cubic_cdf_spec_json(raw: &[u8]) -> Result<ParsedCubicCdfSpec, Stri
     let Some(Value::Array(raw_segs)) = obj.get("segments") else {
         return Err("cubic_cdf_crps requires `segments` array".into());
     };
-    if raw_segs.is_empty() {
-        return Err("cubic_cdf_crps `segments` array must be non-empty".into());
+    const MAX_CUBIC_SEGMENTS: usize = 16_384;
+    if raw_segs.is_empty() || raw_segs.len() > MAX_CUBIC_SEGMENTS {
+        return Err("cubic_cdf_crps `segments` array must have 1..=16384 items".into());
     }
     let mut segments = Vec::with_capacity(raw_segs.len());
     for seg in raw_segs {
+        if !matches!(seg, Value::Object(_)) {
+            return Err("each cubic CDF segment must be a JSON object".into());
+        }
         let right = rf64(seg, "right")?;
         let ctrls = f64_arr(seg, "controls")?;
         let controls: [f64; 3] = ctrls
@@ -196,8 +200,8 @@ pub fn decode_cubic_cdf_spec_json(raw: &[u8]) -> Result<ParsedCubicCdfSpec, Stri
         .get("id")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or("tolerance missing non-empty `id`")?
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+        .ok_or("tolerance missing bounded non-empty `id`")?
         .to_owned();
     let row_hex = tol
         .get("row_digest")
