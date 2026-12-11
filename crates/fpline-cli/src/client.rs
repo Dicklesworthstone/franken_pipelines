@@ -1270,6 +1270,33 @@ mod tests {
     }
 
     #[test]
+    fn rm26_aliases_preserve_source_selectors_and_reject_caller_operands() {
+        for selector in ["nopr", "final"] {
+            let canonical = parse_daemon_command(&["ratebase", "known-answer", "run", "KA-RB-01",
+                "--oracle", selector, "--as-of", "anc_0000000000000042", "--allow-older-cut"])
+                .unwrap().unwrap();
+            let inline_oracle = format!("--oracle={selector}");
+            for id in ["--id=KA-RB-01", "--ka-id=KA-RB-01"] {
+                let alias = parse_daemon_command(&["ratebase", "known-answer", id,
+                    &inline_oracle, "--as-of=anc_0000000000000042", "--allow-older-cut=true"])
+                    .unwrap().unwrap();
+                assert_eq!(alias.verb, canonical.verb);
+                assert_eq!(alias.args, canonical.args);
+            }
+        }
+        for invalid in [
+            vec!["--oracle=nopr", "--oracle=final"],
+            vec!["--oracle=nopr", "--rows=[]"],
+            vec!["--oracle=final", "--ppi-base=100"],
+            vec!["--oracle=final", "--workbook=caller.xlsx"],
+        ] {
+            let mut words = vec!["ratebase", "known-answer", "run", "KA-RB-01"];
+            words.extend(invalid);
+            assert!(parse_daemon_command(&words).is_err());
+        }
+    }
+
+    #[test]
     fn known_answer_run_uses_the_catalog_on_the_way_to_the_daemon() {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         let oracle = "ee".repeat(32);

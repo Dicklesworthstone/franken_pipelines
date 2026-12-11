@@ -133,3 +133,57 @@ fn each_current_capture_grant_guards_diagnostics_before_hidden_cas_bytes() {
         assert_eq!(rig.node.cas().published_roots(), &roots);
     }
 }
+
+#[test]
+fn unrelated_reader_source_revocation_or_expiry_preserves_the_selected_workpaper() {
+    for unavailable in ["revoked", "expired"] {
+        let review = Workpaper::Final;
+        let Setup { rig, input, anchor, .. } = Setup::new(review, panel::bytes(review, Fault::None));
+        let mut rig = rig.deploy(review, Some(&input));
+        let baseline = rig.call("ratebase.known_answer", invocation(review, &anchor));
+        ok(&baseline);
+
+        // A reader can have permission declarations for sources used by other
+        // computations. This extra declaration is never a workpaper capture,
+        // an operand or a substitute for the five genuinely retained sources.
+        let mut unrelated = rig.fixture.current_rights.iter().find(|grant|
+            grant.forms.contains(&DisclosureForm::TypedValue)
+                && grant.forms.contains(&DisclosureForm::FreeText)
+                && rig.fixture.usage.sources.contains_key(&grant.source))
+            .unwrap().clone();
+        let usage = rig.fixture.usage.sources[&unrelated.source].clone();
+        unrelated.id = id("unrelated-workpaper-reader-grant");
+        unrelated.source.source = Digest::from_bytes(*sha(
+            b"Synthetic unrelated reader source; never consumed by this workpaper").as_bytes());
+        unrelated.validity = TimeInterval::new(at(0), at(80)).unwrap();
+        let other_source = unrelated.source;
+        assert!(!rig.fixture.usage.sources.contains_key(&other_source));
+        rig.fixture.current_rights.push(unrelated);
+        rig.fixture.usage.sources.insert(other_source, usage);
+        rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+        let mut rig = rig.deploy(review, Some(&input));
+        let granted = rig.call("ratebase.known_answer", invocation(review, &anchor));
+        ok(&granted);
+        assert_eq!(granted.envelope.data(), baseline.envelope.data());
+
+        if unavailable == "revoked" {
+            let unrelated = rig.fixture.current_rights.iter_mut()
+                .find(|grant| grant.source == other_source).unwrap();
+            assert!(unrelated.forms.remove(&DisclosureForm::TypedValue));
+            rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+        } else {
+            // Keep the old requested anchor and all five selected grants fixed.
+            // Only this unrelated grant expires at the service's current time.
+            rig.time(80);
+        }
+        let mut rig = rig.deploy(review, Some(&input));
+        let heads = rig.node.ledger().all_heads();
+        let roots = rig.node.cas().published_roots().clone();
+        let replay = rig.call("ratebase.known_answer", invocation(review, &anchor));
+        ok(&replay);
+        assert_eq!(replay.envelope.data(), baseline.envelope.data(), "{unavailable}");
+        assert_eq!(replay.envelope.anchor(), Some(anchor.as_str()));
+        assert_eq!(rig.node.ledger().all_heads(), heads);
+        assert_eq!(rig.node.cas().published_roots(), &roots);
+    }
+}

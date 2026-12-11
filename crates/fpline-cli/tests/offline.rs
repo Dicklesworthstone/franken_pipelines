@@ -79,6 +79,7 @@ fn daemon_command_discovery_uses_the_installed_catalog_without_credentials() {
         (&["forecast", "show"][..], "forecast.show", "--as-of"),
         (&["explain"][..], "explain.id", "--as-of"),
         (&["filing", "query"][..], "filing.query", "--cursor"),
+        (&["ratebase", "known-answer", "run"][..], "ratebase.known-answer.run", "--oracle"),
         (&["ratebase", "screen", "register"][..], "ratebase.screen.register", "--company-id"),
     ] {
         let (docs, _) = call(&["robot-docs", "--verb", verb], 0);

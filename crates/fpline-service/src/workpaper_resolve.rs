@@ -90,8 +90,13 @@ pub(crate) fn resolve(node: &ServiceNode, input: &WorkpaperKnownAnswer, anchor: 
     let sender = Label::new([Restriction::Internal]).ok()?;
     // Numeric and mismatch diagnostics require the aggregate TypedValue guard,
     // including the actual original workbook, map, report, oracle and tolerance.
-    let Projected::Visible(Ok(calculated)) = compare_workpaper(&workpaper, &oracle, &sender, context).ok()?
+    // Preserve the exact selected source use through both projections. Other
+    // owner-installed panels may have independently expired or revoked grants;
+    // they are neither operands nor disclosure uses of this comparison.
+    usage.form = DisclosureForm::TypedValue;
+    let calculation_context = ViewContext { usage: &usage, ..*context };
+    let Projected::Visible(Ok(calculated)) = compare_workpaper(&workpaper, &oracle, &sender, &calculation_context).ok()?
         else { return None; };
-    let Projected::Visible(Ok(view)) = calculated.project(context).ok()? else { return None; };
+    let Projected::Visible(Ok(view)) = calculated.project(&calculation_context).ok()? else { return None; };
     crate::workpaper_wire::encode(input, &view, &verified)
 }
