@@ -68,6 +68,10 @@ fn make_fact(
             parser_version: "1.0.0".into(),
             admission_seq: seq,
             anchor_id: format!("anc_{seq:016x}"),
+            // This synthetic fixture explicitly declares recipient availability
+            // alongside publication; production adapters must supply its own
+            // scoped delivery evidence. Tests below separate the two clocks.
+            available_to_decider: avail,
         },
         evidence_class: HarvestEvidenceClass::OfficialFiling,
         schema_fingerprint: schema_fp,
@@ -126,19 +130,21 @@ fn unit_support_vs_availability_straddle_unordered_and_no_policy() {
     assert_eq!(before.label, ReadLabel::OperationalAsKnownAt);
     assert_eq!(before.resolution, AsOfResolution::Empty);
 
-    // At publication (Jan 20, still before D+deadline): admitted (GATE-CORE-10 §9.8 early posting).
-    let at_pub = store
+    // At actual acquisition (Jan 21, still before D+deadline): admitted
+    // (GATE-CORE-10 §9.8 early posting). Publication alone cannot move the later
+    // acquisition into the Jan 20 operational information set.
+    let at_receipt = store
         .query_as_of(
             &cer_s,
             &AsOfReadMode::OperationalAsKnownAt {
                 cut_seq: 10,
-                decision_time: Instant::from_unix_seconds(1_768_867_200),
+                decision_time: Instant::from_unix_seconds(1_768_953_600),
                 force_vintage: None,
             },
             &AsOfQueryOptions::default(),
         )
         .unwrap();
-    assert_eq!(at_pub.require_resolved().unwrap().vintage_id, "cer-2026-01-20");
+    assert_eq!(at_receipt.require_resolved().unwrap().vintage_id, "cer-2026-01-20");
 
     // 2. straddle_excluded: interval [a, b] with a <= t < b excluded; forced -> 208 AvailabilityLookahead.
     let s2 = series("ferc.form2", "C000640", "p.521", "line_1");
@@ -313,10 +319,11 @@ fn partial_amendment_northwest_nil_withdrawal_ambiguous_and_parser_rerun() {
     assert_eq!(store.query_as_of(&p331, &pre, &AsOfQueryOptions::default()).unwrap().require_resolved().unwrap().vintage_id, "nw-orig");
     assert_eq!(store.query_as_of(&p520, &pre, &AsOfQueryOptions::default()).unwrap().require_resolved().unwrap().vintage_id, "nw-orig");
 
-    // Cut AT/AFTER 2026-08-20 returns revised p.521 & p.331 while p.520 keeps `nw-orig`.
+    // After acquisition of the 2026-08-20 filing, revised p.521 & p.331 become
+    // operationally eligible while p.520 keeps `nw-orig`.
     let post = AsOfReadMode::OperationalAsKnownAt {
         cut_seq: 10,
-        decision_time: Instant::from_unix_seconds(resub_t),
+        decision_time: Instant::from_unix_seconds(resub_t + 60),
         force_vintage: None,
     };
     assert_eq!(store.query_as_of(&p521, &post, &AsOfQueryOptions::default()).unwrap().require_resolved().unwrap().vintage_id, "nw-resub");
@@ -555,4 +562,188 @@ fn property_ingest_order_invariance_and_unrelated_series_isolation() {
         store_a.query_as_of(&s1, &mode, &AsOfQueryOptions::default()).unwrap(),
         store_b.query_as_of(&s1, &mode, &AsOfQueryOptions::default()).unwrap()
     );
+}
+
+fn availability_fixture() -> (VintageSeriesStore, VintageSeriesKey, Digest) {
+    let mut store = VintageSeriesStore::new();
+    let key = series("eia.wngsr", "lower48", "weekly", "working_gas");
+    let fingerprint = store.register_admitted_schema(
+        &key.source_key,
+        &SchemaStructure::JsonKeySet { keys: BTreeSet::from(["value".into()]) },
+        Instant::from_unix_seconds(0),
+        hash(b"golden:availability:v1"),
+    ).unwrap();
+    (store, key, fingerprint)
+}
+
+#[test]
+fn operational_reads_require_acquisition_and_evidenced_recipient_delivery() {
+    let cases = [
+        // Publication precedes acquisition, even though the supplied sequence
+        // fits. The independent public reconstruction is still available.
+        ("late-acquisition", 200, Some(AvailabilityWindow::exact(100)), None, 200),
+        // The source was acquired, but the recipient's supported delivery window
+        // straddles the decision. The upper endpoint is inclusive.
+        ("private-delivery", 110, Some(AvailabilityWindow::new(140, 160).unwrap()), Some(60), 160),
+        // A missing supported delivery is unknown; neither absent lag nor an
+        // explicitly zero lag replaces the evidence interval.
+        ("unknown-delivery", 110, None, None, 200),
+        ("zero-lag-without-delivery", 110, None, Some(0), 200),
+    ];
+    for (vintage, retrieved, recipient, lag, boundary) in cases {
+        let (mut store, key, fingerprint) = availability_fixture();
+        let mut fact = make_fact(key.clone(), vintage, true,
+            Some(AvailabilityWindow::exact(100)), retrieved, 1, fingerprint, "3500");
+        fact.admission.available_to_decider = recipient;
+        fact.private_receipt_lag_secs = lag;
+        store.ingest_fact(fact.clone()).unwrap();
+        let mode = AsOfReadMode::OperationalAsKnownAt {
+            cut_seq: 1, decision_time: Instant::from_unix_seconds(150), force_vintage: None,
+        };
+        let absent = store.query_as_of(&key, &mode, &AsOfQueryOptions::default()).unwrap();
+        assert_eq!(absent.label, ReadLabel::OperationalAsKnownAt);
+        assert_eq!(absent.resolution, AsOfResolution::Empty, "{vintage}");
+
+        let forced = AsOfReadMode::OperationalAsKnownAt {
+            cut_seq: 1, decision_time: Instant::from_unix_seconds(150),
+            force_vintage: Some(vintage.into()),
+        };
+        assert_eq!(store.query_as_of(&key, &forced, &AsOfQueryOptions::default())
+            .unwrap_err().refusal_code(), Some(208), "{vintage}");
+        let explicit = AsOfQueryOptions {
+            explicit_historical_vintage: Some(vintage.into()), ..Default::default()
+        };
+        assert_eq!(store.query_as_of(&key, &mode, &explicit).unwrap_err().refusal_code(),
+            Some(208), "{vintage}");
+
+        let public_mode = AsOfReadMode::HistoricalPublicAsOf {
+            public_time: Instant::from_unix_seconds(100),
+        };
+        for options in [AsOfQueryOptions::default(), explicit] {
+            let historical = store.query_as_of(&key, &public_mode, &options).unwrap();
+            assert_eq!(historical.label, ReadLabel::HistoricalPublicReconstruction);
+            assert_eq!(historical.require_resolved().unwrap(), &fact);
+        }
+
+        let at_boundary = AsOfReadMode::OperationalAsKnownAt {
+            cut_seq: 1, decision_time: Instant::from_unix_seconds(boundary), force_vintage: None,
+        };
+        let outcome = store.query_as_of(&key, &at_boundary, &AsOfQueryOptions::default()).unwrap();
+        if recipient.is_some() {
+            assert_eq!(outcome.require_resolved().unwrap(), &fact);
+            assert_eq!(outcome.require_resolved().unwrap().private_receipt_lag_secs, lag);
+        } else {
+            assert_eq!(outcome.resolution, AsOfResolution::Empty, "{vintage}");
+        }
+    }
+}
+
+#[test]
+fn recipient_evidence_never_establishes_publication_or_cut_membership() {
+    let (mut store, key, fingerprint) = availability_fixture();
+    let mut fact = make_fact(key.clone(), "private-only", true, None, 100, 2, fingerprint, "3500");
+    fact.admission.available_to_decider = Some(AvailabilityWindow::exact(100));
+    store.ingest_fact(fact.clone()).unwrap();
+    let historical = store.query_as_of(&key,
+        &AsOfReadMode::HistoricalPublicAsOf { public_time: Instant::from_unix_seconds(200) },
+        &AsOfQueryOptions::default()).unwrap();
+    assert_eq!(historical.resolution, AsOfResolution::UnknownAvailability);
+
+    let before_admission = AsOfReadMode::OperationalAsKnownAt {
+        cut_seq: 1, decision_time: Instant::from_unix_seconds(200), force_vintage: None,
+    };
+    assert_eq!(store.query_as_of(&key, &before_admission, &AsOfQueryOptions::default())
+        .unwrap().resolution, AsOfResolution::Empty);
+    let explicit = AsOfQueryOptions {
+        explicit_historical_vintage: Some("private-only".into()), ..Default::default()
+    };
+    assert_eq!(store.query_as_of(&key, &before_admission, &explicit).unwrap_err().refusal_code(), Some(208));
+    let forced = AsOfReadMode::OperationalAsKnownAt {
+        cut_seq: 1, decision_time: Instant::from_unix_seconds(200),
+        force_vintage: Some("private-only".into()),
+    };
+    assert_eq!(store.query_as_of(&key, &forced, &AsOfQueryOptions::default())
+        .unwrap_err().refusal_code(), Some(208));
+
+    let admitted = AsOfReadMode::OperationalAsKnownAt {
+        cut_seq: 2, decision_time: Instant::from_unix_seconds(100), force_vintage: None,
+    };
+    assert_eq!(store.query_as_of(&key, &admitted, &AsOfQueryOptions::default())
+        .unwrap().require_resolved().unwrap(), &fact);
+}
+
+#[test]
+fn later_reparse_cannot_replace_an_eligible_parse_at_an_older_delivery_cut() {
+    let (mut store, key, fingerprint) = availability_fixture();
+    let original = make_fact(key.clone(), "v1", true,
+        Some(AvailabilityWindow::exact(100)), 100, 1, fingerprint, "3500");
+    let mode = AsOfReadMode::OperationalAsKnownAt {
+        cut_seq: 10, decision_time: Instant::from_unix_seconds(150), force_vintage: None,
+    };
+    store.ingest_fact(original.clone()).unwrap();
+    let before = store.query_as_of(&key, &mode, &AsOfQueryOptions::default()).unwrap();
+
+    let mut reparse = original.clone();
+    reparse.admission.admission_seq = 2;
+    reparse.admission.anchor_id = "anc_reparse".into();
+    reparse.admission.parser_version = "2.0.0".into();
+    reparse.admission.available_to_decider = Some(AvailabilityWindow::exact(200));
+    store.ingest_fact(reparse.clone()).unwrap();
+    assert_eq!(store.query_as_of(&key, &mode, &AsOfQueryOptions::default()).unwrap(), before);
+    let explicit = AsOfQueryOptions {
+        explicit_historical_vintage: Some("v1".into()), ..Default::default()
+    };
+    assert_eq!(store.query_as_of(&key, &mode, &explicit).unwrap(), before);
+    let forced = AsOfReadMode::OperationalAsKnownAt {
+        cut_seq: 10, decision_time: Instant::from_unix_seconds(150), force_vintage: Some("v1".into()),
+    };
+    assert_eq!(store.query_as_of(&key, &forced, &AsOfQueryOptions::default()).unwrap(), before);
+
+    let current = AsOfReadMode::OperationalAsKnownAt {
+        cut_seq: 10, decision_time: Instant::from_unix_seconds(200), force_vintage: Some("v1".into()),
+    };
+    assert_eq!(store.query_as_of(&key, &current, &AsOfQueryOptions::default())
+        .unwrap().require_resolved().unwrap(), &reparse);
+
+    // Forcing an eligible source vintage selects that exact version even after a
+    // different issuer revision supersedes it.
+    let newer = make_fact(key.clone(), "v2", false,
+        Some(AvailabilityWindow::exact(120)), 120, 3, fingerprint, "3600");
+    store.ingest_fact(newer).unwrap();
+    store.record_amendment(AmendmentEdge {
+        source_key: key.source_key.clone(), respondent_id: key.respondent_id.clone(),
+        from_vintage_id: "v1".into(), to_vintage_id: "v2".into(),
+        scope: AmendmentScope::FullReplacement, recorded_at_seq: 4,
+    }).unwrap();
+    let latest = AsOfQueryOptions {
+        policy: Some(HarvestVintagePolicy::LatestAsKnownAt), ..Default::default()
+    };
+    assert_eq!(store.query_as_of(&key, &mode, &latest)
+        .unwrap().require_resolved().unwrap().vintage_id, "v2");
+    assert_eq!(store.query_as_of(&key, &forced, &AsOfQueryOptions::default()).unwrap(), before);
+    let contradictory = AsOfQueryOptions {
+        explicit_historical_vintage: Some("v2".into()), ..Default::default()
+    };
+    assert!(matches!(store.query_as_of(&key, &forced, &contradictory),
+        Err(VintageError::Invalid { field: "vintage", .. })));
+}
+
+#[test]
+fn supported_recipient_interval_is_validated_and_binds_fact_identity() {
+    let (mut store, key, fingerprint) = availability_fixture();
+    let mut fact = make_fact(key, "v1", true,
+        Some(AvailabilityWindow::exact(100)), 100, 1, fingerprint, "3500");
+    let original_digest = fact.canonical_digest();
+    fact.admission.available_to_decider = Some(AvailabilityWindow::new(100, 101).unwrap());
+    let latest_changed = fact.canonical_digest();
+    assert_ne!(original_digest, latest_changed);
+    fact.admission.available_to_decider = Some(AvailabilityWindow::exact(101));
+    assert_ne!(latest_changed, fact.canonical_digest());
+    fact.admission.available_to_decider = None;
+    assert_ne!(original_digest, fact.canonical_digest());
+    fact.admission.available_to_decider = Some(AvailabilityWindow {
+        earliest_unix_secs: 101, latest_unix_secs: 100,
+    });
+    assert!(matches!(store.ingest_fact(fact),
+        Err(VintageError::Invalid { field: "available_to_decider", .. })));
 }
