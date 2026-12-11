@@ -173,6 +173,22 @@ impl SessionAuthority {
         &self.active_world
     }
 
+    #[cfg(feature = "m0")]
+    pub(crate) fn has_issued_sessions(&self) -> bool {
+        self.next_id != 1 || !self.sessions.is_empty()
+    }
+
+    /// Bind an owner-supplied policy epoch before the first startup credential.
+    /// No loop over epochs, live-session reset or rollback is permitted.
+    #[cfg(feature = "m0")]
+    pub(crate) fn initialize_policy_epoch(&mut self, epoch: u64) -> Result<(), &'static str> {
+        if self.has_issued_sessions() || epoch < self.policy_epoch || epoch == 0 {
+            return Err("the initial session policy epoch must be monotone and set before credential issuance");
+        }
+        self.policy_epoch = epoch;
+        Ok(())
+    }
+
     /// Advance the deployment policy epoch, ending all sessions issued under older epochs immediately.
     pub fn bump_policy_epoch(&mut self) -> u64 {
         self.policy_epoch += 1;

@@ -65,7 +65,7 @@ impl ServiceNode {
         Ok(FilingQuarterSource { binding: FilingQuarterBinding { cell: b.cell.clone(), extraction: b.extraction.clone(), source_sha256s: b.source_sha256s.clone(), expected_fact: b.require_fact.clone() }, selected })
     }
 
-    pub(crate) fn run_cross_schedule_fuel_screen(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+    pub(crate) fn run_admitted_cross_schedule_fuel_screen(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
         self.run_cross_schedule_fuel_inner(s, args, verb).unwrap_or_else(|r| r)
     }
     fn run_cross_schedule_fuel_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> Result<ServiceReply, ServiceReply> {

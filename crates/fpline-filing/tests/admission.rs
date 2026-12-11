@@ -740,3 +740,42 @@ fn language_case_reset_and_blank_cannot_create_a_second_text_observation() {
     let (_, act, _) = handoff(nil.as_bytes());
     assert!(FilingFact::restore(a.fact().id(), a.fact().world(), &archived(&a), &registry(), &act, None).is_ok());
 }
+
+#[test]
+fn reporting_year_uses_source_local_date_kind_and_the_issued_support() {
+    let strict = PeriodConvention::RequireTimezone;
+    let fallback = PeriodConvention::FixedOffset { minutes_east_of_utc: -300,
+        authority: sha(b"synthetic reporting timezone") };
+    for (origin, convention, expected) in [
+        (XbrlPeriod::Instant(date("2025-12-31+14:00")), strict, 2025),
+        (XbrlPeriod::Instant(date("2025-12-31T23:30:00-02:00")), strict, 2025),
+        (XbrlPeriod::Instant(date("2025-12-31T24:00:00Z")), strict, 2026),
+        (XbrlPeriod::Instant(date("2026-01-01T00:15:00+14:00")), fallback, 2026),
+        (XbrlPeriod::Instant(date("2025-12-31")), fallback, 2025),
+        (XbrlPeriod::Duration { start: date("2025-10-01-03:00"), end: date("2026-01-01T00:00:00+14:00") },
+            strict, 2025),
+        (XbrlPeriod::Duration { start: date("2025-01-01-05:00"), end: date("2025-09-30-04:00") },
+            strict, 2025),
+    ] {
+        let issued = filing_period(&origin, convention).unwrap();
+        assert_eq!(xbrl_reporting_year(&origin, issued, convention).unwrap(), expected);
+        let other = FilingPeriod::Instant(fpline_time::Instant::from_unix_seconds(0));
+        assert!(xbrl_reporting_year(&origin, other, convention).is_err());
+    }
+}
+
+#[test]
+fn reporting_year_refuses_noncalendar_durations_in_the_source_timezone() {
+    for (start, end) in [
+        ("2025-01-01Z", "2025-01-01Z"),       // One reported day.
+        ("2024-01-01Z", "2025-12-31Z"),       // Two calendar years.
+        ("2025-04-01Z", "2025-09-30Z"),       // Six months outside calendar YTD.
+        ("2025-07-01Z", "2026-06-30Z"),       // Fiscal year.
+        ("2025-10-01Z", "2026-01-01T00:00:01+14:00"), // One second past quarter-end.
+    ] {
+        let origin = XbrlPeriod::Duration { start: date(start), end: date(end) };
+        let convention = PeriodConvention::RequireTimezone;
+        let issued = filing_period(&origin, convention).unwrap();
+        assert!(matches!(xbrl_reporting_year(&origin, issued, convention), Err(AdmissionError::UnsupportedPeriod)));
+    }
+}

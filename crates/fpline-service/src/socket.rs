@@ -3,6 +3,9 @@
 //! Wire framing (one NDJSON line per request, one NDJSON line per reply):
 //! Request: `{"credential_id":"...","token":"...","peer_uid":501,"audience":"fplined","verb":"doctor.run","args":{...},"idempotency_key":null}`
 //! Reply:   `{"exit":0,"human":"...","envelope":{...FMT-ENV-1...}}`
+//!
+//! `peer_uid` is optional legacy metadata, never an authentication input. The
+//! connected socket supplies the UID and this service fixes the audience.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -12,12 +15,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fpline_envelope::{Envelope, ExitCode, JsonValue, Mode, Refusal, json};
+use fpline_runtime::unix_peer::blocking_peer_uid;
 
 use crate::daemon::{ServiceNode, ServiceRequest};
 use crate::session::SessionCredential;
 
 /// Default per-peer read/write deadline so a stalled peer cannot wedge the daemon.
 pub const DEFAULT_PEER_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const SERVICE_AUDIENCE: &str = "fplined";
 
 struct SocketCleanupGuard {
     path: PathBuf,
@@ -59,11 +64,20 @@ pub fn handle_connection_with_timeout(
     mut stream: UnixStream,
     io_timeout: Duration,
 ) -> Result<(), String> {
-    let kernel_uid = fpline_runtime::unix_peer_uid(&stream)
-        .map_err(|e| format!("query kernel unix peer credentials: {e}"))?;
     let _ = stream.set_read_timeout(Some(io_timeout));
     let _ = stream.set_write_timeout(Some(io_timeout));
-    let reader_stream = stream.try_clone().map_err(|e| format!("clone unix stream: {e}"))?;
+    let peer_uid = match blocking_peer_uid(&mut stream) {
+        Ok(uid) => uid,
+        Err(_) => {
+            let (exit, human, envelope) = wire_authentication_refusal(
+                "The service could not verify the connected process's kernel credentials.",
+            )?;
+            return write_wire_reply(&mut stream, exit, human, envelope);
+        }
+    };
+    let reader_stream = stream
+        .try_clone()
+        .map_err(|e| format!("clone unix stream: {e}"))?;
     let mut reader = BufReader::new(reader_stream.take((json::MAX_BYTES as u64) + 1));
     let mut line = String::new();
     let n = reader.read_line(&mut line).map_err(|e| format!("read unix socket request: {e}"))?;
@@ -76,20 +90,19 @@ pub fn handle_connection_with_timeout(
         // Strict LF-only NDJSON framing: unterminated or CR-bearing requests MUST NOT dispatch or mutate state!
         wire_refusal(201, "UnterminatedNdjsonFrame", "Unix socket NDJSON request must end with a bare LF and contain no CR.", ExitCode::Usage, "Malformed NDJSON request frame (must be LF-terminated without CR).")?
     } else {
-        match decode_wire_request(line.as_bytes(), kernel_uid) {
+        match decode_wire_request(line.as_bytes(), peer_uid) {
             Ok(req) => {
                 let reply = node.dispatch(req);
                 let ev = reply.envelope.to_value().map_err(|e| format!("encode reply envelope: {e}"))?;
                 (reply.exit, reply.human, ev)
             }
-            Err(WireDecodeErr::PeerUidMismatch { claimed, kernel }) => wire_refusal(
-                305,
-                "WorldMismatch",
+            Err(WireRequestError::PeerUidMismatch { claimed, kernel }) => wire_authentication_refusal(
                 &format!("Wire peer_uid {claimed} does not match kernel socket peer credential {kernel}."),
-                ExitCode::Authorization,
-                "Caller wire peer_uid disagrees with OS socket peer credential.",
             )?,
-            Err(WireDecodeErr::Malformed) => wire_refusal(
+            Err(WireRequestError::AudienceMismatch) => wire_authentication_refusal(
+                "The requested audience is not this fplined service.",
+            )?,
+            Err(WireRequestError::Malformed) => wire_refusal(
                 201,
                 "MalformedWireRequest",
                 "Unix socket request JSON is malformed or missing required typed fields.",
@@ -98,6 +111,24 @@ pub fn handle_connection_with_timeout(
             )?,
         }
     };
+    write_wire_reply(&mut stream, exit, human, env_val)
+}
+
+fn wire_authentication_refusal(why: &str) -> Result<(ExitCode, String, JsonValue), String> {
+    let refusal = Refusal::new(305, "WorldMismatch", why, vec![], vec![])
+        .map_err(|error| format!("build authentication refusal: {error}"))?;
+    let envelope = Envelope::from_outcome("service.wire", None, Mode::Shadow, Err(refusal))
+        .and_then(|envelope| envelope.to_value())
+        .map_err(|error| format!("encode authentication refusal: {error}"))?;
+    Ok((ExitCode::Authorization, why.to_owned(), envelope))
+}
+
+fn write_wire_reply(
+    stream: &mut UnixStream,
+    exit: ExitCode,
+    human: String,
+    env_val: JsonValue,
+) -> Result<(), String> {
     let wire = JsonValue::Object(BTreeMap::from([
         ("exit".into(), JsonValue::unsigned(exit as u64)),
         ("human".into(), JsonValue::string(&human)),
@@ -186,15 +217,17 @@ pub fn serve_unix_socket_with_timeout(
     Ok(served)
 }
 
-enum WireDecodeErr {
-    PeerUidMismatch { claimed: u32, kernel: u32 },
+#[derive(Debug)]
+enum WireRequestError {
     Malformed,
+    PeerUidMismatch { claimed: u32, kernel: u32 },
+    AudienceMismatch,
 }
 
-fn decode_wire_request(bytes: &[u8], kernel_uid: u32) -> Result<ServiceRequest, WireDecodeErr> {
-    let val = json::parse(bytes).map_err(|_| WireDecodeErr::Malformed)?;
+fn decode_wire_request(bytes: &[u8], peer_uid: u32) -> Result<ServiceRequest, WireRequestError> {
+    let val = json::parse(bytes).map_err(|_| WireRequestError::Malformed)?;
     let JsonValue::Object(mut map) = val else {
-        return Err(WireDecodeErr::Malformed);
+        return Err(WireRequestError::Malformed);
     };
     let credential_id = map
         .remove("credential_id")
@@ -204,35 +237,41 @@ fn decode_wire_request(bytes: &[u8], kernel_uid: u32) -> Result<ServiceRequest, 
         .remove("token")
         .and_then(|v| v.as_str().map(ToOwned::to_owned))
         .unwrap_or_default();
+    // Kernel peer credentials are authoritative. Omitted/null legacy peer_uid
+    // defaults to the kernel UID; an explicitly conflicting wire peer_uid fails closed.
     match map.remove("peer_uid") {
         Some(JsonValue::Number(s)) => {
-            let claimed = s.parse::<u32>().map_err(|_| WireDecodeErr::Malformed)?;
-            if claimed != kernel_uid {
-                return Err(WireDecodeErr::PeerUidMismatch { claimed, kernel: kernel_uid });
+            let claimed = s.parse::<u32>().map_err(|_| WireRequestError::Malformed)?;
+            if claimed != peer_uid {
+                return Err(WireRequestError::PeerUidMismatch {
+                    claimed,
+                    kernel: peer_uid,
+                });
             }
         }
         None | Some(JsonValue::Null) => {}
-        _ => return Err(WireDecodeErr::Malformed),
+        _ => return Err(WireRequestError::Malformed),
     }
-    let peer_uid = kernel_uid;
-    let audience = map
-        .remove("audience")
-        .and_then(|v| v.as_str().map(ToOwned::to_owned))
-        .unwrap_or_else(|| "fplined".to_owned());
+    match map.remove("audience") {
+        None | Some(JsonValue::Null) => {}
+        Some(JsonValue::String(audience)) if audience == SERVICE_AUDIENCE => {}
+        Some(JsonValue::String(_)) => return Err(WireRequestError::AudienceMismatch),
+        _ => return Err(WireRequestError::Malformed),
+    }
     let verb = map
         .remove("verb")
         .and_then(|v| v.as_str().map(ToOwned::to_owned))
-        .ok_or(WireDecodeErr::Malformed)?;
+        .ok_or(WireRequestError::Malformed)?;
     let args = match map.remove("args") {
         Some(JsonValue::Object(m)) => m,
         None | Some(JsonValue::Null) => BTreeMap::new(),
-        _ => return Err(WireDecodeErr::Malformed),
+        _ => return Err(WireRequestError::Malformed),
     };
     let idempotency_key = match map.remove("idempotency_key") {
         None | Some(JsonValue::Null) => None,
         Some(JsonValue::String(s)) if !s.is_empty() => Some(s),
-        Some(JsonValue::String(_)) => return Err(WireDecodeErr::Malformed),
-        _ => return Err(WireDecodeErr::Malformed),
+        Some(JsonValue::String(_)) => return Err(WireRequestError::Malformed),
+        _ => return Err(WireRequestError::Malformed),
     };
     Ok(ServiceRequest {
         credential: SessionCredential {
@@ -240,7 +279,7 @@ fn decode_wire_request(bytes: &[u8], kernel_uid: u32) -> Result<ServiceRequest, 
             token,
         },
         peer_uid,
-        audience,
+        audience: SERVICE_AUDIENCE.to_owned(),
         verb,
         args,
         idempotency_key,

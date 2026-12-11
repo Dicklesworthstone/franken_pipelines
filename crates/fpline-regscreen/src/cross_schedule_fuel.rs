@@ -27,7 +27,7 @@ use std::{collections::BTreeMap, fmt};
 pub const MAX_FUEL_CASES: usize = 256;
 pub const MAX_STATION_ROWS: usize = 1024;
 pub const MAX_QUARTER_LINES: usize = 16;
-const MAX_SOURCE_SLOTS: usize = 4096;
+pub const MAX_SOURCE_SLOTS: usize = 4096;
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct FuelCaseKey {

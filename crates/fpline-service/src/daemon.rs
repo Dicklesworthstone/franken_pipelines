@@ -18,7 +18,7 @@ use fpline_envelope::{
 };
 use fpline_ledger::{
     Anchor, ContextHead, ContextId, DeltaRecord, F2Disposition, HeadWitness, LedgerStore, RepairPlan,
-    ServedAnchor, ServedContextHead, anchor_diff, publish_anchor, verify_segment_bytes,
+    ServedAnchor, ServedContextHead, publish_anchor, verify_segment_bytes,
 };
 use fpline_object::CasStore;
 use fpline_projection::{
@@ -28,6 +28,11 @@ use fpline_projection::{
 use fpline_registry::open_queue::OpenRegistry;
 use fpline_registry::wording::{RenderContext, WordingLint};
 use fpline_registry::{Idempotency, VerbClass, VerbEffect, VerbRow};
+
+#[path = "anchor_diff.rs"]
+mod diff;
+#[path = "replay_verify.rs"]
+mod replay;
 
 const DEFAULT_OPEN_TOML: &str = include_str!("../../../registries/open.toml");
 use fpline_runtime::region::{ChildFailure, NodeSupervisor};
@@ -136,6 +141,7 @@ impl OutboxDrainError {
 
 /// Complete `fplined` node state integrating all Layer-R crates and M0 service semantics.
 pub struct ServiceNode {
+    record_clock: Box<dyn crate::clock::RecordClock>,
     pub(crate) role: ProcessRole,
     pub(crate) data_dir: PathBuf,
     pub(crate) mode: Mode,
@@ -153,6 +159,7 @@ pub struct ServiceNode {
     pub(crate) executed_repairs: BTreeMap<String, JsonValue>,
     pending_repair_anchor: bool,
     cursors: BTreeMap<String, PageCursor>,
+    diff_pages: diff::DiffPages,
     pub(crate) certificates: BTreeMap<String, CertificateRecord>,
     #[cfg(feature = "m0")]
     pub(crate) forecasts: BTreeMap<String, crate::domain_verbs::StoredForecast>,
@@ -162,6 +169,12 @@ pub struct ServiceNode {
     pub(crate) role_catalog_count: usize,
     #[cfg(feature = "m0")]
     pub(crate) role_catalog_digest: Digest,
+    #[cfg(feature = "m0")]
+    pub(crate) forecast_verifier: Option<Box<dyn crate::forecast_verify::ForecastReadVerifier>>,
+    #[cfg(feature = "m0")]
+    pub(crate) forecast_logs: crate::forecast_log::ForecastLogPolicies,
+    #[cfg(feature = "m0")]
+    pub(crate) filing_reads: Option<crate::filing_access::FilingReadConfig>,
     pub(crate) batches_projected: Vec<ProjectionBatch>,
     pub(crate) projection_warm_status: String,
     pub(crate) anchor_counter: u64,
@@ -173,7 +186,33 @@ pub struct ServiceNode {
 
 impl ServiceNode {
     /// Open or initialize a `ServiceNode` under `data_dir`.
-    pub fn open(role: ProcessRole, data_dir: &Path, world: WorldId, session_secret: [u8; 32], wording_toml: Option<&str>) -> Result<Self, String> {
+    pub fn open(
+        role: ProcessRole,
+        data_dir: &Path,
+        world: WorldId,
+        session_secret: [u8; 32],
+        wording_toml: Option<&str>,
+    ) -> Result<Self, String> {
+        Self::open_with_clock(
+            role,
+            data_dir,
+            world,
+            session_secret,
+            wording_toml,
+            Box::new(crate::clock::SystemRecordClock),
+        )
+    }
+
+    /// Open with a trusted record-time provider. Source publication, receipt,
+    /// legal-decision and effective times remain independent input evidence.
+    pub fn open_with_clock(
+        role: ProcessRole,
+        data_dir: &Path,
+        world: WorldId,
+        session_secret: [u8; 32],
+        wording_toml: Option<&str>,
+        record_clock: Box<dyn crate::clock::RecordClock>,
+    ) -> Result<Self, String> {
         fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
         let mode = match &world {
             WorldId::Sim { .. } => Mode::Gym,
@@ -235,7 +274,9 @@ impl ServiceNode {
         let ops_dir = data_dir.join("ops");
         fs::create_dir_all(&ops_dir).map_err(|e| format!("create ops dir: {e}"))?;
         let lane_secret = load_or_create_lane_secret(&ops_dir, &session_secret)?;
-        fs::File::open(data_dir).and_then(|dir| dir.sync_all())
+        let mut osfs_init = OsDurableFs::new();
+        let flush_mode = fpline_runtime::storage::DurableFs::flush_mode(&osfs_init);
+        fpline_runtime::storage::DurableFs::flush_dir(&mut osfs_init, data_dir, flush_mode)
             .map_err(|e| format!("sync service data dir: {e}"))?;
         let anchors = load_anchors(&ops_dir, sessions.active_world())?;
         let mut persisted_anchor_counter = load_anchor_counter(&ops_dir);
@@ -246,6 +287,7 @@ impl ServiceNode {
         persisted_anchor_counter = persisted_anchor_counter.max(ledger_total_seq);
 
         let mut node = Self {
+            record_clock,
             role,
             data_dir: data_dir.to_path_buf(),
             mode,
@@ -263,6 +305,7 @@ impl ServiceNode {
             executed_repairs: BTreeMap::new(),
             pending_repair_anchor: false,
             cursors: BTreeMap::new(),
+            diff_pages: diff::DiffPages::default(),
             certificates: BTreeMap::new(),
             #[cfg(feature = "m0")]
             forecasts: BTreeMap::new(),
@@ -272,6 +315,12 @@ impl ServiceNode {
             role_catalog_count,
             #[cfg(feature = "m0")]
             role_catalog_digest,
+            #[cfg(feature = "m0")]
+            forecast_verifier: None,
+            #[cfg(feature = "m0")]
+            forecast_logs: Default::default(),
+            #[cfg(feature = "m0")]
+            filing_reads: None,
             batches_projected: Vec::new(),
             projection_warm_status: "uninitialized".to_owned(),
             anchor_counter: persisted_anchor_counter,
@@ -371,6 +420,14 @@ impl ServiceNode {
                 .map_err(|e| format!("warm projection load: {e}"))?
             {
                 Ok(_) => {
+                    // Verify every committed CELL-FIL batch's CAS source even on warm snapshot hit
+                    // so missing/corrupt CAS roots fail closed on restart (BD-026).
+                    for batch in self.ledger.batches_for(ContextId::CellFil) {
+                        if let Err(error) = self.project_filing_batch(batch) {
+                            self.projection.begin_rebuild(error.to_string());
+                            return Err(error.to_string());
+                        }
+                    }
                     self.projection_warm_status = "warm_snapshot".to_owned();
                     if self.ledger.is_degraded(ContextId::CellFil).is_none() {
                         self.supervisor.set_projection_ready(fil_head.seq);
@@ -386,44 +443,48 @@ impl ServiceNode {
         Ok(())
     }
 
-    /// Shared pure `CELL-FIL` delta -> `ProjectionBatch` decoder for both startup rebuild and `replay.verify`.
-    fn collect_cell_fil_projection_batches(&self, max_seq: Option<u64>) -> Result<(Vec<ProjectionBatch>, BTreeMap<String, u64>), String> {
+    /// Deterministically rebuild `self.projection` from the authoritative `LedgerStore`
+    /// and seal it to `self.latest_anchor_id` (used at startup and after reviewed repair).
+    /// Fails closed if any committed filing cannot be decoded or verified against CAS.
+    pub(crate) fn rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
         let mut batches = Vec::new();
-        let mut hwm: BTreeMap<String, u64> = BTreeMap::new();
-        for b in self.ledger.batches_for(ContextId::CellFil) {
-            if max_seq.is_some_and(|m| b.seq > m) { break; }
-            let mut events = Vec::new();
-            for d in &b.deltas {
-                if d.kind == "filing.fact" {
-                    let row = decode_filing_delta(b.seq, d).ok_or_else(|| format!("undecodable filing.fact delta at CELL-FIL seq {} subject '{}'", b.seq, d.subject))?;
-                    events.push(ProjectionEvent::UpsertFilingFact(row));
-                } else if d.kind == "tariff.doc" {
-                    let trow = decode_tariff_delta(b.seq, d).ok_or_else(|| format!("undecodable tariff.doc delta at CELL-FIL seq {} subject '{}'", b.seq, d.subject))?;
-                    events.push(ProjectionEvent::UpsertTariffText(trow));
+        for batch in self.ledger.batches_for(ContextId::CellFil) {
+            match self.project_filing_batch(batch) {
+                Ok(batch) => batches.push(batch),
+                Err(error) => {
+                    self.projection.begin_rebuild(error.to_string());
+                    return Err(error.to_string());
                 }
             }
-            hwm.insert("CELL-FIL".to_owned(), b.seq);
-            batches.push(ProjectionBatch { context: "CELL-FIL".into(), seq: b.seq, batch_digest: *b.digest().as_bytes(), events });
         }
-        Ok((batches, hwm))
-    }
-
-    fn rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
-        let (batches, hwm) = match self.collect_cell_fil_projection_batches(None) {
-            Ok(v) => v,
-            Err(m) => { self.projection.begin_rebuild(m.clone()); return Err(format!("cannot rebuild projection: {m}")); }
-        };
-        let anchor_id = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".to_owned());
-        self.projection.rebuild_from_log(&batches, ProjectionCut::from_heads(anchor_id, hwm)).map_err(|e| format!("rebuild projection from ledger: {e}"))?;
+        let hwm: BTreeMap<String, u64> = batches
+            .last()
+            .map(|b| (b.context.clone(), b.seq))
+            .into_iter()
+            .collect();
+        let anchor_id = self
+            .latest_anchor_id
+            .clone()
+            .unwrap_or_else(|| "anc_0000000000000000".to_owned());
+        let cut = ProjectionCut::from_heads(anchor_id, hwm);
+        self.projection
+            .rebuild_from_log(&batches, cut)
+            .map_err(|e| format!("rebuild projection from ledger: {e}"))?;
         self.batches_projected = batches;
         self.projection_warm_status = "rebuilt_from_log".to_owned();
-        if self.ledger.is_degraded(ContextId::CellFil).is_none() { self.supervisor.set_projection_ready(self.ledger.head(ContextId::CellFil).seq); }
+        if self.ledger.is_degraded(ContextId::CellFil).is_none() {
+            self.supervisor
+                .set_projection_ready(self.ledger.head(ContextId::CellFil).seq);
+        }
         let proj_dir = self.data_dir.join("projection");
         let _ = fs::create_dir_all(&proj_dir);
         if let Err(e) = self.projection.persist_warm_checkpoint(&proj_dir, "snapshot.fproj") {
             let msg = e.to_string();
-            if msg.contains("byte cap") { self.projection_warm_status = "rebuilt_from_log:checkpoint_skipped_cap".to_owned(); }
-            else { return Err(format!("persist warm projection checkpoint: {msg}")); }
+            if msg.contains("byte cap") {
+                self.projection_warm_status = "rebuilt_from_log:checkpoint_skipped_cap".to_owned();
+            } else {
+                return Err(format!("persist warm projection checkpoint: {msg}"));
+            }
         }
         Ok(())
     }
@@ -466,6 +527,79 @@ impl ServiceNode {
     #[must_use]
     pub fn cas(&self) -> &CasStore {
         &self.cas
+    }
+
+    /// Run an admitted source-owner operation against this node's existing
+    /// stores. The caller supplies the resolved principal and trusted policy
+    /// snapshots to the capture API while holding its policy-update lock.
+    /// This Rust owner entry point performs no HTTP and mints no source grant.
+    ///
+    /// Reconcile committed source state even if the operation later refuses,
+    /// for example because disclosure rights changed while a request was in
+    /// flight. An anchor publication failure leaves its durable receipt/pending
+    /// reservation available for authoritative recovery rather than dispatching
+    /// the same request a second time.
+    #[cfg(feature = "m0")]
+    pub fn with_governed_capture<T>(
+        &mut self,
+        principal: fpline_claim::ScopeId,
+        config: fpline_harvest::governor::GovernorConfig,
+        initial_at: Instant,
+        operation: impl FnOnce(
+            &mut crate::harvest_store::GovernedCaptureStore<'_>,
+        ) -> Result<T, crate::harvest_store::CaptureError>,
+    ) -> Result<T, crate::harvest_store::CaptureError> {
+        use crate::harvest_store::{CaptureError, CaptureScope, GovernedCaptureStore};
+
+        if self.role != ProcessRole::Harvester
+            || matches!(self.sessions.active_world(), WorldId::Sim { .. })
+        {
+            return Err(CaptureError::Invalid(
+                "governed capture requires a Shadow or Live harvester owner",
+            ));
+        }
+        let scope = CaptureScope {
+            world: self.sessions.active_world().clone(),
+            principal,
+            producer: self.ledger.writer_owner(ContextId::CellSrc)
+                .unwrap_or("fplined-CELL-SRC").to_owned(),
+            code_revision: "m0-dev".into(),
+            stack_lock_digest: self.stack_lock_digest,
+        };
+        let result = {
+            let mut store = GovernedCaptureStore::recover(
+                &mut self.ledger, &mut self.cas, scope, config, initial_at,
+            )?;
+            operation(&mut store)
+        };
+        if let Some(refusal) = self.ledger.is_degraded(ContextId::CellSrc) {
+            let _ = self.supervisor.report_writer_failure(
+                ContextId::CellSrc.as_str(),
+                0,
+                ChildFailure::PersistenceFault { detail: refusal.detail.clone() },
+            );
+            return match result {
+                Err(error) => Err(error),
+                Ok(_) => Err(CaptureError::Stopped),
+            };
+        }
+        let head = self.ledger.head(ContextId::CellSrc);
+        self.supervisor.record_verified_commit(ContextId::CellSrc.as_str(), head.seq)
+            .map_err(|error| CaptureError::Publication(error.to_string()))?;
+        let published = self.latest_anchor_id.as_deref()
+            .and_then(|id| self.anchor_at(id))
+            .is_some_and(|anchor| {
+                anchor.contexts.get(&ContextId::CellSrc).copied()
+                    .unwrap_or(ContextHead::GENESIS) == head
+            });
+        if !published {
+            let time = self.ledger.batches_for(ContextId::CellSrc).last()
+                .ok_or(CaptureError::Integrity("source head has no retained record-time evidence"))?
+                .record_time;
+            self.publish_current_anchor_with_evidence(time)
+                .map_err(CaptureError::Publication)?;
+        }
+        result
     }
 
     #[must_use]
@@ -719,6 +853,8 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             "tariff.ceiling" | "tariff.ceiling.run" => self.handle_tariff_ceiling(&session, &req.args),
             #[cfg(feature = "m0")]
+            "tariff.cos" => self.handle_tariff_cos(&session, &req.args),
+            #[cfg(feature = "m0")]
             "ratebase.pct" => self.handle_ratebase_pct(&session, &req.args),
             #[cfg(feature = "m0")]
             "ratebase.kahn" => self.handle_ratebase_kahn(&session, &req.args),
@@ -734,6 +870,10 @@ impl ServiceNode {
             "forecast.register" => {
                 self.handle_forecast_register(&session, &req.args, req.idempotency_key.as_deref())
             }
+            #[cfg(feature = "m0")]
+            "forecast.show" => self.handle_forecast_show(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "forecast.receipt.record" => self.handle_forecast_receipt_record(&session, &req.args, req.idempotency_key.as_deref()),
             #[cfg(feature = "m0")]
             "forecast.resolve" => {
                 self.handle_forecast_resolve(&session, &req.args, req.idempotency_key.as_deref())
@@ -815,7 +955,7 @@ impl ServiceNode {
             }
             "replay.bundle.show" => self.handle_replay_bundle_show(&session, &req.args),
             "replay.bundle.verify" => self.handle_replay_bundle_verify(&session, &req.args),
-            "replay.verify" => self.handle_replay_verify(&session, &req.args),
+            "replay.verify" => self.handle_replay_verify(&session, &req.args, req.idempotency_key.as_deref()),
             "replay.restore.run" => {
                 self.handle_replay_restore_run(&session, &req.args, req.idempotency_key.as_deref())
             }
@@ -882,12 +1022,7 @@ impl ServiceNode {
                 Err(e) => { ledger_ok = false; damage_notes.push(format!("{}:err({e})", ctx.as_str())); }
             }
         }
-        let expected_proj = self.projection.last_verified_digest().or_else(|| self.projection.canonical_digest().ok());
-        let proj_row = match expected_proj.map(|exp| self.projection.doctor_verify_digest(exp)).transpose() {
-            Ok(Some(d)) => doctor_row("CHK-PROJECTION-01", if self.projection.is_rebuilding() { "rebuilding" } else { "pass" }, &format!("anchor={} digest={} startup={} verified=true", self.projection.cut().anchor_id, hex_bytes(&d[..8]), self.projection_warm_status), "none"),
-            Ok(None) => doctor_row("CHK-PROJECTION-01", "fail", "unable to compute canonical projection digest", "fpline doctor --rebuild-projections"),
-            Err(e) => doctor_row("CHK-PROJECTION-01", "fail", &e.to_string(), "fpline doctor --rebuild-projections"),
-        };
+        let proj_row = self.doctor_projection();
         let (ob_ledger, _, post_conserved) = self.replay_cell_post_obligations();
         let persisted_ids = self.persisted_obligation_ids(&ob_ledger, None);
         let (q_status, q_detail, q_fix) = match (ob_ledger.check_quiescence(&persisted_ids), post_conserved) {
@@ -1027,8 +1162,22 @@ impl ServiceNode {
         let mut page = Vec::new();
         let mut last_returned = start_seq.saturating_sub(1);
         for b in all_batches {
-            if b.seq < start_seq || b.seq > pinned_max { continue; }
-            if page.len() as u64 >= limit { break; }
+            if b.seq < start_seq || b.seq > pinned_max {
+                continue;
+            }
+            // A legal batch ID contains its private admission digest. Generic
+            // operator log access does not replace current source and legal
+            // compartment checks; these records use the typed legal reader.
+            // Advance across hidden batches even when the visible page is full
+            // so a hidden-only suffix cannot create an empty continuation.
+            if b.deltas.iter().any(|delta| matches!(delta.kind.as_str(),
+                "legal.admitted" | "legal.admitted.fact-archive")) {
+                last_returned = b.seq;
+                continue;
+            }
+            if page.len() as u64 >= limit {
+                break;
+            }
             last_returned = b.seq;
             page.push(JsonValue::Object(BTreeMap::from([
                 ("context".into(), JsonValue::string(b.context.as_str())),
@@ -1128,54 +1277,6 @@ impl ServiceNode {
         self.reply_ok("anchor.show", Some(served.anchor_id.clone()), data, format!("anchor {}", served.anchor_id))
     }
 
-    /// Composable `BD-027` `anchor.diff` computed from the authoritative log suffix.
-    pub(crate) fn handle_anchor_diff(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("anchor.diff", &e); }
-        let Some(from_id) = args.get("from").and_then(JsonValue::as_str) else { return self.reply_refusal("anchor.diff", 201, "MissingArgument", "anchor diff requires --from <anc_...>.", ExitCode::Usage, vec![]); };
-        let to_id = args
-            .get("to")
-            .and_then(JsonValue::as_str)
-            .or(self.latest_anchor_id.as_deref())
-            .unwrap_or("");
-        let (Some(from_anc), Some(to_anc)) = (self.anchor_at(from_id), self.anchor_at(to_id))
-        else {
-            return self.reply_refusal("anchor.diff", 201, "AnchorNotFound", "One or both requested anchors do not exist.", ExitCode::DomainLaw, vec![]);
-        };
-        let subject_filter = args.get("subject").and_then(JsonValue::as_str);
-        let kind_filter = args.get("kind").and_then(JsonValue::as_str);
-        let visible_lane = if session.roles.contains(&ServiceRoleCap::OperatorRead) {
-            "operator"
-        } else {
-            "public"
-        };
-        let diff = anchor_diff(
-            &self.ledger,
-            from_anc,
-            to_anc,
-            subject_filter,
-            kind_filter,
-            Some(visible_lane),
-        );
-        let deltas: Vec<JsonValue> = diff
-            .entries
-            .iter()
-            .map(|e| {
-                JsonValue::Object(BTreeMap::from([
-                    ("context".into(), JsonValue::string(e.context.as_str())),
-                    ("seq".into(), JsonValue::unsigned(e.seq)),
-                    ("subject".into(), JsonValue::string(&e.delta.subject)),
-                    ("kind".into(), JsonValue::string(&e.delta.kind)),
-                    ("batch_id".into(), JsonValue::string(&e.batch_id)),
-                ]))
-            })
-            .collect();
-        let mut data = BTreeMap::new();
-        data.insert("from_anchor".into(), JsonValue::string(from_id));
-        data.insert("to_anchor".into(), JsonValue::string(to_id));
-        data.insert("delta_count".into(), JsonValue::unsigned(deltas.len() as u64));
-        data.insert("entries".into(), JsonValue::Array(deltas));
-        self.reply_ok("anchor.diff", Some(to_id.to_owned()), data, format!("anchor diff {from_id} -> {to_id}: {} change(s)", diff.entries.len()))
-    }
 
     /// `fpline repair prepare`: compute immutable reviewed repair plan digest bound to current heads.
     fn handle_repair_prepare(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
@@ -1288,6 +1389,18 @@ impl ServiceNode {
             return self.reply_refusal("repair.run", 201, "InvalidDigest", "Malformed 64-hex repair plan digest.", ExitCode::Usage, vec![]);
         };
 
+        // A reviewed repair can retire a corrupt, future-dated suffix. Check
+        // the heads it will retain, while observing the clock before any switch.
+        let evidence = match self.record_clock.observe().and_then(|evidence| {
+            self.check_record_time_at_retained_heads(evidence, Some(&plan))?;
+            Ok(evidence)
+        }) {
+            Ok(evidence) => evidence,
+            Err(error) => return self.reply_refusal_for(
+                Some(session), Some(plan.context.as_str()), "repair.run", 542,
+                "ClockUnavailable", &error, ExitCode::Degraded, vec![],
+            ),
+        };
         let receipt = match self.ledger.repair_run(&plan, approved_digest) {
             Ok(r) => r,
             Err(e) => {
@@ -1321,9 +1434,31 @@ impl ServiceNode {
         self.idempotency.record_committed_in_memory(rec);
         if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), Some(receipt.context.as_str()), "repair.run", 505, "Indeterminate", &format!("repair switched generation {} but idempotency persist failed (replay with same key): {e}", receipt.new_generation), ExitCode::Indeterminate, vec![]); }
 
-        if let Err(e) = self.publish_current_anchor() { return self.reply_refusal_for(Some(session), Some(receipt.context.as_str()), "repair.run", 505, "Indeterminate", &format!("repair switched generation {} but anchor publish failed: {e}", receipt.new_generation), ExitCode::Indeterminate, vec![]); }
+        if let Err(e) = self.publish_current_anchor_with_evidence(evidence) {
+            return self.reply_refusal_for(
+                Some(session),
+                Some(receipt.context.as_str()),
+                "repair.run",
+                505,
+                "Indeterminate",
+                &format!("repair switched generation {} but anchor publish failed: {e}", receipt.new_generation),
+                ExitCode::Indeterminate,
+                vec![],
+            );
+        }
         self.pending_repair_anchor = false;
-        if let Err(e) = self.rebuild_projection_from_ledger() { return self.reply_refusal_for(Some(session), Some(receipt.context.as_str()), "repair.run", 541, "ProjectionRebuildFailed", &e, ExitCode::Degraded, vec![]); }
+        if let Err(e) = self.rebuild_projection_from_ledger() {
+            return self.reply_refusal_for(
+                Some(session),
+                Some(receipt.context.as_str()),
+                "repair.run",
+                541,
+                "ProjectionRebuildFailed",
+                &e,
+                ExitCode::Degraded,
+                vec![],
+            );
+        }
         let mut data = BTreeMap::new();
         data.insert("already_prepared".into(), JsonValue::Bool(false));
         data.insert("receipt".into(), receipt_obj);
@@ -1336,6 +1471,22 @@ impl ServiceNode {
     fn handle_filing_ingest(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         // Authorize BEFORE dedup (§44.4)!
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) { return self.reply_auth_err("filing.ingest", &e); }
+
+        #[cfg(feature = "m0")]
+        if matches!(args.get("record_kind"), None | Some(JsonValue::Null) | Some(JsonValue::String(_)) if args.get("record_kind").and_then(JsonValue::as_str).unwrap_or("fact") == "fact")
+            && args.get("fact_id").and_then(JsonValue::as_str)
+                .map(str::trim)
+                .is_some_and(crate::filing_access::is_extracted_fact_id)
+        {
+            return self.reply_refusal(
+                "filing.ingest",
+                201,
+                "ReservedFilingIdentity",
+                "Content-addressed ff_ identities are created by source-backed filing admission.",
+                ExitCode::Usage,
+                vec![],
+            );
+        }
 
         let (scoped_key, req_digest) = match self.check_optional_keyed(session, "filing.ingest", Some("CELL-FIL"), args, idem_key, "Idempotency key already committed with a different filing payload.") {
             Ok(Ok(pair)) => pair,
@@ -1416,6 +1567,20 @@ impl ServiceNode {
             let msg = if cfg!(feature = "m0") { "record_kind must be fact|tariff_doc|etariff_xml|dbf|bls|ecfr_xml|xbrl_instance|cer_csv|ecollection_rss|admitted_*." } else { "record_kind must be fact|tariff_doc (enable feature 'm0' for decoded filing kinds)." };
             return self.reply_refusal("filing.ingest", 201, "InvalidRecordKind", msg, ExitCode::Usage, vec![]);
         }
+        #[cfg(feature = "m0")]
+        if args.get("fact_id").and_then(JsonValue::as_str)
+            .map(str::trim)
+            .is_some_and(crate::filing_access::is_extracted_fact_id)
+        {
+            return self.reply_refusal(
+                "filing.ingest",
+                201,
+                "ReservedFilingIdentity",
+                "Content-addressed ff_ identities are created by source-backed filing admission.",
+                ExitCode::Usage,
+                vec![],
+            );
+        }
 
         #[cfg(feature = "m0")]
         if let Some(raw_xbrl) = args.get("raw_xbrl").and_then(JsonValue::as_str)
@@ -1467,9 +1632,15 @@ impl ServiceNode {
             .expect("valid default amount scale");
         if let Err(e) = check_scale.encode_exact(amount_mantissa, amount_scale) { return self.reply_refusal("filing.ingest", 101, "ProjectionAdmissionRefused", &e.to_string(), ExitCode::DomainLaw, vec![]); }
 
-        // 1. Store pure canonical source record in CAS (no `_idem_*` leakage); embed
-        //    idempotency metadata only in the `CELL-FIL` delta payload for restart recovery.
-        let mut source_map = BTreeMap::from([
+        let evidence = match self.record_time_for_write(session, ContextId::CellFil, "filing.ingest") {
+            Ok(evidence) => evidence,
+            Err(reply) => return *reply,
+        };
+
+        // 1. Store pure canonical source record in CAS and in the `filing.fact` delta payload
+        //    (byte-for-byte identical, zero `_idem_*` leakage); record idempotency metadata in a
+        //    companion `filing.idempotency` delta in the same atomic `CELL-FIL` batch for crash recovery.
+        let source_map = BTreeMap::from([
             ("fact_id".into(), JsonValue::string(&fact_id)),
             ("company_id".into(), JsonValue::string(&company_id)),
             ("form_kind".into(), JsonValue::string(&form_kind)),
@@ -1482,7 +1653,7 @@ impl ServiceNode {
             ("amount_unit".into(), JsonValue::string(&amount_unit)),
             ("submitted_by".into(), JsonValue::string(&session.principal_id)),
         ]);
-        let cas_bytes = match json::encode(&JsonValue::Object(source_map.clone())) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", &e.to_string(), ExitCode::Usage, vec![]) };
+        let cas_bytes = match json::encode(&JsonValue::Object(source_map)) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", &e.to_string(), ExitCode::Usage, vec![]) };
         let (cas_manifest, _) = match self.cas.put_bytes(&cas_bytes) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
 
         // 2. Append to `CELL-FIL` via the single `fplined-CELL-FIL` writer region (INV-SUB-08).
@@ -1490,14 +1661,26 @@ impl ServiceNode {
         let next_seq = head.seq + 1;
         let status_ref_str = format!("fil_{next_seq:08}");
         let prelim_str = json::encode(&JsonValue::Object(BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("fact_id".into(), JsonValue::string(&fact_id)), ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex()))]))).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        let mut deltas = vec![DeltaRecord { subject: fact_id.clone(), kind: "filing.fact".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: cas_bytes }];
         if let Some(ref key) = scoped_key {
-            insert_idem_fields(&mut source_map, key, &req_digest, &session.principal_id, &status_ref_str, Some(&prelim_str));
+            let mut idem_map = BTreeMap::new();
+            insert_idem_fields(&mut idem_map, key, &req_digest, &session.principal_id, &status_ref_str, Some(&prelim_str));
+            let idem_bytes = match json::encode(&JsonValue::Object(idem_map)) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", &e.to_string(), ExitCode::Usage, vec![]) };
+            deltas.push(DeltaRecord { subject: fact_id.clone(), kind: "filing.idempotency".into(), lane: "operator".into(), cas_root: None, refs: Vec::new(), payload: idem_bytes });
         }
-        let delta_bytes = match json::encode(&JsonValue::Object(source_map)) { Ok(v) => v, Err(e) => return self.reply_refusal("filing.ingest", 201, "InvalidFilingField", &e.to_string(), ExitCode::Usage, vec![]) };
-        let evidence = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).expect("time evidence");
-        let delta = DeltaRecord { subject: fact_id.clone(), kind: "filing.fact".into(), lane: "operator".into(), cas_root: Some(cas_manifest.root), refs: Vec::new(), payload: delta_bytes };
         let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
-        let receipt = match self.append_durable_delta(ContextId::CellFil, "batch-fil", delta, witness, evidence) {
+        let writer_owner = self.ledger.writer_owner(ContextId::CellFil).unwrap_or("fplined-CELL-FIL").to_owned();
+        let receipt = match self.ledger.append_batch(
+            ContextId::CellFil,
+            format!("batch-fil-{next_seq}"),
+            &writer_owner,
+            "m0-dev",
+            self.stack_lock_digest,
+            DurabilityClass::Durable,
+            deltas,
+            vec![witness],
+            Some(evidence),
+        ) {
             Ok(r) => r,
             Err(e) => {
                 let (code, title, exit) = match e.exit_code() {
@@ -1553,9 +1736,8 @@ impl ServiceNode {
                 .begin_rebuild("projection apply failed after authoritative ledger commit");
             return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "ProjectionRebuilding", &e.to_string(), ExitCode::Degraded, vec![]);
         }
-        self.batches_projected.push(proj_batch);
 
-        let anchor_id = match self.publish_current_anchor() {
+        let anchor_id = match self.publish_current_anchor_with_evidence(evidence) {
             Ok(id) => id,
             Err(e) => {
                 self.projection
@@ -1608,16 +1790,104 @@ impl ServiceNode {
 
     /// Query indexed filing facts from `ProjectionStore` pinned to the active whole cut,
     /// supporting exact 16-byte decimal range bounds, year bounds, and checked `i128` aggregation.
-    pub(crate) fn handle_filing_query(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("filing.query", &e); }
-        let form_kind = match optional_opt_str_arg(args, "form_kind") { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]) };
-        let company_id = match optional_opt_str_arg(args, "company_id") { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]) };
-        let report_year_min = match optional_u32_arg(args, "report_year_min") { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]) };
-        let report_year_max = match optional_u32_arg(args, "report_year_max") { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]) };
-        let min_amount = match parse_optional_decimal_bound(args, "min_amount_mantissa", "min_amount_scale", DEFAULT_AMOUNT_SCALE) { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidAmountBound", &msg, ExitCode::Usage, vec![]) };
-        let max_amount = match parse_optional_decimal_bound(args, "max_amount_mantissa", "max_amount_scale", DEFAULT_AMOUNT_SCALE) { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidAmountBound", &msg, ExitCode::Usage, vec![]) };
-        let allow_older_cut = match optional_bool_arg(args, "allow_older_cut", false) { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]) };
-        let want_aggregate = match optional_bool_arg(args, "aggregate", false) { Ok(v) => v, Err(msg) => return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]) };
+    pub(crate) fn handle_filing_query(
+        &self,
+        session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err("filing.query", &e);
+        }
+        match args.get("source") {
+            Some(JsonValue::String(source)) if source == "extracted" => {
+                #[cfg(feature = "m0")]
+                return self.handle_extracted_filing_query(session, args);
+                #[cfg(not(feature = "m0"))]
+                return self.reply_refusal("filing.query", 201, "SourceUnavailable",
+                    "Source-extracted filing queries require the m0 service feature.", ExitCode::Usage, vec![]);
+            }
+            None | Some(JsonValue::Null) => {},
+            Some(JsonValue::String(source)) if source == "projection" => {},
+            _ => return self.reply_refusal("filing.query", 201, "InvalidSource",
+                "source must be projection or extracted.", ExitCode::Usage, vec![]),
+        }
+        if args.keys().any(|key| matches!(key.as_str(), "parser" | "parser_version"
+            | "read_mode" | "vintage_policy" | "decided_at_unix_secs" | "schedule" | "concept"))
+        {
+            return self.reply_refusal("filing.query", 201, "InvalidSourceFilter",
+                "Read mode, parser, vintage policy, decision time, schedule and concept filters require source=extracted.",
+                ExitCode::Usage, vec![]);
+        }
+        let form_kind = match optional_opt_str_arg(args, "form_kind") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let company_id = match optional_opt_str_arg(args, "company_id") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let report_year_min = match optional_u32_arg(args, "report_year_min") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let report_year_max = match optional_u32_arg(args, "report_year_max") {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let min_amount = match parse_optional_decimal_bound(args, "min_amount_mantissa", "min_amount_scale", DEFAULT_AMOUNT_SCALE) {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidAmountBound", &msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let max_amount = match parse_optional_decimal_bound(args, "max_amount_mantissa", "max_amount_scale", DEFAULT_AMOUNT_SCALE) {
+            Ok(v) => v,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidAmountBound", &msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let allow_older_cut = match optional_bool_arg(args, "allow_older_cut", false) {
+            Ok(b) => b,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let want_aggregate = match optional_bool_arg(args, "aggregate", false) {
+            Ok(b) => b,
+            Err(msg) => {
+                return self.reply_refusal("filing.query", 201, "InvalidFilter", msg, ExitCode::Usage, vec![]);
+            }
+        };
+        let page = match self.resolve_filing_page(session, args, allow_older_cut, want_aggregate) {
+            Ok(page) => page,
+            Err(reply) => return *reply,
+        };
+        let cut = &page.cut;
+        let replay;
+        let projection = if cut == self.projection.cut() {
+            if let Err(error) = self.verify_filing_cut(cut) {
+                return self.filing_reply_at_cut(
+                    self.filing_projection_error(session, "filing.query", &error), cut,
+                );
+            }
+            &self.projection
+        } else {
+            replay = match self.replay_filing_cut(cut.clone()) {
+                Ok(store) => store,
+                Err(error) => return self.filing_reply_at_cut(
+                    self.filing_projection_error(session, "filing.query", &error), cut,
+                ),
+            };
+            &replay
+        };
         let query = FilingQuery {
             form_kind,
             company_id,
@@ -1629,36 +1899,63 @@ impl ServiceNode {
             required_cut: None,
         };
 
-        let ans = match self.projection.query_filing_facts(&query) {
+        let ans = match projection.query_filing_page(&query, page.offset, page.limit + 1) {
             Ok(a) => a,
-            Err(e) => {
-                let (code, exit) = match e.refusal_code() {
-                    Some("FPLINE-REF-540") => (540, ExitCode::Degraded),
-                    Some("FPLINE-REF-541") => (541, ExitCode::Degraded),
-                    Some("FPLINE-REF-101") => (101, ExitCode::DomainLaw),
-                    _ => (542, ExitCode::Degraded),
-                };
-                return self.reply_refusal("filing.query", code, "ProjectionUnavailable", &e.to_string(), exit, vec![]);
-            }
+            Err(error) => return self.filing_reply_at_cut(
+                self.filing_projection_error(session, "filing.query", &error), cut,
+            ),
         };
 
-        let rows_val = fpline_projection::delta_codec::encode_filing_rows_json(&ans.value)
-            .ok().and_then(|b| json::parse(&b).ok()).unwrap_or(JsonValue::Array(Vec::new()));
-        let mut data = BTreeMap::from([("rows".into(), rows_val)]);
+        let (rows, next_cursor) = match self.filing_page_rows(&page, session, &ans.value) {
+            Ok(data) => data,
+            Err(reply) => return *reply,
+        };
+        let returned = rows.len();
+        let mut data = BTreeMap::from([
+            ("rows".into(), JsonValue::Array(rows)),
+            ("next_cursor".into(), next_cursor),
+        ]);
         if want_aggregate {
-            match self.projection.aggregate_filing_amounts(&query) {
+            match projection.aggregate_filing_amounts(&query) {
                 Ok(agg_ans) => {
                     let av = fpline_projection::delta_codec::encode_filing_aggregate_json(&agg_ans.value)
-                        .ok().and_then(|b| json::parse(&b).ok()).unwrap_or(JsonValue::Null);
+                        .ok()
+                        .and_then(|b| json::parse(&b).ok())
+                        .unwrap_or(JsonValue::Null);
                     data.insert("aggregate".into(), av);
                 }
-                Err(_) if ans.value.is_empty() => { data.insert("aggregate".into(), JsonValue::Null); }
-                Err(e) => return self.reply_refusal("filing.query", 101, "AggregateFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
+                Err(_) if ans.value.is_empty() => {
+                    data.insert("aggregate".into(), JsonValue::Null);
+                }
+                Err(e) => {
+                    return self.filing_reply_at_cut(
+                        self.reply_refusal(
+                            "filing.query",
+                            101,
+                            "AggregateFailed",
+                            &e.to_string(),
+                            ExitCode::DomainLaw,
+                            vec![],
+                        ),
+                        cut,
+                    );
+                }
             }
         }
-        data.insert("projection_backend".into(), JsonValue::string(ans.backend.as_str()));
-        data.insert("projection_digest".into(), JsonValue::string(hex_bytes(&ans.projection_digest)));
-        self.reply_ok("filing.query", Some(ans.anchor.anchor_id), data, format!("filing query returned {} row(s)", ans.value.len()))
+        data.insert(
+            "projection_backend".into(),
+            JsonValue::string(ans.backend.as_str()),
+        );
+        data.insert(
+            "projection_digest".into(),
+            JsonValue::string(hex_bytes(&ans.projection_digest)),
+        );
+        self.reply_ok(
+            "filing.query",
+            Some(ans.anchor.anchor_id),
+            data,
+            format!("filing query returned {returned} row(s)"),
+        )
     }
 
     /// Tariff full-text search + unified wording lint check (`BD-019`).
@@ -1706,7 +2003,7 @@ impl ServiceNode {
         self.reply_ok("tariff.search", Some(ans.anchor.anchor_id), data, format!("tariff search returned {} row(s)", ans.value.len()))
     }
 
-    /// Exact FERC 18 CFR 342.3 oil-index ceiling calculation wired directly to `fpline-tariff::ceiling::next`.
+    /// Resolve the actual dated movement and source-reconstructed index notice.
     #[cfg(feature = "m0")]
     pub(crate) fn handle_tariff_ceiling(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("tariff.ceiling", &e); }
@@ -1715,74 +2012,7 @@ impl ServiceNode {
         {
             return self.handle_tariff_admitted(session, args);
         }
-        let prior_units = match args
-            .get("prior_units")
-            .and_then(JsonValue::as_str)
-            .and_then(|s| s.parse::<i128>().ok())
-        {
-            Some(v) => v,
-            None => {
-                return self.reply_refusal("tariff.ceiling", 201, "MissingPriorUnits", "tariff ceiling requires --prior-units <i128 hundredths-of-cent per bbl>.", ExitCode::Usage, vec![]);
-            }
-        };
-        let Some(mult_millionths) = args.get("multiplier_millionths").and_then(JsonValue::as_str).and_then(|s| s.parse::<i128>().ok()) else {
-            return self.reply_refusal("tariff.ceiling", 201, "MissingMultiplier", "tariff ceiling requires --multiplier-millionths <i128 six-decimal notice factor>.", ExitCode::Usage, vec![]);
-        };
-        let source_ref = match optional_str_arg(args, "source_ref", "supplied:notice") { Ok(s) => s, Err(m) => return self.reply_refusal("tariff.ceiling", 201, "InvalidSourceRef", m, ExitCode::Usage, vec![]) };
-        let basis_citation = format!("{source_ref}:basis");
-        let Ok(basis_id) = fpline_units::BasisId::new("BASE-BBL-60F-GSV") else { return self.reply_refusal("tariff.ceiling", 180, "BasisError", "Failed to construct canonical barrel basis.", ExitCode::DomainLaw, vec![]); };
-        let Ok(basis_src) = fpline_units::Source::new(&basis_citation, hash(basis_citation.as_bytes())) else { return self.reply_refusal("tariff.ceiling", 180, "BasisSourceError", "Invalid basis source citation.", ExitCode::Usage, vec![]); };
-        let Ok(basis_row) = fpline_money::BasisRow::new(basis_id, fpline_money::Unit::Barrel, fpline_money::BasisDefinition::Liquid(fpline_money::LiqBasis::Gsv60F), basis_src) else { return self.reply_refusal("tariff.ceiling", 180, "BasisMismatch", "Invalid liquid barrel basis row.", ExitCode::DomainLaw, vec![]); };
-        let price = match fpline_money::Price::new(fpline_money::Ccy::Usd, prior_units, fpline_tariff::ceiling::CEILING_SCALE, fpline_units::KindAndBasis { kind: "liq_volume", basis: basis_row.id().clone() }) {
-            Ok(p) => p,
-            Err(e) => return self.reply_refusal("tariff.ceiling", 182, "InvalidPrice", &e.to_string(), ExitCode::DomainLaw, vec![]),
-        };
-        let ceiling_cents = match fpline_tariff::CeilingCents::from_price(price, basis_row) { Ok(v) => v, Err(e) => return self.reply_refusal("tariff.ceiling", e.refusal_code().unwrap_or(180), "InvalidCeilingOperand", &e.to_string(), ExitCode::DomainLaw, vec![]) };
-        let Ok(prior_src) = fpline_tariff::SourceIdentity::new(format!("{source_ref}:prior"), hash(source_ref.as_bytes())) else { return self.reply_refusal("tariff.ceiling", 201, "InvalidSourceRef", "Invalid prior ceiling source reference.", ExitCode::Usage, vec![]); };
-        let Ok(notice_src) = fpline_tariff::SourceIdentity::new(format!("{source_ref}:notice"), hash(source_ref.as_bytes())) else { return self.reply_refusal("tariff.ceiling", 201, "InvalidSourceRef", "Invalid notice source reference.", ExitCode::Usage, vec![]); };
-        let prior_op = fpline_tariff::CeilingOperand::new(ceiling_cents, prior_src);
-        let notice = match fpline_tariff::NoticeMultiplier::from_decimal(mult_millionths, fpline_tariff::ceiling::NOTICE_SCALE, notice_src) {
-            Ok(n) => n,
-            Err(e) => return self.reply_refusal("tariff.ceiling", 201, "InvalidNoticeMultiplier", &e.to_string(), ExitCode::Usage, vec![]),
-        };
-        let rules = fpline_tariff::CeilingRules::v1();
-        let outcome = match fpline_tariff::ceiling::next(&prior_op, &notice, &rules) { Ok(v) => v, Err(e) => return self.reply_refusal("tariff.ceiling", e.refusal_code().unwrap_or(180), "CeilingCalcFailed", &e.to_string(), ExitCode::DomainLaw, vec![]) };
-        let mut data = BTreeMap::from([
-            ("rules_version".into(), JsonValue::string(outcome.rules().rules_version())), ("rounding_id".into(), JsonValue::string(outcome.rules().rounding_id())),
-            ("scale".into(), JsonValue::unsigned(u64::from(fpline_tariff::ceiling::CEILING_SCALE))), ("unit".into(), JsonValue::string("USD/bbl")),
-            ("basis".into(), JsonValue::string("BASE-BBL-60F-GSV")), ("rounding_tie".into(), JsonValue::Bool(outcome.rounding_tie())),
-            ("lower_units".into(), JsonValue::string(outcome.lower().units().to_string())), ("upper_units".into(), JsonValue::string(outcome.upper().units().to_string())),
-            ("single_units".into(), outcome.single_value().map_or(JsonValue::Null, |s| JsonValue::string(s.units().to_string()))),
-            ("fingerprint".into(), JsonValue::string(outcome.fingerprint().to_hex())),
-        ]);
-        if let Some(raw_year) = args.get("index_year").filter(|v| !matches!(v, JsonValue::Null)) {
-            let Some(year) = (match raw_year {
-                JsonValue::Number(s) | JsonValue::String(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && !(s.len() > 1 && s.starts_with('0')) => s.parse::<i32>().ok(),
-                _ => None,
-            }) else {
-                return self.reply_refusal("tariff.ceiling", 201, "InvalidIndexPeriod", "--index-year must be an integer calendar year.", ExitCode::Usage, vec![]);
-            };
-            let offset = match args.get("utc_offset_seconds") {
-                None | Some(JsonValue::Null) => 0i32,
-                Some(JsonValue::Number(s)) | Some(JsonValue::String(s)) => match s.parse::<i32>() {
-                    Ok(v) => v,
-                    Err(_) => return self.reply_refusal("tariff.ceiling", 201, "InvalidIndexPeriod", "--utc-offset-seconds must be a signed 32-bit integer.", ExitCode::Usage, vec![]),
-                },
-                _ => return self.reply_refusal("tariff.ceiling", 201, "InvalidIndexPeriod", "--utc-offset-seconds must be a signed 32-bit integer.", ExitCode::Usage, vec![]),
-            };
-            let period = match fpline_tariff::movement::index_period(year, offset) {
-                Ok(p) => p,
-                Err(e) => return self.reply_refusal("tariff.ceiling", 201, "InvalidIndexPeriod", &e.to_string(), ExitCode::Usage, vec![]),
-            };
-            data.insert("index_year".into(), JsonValue::Number(year.to_string()));
-            data.insert("utc_offset_seconds".into(), JsonValue::Number(offset.to_string()));
-            data.insert("index_period_start_unix".into(), JsonValue::Number(period.start().unix_seconds().to_string()));
-            data.insert("index_period_end_unix".into(), JsonValue::Number(period.end().unix_seconds().to_string()));
-        } else if args.get("utc_offset_seconds").is_some_and(|v| !matches!(v, JsonValue::Null)) {
-            return self.reply_refusal("tariff.ceiling", 201, "InvalidIndexPeriod", "--utc-offset-seconds requires --index-year.", ExitCode::Usage, vec![]);
-        }
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok("tariff.ceiling", anchor, data, format!("oil-index ceiling: lower={} upper={} tie={}", outcome.lower().units(), outcome.upper().units(), outcome.rounding_tie()))
+        self.run_ceiling_source_screen(session, args, "tariff.ceiling")
     }
 
     /// Return the authenticated caller's bound session principal metadata without exposing tokens (`BD-034`).
@@ -2012,6 +2242,7 @@ impl ServiceNode {
         let epochs = self.erb_registry_epochs();
         let world = self.sessions.active_world().clone();
         let secret = self.lane_secret;
+        let orig_anchor = self.anchors.get(&loaded.bundle.anchor_id).map(|s| s.anchor.clone());
         match fpline_ledger::recovery::restore_bundle_to_empty_host(
             &source_dir,
             &loaded.frame_bytes,
@@ -2034,9 +2265,14 @@ impl ServiceNode {
                     }
                 }
                 let expected_anc = &loaded.bundle.anchor_id;
-                let ev = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).map_err(|e| e.to_string())?;
-                let ep = loaded.bundle.registry_epochs.get("gates.toml").copied().unwrap_or(rebuilt.sessions.policy_epoch()).max(1);
-                let recomputed = publish_anchor(&rebuilt.ledger, expected_anc, 1, 1, ep, rebuilt.tz_snapshot_digest, rebuilt.stack_lock_digest, "m0-dev", ev).map_err(|e| e.to_string())?;
+                let (reg_ep, sch_ep, pol_ep, tz_dig, stack_dig, code_rev, ev) = if let Some(ref orig) = orig_anchor {
+                    (orig.registry_epoch, orig.schema_epoch, orig.policy_epoch, orig.tz_snapshot, orig.stack_lock_digest, orig.code_rev.as_str(), orig.record_time)
+                } else {
+                    let ev = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).map_err(|e| e.to_string())?;
+                    let ep = loaded.bundle.registry_epochs.get("gates.toml").copied().unwrap_or(rebuilt.sessions.policy_epoch()).max(1);
+                    (1, 1, ep, rebuilt.tz_snapshot_digest, rebuilt.stack_lock_digest, "m0-dev", ev)
+                };
+                let recomputed = publish_anchor(&rebuilt.ledger, expected_anc, reg_ep, sch_ep, pol_ep, tz_dig, stack_dig, code_rev, ev).map_err(|e| e.to_string())?;
                 if *recomputed.digest().as_bytes() != loaded.bundle.anchor_digest {
                     return Err(format!("restored anchor digest mismatch for {expected_anc}"));
                 }
@@ -2356,11 +2592,14 @@ impl ServiceNode {
     }
 
     pub(crate) fn publish_current_anchor(&mut self) -> Result<String, String> {
+        let evidence = self.observe_record_time()?;
+        self.publish_current_anchor_with_evidence(evidence)
+    }
+
+    pub(crate) fn publish_current_anchor_with_evidence(&mut self, evidence: TimeEvidence) -> Result<String, String> {
+        self.check_record_time(evidence)?;
         self.anchor_counter = self.anchor_counter.checked_add(1).ok_or("anchor counter exhausted")?;
         let anchor_id = format!("anc_{:016}", self.anchor_counter);
-        let ts = Instant::from_unix_seconds(1_751_328_000);
-        let evidence = TimeEvidence::new(TimeSource::Filing, ts, Some(1))
-            .map_err(|e| format!("time evidence: {e}"))?;
         let anchor = publish_anchor(
             &self.ledger,
             &anchor_id,
@@ -2373,7 +2612,7 @@ impl ServiceNode {
             evidence,
         )
         .map_err(|e| format!("publish anchor: {e}"))?;
-        let stored = StoredAnchor { anchor, observed_at: wall_clock_seconds()? };
+        let stored = StoredAnchor { anchor, observed_at: evidence.observed_at().unix_seconds() };
         stored.persist(&self.data_dir.join("ops"), self.sessions.active_world())?;
         self.anchors.insert(anchor_id.clone(), stored);
         self.latest_anchor_id = Some(anchor_id.clone());
@@ -2449,6 +2688,59 @@ impl ServiceNode {
         Ok(self.latest_anchor_id.clone())
     }
 
+    fn check_record_time(&self, evidence: TimeEvidence) -> Result<(), String> {
+        self.check_record_time_at_retained_heads(evidence, None)
+    }
+
+    fn check_record_time_at_retained_heads(
+        &self,
+        evidence: TimeEvidence,
+        repair: Option<&RepairPlan>,
+    ) -> Result<(), String> {
+        // A cut cannot claim a record time earlier than any included head. The
+        // contexts are bounded; do not scan or rebuild projections to read time.
+        for context in ContextId::M0_CONTEXTS.into_iter().chain([ContextId::CellGate, ContextId::CellAud]) {
+            let batches = self.ledger.batches_for(context);
+            let retained_head = match repair.filter(|plan| plan.context == context) {
+                Some(plan) if plan.verified_prefix_seq == 0 => None,
+                Some(plan) => {
+                    let index = batches.binary_search_by_key(&plan.verified_prefix_seq, |batch| batch.seq)
+                        .map_err(|_| format!("record-time evidence unavailable for repaired {} prefix", context.as_str()))?;
+                    let batch = &batches[index];
+                    if batch.digest() != plan.verified_head_digest {
+                        return Err(format!("record-time evidence differs from repaired {} prefix", context.as_str()));
+                    }
+                    Some(batch)
+                }
+                None => batches.last(),
+            };
+            if retained_head.is_some_and(|batch| {
+                batch.record_time.observed_at() > evidence.observed_at()
+            }) {
+                return Err(format!("record clock precedes committed {} head", context.as_str()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn observe_record_time(&self) -> Result<TimeEvidence, String> {
+        let evidence = self.record_clock.observe()?;
+        self.check_record_time(evidence)?;
+        Ok(evidence)
+    }
+
+    pub(crate) fn record_time_for_write(
+        &self,
+        session: &VerifiedSession,
+        context: ContextId,
+        verb: &str,
+    ) -> Result<TimeEvidence, Box<ServiceReply>> {
+        self.observe_record_time().map_err(|error| Box::new(self.reply_refusal_for(
+            Some(session), Some(context.as_str()), verb, 542, "ClockUnavailable",
+            &error, ExitCode::Degraded, vec![],
+        )))
+    }
+
     pub(crate) fn anchor_at(&self, id: &str) -> Option<&Anchor> {
         let anchor = &self.anchors.get(id)?.anchor;
         // An immutable repair can retire a formerly valid suffix. Never serve its
@@ -2498,7 +2790,18 @@ impl ServiceNode {
     }
 
     fn reply_auth_err_unauthenticated(&self, verb: &str, err: &AuthError) -> ServiceReply {
-        self.reply_refusal_for(None, None, verb, err.refusal_code(), err.title(), &err.to_string(), ExitCode::Authorization, vec![])
+        let safe_verb = if is_valid_wire_verb(verb) { verb } else { "service.dispatch" };
+        let safe_title = sanitize_envelope_token(err.title(), "AuthenticationFailed");
+        let safe_why = sanitize_envelope_token(&err.to_string(), "Authentication refused.");
+        let refusal = Refusal::new(err.refusal_code(), &safe_title, &safe_why, vec![], vec![])
+            .expect("sanitized unauthenticated refusal");
+        let envelope = Envelope::from_outcome(safe_verb, None, self.mode, Err(refusal))
+            .expect("valid unauthenticated refusal envelope");
+        ServiceReply {
+            envelope,
+            exit: ExitCode::Authorization,
+            human: format!("FPLINE-REF-{:03} {safe_title}: {safe_why}", err.refusal_code()),
+        }
     }
 
     pub(crate) fn reply_ok_latest(&self, verb: &str, data: BTreeMap<String, JsonValue>, human: String) -> ServiceReply {
@@ -2647,152 +2950,15 @@ pub(crate) fn parse_business_calendar_arg(
 }
 
 impl ServiceNode {
-    /// Canonical §39 `fpline replay verify [--anchor <anc_>]`: non-mutating deterministic replay
-    /// across all 10 service contexts, on-disk F2 segment verification, CAS reachability/hash check,
-    /// and disposable `ProjectionStore` rebuild from genesis up to the target anchor cut.
-    pub(crate) fn handle_replay_verify(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
-        let verb = "replay.verify";
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
-        let requested_anc = match optional_opt_str_arg(args, "anchor") {
-            Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal(verb, 201, "InvalidAnchor", "anchor must be non-empty.", ExitCode::Usage, vec![]),
-            Ok(Some(s)) => Some(s.trim().to_owned()),
-            Ok(None) => match optional_opt_str_arg(args, "as_of") {
-                Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal(verb, 201, "InvalidAnchor", "as_of must be non-empty.", ExitCode::Usage, vec![]),
-                Ok(o) => o.map(|s| s.trim().to_owned()),
-                Err(m) => return self.reply_refusal(verb, 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
-            },
-            Err(m) => return self.reply_refusal(verb, 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
-        };
-        let expected_proj = match optional_opt_str_arg(args, "expected_projection_digest") {
-            Ok(Some(s)) => match Digest::parse_hex(s.trim()) {
-                Ok(d) => Some(d),
-                Err(_) => return self.reply_refusal(verb, 201, "InvalidDigest", "expected_projection_digest must be 64 lowercase hex chars.", ExitCode::Usage, vec![]),
-            },
-            Ok(None) => None,
-            Err(m) => return self.reply_refusal(verb, 201, "InvalidDigest", m, ExitCode::Usage, vec![]),
-        };
-        let is_explicit = requested_anc.is_some();
-        let (target_anchor_id, target_anchor_digest, ctx_heads, reply_anc) = if let Some(aid) = requested_anc {
-            let Some(anc) = self.anchor_at(&aid) else {
-                return self.reply_refusal(verb, 561, "StaleAnchor", &format!("Unknown or retired anchor '{aid}'."), ExitCode::Conflict, vec![]);
-            };
-            (aid.clone(), anc.digest(), anc.contexts.clone(), Some(aid))
-        } else if let Some(aid) = self.latest_anchor_id.clone() && let Some(anc) = self.anchor_at(&aid) {
-            (aid.clone(), anc.digest(), anc.contexts.clone(), Some(aid))
-        } else {
-            let (aid, dig) = self.resolve_anchor_or_zero();
-            (aid, dig, BTreeMap::new(), None)
-        };
-        let heads_before = self.ledger.all_heads();
-        let live_digest_before = self.projection.canonical_digest().ok();
-        let mut batches_verified = 0u64;
-        let mut checked_cas: BTreeSet<Digest> = BTreeSet::new();
-        for ctx in ALL_SERVICE_CONTEXTS {
-            if let Some(reason) = self.ledger.is_degraded(ctx) { return self.reply_refusal_for(Some(session), Some(ctx.as_str()), verb, 542, "WriterDegraded", &format!("{} writer is degraded: {reason}", ctx.as_str()), ExitCode::Degraded, vec![]); }
-            let target = ctx_heads.get(&ctx).copied().unwrap_or(fpline_ledger::ContextHead::GENESIS);
-            let live_head = self.ledger.head(ctx);
-            let (disp, seg_bytes) = match self.inspect_context_segment(ctx) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some(ctx.as_str()), verb, 542, "WriterDegraded", &e, ExitCode::Degraded, vec![]) };
-            match disp {
-                F2Disposition::Healthy { last_seq, head_digest, .. } => {
-                    let unanchored = !is_explicit && (last_seq != target.seq || head_digest != target.digest);
-                    if last_seq != live_head.seq || head_digest != live_head.digest || last_seq < target.seq || unanchored || (last_seq > 0 && seg_bytes.is_empty()) {
-                        return self.reply_refusal_for(Some(session), Some(ctx.as_str()), verb, 614, "ReplayMismatch", &format!("{} on-disk segment (seq={last_seq}) disagrees with ledger/anchor head (target={}, live={}).", ctx.as_str(), target.seq, live_head.seq), ExitCode::Verification, vec![]);
-                    }
-                }
-                other => return self.reply_refusal_for(Some(session), Some(ctx.as_str()), verb, 542, "WriterDegraded", &format!("{} segment unhealthy: {other:?}", ctx.as_str()), ExitCode::Degraded, vec![]),
-            }
-            let bs = self.ledger.batches_for(ctx);
-            if target.seq > 0 && !bs.binary_search_by_key(&target.seq, |b| b.seq).ok().is_some_and(|i| bs[i].digest() == target.digest) {
-                return self.reply_refusal_for(Some(session), Some(ctx.as_str()), verb, 614, "ReplayMismatch", &format!("{} anchor head digest mismatch at seq {}.", ctx.as_str(), target.seq), ExitCode::Verification, vec![]);
-            }
-            for b in bs.iter().take_while(|b| b.seq <= target.seq) {
-                batches_verified += 1;
-                for root in b.deltas.iter().filter_map(|d| d.cas_root) {
-                    if checked_cas.insert(root) && let Err(e) = self.cas.get_verified(root) {
-                        return self.reply_refusal_for(Some(session), Some(ctx.as_str()), verb, 614, "ReplayMismatch", &format!("CAS verification failed for {} ({}): {e}", root.to_hex(), ctx.as_str()), ExitCode::Verification, vec![]);
-                    }
-                }
-            }
-        }
-        let target_fil_seq = ctx_heads.get(&ContextId::CellFil).map_or(0, |h| h.seq);
-        let witness_deltas = self.ledger.batches_for(ContextId::CellFil).iter().take_while(|b| b.seq <= target_fil_seq).flat_map(|b| &b.deltas).filter(|d| d.kind.starts_with("witness.")).count() as u64;
-        #[cfg(feature = "m0")]
-        if witness_deltas > 0 && let Err(r) = self.replay_witness_store(session, verb, Some(target_fil_seq)) {
-            return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 614, "ReplayMismatch", &r.human, ExitCode::Verification, vec![]);
-        }
-        #[cfg(not(feature = "m0"))]
-        if witness_deltas > 0 {
-            return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 614, "ReplayMismatch", "CELL-FIL contains witness.* deltas requiring an m0-enabled node to verify.", ExitCode::Verification, vec![]);
-        }
-        let witness_records_verified = witness_deltas;
-        let target_dec_seq = ctx_heads.get(&ContextId::CellDec).map_or(0, |h| h.seq);
-        let mut stamp_drafts_verified = 0u64;
-        for b in self.ledger.batches_for(ContextId::CellDec).iter().take_while(|b| b.seq <= target_dec_seq) {
-            for d in b.deltas.iter().filter(|d| d.kind == "stamp.draft") {
-                let Some(root) = d.cas_root else { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft delta missing cas_root.", ExitCode::Verification, vec![]); };
-                let Ok((_, bytes)) = self.cas.get_verified(root) else { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft CAS verification failed.", ExitCode::Verification, vec![]); };
-                let Ok(JsonValue::Object(m)) = json::parse(&bytes) else { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft CAS payload is not a JSON object.", ExitCode::Verification, vec![]); };
-                if m.get("draft_id").and_then(JsonValue::as_str) != Some(d.subject.as_str()) { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft CAS draft_id disagrees with delta subject.", ExitCode::Verification, vec![]); }
-                match m.get("draft_bytes_cas_root") {
-                    None => {}
-                    Some(JsonValue::String(br_hex)) => {
-                        let Ok(br) = Digest::parse_hex(br_hex) else { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft draft_bytes_cas_root is not valid 64-hex.", ExitCode::Verification, vec![]); };
-                        let Ok((_, raw_b)) = self.cas.get_verified(br) else { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft canonical bytes CAS verification failed.", ExitCode::Verification, vec![]); };
-                        if m.get("canonical_bytes_digest").and_then(JsonValue::as_str) != Some(hash(&raw_b).to_hex().as_str()) { return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft canonical_bytes_digest mismatch.", ExitCode::Verification, vec![]); }
-                    }
-                    Some(_) => return self.reply_refusal_for(Some(session), Some("CELL-DEC"), verb, 614, "ReplayMismatch", "stamp.draft draft_bytes_cas_root must be a 64-hex string.", ExitCode::Verification, vec![]),
-                }
-                stamp_drafts_verified += 1;
-            }
-        }
-        let (proj_batches, hwm) = match self.collect_cell_fil_projection_batches(Some(target_fil_seq)) {
-            Ok(v) => v,
-            Err(m) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 614, "ReplayMismatch", &m, ExitCode::Verification, vec![]),
-        };
-        let Ok(scale) = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE) else { return self.reply_refusal(verb, 500, "ScaleError", "registered projection scale unavailable.", ExitCode::FoundationIo, vec![]); };
-        #[cfg(feature = "projection-fsqlite")]
-        let mut candidate = match ProjectionStore::open_fsqlite_deterministic(scale.clone(), 1, 1, 1) {
-            Ok(p) => p,
-            Err(e) => return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("failed opening deterministic fsqlite projection: {e}"), ExitCode::Verification, vec![]),
-        };
-        #[cfg(not(feature = "projection-fsqlite"))]
-        let mut candidate = ProjectionStore::open_segments(scale);
-        let target_cut = ProjectionCut::from_heads(target_anchor_id.clone(), hwm.clone());
-        #[cfg(feature = "projection-fsqlite")]
-        let rebuild_cut = target_cut.clone();
-        #[cfg(not(feature = "projection-fsqlite"))]
-        let rebuild_cut = target_cut;
-        if let Err(e) = candidate.rebuild_from_log(&proj_batches, rebuild_cut) { return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("disposable projection rebuild failed: {e}"), ExitCode::Verification, vec![]); }
-        let Ok(rebuilt_raw) = candidate.canonical_digest() else { return self.reply_refusal(verb, 614, "ReplayMismatch", "failed computing rebuilt projection digest.", ExitCode::Verification, vec![]); };
-        #[cfg(feature = "projection-fsqlite")]
-        {
-            let mut seg = ProjectionStore::open_segments(scale);
-            if let Err(e) = seg.rebuild_from_log(&proj_batches, target_cut) { return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("segments-only parity rebuild failed: {e}"), ExitCode::Verification, vec![]); }
-            if seg.canonical_digest().ok() != Some(rebuilt_raw) { return self.reply_refusal(verb, 614, "ReplayMismatch", "fsqlite vs segments-only projection digest parity mismatch.", ExitCode::Verification, vec![]); }
-        }
-        let rebuilt_hex = hex_bytes(&rebuilt_raw);
-        if let Some(exp) = expected_proj && exp.as_bytes() != &rebuilt_raw { return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("projection digest mismatch: expected {}, rebuilt {rebuilt_hex}.", exp.to_hex()), ExitCode::Verification, vec![]); }
-        let live_matched = if !self.projection.is_rebuilding() {
-            if self.projection.high_water_marks() == hwm {
-                let exp_live = if target_anchor_id == self.projection.cut().anchor_id { Ok(rebuilt_raw) } else { candidate.seal_cut(self.projection.cut().clone()) };
-                match (exp_live, live_digest_before) {
-                    (Ok(ed), Some(ld)) if ld == ed => JsonValue::Bool(true),
-                    _ => return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("live projection digest disagrees with deterministic replay ({rebuilt_hex})."), ExitCode::Verification, vec![]),
-                }
-            } else if !is_explicit || target_anchor_id == self.projection.cut().anchor_id {
-                return self.reply_refusal(verb, 614, "ReplayMismatch", &format!("live projection high-water marks disagree with deterministic replay ({rebuilt_hex})."), ExitCode::Verification, vec![]);
-            } else { JsonValue::Null }
-        } else if !is_explicit { JsonValue::Bool(false) } else { JsonValue::Null };
-        let data = BTreeMap::from([("verified".into(), JsonValue::Bool(true)), ("anchor_id".into(), JsonValue::string(&target_anchor_id)), ("anchor_digest".into(), JsonValue::string(target_anchor_digest.to_hex())), ("projection_backend".into(), JsonValue::string(self.projection.backend_kind().as_str())), ("dual_backend_parity".into(), JsonValue::Bool(cfg!(feature = "projection-fsqlite"))), ("contexts_verified".into(), JsonValue::unsigned(ALL_SERVICE_CONTEXTS.len() as u64)), ("batches_verified".into(), JsonValue::unsigned(batches_verified)), ("cas_objects_verified".into(), JsonValue::unsigned(checked_cas.len() as u64)), ("witness_records_verified".into(), JsonValue::unsigned(witness_records_verified)), ("stamp_drafts_verified".into(), JsonValue::unsigned(stamp_drafts_verified)), ("projection_batches_replayed".into(), JsonValue::unsigned(proj_batches.len() as u64)), ("projection_digest".into(), JsonValue::string(&rebuilt_hex)), ("live_projection_matched".into(), live_matched), ("live_projection_unchanged".into(), JsonValue::Bool(self.projection.canonical_digest().ok() == live_digest_before)), ("authority_unchanged".into(), JsonValue::Bool(self.ledger.all_heads() == heads_before))]);
-        self.reply_ok(verb, reply_anc, data, format!("replay verify {target_anchor_id}: OK ({batches_verified} batches, {} CAS, proj={})", checked_cas.len(), &rebuilt_hex[..16]))
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn commit_decoded_cell_fil(&mut self, session: &VerifiedSession, deltas: Vec<DeltaRecord>, events: Vec<ProjectionEvent>, scoped_key: Option<String>, req_digest: String, status_ref: String, mut data: BTreeMap<String, JsonValue>, human: String) -> ServiceReply {
         let head = self.ledger.head(ContextId::CellFil);
         let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };
         let writer = self.ledger.writer_owner(ContextId::CellFil).unwrap_or("fplined-CELL-FIL").to_owned();
-        let Ok(ev) = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)) else { return self.reply_refusal("filing.ingest", 542, "ClockUnavailable", "invalid time evidence", ExitCode::Degraded, vec![]); };
+        let ev = match self.record_time_for_write(session, ContextId::CellFil, "filing.ingest") {
+            Ok(v) => v,
+            Err(r) => return *r,
+        };
         let rec = match self.ledger.append_batch(ContextId::CellFil, format!("batch-fil-{}", head.seq + 1), &writer, "m0-dev", self.stack_lock_digest, DurabilityClass::Durable, deltas, vec![witness], Some(ev)) { Ok(r) => r, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 542, "LedgerAppendFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let _ = self.supervisor.record_verified_commit(ContextId::CellFil.as_str(), rec.seq);
         data.insert("seq".into(), JsonValue::unsigned(rec.seq));
@@ -2802,7 +2968,7 @@ impl ServiceNode {
         let pbatch = ProjectionBatch { context: "CELL-FIL".into(), seq: rec.seq, batch_digest: *rec.digest.as_bytes(), events };
         if let Err(e) = self.projection.apply_batch(&pbatch) { self.projection.begin_rebuild("CELL-FIL projection apply failed after commit"); return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "ProjectionRebuilding", &e.to_string(), ExitCode::Degraded, vec![]); }
         self.batches_projected.push(pbatch);
-        let new_anchor = match self.publish_current_anchor() { Ok(a) => a, Err(e) => { self.projection.begin_rebuild("CELL-FIL anchor publish failed after commit"); return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 505, "Indeterminate", &format!("CELL-FIL committed seq {} but anchor publish failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]); } };
+        let new_anchor = match self.publish_current_anchor_with_evidence(ev) { Ok(a) => a, Err(e) => { self.projection.begin_rebuild("CELL-FIL anchor publish failed after commit"); return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 505, "Indeterminate", &format!("CELL-FIL committed seq {} but anchor publish failed: {e}", rec.seq), ExitCode::Indeterminate, vec![]); } };
         if let Err(e) = self.projection.seal_cut(ProjectionCut::from_heads(new_anchor.clone(), self.projection.high_water_marks())) { self.projection.begin_rebuild("CELL-FIL cut seal failed after commit"); return self.reply_refusal_for(Some(session), Some("CELL-FIL"), "filing.ingest", 541, "CutSealFailed", &e.to_string(), ExitCode::Degraded, vec![]); }
         if !self.projection.is_rebuilding() {
             let proj_dir = self.data_dir.join("projection"); let _ = fs::create_dir_all(&proj_dir);

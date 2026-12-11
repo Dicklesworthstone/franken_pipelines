@@ -210,10 +210,12 @@ fn gate_verbs_01_live_m0_handlers_cert_views_and_admin_309_refusal() {
             ]),
         ),
         (
-            "tariff.ceiling",
+            "ratebase.screen",
             BTreeMap::from([
-                ("prior_units".into(), JsonValue::string("13906")),
-                ("multiplier_millionths".into(), JsonValue::string("1014290")),
+                ("recipe".into(), JsonValue::string("rm26_6")),
+                ("prev_ceiling_hundredths_cent".into(), JsonValue::string("13906")),
+                ("ppi_prev_scaled".into(), JsonValue::string("1019790")),
+                ("ppi_prev2_scaled".into(), JsonValue::string("1000000")),
             ]),
         ),
         (
@@ -234,6 +236,20 @@ fn gate_verbs_01_live_m0_handlers_cert_views_and_admin_309_refusal() {
             env.data()
         );
     }
+
+    // 1b. `tariff.ceiling` rejects unverified scalar operand injection (`201 Usage`).
+    let (raw_ceil_exit, raw_ceil_env) = invoke(
+        &mut node,
+        &operator,
+        "tariff.ceiling",
+        BTreeMap::from([
+            ("prior_units".into(), JsonValue::string("13906")),
+            ("multiplier_millionths".into(), JsonValue::string("1014290")),
+        ]),
+        None,
+    );
+    assert_eq!(raw_ceil_exit, ExitCode::Usage, "raw scalar tariff.ceiling must refuse 201: {raw_ceil_env:?}");
+    assert_eq!(raw_ceil_env.refusal().unwrap().code(), 201);
 
     // 2. `survey.source.check` dry-run: admits or refuses with a registered §47.12 refusal, zero network I/O.
     let (chk_exit, chk_env) = invoke(

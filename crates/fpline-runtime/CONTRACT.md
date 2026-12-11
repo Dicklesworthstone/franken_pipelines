@@ -47,6 +47,9 @@ budget enforcement and uncertain batch-id reconciliation, and the single shared
 - `publish_durable` strictly executes write-temp -> read/verify -> flush-file
   (`F_FULLFSYNC` on Darwin via `File::sync_all`, `fsync` on Linux) -> atomic rename ->
   flush-dir, and never yields `DurableName` on any fault.
+- Reusing an identical existing file verifies its bytes and flushes the file and
+  directory again before returning a new receipt, preserving the inode. A matching
+  file left by a failed publication does not establish the earlier attempt's outcome.
 - `EpisodicBuffer` checkpoints early when over 1 ms and never drops a batch.
 
 ## Refusals
@@ -86,8 +89,15 @@ budget enforcement and uncertain batch-id reconciliation, and the single shared
   isolation, `505` vs exit-6 commit reconciliation, 1,000-batch episodic conservation,
   simworker budget cancellation (`506`), exact 5-step `publish_durable` call ordering,
   and all `PersistFault` injections on both a recording shim and the real OS filesystem.
+  Preserved-file regressions also cover a visible rename followed by a failed
+  directory flush, repeated file/directory flush failures, and byte mismatch.
 
 ## Known gaps
+
+The shared publisher uses bounded reads for existing and newly staged files.
+`OsDurableFs` checks file length and caps the read itself, including concurrent
+growth. Other `DurableFs` adapters remain source-compatible through a default
+method, but must override it to enforce a bound before allocation.
 
 - Full per-profile `INT-AS-001` matrix receipts across `m0` and `m0-kill-fsql` profiles
   belong to `BD-238` and activate once `fpline-projection` (BD-025), `fpline-service`

@@ -55,6 +55,9 @@ fn main() -> process::ExitCode {
     let mut curl_bin: Option<PathBuf> = None;
     let mut now_unix: Option<i64> = None;
     let mut receipt_trust_anchors: Option<PathBuf> = None;
+    let mut filing_config_path: Option<PathBuf> = None;
+    let mut log_config_path: Option<PathBuf> = None;
+    let mut print_log_policies = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -87,6 +90,24 @@ fn main() -> process::ExitCode {
             }
             "--ci-credential-out" if i + 1 < args.len() => {
                 ci_credential_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--forecast-log-config" if i + 1 < args.len() => {
+                if log_config_path.replace(PathBuf::from(&args[i + 1])).is_some() {
+                    eprintln!("--forecast-log-config may be specified once");
+                    return process::ExitCode::from(2);
+                }
+                i += 2;
+            }
+            "--print-forecast-log-policies" => {
+                print_log_policies = true;
+                i += 1;
+            }
+            "--filing-config" if i + 1 < args.len() => {
+                if filing_config_path.replace(PathBuf::from(&args[i + 1])).is_some() {
+                    eprintln!("--filing-config must be specified exactly once");
+                    return process::ExitCode::from(2);
+                }
                 i += 2;
             }
             "--max-requests" if i + 1 < args.len() => {
@@ -149,7 +170,7 @@ fn main() -> process::ExitCode {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--receipt-trust-anchors <json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--check-robots] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
+                    "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--ci-credential-out <0600-json>] [--filing-config <owner-json>] [--forecast-log-config <owner-json>] [--print-forecast-log-policies] [--receipt-trust-anchors <json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--outbox] [--check-robots] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
                 );
                 return process::ExitCode::from(0);
             }
@@ -158,6 +179,16 @@ fn main() -> process::ExitCode {
                 return process::ExitCode::from(2);
             }
         }
+    }
+
+    if (print_log_policies && log_config_path.is_none())
+        || (role == ProcessRole::Harvester && log_config_path.is_some()) {
+        eprintln!("forecast log policies require daemon mode and --forecast-log-config <owner-json>");
+        return process::ExitCode::from(2);
+    }
+    if role == ProcessRole::Harvester && filing_config_path.is_some() {
+        eprintln!("--filing-config is a daemon read configuration; it does not authorize harvesting");
+        return process::ExitCode::from(2);
     }
 
     // ProcessRole::Harvester runs completely isolated from daemon anchors, projections, and sockets.
@@ -175,6 +206,45 @@ fn main() -> process::ExitCode {
         );
     }
 
+    #[cfg(not(feature = "m0"))]
+    if log_config_path.is_some() {
+        eprintln!("forecast log verification requires the m0 feature");
+        return process::ExitCode::from(2);
+    }
+    #[cfg(feature = "m0")]
+    let forecast_logs = match log_config_path.as_deref()
+        .map(fpline_service::filing_config_io::load_forecast_log_policies).transpose() {
+        Ok(logs) => logs,
+        Err(error) => {
+            eprintln!("fplined forecast log configuration refused: {error}");
+            return process::ExitCode::from(5);
+        }
+    };
+    #[cfg(feature = "m0")]
+    if print_log_policies {
+        let manifest = forecast_logs.as_ref().expect("log config required above").manifest();
+        match fpline_envelope::json::encode(&manifest) {
+            Ok(bytes) => println!("{}", String::from_utf8_lossy(&bytes)),
+            Err(_) => return process::ExitCode::from(5),
+        }
+        return process::ExitCode::SUCCESS;
+    }
+
+    #[cfg(not(feature = "m0"))]
+    if filing_config_path.is_some() {
+        eprintln!("--filing-config requires a service binary built with the m0 feature");
+        return process::ExitCode::from(2);
+    }
+    #[cfg(feature = "m0")]
+    let filing_config = match filing_config_path.as_deref()
+        .map(fpline_service::filing_config_io::load_filing_deployment).transpose()
+    {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("fplined filing configuration refused: {error}");
+            return process::ExitCode::from(5);
+        }
+    };
     let Ok(deployment) = DeploymentId::new("deplocal") else {
         return process::ExitCode::from(5);
     };
@@ -182,6 +252,8 @@ fn main() -> process::ExitCode {
         return process::ExitCode::from(5);
     };
     let world = WorldId::ShadowOperator { deployment, opid };
+    #[cfg(feature = "m0")]
+    let world = filing_config.as_ref().map_or(world, |config| config.world().clone());
     let secret = match load_session_secret() {
         Ok(s) => s,
         Err(e) => {
@@ -213,6 +285,26 @@ fn main() -> process::ExitCode {
         if let Err(code) = attach_receipt_trust_anchors(&mut node, &anchors_path) {
             return code;
         }
+    }
+
+    #[cfg(feature = "m0")]
+    {
+        let installation = match filing_config {
+            Some(config) => node.install_filing_deployment(config),
+            None => node.ensure_no_pinned_filing_deployment(),
+        };
+        if let Err(error) = installation {
+            eprintln!("fplined filing configuration refused: {error}");
+            return process::ExitCode::from(5);
+        }
+    }
+
+    #[cfg(feature = "m0")]
+    if let Some(logs) = forecast_logs
+        && let Err(error) = node.install_forecast_log_policies(logs)
+    {
+        eprintln!("fplined forecast policy enrollment refused: {error}");
+        return process::ExitCode::from(5);
     }
 
     let mut issue_cred = |principal: &str, roles: &[ServiceRoleCap], surface: CallerSurface, path: &Path, label: Option<&str>| -> Result<String, process::ExitCode> {

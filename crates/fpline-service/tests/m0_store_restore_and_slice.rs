@@ -305,78 +305,25 @@ fn gate_restore_01_empty_host_restore_from_ledger_and_cas_preserves_filings_fore
     let gtr_id = env_g.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
     drop(node_a);
 
-    // 2. Simulate total host loss: copy ONLY durable `ledger/` + `cas/` onto empty Host B
-    //    (ZERO projection/, ZERO idempotency/, ZERO ops/!).
+    // 2. Simulate partial host loss: copy ONLY `ledger/` + `cas/` onto empty Host B
+    //    WITHOUT `ops/forecast_vault.json`. Because CELL-FCST holds a committed forecast,
+    //    `ServiceNode::open` MUST fail closed rather than silently starting without the reveal vault!
     let host_b = temp_dir("restore01-hostB-empty");
     copy_dir_recursive(&host_a.join("ledger"), &host_b.join("ledger"));
     copy_dir_recursive(&host_a.join("cas"), &host_b.join("cas"));
 
-    let mut node_b = ServiceNode::open(ProcessRole::Daemon, &host_b, shadow_world(), secret, None)
-        .expect("restore onto empty Host B from ledger + cas alone");
-    let op_b = node_b.sessions_mut().issue(
-        "op-hostB",
-        BTreeSet::from([
-            ServiceRoleCap::PublicRead,
-            ServiceRoleCap::OperatorRead,
-            ServiceRoleCap::FilingWrite,
-            ServiceRoleCap::CiGateRunner,
-        ]),
-        CallerSurface::InteractiveHuman,
-        "fplined",
-        1000,
+    let open_err = match ServiceNode::open(ProcessRole::Daemon, &host_b, shadow_world(), secret, None) {
+        Ok(_) => panic!("partial restore missing ops/forecast_vault.json with committed CELL-FCST must fail closed"),
+        Err(err) => err,
+    };
+    assert!(
+        open_err.to_string().contains("forecast reveal vault"),
+        "expected missing forecast reveal vault refusal, got: {open_err}"
     );
 
-    // 3. Verify ingested fact rebuilt cleanly on Host B.
-    let (ex_fg, env_fg) = call(
-        &mut node_b,
-        &op_b,
-        "filing.get",
-        BTreeMap::from([("fact_id".into(), JsonValue::string("ff_restore_1"))]),
-        None,
-    );
-    assert_eq!(ex_fg, ExitCode::Ok, "restored filing.get failed: {env_fg:?}");
-    assert_eq!(
-        env_fg.get("data").and_then(|d| d.get("amount_mantissa")).and_then(JsonValue::as_str),
-        Some("42000000")
-    );
-
-    // 4. Verify CELL-GATE witness reproduces offline on Host B (`gate.run --from-record`).
-    let (ex_rep, env_rep) = call(
-        &mut node_b,
-        &op_b,
-        "gate.run",
-        BTreeMap::from([("from_record".into(), JsonValue::string(&gtr_id))]),
-        None,
-    );
-    assert_eq!(ex_rep, ExitCode::Ok, "restored gate.run --from-record failed: {env_rep:?}");
-    assert_eq!(
-        env_rep.get("data").and_then(|d| d.get("reproduced")),
-        Some(&JsonValue::Bool(true))
-    );
-
-    // 5a. Partial restore (no ops/forecast_vault.json): raw blinding nonces were never leaked into
-    //     public ledger/ or cas/, so forecast.resolve truthfully refuses ForecastNotFound (OPEN-SUB-14)!
-    let proof_bytes = format!("RFC3161-TSTINFO:{fc_commit}").into_bytes();
-    let resolve_args = BTreeMap::from([
-        ("registration_id".into(), JsonValue::string(&fc_id)),
-        ("receipt_unix_secs".into(), JsonValue::unsigned(1_796_000_000)),
-        ("disclosure_unix_secs".into(), JsonValue::unsigned(1_814_486_400)),
-        ("trust_anchor_digest".into(), JsonValue::string(hash(b"rfc3161-restore01").to_hex())),
-        ("proof_hex".into(), JsonValue::string(encode_hex(&proof_bytes))),
-        ("receipt_token_digest".into(), JsonValue::string(hash(&proof_bytes).to_hex())),
-        ("observation_source_digest".into(), JsonValue::string(hash(b"ferc-2027-notice").to_hex())),
-        ("outcome_value".into(), JsonValue::string("1.0240")),
-    ]);
-    let (ex_partial, env_partial) = call(&mut node_b, &op_b, "forecast.resolve", resolve_args.clone(), None);
-    assert_eq!(ex_partial, ExitCode::DomainLaw, "missing blinding vault must stay sealed: {env_partial:?}");
-    assert_eq!(
-        env_partial.get("refusal").and_then(|r| r.get("title")).and_then(JsonValue::as_str),
-        Some("ForecastNotFound")
-    );
-    drop(node_b);
-
-    // 5b. Full sealed-cut restore onto empty Host C with ledger/ + cas/ + operator's blinded nonce vault
-    //     (still ZERO projection/ and ZERO idempotency/!) and authorized principal -> resolves cleanly!
+    // 3. Full sealed-cut restore onto empty Host C with ledger/ + cas/ + operator's blinded nonce vault
+    //    (still ZERO projection/ and ZERO idempotency/!) -> rebuilds filings, reproduces CELL-GATE
+    //    offline, AND resolves the pre-committed blinded forecast cleanly!
     let host_c = temp_dir("restore01-hostC-full");
     copy_dir_recursive(&host_a.join("ledger"), &host_c.join("ledger"));
     copy_dir_recursive(&host_a.join("cas"), &host_c.join("cas"));
@@ -398,6 +345,47 @@ fn gate_restore_01_empty_host_restore_from_ledger_and_cas_preserves_filings_fore
         "fplined",
         1000,
     );
+
+    // 3a. Verify ingested fact rebuilt cleanly on Host C.
+    let (ex_fg, env_fg) = call(
+        &mut node_c,
+        &op_c,
+        "filing.get",
+        BTreeMap::from([("fact_id".into(), JsonValue::string("ff_restore_1"))]),
+        None,
+    );
+    assert_eq!(ex_fg, ExitCode::Ok, "restored filing.get failed: {env_fg:?}");
+    assert_eq!(
+        env_fg.get("data").and_then(|d| d.get("amount_mantissa")).and_then(JsonValue::as_str),
+        Some("42000000")
+    );
+
+    // 3b. Verify CELL-GATE witness reproduces offline on Host C (`gate.run --from-record`).
+    let (ex_rep, env_rep) = call(
+        &mut node_c,
+        &op_c,
+        "gate.run",
+        BTreeMap::from([("from_record".into(), JsonValue::string(&gtr_id))]),
+        None,
+    );
+    assert_eq!(ex_rep, ExitCode::Ok, "restored gate.run --from-record failed: {env_rep:?}");
+    assert_eq!(
+        env_rep.get("data").and_then(|d| d.get("reproduced")),
+        Some(&JsonValue::Bool(true))
+    );
+
+    // 3c. Verify pre-committed blinded forecast resolves cleanly on Host C with authorized principal.
+    let proof_bytes = format!("RFC3161-TSTINFO:{fc_commit}").into_bytes();
+    let resolve_args = BTreeMap::from([
+        ("registration_id".into(), JsonValue::string(&fc_id)),
+        ("receipt_unix_secs".into(), JsonValue::unsigned(1_796_000_000)),
+        ("disclosure_unix_secs".into(), JsonValue::unsigned(1_814_486_400)),
+        ("trust_anchor_digest".into(), JsonValue::string(hash(b"rfc3161-restore01").to_hex())),
+        ("proof_hex".into(), JsonValue::string(encode_hex(&proof_bytes))),
+        ("receipt_token_digest".into(), JsonValue::string(hash(&proof_bytes).to_hex())),
+        ("observation_source_digest".into(), JsonValue::string(hash(b"ferc-2027-notice").to_hex())),
+        ("outcome_value".into(), JsonValue::string("1.0240")),
+    ]);
     let (ex_res, env_res) = call(&mut node_c, &op_c, "forecast.resolve", resolve_args, None);
     assert_eq!(ex_res, ExitCode::Ok, "pre-committed forecast must resolve cleanly after full restore: {env_res:?}");
 }
@@ -437,8 +425,9 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
     assert_eq!(ex_ing, ExitCode::Ok, "{env_ing:?}");
     let cut_anc = env_ing.get("anchor").and_then(JsonValue::as_str).expect("cut anchor").to_owned();
 
-    // 2. Compute exact 1 July 2026 oil ceiling via real fpline-tariff handler.
-    let (ex_ceil, env_ceil) = call(
+    // 2. Verify raw inline scalar operands cannot bypass `tariff.ceiling` source evidence, and
+    //    compute the exact RM26-6 oil ceiling arithmetic via `ratebase.screen --recipe rm26_6`.
+    let (ex_raw_ceil, env_raw_ceil) = call(
         &mut node,
         &lead,
         "tariff.ceiling",
@@ -449,9 +438,26 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
         ]),
         None,
     );
+    assert_eq!(ex_raw_ceil, ExitCode::Usage, "raw scalar tariff.ceiling must refuse 201: {env_raw_ceil:?}");
+    let (ex_ceil, env_ceil) = call(
+        &mut node,
+        &lead,
+        "ratebase.screen",
+        BTreeMap::from([
+            ("recipe".into(), JsonValue::string("rm26_6")),
+            ("prev_ceiling_hundredths_cent".into(), JsonValue::string("13906")),
+            ("ppi_prev_scaled".into(), JsonValue::string("1019790")),
+            ("ppi_prev2_scaled".into(), JsonValue::string("1000000")),
+        ]),
+        None,
+    );
     assert_eq!(ex_ceil, ExitCode::Ok, "{env_ceil:?}");
     assert_eq!(
-        env_ceil.get("data").and_then(|d| d.get("single_units")).and_then(JsonValue::as_str),
+        env_ceil.get("data").and_then(|d| d.get("multiplier_millionths")),
+        Some(&JsonValue::unsigned(1_014_290))
+    );
+    assert_eq!(
+        env_ceil.get("data").and_then(|d| d.get("ceiling_hundredths_cent")).and_then(JsonValue::as_str),
         Some("14105")
     );
 

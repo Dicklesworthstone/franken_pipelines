@@ -296,6 +296,18 @@ pub trait DurableFs {
         self.exists(path)
     }
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, PersistFault>;
+    /// Read at most `max_bytes`, refusing an oversized file. The default keeps
+    /// existing filesystem adapters source-compatible; production adapters must
+    /// enforce the bound during the read, as `OsDurableFs` does below.
+    fn read_bytes_bounded(&self, path: &Path, max_bytes: usize) -> Result<Vec<u8>, PersistFault> {
+        let bytes = self.read_bytes(path)?;
+        if bytes.len() > max_bytes {
+            return Err(PersistFault::VerificationFailed {
+                detail: format!("file `{}` exceeds {max_bytes}-byte read limit", path.display()),
+            });
+        }
+        Ok(bytes)
+    }
     fn write_temp(&mut self, temp_path: &Path, bytes: &[u8]) -> Result<usize, PersistFault>;
     /// Exclusive temp-file write returning `Ok(None)` specifically on `AlreadyExists` without deleting the existing file.
     /// Concurrent or OS-backed implementations MUST override this with atomic `O_CREAT | O_EXCL` (`create_new(true)`).
@@ -748,6 +760,14 @@ impl DurableFs for OsDurableFs {
         })
     }
 
+    fn read_bytes_bounded(&self, path: &Path, max_bytes: usize) -> Result<Vec<u8>, PersistFault> {
+        self.read_bytes_inner(path, Some(max_bytes), false).and_then(|opt| {
+            opt.ok_or_else(|| PersistFault::VerificationFailed {
+                detail: format!("failed stating file `{}`: not found", path.display()),
+            })
+        })
+    }
+
     fn write_temp(&mut self, temp_path: &Path, bytes: &[u8]) -> Result<usize, PersistFault> {
         let mut file = OpenOptions::new()
             .create_new(true)
@@ -951,7 +971,7 @@ pub fn publish_durable(
 ///
 /// Order of operations is strictly:
 /// 1. `write_temp`
-/// 2. `read_bytes` + `check.verify`
+/// 2. `read_bytes_bounded` + `check.verify`
 /// 3. `flush_file` (Darwin `F_FULLFSYNC` / Linux `fsync`)
 /// 4. `rename`
 /// 5. `flush_dir`
@@ -971,7 +991,7 @@ pub fn publish_durable_with_fs<F: DurableFs>(
     let flush_mode = fs.flush_mode();
 
     if preserve_existing && fs.path_present(&final_path) {
-        let existing = fs.read_bytes(&final_path)?;
+        let existing = fs.read_bytes_bounded(&final_path, bytes.len())?;
         check.verify(&existing).map_err(|e| PersistFault::VerificationFailed {
             detail: format!("{EXISTING_DURABLE_FILE_PREFIX}`{}` failed check: {e}", final_path.display()),
         })?;
@@ -983,6 +1003,12 @@ pub fn publish_durable_with_fs<F: DurableFs>(
                 ),
             });
         }
+        // A matching name can survive a failed publication (in particular, a
+        // rename followed by a failed directory flush). Byte equality alone is
+        // not a persistence receipt. Establish this attempt's file/name ordering
+        // without replacing the existing inode or changing the earlier outcome.
+        fs.flush_file(&final_path, flush_mode)?;
+        fs.flush_dir(dir, flush_mode)?;
         return Ok(DurableName {
             path: final_path,
             bytes_written: existing.len(),
@@ -1027,7 +1053,7 @@ pub fn publish_durable_with_fs<F: DurableFs>(
     }
 
     // Step 2: Re-read and verify staged bytes before flush & rename.
-    let staged = match fs.read_bytes(&temp_path) {
+    let staged = match fs.read_bytes_bounded(&temp_path, bytes.len()) {
         Ok(b) => b,
         Err(err) => {
             let _ = fs.remove_file(&temp_path);

@@ -326,7 +326,7 @@ impl ServiceNode {
             i_basis.push(RevenueBasisSelection { id: b.id.clone(), legal_sources, revenue: b.revenue.as_ref().map(pf).transpose()?.flatten() });
         }
         let mapping = RevenueCosMapping::from_admitted(RevenueCosMappingSpec {
-            id: pm.id.clone(), mapping_digest: pm.mapping_digest, scope: pm.scope.clone(), cut: cut.clone(),
+            id: pm.id.clone(), mapping_digest: pm.mapping_digest, scope: pm.scope.clone(), cut: cut.clone(), legal_cut: cut.clone(),
             vintage_policy: pm.vintage_policy.clone(), respondent: pm.respondent.clone(), calendar_year: pm.calendar_year,
             reporting_utc_offset_seconds: pm.reporting_utc_offset_seconds, revenue: to_rev_fb(&pm.revenue),
             filed_cos: to_rev_fb(&pm.filed_cos), basis: m_basis, admission: pm.admission.clone(),
@@ -455,7 +455,7 @@ impl ServiceNode {
         let (earlier_sel, later_sel) = (pf(&pm.earlier_total)?, pf(&pm.later_total)?);
         let to_tot = |b: &ParsedFilingBinding| PctFiledTotalBinding { binding: Page700Binding { line: Page700Line::FiledTotal, cell: b.cell.clone(), extraction: b.extraction.clone() }, source_sha256s: b.source_sha256s.clone() };
         let mapping = PctSourceMapping::from_admitted(PctSourceMappingSpec {
-            id: pm.id.clone(), mapping_digest: pm.mapping_digest, scope: pm.scope.clone(), cut: cut.clone(),
+            id: pm.id.clone(), mapping_digest: pm.mapping_digest, scope: pm.scope.clone(), cut: cut.clone(), legal_cut: cut.clone(),
             vintage_policy: pm.vintage_policy.clone(), index_year: pm.index_year, reporting_utc_offset_seconds: pm.reporting_utc_offset_seconds,
             movement: pm.movement.clone(), prior_rate: prior_bind, proposed_rate: prop_bind,
             earlier_total: to_tot(&pm.earlier_total), later_total: to_tot(&pm.later_total), admission: pm.admission.clone(),
@@ -488,6 +488,20 @@ impl ServiceNode {
         self.run_admitted_ror_interval_inner(s, args, v).unwrap_or_else(|r| r)
     }
     fn run_admitted_ror_interval_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, v: &str) -> Result<ServiceReply, ServiceReply> {
+        let metric = optional_str_arg(args, "metric", "return_on_rate_base")
+            .map_err(|m| self.w_usage(s, "CELL-SCR", v, "InvalidMetric", m))?;
+        if metric != "return_on_rate_base" {
+            return Err(self.reply_refusal_for(
+                Some(s),
+                Some("CELL-SCR"),
+                v,
+                103,
+                "MetricBasisMismatch",
+                "FPLINE-REF-103: ror_interval computes total-capital return_on_rate_base only, never earned_equity_return.",
+                ExitCode::DomainLaw,
+                vec![],
+            ));
+        }
         let mid = match optional_opt_str_arg(args, "mapping_id") { Ok(Some(x)) if !x.trim().is_empty() => x, _ => return Err(self.w_usage(s, "CELL-SCR", v, "InvalidMappingId", "mapping_id must be non-blank.")) };
         let rank_req = optional_bool_arg(args, "rank", false).map_err(|m| self.w_usage(s, "CELL-SCR", v, "InvalidRankRequest", m))?;
         let (aid, fil_seq, cut, _) = self.resolve_witness_cut(s, "CELL-SCR", v, args)?;

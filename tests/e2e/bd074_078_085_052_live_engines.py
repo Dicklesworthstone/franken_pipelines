@@ -792,6 +792,10 @@ def main(argv: list[str]) -> int:
         sys.stderr.write(f"bd074_078_085_052_live_engines: {exc}\n")
         return 1
     print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
+    if summary["verdict"] != "PASS":
+        for line in out_log.read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"verdict":"FAIL"' in line or '"verdict": "FAIL"' in line:
+                sys.stderr.write(f"FAIL_STEP: {line}\n")
     return 0 if summary["verdict"] == "PASS" else 1
 
 

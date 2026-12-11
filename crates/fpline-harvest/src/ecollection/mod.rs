@@ -4,7 +4,11 @@
 //! not retrieve documents, establish complete feed coverage, authenticate an
 //! admission, or turn an Accepted status into an original filing. The history
 //! owner separately guards current disclosure and reconciles missing windows.
+mod document;
 mod history;
+
+pub use document::{DocumentAcquisition, DocumentPlan};
+pub(crate) use document::DocumentEndpoint;
 mod parse;
 
 pub use history::{

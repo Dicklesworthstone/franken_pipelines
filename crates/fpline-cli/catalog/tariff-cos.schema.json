@@ -1,0 +1,925 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:tariff.cos.run:output:1",
+  "title": "Source-derived Page 700 cost of service at one operational decision cut",
+  "description": "Exact signed USD components and residual retain their canonical source filing views. Results remain internal and screen-only; no production or row-oracle qualification is inferred. A disclosed incomplete result contains missing states without fabricated amounts.",
+  "type": "object",
+  "oneOf": [
+    {
+      "required": [
+        "status",
+        "complete",
+        "assured",
+        "production_gate",
+        "row_oracle",
+        "calculation_digest",
+        "rules_digest",
+        "mapping_digest",
+        "rules_version",
+        "construction",
+        "company_id",
+        "year",
+        "input_anchor",
+        "cell_fil_seq",
+        "decision_unix_seconds",
+        "vintage",
+        "period",
+        "computed_total",
+        "filed_total",
+        "residual",
+        "components",
+        "evidence_digests",
+        "disclosure_policy_epoch",
+        "disclosure_policy_digest"
+      ],
+      "properties": {
+        "status": {
+          "const": "screen-only"
+        },
+        "complete": {
+          "const": true
+        },
+        "assured": {
+          "const": false
+        },
+        "production_gate": {
+          "const": "not-evaluated"
+        },
+        "row_oracle": {
+          "const": "not-evaluated"
+        },
+        "calculation_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "rules_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "mapping_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "rules_version": {
+          "const": "p700-v1"
+        },
+        "construction": {
+          "type": "string",
+          "minLength": 1
+        },
+        "company_id": {
+          "type": "string",
+          "pattern": "^C[0-9]{6}$"
+        },
+        "year": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9998
+        },
+        "input_anchor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cell_fil_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "decision_unix_seconds": {
+          "type": "integer"
+        },
+        "vintage": {
+          "const": "latest-at-cut"
+        },
+        "period": {
+          "type": "object",
+          "required": [
+            "start_unix_seconds",
+            "end_unix_seconds",
+            "end_exclusive"
+          ],
+          "properties": {
+            "start_unix_seconds": {
+              "type": "integer"
+            },
+            "end_unix_seconds": {
+              "type": "integer"
+            },
+            "end_exclusive": {
+              "const": true
+            }
+          },
+          "additionalProperties": false
+        },
+        "computed_total": {
+          "$ref": "#/$defs/money"
+        },
+        "filed_total": {
+          "$ref": "#/$defs/money"
+        },
+        "residual": {
+          "$ref": "#/$defs/money"
+        },
+        "components": {
+          "type": "array",
+          "minItems": 7,
+          "maxItems": 7,
+          "prefixItems": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/component"
+                },
+                {
+                  "properties": {
+                    "line": {
+                      "const": "1"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/component"
+                },
+                {
+                  "properties": {
+                    "line": {
+                      "const": "2"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/component"
+                },
+                {
+                  "properties": {
+                    "line": {
+                      "const": "3"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/component"
+                },
+                {
+                  "properties": {
+                    "line": {
+                      "const": "4"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/component"
+                },
+                {
+                  "properties": {
+                    "line": {
+                      "const": "7c"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/component"
+                },
+                {
+                  "properties": {
+                    "line": {
+                      "const": "8"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/component"
+                },
+                {
+                  "properties": {
+                    "line": {
+                      "const": "9"
+                    }
+                  }
+                }
+              ]
+            }
+          ],
+          "items": false
+        },
+        "evidence_digests": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/digest"
+          }
+        },
+        "disclosure_policy_epoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "disclosure_policy_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "untrusted": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "calculation_id": {
+          "type": "string",
+          "pattern": "^cos_[0-9a-f]{64}$",
+          "description": "Identity of the exact reproducible calculation archive; this read does not record a durable result."
+        },
+        "calculation_archive_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "result_recorded": {
+          "const": false
+        },
+        "mapping_admission": {
+          "$ref": "#/$defs/mapping_admission"
+        }
+      },
+      "additionalProperties": false,
+      "dependentRequired": {
+        "calculation_id": [
+          "calculation_archive_digest",
+          "result_recorded",
+          "mapping_admission"
+        ],
+        "calculation_archive_digest": [
+          "calculation_id",
+          "result_recorded",
+          "mapping_admission"
+        ],
+        "result_recorded": [
+          "calculation_id",
+          "calculation_archive_digest",
+          "mapping_admission"
+        ],
+        "mapping_admission": [
+          "calculation_id",
+          "calculation_archive_digest",
+          "result_recorded"
+        ]
+      }
+    },
+    {
+      "type": "object",
+      "required": [
+        "status",
+        "complete",
+        "assured",
+        "missing_components"
+      ],
+      "properties": {
+        "status": {
+          "const": "screen-only"
+        },
+        "complete": {
+          "const": false
+        },
+        "assured": {
+          "const": false
+        },
+        "missing_components": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 7,
+          "items": {
+            "type": "object",
+            "required": [
+              "line",
+              "reason",
+              "nil_reason"
+            ],
+            "properties": {
+              "line": {
+                "enum": [
+                  "1",
+                  "2",
+                  "3",
+                  "4",
+                  "7c",
+                  "8",
+                  "9"
+                ]
+              },
+              "reason": {
+                "enum": [
+                  "absent",
+                  "reported_nil",
+                  "withdrawn"
+                ]
+              },
+              "nil_reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "untrusted": {
+          "type": "array",
+          "maxItems": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "exact_integer": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "accuracy": {
+      "type": "object",
+      "required": [
+        "attribute",
+        "raw"
+      ],
+      "properties": {
+        "attribute": {
+          "enum": [
+            "decimals",
+            "precision"
+          ]
+        },
+        "raw": {
+          "type": "string"
+        }
+      },
+      "description": "Original XBRL accuracy declaration, independent of decimal storage scale."
+    },
+    "value": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "quantity",
+                "reported_quantity"
+              ]
+            }
+          },
+          "required": [
+            "mantissa",
+            "scale",
+            "source_scale",
+            "unit",
+            "basis"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "money",
+                "reported_money"
+              ]
+            }
+          },
+          "required": [
+            "minor",
+            "currency",
+            "currency_minor_scale",
+            "scale",
+            "source_scale"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "nil",
+                "withdrawn"
+              ]
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "text"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "date_support"
+            }
+          },
+          "required": [
+            "support"
+          ]
+        }
+      ],
+      "properties": {
+        "mantissa": {
+          "$ref": "#/$defs/exact_integer"
+        },
+        "minor": {
+          "$ref": "#/$defs/exact_integer"
+        },
+        "scale": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source_scale": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reporting_scale": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unit": {
+          "type": "string"
+        },
+        "basis": {
+          "type": "string"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "currency_minor_scale": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "accuracy": {
+          "$ref": "#/$defs/accuracy"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "support": {
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "reported_quantity",
+                  "reported_money"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "accuracy"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "nil",
+                  "withdrawn",
+                  "text",
+                  "date_support"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "mantissa"
+                  ]
+                },
+                {
+                  "required": [
+                    "minor"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "source_filing": {
+      "type": "object",
+      "required": [
+        "visibility",
+        "record_kind",
+        "fact_id",
+        "fact_digest",
+        "filing_id",
+        "filing_act",
+        "respondent",
+        "form_kind",
+        "period",
+        "locator",
+        "issuer_vintage",
+        "value",
+        "raw_token",
+        "source_sha256",
+        "cell_fil_seq",
+        "cell_src_seq",
+        "source_cas_digest",
+        "fact_cas_digest",
+        "served_from",
+        "extraction",
+        "disclosure_policy_epoch",
+        "disclosure_policy_digest",
+        "admission_cas_digest",
+        "filing_act_cas_digest",
+        "availability_witness_cas_digest"
+      ],
+      "properties": {
+        "visibility": {
+          "const": "visible"
+        },
+        "record_kind": {
+          "const": "source_extracted_filing"
+        },
+        "fact_id": {
+          "type": "string",
+          "pattern": "^ff_[0-9a-f]{64}$"
+        },
+        "fact_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "world": {
+          "type": "string"
+        },
+        "filing_id": {
+          "type": "string"
+        },
+        "filing_act": {
+          "type": "string"
+        },
+        "filing_status": {
+          "enum": [
+            "filed",
+            "superseded"
+          ]
+        },
+        "respondent": {
+          "type": "object",
+          "required": [
+            "kind",
+            "id"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "cid",
+                "opid"
+              ]
+            },
+            "id": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            }
+          }
+        },
+        "form_kind": {
+          "type": "string"
+        },
+        "period": {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "instant",
+                "duration"
+              ]
+            },
+            "unix_seconds": {
+              "type": "integer"
+            },
+            "start_unix_seconds": {
+              "type": "integer"
+            },
+            "end_unix_seconds": {
+              "type": "integer"
+            },
+            "end_exclusive": {
+              "const": true
+            }
+          }
+        },
+        "locator": {
+          "type": "object",
+          "description": "Exact page/line or expanded XBRL concept, context, dimensions and language."
+        },
+        "issuer_vintage": {
+          "type": "object",
+          "required": [
+            "kind",
+            "revision"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "originally_filed",
+                "amended",
+                "resubmitted"
+              ]
+            },
+            "revision": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "value": {
+          "$ref": "#/$defs/value"
+        },
+        "raw_token": {
+          "type": "string",
+          "description": "Exact retained source token, never a formatted replacement."
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "publication_time": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Null means publication time is unknown; retrieval time is not substituted.",
+          "properties": {
+            "earliest_unix_seconds": {
+              "type": "integer"
+            },
+            "latest_unix_seconds": {
+              "type": "integer"
+            }
+          }
+        },
+        "supersedes_extraction": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cell_fil_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "vintage": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Storage sequence; issuer vintage is a separate field."
+        },
+        "cell_src_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source_cas_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "fact_cas_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "served_from": {
+          "const": "verified_extraction_archive"
+        },
+        "disclosure_policy_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "disclosure_policy_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "extraction": {
+          "type": "object",
+          "required": [
+            "parser",
+            "parser_version",
+            "mapping_sha256",
+            "mapping_authority",
+            "rule_id",
+            "schedule",
+            "member_role",
+            "coordinate",
+            "period_convention"
+          ],
+          "properties": {
+            "parser": {
+              "type": "string"
+            },
+            "parser_version": {
+              "type": "string"
+            },
+            "mapping_sha256": {
+              "$ref": "#/$defs/digest"
+            },
+            "mapping_authority": {
+              "type": "string"
+            },
+            "mapping_effective_on": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rule_id": {
+              "type": "string"
+            },
+            "schedule": {
+              "type": "object"
+            },
+            "member_role": {
+              "enum": [
+                "reported",
+                "member",
+                "total"
+              ]
+            },
+            "coordinate": {
+              "type": "object",
+              "description": "Original half-open byte range and XBRL or DBF coordinates in the SHA-256-pinned source."
+            },
+            "period_convention": {
+              "type": "object"
+            },
+            "respondent_authority_sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "attributes": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "admission_cas_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "filing_act_cas_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "availability_witness_cas_digest": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "money": {
+      "type": "object",
+      "required": [
+        "currency",
+        "minor"
+      ],
+      "properties": {
+        "currency": {
+          "const": "USD"
+        },
+        "minor": {
+          "type": "string",
+          "pattern": "^(0|-?[1-9][0-9]*)$",
+          "maxLength": 40
+        }
+      },
+      "additionalProperties": false
+    },
+    "component": {
+      "type": "object",
+      "required": [
+        "line",
+        "amount",
+        "fact_id",
+        "selection_digest",
+        "blank_rule",
+        "source"
+      ],
+      "properties": {
+        "line": {
+          "enum": [
+            "1",
+            "2",
+            "3",
+            "4",
+            "7c",
+            "8",
+            "9"
+          ]
+        },
+        "amount": {
+          "$ref": "#/$defs/money"
+        },
+        "fact_id": {
+          "type": "string",
+          "pattern": "^ff_[0-9a-f]{64}$"
+        },
+        "selection_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "blank_rule": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "rule_id",
+                "nil_reason",
+                "witness"
+              ],
+              "properties": {
+                "rule_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "nil_reason": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "witness": {
+                  "$ref": "#/$defs/digest"
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/source_filing"
+        }
+      },
+      "additionalProperties": false
+    },
+    "mapping_admission": {
+      "type": "object",
+      "required": [
+        "context",
+        "seq",
+        "digest"
+      ],
+      "properties": {
+        "context": {
+          "const": "CELL-FIL"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "description": "The retained canonical mapping admission actually used for this calculation."
+    }
+  }
+}

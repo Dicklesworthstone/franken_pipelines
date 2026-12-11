@@ -56,6 +56,24 @@ mcp_cluster = "ratebase"
 tui_view = "filing"
 
 [[verbs]]
+id = "filing.query"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:filing.query:input:1"
+output_schema = "urn:fpline:filing.query:output:1"
+refusals = []
+idempotency = "none"
+examples = [
+  { description = "Read the first page of a company's latest filing facts at the served cut.", argv = ["fpline", "filing", "query", "--company-id", "C000118", "--limit", "20"] },
+  { description = "Read Form 2 facts for one year at a retained anchor.", argv = ["fpline", "filing", "query", "--form-kind", "FORM-2", "--report-year-min", "2025", "--report-year-max", "2025", "--as-of", "anc_0000000000000001"] },
+  { description = "Discover captured source-extracted facts using the admitted parser and explicit decision vintage. Substitute the owner's parser/version, decision time and retained anchor.", argv = ["fpline", "filing", "query", "--source", "extracted", "--parser", "ADMITTED_PARSER", "--parser-version", "ADMITTED_VERSION", "--vintage-policy", "latest-as-known-at", "--decided-at-unix-secs", "0", "--company-id", "C000118", "--as-of", "INPUT_ANCHOR", "--limit", "20"] },
+  { description = "Reconstruct filings proven public by a past cutoff from evidence retained at the named anchor. Substitute the admitted parser, cutoff and evidence anchor.", argv = ["fpline", "filing", "query", "--source", "extracted", "--read-mode", "historical-public", "--parser", "ADMITTED_PARSER", "--parser-version", "ADMITTED_VERSION", "--vintage-policy", "latest-as-known-at", "--decided-at-unix-secs", "0", "--as-of", "EVIDENCE_ANCHOR"] },
+]
+mcp_cluster = "ratebase"
+tui_view = "filing"
+
+[[verbs]]
 id = "tariff.ceiling.run"
 class = "read"
 effect = "none"
@@ -64,8 +82,24 @@ input_schema = "urn:fpline:tariff.ceiling.run:input:1"
 output_schema = "urn:fpline:tariff.ceiling.run:output:1"
 refusals = [180, 182, 201, 306]
 idempotency = "none"
-examples = [{ description = "Compute an exact FERC 18 CFR 342.3 oil-index ceiling for July 2026", argv = ["fpline", "tariff", "ceiling", "run", "--prior-units", "13906", "--multiplier-millionths", "1014290"] }, { description = "Compute an exact oil-index ceiling with human summary", argv = ["fpline", "tariff", "ceiling", "run", "--prior-units", "10000", "--multiplier-millionths", "1014290"] }]
+examples = [{ description = "Resolve a dated movement ceiling from retained tariff, notice, and BLS evidence", argv = ["fpline", "tariff", "ceiling", "run", "--movement", "epping-2025", "--index-year", "2025"] }, { description = "Resolve a dated movement ceiling at an explicit retained anchor cut", argv = ["fpline", "tariff", "ceiling", "run", "--movement", "epping-2025", "--index-year", "2025", "--as-of", "anc_0000000000000001", "--allow-older-cut"] }]
 mcp_cluster = "ratebase"
+tui_view = "ratebase"
+
+[[verbs]]
+id = "tariff.cos.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:tariff.cos.run:input:1"
+output_schema = "urn:fpline:tariff.cos.run:output:1"
+refusals = [208, 221, 270]
+idempotency = "none"
+examples = [
+  { description = "Compute Page 700 from the owner's admitted seven-cell input set at the served cut.", argv = ["fpline", "tariff", "cos", "run", "--cid", "C001060", "--year", "2025", "--rules", "p700-v1", "--vintage", "latest-at-cut"] },
+  { description = "Recompute the owner's retained Page 700 input set at an explicit historical cut under current disclosure rights.", argv = ["fpline", "tariff", "cos", "run", "--cid", "C001060", "--year", "2025", "--rules", "p700-v1", "--vintage", "latest-at-cut", "--as-of", "anc_0000000000000001"] },
+]
+mcp_cluster = "tariff"
 tui_view = "ratebase"
 
 [[verbs]]
@@ -75,11 +109,12 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.screen.run:input:1"
 output_schema = "urn:fpline:ratebase.screen.run:output:1"
-refusals = [101, 103, 180, 182, 201, 207, 247, 270, 271, 272, 306, 307, 505, 542, 618]
+refusals = [101, 103, 104, 180, 182, 201, 207, 208, 221, 247, 270, 271, 272, 306, 307, 505, 542, 618]
 idempotency = "none"
 examples = [
   { description = "Calculate a PCT gap from the supplied rates and costs", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "pct", "--prior-rate-units", "10000", "--proposed-rate-units", "11500", "--earlier-cos-cents", "1000000", "--later-cos-cents", "1020000"] },
-  { description = "Calculate a total-capital ROR interval from C1 and C4 inputs", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "ror_interval", "--operating-income-cents", "10000", "--net-utility-plant-cents", "120000", "--adit-cents", "20000", "--cwip-cents", "25000"] },
+  { description = "Compute a return interval from an owner-installed filing population. Substitute its retained anchor; source amounts and comparison medians are not RPC inputs.", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut"] },
+  { description = "Compare station fuel, annual/quarterly filings and reported peak-day values using an owner-installed captured declaration.", argv = ["fpline", "ratebase", "screen", "run", "--recipe", "cross-schedule-fuel", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut"] },
 ]
 mcp_cluster = "ratebase"
 tui_view = "ratebase"
@@ -92,11 +127,12 @@ key_family = "rsc"
 modes = ["S", "L"]
 input_schema = "urn:fpline:ratebase.screen.register:input:1"
 output_schema = "urn:fpline:ratebase.screen.register:output:1"
-refusals = [101, 103, 180, 182, 201, 207, 247, 270, 271, 272, 305, 306, 307, 505, 542, 560, 561, 618]
+refusals = [101, 103, 104, 180, 182, 201, 207, 208, 221, 247, 270, 271, 272, 305, 306, 307, 505, 542, 560, 561, 618]
 idempotency = "required"
 examples = [
-  { description = "Record the FY2025 ROR screen for C000118 in sho.local.1. Use data.screen_id as SCREEN_ID_2025 in packet prepare after admitting the filing facts.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--operating-income-cents", "10000", "--net-utility-plant-cents", "120000", "--adit-cents", "20000", "--key", "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2025:g0"] },
-  { description = "Record the FY2024 ROR screen for C000118 in sho.local.1. Use data.screen_id as SCREEN_ID_2024 in packet prepare after admitting the filing facts.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2024", "--operating-income-cents", "8000", "--net-utility-plant-cents", "115000", "--adit-cents", "20000", "--cwip-cents", "20000", "--key", "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2024:g0"] },
+  { description = "Record a source-derived FY2025 return screen. Substitute the owner-installed input anchor and current write witness; the complete body also needs Artifact permission.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut", "--expect-anchor", "WRITE_ANCHOR", "--key", "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2025:g0"] },
+  { description = "Record a source-derived FY2024 return screen using the corresponding admitted population. Substitute both anchors and use data.screen_id for a later packet.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "ror_interval", "--cid", "C000118", "--year", "2024", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut", "--expect-anchor", "WRITE_ANCHOR", "--key", "fpline1:sho.local.1:rsc:C000118:ror_interval:FY2024:g0"] },
+  { description = "Record a source-derived fuel screen under typed-value and Artifact grants. Substitute the retained input and current write anchors.", argv = ["fpline", "ratebase", "screen", "register", "--recipe", "cross-schedule-fuel", "--cid", "C000118", "--year", "2025", "--as-of", "INPUT_ANCHOR", "--vintage", "latest-at-cut", "--allow-older-cut", "--expect-anchor", "WRITE_ANCHOR", "--key", "fpline1:sho.local.1:rsc:C000118:cross_schedule_fuel:FY2025:g0"] },
 ]
 mcp_cluster = "ratebase"
 tui_view = "ratebase"
@@ -108,9 +144,9 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:ratebase.known-answer.run:input:1"
 output_schema = "urn:fpline:ratebase.known-answer.run:output:1"
-refusals = [201, 270, 306]
+refusals = [201, 208, 270, 306]
 idempotency = "none"
-examples = [{ description = "Run KA-RB-02 ceiling and PCT check for index year 2026", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-02", "--index-year", "2026"] }, { description = "Run KA-RB-01 Kahn cohort check with oracle identifier", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-01", "--oracle", "rm26-6"] }]
+examples = [{ description = "Compare six years of original Keystone filings and CER throughput to an installed oracle", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-03", "--as-of", "INPUT_ANCHOR", "--allow-older-cut"] }, { description = "Replay the Form 2 Page 520 census against the installed independent comparison panel at a retained anchor", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-04", "--as-of", "INPUT_ANCHOR", "--allow-older-cut"] }, { description = "Run KA-RB-02 ceiling and PCT check for index year 2026", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-02", "--index-year", "2026"] }, { description = "Run KA-RB-01 Kahn cohort check with oracle identifier", argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-01", "--oracle", "rm26-6"] }]
 mcp_cluster = "ratebase"
 tui_view = "ratebase"
 
@@ -263,7 +299,40 @@ input_schema = "urn:fpline:forecast.register:input:1"
 output_schema = "urn:fpline:forecast.register:output:1"
 refusals = [201, 305, 306, 505, 542, 560, 608, 617]
 idempotency = "required"
-examples = [{ description = "Register a blinded probabilistic forecast in CELL-FCST", argv = ["fpline", "forecast", "register", "--question-id", "Q1", "--key", "fpline1:shp.acme:fc:C000118:ex1:FY2025:g0"] }, { description = "Register a blinded interval forecast", argv = ["fpline", "forecast", "register", "--question-id", "Q2", "--respondent-id", "C000118", "--key", "fpline1:shp.acme:fc:C000118:ex2:FY2025:g0"] }]
+examples = [
+  { description = "Register a Gaussian Page 700 forecast in the local Shadow world.", argv = ["fpline", "forecast", "register", "--question-id", "Q-COS", "--respondent-id", "C000118", "--target-start-unix-secs", "1798761600", "--mean", "1000000", "--std-dev", "100000", "--key", "fpline1:sho.local.1:fc:C000118:p700.line9:FY2027:g0"] },
+  { description = "Register a filing-backed interval. Replace the example fact with an admitted filing fact for the respondent.", argv = ["fpline", "forecast", "register", "--question-id", "Q-COS", "--respondent-id", "C000118", "--target-start-unix-secs", "1830297600", "--law-kind", "interval", "--lower", "950000", "--upper", "1100000", "--alpha", "0.2", "--filing-facts", "[\"ff_rb_001\"]", "--key", "fpline1:sho.local.1:fc:C000118:p700.line9:FY2028:g0"] },
+]
+mcp_cluster = "forecast"
+tui_view = "forecast"
+
+[[verbs]]
+id = "forecast.show"
+class = "read"
+effect = "none"
+modes = ["S", "L"]
+input_schema = "urn:fpline:forecast.show:input:1"
+output_schema = "urn:fpline:forecast.show:output:1"
+refusals = []
+idempotency = "none"
+examples = [{ description = "Authenticate the time of a resolved forecast using its retained log proof and enrolled witness", argv = ["fpline", "forecast", "show", "fc_0123456789abcdef", "--verify-receipt"] }, { description = "Inspect an authorized forecast opening and append-only history", argv = ["fpline", "forecast", "show", "fc_0123456789abcdef"] }, { description = "Read forecast history at a pinned anchor", argv = ["fpline", "forecast", "show", "fc_0123456789abcdef", "--as-of", "anc_0000000000000001"] }]
+mcp_cluster = "forecast"
+tui_view = "forecast"
+
+[[verbs]]
+id = "forecast.receipt.record"
+class = "record"
+effect = "record"
+key_family = "fc"
+modes = ["S", "L"]
+input_schema = "urn:fpline:forecast.receipt.record:input:1"
+output_schema = "urn:fpline:forecast.receipt.record:output:1"
+refusals = []
+idempotency = "required"
+examples = [
+  { description = "Attach an enrolled log's signed proof before the outcome arrives. Substitute the actual forecast ID, proof and world-scoped key.", argv = ["fpline", "forecast", "receipt", "record", "fc_0123456789abcdef", "--log-proof-hex", "PROOF_HEX", "--key", "fpline1:sho.local.1:fc:C000118:receipt:FY2027:g0"] },
+  { description = "Attach an enrolled log proof guarded by an expected CELL-FCST write witness anchor.", argv = ["fpline", "forecast", "receipt", "record", "fc_0123456789abcdef", "--log-proof-hex", "PROOF_HEX", "--expect-anchor", "anc_0000000000000001", "--key", "fpline1:sho.local.1:fc:C000118:receipt:FY2028:g0"] },
+]
 mcp_cluster = "forecast"
 tui_view = "forecast"
 
@@ -277,7 +346,7 @@ input_schema = "urn:fpline:forecast.resolve:input:1"
 output_schema = "urn:fpline:forecast.resolve:output:1"
 refusals = [201, 305, 306, 505, 542, 560, 608, 617]
 idempotency = "required"
-examples = [{ description = "Open and score a registered forecast against independent time evidence", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_0123456789abcdef", "--key", "fpline1:shp.acme:fc:C000118:ex1:FY2025:g0"] }, { description = "Void a registered forecast with reason", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_fedcba9876543210", "--key", "fpline1:shp.acme:fc:C000118:ex2:FY2025:g0"] }]
+examples = [{ description = "Resolve a registered forecast with retained receipt and outcome evidence", argv = ["fpline", "forecast", "resolve", "--registration-id", "fc_0123456789abcdef", "--key", "fpline1:sho.local.1:fc:fc_0123456789abcdef:resolve:FY2027:g0"] }, { description = "Append an uncounted eligibility correction under an explicit forecast key", argv = ["fpline", "forecast", "resolve", "fc_0123456789abcdef", "--correction", "uncounted", "--reason", "Earlier matching disclosure", "--evidence-locator", "cas:source-disclosure", "--evidence-hex", "0001ff", "--expect-predecessor", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--key", "fpline1:sho.local.1:fc:fc_0123456789abcdef:correction:proof1:g0"] }]
 mcp_cluster = "forecast"
 tui_view = "forecast"
 
@@ -653,7 +722,7 @@ input_schema = "urn:fpline:replay.verify:input:1"
 output_schema = "urn:fpline:replay.verify:output:1"
 refusals = [201, 306, 500, 542, 561, 614]
 idempotency = "none"
-examples = [{ description = "Verify deterministic replay of ledger segments, CAS digests, and projection rebuild at the latest anchor", argv = ["fpline", "replay", "verify"] }, { description = "Verify deterministic replay pinned to a specific published anchor without mutating live state", argv = ["fpline", "replay", "verify", "--anchor", "anc_0000000000000001"] }]
+examples = [{ description = "Verify deterministic replay of ledger segments, CAS digests, and projection rebuild at a retained anchor", argv = ["fpline", "replay", "verify", "--anchor", "anc_0000000000000001"] }, { description = "Verify deterministic replay and reconstruct filing projections at a later cut", argv = ["fpline", "replay", "verify", "--anchor", "anc_0000000000000003"] }]
 mcp_cluster = "replay"
 tui_view = "replay"
 
@@ -779,3 +848,19 @@ examples = [
 ]
 mcp_cluster = "stamp"
 tui_view = "stamp"
+
+[[verbs]]
+id = "explain.id"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:explain.id:input:1"
+output_schema = "urn:fpline:explain.id:output:1"
+refusals = []
+idempotency = "none"
+examples = [
+  { description = "Follow a filing, screen or packet ID from a response at its retained anchor.", argv = ["fpline", "explain", "rsc_0123456789abcdef", "--as-of", "anc_0000000000000001"] },
+  { description = "Look up a filing refusal.", argv = ["fpline", "explain", "FPLINE-REF-270"] },
+]
+mcp_cluster = "ops"
+tui_view = "explain"

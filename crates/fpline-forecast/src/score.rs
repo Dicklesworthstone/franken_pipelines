@@ -44,6 +44,7 @@ pub enum Evaluation {
     AnalyticMixtureCrps,
     FiniteCdfIntegral,
     CertifiedCdfGridCrps,
+    CertifiedCubicCdfQuadrature,
     WinklerFormula,
     WeightedPinball,
     BrierFormula,

@@ -288,6 +288,18 @@ pub fn compute_state_root(batches: &[LedgerBatch], max_seq: u64) -> Digest {
     h.finalize()
 }
 
+/// Reproduce the canonical whole-cut commitment from its ordered context heads.
+pub fn commit_record_head(contexts: &BTreeMap<ContextId, ContextHead>) -> Digest {
+    let mut h = Hasher::new();
+    h.update(b"fpline.anchor.commit_head.v1\0");
+    for (&ctx, head) in contexts {
+        h.update(&[ctx.code()]);
+        h.update(&head.seq.to_le_bytes());
+        h.update(head.digest.as_bytes());
+    }
+    h.finalize()
+}
+
 /// Publish an `FMT-ANCHOR-1` cut from the current committed heads of `store` after
 /// verifying zero dangling cross-context references.
 #[allow(clippy::too_many_arguments)]
@@ -307,8 +319,6 @@ pub fn publish_anchor(
     // Build lookup of every `(context, seq) -> digest` included in the cut.
     let mut included: BTreeMap<(ContextId, u64), Digest> = BTreeMap::new();
     let mut state_roots = BTreeMap::new();
-    let mut commit_hasher = Hasher::new();
-    commit_hasher.update(b"fpline.anchor.commit_head.v1\0");
 
     for (&ctx, &head) in &contexts {
         let batches = store.batches_for(ctx);
@@ -317,9 +327,6 @@ pub fn publish_anchor(
         }
         let root = compute_state_root(batches, head.seq);
         state_roots.insert(ctx, root);
-        commit_hasher.update(&[ctx.code()]);
-        commit_hasher.update(&head.seq.to_le_bytes());
-        commit_hasher.update(head.digest.as_bytes());
     }
 
     // Dangling-reference checker across every delta in the cut.
@@ -344,8 +351,8 @@ pub fn publish_anchor(
 
     Ok(Anchor {
         anchor_id: anchor_id.into(),
+        commit_record_head: commit_record_head(&contexts),
         contexts,
-        commit_record_head: commit_hasher.finalize(),
         state_roots,
         registry_epoch,
         schema_epoch,

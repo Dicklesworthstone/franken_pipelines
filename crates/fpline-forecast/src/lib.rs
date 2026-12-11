@@ -11,6 +11,7 @@
 //! Zero mass has a typed infinite log loss, without a probability floor.
 #![forbid(unsafe_code)]
 
+pub mod cdf;
 mod discrete;
 pub mod ed25519;
 mod error;
@@ -23,22 +24,25 @@ mod point;
 mod quantiles;
 pub mod real_lane;
 pub mod receipt_verify;
+pub mod resolved_score;
 mod score;
+pub mod skill;
+pub mod transparency;
 mod values;
 
 pub use discrete::DiscreteDistribution;
 pub use ed25519::{
-    PinnedReceiptVerifier, PinnedTrustAnchor, ed25519_pubkey_from_seed, sha512, sign_ed25519,
-    verify_ed25519,
+    PinnedReceiptVerifier, PinnedTrustAnchor, ed25519_pubkey_from_seed,
+    is_valid_strong_ed25519_pubkey, sha512, sign_ed25519, verify_ed25519,
 };
 pub use error::ScoreError;
 pub use gaussian::Gaussian;
 pub use ledger::{
     BlindedCommitment, BlindingNonce, COMMITMENT_DOMAIN_PREFIX, DisclosureEvidence,
     ForecastCorrection, ForecastEstimand, ForecastOutcome, ForecastRegistration,
-    ForecastResolution, IndependentTimeReceipt, LedgerForecastError, RegisteredLaw,
-    ResolutionDisposition, TimeReceiptKind, correct_resolution, resolve_forecast,
-    resolve_forecast_strict,
+    ForecastResolution, ForecastScoreChannel, IndependentTimeReceipt, LedgerForecastError,
+    RegisteredLaw, RegisteredMixture, ResolutionDisposition, TimeReceiptKind, correct_resolution,
+    replay_recorded_resolution, resolve_forecast, resolve_forecast_strict,
 };
 pub use mixture::{GaussianMixture, MixtureComponent};
 pub use point::{Bernoulli, CentralInterval, CoverageDiagnostic, EvaluatedDensity};

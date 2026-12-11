@@ -490,6 +490,18 @@ pub fn sign_ed25519(seed: &[u8; 32], message: &[u8]) -> ([u8; 32], [u8; 64]) {
     (pubkey, sig)
 }
 
+/// Check that `public_key` is a canonically encoded Edwards25519 curve point
+/// that is NOT one of the 8 small-order torsion points (`[8]A == O`).
+#[must_use]
+pub fn is_valid_strong_ed25519_pubkey(public_key: &[u8; 32]) -> bool {
+    let d = fe_d();
+    let d2 = d.add(d);
+    let Some(pt) = ExtPoint::decompress(public_key, d) else {
+        return false;
+    };
+    !pt.double(d2).double(d2).double(d2).is_identity()
+}
+
 /// Strictly verify an RFC 8032 Ed25519 signature over `message`.
 /// Rejects non-canonical `S >= L`, non-canonical `y >= p`, off-curve encodings,
 /// and small-order torsion public keys (`[8]A == O`).

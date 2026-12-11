@@ -1,0 +1,848 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:filing.query:output:1",
+  "title": "Authorized scalar, operational filing and historical public-as-of filing reads at a retained anchor",
+  "type": "object",
+  "oneOf": [
+    {
+      "type": "object",
+      "required": [
+        "rows",
+        "next_cursor",
+        "projection_backend",
+        "projection_digest"
+      ],
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "fact_id",
+              "company_id",
+              "form_kind",
+              "schedule",
+              "line_code",
+              "account",
+              "amount_mantissa",
+              "amount_unit",
+              "report_year",
+              "amount_scale",
+              "cell_fil_seq",
+              "source_cas_digest"
+            ],
+            "properties": {
+              "fact_id": {
+                "type": "string"
+              },
+              "company_id": {
+                "type": "string"
+              },
+              "form_kind": {
+                "type": "string"
+              },
+              "schedule": {
+                "type": "string"
+              },
+              "line_code": {
+                "type": "string"
+              },
+              "account": {
+                "type": "string"
+              },
+              "amount_mantissa": {
+                "type": "string"
+              },
+              "amount_unit": {
+                "type": "string"
+              },
+              "report_year": {
+                "type": "integer"
+              },
+              "amount_scale": {
+                "type": "integer"
+              },
+              "cell_fil_seq": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "source_cas_digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Continue at the same anchor with the same query options. Null ends the result."
+        },
+        "projection_backend": {
+          "type": "string"
+        },
+        "projection_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "aggregate": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "When requested, covers every row matching the query at the served cut. Null for an empty result.",
+          "required": [
+            "sum_mantissa",
+            "mean_quotient_mantissa",
+            "mean_remainder",
+            "min_mantissa",
+            "max_mantissa",
+            "count",
+            "scale"
+          ],
+          "properties": {
+            "sum_mantissa": {
+              "type": "string"
+            },
+            "mean_quotient_mantissa": {
+              "type": "string"
+            },
+            "mean_remainder": {
+              "type": "string"
+            },
+            "min_mantissa": {
+              "type": "string"
+            },
+            "max_mantissa": {
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            },
+            "scale": {
+              "type": "integer"
+            }
+          }
+        },
+        "source": {
+          "enum": [
+            "projection"
+          ]
+        }
+      }
+    },
+    {
+      "required": [
+        "source",
+        "read_mode",
+        "vintage_policy",
+        "decided_at_unix_secs",
+        "parser",
+        "parser_version",
+        "disclosure_policy_epoch",
+        "disclosure_policy_digest",
+        "scope_authorization",
+        "rows",
+        "next_cursor"
+      ],
+      "properties": {
+        "source": {
+          "const": "extracted"
+        },
+        "read_mode": {
+          "enum": [
+            "operational",
+            "historical-public"
+          ]
+        },
+        "vintage_policy": {
+          "enum": [
+            "as-originally-filed",
+            "latest-as-known-at"
+          ]
+        },
+        "decided_at_unix_secs": {
+          "type": "integer"
+        },
+        "parser": {
+          "type": "string"
+        },
+        "parser_version": {
+          "type": "string"
+        },
+        "disclosure_policy_epoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "disclosure_policy_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "scope_authorization": {
+          "const": "complete_retained_scope"
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/extractedFact"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Repeat all selection and filter arguments; the authenticated continuation retains its first cut and checks current rights."
+        }
+      },
+      "if": {
+        "properties": {
+          "read_mode": {
+            "const": "historical-public"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "rows": {
+            "items": {
+              "properties": {
+                "selection": {
+                  "properties": {
+                    "mode": {
+                      "const": "operational"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "rows": {
+            "items": {
+              "properties": {
+                "selection": {
+                  "properties": {
+                    "mode": {
+                      "const": "historical-public"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "exact_integer": {
+      "type": "string",
+      "pattern": "^-?[0-9]+$"
+    },
+    "accuracy": {
+      "type": "object",
+      "required": [
+        "attribute",
+        "raw"
+      ],
+      "properties": {
+        "attribute": {
+          "enum": [
+            "decimals",
+            "precision"
+          ]
+        },
+        "raw": {
+          "type": "string"
+        }
+      },
+      "description": "Original XBRL accuracy declaration, independent of decimal storage scale."
+    },
+    "value": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "quantity",
+                "reported_quantity"
+              ]
+            }
+          },
+          "required": [
+            "mantissa",
+            "scale",
+            "source_scale",
+            "unit",
+            "basis"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "money",
+                "reported_money"
+              ]
+            }
+          },
+          "required": [
+            "minor",
+            "currency",
+            "currency_minor_scale",
+            "scale",
+            "source_scale"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "enum": [
+                "nil",
+                "withdrawn"
+              ]
+            }
+          },
+          "required": [
+            "reason"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "text"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "date_support"
+            }
+          },
+          "required": [
+            "support"
+          ]
+        }
+      ],
+      "properties": {
+        "mantissa": {
+          "$ref": "#/$defs/exact_integer"
+        },
+        "minor": {
+          "$ref": "#/$defs/exact_integer"
+        },
+        "scale": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source_scale": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reporting_scale": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unit": {
+          "type": "string"
+        },
+        "basis": {
+          "type": "string"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "currency_minor_scale": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "accuracy": {
+          "$ref": "#/$defs/accuracy"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "support": {
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "reported_quantity",
+                  "reported_money"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "accuracy"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "nil",
+                  "withdrawn",
+                  "text",
+                  "date_support"
+                ]
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "mantissa"
+                  ]
+                },
+                {
+                  "required": [
+                    "minor"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "extractedFact": {
+      "required": [
+        "visibility",
+        "record_kind",
+        "fact_id",
+        "fact_digest",
+        "filing_id",
+        "filing_act",
+        "respondent",
+        "form_kind",
+        "period",
+        "locator",
+        "issuer_vintage",
+        "value",
+        "raw_token",
+        "source_sha256",
+        "cell_fil_seq",
+        "cell_src_seq",
+        "source_cas_digest",
+        "fact_cas_digest",
+        "served_from",
+        "extraction",
+        "disclosure_policy_epoch",
+        "disclosure_policy_digest",
+        "admission_cas_digest",
+        "filing_act_cas_digest",
+        "availability_witness_cas_digest",
+        "selection"
+      ],
+      "properties": {
+        "visibility": {
+          "const": "visible"
+        },
+        "record_kind": {
+          "const": "source_extracted_filing"
+        },
+        "fact_id": {
+          "type": "string",
+          "pattern": "^ff_[0-9a-f]{64}$"
+        },
+        "fact_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "world": {
+          "type": "string"
+        },
+        "filing_id": {
+          "type": "string"
+        },
+        "filing_act": {
+          "type": "string"
+        },
+        "filing_status": {
+          "enum": [
+            "filed",
+            "superseded"
+          ]
+        },
+        "respondent": {
+          "type": "object",
+          "required": [
+            "kind",
+            "id"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "cid",
+                "opid"
+              ]
+            },
+            "id": {
+              "type": [
+                "string",
+                "integer"
+              ]
+            }
+          }
+        },
+        "form_kind": {
+          "type": "string"
+        },
+        "period": {
+          "type": "object",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "instant",
+                "duration"
+              ]
+            },
+            "unix_seconds": {
+              "type": "integer"
+            },
+            "start_unix_seconds": {
+              "type": "integer"
+            },
+            "end_unix_seconds": {
+              "type": "integer"
+            },
+            "end_exclusive": {
+              "const": true
+            }
+          }
+        },
+        "locator": {
+          "type": "object",
+          "description": "Exact page/line or expanded XBRL concept, context, dimensions and language."
+        },
+        "issuer_vintage": {
+          "type": "object",
+          "required": [
+            "kind",
+            "revision"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "originally_filed",
+                "amended",
+                "resubmitted"
+              ]
+            },
+            "revision": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        },
+        "value": {
+          "$ref": "#/$defs/value"
+        },
+        "raw_token": {
+          "type": "string",
+          "description": "Exact retained source token, never a formatted replacement."
+        },
+        "source_sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "publication_time": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Null means publication time is unknown; retrieval time is not substituted.",
+          "properties": {
+            "earliest_unix_seconds": {
+              "type": "integer"
+            },
+            "latest_unix_seconds": {
+              "type": "integer"
+            }
+          }
+        },
+        "supersedes_extraction": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cell_fil_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "vintage": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Storage sequence; issuer vintage is a separate field."
+        },
+        "cell_src_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source_cas_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "fact_cas_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "served_from": {
+          "const": "verified_extraction_archive"
+        },
+        "disclosure_policy_epoch": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "disclosure_policy_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "extraction": {
+          "type": "object",
+          "required": [
+            "parser",
+            "parser_version",
+            "mapping_sha256",
+            "mapping_authority",
+            "rule_id",
+            "schedule",
+            "member_role",
+            "coordinate",
+            "period_convention"
+          ],
+          "properties": {
+            "parser": {
+              "type": "string"
+            },
+            "parser_version": {
+              "type": "string"
+            },
+            "mapping_sha256": {
+              "$ref": "#/$defs/digest"
+            },
+            "mapping_authority": {
+              "type": "string"
+            },
+            "mapping_effective_on": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "rule_id": {
+              "type": "string"
+            },
+            "schedule": {
+              "type": "object"
+            },
+            "member_role": {
+              "enum": [
+                "reported",
+                "member",
+                "total"
+              ]
+            },
+            "coordinate": {
+              "type": "object",
+              "description": "Original half-open byte range and XBRL or DBF coordinates in the SHA-256-pinned source."
+            },
+            "period_convention": {
+              "type": "object"
+            },
+            "respondent_authority_sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "attributes": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "admission_cas_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "filing_act_cas_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "availability_witness_cas_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "selection": {
+          "type": "object",
+          "required": [
+            "digest",
+            "anchor",
+            "decided_at_unix_secs",
+            "policy",
+            "mode",
+            "admission_witness",
+            "revision_witnesses",
+            "source_sha256s"
+          ],
+          "properties": {
+            "digest": {
+              "$ref": "#/$defs/digest"
+            },
+            "anchor": {
+              "type": "string"
+            },
+            "decided_at_unix_secs": {
+              "type": "integer"
+            },
+            "policy": {
+              "enum": [
+                "as-originally-filed",
+                "latest-as-known-at"
+              ]
+            },
+            "mode": {
+              "enum": [
+                "operational",
+                "historical-public"
+              ]
+            },
+            "admission_witness": {
+              "$ref": "#/$defs/digest"
+            },
+            "revision_witnesses": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/digest"
+              }
+            },
+            "source_sha256s": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/digest"
+              }
+            },
+            "publication_proof": {
+              "type": "object",
+              "required": [
+                "source_sha256",
+                "witness_digest",
+                "earliest_unix_seconds",
+                "latest_unix_seconds"
+              ],
+              "properties": {
+                "source_sha256": {
+                  "$ref": "#/$defs/digest"
+                },
+                "witness_digest": {
+                  "$ref": "#/$defs/digest"
+                },
+                "earliest_unix_seconds": {
+                  "type": "integer"
+                },
+                "latest_unix_seconds": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "decision_sources": {
+          "type": "array",
+          "description": "Retained CAS and material selection evidence digests.",
+          "items": {
+            "$ref": "#/$defs/digest"
+          }
+        },
+        "reconstruction_sources": {
+          "type": "array",
+          "description": "Retained evidence for the historical public reconstruction. Counts as hindcast evidence only.",
+          "items": {
+            "$ref": "#/$defs/digest"
+          }
+        }
+      },
+      "type": "object",
+      "if": {
+        "properties": {
+          "selection": {
+            "properties": {
+              "mode": {
+                "const": "historical-public"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reconstruction_sources"
+        ],
+        "not": {
+          "required": [
+            "decision_sources"
+          ]
+        },
+        "properties": {
+          "selection": {
+            "required": [
+              "publication_proof"
+            ]
+          }
+        }
+      },
+      "else": {
+        "required": [
+          "decision_sources"
+        ],
+        "not": {
+          "required": [
+            "reconstruction_sources"
+          ]
+        },
+        "properties": {
+          "selection": {
+            "not": {
+              "required": [
+                "publication_proof"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

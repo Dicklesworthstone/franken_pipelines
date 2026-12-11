@@ -12,7 +12,7 @@ pub(super) fn validate(
     let span = movement_interval(handoff.movement())?;
     let mut selected = BTreeMap::new();
     for source in sources {
-        if source.world() != handoff.world() || source.cut() != &mapping.spec().cut || source.interval() != span {
+        if source.world() != handoff.world() || source.cut() != &mapping.spec().legal_cut || source.interval() != span {
             return Err(RevenueCosError::SupportMismatch("basis legal world, cut or interval"));
         }
         for segment in source.segments() {

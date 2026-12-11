@@ -7,6 +7,7 @@
 
 mod headers;
 mod redirect;
+pub mod storage;
 
 use crate::{
     AdmissionView, ConditionalGet, HarvestError, PlannedDispatch, SourceCatalog, SourcePolicy,
@@ -273,6 +274,7 @@ impl PreparedRequest {
             completion,
             dispatch: self.dispatch.clone(),
             label: self.label.clone(),
+            retry_after: parsed.retry_after,
         })
     }
 
@@ -322,6 +324,7 @@ impl PreparedRequest {
             completion,
             dispatch: self.dispatch.clone(),
             label: self.label.clone(),
+            retry_after: None,
         })
     }
 
@@ -602,6 +605,7 @@ pub struct CompletedResponse<'a> {
     completion: Completion,
     dispatch: PlannedDispatch,
     label: Label,
+    retry_after: Option<String>,
 }
 impl CompletedResponse<'_> {
     pub fn disposition(&self) -> &ResponseDisposition {
@@ -618,6 +622,11 @@ impl CompletedResponse<'_> {
     }
     pub fn completion(&self) -> &Completion {
         &self.completion
+    }
+    /// The exact validated publisher delay used by the governor. Persistence
+    /// owners retain it so recovery can reproduce the completion transition.
+    pub fn retry_after_for_storage(&self) -> Option<&str> {
+        self.retry_after.as_deref()
     }
 }
 impl fmt::Debug for CompletedResponse<'_> {

@@ -263,19 +263,21 @@ fn staged_tx_ambiguous() {
         fixed_time_evidence(),
     ).expect("stage cross-context");
 
-    // Inject FileFlushError AFTER batch 0's durable flush so batch 0 lands and batch 1 fails mid-tx!
+    // Inject FileFlushError mid-transaction (before the sole combiner commit marker lands):
+    // under the atomic journal-commit combiner, neither context commits partially, both halt (542),
+    // and the caller receives 505 Indeterminate (exit 9).
     let mut fs = FaultDurableFs::new(FlushMode::PosixFsyncDir);
     fs.arm_fault_after(1, DiskFaultMode::FileFlushError);
     let err = store.commit_staged_transaction_with_fs(&mut fs, "tx-bd031-1").unwrap_err();
-    assert!(fs.fault_fired(), "armed mid-tx FileFlushError must fire on batch 1");
+    assert!(fs.fault_fired(), "armed mid-tx FileFlushError must fire before commit marker");
     assert_eq!(err.exit_code(), 9, "in-flight persistence fault must surface 505 exit 9, got {err:?}");
-    assert_eq!(store.head(ContextId::CellFil).seq, 1, "batch 0 committed before batch 1 fault");
+    assert_eq!(store.head(ContextId::CellFil).seq, 0, "atomic combiner must not partially commit batch 0");
     assert_eq!(store.head(ContextId::CellAud).seq, 0, "batch 1 did not commit");
-    assert!(store.is_degraded(ContextId::CellFil).is_some(), "committed batch-0 context must halt (542)");
-    assert!(store.is_degraded(ContextId::CellAud).is_some(), "failing batch-1 context must halt (542)");
+    assert!(store.is_degraded(ContextId::CellFil).is_some(), "participant batch-0 context must halt (542)");
+    assert!(store.is_degraded(ContextId::CellAud).is_some(), "participant batch-1 context must halt (542)");
     assert!(
-        fs.durable_files().contains_key(&store.active_segment_path(ContextId::CellFil)),
-        "batch 0 durable segment present in FaultDurableFs before crash"
+        !fs.durable_files().contains_key(&store.active_segment_path(ContextId::CellFil)),
+        "uncommitted batch 0 active segment absent before commit marker"
     );
     assert!(
         !fs.durable_files().contains_key(&store.active_segment_path(ContextId::CellAud)),
@@ -303,21 +305,20 @@ fn staged_tx_ambiguous() {
     assert_eq!(rcpts.len(), 2);
     assert_eq!(store2.head(ContextId::CellFil).seq, 1);
     assert_eq!(store2.head(ContextId::CellAud).seq, 1);
-    let _ = std::fs::remove_dir_all(&work2);
 
-    // Classify staged cross-context ambiguity -> F2(b) on real batch-0 segment bytes from FaultDurableFs.
-    let seg_bytes = fs
+    // Classify staged cross-context ambiguity -> F2(b) on real committed batch-0 segment bytes from FaultDurableFs.
+    let seg_bytes = fs_ok
         .durable_files()
-        .get(&store.active_segment_path(ContextId::CellFil))
+        .get(&store2.active_segment_path(ContextId::CellFil))
         .cloned()
-        .unwrap_or_default();
+        .expect("committed CellFil segment must be durable in fs_ok");
     let mut ambig = seg_bytes;
     ambig.extend_from_slice(b"half-committed-combiner");
     let disp = verify_segment_bytes(ContextId::CellFil, &ambig, 1, true);
     assert!(matches!(disp, F2Disposition::StoppedPossiblyCommitted { .. }), "{disp:?}");
-    let plan = store.repair_prepare(ContextId::CellFil, &disp, vec!["anc_0001".into()]).expect("freeze plan");
+    let plan = store2.repair_prepare(ContextId::CellFil, &disp, vec!["anc_0001".into()]).expect("freeze plan");
     assert_eq!(plan.context, ContextId::CellFil);
-
+    let _ = std::fs::remove_dir_all(&work2);
     let _ = std::fs::remove_dir_all(&work);
 }
 

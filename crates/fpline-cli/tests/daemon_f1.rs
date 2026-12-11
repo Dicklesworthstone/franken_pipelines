@@ -18,9 +18,18 @@ fn stopped_daemon_refuses_reads_and_writes_with_exit_4_and_valid_envelope() {
         vec!["log", "show", "--context", "CELL-FIL"],
         vec!["filing", "query"],
         vec!["filing", "get", "ff_001", "--as-of", "anc_0000000000000001", "--vintage", "1"],
+        vec!["tariff", "cos", "run", "--cid", "C001060", "--year", "2025", "--rules", "p700-v1", "--vintage", "latest-at-cut"],
         vec!["filing", "ingest", "--fact-id", "f1", "--amount-mantissa", "100"],
         vec!["open", "list", "--owner", "--blocking", "M0", "--as-of-date", "2026-12-03"],
         vec!["open", "show", "OPEN-EBB-HARVEST", "--as-of", "anc_0000000000000001"],
+        vec!["forecast", "show", "fc_0123456789abcdef", "--as-of", "anc_0000000000000001"],
+        vec![
+            "forecast", "resolve", "fc_0123456789abcdef", "--correction", "uncounted",
+            "--reason", "Earlier matching disclosure", "--evidence-locator", "cas:source-disclosure",
+            "--evidence-hex", "0001ff", "--expect-predecessor",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "--key", "fpline1:sho.local.1:fc:fc_0123456789abcdef:correction:proof1:g0",
+        ],
         vec![
             "open",
             "resolve",
@@ -72,10 +81,10 @@ fn stopped_daemon_refuses_reads_and_writes_with_exit_4_and_valid_envelope() {
             "tariff",
             "ceiling",
             "run",
-            "--prior-units",
-            "13906",
-            "--multiplier-millionths",
-            "1019976",
+            "--movement",
+            "movement-epping-2025",
+            "--index-year",
+            "2025",
         ],
         vec![
             "crosswalk",
@@ -131,6 +140,29 @@ fn stopped_daemon_serves_pre_exported_f1_public_snapshot_marked_stale() {
     assert_eq!(env.anchor(), Some("anc_0000000000000007"));
     assert_eq!(env.data()["stale"], JsonValue::Bool(true));
     assert_eq!(env.data()["served_offline_f1"], JsonValue::Bool(true));
+}
+
+#[test]
+fn stopped_daemon_never_serves_a_forecast_opening_from_a_public_snapshot() {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let snapshot = std::env::temp_dir().join(format!("fpline-f1-forecast-{}-{nanos}.json", std::process::id()));
+    fs::write(
+        &snapshot,
+        br#"{"anchor":"anc_0000000000000007","lane":"public","projection_backend":"segments-only","private_canary":"forecast-opening-must-not-leak"}"#,
+    ).expect("write fixture snapshot");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(["forecast", "show", "fc_0123456789abcdef", "--public-snapshot"])
+        .arg(&snapshot)
+        .env_remove("FPLINE_SOCKET")
+        .env_remove("FPLINE_CREDENTIAL_FILE")
+        .output()
+        .expect("spawn forecast show with stopped daemon");
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    let envelope = validate_ndjson(&output.stdout).expect("valid F1 refusal");
+    assert_eq!(envelope.verb(), "forecast.show");
+    assert_eq!(envelope.refusal().expect("refused").code(), 542);
+    assert!(!String::from_utf8(output.stdout).unwrap().contains("forecast-opening-must-not-leak"));
 }
 
 #[test]
@@ -249,6 +281,7 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
         "stack.show",
         "filing.get",
         "tariff.ceiling.run",
+        "tariff.cos.run",
         "ratebase.screen.run",
         "ratebase.screen.register",
         "ratebase.known-answer.run",
@@ -265,12 +298,30 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
     assert_eq!(compute.get("class"), Some(&JsonValue::string("compute")));
     assert_eq!(compute.get("effect"), Some(&JsonValue::string("none")));
     assert_eq!(compute.get("key_family"), Some(&JsonValue::Null));
+    let cos = row("tariff.cos.run");
+    assert_eq!(cos.get("class"), Some(&JsonValue::string("compute")));
+    assert_eq!(cos.get("effect"), Some(&JsonValue::string("none")));
+    assert_eq!(cos.get("mcp_cluster"), Some(&JsonValue::string("tariff")));
     let record = row("ratebase.screen.register");
     assert_eq!(record.get("class"), Some(&JsonValue::string("record")));
     assert_eq!(record.get("effect"), Some(&JsonValue::string("record")));
     assert_eq!(record.get("key_family"), Some(&JsonValue::string("rsc")));
+    for verb in [compute, record] {
+        let properties = verb.get("input_schema").unwrap().get("properties").unwrap();
+        for expected in ["company_id", "year", "as_of", "vintage", "allow_older_cut", "rank"] {
+            assert!(properties.get(expected).is_some(), "source return selector absent from generated catalog");
+        }
+        assert!(properties.get("comparison_median").is_none(), "a caller median cannot appoint the population");
+    }
     for (verb, code, exit, title) in [
+        (cos, 208, 3, "AvailabilityLookahead"),
+        (cos, 221, 3, "VintageUnspecified"),
+        (cos, 270, 3, "FilingIncomplete"),
+        (compute, 221, 3, "VintageUnspecified"),
+        (compute, 270, 3, "FilingIncomplete"),
         (compute, 271, 3, "RankRefused"),
+        (record, 221, 3, "VintageUnspecified"),
+        (record, 270, 3, "FilingIncomplete"),
         (record, 271, 3, "RankRefused"),
         (record, 561, 6, "StaleAnchor"),
         (row("packet.prepare"), 561, 6, "StaleAnchor"),
@@ -284,7 +335,8 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
         assert_eq!(refusal.get("title"), Some(&JsonValue::string(title)));
     }
 
-    // Filtered --cluster ratebase returns all 6 ratebase cluster verbs (<= 7 cluster limit).
+    // The existing Ratebase cluster is full; source-derived COS has its own
+    // tariff cluster so installing it preserves the seven-tool bound.
     let rb_out = Command::new(env!("CARGO_BIN_EXE_fpline"))
         .args(["robot-docs", "--cluster", "ratebase"])
         .output()
@@ -294,5 +346,84 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
     let Some(JsonValue::Array(rb_verbs)) = rb_env.data()["catalog"].get("verbs") else {
         panic!("expected ratebase verbs array");
     };
-    assert_eq!(rb_verbs.len(), 6);
+    let ratebase_ids = rb_verbs.iter().map(|verb| verb.get("id").and_then(JsonValue::as_str).unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ratebase_ids, std::collections::BTreeSet::from([
+        "filing.get", "filing.query", "tariff.ceiling.run", "ratebase.screen.run",
+        "ratebase.screen.register", "ratebase.known-answer.run", "packet.prepare",
+    ]));
+}
+
+#[test]
+fn forecast_discovery_exposes_cut_reads_and_keyed_append_only_corrections() {
+    let output = Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(["robot-docs", "--noun", "forecast"])
+        .output()
+        .expect("spawn forecast discovery");
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let envelope = validate_ndjson(&output.stdout).expect("valid discovery envelope");
+    let Some(JsonValue::Array(verbs)) = envelope.data()["catalog"].get("verbs") else {
+        panic!("expected forecast verb catalog");
+    };
+    assert_eq!(verbs.len(), 4);
+    let row = |id| verbs.iter().find(|verb| verb.get("id").and_then(JsonValue::as_str) == Some(id))
+        .expect("missing forecast verb");
+    let receipt_record = row("forecast.receipt.record");
+    assert_eq!(receipt_record.get("class"), Some(&JsonValue::string("record")));
+    assert_eq!(receipt_record.get("effect"), Some(&JsonValue::string("record")));
+    assert_eq!(receipt_record.get("key_family"), Some(&JsonValue::string("fc")));
+    let show = row("forecast.show");
+    assert_eq!(show.get("class"), Some(&JsonValue::string("read")));
+    assert_eq!(show.get("effect"), Some(&JsonValue::string("none")));
+    assert_eq!(show.get("key_family"), Some(&JsonValue::Null));
+    let show_input = show.get("input_schema").unwrap();
+    assert_eq!(show_input.get("required"), Some(&JsonValue::Array(vec![JsonValue::string("registration_id")])));
+    let show_properties = show_input.get("properties").unwrap();
+    assert!(show_properties.get("as_of").is_some());
+    assert!(show_properties.get("key").is_none());
+    assert_eq!(
+        show_properties.get("registration_id").unwrap().get("x-fpline-cli").unwrap().get("position"),
+        Some(&JsonValue::unsigned(0)),
+    );
+    let show_output = show.get("output_schema").unwrap().get("properties").unwrap();
+    for field in ["opening", "original_resolution", "corrections", "disposition", "proof_digest", "cell_fcst_seq"] {
+        assert!(show_output.get(field).is_some(), "missing forecast history field");
+    }
+    assert!(show_properties.get("verify").is_some());
+    assert_eq!(show_output.get("receipt_authentication").unwrap().get("enum"), Some(&JsonValue::Array(vec![
+        JsonValue::string("not_verified"),
+        JsonValue::string("timing_verified"),
+        JsonValue::string("independently_verified"),
+    ])));
+    let output = show.get("output_schema").unwrap();
+    let verified = output.get("then").unwrap();
+    let Some(JsonValue::Array(proofs)) = verified.get("required") else { panic!("missing verified evidence contract"); };
+    for field in ["history_tip", "disclosure_proof_digest", "observation_source_digest", "resolved_vintage"] {
+        assert!(proofs.contains(&JsonValue::string(field)));
+    }
+    for (branch, eligible) in [(output.get("else"), false), (verified.get("else"), false), (verified.get("then"), true)] {
+        let rule = branch.unwrap().get("properties").unwrap().get("counted_eligible").unwrap();
+        assert_eq!(rule.get("const"), Some(&JsonValue::Bool(eligible)));
+    }
+
+    let resolve = row("forecast.resolve");
+    assert_eq!(resolve.get("class"), Some(&JsonValue::string("record")));
+    assert_eq!(resolve.get("effect"), Some(&JsonValue::string("record")));
+    assert_eq!(resolve.get("key_family"), Some(&JsonValue::string("fc")));
+    let resolve_input = resolve.get("input_schema").unwrap();
+    let Some(JsonValue::Array(required)) = resolve_input.get("required") else {
+        panic!("expected required forecast arguments");
+    };
+    assert!(required.contains(&JsonValue::string("registration_id")));
+    assert!(required.contains(&JsonValue::string("key")));
+    let properties = resolve_input.get("properties").unwrap();
+    assert_eq!(
+        properties.get("correction").unwrap().get("enum"),
+        Some(&JsonValue::Array(vec![JsonValue::string("uncounted"), JsonValue::string("withheld")])),
+    );
+    for field in ["reason", "evidence_locator", "evidence_hex", "expect_predecessor", "expect_anchor",
+        "receipt_kind", "proof_hex", "receipt_token_digest", "outcome_value", "outcome_occurred", "void_reason"] {
+        assert!(properties.get(field).is_some(), "missing initial-resolution or correction argument");
+    }
+    assert_eq!(properties.get("outcome_occurred").unwrap().get("type"), Some(&JsonValue::string("boolean")));
 }

@@ -226,3 +226,34 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
     let (rv_f1, _) = call(&["replay", "verify", "--anchor", "anc_0000000000000001"], 4);
     assert_eq!(rv_f1.verb(), "replay.verify");
 }
+
+#[test]
+fn daemon_command_discovery_uses_the_installed_catalog_without_credentials() {
+    for (path, verb, option) in [
+        (&["forecast", "show"][..], "forecast.show", "--as-of"),
+        (&["explain"][..], "explain.id", "--as-of"),
+        (&["filing", "query"][..], "filing.query", "--cursor"),
+        (&["ratebase", "screen", "register"][..], "ratebase.screen.register", "--company-id"),
+    ] {
+        let (docs, _) = call(&["robot-docs", "--verb", verb], 0);
+        let JsonValue::Array(rows) = docs.data()["catalog"].get("verbs").unwrap() else {
+            panic!("missing catalog rows")
+        };
+        for flag in ["--schema", "--help"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_fpline"))
+                .args(path).arg(flag)
+                .env("FPLINE_CREDENTIAL_FILE", "/nonexistent/discovery-credential")
+                .env("FPLINE_SOCKET", "/nonexistent/discovery-socket")
+                .output().unwrap();
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+            let reply = validate_ndjson(&output.stdout).unwrap();
+            if flag == "--schema" {
+                assert_eq!(rows[0].get("output_schema"), Some(&reply.data()["schema"]));
+            } else {
+                assert!(reply.data()["help"].as_str().unwrap().contains(option));
+            }
+        }
+    }
+    call(&["forecast.show", "--schema"], 2);
+    call(&["forecast", "show", "unexpected", "--schema"], 2);
+}

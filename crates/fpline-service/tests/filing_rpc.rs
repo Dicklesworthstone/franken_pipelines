@@ -1,0 +1,341 @@
+//! RPC composition over the canonical extracted-filing authority.
+//! All issuer, publication and timestamp-receipt inputs are declared synthetic.
+#![cfg(feature = "m0")]
+#[path = "../../fpline-claim/tests/common/mod.rs"]
+mod common;
+#[path = "../../fpline-claim/tests/records_common/mod.rs"]
+mod records_common;
+#[path = "../../fpline-harvest/tests/source_common/mod.rs"]
+mod source_common;
+mod filing_rpc_common;
+
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
+use fpline_claim::{DisclosureForm, FilingVintage};
+use fpline_core::hash::hash;
+use fpline_envelope::{ExitCode, JsonValue};
+use fpline_ledger::ContextId;
+use fpline_service::{ServiceReply, ServiceRequest, filing_access::{FilingReadConfig, FilingReader}};
+use fpline_time::{AvailabilityTime, SupportedTime};
+use filing_rpc_common::{Filing, Rig, filing, registry, sha};
+use source_common::{at, id, world};
+
+type Args = BTreeMap<String, JsonValue>;
+
+fn call(rig: &mut Rig, verb: &str, args: Args, key: Option<&str>) -> ServiceReply {
+    rig.node.dispatch(ServiceRequest {
+        credential: rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: verb.into(), args, idempotency_key: key.map(str::to_owned),
+    })
+}
+fn read_config(rig: &Rig) -> FilingReadConfig {
+    let mut usage = rig.fixture.usage.clone();
+    usage.form = DisclosureForm::TypedValue;
+    FilingReadConfig::new(registry(), rig.fixture.disclosure.clone(), BTreeMap::from([
+        (id("reader"), FilingReader { scope: rig.scope.clone(), purpose: id("analysis"), usage }),
+    ])).unwrap()
+}
+fn configure(rig: &mut Rig) {
+    let config = read_config(rig);
+    rig.node.configure_filing_reads(config).unwrap();
+}
+fn get_args(filing: &Filing, anchor: &str, vintage: Option<u64>) -> Args {
+    let mut args = BTreeMap::from([
+        ("fact_id".into(), JsonValue::string(filing.extracted.fact().id().as_str())),
+        ("as_of".into(), JsonValue::string(anchor)),
+    ]);
+    if let Some(vintage) = vintage { args.insert("vintage".into(), JsonValue::unsigned(vintage)); }
+    args
+}
+fn register_args(filing: &Filing, anchor: &str) -> Args {
+    BTreeMap::from([
+        ("question_id".into(), JsonValue::string("Q-CANONICAL-SOURCE")),
+        ("respondent_id".into(), JsonValue::string("C001060")),
+        ("target_start_unix_secs".into(), JsonValue::unsigned(2_000_000_000)),
+        ("law_kind".into(), JsonValue::string("gaussian")),
+        ("mean".into(), JsonValue::string("0")),
+        ("std_dev".into(), JsonValue::string("1")),
+        ("filing_facts".into(), JsonValue::Array(vec![JsonValue::string(filing.extracted.fact().id().as_str())])),
+        ("as_of".into(), JsonValue::string(anchor)),
+    ])
+}
+fn show_args(registration: &str) -> Args {
+    BTreeMap::from([("registration_id".into(), JsonValue::string(registration))])
+}
+fn text(reply: &ServiceReply, field: &str) -> String {
+    reply.envelope.data()[field].as_str().unwrap().to_owned()
+}
+fn assert_ok(reply: &ServiceReply) {
+    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+}
+fn assert_denied(reply: &ServiceReply) {
+    assert_ne!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    assert!(reply.envelope.refusal().is_some(), "{}", reply.human);
+    for field in ["raw_token", "value", "opening", "registration", "source_digests",
+        "commitment_digest", "resolution_digest", "correction_digest"]
+    {
+        assert!(!reply.envelope.data().contains_key(field), "refusal exposed {field}");
+    }
+}
+fn source_roots(reply: &ServiceReply) -> BTreeSet<String> {
+    assert_ok(reply);
+    let Some(JsonValue::Array(roots)) = reply.envelope.data()["registration"].get("source_digests")
+        else { panic!("forecast registration must retain its complete source commitment") };
+    roots.iter().map(|root| root.as_str().unwrap().to_owned()).collect()
+}
+fn durable_tree(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    fn visit(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(root).unwrap().to_owned();
+            if path.is_dir() { out.insert(relative, None); visit(root, &path, out); }
+            else { out.insert(relative, Some(fs::read(path).unwrap())); }
+        }
+    }
+    let mut files = BTreeMap::new();
+    visit(root, root, &mut files);
+    files
+}
+
+#[test]
+fn filing_get_returns_typed_source_record_at_exact_cut_and_requires_current_config_after_restart() {
+    let original = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
+    let revised = filing("88", FilingVintage::Amended(1), 150, "v1", None);
+    let mut rig = Rig::new(&[&original, &revised]);
+    let (raw, witness) = rig.input(&original, 0);
+    let first = rig.admit(&original, &raw, &witness, "rpc-original", 100,
+        AvailabilityTime::at(at(20)), None);
+    configure(&mut rig);
+    let first_get = call(&mut rig, "filing.get", get_args(&original, &first.anchor, Some(first.receipt.committed.seq)), None);
+    assert_ok(&first_get);
+    let data = first_get.envelope.data();
+    assert_eq!(data["record_kind"].as_str(), Some("source_extracted_filing"));
+    assert_eq!(data["fact_id"].as_str(), Some(original.extracted.fact().id().as_str()));
+    assert_eq!(data["raw_token"].as_str(), Some("0012.500"));
+    assert_eq!(data["source_sha256"], JsonValue::string(sha(original.xml.as_bytes()).to_hex()));
+    assert_eq!(data["value"].get("kind").and_then(JsonValue::as_str), Some("reported_quantity"));
+    assert_eq!(data["value"].get("mantissa").and_then(JsonValue::as_str), Some("12500"));
+    assert_eq!(data["value"].get("scale"), Some(&JsonValue::unsigned(3)));
+    assert_eq!(data["value"].get("source_scale"), Some(&JsonValue::unsigned(3)));
+    assert_eq!(data["value"].get("unit").and_then(JsonValue::as_str), Some("Dth"));
+    assert_eq!(data["value"].get("accuracy").unwrap().get("raw").and_then(JsonValue::as_str), Some("INF"));
+    assert!(!data.contains_key("amount_mantissa"));
+    assert_eq!(data["cell_src_seq"], JsonValue::unsigned(raw.committed.seq));
+    assert_eq!(data["source_cas_digest"], JsonValue::string(raw.raw.cas_root.to_hex()));
+    assert_eq!(data["availability_witness_cas_digest"], JsonValue::string(witness.raw.cas_root.to_hex()));
+    assert_eq!(data["extraction"].get("coordinate").unwrap().get("kind").and_then(JsonValue::as_str), Some("xbrl"));
+    assert_eq!(first_get.envelope.anchor(), Some(first.anchor.as_str()));
+
+    let (raw2, witness2) = rig.input(&revised, 200);
+    let second = rig.admit(&revised, &raw2, &witness2, "rpc-revised", 300,
+        AvailabilityTime::at(at(250)), Some(original.extracted.fact().id().clone()));
+    let old = call(&mut rig, "filing.get", get_args(&original, &first.anchor, None), None);
+    assert_ok(&old);
+    assert_eq!(old.envelope.data(), first_get.envelope.data(), "later issuer amendments cannot change an exact older read");
+    assert_eq!(old.envelope.anchor(), Some(first.anchor.as_str()));
+    let current = call(&mut rig, "filing.get", get_args(&revised, &second.anchor, Some(second.receipt.committed.seq)), None);
+    assert_ok(&current);
+    assert_eq!(text(&current, "raw_token"), "88");
+    let future = call(&mut rig, "filing.get", get_args(&revised, &first.anchor, Some(second.receipt.committed.seq)), None);
+    assert_denied(&future);
+    let wrong_vintage = call(&mut rig, "filing.get", get_args(&original, &second.anchor, Some(second.receipt.committed.seq)), None);
+    assert_denied(&wrong_vintage);
+
+    rig.set_time(350);
+    rig = rig.reopen();
+    assert_denied(&call(&mut rig, "filing.get", get_args(&original, &first.anchor, None), None));
+    configure(&mut rig);
+    let restored = call(&mut rig, "filing.get", get_args(&original, &first.anchor, None), None);
+    assert_ok(&restored);
+    assert_eq!(restored.envelope.data(), first_get.envelope.data());
+    assert_eq!(restored.envelope.anchor(), Some(first.anchor.as_str()));
+}
+
+#[test]
+fn forecast_replays_frozen_filing_selection_but_current_revocation_blocks_every_consumer() {
+    let original = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
+    let revised = filing("88", FilingVintage::Amended(1), 150, "v1", None);
+    let mut rig = Rig::new(&[&original, &revised]);
+    let (raw, witness) = rig.input(&original, 0);
+    let first = rig.admit(&original, &raw, &witness, "forecast-original", 100,
+        AvailabilityTime::at(at(20)), None);
+    configure(&mut rig);
+    let mut required_roots: BTreeSet<_> = rig.node.ledger().batches_for(ContextId::CellFil)[0].deltas
+        .iter().filter_map(|delta| delta.cas_root).map(|root| root.to_hex()).collect();
+    required_roots.extend([raw.raw.cas_root.to_hex(), witness.raw.cas_root.to_hex()]);
+    assert_eq!(required_roots.len(), 5, "admission, fact, act, raw and availability witness are distinct evidence");
+    rig.set_time(110);
+    let args = register_args(&original, &first.anchor);
+    let registration_key = "canonical-filing-forecast";
+    let registration = call(&mut rig, "forecast.register", args.clone(), Some(registration_key));
+    assert_ok(&registration);
+    assert_eq!(text(&registration, "input_anchor"), first.anchor);
+    let registration_id = text(&registration, "registration_id");
+    let initial_show = call(&mut rig, "forecast.show", show_args(&registration_id), None);
+    let frozen_roots = source_roots(&initial_show);
+    assert!(required_roots.is_subset(&frozen_roots), "forecast must bind every retained filing dependency");
+    let forecast_head = rig.node.ledger().head(ContextId::CellFcst);
+    let replay = call(&mut rig, "forecast.register", args.clone(), Some(registration_key));
+    assert_ok(&replay);
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(rig.node.ledger().head(ContextId::CellFcst), forecast_head);
+
+    let (raw2, witness2) = rig.input(&revised, 200);
+    let second = rig.admit(&revised, &raw2, &witness2, "forecast-revised", 300,
+        AvailabilityTime::at(at(250)), Some(original.extracted.fact().id().clone()));
+    // Exact record display is separate from operational LatestAsKnownAt use.
+    assert_denied(&call(&mut rig, "forecast.register", register_args(&original, &second.anchor), Some("superseded-at-new-cut")));
+    assert_denied(&call(&mut rig, "forecast.register", register_args(&revised, &first.anchor), Some("future-at-old-cut")));
+    let revised_registration = call(&mut rig, "forecast.register", register_args(&revised, &second.anchor), Some("revised-at-new-cut"));
+    assert_ok(&revised_registration);
+    let new_registration_id = text(&revised_registration, "registration_id");
+    let after_amendment = call(&mut rig, "forecast.show", show_args(&registration_id), None);
+    assert_eq!(source_roots(&after_amendment), frozen_roots);
+
+    rig.set_time(350);
+    rig = rig.reopen();
+    assert_denied(&call(&mut rig, "forecast.show", show_args(&registration_id), None));
+    configure(&mut rig);
+    let reopened = call(&mut rig, "forecast.show", show_args(&registration_id), None);
+    assert_eq!(source_roots(&reopened), frozen_roots);
+    let before_replay = rig.node.ledger().head(ContextId::CellFcst);
+    let replay = call(&mut rig, "forecast.register", args.clone(), Some(registration_key));
+    assert_ok(&replay);
+    assert_eq!(rig.node.ledger().head(ContextId::CellFcst), before_replay);
+
+    rig.set_time(400);
+    let resolution = resolution_args(&registration_id, &text(&registration, "commitment_digest"));
+    let resolution_key = key(&registration_id, "resolve", 0);
+    let resolved = call(&mut rig, "forecast.resolve", resolution.clone(), Some(&resolution_key));
+    assert_ok(&resolved);
+    rig.set_time(401);
+    let correction = correction_args(&registration_id, &text(&resolved, "resolution_digest"));
+    let correction_key = key(&registration_id, "correction", 0);
+    let corrected = call(&mut rig, "forecast.resolve", correction.clone(), Some(&correction_key));
+    assert_ok(&corrected);
+    let history = call(&mut rig, "forecast.show", show_args(&registration_id), None);
+    assert_ok(&history);
+    assert_eq!(history.envelope.data()["counted_eligible"], JsonValue::Bool(false), "synthetic proof is not authenticated external evidence");
+
+    let earlier_policy = read_config(&rig);
+    rig.fixture.current_rights.clear();
+    rig.fixture.refresh_disclosure(2);
+    rig.set_time(402);
+    configure(&mut rig);
+    let heads = rig.node.ledger().all_heads();
+    let roots = rig.node.cas().published_roots().clone();
+    let files = durable_tree(&rig.dir);
+    for (verb, request) in [
+        ("filing.get", get_args(&original, &first.anchor, None)),
+        ("forecast.show", show_args(&registration_id)),
+        ("explain.id", BTreeMap::from([("id".into(), JsonValue::string(&registration_id))])),
+    ] {
+        assert_denied(&call(&mut rig, verb, request, None));
+    }
+    for replay_key in [registration_key, "fresh-after-revocation"] {
+        assert_denied(&call(&mut rig, "forecast.register", args.clone(), Some(replay_key)));
+    }
+    let next_correction = correction_args(&registration_id, &text(&corrected, "correction_digest"));
+    let new_resolution = resolution_args(&new_registration_id, &text(&revised_registration, "commitment_digest"));
+    for (request, replay_key) in [
+        (resolution, resolution_key), (correction, correction_key),
+        (next_correction, key(&registration_id, "correction", 1)),
+        (new_resolution, key(&new_registration_id, "resolve", 0)),
+    ] {
+        assert_denied(&call(&mut rig, "forecast.resolve", request, Some(&replay_key)));
+    }
+    assert_eq!(rig.node.ledger().all_heads(), heads);
+    assert_eq!(rig.node.cas().published_roots(), &roots);
+    assert_eq!(durable_tree(&rig.dir), files, "refused reads and writes must not persist any state");
+    assert!(rig.node.configure_filing_reads(earlier_policy).is_err(), "historic policy cannot restore revoked access");
+}
+
+#[test]
+fn forecast_cannot_use_unknown_or_straddling_availability_by_advancing_current_read_time() {
+    for availability in [AvailabilityTime::Unknown,
+        AvailabilityTime::Supported(SupportedTime::new(at(90), at(120)).unwrap())]
+    {
+        let source = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
+        let mut rig = Rig::new(&[&source]);
+        let (raw, witness) = rig.input(&source, 0);
+        let committed = rig.admit(&source, &raw, &witness, "unavailable-at-cut", 100, availability, None);
+        configure(&mut rig);
+        rig.set_time(150);
+        let heads = rig.node.ledger().all_heads();
+        let files = durable_tree(&rig.dir);
+        assert_denied(&call(&mut rig, "forecast.register", register_args(&source, &committed.anchor), Some("no-lookahead")));
+        assert_eq!(rig.node.ledger().all_heads(), heads);
+        assert_eq!(durable_tree(&rig.dir), files);
+    }
+}
+
+fn key(registration: &str, action: &str, generation: u64) -> String {
+    format!("fpline1:{}:fc:C001060:{registration}:{action}:g{generation}", world())
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+fn resolution_args(registration: &str, commitment: &str) -> Args {
+    let proof = format!("synthetic-storage-fixture:{commitment}").into_bytes();
+    BTreeMap::from([
+        ("registration_id".into(), JsonValue::string(registration)),
+        ("receipt_unix_secs".into(), JsonValue::unsigned(1_900_000_000)),
+        ("disclosure_unix_secs".into(), JsonValue::unsigned(2_100_000_000)),
+        ("trust_anchor_digest".into(), JsonValue::string(hash(b"synthetic-pin").to_hex())),
+        ("receipt_token_digest".into(), JsonValue::string(hash(&proof).to_hex())),
+        ("proof_hex".into(), JsonValue::string(hex(&proof))),
+        ("observation_source_digest".into(), JsonValue::string(hash(b"synthetic-observation").to_hex())),
+        ("disclosure_locator".into(), JsonValue::string("fixture:canonical-filing-observation")),
+        ("outcome_value".into(), JsonValue::string("0.1")),
+    ])
+}
+fn correction_args(registration: &str, predecessor: &str) -> Args {
+    BTreeMap::from([
+        ("registration_id".into(), JsonValue::string(registration)),
+        ("correction".into(), JsonValue::string("uncounted")),
+        ("reason".into(), JsonValue::string("synthetic earlier disclosure evidence")),
+        ("evidence_locator".into(), JsonValue::string("fixture:earlier-disclosure")),
+        ("evidence_hex".into(), JsonValue::string(hex(b"retained synthetic correction bytes"))),
+        ("expect_predecessor".into(), JsonValue::string(predecessor)),
+    ])
+}
+
+
+#[test]
+fn explain_source_filing_returns_verified_lineage_and_obeys_cut_and_current_grants() {
+    use fpline_service::{CallerSurface, ServiceRoleCap};
+    let filing = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
+    let mut rig = Rig::new(&[&filing]);
+    let (raw, witness) = rig.input(&filing, 0);
+    let before = call(&mut rig, "doctor.run", BTreeMap::new(), None).envelope.anchor().unwrap().to_owned();
+    let admitted = rig.admit(&filing, &raw, &witness, "explain-original", 100,
+        AvailabilityTime::at(at(20)), None);
+    configure(&mut rig);
+    let credential = rig.node.sessions_mut().issue("reader",
+        [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead].into_iter().collect(),
+        CallerSurface::Service, "fplined", 501);
+    let lookup = |node: &mut fpline_service::ServiceNode, id: &str, anchor: &str| {
+        node.dispatch(ServiceRequest {
+            credential: credential.clone(), peer_uid: 501, audience: "fplined".into(),
+            verb: "explain.id".into(), idempotency_key: None,
+            args: BTreeMap::from([("id".into(), JsonValue::string(id)), ("as_of".into(), JsonValue::string(anchor))]),
+        })
+    };
+    let id = filing.extracted.fact().id().as_str();
+    let known = lookup(&mut rig.node, id, &admitted.anchor);
+    assert_ok(&known);
+    assert_eq!(known.envelope.verb(), "explain.id");
+    assert_eq!(known.envelope.anchor(), Some(admitted.anchor.as_str()));
+    assert_eq!(known.envelope.data()["source_sha256"], JsonValue::string(sha(filing.xml.as_bytes()).to_hex()));
+    assert_eq!(known.envelope.data()["cell_src_seq"], JsonValue::unsigned(raw.committed.seq));
+    assert_eq!(known.envelope.data()["availability_witness_cas_digest"], JsonValue::string(witness.raw.cas_root.to_hex()));
+    assert!(!known.envelope.data().contains_key("raw_token"));
+
+    let absent = format!("ff_{}", "ab".repeat(32));
+    assert_eq!(lookup(&mut rig.node, id, &before).envelope, lookup(&mut rig.node, &absent, &before).envelope);
+    rig.fixture.current_rights.clear();
+    rig.fixture.refresh_disclosure(2);
+    configure(&mut rig);
+    let revoked = lookup(&mut rig.node, id, &admitted.anchor);
+    assert_eq!(revoked.envelope.refusal().unwrap().title(), "RecordNotFound");
+    assert_eq!(revoked.envelope, lookup(&mut rig.node, &absent, &admitted.anchor).envelope);
+}

@@ -1,12 +1,26 @@
-//! Exact, bounded parsing and immutable as-of selection of CER gas CSV captures.
+//! Exact, bounded parsing of CER gas and monthly oil/apportionment CSV captures,
+//! with immutable as-of selection for gas and monthly oil history.
 //!
 //! Inputs are already acquired bytes and source-owner admissions. These pure
 //! constructors do not fetch, authenticate publication, grant rights, or admit
 //! an operational boundary. GJ/d stays the reported daily energy statistic;
 //! no elapsed-second multiplier, float conversion or point-name alias is used.
+mod apportionment;
 mod csv;
 mod history;
+mod monthly;
+mod oil;
 mod parse;
+
+pub use apportionment::{
+    CER_APPORTIONMENT_PARSER_ID, CerApportionmentRow, CerApportionmentSchema,
+    CerApportionmentSnapshot,
+};
+pub use monthly::{CerMonthlyDateConvention, CerMonthlySeriesKey};
+pub use oil::{
+    CER_OIL_PARSER_ID, CER_OIL_SERIES_FIELD, CerOilDecision, CerOilHistory, CerOilPanelRequest, CerOilRow, CerOilSchema,
+    CerOilSeriesSnapshot, CerOilSnapshot, MAX_CER_OIL_SERIES_KEYS,
+};
 
 use fpline_claim::{
     ClaimError, FilingAdmission, FilingDecisionScope, RecordError, ScopeId, SourceSha256,
@@ -16,7 +30,8 @@ use fpline_time::{AvailabilityTime, CivilDate, Instant};
 use fpline_units::Rational;
 pub use history::{
     CerCoverageDayState, CerCoverageGap, CerCoverageQuantity, CerCoverageRead, CerCoverageRequest,
-    CerCoverageView, CerCoverageWitness, CerDayCoverage, CerGasHistory, CerLastAvailable,
+    CerCoverageView, CerCoverageWitness, CerDayCoverage, CerSliceDay, CerSliceRead, CerSliceUse,
+    CerValidatedSlice, CerGasHistory, CerLastAvailable,
     CerPublication, CerSeriesSnapshot, CerVintageChange, CerVintageDayDiff, CerVintageDayState,
     CerVintageDiffRequest, CerVintageDiffView, CerVintageEndpoint, CerVintageObservation,
     MAX_CER_COVERAGE_DAYS, MAX_CER_VINTAGE_DIFF_DAYS,
@@ -162,6 +177,8 @@ pub struct CerSeriesKey {
 pub enum CerQuantityUnit {
     ThousandCubicMetresPerDay,
     GigajoulesPerDay,
+    /// The reported number of percentage points, not a unit fraction.
+    Percent,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CerField {
@@ -299,6 +316,8 @@ pub enum CerError {
     Conflicted,
     AvailabilityLookahead,
     NoObservation,
+    NoSourceCard,
+    StaleSource,
     InvalidHeatBasis,
     Arithmetic,
     GrantConditionsExceeded,
@@ -312,6 +331,8 @@ impl CerError {
             Self::Conflicted => Some(207),
             Self::AvailabilityLookahead => Some(208),
             Self::NoObservation => Some(201),
+            Self::NoSourceCard => Some(240),
+            Self::StaleSource => Some(241),
             Self::GrantConditionsExceeded => Some(344),
             Self::Record(error) => error.refusal_code(),
             _ => None,

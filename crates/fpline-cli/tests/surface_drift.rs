@@ -50,6 +50,7 @@ fn normalize_daemon_id(catalog_id: &str) -> &str {
     match catalog_id {
         "world.explain" => "explain.id",
         "tariff.ceiling.run" => "tariff.ceiling",
+        "tariff.cos.run" => "tariff.cos",
         "ratebase.screen.run" => "ratebase.screen",
         "ratebase.known-answer.run" => "ratebase.known_answer",
         other => other,
@@ -125,7 +126,6 @@ fn client_daemon_and_catalog_surfaces_do_not_drift() {
     let frozen_m0_helpers: BTreeSet<String> = [
         "crosswalk.normalize",
         "filing.ingest",
-        "filing.query",
         "forecast.real_lane.evaluate",
         "position.event.list",
         "position.event.register",

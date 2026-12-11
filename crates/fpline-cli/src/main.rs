@@ -51,7 +51,7 @@ fn fast_daemon_dispatch(words: &[&str]) -> Option<Result<Reply, SurfaceError>> {
         let daemon_configured = std::env::var("FPLINE_SOCKET").is_ok()
             || std::env::var("FPLINE_CREDENTIAL_FILE").is_ok();
         if daemon_configured
-            && let Ok(Some(daemon_inv)) = client::parse_daemon_command(&["world", "show"])
+            && let Ok(Some(daemon_inv)) = client::parse_daemon_command_fast(&["world", "show"])
         {
             let outcome = client::execute_daemon_invocation(&daemon_inv);
             return Some(Ok(Reply {
@@ -68,7 +68,11 @@ fn fast_daemon_dispatch(words: &[&str]) -> Option<Result<Reply, SurfaceError>> {
     if words.len() >= 2 && matches!(words.last(), Some(&"--schema" | &"--help")) {
         return None;
     }
-    match client::parse_daemon_command(words) {
+    // Catalog-validated read verbs fall through to `invoke` so the installed catalog validates selectors.
+    if client::needs_catalog_for_parse(words) {
+        return None;
+    }
+    match client::parse_daemon_command_fast(words) {
         Ok(Some(daemon_inv)) => {
             let outcome = client::execute_daemon_invocation(&daemon_inv);
             Some(Ok(Reply {
@@ -82,6 +86,26 @@ fn fast_daemon_dispatch(words: &[&str]) -> Option<Result<Reply, SurfaceError>> {
         Ok(None) => None,
         Err(_) => Some(Err(SurfaceError::InvalidArgument)),
     }
+}
+
+fn resolve_meta_verb_id<'a>(
+    catalog: &'a SurfaceCatalog<Handler>,
+    path: &[&str],
+) -> Option<&'a str> {
+    if let Some(id) = catalog.verb_for_path(path) {
+        return Some(id);
+    }
+    let alias = match path {
+        ["doctor"] => "doctor.run",
+        ["explain", "id"] => "explain.id",
+        ["orient", "show"] => "world.show",
+        ["tariff", "ceiling"] => "tariff.ceiling.run",
+        ["ratebase", "screen"] => "ratebase.screen.run",
+        ["ratebase", "screen", "record"] => "ratebase.screen.register",
+        ["ratebase", "known-answer"] => "ratebase.known-answer.run",
+        _ => return None,
+    };
+    catalog.output_schema(alias).ok().map(|_| alias)
 }
 
 fn invoke(
@@ -128,31 +152,24 @@ fn invoke(
     }
 
     // Registry-driven `--schema` and `--help` for ANY installed verb BEFORE daemon routing (BD-952, BD-102).
-    if words.len() >= 2 && words.last() == Some(&"--schema") {
-        let verb_id = canonical_verb_id_for_meta(&words[..words.len() - 1]);
-        let schema = catalog.output_schema(&verb_id)?;
-        let bytes = json::encode(schema).map_err(|_| SurfaceError::InvalidBinding)?;
-        let human = String::from_utf8(bytes).map_err(|_| SurfaceError::InvalidBinding)?;
-        let mut data = Fields::new();
-        data.insert("schema".into(), schema.clone());
+    if let [path @ .., option @ ("--schema" | "--help")] = words
+        && !path.is_empty()
+    {
+        let id = resolve_meta_verb_id(catalog, path).ok_or(SurfaceError::UnknownVerb)?;
+        let (verb, field, value, human) = if *option == "--help" {
+            let help = catalog.help(id)?;
+            ("faceplate.help", "help", JsonValue::string(&help), help)
+        } else {
+            let schema = catalog.output_schema(id)?;
+            let bytes = json::encode(schema).map_err(|_| SurfaceError::InvalidBinding)?;
+            let human = String::from_utf8(bytes).map_err(|_| SurfaceError::InvalidBinding)?;
+            ("faceplate.schema", "schema", schema.clone(), human)
+        };
         return Ok(Reply {
-            verb: "faceplate.schema",
-            data,
+            verb,
+            data: Fields::from([(field.into(), value)]),
             exit: ExitCode::Ok,
             human,
-            pre_encoded: None,
-        });
-    }
-    if words.len() >= 2 && words.last() == Some(&"--help") {
-        let verb_id = canonical_verb_id_for_meta(&words[..words.len() - 1]);
-        let help = catalog.help(&verb_id)?;
-        let mut data = Fields::new();
-        data.insert("help".into(), JsonValue::string(&help));
-        return Ok(Reply {
-            verb: "faceplate.help",
-            data,
-            exit: ExitCode::Ok,
-            human: help,
             pre_encoded: None,
         });
     }
@@ -162,7 +179,7 @@ fn invoke(
         ["--help"] => {
             let help = catalog.help(VERB)?;
             let human = format!(
-                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, stack verify, log show|verify, anchor show|diff, repair prepare|run, replay verify, replay bundle prepare|show|verify, replay restore run, filing get|ingest|query, tariff search|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, stamp draft prepare, gate list|show|check|run|register|decision register, obligation list|register, question list|show|run, world show|explain, principal show, survey raw register, survey slot register, survey source check|list|show|harvest, survey terms show, reg show|diff|list, open list|show|resolve, forecast register|resolve|real-lane evaluate, position event register|list, crosswalk normalize, alignment xwalk get|explain, packet prepare, time gasday show, units basis list|conversion run, lane show <id> [--venue V], explain <id>, cert show, snapshot export-public"
+                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, stack verify, log show|verify, anchor show|diff, repair prepare|run, replay verify --anchor <id>, replay bundle prepare|show|verify, replay restore run, filing get|ingest|query, tariff search|cos run|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, stamp draft prepare, gate list|show|check|run|register|decision register, obligation list|register, question list|show|run, world show|explain, principal show, survey raw register, survey slot register, survey source check|list|show|harvest, survey terms show, reg show|diff|list, open list|show|resolve, forecast register|show|receipt record|resolve|real-lane evaluate, position event register|list, crosswalk normalize, alignment xwalk get|explain, packet prepare, time gasday show, units basis list|conversion run, lane show <id> [--venue V], explain <id>, cert show, snapshot export-public"
             );
             data.insert("help".into(), JsonValue::string(&human));
             ("faceplate.help", human)
@@ -185,6 +202,20 @@ fn invoke(
             ("faceplate.robot_docs", human)
         }
         _ => {
+            match client::parse_daemon_command(words, catalog) {
+                Ok(Some(daemon_inv)) => {
+                    let outcome = client::execute_daemon_invocation(&daemon_inv);
+                    return Ok(Reply {
+                        verb: daemon_inv.verb,
+                        data: Fields::new(),
+                        exit: outcome.exit,
+                        human: outcome.human,
+                        pre_encoded: Some(outcome.envelope_line),
+                    });
+                }
+                Ok(None) => {}
+                Err(_) => return Err(SurfaceError::InvalidArgument),
+            }
             let mut argv = vec!["fpline".to_owned()];
             argv.extend_from_slice(args);
             let parsed = catalog.parse_cli(&argv)?;
@@ -217,19 +248,6 @@ fn invoke(
         human,
         pre_encoded: None,
     })
-}
-
-fn canonical_verb_id_for_meta(prefix: &[&str]) -> String {
-    match prefix {
-        ["doctor"] => "doctor.run".to_owned(),
-        ["explain"] => "world.explain".to_owned(),
-        ["orient", "show"] => "world.show".to_owned(),
-        ["tariff", "ceiling"] => "tariff.ceiling.run".to_owned(),
-        ["ratebase", "screen"] => "ratebase.screen.run".to_owned(),
-        ["ratebase", "screen", "record"] => "ratebase.screen.register".to_owned(),
-        ["ratebase", "known-answer"] => "ratebase.known-answer.run".to_owned(),
-        other => other.join("."),
-    }
 }
 
 fn output_options() -> Result<(Vec<String>, bool), SurfaceError> {

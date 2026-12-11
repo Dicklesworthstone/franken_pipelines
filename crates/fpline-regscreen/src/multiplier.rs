@@ -27,6 +27,12 @@ pub(crate) fn source_rational(token: &str) -> Result<Rational, MultiplierError> 
     Ok(input::decimal(token)?.value)
 }
 
+/// Parse the explicitly signed source percentage once, preserving the same
+/// bounded lexical rule used to validate a NoticeBasis.
+pub fn source_signed_adjustment(token: &str) -> Result<Rational, MultiplierError> {
+    input::adjustment(token)
+}
+
 use fingerprint::Fingerprint;
 use fpline_units::{Digest, Rational, RoundedInteger, UnitError};
 use std::fmt;
@@ -176,12 +182,13 @@ pub fn reconstruct(
     recent: &MonthlySet,
 ) -> Result<MultiplierReconstruction, MultiplierError> {
     let spec = notice.spec();
+    let source_context = notice.source_context();
     for (set, year) in [(prior, spec.context.index_year - 2), (recent, spec.context.index_year - 1)] {
         if set.spec.series_id != spec.series_id { return Err(MultiplierError::SeriesMismatch); }
         if set.spec.calendar_year != year {
             return Err(MultiplierError::Invalid("monthly calendar year differs from notice input year"));
         }
-        set.require_known(&spec.context)?;
+        set.require_known(&source_context)?;
     }
     if prior.fingerprint() != spec.prior_monthly_set || recent.fingerprint() != spec.recent_monthly_set {
         return Err(MultiplierError::MonthlySetMismatch);

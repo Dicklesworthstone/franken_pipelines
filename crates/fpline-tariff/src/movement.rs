@@ -152,7 +152,10 @@ pub struct MovementLegalStatus {
 #[derive(Clone, Debug)]
 pub struct MovementCeilingView {
     pub movement: RateBasisMovement,
+    /// Native legal authority cut. Source-backed callers retain their separate
+    /// interpretation cut below rather than rebasing its sequence into REG.
     pub cut: QueryCut,
+    pub interpretation_cut: QueryCut,
     pub basis: RateBasisKind,
     pub index_year: i32,
     pub evaluated_at: Instant,
@@ -220,7 +223,18 @@ impl MovementCeiling {
 
 pub fn assess_movement(spec: &MovementCeilingSpec, context: &ViewContext<'_>)
     -> Result<Projected<Result<MovementCeiling, MovementError>>, ClaimError> {
-    project(spec, context, || calculate(spec))
+    project(spec, context, || calculate(spec, None))
+}
+
+/// Source-backed movement assessment with an independent owner-interpretation
+/// sequence. Every legal selection and basis handoff keeps its native REG cut;
+/// the mapping and notice-extraction admissions are checked against FIL. Both
+/// cuts must identify the same retained anchor and decision time. Capture
+/// references are verified by the source adapter against their native heads.
+pub fn assess_movement_at(
+    spec: &MovementCeilingSpec, interpretation_cut: &QueryCut, context: &ViewContext<'_>,
+) -> Result<Projected<Result<MovementCeiling, MovementError>>, ClaimError> {
+    project(spec, context, || calculate(spec, Some(interpretation_cut)))
 }
 
 fn selections(spec: &MovementCeilingSpec) -> Vec<&LegalIntervalSelection> {
@@ -390,12 +404,13 @@ pub(crate) fn read_price(input: &SelectedTariffPrice, movement: &RateBasisMoveme
         format!("{}/{}", input.schedule, input.component), input.selection.fingerprint())?))
 }
 
-fn read_notice(notice: &SelectedIndexNotice, spec: &MovementCeilingSpec, cut: &QueryCut)
+fn read_notice(notice: &SelectedIndexNotice, spec: &MovementCeilingSpec, cut: &QueryCut,
+    interpretation_cut: &QueryCut)
     -> Result<NoticeMultiplier, MovementError> {
     let current = spec.basis.handoff.movement();
     if notice.index_year != spec.index_year { return Err(MovementError::Invalid("notice index year")); }
     check_selection(&notice.selection, spec.basis.handoff.world(), cut, interval(current)?)?;
-    check_admission(&notice.admission, cut)?;
+    check_admission(&notice.admission, interpretation_cut)?;
     if notice.multiplier.source().digest() != notice.selection.fingerprint()
         || notice.multiplier.source().reference() != format!("{}/{}", notice.accession, notice.version) {
         return Err(MovementError::Invalid("notice numeric extraction differs from selected source"));
@@ -437,11 +452,15 @@ fn check_prior_index_year(selection: &LegalIntervalSelection, year: i32, offset:
     Ok(())
 }
 
-fn calculate(spec: &MovementCeilingSpec) -> Result<MovementCeiling, MovementError> {
+fn calculate(spec: &MovementCeilingSpec, interpretation_cut: Option<&QueryCut>) -> Result<MovementCeiling, MovementError> {
     let handoff = &spec.basis.handoff;
     let cut = QueryCut::new(handoff.cut().anchor.clone(), handoff.cut().sequence,
         Instant::from_unix_seconds(handoff.cut().at_unix_seconds)).map_err(RecordError::from)?;
-    let admission_digest = check_admission(&spec.admission, &cut)?;
+    let interpretation_cut = interpretation_cut.unwrap_or(&cut);
+    if interpretation_cut.anchor() != cut.anchor() || interpretation_cut.at() != cut.at() {
+        return Err(MovementError::Invalid("legal and interpretation cuts must share an anchor and decision time"));
+    }
+    let admission_digest = check_admission(&spec.admission, interpretation_cut)?;
     if spec.evaluated_at > cut.at() { return Err(MovementError::AvailabilityLookahead); }
     let kind = check_basis(&spec.basis, &cut)?;
     let current = handoff.movement();
@@ -533,7 +552,7 @@ fn calculate(spec: &MovementCeilingSpec) -> Result<MovementCeiling, MovementErro
         }
     } else {
         let notice = spec.notice.as_ref().ok_or(MovementError::NoticeVintageUnspecified)?;
-        let multiplier = read_notice(notice, spec, &cut)?;
+        let multiplier = read_notice(notice, spec, &cut, interpretation_cut)?;
         let outcome = ceiling::next(&seed, &multiplier, &spec.rules)?;
         let previous = prior_rate.as_ref().ok_or(MovementError::Invalid("indexed comparison requires prior filed rate"))?;
         let effective = proposed.as_ref().map_or(previous, |p| p.amount());
@@ -596,6 +615,10 @@ fn calculate(spec: &MovementCeilingSpec) -> Result<MovementCeiling, MovementErro
     identity.extend_from_slice(hash(include_bytes!("movement.rs")).as_bytes());
     identity.extend_from_slice(handoff.fingerprint().as_bytes());
     identity.extend_from_slice(admission_digest.as_bytes());
+    identity.extend_from_slice(&(interpretation_cut.anchor().as_str().len() as u64).to_le_bytes());
+    identity.extend_from_slice(interpretation_cut.anchor().as_str().as_bytes());
+    identity.extend_from_slice(&interpretation_cut.sequence().to_le_bytes());
+    identity.extend_from_slice(&interpretation_cut.at().unix_seconds().to_le_bytes());
     identity.extend_from_slice(spec.rules.fn_digest().as_bytes());
     identity.extend_from_slice(&spec.index_year.to_le_bytes());
     identity.extend_from_slice(&spec.reporting_utc_offset_seconds.to_le_bytes());
@@ -607,7 +630,8 @@ fn calculate(spec: &MovementCeilingSpec) -> Result<MovementCeiling, MovementErro
     if let Some(result) = &calculation { identity.extend_from_slice(result.fingerprint().as_bytes()); }
     identity.extend_from_slice(b"screen-only\0");
     let view = MovementCeilingView {
-        movement: current.clone(), cut, basis: kind, index_year: spec.index_year, evaluated_at: spec.evaluated_at,
+        movement: current.clone(), interpretation_cut: interpretation_cut.clone(), cut,
+        basis: kind, index_year: spec.index_year, evaluated_at: spec.evaluated_at,
         prior_ceiling, prior_filed_rate: prior_rate, proposed_rate: proposed.map(|p| p.amount().clone()),
         reset_base, grandfathered_floor: floor.map(|p| p.amount().clone()), calculation,
         comparison, change, decrease, legal_statuses: statuses, fingerprint: hash(&identity),

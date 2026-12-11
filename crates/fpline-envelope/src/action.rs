@@ -169,7 +169,14 @@ impl ActionBindings {
     fn validate(&self,args:&BTreeMap<String,JsonValue>)->Result<(),EnvelopeError>{
         for (name,value) in self.fields() {
             if let Some(value)=value {
-                token(value,name)?;
+                if name == "cursor" {
+                    // PageTokenCodec tokens are bounded by MAX_TOKEN_BYTES (16 KiB), not the 512-byte short-token cap.
+                    if value.is_empty() || value.len() > 16 * 1024 || value.chars().any(char::is_control) {
+                        return Err(EnvelopeError::InvalidField(name.into()));
+                    }
+                } else {
+                    token(value,name)?;
+                }
                 if name=="workflow_run" && !value.starts_with("wfr_")
                     || name=="episode" && !value.starts_with("ep_")
                 { return Err(EnvelopeError::InvalidAction(format!("{name} prefix"))); }

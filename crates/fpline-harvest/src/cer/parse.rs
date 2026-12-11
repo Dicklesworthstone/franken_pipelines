@@ -244,7 +244,7 @@ impl CerGasSnapshot {
 
 /// Finite signed decimal/scientific syntax, exactly represented within i128 /
 /// u128. Blank stays missing. No NaN, grouping, unit suffix or float conversion.
-fn decimal(source: &str) -> Result<Option<Rational>, CerError> {
+pub(super) fn decimal(source: &str) -> Result<Option<Rational>, CerError> {
     let text = source.trim();
     if text.is_empty() {
         return Ok(None);

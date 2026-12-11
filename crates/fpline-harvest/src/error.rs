@@ -48,6 +48,7 @@ pub enum HarvestError {
     Registry(fpline_registry::RegistryError),
     Claim(fpline_claim::ClaimError),
     Governor(crate::governor::GovernorError),
+    Feed(crate::ecollection::FeedHistoryError),
     Refused(SourceRefusal),
 }
 impl HarvestError {
@@ -59,6 +60,7 @@ impl HarvestError {
             Self::Refused(code) => Some(code.number()),
             Self::Claim(fpline_claim::ClaimError::Refused(refusal)) => Some(refusal.code.number()),
             Self::Governor(error) => error.refusal_code(),
+            Self::Feed(error) => error.refusal_code(),
             _ => None,
         }
     }
@@ -79,6 +81,7 @@ impl fmt::Display for HarvestError {
             Self::Registry(error) => write!(formatter, "{error}"),
             Self::Claim(error) => write!(formatter, "{error}"),
             Self::Governor(error) => write!(formatter, "{error}"),
+            Self::Feed(error) => write!(formatter, "{error}"),
             Self::Refused(code) => write!(formatter, "FPLINE-REF-{} {}", code.number(), code.title()),
         }
     }

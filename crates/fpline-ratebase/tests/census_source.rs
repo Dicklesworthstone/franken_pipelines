@@ -144,3 +144,34 @@ fn census_accepts_nonmajor_form_2a_facts() {
     assert_eq!(result.complete_receipts.matched.len(), 1);
     assert_eq!(result.filed_arithmetic.matched.len(), 1);
 }
+
+#[test]
+fn pinned_release_reads_original_fact_names_and_preserves_canonical_system() {
+    let mut snapshot = snapshot();
+    let reader = authorized_reader();
+    let release = Page520Taxonomy {
+        concepts: snapshot.concepts.clone(),
+        system_axis: snapshot.system_axis.clone(),
+        members: snapshot.members.clone(),
+    };
+    let canonical_namespace = String::from("urn:test:subsequent-form2-release");
+    for name in [&mut snapshot.concepts.receipts_16, &mut snapshot.concepts.deliveries_30,
+        &mut snapshot.concepts.lauf_32, &mut snapshot.concepts.filed_total_34, &mut snapshot.system_axis] {
+        name.namespace = canonical_namespace.clone();
+    }
+    let sender = Label::public();
+    let view = reader.context();
+    assert!(matches!(snapshot.project(&sender, &view).unwrap(),
+        Projected::Visible(Err(SourceCensusError::SourceMismatch))));
+
+    let source = snapshot.roster[0].source;
+    let mapped = BTreeMap::from([(source, &release)]);
+    let Projected::Visible(Ok(result)) = snapshot.project_with_taxonomies(&sender, &view, &mapped).unwrap()
+        else { panic!("expected release-bound selection"); };
+    assert!(result.complete_receipts.matched.contains(&snapshot.roster[0].key));
+    assert!(result.filed_arithmetic.matched.contains(&snapshot.roster[0].key));
+    let mut swapped = release.clone();
+    std::mem::swap(&mut swapped.concepts.deliveries_30, &mut swapped.concepts.lauf_32);
+    assert!(matches!(snapshot.project_with_taxonomies(&sender, &view, &BTreeMap::from([(source, &swapped)])).unwrap(),
+        Projected::Visible(Err(SourceCensusError::SourceMismatch))));
+}

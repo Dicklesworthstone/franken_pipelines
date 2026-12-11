@@ -1,0 +1,16 @@
+{
+  "schema": "fpline.filing-deployment/1",
+  "world": "shp.fixture",
+  "registry": {
+    "bases_toml": "registry = \"bases\"\nschema_version = 1\nepoch = 1\nbases = []\n",
+    "bindings": []
+  },
+  "policy": {
+    "epoch": 1,
+    "worlds": [{"world": "shp.fixture", "label": []}],
+    "entitlements": [],
+    "rights": []
+  },
+  "readers": [],
+  "page700_mappings": []
+}

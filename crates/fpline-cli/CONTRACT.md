@@ -29,6 +29,30 @@ hard-false flags. Human summaries and SLO-SUB-06 wall-clock microsecond timings 
 exclusively on stderr when `--human` or a TTY is active. Designed exits are
 `0` and `2..=9` (never `1`).
 
+`filing.get` discovery includes the complete typed source-record schema and the
+existing scalar-row format. Source records expose exact integer strings,
+independent accuracy declarations, nil/text/date variants, original provenance,
+issuer vintage and the served storage cut. Restricted views have a distinct
+bounded shape. `allow_older_cut` is explicit in discovery; current disclosure
+rights remain independent of a historical `as_of` value.
+
+`tariff cos run --cid <CID> --year <year> --rules p700-v1 --vintage
+latest-at-cut [--as-of <anchor>]` computes from the owner's installed Page 700
+input set at that exact served cut. Its embedded schema preserves all seven
+canonical source-filing views, signed USD minor-unit strings, the computed and
+filed totals, and their residual. The complete result is internal and
+screen-only, with production and row-oracle qualification explicitly not
+evaluated. Guarded missing-component refusals contain no fabricated amounts.
+This command has no record effect or idempotency key; it takes no money inputs.
+
+`fpline explain <id> [--as-of <anchor>]` follows a packet to its recorded
+screen and lists the source FilingFact IDs for source-backed screens and packets.
+The envelope anchor identifies the lookup cut. The separate `cut_anchor_id`
+identifies the archived calculation's input cut. A filing ID resolves to its
+verified capture and admission evidence under the reader's current permissions.
+Older scalar filing IDs select their last revision at the served cut. Hidden
+or future records produce the same missing-record response.
+
 ## Invariants
 
 - Offline discovery reads no ambient files, session, wall clock, or network.

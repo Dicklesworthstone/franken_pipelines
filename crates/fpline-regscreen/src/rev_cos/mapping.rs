@@ -48,7 +48,11 @@ pub struct RevenueCosMappingSpec {
     pub id: ScopeId,
     pub mapping_digest: Digest,
     pub scope: FilingDecisionScope,
+    /// Native CELL-FIL sequence for filing selections and mapping admission.
     pub cut: QueryCut,
+    /// Native CELL-REG sequence for the basis handoffs and legal selections.
+    /// Both authority cuts share one retained anchor and decision time.
+    pub legal_cut: QueryCut,
     pub vintage_policy: FilingVintagePolicy,
     pub respondent: FilingRespondent,
     pub calendar_year: i32,
@@ -71,6 +75,9 @@ impl RevenueCosMapping {
     pub fn from_admitted(mut spec: RevenueCosMappingSpec) -> Result<Self, RevenueCosError> {
         if spec.mapping_digest.as_bytes() == &[0; 32] || spec.scope.observation_policy.as_bytes() == &[0; 32] {
             return Err(RevenueCosError::Invalid("mapping or observation-policy identity"));
+        }
+        if spec.cut.anchor() != spec.legal_cut.anchor() || spec.cut.at() != spec.legal_cut.at() {
+            return Err(RevenueCosError::SupportMismatch("legal and filing cuts must share an anchor and decision time"));
         }
         spec.admission.fingerprint()?;
         let FilingRespondent::Cid(cid) = &spec.respondent else {
@@ -105,8 +112,8 @@ impl RevenueCosMapping {
             if !ids.insert(row.id.clone()) { return Err(RevenueCosError::Conflicted); }
             let handoff = &row.handoff;
             if handoff.world() != &spec.scope.world || handoff.movement().carrier != cid.as_str()
-                || handoff.cut().anchor != *spec.cut.anchor() || handoff.cut().sequence != spec.cut.sequence()
-                || handoff.cut().at_unix_seconds != spec.cut.at().unix_seconds() {
+                || handoff.cut().anchor != *spec.legal_cut.anchor() || handoff.cut().sequence != spec.legal_cut.sequence()
+                || handoff.cut().at_unix_seconds != spec.legal_cut.at().unix_seconds() {
                 return Err(RevenueCosError::SupportMismatch("basis carrier, world or knowledge cut"));
             }
             let span = movement_interval(handoff.movement())?;

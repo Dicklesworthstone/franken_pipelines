@@ -829,3 +829,57 @@ fn internal_label_join_overflow_suppresses_before_disclosure_or_semantics() {
         Projected::NotFound
     ));
 }
+
+#[test]
+fn extraction_interpretation_uses_its_native_cut_not_the_legal_sequence() {
+    let fixture = fixture();
+    let interpretation = QueryCut::new(cut().anchor().clone(), 2, cut().at()).unwrap();
+    let assessed = visible(assess_notice_at(&fixture.spec, &interpretation, &fixture.reader.context()).unwrap()).unwrap();
+    let output = visible(assessed.project(&fixture.reader.context()).unwrap()).unwrap();
+    assert_eq!(output.cut.sequence(), 100);
+    assert_eq!(output.source_cut.sequence(), 100);
+    assert_eq!(output.interpretation_cut.sequence(), 2);
+    assert_eq!(output.published_millionths, 1_014_290);
+    let early = QueryCut::new(cut().anchor().clone(), 1, cut().at()).unwrap();
+    assert!(matches!(assess_notice_at(&fixture.spec, &early, &fixture.reader.context()).unwrap(),
+        Projected::Visible(Err(NoticeSourceError::AvailabilityLookahead))));
+    let later = QueryCut::new(cut().anchor().clone(), 3, cut().at()).unwrap();
+    let later = visible(assess_notice_at(&fixture.spec, &later, &fixture.reader.context()).unwrap()).unwrap();
+    assert_ne!(output.fingerprint, visible(later.project(&fixture.reader.context()).unwrap()).unwrap().fingerprint);
+}
+
+#[test]
+fn source_admissions_use_capture_cut_and_preserve_actual_legal_selection() {
+    let mut fixture = fixture();
+    let mut spec = fixture.spec.reconstruction.notice().spec().clone();
+    spec.adjustment_source = change_pin(&spec.adjustment_source, |pin| pin.sequence = 200);
+    let source_cut = RateBasisKnowledgeCut { sequence: 200, ..spec.context.cut.clone() };
+    let notice = NoticeBasis::from_supplied_at_source_cut(spec, source_cut).unwrap();
+    let reconstruction = reconstruct(&notice, fixture.spec.reconstruction.prior_monthly_set(),
+        fixture.spec.reconstruction.recent_monthly_set()).unwrap();
+    fixture.spec.sources = source_admissions(&reconstruction);
+    fixture.spec.extraction.reconstruction_fingerprint = reconstruction.fingerprint();
+    fixture.spec.reconstruction = reconstruction;
+    let interpretation = QueryCut::new(cut().anchor().clone(), 2, cut().at()).unwrap();
+    let assessed = visible(assess_notice_at(&fixture.spec, &interpretation, &fixture.reader.context()).unwrap()).unwrap();
+    let output = visible(assessed.project(&fixture.reader.context()).unwrap()).unwrap();
+    assert_eq!(output.source_cut.sequence(), 200);
+    assert_eq!(output.cut.sequence(), 100);
+    assert_eq!(output.selected_fact, fixture.spec.selection.segments()[0].view().id());
+}
+
+#[test]
+fn native_cut_mismatch_is_guarded_before_semantics_and_cached_output_rechecks_rights() {
+    let fixture = fixture();
+    let interpretation = QueryCut::new(RuntimeId::parse("anc_wrong").unwrap(), 2, cut().at()).unwrap();
+    assert!(matches!(assess_notice_at(&fixture.spec, &interpretation, &fixture.reader.context()).unwrap(),
+        Projected::Visible(Err(NoticeSourceError::Invalid(_)))));
+    let denied = reader(false, &[]);
+    assert!(matches!(assess_notice_at(&fixture.spec, &interpretation, &denied.context()).unwrap(), Projected::NotFound));
+    let valid = QueryCut::new(cut().anchor().clone(), 2, cut().at()).unwrap();
+    let assessed = visible(assess_notice_at(&fixture.spec, &valid, &fixture.reader.context()).unwrap()).unwrap();
+    assert!(matches!(assessed.project(&denied.context()).unwrap(), Projected::NotFound));
+    let late = QueryCut::new(cut().anchor().clone(), 2, at(2026, 7, 1)).unwrap();
+    assert!(matches!(assess_notice_at(&fixture.spec, &late, &fixture.reader.context()).unwrap(),
+        Projected::Visible(Err(NoticeSourceError::Invalid(_)))));
+}

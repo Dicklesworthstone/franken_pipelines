@@ -80,7 +80,7 @@ fn screen_key(family: &str, cid: &str, subject: &str, year: u64) -> String {
 }
 
 #[cfg(feature = "m0")]
-fn ror_args(cid: &str, year: u64) -> BTreeMap<String, JsonValue> {
+fn raw_ror_args(cid: &str, year: u64) -> BTreeMap<String, JsonValue> {
     BTreeMap::from([
         ("recipe".into(), JsonValue::string("ror_interval")),
         ("company_id".into(), JsonValue::string(cid)),
@@ -89,6 +89,34 @@ fn ror_args(cid: &str, year: u64) -> BTreeMap<String, JsonValue> {
         ("net_utility_plant_cents".into(), JsonValue::string("120000")),
         ("adit_cents".into(), JsonValue::string("20000")),
         ("cwip_cents".into(), JsonValue::string("25000")),
+    ])
+}
+
+#[cfg(feature = "m0")]
+fn ror_selector_args(cid: &str, year: u64) -> BTreeMap<String, JsonValue> {
+    BTreeMap::from([
+        ("recipe".into(), JsonValue::string("ror_interval")),
+        ("company_id".into(), JsonValue::string(cid)),
+        ("year".into(), JsonValue::unsigned(year)),
+        ("vintage".into(), JsonValue::string("latest-at-cut")),
+    ])
+}
+
+#[cfg(feature = "m0")]
+fn kahn_screen_args(cid: &str, year: u64) -> BTreeMap<String, JsonValue> {
+    BTreeMap::from([
+        ("recipe".into(), JsonValue::string("kahn")),
+        ("company_id".into(), JsonValue::string(cid)),
+        ("year".into(), JsonValue::unsigned(year)),
+        ("ppi_base".into(), JsonValue::string("1")),
+        ("ppi_end".into(), JsonValue::string("1")),
+        ("rows".into(), JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
+            ("cid".into(), JsonValue::string(cid)),
+            ("base_cost".into(), JsonValue::string("100")),
+            ("end_cost".into(), JsonValue::string("3200")),
+            ("base_barrel_miles".into(), JsonValue::string("1000")),
+            ("end_barrel_miles".into(), JsonValue::string("1000")),
+        ]))])),
     ])
 }
 
@@ -572,7 +600,7 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
     assert_eq!(bad_word.exit, ExitCode::Authorization);
     assert_eq!(bad_word.envelope.refusal().unwrap().code(), 618);
 
-    // 9b. Real fpline-tariff oil-index ceiling calculation wired end-to-end through fplined!
+    // 9b. Caller numbers cannot bypass retained movement and notice evidence.
     #[cfg(feature = "m0")]
     {
         let ceil = node.dispatch(ServiceRequest {
@@ -587,9 +615,10 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
             ]),
             idempotency_key: None,
         });
-        assert_eq!(ceil.exit, ExitCode::Ok);
-        assert_eq!(ceil.envelope.data()["single_units"], JsonValue::string("14184"));
-        assert_eq!(ceil.envelope.data()["rounding_tie"], JsonValue::Bool(false));
+        assert_eq!(ceil.exit, ExitCode::Usage);
+        assert_eq!(ceil.envelope.refusal().unwrap().code(), 201);
+        assert!(!ceil.envelope.data().contains_key("ceiling"));
+        assert!(!ceil.envelope.data().contains_key("calculation_digest"));
     }
 
     // 10. Real local Unix domain socket round-trip with kernel-verified OS peer credentials!
@@ -841,7 +870,7 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
         JsonValue::string("FPLINE-REF-301")
     );
 
-    // 4. packet.prepare enforces wording lint (618) and commits valid screen-only packet to CAS + CELL-SCR!
+    // 4. Packet prose is linted (618), and raw amounts cannot create a source-backed ROR screen.
     let bad_pkt = node.dispatch(ServiceRequest {
         credential: op.clone(),
         peer_uid: 501,
@@ -858,51 +887,30 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
 
     #[cfg(feature = "m0")]
     {
+        // Caller-supplied amounts and legacy scalar rows cannot establish an ROR
+        // population. Source-backed packet success and explain.id are exercised
+        // with admitted filing evidence in filing_ror.rs.
+        let before = node.ledger().head(ContextId::CellScr).seq;
         let screen = node.dispatch(ServiceRequest {
             credential: op.clone(),
             peer_uid: 501,
             audience: "fplined".into(),
             verb: "ratebase.screen.register".into(),
-            args: ror_args("C000118", 2026),
+            args: raw_ror_args("C000118", 2026),
             idempotency_key: Some(screen_key("rsc", "C000118", "ror_interval", 2026)),
         });
-        assert_eq!(screen.exit, ExitCode::Ok, "{}", screen.human);
-        let screen_id = screen.envelope.data()["screen_id"].as_str().unwrap();
-        let ok_pkt = node.dispatch(ServiceRequest {
-            credential: op.clone(),
-            peer_uid: 501,
-            audience: "fplined".into(),
-            verb: "packet.prepare".into(),
-            args: BTreeMap::from([
-                ("kind".into(), JsonValue::string("ratebase")),
-                ("company_id".into(), JsonValue::string("C000118")),
-                ("screen_ref".into(), JsonValue::string(screen_id)),
-            ]),
-            idempotency_key: Some(screen_key("pkt", "C000118", screen_id, 2026)),
-        });
-        assert_eq!(ok_pkt.exit, ExitCode::Ok, "packet prepare failed: {}", ok_pkt.human);
-        assert_eq!(ok_pkt.envelope.data()["fact_count"], JsonValue::unsigned(3));
-        let pkt_id = ok_pkt.envelope.data()["packet_id"]
-            .as_str()
-            .expect("pkt_ id")
-            .to_owned();
-        assert!(pkt_id.starts_with("pkt_"));
-        let ex_pkt = node.dispatch(ServiceRequest {
-            credential: op.clone(),
-            peer_uid: 501,
-            audience: "fplined".into(),
-            verb: "explain.id".into(),
-            args: BTreeMap::from([("id".into(), JsonValue::string(&pkt_id))]),
-            idempotency_key: None,
-        });
-        assert_eq!(ex_pkt.exit, ExitCode::Ok);
-        assert_eq!(ex_pkt.envelope.data()["kind"], JsonValue::string("evidence_packet"));
+        assert_eq!(screen.exit, ExitCode::Usage);
+        assert_eq!(screen.envelope.refusal().unwrap().code(), 201);
+        assert!(!screen.envelope.data().contains_key("screen_id"));
+        assert_eq!(node.ledger().head(ContextId::CellScr).seq, before);
     }
 
     // 5. All wired M0 domain engines (`ratebase.pct`, `ratebase.kahn`, `forecast.register/resolve`, `crosswalk.normalize`)
     #[cfg(feature = "m0")]
     {
-        // 5a. ratebase.pct (18 CFR 342.3 Percentage Comparison Test: +15% rate vs +2% COS -> gap +13 pp -> above_threshold)
+        // 5a. PCT recovers legal rates and Page700 filings from retained owner
+        // declarations. Caller-supplied arithmetic cannot manufacture evidence.
+        let pct_head = node.ledger().head(ContextId::CellScr);
         let pct = node.dispatch(ServiceRequest {
             credential: op.clone(),
             peer_uid: 501,
@@ -916,15 +924,12 @@ fn service_restart_replay_multi_operator_query_aggregate_packet_explain_and_m0_e
             ]),
             idempotency_key: None,
         });
-        assert_eq!(pct.exit, ExitCode::Ok, "ratebase.pct failed: {}", pct.human);
-        assert_eq!(
-            pct.envelope.data()["disposition"],
-            JsonValue::string("above_threshold")
-        );
-        assert_eq!(
-            pct.envelope.data()["gap_pp_exact"],
-            JsonValue::string("13/1")
-        );
+        assert_eq!(pct.exit, ExitCode::Usage);
+        assert_eq!(pct.envelope.refusal().unwrap().code(), 201);
+        assert!(!pct.envelope.data().contains_key("disposition"));
+        assert!(!pct.envelope.data().contains_key("gap_pp_exact"));
+        assert!(!pct.envelope.data().contains_key("screen_id"));
+        assert_eq!(node.ledger().head(ContextId::CellScr), pct_head);
 
         // 5b. ratebase.kahn (exact RM26-6 5-year Kahn middle-50% trimmed cohort: 4 carriers -> 2 retained)
         let kahn = node.dispatch(ServiceRequest {
@@ -1318,31 +1323,21 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
 
     #[cfg(feature = "m0")]
     {
-        // 3. Empty packet.prepare refuses 201 NoAdmittedFacts!
+        // No configured, admitted filing population means no screen and no
+        // packet reference; callers cannot manufacture one from arithmetic.
+        let before = node.ledger().head(ContextId::CellScr).seq;
         let screen = node.dispatch(ServiceRequest {
             credential: alice.clone(),
             peer_uid: 501,
             audience: "fplined".into(),
             verb: "ratebase.screen.register".into(),
-            args: ror_args("C999999", 2025),
+            args: ror_selector_args("C999999", 2025),
             idempotency_key: Some(screen_key("rsc", "C999999", "ror_interval", 2025)),
         });
-        assert_eq!(screen.exit, ExitCode::Ok, "{}", screen.human);
-        let screen_id = screen.envelope.data()["screen_id"].as_str().unwrap();
-        let empty_pkt = node.dispatch(ServiceRequest {
-            credential: alice.clone(),
-            peer_uid: 501,
-            audience: "fplined".into(),
-            verb: "packet.prepare".into(),
-            args: BTreeMap::from([
-                ("kind".into(), JsonValue::string("ratebase")),
-                ("company_id".into(), JsonValue::string("C999999")),
-                ("screen_ref".into(), JsonValue::string(screen_id)),
-            ]),
-            idempotency_key: Some(screen_key("pkt", "C999999", screen_id, 2025)),
-        });
-        assert_eq!(empty_pkt.exit, ExitCode::DomainLaw);
-        assert_eq!(empty_pkt.envelope.refusal().unwrap().code(), 201);
+        assert_eq!(screen.exit, ExitCode::DomainLaw);
+        assert_eq!(screen.envelope.refusal().unwrap().code(), 270);
+        assert!(!screen.envelope.data().contains_key("screen_id"));
+        assert_eq!(node.ledger().head(ContextId::CellScr).seq, before);
     }
 
     // 4. explain.id refuses nonexistent pkt_* and anc_* instead of returning Ok!
@@ -1359,7 +1354,7 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
         assert_eq!(ex.envelope.refusal().unwrap().code(), 201);
     }
 
-    // 5. Ingest USD fact + BBL fact with durable idempotency key + prepare packet with idempotency key.
+    // 5. Ingest USD and BBL facts; persist a keyed typed screen and reconcile it after restart.
     let usd_args = BTreeMap::from([
         ("fact_id".into(), JsonValue::string("ff_usd")),
         ("company_id".into(), JsonValue::string("C000118")),
@@ -1407,50 +1402,37 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
     assert_eq!(mix_agg.envelope.refusal().unwrap().code(), 101);
 
     #[cfg(feature = "m0")]
-    let (stored_pkt, stored_screen) = {
-        let ror_request = ror_args("C000118", 2026);
-        let ror_key = screen_key("rsc", "C000118", "ror_interval", 2026);
+    let stored_screen = {
+        // Exercise generic screen persistence with the synthetic Kahn cohort.
+        // Source-backed ROR/PCT and packet replay have dedicated evidence tests.
+        let request = kahn_screen_args("C000118", 2026);
+        let key = screen_key("rsc", "C000118", "kahn", 2026);
         let screen = node.dispatch(ServiceRequest {
             credential: alice.clone(),
             peer_uid: 501,
             audience: "fplined".into(),
             verb: "ratebase.screen.register".into(),
-            args: ror_request.clone(),
-            idempotency_key: Some(ror_key.clone()),
+            args: request.clone(),
+            idempotency_key: Some(key.clone()),
         });
         assert_eq!(screen.exit, ExitCode::Ok, "{}", screen.human);
-        let screen_id = screen.envelope.data()["screen_id"].as_str().unwrap();
-        let pkt_args = BTreeMap::from([
-            ("kind".into(), JsonValue::string("ratebase")),
-            ("company_id".into(), JsonValue::string("C000118")),
-            ("screen_ref".into(), JsonValue::string(screen_id)),
-        ]);
-        let packet_key = screen_key("pkt", "C000118", screen_id, 2026);
-        let pkt1 = node.dispatch(ServiceRequest {
+        assert_eq!(screen.envelope.data()["eligible_count"], JsonValue::unsigned(1));
+        assert_eq!(screen.envelope.data()["retained_count"], JsonValue::unsigned(1));
+        let screen_id = screen.envelope.data()["screen_id"].as_str().unwrap().to_owned();
+        let seq = node.ledger().head(ContextId::CellScr).seq;
+        let replay = node.dispatch(ServiceRequest {
             credential: alice.clone(),
             peer_uid: 501,
             audience: "fplined".into(),
-            verb: "packet.prepare".into(),
-            args: pkt_args.clone(),
-            idempotency_key: Some(packet_key.clone()),
+            verb: "ratebase.screen.register".into(),
+            args: request.clone(),
+            idempotency_key: Some(key.clone()),
         });
-        assert_eq!(pkt1.exit, ExitCode::Ok);
-        let scr_seq_after_pkt1 = node.ledger_mut().head(ContextId::CellScr).seq;
-        let pkt_replay = node.dispatch(ServiceRequest {
-            credential: alice.clone(),
-            peer_uid: 501,
-            audience: "fplined".into(),
-            verb: "packet.prepare".into(),
-            args: pkt_args.clone(),
-            idempotency_key: Some(packet_key.clone()),
-        });
-        assert_eq!(pkt_replay.exit, ExitCode::Ok);
-        assert_eq!(pkt_replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
-        assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, scr_seq_after_pkt1);
-        (
-            (pkt_args, packet_key, pkt_replay.envelope.data()["outcome_json"].clone(), scr_seq_after_pkt1),
-            (ror_request, ror_key, screen_id.to_owned()),
-        )
+        assert_eq!(replay.exit, ExitCode::Ok);
+        assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+        assert_eq!(replay.envelope.data()["screen_id"], JsonValue::string(&screen_id));
+        assert_eq!(node.ledger().head(ContextId::CellScr).seq, seq);
+        (request, key, screen_id, seq)
     };
 
     // 6. Forecast ownership wall (INV-SUB-32), idempotency, and derived Nowcast!
@@ -1626,19 +1608,7 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
 
     #[cfg(feature = "m0")]
     {
-        let (args, key, packet_outcome, scr_seq) = stored_pkt;
-        let packet_replay = restarted.dispatch(ServiceRequest {
-            credential: alice2.clone(),
-            peer_uid: 501,
-            audience: "fplined".into(),
-            verb: "packet.prepare".into(),
-            args,
-            idempotency_key: Some(key),
-        });
-        assert_eq!(packet_replay.exit, ExitCode::Ok, "{}", packet_replay.human);
-        assert_eq!(packet_replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
-        assert_eq!(packet_replay.envelope.data()["outcome_json"], packet_outcome);
-        let (args, key, screen_id) = stored_screen;
+        let (args, key, screen_id, scr_seq) = stored_screen;
         let screen_replay = restarted.dispatch(ServiceRequest {
             credential: alice2.clone(),
             peer_uid: 501,
@@ -1696,6 +1666,8 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
         let mut raw_ledger = LedgerStore::open(legacy_dir.join("ledger"), "local_testfs").expect("open raw ledger");
         let legacy_ev = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).unwrap();
         let valid_payload = br#"{"fact_id":"ff_legacy","company_id":"C000118","form_kind":"FORM-6","report_year":2024,"schedule":"P700","line_code":"L09","account":"300","amount_mantissa":"100000000","amount_scale":6,"amount_unit":"USD","effective_utc_ns":"1704067200000000000","decision_utc_ns":"1711929600000000000"}"#;
+        let mut legacy_cas = fpline_object::CasStore::open(legacy_dir.join("cas")).unwrap();
+        let (source, _) = legacy_cas.put_bytes(valid_payload).unwrap();
         raw_ledger
             .append_batch(
                 ContextId::CellFil,
@@ -1708,7 +1680,7 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
                     subject: "ff_legacy".into(),
                     kind: "filing.fact".into(),
                     lane: "public".into(),
-                    cas_root: None,
+                    cas_root: Some(source.root),
                     refs: vec![],
                     payload: valid_payload.to_vec(),
                 }],
@@ -2370,7 +2342,7 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
     // 4. BD-092: ratebase.screen (all recipes + record_screen + verified packet.prepare) & KA-RB-01..04
     #[cfg(feature = "m0")]
     {
-        // Envelope verb normalization: ceiling & kahn through ratebase.screen emit verb == "ratebase.screen"!
+        // Scalar ceiling arguments refuse without changing the screen verb or emitting a calculation.
         let scr_ceil = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),
             peer_uid: 602,
@@ -2383,12 +2355,13 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             ]),
             idempotency_key: None,
         });
-        assert_eq!(scr_ceil.exit, ExitCode::Ok);
+        assert_eq!(scr_ceil.exit, ExitCode::Usage);
         assert_eq!(scr_ceil.envelope.verb(), "ratebase.screen");
-        assert_eq!(scr_ceil.envelope.data()["recipe"], JsonValue::string("ceiling"));
-        assert_eq!(scr_ceil.envelope.data()["single_units"], JsonValue::string("14105"));
+        assert_eq!(scr_ceil.envelope.refusal().unwrap().code(), 201);
+        assert!(!scr_ceil.envelope.data().contains_key("ceiling"));
+        assert!(!scr_ceil.envelope.data().contains_key("calculation_digest"));
 
-        // rev_cos: missing basis join -> 272; currency mismatch -> 182; year mismatch -> 103; caller-supplied rows do not establish an admitted join.
+        // Source-backed rev_cos rejects caller amounts, currencies and basis rows before computation.
         let rc_no_basis = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),
             peer_uid: 602,
@@ -2401,8 +2374,9 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             ]),
             idempotency_key: None,
         });
-        assert_eq!(rc_no_basis.exit, ExitCode::DomainLaw);
-        assert_eq!(rc_no_basis.envelope.refusal().unwrap().code(), 272);
+        assert_eq!(rc_no_basis.exit, ExitCode::Usage);
+        assert_eq!(rc_no_basis.envelope.refusal().unwrap().code(), 201);
+        assert!(!rc_no_basis.envelope.data().contains_key("ratio_exact"));
 
         let rc_ccy = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),
@@ -2419,8 +2393,9 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             ]),
             idempotency_key: None,
         });
-        assert_eq!(rc_ccy.exit, ExitCode::DomainLaw);
-        assert_eq!(rc_ccy.envelope.refusal().unwrap().code(), 182);
+        assert_eq!(rc_ccy.exit, ExitCode::Usage);
+        assert_eq!(rc_ccy.envelope.refusal().unwrap().code(), 201);
+        assert!(!rc_ccy.envelope.data().contains_key("ratio_exact"));
 
         let unadmitted_rows = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),
@@ -2436,11 +2411,11 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             ]),
             idempotency_key: None,
         });
-        assert_eq!(unadmitted_rows.exit, ExitCode::DomainLaw);
-        assert_eq!(unadmitted_rows.envelope.refusal().unwrap().code(), 272);
+        assert_eq!(unadmitted_rows.exit, ExitCode::Usage);
+        assert_eq!(unadmitted_rows.envelope.refusal().unwrap().code(), 201);
         assert!(!unadmitted_rows.envelope.data().contains_key("ratio_exact"));
 
-        // ror_interval: earned_equity_return -> 103 MetricBasisMismatch; return_on_rate_base -> exact interval!
+        // ROR rejects a different metric before evaluating source selectors or arithmetic.
         let ror_bad_metric = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),
             peer_uid: 602,
@@ -2466,75 +2441,80 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             args,
             idempotency_key,
         };
-        let mut ror = ror_args("C000412", 2024);
-        ror.insert("as_of".into(), JsonValue::string(&anc1));
-        let initial_scr = node.ledger_mut().head(ContextId::CellScr).seq;
-        let key = screen_key("rsc", "C000412", "ror_interval", 2024);
-        let pure = node.dispatch(invoke("ratebase.screen", ror.clone(), None));
-        assert_eq!(pure.exit, ExitCode::Ok);
-        assert!(!pure.envelope.data().contains_key("screen_id"));
-        assert_eq!(pure.envelope.data()["min_return_exact"], JsonValue::string("2/25"));
-        assert_eq!(pure.envelope.data()["max_return_exact"], JsonValue::string("1/10"));
-        for median in ["9/100", "1/10"] {
-            let mut request = ror.clone();
+        let initial_scr = node.ledger().head(ContextId::CellScr).seq;
+        // Arithmetic-only ROR requests are no longer evidence. A valid selector
+        // must resolve an owner-installed population of admitted filing facts.
+        // The exact source-backed interval, rank refusal, packet provenance and
+        // packet restart assertions live in filing_ror.rs.
+        let raw = raw_ror_args("C000412", 2024);
+        let raw_refusal = node.dispatch(invoke("ratebase.screen", raw.clone(), None));
+        assert_eq!(raw_refusal.exit, ExitCode::Usage);
+        assert_eq!(raw_refusal.envelope.refusal().unwrap().code(), 201);
+        assert!(!raw_refusal.envelope.data().contains_key("min_return_exact"));
+        assert!(!raw_refusal.envelope.data().contains_key("screen_id"));
+        let raw_record = node.dispatch(invoke("ratebase.screen.register", raw,
+            Some(screen_key("rsc", "C000412", "ror_interval", 2024))));
+        assert_eq!(raw_record.exit, ExitCode::Usage);
+        assert_eq!(raw_record.envelope.refusal().unwrap().code(), 201);
+        let wire = raw_record.envelope.encode_line().expect("encode raw-input refusal");
+        assert_eq!(fpline_envelope::validate_ndjson(&wire).unwrap(), raw_record.envelope);
+
+        for median in ["9/100", "1/10", "1/5"] {
+            let mut request = ror_selector_args("C000412", 2024);
             request.insert("rank".into(), JsonValue::Bool(true));
             request.insert("comparison_median".into(), JsonValue::string(median));
-            let straddle = node.dispatch(invoke("ratebase.screen", request.clone(), None));
-            assert_eq!(straddle.exit, ExitCode::DomainLaw);
-            assert_eq!(straddle.envelope.refusal().unwrap().code(), 271);
-            assert!(straddle.human.contains("spans or touches the supplied comparison median"));
-            assert_eq!(straddle.envelope.data()["min_return_exact"], JsonValue::string("2/25"));
-            assert_eq!(straddle.envelope.data()["max_return_exact"], JsonValue::string("1/10"));
-            assert_eq!(straddle.envelope.data()["status"], JsonValue::string("screen-only"));
-            assert!(!straddle.envelope.data().contains_key("rank"));
-            let wire = straddle.envelope.encode_line().expect("encode bounded refusal data");
-            assert_eq!(fpline_envelope::validate_ndjson(&wire).unwrap(), straddle.envelope);
-
-            let register = node.dispatch(invoke("ratebase.screen.register", request, Some(key.clone())));
-            assert_eq!(register.exit, ExitCode::DomainLaw);
-            let wire = register.envelope.encode_line().expect("encode register refusal");
-            let envelope = fpline_envelope::validate_ndjson(&wire).unwrap();
-            assert_eq!(envelope.verb(), "ratebase.screen.register");
-            assert_eq!(envelope.refusal().unwrap().code(), 271);
-            assert_eq!(envelope.data(), straddle.envelope.data());
-            assert_eq!(envelope.next_actions(), straddle.envelope.next_actions());
-            assert_eq!(node.ledger().head(ContextId::CellScr).seq, initial_scr);
+            let refused = node.dispatch(invoke("ratebase.screen", request, None));
+            assert_eq!(refused.exit, ExitCode::Usage);
+            assert_eq!(refused.envelope.refusal().unwrap().code(), 201);
+            assert!(!refused.envelope.data().contains_key("rank"));
         }
-        let mut no_population = ror.clone();
-        no_population.insert("rank".into(), JsonValue::Bool(true));
-        no_population.insert("comparison_median".into(), JsonValue::string("1/5"));
-        let outside = node.dispatch(invoke("ratebase.screen", no_population, None));
-        assert_eq!(outside.envelope.refusal().unwrap().code(), 271);
-        assert!(!outside.human.contains("spans or touches"));
-        let mut implicit_write = ror.clone();
+        let no_population = node.dispatch(invoke("ratebase.screen",
+            ror_selector_args("C000412", 2024), None));
+        assert_eq!(no_population.exit, ExitCode::DomainLaw);
+        assert_eq!(no_population.envelope.refusal().unwrap().code(), 270);
+        assert_eq!(node.ledger().head(ContextId::CellScr).seq, initial_scr);
+
+        // Keep generic screen registration, retained cuts, exact replay, stale
+        // witnesses and conflicts covered by the existing synthetic Kahn cohort.
+        let mut kahn = kahn_screen_args("C000412", 2024);
+        kahn.insert("as_of".into(), JsonValue::string(&anc1));
+        let key = screen_key("rsc", "C000412", "kahn", 2024);
+        let pure = node.dispatch(invoke("ratebase.screen", kahn.clone(), None));
+        assert_eq!(pure.exit, ExitCode::Ok);
+        assert!(!pure.envelope.data().contains_key("screen_id"));
+        assert_eq!(pure.envelope.data()["eligible_count"], JsonValue::unsigned(1));
+        assert_eq!(pure.envelope.data()["retained_count"], JsonValue::unsigned(1));
+        let mut implicit_write = kahn.clone();
         implicit_write.insert("record_screen".into(), JsonValue::Bool(true));
         let refused = node.dispatch(invoke("ratebase.screen", implicit_write, None));
         assert_eq!(refused.envelope.refusal().unwrap().code(), 201);
-        let missing_key = node.dispatch(invoke("ratebase.screen.register", ror.clone(), None));
+        let missing_key = node.dispatch(invoke("ratebase.screen.register", kahn.clone(), None));
         assert_eq!(missing_key.envelope.refusal().unwrap().code(), 201);
-        assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, initial_scr);
-        let ror_ok = node.dispatch(invoke("ratebase.screen.register", ror.clone(), Some(key.clone())));
-        assert_eq!(ror_ok.exit, ExitCode::Ok, "ror_interval failed: {}", ror_ok.human);
-        assert_eq!(ror_ok.envelope.data()["c1_return_exact"], JsonValue::string("1/10"));
-        assert_eq!(ror_ok.envelope.data()["c4_return_exact"], JsonValue::string("2/25"));
-        let screen_id = ror_ok.envelope.data()["screen_id"].as_str().expect("screen_id");
+        assert_eq!(node.ledger().head(ContextId::CellScr).seq, initial_scr);
+
+        let recorded_kahn = node.dispatch(invoke("ratebase.screen.register", kahn.clone(), Some(key.clone())));
+        assert_eq!(recorded_kahn.exit, ExitCode::Ok, "Kahn registration failed: {}", recorded_kahn.human);
+        assert_eq!(recorded_kahn.envelope.data()["eligible_count"], JsonValue::unsigned(1));
+        assert_eq!(recorded_kahn.envelope.data()["retained_count"], JsonValue::unsigned(1));
+        assert_eq!(recorded_kahn.envelope.data()["cut_anchor_id"], JsonValue::string(&anc1));
+        let screen_id = recorded_kahn.envelope.data()["screen_id"].as_str().expect("screen_id");
         assert!(screen_id.starts_with("rsc_"));
-        let replay = node.dispatch(invoke("ratebase.screen.register", ror.clone(), Some(key.clone())));
+        let replay = node.dispatch(invoke("ratebase.screen.register", kahn.clone(), Some(key.clone())));
         assert_eq!(replay.exit, ExitCode::Ok);
         assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
         assert_eq!(replay.envelope.data()["screen_id"], JsonValue::string(screen_id));
-        assert_eq!(replay.envelope.data()["cut_anchor_digest"], ror_ok.envelope.data()["cut_anchor_digest"]);
-        let mut stale_record = ror.clone();
+        assert_eq!(replay.envelope.data()["cut_anchor_digest"], recorded_kahn.envelope.data()["cut_anchor_digest"]);
+        let mut stale_record = kahn.clone();
         stale_record.insert("expect_anchor".into(), JsonValue::string(&anc1));
         let stale = node.dispatch(invoke("ratebase.screen.register", stale_record,
             Some(key.replace(":g0", ":g1"))));
         assert_eq!(stale.exit, ExitCode::Conflict);
         assert_eq!(stale.envelope.refusal().unwrap().code(), 561);
-        assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, initial_scr + 1);
-        ror.insert("operating_income_cents".into(), JsonValue::string("10001"));
-        let conflict = node.dispatch(invoke("ratebase.screen.register", ror, Some(key)));
+        assert_eq!(node.ledger().head(ContextId::CellScr).seq, initial_scr + 1);
+        kahn.insert("ppi_end".into(), JsonValue::string("2"));
+        let conflict = node.dispatch(invoke("ratebase.screen.register", kahn, Some(key)));
         assert_eq!(conflict.envelope.refusal().unwrap().code(), 560);
-        let recorded = node.ledger_mut().head(ContextId::CellScr).seq;
+        let recorded = node.ledger().head(ContextId::CellScr).seq;
         assert_eq!(recorded, initial_scr + 1);
 
         let packet_args = |id: &str| BTreeMap::from([
@@ -2552,67 +2532,54 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             let refused = node.dispatch(invoke("packet.prepare", packet_args(screen_id), key));
             assert_eq!(refused.envelope.refusal().unwrap().code(), 201);
         }
-        assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, recorded);
+        assert_eq!(node.ledger().head(ContextId::CellScr).seq, recorded);
         let packet_key = screen_key("pkt", "C000412", screen_id, 2024);
-        let mut stale_packet = packet_args(screen_id);
-        stale_packet.insert("expect_anchor".into(), JsonValue::string(&anc1));
-        let stale = node.dispatch(invoke("packet.prepare", stale_packet, Some(packet_key.clone())));
-        assert_eq!(stale.exit, ExitCode::Conflict);
-        assert_eq!(stale.envelope.refusal().unwrap().code(), 561);
-        assert_eq!(stale.envelope.next_actions()[0].verb_id(), Some("log.show"));
-        assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, recorded);
         let mut future_cut = packet_args(screen_id);
         future_cut.insert("as_of".into(), JsonValue::string(&anc2));
         let wrong_cut = node.dispatch(invoke("packet.prepare", future_cut, Some(packet_key.clone())));
         assert_eq!(wrong_cut.envelope.refusal().unwrap().code(), 201);
+        let no_join = node.dispatch(invoke("packet.prepare", packet_args(screen_id), Some(packet_key)));
+        assert_eq!(no_join.exit, ExitCode::DomainLaw);
+        assert_eq!(no_join.envelope.refusal().unwrap().code(), 272);
+        assert_eq!(node.ledger().head(ContextId::CellScr).seq, recorded);
 
-        let pkt_ok = node.dispatch(invoke("packet.prepare", packet_args(screen_id), Some(packet_key)));
-        assert_eq!(pkt_ok.exit, ExitCode::Ok, "packet.prepare failed: {}", pkt_ok.human);
-        assert_eq!(pkt_ok.envelope.data()["screen_ref"], JsonValue::string(screen_id));
-        assert_eq!(pkt_ok.envelope.data()["cut_anchor_id"], JsonValue::string(&anc1));
-        let packet = &node.ledger_mut().batches_for(ContextId::CellScr).last().unwrap().deltas[0];
-        let from_cut = json::parse(&packet.payload).unwrap();
-        let Some(JsonValue::Array(facts)) = from_cut.get("facts") else { panic!("packet facts") };
-        assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].get("amount_mantissa"), Some(&JsonValue::string("125000000")));
-
-        let mut basis_screen = ror_args("C000412", 2024);
-        basis_screen.extend([
+        let basis_screen = BTreeMap::from([
+            ("company_id".into(), JsonValue::string("C000412")),
+            ("year".into(), JsonValue::unsigned(2024)),
             ("recipe".into(), JsonValue::string("ceiling")),
             ("prior_units".into(), JsonValue::string("13906")),
             ("multiplier_millionths".into(), JsonValue::string("1014290")),
         ]);
         let basis_screen = node.dispatch(invoke("ratebase.screen.register", basis_screen,
             Some(screen_key("rsc", "C000412", "ceiling", 2024))));
-        assert_eq!(basis_screen.exit, ExitCode::Ok, "{}", basis_screen.human);
-        let basis_id = basis_screen.envelope.data()["screen_id"].as_str().unwrap();
-        let before_refusal = node.ledger_mut().head(ContextId::CellScr).seq;
-        let no_basis = node.dispatch(invoke("packet.prepare", packet_args(basis_id),
-            Some(screen_key("pkt", "C000412", basis_id, 2024))));
-        assert_eq!(no_basis.envelope.refusal().unwrap().code(), 272);
-        assert!(no_basis.human.contains("BD-081"));
-        assert!(no_basis.human.contains("Keystone"));
-        assert_eq!(no_basis.envelope.next_actions()[0].disposition(), fpline_envelope::Disposition::Terminal);
-        assert_eq!(node.ledger_mut().head(ContextId::CellScr).seq, before_refusal);
+        assert_eq!(basis_screen.exit, ExitCode::Usage);
+        assert_eq!(basis_screen.envelope.refusal().unwrap().code(), 201);
+        assert!(!basis_screen.envelope.data().contains_key("screen_id"));
+        assert!(!basis_screen.envelope.data().contains_key("calculation_digest"));
+        let before_refusal = node.ledger().head(ContextId::CellScr).seq;
+        assert_eq!(before_refusal, recorded, "unverified scalar ceilings cannot become retained screens");
 
+        // Untrusted monetary terms never reach the typed ROR arithmetic. Its
+        // full-width overflow cases remain in the regscreen kernel tests.
         for terms in [
             vec![("adit_cents", "-1")],
             vec![("adit_cents", "0"), ("working_capital_cents", "1"),
                 ("reg_assets_cents", "0"), ("reg_liabilities_cents", "0")],
             vec![("adit_cents", "0"), ("cwip_cents", "1")],
         ] {
-            let mut overflow = ror_args("C000412", 2024);
+            let mut overflow = raw_ror_args("C000412", 2024);
             overflow.insert("net_utility_plant_cents".into(), JsonValue::string(i128::MAX.to_string()));
             for (term, value) in terms {
                 overflow.insert(term.into(), JsonValue::string(value));
             }
             let reply = node.dispatch(invoke("ratebase.screen", overflow, None));
-            assert_eq!(reply.exit, ExitCode::DomainLaw);
-            assert_eq!(reply.envelope.refusal().unwrap().code(), 180);
+            assert_eq!(reply.exit, ExitCode::Usage);
+            assert_eq!(reply.envelope.refusal().unwrap().code(), 201);
             assert!(!reply.envelope.data().contains_key("c1_return_exact"));
+            assert_eq!(node.ledger().head(ContextId::CellScr).seq, before_refusal);
         }
 
-        // Incomplete PCT screen with require_complete=true refuses 270 FilingIncomplete!
+        // A completeness flag cannot turn supplied rate operands into sources.
         let pct_inc = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),
             peer_uid: 602,
@@ -2626,8 +2593,11 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             ]),
             idempotency_key: None,
         });
-        assert_eq!(pct_inc.exit, ExitCode::DomainLaw);
-        assert_eq!(pct_inc.envelope.refusal().unwrap().code(), 270);
+        assert_eq!(pct_inc.exit, ExitCode::Usage);
+        assert_eq!(pct_inc.envelope.refusal().unwrap().code(), 201);
+        assert!(!pct_inc.envelope.data().contains_key("gap_pp_exact"));
+        assert!(!pct_inc.envelope.data().contains_key("screen_id"));
+        assert_eq!(node.ledger().head(ContextId::CellScr).seq, before_refusal);
 
         // Exercise the exact synthetic cohort via the compute verb. Oracle verification requires custody.
         let ka1 = node.dispatch(ServiceRequest {
@@ -2684,11 +2654,15 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             ("earlier_cos_cents".into(), JsonValue::string("1000000")),
             ("later_cos_cents".into(), JsonValue::string("1020000")),
         ]), None));
-        assert_eq!(exact_pct.exit, ExitCode::Ok);
-        assert_eq!(exact_pct.envelope.data()["gap_pp_exact"], JsonValue::string("13/1"));
-        assert_eq!(exact_pct.envelope.data()["disposition"], JsonValue::string("above_threshold"));
+        assert_eq!(exact_pct.exit, ExitCode::Usage);
+        assert_eq!(exact_pct.envelope.refusal().unwrap().code(), 201);
+        assert!(!exact_pct.envelope.data().contains_key("gap_pp_exact"));
+        assert!(!exact_pct.envelope.data().contains_key("disposition"));
+        assert!(!exact_pct.envelope.data().contains_key("screen_id"));
+        assert_eq!(node.ledger().head(ContextId::CellScr).seq, before_refusal);
 
-        // Keystone compute still requires pins. Caller operands and pins cannot certify KA-RB-03.
+        // Keystone now resolves captured source bytes and selected filings.
+        // Supplying numbers and plausible pins cannot bypass that source path.
         let mut cer_flows = Vec::with_capacity(24);
         let mut rec = 1u64;
         for month in 1u64..=12 {
@@ -2729,8 +2703,9 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
                 ("cer_flows".into(), JsonValue::Array(cer_flows)),
         ]);
         let ka3 = node.dispatch(invoke("ratebase.screen", keystone_inputs.clone(), None));
-        assert_eq!(ka3.exit, ExitCode::Ok, "KA-RB-03 failed: {}", ka3.human);
-        assert_eq!(ka3.envelope.data()["within_one_percent"], JsonValue::Bool(true));
+        assert_eq!(ka3.exit, ExitCode::Usage);
+        assert_eq!(ka3.envelope.refusal().unwrap().code(), 201);
+        assert!(!ka3.envelope.data().contains_key("within_one_percent"));
         assert!(!ka3.envelope.data().contains_key("ka_id"));
         keystone_inputs.insert("ka_id".into(), JsonValue::string("KA-RB-03"));
         let blocked = node.dispatch(invoke("ratebase.known_answer", keystone_inputs, None));
@@ -2964,14 +2939,16 @@ fn bd_047_retains_filing_and_open_cuts_after_restart() {
     assert_eq!(open_before.envelope.data()["effective_status"], JsonValue::string("open"));
 
     #[cfg(feature = "m0")]
-    let screen_id = {
-        let mut args = ror_args("C000118", 2025);
+    let retained_screen = {
+        let mut args = kahn_screen_args("C000118", 2025);
         args.insert("as_of".into(), JsonValue::string(old_id));
-        let screen = node.dispatch(invoke("ratebase.screen.register", args,
-            Some(screen_key("rsc", "C000118", "ror_interval", 2025))));
+        let key = screen_key("rsc", "C000118", "kahn", 2025);
+        let screen = node.dispatch(invoke("ratebase.screen.register", args.clone(), Some(key.clone())));
         assert_eq!(screen.exit, ExitCode::Ok, "{}", screen.human);
         assert_eq!(screen.envelope.data()["cut_anchor_digest"], before.envelope.data()["cut_anchor_digest"]);
-        screen.envelope.data()["screen_id"].as_str().unwrap().to_owned()
+        assert_eq!(screen.envelope.data()["eligible_count"], JsonValue::unsigned(1));
+        assert_eq!(screen.envelope.data()["retained_count"], JsonValue::unsigned(1));
+        (args, key, screen.envelope.data()["screen_id"].as_str().unwrap().to_owned())
     };
 
     let new = node.dispatch(invoke("filing.ingest", filing("20000"), None));
@@ -3015,22 +2992,27 @@ fn bd_047_retains_filing_and_open_cuts_after_restart() {
     {
         let head_before = reopened.ledger().head(ContextId::CellScr).seq;
         assert_eq!(head_before, 1, "the cut has only the registered screen");
+        let (args, key, screen_id) = retained_screen;
+        let replay = reopened.dispatch(after_restart(invoke("ratebase.screen.register", args, Some(key))));
+        assert_eq!(replay.exit, ExitCode::Ok, "{}", replay.human);
+        assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+        assert_eq!(replay.envelope.data()["screen_id"], JsonValue::string(&screen_id));
+        assert_eq!(replay.envelope.data()["cut_anchor_id"], JsonValue::string(old_id));
+        assert_eq!(replay.envelope.data()["cut_anchor_digest"], before.envelope.data()["cut_anchor_digest"]);
+        assert_eq!(replay.envelope.data()["eligible_count"], JsonValue::unsigned(1));
+        assert_eq!(replay.envelope.data()["retained_count"], JsonValue::unsigned(1));
+        assert_eq!(reopened.ledger().head(ContextId::CellScr).seq, head_before);
+
+        // A retained scalar filing and a typed arithmetic screen do not supply
+        // a RateBasis join. Successful source-backed ROR packets at old cuts,
+        // including restart and exact packet replay, are tested in filing_ror.rs.
         let packet = reopened.dispatch(after_restart(invoke("packet.prepare", BTreeMap::from([
             ("company_id".into(), JsonValue::string("C000118")),
             ("screen_ref".into(), JsonValue::string(&screen_id)),
         ]), Some(screen_key("pkt", "C000118", &screen_id, 2025)))));
-        assert_eq!(packet.exit, ExitCode::Ok, "{}", packet.human);
-        assert_eq!(packet.envelope.data()["already_prepared"], JsonValue::Bool(false));
-        assert_eq!(packet.envelope.data()["cut_anchor_id"], JsonValue::string(old_id));
-        assert_eq!(packet.envelope.data()["cut_anchor_digest"], before.envelope.data()["cut_anchor_digest"]);
-        assert_eq!(reopened.ledger().head(ContextId::CellScr).seq, head_before + 1);
-        let batch = reopened.ledger().batches_for(ContextId::CellScr).last().unwrap();
-        let [delta] = batch.deltas.as_slice() else { panic!("packet must commit exactly one delta") };
-        assert_eq!(delta.kind, "packet.ratebase");
-        let payload = json::parse(&delta.payload).unwrap();
-        let Some(JsonValue::Array(facts)) = payload.get("facts") else { panic!("packet must carry its filing facts") };
-        assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].get("amount_mantissa"), Some(&JsonValue::string("10000")));
+        assert_eq!(packet.exit, ExitCode::DomainLaw, "{}", packet.human);
+        assert_eq!(packet.envelope.refusal().unwrap().code(), 272);
+        assert_eq!(reopened.ledger().head(ContextId::CellScr).seq, head_before);
     }
 }
 

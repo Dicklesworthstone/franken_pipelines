@@ -325,13 +325,62 @@ source-lineage rights, text-field permissions, revocation and hidden diagnostics
 All authority/rights/vintage fixtures are synthetic; the actual-byte excerpts
 are explicitly incomplete and do not supply historical public evidence.
 
-BD-058 remains open: Keystone oil, CER apportionment, EIA weekly/bulk manifests,
+BD-058 remains open: qualified Keystone oil and CER apportionment source captures,
+durable EIA source-history admission,
 whole-source quarterly capture/archive and governed requester integration,
 publication-proof admission, independent complete-data oracles, source review
 and GATE-02 receipts remain with their owning work. This increment neither
 performs acquisition nor authenticates supplied admissions. BoundaryCoverage
 uses a separately admitted mapping and calendar; this parser does not qualify a
 physical receipt, a calculation Claim, or an operational inflow.
+
+### Monthly oil and apportionment readers (partial BD-058)
+
+`CerOilSnapshot` and `CerApportionmentSnapshot` parse already acquired monthly
+CSV bytes under a source-owner-pinned complete exact header. These schemas have
+no implicit published profile: their owner supplies the schema evidence and
+declares `MonthStart` or `MonthEnd`. The original date and checked calendar
+`Month` are retained. An incompatible day or a conflicting redundant day,
+month or year field refuses; daily rows are never silently aggregated.
+
+Oil retains reported throughput and available, nameplate, committed and
+uncommitted capacities in exact `1000 m3/d`. A monthly row's daily-rate
+statistic is not converted to a monthly total. Apportionment retains original
+and accepted nominations, optional available capacity, and reported percent
+as percentage points. Blank accepted nominations stay missing even when the
+original nomination and apportionment percentage are present. Signed and
+out-of-range source values remain inspectable reported values; parsing does
+not certify physical plausibility, allocations or a filed proration rule.
+
+Both readers preserve company, pipeline, key point and every declared optional
+direction, trade type, commodity, product and service dimension without
+normalization. Oil requires nonempty direction, trade type and product. The
+full exact series/month key must be unique: identical and conflicting
+duplicate rows refuse with 207. Different products, directions and declared
+service scopes remain separate observations. Unknown additional columns stay
+in the original field map; they do not become inferred quantity fields.
+
+The shared bounded CSV and decimal readers preserve quotes, escaped quotes,
+BOM, LF/CRLF, embedded quoted newlines, source lexemes and original byte spans.
+Each row has a data-record number and byte-range locator. Byte SHA-256, exact
+headers, numeric validity, row uniqueness and calendar grain all validate
+before any snapshot is returned. The existing 64 MiB/500,000-row/128-column/
+16 KiB-field bounds apply. Snapshot identities bind the source bytes, schema,
+date convention, source key, issuer revision evidence, publication evidence,
+retrieval time, decision scope and admission. Debug output withholds source
+text; parser getters inspect caller-owned data and confer no disclosure grant.
+
+`tests/cer_monthly.rs` pins the pre-existing BD-232 synthetic Keystone and
+apportionment fixture hashes and hand-authored values. It also covers missing
+versus zero quantities, exact scientific decimals, capacity columns, original
+quoted byte ranges, product/direction separation, duplicate rejection,
+month-end leap years, schema and calendar drift, malformed later rows,
+independent capture clocks and deterministic replay. Every fixture and its
+authority metadata is explicitly synthetic. These regressions do not establish
+an official CER schema, live capture, a complete dataset, historical public
+availability, governed ingestion, or an executed Rust/gate result. Whole-source
+monthly vintage history and its current-rights projections remain separate
+work. No BD-058 closure or source qualification is claimed.
 
 
 ### BD-052 eCollection inventory parser increment
@@ -513,10 +562,19 @@ These are in-memory handoffs. The transport owns framing validation and disables
 automatic redirects, retries and decompression. The service must keep accepted
 bytes available and durably publish them before persisting their validator
 state, then commit the governor, RawObject and HarvestRun through their owning
-runtime and storage protocols. This module supplies no durable witness, restored
-validator cache, live HTTP client, publication proof or dataset qualification.
+runtime and storage protocols. This module supplies no durable witness, live
+HTTP client, publication proof or dataset qualification.
 Tests compose the real plan, governor, source guards and RSS parser, with exact
 hash known answers and adversarial content, validators, clocks and revocation.
+
+The `response::storage` hook exports guarded representation snapshots and
+restores validators only for the matching freshly admitted dispatch and
+retained restrictions. A storage owner must first verify the committed raw
+bytes and provenance. A separate guarded `ReplayOpen` derivation preserves the
+acquisition's complete source inputs; acquisition permission alone cannot
+authorize reading retained content or validators. The `fpline-service`
+`GovernedCaptureStore` adapter implements that durable owner handoff and
+checkpoint replay over its existing CAS and `CELL-SRC` owners.
 
 Observed redirects can be followed only through an explicit Redirect request
 whose exact allowlisted endpoint matches the resolved Location and original
@@ -566,8 +624,8 @@ and retain the existing bounded history limits.
 
 This is a completeness calculation over supplied admitted source evidence. It
 does not authenticate that evidence, admit a new schema fingerprint, publish a
-coverage receipt or infer publication from transport. Freshness enforcement
-requires an admitted source latency policy; the generic quarantine registry,
+coverage receipt or infer publication from transport. Decision-facing CER slices
+apply a pinned SourceCard as described below. The generic quarantine registry,
 durable projections and the official Northwest qualification remain unfinished.
 The parser-backed tests exercise latest and exact reads, gaps, quantities,
 duplicates, withdrawals, amendments, repeated captures, schema pins, cut fences
@@ -603,3 +661,62 @@ This read describes evidence changes; it does not admit an amendment, declare
 freshness, establish complete decision coverage, reconstruct historical public
 availability from later retrieval, or publish a durable receipt. The library
 operation is available to consumers; service-backed CLI routing remains open.
+
+## EIA weekly storage and bulk manifest readers (partial BD-058)
+
+`eia::WngsrReport::parse` consumes SHA-256-pinned caller-owned bytes in the published WNGSR report layout: release metadata, three header records and eight regional rows. It preserves current and previous week working-gas stocks, reported net change, implied flow, historical comparison stocks and percentages as distinct typed exact values. Grouped decimal lexemes, printed scale, missing markers, companion annotations, full records and original byte locations remain available. Salt and nonsalt stay components of South Central; the Lower 48 total remains a separate reported aggregate. A diagnostic printed-stock difference never replaces the published net change or implied flow.
+
+The parser requires the complete unique region roster and matching column meanings. Schema changes, shifted columns, unsupported dates or numbers, duplicate regions and truncated or malformed input refuse atomically. BOM, LF/CRLF and quoted multiline fields are supported. The displayed release clock stays a civil timestamp labelled `eastern time`; no ambient timezone, fixed UTC offset, Thursday assumption, retrieval timestamp or current wall clock supplies publication evidence. Two-digit report dates resolve against the explicitly printed reporting year, including century boundaries. The five-year comparison window is retained as declared by the publisher.
+
+`eia::BulkManifest::parse` reads the actual JSON `dataset` object through the existing bounded duplicate-rejecting source JSON decoder. It retains every supplied dataset's metadata and source locator, validates identifiers against their keys, and checks archive URLs against the HTTPS EIA bulk endpoint profile. NG, PET, STEO and EBA additionally require their exact archive filenames. Both source update clocks retain their original text and checked explicit offset. Unknown-offset `-00:00`, malformed timestamps and out-of-domain civil conversions refuse. `m0_archives` requires all four planned datasets; a partial catalogue cannot silently become a complete archive plan. Descriptor comparison does not prove unchanged ZIP bytes or grant dispatch permission.
+
+These are pure source readers with no network, filesystem or authority effects. Bounds are 1 MiB per document, 64 CSV records, 32 columns, 16 KiB per CSV field and 512 manifest datasets. Source SHA-256 and parser identity participate in deterministic fingerprints. Parser getters inspect caller-owned bytes; source rights, first disclosure, as-of history and decision admission remain the owning paths' responsibilities.
+
+The two Rust regression suites use explicitly synthetic observations shaped from the public source formats. They cover exact arithmetic, source locators, missing values, annotations, holiday and century boundaries, row permutations, schema mutation, malformed CSV/JSON, duplicate keys, archive substitution and timestamp offsets. No captured official oracle, live acquisition, fuzz qualification, production dispatcher, durable EIA history or gate closure is supplied. Native Rust execution remains pending the genuine authorized build environment.
+
+## EIA weekly storage history (partial BD-058/BD-051)
+
+`eia::WngsrSnapshot` binds an exact parsed report to the source owner's explicit issuer order, publication evidence, retrieval clock, decision scope and admission receipt. `WngsrHistory::project_region` selects region-by-week observations at a sequence-and-time cut. Publication and decider-availability intervals must be wholly available at the cut, and retrieval must have occurred. The owner remains responsible for authenticating the supplied witnesses and resolving the cut against retained authority.
+
+Each report repeats two weeks, so the next release can revise its previous-week stock without withdrawing older weeks that have rolled out of the report. Reads explicitly choose `FirstRetained` or `LatestAsKnownAt`. FirstRetained names only the earliest eligible issuer version present in this history; it does not establish that the original public release was captured. Equal issuer revisions with different source bytes refuse as conflicted. Missing values and annotations in a selected revision never fall back to an older numeric value. Regional components and the reported total remain distinct series.
+
+Private immutable views retain selected source tokens and byte locations, the first retained publication evidence, every material source and admission witness, and the combined operational availability bound. Current source rights, declared series-field permission, text permission, world and sender taint are checked before any result or conflict diagnosis. Retained views must be projected again for later disclosure. History construction is bounded to 4,096 captures and 64 MiB of source bytes; parsing bounds remain unchanged. Deterministic fingerprints include the implementation, exact captures, policy, cut and retained restrictions.
+
+`tests/eia_history.rs` adds fifteen synthetic regression cases for rolling releases, revisions, immutable earlier cuts, ingest permutations, all availability coordinates, conflicting issuer evidence, missing/annotated values, exact raw locators, repeated receipts, current-grant revocation, per-capture provenance rights, hidden diagnostics and scope mismatches. No network request, durable EIA admission, original-publication certification or executed Rust/gate result is claimed by this layer.
+
+BD-052's `FeedSnapshot::prepare_document` turns a selected RSS record and file
+ordinal into an admitted one-shot plan with fetch and retry requests for the
+durable capture owner. It retains the RSS snapshot, descriptor locator, source
+rights and label. Only public XBRL and HTML descriptors from the five in-scope
+forms qualify. Each concrete URL needs its own current acquisition permission
+under the eCollection card. Dispatch shares the existing host governor and
+rechecks access to the RSS fields and text. Replay retains the document URL,
+and response completion checks the selected document's media type. The service
+still owns transport, raw-byte retention and the cohort coverage decision.
+
+### Complete CER slices for decisions and historical replay (BD-051 / BD-058)
+
+`CerGasHistory::project_validated_slice` returns the requested exact quantities,
+units, source tokens and record locators for each civil day in a complete
+series slice. It uses the same guarded selection as the coverage report.
+Decision mode requires `LatestAtCut` and the decision owner's pinned SourceCard
+catalogue. It checks the source's expected publication window and tolerance
+against the original publication of the most recent material complete state.
+Freshness must hold over its entire evidenced publication interval. At exactly
+the allowed age the slice is still usable. One second later it refuses 241.
+A recapture, later private admission or unchanged replacement cannot extend
+the window. A recent incomplete replacement has no usable values (201).
+A complete version reinstated after a withdrawal has its own material vintage.
+
+Historical mode requires an explicit revision and source SHA and returns a
+labelled historical slice. It preserves the original operational cut fences
+and completeness checks. The coverage report remains available to inspect
+withdrawals and gaps. Reprojection checks current source rights and retains
+the original decision cut. A later decision needs a fresh selection. Loading
+a catalogue verifies its contents. Its admission to the decision cut remains
+the registry owner's responsibility.
+
+The focused regression uses the captured two-day Emerson I excerpt and its
+pinned SHA, with synthetic publication, catalogue, admission and rights inputs.
+It also covers reinstatement, uncertain publication, delayed acquisition,
+source-card substitution, historical selection and revoked rights.

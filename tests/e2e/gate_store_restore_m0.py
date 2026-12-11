@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -244,9 +245,30 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             km._stop_daemon(proc, abrupt=False)
             proc = None
 
-            # 3. BD-239 Clean-host recovery onto empty Node B with ONLY ledger/ + cas/!
+            # 3. BD-239 Clean-host recovery onto empty Node B (ZERO projection/, ZERO idempotency/).
+            # First prove partial restore missing ops/forecast_vault.json with committed CELL-FCST fails closed!
             shutil.copytree(dir_a / "ledger", dir_b / "ledger")
             shutil.copytree(dir_a / "cas", dir_b / "cas")
+            t_vc = time.monotonic()
+            vault_fail_closed = False
+            vault_err_msg = ""
+            try:
+                proc = km._start_daemon(fplined_bin, dir_b, sock, op_cred, owner_cred, ci_cred)
+                km._stop_daemon(proc, abrupt=False)
+                proc = None
+            except RuntimeError as exc:
+                vault_err_msg = str(exc)
+                vault_fail_closed = ("rc=5" in vault_err_msg) and ("forecast reveal vault" in vault_err_msg)
+            step_ok(
+                "node_b.forecast_vault_fail_closed", (time.monotonic() - t_vc) * 1000.0,
+                vault_fail_closed,
+                "refused" if vault_fail_closed else "accepted",
+                f"expected fail-closed startup without ops/forecast_vault.json: {vault_err_msg}",
+            )
+
+            # Now restore the operator's blinded nonce vault alongside ledger/ + cas/ (still ZERO projection/ and ZERO idempotency/).
+            (dir_b / "ops").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(dir_a / "ops" / "forecast_vault.json", dir_b / "ops" / "forecast_vault.json")
             proc = km._start_daemon(fplined_bin, dir_b, sock, op_cred, owner_cred, ci_cred)
             rc, rv_b, _, ex_rvb, ms = cli.invoke(op_cred, ["replay", "verify"], "replay.verify", {}, None)
             rv_bd = rv_b.get("data") or {}
@@ -277,7 +299,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             )
             step_ok("node_b.gate_run_from_record", ms, rc == 0 and (gr_b.get("data") or {}).get("reproduced") is True, "accepted", f"gate run --from-record failed: {gr_b}", ex_grb)
 
-            # Blinding vault stays sealed off public ledger/cas (OPEN-SUB-14): Node B has no ops/forecast_vault.json.
+            # Prepare blinded forecast resolution arguments for Step 4 post-recovery verification.
             proof_bytes = f"RFC3161-TSTINFO:{fc_commit_hex}".encode("ascii")
             proof_hex = proof_bytes.hex()
             tok_dig_hex = tl.blake3_hex(proof_bytes)
@@ -295,13 +317,6 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "receipt_token_digest": tok_dig_hex, "observation_source_digest": OBS_HEX,
                 "outcome_value": "0.86",
             }
-            rc, res_b, _, ex_resb, ms = cli.invoke(op_cred, resolve_cli, "forecast.resolve", resolve_wire, res_key)
-            step_ok(
-                "node_b.forecast_vault_sealed", ms,
-                rc == 3 and (res_b.get("refusal") or {}).get("title") == "ForecastNotFound",
-                "refused", f"expected ForecastNotFound without vault: rc={rc} env={res_b}", ex_resb,
-                refusal={"code": "FPLINE-REF-201", "title": "ForecastNotFound"},
-            )
 
             # Verify ledger-recovered idempotency on Node B (NO idempotency/ directory copied!).
             rc, rep_b, _, ex_rep, ms = cli.invoke(
@@ -400,7 +415,11 @@ def main() -> int:
         sys.stderr.write(f"gate_store_restore_m0: {exc}\n")
         return 1
     sys.stdout.write(json.dumps(summary, sort_keys=True, separators=(",", ":")) + "\n")
-    return 0
+    if summary["verdict"] != "PASS":
+        for line in Path(sys.argv[2]).read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"verdict":"FAIL"' in line or '"verdict": "FAIL"' in line:
+                sys.stderr.write(f"FAIL_STEP: {line}\n")
+    return 0 if summary["verdict"] == "PASS" else 1
 
 
 if __name__ == "__main__":

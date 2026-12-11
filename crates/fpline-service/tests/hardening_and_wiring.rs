@@ -3013,14 +3013,78 @@ fn wave13_audit_fixes_and_m0_capabilities() {
     ]), Some("fpline1:sho.deplocal.1:rsc:C000118:rm26_6:FY2025:g0"));
     assert_eq!(rm_e, ExitCode::Ok, "{rm_env:?}");
     assert_eq!(rm_env.get("data").unwrap().get("recipe"), Some(&JsonValue::string("rm26_6")));
-    // Register an ror_interval screen for packet.prepare (required by RateBasis join guard) and test BD-396 decision_header!
+    // Register an admitted witness ror_interval screen for packet.prepare (required by RateBasis join guard) and test BD-396 decision_header!
+    let w13_world = "sho.deplocal.1";
+    let w13_principal = "op-w13";
+    let w13_src = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let w13_terms = dig(b"w13-ror-terms");
+    let w13_obs = dig(b"w13-ror-obs-policy");
+    let y25_s: i64 = 1_735_689_600;
+    let y26_s: i64 = 1_767_225_600;
+    let pub_25: i64 = y26_s + 86_400;
+    let cut_25: i64 = pub_25 + 86_400;
+    let jparse = |s: &str| fpline_envelope::json::parse(s.as_bytes()).unwrap();
+    let mut ingest_w13 = |kind: &str, subj: &str, payload: &str| {
+        let (ex, env) = call(&mut node, &cred, "filing.ingest", BTreeMap::from([
+            ("record_kind".into(), JsonValue::string(kind)),
+            ("subject".into(), JsonValue::string(subj)),
+            ("payload".into(), jparse(payload)),
+        ]), Some(&format!("fpline1:{w13_world}:raw:w13:{subj}:NT:g0")));
+        assert_eq!(ex, ExitCode::Ok, "w13 witness ingest {kind}/{subj} failed: {env:?}");
+    };
+    ingest_w13("admitted_disclosure_policy", "pol-w13", &format!(
+        r#"{{"epoch":1,"worlds":[{{"world":"{w13_world}","label":[]}}],"entitlements":[{{"id":"ent-w13","principal":"{w13_principal}","world":"{w13_world}","compartments":["internal"],"purposes":["analysis"],"access":"content","validity":{{"start":0,"end":4000000000}}}}],"rights":[{{"id":"rg-w13","source":"{w13_src}","terms":"{w13_terms}","world":"{w13_world}","recipients":["{w13_principal}"],"purposes":["analysis"],"venues":[{{"type":"internal","name":"internal-ror"}}],"forms":["typed_value"],"validity":{{"start":0,"end":4000000000}}}}]}}"#
+    ));
+    ingest_w13("admitted_legal_fact", "act-w13-ror", &format!(
+        r#"{{"kind":"filing_act","issuer":{{"type":"transporter","id":"C000118"}},"instrument":{{"identity":"f2-w13","version":"original","locator":"form2/2025"}},"act":{{"actor":"filer","role":"officer","world":"{w13_world}","at":{pub_25},"receipt":"{}","origin":"ingested"}},"payload":{{"type":"clause","locator":"form2/2025/cover","text_sha256":"{w13_src}"}},"time":{{"act_time":{{"at":{pub_25}}},"effective":{{"start":{y25_s},"end":{y26_s}}},"publication_time":{{"at":{pub_25}}},"record_time":{{"source":"filing","observed_at":{pub_25},"offset_bound":0}}}},"status":"filed","jurisdiction":"nga4","provenance":{{"sources":["{w13_src}"]}},"input_restrictions":[{{"kind":"source","id":"{w13_src}","label":[],"rights":[{{"source":"{w13_src}","terms":"{w13_terms}"}}]}}],"confidentiality":[],"rights":[{{"source":"{w13_src}","terms":"{w13_terms}"}}],"available_to_decider":{{"at":{pub_25}}}}}"#,
+        dig(b"w13-f2-act")
+    ));
+    let mut ror_cells = Vec::new();
+    for (cid_k, term, pos, acct, pg, ln, val) in [
+        ("noi", "operating_income", "annual", "400", "114", "26", 2_000_000_000i64),
+        ("nup", "net_utility_plant", "closing", "101", "110", "2", 12_000_000_000),
+        ("adit", "adit", "closing", "282", "112", "62", 2_000_000_000),
+        ("wc", "working_capital", "closing", "154", "110", "35", 500_000_000),
+        ("ra", "regulatory_assets", "closing", "182", "111", "72", 200_000_000),
+        ("rl", "regulatory_liabilities", "closing", "254", "113", "60", 200_000_000),
+        ("ws", "worksheet:adj501g", "closing", "501", "501", "1", 200_000_000),
+    ] {
+        let period = if pos == "annual" { format!(r#"{{"start":{y25_s},"end":{y26_s}}}"#) } else { format!(r#"{{"instant":{y26_s}}}"#) };
+        let cell_obj = format!(r#"{{"respondent":"C000118","form":"2","period":{period},"locator":{{"type":"page_line","page":"{pg}","line":"{ln}","column":"end"}}}}"#);
+        ingest_w13("admitted_filing_fact", &format!("f2-w13-{cid_k}"), &format!(
+            r#"{{"world":"{w13_world}","key":{{"cell":{cell_obj},"vintage":"originally_filed"}},"filing_id":"f2-w13","filing_act_ref":"act-w13-ror","value":{{"type":"money","ccy":"USD","minor":"{val}"}},"publication_time":{{"at":{pub_25}}},"raw_token":"{val}","source_sha256":"{w13_src}","extraction":{{"parser":"xbrl","parser_version":"v1"}},"rights":[{{"source":"{w13_src}","terms":"{w13_terms}"}}],"source_restrictions":{{"rights":[{{"source":"{w13_src}","terms":"{w13_terms}"}}]}},"admission_restrictions":{{"rights":[{{"source":"{w13_src}","terms":"{w13_terms}"}}]}},"available_to_decider":{{"at":{pub_25}}}}}"#
+        ));
+        ror_cells.push(format!(
+            r#"{{"id":"{cid_k}","term":"{term}","position":"{pos}","part_201_account":"{acct}","cell":{cell_obj},"extraction":{{"parser":"xbrl","parser_version":"v1"}},"source_sha256s":["{w13_src}"]}}"#
+        ));
+    }
+    let mk_card = |c: &str, rb: &str, ws: Option<&str>| {
+        let ws_f = ws.map(|w| format!(r#","worksheet_501g":"{w}""#)).unwrap_or_default();
+        format!(
+            r#"{{"construction":"{c}","method":"meth-{c}","metric":"return_on_rate_base","base_timing":"ending","tax_regime":"corporate","noi_definition":"noi-v1","capital_structure_basis":"total-capital","debt_cost_basis":"embedded","effective":{{"start":{y25_s},"end":{y26_s}}},"rate_base":{rb},"operating_income":{{"operating_income":1}},"source_sha256":"{w13_src}","admission_restrictions":{{"rights":[{{"source":"{w13_src}","terms":"{w13_terms}"}}]}},"available_to_decider":{{"at":{pub_25}}}{ws_f}}}"#
+        )
+    };
+    let cards_json = format!(
+        "[{},{},{}]",
+        mk_card("C1", r#"{"net_utility_plant":1,"adit":-1}"#, None),
+        mk_card("C2", r#"{"net_utility_plant":1,"adit":-1,"working_capital":1,"regulatory_assets":1,"regulatory_liabilities":-1}"#, None),
+        mk_card("C3", r#"{"net_utility_plant":1,"adit":-1,"worksheet:adj501g":1}"#, Some("ws-501g-v1")),
+    );
+    ingest_w13("admitted_ror_population", "ror-pop-w13", &format!(
+        r#"{{"id":"ror-pop-w13","recipe_digest":"{}","scope":{{"world":"{w13_world}","context":"CELL-FIL","principal":"{w13_principal}","observation_policy":"{w13_obs}"}},"vintage_policy":{{"type":"latest_as_known_at","at":{cut_25}}},"calendar_year":2025,"reporting_utc_offset_seconds":0,"cards":{cards_json},"members":[{{"respondent":"C000118","cells":[{}]}}],"admission_restrictions":{{"rights":[{{"source":"{w13_src}","terms":"{w13_terms}"}}]}},"available_to_decider":{{"at":{pub_25}}}}}"#,
+        dig(b"w13-ror-recipe"),
+        ror_cells.join(","),
+    ));
+    let use_ror = jparse(&format!(
+        r#"{{"venue":{{"type":"internal","name":"internal-ror"}},"form":"typed_value","sources":[{{"source":"{w13_src}","terms":"{w13_terms}"}}]}}"#
+    ));
     let (ror_e, ror_env) = call(&mut node, &cred, "ratebase.screen.register", BTreeMap::from([
         ("recipe".into(), JsonValue::string("ror_interval")), ("company_id".into(), JsonValue::string("C000118")),
         ("year".into(), JsonValue::unsigned(2025)),
-        ("operating_income_cents".into(), JsonValue::string("10000")),
-        ("net_utility_plant_cents".into(), JsonValue::string("120000")),
-        ("adit_cents".into(), JsonValue::string("20000")),
-        ("cwip_cents".into(), JsonValue::string("25000")),
+        ("mapping_id".into(), JsonValue::string("ror-pop-w13")),
+        ("policy_id".into(), JsonValue::string("pol-w13")),
+        ("cut_unix_secs".into(), JsonValue::Number(cut_25.to_string())),
+        ("disclosure_use".into(), use_ror),
     ]), Some("fpline1:sho.deplocal.1:rsc:C000118:ror_interval:FY2025:g0"));
     assert_eq!(ror_e, ExitCode::Ok, "{ror_env:?}");
     let scr_id = ror_env.get("data").unwrap().get("screen_id").unwrap().as_str().unwrap().to_owned();
@@ -4040,22 +4104,18 @@ fn wave18_wired_alignment_xwalk_and_tariff_index_period() {
     ]), None);
     assert_eq!(ex_bad, ExitCode::Usage);
 
-    // 4. tariff.ceiling with --index-year calls fpline_tariff::movement::index_period.
-    let (et, envt) = call(&mut node, &op, "tariff.ceiling", BTreeMap::from([
+    // 4. tariff.ceiling rejects raw inline scalar operand injection (`201 Usage`), while
+    //    `fpline_tariff::movement::index_period` enforces exact July-to-June index boundaries and minute offsets.
+    let (et_raw, envt_raw) = call(&mut node, &op, "tariff.ceiling", BTreeMap::from([
         ("prior_units".into(), JsonValue::string("13906")),
         ("multiplier_millionths".into(), JsonValue::string("1019976")),
         ("index_year".into(), JsonValue::unsigned(2026)),
         ("utc_offset_seconds".into(), JsonValue::Number("0".into())),
     ]), None);
-    assert_eq!(et, ExitCode::Ok, "tariff.ceiling with index_year failed: {envt:?}");
-    let dt = envt.get("data").unwrap();
-    assert_eq!(dt.get("index_period_start_unix"), Some(&JsonValue::Number("1782864000".into())));
-    assert_eq!(dt.get("index_period_end_unix"), Some(&JsonValue::Number("1814400000".into())));
-    let (et_bad, _) = call(&mut node, &op, "tariff.ceiling", BTreeMap::from([
-        ("prior_units".into(), JsonValue::string("13906")),
-        ("multiplier_millionths".into(), JsonValue::string("1019976")),
-        ("index_year".into(), JsonValue::unsigned(2026)),
-        ("utc_offset_seconds".into(), JsonValue::Number("30".into())),
-    ]), None);
-    assert_eq!(et_bad, ExitCode::Usage, "non-minute UTC offset must be refused");
+    assert_eq!(et_raw, ExitCode::Usage, "raw scalar tariff.ceiling must refuse 201: {envt_raw:?}");
+    assert_eq!(envt_raw.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-201")));
+    let period = fpline_tariff::movement::index_period(2026, 0).expect("valid index_period(2026, 0)");
+    assert_eq!(period.start().unix_seconds(), 1_782_864_000);
+    assert_eq!(period.end().unix_seconds(), 1_814_400_000);
+    assert!(fpline_tariff::movement::index_period(2026, 30).is_err(), "non-minute UTC offset must be refused");
 }

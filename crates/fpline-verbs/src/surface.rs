@@ -182,10 +182,13 @@ impl<H> SurfaceCatalog<H> {
         let mut prepares = BTreeSet::new();
         let mut input_schemas = BTreeMap::new();
         for row in rows {
-            let words: Vec<_> = row.id.split('.').map(str::to_owned).collect();
-            if words.len() < 2 || !NOUNS.contains(&words[0].as_str())
-                || !WORDS.contains(&words[words.len() - 1].as_str())
-            { return Err(SurfaceError::InvalidVocabulary); }
+            let words: Vec<_> = fpline_registry::cli_command_words(&row.id).map(str::to_owned).collect();
+            if row.id != "explain.id" && (words.len() < 2 || !NOUNS.contains(&words[0].as_str())
+                || (!WORDS.contains(&words[words.len() - 1].as_str())
+                    && !matches!(row.id.as_str(), "filing.query" | "forecast.receipt.record")))
+            {
+                return Err(SurfaceError::InvalidVocabulary);
+            }
             let mut binding = by_binding.remove(&row.id).ok_or(SurfaceError::MissingBinding)?;
             if !checked_text(&binding.description) || !identifier(&binding.handler_id)
                 || binding.input.id != row.input_schema
@@ -283,6 +286,13 @@ impl<H> SurfaceCatalog<H> {
 
     pub fn input_schema(&self, verb: &str) -> Result<JsonValue, SurfaceError> {
         Ok(self.command(verb)?.binding.input.schema())
+    }
+
+    /// Resolve a complete installed CLI path without parsing invocation arguments.
+    pub fn verb_for_path(&self, words: &[&str]) -> Option<&str> {
+        self.commands.values()
+            .find(|command| command.words.iter().map(String::as_str).eq(words.iter().copied()))
+            .map(|command| command.row.id.as_str())
     }
 
     /// Registered output contract for discovery and the CLI's --schema path.

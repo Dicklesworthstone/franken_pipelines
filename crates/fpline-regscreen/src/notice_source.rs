@@ -107,7 +107,11 @@ impl std::error::Error for NoticeSourceError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NoticeReconstructionView {
     pub world: WorldId,
+    /// Native legal-authority cut (CELL-REG in the durable service).
     pub cut: QueryCut,
+    /// Capture receipts and owner interpretations have independent sequences.
+    pub source_cut: QueryCut,
+    pub interpretation_cut: QueryCut,
     pub interval: TimeInterval,
     pub accession: String,
     pub version: String,
@@ -161,8 +165,19 @@ pub fn assess_notice(
     spec: &NoticeSourceSpec,
     context: &ViewContext<'_>,
 ) -> Result<Projected<Result<AdmittedNoticeReconstruction, NoticeSourceError>>, ClaimError> {
+    assess_notice_at(spec, spec.selection.cut(), context)
+}
+
+/// Assess the extraction admission in its own native sequence space. Captures
+/// use NoticeBasis::source_cut and selected legal authority uses selection.cut.
+/// All three cuts must share the same retained anchor and decision time.
+pub fn assess_notice_at(
+    spec: &NoticeSourceSpec,
+    interpretation_cut: &QueryCut,
+    context: &ViewContext<'_>,
+) -> Result<Projected<Result<AdmittedNoticeReconstruction, NoticeSourceError>>, ClaimError> {
     project(spec, context, || {
-        let view = calculate(spec)?;
+        let view = calculate(spec, interpretation_cut)?;
         Ok(AdmittedNoticeReconstruction {
             spec: spec.clone(),
             view,
@@ -279,13 +294,20 @@ fn check_capture(
     Ok(identity)
 }
 
-fn calculate(spec: &NoticeSourceSpec) -> Result<NoticeReconstructionView, NoticeSourceError> {
+fn calculate(spec: &NoticeSourceSpec, interpretation_cut: &QueryCut) -> Result<NoticeReconstructionView, NoticeSourceError> {
     let reconstruction = &spec.reconstruction;
     let notice = reconstruction.notice();
     let supplied = notice.spec();
     let context = notice.context();
     let selected = &spec.selection;
     let cut = selected.cut();
+    let source_context = notice.source_context();
+    let source_cut = QueryCut::new(source_context.cut.anchor.clone(), source_context.cut.sequence,
+        fpline_time::Instant::from_unix_seconds(source_context.cut.at_unix_seconds))
+        .map_err(RecordError::from)?;
+    if interpretation_cut.anchor() != cut.anchor() || interpretation_cut.at() != cut.at()
+        || source_cut.anchor() != cut.anchor() || source_cut.at() != cut.at()
+    { return Err(NoticeSourceError::Invalid("source, interpretation and legal cuts require one anchor and decision time")); }
     if selected.world() != &context.world
         || cut.anchor() != &context.cut.anchor
         || cut.sequence() != context.cut.sequence
@@ -306,7 +328,7 @@ fn calculate(spec: &NoticeSourceSpec) -> Result<NoticeReconstructionView, Notice
             "notice extraction is bound to another calculation or selection",
         ));
     }
-    let extraction_identity = check_admission(&spec.extraction.admission, cut)?;
+    let extraction_identity = check_admission(&spec.extraction.admission, interpretation_cut)?;
     let mut bound = BTreeMap::new();
     for row in &spec.sources {
         if let Some(existing) = bound.insert(row.source_fingerprint, &row.admission)
@@ -317,11 +339,11 @@ fn calculate(spec: &NoticeSourceSpec) -> Result<NoticeReconstructionView, Notice
     }
     let mut admitted = BTreeMap::new();
     for pin in reconstruction.material_sources() {
-        pin.require_known(context)?;
+        pin.require_known(&source_context)?;
         let admission = bound
             .get(&pin.fingerprint())
             .ok_or(NoticeSourceError::Invalid("source admission missing"))?;
-        admitted.insert(pin.fingerprint(), check_capture(pin, admission, cut)?);
+        admitted.insert(pin.fingerprint(), check_capture(pin, admission, &source_cut)?);
     }
     if bound.len() != admitted.len() {
         return Err(NoticeSourceError::Invalid("extraneous source admission"));
@@ -394,7 +416,14 @@ fn calculate(spec: &NoticeSourceSpec) -> Result<NoticeReconstructionView, Notice
         }
     }
     let published_millionths = reconstruction.matched_published_millionths()?;
-    let mut identity = b"fpline.regscreen.selected-notice/1\0".to_vec();
+    let mut identity = b"fpline.regscreen.selected-notice/2\0".to_vec();
+    for native_cut in [&source_cut, interpretation_cut, cut] {
+        let anchor = native_cut.anchor().as_str().as_bytes();
+        identity.extend_from_slice(&(anchor.len() as u64).to_le_bytes());
+        identity.extend_from_slice(anchor);
+        identity.extend_from_slice(&native_cut.sequence().to_le_bytes());
+        identity.extend_from_slice(&native_cut.at().unix_seconds().to_le_bytes());
+    }
     for digest in [
         hash(include_bytes!("notice_source.rs")),
         reconstruction.fingerprint(),
@@ -419,6 +448,8 @@ fn calculate(spec: &NoticeSourceSpec) -> Result<NoticeReconstructionView, Notice
     Ok(NoticeReconstructionView {
         world: context.world.clone(),
         cut: cut.clone(),
+        source_cut,
+        interpretation_cut: interpretation_cut.clone(),
         interval: context.effective,
         accession: context.accession.clone(),
         version: context.notice_version.clone(),

@@ -28,4 +28,7 @@ pub use model::{
 };
 pub use segments::SegmentsEngine;
 pub use snapshot::{DecodedSnapshot, MAX_CHECKPOINT_BYTES, SnapshotRejectReason};
-pub use store::{ProjectionStore, RebuildReceipt, WarmStartDisposition, WarmStartReceipt};
+pub use store::{
+    ProjectionStore, RebuildReceipt, RecoveryOrigin, SegmentCheckpoint, SegmentRecoveryReceipt,
+    WarmStartDisposition, WarmStartReceipt,
+};

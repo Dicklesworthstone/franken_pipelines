@@ -63,6 +63,12 @@ pub fn compare_frozen_census(
     filings: &[Page520Filing], cut: Instant, pins: CensusPins, panel: &FrozenCensusPanel,
 ) -> Result<CensusComparison, CensusError> {
     let result = run_page520(filings, cut, pins)?;
+    Ok(compare_measured_census(&result, panel))
+}
+
+/// Compare an already measured census from a guarded Page520Snapshot. This
+/// preserves its exact selected vintage and the source-bound denominator.
+pub fn compare_measured_census(result: &CensusResult, panel: &FrozenCensusPanel) -> CensusComparison {
     let counts = |t: &CensusTally| (t.matched.len(), t.denominator.len());
     let measured = CensusCounts {
         filed_arithmetic: counts(&result.filed_arithmetic), complete_receipts: counts(&result.complete_receipts),
@@ -94,5 +100,5 @@ pub fn compare_frozen_census(
             comparison.changed.insert(key.clone());
         }
     }
-    Ok(comparison)
+    comparison
 }

@@ -49,12 +49,25 @@ fn e2e_bd_074_078_085_052_live_engines() {
     }
 
     let output = cmd.output().expect("execute tests/e2e/bd074_078_085_052_live_engines");
+    let failed_steps = if output.status.success() {
+        String::new()
+    } else {
+        std::fs::read_to_string(&out_log)
+            .map(|text| {
+                text.lines()
+                    .filter(|line| line.contains("\"verdict\":\"FAIL\"") || line.contains("\"verdict\": \"FAIL\""))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_else(|e| format!("<unreadable log: {e}>"))
+    };
     assert!(
         output.status.success(),
-        "bd074_078_085_052_live_engines failed ({:?}):\nstdout={}\nstderr={}",
+        "bd074_078_085_052_live_engines failed ({:?}):\nstdout={}\nstderr={}\nfailed_steps={}",
         output.status.code(),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
+        failed_steps,
     );
     let raw = std::fs::read(&out_log).expect("read BD-074/078/085/052 output log");
     let digest = format!("blake3:{}", hash(&raw).to_hex());

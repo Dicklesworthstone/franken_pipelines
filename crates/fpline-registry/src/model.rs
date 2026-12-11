@@ -318,6 +318,12 @@ pub struct RefusalRow {
     pub retryable: bool,
     pub docs: String,
 }
+/// CLI spelling of the registered operation. The ID resolver takes its record
+/// as a positional argument to `fpline explain` (§44.3).
+pub fn cli_command_words(verb: &str) -> std::str::Split<'_, char> {
+    (if verb == "explain.id" { "explain" } else { verb }).split('.')
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerbExample {
     pub description: String,

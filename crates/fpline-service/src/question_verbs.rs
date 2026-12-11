@@ -593,7 +593,7 @@ impl ServiceNode {
             "anchor.show" => self.handle_anchor_show(session, args),
             "anchor.diff" => self.handle_anchor_diff(session, args),
             "doctor.run" => self.handle_doctor(session, &BTreeMap::new()),
-            "replay.verify" => self.handle_replay_verify(session, args),
+            "replay.verify" => self.handle_replay_verify(session, args, None),
             "replay.bundle.show" => self.handle_replay_bundle_show(session, args),
             "replay.bundle.verify" => self.handle_replay_bundle_verify(session, args),
             "log.show" => self.handle_log_show(session, args),

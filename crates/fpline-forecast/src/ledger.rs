@@ -13,9 +13,9 @@ use fpline_core::hash::{Digest, Hasher, hash};
 use fpline_core::{CanonicalF64, WorldId};
 
 use crate::{
-    Bernoulli, CentralInterval, CoverageDiagnostic, DominatingMeasure, EventSpace, Gaussian,
-    GaussianMixture, MixtureComponent, Probability, QuantitySpace, Score, ScoreError, TargetScale,
-    TargetValue,
+    Bernoulli, CentralInterval, CoverageDiagnostic, DiscreteDistribution, DominatingMeasure,
+    EventSpace, Gaussian, GaussianMixture, MixtureComponent, Probability, QuantileForecast,
+    QuantitySpace, Score, ScoreContract, ScoreError, TargetScale, TargetValue, score::ContractKind,
 };
 
 /// Domain-separation prefix mandated by BD-038 for blinded forecast commitments:
@@ -54,6 +54,34 @@ impl ClassifiedOutput for ForecastEstimand {
     const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
 }
 
+/// A normalized mixture and the shared measure on which its log score is elicited.
+/// The measure may include atoms of other forecasts in the same comparison.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegisteredMixture {
+    law: GaussianMixture,
+    measure: DominatingMeasure,
+}
+
+impl RegisteredMixture {
+    pub fn new(law: GaussianMixture, measure: DominatingMeasure) -> Result<Self, ScoreError> {
+        law.measure_support(&measure)?;
+        Ok(Self { law, measure })
+    }
+
+    pub fn from_declared_atoms(
+        law: GaussianMixture,
+        declared_atoms: Vec<TargetValue>,
+    ) -> Result<Self, ScoreError> {
+        let measure =
+            DominatingMeasure::lebesgue_with_atoms(law.quantity_space().clone(), declared_atoms)?;
+        Self::new(law, measure)
+    }
+
+    pub fn law(&self) -> &GaussianMixture { &self.law }
+    pub fn measure(&self) -> &DominatingMeasure { &self.measure }
+    pub fn declared_atoms(&self) -> &[TargetValue] { self.measure.atom_support().unwrap_or(&[]) }
+}
+
 /// Typed forecast representation frozen inside a `ForecastRegistration`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RegisteredLaw {
@@ -72,10 +100,17 @@ pub enum RegisteredLaw {
         event: EventSpace,
         probability: Probability,
     },
-    GaussianMixture {
-        mixture: GaussianMixture,
-        declared_atoms: Vec<TargetValue>,
-    },
+    FiniteDiscrete(DiscreteDistribution),
+    Quantiles(QuantileForecast),
+    GaussianMixture(RegisteredMixture),
+}
+
+/// Select the proper loss before observing the outcome. Partial summaries
+/// supply only their primary loss.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ForecastScoreChannel {
+    Primary,
+    Log,
 }
 
 impl RegisteredLaw {
@@ -103,29 +138,45 @@ impl RegisteredLaw {
                 let _ = CentralInterval::new(lo, hi, *alpha)?;
                 Ok(())
             }
-            Self::Bernoulli { .. } => Ok(()),
-            Self::GaussianMixture {
-                mixture,
-                declared_atoms,
-            } => {
-                let measure = DominatingMeasure::lebesgue_with_atoms(
-                    mixture.quantity_space().clone(),
-                    declared_atoms.clone(),
-                )?;
-                let support = measure.atom_support().unwrap_or(&[]);
-                for comp in mixture.components() {
-                    if let MixtureComponent::Atom(a) = comp
-                        && support
-                            .binary_search_by(|s| s.raw().total_cmp(&a.raw()))
-                            .is_err()
-                    {
-                        return Err(LedgerForecastError::Score(ScoreError::Incompatible(
-                            "declared mixture measure omits a positive mixture atom",
-                        )));
-                    }
-                }
-                Ok(())
+            Self::Bernoulli { .. } | Self::FiniteDiscrete(_) | Self::Quantiles(_) | Self::GaussianMixture(_) => Ok(()),
+        }
+    }
+
+    /// Registered comparison contract, including quantile weights or the
+    /// dominating measure. The resulting score must use this same contract.
+    pub fn score_contract(&self, channel: ForecastScoreChannel) -> Result<ScoreContract, ScoreError> {
+        use ForecastScoreChannel::{Log, Primary};
+        let kind = match (self, channel) {
+            (Self::Gaussian { space, .. }, Primary) => ContractKind::Crps(space.clone()),
+            (Self::Gaussian { space, .. }, Log) => ContractKind::Log(DominatingMeasure::lebesgue(space.clone())),
+            (Self::CentralInterval { space, alpha, .. }, Primary) => {
+                ContractKind::Winkler { space: space.clone(), alpha: *alpha }
             }
+            (Self::Bernoulli { event, .. }, Primary) => ContractKind::Brier(event.clone()),
+            (Self::Bernoulli { event, .. }, Log) => ContractKind::Log(DominatingMeasure::binary_counting(event.clone())),
+            (Self::FiniteDiscrete(law), Primary) => ContractKind::Crps(law.support()[0].space().clone()),
+            (Self::FiniteDiscrete(law), Log) => {
+                ContractKind::Log(DominatingMeasure::quantity_counting(law.support()[0].space().clone()))
+            }
+            (Self::GaussianMixture(mixture), Primary) => ContractKind::Crps(mixture.law.quantity_space().clone()),
+            (Self::GaussianMixture(mixture), Log) => ContractKind::Log(mixture.measure.clone()),
+            (Self::Quantiles(law), Primary) => ContractKind::Quantiles {
+                space: law.rule().space().clone(),
+                levels: law.rule().levels().to_vec(),
+                weights: law.rule().weights().to_vec(),
+            },
+            (Self::CentralInterval { .. } | Self::Quantiles(_), Log) => return Err(ScoreError::FullLawUnsupported),
+        };
+        Ok(ScoreContract(kind))
+    }
+
+    pub fn quantity_space(&self) -> Option<&QuantitySpace> {
+        match self {
+            Self::Gaussian { space, .. } | Self::CentralInterval { space, .. } => Some(space),
+            Self::FiniteDiscrete(law) => Some(law.support()[0].space()),
+            Self::Quantiles(law) => Some(law.rule().space()),
+            Self::GaussianMixture(mixture) => Some(mixture.law.quantity_space()),
+            Self::Bernoulli { .. } => None,
         }
     }
 
@@ -160,32 +211,54 @@ impl RegisteredLaw {
                 push_lp_vec(out, event.id());
                 out.extend_from_slice(&probability.value().to_le_bytes());
             }
-            Self::GaussianMixture {
-                mixture,
-                declared_atoms,
-            } => {
+            Self::FiniteDiscrete(law) => {
                 out.push(4);
-                let sp = mixture.quantity_space();
-                push_lp_vec(out, sp.quantity());
-                push_lp_vec(out, sp.unit());
-                out.extend_from_slice(&(mixture.components().len() as u64).to_le_bytes());
-                for (comp, w) in mixture.components().iter().zip(mixture.weights()) {
-                    match comp {
-                        MixtureComponent::Atom(a) => {
-                            out.push(0);
-                            out.extend_from_slice(&a.value().to_le_bytes());
-                        }
-                        MixtureComponent::Gaussian(g) => {
+                let space = law.support()[0].space();
+                push_lp_vec(out, space.quantity());
+                push_lp_vec(out, space.unit());
+                out.extend_from_slice(&(law.support().len() as u64).to_le_bytes());
+                for (atom, weight) in law.support().iter().zip(law.weights()) {
+                    out.extend_from_slice(&atom.value().to_le_bytes());
+                    out.extend_from_slice(&weight.value().to_le_bytes());
+                }
+            }
+            Self::GaussianMixture(mixture) => {
+                out.push(6);
+                let law = mixture.law();
+                let space = law.quantity_space();
+                push_lp_vec(out, space.quantity());
+                push_lp_vec(out, space.unit());
+                out.extend_from_slice(&(law.components().len() as u64).to_le_bytes());
+                for (component, weight) in law.components().iter().zip(law.weights()) {
+                    match component {
+                        MixtureComponent::Gaussian(component) => {
                             out.push(1);
-                            out.extend_from_slice(&g.mean().value().to_le_bytes());
-                            out.extend_from_slice(&g.standard_deviation().target().value().to_le_bytes());
+                            out.extend_from_slice(&component.mean().value().to_le_bytes());
+                            out.extend_from_slice(&component.standard_deviation().target().value().to_le_bytes());
+                        }
+                        MixtureComponent::Atom(value) => {
+                            out.push(2);
+                            out.extend_from_slice(&value.value().to_le_bytes());
                         }
                     }
-                    out.extend_from_slice(&w.value().to_le_bytes());
+                    out.extend_from_slice(&weight.value().to_le_bytes());
                 }
-                out.extend_from_slice(&(declared_atoms.len() as u64).to_le_bytes());
-                for a in declared_atoms {
-                    out.extend_from_slice(&a.value().to_le_bytes());
+                let atoms = mixture.measure().atom_support().unwrap_or(&[]);
+                out.extend_from_slice(&(atoms.len() as u64).to_le_bytes());
+                for atom in atoms {
+                    out.extend_from_slice(&atom.value().to_le_bytes());
+                }
+            }
+            Self::Quantiles(law) => {
+                out.push(5);
+                let rule = law.rule();
+                push_lp_vec(out, rule.space().quantity());
+                push_lp_vec(out, rule.space().unit());
+                out.extend_from_slice(&(law.values().len() as u64).to_le_bytes());
+                for ((level, weight), value) in rule.levels().iter().zip(rule.weights()).zip(law.values()) {
+                    out.extend_from_slice(&level.value().to_le_bytes());
+                    out.extend_from_slice(&weight.value().to_le_bytes());
+                    out.extend_from_slice(&value.value().to_le_bytes());
                 }
             }
         }
@@ -617,7 +690,9 @@ pub struct ForecastResolution {
     pub resolution_digest: Digest,
 }
 
-/// Append-only post-resolution correction record chaining `prior_resolution_digest` (BD-038 AC3).
+/// Append-only post-resolution correction record (BD-038 AC3).
+/// `prior_resolution_digest` names the original resolution for the first correction,
+/// and the preceding correction's digest for each subsequent correction.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ForecastCorrection {
     pub registration_id: String,
@@ -627,6 +702,26 @@ pub struct ForecastCorrection {
     pub correction_digest: Digest,
 }
 
+impl ForecastCorrection {
+    /// Extend the proof-disposition history without replacing the original score
+    /// or an earlier correction. The caller retains and verifies the entire chain.
+    /// This calculation binds supplied evidence; it does not authenticate it.
+    pub fn append(
+        &self,
+        new_disposition: ResolutionDisposition,
+        evidence_digest: Digest,
+    ) -> Result<Self, LedgerForecastError> {
+        make_correction(
+            &self.registration_id,
+            self.correction_digest,
+            &self.new_disposition,
+            new_disposition,
+            evidence_digest,
+            true,
+        )
+    }
+}
+
 /// Append a non-destructive disposition correction (e.g. `Counted -> Uncounted` or `Withheld`)
 /// chained cryptographically to `prior.resolution_digest`.
 pub fn correct_resolution(
@@ -634,13 +729,31 @@ pub fn correct_resolution(
     new_disposition: ResolutionDisposition,
     evidence_digest: Digest,
 ) -> Result<ForecastCorrection, LedgerForecastError> {
+    make_correction(
+        &prior.registration_id,
+        prior.resolution_digest,
+        &prior.disposition,
+        new_disposition,
+        evidence_digest,
+        false,
+    )
+}
+
+fn make_correction(
+    registration_id: &str,
+    prior_proof_digest: Digest,
+    prior_disposition: &ResolutionDisposition,
+    new_disposition: ResolutionDisposition,
+    evidence_digest: Digest,
+    allow_same_exclusion: bool,
+) -> Result<ForecastCorrection, LedgerForecastError> {
     if evidence_digest.as_bytes() == &[0u8; 32] {
         return Err(LedgerForecastError::InvalidReceipt(
             "correction requires non-zero evidence_digest",
         ));
     }
     if matches!(new_disposition, ResolutionDisposition::Counted)
-        && !matches!(prior.disposition, ResolutionDisposition::Counted)
+        && !matches!(prior_disposition, ResolutionDisposition::Counted)
     {
         return Err(LedgerForecastError::InvalidReceipt(
             "correction cannot promote a non-Counted forecast into Counted (BD-038 AC2)",
@@ -648,7 +761,7 @@ pub fn correct_resolution(
     }
     if matches!(new_disposition, ResolutionDisposition::Nowcast)
         && !matches!(
-            prior.disposition,
+            prior_disposition,
             ResolutionDisposition::Counted | ResolutionDisposition::Nowcast
         )
     {
@@ -686,23 +799,23 @@ pub fn correct_resolution(
         }
         other => other,
     };
-    if new_disposition == prior.disposition {
+    if !allow_same_exclusion && new_disposition == *prior_disposition {
         return Err(LedgerForecastError::InvalidRegistration(
             "correction must change the prior resolution disposition",
         ));
     }
     let mut h = Hasher::new();
     h.update(b"fpline.forecast.correction.v1\0");
-    push_lp_hasher(&mut h, &prior.registration_id);
-    h.update(prior.resolution_digest.as_bytes());
+    push_lp_hasher(&mut h, registration_id);
+    h.update(prior_proof_digest.as_bytes());
     push_lp_hasher(&mut h, new_disposition.as_str());
     if let Some(reason) = new_disposition.reason() {
         push_lp_hasher(&mut h, reason);
     }
     h.update(evidence_digest.as_bytes());
     Ok(ForecastCorrection {
-        registration_id: prior.registration_id.clone(),
-        prior_resolution_digest: prior.resolution_digest,
+        registration_id: registration_id.to_owned(),
+        prior_resolution_digest: prior_proof_digest,
         new_disposition,
         evidence_digest,
         correction_digest: h.finalize(),
@@ -724,6 +837,8 @@ pub enum LedgerForecastError {
         receipt_unix_secs: i64,
         earliest_disclosure_unix_secs: i64,
     },
+    /// Observing an outcome does not identify a causal effect (§10.4).
+    EstimandEvidenceRequired,
     OutcomeLawMismatch(&'static str),
     Score(ScoreError),
 }
@@ -737,6 +852,7 @@ impl LedgerForecastError {
             | Self::CommitmentMismatch
             | Self::ReceiptBindingMismatch
             | Self::InvalidReceipt(_) => 608,
+            Self::EstimandEvidenceRequired => 223,
             Self::Score(_) | Self::OutcomeLawMismatch(_) => 617,
             Self::InvalidRegistration(_) | Self::WeakNonce => 201,
         }
@@ -751,7 +867,7 @@ impl LedgerForecastError {
             | Self::InvalidReceipt(_)
             | Self::Score(_)
             | Self::OutcomeLawMismatch(_) => 7,
-            Self::InvalidRegistration(_) | Self::WeakNonce => 3,
+            Self::InvalidRegistration(_) | Self::WeakNonce | Self::EstimandEvidenceRequired => 3,
         }
     }
 }
@@ -784,6 +900,9 @@ impl fmt::Display for LedgerForecastError {
                 f,
                 "FPLINE-REF-608 LateRegistration: forecast '{registration_id}' receipt ({receipt_unix_secs}) is not strictly earlier than earliest public disclosure ({earliest_disclosure_unix_secs})"
             ),
+            Self::EstimandEvidenceRequired => f.write_str(
+                "FPLINE-REF-223 Laundering: an interventional or counterfactual score requires identified causal evidence",
+            ),
             Self::OutcomeLawMismatch(m) => write!(f, "outcome does not match registered target/law: {m}"),
             Self::Score(e) => write!(f, "{e}"),
         }
@@ -813,6 +932,40 @@ fn validate_disclosure_binding(
     Ok(())
 }
 
+/// Reconstruct an already recorded v2 resolution under its original scoring
+/// convention. The caller obtains the expected digest from retained authority.
+/// Historical scores remain readable across changes to prospective admission.
+#[allow(clippy::too_many_arguments)]
+pub fn replay_recorded_resolution(
+    registration: &ForecastRegistration,
+    commitment: &BlindedCommitment,
+    nonce: BlindingNonce,
+    receipt: &IndependentTimeReceipt,
+    disclosure: &DisclosureEvidence,
+    outcome: Option<&ForecastOutcome>,
+    void_reason: Option<&str>,
+    expected_digest: Digest,
+) -> Result<ForecastResolution, LedgerForecastError> {
+    commitment.verify_reveal(registration, nonce)?;
+    registration.validate()?;
+    validate_disclosure_binding(registration, disclosure)?;
+    let latest_ts = receipt.validate_for_latest_ts(commitment)?;
+    let resolved = resolve_forecast_after_checks(
+        registration,
+        commitment,
+        receipt,
+        latest_ts,
+        disclosure,
+        outcome,
+        void_reason,
+        Some(expected_digest),
+    )?;
+    if resolved.resolution_digest != expected_digest {
+        return Err(LedgerForecastError::ReceiptBindingMismatch);
+    }
+    Ok(resolved)
+}
+
 /// Strict `GATE-CORE-12` resolution path: verifies reveal, disclosure target binding, and
 /// `receipt` via [`IndependentTimeReceipt::verify_strict`] with a pinned
 /// [`crate::ReceiptSignatureVerifier`], enforcing `BD-444` latest-defensible receipt instant
@@ -840,6 +993,7 @@ pub fn resolve_forecast_strict(
         disclosure,
         outcome,
         void_reason,
+        None,
     )?;
     Ok((res, att))
 }
@@ -874,9 +1028,11 @@ pub fn resolve_forecast(
         disclosure,
         outcome,
         void_reason,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resolve_forecast_after_checks(
     registration: &ForecastRegistration,
     commitment: &BlindedCommitment,
@@ -885,6 +1041,7 @@ fn resolve_forecast_after_checks(
     disclosure: &DisclosureEvidence,
     outcome: Option<&ForecastOutcome>,
     void_reason: Option<&str>,
+    recorded_digest: Option<Digest>,
 ) -> Result<ForecastResolution, LedgerForecastError> {
     // Core BD-038 anti-leakage gate (FPLINE-REF-608): commitment receipt MUST strictly predate disclosure!
     if latest_defensible_unix_secs >= disclosure.earliest_public_disclosure_unix_secs {
@@ -934,6 +1091,10 @@ fn resolve_forecast_after_checks(
             "non-void resolution requires an observed outcome",
         ));
     };
+
+    if recorded_digest.is_none() && registration.estimand != ForecastEstimand::Observable {
+        return Err(LedgerForecastError::EstimandEvidenceRequired);
+    }
 
     let (primary_score, secondary_log_score, coverage_diagnostic) =
         score_registered_law(&registration.law, outcome)?;
@@ -1028,24 +1189,19 @@ fn score_registered_law(
             let log = b.log_score(*occurred)?;
             Ok((brier, Some(log), None))
         }
-        (
-            RegisteredLaw::GaussianMixture {
-                mixture,
-                declared_atoms,
-            },
-            ForecastOutcome::Real {
-                space: out_space,
-                value,
-            },
-        ) => {
-            let obs = TargetValue::new(out_space.clone(), *value);
-            let crps = mixture.crps(&obs)?;
-            let measure = DominatingMeasure::lebesgue_with_atoms(
-                mixture.quantity_space().clone(),
-                declared_atoms.clone(),
-            )?;
-            let log = mixture.log_score(&obs, &measure)?;
+        (RegisteredLaw::FiniteDiscrete(law), ForecastOutcome::Real { space, value }) => {
+            let observed = TargetValue::new(space.clone(), *value);
+            Ok((law.crps(&observed)?, Some(law.log_score(&observed)?), None))
+        }
+        (RegisteredLaw::GaussianMixture(mixture), ForecastOutcome::Real { space, value }) => {
+            let observed = TargetValue::new(space.clone(), *value);
+            let crps = mixture.law.crps(&observed)?;
+            let log = mixture.law.log_score(&observed, &mixture.measure)?;
             Ok((crps, Some(log), None))
+        }
+        (RegisteredLaw::Quantiles(law), ForecastOutcome::Real { space, value }) => {
+            let observed = TargetValue::new(space.clone(), *value);
+            Ok((law.score(&observed)?, None, None))
         }
         _ => Err(LedgerForecastError::OutcomeLawMismatch(
             "outcome representation does not match registered law representation",
@@ -1138,4 +1294,50 @@ fn push_lp_vec(out: &mut Vec<u8>, s: &str) {
 fn push_lp_hasher(h: &mut Hasher, s: &str) {
     h.update(&(s.len() as u64).to_le_bytes());
     h.update(s.as_bytes());
+}
+
+#[cfg(test)]
+mod historical_scores {
+    use super::*;
+
+    #[test]
+    fn historical_causal_record_can_only_replay_its_original_digest() {
+        let event = EventSpace::new("synthetic-event").unwrap();
+        let registration = ForecastRegistration::freeze(
+            WorldId::parse("shp.replay").unwrap(), "Q", "respondent", "anc_test", "forecaster",
+            ForecastEstimand::Interventional, 1_000, "original release",
+            RegisteredLaw::Bernoulli {
+                event: event.clone(),
+                probability: Probability::new(CanonicalF64::new(0.75).unwrap()).unwrap(),
+            }, vec![], false,
+        ).unwrap();
+        let nonce = BlindingNonce::from_bytes(*hash(b"deterministic replay fixture").as_bytes()).unwrap();
+        let commitment = BlindedCommitment::commit(&registration, nonce);
+        let bytes = commitment.commitment_digest.as_bytes().to_vec();
+        let receipt = IndependentTimeReceipt {
+            commitment_digest: commitment.commitment_digest,
+            receipt_unix_secs: 500,
+            trust_anchor_digest: hash(b"fixture-root"),
+            kind: TimeReceiptKind::Rfc3161Tsa { authority_id: "fixture".into(), token_digest: hash(&bytes) },
+            proof_bytes: bytes,
+        };
+        let disclosure = DisclosureEvidence {
+            question_id: "Q".into(), respondent_id: "respondent".into(),
+            earliest_public_disclosure_unix_secs: 1_500, disclosure_locator: "fixture:observation".into(),
+            observation_source_digest: hash(b"observed true"),
+        };
+        let observed = ForecastOutcome::Binary { event, occurred: true };
+        let historical_digest = compute_resolution_digest(
+            &commitment.registration_id, commitment.commitment_digest, &receipt,
+            &ResolutionDisposition::Counted, &disclosure, Some(&observed),
+        );
+        let replay = |expected| replay_recorded_resolution(
+            &registration, &commitment, nonce, &receipt, &disclosure, Some(&observed), None, expected,
+        );
+        let original = replay(historical_digest).unwrap();
+        assert_eq!(original.primary_score.unwrap().loss().finite().unwrap().get(), 0.0625);
+        assert_eq!(replay(hash(b"wrong historical digest")).unwrap_err(), LedgerForecastError::ReceiptBindingMismatch);
+        assert_eq!(resolve_forecast(&registration, &commitment, nonce, &receipt, &disclosure,
+            Some(&observed), None).unwrap_err(), LedgerForecastError::EstimandEvidenceRequired);
+    }
 }

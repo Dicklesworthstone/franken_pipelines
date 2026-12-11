@@ -33,21 +33,23 @@ The plan describes a system that keeps the evidence attached, end to end:
 
 ## Honest status
 
-- **Implementation is actively underway (28 workspace crates: 27 in `crates/` plus `xtask`).** Shared identity,
+- **Implementation is actively underway (31 workspace crates: 30 in `crates/` plus `xtask`).** Shared identity,
   deterministic arithmetic, time/gas-day calendars, canonical TOML registries (`registries/*.toml` with all 272
   refusal codes, verbs, IDs, D-02 flags, 353 gates, questions, obligations, and 6 automata), typed envelopes,
   evidence/claim algebra, role authorization, table-driven automata (`fpline-automata`), `asupersync` runtime
-  confinement, CAS object store, multi-context authority ledger, `segments` + `fsqlite` projections with verified
-  `FMT-PROJ-1` warm-start checkpoints, `fplined` (`daemon` + governed `harvester` roles, `CELL-GATE` / `OB-M0-STOP`,
-  read-only `question.run`, NS-10 orientation), `fpline` CLI, XBRL/filing/COS/tariff/regscreen/ratebase/crosswalk
-  domain crates, and `xtask` governance checks are compiled and tested remotely via `rch`.
+  confinement, deterministic `LabRuntime` fault/oracle harness (`fpline-lab`), CAS object store, multi-context
+  authority ledger, `segments` + `fsqlite` projections with verified `FMT-PROJ-1` warm-start checkpoints, `fplined`
+  (`daemon` + governed `harvester` roles, `CELL-GATE` / `OB-M0-STOP`, read-only `question.run`, NS-10 orientation),
+  `fpline` CLI, XBRL/filing/COS/tariff/regscreen/ratebase/crosswalk/stamp (`fpline-stamp`) and neutral D-12
+  accounting outbox (`fpline-fa-bridge`) domain crates, and `xtask` governance checks are compiled and tested
+  remotely via `rch`.
 - **What remains incomplete:** Milestone M0 production qualification gates (`GATE-CORE-*`, `GATE-RB-*`) are not yet
   closed; `xtask check-deps --live` remains blocked by upstream `asupersync =0.7.0` (`nkeys` -> `rand 0.8.8` /
   `curve25519-dalek`), `fsqlite-{func,pager,wal}` transitive `rand` dependencies, and `franken-{decision,evidence,kernel}`
   license-file packaging vs `L-4`; external-host harvest runs beyond loopback fixtures and `BD-232` manual terms readings
   remain pending; `BD-008` requires native macOS `mmini` lanes `L3`/`L4`; and the M1–M6 hydraulic simulator, agent gym,
-  and `franken_accounting` bridge are not yet built. Each crate's `CONTRACT.md` records its exact working scope and
-  gaps.
+  and live `franken_accounting` runtime integration (beyond the `D-12` `fpline-fa-bridge` outbox/shadow executor) are
+  not yet built. Each crate's `CONTRACT.md` records its exact working scope and gaps.
 - **The plan has been through nine review rounds**, five on the whole plan and four fed by bead polishing. It
   reassembles cleanly: `plan_lint.py --require-lmeaning --require-reg-parity` passes in TOML mode with 0 errors,
   272 canonical refusal codes, and baseline parity.
@@ -133,6 +135,9 @@ protocol, the steady-state test and the round-by-round record.
 | `fpline-regscreen` | Pinned monthly oil-index reconstruction bound to actual selected notices; signed percentage screening from selected tariff rates and filed Page 700 totals, with current source permissions |
 | `fpline-ratebase` | Five-year Kahn kernel, workbook reproduction, Page 520 Form 2/2-A census, D-14 `SysSlot` (`sys_`) table & `GATE-SYS-01/M0/coverage`, append-only `PositionEvent` (`pev_`) dated calendar slice, independently pinned filing operands and transformation ledgers, exact cohort/weight/row comparisons and current source-rights checks; identity and official-source qualification remain pending |
 | `fpline-crosswalk` | Indexed candidate blocking, exact overlap comparisons, explainable matching and EM; six source-bound identifier schemes, immutable history, explicit conflicts and guarded joins; independent statistical qualification remains pending |
+| `fpline-stamp` | Sans-I/O FERC Form 6 Page 700 re-renderer, shared concept map v0, `FilingSpec` (`fsp_*`), `EditCheck` (`edc_*`), `§28.10` three-prerequisite `screen-only` guard, PCT screen, unified wording lint, and hard-false draft flags (`BD-091`) |
+| `fpline-fa-bridge` | `FMT-OUTBOX-1` neutral money-only accounting outbox, FERC Part 201/352 chart loader, AFUDC/depreciation/LMDI pack calculations, and deterministic `ShadowUncertified` executor behind the `D-12` firewall (`BD-090`) |
+| `fpline-lab` | Deterministic `LabRuntime` protocol harness (`asupersync =0.7.0`), fault recipes (`FaultDurableFs`), CI/DPOR schedule runner, and 12-oracle runtime evidence verification (`BD-029`) |
 | `fpline-coupon` | Coupon and sealed-fixture verification helpers |
 | `fpline-cli` (`fpline`) | Bare `fpline` NS-10 orientation, unified 272 canonical refusals, universal `--schema`/`--help`, `robot-docs`, offline public snapshot inspection, and daemon-backed M0 verbs (`gate`, `obligation`, `question`, `ratebase`, `filing`, `open`, `survey`) |
 | `xtask` | Bootstrap HTTP capture, shared host rate limits, receipt verification, frozen handoffs and repository checks (`check-contract`, `check-budgets`, `check-flags`, `check-names`, `check-claims`, `check-roster`, `check-lifts`, `check-layers`, `check-stack-lock`, `check-deps`) |
@@ -273,6 +278,15 @@ Full physical bases, filing vintages and original values survive in the result.
 This direct diagnostic does not establish indexed applicability; the tariff route
 consumes an already validated movement. Both routes recheck current source rights
 on cached views and use the same shared exact signed PCT kernel.
+
+The [source-backed revenue/COS screen](docs/source-revenue-cos-screen.md) now
+resolves annual Page 700 revenue and filed cost of service through the service
+and CLI. Separately filed movement revenue and verified eTariff clauses provide
+exact known-basis coverage, with unknown and conflicted portions retained.
+Captured owner declarations, original filing/legal cuts and source excerpts
+survive durable registration and restart; every replay rechecks current rights.
+These internal diagnostics retain the explicit M0 owner-declared profile and
+do not claim classifier or packet qualification.
 
 Selected operational filings can become exact Reported numerical Claims. The conversion takes
 the value, currency or complete unit basis, physical period, vintage and evidence from the selected

@@ -3,6 +3,9 @@
 //! A complete report is neither a freshness decision nor a durable coverage
 //! receipt. Missing current data is never replaced by an older complete run.
 
+mod slice;
+pub use slice::{CerSliceDay, CerSliceRead, CerSliceUse, CerValidatedSlice};
+
 use super::*;
 use fpline_core::hash::Hasher;
 
@@ -202,6 +205,17 @@ impl CerGasHistory {
         sender: &Label,
         context: &ViewContext<'_>,
     ) -> Result<Projected<Result<CerCoverageView, CerError>>, ClaimError> {
+        self.project_checked(request, cut, sender, context, |coverage, _| Ok(coverage))
+    }
+
+    fn project_checked<T>(
+        &self,
+        request: &CerCoverageRequest,
+        cut: &QueryCut,
+        sender: &Label,
+        context: &ViewContext<'_>,
+        use_selection: impl FnOnce(CerCoverageView, CerSeriesSnapshot) -> Result<T, CerError>,
+    ) -> Result<Projected<Result<T, CerError>>, ClaimError> {
         // Exact reads retain every payload at the selected revision, including
         // conflicting ones. Filtering to the requested SHA here would erase a
         // real same-revision conflict. Higher revisions are not historical input.
@@ -262,7 +276,8 @@ impl CerGasHistory {
                 if !fenced.is_empty() {
                     Err(CerError::AvailabilityLookahead)
                 } else {
-                    self.coverage(request, cut, sender, &snapshots)
+                    let (coverage, selected) = self.coverage(request, cut, sender, &snapshots)?;
+                    use_selection(coverage, selected)
                 }
             },
         )
@@ -274,7 +289,7 @@ impl CerGasHistory {
         cut: &QueryCut,
         sender: &Label,
         snapshots: &[&CerGasSnapshot],
-    ) -> Result<CerCoverageView, CerError> {
+    ) -> Result<(CerCoverageView, CerSeriesSnapshot), CerError> {
         let count = request
             .end_exclusive
             .unix_days()
@@ -410,7 +425,7 @@ impl CerGasHistory {
             digest: hash(b"fpline.cer-coverage.initializing/1"),
         };
         view.digest = identity(&view);
-        Ok(view)
+        Ok((view, selected))
     }
 }
 

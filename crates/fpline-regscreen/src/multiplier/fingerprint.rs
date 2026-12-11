@@ -2,7 +2,7 @@
 use super::input::*;
 use fpline_time::{AvailabilityTime, TimeInterval};
 use fpline_units::{Digest, Rational, RoundingMode, hash};
-use fpline_units::rate_basis::RateBasisAuthorityStatus;
+use fpline_units::rate_basis::{RateBasisAuthorityStatus, RateBasisKnowledgeCut};
 
 pub(super) struct Fingerprint(Vec<u8>);
 impl Fingerprint {
@@ -22,6 +22,11 @@ impl Fingerprint {
     fn u64(&mut self, value: u64) { self.0.extend_from_slice(&value.to_le_bytes()); }
     pub(super) fn i128(&mut self, value: i128) { self.0.extend_from_slice(&value.to_le_bytes()); }
     pub(super) fn digest(&mut self, value: Digest) { self.0.extend_from_slice(value.as_bytes()); }
+    pub(super) fn source_cut(&mut self, value: &RateBasisKnowledgeCut) {
+        self.text(value.anchor.as_str());
+        self.u64(value.sequence);
+        self.i64(value.at_unix_seconds);
+    }
     pub(super) fn rational(&mut self, value: Rational) {
         self.i128(value.numerator());
         self.0.extend_from_slice(&value.denominator().to_le_bytes());

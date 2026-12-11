@@ -60,6 +60,29 @@ pub struct WarmStartReceipt {
     pub projection_digest: [u8; 32],
 }
 
+/// Bytes from a bounded snapshot read plus the independently pinned cut and state root.
+/// The suffix contains only committed batches after that cut through the target.
+pub struct SegmentCheckpoint<'a> {
+    pub bytes: &'a [u8],
+    pub cut: &'a ProjectionCut,
+    pub projection_digest: [u8; 32],
+    pub suffix: &'a [ProjectionBatch],
+}
+
+/// Source of a successful verified segment rebuild. A fallback preserves its cause.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RecoveryOrigin {
+    Snapshot,
+    Genesis,
+    GenesisAfterDiscard(ProjectionError),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SegmentRecoveryReceipt {
+    pub origin: RecoveryOrigin,
+    pub rebuild: RebuildReceipt,
+}
+
 /// Deterministic rebuildable projection store (INV-SUB-12: never authoritative).
 pub struct ProjectionStore {
     engine: EngineImpl,
@@ -252,6 +275,12 @@ impl ProjectionStore {
         }
     }
 
+    /// Digest recorded at the last whole-cut seal, invalidated by any apply.
+    #[must_use]
+    pub const fn sealed_digest(&self) -> Option<[u8; 32]> {
+        self.last_verified_digest
+    }
+
     /// Doctor drift check: compare current projection digest against `expected_digest`.
     /// On mismatch, transitions into `rebuilding` state (`541`) and returns `DriftDetected`.
     /// Authority is never mutated in place.
@@ -323,8 +352,61 @@ impl ProjectionStore {
         })
     }
 
+    /// Recover the segment backend to an independently pinned projection state root (§39.8).
+    /// The genesis reader runs only if there is no usable checkpoint. Both replay paths
+    /// stage their complete state privately. Failed full replay leaves reads gated by 541.
+    pub fn recover_segments<B: AsRef<[ProjectionBatch]>>(
+        &mut self,
+        checkpoint: Option<SegmentCheckpoint<'_>>,
+        target_cut: ProjectionCut,
+        expected_root: [u8; 32],
+        read_genesis: impl FnOnce() -> Result<B, ProjectionError>,
+    ) -> Result<SegmentRecoveryReceipt, ProjectionError> {
+        let scale = match &self.engine {
+            EngineImpl::Segments(engine) => engine.registered_scale().clone(),
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(_) => return Err(ProjectionError::Backend {
+                detail: "segment recovery requires the segments-only backend".into(),
+            }),
+        };
+        self.begin_rebuild("verifying segment checkpoint and authoritative replay");
+        self.last_verified_digest = None;
+        let from_checkpoint = checkpoint.map(|checkpoint| {
+            let engine = SegmentsEngine::from_snapshot(
+                scale.clone(), checkpoint.bytes, checkpoint.cut, checkpoint.projection_digest,
+            )?;
+            replay_verified(engine, checkpoint.suffix, &target_cut, expected_root)
+        });
+        let (engine, replayed, origin) = match from_checkpoint {
+            Some(Ok((engine, replayed))) => (engine, replayed, RecoveryOrigin::Snapshot),
+            other => {
+                let origin = match other {
+                    Some(Err(reason)) => RecoveryOrigin::GenesisAfterDiscard(reason),
+                    _ => RecoveryOrigin::Genesis,
+                };
+                let batches = read_genesis()?;
+                let (engine, replayed) = replay_verified(
+                    SegmentsEngine::new(scale), batches.as_ref(), &target_cut, expected_root,
+                )?;
+                (engine, replayed, origin)
+            }
+        };
+        self.engine = EngineImpl::Segments(engine);
+        self.last_verified_digest = Some(expected_root);
+        self.rebuilding = None;
+        Ok(SegmentRecoveryReceipt {
+            origin,
+            rebuild: RebuildReceipt {
+                backend: self.backend_kind,
+                batches_replayed: replayed,
+                anchor: target_cut,
+                projection_digest: expected_root,
+            },
+        })
+    }
+
     /// Enforce freshness, whole-cut sealing, and rebuild gates before serving any read.
-    fn check_read_gates(
+    pub fn check_read_gates(
         &self,
         required_cut: Option<&ProjectionCut>,
         allow_older_cut: bool,
@@ -373,13 +455,33 @@ impl ProjectionStore {
         &self,
         query: &FilingQuery,
     ) -> Result<ProjectedAnswer<Vec<FilingFactRow>>, ProjectionError> {
+        self.query_filing_window(query, None)
+    }
+
+    /// Return a bounded slice of the filtered total order at the sealed cut.
+    pub fn query_filing_page(
+        &self, query: &FilingQuery, offset: u64, limit: u32,
+    ) -> Result<ProjectedAnswer<Vec<FilingFactRow>>, ProjectionError> {
+        self.query_filing_window(query, Some((offset, limit)))
+    }
+
+    fn query_filing_window(
+        &self, query: &FilingQuery, window: Option<(u64, u32)>,
+    ) -> Result<ProjectedAnswer<Vec<FilingFactRow>>, ProjectionError> {
         self.check_read_gates(query.required_cut.as_ref(), query.allow_older_cut)?;
         let rows = match &self.engine {
             #[cfg(feature = "fsqlite")]
-            EngineImpl::Fsqlite(e) => e.query_filing_facts(query)?,
-            EngineImpl::Segments(e) => e.query_filing_facts(query)?,
+            EngineImpl::Fsqlite(e) => e.query_filing_window(query, window)?,
+            EngineImpl::Segments(e) => e.query_filing_window(query, window)?,
         };
-        let digest = self.read_digest()?;
+        // No row can change through the writer between sealing and this
+        // read: mutations invalidate the digest and unsealed reads refuse.
+        // In particular a bounded SQL page must not scan and decode the
+        // entire filing table again just to reproduce its cut digest.
+        let digest = match (window, self.last_verified_digest) {
+            (Some(_), Some(sealed)) => sealed,
+            _ => self.read_digest()?,
+        };
         Ok(ProjectedAnswer {
             value: rows,
             anchor: self.cut().clone(),
@@ -611,9 +713,21 @@ impl ProjectionStore {
         })
     }
 
+    /// Obtain the same sealed snapshot bytes used by the file publisher for storage in CAS.
+    pub fn segments_snapshot_bytes(&self) -> Result<Vec<u8>, ProjectionError> {
+        self.check_read_gates(None, false)?;
+        match &self.engine {
+            EngineImpl::Segments(e) => e.snapshot_bytes(),
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(_) => Err(ProjectionError::Backend {
+                detail: "segment snapshots require the segments-only backend".into(),
+            }),
+        }
+    }
+
     /// Persist a segment snapshot when using the `KILL-FSQL` segment backend.
     pub fn persist_segments_snapshot(&self, dir: &Path) -> Result<[u8; 32], ProjectionError> {
-        self.check_read_gates(None, true)?;
+        self.check_read_gates(None, false)?;
         match &self.engine {
             EngineImpl::Segments(e) => e.persist_snapshot(dir),
             #[cfg(feature = "fsqlite")]
@@ -639,4 +753,21 @@ impl ProjectionStore {
             }),
         }
     }
+}
+
+fn replay_verified(
+    mut engine: SegmentsEngine,
+    batches: &[ProjectionBatch],
+    target_cut: &ProjectionCut,
+    expected: [u8; 32],
+) -> Result<(SegmentsEngine, u64), ProjectionError> {
+    for batch in batches {
+        engine.apply_batch(batch)?;
+    }
+    engine.seal_cut(target_cut.clone())?;
+    let actual = engine.canonical_digest();
+    if actual != expected {
+        return Err(ProjectionError::DriftDetected { expected, actual });
+    }
+    Ok((engine, batches.len() as u64))
 }

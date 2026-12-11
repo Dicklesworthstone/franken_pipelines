@@ -6,6 +6,8 @@
 //! Full inputs and calculations are released only through current internal
 //! TypedValue disclosure. Cached results repeat that check.
 use crate::canonical::Encoder;
+use crate::capture::CapturedOutputs;
+use std::sync::Arc;
 use crate::kahn::{
     KahnError, KahnInput, KahnReceipt, KahnRow, MAX_KAHN_ROWS, QuantileConvention, compute_kahn,
 };
@@ -308,6 +310,7 @@ pub struct WorkpaperIdentity {
 
 #[derive(Clone)]
 pub struct Workpaper {
+    pub(crate) captured_outputs: Option<Arc<CapturedOutputs>>,
     spec: WorkpaperSpec,
     identity: WorkpaperIdentity,
 }
@@ -328,7 +331,7 @@ impl Workpaper {
             source_sha256: spec.source_sha256,
             content_digest: fingerprint(&spec)?,
         };
-        Ok(Self { spec, identity })
+        Ok(Self { spec, identity, captured_outputs: None })
     }
     /// Opaque storage identity, not a public record or continuing disclosure grant.
     pub fn identity(&self) -> &WorkpaperIdentity {
@@ -396,7 +399,11 @@ impl Workpaper {
         calculation.digest(self.identity.content_digest);
         calculation.digest(function_digest);
         calculation.digest(receipt.digest());
+        if let Some(outputs) = &self.captured_outputs {
+            calculation.digest(outputs.report_digest);
+        }
         Ok(WorkpaperView {
+            captured_outputs: self.captured_outputs.clone(),
             spec: self.spec.clone(),
             identity: self.identity.clone(),
             input,
@@ -464,6 +471,7 @@ impl WorkpaperCalculation {
 /// This is an arithmetic reproduction, not oracle conformance or a gate PASS.
 #[derive(Clone)]
 pub struct WorkpaperView {
+    pub(crate) captured_outputs: Option<Arc<CapturedOutputs>>,
     spec: WorkpaperSpec,
     identity: WorkpaperIdentity,
     input: KahnInput,

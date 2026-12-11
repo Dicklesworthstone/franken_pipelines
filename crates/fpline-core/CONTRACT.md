@@ -39,6 +39,10 @@ with the five canonical kinds `index`, `cost_based`, `negotiated`, `market_based
 IDs are never normalized, renumbered or case-folded. Tombstones preserve the original identity.
 WorldId has one parser/printer and prints one colon-free key segment.
 BLAKE3 modes stay distinct; streaming preserves the selected mode.
+Source SHA-256 accepts incremental byte slices with constant hashing storage;
+update boundaries never alter the digest. A length beyond SHA-256's byte-aligned
+message domain refuses before changing the hash state. Finalization snapshots
+the state and does not prevent subsequent updates.
 Canonical floats reject NaN, negative zero and infinity, and preserve subnormals.
 Integer sums check every intermediate. Floating-point sums use a fixed balanced tree over canonical
 indices; duplicate indices refuse. Unsafe Rust, unstable language features and frankensim code are absent.
@@ -51,7 +55,7 @@ proposed status cannot pass an operative reliance check.
 
 ## Refusals
 
-IdError, DigestError, NumericError and ClassificationError are S0 errors, not new product refusal codes.
+IdError, DigestError, Sha256LengthError, NumericError and ClassificationError are S0 errors, not new product refusal codes.
 Calling services map them to their registered refusal. Invalid domains, overflow, nonfinite input,
 malformed UTF-8, noncanonical digest hex and malformed worlds never admit a value.
 BD-409's structural reliance checks use existing 272 `RateBasisJoinMissing` for
@@ -95,6 +99,11 @@ Exact identities and ln(2^-1074) supply numerical edge answers.
 `data/fixtures/bd-012/world_id_corpus.toml` is the shared valid/malformed WorldId grammar corpus.
 Properties cover 4,098 hashing split boundaries, reductions with 1/2/8 workers, immutable tombstones
 and hidden/observable key separation at the actual 64-bit width over one million stream IDs.
+SHA-256 regressions retain published empty, `abc`, long-message and million-`a`
+answers, and independently pinned block/padding-boundary vectors. Incremental
+tests split those inputs at every byte and across irregular updates, snapshot
+prefixes, and check atomic refusal at the message-length limit. These newly added
+incremental regressions still require Rust execution on the pinned workflow.
 Pinned Linux x86_64 debug/release tests and strict Clippy pass.
 The negative Clippy probe rejects all 15 forbidden call sites.
 BD-409's synthetic structural tests cover all five canonical kinds, preserved unknown

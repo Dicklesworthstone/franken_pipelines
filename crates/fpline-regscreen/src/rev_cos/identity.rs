@@ -51,11 +51,12 @@ impl Encoder {
 }
 
 pub(super) fn mapping(spec: &RevenueCosMappingSpec) -> Result<Digest, RevenueCosError> {
-    let mut out = Encoder::new(b"fpline.regscreen.rev-cos-mapping/1\0");
+    let mut out = Encoder::new(b"fpline.regscreen.rev-cos-mapping/2\0");
     out.text(spec.id.as_str()); out.digest(spec.mapping_digest);
     out.bytes(&spec.scope.world.to_canonical_bytes()); out.text(spec.scope.context.as_str());
     out.text(spec.scope.principal.as_str()); out.digest(spec.scope.observation_policy);
     out.text(spec.cut.anchor().as_str()); out.u64(spec.cut.sequence()); out.i64(spec.cut.at().unix_seconds());
+    out.text(spec.legal_cut.anchor().as_str()); out.u64(spec.legal_cut.sequence()); out.i64(spec.legal_cut.at().unix_seconds());
     match &spec.vintage_policy {
         FilingVintagePolicy::AsOriginallyFiled => out.byte(0),
         FilingVintagePolicy::LatestAsKnownAt(at) => { out.byte(1); out.i64(at.unix_seconds()); },

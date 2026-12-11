@@ -3,11 +3,92 @@
 //! `fpline-projection`), session credentials, durable idempotency, doctor, and reviewed repair.
 #![forbid(unsafe_code)]
 
+pub mod clock;
+#[cfg(feature = "m0")]
+pub mod cos_store;
 pub mod daemon;
 mod domain_verbs;
 mod gate_verbs;
 #[cfg(feature = "m0")]
 pub mod harvester;
+mod filing_page;
+mod filing_read;
+#[cfg(feature = "m0")]
+mod filing_query;
+#[cfg(feature = "m0")]
+pub mod filing_store;
+#[cfg(feature = "m0")]
+pub mod legal_store;
+#[cfg(feature = "m0")]
+pub mod filing_access;
+#[cfg(feature = "m0")]
+pub mod forecast_verify;
+#[cfg(feature = "m0")]
+pub mod forecast_log;
+#[cfg(feature = "m0")]
+pub mod filing_config;
+#[cfg(all(feature = "m0", unix))]
+pub mod filing_config_io;
+#[cfg(feature = "m0")]
+pub mod cos_compute;
+#[cfg(feature = "m0")]
+pub mod census_capture;
+#[cfg(feature = "m0")]
+mod census_inputs;
+#[cfg(feature = "m0")]
+mod census_resolve;
+#[cfg(feature = "m0")]
+mod census_wire;
+#[cfg(feature = "m0")]
+mod census_compute;
+#[cfg(feature = "m0")]
+pub mod ror_compute;
+#[cfg(feature = "m0")]
+pub mod ror_store;
+#[cfg(feature = "m0")]
+pub mod fuel_inputs;
+#[cfg(feature = "m0")]
+pub mod fuel_cer;
+#[cfg(feature = "m0")]
+pub mod keystone_inputs;
+#[cfg(feature = "m0")]
+pub mod pct_inputs;
+#[cfg(feature = "m0")]
+pub mod rev_cos_inputs;
+#[cfg(feature = "m0")]
+pub mod notice_inputs;
+#[cfg(feature = "m0")]
+pub mod ceiling_inputs;
+#[cfg(feature = "m0")]
+mod ceiling_compute;
+#[cfg(feature = "m0")]
+mod ceiling_wire;
+#[cfg(feature = "m0")]
+mod rev_cos_compute;
+#[cfg(feature = "m0")]
+mod rev_cos_wire;
+#[cfg(feature = "m0")]
+mod pct_compute;
+#[cfg(feature = "m0")]
+mod pct_wire;
+#[cfg(feature = "m0")]
+mod keystone_compute;
+#[cfg(feature = "m0")]
+mod keystone_wire;
+#[cfg(feature = "m0")]
+mod fuel_cer_wire;
+#[cfg(feature = "m0")]
+mod fuel_compute;
+#[cfg(feature = "m0")]
+mod fuel_wire;
+#[cfg(feature = "m0")]
+mod filing_wire;
+#[cfg(feature = "m0")]
+pub mod harvest_store;
+#[cfg(feature = "m0")]
+pub mod harvest_transport;
+#[cfg(feature = "m0")]
+pub mod wngsr_store;
 pub mod idempotency;
 mod question_verbs;
 pub mod session;
@@ -28,6 +109,18 @@ pub use harvester::{
     HarvestWorkItem, HarvesterConfig, HarvesterEngine, LoopbackHttpTransport, PinnedCurlTransport,
     TransportResponse,
 };
+#[cfg(feature = "m0")]
+pub use filing_access::{FilingReadConfig, FilingReader};
+#[cfg(feature = "m0")]
+pub use filing_config::{FilingConfigError, FilingDeploymentConfig};
+#[cfg(feature = "m0")]
+pub use cos_compute::{Page700InputSet, Page700MappingSelector};
+#[cfg(feature = "m0")]
+pub use ror_compute::{ReturnPopulationInput, ReturnPopulationSelector};
+#[cfg(feature = "m0")]
+pub use fuel_inputs::{CrossScheduleInput, CrossScheduleSource, FuelInputError, ResolvedCrossSchedule};
+#[cfg(feature = "m0")]
+pub use keystone_inputs::{KeystoneInput, KeystoneInputError, KeystoneSpec, KeystoneYearSpec};
 pub use idempotency::{IdempotencyDecision, IdempotencyTable, StoredIdempotencyRecord};
 pub use session::{
     AuthError, CallerSurface, ServiceRoleCap, SessionAuthority, SessionCredential, VerifiedSession,

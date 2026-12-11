@@ -8,6 +8,91 @@ use std::collections::BTreeMap;
 
 const VERBS: &str = include_str!("../catalog/verbs.toml");
 const SCHEMA: &[u8] = include_bytes!("../catalog/stack-show.schema.json");
+const FORECAST_SHOW_SCHEMA: &[u8] = br##"{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:forecast.show:output:1",
+  "title": "Authorized forecast opening and append-only history at the served anchor",
+  "type": "object",
+  "required": [
+    "registration_id", "commitment_digest", "registration", "opening", "resolved",
+    "original_resolution", "corrections", "disposition", "proof_digest",
+    "cell_fcst_seq", "receipt_authentication", "effective_disposition", "counted_eligible"
+  ],
+  "properties": {
+    "registration_id": {"type": "string"},
+    "commitment_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "registration": {
+      "type": "object",
+      "description": "Frozen named registration, visible only to its author or an authorized repair administrator."
+    },
+    "opening": {
+      "type": "object",
+      "required": ["canonical_record_hex", "nonce_hex"],
+      "properties": {
+        "canonical_record_hex": {"type": "string"},
+        "nonce_hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "resolved": {"type": "boolean"},
+    "original_resolution": {
+      "type": ["object", "null"],
+      "description": "Original retained resolution evidence and immutable score, or null before resolution."
+    },
+    "corrections": {
+      "type": "array",
+      "items": {"type": "object"},
+      "description": "Append-only eligibility corrections visible at the requested cut, in ledger order."
+    },
+    "disposition": {
+      "type": "string",
+      "enum": ["unresolved", "counted", "nowcast", "void", "withheld", "uncounted"]
+    },
+    "proof_digest": {
+      "type": ["string", "null"],
+      "description": "Current proof predecessor for a correction; null before resolution."
+    },
+    "cell_fcst_seq": {"type": "integer", "minimum": 0},
+    "receipt_authentication": {"enum": ["not_verified", "timing_verified", "independently_verified"]},
+    "effective_disposition": {"enum": ["unresolved", "counted", "nowcast", "void", "withheld", "uncounted"]},
+    "counted_eligible": {"type": "boolean"},
+    "receipt_latest_unix_secs": {"type": "integer", "minimum": 1},
+    "receipt_earliest_unix_secs": {"type": "integer", "minimum": 1},
+    "receipt_policy_digest": {"$ref": "#/$defs/digest"},
+    "receipt_proof_digest": {"$ref": "#/$defs/digest"},
+    "receipt_checkpoint_size": {"type": "integer", "minimum": 1},
+    "receipt_source": {"enum": ["submitted", "retained_commitment", "retained_resolution"]},
+    "resolved_vintage": {"type": "string", "minLength": 1},
+    "source_observation_digest": {"$ref": "#/$defs/digest"},
+    "observation_source_digest": {"$ref": "#/$defs/digest"},
+    "disclosure_proof_digest": {"$ref": "#/$defs/digest"},
+    "target_rule_digest": {"$ref": "#/$defs/digest"},
+    "history_tip": {"$ref": "#/$defs/digest"}
+  },
+  "$defs": {"digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}},
+  "if": {"properties": {"receipt_authentication": {"const": "independently_verified"}}},
+  "then": {
+    "required": ["receipt_latest_unix_secs", "source_observation_digest", "observation_source_digest",
+                 "disclosure_proof_digest", "target_rule_digest", "history_tip", "resolved_vintage"],
+    "properties": {"resolved": {"const": true}, "original_resolution": {"type": "object"}},
+    "if": {"properties": {"effective_disposition": {"const": "counted"}}},
+    "then": {"properties": {"counted_eligible": {"const": true}}},
+    "else": {"properties": {"counted_eligible": {"const": false}}}
+  },
+  "else": {
+    "properties": {"counted_eligible": {"const": false}},
+    "if": {"properties": {"receipt_authentication": {"const": "timing_verified"}}},
+    "then": {
+      "required": ["receipt_earliest_unix_secs", "receipt_latest_unix_secs", "receipt_proof_digest",
+                   "receipt_policy_digest", "receipt_source", "receipt_checkpoint_size"],
+      "if": {"properties": {"receipt_source": {"const": "retained_resolution"}}},
+      "then": {"properties": {"resolved": {"const": true}, "original_resolution": {"type": "object"}}},
+      "else": {
+        "if": {"properties": {"receipt_source": {"const": "submitted"}}},
+        "then": {"properties": {"resolved": {"const": false}, "original_resolution": {"type": "null"}}}
+      }
+    }
+  }
+}"##;
 pub const VERB: &str = "stack.show";
 
 pub type StackShowFn = fn(&Snapshot, Option<&str>) -> Option<BTreeMap<String, JsonValue>>;
@@ -75,6 +160,20 @@ fn object_arg(name: &str, description: &str) -> Argument {
         basis: None,
         required: false,
         position: None,
+    }
+}
+
+fn choice_arg(name: &str, description: &str, choices: &[&str]) -> Argument {
+    Argument {
+        kind: ArgumentKind::StringEnum(choices.iter().map(|value| (*value).to_owned()).collect()),
+        ..str_arg(name, description, false)
+    }
+}
+
+fn number_arg(name: &str, description: &str) -> Argument {
+    Argument {
+        kind: ArgumentKind::Number,
+        ..str_arg(name, description, false)
     }
 }
 
@@ -155,6 +254,17 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "explain.id",
+        "explain_id",
+        "Resolve a record or refusal. Filing, screen and packet evidence is checked at the requested anchor under current read permissions.",
+        vec![
+            Argument { position: Some(0), ..str_arg("id", "Record ID, registered OPEN item or refusal code.", true) },
+            str_arg("as_of", "Retained anchor for historical evidence.", false),
+            str_arg("as_of_date", "Optional civil date for OPEN decision expiry.", false),
+        ],
+        None,
+    );
+    add_daemon(
         "stack.verify",
         "stack_verify",
         "Verify the embedded franken-stack.lock BLAKE3 digest against the running daemon and optional pinned expected_digest (BD-022/BD-045).",
@@ -164,29 +274,60 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "filing.get",
         "filing_get",
-        "Look up a filing fact by fact_id at a pinned anchor cut or CELL-FIL vintage.",
+        "Read a filing fact at a retained cut. Canonical ff_ digests resolve verified source extraction archives under current disclosure rights.",
         vec![
-            str_arg("fact_id", "Filing fact identifier.", true),
+            str_arg("fact_id", "Content-addressed ff_ record ID or an existing scalar projection key.", true),
             str_arg("as_of", "Anchor ID cut.", false),
             str_arg("vintage", "Positive CELL-FIL sequence or latest-at-cut.", false),
+            bool_arg("allow_older_cut", "Allow the explicitly served ready cut when the requested filing projection is behind."),
+        ],
+        None,
+    );
+    add_daemon(
+        "filing.query",
+        "filing_query",
+        "Discover source-extracted filing facts or page through scalar projections at one authorized anchor. Extracted reads require an explicit parser, vintage policy and decision time.",
+        vec![
+            choice_arg("source", "extracted selects captured filing authority in fact-ID order; projection (default) selects scalar rows in amount/ID order.", &["projection", "extracted"]),
+            str_arg("as_of", "Retained anchor. A continuation keeps the cut from its first page.", false),
+            bool_arg("allow_older_cut", "Permit an older ready projection on the initial read."),
+            str_arg("company_id", "Filter by company identifier.", false),
+            str_arg("form_kind", "Filter by filing form.", false),
+            str_arg("parser", "Required for extracted source: exact admitted parser identifier.", false),
+            str_arg("parser_version", "Required for extracted source: exact admitted parser version.", false),
+            choice_arg("read_mode", "Extracted source only. Operational (default) uses what the deciding principal knew. Historical-public reconstructs a hindcast using publication witnesses retained at the served anchor.", &["operational", "historical-public"]),
+            choice_arg("vintage_policy", "Required for extracted source: original or latest selection at the retained cut.", &["as-originally-filed", "latest-as-known-at"]),
+            number_arg("decided_at_unix_secs", "Required for extracted source: decision time or historical public cutoff, no later than the served anchor. Current disclosure rights are always rechecked."),
+            str_arg("schedule", "Extracted source only: exact admitted schedule page.", false),
+            str_arg("concept", "Extracted source only: exact XBRL concept in Clark notation ({namespace}local).", false),
+            number_arg("report_year_min", "Inclusive first reporting year."),
+            number_arg("report_year_max", "Inclusive last reporting year."),
+            str_arg("min_amount_mantissa", "Inclusive lower decimal bound, as a signed integer string.", false),
+            number_arg("min_amount_scale", "Decimal scale of the lower bound."),
+            str_arg("max_amount_mantissa", "Inclusive upper decimal bound, as a signed integer string.", false),
+            number_arg("max_amount_scale", "Decimal scale of the upper bound."),
+            bool_arg("aggregate", "Projection source only: return exact aggregates across the full filtered result."),
+            number_arg("limit", "Maximum rows per reply, from 1 to 100. The byte limit can shorten a page."),
+            str_arg("cursor", "Opaque next_cursor from a preceding page. Repeat the same filters and aggregate option.", false),
         ],
         None,
     );
     add_daemon(
         "tariff.ceiling.run",
         "tariff_ceiling_run",
-        "Compute an exact 18 CFR 342.3 oil-index ceiling.",
+        "Resolve a dated movement ceiling from retained tariff, notice and BLS evidence.",
         vec![
-            str_arg("prior_units", "Prior ceiling in hundredths of a cent (direct mode).", false),
-            str_arg("multiplier_millionths", "Published FERC multiplier in millionths (direct mode).", false),
-            str_arg("index_year", "Optional integer oil-index calendar year for 1 July window metadata.", false),
-            str_arg("utc_offset_seconds", "Optional signed 32-bit UTC offset seconds (requires index_year; defaults to 0).", false),
+            str_arg("movement", "Exact owner-declared movement interpretation ID (source-backed mode).", false),
+            number_arg("index_year", "Year beginning the applicable July-to-June index period."),
+            str_arg("as_of", "Retained input anchor for the legal, source and interpretation cuts.", false),
+            bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
+            bool_arg("require_rules", "Defaults to true. False retains an internal diagnostic for a breach, missed decrease or rounding tie."),
+            str_arg("utc_offset_seconds", "Optional signed 32-bit UTC offset seconds (defaults to 0).", false),
             str_arg("movement_id", "Admitted CELL-FIL movement spec subject for fpline-tariff::movement::assess_movement.", false),
             str_arg("rollover_id", "Admitted CELL-FIL rollover inventory spec subject for fpline-tariff::rollover.", false),
             str_arg("policy_id", "Admitted CELL-FIL disclosure policy subject (required with movement_id or rollover_id).", false),
             str_arg("cut_unix_secs", "Explicit integer UTC Unix seconds knowledge cut (required with movement_id or rollover_id).", false),
             str_arg("evaluated_at_unix_secs", "Optional integer UTC Unix seconds evaluation timestamp (defaults to cut_unix_secs).", false),
-            str_arg("as_of", "Optional published anchor ID capping CELL-FIL witness replay.", false),
             str_arg("purpose", "Optional disclosure purpose label (defaults to analysis).", false),
             array_arg("reconcile_movement_ids", "Optional admitted movement spec IDs to reconcile against rollover_id."),
             object_arg("disclosure_use", "Optional disclosure venue, form, and declared source-rights usage."),
@@ -194,15 +335,41 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "tariff.cos.run",
+        "tariff_cos_run",
+        "Compute exact Page 700 cost of service and signed residual from source-extracted filings under the current disclosure policy.",
+        vec![
+            str_arg("company_id", "FERC respondent CID; the owner supplies the pinned filing input set.", true),
+            Argument { required: true, ..number_arg("year", "Annual Form 6 reporting year.") },
+            str_arg("rules", "Owner-admitted rules version; defaults to p700-v1.", false),
+            str_arg("as_of", "Retained anchor. Omit to use the served ready cut, which must have its own installed input set.", false),
+            Argument { required: true, ..choice_arg("vintage", "Explicit operational filing selection policy.", &["latest-at-cut"]) },
+            bool_arg("allow_older_cut", "Permit an older ready cut only when the owner has installed that exact input set."),
+        ],
+        None,
+    );
+    add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
-        "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em).",
+        "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em).",
         vec![
-            str_arg("recipe", "Screen recipe name (one of 21 M0 recipes).", false),
-            bool_arg("require_complete", "Refuse 270 when required operands are missing."),
-            bool_arg("rank", "Request a rank from the ROR screen."),
+            str_arg("recipe", "Screen recipe name. census replays the full owner-installed Page 520 panel; source-derived and admitted witness M0 recipes resolve captured evidence.", false),
+            str_arg("company_id", "Canonical FERC CID; required for source-derived screens. Keystone requires C001060.", false),
+            number_arg("year", "Annual reporting year, or index year for PCT. Keystone requires 2020 through 2025 and retains its complete six-year panel."),
+            str_arg("movement", "Ceiling and PCT require the exact owner-declared movement interpretation ID.", false),
+            number_arg("index_year", "Ceiling index period beginning July 1; any supplied year must agree."),
+            bool_arg("require_rules", "Refuse a ceiling breach, missed required decrease or unresolved rounding tie, retaining authorized evidence."),
+            str_arg("as_of", "Retained input anchor. Actual captures and filing admissions must be available at this cut.", false),
+            choice_arg("vintage", "Required for source-derived PCT, revenue/COS, return, fuel and Keystone screens.", &["latest-at-cut"]),
+            choice_arg("purpose", "Fuel and Keystone screening support reported arithmetic; physical attribution requests refuse 104.", &["reported-arithmetic", "meter-bias", "lauf-behavior", "physical-capacity", "measurement-quality", "hydraulics", "analysis"]),
+            bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
+            str_arg("oracle", "Expected SHA-256 of the independently captured Page 520 comparison panel.", false),
+            number_arg("limit", "Maximum evidence keys in this Page 520 response. All tallies cover the complete panel."),
+            number_arg("row_offset", "Start at the preceding response's next_offset. Continuation requires its as_of anchor and oracle SHA-256."),
+            choice_arg("metric", "The return screen measures total-capital return, not equity ROE.", &["return_on_rate_base"]),
+            bool_arg("require_complete", "Revenue/COS requires a usable ratio and fully evidenced, unconflicted revenue coverage; ror_interval checks its documented minimum constructions."),
+            bool_arg("rank", "Request a rank against the complete admitted population; unavailable or inclusive median-spanning ranks refuse 271."),
             bool_arg("panel", "Run full multi-year panel reconciliation (keystone)."),
-            str_arg("comparison_median", "Optional exact comparison for a rank refusal diagnostic.", false),
             str_arg("mapping_id", "Admitted CELL-FIL mapping/plan subject for live witness screens.", false),
             str_arg("rules_id", "Admitted CELL-FIL rules subject (page700/cross_schedule_fuel/multiplier_notice).", false),
             str_arg("cohort_id", "Admitted CELL-FIL cohort subject (cos_cohort).", false),
@@ -217,9 +384,6 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             str_arg("policy_id", "Admitted CELL-FIL disclosure policy subject (required with witness-backed recipes).", false),
             str_arg("cut_unix_secs", "Explicit integer UTC Unix seconds knowledge cut.", false),
             str_arg("evaluated_at_unix_secs", "Optional integer UTC Unix seconds evaluation timestamp.", false),
-            num_arg("year", "Optional 4-digit report year filter.", false),
-            str_arg("as_of", "Optional published anchor ID capping CELL-FIL witness replay.", false),
-            str_arg("purpose", "Optional disclosure purpose label (defaults to analysis).", false),
             object_arg("request", "Structured JSON request payload (--request-json / --request-file, e.g. forecast_score)."),
             object_arg("disclosure_use", "Optional disclosure venue, form, and declared source-rights usage."),
         ],
@@ -230,10 +394,19 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "ratebase_screen_register",
         "Record a screen result at an anchor cut in CAS and CELL-SCR.",
         vec![
-            str_arg("recipe", "Screen recipe name.", false),
+            str_arg("recipe", "Screen recipe name. Source-derived return and fuel screens require typed-value and whole-body artifact permission.", false),
             str_arg("company_id", "Company CID.", true),
-            num_arg("year", "Four-digit screen filing year (1900..=9999).", true),
-            str_arg("as_of", "Anchor ID cut.", false),
+            Argument { required: true, ..number_arg("year", "Four-digit screen filing year.") },
+            str_arg("movement", "Ceiling and PCT require the exact owner-declared movement interpretation ID.", false),
+            number_arg("index_year", "Ceiling index period; must equal the registration year."),
+            bool_arg("require_rules", "Require the mathematical ceiling/decrease rules before recording."),
+            bool_arg("require_complete", "Refuse an undecidable PCT or incomplete revenue/COS ratio/coverage, retaining authorized diagnostics."),
+            str_arg("as_of", "Retained input anchor; independent of the current write witness.", false),
+            choice_arg("vintage", "Required for source-derived return and fuel screens.", &["latest-at-cut"]),
+            choice_arg("purpose", "Fuel screen purpose.", &["reported-arithmetic", "meter-bias", "lauf-behavior", "physical-capacity"]),
+            bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
+            bool_arg("rank", "Require a supported population rank before recording."),
+            choice_arg("metric", "ROR computes total-capital return_on_rate_base.", &["return_on_rate_base"]),
             str_arg("expect_anchor", "Anchor supplying the expected CELL-SCR write head.", false),
         ],
         None,
@@ -241,16 +414,22 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.known-answer.run",
         "ratebase_known_answer_run",
-        "Run a known-answer verification harness (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS).",
+        "Run a Ratebase known answer against independent source evidence (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS).",
         vec![
-            str_arg("ka_id", "Known-answer identifier (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS).", true),
-            str_arg("oracle", "Optional pinned oracle identifier (e.g. rm26-6-final-order|nopr|2021-index|p700-oil-2024|p520-gas-2024).", false),
-            num_arg("index_year", "Optional oil-index year (e.g. 2026).", false),
+            Argument {
+                position: Some(0),
+                ..str_arg("ka_id", "Known-answer identifier (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS). KA-RB-04 (also KA-MEAS-02) replays the frozen Form 2 Page 520 census.", true)
+            },
+            str_arg("oracle", "Expected oracle identifier (e.g. rm26-6-final-order|nopr|2021-index|p700-oil-2024|p520-gas-2024 or SHA-256 of the comparison panel for KA-RB-04).", false),
+            number_arg("index_year", "Oil-index year for applicable known answers."),
+            str_arg("as_of", "Retained anchor for witness/Page 520 replay. Source material and filing evidence must be available at this cut.", false),
+            bool_arg("allow_older_cut", "Permit an explicitly retained older anchor."),
+            number_arg("limit", "Maximum evidence keys in this Page 520 response. All tallies cover the complete panel."),
+            number_arg("row_offset", "Start at the preceding response's next_offset. Continuation requires its as_of anchor and oracle SHA-256."),
             str_arg("manifest_id", "Optional admitted CELL-FIL WorkpaperManifest subject for KA-RB-01 comparison.", false),
             str_arg("mapping_id", "Optional admitted CELL-FIL witness subject for live KA-RB evaluation.", false),
             str_arg("policy_id", "Optional admitted CELL-FIL disclosure policy subject.", false),
             str_arg("cut_unix_secs", "Optional integer UTC Unix seconds knowledge cut.", false),
-            str_arg("as_of", "Optional published anchor ID capping witness replay.", false),
         ],
         None,
     );
@@ -331,10 +510,14 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "anchor.diff",
         "anchor_diff",
-        "Compare head sequences between two anchors.",
+        "Page through authorized authoritative changes between two retained anchors.",
         vec![
-            str_arg("from", "Start anchor ID.", true),
-            str_arg("to", "End anchor ID.", true),
+            str_arg("from", "Required retained start anchor; the suffix excludes this cut.", true),
+            str_arg("to", "Retained target anchor or latest (default). Continuations keep the initially resolved cut.", false),
+            str_arg("subject", "Exact subject filter, at most 4096 UTF-8 bytes; preserve it on every continuation.", false),
+            str_arg("kind", "Exact kind filter, at most 4096 UTF-8 bytes; epoch selects recorded epoch changes.", false),
+            number_arg("limit", "Visible entries per page: integer 1 through 100 (default 100), also subject to the encoded byte limit."),
+            str_arg("cursor", "Opaque returned continuation. Same cuts, filters, principal and permissions; limit may change. Restart after daemon restart or cursor eviction.", false),
         ],
         None,
     );
@@ -359,45 +542,102 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("question_id", "Forecast question identifier.", true),
             str_arg("respondent_id", "Respondent identifier.", true),
-            str_arg("law_kind", "Registered law kind (gaussian|interval|bernoulli|mixture).", false),
-            str_arg("estimand", "Forecast estimand (observable|interventional|counterfactual).", false),
-            str_arg("disclosure_search_rule", "Earliest verifiable disclosure search rule.", false),
-            num_arg("target_start_unix_secs", "Target period start UTC Unix seconds.", false),
-            str_arg("quantity", "Quantity label for continuous/discrete/interval laws.", false),
-            str_arg("unit", "Unit label for continuous/discrete/interval laws.", false),
-            str_arg("mean", "Gaussian mean value.", false),
-            str_arg("std_dev", "Gaussian positive standard deviation.", false),
-            str_arg("lower", "Central interval lower bound.", false),
-            str_arg("upper", "Central interval upper bound.", false),
-            str_arg("alpha", "Central interval alpha in (0, 1).", false),
-            str_arg("event", "Binary event identifier for Bernoulli law.", false),
-            str_arg("probability", "Bernoulli probability in [0, 1].", false),
+            Argument {
+                required: true,
+                ..number_arg("target_start_unix_secs", "Positive UTC Unix timestamp at the start of the target period.")
+            },
+            str_arg("as_of", "Retained input anchor. Defaults to the current visible anchor at registration.", false),
+            Argument {
+                kind: ArgumentKind::Array,
+                ..str_arg("filing_facts", "1 to 128 distinct filing fact IDs from the respondent. Freeze the latest committed version of each at the input anchor.", false)
+            },
+            choice_arg("law_kind", "Forecast representation. Defaults to gaussian.", &["gaussian", "interval", "bernoulli", "discrete", "quantiles", "mixture"]),
+            Argument {
+                kind: ArgumentKind::Array,
+                ..str_arg("law_points", "Discrete [atom, weight] or quantile [level, value, weight] rows in increasing order. Mixture rows are [gaussian, mean, std_dev, weight] or [atom, coordinate, weight]. Use strings for tags and all numbers.", false)
+            },
+            Argument {
+                kind: ArgumentKind::Array,
+                ..str_arg("measure_atoms", "For mixtures, the shared log-score measure is Lebesgue plus a unit mass at each listed coordinate. Supply strictly increasing decimal strings or [] for Lebesgue alone.", false)
+            },
             array_arg("components", "Mixture component array (--components-json / --components-file)."),
-            bool_arg("nowcast", "Explicitly mark registration as a nowcast."),
+            choice_arg("estimand", "Frozen estimand. Defaults to observable.", &["observable", "interventional", "counterfactual"]),
+            Argument {
+                kind: ArgumentKind::Object,
+                ..str_arg("resolution_policy", "Observable target policy with source_locator, target_end_unix_secs, vintage (first_published or an object with named), first_disclosure_search, information_cutoff_unix_secs, source_policy and time_policy digests.", false)
+            },
+            str_arg("disclosure_search_rule", "Rule for identifying the earliest matching public disclosure. Supply this or a resolution policy.", false),
+            bool_arg("nowcast", "Mark the registration as a nowcast at issue."),
+            str_arg("quantity", "Quantity for a real-valued forecast.", false),
+            str_arg("unit", "Unit for a real-valued forecast.", false),
+            str_arg("mean", "Gaussian mean as a finite decimal string.", false),
+            str_arg("std_dev", "Positive Gaussian standard deviation as a decimal string.", false),
+            str_arg("lower", "Interval lower endpoint as a finite decimal string.", false),
+            str_arg("upper", "Interval upper endpoint as a finite decimal string.", false),
+            str_arg("alpha", "Interval tail probability, strictly between zero and one.", false),
+            str_arg("event", "Bernoulli event identifier. Defaults to the question ID.", false),
+            str_arg("probability", "Bernoulli event probability from zero to one as a decimal string.", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "forecast.show",
+        "forecast_show",
+        "Read a forecast opening, original score and correction history at one anchor; author or repair administrator only.",
+        vec![
+            Argument {
+                position: Some(0),
+                ..str_arg("registration_id", "Forecast registration ID (fc_...); also accepts --registration-id.", true)
+            },
+            str_arg("as_of", "Optional anchor ID; the reply identifies the exact served cut.", false),
+            bool_arg("verify_receipt", "Verify the independent time window for the blinded commitment under its enrolled log policy."),
+            str_arg("log_proof_hex", "Signed log proof in hexadecimal for an outstanding forecast. Resolved forecasts use the proof in the original resolution.", false),
+            bool_arg("verify", "Use the node's installed verifier to authenticate the receipt, read the registered source and replay the score and corrections at this anchor."),
+        ],
+        None,
+    );
+    add_daemon(
+        "forecast.receipt.record", "forecast_receipt_record",
+        "Record an independently witnessed receipt against an unresolved, private forecast.",
+        vec![
+            Argument { position: Some(0), ..str_arg("registration_id", "Blinded forecast registration ID.", true) },
+            str_arg("log_proof_hex", "Canonical signed transparency log proof in hexadecimal.", true),
+            str_arg("expect_anchor", "Optional anchor whose CELL-FCST head must still be current.", false),
         ],
         None,
     );
     add_daemon(
         "forecast.resolve",
         "forecast_resolve",
-        "Open and score a registered forecast against independent time evidence and optional pinned Ed25519 trust anchors (BD-038/BD-095).",
+        "Resolve a forecast or append an evidenced eligibility correction without changing its original score (BD-038/BD-095).",
         vec![
-            str_arg("registration_id", "Forecast registration ID (fc_...).", true),
-            str_arg("receipt_kind", "External receipt kind (rfc3161_tsa|transparency_log).", false),
-            num_arg("receipt_unix_secs", "External receipt UTC Unix seconds.", false),
-            num_arg("disclosure_unix_secs", "Earliest verifiable disclosure UTC Unix seconds.", false),
-            str_arg("tsa_authority", "RFC 3161 TSA authority identifier.", false),
-            str_arg("log_id", "Transparency log identifier.", false),
-            num_arg("checkpoint_index", "Transparency log checkpoint leaf index.", false),
-            str_arg("trust_anchor_digest", "64-hex BLAKE3 digest of pinned authority/log trust anchor.", false),
-            str_arg("receipt_token_digest", "Optional 64-hex receipt token digest.", false),
-            str_arg("proof_hex", "Hex-encoded RFC 3161 TSTInfo DER or FPLMKL01 Merkle/Ed25519 STH proof frame.", false),
+            Argument {
+                position: Some(0),
+                ..str_arg("registration_id", "Forecast registration ID (fc_...); also accepts --registration-id.", true)
+            },
+            choice_arg("correction", "Append a correction instead of an initial resolution. Requires reason, evidence_locator, evidence_hex, expect_predecessor and an explicit canonical fc key; do not mix with receipt or outcome arguments.", &["withheld", "uncounted"]),
+            str_arg("reason", "Required for corrections: nonempty reason, at most 4096 UTF-8 bytes.", false),
+            str_arg("evidence_locator", "Required for corrections: retained evidence locator, at most 4096 UTF-8 bytes.", false),
+            str_arg("evidence_hex", "Required for corrections: hex encoding of 1 to 65536 evidence bytes, retained in the correction record.", false),
+            str_arg("expect_predecessor", "Required for corrections: exact 64-lowercase-hex proof_digest from forecast show.", false),
+            str_arg("expect_anchor", "Optional expected anchor; the server checks its CELL-FCST head before appending.", false),
+            str_arg("question_id", "Initial resolution only: defaults to the frozen question; a mismatch is refused.", false),
+            str_arg("respondent_id", "Initial resolution only: defaults to the frozen respondent; a mismatch is refused.", false),
+            choice_arg("receipt_kind", "Initial resolution only: retained independent time receipt format.", &["rfc3161_tsa", "transparency_log"]),
+            number_arg("receipt_unix_secs", "Initial resolution only: receipt time in UTC Unix seconds."),
+            number_arg("disclosure_unix_secs", "Initial resolution only: first-disclosure cutoff in UTC Unix seconds."),
+            str_arg("tsa_authority", "Initial resolution only: RFC 3161 authority identity.", false),
+            str_arg("log_id", "Initial resolution only: transparency log identity.", false),
+            number_arg("checkpoint_index", "Initial resolution only: transparency log checkpoint index."),
+            str_arg("receipt_token_digest", "Initial resolution only: BLAKE3 digest of retained proof bytes.", false),
+            str_arg("trust_anchor_digest", "Initial resolution only: pinned receipt trust-anchor digest.", false),
+            str_arg("proof_hex", "Initial resolution only: retained receipt proof bytes encoded as hex.", false),
             bool_arg("strict_receipt", "Require strict cryptographic receipt verification via pinned trust anchors."),
-            str_arg("disclosure_locator", "Verifiable disclosure locator URI.", false),
-            str_arg("observation_source_digest", "64-hex BLAKE3 digest of admitted observation source.", false),
-            str_arg("outcome_value", "Observed numeric outcome for real-valued laws.", false),
-            bool_arg("outcome_occurred", "Observed boolean outcome for Bernoulli laws."),
-            str_arg("void_reason", "Explicit void reason when closing without an observation.", false),
+            str_arg("disclosure_locator", "Initial resolution only: locator of matching public disclosure.", false),
+            str_arg("observation_source_digest", "Initial resolution only: digest of the resolving observation source.", false),
+            str_arg("outcome_value", "Initial resolution only: finite decimal outcome for a real-valued law.", false),
+            bool_arg("outcome_occurred", "Initial resolution only: whether the registered event occurred."),
+            str_arg("void_reason", "Initial resolution only: reason the resolution source failed.", false),
             str_arg("correct_disposition", "Optional correction disposition when amending a prior resolution.", false),
             str_arg("correction_reason", "Reason for post-resolution correction.", false),
         ],
@@ -670,9 +910,9 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "replay.verify",
         "replay_verify",
-        "Non-mutating deterministic replay verifying all 10 context segments, CAS object digests, and disposable projection rebuild at an anchor cut (G/S/L; mismatch->614).",
+        "Non-mutating deterministic replay verifying retained ledger segments, CAS digests, and scalar filing projection rebuild at an anchor cut (G/S/L; mismatch->614).",
         vec![
-            str_arg("anchor", "Optional published anchor ID cut (anc_...); defaults to latest anchor.", false),
+            str_arg("anchor", "Canonical retained anchor ID (anc_...).", true),
             str_arg("expected_projection_digest", "Optional expected 64-hex rebuilt projection digest (refuses 614 on mismatch).", false),
         ],
         None,
@@ -847,6 +1087,24 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         ],
         Some("draft"),
     );
+
+    for output in &mut outputs {
+        if output.id == "urn:fpline:explain.id:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/explain.schema.json"))?;
+        } else if output.id == "urn:fpline:forecast.show:output:1" {
+            output.document = json::parse(FORECAST_SHOW_SCHEMA)?;
+        } else if output.id == "urn:fpline:filing.query:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/filing-query.schema.json"))?;
+        } else if output.id == "urn:fpline:filing.get:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/filing-get.schema.json"))?;
+        } else if output.id == "urn:fpline:replay.verify:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/replay-verify.schema.json"))?;
+        } else if output.id == "urn:fpline:anchor.diff:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/anchor-diff.schema.json"))?;
+        } else if output.id == "urn:fpline:tariff.cos.run:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/tariff-cos.schema.json"))?;
+        }
+    }
     Ok(SurfaceCatalog::new(&verbs, &refusals, bindings, handlers, outputs)?)
 }
 
@@ -909,7 +1167,7 @@ mod tests {
 
         for &(catalog_verb, argv, required_keys) in cases {
             let declared = args_by_verb.get(catalog_verb).unwrap_or_else(|| panic!("missing catalog verb {catalog_verb}"));
-            let inv = parse_daemon_command(argv)
+            let inv = parse_daemon_command(argv, &cat)
                 .unwrap_or_else(|e| panic!("failed parsing {argv:?}: {e}"))
                 .unwrap_or_else(|| panic!("not routed as daemon command: {argv:?}"));
             for &k in required_keys {

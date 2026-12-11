@@ -195,21 +195,30 @@ def _run_suite(
             cut_anc = str(ing_env.get("anchor", ""))
             step_ok("slice.filing_ingest", ms, rc == 0 and cut_anc.startswith("anc_"), "accepted", f"ingest failed: {ing_env}", ex_ing)
 
-            # 2. Exact 1 July 2026 oil ceiling.
+            # 2. Exact 1 July 2026 oil ceiling via RM26-6 screen (raw scalar tariff.ceiling is refused).
             rc, ceil_env, _, ex_ceil, ms = cli.invoke(
                 op_cred,
                 [
-                    "tariff", "ceiling", "run",
-                    "--prior-units", "13906", "--multiplier-millionths", "1014290",
-                    "--source-ref", "july-2026-slice",
+                    "ratebase", "screen", "run",
+                    "--recipe", "rm26_6",
+                    "--prev-ceiling-hundredths-cent", "13906",
+                    "--ppi-prev-scaled", "1019790",
+                    "--ppi-prev2-scaled", "1000000",
                 ],
-                "tariff.ceiling",
-                {"prior_units": "13906", "multiplier_millionths": "1014290", "source_ref": "july-2026-slice"},
+                "ratebase.screen",
+                {
+                    "recipe": "rm26_6",
+                    "prev_ceiling_hundredths_cent": "13906",
+                    "ppi_prev_scaled": "1019790",
+                    "ppi_prev2_scaled": "1000000",
+                },
                 None,
             )
             step_ok(
                 "slice.tariff_ceiling", ms,
-                rc == 0 and (ceil_env.get("data") or {}).get("single_units") == "14105",
+                rc == 0
+                and (ceil_env.get("data") or {}).get("multiplier_millionths") == 1014290
+                and (ceil_env.get("data") or {}).get("ceiling_hundredths_cent") == "14105",
                 "accepted", f"ceiling mismatch: {ceil_env}", ex_ceil,
             )
 

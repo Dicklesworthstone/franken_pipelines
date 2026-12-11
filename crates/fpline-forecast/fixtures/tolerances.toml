@@ -29,3 +29,12 @@ value = { numerator = "1", denominator = "1000000000000" }
 class = "BitwisePortable"
 source = { reference = "GATE-CORE-16", locator = "fixture:mixture_oracles.tsv", digest = { algorithm = "sha256", hex = "d812ce6629d9893546836fc0a56933726da0c3fb4cc428cc72c6f71b2b86bf12" }, origin = "synthetic" }
 owner = "10"
+
+[[tolerances]]
+id = "TOL-SCORE-CUBIC-CRPS"
+qoi = "score.cubic_cdf.crps"
+kind = "abs"
+value = { numerator = "1", denominator = "17179869184" }
+class = "BitwisePortable"
+source = { reference = "GATE-CORE-16", locator = "fixture:cubic_crps.tsv", digest = { algorithm = "sha256", hex = "5da75fd96d4d6b516ab8c26384b44b1f5d98bfe9967ac8ad60e8f8d8d903f0e8" }, origin = "synthetic" }
+owner = "10"

@@ -115,6 +115,7 @@ enum WorkerCmd {
     },
     QueryFilingFacts {
         query: FilingQuery,
+        window: Option<(u64, u32)>,
         amount_scale: RegisteredScale,
         reply: Sender<Result<Vec<FilingFactRow>, ProjectionError>>,
     },
@@ -197,10 +198,11 @@ impl FsqliteWorker {
                         }
                         WorkerCmd::QueryFilingFacts {
                             query,
+                            window,
                             amount_scale,
                             reply,
                         } => {
-                            let res = worker_query_filing_facts(&conn, &query, &amount_scale);
+                            let res = worker_query_filing_facts(&conn, &query, &amount_scale, window);
                             let _ = reply.send(res);
                         }
                         WorkerCmd::SearchTariffs { query_text, reply } => {
@@ -452,6 +454,7 @@ fn worker_query_filing_facts(
     conn: &Connection,
     query: &FilingQuery,
     amount_scale: &RegisteredScale,
+    window: Option<(u64, u32)>,
 ) -> Result<Vec<FilingFactRow>, ProjectionError> {
     let mut clauses: Vec<String> = Vec::new();
     let mut params: Vec<SqliteValue> = Vec::new();
@@ -494,6 +497,15 @@ fn worker_query_filing_facts(
         sql.push_str(&clauses.join(" AND "));
     }
     sql.push_str(" ORDER BY amount_key ASC, fact_id ASC");
+    if let Some((offset, limit)) = window {
+        let offset = i64::try_from(offset).map_err(|_| ProjectionError::Backend {
+            detail: "filing page offset exceeds i64".into(),
+        })?;
+        params.push(SqliteValue::Integer(i64::from(limit)));
+        let limit_param = params.len();
+        params.push(SqliteValue::Integer(offset));
+        sql.push_str(&format!(" LIMIT ?{limit_param} OFFSET ?{}", params.len()));
+    }
 
     let rows = block_on_inline(conn.query_with_params(&sql, &params)).map_err(|e| {
         ProjectionError::Backend {
@@ -703,8 +715,15 @@ impl FsqliteEngine {
         &self,
         query: &FilingQuery,
     ) -> Result<Vec<FilingFactRow>, ProjectionError> {
+        self.query_filing_window(query, None)
+    }
+
+    pub(crate) fn query_filing_window(
+        &self, query: &FilingQuery, window: Option<(u64, u32)>,
+    ) -> Result<Vec<FilingFactRow>, ProjectionError> {
         let (reply, rx) = mpsc::channel();
         self.worker.send(WorkerCmd::QueryFilingFacts {
+            window,
             query: query.clone(),
             amount_scale: self.amount_scale.clone(),
             reply,

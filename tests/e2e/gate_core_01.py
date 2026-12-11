@@ -45,10 +45,11 @@ def refusal_rec(code_num: int, title: str) -> dict:
 
 
 def f64_val(val: float) -> dict:
+    num = 0.0 if float(val) == 0.0 else float(val)
     return {
         "t": "f64",
-        "v": f"{val:.17g}",
-        "bits": "0x" + struct.pack(">d", float(val)).hex(),
+        "v": f"{num:.17g}",
+        "bits": struct.pack(">d", num).hex(),
     }
 
 

@@ -1,0 +1,419 @@
+//! Explicit owner configuration over real retained synthetic filings. No test
+//! source, entitlement, unit citation or clock evidence is live qualification.
+#![cfg(feature = "m0")]
+#[path = "../../fpline-claim/tests/common/mod.rs"] mod common;
+#[path = "../../fpline-claim/tests/records_common/mod.rs"] mod records_common;
+#[path = "../../fpline-harvest/tests/source_common/mod.rs"] mod source_common;
+mod filing_rpc_common;
+mod filing_config_common;
+
+use std::collections::{BTreeMap, BTreeSet};
+use fpline_claim::*;
+use fpline_core::{Digest, hash::hash};
+use fpline_envelope::{ExitCode, JsonValue, json};
+use fpline_service::{ServiceRequest, filing_config::{FilingDeploymentConfig, MAX_FILING_CONFIG_BYTES}};
+use fpline_time::{AvailabilityTime, TimeInterval};
+use filing_config_common::{bundle, map, object, path, text};
+use filing_rpc_common::{Filing, Rig, filing};
+use source_common::{at, id, world};
+
+fn parse(value: &JsonValue) -> FilingDeploymentConfig {
+    FilingDeploymentConfig::parse(&json::encode(value).unwrap()).unwrap()
+}
+fn configuration(rig: &Rig) -> JsonValue {
+    bundle(&world(), rig.fixture.disclosure.epoch(), &Label::public(),
+        &rig.fixture.entitlements, &rig.fixture.current_rights, &rig.scope, &rig.fixture.usage)
+}
+fn install(rig: &mut Rig, value: &JsonValue) {
+    rig.node.configure_filing_reads(parse(value).into_read_config()).unwrap();
+}
+fn get(rig: &mut Rig, filing: &Filing, anchor: &str) -> fpline_service::ServiceReply {
+    rig.node.dispatch(ServiceRequest {
+        credential: rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: "filing.get".into(), idempotency_key: None,
+        args: BTreeMap::from([
+            ("fact_id".into(), text(filing.extracted.fact().id().as_str())),
+            ("as_of".into(), text(anchor)),
+        ]),
+    })
+}
+fn minimal() -> JsonValue {
+    let scope = FilingDecisionScope { world: world(), context: id("CELL-FIL"), principal: id("reader"),
+        observation_policy: hash(b"synthetic frozen observation policy") };
+    let fixture = source_common::Fixture::one();
+    bundle(&world(), 1, &Label::public(), &[], &fixture.current_rights, &scope, &fixture.usage)
+}
+
+#[test]
+fn owner_bundle_restores_typed_filing_reads_with_current_rights_and_service_time() {
+    let filing = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
+    let mut rig = Rig::new(&[&filing]);
+    let (raw, witness) = rig.input(&filing, 0);
+    let committed = rig.admit(&filing, &raw, &witness, "configured-filing", 100,
+        AvailabilityTime::at(at(20)), None);
+    let value = configuration(&rig);
+    let parsed = parse(&value);
+    assert_eq!(parsed.world(), &world());
+    assert_eq!(parsed.policy_epoch(), rig.fixture.disclosure.epoch());
+    assert_eq!(parsed.policy_digest(), rig.fixture.disclosure.digest(), "every grant coordinate is retained");
+    let expected_bases = fpline_registry::Registry::load("fixture", include_str!(
+        "../../../fixtures/golden/registry/bases/input.toml")).unwrap();
+    assert_eq!(parsed.bases_epoch(), expected_bases.epoch());
+    assert_eq!(parsed.bases_digest(), expected_bases.digest());
+    rig = rig.reopen();
+    assert_ne!(get(&mut rig, &filing, &committed.anchor).exit, ExitCode::Ok);
+    let before = rig.node.ledger().all_heads();
+    rig.node.configure_filing_reads(parsed.into_read_config()).unwrap();
+    let reply = get(&mut rig, &filing, &committed.anchor);
+    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    assert_eq!(reply.envelope.data()["raw_token"].as_str(), Some("0012.500"));
+    assert_eq!(reply.envelope.data()["value"].get("unit").and_then(JsonValue::as_str), Some("Dth"));
+    assert_eq!(rig.node.ledger().all_heads(), before, "loading and reading do not admit source records");
+
+    // Keep the old requested anchor fixed. Grant expiry follows the service's
+    // current clock and cannot be moved back by a configuration timestamp.
+    for grant in &mut rig.fixture.current_rights {
+        grant.validity = TimeInterval::new(at(-100), at(101)).unwrap();
+    }
+    rig.fixture.refresh_disclosure(2);
+    let expiring = configuration(&rig);
+    install(&mut rig, &expiring);
+    assert_eq!(get(&mut rig, &filing, &committed.anchor).exit, ExitCode::Ok);
+    rig.set_time(101);
+    let denied = get(&mut rig, &filing, &committed.anchor);
+    assert_ne!(denied.exit, ExitCode::Ok);
+    assert!(!denied.envelope.data().contains_key("raw_token"));
+    assert!(rig.node.configure_filing_reads(parse(&value).into_read_config()).is_err(), "policy rollback fails closed");
+
+    rig.fixture.current_rights.clear();
+    rig.fixture.refresh_disclosure(3);
+    let revoked = configuration(&rig);
+    install(&mut rig, &revoked);
+    rig = rig.reopen();
+    install(&mut rig, &revoked);
+    assert_ne!(get(&mut rig, &filing, &committed.anchor).exit, ExitCode::Ok);
+}
+
+#[test]
+fn complete_policy_schema_preserves_every_restriction_recipient_form_and_rights_dimension() {
+    let mut fixture = source_common::Fixture::one();
+    let restrictions = Label::new([
+        Restriction::Internal, Restriction::ShipperConfidential(id("shipper")), Restriction::NonPublicTf,
+        Restriction::OperatorConfidential(id("operator")), Restriction::Ceii(id("analysis")),
+        Restriction::Ssi, Restriction::Restricted(id("compartment")),
+    ]).unwrap();
+    fixture.entitlements = [EntitlementAccess::Content, EntitlementAccess::Existence].into_iter().enumerate()
+        .map(|(index, access)| EntitlementGrant {
+            id: id(&format!("synthetic-entitlement-{index}")), principal: id("reader"), world: world(),
+            compartments: restrictions.clone(), purposes: BTreeSet::from([id("analysis")]), access,
+            validity: TimeInterval::new(at(-50), at(50)).unwrap(),
+        }).collect();
+    for grant in &mut fixture.current_rights {
+        grant.recipients.insert(Recipient::Public);
+        grant.venues.extend([DisclosureVenue::External(id("provider")), DisclosureVenue::Public(id("publication"))]);
+        grant.forms.extend([
+            DisclosureForm::TypedValue, DisclosureForm::FreeText, DisclosureForm::Artifact, DisclosureForm::Identifier,
+            DisclosureForm::JobMetadata, DisclosureForm::Receipt, DisclosureForm::Log, DisclosureForm::WorldChallenge,
+            DisclosureForm::PublicLeaderboard, DisclosureForm::PublicReplay, DisclosureForm::RobotDocs,
+            DisclosureForm::UnnamedPublication,
+        ]);
+        grant.fields.insert(id("private-field"));
+        grant.byte_objects.insert(hash(b"synthetic source byte object"));
+        grant.reconstruction_inputs.insert(hash(b"synthetic reconstruction input"));
+        grant.required_conditions.insert(id("attribution"));
+    }
+    let expected = DisclosurePolicy::new(7, vec![(world(), restrictions.clone())],
+        fixture.entitlements.clone(), fixture.current_rights.clone()).unwrap();
+    let scope = FilingDecisionScope { world: world(), context: id("CELL-FIL"), principal: id("reader"),
+        observation_policy: hash(b"synthetic observed scope") };
+    let value = bundle(&world(), 7, &restrictions, &fixture.entitlements,
+        &fixture.current_rights, &scope, &fixture.usage);
+    assert_eq!(parse(&value).policy_digest(), expected.digest());
+}
+
+#[test]
+fn explicit_unit_bindings_are_pinned_and_canonical_registry_validation_is_reused() {
+    let value = minimal();
+    let parsed = parse(&value);
+    let mut changed = value.clone();
+    *path(&mut changed, &["registry", "bindings", "0", "unit"]) = text("MMBtu");
+    let changed = parse(&changed);
+    assert_eq!(parsed.bases_digest(), changed.bases_digest());
+    assert_ne!(parsed.registry_digest(), changed.registry_digest(), "unit assignments are part of the fence");
+
+    let mut missing = value.clone();
+    *path(&mut missing, &["registry", "bindings", "0", "basis"]) = text("BASE-NOT-DECLARED");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&missing).unwrap()).is_err());
+    let mut wrong_unit = value.clone();
+    *path(&mut wrong_unit, &["registry", "bindings", "0", "unit"]) = text("Mcf");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&wrong_unit).unwrap()).is_err());
+    let mut duplicate = value.clone();
+    let binding = path(&mut duplicate, &["registry", "bindings", "0"]).clone();
+    *path(&mut duplicate, &["registry", "bindings"]) = JsonValue::Array(vec![binding.clone(), binding]);
+    assert!(FilingDeploymentConfig::parse(&json::encode(&duplicate).unwrap()).is_err());
+    let mut invalid_registry = value;
+    let document = path(&mut invalid_registry, &["registry", "bases_toml"]).as_str().unwrap()
+        .replace("epoch = 1", "epoch = 0");
+    *path(&mut invalid_registry, &["registry", "bases_toml"]) = text(document);
+    assert!(FilingDeploymentConfig::parse(&json::encode(&invalid_registry).unwrap()).is_err());
+}
+
+#[test]
+fn malformed_authority_coordinates_and_ambiguous_sets_fail_before_installation() {
+    let value = minimal();
+    for (coordinate, replacement) in [
+        (vec!["schema"], text("fpline.filing-deployment/999")),
+        (vec!["policy", "epoch"], JsonValue::unsigned(0)),
+        (vec!["policy", "worlds", "0", "world"], text("sho.different.1")),
+        (vec!["policy", "worlds"], JsonValue::Array(vec![])),
+        (vec!["policy", "rights", "0", "world"], text("shp.other")),
+        (vec!["policy", "rights", "0", "source", "terms"], text(Digest::from_bytes([0; 32]))),
+        (vec!["policy", "rights", "0", "forms"], JsonValue::Array(vec![text("wildcard")])),
+        (vec!["policy", "rights", "0", "purposes"], JsonValue::Array(vec![text("analysis"), text("analysis")])),
+        (vec!["policy", "rights", "0", "validity", "start_unix_seconds"], JsonValue::Number("1e0".into())),
+        (vec!["policy", "rights", "0", "validity", "end_unix_seconds"], JsonValue::Number(i64::MIN.to_string())),
+        (vec!["readers", "0", "scope", "world"], text("shp.other")),
+        (vec!["readers", "0", "scope", "context"], text("CELL-SRC")),
+        (vec!["readers", "0", "scope", "observation_policy"], text(Digest::from_bytes([0; 32]))),
+        (vec!["readers", "0", "usage", "form"], text("artifact")),
+        (vec!["readers", "0", "usage", "venue", "kind"], text("public")),
+    ] {
+        let mut changed = value.clone();
+        *path(&mut changed, &coordinate) = replacement;
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err(), "accepted {coordinate:?}");
+    }
+    for coordinate in [vec![], vec!["policy"], vec!["readers", "0"], vec!["readers", "0", "usage"]] {
+        let mut changed = value.clone();
+        map(path(&mut changed, &coordinate)).insert("current_time".into(), JsonValue::unsigned(0));
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err());
+    }
+    for coordinate in [vec!["readers"], vec!["policy", "rights"], vec!["readers", "0", "usage", "sources"]] {
+        let mut changed = value.clone();
+        let JsonValue::Array(values) = path(&mut changed, &coordinate) else { panic!("fixture array"); };
+        values.push(values[0].clone());
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err());
+    }
+    let mut zero_condition = value.clone();
+    *path(&mut zero_condition, &["readers", "0", "usage", "sources", "0", "conditions"]) =
+        object([("synthetic-condition", text(Digest::from_bytes([0; 32])))]);
+    assert!(FilingDeploymentConfig::parse(&json::encode(&zero_condition).unwrap()).is_err());
+    assert!(FilingDeploymentConfig::parse(br#"{"schema":"a","schema":"b"}"#).is_err());
+    assert!(FilingDeploymentConfig::parse(&vec![b' '; MAX_FILING_CONFIG_BYTES + 1]).is_err());
+}
+
+#[test]
+fn durable_mapping_selectors_bind_an_existing_reader_and_never_accept_calculated_values() {
+    let mut value = minimal();
+    let selector = object([
+        ("reader", text("reader")), ("company_id", text("C001060")),
+        ("calendar_year", JsonValue::unsigned(2025)),
+        ("mapping", object([
+            ("context", text("CELL-FIL")), ("seq", JsonValue::unsigned(3)),
+            ("digest", text(hash(b"synthetic retained mapping reference"))),
+        ])),
+        ("sender_taint", JsonValue::Array(vec![])),
+    ]);
+    *path(&mut value, &["page700_mappings"]) = JsonValue::Array(vec![selector.clone()]);
+    parse(&value);
+    for (coordinate, replacement) in [
+        (vec!["reader"], text("unconfigured")),
+        (vec!["company_id"], text("OPID-1")),
+        (vec!["calendar_year"], JsonValue::unsigned(9999)),
+        (vec!["mapping", "context"], text("CELL-SRC")),
+        (vec!["mapping", "seq"], JsonValue::unsigned(0)),
+        (vec!["mapping", "digest"], text(Digest::from_bytes([0; 32]))),
+    ] {
+        let mut changed = value.clone();
+        *path(path(&mut changed, &["page700_mappings", "0"]), &coordinate) = replacement;
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err());
+    }
+    let mut duplicate = value.clone();
+    *path(&mut duplicate, &["page700_mappings"]) = JsonValue::Array(vec![selector.clone(), selector]);
+    assert!(FilingDeploymentConfig::parse(&json::encode(&duplicate).unwrap()).is_err());
+    map(path(&mut value, &["page700_mappings", "0"])).insert("computed_total".into(), text("6500"));
+    assert!(FilingDeploymentConfig::parse(&json::encode(&value).unwrap()).is_err());
+}
+
+#[test]
+fn explicit_deny_all_bundle_is_valid_without_inventing_a_unit_or_reader() {
+    let parsed = FilingDeploymentConfig::parse(include_bytes!(
+        "fixtures/filing-deployment-deny-all.json")).unwrap();
+    assert_eq!(parsed.world().to_string(), "shp.fixture");
+    assert_eq!(parsed.policy_epoch(), 1);
+    assert_eq!(parsed.bases_epoch(), 1);
+    let expected = DisclosurePolicy::new(1, vec![(world(), Label::public())], vec![], vec![]).unwrap();
+    assert_eq!(parsed.policy_digest(), expected.digest());
+}
+
+#[test]
+fn authorization_fingerprint_binds_reader_decider_use_and_mapping_independently_of_bases() {
+    let value = minimal();
+    let original = parse(&value);
+    let encoded = json::encode(&value).unwrap();
+    let mut padded = b" \n\t".to_vec();
+    padded.extend_from_slice(&encoded);
+    padded.extend_from_slice(b"\r\n ");
+    let padded = FilingDeploymentConfig::parse(&padded).unwrap();
+    assert_eq!(original.authorization_digest(), padded.authorization_digest());
+
+    for (coordinate, replacement) in [
+        (vec!["readers", "0", "principal"], text("another-authenticated-reader")),
+        (vec!["readers", "0", "scope", "principal"], text("another-original-decider")),
+        (vec!["readers", "0", "purpose"], text("different-purpose")),
+        (vec!["readers", "0", "usage", "sources", "0", "conditions"],
+            object([("synthetic-attribution", text(hash(b"synthetic attribution evidence")))])),
+    ] {
+        let mut changed = value.clone();
+        *path(&mut changed, &coordinate) = replacement;
+        let changed = parse(&changed);
+        assert_eq!(original.policy_digest(), changed.policy_digest());
+        assert_ne!(original.authorization_digest(), changed.authorization_digest(), "unbound {coordinate:?}");
+        assert_eq!(original.registry_digest(), changed.registry_digest());
+    }
+    let mut mapping = value.clone();
+    *path(&mut mapping, &["page700_mappings"]) = JsonValue::Array(vec![object([
+        ("reader", text("reader")), ("company_id", text("C001060")), ("calendar_year", JsonValue::unsigned(2025)),
+        ("mapping", object([("context", text("CELL-FIL")), ("seq", JsonValue::unsigned(3)),
+            ("digest", text(hash(b"synthetic mapping selection")))])),
+        ("sender_taint", JsonValue::Array(vec![])),
+    ])]);
+    let mapping = parse(&mapping);
+    assert_eq!(original.policy_digest(), mapping.policy_digest());
+    assert_ne!(original.authorization_digest(), mapping.authorization_digest());
+
+    let mut units = value.clone();
+    *path(&mut units, &["registry", "bindings", "0", "unit"]) = text("MMBtu");
+    let units = parse(&units);
+    assert_eq!(original.authorization_digest(), units.authorization_digest());
+    assert_ne!(original.registry_digest(), units.registry_digest());
+    let mut epoch = value;
+    let document = path(&mut epoch, &["registry", "bases_toml"]).as_str().unwrap()
+        .replace("epoch = 1", "epoch = 2");
+    *path(&mut epoch, &["registry", "bases_toml"]) = text(document);
+    let epoch = parse(&epoch);
+    assert_eq!(original.authorization_digest(), epoch.authorization_digest());
+    assert_eq!(epoch.bases_epoch(), 2);
+    assert_ne!(original.registry_digest(), epoch.registry_digest());
+}
+
+fn return_selector() -> JsonValue {
+    object([
+        ("reader", text("reader")), ("calendar_year", JsonValue::unsigned(2025)),
+        ("mapping", object([
+            ("context", text("CELL-FIL")), ("seq", JsonValue::unsigned(7)),
+            ("digest", text(hash(b"synthetic retained annual population admission"))),
+        ])),
+        ("sender_taint", JsonValue::Array(vec![])),
+    ])
+}
+fn return_configuration() -> JsonValue {
+    let mut value = minimal();
+    *path(&mut value, &["schema"]) = text("fpline.filing-deployment/2");
+    map(&mut value).insert("return_mappings".into(), JsonValue::Array(vec![return_selector()]));
+    value
+}
+
+#[test]
+fn version_two_selects_complete_retained_populations_and_rejects_invented_authority() {
+    let value = return_configuration();
+    parse(&value);
+    for (coordinate, replacement) in [
+        (vec!["reader"], text("unconfigured")),
+        (vec!["calendar_year"], JsonValue::unsigned(1899)),
+        (vec!["calendar_year"], JsonValue::unsigned(9999)),
+        (vec!["calendar_year"], text("2025")),
+        (vec!["mapping", "context"], text("CELL-SRC")),
+        (vec!["mapping", "seq"], JsonValue::unsigned(0)),
+        (vec!["mapping", "digest"], text(Digest::from_bytes([0; 32]))),
+        (vec!["sender_taint"], JsonValue::Array(vec![object([
+            ("kind", text("restricted")), ("scope", JsonValue::Null),
+        ])])),
+    ] {
+        let mut changed = value.clone();
+        *path(path(&mut changed, &["return_mappings", "0"]), &coordinate) = replacement;
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err(), "accepted {coordinate:?}");
+    }
+    for (key, operand) in [
+        ("company_ids", JsonValue::Array(vec![text("C000101")])),
+        ("cards", JsonValue::Array(vec![])), ("fact_ids", JsonValue::Array(vec![])),
+        ("median", text("1/10")), ("available_at", JsonValue::unsigned(0)),
+        ("concept_qualified", JsonValue::Bool(true)),
+    ] {
+        let mut changed = value.clone();
+        map(path(&mut changed, &["return_mappings", "0"])).insert(key.into(), operand);
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err(), "accepted {key}");
+    }
+    let mut duplicate = value.clone();
+    *path(&mut duplicate, &["return_mappings"]) = JsonValue::Array(vec![return_selector(), return_selector()]);
+    assert!(FilingDeploymentConfig::parse(&json::encode(&duplicate).unwrap()).is_err());
+    let mut second_reader = value.clone();
+    let mut alias = path(&mut second_reader, &["readers", "0"]).clone();
+    *path(&mut alias, &["principal"]) = text("alias-reader");
+    let JsonValue::Array(readers) = path(&mut second_reader, &["readers"]) else { panic!("reader array"); };
+    readers.push(alias);
+    let mut alias_selector = return_selector();
+    *path(&mut alias_selector, &["reader"]) = text("alias-reader");
+    *path(&mut second_reader, &["return_mappings"]) = JsonValue::Array(vec![return_selector(), alias_selector]);
+    assert!(FilingDeploymentConfig::parse(&json::encode(&second_reader).unwrap()).is_err(),
+        "two current principals cannot install competing populations for the same original-decider scope");
+    let mut missing = value.clone(); map(&mut missing).remove("return_mappings");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&missing).unwrap()).is_err());
+    let mut old = value; *path(&mut old, &["schema"]) = text("fpline.filing-deployment/1");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&old).unwrap()).is_err(), "version one cannot ignore new selectors");
+}
+
+#[test]
+fn population_authority_changes_are_fenced_and_version_one_fingerprints_remain_identical() {
+    let old = minimal();
+    let expected = JsonValue::Object(["schema", "world", "policy", "readers", "page700_mappings"]
+        .into_iter().map(|name| (name.to_owned(), old.get(name).unwrap().clone())).collect());
+    assert_eq!(parse(&old).authorization_digest(), hash(&json::encode(&expected).unwrap()),
+        "the new parser must preserve already-persisted version one fences");
+    let mut empty_upgrade = old.clone();
+    *path(&mut empty_upgrade, &["schema"]) = text("fpline.filing-deployment/2");
+    map(&mut empty_upgrade).insert("return_mappings".into(), JsonValue::Array(vec![]));
+    assert_ne!(parse(&old).authorization_digest(), parse(&empty_upgrade).authorization_digest(),
+        "a schema migration is an explicit authority change");
+    let value = return_configuration(); let original = parse(&value);
+    for (coordinate, replacement) in [
+        (vec!["calendar_year"], JsonValue::unsigned(2024)),
+        (vec!["mapping", "seq"], JsonValue::unsigned(8)),
+        (vec!["mapping", "digest"], text(hash(b"synthetic revised population"))),
+        (vec!["sender_taint"], JsonValue::Array(vec![object([
+            ("kind", text("restricted")), ("scope", text("reviewers")),
+        ])])),
+    ] {
+        let mut changed = value.clone();
+        *path(path(&mut changed, &["return_mappings", "0"]), &coordinate) = replacement;
+        let changed = parse(&changed);
+        assert_eq!(original.policy_digest(), changed.policy_digest());
+        assert_eq!(original.registry_digest(), changed.registry_digest());
+        assert_ne!(original.authorization_digest(), changed.authorization_digest(), "unbound {coordinate:?}");
+    }
+}
+
+#[test]
+fn version_three_requires_explicit_declarations_and_preserves_earlier_epoch_fingerprints() {
+    for old in [minimal(), return_configuration()] {
+        let mut names = vec!["schema", "world", "policy", "readers", "page700_mappings"];
+        if old.get("return_mappings").is_some() { names.push("return_mappings"); }
+        let original = JsonValue::Object(names.into_iter()
+            .map(|name| (name.to_owned(), old.get(name).unwrap().clone())).collect());
+        assert_eq!(parse(&old).authorization_digest(), hash(&json::encode(&original).unwrap()),
+            "existing version one and two fences must remain byte-identical");
+    }
+    let mut value = return_configuration();
+    let old_digest = parse(&value).authorization_digest();
+    *path(&mut value, &["schema"]) = text("fpline.filing-deployment/3");
+    assert!(FilingDeploymentConfig::parse(&json::encode(&value).unwrap()).is_err());
+    map(&mut value).insert("cross_schedule_inputs".into(), JsonValue::Array(vec![]));
+    let parsed = parse(&value);
+    assert_ne!(parsed.authorization_digest(), old_digest);
+    assert!(parsed.quantity_registry().basis::<fpline_units::EnergyKind>(
+        &fpline_core::BasisId::parse("BTU-IT").unwrap()).is_ok());
+    for invalid in [JsonValue::Null, text("path-to-implicit-input.json"), JsonValue::Array(vec![object([])])] {
+        let mut changed = value.clone();
+        *path(&mut changed, &["cross_schedule_inputs"]) = invalid;
+        assert!(FilingDeploymentConfig::parse(&json::encode(&changed).unwrap()).is_err());
+    }
+}

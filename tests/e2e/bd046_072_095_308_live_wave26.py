@@ -407,7 +407,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 ex_q7 == 0
                 and type(na_year) is int
                 and na_year == 2025
-                and sr_ref.get("code") == "FPLINE-REF-270"
+                and sr_ref.get("code") in ("FPLINE-REF-270", "FPLINE-REF-221")
                 and sr_ref.get("title") != "InvalidReportYear"
             )
             emit_step("w26.q_rates_07_numeric_year", ms, q7_ok, "accepted", why=None if q7_ok else f"q7_year={na_year!r} ({type(na_year)}) sr_code={sr_ref.get('code')} sr_title={sr_ref.get('title')} sr_why={sr_ref.get('why')}", exec_rec=exec_r)

@@ -20,6 +20,8 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod combiner;
+
 /// Committed head pointer for one context.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ContextHead {
@@ -198,6 +200,11 @@ pub enum LedgerError {
     },
     /// Repair plan digest mismatch or missing plan.
     InvalidRepairPlan { detail: String },
+    /// A transaction id was reused with different submitted inputs (exit 6).
+    CombinerConflict { transaction_id: String },
+    /// Committed cross-context evidence is missing, corrupt, or inconsistent.
+    /// No recovered store is published from an incomplete transaction (exit 4).
+    CombinerIntegrity { detail: String },
     Codec(CodecError),
     Io { detail: String },
 }
@@ -213,6 +220,8 @@ impl LedgerError {
             Self::WriterDegraded(_) | Self::StoreLocked { .. } => 4,
             Self::StaleRepairHeads { exit_code, .. } => *exit_code,
             Self::InvalidRepairPlan { .. } => 6,
+            Self::CombinerConflict { .. } => 6,
+            Self::CombinerIntegrity { .. } => 4,
             Self::Codec(_) | Self::Io { .. } => 8,
         }
     }
@@ -267,6 +276,14 @@ impl fmt::Display for LedgerError {
                 expected.seq, observed.seq
             ),
             Self::InvalidRepairPlan { detail } => write!(f, "invalid repair plan: {detail}"),
+            Self::CombinerConflict { transaction_id } => write!(
+                f,
+                "cross-context transaction `{transaction_id}` was already submitted with different inputs (exit 6)"
+            ),
+            Self::CombinerIntegrity { detail } => write!(
+                f,
+                "cross-context recovery stopped; committed evidence is incomplete: {detail} (FPLINE-REF-542, exit 4)"
+            ),
             Self::Codec(c) => write!(f, "ledger codec error: {c}"),
             Self::Io { detail } => write!(f, "ledger I/O error: {detail}"),
         }
@@ -292,6 +309,8 @@ pub struct LedgerStore {
     degraded: BTreeMap<ContextId, RuntimeRefusal>,
     generations: BTreeMap<ContextId, u64>,
     staged_combiner: BTreeMap<String, Vec<LedgerBatch>>,
+    committed_combiner: BTreeMap<String, combiner::CommittedTransaction>,
+    active_combiner_segments: BTreeMap<ContextId, Digest>,
     laws: Vec<Box<dyn CommitLaw>>,
 }
 
@@ -431,9 +450,12 @@ impl LedgerStore {
             degraded: BTreeMap::new(),
             generations: BTreeMap::new(),
             staged_combiner: BTreeMap::new(),
+            committed_combiner: BTreeMap::new(),
+            active_combiner_segments: BTreeMap::new(),
             laws: vec![Box::new(AllocationConservationLaw)],
         };
         store.load_existing_segments()?;
+        store.load_committed_transactions()?;
         Ok(store)
     }
 
@@ -497,11 +519,17 @@ impl LedgerStore {
     }
 
     pub fn active_segment_name(&self, context: ContextId) -> String {
+        if let Some(digest) = self.active_combiner_segments.get(&context) {
+            return combiner::snapshot_name(*digest);
+        }
         let generation = self.generations.get(&context).copied().unwrap_or(1);
         format!("gen-{generation:06}.seg")
     }
 
     pub fn active_segment_path(&self, context: ContextId) -> PathBuf {
+        if self.active_combiner_segments.contains_key(&context) {
+            return self.combiner_dir().join(self.active_segment_name(context));
+        }
         self.context_dir(context).join(self.active_segment_name(context))
     }
 
@@ -644,6 +672,15 @@ impl LedgerStore {
         let producer = producer.into();
         let code_rev = code_rev.into();
 
+        // Only the combiner may publish a batch that participates in a transaction.
+        // Bypassing its commit record would make a partial transaction authoritative.
+        if combiner_tx_id.is_some() {
+            return Err(LedgerError::InvalidRepairPlan {
+                detail: "cross-context batches must use stage_cross_context and commit_staged_transaction"
+                    .to_owned(),
+            });
+        }
+
         // 1. Refuse if degraded (542 WriterDegraded, exit 4).
         if let Some(refusal) = self.degraded.get(&context) {
             return Err(LedgerError::WriterDegraded(refusal.clone()));
@@ -733,19 +770,37 @@ impl LedgerStore {
         let dir = self.context_dir(context);
         if verify_os_dirs {
             self.verify_pinned_root_dir()?;
-            ensure_real_ledger_dir(&dir, false)?;
         }
-        let seg_name = self.active_segment_name(context);
+        ensure_real_ledger_dir(&dir, false)?;
+        // A committed combiner snapshot is immutable evidence. Roll the next ordinary
+        // append into a new standard generation instead of replacing that snapshot.
+        let mut generation = self.generations.get(&context).copied().unwrap_or(1);
+        if self.active_combiner_segments.contains_key(&context) {
+            generation = generation.checked_add(1).ok_or_else(|| LedgerError::Io {
+                detail: "ledger generation exhausted".to_owned(),
+            })?;
+        }
+        let seg_name = format!("gen-{generation:06}.seg");
         let seg_digest = hash::hash(&seg_bytes);
-        if let Err(fault) = publish_durable_with_fs(
-            fs,
-            &dir,
-            &seg_name,
-            &seg_bytes,
-            IntegrityCheck::Blake3(seg_digest),
-            durability,
-            false,
-        ) {
+        let publication = (|| {
+            // An existing directory may have survived an earlier failed flush.
+            // Re-confirm its name before acknowledging any referenced segment.
+            let mode = fs.flush_mode();
+            fs.flush_dir(&self.root_dir, mode)?;
+            if let Some(parent) = self.root_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs.flush_dir(parent, mode)?;
+            }
+            publish_durable_with_fs(
+                fs,
+                &dir,
+                &seg_name,
+                &seg_bytes,
+                IntegrityCheck::Blake3(seg_digest),
+                durability,
+                false,
+            )
+        })();
+        if let Err(fault) = publication {
             let degraded_refusal = RuntimeRefusal::writer_degraded(
                 context.as_str(),
                 current.seq,
@@ -779,7 +834,8 @@ impl LedgerStore {
                 .insert((context, d.subject.clone()), new_head);
         }
         self.batches.insert(context, candidate_batches);
-        self.generations.entry(context).or_insert(1);
+        self.generations.insert(context, generation);
+        self.active_combiner_segments.remove(&context);
 
         let mut mmr = MmrAccumulator::new();
         for b in self.batches_for(context) {
@@ -796,246 +852,6 @@ impl LedgerStore {
             backend_manifest_digest: self.backend_manifest_digest(),
             segment_file: seg_name,
         })
-    }
-
-    /// Stage a multi-context transaction invisibly inside the Combiner.
-    /// Readers at current committed heads see NONE of the staged deltas until
-    /// `commit_staged_transaction` lands its durable commit record (`combiner_invisible`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn stage_cross_context(
-        &mut self,
-        tx_id: impl Into<String>,
-        entries: Vec<CrossContextEntry>,
-        code_rev: impl Into<String>,
-        stack_lock_digest: Digest,
-        record_time: TimeEvidence,
-    ) -> Result<(), LedgerError> {
-        let tx_id = tx_id.into();
-        let code_rev = code_rev.into();
-        if entries.is_empty() {
-            return Err(LedgerError::InvalidRepairPlan {
-                detail: format!("cross-context combiner tx `{tx_id}` must contain at least one entry"),
-            });
-        }
-        if self.staged_combiner.contains_key(&tx_id) {
-            return Err(LedgerError::InvalidRepairPlan {
-                detail: format!("duplicate staged combiner transaction `{tx_id}`"),
-            });
-        }
-        let mut staged = Vec::with_capacity(entries.len());
-        let mut seen_contexts = BTreeSet::new();
-        for (ctx, batch_id, producer, mut deltas, mut witnesses) in entries {
-            if !seen_contexts.insert(ctx) {
-                return Err(LedgerError::InvalidRepairPlan {
-                    detail: format!(
-                        "cross-context combiner tx `{tx_id}` contains duplicate context {ctx}"
-                    ),
-                });
-            }
-            if let Some(refusal) = self.degraded.get(&ctx) {
-                return Err(LedgerError::WriterDegraded(refusal.clone()));
-            }
-            if let Some(owner) = self.owners.get(&ctx)
-                && owner != &producer
-                && ctx != ContextId::CellQuar
-            {
-                return Err(LedgerError::DuplicateWriter {
-                    context: ctx,
-                    owner: owner.clone(),
-                    attempted: producer,
-                    quarantined_seq: 0,
-                });
-            }
-            self.validate_witnesses(&witnesses)?;
-            deltas.sort();
-            witnesses.sort();
-            let head = self.head(ctx);
-            let next_seq = head.seq.checked_add(1).ok_or_else(|| LedgerError::InvalidRepairPlan {
-                detail: format!("sequence overflow staging context `{ctx}`"),
-            })?;
-            let batch = LedgerBatch {
-                batch_id,
-                context: ctx,
-                cell: 0,
-                epoch: 0,
-                seq: next_seq,
-                prev_hash: head.digest,
-                durability: DurabilityClass::Durable,
-                deltas,
-                witnesses,
-                producer,
-                code_rev: code_rev.clone(),
-                stack_lock_digest,
-                record_time,
-                combiner_tx_id: Some(tx_id.clone()),
-            };
-            for law in &self.laws {
-                law.check(&batch).map_err(LedgerError::Law)?;
-            }
-            staged.push(batch);
-        }
-        self.staged_combiner.insert(tx_id, staged);
-        Ok(())
-    }
-
-    /// Atomically validate all witnesses and commit a staged cross-context transaction.
-    pub fn commit_staged_transaction(
-        &mut self,
-        tx_id: &str,
-    ) -> Result<Vec<CommitReceipt>, LedgerError> {
-        let mut fs = OsDurableFs::new();
-        self.commit_staged_transaction_inner(&mut fs, tx_id, true)
-    }
-
-    /// Atomically validate all witnesses and commit a staged cross-context transaction
-    /// using an explicit [`DurableFs`] (enables PO-TRENCH-9 fault injection in `BD-031`).
-    pub fn commit_staged_transaction_with_fs<F: DurableFs>(
-        &mut self,
-        fs: &mut F,
-        tx_id: &str,
-    ) -> Result<Vec<CommitReceipt>, LedgerError> {
-        self.commit_staged_transaction_inner(fs, tx_id, false)
-    }
-
-    fn commit_staged_transaction_inner<F: DurableFs>(
-        &mut self,
-        fs: &mut F,
-        tx_id: &str,
-        verify_os_dirs: bool,
-    ) -> Result<Vec<CommitReceipt>, LedgerError> {
-        // Re-validate every witness (against shared pre-tx snapshot), owner, law, OS dir, and
-        // segment encoding BEFORE removing `tx_id` so intra-tx cross-context witnesses stay valid
-        // and validation/encoding errors never leave partial state or drop the staged tx (`W15-LD-1`).
-        {
-            let Some(staged) = self.staged_combiner.get(tx_id) else {
-                return Err(LedgerError::InvalidRepairPlan {
-                    detail: format!("unknown staged combiner transaction `{tx_id}`"),
-                });
-            };
-            if verify_os_dirs {
-                self.verify_pinned_root_dir()?;
-            }
-            for batch in staged {
-                if let Some(refusal) = self.degraded.get(&batch.context) {
-                    return Err(LedgerError::WriterDegraded(refusal.clone()));
-                }
-                if let Some(owner) = self.owners.get(&batch.context)
-                    && owner != &batch.producer
-                    && batch.context != ContextId::CellQuar
-                {
-                    return Err(LedgerError::DuplicateWriter {
-                        context: batch.context,
-                        owner: owner.clone(),
-                        attempted: batch.producer.clone(),
-                        quarantined_seq: 0,
-                    });
-                }
-                self.validate_witnesses(&batch.witnesses)?;
-                let live_head = self.head(batch.context);
-                let expected_next = live_head.seq.checked_add(1);
-                if expected_next != Some(batch.seq) || live_head.digest != batch.prev_hash {
-                    return Err(LedgerError::StaleWitness {
-                        context: batch.context,
-                        subject: "<context-head>".to_owned(),
-                        expected_seq: batch.seq.saturating_sub(1),
-                        observed_seq: live_head.seq,
-                    });
-                }
-                for law in &self.laws {
-                    law.check(batch).map_err(LedgerError::Law)?;
-                }
-                let mut cand = self.batches.get(&batch.context).cloned().unwrap_or_default();
-                cand.push(batch.clone());
-                let _ = encode_segment(batch.context, &cand, SEG_VERSION_POLICY.current())
-                    .map_err(LedgerError::Codec)?;
-            }
-            if verify_os_dirs {
-                // Validate every participating real directory BEFORE creating any directory.
-                for batch in staged {
-                    Self::check_real_context_dir(&self.context_dir(batch.context), true)?;
-                }
-                for batch in staged {
-                    ensure_real_ledger_dir(&self.context_dir(batch.context), false)?;
-                }
-            } else {
-                for batch in staged {
-                    fs.check_dir(&self.context_dir(batch.context)).map_err(|fault| {
-                        LedgerError::Io {
-                            detail: format!("preflight context dir check failed for `{tx_id}`: {fault}"),
-                        }
-                    })?;
-                }
-            }
-        }
-        let staged = self
-            .staged_combiner
-            .remove(tx_id)
-            .expect("validated staged tx present");
-        let staged_backup = staged.clone();
-        let participating: Vec<ContextId> = staged.iter().map(|b| b.context).collect();
-        let mut receipts = Vec::with_capacity(staged.len());
-        for batch in staged {
-            let b_ctx = batch.context;
-            let b_id = batch.batch_id.clone();
-            // Preserve all pre-validated witnesses (both same-context and cross-context);
-            // `witnesses_prevalidated = true` skips redundant live re-checks so committing
-            // `batch 0` does not falsely invalidate `batch 1`'s pre-tx snapshot witness.
-            match self.append_batch_core(
-                fs,
-                batch.context,
-                batch.batch_id,
-                batch.producer,
-                batch.code_rev,
-                batch.stack_lock_digest,
-                batch.durability,
-                batch.deltas,
-                batch.witnesses,
-                Some(batch.record_time),
-                batch.combiner_tx_id,
-                verify_os_dirs,
-                true,
-            ) {
-                Ok(r) => receipts.push(r),
-                Err(err) => {
-                    let is_persist = matches!(err, LedgerError::PersistenceFault { .. });
-                    if !is_persist && receipts.is_empty() {
-                        // Pre-publish failure on batch 0 leaves nothing committed; restore staged tx!
-                        self.staged_combiner.insert(tx_id.to_owned(), staged_backup);
-                        return Err(err);
-                    }
-                    // On any mid-commit failure (persistence fault OR partial commit after >=1 batch),
-                    // halt publication across EVERY participating context for reviewed F2(b) repair.
-                    for ctx in &participating {
-                        let verified_seq = self.head(*ctx).seq;
-                        self.degraded.entry(*ctx).or_insert_with(|| {
-                            RuntimeRefusal::writer_degraded(
-                                ctx.as_str(),
-                                verified_seq,
-                                format!("cross-context tx `{tx_id}` failed mid-commit; publication stopped pending F2(b) repair"),
-                            )
-                        });
-                    }
-                    if is_persist {
-                        return Err(err);
-                    }
-                    let degraded_refusal = self.degraded[&b_ctx].clone();
-                    let indeterminate_refusal = RuntimeRefusal::indeterminate(
-                        b_ctx.as_str(),
-                        &b_id,
-                        format!("cross-context tx `{tx_id}` partially committed before error: {err}"),
-                    );
-                    return Err(LedgerError::PersistenceFault {
-                        context: b_ctx,
-                        degraded_refusal: Box::new(degraded_refusal),
-                        indeterminate_refusal: Box::new(indeterminate_refusal),
-                        cause: PersistFault::VerificationFailed {
-                            detail: format!("partial cross-context commit in tx `{tx_id}`: {err}"),
-                        },
-                    });
-                }
-            }
-        }
-        Ok(receipts)
     }
 
     fn check_real_context_dir(dir: &Path, allow_missing: bool) -> Result<(), LedgerError> {
@@ -1061,7 +877,6 @@ impl LedgerStore {
         }
         Ok(())
     }
-
     /// Non-mutating §39.11 F2 verifier: inspects segment bytes on disk without EVER modifying
     /// them and classifies exact damage into Healthy / F2(a) / F2(b) / F2(c).
     pub fn log_verify_segment(
@@ -1071,8 +886,10 @@ impl LedgerStore {
         has_staged_cross_context: bool,
     ) -> Result<F2Disposition, LedgerError> {
         self.verify_pinned_root_dir()?;
-        Self::check_real_context_dir(&self.context_dir(context), false)?;
         let seg_path = self.active_segment_path(context);
+        if let Some(parent) = seg_path.parent() {
+            Self::check_real_context_dir(parent, false)?;
+        }
         let bytes = OsDurableFs::new().read_bytes(&seg_path).map_err(|e| LedgerError::Io {
             detail: format!("failed reading segment `{}`: {e}", seg_path.display()),
         })?;
@@ -1080,7 +897,7 @@ impl LedgerStore {
             context,
             &bytes,
             acked_boundary_seq,
-            has_staged_cross_context,
+            has_staged_cross_context || self.active_combiner_segments.contains_key(&context),
         ))
     }
 
@@ -1196,8 +1013,10 @@ impl LedgerStore {
         let ctx = plan.context;
         let allow_empty_missing =
             plan.verified_prefix_seq == 0 && plan.source_segment_digest == hash::hash(b"");
-        Self::check_real_context_dir(&self.context_dir(ctx), allow_empty_missing)?;
         let old_path = self.active_segment_path(ctx);
+        if let Some(parent) = old_path.parent() {
+            Self::check_real_context_dir(parent, allow_empty_missing)?;
+        }
         let old_bytes = match fs::symlink_metadata(&old_path) {
             Ok(_) => OsDurableFs::new().read_bytes(&old_path).map_err(|e| LedgerError::Io {
                 detail: format!("failed reading old segment `{}`: {e}", old_path.display()),
@@ -1248,6 +1067,7 @@ impl LedgerStore {
                 ),
             });
         }
+        self.check_combiner_repair_prefix(ctx, &verified_batches)?;
         let new_gen = self
             .generations
             .get(&ctx)
@@ -1266,6 +1086,15 @@ impl LedgerStore {
         let ctx_dir = self.context_dir(ctx);
         ensure_real_ledger_dir(&ctx_dir, false)?;
         let mut os_fs = OsDurableFs::new();
+        let mode = os_fs.flush_mode();
+        os_fs.flush_dir(&self.root_dir, mode).map_err(|cause| LedgerError::Io {
+            detail: format!("repair context directory publication failed: {cause}"),
+        })?;
+        if let Some(parent) = self.root_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            os_fs.flush_dir(parent, mode).map_err(|cause| LedgerError::Io {
+                detail: format!("repair ledger directory publication failed: {cause}"),
+            })?;
+        }
         publish_durable_with_fs(
             &mut os_fs,
             &ctx_dir,
@@ -1280,6 +1109,7 @@ impl LedgerStore {
         })?;
 
         self.generations.insert(ctx, new_gen);
+        self.active_combiner_segments.remove(&ctx);
         self.batches.insert(ctx, verified_batches);
         self.degraded.remove(&ctx);
         self.rebuild_subject_heads();

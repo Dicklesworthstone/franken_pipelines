@@ -218,7 +218,7 @@ pub fn render_next_actions(
     for fix in fixes {
         let mut args = BTreeMap::new();
         let mut cli_parts: Vec<String> = std::iter::once("fpline".to_owned())
-            .chain(fix.verb.split('.').map(ToOwned::to_owned))
+            .chain(crate::cli_command_words(&fix.verb).map(ToOwned::to_owned))
             .collect();
         for ActionArgument { name, value } in &fix.arguments {
             if args.contains_key(name) {
