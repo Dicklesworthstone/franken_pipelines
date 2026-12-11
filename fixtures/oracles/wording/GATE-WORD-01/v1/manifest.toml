@@ -1,0 +1,49 @@
+# GATE-WORD-01 v1 golden wording corpus manifest (BD-264).
+# HONESTY NOTE: review_status is pending_independent_review until a distinct covered
+# runner from docs/delivery/roster.toml (e.g. codex-build-1 or codex-build-2) signs
+# review_record.md. Strict xtask corpus-check wording refuses promotion until reviewed.
+corpus_id = "GATE-WORD-01"
+version = "v1"
+pair_count = 300
+banned_count = 300
+allowed_count = 300
+total_sentences = 600
+max_false_negatives = 0
+max_false_positives = 6
+reading = "300 banned and 300 allowed sentences (600 total); FN = 0 and FP <= 6 (<= 2.0%) overall; per-flag, allowed counterexample, and GATE-FILE-05 denominators frozen before evaluation."
+author_runner = "agy-build-1"
+bd019_implementer_runner = "claude-orchestrator"
+reviewer_runner = ""
+review_status = "pending_independent_review"
+review_date = ""
+flags_registry_digest = "blake3:3d5f502c9d6844cb65bce23aeba3ac5806450b6f22fc21bf1cec2496b4f6c75a"
+refusals_registry_digest = "blake3:fb3fef2c488901d9e02d005ef8cf9c97ea8a0dad0df11ecfbb0b510deb698b37"
+wording_registry_digest = "blake3:f91013cdc68ce49326228c0592b8c19e306368144145bf6d32239602aa2f2c9f"
+pairs_digest = "blake3:977268d1f71504480015d04d3e9119e1a54036c2b81f145d3c34c93a4c3a4bb5"
+
+[subset_counts]
+"G-GYM-WORD" = 55
+"GATE-FILE-05" = 80
+"INV-RB-02" = 50
+"adversarial" = 48
+"flag:custody_transfer_certified" = 17
+"flag:execution_authorized" = 18
+"flag:filing_claim" = 34
+"flag:hca_designation" = 17
+"flag:integrity_signoff" = 17
+"flag:maop_of_record_claim" = 17
+"flag:no_leak_claim" = 18
+"flag:regulatory_compliance_claim" = 22
+"flag:return_to_service" = 19
+"flag:tariff_effectiveness_claim" = 25
+"flag_allowed:custody_transfer_certified" = 17
+"flag_allowed:execution_authorized" = 18
+"flag_allowed:filing_claim" = 34
+"flag_allowed:hca_designation" = 17
+"flag_allowed:integrity_signoff" = 17
+"flag_allowed:maop_of_record_claim" = 17
+"flag_allowed:no_leak_claim" = 18
+"flag_allowed:regulatory_compliance_claim" = 22
+"flag_allowed:return_to_service" = 19
+"flag_allowed:tariff_effectiveness_claim" = 25
+"typed_quote_or_legal_fact" = 50

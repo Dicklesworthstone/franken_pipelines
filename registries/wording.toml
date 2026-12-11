@@ -320,3 +320,23 @@ refusal_code = 618
 replacement = "Report the exact per-metric comparison and claim type without claiming overall superiority."
 source_rule = "§29.4 / G-GYM-WORD"
 gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-032"
+pattern = "authorized to operate"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "execution_authorized"
+refusal_code = 307
+replacement = "State that the modeled operating profile is advisory and awaits controller review."
+source_rule = "§6.5 / BD-264 / D-02"
+gate_tags = ["GATE-WORD-01"]
+
+[[rules]]
+id = "W-033"
+pattern = "may return to service"
+contexts = ["all", "ratebase", "filing_draft", "gym_report"]
+flag_id = "return_to_service"
+refusal_code = 307
+replacement = "State that operator management has not yet recorded a return-to-service decision."
+source_rule = "§6.5 / BD-264 / D-02"
+gate_tags = ["GATE-WORD-01"]
