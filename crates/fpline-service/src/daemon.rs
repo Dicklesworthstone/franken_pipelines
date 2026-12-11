@@ -172,6 +172,8 @@ pub struct ServiceNode {
     #[cfg(feature = "m0")]
     pub(crate) forecast_verifier: Option<Box<dyn crate::forecast_verify::ForecastReadVerifier>>,
     #[cfg(feature = "m0")]
+    pub(crate) skill_owner: Option<Box<dyn fpline_forecast::skill::SkillEvidenceOwner + Send + Sync>>,
+    #[cfg(feature = "m0")]
     pub(crate) forecast_logs: crate::forecast_log::ForecastLogPolicies,
     #[cfg(feature = "m0")]
     pub(crate) filing_reads: Option<crate::filing_access::FilingReadConfig>,
@@ -317,6 +319,8 @@ impl ServiceNode {
             role_catalog_digest,
             #[cfg(feature = "m0")]
             forecast_verifier: None,
+            #[cfg(feature = "m0")]
+            skill_owner: None,
             #[cfg(feature = "m0")]
             forecast_logs: Default::default(),
             #[cfg(feature = "m0")]

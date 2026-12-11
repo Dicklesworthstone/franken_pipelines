@@ -664,6 +664,60 @@ impl ServiceNode {
         Ok(rule)
     }
 
+    /// Replay and independently verify one committed `CELL-FCST` forecast at a retained history cut.
+    /// Used by paired skill evaluation so every candidate, fallback, and reference observation flows
+    /// through the same source-access, CAS-prefix, and `ForecastReadVerifier` checks as `forecast.show --verify`.
+    pub(crate) fn verify_committed_forecast_at(
+        &self,
+        session: &VerifiedSession,
+        registration_id: &str,
+        anchor_id: &str,
+        anchor_digest: Digest,
+        head: ContextHead,
+        cut_earliest_unix_secs: i64,
+    ) -> Result<VerifiedForecastScore, VerificationError> {
+        let Some(stored) = self.forecasts.get(registration_id).filter(|stored| {
+            stored.committed
+                && stored.registration.world == session.world
+                && (stored.registration.author_principal == session.principal_id
+                    || session.roles.contains(&ServiceRoleCap::RepairAdmin))
+        }) else {
+            return Err(VerificationError::Denied);
+        };
+        let present = self
+            .ledger
+            .batches_for(ContextId::CellFcst)
+            .iter()
+            .take_while(|batch| batch.seq <= head.seq)
+            .any(|batch| {
+                batch
+                    .deltas
+                    .iter()
+                    .any(|delta| delta.kind == "forecast.commit" && delta.subject == registration_id)
+            });
+        if !present {
+            return Err(VerificationError::Unavailable);
+        }
+        if self
+            .verify_forecast_source_access(session, stored, "forecast.skill")
+            .is_err()
+        {
+            return Err(VerificationError::Denied);
+        }
+        let history = self
+            .forecast_history_at(stored, head)
+            .map_err(|_| VerificationError::Unavailable)?
+            .ok_or(VerificationError::Unavailable)?;
+        self.verify_forecast_history(
+            session,
+            stored,
+            &history,
+            anchor_id,
+            anchor_digest,
+            cut_earliest_unix_secs,
+        )
+    }
+
     fn verify_forecast_history(
         &self, session: &VerifiedSession, stored: &StoredForecast, history: &ForecastHistory,
         anchor_id: &str, anchor_digest: Digest, cut_earliest_unix_secs: i64,

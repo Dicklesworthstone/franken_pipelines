@@ -294,6 +294,77 @@ impl ServiceNode {
         let Some(mode) = req.get("mode").and_then(JsonValue::as_str) else { return self.w_usage(s, "CELL-FCST", verb, "InvalidMode", "forecast_score request requires `mode`."); };
         let bad617 = |msg: String| self.reply_refusal_for(Some(s), Some("CELL-FCST"), verb, 617, "ImproperScoringRule", &msg, ExitCode::Authorization, vec![]);
         match mode {
+            "cubic_cdf_crps" => {
+                let eval_cubic = |obj: &BTreeMap<String, JsonValue>| -> Result<ff::cdf::CertifiedCrps, String> {
+                    let raw = fpline_envelope::json::encode(&JsonValue::Object(obj.clone())).map_err(|e| e.to_string())?;
+                    let parsed = sc::decode_cubic_cdf_spec_json(&raw)?;
+                    let se = |e: ff::ScoreError| e.to_string();
+                    let sp = ff::QuantitySpace::new(&parsed.quantity, &parsed.unit).map_err(se)?;
+                    let start = tv(&sp, parsed.start)?;
+                    let mut segs = Vec::with_capacity(parsed.segments.len());
+                    for seg in &parsed.segments {
+                        let c = [pr(seg.controls[0])?, pr(seg.controls[1])?, pr(seg.controls[2])?];
+                        segs.push(ff::cdf::CubicCdfSegment::new(tv(&sp, seg.right)?, c));
+                    }
+                    let cdf = ff::cdf::PiecewiseCubicCdf::new(start, segs).map_err(se)?;
+                    let tol = ff::cdf::CrpsTolerance::from_admitted_row(
+                        &parsed.tolerance_id,
+                        parsed.tolerance_row_digest,
+                        tv(&sp, parsed.tolerance_absolute)?,
+                    ).map_err(se)?;
+                    cdf.crps(&tv(&sp, parsed.outcome)?, &tol).map_err(se)
+                };
+                let cert = match eval_cubic(req) { Ok(v) => v, Err(m) => return bad617(m) };
+                let mut data = BTreeMap::from([
+                    ("recipe".into(), JsonValue::string("forecast_score")),
+                    ("mode".into(), JsonValue::string("cubic_cdf_crps")),
+                    ("engine".into(), JsonValue::string("fpline-forecast::cdf::PiecewiseCubicCdf::crps")),
+                    ("method".into(), JsonValue::string(cert.method())),
+                    ("evaluation".into(), JsonValue::string(format!("{:?}", cert.evaluation()))),
+                    ("representation".into(), JsonValue::string(cert.representation().schema_name())),
+                    ("rule".into(), JsonValue::string(format!("{:?}", cert.rule()))),
+                    ("segment_count".into(), JsonValue::unsigned(cert.law().segments().len() as u64)),
+                    ("estimate".into(), f12(cert.estimate().get())),
+                    ("lower".into(), f12(cert.lower().get())),
+                    ("upper".into(), f12(cert.upper().get())),
+                    ("absolute_error".into(), f12(cert.absolute_error().get())),
+                    ("estimate_bits".into(), JsonValue::string(cert.estimate().to_bits().to_string())),
+                    ("lower_bits".into(), JsonValue::string(cert.lower().to_bits().to_string())),
+                    ("upper_bits".into(), JsonValue::string(cert.upper().to_bits().to_string())),
+                    ("absolute_error_bits".into(), JsonValue::string(cert.absolute_error().to_bits().to_string())),
+                    ("tolerance_id".into(), JsonValue::string(cert.tolerance().id())),
+                    ("tolerance_row_digest".into(), JsonValue::string(cert.tolerance().row_digest().to_hex())),
+                    ("tolerance_absolute".into(), f12(cert.tolerance().absolute().value().get())),
+                ]);
+                if let Some(ref_val) = req.get("reference").filter(|v| !matches!(v, JsonValue::Null)) {
+                    let JsonValue::Object(ref_obj) = ref_val else {
+                        return bad617("cubic_cdf_crps `reference` must be an object".into());
+                    };
+                    let ref_cert = match eval_cubic(ref_obj) { Ok(v) => v, Err(m) => return bad617(m) };
+                    let thresh_raw = match req.get("threshold") {
+                        None | Some(JsonValue::Null) => CanonicalF64::new(0.0).expect("0.0"),
+                        Some(v) => match parse_cf64_val(v, "threshold") { Ok(x) => x, Err(m) => return bad617(m) },
+                    };
+                    let thresh_tv = ff::TargetValue::new(cert.observation().space().clone(), thresh_raw);
+                    let cmp = match cert.improvement_over(&ref_cert, &thresh_tv) {
+                        Ok(c) => c,
+                        Err(e) => return bad617(e.to_string()),
+                    };
+                    let dec = match cmp.decision() {
+                        ff::cdf::ContrastDecision::Above => "above",
+                        ff::cdf::ContrastDecision::Below => "below",
+                        ff::cdf::ContrastDecision::Withheld => "withheld",
+                    };
+                    data.insert("reference_estimate".into(), f12(ref_cert.estimate().get()));
+                    data.insert("contrast".into(), JsonValue::Object(BTreeMap::from([
+                        ("decision".into(), JsonValue::string(dec)),
+                        ("lower".into(), f12(cmp.lower().get())),
+                        ("upper".into(), f12(cmp.upper().get())),
+                        ("threshold".into(), f12(cmp.threshold().value().get())),
+                    ])));
+                }
+                self.reply_ok_latest(verb, data, format!("forecast_score cubic_cdf_crps evaluated ({}, err<={:.3e})", cert.method(), cert.absolute_error().get()))
+            }
             "cdf_grid_crps" | "score" => {
                 let mut entry = req.clone();
                 if mode == "cdf_grid_crps" { entry.insert("kind".into(), JsonValue::string("cdf_grid_crps")); }
@@ -364,7 +435,7 @@ impl ServiceNode {
                 let data = BTreeMap::from([("recipe".into(), JsonValue::string("forecast_score")), ("mode".into(), JsonValue::string("climatology_and_leak")), ("engine".into(), JsonValue::string("fpline-forecast::score::{empirical_climatology,is_clairvoyant_leak_flagged,evaluate_arm_refusals,skill_score}")), ("climatology_prob".into(), f12(clim.probability().value().get())), ("clairvoyant_leak_flagged".into(), JsonValue::Bool(leak)), ("refusal_gate_passed".into(), JsonValue::Bool(ref_gate.passed)), ("refusal_share".into(), f12(ref_gate.refusal_share.get())), ("candidate_mean_brier".into(), f12(skill.candidate_mean_loss.get())), ("climatology_mean_brier".into(), f12(skill.reference_mean_loss.get())), ("brier_skill_score".into(), skill.skill.map_or(JsonValue::Null, |v| f12(v.get())))]);
                 self.reply_ok_latest(verb, data, format!("forecast_score climatology_and_leak: leak={leak} refusal_gate_passed={}", ref_gate.passed))
             }
-            _ => self.w_usage(s, "CELL-FCST", verb, "InvalidMode", "forecast_score mode must be score|cdf_grid_crps|contrast|climatology_and_leak|m0_register_info."),
+            _ => self.w_usage(s, "CELL-FCST", verb, "InvalidMode", "forecast_score mode must be score|cdf_grid_crps|cubic_cdf_crps|contrast|climatology_and_leak|m0_register_info."),
         }
     }
 }

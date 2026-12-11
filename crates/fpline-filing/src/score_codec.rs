@@ -147,6 +147,78 @@ pub fn decode_score_spec_json(raw: &[u8]) -> Result<ParsedScoreSpec, String> {
     }
 }
 
+/// Decoded cubic Bernstein CDF segment for certified outward-enclosure CRPS (`fpline-forecast::cdf`).
+#[derive(Clone, Debug)]
+pub struct ParsedCubicCdfSegment {
+    pub right: f64,
+    pub controls: [f64; 3],
+}
+
+/// Decoded request for certified piecewise cubic-CDF CRPS (`fpline-forecast::cdf::PiecewiseCubicCdf`).
+#[derive(Clone, Debug)]
+pub struct ParsedCubicCdfSpec {
+    pub quantity: String,
+    pub unit: String,
+    pub start: f64,
+    pub segments: Vec<ParsedCubicCdfSegment>,
+    pub tolerance_id: String,
+    pub tolerance_row_digest: Digest,
+    pub tolerance_absolute: f64,
+    pub outcome: f64,
+}
+
+/// Decode a JSON request for certified cubic Bernstein CDF CRPS (`mode = "cubic_cdf_crps"`).
+pub fn decode_cubic_cdf_spec_json(raw: &[u8]) -> Result<ParsedCubicCdfSpec, String> {
+    let obj = parse(raw).map_err(|e| format!("parse cubic_cdf_crps request: {e}"))?;
+    let quantity = opt_s(&obj, "quantity", "x")?.to_owned();
+    let unit = opt_s(&obj, "unit", "USD")?.to_owned();
+    let start = rf64(&obj, "start")?;
+    let outcome = rf64(&obj, "outcome")?;
+    let Some(Value::Array(raw_segs)) = obj.get("segments") else {
+        return Err("cubic_cdf_crps requires `segments` array".into());
+    };
+    if raw_segs.is_empty() {
+        return Err("cubic_cdf_crps `segments` array must be non-empty".into());
+    }
+    let mut segments = Vec::with_capacity(raw_segs.len());
+    for seg in raw_segs {
+        let right = rf64(seg, "right")?;
+        let ctrls = f64_arr(seg, "controls")?;
+        let controls: [f64; 3] = ctrls
+            .try_into()
+            .map_err(|_| "each cubic CDF segment requires exactly 3 `controls` probabilities")?;
+        segments.push(ParsedCubicCdfSegment { right, controls });
+    }
+    let Some(tol @ Value::Object(_)) = obj.get("tolerance") else {
+        return Err("cubic_cdf_crps requires `tolerance` object (`id`, `row_digest`, `absolute`)".into());
+    };
+    let tolerance_id = tol
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("tolerance missing non-empty `id`")?
+        .to_owned();
+    let row_hex = tol
+        .get("row_digest")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .ok_or("tolerance missing `row_digest`")?;
+    let tolerance_row_digest = Digest::parse_hex(row_hex)
+        .map_err(|_| "tolerance `row_digest` must be 64 lowercase hex chars")?;
+    let tolerance_absolute = rf64(tol, "absolute")?;
+    Ok(ParsedCubicCdfSpec {
+        quantity,
+        unit,
+        start,
+        segments,
+        tolerance_id,
+        tolerance_row_digest,
+        tolerance_absolute,
+        outcome,
+    })
+}
+
 /// Decoded row from `--receipt-trust-anchors <json>` (`{ "anchors": [ { "authority_or_log_id", "public_key_hex", "trust_anchor_digest"? } ] }`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedReceiptTrustAnchor {
