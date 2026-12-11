@@ -1248,6 +1248,28 @@ mod tests {
     }
 
     #[test]
+    fn rm26_review_and_cut_selectors_round_trip_to_the_daemon() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        for review in ["nopr", "final"] {
+            let argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-01",
+                "--oracle", review, "--as-of", "anc_0000000000000042", "--allow-older-cut"]
+                .map(str::to_owned);
+            let parsed = catalog.parse_cli(&argv).unwrap();
+            let rendered = catalog.render_argv(&parsed).unwrap();
+            let call = super::parse_daemon_command(
+                &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+            ).unwrap().unwrap();
+            assert_eq!(call.verb, "ratebase.known_answer");
+            assert_eq!(call.args, parsed.into_arguments());
+            assert_eq!(call.args["oracle"].as_str(), Some(review));
+            assert_eq!(call.args["as_of"].as_str(), Some("anc_0000000000000042"));
+            assert_eq!(call.args["allow_older_cut"], JsonValue::Bool(true));
+            assert!(!call.args.contains_key("index_year"));
+            assert!(!call.args.contains_key("limit"));
+        }
+    }
+
+    #[test]
     fn known_answer_run_uses_the_catalog_on_the_way_to_the_daemon() {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         let oracle = "ee".repeat(32);

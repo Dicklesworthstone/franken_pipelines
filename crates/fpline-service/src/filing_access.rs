@@ -52,6 +52,7 @@ pub struct FilingReadConfig {
     rev_cos_inputs: Vec<RevCosInput>,
     ceiling_inputs: Vec<CeilingInput>,
     pub(crate) census_panels: Vec<crate::census_capture::Page520KnownAnswer>,
+    workpaper_inputs: Vec<crate::workpaper_capture::WorkpaperKnownAnswer>,
 }
 
 impl FilingReadConfig {
@@ -77,7 +78,7 @@ impl FilingReadConfig {
             return_populations: Vec::new(), return_mappings: Vec::new(), cross_schedule_inputs: Vec::new(),
             keystone_inputs: Vec::new(), pct_inputs: Vec::new(), rev_cos_inputs: Vec::new(),
             ceiling_inputs: Vec::new(),
-            census_panels: Vec::new() })
+            census_panels: Vec::new(), workpaper_inputs: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -186,6 +187,30 @@ impl FilingReadConfig {
     }
 
     pub(crate) fn ceiling_inputs(&self) -> &[CeilingInput] { &self.ceiling_inputs }
+
+    /// Install captured RM26-6 workpapers and independent comparison inputs.
+    /// Each original decision scope has at most one fixed input per review.
+    /// Installing these handles grants no source rights and does not qualify
+    /// an extracted report as a verified physical workbook reproduction.
+    pub fn with_workpaper_inputs(
+        mut self,
+        inputs: Vec<crate::workpaper_capture::WorkpaperKnownAnswer>,
+    ) -> Result<Self, &'static str> {
+        if inputs.len() > 128 || inputs.iter().enumerate().any(|(index, input)| {
+            !self.readers.values().any(|reader| reader.scope == input.scope)
+                || inputs[..index].iter().any(|prior| {
+                    prior.scope == input.scope && prior.review == input.review
+                })
+        }) {
+            return Err("RM26-6 requires a single captured input per review and authorized decision scope");
+        }
+        self.workpaper_inputs = inputs;
+        Ok(self)
+    }
+
+    pub(crate) fn workpaper_inputs(&self) -> &[crate::workpaper_capture::WorkpaperKnownAnswer] {
+        &self.workpaper_inputs
+    }
 }
 
 /// Content-addressed source records have the canonical 256-bit `ff_` identity.

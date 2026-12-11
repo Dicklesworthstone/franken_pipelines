@@ -794,3 +794,48 @@ tests cover strict selector shapes and preserved version-1 fingerprints.
 Missing authority refuses 270. This implementation does not manufacture official
 source mappings or claim completion of independent source, oracle or
 comparability gates.
+
+## Captured RM26-6 workpaper comparisons (BD-076 / BD-092)
+
+`ratebase.known_answer` with `ka_id = KA-RB-01` and `oracle = nopr` or `final`
+resolves five governed source captures installed for the authenticated reader's
+original decision scope: workbook, coordinate map, extracted report, tolerance
+and independently authored expectations. The request accepts only the review
+and retained-anchor selectors. It cannot supply calculation operands, new pins,
+source rights or a replacement original cut.
+
+The resolver guards the entire source set under current typed-value and
+free-text permissions before opening protected archives. It verifies source
+hashes and actual capture/material references against both the original and
+served anchors. The original cut's sequence identifies its CELL-SRC head;
+the configured reader remains in CELL-FIL. Workpaper and oracle identity pins
+are frozen outside the captured oracle bytes to avoid an anchor hash cycle,
+and are never recomputed from the requested serving cut.
+
+The existing ratebase engine checks exact CID populations, retained membership,
+base-year weights and endpoint operands before numerical comparison. Complete
+responses preserve located raw cells, exact rational ratios, type-7 percentiles,
+the full-cohort median, annualization, unrounded residuals, display rounding,
+captured-answer replay and percentile-population evidence. A failed authorized
+comparison returns 270 with its diagnostics; missing or hidden evidence returns
+no source diagnostics. Responses are bounded to 768 KiB before envelope metadata.
+
+Embedded owners use `WorkpaperKnownAnswer` and
+`FilingReadConfig::with_workpaper_inputs`. Standalone deployments serialize
+`capture_handles()` in the `/9` configuration's `workpaper_inputs` rows.
+The durable authorization fence includes all handles, both pins and the
+original cut. Restart and later-anchor reads preserve the fixed identity while
+rechecking current permissions. Successful replay writes no ledger or CAS data.
+
+`conforms` describes the selected extracted-report comparison. Both
+`known_answer_qualified` and `physical_workbook_verified` remain false. Physical
+XLSX extraction verification, independent filing lineage, a BLS-vintage
+cross-check and gate receipts require separate evidence. The complete owner
+workflow and response fields are in
+[`docs/source-workpaper-replay.md`](../../docs/source-workpaper-replay.md).
+
+`tests/filing_workpaper.rs` defines real governed-capture integration regressions
+with independently authored synthetic 196/156 and 195/155 panels. It covers
+exact arithmetic and structural failures, rounded-display false positives,
+percentile populations, historical replay, restart and current source denial.
+These fixtures are not official workbook captures or qualification evidence.

@@ -43,6 +43,12 @@ pub mod workpaper_capture;
 #[cfg(feature = "m0")]
 mod workpaper_inputs;
 #[cfg(feature = "m0")]
+mod workpaper_resolve;
+#[cfg(feature = "m0")]
+mod workpaper_wire;
+#[cfg(feature = "m0")]
+mod workpaper_compute;
+#[cfg(feature = "m0")]
 pub mod ror_compute;
 #[cfg(feature = "m0")]
 pub mod ror_store;
