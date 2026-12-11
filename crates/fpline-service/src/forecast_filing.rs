@@ -416,17 +416,29 @@ impl ServiceNode {
             if source.observation.as_ref().is_some_and(|value| !value.current_basis_matches(registry)) {
                 return Err(VerificationError::Failed);
             }
-            let query = FilingDiscovery { at: Instant::from_unix_seconds(scope.cut_earliest_unix_secs),
+            let op_query = FilingDiscovery { at: Instant::from_unix_seconds(scope.cut_earliest_unix_secs),
                 mode: FilingReadMode::Operational, parser: source.parser.clone(),
                 policy: FilingVintagePolicy::AsOriginallyFiled };
-            let views = match query_facts(&self.ledger, &self.cas, &reader.scope, registry, context,
-                anchor, &query, |fact, provenance| source.matches_fact(fact, provenance))
+            let op_views = match query_facts(&self.ledger, &self.cas, &reader.scope, registry, context,
+                anchor, &op_query, |fact, provenance| source.matches_fact(fact, provenance))
                 .map_err(|_| VerificationError::Failed)? {
                 Projected::Visible(views) => views,
                 _ => return Err(VerificationError::Denied),
             };
-            let [view] = views.as_slice() else { return Err(VerificationError::Unavailable); };
-            let (bytes, resolution) = self.filing_forecast_outcome(scope, source, view, registry, expected_source)?;
+            let [view] = op_views.as_slice() else { return Err(VerificationError::Unavailable); };
+            // Operational selections intentionally omit public_proof so operational
+            // admission is never conflated with public disclosure; verify independent
+            // original-publication evidence at the exact same retained cut and require
+            // both views to agree on the identical fact and CAS roots.
+            let pub_query = FilingDiscovery { mode: FilingReadMode::HistoricalPublic, ..op_query };
+            let pub_views = match query_facts(&self.ledger, &self.cas, &reader.scope, registry, context,
+                anchor, &pub_query, |fact, provenance| source.matches_fact(fact, provenance))
+                .map_err(|_| VerificationError::Failed)? {
+                Projected::Visible(views) => views,
+                _ => return Err(VerificationError::Denied),
+            };
+            let [pub_view] = pub_views.as_slice() else { return Err(VerificationError::Unavailable); };
+            let (bytes, resolution) = self.filing_forecast_outcome(scope, source, view, pub_view, registry, expected_source)?;
             Ok(FilingForecastVerifier {
                 principal: scope.session.principal_id.clone(), world: scope.session.world.clone(),
                 anchor_id: scope.anchor_id.into(), anchor: scope.anchor_digest,
@@ -437,15 +449,21 @@ impl ServiceNode {
     }
 
     fn filing_forecast_outcome(&self, scope: &ForecastReadScope<'_>, source: &FilingForecastSource,
-        view: &StoredFilingView, registry: &Registry, expected_source: Option<Digest>)
+        view: &StoredFilingView, pub_view: &StoredFilingView, registry: &Registry, expected_source: Option<Digest>)
         -> Result<(Vec<u8>, SourceResolution), VerificationError> {
         let selection = view.selection.as_ref().ok_or(VerificationError::Failed)?;
+        let pub_selection = pub_view.selection.as_ref().ok_or(VerificationError::Failed)?;
         if selection.require_operational().is_err() || selection.scope() != &source.scope
             || selection.policy() != &FilingVintagePolicy::AsOriginallyFiled
-            || selection.fact() != &view.fact || view.fact.key().vintage != FilingVintage::OriginallyFiled {
+            || selection.fact() != &view.fact || view.fact.key().vintage != FilingVintage::OriginallyFiled
+            || pub_view.fact != view.fact || pub_view.raw_cas_root != view.raw_cas_root
+            || pub_view.witness_cas_root != view.witness_cas_root
+            || pub_selection.scope() != &source.scope
+            || pub_selection.policy() != &FilingVintagePolicy::AsOriginallyFiled
+            || pub_selection.fact() != &view.fact {
             return Err(VerificationError::Failed);
         }
-        let proof = selection.public_proof().ok_or(VerificationError::Unavailable)?;
+        let proof = pub_selection.public_proof().ok_or(VerificationError::Unavailable)?;
         let earliest = proof.public_at.earliest().unix_seconds();
         if earliest <= 0 || proof.public_at.latest().unix_seconds() > scope.cut_earliest_unix_secs
             || proof.source_sha256 != view.fact.source_sha256() || proof.witness == Digest::from_bytes([0; 32]) {

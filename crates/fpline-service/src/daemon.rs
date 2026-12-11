@@ -186,6 +186,18 @@ pub struct ServiceNode {
     pub(crate) tz_snapshot_digest: Digest,
 }
 
+fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)
+    }
+}
+
 impl ServiceNode {
     /// Open or initialize a `ServiceNode` under `data_dir`.
     pub fn open(
@@ -215,7 +227,7 @@ impl ServiceNode {
         wording_toml: Option<&str>,
         record_clock: Box<dyn crate::clock::RecordClock>,
     ) -> Result<Self, String> {
-        fs::create_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
+        create_private_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
         let mode = match &world {
             WorldId::Sim { .. } => Mode::Gym,
             WorldId::ShadowPublic { .. } | WorldId::ShadowOperator { .. } => Mode::Shadow,
@@ -274,7 +286,7 @@ impl ServiceNode {
         let tz_snapshot_digest = pinned_chicago_zones()?.snapshot().digest();
 
         let ops_dir = data_dir.join("ops");
-        fs::create_dir_all(&ops_dir).map_err(|e| format!("create ops dir: {e}"))?;
+        create_private_dir_all(&ops_dir).map_err(|e| format!("create ops dir: {e}"))?;
         let lane_secret = load_or_create_lane_secret(&ops_dir, &session_secret)?;
         let mut osfs_init = OsDurableFs::new();
         let flush_mode = fpline_runtime::storage::DurableFs::flush_mode(&osfs_init);

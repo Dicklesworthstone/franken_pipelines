@@ -34,9 +34,10 @@ fn private_dir(name: &str) -> PathBuf {
         })
     });
     let base = if trusted { candidate } else { PathBuf::from("/tmp") };
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nonce = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() & 0xffff_ffff) as u32;
+    let short: String = name.chars().take(12).collect();
     let path = base.join(format!(
-        "fpline-owner-config-{name}-{}-{nonce}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
+        "fcio-{short}-{}-{nonce:08x}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     DirBuilder::new().mode(0o700).create(&path).unwrap();
     path
