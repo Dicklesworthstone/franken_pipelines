@@ -642,6 +642,71 @@ mcp_cluster = "survey"
 tui_view = "survey"
 
 [[verbs]]
+id = "survey.provenance.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:survey.provenance.show:input:1"
+output_schema = "urn:fpline:survey.provenance.show:output:1"
+refusals = [201, 246, 247, 306, 542, 561]
+idempotency = "none"
+examples = [{ description = "Verify and display CAS and SHA-256 provenance for a committed CELL-SRC RawObject", argv = ["fpline", "survey", "provenance", "show", "raw_0123456789abcdef"] }, { description = "Verify a filing fact provenance chain at a pinned anchor with expected SHA-256 check", argv = ["fpline", "survey", "provenance", "show", "ff_0123456789abcdef", "--as-of", "anc_0000000000000001", "--expected-sha256", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
+mcp_cluster = "survey"
+tui_view = "survey"
+
+[[verbs]]
+id = "survey.raw.get"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:survey.raw.get:input:1"
+output_schema = "urn:fpline:survey.raw.get:output:1"
+refusals = [201, 246, 247, 306, 542, 561]
+idempotency = "none"
+examples = [{ description = "Retrieve CAS-verified raw payload bytes and SHA-256 digest for a committed RawObject", argv = ["fpline", "survey", "raw", "get", "raw_0123456789abcdef"] }, { description = "Retrieve a CAS-verified RawObject at a retained anchor asserting its expected SHA-256", argv = ["fpline", "survey", "raw", "get", "raw_0123456789abcdef", "--as-of", "anc_0000000000000001", "--expected-sha256", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
+mcp_cluster = "survey"
+tui_view = "survey"
+
+[[verbs]]
+id = "survey.vintage.list"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:survey.vintage.list:input:1"
+output_schema = "urn:fpline:survey.vintage.list:output:1"
+refusals = [201, 207, 208, 221, 241, 242, 245, 246, 247, 306, 542, 614]
+idempotency = "none"
+examples = [{ description = "List ordered distinct vintages and schema quarantine counts for a harvested series", argv = ["fpline", "survey", "vintage", "list", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025"] }, { description = "List ordered distinct vintages for a harvested series in JSON mode", argv = ["fpline", "survey", "vintage", "list", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--json"] }]
+mcp_cluster = "vintage"
+tui_view = "survey"
+
+[[verbs]]
+id = "survey.vintage.diff"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:survey.vintage.diff:input:1"
+output_schema = "urn:fpline:survey.vintage.diff:output:1"
+refusals = [201, 207, 208, 221, 241, 242, 245, 246, 247, 306, 542, 614]
+idempotency = "none"
+examples = [{ description = "Compute typed schedule/concept diffs between two vintages respecting NamedSchedules amendments", argv = ["fpline", "survey", "vintage", "diff", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--from-vintage", "v1", "--to-vintage", "v2"] }, { description = "Compute typed vintage diffs using --from/--to aliases in JSON mode", argv = ["fpline", "survey", "vintage", "diff", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--from", "v1", "--to", "v2", "--json"] }]
+mcp_cluster = "vintage"
+tui_view = "survey"
+
+[[verbs]]
+id = "survey.vintage.get"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:survey.vintage.get:input:1"
+output_schema = "urn:fpline:survey.vintage.get:output:1"
+refusals = [201, 207, 208, 221, 241, 242, 245, 246, 247, 306, 542, 561, 614]
+idempotency = "none"
+examples = [{ description = "Run an operational-as-known-at vintage query with explicit policy", argv = ["fpline", "survey", "vintage", "get", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--as-of", "2026-08-19", "--read-mode", "operational", "--policy", "latest_as_known_at"] }, { description = "Run a historical-public-as-of vintage query requiring resolved revision order", argv = ["fpline", "survey", "vintage", "get", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--as-of", "2026-08-19", "--read-mode", "historical", "--policy", "as_originally_filed", "--require-resolved"] }]
+mcp_cluster = "vintage"
+tui_view = "survey"
+
+[[verbs]]
 id = "reg.show"
 class = "read"
 effect = "none"

@@ -339,7 +339,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
-        "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em).",
+        "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay).",
         vec![
             str_arg("recipe", "Screen recipe name. census replays the full owner-installed Page 520 panel; source-derived and admitted witness M0 recipes resolve captured evidence.", false),
             str_arg("company_id", "Canonical FERC CID; required for source-derived screens. Keystone requires C001060.", false),
@@ -831,6 +831,86 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "survey.provenance.show",
+        "survey_provenance_show",
+        "Verify and display full raw/CAS provenance chain for a committed CELL-SRC raw_ object or CELL-FIL filing fact (refuses 246 NoProvenanceChain if missing/broken, 247 ReparseMismatch on digest disagreement; BD-050/BD-051/BD-099).",
+        vec![
+            Argument { position: Some(0), ..str_arg("fact_id", "Fact or RawObject identifier (raw_..., ff_..., or scalar fact_id).", true) },
+            str_arg("as_of", "Optional retained anchor ID cut.", false),
+            str_arg("expected_sha256", "Optional 64-hex expected raw SHA-256 (disagreement refuses 247 ReparseMismatch).", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "survey.raw.get",
+        "survey_raw_get",
+        "Retrieve CAS-verified raw bytes and SHA-256 provenance for a committed CELL-SRC RawObject at an anchor cut (refuses 246 NoProvenanceChain or 247 ReparseMismatch; BD-050).",
+        vec![
+            Argument { position: Some(0), ..str_arg("raw_id", "RawObject identifier (raw_...).", true) },
+            str_arg("as_of", "Optional retained anchor ID cut.", false),
+            str_arg("expected_sha256", "Optional 64-hex expected raw SHA-256 (disagreement refuses 247 ReparseMismatch).", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "survey.vintage.list",
+        "survey_vintage_list",
+        "List ordered distinct vintages, schema quarantine counts, and transport vs. coverage state for a harvested series (BD-051).",
+        vec![
+            str_arg("source_key", "Source key identifier.", true),
+            str_arg("respondent_id", "Respondent identifier (e.g. C000640).", true),
+            str_arg("schedule", "Schedule or table identifier (e.g. p.521).", true),
+            str_arg("concept_or_line", "Concept or line code.", true),
+            str_arg("period_key", "Reporting period key (e.g. FY2025).", true),
+            object_arg("bundle", "Optional structured BD-051 vintage store bundle (--bundle-json / --bundle-file)."),
+            array_arg("facts", "Optional HarvestFactRecord array (--facts-json / --facts-file)."),
+            array_arg("amendments", "Optional AmendmentEdge array (--amendments-json / --amendments-file)."),
+        ],
+        None,
+    );
+    add_daemon(
+        "survey.vintage.diff",
+        "survey_vintage_diff",
+        "Compute typed schedule/concept differences between two vintages respecting NamedSchedules partial amendments (BD-051).",
+        vec![
+            str_arg("source_key", "Source key identifier.", true),
+            str_arg("respondent_id", "Respondent identifier.", true),
+            str_arg("from_vintage", "Baseline vintage ID (also accepts --from).", true),
+            str_arg("to_vintage", "Target vintage ID (also accepts --to).", true),
+            object_arg("bundle", "Optional structured BD-051 vintage store bundle (--bundle-json / --bundle-file)."),
+            array_arg("facts", "Optional HarvestFactRecord array (--facts-json / --facts-file)."),
+            array_arg("amendments", "Optional AmendmentEdge array (--amendments-json / --amendments-file)."),
+        ],
+        None,
+    );
+    add_daemon(
+        "survey.vintage.get",
+        "survey_vintage_get",
+        "Run a labelled operational-as-known-at or historical-public-as-of query over a harvested series with full §47.7/F-B5-12/INV-DATA-11 refusal gates (BD-051).",
+        vec![
+            str_arg("source_key", "Source key identifier.", true),
+            str_arg("respondent_id", "Respondent identifier.", true),
+            str_arg("schedule", "Schedule or table identifier.", true),
+            str_arg("concept_or_line", "Concept or line code.", true),
+            str_arg("period_key", "Reporting period key.", true),
+            str_arg("as_of", "Decision or public-availability timestamp (Unix seconds or ISO-8601 UTC).", true),
+            choice_arg("read_mode", "Read mode label: operational (default) or historical.", &["operational", "historical"]),
+            number_arg("cut_seq", "Operational admission sequence cut."),
+            str_arg("anchor", "Optional anchor ID supplying the operational CELL-SRC cut sequence.", false),
+            str_arg("policy", "Vintage policy: as_originally_filed | latest_as_known_at | as_used_by:<order> (omission across restated vintages refuses 221).", false),
+            str_arg("force_vintage", "Optional forced vintage ID checked for lookahead (refuses 208).", false),
+            str_arg("explicit_historical_vintage", "Explicit complete historical vintage ID bypassing decision-facing staleness.", false),
+            bool_arg("decision_facing", "Whether query is decision-facing (default true; enforces freshness 241 and schema quarantine 242)."),
+            bool_arg("require_measured", "Refuse 245 ScheduledAsMeasured when selected vintage is an EBB ScheduledPosting."),
+            bool_arg("require_resolved", "Refuse 207 Conflicted when eligible vintages have unresolved revision order."),
+            str_arg("expected_reparse_digest", "Optional 64-hex expected re-parse digest (mismatch refuses 247 ReparseMismatch).", false),
+            object_arg("bundle", "Optional structured BD-051 vintage store bundle (--bundle-json / --bundle-file)."),
+            array_arg("facts", "Optional HarvestFactRecord array (--facts-json / --facts-file)."),
+            array_arg("amendments", "Optional AmendmentEdge array (--amendments-json / --amendments-file)."),
+        ],
+        None,
+    );
+    add_daemon(
         "reg.show",
         "reg_show",
         "Show exact pinned eCFR regulation text at an as-of edition preserving raw text hashes, locators, and G-TEXT untrusted-text screening (BD-066).",
@@ -1134,7 +1214,7 @@ mod tests {
             "ceiling", "pct", "kahn", "keystone", "census", "rev_cos", "page700", "cos_cohort",
             "ror_interval", "rm26_6", "boundary_coverage", "ecollection_feed", "cross_schedule_fuel",
             "multiplier_notice", "workpaper_kahn", "lineage_kahn", "tariff_pct", "forecast_score",
-            "rm26_report", "crosswalk_candidates", "crosswalk_em",
+            "rm26_report", "crosswalk_candidates", "crosswalk_em", "staff_roe_replay",
         ] {
             let rb_desc = descs.get("ratebase.screen.run").expect("ratebase.screen.run");
             assert!(rb_desc.contains(recipe), "missing recipe `{recipe}` in catalog description");
@@ -1146,6 +1226,11 @@ mod tests {
             ("reg.show", &["reg", "show", "18 CFR 342.3", "--as-of", "2025-07-01", "--reject-quarantined", "--peer-uid", "1000"], &["cite", "as_of", "reject_quarantined"]),
             ("reg.diff", &["reg", "diff", "--kind", "etariff", "--before-xml", "<a/>", "--after-xml", "<b/>", "--peer-uid", "1000"], &["kind", "before_xml", "after_xml"]),
             ("survey.source.check", &["survey", "source", "check", "ferc.ecollection", "--param", "month=11", "--param", "year=2026", "--link-check", "--peer-uid", "1000"], &["source_key", "params", "link_check"]),
+            ("survey.provenance.show", &["survey", "provenance", "show", "raw_0123456789abcdef", "--as-of", "anc_0000000000000001", "--expected-sha256", "0000000000000000000000000000000000000000000000000000000000000000", "--peer-uid", "1000"], &["fact_id", "as_of", "expected_sha256"]),
+            ("survey.raw.get", &["survey", "raw", "get", "raw_0123456789abcdef", "--as-of", "anc_0000000000000001", "--peer-uid", "1000"], &["raw_id", "as_of"]),
+            ("survey.vintage.list", &["survey", "vintage", "list", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--peer-uid", "1000"], &["source_key", "respondent_id", "schedule", "concept_or_line", "period_key"]),
+            ("survey.vintage.diff", &["survey", "vintage", "diff", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--from-vintage", "v1", "--to-vintage", "v2", "--peer-uid", "1000"], &["source_key", "respondent_id", "from_vintage", "to_vintage"]),
+            ("survey.vintage.get", &["survey", "vintage", "get", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--as-of", "2026-08-19", "--read-mode", "operational", "--policy", "latest_as_known_at", "--require-resolved", "--peer-uid", "1000"], &["source_key", "respondent_id", "schedule", "concept_or_line", "period_key", "as_of", "read_mode", "policy", "require_resolved"]),
             ("survey.source.harvest", &["survey", "source", "harvest", "--source-key", "ferc.ecollection", "--endpoint", "https://example.invalid/x", "--feed", "f1", "--host-class", "federal_bulk", "--request-id", "req-1", "--terms-resolved", "--stage-plan", "--peer-uid", "1000"], &["source_key", "endpoint", "feed", "host_class", "request_id", "terms_resolved", "stage_plan"]),
             ("ratebase.screen.run", &["ratebase", "screen", "run", "--recipe", "census", "--census-id", "c1", "--panel-id", "p1", "--manifest-id", "m1", "--workbook-hex", "aabb", "--rm26-report-json", "{}", "--crosswalk-json", "{}", "--request-json", "{\"mode\":\"score\"}", "--peer-uid", "1000"], &["recipe", "census_id", "panel_id", "manifest_id", "workbook_hex", "rm26_report_json", "crosswalk_json", "request"]),
             ("ratebase.known-answer.run", &["ratebase", "known-answer", "run", "KA-RB-01R", "--oracle", "nopr", "--index-year", "2026", "--manifest-id", "m1", "--peer-uid", "1000"], &["ka_id", "oracle", "index_year", "manifest_id"]),

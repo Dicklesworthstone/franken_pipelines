@@ -511,7 +511,7 @@ fn schema_quarantine_freshness_ebb_provenance_reparse_and_ka_failure() {
 
     // KA-DATA-04 failure leaves all as-of reads refused (§52.3).
     store.set_ka_data_04_failure(Some("KA-DATA-04 Northwest replay mismatch"));
-    assert_eq!(store.query_as_of(&s, &mode, &AsOfQueryOptions::default()).unwrap_err().refusal_code(), Some(608));
+    assert_eq!(store.query_as_of(&s, &mode, &AsOfQueryOptions::default()).unwrap_err().refusal_code(), Some(614));
 }
 
 #[test]

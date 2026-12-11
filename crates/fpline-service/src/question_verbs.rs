@@ -647,6 +647,14 @@ impl ServiceNode {
             "survey.source.check" => self.handle_survey_source_check(session, args),
             #[cfg(feature = "m0")]
             "survey.terms.show" => self.handle_survey_terms_show(session, args),
+            "survey.provenance.show" => self.handle_survey_provenance_show(session, args),
+            "survey.raw.get" => self.handle_survey_raw_get(session, args),
+            #[cfg(feature = "m0")]
+            "survey.vintage.list" => self.handle_survey_vintage_list(session, args),
+            #[cfg(feature = "m0")]
+            "survey.vintage.diff" => self.handle_survey_vintage_diff(session, args),
+            #[cfg(feature = "m0")]
+            "survey.vintage.get" => self.handle_survey_vintage_get(session, args),
             #[cfg(feature = "m0")]
             "position.event.list" => self.handle_position_event_list(session, args),
             #[cfg(feature = "m0")]
@@ -924,6 +932,11 @@ mod w25_question_parity_tests {
                 "survey.source.show",
                 "survey.source.check",
                 "survey.terms.show",
+                "survey.provenance.show",
+                "survey.raw.get",
+                "survey.vintage.list",
+                "survey.vintage.diff",
+                "survey.vintage.get",
                 "forecast.real_lane.evaluate",
             ] {
                 let r = node.dispatch_read_or_compute_step(&session, wired_verb, &empty);

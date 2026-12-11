@@ -101,7 +101,7 @@ impl VintageError {
             Self::ScheduledAsMeasured { .. } => Some(245),
             Self::NoProvenanceChain(_) => Some(246),
             Self::ReparseMismatch { .. } => Some(247),
-            Self::KaData04Failed(_) => Some(608),
+            Self::KaData04Failed(_) => Some(614),
             Self::AmbiguousAmendment(_) | Self::Invalid { .. } => None,
         }
     }
@@ -116,7 +116,7 @@ impl VintageError {
             Self::ScheduledAsMeasured { .. } => Some("ScheduledAsMeasured"),
             Self::NoProvenanceChain(_) => Some("NoProvenanceChain"),
             Self::ReparseMismatch { .. } => Some("ReparseMismatch"),
-            Self::KaData04Failed(_) => Some("KaData04Failed"),
+            Self::KaData04Failed(_) => Some("ReplayMismatch"),
             Self::AmbiguousAmendment(_) | Self::Invalid { .. } => None,
         }
     }

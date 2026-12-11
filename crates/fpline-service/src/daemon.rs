@@ -932,6 +932,7 @@ impl ServiceNode {
             "alignment.xwalk.explain" => self.handle_alignment_xwalk_explain(&session, &req.args),
             "survey.source.harvest" => self.handle_survey_source_harvest(&session, &req.args, req.idempotency_key.as_deref()),
             "survey.raw.register" => self.handle_survey_raw_register(&session, &req.args, req.idempotency_key.as_deref()),
+            "survey.raw.get" => self.handle_survey_raw_get(&session, &req.args),
             #[cfg(feature = "m0")]
             "survey.slot.register" => self.handle_survey_slot_register(&session, &req.args, req.idempotency_key.as_deref()),
             "stack.verify" => self.handle_stack_verify(&session, &req.args),
@@ -948,6 +949,13 @@ impl ServiceNode {
             "survey.source.show" => self.handle_survey_source_show(&session, &req.args),
             #[cfg(feature = "m0")]
             "survey.terms.show" => self.handle_survey_terms_show(&session, &req.args),
+            "survey.provenance.show" => self.handle_survey_provenance_show(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "survey.vintage.list" => self.handle_survey_vintage_list(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "survey.vintage.diff" => self.handle_survey_vintage_diff(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "survey.vintage.get" => self.handle_survey_vintage_get(&session, &req.args),
             #[cfg(feature = "m0")]
             "reg.show" => self.handle_reg_show(&session, &req.args),
             #[cfg(feature = "m0")]

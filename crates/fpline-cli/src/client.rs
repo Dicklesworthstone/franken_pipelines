@@ -145,12 +145,17 @@ fn parse_daemon_command_opt(
         ["world", "explain", rest @ ..] => ("explain.id", rest),
         ["stack", "verify", rest @ ..] => ("stack.verify", rest),
         ["survey", "raw", "register", rest @ ..] => ("survey.raw.register", rest),
+        ["survey", "raw", "get", rest @ ..] => ("survey.raw.get", rest),
         ["survey", "slot", "register", rest @ ..] => ("survey.slot.register", rest),
         ["survey", "source", "check", rest @ ..] => ("survey.source.check", rest),
         ["survey", "source", "harvest", rest @ ..] => ("survey.source.harvest", rest),
         ["survey", "source", "list", rest @ ..] => ("survey.source.list", rest),
         ["survey", "source", "show", rest @ ..] => ("survey.source.show", rest),
         ["survey", "terms", "show", rest @ ..] => ("survey.terms.show", rest),
+        ["survey", "provenance", "show", rest @ ..] => ("survey.provenance.show", rest),
+        ["survey", "vintage", "list", rest @ ..] => ("survey.vintage.list", rest),
+        ["survey", "vintage", "diff", rest @ ..] => ("survey.vintage.diff", rest),
+        ["survey", "vintage", "get", rest @ ..] => ("survey.vintage.get", rest),
         ["reg", "show", rest @ ..] => ("reg.show", rest),
         ["reg", "diff", rest @ ..] => ("reg.diff", rest),
         ["reg", "list", rest @ ..] => ("reg.list", rest),
@@ -1408,7 +1413,7 @@ fn parse_daemon_command_opt(
                 args.insert(key, JsonValue::Number(n.to_string()));
                 i += 2;
             }
-            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--require-basis-join" | "--closure-passed" | "--enforce-m0-ingested-inputs" | "--only-eligible-downloads" | "--reject-quarantined" | "--link-check") => {
+            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--require-resolved" | "--decision-facing" | "--require-basis-join" | "--closure-passed" | "--enforce-m0-ingested-inputs" | "--only-eligible-downloads" | "--reject-quarantined" | "--link-check") => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if i + 1 < rest.len() && matches!(rest[i + 1], "true" | "false") {
                     args.insert(key, JsonValue::Bool(rest[i + 1] == "true"));
@@ -1455,6 +1460,9 @@ fn parse_daemon_command_opt(
                 | "--rm26-report-json" | "--crosswalk-json"
                 | "--before-cas" | "--after-cas" | "--before-xml" | "--after-xml"
                 | "--legal-fact-ref"
+                | "--concept-or-line" | "--period-key" | "--from-vintage" | "--to-vintage"
+                | "--read-mode" | "--policy" | "--force-vintage" | "--explicit-historical-vintage"
+                | "--expected-reparse-digest" | "--raw-id"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "raw_rss" | "dbf_hex" | "payload" | "concept_map_toml" | "before_xml" | "after_xml") && args.contains_key(&key) {
@@ -1496,6 +1504,23 @@ fn parse_daemon_command_opt(
             }
             "--taxonomy-package-file" if i + 1 < rest.len() => {
                 insert_json_arg(&mut args, "taxonomy_package", rest[i + 1], true, false, "duplicate or conflicting --taxonomy-package-json / --taxonomy-package-file", "invalid JSON in --taxonomy-package-file", "--taxonomy-package-file must contain a JSON object")?;
+                i += 2;
+            }
+            "--cut-seq" if i + 1 < rest.len() => {
+                let n: u64 = rest[i + 1].parse().map_err(|_| "invalid --cut-seq")?;
+                args.insert("cut_seq".into(), JsonValue::unsigned(n));
+                i += 2;
+            }
+            "--bundle-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "bundle", rest[i + 1], true, false, "duplicate or conflicting --bundle-json / --bundle-file", "invalid JSON in --bundle-file", "--bundle-file must contain a JSON object")?;
+                i += 2;
+            }
+            "--facts-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "facts", rest[i + 1], true, true, "duplicate or conflicting --facts-json / --facts-file", "invalid JSON in --facts-file", "--facts-file must contain a JSON array")?;
+                i += 2;
+            }
+            "--amendments-file" if i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "amendments", rest[i + 1], true, true, "duplicate or conflicting --amendments-json / --amendments-file", "invalid JSON in --amendments-file", "--amendments-file must contain a JSON array")?;
                 i += 2;
             }
             "--request-file" if i + 1 < rest.len() => {
@@ -1551,11 +1576,12 @@ fn parse_daemon_command_opt(
                 | "--pct-json" | "--ceiling-json" | "--taxonomy-package-json" | "--request-json"
                 | "--components-json" | "--declared-atoms-json"
                 | "--admission-context-json" | "--bases-json"
+                | "--bundle-json" | "--facts-json" | "--amendments-json"
             ) if i + 1 < rest.len() => {
                 let parsed = json::parse(rest[i + 1].as_bytes())
                     .map_err(|_| "invalid JSON in witness/stamp structured option")?;
                 let key = flag.trim_start_matches("--").trim_end_matches("-json").replace('-', "_");
-                let expect_obj = matches!(key.as_str(), "disclosure_use" | "plug_overrides" | "expected_concepts" | "expected_amounts" | "pct" | "ceiling" | "taxonomy_package" | "request" | "admission_context");
+                let expect_obj = matches!(key.as_str(), "disclosure_use" | "plug_overrides" | "expected_concepts" | "expected_amounts" | "pct" | "ceiling" | "taxonomy_package" | "request" | "admission_context" | "bundle");
                 let ok_shape = if expect_obj { matches!(parsed, JsonValue::Object(_)) } else { matches!(parsed, JsonValue::Array(_)) };
                 if !ok_shape { return Err("unexpected JSON type for witness/stamp structured option"); }
                 if args.insert(key, parsed).is_some() { return Err("duplicate witness/stamp structured option"); }
@@ -1594,8 +1620,12 @@ fn parse_daemon_command_opt(
                 args.insert("open_id".into(), JsonValue::string(tok));
                 i += 1;
             }
-            tok if verb == "filing.get" && !tok.starts_with('-') && !args.contains_key("fact_id") => {
+            tok if matches!(verb, "filing.get" | "survey.provenance.show") && !tok.starts_with('-') && !args.contains_key("fact_id") => {
                 args.insert("fact_id".into(), JsonValue::string(tok));
+                i += 1;
+            }
+            tok if verb == "survey.raw.get" && !tok.starts_with('-') && !args.contains_key("raw_id") => {
+                args.insert("raw_id".into(), JsonValue::string(tok));
                 i += 1;
             }
             tok if matches!(verb, "forecast.resolve" | "forecast.receipt.record")
@@ -3505,6 +3535,36 @@ mod wave20_route_tests {
         let xwe = parse_daemon_command(&["alignment", "xwalk", "explain", "--history-id", "xw-1", "--link-id", "l1", "--policy-id", "pol-1", "--cut-unix-secs", "1790000000", "--peer-uid", "1000"]).unwrap().unwrap();
         assert_eq!(xwe.verb, "alignment.xwalk.explain");
         assert_eq!(xwe.args.get("link_id"), Some(&JsonValue::string("l1")));
+
+        let prov = parse_daemon_command(&["survey", "provenance", "show", "raw_0123456789abcdef", "--as-of", "anc_0000000000000001", "--expected-sha256", "0000000000000000000000000000000000000000000000000000000000000000", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(prov.verb, "survey.provenance.show");
+        assert_eq!(prov.args.get("fact_id"), Some(&JsonValue::string("raw_0123456789abcdef")));
+        assert_eq!(prov.args.get("as_of"), Some(&JsonValue::string("anc_0000000000000001")));
+        assert!(prov.args.contains_key("expected_sha256"));
+
+        let rget = parse_daemon_command(&["survey", "raw", "get", "raw_0123456789abcdef", "--as-of", "anc_0000000000000001", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(rget.verb, "survey.raw.get");
+        assert_eq!(rget.args.get("raw_id"), Some(&JsonValue::string("raw_0123456789abcdef")));
+
+        let vlist = parse_daemon_command(&["survey", "vintage", "list", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--bundle-json", r#"{"facts":[]}"#, "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(vlist.verb, "survey.vintage.list");
+        assert!(matches!(vlist.args.get("bundle"), Some(JsonValue::Object(_))));
+
+        let vdiff = parse_daemon_command(&["survey", "vintage", "diff", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--from-vintage", "v1", "--to-vintage", "v2", "--facts-json", "[]", "--amendments-json", "[]", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(vdiff.verb, "survey.vintage.diff");
+        assert_eq!(vdiff.args.get("from_vintage"), Some(&JsonValue::string("v1")));
+        assert_eq!(vdiff.args.get("to_vintage"), Some(&JsonValue::string("v2")));
+
+        let vget = parse_daemon_command(&["survey", "vintage", "get", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--as-of", "2026-08-20", "--read-mode", "operational", "--cut-seq", "42", "--policy", "latest_as_known_at", "--require-resolved", "--require-measured", "--decision-facing", "false", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(vget.verb, "survey.vintage.get");
+        assert_eq!(vget.args.get("cut_seq"), Some(&JsonValue::unsigned(42)));
+        assert_eq!(vget.args.get("require_resolved"), Some(&JsonValue::Bool(true)));
+        assert_eq!(vget.args.get("decision_facing"), Some(&JsonValue::Bool(false)));
+
+        let sroe = parse_daemon_command(&["ratebase", "screen", "--recipe", "staff_roe_replay", "--request-json", r#"{"oracle_id":"ka-gas"}"#, "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(sroe.verb, "ratebase.screen");
+        assert_eq!(sroe.args.get("recipe"), Some(&JsonValue::string("staff_roe_replay")));
+        assert!(matches!(sroe.args.get("request"), Some(JsonValue::Object(_))));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

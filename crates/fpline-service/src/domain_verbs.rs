@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_core::{Digest, WorldId};
+use fpline_core::hash::sha256_bytes;
 #[cfg(feature = "m0")]
 use fpline_core::hash::hash;
 use fpline_envelope::{
@@ -3721,6 +3722,280 @@ impl ServiceNode {
             }
             Err(e) => self.reply_refusal("survey.source.check", 542, "AdmissionCheckError", &e.to_string(), ExitCode::Degraded, vec![]),
         }
+    }
+
+    /// `fpline survey provenance show <fact_id>` (`BD-051`/`BD-099`, §47, `INV-DATA-01`):
+    /// verifies full raw/CAS provenance for committed `CELL-SRC` `raw_` and `CELL-FIL` filing facts,
+    /// refusing `FPLINE-REF-246 NoProvenanceChain` without an existence oracle when missing or corrupt.
+    pub(crate) fn handle_survey_provenance_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.provenance.show", &e); }
+        let fact_id = args.get("fact_id").or_else(|| args.get("id")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let Some(fact_id) = fact_id else {
+            return self.reply_refusal("survey.provenance.show", 201, "MissingFactId", "survey provenance show requires <fact_id>.", ExitCode::Usage, vec![]);
+        };
+        let requested_anchor = match optional_opt_str_arg(args, "as_of") { Ok(v) => v, Err(m) => return self.reply_refusal("survey.provenance.show", 201, "InvalidAsOf", m, ExitCode::Usage, vec![]) };
+        let expected_sha = match optional_opt_str_arg(args, "expected_sha256") {
+            Ok(Some(s)) => {
+                let norm = s.trim().to_ascii_lowercase();
+                if norm.len() != 64 || !norm.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                    return self.reply_refusal("survey.provenance.show", 201, "InvalidExpectedSha256", "expected_sha256 must be 64 hex characters.", ExitCode::Usage, vec![]);
+                }
+                Some(norm)
+            }
+            Ok(None) => None,
+            Err(m) => return self.reply_refusal("survey.provenance.show", 201, "InvalidExpectedSha256", m, ExitCode::Usage, vec![]),
+        };
+        let check_reparse = |actual_sha: &str| -> Option<ServiceReply> {
+            if let Some(ref exp) = expected_sha && exp != actual_sha {
+                return Some(self.reply_refusal("survey.provenance.show", 247, "ReparseMismatch", &format!("Verified raw SHA-256 {actual_sha} disagrees with expected {exp}."), ExitCode::DomainLaw, vec![]));
+            }
+            None
+        };
+        let anchor_obj = if let Some(ref aid) = requested_anchor {
+            let Some(a) = self.anchor_at(aid) else {
+                return self.reply_refusal("survey.provenance.show", 561, "UnknownAnchor", &format!("Requested anchor '{aid}' does not exist."), ExitCode::Conflict, vec![]);
+            };
+            Some(a)
+        } else {
+            self.latest_anchor_id.as_deref().and_then(|aid| self.anchor_at(aid))
+        };
+        let served_anchor = anchor_obj.map(|a| a.anchor_id.clone());
+        let src_cap = anchor_obj.and_then(|a| a.contexts.get(&ContextId::CellSrc)).map_or_else(|| self.ledger.head(ContextId::CellSrc).seq, |h| h.seq);
+        let fil_cap = anchor_obj.and_then(|a| a.contexts.get(&ContextId::CellFil)).map_or_else(|| self.ledger.head(ContextId::CellFil).seq, |h| h.seq);
+        let no_chain = || self.reply_refusal("survey.provenance.show", 246, "NoProvenanceChain", "No verified provenance chain available for requested fact at this cut.", ExitCode::DomainLaw, vec![]);
+
+        if fact_id.starts_with("raw_") {
+            for batch in self.ledger.batches_for(ContextId::CellSrc).iter().rev() {
+                if batch.seq > src_cap { continue; }
+                for delta in batch.deltas.iter().rev() {
+                    if delta.kind != "raw.register" { continue; }
+                    let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) else { continue; };
+                    if map.get("raw_id").and_then(JsonValue::as_str) != Some(fact_id) { continue; }
+                    let Some(root) = delta.cas_root else { return no_chain(); };
+                    let Ok((_, stored)) = self.cas.get_verified(root) else { return no_chain(); };
+                    let actual_sha = hex_bytes(&sha256_bytes(&stored));
+                    if map.get("raw_sha256").and_then(JsonValue::as_str) != Some(actual_sha.as_str()) { return no_chain(); }
+                    if let Some(r) = check_reparse(&actual_sha) { return r; }
+                    let mut data = BTreeMap::from([
+                        ("provenance_verified".into(), JsonValue::Bool(true)),
+                        ("kind".into(), JsonValue::string("raw_object")),
+                        ("fact_id".into(), JsonValue::string(fact_id)),
+                        ("owning_context".into(), JsonValue::string("CELL-SRC")),
+                        ("cell_src_seq".into(), JsonValue::unsigned(batch.seq)),
+                        ("batch_digest".into(), JsonValue::string(batch.digest().to_hex())),
+                        ("cas_blake3".into(), JsonValue::string(root.to_hex())),
+                        ("raw_sha256".into(), JsonValue::string(&actual_sha)),
+                        ("bytes".into(), JsonValue::unsigned(stored.len() as u64)),
+                    ]);
+                    for k in ["source_key", "locator", "host_class", "recorded_at_unix"] {
+                        if let Some(v) = map.get(k) { data.insert(k.to_owned(), v.clone()); }
+                    }
+                    return self.reply_ok("survey.provenance.show", served_anchor, data, format!("provenance verified for {fact_id} (CELL-SRC seq {})", batch.seq));
+                }
+            }
+            return no_chain();
+        }
+
+        if !session.roles.contains(&ServiceRoleCap::OperatorRead) {
+            return no_chain();
+        }
+
+        #[cfg(feature = "m0")]
+        if crate::filing_access::is_extracted_fact_id(fact_id) {
+            let Some(ref aid) = served_anchor else { return no_chain(); };
+            return match self.read_extracted_filing_at(session, fact_id, aid, None, None, "survey.provenance.show") {
+                Ok(fpline_claim::Projected::Visible(view)) => {
+                    let Ok((_, raw_bytes)) = self.cas.get_verified(view.raw_cas_root) else {
+                        return no_chain();
+                    };
+                    if self.cas.get_verified(view.fact_cas_root).is_err() {
+                        return no_chain();
+                    }
+                    let src_sha = view.fact.source_sha256().to_hex();
+                    if hex_bytes(&sha256_bytes(&raw_bytes)) != src_sha {
+                        return no_chain();
+                    }
+                    if let Some(r) = check_reparse(&src_sha) { return r; }
+                    let data = BTreeMap::from([
+                        ("provenance_verified".into(), JsonValue::Bool(true)),
+                        ("kind".into(), JsonValue::string("extracted_filing_fact")),
+                        ("fact_id".into(), JsonValue::string(fact_id)),
+                        ("owning_context".into(), JsonValue::string("CELL-FIL")),
+                        ("filing_id".into(), JsonValue::string(view.fact.filing_id().as_str())),
+                        ("filing_act".into(), JsonValue::string(view.fact.filing_act().to_string())),
+                        ("schedule".into(), JsonValue::string(&view.provenance.address.page)),
+                        ("line_code".into(), JsonValue::string(&view.provenance.address.line)),
+                        ("cell_fil_seq".into(), JsonValue::unsigned(view.committed.seq)),
+                        ("cell_src_seq".into(), JsonValue::unsigned(view.capture.seq)),
+                        ("raw_sha256".into(), JsonValue::string(view.fact.source_sha256().to_hex())),
+                        ("raw_cas_blake3".into(), JsonValue::string(view.raw_cas_root.to_hex())),
+                        ("fact_cas_blake3".into(), JsonValue::string(view.fact_cas_root.to_hex())),
+                        ("admission_cas_blake3".into(), JsonValue::string(view.admission_cas_root.to_hex())),
+                        ("availability_witness_cas_blake3".into(), JsonValue::string(view.witness_cas_root.to_hex())),
+                    ]);
+                    self.reply_ok("survey.provenance.show", served_anchor, data, format!("provenance verified for {fact_id} (CELL-FIL seq {})", view.committed.seq))
+                }
+                _ => no_chain(),
+            };
+        }
+
+        for batch in self.ledger.batches_for(ContextId::CellFil).iter().rev() {
+            if batch.seq > fil_cap { continue; }
+            for delta in batch.deltas.iter().rev() {
+                if delta.kind != "filing.fact" || delta.subject != fact_id { continue; }
+                let Some(root) = delta.cas_root else { return no_chain(); };
+                let Ok((_, stored)) = self.cas.get_verified(root) else { return no_chain(); };
+                if stored != delta.payload { return no_chain(); }
+                let Ok(JsonValue::Object(map)) = json::parse(&stored) else { return no_chain(); };
+                let raw_sha = hex_bytes(&sha256_bytes(&stored));
+                if let Some(r) = check_reparse(&raw_sha) { return r; }
+                let mut data = BTreeMap::from([
+                    ("provenance_verified".into(), JsonValue::Bool(true)),
+                    ("kind".into(), JsonValue::string("filing_fact")),
+                    ("fact_id".into(), JsonValue::string(fact_id)),
+                    ("owning_context".into(), JsonValue::string("CELL-FIL")),
+                    ("cell_fil_seq".into(), JsonValue::unsigned(batch.seq)),
+                    ("batch_digest".into(), JsonValue::string(batch.digest().to_hex())),
+                    ("cas_blake3".into(), JsonValue::string(root.to_hex())),
+                    ("raw_sha256".into(), JsonValue::string(&raw_sha)),
+                    ("bytes".into(), JsonValue::unsigned(stored.len() as u64)),
+                ]);
+                for k in ["company_id", "form_kind", "report_year", "schedule", "line_code", "amount_unit"] {
+                    if let Some(v) = map.get(k) { data.insert(k.to_owned(), v.clone()); }
+                }
+                return self.reply_ok("survey.provenance.show", served_anchor, data, format!("provenance verified for {fact_id} (CELL-FIL seq {})", batch.seq));
+            }
+        }
+        no_chain()
+    }
+
+    /// `fpline survey raw get <raw_id>` (`BD-050`, §47, read GSL): returns CAS-verified raw bytes
+    /// and SHA-256 provenance for a committed `CELL-SRC` `RawObject` at an anchor cut.
+    pub(crate) fn handle_survey_raw_get(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.raw.get", &e); }
+        let raw_id = args.get("raw_id").or_else(|| args.get("id")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let Some(raw_id) = raw_id else {
+            return self.reply_refusal("survey.raw.get", 201, "MissingRawId", "survey raw get requires <raw_id>.", ExitCode::Usage, vec![]);
+        };
+        let requested_anchor = match optional_opt_str_arg(args, "as_of") { Ok(v) => v, Err(m) => return self.reply_refusal("survey.raw.get", 201, "InvalidAsOf", m, ExitCode::Usage, vec![]) };
+        let expected_sha = match optional_opt_str_arg(args, "expected_sha256") {
+            Ok(Some(s)) => {
+                let norm = s.trim().to_ascii_lowercase();
+                if norm.len() != 64 || !norm.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                    return self.reply_refusal("survey.raw.get", 201, "InvalidExpectedSha256", "expected_sha256 must be 64 hex characters.", ExitCode::Usage, vec![]);
+                }
+                Some(norm)
+            }
+            Ok(None) => None,
+            Err(m) => return self.reply_refusal("survey.raw.get", 201, "InvalidExpectedSha256", m, ExitCode::Usage, vec![]),
+        };
+        let anchor_obj = if let Some(ref aid) = requested_anchor {
+            let Some(a) = self.anchor_at(aid) else {
+                return self.reply_refusal("survey.raw.get", 561, "UnknownAnchor", &format!("Requested anchor '{aid}' does not exist."), ExitCode::Conflict, vec![]);
+            };
+            Some(a)
+        } else {
+            self.latest_anchor_id.as_deref().and_then(|aid| self.anchor_at(aid))
+        };
+        let served_anchor = anchor_obj.map(|a| a.anchor_id.clone());
+        let src_cap = anchor_obj.and_then(|a| a.contexts.get(&ContextId::CellSrc)).map_or_else(|| self.ledger.head(ContextId::CellSrc).seq, |h| h.seq);
+        let no_chain = || self.reply_refusal("survey.raw.get", 246, "NoProvenanceChain", "No verified RawObject available for requested raw_id at this cut.", ExitCode::DomainLaw, vec![]);
+
+        for batch in self.ledger.batches_for(ContextId::CellSrc).iter().rev() {
+            if batch.seq > src_cap { continue; }
+            for delta in batch.deltas.iter().rev() {
+                if delta.kind != "raw.register" { continue; }
+                let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) else { continue; };
+                if map.get("raw_id").and_then(JsonValue::as_str) != Some(raw_id) { continue; }
+                let Some(root) = delta.cas_root else { return no_chain(); };
+                let Ok((_, stored)) = self.cas.get_verified(root) else { return no_chain(); };
+                let actual_sha = hex_bytes(&sha256_bytes(&stored));
+                if map.get("raw_sha256").and_then(JsonValue::as_str) != Some(actual_sha.as_str()) { return no_chain(); }
+                if let Some(ref exp) = expected_sha && exp != &actual_sha {
+                    return self.reply_refusal("survey.raw.get", 247, "ReparseMismatch", &format!("Verified raw SHA-256 {actual_sha} disagrees with expected {exp}."), ExitCode::DomainLaw, vec![]);
+                }
+                let raw_utf8 = std::str::from_utf8(&stored).ok().map(JsonValue::string).unwrap_or(JsonValue::Null);
+                let mut data = BTreeMap::from([
+                    ("raw_id".into(), JsonValue::string(raw_id)),
+                    ("cell_src_seq".into(), JsonValue::unsigned(batch.seq)),
+                    ("batch_digest".into(), JsonValue::string(batch.digest().to_hex())),
+                    ("cas_blake3".into(), JsonValue::string(root.to_hex())),
+                    ("raw_sha256".into(), JsonValue::string(&actual_sha)),
+                    ("bytes".into(), JsonValue::unsigned(stored.len() as u64)),
+                    ("raw_hex".into(), JsonValue::string(hex_bytes(&stored))),
+                    ("raw_utf8".into(), raw_utf8),
+                ]);
+                for k in ["source_key", "locator", "host_class", "recorded_at_unix"] {
+                    if let Some(v) = map.get(k) { data.insert(k.to_owned(), v.clone()); }
+                }
+                return self.reply_ok("survey.raw.get", served_anchor, data, format!("retrieved verified RawObject {raw_id} ({} bytes)", stored.len()));
+            }
+        }
+        no_chain()
+    }
+
+    #[cfg(feature = "m0")]
+    fn reply_vintage_error(&self, verb: &str, err: fpline_harvest::vintage::VintageError) -> ServiceReply {
+        let (code, title, exit) = match (err.refusal_code(), err.refusal_title()) {
+            (Some(614), Some(t)) => (614, t, ExitCode::Authorization),
+            (Some(c), Some(t)) => (c, t, ExitCode::DomainLaw),
+            _ => match err {
+                fpline_harvest::vintage::VintageError::AmbiguousAmendment(_) => (201, "AmbiguousAmendment", ExitCode::DomainLaw),
+                _ => (201, "InvalidVintageRequest", ExitCode::Usage),
+            },
+        };
+        self.reply_refusal(verb, code, title, &err.to_string(), exit, vec![])
+    }
+
+    /// `fpline survey vintage list` (`BD-051`, §47.7/§47.11): ordered distinct vintages for a series.
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_survey_vintage_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.vintage.list", &e); }
+        let Ok(raw) = json::encode(&JsonValue::Object(args.clone())) else { return self.reply_refusal("survey.vintage.list", 542, "EncodeFailed", "failed encoding vintage list args.", ExitCode::Degraded, vec![]); };
+        let bytes = match fpline_filing::vintage_codec::run_vintage_list_json(&raw) { Ok(b) => b, Err(e) => return self.reply_vintage_error("survey.vintage.list", e) };
+        let Ok(JsonValue::Object(mut data)) = json::parse(&bytes) else { return self.reply_refusal("survey.vintage.list", 542, "EncodeFailed", "failed decoding vintage list response.", ExitCode::Degraded, vec![]); };
+        let skey = data.get("source_key").and_then(JsonValue::as_str).unwrap_or_default().to_owned();
+        let raw_matches = self.ledger.batches_for(ContextId::CellSrc).iter()
+            .flat_map(|b| b.deltas.iter())
+            .filter(|d| d.kind == "raw.register" && d.subject == skey)
+            .count() as u64;
+        data.insert("cell_src_raw_matches".into(), JsonValue::unsigned(raw_matches));
+        let n = data.get("vintage_count").and_then(json_u64).unwrap_or(0);
+        self.reply_ok_latest("survey.vintage.list", data, format!("survey vintage list ({skey}): {n} vintage(s)"))
+    }
+
+    /// `fpline survey vintage diff` (`BD-051`, §47.7/§47.11): typed schedule/concept diff between vintages.
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_survey_vintage_diff(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.vintage.diff", &e); }
+        let Ok(raw) = json::encode(&JsonValue::Object(args.clone())) else { return self.reply_refusal("survey.vintage.diff", 542, "EncodeFailed", "failed encoding vintage diff args.", ExitCode::Degraded, vec![]); };
+        let bytes = match fpline_filing::vintage_codec::run_vintage_diff_json(&raw) { Ok(b) => b, Err(e) => return self.reply_vintage_error("survey.vintage.diff", e) };
+        let Ok(JsonValue::Object(data)) = json::parse(&bytes) else { return self.reply_refusal("survey.vintage.diff", 542, "EncodeFailed", "failed decoding vintage diff response.", ExitCode::Degraded, vec![]); };
+        let n = data.get("diff_count").and_then(json_u64).unwrap_or(0);
+        self.reply_ok_latest("survey.vintage.diff", data, format!("survey vintage diff: {n} difference(s)"))
+    }
+
+    /// `fpline survey vintage get --as-of <t>` (`BD-051`, §47.7/§47.11): labelled operational vs. historical as-of query.
+    #[cfg(feature = "m0")]
+    pub(crate) fn handle_survey_vintage_get(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.vintage.get", &e); }
+        let (default_cut_seq, served_anchor) = match optional_opt_str_arg(args, "anchor") {
+            Ok(Some(aid)) => {
+                let Some(a) = self.anchor_at(&aid) else {
+                    return self.reply_refusal("survey.vintage.get", 561, "UnknownAnchor", &format!("Requested anchor '{aid}' does not exist."), ExitCode::Conflict, vec![]);
+                };
+                (a.contexts.get(&ContextId::CellSrc).map_or(0, |h| h.seq), Some(a.anchor_id.clone()))
+            }
+            Ok(None) => (u64::MAX, self.latest_anchor_id.clone()),
+            Err(m) => return self.reply_refusal("survey.vintage.get", 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
+        };
+        let Ok(raw) = json::encode(&JsonValue::Object(args.clone())) else { return self.reply_refusal("survey.vintage.get", 542, "EncodeFailed", "failed encoding vintage get args.", ExitCode::Degraded, vec![]); };
+        let bytes = match fpline_filing::vintage_codec::run_vintage_get_json(&raw, default_cut_seq) { Ok(b) => b, Err(e) => return self.reply_vintage_error("survey.vintage.get", e) };
+        let Ok(JsonValue::Object(data)) = json::parse(&bytes) else { return self.reply_refusal("survey.vintage.get", 542, "EncodeFailed", "failed decoding vintage get response.", ExitCode::Degraded, vec![]); };
+        let lbl = data.get("read_label").and_then(JsonValue::as_str).unwrap_or("operational");
+        let res = data.get("resolution").and_then(JsonValue::as_str).unwrap_or("unknown");
+        let summary = format!("survey vintage get ({lbl}): {res}");
+        self.reply_ok("survey.vintage.get", served_anchor, data, summary)
     }
 }
 
