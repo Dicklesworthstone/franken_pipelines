@@ -110,7 +110,7 @@ impl fmt::Display for PairedSkillError {
             Self::UnknownAnchor => write!(f, "requested forecast history cut anchor is not retained"),
             Self::OwnerUnavailable => write!(
                 f,
-                "paired forecast skill requires both ForecastReadVerifier and SkillEvidenceOwner installed"
+                "paired forecast skill requires source verification and an installed SkillEvidenceOwner"
             ),
             Self::VerificationDenied { registration_id } => {
                 write!(f, "forecast verification denied for registration `{registration_id}`")
@@ -156,7 +156,8 @@ impl ServiceNode {
         let Some(skill_owner) = self.skill_owner.as_deref() else {
             return Err(PairedSkillError::OwnerUnavailable);
         };
-        if self.forecast_verifier.is_none() {
+        if self.forecast_verifier.is_none()
+            && self.filing_reads.as_ref().is_none_or(|config| config.forecast_filing_sources().is_empty()) {
             return Err(PairedSkillError::OwnerUnavailable);
         }
         let anchor_id = req

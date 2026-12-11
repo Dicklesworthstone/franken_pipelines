@@ -19,7 +19,8 @@ use fpline_core::{Digest, hash::hash};
 use fpline_envelope::{JsonValue, json};
 use fpline_regscreen::cross_schedule_fuel::{
     AnnualQuarterLine, CrossScheduleCase, CrossScheduleSnapshot, FuelCaseKey,
-    FuelCitation, FuelSystemScope, Page520Line, PeakDayInputs, StationFuelInputs,
+    FuelCitation, FuelComparison, FuelComparisonKey, FuelExplanation, FuelExplanationCause,
+    FuelSystemScope, Page520Line, PeakDayInputs, StationFuelInputs, MAX_FUEL_EXPLANATIONS,
     StationFuelRow, StationRowRole, MAX_FUEL_CASES, MAX_QUARTER_LINES, MAX_STATION_ROWS,
 };
 use fpline_time::Instant;
@@ -27,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const SCHEMA_V1: &str = "fpline.cross-schedule-input/1";
 const SCHEMA_V2: &str = "fpline.cross-schedule-input/2";
+const SCHEMA_V3: &str = "fpline.cross-schedule-input/3";
 /// Maximum canonical declaration size, including its complete material audits.
 pub const MAX_CROSS_SCHEDULE_DECLARATION_BYTES: usize = json::MAX_BYTES;
 
@@ -368,15 +370,19 @@ fn payload(value: &CrossScheduleInput) -> Result<JsonValue, FuelInputError> {
             |source| encode_source_input(source).map_err(Into::into))?),
         ("fingerprint", text(value.fingerprint()?))].into_iter().map(|(key, value)| (key.into(), value)).collect();
     if !value.cer.is_empty() { values.insert("cer".into(), cer_declarations(&value.cer)?); }
+    if !value.explanations.is_empty() { values.insert("explanations".into(), explanation_declarations(&value.explanations)?); }
     Ok(JsonValue::Object(values))
 }
-fn read_payload(value: &JsonValue, with_cer: bool) -> Result<CrossScheduleInput, FuelInputError> {
-    fields(value, if with_cer { &["snapshot", "sender_taint", "mapping_capture", "tolerance_capture", "evidence", "fingerprint", "cer"] }
-        else { &["snapshot", "sender_taint", "mapping_capture", "tolerance_capture", "evidence", "fingerprint"] })?;
+fn read_payload(value: &JsonValue, with_cer: bool, with_explanations: bool) -> Result<CrossScheduleInput, FuelInputError> {
+    let mut keys = vec!["snapshot", "sender_taint", "mapping_capture", "tolerance_capture", "evidence", "fingerprint"];
+    if with_cer { keys.push("cer"); }
+    if with_explanations { keys.push("explanations"); }
+    fields(value, &keys)?;
     let restored = CrossScheduleInput { snapshot: read_snapshot(get(value, "snapshot")?)?, sender_taint: read_label(get(value, "sender_taint")?)?,
         mapping: decode_source_input(get(value, "mapping_capture")?)?, tolerance: decode_source_input(get(value, "tolerance_capture")?)?,
         evidence: array(get(value, "evidence")?, MAX_CAPTURE_INPUTS - 2)?.iter().map(decode_source_input).collect::<Result<Vec<_>, _>>()?,
-        cer: if with_cer { read_cer_declarations(get(value, "cer")?)? } else { BTreeMap::new() } };
+        cer: if with_cer { read_cer_declarations(get(value, "cer")?)? } else { BTreeMap::new() },
+        explanations: if with_explanations { read_explanation_declarations(get(value, "explanations")?)? } else { BTreeMap::new() } };
     if restored.fingerprint()? != digest(get(value, "fingerprint")?)? { return Err(bad()); }
     Ok(restored)
 }
@@ -388,10 +394,10 @@ pub fn encode_cross_schedule_input(value: &CrossScheduleInput) -> Result<Vec<u8>
     let payload = payload(value)?;
     // Round-trip every public typed field through the same bounded boundary.
     // The complete fingerprint permits order normalization without losing data.
-    let restored = read_payload(&payload, !value.cer.is_empty())?;
+    let restored = read_payload(&payload, !value.cer.is_empty(), !value.explanations.is_empty())?;
     if restored.fingerprint()? != value.fingerprint()? { return Err(bad()); }
     let checksum = hash(&json::encode(&payload).map_err(|_| bad())?);
-    let schema = if value.cer.is_empty() { SCHEMA_V1 } else { SCHEMA_V2 };
+    let schema = if !value.explanations.is_empty() { SCHEMA_V3 } else if value.cer.is_empty() { SCHEMA_V1 } else { SCHEMA_V2 };
     json::encode(&object([("schema", text(schema)), ("checksum", text(checksum)), ("payload", payload)])).map_err(|_| bad())
 }
 
@@ -402,10 +408,53 @@ pub fn decode_cross_schedule_input(bytes: &[u8]) -> Result<CrossScheduleInput, F
     if bytes.len() > MAX_CROSS_SCHEDULE_DECLARATION_BYTES { return Err(bad()); }
     let value = json::parse(bytes).map_err(|_| bad())?;
     fields(&value, &["schema", "checksum", "payload"])?;
-    let with_cer = match field(&value, "schema")? { SCHEMA_V1 => false, SCHEMA_V2 => true, _ => return Err(bad()) };
     let payload = get(&value, "payload")?;
+    let (with_cer, with_explanations) = match field(&value, "schema")? {
+        SCHEMA_V1 => (false, false), SCHEMA_V2 => (true, false),
+        SCHEMA_V3 => (payload.get("cer").is_some(), true), _ => return Err(bad()),
+    };
     if hash(&json::encode(payload).map_err(|_| bad())?) != digest(get(&value, "checksum")?)? { return Err(bad()); }
-    let restored = read_payload(payload, with_cer)?;
+    let restored = read_payload(payload, with_cer, with_explanations)?;
     if encode_cross_schedule_input(&restored)? != bytes { return Err(bad()); }
     Ok(restored)
+}
+
+pub(crate) fn explanation_declarations(values: &BTreeMap<FuelComparisonKey, FuelExplanation>) -> Result<JsonValue, FuelInputError> {
+    rows(values.iter(), MAX_FUEL_EXPLANATIONS, |(key, value)| {
+        value.validate()?;
+        let comparison = match &key.comparison {
+            FuelComparison::StationFuel => text("station_fuel"),
+            FuelComparison::AnnualQuarters(id) => object([("annual_quarters", text(id.as_str()))]),
+        };
+        Ok(object([
+            ("case", object([("cid", text(key.case.cid.as_str())), ("year", number(key.case.year)), ("system", text(key.case.system.as_str()))])),
+            ("comparison", comparison), ("cause", text(value.cause.as_str())),
+            ("comparison_fingerprint", text(value.comparison_fingerprint)), ("source", text(value.source.to_hex())),
+            ("locator", bounded_text(&value.locator)?), ("admission", admission(&value.admission)?),
+        ]))
+    })
+}
+
+fn read_explanation_declarations(value: &JsonValue) -> Result<BTreeMap<FuelComparisonKey, FuelExplanation>, FuelInputError> {
+    let mut values = BTreeMap::new();
+    for row in array(value, MAX_FUEL_EXPLANATIONS)? {
+        fields(row, &["case", "comparison", "cause", "comparison_fingerprint", "source", "locator", "admission"])?;
+        let case = get(row, "case")?; fields(case, &["cid", "year", "system"])?;
+        let comparison = get(row, "comparison")?;
+        let comparison = if comparison.as_str() == Some("station_fuel") { FuelComparison::StationFuel }
+            else { fields(comparison, &["annual_quarters"])?; FuelComparison::AnnualQuarters(id(get(comparison, "annual_quarters")?)?) };
+        let key = FuelComparisonKey { case: FuelCaseKey { cid: id(get(case, "cid")?)?, year: i32_value(get(case, "year")?)?,
+            system: id(get(case, "system")?)? }, comparison };
+        let explanation = FuelExplanation {
+            cause: match field(row, "cause")? { "mid_year_system_change" => FuelExplanationCause::MidYearSystemChange,
+                "footnoted_reclassification" => FuelExplanationCause::FootnotedReclassification,
+                "documented_line_convention" => FuelExplanationCause::DocumentedLineConvention, _ => return Err(bad()) },
+            comparison_fingerprint: digest(get(row, "comparison_fingerprint")?)?, source: source(get(row, "source")?)?,
+            locator: field(row, "locator")?.to_owned(), admission: read_admission(get(row, "admission")?)?,
+        };
+        explanation.validate()?;
+        if values.insert(key, explanation).is_some() { return Err(bad()); }
+    }
+    if values.is_empty() { return Err(bad()); }
+    Ok(values)
 }

@@ -13,7 +13,7 @@ use fpline_runtime::storage::DurabilityClass;
 use crate::daemon::{
     ServiceNode, ServiceReply, optional_opt_str_arg, request_fingerprint, scoped_idem_key,
 };
-use crate::forecast_verify::{ForecastReadScope, VerificationError, verify_retained};
+use crate::forecast_verify::{ForecastReadScope, ForecastReadVerifier, VerificationError, verify_retained};
 use crate::idempotency::{IdempotencyDecision, StoredIdempotencyRecord};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
@@ -21,6 +21,9 @@ use super::{StoredForecast, decode_hex_bytes, forecast_record, hex_bytes};
 
 #[path = "forecast_attest.rs"]
 mod attest;
+
+#[path = "forecast_source_resolve.rs"]
+mod source_resolve;
 
 struct RecordedReceipt {
     value: JsonValue,
@@ -439,6 +442,13 @@ impl ServiceNode {
         let mut data = forecast_record::resolution_data(original);
         data.insert("original_disposition".into(), JsonValue::string(original.disposition.as_str()));
         data.extend(history.status_data());
+        // Source provenance belongs to the authoritative original resolution,
+        // not the idempotency cache's presentation or the later replay cut.
+        for field in ["source_resolved", "source_anchor", "source_anchor_digest", "source_context"] {
+            if let Some(value) = record.get(field) {
+                data.insert(field.into(), value.clone());
+            }
+        }
         if let Some(seq) = history.original_seq {
             data.insert("cell_fcst_seq".into(), JsonValue::unsigned(seq));
         }
@@ -722,16 +732,11 @@ impl ServiceNode {
         &self, session: &VerifiedSession, stored: &StoredForecast, history: &ForecastHistory,
         anchor_id: &str, anchor_digest: Digest, cut_earliest_unix_secs: i64,
     ) -> Result<VerifiedForecastScore, VerificationError> {
-        let owner = self.forecast_verifier.as_deref().ok_or(VerificationError::Unavailable)?;
         let registration = &stored.registration;
         let rule = self.frozen_verification_rule(registration)?;
         let record = history.original_record.as_ref().ok_or(VerificationError::Unavailable)?;
         let original = history.original.as_ref().ok_or(VerificationError::Unavailable)?;
         let source_digest = forecast_record::retained_observation_source(record).map_err(|_| VerificationError::Failed)?;
-        let access = ForecastReadScope {
-            session, anchor_id, anchor_digest, cut_earliest_unix_secs,
-            registration_id: &stored.commitment.registration_id, rule: &rule, source_digest,
-        }.authorize(owner)?;
         let disclosure = forecast_record::retained_disclosure_time(record).map_err(|_| VerificationError::Failed)?;
         if disclosure > cut_earliest_unix_secs {
             return Err(VerificationError::Failed);
@@ -748,6 +753,22 @@ impl ServiceNode {
             || !crate::forecast_log::enrolled_before(self, &registration.question_id, rule.time_policy, history.commit_seq)) {
             return Err(VerificationError::Failed);
         }
+        let scope = ForecastReadScope {
+            session, anchor_id, anchor_digest, cut_earliest_unix_secs,
+            registration_id: &stored.commitment.registration_id, rule: &rule, source_digest,
+        };
+        // An embedding can retain its explicitly installed verifier. The shipped
+        // daemon can independently verify owner-configured filing outcomes using
+        // fresh guarded authority reads and an enrolled witnessed log policy.
+        let filing_owner = if self.forecast_verifier.is_none() {
+            if log.is_none() { return Err(VerificationError::Unavailable); }
+            Some(self.filing_forecast_verifier(&scope)?)
+        } else { None };
+        let owner: &dyn ForecastReadVerifier = match self.forecast_verifier.as_deref() {
+            Some(owner) => owner,
+            None => filing_owner.as_ref().ok_or(VerificationError::Unavailable)?,
+        };
+        let access = scope.authorize(owner)?;
         verify_retained(access, registration, &stored.commitment, stored.nonce, &receipt, retained, log)
     }
 

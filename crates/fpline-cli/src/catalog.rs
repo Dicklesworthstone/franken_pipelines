@@ -406,11 +406,11 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             Argument {
                 position: Some(0),
-                ..str_arg("ka_id", "Known-answer identifier (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS). KA-RB-01 compares RM26-6 workpapers; KA-RB-02 compares captured notice multipliers or annual movement cohorts; KA-RB-04 (also KA-MEAS-02) replays the Form 2 Page 520 census.", true)
+                ..str_arg("ka_id", "Known-answer identifier (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS). KA-RB-01 compares RM26-6 workpapers; KA-RB-02 compares selected notices, the full historical notice roster or annual movement cohorts; KA-RB-04 (also KA-MEAS-02) replays the Form 2 Page 520 census.", true)
             },
-            str_arg("oracle", "KA-RB-01 requires nopr or final. KA-RB-02 multipliers optionally selects a notice declaration ID; movements optionally pins its independent oracle SHA-256. KA-RB-04 accepts its captured panel SHA-256.", false),
-            choice_arg("stage", "KA-RB-02 stage: multipliers (default) reconstructs notices; movements compares the complete installed annual ceiling/PCT cohort.", &["multipliers", "movements"]),
-            number_arg("index_year", "Required by KA-RB-02: 2017 through 2026 for multipliers, or the installed movement cohort year from 1995 through 2100."),
+            str_arg("oracle", "KA-RB-01 requires nopr or final. KA-RB-02 multipliers optionally selects a notice declaration ID; movements and historical optionally pin their captured oracle or roster SHA-256. KA-RB-04 accepts its captured panel SHA-256.", false),
+            choice_arg("stage", "KA-RB-02 stage: multipliers (default) reconstructs selected notices; historical compares all fourteen notice versions; movements compares the complete installed annual ceiling/PCT cohort.", &["multipliers", "movements", "historical"]),
+            number_arg("index_year", "Required by KA-RB-02 multipliers (2017 through 2026) and movements (installed cohort year, 1995 through 2100). Omit for the complete historical roster."),
             str_arg("as_of", "Retained anchor for source-backed replay. All selected source material must be available at this cut; current source rights still apply.", false),
             bool_arg("allow_older_cut", "Permit an explicitly retained older anchor."),
             number_arg("limit", "Maximum evidence keys in this Page 520 response. All tallies cover the complete panel."),
@@ -598,12 +598,14 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "forecast.resolve",
         "forecast_resolve",
-        "Resolve a forecast or append an evidenced eligibility correction without changing its original score (BD-038/BD-095).",
+        "Resolve a forecast from supplied evidence or owner-configured filing sources, or append an evidenced eligibility correction (BD-038/BD-095).",
         vec![
             Argument {
                 position: Some(0),
                 ..str_arg("registration_id", "Forecast registration ID (fc_...); also accepts --registration-id.", true)
             },
+            bool_arg("from_source", "Derive the initial outcome and disclosure from the configured original filing. Requires an attached independently witnessed log receipt; do not supply outcome, disclosure, receipt or correction fields."),
+            str_arg("as_of", "For from_source: retained source and receipt anchor. Defaults to the current retained anchor.", false),
             choice_arg("correction", "Append a correction instead of an initial resolution. Requires reason, evidence_locator, evidence_hex, expect_predecessor and an explicit canonical fc key; do not mix with receipt or outcome arguments.", &["withheld", "uncounted"]),
             str_arg("reason", "Required for corrections: nonempty reason, at most 4096 UTF-8 bytes.", false),
             str_arg("evidence_locator", "Required for corrections: retained evidence locator, at most 4096 UTF-8 bytes.", false),

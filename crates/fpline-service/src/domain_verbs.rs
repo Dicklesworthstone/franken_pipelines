@@ -1941,13 +1941,14 @@ impl ServiceNode {
             };
             return match stage {
                 Some("movements") => self.run_index_known_answer(session, args, verb),
+                Some("historical") => self.run_notice_history_known_answer(session, args, verb),
                 Some("multipliers") => {
                     let mut notice_args = args.clone();
                     notice_args.remove("stage");
                     self.run_notice_known_answer(session, &notice_args, verb)
                 }
                 _ => self.reply_refusal(verb, 201, "InvalidKnownAnswerStage",
-                    "KA-RB-02 stage must be multipliers or movements.", ExitCode::Usage, vec![]),
+                    "KA-RB-02 stage must be multipliers, movements or historical.", ExitCode::Usage, vec![]),
             };
         }
         if ka_id == "KA-RB-03" && self.filing_reads.is_some() {
@@ -2565,6 +2566,10 @@ impl ServiceNode {
         args: &BTreeMap<String, JsonValue>,
         idem_key: Option<&str>,
     ) -> ServiceReply {
+        let from_source = match self.forecast_from_source_mode(args) {
+            Ok(value) => value,
+            Err(reply) => return *reply,
+        };
         if args.contains_key("correction") {
             return self.handle_forecast_correction(session, args, idem_key);
         }
@@ -2614,6 +2619,12 @@ impl ServiceNode {
         if let Some(ref key) = scoped_key {
             match self.idempotency.check(key, &req_digest) {
                 IdempotencyDecision::Replay(rec) => {
+                    let source_replay_anchor = if from_source {
+                        match self.verify_forecast_source_resolution_replay(session, stored) {
+                            Ok(anchor) => Some(anchor),
+                            Err(reply) => return *reply,
+                        }
+                    } else { None };
                     let mut data = match self.verified_forecast_resolution_replay(reg_id, key, &req_digest) {
                         Ok(data) => data,
                         Err(error) => return self.reply_refusal_for(
@@ -2624,12 +2635,15 @@ impl ServiceNode {
                     data.insert("already_prepared".into(), JsonValue::Bool(true));
                     data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
                     data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
-                    let anchor = match self.current_forecast_anchor() {
-                        Ok(anchor) => anchor,
-                        Err(error) => return self.reply_refusal_for(
-                            Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate",
-                            &error, ExitCode::Indeterminate, vec![],
-                        ),
+                    let anchor = match source_replay_anchor {
+                        Some(anchor) => anchor,
+                        None => match self.current_forecast_anchor() {
+                            Ok(anchor) => anchor,
+                            Err(error) => return self.reply_refusal_for(
+                                Some(session), Some("CELL-FCST"), "forecast.resolve", 505, "Indeterminate",
+                                &error, ExitCode::Indeterminate, vec![],
+                            ),
+                        },
                     };
                     return self.reply_ok(
                         "forecast.resolve",
@@ -2770,10 +2784,17 @@ impl ServiceNode {
         }
         if stored.resolved { return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 560, "AlreadyResolved", "Forecast registration is already resolved.", ExitCode::Conflict, vec![]); }
 
-        let inherited = match self.forecast_resolution_args(stored, args) {
+        let source_resolution = if from_source {
+            match self.forecast_source_resolution_args(session, stored, args) {
+                Ok(value) => Some(value),
+                Err(reply) => return *reply,
+            }
+        } else { None };
+        let supplied_args = source_resolution.as_ref().map_or(args, |source| &source.args);
+        let inherited = match self.forecast_resolution_args(stored, supplied_args) {
             Ok(value) => value, Err(reply) => return *reply,
         };
-        let args = inherited.as_ref().unwrap_or(args);
+        let args = inherited.as_ref().unwrap_or(supplied_args);
         let Some(receipt_ts) = args.get("receipt_unix_secs").and_then(json_u64).and_then(|v| i64::try_from(v).ok()) else { return self.reply_refusal("forecast.resolve", 201, "MissingReceiptTime", "forecast resolve requires receipt_unix_secs.", ExitCode::Usage, vec![]); };
         let Some(disclosure_ts) = args.get("disclosure_unix_secs").and_then(json_u64).and_then(|v| i64::try_from(v).ok()) else { return self.reply_refusal("forecast.resolve", 201, "MissingDisclosureTime", "forecast resolve requires disclosure_unix_secs.", ExitCode::Usage, vec![]); };
         let receipt_kind_str = match optional_str_arg(args, "receipt_kind", "rfc3161_tsa") { Ok(v) => v, Err(m) => return self.reply_refusal("forecast.resolve", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
@@ -2864,9 +2885,22 @@ impl ServiceNode {
                 receipt.proof_bytes.starts_with(b"FPLMKL01")
             }
         };
-        // When a pinned cryptographic verifier is installed on the node, ALWAYS enforce
-        // resolve_forecast_strict (prevents downgrading via strict_receipt=false + legacy proof).
-        let (resolved, receipt_verification_mode, _effective_latest_ts) = if let Some(ref sig_verifier) = self.receipt_sig_verifier {
+        // Source-derived resolutions already authenticated this exact attached
+        // witnessed-log receipt under its enrolled policy. Its frame differs
+        // from the legacy verifier's frame; never reinterpret the authenticated
+        // proof with that parser. Supplied-evidence requests still enforce an
+        // installed cryptographic verifier regardless of strict_receipt=false.
+        let (resolved, receipt_verification_mode, _effective_latest_ts) = if let Some(source) = &source_resolution {
+            match fpline_forecast::resolve_forecast(
+                &stored.registration, &stored.commitment, stored.nonce, &receipt, &disclosure,
+                outcome.as_ref(), void_reason.as_deref(),
+            ) {
+                Ok(resolved) => (resolved, "enrolled_witnessed_log_verified", source.receipt_latest_unix_secs),
+                Err(error) => return self.reply_refusal("forecast.resolve", error.refusal_code(),
+                    "ForecastSourceResolveRefused", &error.to_string(),
+                    ExitCode::try_from(error.exit_code()).unwrap_or(ExitCode::Authorization), vec![]),
+            }
+        } else if let Some(ref sig_verifier) = self.receipt_sig_verifier {
             match fpline_forecast::resolve_forecast_strict(
                 &stored.registration, &stored.commitment, stored.nonce, &receipt, &disclosure,
                 outcome.as_ref(), void_reason.as_deref(), sig_verifier.as_ref(),
@@ -2936,7 +2970,8 @@ impl ServiceNode {
         data.insert("proof_digest".into(), JsonValue::string(resolved.resolution_digest.to_hex()));
         data.insert("original_resolution_digest".into(), JsonValue::string(resolved.resolution_digest.to_hex()));
         data.insert("effective_disposition".into(), JsonValue::string(resolved.disposition.as_str()));
-        data.insert("receipt_authentication".into(), JsonValue::string("not_verified"));
+        data.insert("receipt_authentication".into(), JsonValue::string(
+            if source_resolution.is_some() { "independently_verified" } else { "not_verified" }));
         data.insert("counted_eligible".into(), JsonValue::Bool(false));
         data.insert("receipt_verification_mode".into(), JsonValue::string(receipt_verification_mode));
         if let Some(r) = resolved.disposition.reason() {
@@ -2951,6 +2986,18 @@ impl ServiceNode {
         let mut cas_map = forecast_record::resolution_record(
             &resolved, &receipt, &disclosure, outcome.as_ref(), void_reason.as_deref(),
         );
+        if let Some(source) = &source_resolution {
+            for map in [&mut data, &mut cas_map] {
+                map.insert("source_resolved".into(), JsonValue::Bool(true));
+                map.insert("source_anchor".into(), JsonValue::string(&source.source_anchor));
+                map.insert("source_anchor_digest".into(), JsonValue::string(source.source_anchor_digest.to_hex()));
+                map.insert("source_context".into(), JsonValue::Object(BTreeMap::from([
+                    ("context".into(), JsonValue::string(source.source_context.context.as_str())),
+                    ("seq".into(), JsonValue::unsigned(source.source_context.seq)),
+                    ("digest".into(), JsonValue::string(source.source_context.digest.to_hex())),
+                ])));
+            }
+        }
         let cas_bytes = match json::encode(&JsonValue::Object(cas_map.clone())) {
             Ok(b) => b,
             Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.resolve", 542, "EncodeFailed", &e.to_string(), ExitCode::Degraded, vec![]),
@@ -2978,7 +3025,7 @@ impl ServiceNode {
             kind: "forecast.resolve".into(),
             lane: "operator".into(),
             cas_root: Some(cas_manifest.root),
-            refs: Vec::new(),
+            refs: source_resolution.as_ref().map(|source| vec![source.source_context]).unwrap_or_default(),
             payload: delta_bytes,
         };
         let witness = HeadWitness {

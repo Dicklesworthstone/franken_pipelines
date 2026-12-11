@@ -9,7 +9,9 @@
 
 mod calculate;
 mod cer;
+mod explanation;
 pub use cer::*;
+pub use explanation::*;
 
 use fpline_claim::filing_quarters::{
     FilingQuarterError, FilingQuarterFamily, FilingQuarterRequest, FilingQuarterSource,
@@ -156,6 +158,7 @@ pub enum FuelUnsupported {
 pub enum FuelScreenClass {
     Consistent,
     ExplainedSubtotal,
+    ExplainedDocumentary(FuelExplanationCause),
     IssuerDiscrepancy,
     MissingInputs,
     Unsupported(FuelUnsupported),
@@ -335,8 +338,35 @@ impl CrossScheduleSnapshot {
         sender: &Label,
         context: &ViewContext<'_>,
     ) -> Result<Projected<Result<CrossScheduleView, CrossScheduleError>>, ClaimError> {
+        self.project_for_with_explanations(purpose, cer, &BTreeMap::new(), sender, context)
+    }
+    /// Classify supported discrepancies with separately admitted documentary
+    /// evidence. The original arithmetic, source selections and unsupported
+    /// dispositions remain intact. An explanation is never an input value.
+    pub fn project_with_explanations(
+        &self,
+        cer: &BTreeMap<FuelCaseKey, CerComparisonInputs>,
+        explanations: &BTreeMap<FuelComparisonKey, FuelExplanation>,
+        sender: &Label,
+        context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<CrossScheduleView, CrossScheduleError>>, ClaimError> {
+        self.project_for_with_explanations(
+            CrossSchedulePurpose::ReportedArithmetic, cer, explanations, sender, context,
+        )
+    }
+    pub fn project_for_with_explanations(
+        &self,
+        purpose: CrossSchedulePurpose,
+        cer: &BTreeMap<FuelCaseKey, CerComparisonInputs>,
+        explanations: &BTreeMap<FuelComparisonKey, FuelExplanation>,
+        sender: &Label,
+        context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<CrossScheduleView, CrossScheduleError>>, ClaimError> {
         if !self.within_bounds()
             || cer.len() > MAX_FUEL_CASES
+            || explanations.len() > MAX_FUEL_EXPLANATIONS
+            || explanations.values().any(|explanation|
+                !explanation.source_payload_is_authorized(&self.decision, sender, context))
             || cer.values().any(|input| {
                 !input.declared_sources_have_rights()
                     || !input.source_payload_is_authorized(sender, context)
@@ -403,6 +433,7 @@ impl CrossScheduleSnapshot {
                 cer.values()
                     .flat_map(|input| input.additional_restrictions()),
             )
+            .chain(explanations.values().map(|explanation| &explanation.admission.restrictions))
             .collect();
         let Ok(internal) =
             Label::new([Restriction::Internal]).and_then(|label| sender.join(&label))
@@ -430,7 +461,9 @@ impl CrossScheduleSnapshot {
                 {
                     return Err(CrossScheduleError::CerSupportMismatch);
                 }
-                calculate::snapshot(self, cer, &internal, context)
+                let mut view = calculate::snapshot(self, cer, &internal, context)?;
+                explanation::apply(&mut view, explanations)?;
+                Ok(view)
             },
         )?;
         Ok(match projected {

@@ -147,9 +147,10 @@ impl Encoder {
 }
 
 pub(super) fn fingerprint(input: &CrossScheduleInput) -> Result<Digest, FuelInputError> {
-    // Retain the exact existing identity for declarations without CER. Adding
-    // a series binds its complete captured-source declaration under a new domain.
-    let mut out = Encoder(if input.cer.is_empty() { b"fpline.cross-schedule-declaration/1\0" }
+    // Preserve the exact /1 and /2 preimages when there are no documentary
+    // explanations. Only a nonempty explanation map selects the new domain.
+    let mut out = Encoder(if !input.explanations.is_empty() { b"fpline.cross-schedule-declaration/3\0" }
+        else if input.cer.is_empty() { b"fpline.cross-schedule-declaration/1\0" }
         else { b"fpline.cross-schedule-declaration/2\0" }.to_vec());
     let snapshot = &input.snapshot;
     out.text(snapshot.id.as_str()); out.source(snapshot.mapping_source); out.source(snapshot.tolerance_source);
@@ -212,6 +213,10 @@ pub(super) fn fingerprint(input: &CrossScheduleInput) -> Result<Digest, FuelInpu
     if !input.cer.is_empty() {
         out.bytes(&json::encode(&super::codec::cer_declarations(&input.cer)?)
             .map_err(|_| FuelInputError::Invalid("cross-schedule CER declaration identity encoding"))?);
+    }
+    if !input.explanations.is_empty() {
+        out.bytes(&json::encode(&super::codec::explanation_declarations(&input.explanations)?)
+            .map_err(|_| FuelInputError::Invalid("cross-schedule documentary declaration identity encoding"))?);
     }
     Ok(hash(&out.0))
 }

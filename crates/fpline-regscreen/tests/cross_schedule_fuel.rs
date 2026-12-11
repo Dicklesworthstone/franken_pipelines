@@ -2,6 +2,7 @@
 #[path = "../../fpline-claim/tests/records_common/mod.rs"] mod records_common;
 #[path = "../../fpline-claim/tests/filing_common/mod.rs"] mod filing_common;
 #[path = "../../fpline-claim/tests/quarter_common/mod.rs"] mod quarter_common;
+#[path = "cross_schedule_fuel/explanations.rs"] mod explanations;
 
 use common::{energy, scope};
 use filing_common as fc;

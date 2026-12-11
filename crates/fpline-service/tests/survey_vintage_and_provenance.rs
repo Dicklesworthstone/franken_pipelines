@@ -94,16 +94,28 @@ fn make_fact_json(
         ),
         (
             "retrieved_at_unix_secs".into(),
-            JsonValue::Number("1787270400".into()),
+            JsonValue::Number(pub_avail_latest.unwrap_or(1_776_000_000).to_string()),
         ),
         (
             "admission".into(),
-            JsonValue::Object(BTreeMap::from([
-                ("parser_id".into(), JsonValue::string("ferc.xbrl")),
-                ("parser_version".into(), JsonValue::string("1.0.0")),
-                ("admission_seq".into(), JsonValue::unsigned(admission_seq)),
-                ("anchor_id".into(), JsonValue::string("anc_0000000000000001")),
-            ])),
+            {
+                let mut adm = BTreeMap::from([
+                    ("parser_id".into(), JsonValue::string("ferc.xbrl")),
+                    ("parser_version".into(), JsonValue::string("1.0.0")),
+                    ("admission_seq".into(), JsonValue::unsigned(admission_seq)),
+                    ("anchor_id".into(), JsonValue::string("anc_0000000000000001")),
+                ]);
+                if let (Some(e), Some(l)) = (pub_avail_earliest, pub_avail_latest) {
+                    adm.insert(
+                        "available_to_decider".into(),
+                        JsonValue::Object(BTreeMap::from([
+                            ("earliest_unix_secs".into(), JsonValue::Number(e.to_string())),
+                            ("latest_unix_secs".into(), JsonValue::Number(l.to_string())),
+                        ])),
+                    );
+                }
+                JsonValue::Object(adm)
+            },
         ),
         ("evidence_class".into(), JsonValue::string(evidence_class)),
         (
@@ -506,6 +518,57 @@ fn survey_vintage_list_diff_get_enforce_bd051_gates_and_labels() {
         vhist.envelope.data().get("fact").and_then(|f| f.get("vintage_id")),
         Some(&JsonValue::string("v2-resub"))
     );
+
+    // 4b. Recipient availability (BD-051 commit 915dedf): a fact with public_availability before as_of
+    //     but unknown admission.available_to_decider (null) is withheld from operational reads while
+    //     remaining visible to historical public reconstruction.
+    let mut f_undelivered = f_v1_521.clone();
+    if let JsonValue::Object(ref mut obj) = f_undelivered
+        && let Some(JsonValue::Object(adm)) = obj.get_mut("admission")
+    {
+        adm.insert("available_to_decider".into(), JsonValue::Null);
+    }
+    let vop_undelivered = dispatch(
+        &mut node,
+        &op,
+        501,
+        "survey.vintage.get",
+        BTreeMap::from([
+            ("source_key".into(), JsonValue::string("ferc.form2")),
+            ("respondent_id".into(), JsonValue::string("C000640")),
+            ("schedule".into(), JsonValue::string("p.521")),
+            ("concept_or_line".into(), JsonValue::string("line_1")),
+            ("period_key".into(), JsonValue::string("FY2025")),
+            ("as_of".into(), JsonValue::string("2026-08-25")),
+            ("read_mode".into(), JsonValue::string("operational")),
+            ("cut_seq".into(), JsonValue::unsigned(10)),
+            ("policy".into(), JsonValue::string("latest_as_known_at")),
+            ("facts".into(), JsonValue::Array(vec![f_undelivered.clone()])),
+        ]),
+        None,
+    );
+    assert_eq!(vop_undelivered.exit, ExitCode::Ok, "undelivered op read failed: {}", vop_undelivered.human);
+    assert_eq!(vop_undelivered.envelope.data().get("resolution"), Some(&JsonValue::string("empty")));
+    let vhist_undelivered = dispatch(
+        &mut node,
+        &op,
+        501,
+        "survey.vintage.get",
+        BTreeMap::from([
+            ("source_key".into(), JsonValue::string("ferc.form2")),
+            ("respondent_id".into(), JsonValue::string("C000640")),
+            ("schedule".into(), JsonValue::string("p.521")),
+            ("concept_or_line".into(), JsonValue::string("line_1")),
+            ("period_key".into(), JsonValue::string("FY2025")),
+            ("as_of".into(), JsonValue::string("2026-08-25")),
+            ("read_mode".into(), JsonValue::string("historical")),
+            ("policy".into(), JsonValue::string("latest_as_known_at")),
+            ("facts".into(), JsonValue::Array(vec![f_undelivered])),
+        ]),
+        None,
+    );
+    assert_eq!(vhist_undelivered.exit, ExitCode::Ok, "undelivered hist read failed: {}", vhist_undelivered.human);
+    assert_eq!(vhist_undelivered.envelope.data().get("resolution"), Some(&JsonValue::string("resolved")));
 
     // 5. Unresolved conflict with require_resolved=true refuses 207 Conflicted.
     let v207 = dispatch(

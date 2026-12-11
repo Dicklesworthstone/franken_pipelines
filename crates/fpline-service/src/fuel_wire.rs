@@ -6,7 +6,7 @@ use fpline_envelope::{JsonValue, json};
 use fpline_ledger::ContextRef;
 use fpline_regscreen::cross_schedule_fuel::{
     AnnualQuarterView, CerComparison, CerWindowClass, CrossScheduleError, FuelObservation, FuelScreenClass,
-    FuelUnsupported, Page520Line, PeakDayView, StationFuelView, StationRowRole,
+    FuelComparison, FuelComparisonKey, FuelExplanation, FuelUnsupported, Page520Line, PeakDayView, StationFuelView, StationRowRole,
 };
 use fpline_units::Rational;
 use crate::fuel_inputs::{CrossScheduleInput, ResolvedCrossSchedule};
@@ -29,7 +29,7 @@ impl Counts {
         self.declared += 1;
         match class {
             FuelScreenClass::Consistent => { self.complete += 1; self.consistent += 1; },
-            FuelScreenClass::ExplainedSubtotal => { self.complete += 1; self.explained += 1; },
+            FuelScreenClass::ExplainedSubtotal | FuelScreenClass::ExplainedDocumentary(_) => { self.complete += 1; self.explained += 1; },
             FuelScreenClass::IssuerDiscrepancy => { self.complete += 1; self.discrepancy += 1; },
             FuelScreenClass::MissingInputs => { self.missing += 1; self.refusal.get_or_insert(270); },
             FuelScreenClass::Unsupported(_) => self.unsupported += 1,
@@ -93,6 +93,7 @@ fn class(value: &FuelScreenClass) -> JsonValue {
     let (state, reason) = match value {
         FuelScreenClass::Consistent => ("consistent", None),
         FuelScreenClass::ExplainedSubtotal => ("explained", Some("declared_subtotal")),
+        FuelScreenClass::ExplainedDocumentary(cause) => ("explained", Some(cause.as_str())),
         FuelScreenClass::IssuerDiscrepancy => ("issuer_discrepancy", None),
         FuelScreenClass::MissingInputs => ("refused", Some("missing_inputs")),
         FuelScreenClass::Unsupported(reason) => ("unsupported", Some(match reason {
@@ -231,11 +232,23 @@ pub(crate) fn fuel_data(
     for case in &snapshot.cases {
         let view = resolved.view.cases.get(&case.key)?;
         let stations = match &view.station_fuel {
-            None => JsonValue::Null, Some(Ok(view)) => station(view, &mut counts),
+            None => JsonValue::Null, Some(Ok(view)) => {
+                let mut value = station(view, &mut counts);
+                documentary_explanation(&mut value, input.explanations().get(&FuelComparisonKey {
+                    case: case.key.clone(), comparison: FuelComparison::StationFuel,
+                }), view.class, &mut evidence, &mut owner_witnesses);
+                value
+            },
             Some(Err(e)) => { counts.error(e); error(e) },
         };
         let quarters = JsonValue::Array(view.annual_quarters.iter().map(|(id, result)| {
-            let result = match result { Ok(view) => annual(view, &mut counts), Err(e) => { counts.error(e); error(e) } };
+            let result = match result { Ok(view) => {
+                let mut value = annual(view, &mut counts);
+                documentary_explanation(&mut value, input.explanations().get(&FuelComparisonKey {
+                    case: case.key.clone(), comparison: FuelComparison::AnnualQuarters(id.clone()),
+                }), view.class, &mut evidence, &mut owner_witnesses);
+                value
+            }, Err(e) => { counts.error(e); error(e) } };
             object([("id", text(id.as_str())), ("result", result)])
         }).collect());
         let peak = match &view.peak_day {
@@ -311,4 +324,21 @@ pub(crate) fn fuel_data(
     data.insert("disclosure_policy_epoch".into(), JsonValue::unsigned(context.policy.epoch()));
     data.insert("disclosure_policy_digest".into(), text(context.policy.digest().to_hex()));
     Some((data, counts.refusal))
+}
+
+fn documentary_explanation(
+    value: &mut JsonValue, explanation: Option<&FuelExplanation>, class: FuelScreenClass,
+    evidence: &mut BTreeSet<Digest>, witnesses: &mut BTreeSet<Digest>,
+) {
+    let Some(explanation) = explanation else { return; };
+    let JsonValue::Object(value) = value else { return; };
+    evidence.insert(explanation.comparison_fingerprint);
+    witnesses.insert(explanation.admission.witness);
+    value.insert("explanation".into(), object([
+        ("cause", text(explanation.cause.as_str())),
+        ("source_sha256", text(explanation.source.to_hex())), ("locator", text(&explanation.locator)),
+        ("comparison_fingerprint", text(explanation.comparison_fingerprint.to_hex())),
+        ("admission_witness", text(explanation.admission.witness.to_hex())),
+        ("applied", JsonValue::Bool(class == FuelScreenClass::ExplainedDocumentary(explanation.cause))),
+    ]));
 }

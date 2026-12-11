@@ -24,6 +24,8 @@ pub mod filing_access;
 #[cfg(feature = "m0")]
 pub mod forecast_verify;
 #[cfg(feature = "m0")]
+pub mod forecast_filing;
+#[cfg(feature = "m0")]
 pub mod forecast_skill;
 #[cfg(feature = "m0")]
 pub mod forecast_log;
@@ -57,6 +59,10 @@ mod workpaper_compute;
 pub mod index_capture;
 #[cfg(feature = "m0")]
 mod index_known_answer;
+#[cfg(feature = "m0")]
+pub mod notice_history_capture;
+#[cfg(feature = "m0")]
+mod notice_history;
 #[cfg(feature = "m0")]
 pub mod ror_compute;
 #[cfg(feature = "m0")]
@@ -136,9 +142,13 @@ pub use filing_access::{FilingReadConfig, FilingReader};
 #[cfg(feature = "m0")]
 pub use filing_config::{FilingConfigError, FilingDeploymentConfig};
 #[cfg(feature = "m0")]
+pub use forecast_filing::{FilingForecastMeasure, FilingForecastObservation, FilingForecastSource};
+#[cfg(feature = "m0")]
 pub use workpaper_capture::WorkpaperKnownAnswer;
 #[cfg(feature = "m0")]
 pub use index_capture::IndexKnownAnswer;
+#[cfg(feature = "m0")]
+pub use notice_history_capture::NoticeHistoryKnownAnswer;
 #[cfg(feature = "m0")]
 pub use cos_compute::{Page700InputSet, Page700MappingSelector};
 #[cfg(feature = "m0")]

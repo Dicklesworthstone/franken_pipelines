@@ -238,6 +238,17 @@ impl Rig {
     pub fn new(missing_return: bool) -> Self { Self::with_record_bound(missing_return, 0) }
 
     pub fn with_record_bound(missing_return: bool, record_bound: u64) -> Self {
+        Self::with_forecast_setup(missing_return, record_bound, 0, None, |_, _, _, _, _, _| {})
+    }
+
+    /// Register against an earlier empty information cut, then publish and admit
+    /// the real synthetic XBRL through the unchanged governed capture path.
+    pub fn with_forecast_setup(
+        missing_return: bool, record_bound: u64, initial_seconds: i64,
+        public_at: Option<SupportedTime>,
+        setup: impl FnOnce(&mut ServiceNode, &SessionCredential, &base::Fixture,
+            &FilingDecisionScope, &FilingFactView, Digest),
+    ) -> Self {
         let xml = source(missing_return);
         let mut fixture = base::fixture(xml.as_bytes());
         let raw_rights = fixture.sources[0].rights();
@@ -295,10 +306,12 @@ impl Rig {
             (*line, visible(row.fact().project(&fixture.context()).unwrap()).unwrap())
         }).collect();
 
-        let clock = Clock { seconds: Arc::new(AtomicI64::new(0)), bound: Arc::new(AtomicU64::new(0)) };
+        let clock = Clock { seconds: Arc::new(AtomicI64::new(initial_seconds)), bound: Arc::new(AtomicU64::new(0)) };
         let dir = base::scratch("page700-rpc");
         let mut node = open(&dir, &clock);
         let credential = credential(&mut node);
+        setup(&mut node, &credential, &fixture, &scope(), &views[&Page700Line::FiledTotal], mapping_source);
+        clock.seconds.store(0, Ordering::SeqCst);
         fixture.usage.form = DisclosureForm::Artifact;
         let raw = node.with_governed_capture(id("reader"), base::config(), at(0),
             |store| Ok(capture(store, &fixture, xml.as_bytes()))).unwrap();
@@ -312,7 +325,7 @@ impl Rig {
             witness: RetainedFilingSource {
                 raw: raw.receipt().raw.clone().unwrap(), committed: raw.receipt().committed,
             },
-            available_to_decider: AvailabilityTime::at(at(5)), public_at: None,
+            available_to_decider: AvailabilityTime::at(at(5)), public_at,
         };
         let commit = visible(with_parser(|taxonomy, mapping| node.admit_captured_xbrl(
             &credential, 501, &scope(), &XbrlBatchWrite {

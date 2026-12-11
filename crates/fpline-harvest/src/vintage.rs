@@ -265,6 +265,12 @@ pub struct AdmissionCoordinate {
     pub parser_version: String,
     pub admission_seq: u64,
     pub anchor_id: String,
+    /// Evidenced availability to the deciding principal under the admission's
+    /// observation/wall policy. Unknown delivery remains `None`; neither source
+    /// publication, acquisition nor a reported receipt lag fills this field.
+    /// Operational reads use the latest supported endpoint. Historical public
+    /// reconstruction instead uses the fact's separate public availability.
+    pub available_to_decider: Option<AvailabilityWindow>,
 }
 
 impl AdmissionCoordinate {
@@ -276,6 +282,14 @@ impl AdmissionCoordinate {
             return Err(VintageError::Invalid {
                 field: "admission_seq",
                 reason: "admission_seq must be >= 1",
+            });
+        }
+        if self.available_to_decider.is_some_and(|window|
+            window.earliest_unix_secs > window.latest_unix_secs)
+        {
+            return Err(VintageError::Invalid {
+                field: "available_to_decider",
+                reason: "earliest supported delivery exceeds latest",
             });
         }
         Ok(())
@@ -516,7 +530,9 @@ pub struct HarvestFactRecord {
     pub reporting_interval: ReportingInterval,
     /// Evidenced public availability interval; `None` means unknown (never inferred from `retrieved_at`).
     pub public_availability: Option<AvailabilityWindow>,
-    /// Private receipt lag relative to public disclosure (kept strictly separate from `public_availability`).
+    /// Descriptive private receipt lag relative to public disclosure. This is
+    /// preserved separately, never added to publication or substituted for the
+    /// admission's evidenced `available_to_decider` interval.
     pub private_receipt_lag_secs: Option<i64>,
     /// Statutory/rule posting deadline (e.g. D+3); informational only — never gates admission or excludes early postings.
     pub posting_deadline_unix_secs: Option<i64>,
@@ -564,7 +580,8 @@ impl HarvestFactRecord {
     /// Canonical digest over series, vintage, coordinates, disposition, and provenance.
     pub fn canonical_digest(&self) -> Digest {
         let mut h = Hasher::new();
-        h.update(b"fpline.harvest.vintage_fact.v1\0");
+        // v2 adds recipient availability to the parser/admission coordinate.
+        h.update(b"fpline.harvest.vintage_fact.v2\0");
         self.series.hash_into(&mut h);
         put_str(&mut h, &self.vintage_id);
         h.update(&[u8::from(self.is_original)]);
@@ -603,6 +620,16 @@ impl HarvestFactRecord {
         put_str(&mut h, &self.admission.parser_version);
         h.update(&self.admission.admission_seq.to_le_bytes());
         put_str(&mut h, &self.admission.anchor_id);
+        match self.admission.available_to_decider {
+            None => {
+                h.update(&[0]);
+            }
+            Some(window) => {
+                h.update(&[1]);
+                h.update(&window.earliest_unix_secs.to_le_bytes());
+                h.update(&window.latest_unix_secs.to_le_bytes());
+            }
+        }
         h.update(&[match self.evidence_class {
             HarvestEvidenceClass::OfficialFiling => 1,
             HarvestEvidenceClass::PublishedSeries => 2,
@@ -649,6 +676,15 @@ impl HarvestFactRecord {
             return Err(VintageError::ReparseMismatch { expected, observed: observed_reparse_digest });
         }
         Ok(())
+    }
+
+    /// Acquisition, admitted-cut membership and recipient delivery are separate
+    /// necessary conditions. Publication alone proves none of these conditions.
+    fn operationally_available(&self, cut_seq: u64, decision_time: Instant) -> bool {
+        self.admission.admission_seq <= cut_seq
+            && self.retrieved_at <= decision_time
+            && self.admission.available_to_decider
+                .is_some_and(|window| window.definitely_available_at(decision_time))
     }
 }
 
@@ -1398,93 +1434,50 @@ impl VintageSeriesStore {
             .filter(|f| &f.series == series)
             .collect();
 
-        // Explicit historical vintage selection (bypassing freshness staleness for historical replay).
-        if let Some(target_v) = &opts.explicit_historical_vintage {
-            let mut matching: Vec<&HarvestFactRecord> = all_series_facts
-                .into_iter()
-                .filter(|f| &f.vintage_id == target_v)
-                .collect();
-            if let AsOfReadMode::OperationalAsKnownAt { cut_seq, decision_time, .. } = mode {
-                matching.retain(|f| f.admission.admission_seq <= *cut_seq);
-                if let Some(f) = matching.iter().max_by_key(|f| f.admission.admission_seq) {
-                    let ok_avail = f
-                        .public_availability
-                        .is_some_and(|w| w.definitely_available_at(*decision_time));
-                    if !ok_avail {
-                        return Err(VintageError::AvailabilityLookahead {
-                            vintage_id: f.vintage_id.clone(),
-                            reason: "explicit vintage is not evidenced as available at operational cut",
-                        });
-                    }
-                    self.enforce_record_guards(f, opts)?;
-                    return Ok(AsOfReadResponse {
-                        label,
-                        resolution: AsOfResolution::Resolved((*f).clone()),
-                    });
-                }
-                return Ok(AsOfReadResponse { label, resolution: AsOfResolution::Empty });
-            }
-            if let Some(f) = matching.into_iter().max_by_key(|f| f.admission.admission_seq) {
-                if let AsOfReadMode::HistoricalPublicAsOf { public_time } = mode {
-                    let ok_avail = f
-                        .public_availability
-                        .is_some_and(|w| w.definitely_available_at(*public_time));
-                    if !ok_avail {
-                        return Err(VintageError::AvailabilityLookahead {
-                            vintage_id: f.vintage_id.clone(),
-                            reason: "explicit historical vintage is not evidenced as public by requested time",
-                        });
-                    }
-                }
-                self.enforce_record_guards(f, opts)?;
+        let forced = match mode {
+            AsOfReadMode::OperationalAsKnownAt { force_vintage, .. } => force_vintage.as_deref(),
+            AsOfReadMode::HistoricalPublicAsOf { .. } => None,
+        };
+        if let (Some(forced), Some(explicit)) = (forced, opts.explicit_historical_vintage.as_deref())
+            && forced != explicit
+        {
+            return Err(VintageError::Invalid {
+                field: "vintage",
+                reason: "forced and explicit vintage selections disagree",
+            });
+        }
+
+        // Explicit selection bypasses only freshness, never time eligibility.
+        // Choose the latest eligible parser admission, so a later re-extraction
+        // of the same source vintage cannot hide the parse inside an older cut.
+        if let Some(target_v) = forced.or(opts.explicit_historical_vintage.as_deref()) {
+            let matching: Vec<_> = all_series_facts.iter().copied()
+                .filter(|fact| fact.vintage_id == target_v).collect();
+            let eligible = matching.iter().copied().filter(|fact| match mode {
+                AsOfReadMode::OperationalAsKnownAt { cut_seq, decision_time, .. } =>
+                    fact.operationally_available(*cut_seq, *decision_time),
+                AsOfReadMode::HistoricalPublicAsOf { public_time } => fact.public_availability
+                    .is_some_and(|window| window.definitely_available_at(*public_time)),
+            }).max_by_key(|fact| fact.admission.admission_seq);
+            if let Some(fact) = eligible {
+                self.enforce_record_guards(fact, opts)?;
                 return Ok(AsOfReadResponse {
                     label,
-                    resolution: AsOfResolution::Resolved(f.clone()),
+                    resolution: AsOfResolution::Resolved(fact.clone()),
+                });
+            }
+            if !matching.is_empty() {
+                return Err(VintageError::AvailabilityLookahead {
+                    vintage_id: target_v.to_owned(),
+                    reason: match mode {
+                        AsOfReadMode::OperationalAsKnownAt { .. } =>
+                            "selected vintage is not acquired, admitted and evidenced as available to the decider at the operational cut",
+                        AsOfReadMode::HistoricalPublicAsOf { .. } =>
+                            "selected vintage is not evidenced as public by the requested time",
+                    },
                 });
             }
             return Ok(AsOfReadResponse { label, resolution: AsOfResolution::Empty });
-        }
-
-        // Check forced vintage for lookahead refusal (`FPLINE-REF-208`).
-        if let AsOfReadMode::OperationalAsKnownAt {
-            cut_seq,
-            decision_time,
-            force_vintage: Some(forced),
-        } = mode
-        {
-            if let Some(f) = all_series_facts
-                .iter()
-                .filter(|f| &f.vintage_id == forced)
-                .min_by_key(|f| f.admission.admission_seq)
-            {
-                if f.admission.admission_seq > *cut_seq {
-                    return Err(VintageError::AvailabilityLookahead {
-                        vintage_id: forced.clone(),
-                        reason: "forced vintage admission sequence lies after operational cut",
-                    });
-                }
-                match f.public_availability {
-                    None => {
-                        return Err(VintageError::AvailabilityLookahead {
-                            vintage_id: forced.clone(),
-                            reason: "forced vintage has unknown public availability",
-                        });
-                    }
-                    Some(win) if win.straddles(*decision_time) => {
-                        return Err(VintageError::AvailabilityLookahead {
-                            vintage_id: forced.clone(),
-                            reason: "forced vintage availability interval straddles decision cut",
-                        });
-                    }
-                    Some(win) if !win.definitely_available_at(*decision_time) => {
-                        return Err(VintageError::AvailabilityLookahead {
-                            vintage_id: forced.clone(),
-                            reason: "forced vintage became available after decision cut",
-                        });
-                    }
-                    Some(_) => {}
-                }
-            }
         }
 
         // Filter facts eligible under the selected read mode, keeping latest parser admission per vintage_id.
@@ -1497,9 +1490,7 @@ impl VintageSeriesStore {
         for f in &all_series_facts {
             let eligible = match mode {
                 AsOfReadMode::OperationalAsKnownAt { cut_seq, decision_time, .. } => {
-                    f.admission.admission_seq <= *cut_seq
-                        && f.public_availability
-                            .is_some_and(|w| w.definitely_available_at(*decision_time))
+                    f.operationally_available(*cut_seq, *decision_time)
                 }
                 AsOfReadMode::HistoricalPublicAsOf { public_time } => match f.public_availability {
                     None => {

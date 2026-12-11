@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_units::rational::format_rational as rat_str;
 fn fuel_class_str(c: csf::FuelScreenClass) -> String {
-    match c { csf::FuelScreenClass::Consistent => "consistent".into(), csf::FuelScreenClass::ExplainedSubtotal => "explained_subtotal".into(), csf::FuelScreenClass::IssuerDiscrepancy => "issuer_discrepancy".into(), csf::FuelScreenClass::MissingInputs => "missing_inputs".into(), csf::FuelScreenClass::Unsupported(u) => format!("unsupported:{u:?}") }
+    match c { csf::FuelScreenClass::Consistent => "consistent".into(), csf::FuelScreenClass::ExplainedSubtotal => "explained_subtotal".into(), csf::FuelScreenClass::ExplainedDocumentary(cause) => format!("explained_documentary:{}", cause.as_str()), csf::FuelScreenClass::IssuerDiscrepancy => "issuer_discrepancy".into(), csf::FuelScreenClass::MissingInputs => "missing_inputs".into(), csf::FuelScreenClass::Unsupported(u) => format!("unsupported:{u:?}") }
 }
 fn build_pin(p: &wc::ParsedSourcePinSpec, adms: &mut BTreeMap<Digest, FilingAdmission>) -> Result<mul::SourcePin, mul::MultiplierError> {
     let pin = mul::SourcePin::from_supplied(mul::SourcePinSpec { world: p.world.clone(), receipt: p.receipt.clone(), receipt_digest: p.receipt_digest, source_sha256: p.source_sha256, locator: p.locator.clone(), vintage: p.vintage.clone(), publication_time: p.publication_time, available_to_decider: p.available_to_decider, sequence: p.sequence })?;

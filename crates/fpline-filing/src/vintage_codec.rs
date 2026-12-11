@@ -277,6 +277,34 @@ fn encode_provenance(p: &ProvenanceChain) -> Value {
     ])
 }
 
+fn parse_availability_window(
+    parent: &Value,
+    field: &'static str,
+) -> Result<Option<AvailabilityWindow>, VintageError> {
+    match parent.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v @ (Value::Number(_) | Value::String(_))) => {
+            let inst = parse_timestamp_value(v, field)?;
+            Ok(Some(AvailabilityWindow::exact(inst.unix_seconds())))
+        }
+        Some(obj @ Value::Object(_)) => Ok(Some(AvailabilityWindow::new(
+            req_i64(obj, "earliest_unix_secs")?,
+            req_i64(obj, "latest_unix_secs")?,
+        )?)),
+        Some(_) => Err(inv(field, "invalid availability window")),
+    }
+}
+
+fn encode_availability_window(window: Option<AvailabilityWindow>) -> Value {
+    match window {
+        None => Value::Null,
+        Some(w) => Value::Object(vec![
+            ("earliest_unix_secs".into(), Value::Number(w.earliest_unix_secs.to_string())),
+            ("latest_unix_secs".into(), Value::Number(w.latest_unix_secs.to_string())),
+        ]),
+    }
+}
+
 fn parse_fact(item: &Value) -> Result<HarvestFactRecord, VintageError> {
     let series = parse_series_key(item)?;
     let vintage_id = req_str(item, "vintage_id")?.to_owned();
@@ -286,18 +314,7 @@ fn parse_fact(item: &Value) -> Result<HarvestFactRecord, VintageError> {
         .ok_or_else(|| inv("reporting_interval", "missing reporting_interval"))?;
     let reporting_interval =
         ReportingInterval::new(req_i64(ri, "start_unix_secs")?, req_i64(ri, "end_unix_secs")?)?;
-    let public_availability = match item.get("public_availability") {
-        None | Some(Value::Null) => None,
-        Some(v @ (Value::Number(_) | Value::String(_))) => {
-            let inst = parse_timestamp_value(v, "public_availability")?;
-            Some(AvailabilityWindow::exact(inst.unix_seconds()))
-        }
-        Some(obj @ Value::Object(_)) => Some(AvailabilityWindow::new(
-            req_i64(obj, "earliest_unix_secs")?,
-            req_i64(obj, "latest_unix_secs")?,
-        )?),
-        Some(_) => return Err(inv("public_availability", "invalid public_availability")),
-    };
+    let public_availability = parse_availability_window(item, "public_availability")?;
     let private_receipt_lag_secs = opt_i64(item, "private_receipt_lag_secs")?;
     let posting_deadline_unix_secs = opt_i64(item, "posting_deadline_unix_secs")?;
     let retrieved_at = match item.get("retrieved_at_unix_secs").or_else(|| item.get("retrieved_at")) {
@@ -312,6 +329,7 @@ fn parse_fact(item: &Value) -> Result<HarvestFactRecord, VintageError> {
         parser_version: req_str(adm, "parser_version")?.to_owned(),
         admission_seq: req_u64(adm, "admission_seq")?,
         anchor_id: req_str(adm, "anchor_id")?.to_owned(),
+        available_to_decider: parse_availability_window(adm, "available_to_decider")?,
     };
     let evidence_class = parse_evidence_class(req_str(item, "evidence_class")?)?;
     let schema_fingerprint = match item.get("schema_structure") {
@@ -550,13 +568,8 @@ fn parse_policy(root: &Value) -> Result<Option<HarvestVintagePolicy>, VintageErr
 }
 
 fn encode_fact_record(rec: &HarvestFactRecord) -> Result<Value, VintageError> {
-    let pub_av = match rec.public_availability {
-        None => Value::Null,
-        Some(w) => Value::Object(vec![
-            ("earliest_unix_secs".into(), Value::Number(w.earliest_unix_secs.to_string())),
-            ("latest_unix_secs".into(), Value::Number(w.latest_unix_secs.to_string())),
-        ]),
-    };
+    let pub_av = encode_availability_window(rec.public_availability);
+    let decider_av = encode_availability_window(rec.admission.available_to_decider);
     let prov = match &rec.provenance {
         None => Value::Null,
         Some(p) => encode_provenance(p),
@@ -600,6 +613,7 @@ fn encode_fact_record(rec: &HarvestFactRecord) -> Result<Value, VintageError> {
                 ("parser_version".into(), Value::string(&rec.admission.parser_version)),
                 ("admission_seq".into(), Value::Number(rec.admission.admission_seq.to_string())),
                 ("anchor_id".into(), Value::string(&rec.admission.anchor_id)),
+                ("available_to_decider".into(), decider_av),
             ]),
         ),
         ("evidence_class".into(), Value::string(encode_evidence_class(rec.evidence_class))),

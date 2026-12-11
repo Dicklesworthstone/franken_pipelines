@@ -55,6 +55,8 @@ pub struct FilingReadConfig {
     workpaper_inputs: Vec<crate::workpaper_capture::WorkpaperKnownAnswer>,
     notice_inputs: Vec<crate::notice_inputs::NoticeInput>,
     index_known_answers: Vec<crate::index_capture::IndexKnownAnswer>,
+    notice_history_known_answers: Vec<crate::notice_history_capture::NoticeHistoryKnownAnswer>,
+    forecast_filing_sources: Vec<crate::forecast_filing::FilingForecastSource>,
 }
 
 impl FilingReadConfig {
@@ -81,7 +83,8 @@ impl FilingReadConfig {
             keystone_inputs: Vec::new(), pct_inputs: Vec::new(), rev_cos_inputs: Vec::new(),
             ceiling_inputs: Vec::new(),
             census_panels: Vec::new(), workpaper_inputs: Vec::new(), notice_inputs: Vec::new(),
-            index_known_answers: Vec::new() })
+            index_known_answers: Vec::new(), notice_history_known_answers: Vec::new(),
+            forecast_filing_sources: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -252,6 +255,44 @@ impl FilingReadConfig {
 
     pub(crate) fn index_known_answers(&self) -> &[crate::index_capture::IndexKnownAnswer] {
         &self.index_known_answers
+    }
+
+    /// Install the independently captured fourteen-version notice roster.
+    /// Every comparison recovers its exact legal and monthly source selections
+    /// at retained cuts under current rights. Configuration grants no source
+    /// permission and supplies no calculated multiplier or gate qualification.
+    pub fn with_notice_history_known_answers(
+        mut self,
+        inputs: Vec<crate::notice_history_capture::NoticeHistoryKnownAnswer>,
+    ) -> Result<Self, &'static str> {
+        if inputs.len() > 128 || inputs.iter().enumerate().any(|(index, input)| {
+            !self.readers.values().any(|reader| reader.scope == input.scope)
+                || inputs[..index].iter().any(|prior| prior.scope == input.scope)
+        }) {
+            return Err("historical notice comparison requires one captured roster per authorized decision scope");
+        }
+        self.notice_history_known_answers = inputs;
+        Ok(self)
+    }
+
+    pub(crate) fn notice_history_known_answers(&self) -> &[crate::notice_history_capture::NoticeHistoryKnownAnswer] {
+        &self.notice_history_known_answers
+    }
+
+    /// Freeze source selectors for filed forecast outcomes before publication.
+    /// Verification resolves the actual original filing at the requested cut
+    /// under current disclosure rights and the independently enrolled time log.
+    pub fn with_forecast_filing_sources(
+        mut self,
+        sources: Vec<crate::forecast_filing::FilingForecastSource>,
+    ) -> Result<Self, &'static str> {
+        crate::forecast_filing::validate_sources(&sources, &self.readers)?;
+        self.forecast_filing_sources = sources;
+        Ok(self)
+    }
+
+    pub(crate) fn forecast_filing_sources(&self) -> &[crate::forecast_filing::FilingForecastSource] {
+        &self.forecast_filing_sources
     }
 }
 

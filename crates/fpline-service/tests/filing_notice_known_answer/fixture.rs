@@ -23,7 +23,7 @@ struct Notice {
 }
 impl Notice {
     fn new(case: Case, ordinal: usize) -> Self {
-        assert!([2025, 2026].contains(&case.year));
+        assert!((2017..=2026).contains(&case.year));
         let (prior, recent, prior_monthly, recent_monthly, adjustment, published, decimal_places) = if case.year == 2026 {
             let (prior, recent, precision) = if case.fault == Fault::WrongPrecision {
                 ("257.70", "262.80", 2)
@@ -84,9 +84,9 @@ impl Notice {
         LegalFact::from_admitted_act(spec, &Label::public()).unwrap()
     }
     fn input(&self, scope: &FilingDecisionScope, cut: &QueryCut, fact: &LegalFact,
-        mapping: &CapturedBytes, source: &CapturedBytes, bls: &CapturedBytes) -> NoticeInput {
+        mapping: &CapturedBytes, source: &CapturedBytes, bls: &CapturedBytes, available: i64) -> NoticeInput {
         let captured = |source, vintage: &str| NoticeCaptureSpec { source, vintage: vintage.into(),
-            publication: AvailabilityTime::at(at(-10)), available_to_decider: AvailabilityTime::at(at(200)) };
+            publication: AvailabilityTime::at(at(-10)), available_to_decider: AvailabilityTime::at(at(available)) };
         let spec = NoticeSpec {
             id: id(self.case.name), scope: scope.clone(), cut: cut.clone(), instrument: self.instrument(),
             admission: FilingAdmission { sequence: cut.sequence(), ordinal: 0,
@@ -124,7 +124,7 @@ pub(super) struct Setup {
 }
 impl Setup {
     pub fn new(cases: &[Case]) -> Self {
-        assert!(!cases.is_empty() && cases.len() <= 3);
+        assert!(!cases.is_empty() && cases.len() <= 14);
         let notices: Vec<_> = cases.iter().copied().enumerate().map(|(index, case)| Notice::new(case, index)).collect();
         let filing = filing_support::Filing::new(2024, "100.00", "9");
         let mut bytes = vec![MAPPING, filing.raw.as_bytes(), filing.witness.as_bytes()];
@@ -136,25 +136,26 @@ impl Setup {
         rig.fixture.spec.epoch += 1; rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
         let captures = rig.inputs(&bytes);
         let mut scope = rig.scope.clone(); scope.context = id("CELL-FIL");
-        filing.admit(&mut rig, &scope, &captures[1], &captures[2], 200);
+        let available = 200.max(bytes.len() as i64 * 10 + 10);
+        filing.admit(&mut rig, &scope, &captures[1], &captures[2], available);
         let mut facts = Vec::new(); let mut anchor = String::new();
         for (index, notice) in notices.iter().enumerate() {
             let fact = notice.fact(&captures[3 + 3 * index], &captures[5 + 3 * index]);
             anchor = rig.admit(&fact, vec![&captures[3 + 3 * index]], &captures[5 + 3 * index],
-                &format!("notice-{}", notice.case.name), 210 + index as i64 * 10).anchor;
+                &format!("notice-{}", notice.case.name), available + 10 + index as i64 * 10).anchor;
             facts.push(fact);
         }
-        let last = 210 + (notices.len() as i64 - 1) * 10;
+        let last = available + notices.len() as i64 * 10;
         let cut = QueryCut::new(RuntimeId::parse(&anchor).unwrap(),
             rig.node.ledger().head(ContextId::CellFil).seq, at(last)).unwrap();
         let inputs = notices.iter().zip(&facts).enumerate().map(|(index, (notice, fact))|
-            notice.input(&scope, &cut, fact, &captures[0], &captures[3 + 3 * index], &captures[4 + 3 * index])).collect();
+            notice.input(&scope, &cut, fact, &captures[0], &captures[3 + 3 * index], &captures[4 + 3 * index], available)).collect();
         let roots = captures.iter().map(|capture| (capture.metadata().source_sha256,
             capture.receipt().raw.as_ref().unwrap().cas_root)).collect();
         let notice_sources = notices.iter().map(|notice| sha(notice.raw.as_bytes())).collect();
         let bls_sources = notices.iter().map(|notice| sha(notice.bls.as_bytes())).collect();
         let witness_sources = notices.iter().map(|notice| sha(notice.witness.as_bytes())).collect();
-        rig.time(300);
+        rig.time(300.max(last + 10));
         Self { rig, scope, inputs, anchor, roots, notice_sources, bls_sources, witness_sources }
     }
     pub fn deployment(&self, inputs: &[NoticeInput]) -> JsonValue {
