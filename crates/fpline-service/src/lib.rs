@@ -39,6 +39,10 @@ mod census_wire;
 #[cfg(feature = "m0")]
 mod census_compute;
 #[cfg(feature = "m0")]
+pub mod workpaper_capture;
+#[cfg(feature = "m0")]
+mod workpaper_inputs;
+#[cfg(feature = "m0")]
 pub mod ror_compute;
 #[cfg(feature = "m0")]
 pub mod ror_store;
@@ -95,6 +99,8 @@ pub use daemon::{CertificateRecord, ProcessRole, ServiceNode, ServiceReply, Serv
 pub use filing_access::{FilingReadConfig, FilingReader};
 #[cfg(feature = "m0")]
 pub use filing_config::{FilingConfigError, FilingDeploymentConfig};
+#[cfg(feature = "m0")]
+pub use workpaper_capture::WorkpaperKnownAnswer;
 #[cfg(feature = "m0")]
 pub use cos_compute::{Page700InputSet, Page700MappingSelector};
 #[cfg(feature = "m0")]
