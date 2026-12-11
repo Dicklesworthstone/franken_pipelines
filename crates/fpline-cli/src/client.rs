@@ -529,6 +529,17 @@ fn parse_daemon_command_opt(
                 args.insert("registration_id".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            option if verb == "forecast.resolve" && (option == "--from-source" || option.starts_with("--from-source=")) => {
+                let value = match option.split_once('=').map(|(_, value)| value) {
+                    None | Some("true") => true,
+                    Some("false") => false,
+                    _ => return Err("from-source must be true or false"),
+                };
+                if args.insert("from_source".into(), JsonValue::Bool(value)).is_some() {
+                    return Err("from-source must be supplied once");
+                }
+                i += 1;
+            }
             "--correction" if verb == "forecast.resolve" && i + 1 < rest.len() => {
                 if !matches!(rest[i + 1], "withheld" | "uncounted") {
                     return Err("invalid --correction (expected withheld|uncounted)");
@@ -1747,7 +1758,7 @@ fn normalize_domain_options(verb: &str, words: &[&str]) -> Result<Vec<String>, &
         if let Some((name, value)) = word.split_once('=')
             && name.starts_with("--")
         {
-            if matches!(name, "--allow-older-cut" | "--rank" | "--require-complete" | "--require-rules" | "--nowcast") {
+            if matches!(name, "--allow-older-cut" | "--rank" | "--require-complete" | "--require-rules" | "--nowcast" | "--from-source") {
                 output.push(word.to_owned());
             } else {
                 output.push(name.to_owned()); output.push(value.to_owned());
@@ -1755,7 +1766,7 @@ fn normalize_domain_options(verb: &str, words: &[&str]) -> Result<Vec<String>, &
         } else {
             output.push(word.to_owned());
             if word.starts_with("--") && !matches!(word, "--quarantine-torn-tail" | "--aggregate"
-                | "--allow-older-cut" | "--nowcast" | "--owner" | "--rank" | "--record-screen"
+                | "--allow-older-cut" | "--nowcast" | "--from-source" | "--owner" | "--rank" | "--record-screen"
                 | "--require-complete" | "--require-rules" | "--strict-receipt" | "--panel"
                 | "--require-basis-join" | "--only-eligible-downloads")
                 && let Some(value) = words.next()
@@ -2691,6 +2702,46 @@ mod tests {
         let yes = parse_daemon_command(&["forecast", "resolve", "--outcome-occurred", "--", "fc_first"]).unwrap().unwrap();
         assert_eq!(yes.args["outcome_occurred"], JsonValue::Bool(true));
         assert_eq!(fields["registration_id"].as_str(), Some("fc_0123456789abcdef"));
+    }
+
+    #[test]
+    fn source_forecast_resolution_round_trips_without_caller_outcomes_or_receipts() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let key = "fpline1:sho.local.1:fc:C999001:q:FY2027:g0";
+        let argv = ["fpline", "forecast", "resolve", "fc_0123456789abcdef", "--from-source",
+            "--as-of", "anc_0000000000000042", "--expect-anchor", "anc_0000000000000042",
+            "--key", key].map(str::to_owned);
+        let parsed = catalog.parse_cli(&argv).unwrap();
+        let rendered = catalog.render_argv(&parsed).unwrap();
+        let actual = super::parse_daemon_command(
+            &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+        ).unwrap().unwrap();
+        let mut expected = parsed.into_arguments();
+        assert_eq!(expected.remove("key").unwrap().as_str(), actual.idempotency_key.as_deref());
+        assert_eq!(actual.verb, "forecast.resolve");
+        assert_eq!(actual.args, expected);
+        assert_eq!(actual.args["from_source"], JsonValue::Bool(true));
+        assert_eq!(actual.args["as_of"].as_str(), Some("anc_0000000000000042"));
+        for field in ["outcome_value", "outcome_occurred", "disclosure_unix_secs", "proof_hex", "receipt_unix_secs"] {
+            assert!(!actual.args.contains_key(field), "source mode invented {field}");
+        }
+        for flag in ["--from-source", "--from-source=true", "--from-source=false"] {
+            let words = ["forecast", "resolve", flag, "--as-of", "anc_0000000000000042",
+                "--", "fc_0123456789abcdef"];
+            let direct = super::parse_daemon_command(&words, &catalog).unwrap().unwrap();
+            let fast = super::parse_daemon_command_fast(&words).unwrap().unwrap();
+            assert_eq!(direct.args["from_source"], JsonValue::Bool(flag != "--from-source=false"));
+            assert_eq!(direct.args["registration_id"].as_str(), Some("fc_0123456789abcdef"));
+            assert_eq!(direct.args["as_of"].as_str(), Some("anc_0000000000000042"));
+            assert_eq!(direct.args, fast.args);
+        }
+        for words in [
+            vec!["forecast", "resolve", "fc_example", "--from-source=invalid"],
+            vec!["forecast", "resolve", "fc_example", "--from-source", "--from-source=false"],
+        ] {
+            assert!(super::parse_daemon_command(&words, &catalog).is_err());
+            assert!(super::parse_daemon_command_fast(&words).is_err());
+        }
     }
 
     #[test]

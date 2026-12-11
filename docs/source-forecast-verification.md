@@ -82,16 +82,50 @@ for counted eligibility. Source ingestion then uses the existing governed
 capture and filing-admission APIs, including an admitted original-publication
 witness. A retrieval time is insufficient publication evidence.
 
-After recording the resolution, request verification through the usual command:
+Attach the independent log receipt before resolving. After the original filing
+has been admitted, let the service recover the observation and disclosure
+evidence from the retained source:
 
 ```sh
+fpline forecast receipt record fc_example --log-proof-hex "$LOG_PROOF_HEX" \
+  --key "fpline1:sho.local.1:fc:C999001:page700-2027-receipt:FY2027:g0"
+fpline forecast resolve fc_example --from-source \
+  --key "fpline1:sho.local.1:fc:C999001:page700-2027-resolve:FY2027:g0"
 fpline forecast show fc_example --verify
 ```
 
-Use the actual returned registration ID. The existing `forecast resolve` path
-still records submitted resolution fields. This verifier independently checks
-those fields against the retained filing and recomputes the outcome and score;
-an altered supplied outcome or source digest cannot become verified evidence.
+Use the actual returned registration ID and the receipt returned by the enrolled
+independent log. Both writes require explicit, distinct canonical `fc` keys;
+replace the illustrative world, respondent and question coordinates with the
+deployment's values, and retain each key for retries of the same request.
+`--from-source` requires that attached receipt. It selects the
+original filing under the frozen source policy, authenticates the receipt and
+its complete verified time window, and derives the monetary outcome, source
+digest and first-disclosure evidence. Caller-supplied outcome, disclosure,
+receipt and correction fields are refused in this mode.
+
+An optional `--as-of <anchor>` selects a retained source cut; otherwise the
+current retained anchor is used. Both the receipt and the filing must be present
+at that cut. An optional `--expect-anchor <anchor>` checks the current
+`CELL-FCST` head before a fresh write. The stored resolution binds the selected
+source anchor and its digest, and carries a native causal reference to the
+source `CELL-FIL` head. Reuse the original idempotency key when retrying the
+command. A matching retry rechecks current source permissions and independently
+verifies the retained history before returning the existing result; it creates
+no new resolution or anchor.
+
+Receipt timing uses the verified uncertainty window. For an ordinary forecast,
+a window that crosses the target start is refused instead of recording a
+counted result from the receipt's nominal timestamp. The entire receipt window
+must precede the source's earliest supported disclosure time. Explicit nowcasts
+remain subject to their existing uncounted classification.
+
+The source-derived write reports independently authenticated receipt evidence;
+counted eligibility is reported only after the independent `show --verify`
+read. The existing manual `forecast resolve` path remains available for submitted
+resolution fields. The verifier checks those fields against the retained filing
+and recomputes the outcome and score; an altered supplied outcome or source
+digest cannot become verified evidence.
 
 Each verification:
 
@@ -132,8 +166,10 @@ Paired `forecast.skill` can reuse this source-verification path when its separat
 provide the common eligible schedule, fallbacks or prospective-skill evidence.
 
 The regression cases use synthetic governed XBRL captures, actual filing
-admissions and signed independent-log fixtures. They cover replay after restart,
-current source revocation, earlier cuts, altered outcomes and source digests,
-missing publication evidence, and selector rebinding. They establish behavior
-when executed; synthetic evidence does not qualify an official source, a live
-forecast family or a gate.
+admissions and signed independent-log fixtures. They cover source-derived writes,
+causal source references, idempotent replay and restart, current source revocation,
+earlier cuts, conflicting caller fields, missing receipts, receipt windows
+crossing the target start, altered outcomes and source digests, missing
+publication evidence, and selector rebinding. They establish behavior when
+executed; synthetic evidence does not qualify an official source, a live forecast
+family or a gate.

@@ -598,12 +598,14 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "forecast.resolve",
         "forecast_resolve",
-        "Resolve a forecast or append an evidenced eligibility correction without changing its original score (BD-038/BD-095).",
+        "Resolve a forecast from supplied evidence or owner-configured filing sources, or append an evidenced eligibility correction (BD-038/BD-095).",
         vec![
             Argument {
                 position: Some(0),
                 ..str_arg("registration_id", "Forecast registration ID (fc_...); also accepts --registration-id.", true)
             },
+            bool_arg("from_source", "Derive the initial outcome and disclosure from the configured original filing. Requires an attached independently witnessed log receipt; do not supply outcome, disclosure, receipt or correction fields."),
+            str_arg("as_of", "For from_source: retained source and receipt anchor. Defaults to the current retained anchor.", false),
             choice_arg("correction", "Append a correction instead of an initial resolution. Requires reason, evidence_locator, evidence_hex, expect_predecessor and an explicit canonical fc key; do not mix with receipt or outcome arguments.", &["withheld", "uncounted"]),
             str_arg("reason", "Required for corrections: nonempty reason, at most 4096 UTF-8 bytes.", false),
             str_arg("evidence_locator", "Required for corrections: retained evidence locator, at most 4096 UTF-8 bytes.", false),

@@ -22,6 +22,9 @@ use super::{StoredForecast, decode_hex_bytes, forecast_record, hex_bytes};
 #[path = "forecast_attest.rs"]
 mod attest;
 
+#[path = "forecast_source_resolve.rs"]
+mod source_resolve;
+
 struct RecordedReceipt {
     value: JsonValue,
     seq: u64,
@@ -439,6 +442,13 @@ impl ServiceNode {
         let mut data = forecast_record::resolution_data(original);
         data.insert("original_disposition".into(), JsonValue::string(original.disposition.as_str()));
         data.extend(history.status_data());
+        // Source provenance belongs to the authoritative original resolution,
+        // not the idempotency cache's presentation or the later replay cut.
+        for field in ["source_resolved", "source_anchor", "source_anchor_digest", "source_context"] {
+            if let Some(value) = record.get(field) {
+                data.insert(field.into(), value.clone());
+            }
+        }
         if let Some(seq) = history.original_seq {
             data.insert("cell_fcst_seq".into(), JsonValue::unsigned(seq));
         }

@@ -20,12 +20,12 @@ use fpline_forecast::{
         VerifiedReceiptWindow,
     },
 };
-use fpline_ledger::ContextId;
+use fpline_ledger::{Anchor, ContextId};
 use fpline_money::Ccy;
 use fpline_time::{Instant, TimeInterval};
 
 use crate::{
-    ServiceNode,
+    ServiceNode, VerifiedSession,
     filing_access::FilingReader,
     filing_store::{FilingDiscovery, StoredFilingView, query_facts},
     forecast_verify::{AuthorizedForecastRead, ForecastReadScope, ForecastReadVerifier, VerificationError},
@@ -205,6 +205,25 @@ impl ServiceNode {
     /// authority. Historical anchors freeze knowledge, never disclosure rights.
     pub(crate) fn filing_forecast_verifier(&self, scope: &ForecastReadScope<'_>)
         -> Result<FilingForecastVerifier, VerificationError> {
+        self.filing_forecast_verifier_at(scope, Some(scope.source_digest))
+    }
+
+    /// Select the source before a resolution exists. The only caller inputs are
+    /// its frozen rule and authorized retained cut; no proposed amount or source
+    /// digest participates in discovery.
+    pub(crate) fn discover_filing_forecast(&self, session: &VerifiedSession, anchor: &Anchor,
+        registration_id: &str, rule: &ForecastResolutionRule)
+        -> Result<SourceResolution, VerificationError> {
+        let scope = ForecastReadScope {
+            session, anchor_id: &anchor.anchor_id, anchor_digest: anchor.digest(),
+            cut_earliest_unix_secs: anchor.record_time.supported().earliest().unix_seconds(),
+            registration_id, rule, source_digest: Digest::from_bytes([0; 32]),
+        };
+        self.filing_forecast_verifier_at(&scope, None).map(|owner| owner.resolution)
+    }
+
+    fn filing_forecast_verifier_at(&self, scope: &ForecastReadScope<'_>, expected_source: Option<Digest>)
+        -> Result<FilingForecastVerifier, VerificationError> {
         if &scope.session.world != self.sessions.active_world() { return Err(VerificationError::Denied); }
         let config = self.filing_reads.as_ref().ok_or(VerificationError::Unavailable)?;
         let anchor = self.anchor_at(scope.anchor_id).ok_or(VerificationError::Unavailable)?;
@@ -227,7 +246,7 @@ impl ServiceNode {
                 _ => return Err(VerificationError::Denied),
             };
             let [view] = views.as_slice() else { return Err(VerificationError::Unavailable); };
-            let (bytes, resolution) = self.filing_forecast_outcome(scope, source, view)?;
+            let (bytes, resolution) = self.filing_forecast_outcome(scope, source, view, expected_source)?;
             Ok(FilingForecastVerifier {
                 principal: scope.session.principal_id.clone(), world: scope.session.world.clone(),
                 anchor_id: scope.anchor_id.into(), anchor: scope.anchor_digest,
@@ -238,7 +257,8 @@ impl ServiceNode {
     }
 
     fn filing_forecast_outcome(&self, scope: &ForecastReadScope<'_>, source: &FilingForecastSource,
-        view: &StoredFilingView) -> Result<(Vec<u8>, SourceResolution), VerificationError> {
+        view: &StoredFilingView, expected_source: Option<Digest>)
+        -> Result<(Vec<u8>, SourceResolution), VerificationError> {
         let selection = view.selection.as_ref().ok_or(VerificationError::Failed)?;
         if selection.require_operational().is_err() || selection.scope() != &source.scope
             || selection.policy() != &FilingVintagePolicy::AsOriginallyFiled
@@ -255,7 +275,7 @@ impl ServiceNode {
         // reference. Only now may this adapter open and compare the raw bytes.
         let (_, bytes) = self.cas.get_verified(view.raw_cas_root).map_err(|_| VerificationError::Failed)?;
         let (_, witness) = self.cas.get_verified(view.witness_cas_root).map_err(|_| VerificationError::Failed)?;
-        if bytes.is_empty() || witness.is_empty() || hash(&bytes) != scope.source_digest
+        if bytes.is_empty() || witness.is_empty() || expected_source.is_some_and(|digest| hash(&bytes) != digest)
             || sha256_bytes(&bytes) != *view.fact.source_sha256().as_bytes()
             || hash(&witness) != proof.witness {
             return Err(VerificationError::Failed);

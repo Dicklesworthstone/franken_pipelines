@@ -4,7 +4,7 @@
 
 mod cos_rpc_common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cos_rpc_common::{Rig, at, id, registry};
 use fpline_claim::{DisclosureForm, SourceSha256};
@@ -17,7 +17,8 @@ use fpline_forecast::{
 };
 use fpline_ledger::ContextId;
 use fpline_service::{
-    FilingForecastSource, FilingReadConfig, FilingReader, ServiceNode, ServiceReply, ServiceRequest,
+    CallerSurface, FilingForecastSource, FilingReadConfig, FilingReader, ServiceNode, ServiceReply, ServiceRequest,
+    ServiceRoleCap,
     SessionCredential, forecast_log::ForecastLogPolicies,
 };
 use fpline_time::SupportedTime;
@@ -57,12 +58,16 @@ fn log(node: &mut ServiceNode) -> PinnedLog {
 }
 
 fn signed_receipt(policy: &PinnedLog, commitment: Digest) -> Vec<u8> {
+    let receipt = at(ISSUE + 10).unix_seconds();
+    signed_receipt_at(policy, commitment, receipt, receipt - 1, receipt + 1)
+}
+
+fn signed_receipt_at(policy: &PinnedLog, commitment: Digest, receipt: i64, earliest: i64, latest: i64) -> Vec<u8> {
     let mut leaf = [0; 33];
     leaf[1..].copy_from_slice(commitment.as_bytes());
-    let receipt = at(ISSUE + 10).unix_seconds();
     let mut proof = LogReceiptProof {
         commitment, root: sha256_bytes(&leaf), leaf_index: 0, tree_size: 1,
-        receipt_unix_secs: receipt, earliest_unix_secs: receipt - 1, latest_unix_secs: receipt + 1,
+        receipt_unix_secs: receipt, earliest_unix_secs: earliest, latest_unix_secs: latest,
         log_signature: [0; 64], witness_signature: [0; 64], inclusion_path: vec![], consistency_path: vec![],
     };
     proof.log_signature = sign_ed25519(&[31; 32], &proof.checkpoint_signing_bytes(policy)).1;
@@ -78,6 +83,7 @@ fn call(node: &mut ServiceNode, credential: &SessionCredential, verb: &str,
 
 struct Registered {
     id: String,
+    commitment: Digest,
     source: FilingForecastSource,
     receipt: Vec<u8>,
     policy: PinnedLog,
@@ -125,6 +131,7 @@ fn prepare(publication: bool) -> (Rig, Registered) {
             let commitment = Digest::parse_hex(reply.envelope.data()["commitment_digest"].as_str().unwrap()).unwrap();
             registered = Some(Registered {
                 id: reply.envelope.data()["registration_id"].as_str().unwrap().into(),
+                commitment,
                 source, receipt: signed_receipt(&policy, commitment), policy,
                 before_source: reply.envelope.anchor().unwrap().into(),
             });
@@ -238,4 +245,176 @@ fn original_publication_evidence_is_required_and_source_policy_cannot_be_rebound
     refused(&verify(&mut rig, &registration, None));
     configure(&mut rig, registration.source.clone());
     assert_eq!(verify(&mut rig, &registration, None).exit, ExitCode::Ok);
+}
+
+fn attach_receipt(rig: &mut Rig, registration: &Registered, proof: &[u8]) -> ServiceReply {
+    rig.set_time(20);
+    rig.node.dispatch(ServiceRequest {
+        credential: rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: "forecast.receipt.record".into(),
+        idempotency_key: Some(format!("fpline1:{}:fc:C001060:{}:receipt:g0", cos_rpc_common::world(), registration.id)),
+        args: BTreeMap::from([
+            ("registration_id".into(), JsonValue::string(&registration.id)),
+            ("log_proof_hex".into(), JsonValue::string(hex(proof))),
+            ("expect_anchor".into(), JsonValue::string(&rig.commit.anchor)),
+        ]),
+    })
+}
+
+fn source_request(registration: &Registered, cut: &str) -> BTreeMap<String, JsonValue> {
+    BTreeMap::from([
+        ("registration_id".into(), JsonValue::string(&registration.id)),
+        ("from_source".into(), JsonValue::Bool(true)),
+        ("as_of".into(), JsonValue::string(cut)),
+        ("expect_anchor".into(), JsonValue::string(cut)),
+    ])
+}
+
+fn resolve_source(rig: &mut Rig, registration: &Registered, args: BTreeMap<String, JsonValue>) -> ServiceReply {
+    rig.set_time(30);
+    rig.node.dispatch(ServiceRequest {
+        credential: rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: "forecast.resolve".into(), args,
+        idempotency_key: Some(format!("fpline1:{}:fc:C001060:{}:resolve:g0", cos_rpc_common::world(), registration.id)),
+    })
+}
+
+fn latest_anchor(rig: &mut Rig) -> (String, Digest) {
+    let observer = rig.node.sessions_mut().issue("anchor-observer",
+        BTreeSet::from([ServiceRoleCap::PublicRead]), CallerSurface::Service, "fplined", 501);
+    let reply = call(&mut rig.node, &observer, "anchor.show", BTreeMap::new());
+    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    let id = reply.envelope.anchor().unwrap().to_owned();
+    let bytes = std::fs::read(rig.dir.join("ops").join(format!("{id}.json"))).unwrap();
+    let (_, anchor) = fpline_ledger::anchor::decode_stored_anchor_json(
+        &bytes, &id, &cos_rpc_common::world().to_string(),
+    ).unwrap();
+    (id, anchor.digest())
+}
+
+#[test]
+fn source_resolution_derives_the_outcome_and_retains_its_cut_across_replay_and_reopen() {
+    let (mut rig, registration) = prepare(true);
+    let attached = attach_receipt(&mut rig, &registration, &registration.receipt);
+    assert_eq!(attached.exit, ExitCode::Ok, "{}", attached.human);
+    let cut = attached.envelope.anchor().unwrap().to_owned();
+    let source_anchor = latest_anchor(&mut rig);
+    assert_eq!(source_anchor.0, cut);
+    let source_head = rig.node.ledger().head(ContextId::CellFil);
+    let args = source_request(&registration, &cut);
+    let reply = resolve_source(&mut rig, &registration, args.clone());
+    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    assert_eq!(reply.envelope.data()["source_resolved"], JsonValue::Bool(true));
+    assert_eq!(reply.envelope.data()["source_anchor"].as_str(), Some(cut.as_str()));
+    assert_eq!(reply.envelope.data()["source_anchor_digest"], JsonValue::string(source_anchor.1.to_hex()));
+    assert_ne!(reply.envelope.data().get("counted_eligible"), Some(&JsonValue::Bool(true)));
+    let head = rig.node.ledger().head(ContextId::CellFcst);
+    let batch = rig.node.ledger().batches_for(ContextId::CellFcst).last().unwrap();
+    let resolution = batch.deltas.iter().find(|delta| delta.kind == "forecast.resolve").unwrap();
+    assert!(resolution.refs.iter().any(|reference| reference.context == ContextId::CellFil
+        && reference.seq == source_head.seq && reference.digest == source_head.digest));
+    let record = json::parse(&resolution.payload).unwrap();
+    assert_eq!(record.get("source_resolved"), Some(&JsonValue::Bool(true)));
+    assert_eq!(record.get("source_anchor").and_then(JsonValue::as_str), Some(cut.as_str()));
+    assert_eq!(record.get("source_anchor_digest"), Some(&JsonValue::string(source_anchor.1.to_hex())));
+    let verified = verify(&mut rig, &registration, None);
+    assert_eq!(verified.exit, ExitCode::Ok, "{}", verified.human);
+    assert_eq!(verified.envelope.data()["counted_eligible"], JsonValue::Bool(true));
+
+    // The original expectation is stale after our own write; a matching key
+    // replays its verified outcome without publishing another anchor or record.
+    let replay_cut = latest_anchor(&mut rig);
+    let replay = resolve_source(&mut rig, &registration, args.clone());
+    assert_eq!(replay.exit, ExitCode::Ok, "{}", replay.human);
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    for field in ["source_resolved", "source_anchor", "source_anchor_digest", "source_context"] {
+        assert_eq!(replay.envelope.data().get(field), reply.envelope.data().get(field));
+    }
+    assert_eq!(rig.node.ledger().head(ContextId::CellFcst), head);
+    assert_eq!(latest_anchor(&mut rig), replay_cut);
+    let mut rig = rig.reopen();
+    configure(&mut rig, registration.source.clone());
+    log(&mut rig.node);
+    let reopened_cut = latest_anchor(&mut rig);
+    let replay = resolve_source(&mut rig, &registration, args.clone());
+    assert_eq!(replay.exit, ExitCode::Ok, "{}", replay.human);
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    for field in ["source_resolved", "source_anchor", "source_anchor_digest", "source_context"] {
+        assert_eq!(replay.envelope.data().get(field), reply.envelope.data().get(field));
+    }
+    assert_eq!(rig.node.ledger().head(ContextId::CellFcst), head);
+    assert_eq!(latest_anchor(&mut rig), reopened_cut);
+
+    rig.fixture.current_rights.retain(|grant| grant.source.source != rig.raw_source);
+    rig.fixture.refresh_disclosure(2);
+    configure(&mut rig, registration.source.clone());
+    let revoked_cut = latest_anchor(&mut rig);
+    refused(&resolve_source(&mut rig, &registration, args));
+    assert_eq!(rig.node.ledger().head(ContextId::CellFcst), head);
+    assert_eq!(latest_anchor(&mut rig), revoked_cut);
+}
+
+#[test]
+fn source_resolution_requires_retained_receipt_and_rejects_caller_truth_and_stale_cuts() {
+    let (mut rig, registration) = prepare(true);
+    let cut = rig.commit.anchor.clone();
+    let head = rig.node.ledger().head(ContextId::CellFcst);
+    let missing = resolve_source(&mut rig, &registration, source_request(&registration, &cut));
+    assert_eq!(missing.envelope.refusal().unwrap().title(), "ForecastReceiptRequired");
+    assert_eq!(rig.node.ledger().head(ContextId::CellFcst), head);
+    let attached = attach_receipt(&mut rig, &registration, &registration.receipt);
+    assert_eq!(attached.exit, ExitCode::Ok, "{}", attached.human);
+    let current = attached.envelope.anchor().unwrap().to_owned();
+    let head = rig.node.ledger().head(ContextId::CellFcst);
+    let stale = resolve_source(&mut rig, &registration, source_request(&registration, &cut));
+    assert_eq!(stale.envelope.refusal().unwrap().code(), 561);
+    for (field, value) in [
+        ("outcome_value", JsonValue::string("99")),
+        ("disclosure_unix_secs", JsonValue::Number(at(-15).unix_seconds().to_string())),
+        ("observation_source_digest", JsonValue::string(hash(rig.xml.as_bytes()).to_hex())),
+        ("proof_hex", JsonValue::string(hex(&registration.receipt))),
+        ("correction", JsonValue::string("uncounted")),
+        ("strict_receipt", JsonValue::Bool(false)),
+    ] {
+        let mut args = source_request(&registration, &current);
+        args.insert(field.into(), value);
+        let rejected = resolve_source(&mut rig, &registration, args);
+        assert_eq!(rejected.envelope.refusal().unwrap().title(), "InvalidSourceResolution");
+        assert_eq!(rig.node.ledger().head(ContextId::CellFcst), head);
+    }
+    for mode in [None, Some(JsonValue::Bool(false)), Some(JsonValue::Null)] {
+        let mut args = source_request(&registration, &current);
+        args.remove("from_source");
+        if let Some(mode) = mode { args.insert("from_source".into(), mode); }
+        let rejected = resolve_source(&mut rig, &registration, args);
+        assert_eq!(rejected.envelope.refusal().unwrap().title(), "InvalidSourceResolution");
+        assert_eq!(rig.node.ledger().head(ContextId::CellFcst), head);
+    }
+    let mut historical = source_request(&registration, &current);
+    historical.insert("as_of".into(), JsonValue::string(&registration.before_source));
+    refused(&resolve_source(&mut rig, &registration, historical));
+    assert_eq!(rig.node.ledger().head(ContextId::CellFcst), head);
+}
+
+#[test]
+fn source_resolution_refuses_unproven_publication_and_a_receipt_window_crossing_target_start() {
+    let (mut rig, registration) = prepare(false);
+    let attached = attach_receipt(&mut rig, &registration, &registration.receipt);
+    assert_eq!(attached.exit, ExitCode::Ok, "{}", attached.human);
+    let cut = attached.envelope.anchor().unwrap();
+    let head = rig.node.ledger().head(ContextId::CellFcst);
+    refused(&resolve_source(&mut rig, &registration, source_request(&registration, cut)));
+    assert_eq!(rig.node.ledger().head(ContextId::CellFcst), head);
+
+    let (mut rig, registration) = prepare(true);
+    let start = registration.source.target_start_unix_secs;
+    let crossing = signed_receipt_at(&registration.policy, registration.commitment, start - 1, start - 2, start + 1);
+    let attached = attach_receipt(&mut rig, &registration, &crossing);
+    assert_eq!(attached.exit, ExitCode::Ok, "{}", attached.human);
+    let cut = attached.envelope.anchor().unwrap();
+    let head = rig.node.ledger().head(ContextId::CellFcst);
+    let rejected = resolve_source(&mut rig, &registration, source_request(&registration, cut));
+    refused(&rejected);
+    assert_eq!(rejected.envelope.refusal().unwrap().code(), 608);
+    assert_eq!(rig.node.ledger().head(ContextId::CellFcst), head);
 }
