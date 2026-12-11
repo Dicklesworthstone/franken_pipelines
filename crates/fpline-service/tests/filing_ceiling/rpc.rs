@@ -86,7 +86,7 @@ fn assert_diff_visibility(setup: &mut Setup, from: &str, screen: &str, visible: 
     if visible { assert_eq!(entries[0].get("subject"), Some(&JsonValue::string(screen))); }
     else { assert!(reply.envelope.data()["counts"].get("screen.ratebase").is_none()); }
 }
-fn deployment(setup: &Setup, inputs: Vec<CeilingInput>) -> JsonValue {
+pub(super) fn deployment(setup: &Setup, inputs: Vec<CeilingInput>) -> JsonValue {
     let fixture = &setup.rig.fixture;
     let mut value = owner_config::bundle(&world(), fixture.disclosure.epoch(), &Label::public(),
         &fixture.entitlements, &fixture.current_rights, &setup.scope, &fixture.usage);

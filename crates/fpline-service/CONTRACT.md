@@ -842,7 +842,8 @@ These fixtures are not official workbook captures or qualification evidence.
 
 ## Captured annual notice multiplier comparisons (BD-078 / BD-092)
 
-`ratebase.known_answer` with `ka_id = KA-RB-02` requires `index_year` in
+`ratebase.known_answer` with `ka_id = KA-RB-02` and omitted `stage` or
+`stage = multipliers` requires `index_year` in
 2017–2026. It compares owner-installed `NoticeInput` declarations for the
 authenticated reader's original scope; optional `oracle` selects an exact
 declaration ID. The request accepts retained-anchor selectors and no numeric,
@@ -881,3 +882,32 @@ authorization fingerprint binds these declarations across restart and requires
 a policy epoch advance for changed selections. Earlier schema fingerprints
 remain unchanged. The owner workflow and response fields are documented in
 [`docs/source-notice-comparison.md`](../../docs/source-notice-comparison.md).
+
+## Captured annual index comparisons (BD-078 / BD-079 / BD-092)
+
+`ratebase.known_answer` with `ka_id = KA-RB-02`, `stage = movements` and an explicit `index_year`
+compares the complete configured ceiling/PCT cohort for the authenticated
+reader's scope and year with an independently retained oracle. Requests may
+select its expected SHA-256 and a retained anchor; they cannot replace expected
+values, source declarations or current source rights.
+
+`IndexKnownAnswer::from_captured` binds the source handle, scope and year.
+`FilingReadConfig::with_index_known_answers` requires one comparison per scope
+and year. Standalone deployments use `/11`, retaining `/10` notice declarations, with `index_known_answers` rows
+containing `reader`, `index_year` and `captures`. The durable authorization
+fingerprint includes the complete handles and routing coordinates.
+
+Current permissions for the oracle and all configured constituents are checked
+before protected source data is opened. Exact declaration IDs and fingerprints
+must match the captured roster before numeric comparison. The existing source
+resolvers recover the actual selected notice and six-place factor, distinct
+price roles, ceiling rounding bounds and signed exact PCT gap. Missing sources
+or operands cannot shrink the cohort. A hidden input suppresses the whole
+source-dependent response; an authorized numeric mismatch remains inspectable.
+
+The response's `comparison_scope` is `declared_annual_cohort`. A correctly
+reproduced breach or fully sourced tie can match independently expected results
+without becoming a compliance decision. `known_answer_qualified` and
+`full_historical_suite_verified` remain false. Reads do not write ledger or CAS
+data. The owner workflow and oracle fields are documented in
+[`docs/source-index-comparison.md`](../../docs/source-index-comparison.md).

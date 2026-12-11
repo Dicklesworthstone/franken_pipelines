@@ -1319,6 +1319,36 @@ mod tests {
     }
 
     #[test]
+    fn annual_index_cohort_selectors_round_trip_with_an_independent_oracle_pin() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let oracle = "bc".repeat(32);
+        for year in [2025, 2026] {
+            let argv = ["fpline", "ratebase", "known-answer", "run", "KA-RB-02"]
+                .map(str::to_owned).into_iter().chain([
+                    "--stage=movements".into(), format!("--index-year={year}"), format!("--oracle={oracle}"),
+                    "--as-of=anc_0000000000000042".into(), "--allow-older-cut=true".into(),
+                ]).collect::<Vec<_>>();
+            let parsed = catalog.parse_cli(&argv).unwrap();
+            let rendered = catalog.render_argv(&parsed).unwrap();
+            let call = super::parse_daemon_command(
+                &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+            ).unwrap().unwrap();
+            assert_eq!(call.verb, "ratebase.known_answer");
+            assert_eq!(call.args, parsed.into_arguments());
+            assert_eq!(call.args["ka_id"].as_str(), Some("KA-RB-02"));
+            assert_eq!(call.args["stage"].as_str(), Some("movements"));
+            assert_eq!(call.args["index_year"], JsonValue::unsigned(year));
+            assert_eq!(call.args["oracle"].as_str(), Some(oracle.as_str()));
+            assert_eq!(call.args["as_of"].as_str(), Some("anc_0000000000000042"));
+            assert_eq!(call.args["allow_older_cut"], JsonValue::Bool(true));
+        }
+        for operand in ["--ceilings=[]", "--pcts=[]", "--expected-multiplier=1.014290", "--stage=ceilings"] {
+            assert!(super::parse_daemon_command(&["ratebase", "known-answer", "run", "KA-RB-02",
+                "--index-year=2026", operand], &catalog).is_err());
+        }
+    }
+
+    #[test]
     fn known_answer_run_uses_the_catalog_on_the_way_to_the_daemon() {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         let oracle = "ee".repeat(32);

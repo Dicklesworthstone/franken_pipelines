@@ -173,3 +173,32 @@ fn matching_source_arithmetic_does_not_override_2026_sign_or_precision_controls(
         assert_eq!(case.get("conforms"), Some(&JsonValue::Bool(false)));
     }
 }
+
+#[test]
+fn stage_selector_preserves_default_notice_results_and_rejects_unrelated_routes() {
+    let setup = Setup::new(&[Case::benchmark("stage2026")]);
+    let inputs = setup.inputs.clone(); let mut setup = setup.deploy(&inputs);
+    let request = args(&setup.anchor, 2026, None);
+    let default = setup.call(request.clone()); ok(&default);
+    for stage in [JsonValue::string("multipliers"), JsonValue::Null] {
+        let mut explicit = request.clone(); explicit.insert("stage".into(), stage);
+        let reply = setup.call(explicit); ok(&reply);
+        assert_eq!(reply.envelope.data(), default.envelope.data());
+        assert_eq!(reply.envelope.anchor(), default.envelope.anchor());
+    }
+    for stage in [JsonValue::string("unknown"), JsonValue::Bool(true)] {
+        let mut invalid = request.clone(); invalid.insert("stage".into(), stage);
+        let reply = setup.call(invalid); refused(&reply, 201); hidden(&reply);
+        assert!(reply.human.contains("KA-RB-02 stage must be multipliers or movements."));
+    }
+    // A stage is a KA-RB-02 selector; other producers reject it before trying
+    // to resolve their absent captured inputs or interpreting their operands.
+    for ka_id in ["KA-RB-01", "KA-RB-03", "KA-RB-04"] {
+        let reply = setup.call(BTreeMap::from([
+            ("ka_id".into(), JsonValue::string(ka_id)),
+            ("stage".into(), JsonValue::string("movements")),
+        ]));
+        refused(&reply, 201); hidden(&reply);
+        assert!(reply.human.contains("stage is supported only for KA-RB-02."));
+    }
+}

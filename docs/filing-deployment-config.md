@@ -72,8 +72,8 @@ Version 1 requires the six base fields below. Version 2 additionally requires
 `return_mappings`. Version 3 also requires `cross_schedule_inputs`. Version 4
 additionally requires `keystone_inputs`. Version 5 adds `pct_inputs`, version 6
 adds `page520_panels`, version 7 adds `rev_cos_inputs`, version 8 adds
-`ceiling_inputs`, version 9 adds `workpaper_inputs`, and version 10 adds
-`notice_inputs`. Each version retains
+`ceiling_inputs`, version 9 adds `workpaper_inputs`, version 10 adds
+`notice_inputs`, and version 11 adds `index_known_answers`. Each version retains
 all earlier required fields. Use an empty array when no declaration or retained
 annual population of that kind is selected.
 Unknown fields, duplicate JSON object keys and
@@ -82,21 +82,22 @@ types; they are not usable authority records.
 
 | Field | Type and meaning |
 |---|---|
-| `schema` | Exactly `"fpline.filing-deployment/1"` through `/10` with the same prefix. |
+| `schema` | Exactly `"fpline.filing-deployment/1"` through `/11` with the same prefix. |
 | `world` | Canonical `WorldId` parsed by `fpline-core`. Every nested world must match it. |
 | `registry` | Embedded canonical bases TOML and explicit unit bindings. |
 | `policy` | Current disclosure policy, including explicit world label, entitlements and source grants. |
 | `readers` | At most 1,024 authenticated-principal bindings. |
 | `page700_mappings` | At most 1,024 selectors of retained CELL-FIL mapping admissions. |
-| `return_mappings` | Versions 2 through 10: at most 64 selectors of complete retained annual return populations. |
-| `cross_schedule_inputs` | Versions 3 through 10: at most 64 complete canonical captured-source fuel declarations. |
-| `keystone_inputs` | Versions 4 through 10: at most 64 complete `fpline.keystone-input/1` declarations, one per configured reader scope. |
-| `pct_inputs` | Versions 5 through 10: at most 256 complete [source-backed PCT declarations](source-pct-screen.md). |
-| `page520_panels` | Versions 6 through 10: at most 64 captured Page 520 panels, one per configured reader scope. Each row names its configured `reader` and original `captures`. |
-| `rev_cos_inputs` | Versions 7 through 10: at most 256 complete [source-backed revenue/COS declarations](source-revenue-cos-screen.md), unique per reader scope and carrier-year. |
-| `ceiling_inputs` | Versions 8 through 10: at most 256 complete [source-backed movement ceiling declarations](source-movement-ceiling.md), unique per reader scope, movement ID and index year; each retains its nested notice/BLS interpretation and captures. |
-| `workpaper_inputs` | Versions 9 and 10: at most 128 captured RM26-6 comparisons, one per original reader scope and `nopr` or `final` review. Each row names `reader`, `oracle`, and the fixed `captures` handles. |
-| `notice_inputs` | Version 10: at most 1,024 complete canonical notice declarations and 64 cases per original reader scope and index year. The exact `(scope, id, index_year)` selector must be unique. |
+| `return_mappings` | Versions 2 through 11: at most 64 selectors of complete retained annual return populations. |
+| `cross_schedule_inputs` | Versions 3 through 11: at most 64 complete canonical captured-source fuel declarations. |
+| `keystone_inputs` | Versions 4 through 11: at most 64 complete `fpline.keystone-input/1` declarations, one per configured reader scope. |
+| `pct_inputs` | Versions 5 through 11: at most 256 complete [source-backed PCT declarations](source-pct-screen.md). |
+| `page520_panels` | Versions 6 through 11: at most 64 captured Page 520 panels, one per configured reader scope. Each row names its configured `reader` and original `captures`. |
+| `rev_cos_inputs` | Versions 7 through 11: at most 256 complete [source-backed revenue/COS declarations](source-revenue-cos-screen.md), unique per reader scope and carrier-year. |
+| `ceiling_inputs` | Versions 8 through 11: at most 256 complete [source-backed movement ceiling declarations](source-movement-ceiling.md), unique per reader scope, movement ID and index year; each retains its nested notice/BLS interpretation and captures. |
+| `workpaper_inputs` | Versions 9 through 11: at most 128 captured RM26-6 comparisons, one per original reader scope and `nopr` or `final` review. Each row names `reader`, `oracle`, and the fixed `captures` handles. |
+| `notice_inputs` | Versions 10 and 11: at most 1,024 complete canonical notice declarations and 64 cases per original reader scope and index year. The exact `(scope, id, index_year)` selector must be unique. |
+| `index_known_answers` | Version 11: at most 128 independently captured annual index comparison cohorts, one per reader scope and index year. Each row names `reader`, `index_year`, and `captures`. |
 
 Scope identities use the existing `ScopeId` grammar: bounded canonical ASCII
 identities, at most 256 bytes, with alphanumeric endpoints and only letters,
@@ -502,6 +503,22 @@ controls and the distinction between selected comparisons and complete
 historical/movement qualification. Installation creates no legal fact,
 publication witness, calculated multiplier or source grant.
 
+## Captured annual index comparisons
+
+Version 11 adds `index_known_answers` for
+`ratebase known-answer run KA-RB-02 --stage movements`.
+Construct an `IndexKnownAnswer` with `from_captured(scope, index_year, oracle)`
+and put its `capture_handles()` value under `captures`. Each row also names the
+configured `reader` and an `index_year` in 1995 through 2100. The complete
+ceiling and PCT declaration cohort for that scope and year must match the
+independently captured oracle's IDs and fingerprints before numeric comparison.
+
+The [annual index comparison guide](source-index-comparison.md) describes the
+oracle format, source setup, command and result boundary. Source captures must
+be available at the requested anchor and remain permitted by current grants.
+An annual comparison does not establish the fourteen-version historical suite
+or a qualified KA-RB-02 gate result.
+
 ## Epochs, restarts and changes
 
 The daemon persists an owner-controlled fence under
@@ -519,6 +536,7 @@ credentials carry the configured policy epoch.
 | Keystone declaration, monthly series, source selector, interpretation or sender taint | Advance `policy.epoch`. |
 | RM26-6 review, capture handle, original cut, workpaper pin or oracle pin | Advance `policy.epoch`. |
 | Annual notice declaration, ID, year, source span, legal version or BLS interpretation | Advance `policy.epoch`. |
+| Annual index comparison year, reader or oracle capture handle | Advance `policy.epoch`. |
 | Migration between deployment schema versions | Advance `policy.epoch`. |
 | Basis declaration, citation or selected unit assignment | Advance the embedded bases registry `epoch`. |
 | Both authority and bases | Advance both epochs. |
@@ -529,8 +547,9 @@ Neither policy nor bases epoch may decrease. At an unchanged policy epoch, both
 the typed policy digest and complete authorization fingerprint must match the
 persisted fence. The authorization fingerprint includes schema, world, policy,
 readers, mapping selectors and all source declarations required by the selected
-schema, including both workpaper pins and its original cut in versions 9 and 10,
-and every canonical notice declaration in version 10.
+schema, including both workpaper pins and its original cut in versions 9 through 11,
+every canonical notice declaration in versions 10 and 11, and annual index
+comparison captures in version 11.
 Version 1 through 3 fingerprints remain unchanged. At an unchanged bases epoch, the canonical bases
 digest and unit-binding fingerprint must match. Bases changes are independent of
 the authorization fingerprint.

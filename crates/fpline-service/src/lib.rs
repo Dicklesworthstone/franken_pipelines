@@ -49,6 +49,10 @@ mod workpaper_wire;
 #[cfg(feature = "m0")]
 mod workpaper_compute;
 #[cfg(feature = "m0")]
+pub mod index_capture;
+#[cfg(feature = "m0")]
+mod index_known_answer;
+#[cfg(feature = "m0")]
 pub mod ror_compute;
 #[cfg(feature = "m0")]
 pub mod ror_store;
@@ -113,6 +117,8 @@ pub use filing_access::{FilingReadConfig, FilingReader};
 pub use filing_config::{FilingConfigError, FilingDeploymentConfig};
 #[cfg(feature = "m0")]
 pub use workpaper_capture::WorkpaperKnownAnswer;
+#[cfg(feature = "m0")]
+pub use index_capture::IndexKnownAnswer;
 #[cfg(feature = "m0")]
 pub use cos_compute::{Page700InputSet, Page700MappingSelector};
 #[cfg(feature = "m0")]

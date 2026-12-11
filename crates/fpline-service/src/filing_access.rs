@@ -54,6 +54,7 @@ pub struct FilingReadConfig {
     pub(crate) census_panels: Vec<crate::census_capture::Page520KnownAnswer>,
     workpaper_inputs: Vec<crate::workpaper_capture::WorkpaperKnownAnswer>,
     notice_inputs: Vec<crate::notice_inputs::NoticeInput>,
+    index_known_answers: Vec<crate::index_capture::IndexKnownAnswer>,
 }
 
 impl FilingReadConfig {
@@ -79,7 +80,8 @@ impl FilingReadConfig {
             return_populations: Vec::new(), return_mappings: Vec::new(), cross_schedule_inputs: Vec::new(),
             keystone_inputs: Vec::new(), pct_inputs: Vec::new(), rev_cos_inputs: Vec::new(),
             ceiling_inputs: Vec::new(),
-            census_panels: Vec::new(), workpaper_inputs: Vec::new(), notice_inputs: Vec::new() })
+            census_panels: Vec::new(), workpaper_inputs: Vec::new(), notice_inputs: Vec::new(),
+            index_known_answers: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -227,6 +229,29 @@ impl FilingReadConfig {
 
     pub(crate) fn notice_inputs(&self) -> &[crate::notice_inputs::NoticeInput] {
         &self.notice_inputs
+    }
+
+    /// Select one independently captured annual comparison per reader and
+    /// index year. The expected cohort must name the installed ceiling and PCT
+    /// declarations exactly; comparison does not qualify the historical suite.
+    pub fn with_index_known_answers(
+        mut self,
+        inputs: Vec<crate::index_capture::IndexKnownAnswer>,
+    ) -> Result<Self, &'static str> {
+        if inputs.len() > 128 || inputs.iter().enumerate().any(|(index, input)| {
+            !self.readers.values().any(|reader| reader.scope == input.scope)
+                || inputs[..index].iter().any(|prior| {
+                    prior.scope == input.scope && prior.index_year == input.index_year
+                })
+        }) {
+            return Err("annual index comparison requires one captured oracle per index year and authorized decision scope");
+        }
+        self.index_known_answers = inputs;
+        Ok(self)
+    }
+
+    pub(crate) fn index_known_answers(&self) -> &[crate::index_capture::IndexKnownAnswer] {
+        &self.index_known_answers
     }
 }
 

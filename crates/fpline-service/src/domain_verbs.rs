@@ -2423,11 +2423,28 @@ impl ServiceNode {
         {
             return self.reply_refusal(verb, 201, "InvalidIndexYear", "index_year must be a four-digit year in 1995..=2100.", ExitCode::Usage, vec![]);
         }
+        if args.contains_key("stage") && ka_id != "KA-RB-02" {
+            return self.reply_refusal(verb, 201, "InvalidKnownAnswerStage",
+                "stage is supported only for KA-RB-02.", ExitCode::Usage, vec![]);
+        }
         if ka_id == "KA-RB-01" {
             return self.run_rm26_known_answer(session, args, verb);
         }
         if ka_id == "KA-RB-02" {
-            return self.run_notice_known_answer(session, args, verb);
+            let stage = match args.get("stage") {
+                None | Some(JsonValue::Null) => Some("multipliers"),
+                Some(value) => value.as_str(),
+            };
+            return match stage {
+                Some("movements") => self.run_index_known_answer(session, args, verb),
+                Some("multipliers") => {
+                    let mut notice_args = args.clone();
+                    notice_args.remove("stage");
+                    self.run_notice_known_answer(session, &notice_args, verb)
+                }
+                _ => self.reply_refusal(verb, 201, "InvalidKnownAnswerStage",
+                    "KA-RB-02 stage must be multipliers or movements.", ExitCode::Usage, vec![]),
+            };
         }
         if ka_id == "KA-RB-03" {
             return self.run_keystone_known_answer(session, args, verb);
