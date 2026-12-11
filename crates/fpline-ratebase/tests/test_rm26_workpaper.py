@@ -127,6 +127,37 @@ def extract(blob, receipt, mapping):
     return reader.extract(blob, receipt, raw, sha(raw))
 
 
+def series_fixture(storage, tokens):
+    """Put source text in a real mapped shared, inline or formula-cache cell."""
+    def change(parts):
+        path = "xl/worksheets/inputs.xml"
+        table = ET.fromstring(parts[path])
+        cell = next(c for c in table.iter(reader.SHEET + "c") if c.get("r") == "K1")
+        cell.clear()
+        cell.set("r", "K1")
+        if storage == "formula":
+            cell.set("t", "str")
+            ET.SubElement(cell, reader.SHEET + "f").text = '"source text"'
+            ET.SubElement(cell, reader.SHEET + "v").text = tokens[0]
+        else:
+            if storage.startswith("shared"):
+                strings = ET.fromstring(parts["xl/strings.xml"])
+                index = len(strings.findall(reader.SHEET + "si"))
+                text = ET.SubElement(strings, reader.SHEET + "si")
+                cell.set("t", "s")
+                ET.SubElement(cell, reader.SHEET + "v").text = str(index)
+            else:
+                cell.set("t", "inlineStr")
+                text = ET.SubElement(cell, reader.SHEET + "is")
+            for token in tokens:
+                run = ET.SubElement(text, reader.SHEET + "r") if storage.endswith("rich") else text
+                ET.SubElement(run, reader.SHEET + "t").text = token
+            if storage.startswith("shared"):
+                parts["xl/strings.xml"] = ET.tostring(strings)
+        parts[path] = ET.tostring(table)
+    return make_fixture("20251120-3018", change)
+
+
 class WorkbookExtraction(unittest.TestCase):
     def test_both_accessions_on_real_xlsx_containers(self):
         for accession, (_, _, answer, n, k) in reader.PROFILES.items():
@@ -145,6 +176,64 @@ class WorkbookExtraction(unittest.TestCase):
                                  f"_xlfn.PERCENTILE.INC('Inputs'!$L$1:$L${n},0.1)")
                 self.assertEqual(report["eligible"][0]["growth"]["cell"], "L1")
                 self.assertEqual(report["eligible"][0]["growth"]["formula"], "D1*C1/(E1*B1)-1")
+
+    def test_xstring_decoding_in_all_text_storage_forms(self):
+        for storage in ("shared", "shared-rich", "inline", "inline-rich", "formula"):
+            with self.subTest(storage=storage):
+                raw = "WPU_x005F_x0041__x000D__xD83D__xDE80__x00e9_\U0001f680"
+                report = extract(*series_fixture(storage, [raw]))
+                expected = "WPU_x0041_\r\U0001f680\u00e9\U0001f680"
+                self.assertEqual(report["ppi_series"]["value"], expected)
+                self.assertEqual(json.loads(reader.encode_report(report))["ppi_series"]["value"], expected)
+                self.assertEqual(report["schema"], "fpline.rm26-extracted-cells/1")
+                if storage == "formula":
+                    self.assertEqual(report["ppi_series"]["formula"], '"source text"')
+
+    def test_xstring_decoding_preserves_cid_bindings(self):
+        def change(parts):
+            strings = ET.fromstring(parts["xl/strings.xml"])
+            next(strings.iter(reader.SHEET + "t")).text = "_x0043_000"
+            parts["xl/strings.xml"] = ET.tostring(strings)
+            path = "xl/worksheets/inputs.xml"
+            table = ET.fromstring(parts[path])
+            cells = {c.get("r"): c for c in table.iter(reader.SHEET + "c")}
+            cells["A2"].find(reader.SHEET + "is/" + reader.SHEET + "t").text = "_x0043_000002"
+            cells["J21"].find(reader.SHEET + "v").text = "_x0043_000021"
+            parts[path] = ET.tostring(table)
+        report = extract(*make_fixture("20251120-3018", change))
+        self.assertEqual([r["cid"]["value"] for r in report["eligible"][:2]], ["C000001", "C000002"])
+        self.assertEqual(report["retained"][0]["value"], "C000021")
+
+    def test_xstring_literal_escapes_are_not_decoded_twice(self):
+        raw = "_x005f_x000D__x005F_xD800_"
+        for storage in ("shared", "shared-rich", "inline", "inline-rich", "formula"):
+            with self.subTest(storage=storage):
+                report = extract(*series_fixture(storage, [raw]))
+                self.assertEqual(report["ppi_series"]["value"], "_x000D__xD800_")
+        for storage in ("shared-rich", "inline-rich"):
+            with self.subTest(storage=storage, split_escape=True):
+                report = extract(*series_fixture(storage, ["WPU_x00", "41_"]))
+                self.assertEqual(report["ppi_series"]["value"], "WPU_x0041_")
+
+    def test_xstring_unpaired_surrogates_refuse_without_partial_output(self):
+        for storage in ("shared", "shared-rich", "inline", "inline-rich", "formula"):
+            for raw in ("_xD800_", "_xDC00_", "_xD800_X_xDC00_", "_xDC00__xD800_"):
+                with self.subTest(storage=storage, raw=raw):
+                    with self.assertRaisesRegex(ValueError, "unpaired UTF-16 surrogate"):
+                        extract(*series_fixture(storage, [raw]))
+        blob, receipt, mapping = series_fixture("formula", ["_xD800_"])
+        with tempfile.TemporaryDirectory() as directory:
+            local = Path(directory)
+            raw_map = json.dumps(mapping).encode()
+            for name, data in (("file.xlsx", blob), ("receipt.json", json.dumps(receipt).encode()),
+                               ("map.json", raw_map)):
+                (local / name).write_bytes(data)
+            result = subprocess.run([sys.executable, reader.__file__, local / "file.xlsx",
+                                     local / "receipt.json", local / "map.json",
+                                     "--map-sha256", sha(raw_map)], capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b"")
+            self.assertIn(b"unpaired UTF-16 surrogate", result.stderr)
 
     def test_complete_growth_mapping_and_legacy_reports(self):
         report = known_answer_fixture("fraction")
