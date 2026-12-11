@@ -129,7 +129,7 @@ impl Rig {
         let fixture = &self.fixture;
         self.node.with_governed_capture(id("reader"), config(), at(0), |store|
             store.record_policy_fence(&fixture.catalog, &fixture.policy(), &fixture.context(), evidence(seconds))).unwrap();
-        self.time(seconds + 1);
+        self.time(seconds);
         let fixture = &self.fixture;
         let result = self.node.with_governed_capture(id("reader"), config(), at(0), |store|
             receipts.iter().zip(&requests).map(|(receipt, request)|

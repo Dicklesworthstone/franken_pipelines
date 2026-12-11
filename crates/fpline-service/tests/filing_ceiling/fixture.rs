@@ -66,7 +66,7 @@ pub(super) fn setup(case: Case) -> Setup {
     rig.fixture.spec.epoch += 1; rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
     let inputs = rig.inputs(&bytes);
     let mut scope = rig.scope.clone(); scope.context = id("CELL-FIL");
-    let first = date(2025, 8, 2).unix_seconds();
+    let first = 400;
     filing.admit(&mut rig, &scope, &inputs[filing_source], &inputs[filing_source + 1], first);
     let mut facts = Vec::new();
     for (index, tariff) in tariffs.iter().enumerate() {

@@ -29,6 +29,7 @@ PROFILES = {
     "20260424-4000": ("Attachment A.xlsx", 3_434_276, ("Exh1", "D12"), 195, 155),
 }
 ENDPOINTS = ("base_cost", "base_barrel_miles", "end_cost", "end_barrel_miles")
+XSTRING_ESCAPE = re.compile(r"_x([0-9A-Fa-f]{4})_")
 
 
 def require(ok, message):
@@ -105,6 +106,18 @@ def relationships(archive, source, kinds):
     return rows
 
 
+def decode_xstring(value):
+    # ST_Xstring stores UTF-16 code units as _xHHHH_. Replace matches in
+    # the original text once: _x005F_x0041_ means the literal _x0041_, not A.
+    decoded = XSTRING_ESCAPE.sub(lambda match: chr(int(match[1], 16)), value)
+    try:
+        # Combine encoded surrogate pairs without accepting isolated halves
+        # or changing ordinary non-BMP characters already decoded from XML.
+        return decoded.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+    except UnicodeDecodeError as error:
+        raise ValueError("unpaired UTF-16 surrogate in string cell") from error
+
+
 def string_value(node):
     # Only direct text/rich-text runs participate. Phonetic annotations do not.
     plain = node.findall(SHEET + "t")
@@ -112,7 +125,9 @@ def string_value(node):
     require(len(plain) <= 1 and not (plain and runs), "ambiguous string cell")
     tokens = plain if plain else [r.find(SHEET + "t") for r in runs]
     require(all(t is not None for t in tokens), "string run lacks text")
-    return "".join(t.text or "" for t in tokens)
+    # Each text element is its own Xstring. Joining rich-text runs first
+    # could invent an escape sequence spanning two independently stored runs.
+    return "".join(decode_xstring(t.text or "") for t in tokens)
 
 
 def cell_data(node, strings):
@@ -132,7 +147,7 @@ def cell_data(node, strings):
         result.update(kind="text", value=string_value(inline[0]))
     elif kind == "str":
         require(isinstance(token, str), "empty string cache")
-        result.update(kind="text", value=token)
+        result.update(kind="text", value=decode_xstring(token))
     elif kind == "n":
         require(isinstance(token, str) and len(token) <= 128 and
                 re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?", token),

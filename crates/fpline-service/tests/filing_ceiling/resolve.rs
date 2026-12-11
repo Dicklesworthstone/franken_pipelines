@@ -151,7 +151,7 @@ fn canonical_source_declarations_reject_added_numeric_operands_and_changed_captu
     let setup = setup(Case::default());
     let extra_fields: Vec<&str> = ["prior_units", "multiplier_millionths", "assured"]
         .into_iter()
-        .chain(fpline_registry::CanonicalFlags::embedded().flags().iter().map(|flag| flag.name.as_str()))
+        .chain(fpline_registry::canonical::CanonicalFlags::embedded().flags().iter().map(|flag| flag.name.as_str()))
         .collect();
     for field in extra_fields {
         let mut document = json::parse(&encode_ceiling_input(&setup.input).unwrap()).unwrap();

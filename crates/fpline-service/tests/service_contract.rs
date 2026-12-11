@@ -1403,10 +1403,12 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
 
     #[cfg(feature = "m0")]
     let stored_screen = {
-        // Exercise generic screen persistence with the synthetic Kahn cohort.
-        // Source-backed ROR/PCT and packet replay have dedicated evidence tests.
+        // BD-092: caller-supplied Kahn arithmetic is compute-only and must refuse
+        // durable CELL-SCR registration with 270 SourceScreenRequired (source-backed
+        // registration and replay are covered by filing_{ror,fuel,keystone,pct,rev_cos,ceiling}).
         let request = kahn_screen_args("C000118", 2026);
         let key = screen_key("rsc", "C000118", "kahn", 2026);
+        let seq = node.ledger().head(ContextId::CellScr).seq;
         let screen = node.dispatch(ServiceRequest {
             credential: alice.clone(),
             peer_uid: 501,
@@ -1415,24 +1417,10 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
             args: request.clone(),
             idempotency_key: Some(key.clone()),
         });
-        assert_eq!(screen.exit, ExitCode::Ok, "{}", screen.human);
-        assert_eq!(screen.envelope.data()["eligible_count"], JsonValue::unsigned(1));
-        assert_eq!(screen.envelope.data()["retained_count"], JsonValue::unsigned(1));
-        let screen_id = screen.envelope.data()["screen_id"].as_str().unwrap().to_owned();
-        let seq = node.ledger().head(ContextId::CellScr).seq;
-        let replay = node.dispatch(ServiceRequest {
-            credential: alice.clone(),
-            peer_uid: 501,
-            audience: "fplined".into(),
-            verb: "ratebase.screen.register".into(),
-            args: request.clone(),
-            idempotency_key: Some(key.clone()),
-        });
-        assert_eq!(replay.exit, ExitCode::Ok);
-        assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
-        assert_eq!(replay.envelope.data()["screen_id"], JsonValue::string(&screen_id));
+        assert_eq!(screen.exit, ExitCode::DomainLaw, "{}", screen.human);
+        assert_eq!(screen.envelope.refusal().unwrap().code(), 270);
         assert_eq!(node.ledger().head(ContextId::CellScr).seq, seq);
-        (request, key, screen_id, seq)
+        (request, key, seq)
     };
 
     // 6. Forecast ownership wall (INV-SUB-32), idempotency, and derived Nowcast!
@@ -1608,8 +1596,8 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
 
     #[cfg(feature = "m0")]
     {
-        let (args, key, screen_id, scr_seq) = stored_screen;
-        let screen_replay = restarted.dispatch(ServiceRequest {
+        let (args, key, scr_seq) = stored_screen;
+        let screen_refused = restarted.dispatch(ServiceRequest {
             credential: alice2.clone(),
             peer_uid: 501,
             audience: "fplined".into(),
@@ -1617,9 +1605,8 @@ fn hardening_locks_socket_framing_timeouts_idempotency_recovery_walls_and_legacy
             args,
             idempotency_key: Some(key),
         });
-        assert_eq!(screen_replay.exit, ExitCode::Ok, "{}", screen_replay.human);
-        assert_eq!(screen_replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
-        assert_eq!(screen_replay.envelope.data()["screen_id"], JsonValue::string(screen_id));
+        assert_eq!(screen_refused.exit, ExitCode::DomainLaw, "{}", screen_refused.human);
+        assert_eq!(screen_refused.envelope.refusal().unwrap().code(), 270);
         assert_eq!(restarted.ledger_mut().head(ContextId::CellScr).seq, scr_seq);
     }
 
@@ -2474,48 +2461,38 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         assert_eq!(no_population.envelope.refusal().unwrap().code(), 270);
         assert_eq!(node.ledger().head(ContextId::CellScr).seq, initial_scr);
 
-        // Keep generic screen registration, retained cuts, exact replay, stale
-        // witnesses and conflicts covered by the existing synthetic Kahn cohort.
-        let mut kahn = kahn_screen_args("C000412", 2024);
-        kahn.insert("as_of".into(), JsonValue::string(&anc1));
+        // BD-092: caller-supplied Kahn arithmetic refuses source selectors (as_of,
+        // company_id, year) and durable CELL-SCR registration, remaining compute-only
+        // without an evidence anchor.
+        let mut kahn_with_selectors = kahn_screen_args("C000412", 2024);
+        kahn_with_selectors.insert("as_of".into(), JsonValue::string(&anc1));
         let key = screen_key("rsc", "C000412", "kahn", 2024);
-        let pure = node.dispatch(invoke("ratebase.screen", kahn.clone(), None));
-        assert_eq!(pure.exit, ExitCode::Ok);
+        let rejected_selectors = node.dispatch(invoke("ratebase.screen", kahn_with_selectors.clone(), None));
+        assert_eq!(rejected_selectors.exit, ExitCode::Usage);
+        assert_eq!(rejected_selectors.envelope.refusal().unwrap().code(), 201);
+
+        let mut pure_kahn = kahn_screen_args("C000412", 2024);
+        pure_kahn.remove("company_id");
+        pure_kahn.remove("year");
+        let pure = node.dispatch(invoke("ratebase.screen", pure_kahn.clone(), None));
+        assert_eq!(pure.exit, ExitCode::Ok, "{}", pure.human);
+        assert_eq!(pure.envelope.anchor(), None);
         assert!(!pure.envelope.data().contains_key("screen_id"));
+        assert_eq!(pure.envelope.data()["input_source"], JsonValue::string("caller_supplied"));
+        assert_eq!(pure.envelope.data()["independent_comparison"], JsonValue::Bool(false));
         assert_eq!(pure.envelope.data()["eligible_count"], JsonValue::unsigned(1));
         assert_eq!(pure.envelope.data()["retained_count"], JsonValue::unsigned(1));
-        let mut implicit_write = kahn.clone();
+        let mut implicit_write = pure_kahn;
         implicit_write.insert("record_screen".into(), JsonValue::Bool(true));
         let refused = node.dispatch(invoke("ratebase.screen", implicit_write, None));
         assert_eq!(refused.envelope.refusal().unwrap().code(), 201);
-        let missing_key = node.dispatch(invoke("ratebase.screen.register", kahn.clone(), None));
+        let missing_key = node.dispatch(invoke("ratebase.screen.register", kahn_with_selectors.clone(), None));
         assert_eq!(missing_key.envelope.refusal().unwrap().code(), 201);
-        assert_eq!(node.ledger().head(ContextId::CellScr).seq, initial_scr);
-
-        let recorded_kahn = node.dispatch(invoke("ratebase.screen.register", kahn.clone(), Some(key.clone())));
-        assert_eq!(recorded_kahn.exit, ExitCode::Ok, "Kahn registration failed: {}", recorded_kahn.human);
-        assert_eq!(recorded_kahn.envelope.data()["eligible_count"], JsonValue::unsigned(1));
-        assert_eq!(recorded_kahn.envelope.data()["retained_count"], JsonValue::unsigned(1));
-        assert_eq!(recorded_kahn.envelope.data()["cut_anchor_id"], JsonValue::string(&anc1));
-        let screen_id = recorded_kahn.envelope.data()["screen_id"].as_str().expect("screen_id");
-        assert!(screen_id.starts_with("rsc_"));
-        let replay = node.dispatch(invoke("ratebase.screen.register", kahn.clone(), Some(key.clone())));
-        assert_eq!(replay.exit, ExitCode::Ok);
-        assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
-        assert_eq!(replay.envelope.data()["screen_id"], JsonValue::string(screen_id));
-        assert_eq!(replay.envelope.data()["cut_anchor_digest"], recorded_kahn.envelope.data()["cut_anchor_digest"]);
-        let mut stale_record = kahn.clone();
-        stale_record.insert("expect_anchor".into(), JsonValue::string(&anc1));
-        let stale = node.dispatch(invoke("ratebase.screen.register", stale_record,
-            Some(key.replace(":g0", ":g1"))));
-        assert_eq!(stale.exit, ExitCode::Conflict);
-        assert_eq!(stale.envelope.refusal().unwrap().code(), 561);
-        assert_eq!(node.ledger().head(ContextId::CellScr).seq, initial_scr + 1);
-        kahn.insert("ppi_end".into(), JsonValue::string("2"));
-        let conflict = node.dispatch(invoke("ratebase.screen.register", kahn, Some(key)));
-        assert_eq!(conflict.envelope.refusal().unwrap().code(), 560);
+        let refused_register = node.dispatch(invoke("ratebase.screen.register", kahn_with_selectors, Some(key)));
+        assert_eq!(refused_register.exit, ExitCode::DomainLaw, "{}", refused_register.human);
+        assert_eq!(refused_register.envelope.refusal().unwrap().code(), 270);
         let recorded = node.ledger().head(ContextId::CellScr).seq;
-        assert_eq!(recorded, initial_scr + 1);
+        assert_eq!(recorded, initial_scr);
 
         let packet_args = |id: &str| BTreeMap::from([
             ("kind".into(), JsonValue::string("ratebase")),
@@ -2527,20 +2504,6 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
             Some(screen_key("pkt", "C000412", nonexistent, 2024))));
         assert_eq!(pkt_bad_ref.exit, ExitCode::DomainLaw);
         assert_eq!(pkt_bad_ref.envelope.refusal().unwrap().code(), 201);
-        for key in [None, Some(screen_key("pkt", "C000999", screen_id, 2024)),
-            Some(screen_key("pkt", "C000412", screen_id, 2025))] {
-            let refused = node.dispatch(invoke("packet.prepare", packet_args(screen_id), key));
-            assert_eq!(refused.envelope.refusal().unwrap().code(), 201);
-        }
-        assert_eq!(node.ledger().head(ContextId::CellScr).seq, recorded);
-        let packet_key = screen_key("pkt", "C000412", screen_id, 2024);
-        let mut future_cut = packet_args(screen_id);
-        future_cut.insert("as_of".into(), JsonValue::string(&anc2));
-        let wrong_cut = node.dispatch(invoke("packet.prepare", future_cut, Some(packet_key.clone())));
-        assert_eq!(wrong_cut.envelope.refusal().unwrap().code(), 201);
-        let no_join = node.dispatch(invoke("packet.prepare", packet_args(screen_id), Some(packet_key)));
-        assert_eq!(no_join.exit, ExitCode::DomainLaw);
-        assert_eq!(no_join.envelope.refusal().unwrap().code(), 272);
         assert_eq!(node.ledger().head(ContextId::CellScr).seq, recorded);
 
         let basis_screen = BTreeMap::from([
@@ -2939,16 +2902,15 @@ fn bd_047_retains_filing_and_open_cuts_after_restart() {
     assert_eq!(open_before.envelope.data()["effective_status"], JsonValue::string("open"));
 
     #[cfg(feature = "m0")]
-    let retained_screen = {
+    let refused_kahn_register = {
         let mut args = kahn_screen_args("C000118", 2025);
         args.insert("as_of".into(), JsonValue::string(old_id));
         let key = screen_key("rsc", "C000118", "kahn", 2025);
         let screen = node.dispatch(invoke("ratebase.screen.register", args.clone(), Some(key.clone())));
-        assert_eq!(screen.exit, ExitCode::Ok, "{}", screen.human);
-        assert_eq!(screen.envelope.data()["cut_anchor_digest"], before.envelope.data()["cut_anchor_digest"]);
-        assert_eq!(screen.envelope.data()["eligible_count"], JsonValue::unsigned(1));
-        assert_eq!(screen.envelope.data()["retained_count"], JsonValue::unsigned(1));
-        (args, key, screen.envelope.data()["screen_id"].as_str().unwrap().to_owned())
+        assert_eq!(screen.exit, ExitCode::DomainLaw, "{}", screen.human);
+        assert_eq!(screen.envelope.refusal().unwrap().code(), 270);
+        assert_eq!(node.ledger().head(ContextId::CellScr).seq, 0);
+        (args, key)
     };
 
     let new = node.dispatch(invoke("filing.ingest", filing("20000"), None));
@@ -2991,27 +2953,11 @@ fn bd_047_retains_filing_and_open_cuts_after_restart() {
     #[cfg(feature = "m0")]
     {
         let head_before = reopened.ledger().head(ContextId::CellScr).seq;
-        assert_eq!(head_before, 1, "the cut has only the registered screen");
-        let (args, key, screen_id) = retained_screen;
-        let replay = reopened.dispatch(after_restart(invoke("ratebase.screen.register", args, Some(key))));
-        assert_eq!(replay.exit, ExitCode::Ok, "{}", replay.human);
-        assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
-        assert_eq!(replay.envelope.data()["screen_id"], JsonValue::string(&screen_id));
-        assert_eq!(replay.envelope.data()["cut_anchor_id"], JsonValue::string(old_id));
-        assert_eq!(replay.envelope.data()["cut_anchor_digest"], before.envelope.data()["cut_anchor_digest"]);
-        assert_eq!(replay.envelope.data()["eligible_count"], JsonValue::unsigned(1));
-        assert_eq!(replay.envelope.data()["retained_count"], JsonValue::unsigned(1));
-        assert_eq!(reopened.ledger().head(ContextId::CellScr).seq, head_before);
-
-        // A retained scalar filing and a typed arithmetic screen do not supply
-        // a RateBasis join. Successful source-backed ROR packets at old cuts,
-        // including restart and exact packet replay, are tested in filing_ror.rs.
-        let packet = reopened.dispatch(after_restart(invoke("packet.prepare", BTreeMap::from([
-            ("company_id".into(), JsonValue::string("C000118")),
-            ("screen_ref".into(), JsonValue::string(&screen_id)),
-        ]), Some(screen_key("pkt", "C000118", &screen_id, 2025)))));
-        assert_eq!(packet.exit, ExitCode::DomainLaw, "{}", packet.human);
-        assert_eq!(packet.envelope.refusal().unwrap().code(), 272);
+        assert_eq!(head_before, 0, "compute-only Kahn registration writes no CELL-SCR batch");
+        let (args, key) = refused_kahn_register;
+        let retry = reopened.dispatch(after_restart(invoke("ratebase.screen.register", args, Some(key))));
+        assert_eq!(retry.exit, ExitCode::DomainLaw, "{}", retry.human);
+        assert_eq!(retry.envelope.refusal().unwrap().code(), 270);
         assert_eq!(reopened.ledger().head(ContextId::CellScr).seq, head_before);
     }
 }

@@ -5,15 +5,13 @@
 //! and dispatches requests through `ServiceNode`.
 #![forbid(unsafe_code)]
 
+mod credential_file;
+
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static CRED_NONCE: AtomicU64 = AtomicU64::new(1);
 
 use fpline_core::{DeploymentId, Digest, Opid, WorldId};
 use fpline_envelope::{JsonValue, json};
@@ -345,7 +343,9 @@ fn write_0600_credential(
     role_tag: Option<&str>,
 ) -> Result<(), String> {
     let raw_p = path.as_os_str().as_encoded_bytes();
-    let Some(fname_os) = path.file_name() else { return Err(format!("invalid credential path `{}`", path.display())); };
+    if path.file_name().is_none() {
+        return Err(format!("invalid credential path `{}`", path.display()));
+    }
     if raw_p.is_empty() || raw_p == b"." || raw_p.ends_with(b"/") || raw_p.ends_with(b"/.")
         || path.components().any(|c| matches!(c, std::path::Component::ParentDir))
     {
@@ -366,30 +366,7 @@ fn write_0600_credential(
         map.insert("role".into(), JsonValue::string(r));
     }
     let bytes = json::encode(&JsonValue::Object(map)).map_err(|e| e.to_string())?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let seq = CRED_NONCE.fetch_add(1, Ordering::Relaxed);
-    let tag = &fpline_core::hash::hash(&bytes).to_hex()[..12];
-    let staging = path.with_file_name(format!(".{}.staging.{}.{nanos}.{seq}.{tag}.tmp", fname_os.to_string_lossy(), process::id()));
-    let mut f = OpenOptions::new().create_new(true).write(true).mode(0o600).open(&staging).map_err(|e| e.to_string())?;
-    let write_res = f.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .and_then(|()| f.write_all(&bytes))
-        .and_then(|()| f.write_all(b"\n"))
-        .and_then(|()| f.sync_all());
-    drop(f);
-    if let Err(e) = write_res.and_then(|()| std::fs::rename(&staging, path)) {
-        let _ = std::fs::remove_file(&staging);
-        return Err(e.to_string());
-    }
-    let dir = parent_dir.unwrap_or(std::path::Path::new("."));
-    fpline_runtime::storage::DurableFs::flush_dir(
-        &mut fpline_runtime::storage::OsDurableFs::new(),
-        dir,
-        fpline_runtime::storage::FlushMode::for_current_target(),
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    credential_file::write(path, &bytes).map_err(|e| e.to_string())
 }
 
 #[cfg(feature = "m0")]

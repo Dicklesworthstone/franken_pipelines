@@ -10,6 +10,7 @@ mod resolve;
 
 pub use codec::{decode_ceiling_input, encode_ceiling_input, MAX_CEILING_DECLARATION_BYTES};
 pub(crate) use resolve::resolve_ceiling;
+pub(crate) use resolve::preflight as guard_ceiling_input;
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
 use fpline_claim::{

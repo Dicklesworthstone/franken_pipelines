@@ -115,7 +115,21 @@ impl Rig {
     }
     fn reopen(self) -> Self {
         let Self { dir,node,clock,owner,plan,retry,.. }=self; drop(node);
-        let mut node=open(&dir,&clock); let credential=credential(&mut node);
+        // On Linux, sibling parallel tests spawning curl can transiently inherit the
+        // O_CLOEXEC ledger lock FD during the brief fork..execve window. Retry briefly
+        // only on StoreLocked after explicitly dropping our own handle.
+        let mut node = None;
+        for attempt in 0..20 {
+            match ServiceNode::open_with_clock(ProcessRole::Harvester,&dir,world(),[96;32],None,Box::new(clock.clone())) {
+                Ok(opened) => { node = Some(opened); break; }
+                Err(err) if err.to_string().contains("FPLINE-REF-542") && attempt + 1 < 20 => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => panic!("reopen failed: {err}"),
+            }
+        }
+        let mut node = node.unwrap();
+        let credential=credential(&mut node);
         Self { dir,node,credential,clock,owner,plan,retry }
     }
     fn raw_rows(&self) -> usize {

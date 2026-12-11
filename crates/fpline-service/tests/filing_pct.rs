@@ -11,6 +11,7 @@
 #[path = "filing_pct/sources.rs"] mod sources;
 #[path = "filing_pct/resolve.rs"] mod resolve;
 #[path = "filing_pct/rpc.rs"] mod rpc;
+#[path = "filing_pct/index_known_answer.rs"] mod index_known_answer;
 
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicI64, AtomicU64, Ordering}}, time::{SystemTime, UNIX_EPOCH}};

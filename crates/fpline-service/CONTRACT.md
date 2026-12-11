@@ -794,3 +794,120 @@ tests cover strict selector shapes and preserved version-1 fingerprints.
 Missing authority refuses 270. This implementation does not manufacture official
 source mappings or claim completion of independent source, oracle or
 comparability gates.
+
+## Captured RM26-6 workpaper comparisons (BD-076 / BD-092)
+
+`ratebase.known_answer` with `ka_id = KA-RB-01` and `oracle = nopr` or `final`
+resolves five governed source captures installed for the authenticated reader's
+original decision scope: workbook, coordinate map, extracted report, tolerance
+and independently authored expectations. The request accepts only the review
+and retained-anchor selectors. It cannot supply calculation operands, new pins,
+source rights or a replacement original cut.
+
+The resolver guards the entire source set under current typed-value and
+free-text permissions before opening protected archives. It verifies source
+hashes and actual capture/material references against both the original and
+served anchors. The original cut's sequence identifies its CELL-SRC head;
+the configured reader remains in CELL-FIL. Workpaper and oracle identity pins
+are frozen outside the captured oracle bytes to avoid an anchor hash cycle,
+and are never recomputed from the requested serving cut.
+
+The existing ratebase engine checks exact CID populations, retained membership,
+base-year weights and endpoint operands before numerical comparison. Complete
+responses preserve located raw cells, exact rational ratios, type-7 percentiles,
+the full-cohort median, annualization, unrounded residuals, display rounding,
+captured-answer replay and percentile-population evidence. A failed authorized
+comparison returns 270 with its diagnostics; missing or hidden evidence returns
+no source diagnostics. Responses are bounded to 768 KiB before envelope metadata.
+
+Embedded owners use `WorkpaperKnownAnswer` and
+`FilingReadConfig::with_workpaper_inputs`. Standalone deployments serialize
+`capture_handles()` in the `/9` configuration's `workpaper_inputs` rows.
+The durable authorization fence includes all handles, both pins and the
+original cut. Restart and later-anchor reads preserve the fixed identity while
+rechecking current permissions. Successful replay writes no ledger or CAS data.
+
+`conforms` describes the selected extracted-report comparison. Both
+`known_answer_qualified` and `physical_workbook_verified` remain false. Physical
+XLSX extraction verification, independent filing lineage, a BLS-vintage
+cross-check and gate receipts require separate evidence. The complete owner
+workflow and response fields are in
+[`docs/source-workpaper-replay.md`](../../docs/source-workpaper-replay.md).
+
+`tests/filing_workpaper.rs` defines real governed-capture integration regressions
+with independently authored synthetic 196/156 and 195/155 panels. It covers
+exact arithmetic and structural failures, rounded-display false positives,
+percentile populations, historical replay, restart and current source denial.
+These fixtures are not official workbook captures or qualification evidence.
+
+## Captured annual notice multiplier comparisons (BD-078 / BD-092)
+
+`ratebase.known_answer` with `ka_id = KA-RB-02` and omitted `stage` or
+`stage = multipliers` requires `index_year` in
+2017–2026. It compares owner-installed `NoticeInput` declarations for the
+authenticated reader's original scope; optional `oracle` selects an exact
+declaration ID. The request accepts retained-anchor selectors and no numeric,
+legal-status, source-permission or precision overrides.
+
+The service preflights the entire selected notice roster before any member
+opens CAS. A hidden or unavailable required grant suppresses every case,
+including counts and other cases' comparisons. Authorized reconstruction
+failures remain typed rows; published-multiplier mismatches report computed
+and published millionths without weakening the existing matched-factor
+admission used by ceiling calculations.
+
+Successful cases preserve all twelve months for each of the prior and recent
+calendar years, exact monthly means, applied annual precision, source-owned
+signed adjustment and derived offset, unrounded ratios and six-decimal
+comparison. They retain selected legal facts, status witnesses, publisher
+vintages, source hashes and distinct served CELL-FIL/CELL-REG/CELL-SRC cuts.
+The original interpretation cut is explicitly owner-declared. Raw notice
+clauses are returned through the envelope's top-level `untrusted` channel.
+
+The July 2026 benchmark additionally checks WPUFD49207, adjustment `-11/2000`,
+published one-decimal annual values `257.7` and `262.8`, and multiplier
+`1.014290`. The B5 value `1.014222` remains a failed historical comparator.
+Other supported years compare their selected captured notice basis.
+
+The response's `comparison_scope` is `selected_notice_multipliers`. Selected
+agreement does not establish the complete fourteen-version historical panel
+or independently compared movement/PCT stage; roster completeness and all
+stage/known-answer qualification flags remain false. Successful reads do not
+append records or publish CAS objects. Responses are bounded to 768 KiB before
+envelope metadata; a caller may select one declaration to reduce the case set.
+
+Owners use `FilingReadConfig::with_notice_inputs` or embed canonical
+`encode_notice_input` objects in standalone deployment schema `/10`. The full
+authorization fingerprint binds these declarations across restart and requires
+a policy epoch advance for changed selections. Earlier schema fingerprints
+remain unchanged. The owner workflow and response fields are documented in
+[`docs/source-notice-comparison.md`](../../docs/source-notice-comparison.md).
+
+## Captured annual index comparisons (BD-078 / BD-079 / BD-092)
+
+`ratebase.known_answer` with `ka_id = KA-RB-02`, `stage = movements` and an explicit `index_year`
+compares the complete configured ceiling/PCT cohort for the authenticated
+reader's scope and year with an independently retained oracle. Requests may
+select its expected SHA-256 and a retained anchor; they cannot replace expected
+values, source declarations or current source rights.
+
+`IndexKnownAnswer::from_captured` binds the source handle, scope and year.
+`FilingReadConfig::with_index_known_answers` requires one comparison per scope
+and year. Standalone deployments use `/11`, retaining `/10` notice declarations, with `index_known_answers` rows
+containing `reader`, `index_year` and `captures`. The durable authorization
+fingerprint includes the complete handles and routing coordinates.
+
+Current permissions for the oracle and all configured constituents are checked
+before protected source data is opened. Exact declaration IDs and fingerprints
+must match the captured roster before numeric comparison. The existing source
+resolvers recover the actual selected notice and six-place factor, distinct
+price roles, ceiling rounding bounds and signed exact PCT gap. Missing sources
+or operands cannot shrink the cohort. A hidden input suppresses the whole
+source-dependent response; an authorized numeric mismatch remains inspectable.
+
+The response's `comparison_scope` is `declared_annual_cohort`. A correctly
+reproduced breach or fully sourced tie can match independently expected results
+without becoming a compliance decision. `known_answer_qualified` and
+`full_historical_suite_verified` remain false. Reads do not write ledger or CAS
+data. The owner workflow and oracle fields are documented in
+[`docs/source-index-comparison.md`](../../docs/source-index-comparison.md).

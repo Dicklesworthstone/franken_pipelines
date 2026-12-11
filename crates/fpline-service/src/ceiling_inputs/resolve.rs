@@ -42,7 +42,7 @@ fn withheld<T, E>(result: &Result<Projected<T>, E>) -> bool {
 /// Complete every family of metadata guards before any source, archive, notice
 /// or material audit body opens. A revoked notice cannot turn damaged tariff
 /// bytes into an observable integrity diagnostic, or vice versa.
-fn preflight(
+pub(crate) fn preflight(
     ledger: &LedgerStore, input: &CeilingInput, scope: &FilingDecisionScope,
     legal_scope: &FilingDecisionScope, anchor: &Anchor, context: &ViewContext<'_>,
 ) -> Result<Projected<SourceRestrictions>, CeilingInputError> {

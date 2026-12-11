@@ -42,6 +42,20 @@ mod census_wire;
 #[cfg(feature = "m0")]
 mod census_compute;
 #[cfg(feature = "m0")]
+pub mod workpaper_capture;
+#[cfg(feature = "m0")]
+mod workpaper_inputs;
+#[cfg(feature = "m0")]
+mod workpaper_resolve;
+#[cfg(feature = "m0")]
+mod workpaper_wire;
+#[cfg(feature = "m0")]
+mod workpaper_compute;
+#[cfg(feature = "m0")]
+pub mod index_capture;
+#[cfg(feature = "m0")]
+mod index_known_answer;
+#[cfg(feature = "m0")]
 pub mod ror_compute;
 #[cfg(feature = "m0")]
 pub mod ror_store;
@@ -57,6 +71,12 @@ pub mod pct_inputs;
 pub mod rev_cos_inputs;
 #[cfg(feature = "m0")]
 pub mod notice_inputs;
+#[cfg(feature = "m0")]
+mod notice_known_answer;
+#[cfg(feature = "m0")]
+mod notice_known_answer_wire;
+#[cfg(feature = "m0")]
+mod notice_known_answer_compute;
 #[cfg(feature = "m0")]
 pub mod ceiling_inputs;
 #[cfg(feature = "m0")]
@@ -113,6 +133,10 @@ pub use harvester::{
 pub use filing_access::{FilingReadConfig, FilingReader};
 #[cfg(feature = "m0")]
 pub use filing_config::{FilingConfigError, FilingDeploymentConfig};
+#[cfg(feature = "m0")]
+pub use workpaper_capture::WorkpaperKnownAnswer;
+#[cfg(feature = "m0")]
+pub use index_capture::IndexKnownAnswer;
 #[cfg(feature = "m0")]
 pub use cos_compute::{Page700InputSet, Page700MappingSelector};
 #[cfg(feature = "m0")]

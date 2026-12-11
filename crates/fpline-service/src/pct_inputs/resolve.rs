@@ -43,7 +43,7 @@ fn withheld<T, E>(value: &Result<Projected<T>, E>) -> bool {
 /// Complete the metadata-only pass for every source family before opening any
 /// archive or raw object. Rate-token disclosure has an explicit field and both
 /// typed and free-text forms; unrelated filing sources keep their own use.
-fn preflight(
+pub(crate) fn preflight(
     ledger: &LedgerStore, input: &PctInput, scope: &FilingDecisionScope,
     legal_scope: &FilingDecisionScope, anchor: &Anchor, context: &ViewContext<'_>,
 ) -> Result<Projected<SourceRestrictions>, PctInputError> {

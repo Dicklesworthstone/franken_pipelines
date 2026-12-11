@@ -418,11 +418,12 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             Argument {
                 position: Some(0),
-                ..str_arg("ka_id", "Known-answer identifier (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS). KA-RB-04 (also KA-MEAS-02) replays the frozen Form 2 Page 520 census.", true)
+                ..str_arg("ka_id", "Known-answer identifier (KA-RB-01|KA-RB-01R|KA-RB-02|KA-RB-03|KA-RB-04|KA-RB-GAS). KA-RB-01 compares RM26-6 workpapers; KA-RB-02 compares captured notice multipliers or annual movement cohorts; KA-RB-04 (also KA-MEAS-02) replays the Form 2 Page 520 census.", true)
             },
-            str_arg("oracle", "Expected oracle identifier (e.g. rm26-6-final-order|nopr|2021-index|p700-oil-2024|p520-gas-2024 or SHA-256 of the comparison panel for KA-RB-04).", false),
-            number_arg("index_year", "Oil-index year for applicable known answers."),
-            str_arg("as_of", "Retained anchor for witness/Page 520 replay. Source material and filing evidence must be available at this cut.", false),
+            str_arg("oracle", "KA-RB-01 requires nopr or final. KA-RB-02 multipliers optionally selects a notice declaration ID; movements optionally pins its independent oracle SHA-256. KA-RB-04 accepts its captured panel SHA-256.", false),
+            choice_arg("stage", "KA-RB-02 stage: multipliers (default) reconstructs notices; movements compares the complete installed annual ceiling/PCT cohort.", &["multipliers", "movements"]),
+            number_arg("index_year", "Required by KA-RB-02: 2017 through 2026 for multipliers, or the installed movement cohort year from 1995 through 2100."),
+            str_arg("as_of", "Retained anchor for source-backed replay. All selected source material must be available at this cut; current source rights still apply.", false),
             bool_arg("allow_older_cut", "Permit an explicitly retained older anchor."),
             number_arg("limit", "Maximum evidence keys in this Page 520 response. All tallies cover the complete panel."),
             number_arg("row_offset", "Start at the preceding response's next_offset. Continuation requires its as_of anchor and oracle SHA-256."),

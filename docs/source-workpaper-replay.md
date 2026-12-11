@@ -1,0 +1,154 @@
+# Captured RM26-6 workpaper replay
+
+`ratebase known-answer run KA-RB-01` recomputes the proposed or final RM26-6
+Kahn workpaper from owner-admitted extracted cells. It compares the result with
+separately captured expectations, using the existing exact operand and cohort
+checks before numerical acceptance. The command is read-only.
+
+```sh
+fpline ratebase known-answer run KA-RB-01 --oracle nopr
+fpline ratebase known-answer run KA-RB-01 --oracle final
+fpline ratebase known-answer run KA-RB-01 --oracle final \
+  --as-of "$RETAINED_ANCHOR" --allow-older-cut
+```
+
+The authenticated reader selects an installed review. RPC operands, source pins,
+replacement tolerances, pagination flags and index-year overrides are refused.
+The service always reports `known_answer_qualified: false` and
+`physical_workbook_verified: false`. A matching calculation does not establish
+physical XLSX extraction correctness, independent filing lineage or a CELL-GATE
+qualification receipt.
+
+## Install five captured sources
+
+The service owner supplies five distinct governed captures in the same world:
+
+| Capture | Required content |
+|---|---|
+| `workbook` | The original workbook bytes. Both the retained SHA-256 and BLAKE3 identity are checked. |
+| `mapping` | A reviewed `fpline.rm26-cell-map/1` document, with the admission extension below. It names every eligible operand, retained CID, PPI cell and percentile cell. |
+| `report` | The corresponding `fpline.rm26-extracted-cells/1` report, including exact raw tokens, locators, formula evidence, source SHA-256 and map SHA-256. |
+| `tolerance` | A `fpline.rm26-tolerance/1` declaration with a registry ID and exact absolute error in percentage points. |
+| `oracle` | A separately authored `fpline.rm26-oracle/1` declaration containing expected exact operands, eligible and retained CIDs, and the unrounded answer. |
+
+The existing `crates/fpline-ratebase/tools/read_rm26_workpaper.py` extractor can
+produce the report from a reviewed cell map and source-owner acquisition receipt.
+It preserves raw cell values. The service verifies the captured report's hashes
+and map coordinates; it does not open the XLSX package and independently extract
+those values. Keep the physical extraction review and its evidence separate.
+
+Before extraction, the cell map must include an `admission` object containing
+`vintage`, `publication`, `barrel_mile_basis`, `declared_cids`, and `exclusions`.
+`publication` is a supported `[earliest_unix_seconds, latest_unix_seconds]`
+interval. The basis declares `id`, `liquid`, and the source `reference`;
+supported liquid bases are `gsv60f`, `nsv60f`, `gsv15c`, `nsv15c`, and `observed`.
+It is bound to the mapping capture's governed source address. Each exclusion
+contains a located `cid` and located `reason`, each with `sheet`, `cell`, and
+`value`. The complete declared cohort includes eligible and excluded CIDs.
+No source time, basis or missing exclusion is inferred by the service.
+
+Include the reviewed `answer_unit` (`fraction` or `percentage_points`) and
+`ppi_series` locator. To obtain an agreeing captured replay, include each
+eligible row's `growth` cell and percentile formulas referencing the complete
+eligible growth range. Missing or mismatched percentile populations remain
+explicit comparison failures even when the final displayed number matches.
+
+The tolerance document has exactly these fields:
+
+```json
+{
+  "schema": "fpline.rm26-tolerance/1",
+  "id": "rm26.d11.pp",
+  "unit": "percentage_points",
+  "absolute": "1/1000000000"
+}
+```
+
+The example is a schema illustration, not an admitted registry record. An owner
+must supply the actual captured tolerance authority. Its absolute tolerance may
+be stricter, but cannot exceed one billionth of a percentage point.
+
+The oracle document contains `schema`, `id`, `accession`, `workbook_sha256`,
+`mapping_sha256`, `report_sha256`, `tolerance_sha256`, `expected_pp`,
+`answer_worksheet`, `answer_cell`, `ppi_base`, `ppi_end`, `rows`, and
+`retained_cids`. Every row has `cid`, `base_cost`, `end_cost`,
+`base_barrel_miles`, and `end_barrel_miles`. All numeric expectations use exact
+canonical reduced `numerator/denominator` strings, including integer values
+such as `1/1`. Decimal or floating-point approximations are rejected.
+
+| Review | Accession | Eligible / retained | Answer locator | Expected percentage points |
+|---|---|---|---|---|
+| `nopr` | `20251120-3018` | 196 / 156 | `Exhibit 1!C11` | `-88955878039/62500000000` |
+| `final` | `20260424-4000` | 195 / 155 | `Exh1!D12` | `-547985307557/1000000000000` |
+
+Expected operands and cohort identities must come from the independent source
+review. Copying them from the candidate calculation does not provide an
+independent comparison.
+
+## Freeze the original binding
+
+After acquisition and material authorization, retain an anchor containing all
+five captures and their material audit references. Its `QueryCut.sequence`
+must be that anchor's **CELL-SRC** head. The reader's original decision scope
+remains **CELL-FIL**. The cut time must cover all acquisition and authorization
+availability and be supported by the original anchor.
+
+`WorkpaperKnownAnswer::binding_pins` validates the five captures and independently
+supplied expectations, returning the workpaper identity and oracle identity for
+owner review. It performs no Kahn calculation. Freeze those reviewed pins and
+pass them, the original cut, scope, review and five `CapturedBytes` values to
+`WorkpaperKnownAnswer::from_captured`.
+
+Both pins are outside the captured oracle bytes. This avoids a circular hash:
+the original anchor already commits the oracle capture, while the workpaper
+identity includes that anchor. Runtime reads use the installed pins unchanged.
+
+For an embedded service, install the resulting value with
+`FilingReadConfig::with_workpaper_inputs`. For a standalone daemon, use
+[`fpline.filing-deployment/9`](filing-deployment-config.md) and add one row per
+review to `workpaper_inputs`:
+
+```text
+{ "reader": <configured authenticated principal>,
+  "oracle": "nopr" or "final",
+  "captures": <WorkpaperKnownAnswer::capture_handles() object> }
+```
+
+The serialized object preserves `cut`, `workpaper_pin`, `oracle_pin`, and the
+five named handles. It is suitable for restart without rebuilding an in-memory
+declaration. Changing any source selection, original cut or pin requires a
+policy epoch advance under the existing durable configuration fence.
+
+## Read the result
+
+`conforms` requires both the independent structural/numeric comparison and the
+captured-output replay to agree. A mismatch returns `WorkpaperComparisonMismatch`
+(270) while preserving the authorized diagnostics. Matching rounded displays
+alone cannot pass. Unavailable or withheld sources return a generic refusal
+without source-specific diagnostics.
+
+The response includes:
+
+- Exact eligible and retained CID sets, every located operand, base-year
+  weight, exact growth ratio and retained membership.
+- Type-7 inclusive quantiles, the **full-cohort median**, trimmed and weighted
+  means, annualization factors and the resulting percentage-point differential.
+  The band median is explicitly diagnostic.
+- Expected and observed answers, exact signed residual and absolute error,
+  declared tolerance, displayed hundredths and structural mismatch categories.
+- Captured-answer comparison, percentile formula/population comparisons and
+  per-row cached-growth residuals. Intermediate cached values are diagnostic
+  and do not replace the calculated endpoint arithmetic.
+- Original cut, fixed pins, calculation fingerprints, all five source hashes,
+  retained evidence references and source-owned text in the `untrusted` channel.
+
+`ppi_cell_vs_bls` remains an explicit unavailable, report-only comparison;
+this route uses the captured workpaper's PPI cells. It does not silently replace
+them with a different BLS vintage.
+
+Before reading protected bytes, the resolver checks the complete source set
+under the owner's current typed-value and free-text permissions. It then checks
+all capture, policy and material references against both the original and served
+anchors. Revocation and expiry therefore still apply to historical replay.
+The envelope identifies the served anchor; `original_cut` preserves the fixed
+calculation identity. Successful reads append no ledger records or CAS objects.
