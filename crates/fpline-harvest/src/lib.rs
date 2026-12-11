@@ -17,6 +17,7 @@ pub mod governor;
 pub mod http_frame;
 pub mod plan_codec;
 pub mod pudl;
+pub mod vintage;
 mod error;
 mod identity;
 mod link_plan;
