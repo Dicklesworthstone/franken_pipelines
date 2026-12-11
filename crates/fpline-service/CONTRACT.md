@@ -839,3 +839,45 @@ with independently authored synthetic 196/156 and 195/155 panels. It covers
 exact arithmetic and structural failures, rounded-display false positives,
 percentile populations, historical replay, restart and current source denial.
 These fixtures are not official workbook captures or qualification evidence.
+
+## Captured annual notice multiplier comparisons (BD-078 / BD-092)
+
+`ratebase.known_answer` with `ka_id = KA-RB-02` requires `index_year` in
+2017–2026. It compares owner-installed `NoticeInput` declarations for the
+authenticated reader's original scope; optional `oracle` selects an exact
+declaration ID. The request accepts retained-anchor selectors and no numeric,
+legal-status, source-permission or precision overrides.
+
+The service preflights the entire selected notice roster before any member
+opens CAS. A hidden or unavailable required grant suppresses every case,
+including counts and other cases' comparisons. Authorized reconstruction
+failures remain typed rows; published-multiplier mismatches report computed
+and published millionths without weakening the existing matched-factor
+admission used by ceiling calculations.
+
+Successful cases preserve all twelve months for each of the prior and recent
+calendar years, exact monthly means, applied annual precision, source-owned
+signed adjustment and derived offset, unrounded ratios and six-decimal
+comparison. They retain selected legal facts, status witnesses, publisher
+vintages, source hashes and distinct served CELL-FIL/CELL-REG/CELL-SRC cuts.
+The original interpretation cut is explicitly owner-declared. Raw notice
+clauses are returned through the envelope's top-level `untrusted` channel.
+
+The July 2026 benchmark additionally checks WPUFD49207, adjustment `-11/2000`,
+published one-decimal annual values `257.7` and `262.8`, and multiplier
+`1.014290`. The B5 value `1.014222` remains a failed historical comparator.
+Other supported years compare their selected captured notice basis.
+
+The response's `comparison_scope` is `selected_notice_multipliers`. Selected
+agreement does not establish the complete fourteen-version historical panel
+or independently compared movement/PCT stage; roster completeness and all
+stage/known-answer qualification flags remain false. Successful reads do not
+append records or publish CAS objects. Responses are bounded to 768 KiB before
+envelope metadata; a caller may select one declaration to reduce the case set.
+
+Owners use `FilingReadConfig::with_notice_inputs` or embed canonical
+`encode_notice_input` objects in standalone deployment schema `/10`. The full
+authorization fingerprint binds these declarations across restart and requires
+a policy epoch advance for changed selections. Earlier schema fingerprints
+remain unchanged. The owner workflow and response fields are documented in
+[`docs/source-notice-comparison.md`](../../docs/source-notice-comparison.md).

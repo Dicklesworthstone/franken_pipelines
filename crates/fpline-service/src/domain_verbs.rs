@@ -2426,6 +2426,9 @@ impl ServiceNode {
         if ka_id == "KA-RB-01" {
             return self.run_rm26_known_answer(session, args, verb);
         }
+        if ka_id == "KA-RB-02" {
+            return self.run_notice_known_answer(session, args, verb);
+        }
         if ka_id == "KA-RB-03" {
             return self.run_keystone_known_answer(session, args, verb);
         }

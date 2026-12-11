@@ -17,6 +17,14 @@ use crate::harvest_store::VerifiedSourceInput;
 use crate::workpaper_capture::WorkpaperKnownAnswer;
 use crate::workpaper_resolve::WorkpaperResolved;
 
+fn quoted_text(source_ref: String, lane: &str, value: &str) -> JsonValue {
+    object([
+        ("source_ref", text(source_ref)), ("lane", text(lane)),
+        ("sha256", text(sha256_bytes(value.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>())),
+        ("text", text(value)),
+    ])
+}
+
 fn rational(value: Rational) -> JsonValue {
     text(format!("{}/{}", value.numerator(), value.denominator()))
 }
@@ -104,12 +112,8 @@ pub(crate) fn encode(input: &WorkpaperKnownAnswer, view: &WorkpaperConformanceVi
     let mut label = fpline_claim::Label::new([fpline_claim::Restriction::Internal]).ok()?;
     for source in sources { label = label.join(&source.restrictions.label).ok()?; }
     let lane = format!("label.{}", label.digest());
-    let quoted = |role: &str, source: usize, location: &str, value: &str| object([
-        ("source_ref", text(format!("{}:{location}", input.sources[source].raw.source_sha256.to_hex()))),
-        ("role", text(role)), ("lane", text(&lane)),
-        ("sha256", text(sha256_bytes(value.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>())),
-        ("text", text(value)),
-    ]);
+    let quoted = |role: &str, source: usize, location: &str, value: &str| quoted_text(
+        format!("{}:{role}:{location}", input.sources[source].raw.source_sha256.to_hex()), &lane, value);
     let mut untrusted = vec![
         quoted("vintage", 1, "admission.vintage", &spec.vintage),
         quoted("ppi_series", 2, &format!("{}!{}", spec.ppi.series.cell().sheet(), spec.ppi.series.cell().a1()), spec.ppi.series.raw()),
@@ -245,4 +249,21 @@ pub(crate) fn encode(input: &WorkpaperKnownAnswer, view: &WorkpaperConformanceVi
     data.insert("source_evidence".into(), JsonValue::Array(evidence));
     data.insert("untrusted".into(), JsonValue::Array(untrusted));
     Some(WorkpaperResolved { conforms, data })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fpline_envelope::{Envelope, Mode};
+
+    #[test]
+    fn source_text_satisfies_the_real_envelope_untrusted_contract() {
+        let source_ref = format!("{}:lower_percentile_formula:{}!XFD1048576", "1".repeat(64), "S".repeat(255));
+        let quoted = quoted_text(source_ref, &format!("label.{}", "2".repeat(64)), "=PERCENTILE.INC(Data!F2:F197,0.1)");
+        let JsonValue::Object(fields) = &quoted else { panic!("source quote must be an object") };
+        assert_eq!(fields.keys().map(String::as_str).collect::<Vec<_>>(), ["lane", "sha256", "source_ref", "text"]);
+        let data = BTreeMap::from([("untrusted".into(), JsonValue::Array(vec![quoted]))]);
+        Envelope::result("ratebase.known_answer", None, Mode::Shadow, data)
+            .expect("source quote must pass the production envelope validator");
+    }
 }

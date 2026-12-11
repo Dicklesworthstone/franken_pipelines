@@ -94,6 +94,18 @@ fn both_captured_panels_deliver_exact_cohorts_operands_and_unrounded_comparisons
             assert!(!array(evidence.get("references").unwrap()).is_empty());
         }
         assert_eq!(array(&data["source_evidence"]).len(), 5);
+        let source_text = array(&data["untrusted"]);
+        assert_eq!(source_text.len(), 5);
+        for term in source_text {
+            let JsonValue::Object(fields) = term else { panic!("standard source-text object required") };
+            assert_eq!(fields.len(), 4);
+            let text = term.get("text").unwrap().as_str().unwrap();
+            assert_eq!(term.get("sha256"), Some(&JsonValue::string(sha(text.as_bytes()).to_hex())));
+        }
+        let line = reply.envelope.encode_line().unwrap();
+        let restored = fpline_envelope::Envelope::decode_line(&line).unwrap();
+        assert_eq!(restored.data(), data);
+        assert_eq!(restored.anchor(), reply.envelope.anchor());
         assert_eq!(rig.node.ledger().all_heads(), heads);
         assert_eq!(rig.node.cas().published_roots(), &roots);
     }

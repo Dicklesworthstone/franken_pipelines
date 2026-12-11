@@ -415,10 +415,10 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             Argument {
                 position: Some(0),
-                ..str_arg("ka_id", "Known-answer identifier KA-RB-01..04. KA-RB-01 compares captured RM26-6 workpapers; KA-RB-04 (also KA-MEAS-02) replays the frozen Form 2 Page 520 census.", true)
+                ..str_arg("ka_id", "Known-answer identifier KA-RB-01..04. KA-RB-01 compares RM26-6 workpapers; KA-RB-02 reconstructs captured notice multipliers; KA-RB-04 (also KA-MEAS-02) replays the Form 2 Page 520 census.", true)
             },
-            str_arg("oracle", "KA-RB-01 requires nopr or final to select an installed fixed comparison. KA-RB-04 accepts the SHA-256 of the independently captured comparison panel.", false),
-            number_arg("index_year", "Oil-index year for applicable known answers."),
+            str_arg("oracle", "KA-RB-01 requires nopr or final. KA-RB-02 optionally selects an installed notice declaration ID. KA-RB-04 accepts the SHA-256 of its independently captured comparison panel.", false),
+            number_arg("index_year", "KA-RB-02 requires an oil-index year from 2017 through 2026."),
             str_arg("as_of", "Retained anchor for source-backed replay. All selected source material must be available at this cut; current source rights still apply.", false),
             bool_arg("allow_older_cut", "Permit an explicitly retained older anchor."),
             number_arg("limit", "Maximum evidence keys in this Page 520 response. All tallies cover the complete panel."),

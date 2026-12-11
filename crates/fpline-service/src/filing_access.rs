@@ -53,6 +53,7 @@ pub struct FilingReadConfig {
     ceiling_inputs: Vec<CeilingInput>,
     pub(crate) census_panels: Vec<crate::census_capture::Page520KnownAnswer>,
     workpaper_inputs: Vec<crate::workpaper_capture::WorkpaperKnownAnswer>,
+    notice_inputs: Vec<crate::notice_inputs::NoticeInput>,
 }
 
 impl FilingReadConfig {
@@ -78,7 +79,7 @@ impl FilingReadConfig {
             return_populations: Vec::new(), return_mappings: Vec::new(), cross_schedule_inputs: Vec::new(),
             keystone_inputs: Vec::new(), pct_inputs: Vec::new(), rev_cos_inputs: Vec::new(),
             ceiling_inputs: Vec::new(),
-            census_panels: Vec::new(), workpaper_inputs: Vec::new() })
+            census_panels: Vec::new(), workpaper_inputs: Vec::new(), notice_inputs: Vec::new() })
     }
 
     /// Install trusted, cut-specific Page 700 mappings and source selectors.
@@ -210,6 +211,22 @@ impl FilingReadConfig {
 
     pub(crate) fn workpaper_inputs(&self) -> &[crate::workpaper_capture::WorkpaperKnownAnswer] {
         &self.workpaper_inputs
+    }
+
+    /// Install captured annual notice and BLS interpretations for independent
+    /// multiplier replay. Every request resolves their retained legal authority
+    /// and current source permissions; installation supplies no numeric answer.
+    pub fn with_notice_inputs(
+        mut self,
+        inputs: Vec<crate::notice_inputs::NoticeInput>,
+    ) -> Result<Self, &'static str> {
+        crate::notice_known_answer::validate_notice_known_answers(&inputs, &self.readers)?;
+        self.notice_inputs = inputs;
+        Ok(self)
+    }
+
+    pub(crate) fn notice_inputs(&self) -> &[crate::notice_inputs::NoticeInput] {
+        &self.notice_inputs
     }
 }
 

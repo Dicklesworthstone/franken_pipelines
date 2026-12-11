@@ -1297,6 +1297,28 @@ mod tests {
     }
 
     #[test]
+    fn annual_notice_known_answer_selectors_round_trip_to_the_daemon() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        for selector in [None, Some("july-2026-reviewed-notice")] {
+            let mut argv = vec!["fpline", "ratebase", "known-answer", "run", "KA-RB-02",
+                "--index-year", "2026", "--as-of", "anc_0000000000000042", "--allow-older-cut"];
+            if let Some(id) = selector { argv.extend(["--oracle", id]); }
+            let parsed = catalog.parse_cli(&argv.into_iter().map(str::to_owned).collect::<Vec<_>>()).unwrap();
+            let rendered = catalog.render_argv(&parsed).unwrap();
+            let call = super::parse_daemon_command(
+                &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+            ).unwrap().unwrap();
+            assert_eq!(call.verb, "ratebase.known_answer");
+            assert_eq!(call.args, parsed.into_arguments());
+            assert_eq!(call.args["index_year"], JsonValue::unsigned(2026));
+            assert_eq!(call.args.get("oracle").and_then(JsonValue::as_str), selector);
+            assert_eq!(call.args["allow_older_cut"], JsonValue::Bool(true));
+            assert!(!call.args.contains_key("limit"));
+            assert!(!call.args.contains_key("row_offset"));
+        }
+    }
+
+    #[test]
     fn known_answer_run_uses_the_catalog_on_the_way_to_the_daemon() {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         let oracle = "ee".repeat(32);
