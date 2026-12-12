@@ -21,7 +21,7 @@ use fpline_ratebase::gate_rb01::{
     ChildEvidenceDetail, ChildOutcome, ChildWitness, GateRb01Cut, GateRb01Stage,
 };
 use fpline_ratebase::gate_rb05::{
-    CapabilityDisposition, ClosureCheckResult, RatebaseCapability, ReleaseCommonStage,
+    CapabilityDisposition, ClosureNode, RatebaseCapability, ReleaseCommonStage, check_product_closure,
     ReleaseOutcome, ReleaseWitness, evaluate_gate_rb05,
 };
 use fpline_ratebase::kahn::{KahnInput, KahnRow, QuantileConvention, compute_kahn};
@@ -226,12 +226,20 @@ fn gate_rb_05_in_closure_vs_out_of_closure_live_dependency() {
     base_ws.push(mk_w(seq, "KA-FA-01", "M0", ChildOutcome::Pass, None));
 
     let claimed: BTreeSet<RatebaseCapability> = RatebaseCapability::M0_CORE_CLAIMABLE.into_iter().collect();
-    let closure = ClosureCheckResult {
-        root: "BD-240".into(),
-        closure_count_excluding_root: 95,
-        passed: true,
-        forbidden_nodes: Vec::new(),
-    };
+    let graph = std::collections::BTreeMap::from([
+        ("BD-240".into(), ClosureNode {
+            external_ref: "BD-240".into(), labels: vec!["wp-30".into()],
+            depends_on: vec!["BD-096".into(), "BD-236".into()],
+        }),
+        ("BD-096".into(), ClosureNode {
+            external_ref: "BD-096".into(), labels: vec!["wp-16".into()], depends_on: vec![],
+        }),
+        ("BD-236".into(), ClosureNode {
+            external_ref: "BD-236".into(), labels: vec!["wp-30".into()], depends_on: vec![],
+        }),
+    ]);
+    let closure = check_product_closure("BD-240", &graph);
+    assert!(closure.passed);
 
     let base_rec = evaluate_gate_rb05("rel-ld106", &cut, &base_ws, &claimed, closure.clone(), true).unwrap();
     assert_eq!(base_rec.outcome, ReleaseOutcome::Pass);

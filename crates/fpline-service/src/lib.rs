@@ -11,6 +11,8 @@ pub mod daemon;
 mod domain_verbs;
 mod gate_verbs;
 #[cfg(feature = "m0")]
+mod ratebase_closure;
+#[cfg(feature = "m0")]
 pub mod harvester;
 mod filing_page;
 mod filing_read;

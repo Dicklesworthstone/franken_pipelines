@@ -553,6 +553,7 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
         Some("PASS")
     );
 
+    let count = ratebase_closure::install(&mut node, "slice105");
     let (ex_rb5, env_rb5) = call(
         &mut node,
         &lead,
@@ -562,7 +563,7 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
             ("release".into(), JsonValue::string("rel-slice-105")),
             ("anchor".into(), JsonValue::string(&cut_anc)),
             ("commit".into(), JsonValue::string("slice105")),
-        ])),
+        ]), count),
         None,
     );
     assert_eq!(ex_rb5, ExitCode::Ok, "{env_rb5:?}");

@@ -125,12 +125,8 @@ fn extra_witness(
 }
 
 fn clean_closure() -> ClosureCheckResult {
-    ClosureCheckResult {
-        root: "BD-240".into(),
-        closure_count_excluding_root: 95,
-        passed: true,
-        forbidden_nodes: Vec::new(),
-    }
+    static CHECKED: std::sync::OnceLock<ClosureCheckResult> = std::sync::OnceLock::new();
+    CHECKED.get_or_init(|| check_product_closure("BD-240", &product_graph())).clone()
 }
 
 fn full_qualified_m0_witnesses(cut: &GateRb01Cut) -> Vec<ReleaseWitness> {
@@ -440,8 +436,7 @@ fn r5_c20_fixtures_a_and_b_isolate_shadow_fa_and_fail_on_in_closure_mutations() 
     }
 }
 
-#[test]
-fn product_closure_firewall_rejects_bd090_bd091_stamp_ebb_and_frankensim() {
+fn product_graph() -> BTreeMap<String, ClosureNode> {
     let node = |r: &str, labels: &[&str], deps: &[&str]| {
         (
             r.to_owned(),
@@ -453,7 +448,7 @@ fn product_closure_firewall_rejects_bd090_bd091_stamp_ebb_and_frankensim() {
         )
     };
     // Representative BD-240 product closure containing all 15 upstream Ratebase/spine beads (zero WP-17/18/19/20/06).
-    let base_graph: BTreeMap<String, ClosureNode> = BTreeMap::from([
+    BTreeMap::from([
         node("BD-240", &["m0", "wp-30"], &["BD-236", "BD-103", "BD-099", "BD-096", "BD-086", "BD-083", "BD-082", "BD-080", "BD-079", "BD-078", "BD-077", "BD-076", "BD-049", "BD-042", "BD-019"]),
         node("BD-236", &["m0", "wp-30"], &["BD-097"]),
         node("BD-097", &["m0", "wp-16"], &["BD-017"]),
@@ -478,7 +473,51 @@ fn product_closure_firewall_rejects_bd090_bd091_stamp_ebb_and_frankensim() {
         node("BD-056", &["m0", "wp-05"], &[]),
         node("BD-067", &["m0", "wp-06"], &[]),
         node("BD-999", &["m2", "frankensim"], &[]),
-    ]);
+    ])
+}
+
+#[test]
+fn publication_requires_a_checked_dag_and_binds_only_its_reachable_edges() {
+    let cut = base_cut();
+    let witnesses = full_qualified_m0_witnesses(&cut);
+    let claimed = core_claimed();
+    let evaluate = |check| evaluate_gate_rb05("proof", &cut, &witnesses, &claimed, check, true).unwrap();
+    let clean = evaluate(clean_closure());
+    assert!(publishable(&clean, &claimed));
+    let mut graph = product_graph();
+    graph.get_mut("BD-240").unwrap().depends_on.reverse();
+    graph.get_mut("BD-090").unwrap().depends_on.push("BD-090".into());
+    let reordered = check_product_closure("BD-240", &graph);
+    assert_eq!(evaluate(reordered).receipt_digest, clean.receipt_digest);
+    graph.get_mut("BD-083").unwrap().depends_on.push("BD-017".into());
+    let changed = check_product_closure("BD-240", &graph);
+    assert_eq!(changed.closure_count_excluding_root, 17);
+    assert_ne!(changed.graph_digest(), clean.closure_check.graph_digest());
+    assert_ne!(evaluate(changed).receipt_digest, clean.receipt_digest);
+
+    for (from, to) in [("BD-240", "BD-240"), ("BD-017", "BD-240"), ("BD-017", "BD-097")] {
+        let mut cyclic = graph.clone();
+        cyclic.get_mut(from).unwrap().depends_on.push(to.into());
+        let mut rejected = check_product_closure("BD-240", &cyclic);
+        assert!(!rejected.passed);
+        assert!(rejected.graph_digest().is_none());
+        assert_eq!(evaluate(rejected.clone()).outcome, ReleaseOutcome::Fail);
+        rejected.forbidden_nodes.clear();
+        rejected.passed = true;
+        assert!(!publishable(&evaluate(rejected), &claimed));
+    }
+    let mut altered = clean_closure();
+    altered.closure_count_excluding_root += 1;
+    assert!(!publishable(&evaluate(altered), &claimed));
+    let mut asserted = ClosureCheckResult::unverified(vec![]);
+    asserted.passed = true;
+    asserted.closure_count_excluding_root = 17;
+    assert!(!publishable(&evaluate(asserted), &claimed));
+}
+
+#[test]
+fn product_closure_firewall_rejects_bd090_bd091_stamp_ebb_and_frankensim() {
+    let base_graph = product_graph();
 
     let clean_chk = check_product_closure("BD-240", &base_graph);
     assert!(clean_chk.passed && clean_chk.closure_count_excluding_root == 17, "{clean_chk:?}");

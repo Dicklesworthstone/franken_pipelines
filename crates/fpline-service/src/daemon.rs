@@ -177,6 +177,8 @@ pub struct ServiceNode {
     pub(crate) forecast_logs: crate::forecast_log::ForecastLogPolicies,
     #[cfg(feature = "m0")]
     pub(crate) filing_reads: Option<crate::filing_access::FilingReadConfig>,
+    #[cfg(feature = "m0")]
+    pub(crate) ratebase_closures: BTreeMap<String, fpline_ratebase::gate_rb05::ClosureCheckResult>,
     pub(crate) batches_projected: Vec<ProjectionBatch>,
     pub(crate) projection_warm_status: String,
     pub(crate) anchor_counter: u64,
@@ -337,6 +339,8 @@ impl ServiceNode {
             forecast_logs: Default::default(),
             #[cfg(feature = "m0")]
             filing_reads: None,
+            #[cfg(feature = "m0")]
+            ratebase_closures: BTreeMap::new(),
             batches_projected: Vec::new(),
             projection_warm_status: "uninitialized".to_owned(),
             anchor_counter: persisted_anchor_counter,

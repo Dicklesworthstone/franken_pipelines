@@ -234,13 +234,75 @@ pub struct ClosureCheckResult {
     pub closure_count_excluding_root: usize,
     pub passed: bool,
     pub forbidden_nodes: Vec<String>,
+    // Only a complete graph traversal can mint this binding. A caller can
+    // report failure or missing evidence without presenting a positive proof.
+    verified: Option<(usize, Digest)>,
 }
 
 impl ClosureCheckResult {
+    #[must_use]
+    pub fn unverified(forbidden_nodes: Vec<String>) -> Self {
+        Self {
+            root: "BD-240".into(),
+            closure_count_excluding_root: 0,
+            passed: false,
+            forbidden_nodes,
+            verified: None,
+        }
+    }
+
+    #[must_use]
+    pub fn graph_digest(&self) -> Option<Digest> {
+        self.verified.map(|(_, digest)| digest)
+    }
+
     fn permits_product_release(&self) -> bool {
         self.root == "BD-240" && self.passed && self.closure_count_excluding_root > 0
             && self.forbidden_nodes.is_empty()
+            && self.verified.is_some_and(|(count, _)| count == self.closure_count_excluding_root)
     }
+}
+
+// Canonicalize just the reachable graph. Status, comments, row order and
+// unrelated projects must not invalidate a release. Kahn's algorithm detects
+// cycles (including a back edge to the root) without recursion on input depth.
+fn graph_digest(
+    root: &str,
+    visited: &BTreeSet<String>,
+    graph: &BTreeMap<String, ClosureNode>,
+) -> Option<Digest> {
+    let mut bytes = b"fpline.ratebase.product-closure/1\0".to_vec();
+    let mut incoming = BTreeMap::<&str, usize>::new();
+    for key in std::iter::once(root).chain(visited.iter().map(String::as_str)) {
+        let node = graph.get(key)?;
+        incoming.entry(key).or_default();
+        push_str(&mut bytes, key);
+        let labels: BTreeSet<_> = node.labels.iter().map(|s| s.trim().to_ascii_lowercase()).collect();
+        bytes.extend_from_slice(&(labels.len() as u64).to_le_bytes());
+        for label in labels {
+            push_str(&mut bytes, &label);
+        }
+        let mut edges: Vec<_> = node.depends_on.iter().map(String::as_str).collect();
+        edges.sort_unstable();
+        bytes.extend_from_slice(&(edges.len() as u64).to_le_bytes());
+        for edge in edges {
+            push_str(&mut bytes, edge);
+            *incoming.entry(edge).or_default() += 1;
+        }
+    }
+    let mut ready: Vec<_> = incoming.iter().filter_map(|(&k, &n)| (n == 0).then_some(k)).collect();
+    let mut processed = 0;
+    while let Some(key) = ready.pop() {
+        processed += 1;
+        for edge in &graph.get(key)?.depends_on {
+            let count = incoming.get_mut(edge.as_str())?;
+            *count -= 1;
+            if *count == 0 {
+                ready.push(edge.as_str());
+            }
+        }
+    }
+    (processed == incoming.len()).then(|| hash(&bytes))
 }
 
 /// Mechanically verify that `root` (`BD-240`) has zero direct or transitive dependencies on
@@ -257,6 +319,7 @@ pub fn check_product_closure(
             closure_count_excluding_root: 0,
             passed: false,
             forbidden_nodes: vec![format!("missing_root:{root}")],
+            verified: None,
         };
     };
     let mut visited = BTreeSet::new();
@@ -301,6 +364,14 @@ pub fn check_product_closure(
             forbidden_nodes.push(format!("missing_node:{id}"));
         }
     }
+    let mut verified = None;
+    if forbidden_nodes.is_empty() {
+        match graph_digest(root, &visited, graph) {
+            Some(digest) if root == "BD-240" => verified = Some((visited.len(), digest)),
+            Some(_) => {}
+            None => forbidden_nodes.push(format!("cyclic_closure:{root}")),
+        }
+    }
     forbidden_nodes.sort();
     forbidden_nodes.dedup();
     ClosureCheckResult {
@@ -308,6 +379,7 @@ pub fn check_product_closure(
         closure_count_excluding_root: visited.len(),
         passed: forbidden_nodes.is_empty(),
         forbidden_nodes,
+        verified,
     }
 }
 
@@ -326,7 +398,7 @@ fn is_forbidden_closure_node(node: &ClosureNode) -> bool {
         return true;
     }
     node.labels.iter().any(|l| {
-        let lower = l.to_ascii_lowercase();
+        let lower = l.trim().to_ascii_lowercase();
         matches!(lower.as_str(), "wp-06" | "wp-17" | "wp-18" | "wp-19" | "wp-20" | "frankensim")
             || lower.contains("frankensim")
     })
@@ -397,7 +469,7 @@ impl GateRb05Receipt {
     /// and untouched by out-of-closure records such as `KA-FA-01` or `GATE-RESTORE-01`).
     #[must_use]
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let mut out = b"fpline.ratebase.gate-rb-05-receipt/1\0".to_vec();
+        let mut out = b"fpline.ratebase.gate-rb-05-receipt/2\0".to_vec();
         push_str(&mut out, self.gate_id);
         push_str(&mut out, &self.release_id);
         push_str(&mut out, &self.cut.commit);
@@ -425,6 +497,12 @@ impl GateRb05Receipt {
         }
         out.push(u8::from(self.data_01_plan_digest_matched));
         push_str(&mut out, &self.closure_check.root);
+        if let Some(digest) = self.closure_check.graph_digest() {
+            out.push(1);
+            out.extend_from_slice(digest.as_bytes());
+        } else {
+            out.push(0);
+        }
         out.push(u8::from(self.closure_check.passed));
         out.extend_from_slice(&(self.closure_check.closure_count_excluding_root as u64).to_le_bytes());
         out.extend_from_slice(&(self.closure_check.forbidden_nodes.len() as u64).to_le_bytes());

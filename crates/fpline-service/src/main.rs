@@ -54,6 +54,7 @@ fn main() -> process::ExitCode {
     let mut now_unix: Option<i64> = None;
     let mut receipt_trust_anchors: Option<PathBuf> = None;
     let mut filing_config_path: Option<PathBuf> = None;
+    let mut ratebase_issues = Vec::new();
     let mut log_config_path: Option<PathBuf> = None;
     let mut print_log_policies = false;
     let mut print_filing_forecast_policies = false;
@@ -105,6 +106,10 @@ fn main() -> process::ExitCode {
             "--print-filing-forecast-policies" => {
                 print_filing_forecast_policies = true;
                 i += 1;
+            }
+            "--ratebase-issues" if i + 2 < args.len() => {
+                ratebase_issues.push((args[i + 1].clone(), PathBuf::from(&args[i + 2])));
+                i += 3;
             }
             "--filing-config" if i + 1 < args.len() => {
                 if filing_config_path.replace(PathBuf::from(&args[i + 1])).is_some() {
@@ -172,6 +177,7 @@ fn main() -> process::ExitCode {
                 i += 2;
             }
             "--help" | "-h" => {
+                eprintln!("M0 daemon: [--ratebase-issues <candidate> <issues.jsonl>] once per release candidate");
                 eprintln!(
                     "fplined --role <daemon|harvester> --data-dir <dir> --socket <unix-path> [--credential-out <0600-json>] [--owner-credential-out <0600-json>] [--ci-credential-out <0600-json>] [--filing-config <owner-json>] [--forecast-log-config <owner-json>] [--print-forecast-log-policies] [--print-filing-forecast-policies] [--receipt-trust-anchors <json>] [--max-requests N] [--plan <json>] [--once] [--loopback-allow] [--outbox] [--check-robots] [--max-bytes N] [--curl-bin <path>] [--now-unix <secs>]"
                 );
@@ -184,6 +190,10 @@ fn main() -> process::ExitCode {
         }
     }
 
+    if !ratebase_issues.is_empty() && (!cfg!(feature = "m0") || role != ProcessRole::Daemon) {
+        eprintln!("--ratebase-issues requires an m0 daemon");
+        return process::ExitCode::from(2);
+    }
     if print_filing_forecast_policies
         && (filing_config_path.is_none() || role != ProcessRole::Daemon || print_log_policies)
     {
@@ -307,6 +317,22 @@ fn main() -> process::ExitCode {
             return process::ExitCode::from(5);
         }
     };
+    #[cfg(feature = "m0")]
+    for (candidate, path) in ratebase_issues {
+        const MAX_EXPORT_BYTES: u64 = 64 * 1024 * 1024;
+        let mut raw = String::new();
+        match File::open(path).and_then(|file| file.take(MAX_EXPORT_BYTES + 1).read_to_string(&mut raw)) {
+            Ok(len) if (len as u64) <= MAX_EXPORT_BYTES => {}
+            _ => {
+                eprintln!("cannot read Ratebase Beads snapshot within 64 MiB");
+                return process::ExitCode::from(5);
+            }
+        }
+        if let Err(error) = node.install_ratebase_issues(&candidate, &raw) {
+            eprintln!("invalid Ratebase Beads snapshot: {error}");
+            return process::ExitCode::from(2);
+        }
+    }
     if let Some(anchors_path) = receipt_trust_anchors {
         if let Err(code) = attach_receipt_trust_anchors(&mut node, &anchors_path) {
             return code;

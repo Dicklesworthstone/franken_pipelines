@@ -2267,15 +2267,40 @@ fn gate_run_gate_rb_01_evaluates_composite_and_refuses_live_mode_305() {
         assert_eq!(data.get("closure_passed"), Some(&JsonValue::Bool(false)));
         assert_eq!(data.get("cell_gate_unchanged"), Some(&JsonValue::Bool(true)));
     }
+    // An accurate caller assertion and even a checked graph on a sibling
+    // candidate cannot stand in for this candidate's installed snapshot.
+    let count = ratebase_closure::install(&mut node, "other-candidate");
+    let (exit, reply) = call(&mut node, &ci, "gate.run",
+        ratebase_closure::checked_release(release_args.clone(), count), None);
+    assert_eq!(exit, ExitCode::Ok);
+    let data = reply.get("data").unwrap();
+    assert_eq!(data.get("closure_check_mode").and_then(JsonValue::as_str), Some("missing_candidate_graph"));
+    assert_eq!(data.get("outcome").and_then(JsonValue::as_str), Some("NOT-RUN"));
+    assert_eq!(data.get("publishable"), Some(&JsonValue::Bool(false)));
+    assert_eq!(data.get("closure_graph_digest"), Some(&JsonValue::Null));
+    assert_eq!(ratebase_closure::install(&mut node, "deadbeef"), count);
+    assert!(node.install_ratebase_issues("deadbeef", "").is_err());
+    for wrong in [count - 1, count + 1] {
+        let (exit, reply) = call(&mut node, &ci, "gate.run",
+            ratebase_closure::checked_release(release_args.clone(), wrong), None);
+        assert_eq!(exit, ExitCode::Ok);
+        let data = reply.get("data").unwrap();
+        assert_eq!(data.get("closure_check_mode").and_then(JsonValue::as_str), Some("closure_count_mismatch"));
+        assert_eq!(data.get("outcome").and_then(JsonValue::as_str), Some("FAIL"));
+        assert_eq!(data.get("attends"), Some(&JsonValue::Bool(true)));
+        assert_eq!(data.get("publishable"), Some(&JsonValue::Bool(false)));
+    }
     let (ex_rb5_ok, env_rb5_ok) = call(
         &mut node,
         &ci,
         "gate.run",
-        ratebase_closure::checked_release(release_args),
+        ratebase_closure::checked_release(release_args, count),
         None,
     );
     assert_eq!(ex_rb5_ok, ExitCode::Ok, "{env_rb5_ok:?}");
     let d5o = env_rb5_ok.get("data").expect("rb5 ok data");
+    assert_eq!(d5o.get("closure_check_mode").and_then(JsonValue::as_str), Some("verified_candidate_graph"));
+    assert_eq!(d5o.get("closure_graph_digest").and_then(JsonValue::as_str).unwrap().len(), 64);
     assert_eq!(d5o.get("outcome").and_then(JsonValue::as_str), Some("PASS"));
     assert_eq!(d5o.get("attends"), Some(&JsonValue::Bool(true)));
     assert_eq!(d5o.get("publishable"), Some(&JsonValue::Bool(true)));

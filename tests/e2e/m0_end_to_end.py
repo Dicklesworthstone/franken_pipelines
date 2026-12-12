@@ -169,9 +169,32 @@ def _run_suite(
         owner_cred = root / "owner.cred.json"
         ci_cred = root / "ci.cred.json"
 
+        # Install the isolated scenario's graph before any client connects.
+        # No fixture supplies evidence about the live tracker or a real release.
+        product = {"BD-240": ["BD-019", "BD-042", "BD-049", "BD-076", "BD-077",
+                               "BD-078", "BD-079", "BD-080", "BD-082", "BD-083",
+                               "BD-086", "BD-096", "BD-099", "BD-103", "BD-236"],
+                   "BD-236": ["BD-097"], "BD-097": ["BD-017"]}
+        pending = product["BD-240"].copy()
+        reached = set()
+        while pending:
+            dep = pending.pop()
+            if dep not in reached:
+                reached.add(dep)
+                pending.extend(product.get(dep, []))
+        if len(reached) != 17 or reached.intersection({"BD-090", "BD-091", "BD-142", "BD-056"}):
+            raise RuntimeError("invalid synthetic product closure")
+        snapshot = root / "product.jsonl"
+        snapshot.write_text("".join(json.dumps({
+            "id": key, "external_ref": key, "labels": ["m0"],
+            "dependencies": [{"issue_id": key, "depends_on_id": dep, "type": "blocks"}
+                             for dep in product.get(key, [])],
+        }) + "\n" for key in sorted(reached | {"BD-240"})), encoding="utf-8")
+        snapshots = tuple((name, snapshot) for name in ("slice105", "slice105-bad", "slice105-fixed"))
         proc: subprocess.Popen[bytes] | None = None
         try:
-            proc = km._start_daemon(fplined_bin, data_dir, sock, op_cred, owner_cred, ci_cred)
+            proc = km._start_daemon(fplined_bin, data_dir, sock, op_cred, owner_cred, ci_cred,
+                                    ratebase_issues=snapshots)
             cli = km.Client(sock, fpline_bin, fpline_dig)
 
             # 1. Ingest Form 6 Page 700 fact -> mint cut anchor.
@@ -330,22 +353,6 @@ def _run_suite(
                 "accepted", f"GATE-RB-01 failed: {rb1}", ex_rb1,
             )
 
-            # Synthetic closure for this isolated slice, mirroring the Rust
-            # release fixture. It grants no evidence about the live tracker.
-            product = {"BD-240": ["BD-019", "BD-042", "BD-049", "BD-076", "BD-077",
-                                   "BD-078", "BD-079", "BD-080", "BD-082", "BD-083",
-                                   "BD-086", "BD-096", "BD-099", "BD-103", "BD-236"],
-                       "BD-236": ["BD-097"], "BD-097": ["BD-017"]}
-            pending = product["BD-240"].copy()
-            reached = set()
-            while pending:
-                dep = pending.pop()
-                if dep not in reached:
-                    reached.add(dep)
-                    pending.extend(product.get(dep, []))
-            blocked = sorted(reached.intersection({"BD-090", "BD-091", "BD-142", "BD-056"}))
-            if not reached or blocked:
-                raise RuntimeError("invalid synthetic product closure")
             def check_release(step: str, commit: str, expected: str, *, measured: bool = True) -> str:
                 words = ["gate", "run", "GATE-RB-05", "--release", "rel-slice-105",
                          "--anchor", cut_anc, "--commit", commit]
@@ -365,6 +372,7 @@ def _run_suite(
                         and data.get("publishable") is permitted and qualified == wanted
                         and len(data.get("capabilities", [])) == 9 and data.get("cell_gate_unchanged") is True
                         and data.get("closure_passed") is measured
+                        and (len(data.get("closure_graph_digest") or "") == (64 if measured else 0))
                         and data.get("closure_count") == (len(reached) if measured else 0)
                         and len(data.get("receipt_digest", "")) == 64,
                         "accepted", f"unexpected release for {commit}: {result}", execution)
@@ -505,7 +513,8 @@ def _run_suite(
             km._stop_daemon(proc)
             proc = None
             sock, op_cred, owner_cred, ci_cred = (root / ("again." + n) for n in ("sock", "op", "owner", "ci"))
-            proc = km._start_daemon(fplined_bin, data_dir, sock, op_cred, owner_cred, ci_cred)
+            proc = km._start_daemon(fplined_bin, data_dir, sock, op_cred, owner_cred, ci_cred,
+                                    ratebase_issues=snapshots)
             cli = km.Client(sock, fpline_bin, fpline_dig)
             replayed = (
                 check_partial("restart.fixed", "slice105-fixed", fixed_gtr, False),

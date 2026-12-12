@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use fpline_envelope::JsonValue;
 use fpline_ratebase::gate_rb05::{ClosureNode, check_product_closure};
 
-pub fn checked_release(mut args: BTreeMap<String, JsonValue>) -> BTreeMap<String, JsonValue> {
+pub fn install(node: &mut fpline_service::ServiceNode, commit: &str) -> usize {
     let mut graph = BTreeMap::new();
     for (key, dependencies) in [
         ("BD-240", &["BD-019", "BD-042", "BD-049", "BD-076", "BD-077", "BD-078", "BD-079",
@@ -25,7 +25,22 @@ pub fn checked_release(mut args: BTreeMap<String, JsonValue>) -> BTreeMap<String
     }
     let checked = check_product_closure("BD-240", &graph);
     assert!(checked.passed && checked.forbidden_nodes.is_empty());
-    args.insert("closure_passed".into(), JsonValue::Bool(checked.passed));
-    args.insert("closure_count".into(), JsonValue::unsigned(checked.closure_count_excluding_root as u64));
+    let mut raw = String::new();
+    for (id, row) in graph {
+        let edges = row.depends_on.iter().map(|dep| format!(
+            r#"{{"issue_id":"{id}","depends_on_id":"{dep}","type":"blocks"}}"#
+        )).collect::<Vec<_>>().join(",");
+        raw.push_str(&format!(
+            r#"{{"id":"{id}","external_ref":"{id}","labels":["m0"],"dependencies":[{edges}]}}"#
+        ));
+        raw.push('\n');
+    }
+    node.install_ratebase_issues(commit, &raw).unwrap();
+    checked.closure_count_excluding_root
+}
+
+pub fn checked_release(mut args: BTreeMap<String, JsonValue>, count: usize) -> BTreeMap<String, JsonValue> {
+    args.insert("closure_passed".into(), JsonValue::Bool(true));
+    args.insert("closure_count".into(), JsonValue::unsigned(count as u64));
     args
 }

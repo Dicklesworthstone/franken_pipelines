@@ -33,6 +33,22 @@ F1 Public snapshot export, and (under feature `m0`) wired domain verbs
 Unix-socket NDJSON requests bearing server-issued `SessionCredential`, peer UID,
 audience, verb ID, JSON argument object, and optional canonical idempotency key.
 
+For each Ratebase release candidate, the operator supplies
+`--ratebase-issues <commit> <issues.jsonl>` when starting the M0 daemon. Use
+the Beads export from that candidate and pin the exact same commit in
+`gate run GATE-RB-05`. Each candidate can be installed once per boot. The
+daemon reads at most 64 MiB per export and retains only the traversal result.
+The operator is responsible for matching the supplied export to the commit.
+The daemon does not authenticate the checkout or fetch tracker data.
+
+Use `xtask check-closure --issues <issues.jsonl> --json` to check the export.
+For a passing audit, pass `--closure-passed true --closure-count N` with its
+count excluding BD-240. A count disagreement or forbidden path prevents
+publication. Without the configured snapshot, a positive request stays
+incomplete. Receipt encoding v2 binds the reachable graph digest alongside
+the candidate cut. Reordering rows and editing unrelated issue notes do not
+change the digest. Keep historical v1 receipts under their original digests.
+
 ## Outputs
 
 One schema-valid `FMT-ENV-1` terminal `Envelope` + designed exit code (`0` or

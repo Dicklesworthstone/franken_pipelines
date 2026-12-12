@@ -52,6 +52,7 @@ impl ClosureAuditReport {
             && self.dangling_deps.is_empty()
             && self.cycles.is_empty()
             && self.root_id.is_some()
+            && self.closure_count_excluding_root > 0
     }
 
     pub fn to_json(&self) -> Json {
@@ -206,41 +207,43 @@ pub fn audit_issues_jsonl(issues_path: &str, raw: &str, root_bead: &str) -> Clos
             failures.push(format!("line {}: missing non-empty `id`", line_idx + 1));
             continue;
         };
-        let ext_ref = val
-            .get("external_ref")
-            .and_then(Json::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(id);
+        let ext_ref = match val.get("external_ref") {
+            None | Some(Json::Null) => id,
+            Some(Json::Str(s)) if !s.is_empty() && s == s.trim() => s.as_str(),
+            _ => {
+                failures.push(format!("line {}: invalid external_ref", line_idx + 1));
+                continue;
+            }
+        };
         let labels = match val.get("labels") {
-            None | Some(Json::Null) => Vec::new(),
-            Some(Json::Array(arr)) => arr
-                .iter()
-                .filter_map(Json::as_str)
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect(),
-            Some(_) => {
-                failures.push(format!("line {}: `labels` must be an array", line_idx + 1));
+            Some(Json::Array(arr)) if arr.iter().all(|v| {
+                v.as_str().is_some_and(|s| !s.is_empty() && s == s.trim())
+            }) => arr.iter().filter_map(Json::as_str).map(str::to_owned).collect(),
+            _ => {
+                failures.push(format!("line {}: expected an array of label strings", line_idx + 1));
                 continue;
             }
         };
         let mut depends_on_ids = Vec::new();
         match val.get("dependencies") {
-            None | Some(Json::Null) => {}
+            None => {}
             Some(Json::Array(deps)) => {
                 for dep in deps {
-                    let dep_type = dep.get("type").and_then(Json::as_str).unwrap_or("blocks");
-                    if !matches!(dep_type, "blocks" | "parent-child") {
+                    let target = dep.get("depends_on_id").and_then(Json::as_str);
+                    if dep.get("issue_id").and_then(Json::as_str) != Some(id)
+                        || !target.is_some_and(|s| !s.is_empty() && s == s.trim())
+                    {
+                        failures.push(format!("line {}: invalid dependency endpoints", line_idx + 1));
                         continue;
                     }
-                    if let Some(target) = dep
-                        .get("depends_on_id")
-                        .and_then(Json::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        depends_on_ids.push(target.to_owned());
+                    match dep.get("type").and_then(Json::as_str) {
+                        Some("blocks" | "parent-child") => {
+                            if let Some(target) = target {
+                                depends_on_ids.push(target.to_owned());
+                            }
+                        }
+                        Some("related" | "discovered-from") => {}
+                        _ => failures.push(format!("line {}: unknown dependency type", line_idx + 1)),
                     }
                 }
             }
@@ -340,6 +343,9 @@ pub fn audit_issues_jsonl(issues_path: &str, raw: &str, root_bead: &str) -> Clos
         }
     }
 
+    if visited.is_empty() {
+        failures.push(format!("root bead `{root_bead}` has no resolved dependencies"));
+    }
     // Cycle check across root + reachable closure using 3-color DFS.
     let mut color: BTreeMap<String, u8> = BTreeMap::new(); // 0=unvisited, 1=visiting, 2=done
     let mut cycles: BTreeSet<String> = BTreeSet::new();
@@ -436,6 +442,16 @@ mod tests {
         let rep = audit_issues_jsonl("synthetic", &clean, "BD-240");
         assert!(rep.ok(), "{rep:?}");
         assert_eq!(rep.closure_count_excluding_root, 3);
+        for bad in [
+            row_json("fpl-240", "BD-240", &["wp-30"], &[]),
+            clean.replacen("\"blocks\"", "\"blockz\"", 1),
+            clean.replacen("\"issue_id\":\"fpl-240\"", "\"issue_id\":\"fpl-236\"", 1),
+            clean.replacen("\"depends_on_id\":\"fpl-236\"", "\"depends_on_id\":null", 1),
+            clean.replacen("\"wp-30\"", "null", 1),
+        ] {
+            let report = audit_issues_jsonl("malformed", &bad, "BD-240");
+            assert!(!report.ok() && !report.failures.is_empty(), "{report:?}");
+        }
 
         // 2. Direct BD-090 dependency fails.
         let with_090 = [

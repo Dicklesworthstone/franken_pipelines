@@ -218,6 +218,7 @@ fn mr1_daemon_gate_rb01_and_rb05_invariant_under_reversed_cell_gate_registration
             None,
         );
         assert_eq!(ex1, ExitCode::Ok, "{env1:?}");
+        let count = ratebase_closure::install(&mut node, "meta104");
         let (ex5, env5) = call(
             &mut node,
             &ci,
@@ -227,7 +228,7 @@ fn mr1_daemon_gate_rb01_and_rb05_invariant_under_reversed_cell_gate_registration
                 ("release".into(), JsonValue::string("rel-meta-01")),
                 ("anchor".into(), JsonValue::string(&cut_anc)),
                 ("commit".into(), JsonValue::string("meta104")),
-            ])),
+            ]), count),
             None,
         );
         assert_eq!(ex5, ExitCode::Ok, "{env5:?}");

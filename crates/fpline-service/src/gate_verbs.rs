@@ -866,14 +866,25 @@ impl ServiceNode {
             },
             Some(_) => return self.reply_refusal("gate.run", 201, "InvalidClosureCount", "closure_count must be a non-negative integer.", ExitCode::Usage, vec![]),
         };
-        let explicit_closure = !forbidden.is_empty()
-            || (closure_count > 0 && matches!(args.get("closure_passed"), Some(JsonValue::Bool(_))));
-        let closure_ok = explicit_closure && closure_passed_flag && forbidden.is_empty();
-        let closure = ClosureCheckResult {
-            root: "BD-240".into(),
-            closure_count_excluding_root: if explicit_closure { closure_count } else { 0 },
-            passed: closure_ok,
-            forbidden_nodes: forbidden,
+        // An explicit adverse report can veto release. A positive assertion
+        // can only agree with the operator's checked graph for this commit.
+        let installed = self.ratebase_closures.get(&cut.commit);
+        let (closure, closure_mode) = if !forbidden.is_empty() {
+            (ClosureCheckResult::unverified(forbidden), "explicit_closure_witness")
+        } else if let Some(measured) = installed.filter(|c| !c.passed) {
+            (measured.clone(), "rejected_candidate_graph")
+        } else if closure_count == 0 || !matches!(args.get("closure_passed"), Some(JsonValue::Bool(_))) {
+            (ClosureCheckResult::unverified(vec![]), "deferred_to_tracker_ci_gate")
+        } else if !closure_passed_flag {
+            (ClosureCheckResult::unverified(vec!["negative_report".into()]), "explicit_closure_witness")
+        } else if let Some(measured) = installed {
+            if measured.closure_count_excluding_root == closure_count {
+                (measured.clone(), "verified_candidate_graph")
+            } else {
+                (ClosureCheckResult::unverified(vec!["count_mismatch".into()]), "closure_count_mismatch")
+            }
+        } else {
+            (ClosureCheckResult::unverified(vec![]), "missing_candidate_graph")
         };
         let rec = match evaluate_gate_rb05(&release_id, &cut, &witnesses, &claimed, closure, true) { Ok(v) => v, Err(e) => return self.reply_refusal("gate.run", 201, "GateRb05Error", &e.to_string(), ExitCode::DomainLaw, vec![]) };
         let caps: Vec<JsonValue> = RatebaseCapability::ALL.iter().map(|c| {
@@ -889,7 +900,8 @@ impl ServiceNode {
             ("publishable".into(), JsonValue::Bool(publishable(&rec, &claimed))),
             ("common_set_satisfied".into(), JsonValue::Bool(rec.common_set_satisfied)),
             ("data_01_plan_digest_matched".into(), JsonValue::Bool(rec.data_01_plan_digest_matched)),
-            ("closure_check_mode".into(), JsonValue::string(if explicit_closure { "explicit_closure_witness" } else { "deferred_to_tracker_ci_gate" })),
+            ("closure_check_mode".into(), JsonValue::string(closure_mode)),
+            ("closure_graph_digest".into(), rec.closure_check.graph_digest().map_or(JsonValue::Null, |d| JsonValue::string(d.to_hex()))),
             ("closure_count".into(), JsonValue::unsigned(rec.closure_check.closure_count_excluding_root as u64)),
             ("closure_passed".into(), JsonValue::Bool(rec.closure_check.passed)),
             ("receipt_digest".into(), JsonValue::string(rec.receipt_digest.to_hex())),
