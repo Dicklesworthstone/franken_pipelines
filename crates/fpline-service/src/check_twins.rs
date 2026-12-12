@@ -652,7 +652,17 @@ impl ServiceNode {
         idem_key: Option<&str>,
     ) -> Option<ServiceReply> {
         let preconds = self.eval_packet_guards(session, args, idem_key);
-        let failed: Vec<DaemonPrecond> = preconds.into_iter().filter(|p| p.status == "fail").collect();
+        let mut failed: Vec<DaemonPrecond> = preconds.into_iter().filter(|p| p.status == "fail").collect();
+        // INV-RB-02: banned regulatory-conclusion wording (618) always takes primary refusal
+        // precedence over usage checks, while preserving all co-failing guards in `also_failing[]`.
+        if let Some(pos) = failed
+            .iter()
+            .position(|f| f.guard == "G-LEGAL" && f.code == Some(618))
+            && pos > 0
+        {
+            let banned = failed.remove(pos);
+            failed.insert(0, banned);
+        }
         let has_stale = failed.iter().any(|f| f.guard == "G-TIME" && f.code == Some(561));
         if failed.len() >= 2 || has_stale {
             return self.multi_fail_reply("packet.prepare", &failed);
