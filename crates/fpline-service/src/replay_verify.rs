@@ -13,8 +13,13 @@ impl ServiceNode {
     pub(super) fn doctor_projection(&mut self) -> JsonValue {
         let cut = self.projection.cut().clone();
         let seq = cut.context_heads.get(ContextId::CellFil.as_str()).copied().unwrap_or(0);
-        let retained = self.anchor_at(&cut.anchor_id)
-            .is_some_and(|anchor| anchor.contexts.get(&ContextId::CellFil).is_some_and(|head| head.seq == seq));
+        let retained = self.anchor_at(&cut.anchor_id).is_some_and(|anchor| {
+            crate::meas_ep::PROJECTED_CONTEXTS.iter().all(|ctx| {
+                let cut_seq = cut.context_heads.get(ctx.as_str()).copied().unwrap_or(0);
+                let anc_seq = anchor.contexts.get(ctx).map_or(0, |h| h.seq);
+                cut_seq == anc_seq
+            })
+        });
         let repair_anchor = if retained { &cut.anchor_id } else { self.latest_anchor_id.as_ref().unwrap_or(&cut.anchor_id) };
         let fix = format!("fpline replay verify --anchor {repair_anchor}");
         if self.projection.is_rebuilding() {
@@ -32,7 +37,13 @@ impl ServiceNode {
             self.projection.begin_rebuild("projection no longer matches its whole-cut seal");
             return doctor_row("CHK-PROJECTION-01", "fail", "Projection data differ from the sealed digest.", &fix);
         }
-        let lag = self.ledger.head(ContextId::CellFil).seq.saturating_sub(seq);
+        let lag: u64 = crate::meas_ep::PROJECTED_CONTEXTS
+            .iter()
+            .map(|ctx| {
+                let proj_seq = cut.context_heads.get(ctx.as_str()).copied().unwrap_or(0);
+                self.ledger.head(*ctx).seq.saturating_sub(proj_seq)
+            })
+            .sum();
         let status = if lag == 0 { "pass" } else { "warn" };
         doctor_row(
             "CHK-PROJECTION-01",
@@ -153,8 +164,7 @@ impl ServiceNode {
         let live_digest_before = self.projection.canonical_digest().ok();
         let active = self.projection.cut().anchor_id == id;
         let seq = anchor.contexts.get(&ContextId::CellFil).map_or(0, |head| head.seq);
-        let heads: BTreeMap<String, u64> =
-            (seq != 0).then(|| (ContextId::CellFil.as_str().to_owned(), seq)).into_iter().collect();
+        let heads = Self::projected_heads_from_anchor(&anchor);
         let cut = ProjectionCut::from_heads(id.as_str(), heads.clone());
 
         let (batches_verified, checked_cas) = match self.verify_retained_prefixes(&anchor) {
@@ -251,16 +261,19 @@ impl ServiceNode {
             };
             let mut seg = ProjectionStore::open_segments(scale);
             let mut seg_batches = Vec::new();
-            for batch in self
-                .ledger
-                .batches_for(ContextId::CellFil)
-                .iter()
-                .take_while(|b| b.seq <= seq)
-            {
-                let Ok(pb) = self.project_filing_batch(batch) else {
-                    return self.replay_mismatch(session, &cut);
-                };
-                seg_batches.push(pb);
+            for ctx in crate::meas_ep::PROJECTED_CONTEXTS {
+                let cap = heads.get(ctx.as_str()).copied().unwrap_or(0);
+                for batch in self
+                    .ledger
+                    .batches_for(ctx)
+                    .iter()
+                    .take_while(|b| b.seq <= cap)
+                {
+                    let Ok(pb) = self.project_context_batch(batch) else {
+                        return self.replay_mismatch(session, &cut);
+                    };
+                    seg_batches.push(pb);
+                }
             }
             if seg.rebuild_from_log(&seg_batches, cut.clone()).is_err()
                 || seg.canonical_digest().ok() != Some(digest)
@@ -277,12 +290,17 @@ impl ServiceNode {
             return self.replay_mismatch(session, &cut);
         }
 
-        let projection_batches_replayed = self
-            .ledger
-            .batches_for(ContextId::CellFil)
+        let projection_batches_replayed: u64 = crate::meas_ep::PROJECTED_CONTEXTS
             .iter()
-            .take_while(|b| b.seq <= seq)
-            .count() as u64;
+            .map(|ctx| {
+                let cap = heads.get(ctx.as_str()).copied().unwrap_or(0);
+                self.ledger
+                    .batches_for(*ctx)
+                    .iter()
+                    .take_while(|b| b.seq <= cap)
+                    .count() as u64
+            })
+            .sum();
 
         // A retired serving anchor cannot be recovered. A verified latest cut can
         // replace that gated index without trusting the obsolete projection seal.
@@ -379,8 +397,11 @@ impl ServiceNode {
     fn restore_served_filing_cut(&mut self, cut: &ProjectionCut, digest: [u8; 32]) -> Result<(), ProjectionError> {
         let seq = cut.context_heads.get(ContextId::CellFil.as_str()).copied().unwrap_or(0);
         let mut candidate = ProjectionStore::open_profile_default(RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)?, 1)?;
-        for batch in self.ledger.batches_for(ContextId::CellFil).iter().take_while(|batch| batch.seq <= seq) {
-            candidate.apply_batch(&self.project_filing_batch(batch)?)?;
+        for ctx in crate::meas_ep::PROJECTED_CONTEXTS {
+            let cap = cut.context_heads.get(ctx.as_str()).copied().unwrap_or(0);
+            for batch in self.ledger.batches_for(ctx).iter().take_while(|batch| batch.seq <= cap) {
+                candidate.apply_batch(&self.project_context_batch(batch)?)?;
+            }
         }
         candidate.seal_cut(cut.clone())?;
         candidate.doctor_verify_digest(digest)?;

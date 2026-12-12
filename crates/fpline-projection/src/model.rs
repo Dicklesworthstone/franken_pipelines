@@ -161,11 +161,188 @@ impl TariffTextRow {
     }
 }
 
+/// `CELL-MEAS` vintaged meter-quantity / HV row projected into indexed read model (`BD-110`).
+///
+/// Ordered by exact 16-byte `OrderedDecimalKey` (`i128`) over `qty_mantissa` at the
+/// projection's registered scale; sums run in Rust `i128`, never SQL `SUM`/`AVG`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MeasVintageRow {
+    pub claim_id: String,
+    pub context: String,
+    pub seq: u64,
+    pub point_id: String,
+    pub gas_day: String,
+    pub vintage: u32,
+    pub superseded_by: Option<u32>,
+    pub qty_mantissa: i128,
+    pub qty_scale: u8,
+    pub qty_unit: String,
+    pub qty_basis: String,
+    pub source_cas_digest: [u8; 32],
+    pub record_digest: [u8; 32],
+}
+
+impl MeasVintageRow {
+    pub fn ordered_qty_key(
+        &self,
+        registered: &RegisteredScale,
+    ) -> Result<(i128, OrderedDecimalKey), KeyError> {
+        registered.encode_exact(self.qty_mantissa, self.qty_scale)
+    }
+
+    pub(crate) fn hash_into(&self, hasher: &mut Hasher, key: &OrderedDecimalKey) {
+        hasher.update(b"meas:");
+        hash_str(hasher, &self.claim_id);
+        hash_str(hasher, &self.context);
+        hasher.update(&self.seq.to_le_bytes());
+        hash_str(hasher, &self.point_id);
+        hash_str(hasher, &self.gas_day);
+        hasher.update(&self.vintage.to_le_bytes());
+        match self.superseded_by {
+            None => {
+                hasher.update(&[0]);
+            }
+            Some(v) => {
+                hasher.update(&[1]);
+                hasher.update(&v.to_le_bytes());
+            }
+        }
+        hasher.update(key.as_bytes());
+        hasher.update(&self.qty_mantissa.to_le_bytes());
+        hasher.update(&[self.qty_scale]);
+        hash_str(hasher, &self.qty_unit);
+        hash_str(hasher, &self.qty_basis);
+        hasher.update(&self.source_cas_digest);
+        hasher.update(&self.record_digest);
+    }
+}
+
+/// `CELL-MEAS` period-close claim row (`§39.6`, `BD-110`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PeriodCloseRow {
+    pub close_id: String,
+    pub context: String,
+    pub seq: u64,
+    pub period: String,
+    pub close_policy_id: String,
+    pub vintage: u32,
+    pub physical_status: String,
+    pub evidence_status: String,
+    pub title_status: String,
+    pub tracker_status: String,
+    pub settlement_status: String,
+    pub imbalance_mantissa: i128,
+    pub imbalance_scale: u8,
+    pub imbalance_unit: String,
+    pub source_cas_digest: [u8; 32],
+}
+
+impl PeriodCloseRow {
+    pub(crate) fn hash_into(&self, hasher: &mut Hasher) {
+        hasher.update(b"close:");
+        hash_str(hasher, &self.close_id);
+        hash_str(hasher, &self.context);
+        hasher.update(&self.seq.to_le_bytes());
+        hash_str(hasher, &self.period);
+        hash_str(hasher, &self.close_policy_id);
+        hasher.update(&self.vintage.to_le_bytes());
+        hash_str(hasher, &self.physical_status);
+        hash_str(hasher, &self.evidence_status);
+        hash_str(hasher, &self.title_status);
+        hash_str(hasher, &self.tracker_status);
+        hash_str(hasher, &self.settlement_status);
+        hasher.update(&self.imbalance_mantissa.to_le_bytes());
+        hasher.update(&[self.imbalance_scale]);
+        hash_str(hasher, &self.imbalance_unit);
+        hasher.update(&self.source_cas_digest);
+    }
+}
+
+/// `CELL-EP` leaderboard / sealed episode bundle-root row (`BD-110`, `D-20`, `INV-SUB-13`).
+/// Stores ONLY commitments and sealed root digests — never plant state or sealed seed bytes!
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EpisodeLeaderboardRow {
+    pub episode_id: String,
+    pub context: String,
+    pub seq: u64,
+    pub campaign_id: String,
+    pub episode_bundle_root: [u8; 32],
+    pub campaign_manifest_digest: [u8; 32],
+    pub scorer_receipt_id: String,
+    pub scorer_receipt_digest: [u8; 32],
+    pub seed_commitment: [u8; 32],
+    pub score_mantissa: i128,
+    pub score_scale: u8,
+    pub score_unit: String,
+    pub aborted_reason: Option<String>,
+}
+
+impl EpisodeLeaderboardRow {
+    pub fn ordered_score_key(
+        &self,
+        registered: &RegisteredScale,
+    ) -> Result<(i128, OrderedDecimalKey), KeyError> {
+        registered.encode_exact(self.score_mantissa, self.score_scale)
+    }
+
+    pub(crate) fn hash_into(&self, hasher: &mut Hasher, key: &OrderedDecimalKey) {
+        hasher.update(b"ep:");
+        hash_str(hasher, &self.episode_id);
+        hash_str(hasher, &self.context);
+        hasher.update(&self.seq.to_le_bytes());
+        hash_str(hasher, &self.campaign_id);
+        hasher.update(&self.episode_bundle_root);
+        hasher.update(&self.campaign_manifest_digest);
+        hash_str(hasher, &self.scorer_receipt_id);
+        hasher.update(&self.scorer_receipt_digest);
+        hasher.update(&self.seed_commitment);
+        hasher.update(key.as_bytes());
+        hasher.update(&self.score_mantissa.to_le_bytes());
+        hasher.update(&[self.score_scale]);
+        hash_str(hasher, &self.score_unit);
+        match &self.aborted_reason {
+            None => {
+                hasher.update(&[0]);
+            }
+            Some(r) => {
+                hasher.update(&[1]);
+                hash_str(hasher, r);
+            }
+        }
+    }
+}
+
 /// One typed domain event inside an authoritative committed batch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProjectionEvent {
     UpsertFilingFact(FilingFactRow),
     UpsertTariffText(TariffTextRow),
+    UpsertMeasVintage(MeasVintageRow),
+    UpsertPeriodClose(PeriodCloseRow),
+    UpsertEpisodeRoot(EpisodeLeaderboardRow),
+}
+
+/// Range query over `CELL-MEAS` measurement vintages using exact 16-byte `OrderedDecimalKey`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MeasVintageQuery {
+    pub point_id: Option<String>,
+    pub gas_day: Option<String>,
+    pub vintage: Option<u32>,
+    pub include_superseded: bool,
+    pub min_qty: Option<(i128, u8)>,
+    pub max_qty: Option<(i128, u8)>,
+    pub required_cut: Option<ProjectionCut>,
+    pub allow_older_cut: bool,
+}
+
+/// Range query over `CELL-EP` leaderboard rows ordered strictly by 16-byte `OrderedDecimalKey`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct EpisodeLeaderboardQuery {
+    pub campaign_id: Option<String>,
+    pub min_score: Option<(i128, u8)>,
+    pub max_score: Option<(i128, u8)>,
+    pub required_cut: Option<ProjectionCut>,
+    pub allow_older_cut: bool,
 }
 
 /// Authoritative committed log batch fed into a projector (from `fpline-ledger` via Layer H).
@@ -319,17 +496,21 @@ pub(crate) fn hash_str(h: &mut Hasher, s: &str) {
     h.update(s.as_bytes());
 }
 
-/// Deterministic canonical BLAKE3 digest over the full projected state.
+/// Deterministic canonical BLAKE3 digest over the full projected state (M0 + M1 `CELL-MEAS`/`CELL-EP`).
 ///
-/// Both `fsqlite` and `segments-only` compute their digest with this exact function
-/// over canonically ordered rows, so two independent rebuilds — even across backends —
-/// produce byte-identical digests.
-pub(crate) fn compute_canonical_digest(
+/// When `meas_ordered`, `closes_ordered`, and `episodes_ordered` are all empty, produces the
+/// byte-identical digest as M0 `compute_canonical_digest`. Both `fsqlite` and `segments-only`
+/// invoke this exact function so two rebuilds across either backend produce identical digests.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_canonical_digest_full(
     amount_scale: &RegisteredScale,
     cut: &ProjectionCut,
     hwm_digests: &BTreeMap<String, (u64, [u8; 32])>,
     facts_ordered: &[(OrderedDecimalKey, &FilingFactRow)],
     tariffs_ordered: &[&TariffTextRow],
+    meas_ordered: &[(OrderedDecimalKey, &MeasVintageRow)],
+    closes_ordered: &[&PeriodCloseRow],
+    episodes_ordered: &[(OrderedDecimalKey, &EpisodeLeaderboardRow)],
 ) -> [u8; 32] {
     let mut h = Hasher::new();
     h.update(b"fpline.projection.state.v1");
@@ -351,7 +532,41 @@ pub(crate) fn compute_canonical_digest(
     for row in tariffs_ordered {
         row.hash_into(&mut h);
     }
+    if !meas_ordered.is_empty() || !closes_ordered.is_empty() || !episodes_ordered.is_empty() {
+        h.update(b"fpline.projection.m1_meas_ep.v1");
+        h.update(&(meas_ordered.len() as u64).to_le_bytes());
+        for (key, row) in meas_ordered {
+            row.hash_into(&mut h, key);
+        }
+        h.update(&(closes_ordered.len() as u64).to_le_bytes());
+        for row in closes_ordered {
+            row.hash_into(&mut h);
+        }
+        h.update(&(episodes_ordered.len() as u64).to_le_bytes());
+        for (key, row) in episodes_ordered {
+            row.hash_into(&mut h, key);
+        }
+    }
     *h.finalize().as_bytes()
+}
+
+pub(crate) fn compute_canonical_digest(
+    amount_scale: &RegisteredScale,
+    cut: &ProjectionCut,
+    hwm_digests: &BTreeMap<String, (u64, [u8; 32])>,
+    facts_ordered: &[(OrderedDecimalKey, &FilingFactRow)],
+    tariffs_ordered: &[&TariffTextRow],
+) -> [u8; 32] {
+    compute_canonical_digest_full(
+        amount_scale,
+        cut,
+        hwm_digests,
+        facts_ordered,
+        tariffs_ordered,
+        &[],
+        &[],
+        &[],
+    )
 }
 
 /// Deterministic ASCII case-folded word tokenizer shared by both backends for

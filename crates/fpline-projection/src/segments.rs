@@ -14,10 +14,11 @@ use fpline_runtime::storage::{
 
 use crate::keys::{ExactAggregate, OrderedDecimalKey, RegisteredScale, checked_aggregate_i128};
 use crate::model::{
-    FilingFactRow, FilingQuery, ProjectionBatch, ProjectionCut, ProjectionError, ProjectionEvent,
-    TariffTextRow, compute_canonical_digest, tokenize_text,
+    EpisodeLeaderboardQuery, EpisodeLeaderboardRow, FilingFactRow, FilingQuery, MeasVintageQuery,
+    MeasVintageRow, PeriodCloseRow, ProjectionBatch, ProjectionCut, ProjectionError,
+    ProjectionEvent, TariffTextRow, compute_canonical_digest_full, tokenize_text,
 };
-use crate::snapshot::{DecodedSnapshot, encode_verified_snapshot};
+use crate::snapshot::{DecodedSnapshot, FORMAT_VERSION_M1, encode_verified_snapshot_full};
 
 mod snapshot;
 
@@ -34,6 +35,11 @@ pub struct SegmentsEngine {
     amount_index: BTreeSet<(OrderedDecimalKey, String)>,
     tariffs: BTreeMap<String, TariffTextRow>,
     tariff_inverted: BTreeMap<String, BTreeSet<String>>,
+    meas_vintages: BTreeMap<String, (OrderedDecimalKey, MeasVintageRow)>,
+    meas_qty_index: BTreeSet<(OrderedDecimalKey, String)>,
+    period_closes: BTreeMap<String, PeriodCloseRow>,
+    episodes: BTreeMap<String, (OrderedDecimalKey, EpisodeLeaderboardRow)>,
+    episode_score_index: BTreeSet<(OrderedDecimalKey, String)>,
     cut: ProjectionCut,
 }
 
@@ -47,6 +53,11 @@ impl SegmentsEngine {
             amount_index: BTreeSet::new(),
             tariffs: BTreeMap::new(),
             tariff_inverted: BTreeMap::new(),
+            meas_vintages: BTreeMap::new(),
+            meas_qty_index: BTreeSet::new(),
+            period_closes: BTreeMap::new(),
+            episodes: BTreeMap::new(),
+            episode_score_index: BTreeSet::new(),
             cut: ProjectionCut::genesis(),
         }
     }
@@ -61,6 +72,11 @@ impl SegmentsEngine {
         self.amount_index.clear();
         self.tariffs.clear();
         self.tariff_inverted.clear();
+        self.meas_vintages.clear();
+        self.meas_qty_index.clear();
+        self.period_closes.clear();
+        self.episodes.clear();
+        self.episode_score_index.clear();
         self.cut = ProjectionCut::genesis();
     }
 
@@ -104,6 +120,9 @@ impl SegmentsEngine {
         // Validate every event's exact scale before mutating any index (all-or-nothing batch).
         let mut validated_facts = Vec::new();
         let mut validated_tariffs = Vec::new();
+        let mut validated_meas = Vec::new();
+        let mut validated_closes = Vec::new();
+        let mut validated_episodes = Vec::new();
         for event in &batch.events {
             match event {
                 ProjectionEvent::UpsertFilingFact(row) => {
@@ -112,6 +131,17 @@ impl SegmentsEngine {
                 }
                 ProjectionEvent::UpsertTariffText(row) => {
                     validated_tariffs.push(row.clone());
+                }
+                ProjectionEvent::UpsertMeasVintage(row) => {
+                    let (_, key) = row.ordered_qty_key(&self.amount_scale)?;
+                    validated_meas.push((key, row.clone()));
+                }
+                ProjectionEvent::UpsertPeriodClose(row) => {
+                    validated_closes.push(row.clone());
+                }
+                ProjectionEvent::UpsertEpisodeRoot(row) => {
+                    let (_, key) = row.ordered_score_key(&self.amount_scale)?;
+                    validated_episodes.push((key, row.clone()));
                 }
             }
         }
@@ -122,10 +152,48 @@ impl SegmentsEngine {
         for row in validated_tariffs {
             self.upsert_tariff(row);
         }
+        for (key, row) in validated_meas {
+            self.upsert_meas(key, row);
+        }
+        for row in validated_closes {
+            self.period_closes.insert(row.close_id.clone(), row);
+        }
+        for (key, row) in validated_episodes {
+            self.upsert_episode(key, row);
+        }
 
         self.hwm
             .insert(batch.context.clone(), (batch.seq, batch.batch_digest));
         Ok(())
+    }
+
+    fn upsert_meas(&mut self, key: OrderedDecimalKey, row: MeasVintageRow) {
+        if row.vintage > 0 {
+            for (_, existing) in self.meas_vintages.values_mut() {
+                if existing.point_id == row.point_id
+                    && existing.gas_day == row.gas_day
+                    && existing.vintage < row.vintage
+                    && existing.superseded_by.is_none()
+                {
+                    existing.superseded_by = Some(row.vintage);
+                }
+            }
+        }
+        if let Some((old_key, _)) = self.meas_vintages.remove(&row.claim_id) {
+            self.meas_qty_index.remove(&(old_key, row.claim_id.clone()));
+        }
+        self.meas_qty_index.insert((key, row.claim_id.clone()));
+        self.meas_vintages.insert(row.claim_id.clone(), (key, row));
+    }
+
+    fn upsert_episode(&mut self, key: OrderedDecimalKey, row: EpisodeLeaderboardRow) {
+        if let Some((old_key, _)) = self.episodes.remove(&row.episode_id) {
+            self.episode_score_index
+                .remove(&(old_key, row.episode_id.clone()));
+        }
+        self.episode_score_index
+            .insert((key, row.episode_id.clone()));
+        self.episodes.insert(row.episode_id.clone(), (key, row));
     }
 
     fn upsert_fact(&mut self, key: OrderedDecimalKey, row: FilingFactRow) {
@@ -313,6 +381,155 @@ impl SegmentsEngine {
             .collect()
     }
 
+    /// Query `CELL-MEAS` measurement vintages ordered strictly by `(OrderedDecimalKey ASC, claim_id ASC)`.
+    pub fn query_meas_vintages(
+        &self,
+        query: &MeasVintageQuery,
+    ) -> Result<Vec<MeasVintageRow>, ProjectionError> {
+        let min_key = match query.min_qty {
+            Some((m, s)) => Some(self.amount_scale.encode_exact(m, s)?.1),
+            None => None,
+        };
+        let max_key = match query.max_qty {
+            Some((m, s)) => Some(self.amount_scale.encode_exact(m, s)?.1),
+            None => None,
+        };
+        let mut out = Vec::new();
+        for (key, claim_id) in &self.meas_qty_index {
+            if let Some(lo) = min_key
+                && *key < lo
+            {
+                continue;
+            }
+            if let Some(hi) = max_key
+                && *key > hi
+            {
+                break;
+            }
+            let Some((_, row)) = self.meas_vintages.get(claim_id) else {
+                continue;
+            };
+            if let Some(ref pt) = query.point_id
+                && &row.point_id != pt
+            {
+                continue;
+            }
+            if let Some(ref gd) = query.gas_day
+                && &row.gas_day != gd
+            {
+                continue;
+            }
+            if let Some(v) = query.vintage
+                && row.vintage != v
+            {
+                continue;
+            }
+            if !query.include_superseded && row.superseded_by.is_some() {
+                continue;
+            }
+            out.push(row.clone());
+        }
+        Ok(out)
+    }
+
+    /// Checked Rust `i128` sum/aggregate over `CELL-MEAS` quantities (never SQL `SUM`/`AVG`).
+    pub fn aggregate_meas_quantities(
+        &self,
+        query: &MeasVintageQuery,
+    ) -> Result<ExactAggregate, ProjectionError> {
+        let rows = self.query_meas_vintages(query)?;
+        let mut expected_unit: Option<&str> = None;
+        let mut scaled = Vec::with_capacity(rows.len());
+        for row in &rows {
+            if let Some(first) = expected_unit {
+                if row.qty_unit != first {
+                    return Err(ProjectionError::MixedUnits {
+                        first_unit: first.to_owned(),
+                        conflicting_unit: row.qty_unit.clone(),
+                    });
+                }
+            } else {
+                expected_unit = Some(row.qty_unit.as_str());
+            }
+            let (m, _) = row.ordered_qty_key(&self.amount_scale)?;
+            scaled.push(m);
+        }
+        Ok(checked_aggregate_i128(&scaled, self.amount_scale.scale)?)
+    }
+
+    /// Query `CELL-MEAS` period closes ordered deterministically by `close_id ASC`.
+    #[must_use]
+    pub fn query_period_closes(&self, period: Option<&str>) -> Vec<PeriodCloseRow> {
+        self.period_closes
+            .values()
+            .filter(|r| period.is_none_or(|p| r.period == p))
+            .cloned()
+            .collect()
+    }
+
+    /// Query `CELL-EP` leaderboard rows ordered strictly by `(OrderedDecimalKey ASC, episode_id ASC)`.
+    pub fn query_episode_leaderboard(
+        &self,
+        query: &EpisodeLeaderboardQuery,
+    ) -> Result<Vec<EpisodeLeaderboardRow>, ProjectionError> {
+        let min_key = match query.min_score {
+            Some((m, s)) => Some(self.amount_scale.encode_exact(m, s)?.1),
+            None => None,
+        };
+        let max_key = match query.max_score {
+            Some((m, s)) => Some(self.amount_scale.encode_exact(m, s)?.1),
+            None => None,
+        };
+        let mut out = Vec::new();
+        for (key, ep_id) in &self.episode_score_index {
+            if let Some(lo) = min_key
+                && *key < lo
+            {
+                continue;
+            }
+            if let Some(hi) = max_key
+                && *key > hi
+            {
+                break;
+            }
+            let Some((_, row)) = self.episodes.get(ep_id) else {
+                continue;
+            };
+            if let Some(ref cid) = query.campaign_id
+                && &row.campaign_id != cid
+            {
+                continue;
+            }
+            out.push(row.clone());
+        }
+        Ok(out)
+    }
+
+    /// Checked Rust `i128` aggregation over `CELL-EP` leaderboard scores.
+    pub fn aggregate_episode_scores(
+        &self,
+        query: &EpisodeLeaderboardQuery,
+    ) -> Result<ExactAggregate, ProjectionError> {
+        let rows = self.query_episode_leaderboard(query)?;
+        let mut expected_unit: Option<&str> = None;
+        let mut scaled = Vec::with_capacity(rows.len());
+        for row in &rows {
+            if let Some(first) = expected_unit {
+                if row.score_unit != first {
+                    return Err(ProjectionError::MixedUnits {
+                        first_unit: first.to_owned(),
+                        conflicting_unit: row.score_unit.clone(),
+                    });
+                }
+            } else {
+                expected_unit = Some(row.score_unit.as_str());
+            }
+            let (m, _) = row.ordered_score_key(&self.amount_scale)?;
+            scaled.push(m);
+        }
+        Ok(checked_aggregate_i128(&scaled, self.amount_scale.scale)?)
+    }
+
     /// Compute the canonical portable BLAKE3 digest over the full projected state.
     #[must_use]
     pub fn canonical_digest(&self) -> [u8; 32] {
@@ -322,12 +539,26 @@ impl SegmentsEngine {
             .filter_map(|(k, id)| self.facts.get(id).map(|(_, row)| (*k, row)))
             .collect();
         let ordered_tariffs: Vec<&TariffTextRow> = self.tariffs.values().collect();
-        compute_canonical_digest(
+        let ordered_meas: Vec<(OrderedDecimalKey, &MeasVintageRow)> = self
+            .meas_qty_index
+            .iter()
+            .filter_map(|(k, id)| self.meas_vintages.get(id).map(|(_, row)| (*k, row)))
+            .collect();
+        let ordered_closes: Vec<&PeriodCloseRow> = self.period_closes.values().collect();
+        let ordered_eps: Vec<(OrderedDecimalKey, &EpisodeLeaderboardRow)> = self
+            .episode_score_index
+            .iter()
+            .filter_map(|(k, id)| self.episodes.get(id).map(|(_, row)| (*k, row)))
+            .collect();
+        compute_canonical_digest_full(
             &self.amount_scale,
             &self.cut,
             &self.hwm,
             &ordered_facts,
             &ordered_tariffs,
+            &ordered_meas,
+            &ordered_closes,
+            &ordered_eps,
         )
     }
 
@@ -340,12 +571,26 @@ impl SegmentsEngine {
             .filter_map(|(k, id)| self.facts.get(id).map(|(_, row)| (*k, row)))
             .collect();
         let ordered_tariffs: Vec<&TariffTextRow> = self.tariffs.values().collect();
-        encode_verified_snapshot(
+        let ordered_meas: Vec<(OrderedDecimalKey, &MeasVintageRow)> = self
+            .meas_qty_index
+            .iter()
+            .filter_map(|(k, id)| self.meas_vintages.get(id).map(|(_, row)| (*k, row)))
+            .collect();
+        let ordered_closes: Vec<&PeriodCloseRow> = self.period_closes.values().collect();
+        let ordered_eps: Vec<(OrderedDecimalKey, &EpisodeLeaderboardRow)> = self
+            .episode_score_index
+            .iter()
+            .filter_map(|(k, id)| self.episodes.get(id).map(|(_, row)| (*k, row)))
+            .collect();
+        encode_verified_snapshot_full(
             &self.amount_scale,
             &self.cut,
             &self.hwm,
             &ordered_facts,
             &ordered_tariffs,
+            &ordered_meas,
+            &ordered_closes,
+            &ordered_eps,
         )
     }
 
@@ -364,6 +609,17 @@ impl SegmentsEngine {
                     .insert(row.tariff_id.clone());
             }
             self.tariffs.insert(row.tariff_id.clone(), row);
+        }
+        for (key, row) in decoded.meas_vintages {
+            self.meas_qty_index.insert((key, row.claim_id.clone()));
+            self.meas_vintages.insert(row.claim_id.clone(), (key, row));
+        }
+        for row in decoded.period_closes {
+            self.period_closes.insert(row.close_id.clone(), row);
+        }
+        for (key, row) in decoded.episodes {
+            self.episode_score_index.insert((key, row.episode_id.clone()));
+            self.episodes.insert(row.episode_id.clone(), (key, row));
         }
         self.hwm = decoded.hwm;
         self.cut = decoded.cut;
@@ -421,10 +677,85 @@ impl SegmentsEngine {
             body.extend_from_slice(&row.source_cas_digest);
         }
 
+        let has_m1 = !self.meas_vintages.is_empty()
+            || !self.period_closes.is_empty()
+            || !self.episodes.is_empty();
+        let wire_version = if has_m1 { FORMAT_VERSION_M1 } else { FORMAT_VERSION };
+        if has_m1 {
+            write_count(&mut body, self.meas_vintages.len())?;
+            for (key, id) in &self.meas_qty_index {
+                if let Some((_, row)) = self.meas_vintages.get(id) {
+                    body.extend_from_slice(key.as_bytes());
+                    write_str(&mut body, &row.claim_id)?;
+                    write_str(&mut body, &row.context)?;
+                    body.extend_from_slice(&row.seq.to_le_bytes());
+                    write_str(&mut body, &row.point_id)?;
+                    write_str(&mut body, &row.gas_day)?;
+                    body.extend_from_slice(&row.vintage.to_le_bytes());
+                    match row.superseded_by {
+                        None => body.push(0),
+                        Some(v) => {
+                            body.push(1);
+                            body.extend_from_slice(&v.to_le_bytes());
+                        }
+                    }
+                    body.extend_from_slice(&row.qty_mantissa.to_le_bytes());
+                    body.push(row.qty_scale);
+                    write_str(&mut body, &row.qty_unit)?;
+                    write_str(&mut body, &row.qty_basis)?;
+                    body.extend_from_slice(&row.source_cas_digest);
+                    body.extend_from_slice(&row.record_digest);
+                }
+            }
+            write_count(&mut body, self.period_closes.len())?;
+            for row in self.period_closes.values() {
+                write_str(&mut body, &row.close_id)?;
+                write_str(&mut body, &row.context)?;
+                body.extend_from_slice(&row.seq.to_le_bytes());
+                write_str(&mut body, &row.period)?;
+                write_str(&mut body, &row.close_policy_id)?;
+                body.extend_from_slice(&row.vintage.to_le_bytes());
+                write_str(&mut body, &row.physical_status)?;
+                write_str(&mut body, &row.evidence_status)?;
+                write_str(&mut body, &row.title_status)?;
+                write_str(&mut body, &row.tracker_status)?;
+                write_str(&mut body, &row.settlement_status)?;
+                body.extend_from_slice(&row.imbalance_mantissa.to_le_bytes());
+                body.push(row.imbalance_scale);
+                write_str(&mut body, &row.imbalance_unit)?;
+                body.extend_from_slice(&row.source_cas_digest);
+            }
+            write_count(&mut body, self.episodes.len())?;
+            for (key, id) in &self.episode_score_index {
+                if let Some((_, row)) = self.episodes.get(id) {
+                    body.extend_from_slice(key.as_bytes());
+                    write_str(&mut body, &row.episode_id)?;
+                    write_str(&mut body, &row.context)?;
+                    body.extend_from_slice(&row.seq.to_le_bytes());
+                    write_str(&mut body, &row.campaign_id)?;
+                    body.extend_from_slice(&row.episode_bundle_root);
+                    body.extend_from_slice(&row.campaign_manifest_digest);
+                    write_str(&mut body, &row.scorer_receipt_id)?;
+                    body.extend_from_slice(&row.scorer_receipt_digest);
+                    body.extend_from_slice(&row.seed_commitment);
+                    body.extend_from_slice(&row.score_mantissa.to_le_bytes());
+                    body.push(row.score_scale);
+                    write_str(&mut body, &row.score_unit)?;
+                    match &row.aborted_reason {
+                        None => body.push(0),
+                        Some(r) => {
+                            body.push(1);
+                            write_str(&mut body, r)?;
+                        }
+                    }
+                }
+            }
+        }
+
         let mut frame = Vec::with_capacity(16 + body.len() + 36);
         frame.extend_from_slice(MAGIC);
         frame.extend_from_slice(&KIND_PROJ_SEG.to_le_bytes());
-        frame.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        frame.extend_from_slice(&wire_version.to_le_bytes());
         frame.extend_from_slice(&(body.len() as u64).to_le_bytes());
         frame.extend_from_slice(&body);
         let crc = crc32c_portable(&frame);

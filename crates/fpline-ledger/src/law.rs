@@ -1,9 +1,12 @@
 //! Commit-time law hook (D-08, §39.6, BD-023): exact zero-tolerance i128 allocation
 //! conservation (`Σ ALC + OBA == M` for gas; `Σ NSV == TicketNSV` for liquids).
 
-use crate::batch::LedgerBatch;
+use crate::batch::{ContextId, LedgerBatch};
 use fpline_core::determinism::{ClassifiedOutput, OutputClass};
+use fpline_core::hash::Digest;
 use fpline_core::numeric::checked_sum_i128;
+use fpline_formats::json::{self, Value as JsonValue};
+use fpline_formats::trench_m1::EpisodeRootPublication;
 use std::fmt;
 
 /// Exact gas point-day allocation claim checked at commit with zero tolerance.
@@ -45,6 +48,39 @@ impl LawRefusal {
             code: 101,
             title: "AllocationIncomplete",
             exit_code: 3,
+            detail: detail.into(),
+        }
+    }
+
+    /// `FPLINE-REF-108 EditNotSupersede` (exit 3): attempting to edit an existing
+    /// measurement vintage or authority record in place rather than writing `v + 1`.
+    pub fn edit_not_supersede(detail: impl Into<String>) -> Self {
+        Self {
+            code: 108,
+            title: "EditNotSupersede",
+            exit_code: 3,
+            detail: detail.into(),
+        }
+    }
+
+    /// `FPLINE-REF-601 SealedTruthAccess` (exit 7): plant-state, sealed-truth, or raw
+    /// seed bytes attempted on `CELL-EP` (`D-20`, `INV-SUB-13`).
+    pub fn sealed_truth_access(detail: impl Into<String>) -> Self {
+        Self {
+            code: 601,
+            title: "SealedTruthAccess",
+            exit_code: 7,
+            detail: detail.into(),
+        }
+    }
+
+    /// `FPLINE-REF-602 AccessClassViolation` (exit 7): `CELL-EP` root publication
+    /// missing a valid `fpline-scored` `SealReceipt` (`rcpt_`) or CAS root binding.
+    pub fn unreceipted_episode_root(detail: impl Into<String>) -> Self {
+        Self {
+            code: 602,
+            title: "AccessClassViolation",
+            exit_code: 7,
             detail: detail.into(),
         }
     }
@@ -234,4 +270,194 @@ fn parse_liquids_allocation(text: &str) -> Result<LiquidsAllocationCheck, LawRef
         shipper_nsv,
         delivery_ticket_nsv,
     })
+}
+
+/// Built-in commit law enforcing the `CELL-EP` authority boundary (`BD-110`, `D-20`, `INV-SUB-13`):
+/// - Refuses any plant-state, sealed-truth, or raw-seed delta (`FPLINE-REF-601 SealedTruthAccess`).
+/// - Requires every `CELL-EP` bundle-root publication to carry a valid `fpline-scored`
+///   `SealReceipt` (`rcpt_`), non-zero `seed_commitment`, non-zero `campaign_manifest_digest`,
+///   and matching `cas_root`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CellEpBoundaryLaw;
+
+const FORBIDDEN_EP_KEYS: &[&str] = &[
+    "plant_state",
+    "plant_state_delta",
+    "sealed_truth",
+    "sealed_seed",
+    "seed_bytes",
+    "truth_world",
+    "pressures",
+    "flows",
+    "linepack",
+];
+
+impl CommitLaw for CellEpBoundaryLaw {
+    fn law_id(&self) -> &'static str {
+        "LAW-BD110-CELL-EP-BOUNDARY"
+    }
+
+    fn check(&self, batch: &LedgerBatch) -> Result<(), LawRefusal> {
+        if batch.context != ContextId::CellEp {
+            return Ok(());
+        }
+        if batch.deltas.is_empty() {
+            return Err(LawRefusal::unreceipted_episode_root(
+                "CELL-EP batch must contain at least one sealed root or abort delta",
+            ));
+        }
+        for delta in &batch.deltas {
+            let kind_lc = delta.kind.to_ascii_lowercase();
+            if kind_lc.contains("plant")
+                || kind_lc.contains("truth")
+                || kind_lc.contains("seed_bytes")
+                || kind_lc.contains("raw_seed")
+                || kind_lc.contains("step_state")
+            {
+                return Err(LawRefusal::sealed_truth_access(format!(
+                    "CELL-EP refuses delta kind `{}`: plant state and sealed truth never enter CELL-EP (INV-SUB-13)",
+                    delta.kind
+                )));
+            }
+            match delta.kind.as_str() {
+                "ep.root" | "ep.root.v1" | "ep.root.v2" => {
+                    validate_ep_root_delta(delta.cas_root, &delta.payload)?;
+                }
+                "ep.abort" => {
+                    validate_ep_abort_delta(&delta.payload)?;
+                }
+                other => {
+                    return Err(LawRefusal::sealed_truth_access(format!(
+                        "CELL-EP refuses unauthorized delta kind `{other}` (only ep.root / ep.abort permitted; INV-SUB-13)"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_ep_root_delta(cas_root: Option<Digest>, payload: &[u8]) -> Result<(), LawRefusal> {
+    if payload.starts_with(b"FPLN") {
+        let (rec, _) = EpisodeRootPublication::decode_frame(payload).map_err(|e| {
+            LawRefusal::unreceipted_episode_root(format!(
+                "invalid FPLN EpisodeRootPublication (requires fpline-scored rcpt_ and seed_commitment): {e}"
+            ))
+        })?;
+        if cas_root != Some(rec.episode_bundle_root) {
+            return Err(LawRefusal::unreceipted_episode_root(
+                "CELL-EP delta cas_root must equal EpisodeRootPublication.episode_bundle_root",
+            ));
+        }
+        return Ok(());
+    }
+
+    let val = json::parse(payload).map_err(|e| {
+        LawRefusal::unreceipted_episode_root(format!(
+            "CELL-EP ep.root payload must be FPLN EpisodeRootPublication or canonical JSON: {e}"
+        ))
+    })?;
+    let JsonValue::Object(_) = &val else {
+        return Err(LawRefusal::unreceipted_episode_root(
+            "CELL-EP ep.root JSON payload must be an object",
+        ));
+    };
+    for forbidden in FORBIDDEN_EP_KEYS {
+        if val.get(forbidden).is_some() {
+            return Err(LawRefusal::sealed_truth_access(format!(
+                "CELL-EP refuses forbidden field `{forbidden}` (INV-SUB-13, D-20)"
+            )));
+        }
+    }
+    let req_str = |k: &str| -> Result<&str, LawRefusal> {
+        val.get(k)
+            .and_then(JsonValue::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                LawRefusal::unreceipted_episode_root(format!("CELL-EP ep.root missing `{k}`"))
+            })
+    };
+    let req_digest = |k: &str| -> Result<Digest, LawRefusal> {
+        let hex = req_str(k)?;
+        let d = Digest::parse_hex(hex).map_err(|_| {
+            LawRefusal::unreceipted_episode_root(format!("CELL-EP `{k}` invalid hex digest"))
+        })?;
+        if d.as_bytes() == &[0u8; 32] {
+            return Err(LawRefusal::unreceipted_episode_root(format!(
+                "CELL-EP `{k}` must be non-zero"
+            )));
+        }
+        Ok(d)
+    };
+    let ep_id = req_str("episode_id")?;
+    if !ep_id.starts_with("ep_") {
+        return Err(LawRefusal::unreceipted_episode_root(
+            "CELL-EP episode_id must carry ep_ prefix",
+        ));
+    }
+    let cmp_id = req_str("campaign_id")?;
+    if !cmp_id.starts_with("cmp_") {
+        return Err(LawRefusal::unreceipted_episode_root(
+            "CELL-EP campaign_id must carry cmp_ prefix",
+        ));
+    }
+    let bundle_root = req_digest("episode_bundle_root")?;
+    if cas_root != Some(bundle_root) {
+        return Err(LawRefusal::unreceipted_episode_root(
+            "CELL-EP delta cas_root must match episode_bundle_root",
+        ));
+    }
+    let _manifest_dig = req_digest("campaign_manifest_digest")?;
+    let rcpt_id = req_str("scorer_receipt_id")?;
+    if !rcpt_id.starts_with("rcpt_") {
+        return Err(LawRefusal::unreceipted_episode_root(
+            "CELL-EP scorer_receipt_id must carry rcpt_ prefix",
+        ));
+    }
+    let _rcpt_dig = req_digest("scorer_receipt_digest")?;
+    let principal = req_str("scorer_principal")?;
+    if principal != "fpline-scored" && !principal.starts_with("fpline-scored:") {
+        return Err(LawRefusal::unreceipted_episode_root(format!(
+            "CELL-EP scorer_principal `{principal}` is not fpline-scored"
+        )));
+    }
+    let _seed_commit = req_digest("seed_commitment")?;
+    Ok(())
+}
+
+fn validate_ep_abort_delta(payload: &[u8]) -> Result<(), LawRefusal> {
+    let val = json::parse(payload).map_err(|e| {
+        LawRefusal::unreceipted_episode_root(format!("CELL-EP ep.abort invalid JSON: {e}"))
+    })?;
+    let JsonValue::Object(_) = &val else {
+        return Err(LawRefusal::unreceipted_episode_root(
+            "CELL-EP ep.abort payload must be a JSON object",
+        ));
+    };
+    for forbidden in FORBIDDEN_EP_KEYS {
+        if val.get(forbidden).is_some() {
+            return Err(LawRefusal::sealed_truth_access(format!(
+                "CELL-EP ep.abort refuses forbidden field `{forbidden}` (INV-SUB-13)"
+            )));
+        }
+    }
+    let ep_id = val
+        .get("episode_id")
+        .and_then(JsonValue::as_str)
+        .filter(|s| s.starts_with("ep_"))
+        .ok_or_else(|| {
+            LawRefusal::unreceipted_episode_root("CELL-EP ep.abort missing ep_ episode_id")
+        })?;
+    let _ = ep_id;
+    if val
+        .get("aborted_reason")
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .is_none()
+    {
+        return Err(LawRefusal::unreceipted_episode_root(
+            "CELL-EP ep.abort requires non-empty aborted_reason",
+        ));
+    }
+    Ok(())
 }

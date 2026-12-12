@@ -1,6 +1,8 @@
 //! Read the original FMT-PROJ-1 writer's 16-byte header, body, CRC32C and BLAKE3 trailer.
 
 use super::{FORMAT_VERSION, KIND_PROJ_SEG, MAGIC, SegmentsEngine};
+use crate::model::{EpisodeLeaderboardRow, MeasVintageRow, PeriodCloseRow};
+use crate::snapshot::FORMAT_VERSION_M1;
 use crate::{FilingFactRow, ProjectionCut, ProjectionError, RegisteredScale, TariffTextRow};
 use fpline_core::hash::hash;
 use fpline_runtime::storage::crc32c_portable;
@@ -68,14 +70,99 @@ impl<'a> Reader<'a> {
             source_cas_digest: self.array()?,
         })
     }
+
+    fn meas(&mut self) -> Result<MeasVintageRow, ProjectionError> {
+        let claim_id = self.string()?;
+        let context = self.string()?;
+        let seq = u64::from_le_bytes(self.array()?);
+        let point_id = self.string()?;
+        let gas_day = self.string()?;
+        let vintage = self.u32()?;
+        let superseded_by = match self.array::<1>()?[0] {
+            0 => None,
+            1 => Some(self.u32()?),
+            _ => return Err(invalid("invalid meas superseded_by tag")),
+        };
+        Ok(MeasVintageRow {
+            claim_id,
+            context,
+            seq,
+            point_id,
+            gas_day,
+            vintage,
+            superseded_by,
+            qty_mantissa: i128::from_le_bytes(self.array()?),
+            qty_scale: self.array::<1>()?[0],
+            qty_unit: self.string()?,
+            qty_basis: self.string()?,
+            source_cas_digest: self.array()?,
+            record_digest: self.array()?,
+        })
+    }
+
+    fn period_close(&mut self) -> Result<PeriodCloseRow, ProjectionError> {
+        Ok(PeriodCloseRow {
+            close_id: self.string()?,
+            context: self.string()?,
+            seq: u64::from_le_bytes(self.array()?),
+            period: self.string()?,
+            close_policy_id: self.string()?,
+            vintage: self.u32()?,
+            physical_status: self.string()?,
+            evidence_status: self.string()?,
+            title_status: self.string()?,
+            tracker_status: self.string()?,
+            settlement_status: self.string()?,
+            imbalance_mantissa: i128::from_le_bytes(self.array()?),
+            imbalance_scale: self.array::<1>()?[0],
+            imbalance_unit: self.string()?,
+            source_cas_digest: self.array()?,
+        })
+    }
+
+    fn episode(&mut self) -> Result<EpisodeLeaderboardRow, ProjectionError> {
+        let episode_id = self.string()?;
+        let context = self.string()?;
+        let seq = u64::from_le_bytes(self.array()?);
+        let campaign_id = self.string()?;
+        let episode_bundle_root = self.array()?;
+        let campaign_manifest_digest = self.array()?;
+        let scorer_receipt_id = self.string()?;
+        let scorer_receipt_digest = self.array()?;
+        let seed_commitment = self.array()?;
+        let score_mantissa = i128::from_le_bytes(self.array()?);
+        let score_scale = self.array::<1>()?[0];
+        let score_unit = self.string()?;
+        let aborted_reason = match self.array::<1>()?[0] {
+            0 => None,
+            1 => Some(self.string()?),
+            _ => return Err(invalid("invalid episode aborted_reason tag")),
+        };
+        Ok(EpisodeLeaderboardRow {
+            episode_id,
+            context,
+            seq,
+            campaign_id,
+            episode_bundle_root,
+            campaign_manifest_digest,
+            scorer_receipt_id,
+            scorer_receipt_digest,
+            seed_commitment,
+            score_mantissa,
+            score_scale,
+            score_unit,
+            aborted_reason,
+        })
+    }
 }
 
-fn body(frame: &[u8]) -> Result<Reader<'_>, ProjectionError> {
+fn body(frame: &[u8]) -> Result<(Reader<'_>, u16), ProjectionError> {
     let mut input = Reader(frame);
-    if &input.array::<4>()? != MAGIC
-        || u16::from_le_bytes(input.array()?) != KIND_PROJ_SEG
-        || u16::from_le_bytes(input.array()?) != FORMAT_VERSION
-    {
+    if &input.array::<4>()? != MAGIC || u16::from_le_bytes(input.array()?) != KIND_PROJ_SEG {
+        return Err(invalid("unknown magic, kind or version"));
+    }
+    let version = u16::from_le_bytes(input.array()?);
+    if version != FORMAT_VERSION && version != FORMAT_VERSION_M1 {
         return Err(invalid("unknown magic, kind or version"));
     }
     let count = usize::try_from(u64::from_le_bytes(input.array()?))
@@ -92,7 +179,7 @@ fn body(frame: &[u8]) -> Result<Reader<'_>, ProjectionError> {
     {
         return Err(invalid("checksum or frame digest mismatch"));
     }
-    Ok(Reader(body))
+    Ok((Reader(body), version))
 }
 
 impl SegmentsEngine {
@@ -104,7 +191,7 @@ impl SegmentsEngine {
         expected_cut: &ProjectionCut,
         expected_root: [u8; 32],
     ) -> Result<Self, ProjectionError> {
-        let mut input = body(frame)?;
+        let (mut input, version) = body(frame)?;
         if input.array::<32>()? != expected_root
             || input.string()? != expected_cut.anchor_id
             || input.array::<32>()? != expected_cut.anchor_digest
@@ -144,6 +231,41 @@ impl SegmentsEngine {
                 return Err(invalid("duplicate or unordered tariff"));
             }
             engine.tariffs.insert(row.tariff_id.clone(), row);
+        }
+        if version == FORMAT_VERSION_M1 {
+            for _ in 0..input.u32()? {
+                let stored_key: [u8; 16] = input.array()?;
+                let row = input.meas()?;
+                let (_, key) = row.ordered_qty_key(&engine.amount_scale)?;
+                if key.as_bytes() != &stored_key
+                    || engine.meas_vintages.contains_key(&row.claim_id)
+                    || engine.meas_qty_index.last().is_some_and(|(lk, lid)| (lk, lid) >= (&key, &row.claim_id))
+                {
+                    return Err(invalid("incorrect decimal key, duplicate or unordered meas vintage"));
+                }
+                engine.meas_qty_index.insert((key, row.claim_id.clone()));
+                engine.meas_vintages.insert(row.claim_id.clone(), (key, row));
+            }
+            for _ in 0..input.u32()? {
+                let row = input.period_close()?;
+                if engine.period_closes.last_key_value().is_some_and(|(last, _)| last >= &row.close_id) {
+                    return Err(invalid("duplicate or unordered period close"));
+                }
+                engine.period_closes.insert(row.close_id.clone(), row);
+            }
+            for _ in 0..input.u32()? {
+                let stored_key: [u8; 16] = input.array()?;
+                let row = input.episode()?;
+                let (_, key) = row.ordered_score_key(&engine.amount_scale)?;
+                if key.as_bytes() != &stored_key
+                    || engine.episodes.contains_key(&row.episode_id)
+                    || engine.episode_score_index.last().is_some_and(|(lk, lid)| (lk, lid) >= (&key, &row.episode_id))
+                {
+                    return Err(invalid("incorrect decimal key, duplicate or unordered episode"));
+                }
+                engine.episode_score_index.insert((key, row.episode_id.clone()));
+                engine.episodes.insert(row.episode_id.clone(), (key, row));
+            }
         }
         if !input.0.is_empty() {
             return Err(invalid("trailing body bytes"));

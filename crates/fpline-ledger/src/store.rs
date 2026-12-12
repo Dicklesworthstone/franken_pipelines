@@ -5,10 +5,12 @@ use crate::batch::{
     ContextId, DeltaRecord, HeadWitness, LedgerBatch, MmrAccumulator, SEG_VERSION_POLICY,
     SegmentFooter, encode_segment,
 };
-use crate::law::{AllocationConservationLaw, CommitLaw, LawRefusal};
+use crate::law::{AllocationConservationLaw, CellEpBoundaryLaw, CommitLaw, LawRefusal};
 use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 use fpline_core::hash::{self, Digest};
 use fpline_formats::CodecError;
+use fpline_formats::json::{self, Value as JsonValue};
+use fpline_formats::trench_m1::MeasVintageDelta;
 use fpline_runtime::budget::RuntimeRefusal;
 use fpline_runtime::storage::{
     BackendManifest, DurabilityClass, DurableFs, IntegrityCheck, OsDurableFs, PersistFault,
@@ -306,6 +308,9 @@ pub struct LedgerStore {
     owners: BTreeMap<ContextId, String>,
     batches: BTreeMap<ContextId, Vec<LedgerBatch>>,
     subject_heads: BTreeMap<(ContextId, String), ContextHead>,
+    /// In-memory keyed vintage index for `CELL-MEAS`, rebuilt deterministically at open/repair (`BD-110`).
+    /// Maps `(point_id, gas_day)` -> `{ vintage -> (batch_seq, claim_payload_digest) }`.
+    meas_vintages: BTreeMap<(String, String), BTreeMap<u32, (u64, Digest)>>,
     degraded: BTreeMap<ContextId, RuntimeRefusal>,
     generations: BTreeMap<ContextId, u64>,
     staged_combiner: BTreeMap<String, Vec<LedgerBatch>>,
@@ -447,12 +452,16 @@ impl LedgerStore {
             owners: BTreeMap::new(),
             batches: BTreeMap::new(),
             subject_heads: BTreeMap::new(),
+            meas_vintages: BTreeMap::new(),
             degraded: BTreeMap::new(),
             generations: BTreeMap::new(),
             staged_combiner: BTreeMap::new(),
             committed_combiner: BTreeMap::new(),
             active_combiner_segments: BTreeMap::new(),
-            laws: vec![Box::new(AllocationConservationLaw)],
+            laws: vec![
+                Box::new(AllocationConservationLaw),
+                Box::new(CellEpBoundaryLaw),
+            ],
         };
         store.load_existing_segments()?;
         store.load_committed_transactions()?;
@@ -562,6 +571,38 @@ impl LedgerStore {
 
     pub fn is_degraded(&self, context: ContextId) -> Option<&RuntimeRefusal> {
         self.degraded.get(&context)
+    }
+
+    /// Look up committed `(batch_seq, payload_digest)` for one `CELL-MEAS` `(point_id, gas_day, vintage)`.
+    #[must_use]
+    pub fn meas_vintage(&self, point_id: &str, gas_day: &str, vintage: u32) -> Option<(u64, Digest)> {
+        self.meas_vintages
+            .get(&(point_id.to_owned(), gas_day.to_owned()))
+            .and_then(|vmap| vmap.get(&vintage).copied())
+    }
+
+    /// Return the latest committed `(vintage, batch_seq, payload_digest)` for `(point_id, gas_day)`.
+    #[must_use]
+    pub fn meas_latest_vintage(&self, point_id: &str, gas_day: &str) -> Option<(u32, u64, Digest)> {
+        self.meas_vintages
+            .get(&(point_id.to_owned(), gas_day.to_owned()))
+            .and_then(|vmap| vmap.last_key_value().map(|(&v, &(seq, dig))| (v, seq, dig)))
+    }
+
+    /// True iff `(point_id, gas_day, vintage)` exists in `CELL-MEAS` and has NOT been superseded by `v + 1`.
+    #[must_use]
+    pub fn meas_vintage_is_active(&self, point_id: &str, gas_day: &str, vintage: u32) -> bool {
+        self.meas_latest_vintage(point_id, gas_day)
+            .is_some_and(|(latest_v, _, _)| latest_v == vintage)
+    }
+
+    /// Look up the last committed `ContextHead` for a keyed `(context, subject)`.
+    #[must_use]
+    pub fn subject_head(&self, context: ContextId, subject: &str) -> ContextHead {
+        self.subject_heads
+            .get(&(context, subject.to_owned()))
+            .copied()
+            .unwrap_or(ContextHead::GENESIS)
     }
 
     /// Append a single-context batch using the real OS durable filesystem.
@@ -727,6 +768,12 @@ impl LedgerStore {
             self.validate_witnesses(&witnesses)?;
         }
 
+        // 4b. Enforce CELL-MEAS immutability (`108 EditNotSupersede`) and supersession chain
+        // against the writer's in-memory keyed vintage index BEFORE consuming any seq (`BD-110`).
+        if context == ContextId::CellMeas {
+            self.validate_cell_meas_deltas(&deltas)?;
+        }
+
         // 5. Construct candidate batch and run all commit-time laws (D-08).
         let current = self.head(context);
         let next_seq = current.seq.checked_add(1).ok_or_else(|| LedgerError::InvalidRepairPlan {
@@ -832,6 +879,9 @@ impl LedgerStore {
         for d in &batch.deltas {
             self.subject_heads
                 .insert((context, d.subject.clone()), new_head);
+            if context == ContextId::CellMeas {
+                self.index_cell_meas_delta(d, new_head);
+            }
         }
         self.batches.insert(context, candidate_batches);
         self.generations.insert(context, generation);
@@ -1167,6 +1217,23 @@ impl LedgerStore {
 
     fn validate_witnesses(&self, witnesses: &[HeadWitness]) -> Result<(), LedgerError> {
         for w in witnesses {
+            // For CELL-MEAS specific-vintage witnesses (`meas:<point>:<gas_day>:v<N>`),
+            // verify BOTH that `(seq, digest)` matches AND that vintage N is NOT superseded!
+            if w.context == ContextId::CellMeas
+                && w.expected_seq > 0
+                && let Some((point, day, vintage)) = parse_meas_vintage_subject(&w.subject)
+                && !self.meas_vintage_is_active(point, day, vintage)
+            {
+                let obs_seq = self
+                    .meas_latest_vintage(point, day)
+                    .map_or(0, |(_, s, _)| s);
+                return Err(LedgerError::StaleWitness {
+                    context: w.context,
+                    subject: w.subject.clone(),
+                    expected_seq: w.expected_seq,
+                    observed_seq: obs_seq,
+                });
+            }
             let observed = if w.subject == "*" {
                 self.head(w.context)
             } else {
@@ -1187,16 +1254,95 @@ impl LedgerStore {
         Ok(())
     }
 
+    pub(super) fn validate_cell_meas_deltas(&self, deltas: &[DeltaRecord]) -> Result<(), LedgerError> {
+        let mut batch_seen: BTreeMap<(String, String), u32> = BTreeMap::new();
+        for d in deltas {
+            if !d.kind.starts_with("meas.vintage") {
+                continue;
+            }
+            let Some((point_id, gas_day, vintage, supersedes)) = extract_meas_vintage_key(d) else {
+                return Err(LedgerError::Law(LawRefusal::edit_not_supersede(format!(
+                    "malformed CELL-MEAS `{}` delta on subject `{}`",
+                    d.kind, d.subject
+                ))));
+            };
+            let key = (point_id.clone(), gas_day.clone());
+            // 1. Refuse editing an existing vintage in place (INV-SUB-10 -> FPLINE-REF-108).
+            if self.meas_vintage(&point_id, &gas_day, vintage).is_some()
+                || batch_seen.get(&key).is_some_and(|&v| v >= vintage)
+            {
+                return Err(LedgerError::Law(LawRefusal::edit_not_supersede(format!(
+                    "CELL-MEAS vintage v{vintage} for ({point_id}, {gas_day}) already exists; PPAs must append v{} instead of editing v{vintage}",
+                    vintage.saturating_add(1)
+                ))));
+            }
+            // 2. For PPA `v > 0`, predecessor `v - 1` MUST exist and MUST be the current active vintage.
+            if vintage > 0 {
+                let expected_prev = vintage - 1;
+                if supersedes.is_some_and(|s| s != expected_prev) {
+                    return Err(LedgerError::Law(LawRefusal::edit_not_supersede(format!(
+                        "CELL-MEAS v{vintage} for ({point_id}, {gas_day}) must supersede v{expected_prev}"
+                    ))));
+                }
+                let latest_v = batch_seen
+                    .get(&key)
+                    .copied()
+                    .or_else(|| self.meas_latest_vintage(&point_id, &gas_day).map(|(v, _, _)| v));
+                if latest_v != Some(expected_prev) {
+                    let obs_seq = self
+                        .meas_latest_vintage(&point_id, &gas_day)
+                        .map_or(0, |(_, s, _)| s);
+                    return Err(LedgerError::StaleWitness {
+                        context: ContextId::CellMeas,
+                        subject: format!("meas:{point_id}:{gas_day}:v{expected_prev}"),
+                        expected_seq: obs_seq.max(1),
+                        observed_seq: obs_seq,
+                    });
+                }
+            }
+            batch_seen.insert(key, vintage);
+        }
+        Ok(())
+    }
+
+    fn index_cell_meas_delta(&mut self, d: &DeltaRecord, head: ContextHead) {
+        if !d.kind.starts_with("meas.vintage") {
+            return;
+        }
+        if let Some((point_id, gas_day, vintage, _)) = extract_meas_vintage_key(d) {
+            let payload_digest = hash::hash(&d.payload);
+            self.meas_vintages
+                .entry((point_id.clone(), gas_day.clone()))
+                .or_default()
+                .insert(vintage, (head.seq, payload_digest));
+            self.subject_heads
+                .insert((ContextId::CellMeas, format!("meas:{point_id}:{gas_day}")), head);
+            self.subject_heads.insert(
+                (ContextId::CellMeas, format!("meas:{point_id}:{gas_day}:v{vintage}")),
+                head,
+            );
+        }
+    }
+
     fn rebuild_subject_heads(&mut self) {
         self.subject_heads.clear();
-        for (&ctx, batches) in &self.batches {
-            for b in batches {
+        self.meas_vintages.clear();
+        let all_batches: Vec<(ContextId, Vec<LedgerBatch>)> = self
+            .batches
+            .iter()
+            .map(|(&ctx, bs)| (ctx, bs.clone()))
+            .collect();
+        for (ctx, batches) in all_batches {
+            for b in &batches {
                 let head = ContextHead {
                     seq: b.seq,
                     digest: b.digest(),
                 };
                 for d in &b.deltas {
                     self.subject_heads.insert((ctx, d.subject.clone()), head);
+                    if ctx == ContextId::CellMeas {
+                        self.index_cell_meas_delta(d, head);
+                    }
                 }
             }
         }
@@ -1204,11 +1350,9 @@ impl LedgerStore {
 
     fn load_existing_segments(&mut self) -> Result<(), LedgerError> {
         let mut contexts = BTreeSet::new();
-        for ctx in ContextId::M0_CONTEXTS {
+        for ctx in ContextId::ALL_KNOWN {
             contexts.insert(ctx);
         }
-        contexts.insert(ContextId::CellGate);
-        contexts.insert(ContextId::CellAud);
 
         for ctx in contexts {
             let dir = self.context_dir(ctx);
@@ -1601,4 +1745,49 @@ fn decode_verified_prefix(
         out.push(batch);
     }
     Ok(out)
+}
+
+/// Parse a `CELL-MEAS` specific-vintage witness subject `"meas:<point_id>:<gas_day>:v<N>"`.
+fn parse_meas_vintage_subject(subject: &str) -> Option<(&str, &str, u32)> {
+    let rest = subject.strip_prefix("meas:")?;
+    let (head, v_part) = rest.rsplit_once(":v")?;
+    let vintage = v_part.parse::<u32>().ok()?;
+    let (point, day) = head.rsplit_once(':')?;
+    if point.is_empty() || day.is_empty() {
+        return None;
+    }
+    Some((point, day, vintage))
+}
+
+/// Extract `(point_id, gas_day, vintage, supersedes_vintage)` from either an `FPLN`-framed
+/// `MeasVintageDelta` or a canonical JSON `meas.vintage*` delta payload.
+fn extract_meas_vintage_key(delta: &DeltaRecord) -> Option<(String, String, u32, Option<u32>)> {
+    if delta.payload.starts_with(b"FPLN") {
+        let (rec, _) = MeasVintageDelta::decode_frame(&delta.payload).ok()?;
+        return Some((rec.point_id, rec.gas_day, rec.vintage, rec.supersedes_vintage));
+    }
+    let val = json::parse(&delta.payload).ok()?;
+    let JsonValue::Object(_) = &val else {
+        return None;
+    };
+    let point_id = val
+        .get("point_id")
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.trim().is_empty())?
+        .to_owned();
+    let gas_day = val
+        .get("gas_day")
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.trim().is_empty())?
+        .to_owned();
+    let vintage = match val.get("vintage")? {
+        JsonValue::Number(s) => s.parse::<u32>().ok()?,
+        _ => return None,
+    };
+    let supersedes_vintage = match val.get("supersedes_vintage") {
+        None | Some(JsonValue::Null) => None,
+        Some(JsonValue::Number(s)) => Some(s.parse::<u32>().ok()?),
+        _ => return None,
+    };
+    Some((point_id, gas_day, vintage, supersedes_vintage))
 }

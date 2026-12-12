@@ -262,7 +262,7 @@ impl ServiceNode {
         };
 
         let Some(ob_id) = args.get("id").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal("obligation.register", 201, "MissingObligationId", "obligation register requires --id <obligation-id>.", ExitCode::Usage, vec![]); };
-        let Some(kind_s) = args.get("kind").and_then(JsonValue::as_str) else { return self.reply_refusal("obligation.register", 201, "MissingKind", "obligation register requires --kind OB-PIN|OB-OAC|OB-NONOTICE|OB-SEAL.", ExitCode::Usage, vec![]); };
+        let Some(kind_s) = args.get("kind").and_then(JsonValue::as_str) else { return self.reply_refusal("obligation.register", 201, "MissingKind", "obligation register requires --kind OB-PIN|OB-OAC|OB-NONOTICE|OB-SEAL|OB-CLOSE|OB-EP.", ExitCode::Usage, vec![]); };
         let Some(kind) = ObligationKind::parse(kind_s) else { return self.reply_refusal("obligation.register", 201, "InvalidKind", "Unknown obligation kind.", ExitCode::Usage, vec![]); };
         if kind == ObligationKind::ObM0Stop { return self.reply_refusal_for(Some(session), Some("CELL-POST"), "obligation.register", 306, "RoleNotHeld", "OB-M0-STOP is managed exclusively by CELL-GATE and gate.decision.register (BD-310), not obligation.register.", ExitCode::Authorization, vec![]); }
         let Some(event) = args.get("event").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal("obligation.register", 201, "MissingEvent", "obligation register requires --event <automaton-event>.", ExitCode::Usage, vec![]); };

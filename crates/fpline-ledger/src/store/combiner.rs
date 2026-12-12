@@ -11,7 +11,7 @@ const COMMIT_KIND: u16 = 0x4C43;
 const COMMIT_VERSION: VersionPolicy = VersionPolicy::initial();
 const MAX_COMMIT_BYTES: usize = 64 * 1024;
 const MAX_TRANSACTION_ID_BYTES: usize = 4096;
-const MAX_CONTEXTS: usize = 10;
+const MAX_CONTEXTS: usize = 12;
 
 #[derive(Clone, Debug)]
 struct CommitMember {
@@ -355,6 +355,9 @@ impl LedgerStore {
                 });
             }
             self.validate_witnesses(&batch.witnesses)?;
+            if batch.context == ContextId::CellMeas {
+                self.validate_cell_meas_deltas(&batch.deltas)?;
+            }
             let head = self.head(batch.context);
             if head.seq.checked_add(1) != Some(batch.seq) || head.digest != batch.prev_hash {
                 return Err(LedgerError::StaleWitness {

@@ -20,7 +20,7 @@ pub const SEG_VERSION_POLICY: VersionPolicy = match VersionPolicy::new(1, 2) {
 };
 pub const MAX_BATCH_BYTES: usize = 16 * 1024 * 1024;
 
-/// Authoritative Trench contexts (§39.2, BD-026, BD-097).
+/// Authoritative Trench contexts (§39.2, BD-026, BD-097, BD-110).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum ContextId {
     CellSrc,
@@ -33,6 +33,8 @@ pub enum ContextId {
     CellDec,
     CellGate,
     CellAud,
+    CellMeas,
+    CellEp,
 }
 
 impl ContextId {
@@ -47,6 +49,23 @@ impl ContextId {
         Self::CellDec,
     ];
 
+    pub const M1_CONTEXTS: [Self; 3] = [Self::CellMeas, Self::CellEp, Self::CellAud];
+
+    pub const ALL_KNOWN: [Self; 12] = [
+        Self::CellSrc,
+        Self::CellFil,
+        Self::CellReg,
+        Self::CellScr,
+        Self::CellFcst,
+        Self::CellPost,
+        Self::CellQuar,
+        Self::CellDec,
+        Self::CellGate,
+        Self::CellAud,
+        Self::CellMeas,
+        Self::CellEp,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::CellSrc => "CELL-SRC",
@@ -59,6 +78,8 @@ impl ContextId {
             Self::CellDec => "CELL-DEC",
             Self::CellGate => "CELL-GATE",
             Self::CellAud => "CELL-AUD",
+            Self::CellMeas => "CELL-MEAS",
+            Self::CellEp => "CELL-EP",
         }
     }
 
@@ -74,6 +95,8 @@ impl ContextId {
             "CELL-DEC" => Some(Self::CellDec),
             "CELL-GATE" => Some(Self::CellGate),
             "CELL-AUD" => Some(Self::CellAud),
+            "CELL-MEAS" => Some(Self::CellMeas),
+            "CELL-EP" => Some(Self::CellEp),
             _ => None,
         }
     }
@@ -96,6 +119,8 @@ impl ContextId {
             Self::CellDec => 8,
             Self::CellGate => 9,
             Self::CellAud => 10,
+            Self::CellMeas => 11,
+            Self::CellEp => 12,
         }
     }
 
@@ -111,6 +136,8 @@ impl ContextId {
             8 => Some(Self::CellDec),
             9 => Some(Self::CellGate),
             10 => Some(Self::CellAud),
+            11 => Some(Self::CellMeas),
+            12 => Some(Self::CellEp),
             _ => None,
         }
     }

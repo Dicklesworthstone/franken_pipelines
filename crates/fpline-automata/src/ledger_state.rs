@@ -10,7 +10,7 @@ use fpline_registry::profile::{self, Table, Value};
 
 use crate::automaton::{AutomatonTable, ObligationOp, StepRefusal};
 
-/// Canonical M0 obligation kinds (`registries/obligations.toml`, `§39.7`, `§55.3`).
+/// Canonical M0 + M1 obligation kinds (`registries/obligations.toml`, `§39.7`, `§55.3`, `BD-110`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum ObligationKind {
     ObPin,
@@ -18,6 +18,9 @@ pub enum ObligationKind {
     ObNoNotice,
     ObSeal,
     ObM0Stop,
+    ObClose,
+    ObEp,
+    ObPpa,
 }
 
 impl ObligationKind {
@@ -28,6 +31,9 @@ impl ObligationKind {
             "OB-NONOTICE" => Some(Self::ObNoNotice),
             "OB-SEAL" => Some(Self::ObSeal),
             "OB-M0-STOP" => Some(Self::ObM0Stop),
+            "OB-CLOSE" => Some(Self::ObClose),
+            "OB-EP" => Some(Self::ObEp),
+            "OB-PPA" => Some(Self::ObPpa),
             _ => None,
         }
     }
@@ -40,6 +46,9 @@ impl ObligationKind {
             Self::ObNoNotice => "OB-NONOTICE",
             Self::ObSeal => "OB-SEAL",
             Self::ObM0Stop => "OB-M0-STOP",
+            Self::ObClose => "OB-CLOSE",
+            Self::ObEp => "OB-EP",
+            Self::ObPpa => "OB-PPA",
         }
     }
 }
@@ -123,6 +132,8 @@ impl ObligationCatalog {
             ObligationKind::ObOac,
             ObligationKind::ObNoNotice,
             ObligationKind::ObSeal,
+            ObligationKind::ObClose,
+            ObligationKind::ObEp,
         ] {
             if !rows.contains_key(&required) {
                 return Err(format!("obligations.toml missing required row '{}'", required.as_str()));
@@ -537,6 +548,187 @@ impl ObligationLedger {
     #[must_use]
     pub fn counter(&self, kind: ObligationKind) -> ConservationCounter {
         self.counters.get(&kind).copied().unwrap_or_default()
+    }
+}
+
+/// BD-110 CELL-MEAS / CELL-EP reserve & resolve hooks for `OB-PPA`, `OB-CLOSE`, `OB-EP`,
+/// and `OB-SEAL`.
+///
+/// `OB-CLOSE` and `OB-EP` run directly on `registries/automata/{close,episode}.toml`.
+/// `OB-PPA`'s full correction-window clock and transition table belong to downstream `BD-112`,
+/// and `OB-SEAL`'s runtime staging lifecycle belongs to `fpline-object` (`BD-024`); these
+/// hooks expose the exact reserve/commit/abort conservation substrate needed by `BD-110`.
+pub mod m1_hooks {
+    use super::*;
+
+    const PPA_HOOK_TOML: &str = r#"
+schema = 1
+registry = "automaton"
+name = "ppa_hook"
+initial = "idle"
+states = ["idle", "reserved", "committed", "aborted"]
+terminals = ["committed", "aborted"]
+
+[[transition]]
+from = "idle"
+event = "reserve_ppa"
+to = "reserved"
+guard = "ppa_vintage_appended"
+obligation_op = "reserve"
+obligation_kind = "OB-PPA"
+
+[[transition]]
+from = "reserved"
+event = "resolve_ppa"
+to = "committed"
+guard = "ppa_settled_and_projected"
+obligation_op = "commit"
+obligation_kind = "OB-PPA"
+
+[[transition]]
+from = "reserved"
+event = "abort_ppa"
+to = "aborted"
+guard = "ppa_withdrawn_before_close"
+obligation_op = "abort"
+obligation_kind = "OB-PPA"
+"#;
+
+    const SEAL_HOOK_TOML: &str = r#"
+schema = 1
+registry = "automaton"
+name = "seal_hook"
+initial = "idle"
+states = ["idle", "staged", "sealed", "aborted"]
+terminals = ["sealed", "aborted"]
+
+[[transition]]
+from = "idle"
+event = "stage_bundle"
+to = "staged"
+guard = "cas_chunks_durable"
+obligation_op = "reserve"
+obligation_kind = "OB-SEAL"
+
+[[transition]]
+from = "staged"
+event = "publish_root"
+to = "sealed"
+guard = "root_last_published_and_receipted"
+obligation_op = "commit"
+obligation_kind = "OB-SEAL"
+
+[[transition]]
+from = "staged"
+event = "abort_stage"
+to = "aborted"
+guard = "staged_set_aborted"
+obligation_op = "abort"
+obligation_kind = "OB-SEAL"
+"#;
+
+    #[must_use]
+    pub fn ppa_hook_automaton() -> AutomatonTable {
+        AutomatonTable::load(PPA_HOOK_TOML).expect("valid static OB-PPA hook automaton")
+    }
+
+    #[must_use]
+    pub fn seal_hook_automaton() -> AutomatonTable {
+        AutomatonTable::load(SEAL_HOOK_TOML).expect("valid static OB-SEAL hook automaton")
+    }
+
+    /// Reserve an `OB-PPA` obligation hook on `CELL-MEAS` when a `v + 1` vintage is appended.
+    pub fn reserve_ob_ppa(
+        ledger: &mut ObligationLedger,
+        transition_id: impl Into<String>,
+        batch_id: u64,
+        obligation_id: impl Into<String>,
+        subject: impl Into<String>,
+        evidence_digest: Digest,
+    ) -> Result<TransitionDisposition, ObligationTransitionError> {
+        let table = ppa_hook_automaton();
+        let tx = ObligationTransition {
+            transition_id: transition_id.into(),
+            batch_id,
+            obligation_id: obligation_id.into(),
+            kind: ObligationKind::ObPpa,
+            event: "reserve_ppa".into(),
+            subject: subject.into(),
+            due_label: None,
+            evidence_digest,
+        };
+        ledger.apply_transition(&table, &tx)
+    }
+
+    /// Resolve an `OB-PPA` obligation hook (`commit = true` commits, `commit = false` aborts).
+    pub fn resolve_ob_ppa(
+        ledger: &mut ObligationLedger,
+        transition_id: impl Into<String>,
+        batch_id: u64,
+        obligation_id: impl Into<String>,
+        subject: impl Into<String>,
+        commit: bool,
+        evidence_digest: Digest,
+    ) -> Result<TransitionDisposition, ObligationTransitionError> {
+        let table = ppa_hook_automaton();
+        let tx = ObligationTransition {
+            transition_id: transition_id.into(),
+            batch_id,
+            obligation_id: obligation_id.into(),
+            kind: ObligationKind::ObPpa,
+            event: if commit { "resolve_ppa" } else { "abort_ppa" }.into(),
+            subject: subject.into(),
+            due_label: None,
+            evidence_digest,
+        };
+        ledger.apply_transition(&table, &tx)
+    }
+
+    /// Reserve an `OB-SEAL` staging hook for a `CELL-EP` episode bundle root.
+    pub fn reserve_ob_seal(
+        ledger: &mut ObligationLedger,
+        transition_id: impl Into<String>,
+        batch_id: u64,
+        obligation_id: impl Into<String>,
+        subject: impl Into<String>,
+        evidence_digest: Digest,
+    ) -> Result<TransitionDisposition, ObligationTransitionError> {
+        let table = seal_hook_automaton();
+        let tx = ObligationTransition {
+            transition_id: transition_id.into(),
+            batch_id,
+            obligation_id: obligation_id.into(),
+            kind: ObligationKind::ObSeal,
+            event: "stage_bundle".into(),
+            subject: subject.into(),
+            due_label: None,
+            evidence_digest,
+        };
+        ledger.apply_transition(&table, &tx)
+    }
+
+    /// Resolve an `OB-SEAL` staging hook (`publish = true` commits root-last, `false` aborts).
+    pub fn resolve_ob_seal(
+        ledger: &mut ObligationLedger,
+        transition_id: impl Into<String>,
+        batch_id: u64,
+        obligation_id: impl Into<String>,
+        subject: impl Into<String>,
+        publish: bool,
+        evidence_digest: Digest,
+    ) -> Result<TransitionDisposition, ObligationTransitionError> {
+        let table = seal_hook_automaton();
+        let tx = ObligationTransition {
+            transition_id: transition_id.into(),
+            batch_id,
+            obligation_id: obligation_id.into(),
+            kind: ObligationKind::ObSeal,
+            event: if publish { "publish_root" } else { "abort_stage" }.into(),
+            subject: subject.into(),
+            due_label: None,
+            evidence_digest,
+        };
+        ledger.apply_transition(&table, &tx)
     }
 }
 

@@ -1,0 +1,38 @@
+{
+  "bead": "BD-110",
+  "fixtures": {
+    "episode_root_v1.bin": {
+      "blake3": "blake3:753d114cd0bd3c719a08c0d101139562dade191dcf9e4b67a1dc9fbc4d071300",
+      "bytes": 328
+    },
+    "episode_root_v2.bin": {
+      "blake3": "blake3:8b246a16b6a636ae944747c4baeaadee013c40e8921a7e9e8fd69f43b6a30c0c",
+      "bytes": 350
+    },
+    "meas_vintage_v1.bin": {
+      "blake3": "blake3:c404711df94a2a194cf694202d8a33b997f5520c44f1f18b50feefc824e4d59f",
+      "bytes": 248
+    },
+    "meas_vintage_v2.bin": {
+      "blake3": "blake3:40d114f122183cec82ee603e87ce01cdc40499e476dc5d0382a3cfb8b94030ca",
+      "bytes": 288
+    },
+    "period_close_v1.bin": {
+      "blake3": "blake3:fea4f45901185abef17f21b1d7d8a58b32c164d6bd84e125fa76562307926968",
+      "bytes": 178
+    },
+    "period_close_v2.bin": {
+      "blake3": "blake3:756552c81ed6393a8dbf4b8b57080516ff60e9bbbc2415d5c5451b4aa3c097a3",
+      "bytes": 193
+    },
+    "reconciliation_case_v1.bin": {
+      "blake3": "blake3:f2b16ed1ef8c001fcc53422bb5c9f98229393818ad1a726d30d3e761ac65018a",
+      "bytes": 195
+    },
+    "reconciliation_case_v2.bin": {
+      "blake3": "blake3:22f8e0961b7a876dde0e818432e3e76652f17fb28e5a7db70b45b9c1ba835379",
+      "bytes": 228
+    }
+  },
+  "schema": 1
+}

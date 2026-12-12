@@ -17,12 +17,14 @@ use fpline_runtime::storage::{
 
 use crate::keys::{OrderedDecimalKey, RegisteredScale};
 use crate::model::{
-    FilingFactRow, ProjectionCut, ProjectionError, TariffTextRow, compute_canonical_digest,
+    EpisodeLeaderboardRow, FilingFactRow, MeasVintageRow, PeriodCloseRow, ProjectionCut,
+    ProjectionError, TariffTextRow, compute_canonical_digest_full,
 };
 
 pub const MAGIC: &[u8; 4] = b"FPLN";
 pub const KIND_PROJ_SEG: u16 = 0x5052;
 pub const FORMAT_VERSION: u16 = 1;
+pub const FORMAT_VERSION_M1: u16 = 2;
 const HEADER_BYTES: usize = 16;
 const TRAILER_BYTES: usize = 36;
 const MAX_SNAPSHOT_ROWS: usize = 5_000_000;
@@ -37,6 +39,9 @@ pub struct DecodedSnapshot {
     pub hwm: BTreeMap<String, (u64, [u8; 32])>,
     pub facts: Vec<(OrderedDecimalKey, FilingFactRow)>,
     pub tariffs: Vec<TariffTextRow>,
+    pub meas_vintages: Vec<(OrderedDecimalKey, MeasVintageRow)>,
+    pub period_closes: Vec<PeriodCloseRow>,
+    pub episodes: Vec<(OrderedDecimalKey, EpisodeLeaderboardRow)>,
 }
 
 /// Typed reason a disposable warm checkpoint was rejected before triggering deterministic rebuild.
@@ -86,14 +91,31 @@ impl std::fmt::Display for SnapshotRejectReason {
 }
 
 /// Encode a canonically ordered, CRC32C + BLAKE3 framed `FMT-PROJ-1` checkpoint.
-pub fn encode_verified_snapshot(
+/// Writes `FORMAT_VERSION` (v1) when no M1 rows exist (100% M0 wire-compatible) and
+/// `FORMAT_VERSION_M1` (v2) when `CELL-MEAS` / `CELL-EP` rows are present.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_verified_snapshot_full(
     amount_scale: &RegisteredScale,
     cut: &ProjectionCut,
     hwm: &BTreeMap<String, (u64, [u8; 32])>,
     ordered_facts: &[(OrderedDecimalKey, &FilingFactRow)],
     ordered_tariffs: &[&TariffTextRow],
+    ordered_meas: &[(OrderedDecimalKey, &MeasVintageRow)],
+    ordered_closes: &[&PeriodCloseRow],
+    ordered_episodes: &[(OrderedDecimalKey, &EpisodeLeaderboardRow)],
 ) -> (Vec<u8>, [u8; 32]) {
-    let digest = compute_canonical_digest(amount_scale, cut, hwm, ordered_facts, ordered_tariffs);
+    let has_m1 = !ordered_meas.is_empty() || !ordered_closes.is_empty() || !ordered_episodes.is_empty();
+    let wire_version = if has_m1 { FORMAT_VERSION_M1 } else { FORMAT_VERSION };
+    let digest = compute_canonical_digest_full(
+        amount_scale,
+        cut,
+        hwm,
+        ordered_facts,
+        ordered_tariffs,
+        ordered_meas,
+        ordered_closes,
+        ordered_episodes,
+    );
     let mut body = Vec::new();
     body.extend_from_slice(&digest);
     write_str(&mut body, &amount_scale.column);
@@ -142,11 +164,77 @@ pub fn encode_verified_snapshot(
         body.extend_from_slice(&row.effective_utc_ns.to_le_bytes());
         body.extend_from_slice(&row.source_cas_digest);
     }
+    if has_m1 {
+        body.extend_from_slice(&checked_u32_len(ordered_meas.len()).to_le_bytes());
+        for (key, row) in ordered_meas {
+            body.extend_from_slice(key.as_bytes());
+            write_str(&mut body, &row.claim_id);
+            write_str(&mut body, &row.context);
+            body.extend_from_slice(&row.seq.to_le_bytes());
+            write_str(&mut body, &row.point_id);
+            write_str(&mut body, &row.gas_day);
+            body.extend_from_slice(&row.vintage.to_le_bytes());
+            match row.superseded_by {
+                None => body.push(0),
+                Some(v) => {
+                    body.push(1);
+                    body.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            body.extend_from_slice(&row.qty_mantissa.to_le_bytes());
+            body.push(row.qty_scale);
+            write_str(&mut body, &row.qty_unit);
+            write_str(&mut body, &row.qty_basis);
+            body.extend_from_slice(&row.source_cas_digest);
+            body.extend_from_slice(&row.record_digest);
+        }
+        body.extend_from_slice(&checked_u32_len(ordered_closes.len()).to_le_bytes());
+        for row in ordered_closes {
+            write_str(&mut body, &row.close_id);
+            write_str(&mut body, &row.context);
+            body.extend_from_slice(&row.seq.to_le_bytes());
+            write_str(&mut body, &row.period);
+            write_str(&mut body, &row.close_policy_id);
+            body.extend_from_slice(&row.vintage.to_le_bytes());
+            write_str(&mut body, &row.physical_status);
+            write_str(&mut body, &row.evidence_status);
+            write_str(&mut body, &row.title_status);
+            write_str(&mut body, &row.tracker_status);
+            write_str(&mut body, &row.settlement_status);
+            body.extend_from_slice(&row.imbalance_mantissa.to_le_bytes());
+            body.push(row.imbalance_scale);
+            write_str(&mut body, &row.imbalance_unit);
+            body.extend_from_slice(&row.source_cas_digest);
+        }
+        body.extend_from_slice(&checked_u32_len(ordered_episodes.len()).to_le_bytes());
+        for (key, row) in ordered_episodes {
+            body.extend_from_slice(key.as_bytes());
+            write_str(&mut body, &row.episode_id);
+            write_str(&mut body, &row.context);
+            body.extend_from_slice(&row.seq.to_le_bytes());
+            write_str(&mut body, &row.campaign_id);
+            body.extend_from_slice(&row.episode_bundle_root);
+            body.extend_from_slice(&row.campaign_manifest_digest);
+            write_str(&mut body, &row.scorer_receipt_id);
+            body.extend_from_slice(&row.scorer_receipt_digest);
+            body.extend_from_slice(&row.seed_commitment);
+            body.extend_from_slice(&row.score_mantissa.to_le_bytes());
+            body.push(row.score_scale);
+            write_str(&mut body, &row.score_unit);
+            match &row.aborted_reason {
+                None => body.push(0),
+                Some(r) => {
+                    body.push(1);
+                    write_str(&mut body, r);
+                }
+            }
+        }
+    }
 
     let mut frame = Vec::with_capacity(HEADER_BYTES + body.len() + TRAILER_BYTES);
     frame.extend_from_slice(MAGIC);
     frame.extend_from_slice(&KIND_PROJ_SEG.to_le_bytes());
-    frame.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    frame.extend_from_slice(&wire_version.to_le_bytes());
     frame.extend_from_slice(&(body.len() as u64).to_le_bytes());
     frame.extend_from_slice(&body);
     let crc = crc32c_portable(&frame);
@@ -156,6 +244,25 @@ pub fn encode_verified_snapshot(
     let frame_hash = *h.finalize().as_bytes();
     frame.extend_from_slice(&frame_hash);
     (frame, digest)
+}
+
+pub fn encode_verified_snapshot(
+    amount_scale: &RegisteredScale,
+    cut: &ProjectionCut,
+    hwm: &BTreeMap<String, (u64, [u8; 32])>,
+    ordered_facts: &[(OrderedDecimalKey, &FilingFactRow)],
+    ordered_tariffs: &[&TariffTextRow],
+) -> (Vec<u8>, [u8; 32]) {
+    encode_verified_snapshot_full(
+        amount_scale,
+        cut,
+        hwm,
+        ordered_facts,
+        ordered_tariffs,
+        &[],
+        &[],
+        &[],
+    )
 }
 
 /// Maximum permitted serialized `FMT-PROJ-1` disposable checkpoint frame size (256 MiB).
@@ -244,7 +351,7 @@ pub fn decode_verified_snapshot_bounded(
         )));
     }
     let version = u16::from_le_bytes([bytes[6], bytes[7]]);
-    if version != FORMAT_VERSION {
+    if version != FORMAT_VERSION && version != FORMAT_VERSION_M1 {
         return Err(SnapshotRejectReason::CorruptFrame(format!(
             "unsupported FMT-PROJ-1 version {version}"
         )));
@@ -471,6 +578,170 @@ pub fn decode_verified_snapshot_bounded(
         });
     }
 
+    let mut meas_vintages = Vec::new();
+    let mut period_closes = Vec::new();
+    let mut episodes = Vec::new();
+    if version == FORMAT_VERSION_M1 {
+        let meas_count = cur.read_count("meas_vintages")?;
+        let mut seen_meas = BTreeSet::new();
+        let mut prev_meas_ord: Option<(OrderedDecimalKey, String)> = None;
+        for _ in 0..meas_count {
+            let stored_key = OrderedDecimalKey::from_slice(&cur.read_array16()?)
+                .map_err(|e| SnapshotRejectReason::CorruptFrame(e.to_string()))?;
+            let claim_id = cur.read_str()?;
+            let context = cur.read_str()?;
+            let seq = cur.read_u64()?;
+            let point_id = cur.read_str()?;
+            let gas_day = cur.read_str()?;
+            let vintage = cur.read_u32()?;
+            let superseded_by = match cur.read_u8()? {
+                0 => None,
+                1 => Some(cur.read_u32()?),
+                _ => return Err(SnapshotRejectReason::CorruptFrame("invalid meas superseded_by tag".into())),
+            };
+            let qty_mantissa = cur.read_i128()?;
+            let qty_scale = cur.read_u8()?;
+            let qty_unit = cur.read_str()?;
+            let qty_basis = cur.read_str()?;
+            let source_cas_digest = cur.read_array32()?;
+            let record_digest = cur.read_array32()?;
+            if !seen_meas.insert(claim_id.clone()) {
+                return Err(SnapshotRejectReason::CorruptFrame(format!("duplicate meas claim_id '{claim_id}'")));
+            }
+            let row = MeasVintageRow {
+                claim_id,
+                context,
+                seq,
+                point_id,
+                gas_day,
+                vintage,
+                superseded_by,
+                qty_mantissa,
+                qty_scale,
+                qty_unit,
+                qty_basis,
+                source_cas_digest,
+                record_digest,
+            };
+            let (_, computed_key) = row
+                .ordered_qty_key(&amount_scale)
+                .map_err(|e| SnapshotRejectReason::CorruptFrame(e.to_string()))?;
+            if computed_key != stored_key {
+                return Err(SnapshotRejectReason::CorruptFrame("meas OrderedDecimalKey mismatch".into()));
+            }
+            if let Some((ref pk, ref pid)) = prev_meas_ord
+                && (computed_key, row.claim_id.as_str()) <= (*pk, pid.as_str())
+            {
+                return Err(SnapshotRejectReason::CorruptFrame("meas_vintages not in canonical wire order".into()));
+            }
+            prev_meas_ord = Some((computed_key, row.claim_id.clone()));
+            meas_vintages.push((computed_key, row));
+        }
+
+        let close_count = cur.read_count("period_closes")?;
+        let mut seen_closes = BTreeSet::new();
+        let mut prev_close_id: Option<String> = None;
+        for _ in 0..close_count {
+            let close_id = cur.read_str()?;
+            let context = cur.read_str()?;
+            let seq = cur.read_u64()?;
+            let period = cur.read_str()?;
+            let close_policy_id = cur.read_str()?;
+            let vintage = cur.read_u32()?;
+            let physical_status = cur.read_str()?;
+            let evidence_status = cur.read_str()?;
+            let title_status = cur.read_str()?;
+            let tracker_status = cur.read_str()?;
+            let settlement_status = cur.read_str()?;
+            let imbalance_mantissa = cur.read_i128()?;
+            let imbalance_scale = cur.read_u8()?;
+            let imbalance_unit = cur.read_str()?;
+            let source_cas_digest = cur.read_array32()?;
+            if !seen_closes.insert(close_id.clone()) {
+                return Err(SnapshotRejectReason::CorruptFrame(format!("duplicate close_id '{close_id}'")));
+            }
+            if let Some(ref pid) = prev_close_id
+                && close_id.as_str() <= pid.as_str()
+            {
+                return Err(SnapshotRejectReason::CorruptFrame("period_closes not in canonical wire order".into()));
+            }
+            prev_close_id = Some(close_id.clone());
+            period_closes.push(PeriodCloseRow {
+                close_id,
+                context,
+                seq,
+                period,
+                close_policy_id,
+                vintage,
+                physical_status,
+                evidence_status,
+                title_status,
+                tracker_status,
+                settlement_status,
+                imbalance_mantissa,
+                imbalance_scale,
+                imbalance_unit,
+                source_cas_digest,
+            });
+        }
+
+        let ep_count = cur.read_count("episodes")?;
+        let mut seen_eps = BTreeSet::new();
+        let mut prev_ep_ord: Option<(OrderedDecimalKey, String)> = None;
+        for _ in 0..ep_count {
+            let stored_key = OrderedDecimalKey::from_slice(&cur.read_array16()?)
+                .map_err(|e| SnapshotRejectReason::CorruptFrame(e.to_string()))?;
+            let episode_id = cur.read_str()?;
+            let context = cur.read_str()?;
+            let seq = cur.read_u64()?;
+            let campaign_id = cur.read_str()?;
+            let episode_bundle_root = cur.read_array32()?;
+            let campaign_manifest_digest = cur.read_array32()?;
+            let scorer_receipt_id = cur.read_str()?;
+            let scorer_receipt_digest = cur.read_array32()?;
+            let seed_commitment = cur.read_array32()?;
+            let score_mantissa = cur.read_i128()?;
+            let score_scale = cur.read_u8()?;
+            let score_unit = cur.read_str()?;
+            let aborted_reason = match cur.read_u8()? {
+                0 => None,
+                1 => Some(cur.read_str()?),
+                _ => return Err(SnapshotRejectReason::CorruptFrame("invalid ep aborted_reason tag".into())),
+            };
+            if !seen_eps.insert(episode_id.clone()) {
+                return Err(SnapshotRejectReason::CorruptFrame(format!("duplicate episode_id '{episode_id}'")));
+            }
+            let row = EpisodeLeaderboardRow {
+                episode_id,
+                context,
+                seq,
+                campaign_id,
+                episode_bundle_root,
+                campaign_manifest_digest,
+                scorer_receipt_id,
+                scorer_receipt_digest,
+                seed_commitment,
+                score_mantissa,
+                score_scale,
+                score_unit,
+                aborted_reason,
+            };
+            let (_, computed_key) = row
+                .ordered_score_key(&amount_scale)
+                .map_err(|e| SnapshotRejectReason::CorruptFrame(e.to_string()))?;
+            if computed_key != stored_key {
+                return Err(SnapshotRejectReason::CorruptFrame("episode OrderedDecimalKey mismatch".into()));
+            }
+            if let Some((ref pk, ref pid)) = prev_ep_ord
+                && (computed_key, row.episode_id.as_str()) <= (*pk, pid.as_str())
+            {
+                return Err(SnapshotRejectReason::CorruptFrame("episodes not in canonical wire order".into()));
+            }
+            prev_ep_ord = Some((computed_key, row.episode_id.clone()));
+            episodes.push((computed_key, row));
+        }
+    }
+
     if !cur.is_eof() {
         return Err(SnapshotRejectReason::CorruptFrame(format!(
             "unexpected {} trailing bytes in body",
@@ -483,8 +754,21 @@ pub fn decode_verified_snapshot_bounded(
     let fact_refs: Vec<(OrderedDecimalKey, &FilingFactRow)> =
         facts.iter().map(|(k, r)| (*k, r)).collect();
     let tariff_refs: Vec<&TariffTextRow> = tariffs.iter().collect();
-    let recomputed =
-        compute_canonical_digest(&amount_scale, &cut, &hwm, &fact_refs, &tariff_refs);
+    let meas_refs: Vec<(OrderedDecimalKey, &MeasVintageRow)> =
+        meas_vintages.iter().map(|(k, r)| (*k, r)).collect();
+    let close_refs: Vec<&PeriodCloseRow> = period_closes.iter().collect();
+    let ep_refs: Vec<(OrderedDecimalKey, &EpisodeLeaderboardRow)> =
+        episodes.iter().map(|(k, r)| (*k, r)).collect();
+    let recomputed = compute_canonical_digest_full(
+        &amount_scale,
+        &cut,
+        &hwm,
+        &fact_refs,
+        &tariff_refs,
+        &meas_refs,
+        &close_refs,
+        &ep_refs,
+    );
     if recomputed != stored_digest {
         return Err(SnapshotRejectReason::DigestMismatch {
             stored: stored_digest,
@@ -499,6 +783,9 @@ pub fn decode_verified_snapshot_bounded(
         hwm,
         facts,
         tariffs,
+        meas_vintages,
+        period_closes,
+        episodes,
     })
 }
 

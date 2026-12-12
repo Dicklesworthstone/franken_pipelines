@@ -157,13 +157,7 @@ impl ServiceNode {
                     vec![],
                 ))
             })?;
-            let heads = anchor
-                .contexts
-                .get(&ContextId::CellFil)
-                .filter(|head| head.seq != 0)
-                .map(|head| (cell.to_owned(), head.seq))
-                .into_iter()
-                .collect();
+            let heads = Self::projected_heads_from_anchor(anchor);
             Some(ProjectionCut::from_heads(id, heads))
         } else {
             None
@@ -194,18 +188,20 @@ impl ServiceNode {
     ) -> Result<ProjectionStore, ProjectionError> {
         let mut projection =
             ProjectionStore::open_segments(RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE)?);
-        let cap = cut
-            .context_heads
-            .get(ContextId::CellFil.as_str())
-            .copied()
-            .unwrap_or(0);
-        for batch in self
-            .ledger
-            .batches_for(ContextId::CellFil)
-            .iter()
-            .take_while(|b| b.seq <= cap)
-        {
-            projection.apply_batch(&self.project_filing_batch(batch)?)?;
+        for ctx in crate::meas_ep::PROJECTED_CONTEXTS {
+            let cap = cut
+                .context_heads
+                .get(ctx.as_str())
+                .copied()
+                .unwrap_or(0);
+            for batch in self
+                .ledger
+                .batches_for(ctx)
+                .iter()
+                .take_while(|b| b.seq <= cap)
+            {
+                projection.apply_batch(&self.project_context_batch(batch)?)?;
+            }
         }
         projection.seal_cut(cut)?;
         Ok(projection)

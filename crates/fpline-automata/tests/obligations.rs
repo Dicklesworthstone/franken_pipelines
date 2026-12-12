@@ -443,3 +443,247 @@ obligation_kind = "OB-OAC"
     ));
     assert!(ledger.verify_conservation().is_ok());
 }
+
+#[test]
+fn bd_110_petri_conservation_for_ob_ppa_ob_close_ob_ep_and_ob_seal() {
+    let catalog = ObligationCatalog::load(OBLIGATIONS_TOML).expect("load obligations.toml");
+    let ob_close_row = catalog.get(ObligationKind::ObClose).expect("OB-CLOSE row");
+    assert_eq!(ob_close_row.automaton, "close");
+    assert_eq!(ob_close_row.refusal_code, 102);
+    let ob_ep_row = catalog.get(ObligationKind::ObEp).expect("OB-EP row");
+    assert_eq!(ob_ep_row.automaton, "episode");
+
+    let close_table = AutomatonTable::load(AUTOMATA_TOMLS[4].1).expect("close.toml");
+    let ep_table = AutomatonTable::load(AUTOMATA_TOMLS[3].1).expect("episode.toml");
+    let mut ledger = ObligationLedger::new();
+    let mut seq = 1u64;
+
+    // Property sweep: 40 deterministic interleaved lifecycles across OB-PPA, OB-CLOSE, OB-EP, OB-SEAL.
+    let mut rng: u64 = 0xBD11_0A07_05EA_1001;
+    let mut next_rand = || {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng
+    };
+
+    for idx in 0..40u64 {
+        let mode = next_rand() % 3; // 0 = commit, 1 = abort/withhold, 2 = stay live
+
+        // 1. OB-PPA hook (CELL-MEAS)
+        let ppa_id = format!("ob-ppa-{idx}");
+        m1_hooks::reserve_ob_ppa(
+            &mut ledger,
+            format!("tx-ppa-res-{idx}"),
+            seq,
+            &ppa_id,
+            format!("pt_01:2026-01:v{}", idx + 1),
+            hash(ppa_id.as_bytes()),
+        )
+        .unwrap();
+        seq += 1;
+        if mode != 2 {
+            m1_hooks::resolve_ob_ppa(
+                &mut ledger,
+                format!("tx-ppa-end-{idx}"),
+                seq,
+                &ppa_id,
+                format!("pt_01:2026-01:v{}", idx + 1),
+                mode == 0,
+                hash(format!("{ppa_id}:end").as_bytes()),
+            )
+            .unwrap();
+            seq += 1;
+            // Duplicate resolution must fail without breaking conservation.
+            assert!(
+                m1_hooks::resolve_ob_ppa(
+                    &mut ledger,
+                    format!("tx-ppa-dup-{idx}"),
+                    seq,
+                    &ppa_id,
+                    format!("pt_01:2026-01:v{}", idx + 1),
+                    true,
+                    hash(format!("{ppa_id}:dup").as_bytes()),
+                )
+                .is_err()
+            );
+        }
+
+        // 2. OB-CLOSE on close.toml (CELL-MEAS)
+        let close_id = format!("ob-close-{idx}");
+        ledger
+            .apply_transition(
+                &close_table,
+                &ObligationTransition {
+                    transition_id: format!("tx-cl-prov-{idx}"),
+                    batch_id: seq,
+                    obligation_id: close_id.clone(),
+                    kind: ObligationKind::ObClose,
+                    event: "close_provisional".into(),
+                    subject: format!("2026-{:02}", (idx % 12) + 1),
+                    due_label: None,
+                    evidence_digest: hash(close_id.as_bytes()),
+                },
+            )
+            .unwrap();
+        seq += 1;
+        if mode == 0 {
+            ledger
+                .apply_transition(
+                    &close_table,
+                    &ObligationTransition {
+                        transition_id: format!("tx-cl-fin-{idx}"),
+                        batch_id: seq,
+                        obligation_id: close_id.clone(),
+                        kind: ObligationKind::ObClose,
+                        event: "finalize".into(),
+                        subject: format!("2026-{:02}", (idx % 12) + 1),
+                        due_label: None,
+                        evidence_digest: hash(format!("{close_id}:fin").as_bytes()),
+                    },
+                )
+                .unwrap();
+            seq += 1;
+        } else if mode == 1 {
+            ledger
+                .apply_transition(
+                    &close_table,
+                    &ObligationTransition {
+                        transition_id: format!("tx-cl-ppa-{idx}"),
+                        batch_id: seq,
+                        obligation_id: close_id.clone(),
+                        kind: ObligationKind::ObClose,
+                        event: "apply_ppa".into(),
+                        subject: format!("2026-{:02}", (idx % 12) + 1),
+                        due_label: None,
+                        evidence_digest: hash(format!("{close_id}:ppa").as_bytes()),
+                    },
+                )
+                .unwrap();
+            seq += 1;
+            ledger
+                .apply_transition(
+                    &close_table,
+                    &ObligationTransition {
+                        transition_id: format!("tx-cl-wh-{idx}"),
+                        batch_id: seq,
+                        obligation_id: close_id.clone(),
+                        kind: ObligationKind::ObClose,
+                        event: "withhold".into(),
+                        subject: format!("2026-{:02}", (idx % 12) + 1),
+                        due_label: None,
+                        evidence_digest: hash(format!("{close_id}:wh").as_bytes()),
+                    },
+                )
+                .unwrap();
+            seq += 1;
+        }
+
+        // 3. OB-EP on episode.toml (CELL-EP)
+        let ep_id = format!("ob-ep-{idx}");
+        ledger
+            .apply_transition(
+                &ep_table,
+                &ObligationTransition {
+                    transition_id: format!("tx-ep-start-{idx}"),
+                    batch_id: seq,
+                    obligation_id: ep_id.clone(),
+                    kind: ObligationKind::ObEp,
+                    event: "start".into(),
+                    subject: format!("ep_{idx:016}"),
+                    due_label: None,
+                    evidence_digest: hash(ep_id.as_bytes()),
+                },
+            )
+            .unwrap();
+        seq += 1;
+        if mode == 0 {
+            ledger
+                .apply_transition(
+                    &ep_table,
+                    &ObligationTransition {
+                        transition_id: format!("tx-ep-close-{idx}"),
+                        batch_id: seq,
+                        obligation_id: ep_id.clone(),
+                        kind: ObligationKind::ObEp,
+                        event: "close".into(),
+                        subject: format!("ep_{idx:016}"),
+                        due_label: None,
+                        evidence_digest: hash(format!("{ep_id}:root").as_bytes()),
+                    },
+                )
+                .unwrap();
+            seq += 1;
+        } else if mode == 1 {
+            ledger
+                .apply_transition(
+                    &ep_table,
+                    &ObligationTransition {
+                        transition_id: format!("tx-ep-chk-{idx}"),
+                        batch_id: seq,
+                        obligation_id: ep_id.clone(),
+                        kind: ObligationKind::ObEp,
+                        event: "checkpoint".into(),
+                        subject: format!("ep_{idx:016}"),
+                        due_label: None,
+                        evidence_digest: hash(format!("{ep_id}:chk").as_bytes()),
+                    },
+                )
+                .unwrap();
+            seq += 1;
+            ledger
+                .apply_transition(
+                    &ep_table,
+                    &ObligationTransition {
+                        transition_id: format!("tx-ep-abort-{idx}"),
+                        batch_id: seq,
+                        obligation_id: ep_id.clone(),
+                        kind: ObligationKind::ObEp,
+                        event: "abort".into(),
+                        subject: format!("ep_{idx:016}"),
+                        due_label: None,
+                        evidence_digest: hash(format!("{ep_id}:abort").as_bytes()),
+                    },
+                )
+                .unwrap();
+            seq += 1;
+        }
+
+        // 4. OB-SEAL hook (CELL-EP bundle root staging)
+        let seal_id = format!("ob-seal-{idx}");
+        m1_hooks::reserve_ob_seal(
+            &mut ledger,
+            format!("tx-seal-stage-{idx}"),
+            seq,
+            &seal_id,
+            format!("ep_{idx:016}"),
+            hash(seal_id.as_bytes()),
+        )
+        .unwrap();
+        seq += 1;
+        if mode != 2 {
+            m1_hooks::resolve_ob_seal(
+                &mut ledger,
+                format!("tx-seal-end-{idx}"),
+                seq,
+                &seal_id,
+                format!("ep_{idx:016}"),
+                mode == 0,
+                hash(format!("{seal_id}:end").as_bytes()),
+            )
+            .unwrap();
+            seq += 1;
+        }
+
+        // Exact Petri P-invariant conservation MUST hold after EVERY single iteration!
+        let summary = ledger.verify_conservation().expect("Petri conservation holds");
+        for kind in [
+            ObligationKind::ObPpa,
+            ObligationKind::ObClose,
+            ObligationKind::ObEp,
+            ObligationKind::ObSeal,
+        ] {
+            let c = summary.by_kind[&kind];
+            assert_eq!(c.reserved, idx + 1);
+            assert!(c.is_conserved());
+        }
+    }
+}

@@ -6,6 +6,7 @@
 
 use fpline_formats::allocation::{self, AnyAllocationRecord};
 use fpline_formats::frame::{self, VersionPolicy};
+use fpline_formats::trench_m1;
 use fpline_formats::{canonical_set, decode_f64, encode_f64, qty, testlog};
 
 /// Exercises all `fpline-formats` decoders and canonical ordering invariants on arbitrary
@@ -90,6 +91,14 @@ pub fn fuzz_one_input(data: &[u8]) {
                 s.encode().expect("decoded bil_ credit must re-encode")
             }
         };
+        assert_eq!(reencoded.as_slice(), data);
+    }
+
+    // 7. BD-110 CELL-MEAS and CELL-EP N/N-1 delta codecs (v1/v2).
+    if let Ok(decoded) = trench_m1::decode_any(data) {
+        let reencoded = decoded
+            .reencode()
+            .expect("decoded trench_m1 delta must re-encode");
         assert_eq!(reencoded.as_slice(), data);
     }
 }

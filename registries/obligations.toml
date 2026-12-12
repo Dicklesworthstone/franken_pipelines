@@ -67,3 +67,29 @@ refusal_code = 306
 refusal_name = "RoleNotHeld"
 d_plus_3_applicable = false
 runtime_managed_by = "fpline-automata"
+
+[[obligation]]
+id = "OB-CLOSE"
+name = "PeriodCloseResolution"
+owner = "§39.6, §39.7"
+automaton = "close"
+reserve_trigger = "A production period ends and enters provisional close in CELL-MEAS"
+resolution = "Period close finalized under cited CLOSEPOL-* policy, or explicitly withheld with reconciliation case"
+clock = "period_close"
+refusal_code = 102
+refusal_name = "TitleUnbalanced"
+d_plus_3_applicable = false
+runtime_managed_by = "fpline-automata"
+
+[[obligation]]
+id = "OB-EP"
+name = "EpisodeRootPublication"
+owner = "§39.2, §39.7"
+automaton = "episode"
+reserve_trigger = "A sealed gym episode starts under a pinned campaign manifest"
+resolution = "FMT-EPISODE-1 bundle root published to CELL-EP with fpline-scored SealReceipt (rcpt_), or episode aborted with reason"
+clock = "none"
+refusal_code = 540
+refusal_name = "ProjectionBehind"
+d_plus_3_applicable = false
+runtime_managed_by = "fpline-automata"

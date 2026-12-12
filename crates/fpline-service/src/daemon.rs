@@ -118,10 +118,10 @@ pub(crate) struct StoredAnchor {
     observed_at: i64,
 }
 
-const ALL_SERVICE_CONTEXTS: [ContextId; 10] = [
+const ALL_SERVICE_CONTEXTS: [ContextId; 12] = [
     ContextId::CellSrc, ContextId::CellFil, ContextId::CellReg, ContextId::CellScr,
     ContextId::CellFcst, ContextId::CellPost, ContextId::CellQuar, ContextId::CellDec,
-    ContextId::CellGate, ContextId::CellAud,
+    ContextId::CellGate, ContextId::CellAud, ContextId::CellMeas, ContextId::CellEp,
 ];
 const STACK_LOCK_BYTES: &[u8] = include_bytes!("../../../franken-stack.lock");
 #[cfg(feature = "m0")]
@@ -367,6 +367,8 @@ impl ServiceNode {
             (ContextId::CellDec, "odr"),
             (ContextId::CellGate, "gtr"),
             (ContextId::CellPost, "post"),
+            (ContextId::CellMeas, "meas"),
+            (ContextId::CellEp, "ep"),
         ] {
             for b in self.ledger.batches_for(ctx) {
                 for d in &b.deltas {
@@ -409,15 +411,7 @@ impl ServiceNode {
     /// checkpoint and rebuild deterministically from the authoritative ledger (`INV-SUB-12`).
     fn restore_or_rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
         let fil_head = self.ledger.head(ContextId::CellFil);
-        let mut expected_hwms: BTreeMap<String, (u64, [u8; 32])> = BTreeMap::new();
-        let mut cut_heads: BTreeMap<String, u64> = BTreeMap::new();
-        if fil_head.seq > 0 {
-            expected_hwms.insert(
-                "CELL-FIL".to_owned(),
-                (fil_head.seq, *fil_head.digest.as_bytes()),
-            );
-            cut_heads.insert("CELL-FIL".to_owned(), fil_head.seq);
-        }
+        let (expected_hwms, cut_heads) = self.projected_ledger_hwms();
         let anchor_id = self
             .latest_anchor_id
             .clone()
@@ -436,12 +430,14 @@ impl ServiceNode {
                 .map_err(|e| format!("warm projection load: {e}"))?
             {
                 Ok(_) => {
-                    // Verify every committed CELL-FIL batch's CAS source even on warm snapshot hit
-                    // so missing/corrupt CAS roots fail closed on restart (BD-026).
-                    for batch in self.ledger.batches_for(ContextId::CellFil) {
-                        if let Err(error) = self.project_filing_batch(batch) {
-                            self.projection.begin_rebuild(error.to_string());
-                            return Err(error.to_string());
+                    // Verify every committed CELL-FIL / CELL-MEAS / CELL-EP batch's CAS source even on warm snapshot hit
+                    // so missing/corrupt CAS roots fail closed on restart (BD-026, BD-110).
+                    for ctx in crate::meas_ep::PROJECTED_CONTEXTS {
+                        for batch in self.ledger.batches_for(ctx) {
+                            if let Err(error) = self.project_context_batch(batch) {
+                                self.projection.begin_rebuild(error.to_string());
+                                return Err(error.to_string());
+                            }
                         }
                     }
                     self.projection_warm_status = "warm_snapshot".to_owned();
@@ -461,23 +457,25 @@ impl ServiceNode {
 
     /// Deterministically rebuild `self.projection` from the authoritative `LedgerStore`
     /// and seal it to `self.latest_anchor_id` (used at startup and after reviewed repair).
-    /// Fails closed if any committed filing cannot be decoded or verified against CAS.
+    /// Fails closed if any committed filing, measurement, or episode root cannot be decoded
+    /// or verified against CAS.
     pub(crate) fn rebuild_projection_from_ledger(&mut self) -> Result<(), String> {
         let mut batches = Vec::new();
-        for batch in self.ledger.batches_for(ContextId::CellFil) {
-            match self.project_filing_batch(batch) {
-                Ok(batch) => batches.push(batch),
-                Err(error) => {
-                    self.projection.begin_rebuild(error.to_string());
-                    return Err(error.to_string());
+        let mut hwm: BTreeMap<String, u64> = BTreeMap::new();
+        for ctx in crate::meas_ep::PROJECTED_CONTEXTS {
+            for batch in self.ledger.batches_for(ctx) {
+                match self.project_context_batch(batch) {
+                    Ok(pb) => {
+                        hwm.insert(pb.context.clone(), pb.seq);
+                        batches.push(pb);
+                    }
+                    Err(error) => {
+                        self.projection.begin_rebuild(error.to_string());
+                        return Err(error.to_string());
+                    }
                 }
             }
         }
-        let hwm: BTreeMap<String, u64> = batches
-            .last()
-            .map(|b| (b.context.clone(), b.seq))
-            .into_iter()
-            .collect();
         let anchor_id = self
             .latest_anchor_id
             .clone()
@@ -943,6 +941,23 @@ impl ServiceNode {
                 &req.args,
                 req.idempotency_key.as_deref(),
             ),
+            "meas.vintage.commit" => self.handle_meas_vintage_commit(
+                &session,
+                &req.args,
+                req.idempotency_key.as_deref(),
+            ),
+            "meas.close.commit" => self.handle_meas_close_commit(
+                &session,
+                &req.args,
+                req.idempotency_key.as_deref(),
+            ),
+            "meas.vintage.query" => self.handle_meas_vintage_query(&session, &req.args),
+            "ep.root.publish" => self.handle_ep_root_publish(
+                &session,
+                &req.args,
+                req.idempotency_key.as_deref(),
+            ),
+            "ep.leaderboard.query" => self.handle_ep_leaderboard_query(&session, &req.args),
             "question.list" => self.handle_question_list(&session, &req.args),
             "question.show" => self.handle_question_show(&session, &req.args),
             "question.run" => self.handle_question_run(&session, &req.args),
@@ -1280,6 +1295,8 @@ impl ServiceNode {
                         ContextId::CellFcst,
                         ContextId::CellPost,
                         ContextId::CellDec,
+                        ContextId::CellMeas,
+                        ContextId::CellEp,
                     ]
                     .into_iter()
                     .collect(),
@@ -2742,7 +2759,7 @@ impl ServiceNode {
     ) -> Result<(), String> {
         // A cut cannot claim a record time earlier than any included head. The
         // contexts are bounded; do not scan or rebuild projections to read time.
-        for context in ContextId::M0_CONTEXTS.into_iter().chain([ContextId::CellGate, ContextId::CellAud]) {
+        for context in ALL_SERVICE_CONTEXTS {
             let batches = self.ledger.batches_for(context);
             let retained_head = match repair.filter(|plan| plan.context == context) {
                 Some(plan) if plan.verified_prefix_seq == 0 => None,

@@ -10,7 +10,8 @@ use fpline_core::OutputClass;
 use crate::fsqlite_engine::FsqliteEngine;
 use crate::keys::{ExactAggregate, RegisteredScale};
 use crate::model::{
-    FilingFactRow, FilingQuery, ProjectedAnswer, ProjectionBackendKind, ProjectionBatch,
+    EpisodeLeaderboardQuery, EpisodeLeaderboardRow, FilingFactRow, FilingQuery, MeasVintageQuery,
+    MeasVintageRow, PeriodCloseRow, ProjectedAnswer, ProjectionBackendKind, ProjectionBatch,
     ProjectionCut, ProjectionError, TariffTextRow,
 };
 use crate::segments::SegmentsEngine;
@@ -529,6 +530,114 @@ impl ProjectionStore {
         let digest = self.read_digest()?;
         Ok(ProjectedAnswer {
             value: rows,
+            anchor: self.cut().clone(),
+            projection_digest: digest,
+            backend: self.backend_kind,
+            evidence_class: OutputClass::Exact,
+        })
+    }
+
+    /// Query `CELL-MEAS` measurement vintages ordered strictly by 16-byte `OrderedDecimalKey`,
+    /// enforcing 540 `ProjectionBehind` and 541 `ProjectionRebuilding` (`BD-110`).
+    pub fn query_meas_vintages(
+        &self,
+        query: &MeasVintageQuery,
+    ) -> Result<ProjectedAnswer<Vec<MeasVintageRow>>, ProjectionError> {
+        self.check_read_gates(query.required_cut.as_ref(), query.allow_older_cut)?;
+        let rows = match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.query_meas_vintages(query)?,
+            EngineImpl::Segments(e) => e.query_meas_vintages(query)?,
+        };
+        let digest = self.read_digest()?;
+        Ok(ProjectedAnswer {
+            value: rows,
+            anchor: self.cut().clone(),
+            projection_digest: digest,
+            backend: self.backend_kind,
+            evidence_class: OutputClass::Exact,
+        })
+    }
+
+    /// Checked Rust `i128` aggregation over `CELL-MEAS` quantities (never SQL `SUM`/`AVG`).
+    pub fn aggregate_meas_quantities(
+        &self,
+        query: &MeasVintageQuery,
+    ) -> Result<ProjectedAnswer<ExactAggregate>, ProjectionError> {
+        self.check_read_gates(query.required_cut.as_ref(), query.allow_older_cut)?;
+        let agg = match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.aggregate_meas_quantities(query)?,
+            EngineImpl::Segments(e) => e.aggregate_meas_quantities(query)?,
+        };
+        let digest = self.read_digest()?;
+        Ok(ProjectedAnswer {
+            value: agg,
+            anchor: self.cut().clone(),
+            projection_digest: digest,
+            backend: self.backend_kind,
+            evidence_class: OutputClass::Exact,
+        })
+    }
+
+    /// Query `CELL-MEAS` period-close claims pinned to the active whole cut (`BD-110`).
+    pub fn query_period_closes(
+        &self,
+        period: Option<&str>,
+        required_cut: Option<&ProjectionCut>,
+        allow_older_cut: bool,
+    ) -> Result<ProjectedAnswer<Vec<PeriodCloseRow>>, ProjectionError> {
+        self.check_read_gates(required_cut, allow_older_cut)?;
+        let rows = match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.query_period_closes(period)?,
+            EngineImpl::Segments(e) => e.query_period_closes(period),
+        };
+        let digest = self.read_digest()?;
+        Ok(ProjectedAnswer {
+            value: rows,
+            anchor: self.cut().clone(),
+            projection_digest: digest,
+            backend: self.backend_kind,
+            evidence_class: OutputClass::Exact,
+        })
+    }
+
+    /// Query `CELL-EP` leaderboard ordered strictly by 16-byte `OrderedDecimalKey` (`BD-110`).
+    pub fn query_episode_leaderboard(
+        &self,
+        query: &EpisodeLeaderboardQuery,
+    ) -> Result<ProjectedAnswer<Vec<EpisodeLeaderboardRow>>, ProjectionError> {
+        self.check_read_gates(query.required_cut.as_ref(), query.allow_older_cut)?;
+        let rows = match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.query_episode_leaderboard(query)?,
+            EngineImpl::Segments(e) => e.query_episode_leaderboard(query)?,
+        };
+        let digest = self.read_digest()?;
+        Ok(ProjectedAnswer {
+            value: rows,
+            anchor: self.cut().clone(),
+            projection_digest: digest,
+            backend: self.backend_kind,
+            evidence_class: OutputClass::Exact,
+        })
+    }
+
+    /// Checked Rust `i128` aggregation over `CELL-EP` leaderboard scores.
+    pub fn aggregate_episode_scores(
+        &self,
+        query: &EpisodeLeaderboardQuery,
+    ) -> Result<ProjectedAnswer<ExactAggregate>, ProjectionError> {
+        self.check_read_gates(query.required_cut.as_ref(), query.allow_older_cut)?;
+        let agg = match &self.engine {
+            #[cfg(feature = "fsqlite")]
+            EngineImpl::Fsqlite(e) => e.aggregate_episode_scores(query)?,
+            EngineImpl::Segments(e) => e.aggregate_episode_scores(query)?,
+        };
+        let digest = self.read_digest()?;
+        Ok(ProjectedAnswer {
+            value: agg,
             anchor: self.cut().clone(),
             projection_digest: digest,
             backend: self.backend_kind,

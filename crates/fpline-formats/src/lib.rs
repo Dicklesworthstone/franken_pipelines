@@ -12,6 +12,7 @@ pub mod hex;
 pub mod http_endpoint;
 pub mod qty;
 pub mod testlog;
+pub mod trench_m1;
 /// Bounded source-document XML with namespaces and exact byte locations.
 pub mod xml;
 /// Bounded source-document JSON with exact number spellings.

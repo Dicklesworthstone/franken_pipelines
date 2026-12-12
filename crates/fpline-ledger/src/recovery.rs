@@ -224,18 +224,7 @@ pub fn prepare_recovery_bundle(
     data_dir: &Path,
     input: PrepareBundleInput,
 ) -> Result<PreparedErbArtifact, RecoveryError> {
-    const ALL_CONTEXTS: [ContextId; 10] = [
-        ContextId::CellSrc,
-        ContextId::CellFil,
-        ContextId::CellReg,
-        ContextId::CellScr,
-        ContextId::CellFcst,
-        ContextId::CellPost,
-        ContextId::CellQuar,
-        ContextId::CellDec,
-        ContextId::CellGate,
-        ContextId::CellAud,
-    ];
+    const ALL_CONTEXTS: [ContextId; 12] = ContextId::ALL_KNOWN;
     let mut segments = Vec::new();
     if let Some(ledger_root) = check_real_subdir_chain(data_dir, &["ledger"])? {
         for ctx in ALL_CONTEXTS {
@@ -255,7 +244,14 @@ pub fn prepare_recovery_bundle(
                 let format_version = segment_format_version(&bytes)?;
                 let digest = *hash(&bytes).as_bytes();
                 let mut lanes = BTreeSet::new();
-                if matches!(ctx, ContextId::CellFcst | ContextId::CellDec | ContextId::CellAud) {
+                if matches!(
+                    ctx,
+                    ContextId::CellFcst
+                        | ContextId::CellDec
+                        | ContextId::CellAud
+                        | ContextId::CellMeas
+                        | ContextId::CellEp
+                ) {
                     lanes.insert("internal".into());
                 }
                 segments.push(BundleSegmentEntry {

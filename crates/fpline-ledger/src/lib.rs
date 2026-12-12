@@ -21,8 +21,8 @@ pub use batch::{
     encode_segment,
 };
 pub use law::{
-    AllocationConservationLaw, CommitLaw, GasAllocationCheck, LawRefusal, LiquidsAllocationCheck,
-    encode_gas_allocation, verify_gas_allocation, verify_liquids_allocation,
+    AllocationConservationLaw, CellEpBoundaryLaw, CommitLaw, GasAllocationCheck, LawRefusal,
+    LiquidsAllocationCheck, encode_gas_allocation, verify_gas_allocation, verify_liquids_allocation,
 };
 pub use store::{
     CommitReceipt, ContextHead, F2Disposition, LedgerError, LedgerStore, RepairPlan, RepairReceipt,

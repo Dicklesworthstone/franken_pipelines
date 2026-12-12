@@ -23,7 +23,8 @@ pub use keys::{
     RegisteredScale, checked_aggregate_i128, checked_sum_i128, rescale_exact,
 };
 pub use model::{
-    FilingFactRow, FilingQuery, ProjectedAnswer, ProjectionBackendKind, ProjectionBatch,
+    EpisodeLeaderboardQuery, EpisodeLeaderboardRow, FilingFactRow, FilingQuery, MeasVintageQuery,
+    MeasVintageRow, PeriodCloseRow, ProjectedAnswer, ProjectionBackendKind, ProjectionBatch,
     ProjectionCut, ProjectionError, ProjectionEvent, TariffTextRow,
 };
 pub use segments::SegmentsEngine;
