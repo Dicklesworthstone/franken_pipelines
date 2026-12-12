@@ -14,6 +14,77 @@ fn boolean(value: &JsonValue, key: &str, expected: bool) {
     assert_eq!(value.get(key), Some(&JsonValue::Bool(expected)), "{key}");
 }
 
+pub(super) fn question(anchor: &str, oracle: Option<&str>) -> Args {
+    let mut args = BTreeMap::from([
+        ("question_id".into(), JsonValue::string("Q-RATES-01")),
+        ("as_of".into(), JsonValue::string(anchor)),
+        ("allow_older_cut".into(), JsonValue::Bool(true)),
+    ]);
+    if let Some(name) = oracle {
+        args.insert("oracle".into(), JsonValue::string(name));
+    }
+    args
+}
+
+pub(super) fn same_answer(answer: &ServiceReply, direct: &ServiceReply, anchor: &str) {
+    assert_eq!(answer.exit, direct.exit, "{}", answer.human);
+    assert_eq!(answer.envelope.anchor(), Some(anchor));
+    assert_eq!(answer.envelope.refusal().map(|r| r.code()), direct.envelope.refusal().map(|r| r.code()));
+    assert_eq!(answer.envelope.data()["authority_unchanged"], JsonValue::Bool(true));
+    assert_eq!(answer.envelope.data()["answered_by_expected_refusal"], JsonValue::Bool(false));
+    let steps = array(&answer.envelope.data()["steps"]);
+    assert_eq!(steps.len(), 1);
+    boolean(&steps[0], "ok", direct.exit == ExitCode::Ok);
+    let nested = steps[0].get("envelope").unwrap();
+    assert_eq!(nested.get("verb").unwrap().as_str(), Some("ratebase.known_answer"));
+    assert!(nested.get("data") == Some(&JsonValue::Object(direct.envelope.data().clone())));
+    assert_eq!(nested.get("refusal"), direct.envelope.to_value().unwrap().get("refusal"));
+    assert!(answer.envelope.encode_line().is_ok());
+}
+
+#[test]
+fn question_selects_one_workpaper_and_keeps_comparison_separate_from_qualification() {
+    for (review, name, other) in [(Workpaper::Final, "final", "nopr"), (Workpaper::Nopr, "nopr", "final")] {
+        let Setup { rig, input, anchor, before_anchor, .. } = Setup::new(review, panel::bytes(review, Fault::None));
+        let mut rig = rig.deploy(review, Some(&input));
+        let heads = rig.node.ledger().all_heads();
+        let roots = rig.node.cas().published_roots().clone();
+        let direct = rig.call("ratebase.known_answer", invocation(review, &anchor));
+        ok(&direct);
+        let selected = rig.call("question.run", question(&anchor, Some(name)));
+        same_answer(&selected, &direct, &anchor);
+        assert_eq!(direct.envelope.data()["oracle"].as_str(), Some(name));
+        assert_eq!(direct.envelope.data()["conforms"], JsonValue::Bool(true));
+        for flag in ["known_answer_qualified", "physical_workbook_verified"] {
+            assert_eq!(direct.envelope.data()[flag], JsonValue::Bool(false));
+        }
+        let default = rig.call("question.run", BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-RATES-01")),
+        ]));
+        if name == "final" {
+            let latest = rig.latest_anchor();
+            let current = rig.call("ratebase.known_answer", invocation(review, &latest));
+            ok(&current);
+            same_answer(&default, &current, &latest);
+        } else {
+            refused(&default, 270);
+        }
+        refused(&rig.call("question.run", question(&anchor, Some(other))), 270);
+        for invalid in ["", "rm26-6", "true", "FINAL"] {
+            refused(&rig.call("question.run", question(&anchor, Some(invalid))), 201);
+        }
+        let before = rig.call("ratebase.known_answer", invocation(review, &before_anchor));
+        refused(&before, 270);
+        same_answer(&rig.call("question.run", question(&before_anchor, Some(name))), &before, &before_anchor);
+        assert_eq!(rig.node.ledger().all_heads(), heads);
+        assert_eq!(rig.node.cas().published_roots(), &roots);
+        rig.time(80);
+        let mut rig = rig.deploy(review, Some(&input));
+        assert_ne!(rig.latest_anchor(), anchor);
+        same_answer(&rig.call("question.run", question(&anchor, Some(name))), &direct, &anchor);
+    }
+}
+
 #[test]
 fn both_captured_panels_deliver_exact_cohorts_operands_and_unrounded_comparisons() {
     for review in [Workpaper::Nopr, Workpaper::Final] {
@@ -144,6 +215,7 @@ fn independent_exact_cid_and_weight_mismatches_precede_numeric_acceptance() {
         let Setup { rig, input, anchor, .. } = Setup::new(review, panel::bytes(review, fault));
         let mut rig = rig.deploy(review, Some(&input));
         let reply = rig.call("ratebase.known_answer", invocation(review, &anchor)); refused(&reply, 270);
+        same_answer(&rig.call("question.run", question(&anchor, Some("nopr"))), &reply, &anchor);
         let data = reply.envelope.data();
         assert_eq!(data["conforms"], JsonValue::Bool(false));
         assert_eq!(data["numeric_comparison"], JsonValue::Null);

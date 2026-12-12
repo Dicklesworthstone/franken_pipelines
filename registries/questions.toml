@@ -27,7 +27,7 @@ question = "What changed since {from}?"
 slots = [{ name = "from", kind = "anchor_id", required = true }, { name = "to", kind = "anchor_id", required = false }]
 modes = ["G", "S", "L"]
 recipe = [{ verb = "anchor.diff", class = "read", args = { from = "{from}", to = "{to}" }, page_limit = 32 }, { verb = "obligation.list", class = "read", args = { live = "true" }, page_limit = 64 }]
-answer_fields = ["diffs", "obligations", "open_count"]
+answer_fields = ["from_anchor", "to_anchor", "entries", "complete", "next_cursor", "obligations", "open_count"]
 expected_refusals = [561]
 owner = "§9, §39"
 milestone = "M0"
@@ -79,11 +79,11 @@ status = "active"
 [[question]]
 id = "Q-RATES-01"
 reader = "RATES"
-question = "Does Ratebase reproduce the Commission's {oracle} workbook exactly?"
-slots = [{ name = "oracle", kind = "string", required = false, default = "rm26-6" }]
+question = "Do the captured RM26-6 {oracle} workpaper cells agree with the independent comparison?"
+slots = [{ name = "oracle", kind = "string", required = false, default = "final" }]
 modes = ["G", "S", "L"]
 recipe = [{ verb = "ratebase.known_answer", class = "compute", args = { ka_id = "KA-RB-01", oracle = "{oracle}" }, page_limit = 64 }]
-answer_fields = ["ka_id", "passed", "oracle"]
+answer_fields = ["ka_id", "oracle", "conforms", "independent_comparison_conforms", "known_answer_qualified", "physical_workbook_verified", "qualification_boundary"]
 expected_refusals = []
 owner = "§19.8.6"
 milestone = "M0"
@@ -122,10 +122,10 @@ status = "active"
 id = "Q-RATES-06"
 reader = "RATES"
 question = "What is the pinned-cut gate record and verification status for {ka_id}?"
-slots = [{ name = "ka_id", kind = "gate_id", required = false, default = "KA-RB-02" }]
+slots = [{ name = "ka_id", kind = "gate_id", required = false, default = "KA-RB-02" }, { name = "commit", kind = "string", required = false, default = "HEAD" }, { name = "profile", kind = "string", required = false, default = "m0" }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "gate.show", class = "read", args = { gate_id = "{ka_id}" }, page_limit = 16 }, { verb = "ratebase.known_answer", class = "compute", args = { ka_id = "{ka_id}" }, page_limit = 16 }]
-answer_fields = ["gate_id", "records", "passed"]
+recipe = [{ verb = "gate.show", class = "read", args = { gate_id = "{ka_id}" }, page_limit = 16 }, { verb = "gate.check", class = "compute", args = { gate_id = "{ka_id}", commit = "{commit}", profile = "{profile}" }, page_limit = 16 }]
+answer_fields = ["gate_id", "records", "commit", "build_profile", "overall_pass", "stages"]
 expected_refusals = []
 owner = "§19.8, §52.3, BD-096"
 milestone = "M0"

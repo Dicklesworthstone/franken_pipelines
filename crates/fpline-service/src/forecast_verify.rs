@@ -73,6 +73,7 @@ impl ServiceNode {
     }
 }
 
+#[derive(Debug)]
 pub(crate) enum VerificationError { Unavailable, Denied, Failed }
 
 struct ReplayOwner<'a, 'scope> {

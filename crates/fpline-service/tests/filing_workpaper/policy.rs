@@ -108,6 +108,10 @@ fn each_current_capture_grant_guards_diagnostics_before_hidden_cas_bytes() {
         let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
         let before = rig.call("ratebase.known_answer", invocation(review, &anchor));
         refused(&before, 270); hidden(&before);
+        let question = rig.call("question.run", cases::question(&anchor, None));
+        refused(&question, 270);
+        cases::same_answer(&question, &before, &anchor);
+        assert!(!question.envelope.next_actions().is_empty());
 
         // Damage a different capture only after the unchanged old comparison
         // is denied. Its content or integrity must not become an observable
@@ -128,6 +132,7 @@ fn each_current_capture_grant_guards_diagnostics_before_hidden_cas_bytes() {
         let mut rig = rig.deploy(review, Some(&input));
         let restarted = rig.call("ratebase.known_answer", invocation(review, &anchor));
         refused(&restarted, 270); hidden(&restarted);
+        cases::same_answer(&rig.call("question.run", cases::question(&anchor, None)), &restarted, &anchor);
         assert_eq!(before.envelope.data(), restarted.envelope.data());
         assert_eq!(rig.node.ledger().all_heads(), heads);
         assert_eq!(rig.node.cas().published_roots(), &roots);

@@ -1911,17 +1911,13 @@ impl ServiceNode {
             return self.reply_refusal(verb, 201, "InvalidKnownAnswerStage",
                 "stage is supported only for KA-RB-02.", ExitCode::Usage, vec![]);
         }
+        // A gate describes a run, not the operands of a requested comparison.
+        // In particular a KA-RB-02 receipt does not establish an index year.
+        // Route status inquiries through gate.show + gate.check (Q-RATES-06).
         if ka_id == "KA-RB-01"
             && !(args.get("manifest_id").is_some_and(|v| !matches!(v, JsonValue::Null))
                 && args.get("mapping_id").is_some_and(|v| !matches!(v, JsonValue::Null)))
-            && (self.filing_reads.is_some()
-                || (matches!(oracle.as_deref(), Some("nopr" | "final"))
-                    && !self.replay_gate_records(None).iter().any(|r| {
-                        (r.gate_id == ka_id || r.subject == ka_id)
-                            && r.outcome_str == "PASS"
-                            && r.log_valid
-                            && r.measured_denominators > 0
-                    })))
+            && (self.filing_reads.is_some() || matches!(oracle.as_deref(), Some("nopr" | "final")))
         {
             return self.run_rm26_known_answer(session, args, verb);
         }
@@ -1930,13 +1926,7 @@ impl ServiceNode {
                 || args.contains_key("stage")
                 || (index_year.is_some()
                     && !args.contains_key("prior_units")
-                    && !args.contains_key("multiplier_millionths")
-                    && !self.replay_gate_records(None).iter().any(|r| {
-                        (r.gate_id == ka_id || r.subject == ka_id)
-                            && r.outcome_str == "PASS"
-                            && r.log_valid
-                            && r.measured_denominators > 0
-                    })))
+                    && !args.contains_key("multiplier_millionths")))
         {
             let stage = match args.get("stage") {
                 None | Some(JsonValue::Null) => Some("multipliers"),
@@ -1969,27 +1959,6 @@ impl ServiceNode {
             ("KA-RB-GAS", "BD-086's Form 2 Page 520/320 gas cost-of-service and fuel replay receipts"),
         ];
         if let Some((_, requirement)) = PRODUCERS.iter().find(|(id, _)| *id == ka_id) {
-            let passing: Vec<_> = self.replay_gate_records(None).into_iter()
-                .filter(|r| (r.gate_id == ka_id || r.subject == ka_id) && r.outcome_str == "PASS" && r.log_valid && r.measured_denominators > 0)
-                .filter(|r| oracle.as_deref().is_none_or(|o| r.subject == o || r.gate_id == o || r.stage.contains(o)))
-                .collect();
-            if let Some(latest) = passing.last() {
-                let mut data = BTreeMap::from([
-                    ("ka_id".into(), JsonValue::string(ka_id)),
-                    ("status".into(), JsonValue::string("verified_gate_receipt")),
-                    ("record_id".into(), JsonValue::string(&latest.record_id)),
-                    ("stage".into(), JsonValue::string(&latest.stage)),
-                    ("commit".into(), JsonValue::string(&latest.commit)),
-                    ("anchor_id".into(), JsonValue::string(&latest.anchor_id)),
-                    ("cas_root".into(), JsonValue::string(&latest.cas_root)),
-                    ("log_digest".into(), JsonValue::string(latest.log_digest.to_hex())),
-                    ("measured_denominators".into(), JsonValue::unsigned(latest.measured_denominators)),
-                    ("matching_pass_receipts".into(), JsonValue::unsigned(passing.len() as u64)),
-                ]);
-                if let Some(ref o) = oracle { data.insert("oracle".into(), JsonValue::string(o)); }
-                if let Some(iy) = index_year { data.insert("index_year".into(), JsonValue::unsigned(iy)); }
-                return self.reply_ok(verb, Some(latest.anchor_id.clone()), data, format!("{ka_id} verified by {}", latest.record_id));
-            }
             if ka_id == "KA-RB-01" && args.get("manifest_id").is_some_and(|v| !matches!(v, JsonValue::Null)) && args.get("mapping_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
                 let inner = self.run_workpaper_kahn_screen(session, args, verb);
                 if inner.exit != ExitCode::Ok { return inner; }
@@ -2000,7 +1969,7 @@ impl ServiceNode {
                 if let Some(iy) = index_year { data.insert("index_year".into(), JsonValue::unsigned(iy)); }
                 return self.reply_ok(verb, inner.envelope.anchor().map(ToOwned::to_owned).or_else(|| self.latest_anchor_id.clone()), data, format!("{ka_id} screen comparison (not a gate receipt)"));
             }
-            let mut detail = format!("{ka_id} requires {requirement}.");
+            let mut detail = format!("{ka_id} requires {requirement}. Inspect recorded evidence with fpline gate show {ka_id}.");
             if let Some(ref o) = oracle { detail.push_str(&format!(" (oracle filter: {o})")); }
             if let Some(iy) = index_year { detail.push_str(&format!(" (index_year: {iy})")); }
             return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 270, "IndependentReceiptRequired", &detail, ExitCode::DomainLaw, vec![]);

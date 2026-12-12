@@ -826,6 +826,13 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("question_id", "Question card ID (e.g. Q-RATES-02).", true),
             str_arg("as_of", "Optional pinned anchor ID.", false),
+            str_arg("from", "Q-AGENT-03 starting anchor.", false),
+            str_arg("to", "Q-AGENT-03 ending anchor for both the diff and obligations.", false),
+            choice_arg("oracle", "Q-RATES-01 compares captured cells from the final RM26-6 workpaper by default. Select nopr for the proposal.", &["nopr", "final"]),
+            bool_arg("allow_older_cut", "Permit a retained workpaper anchor. Current disclosure rights still apply."),
+            str_arg("ka_id", "Q-RATES-06 gate ID (default KA-RB-02).", false),
+            str_arg("commit", "Q-RATES-06 candidate revision (default HEAD).", false),
+            str_arg("profile", "Q-RATES-06 build profile (default m0).", false),
         ],
         None,
     );

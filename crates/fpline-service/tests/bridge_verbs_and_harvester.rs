@@ -346,6 +346,27 @@ fn question_runner_stops_at_first_write_and_orient_returns_three_questions() {
     assert_eq!(exo, ExitCode::Ok);
     let actions = envo.get("data").and_then(|d| d.get("next_actions"));
     assert!(matches!(actions, Some(JsonValue::Array(a)) if a.len() == 3));
+    let public = node.sessions_mut().issue(
+        "reader", BTreeSet::from([ServiceRoleCap::PublicRead]), CallerSurface::Agent, "fplined", 1000,
+    );
+    let heads = node.ledger().all_heads();
+    for reader in [&cred, &public] {
+        let (exit, orientation) = call(&mut node, reader, "world.show", BTreeMap::new(), None);
+        assert_eq!(exit, ExitCode::Ok);
+        let JsonValue::Array(actions) = jpath(&orientation, &["data", "next_actions"]) else { panic!() };
+        assert_eq!(actions.len(), 3);
+        let mut ids = BTreeSet::new();
+        for action in actions {
+            let JsonValue::Object(args) = action.get("args").unwrap() else { panic!() };
+            let id = args["question_id"].as_str().unwrap();
+            assert!(ids.insert(id));
+            assert_eq!(action.get("cli"), Some(&JsonValue::string(format!("fpline question run {id}"))));
+            let (exit, answer) = call(&mut node, reader, "question.run", args.clone(), None);
+            assert_eq!(exit, ExitCode::Ok, "{id}: {:?}", answer.get("refusal"));
+            assert_eq!(jpath(&answer, &["data", "authority_unchanged"]), &JsonValue::Bool(true));
+        }
+    }
+    assert_eq!(node.ledger().all_heads(), heads);
 }
 
 #[cfg(feature = "m0")]
@@ -669,6 +690,100 @@ fn jpath<'a>(mut v: &'a JsonValue, keys: &[&str]) -> &'a JsonValue {
         v = v.get(k).unwrap_or_else(|| panic!("missing json key '{k}' in {v:?}"));
     }
     v
+}
+
+#[cfg(feature = "m0")]
+#[test]
+fn rates_questions_replay_only_the_requested_cut_and_never_infer_a_year_from_a_gate() {
+    use fpline_core::hash::hash;
+    // Inject one unrelated record at every possible position in PASS, FAIL, repair.
+    // Every history runs through the real writer. The expected fold uses only
+    // the input order and the identities returned at publication.
+    for (position, sibling_year) in (0..=3).flat_map(|i| [(i, false), (i, true)]) {
+        let dir = temp_dir(&format!("rates_history_{position}_{sibling_year}"));
+        let mut node = open_node(&dir);
+        let ci = node.sessions_mut().issue("ci-bot",
+            BTreeSet::from([ServiceRoleCap::PublicRead, ServiceRoleCap::CiGateRunner]),
+            CallerSurface::Service, "fplined", 1000);
+        let mut events = vec![("M0/multiplier", "PASS"), ("M0/multiplier", "FAIL"), ("M0/multiplier", "PASS")];
+        events.insert(position, (if sibling_year { "M0/multiplier" } else { "M0/ceiling-nowcast" }, "PASS"));
+        let mut expected = None;
+        let mut cuts = Vec::new();
+        for (i, (stage, outcome)) in events.into_iter().enumerate() {
+            let key = format!("fpline1:sho.deplocal.1:gate:KA-RB-02:M0:R962{i}:g0");
+            let mut args = BTreeMap::from([
+                ("gate_id".into(), JsonValue::string("KA-RB-02")),
+                ("stage".into(), JsonValue::string(stage)),
+                ("commit".into(), JsonValue::string("rates962")),
+                ("profile".into(), JsonValue::string("m0")),
+                ("claim_kind".into(), JsonValue::string("K")),
+                ("outcome".into(), JsonValue::string(outcome)),
+                ("measured_denominators".into(), JsonValue::unsigned(1)),
+                ("log_digest".into(), JsonValue::string(hash(key.as_bytes()).to_hex())),
+                ("trace_digest".into(), JsonValue::string(hash(format!("trace-{i}").as_bytes()).to_hex())),
+            ]);
+            if i == position && sibling_year {
+                args.insert("subject".into(), JsonValue::string("subject:KA-RB-02/M0/multiplier/2025"));
+            }
+            if outcome == "FAIL" {
+                args.insert("reason".into(), JsonValue::string("corrected source invalidates prior result"));
+            }
+            let (exit, receipt) = call(&mut node, &ci, "gate.register", args, Some(&key));
+            assert_eq!(exit, ExitCode::Ok, "{receipt:?}");
+            if i != position {
+                expected = (outcome == "PASS").then(|| jpath(&receipt, &["data", "record_id"]).clone());
+            }
+            cuts.push((receipt.get("anchor").unwrap().clone(), expected.clone()));
+        }
+        drop(node);
+        let mut node = open_node(&dir);
+        let reader = node.sessions_mut().issue("reader",
+            BTreeSet::from([ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead]),
+            CallerSurface::Agent, "fplined", 1000);
+        let heads = node.ledger().all_heads();
+        let roots = node.cas().published_roots().clone();
+        let (usage, _) = call(&mut node, &reader, "question.run", BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-RATES-06")),
+            ("index_year".into(), JsonValue::unsigned(2026)),
+        ]), None);
+        assert_eq!(usage, ExitCode::Usage);
+        for (i, (anchor, expected)) in cuts.iter().enumerate().rev() {
+            let (exit, answer) = call(&mut node, &reader, "question.run", BTreeMap::from([
+                ("question_id".into(), JsonValue::string("Q-RATES-06")),
+                ("commit".into(), JsonValue::string("rates962")),
+                ("as_of".into(), anchor.clone()),
+            ]), None);
+            assert_eq!(exit, ExitCode::Ok, "{:?}", answer.get("refusal"));
+            assert_eq!(answer.get("anchor"), Some(anchor));
+            let JsonValue::Array(steps) = jpath(&answer, &["data", "steps"]) else { panic!() };
+            assert_eq!(steps.len(), 2);
+            for step in steps {
+                assert_eq!(jpath(step, &["envelope", "anchor"]), anchor);
+                assert_eq!(step.get("ok"), Some(&JsonValue::Bool(true)));
+            }
+            let JsonValue::Array(records) = jpath(&steps[0], &["envelope", "data", "records"]) else { panic!() };
+            assert_eq!(records.len(), i + 1);
+            let JsonValue::Array(stages) = jpath(&steps[1], &["envelope", "data", "stages"]) else { panic!() };
+            let multiplier = stages.iter().find(|s| s.get("stage").and_then(JsonValue::as_str) == Some("M0/multiplier")).unwrap();
+            assert_eq!(multiplier.get("satisfied"), Some(&JsonValue::Bool(expected.is_some())));
+            assert_eq!(multiplier.get("selected_record_id"), Some(expected.as_ref().unwrap_or(&JsonValue::Null)));
+            for year in [2025, 2026] {
+                let (exit, direct) = call(&mut node, &reader, "ratebase.known_answer", BTreeMap::from([
+                    ("ka_id".into(), JsonValue::string("KA-RB-02")),
+                    ("index_year".into(), JsonValue::unsigned(year)),
+                    ("as_of".into(), anchor.clone()),
+                    ("allow_older_cut".into(), JsonValue::Bool(true)),
+                ]), None);
+                assert_eq!(exit, ExitCode::DomainLaw, "{direct:?}");
+                assert_eq!(jpath(&direct, &["refusal", "code"]).as_str(), Some("FPLINE-REF-270"));
+                for key in ["status", "passed", "record_id", "index_year"] {
+                    assert!(jpath(&direct, &["data"]).get(key).is_none());
+                }
+            }
+        }
+        assert_eq!(node.ledger().all_heads(), heads);
+        assert_eq!(node.cas().published_roots(), &roots);
+    }
 }
 
 #[test]
@@ -1210,6 +1325,7 @@ fn bd281_keyed_write_admission_matrix_and_gate_run_replay_mismatch() {
         None,
     );
     assert_eq!(ex_q3, ExitCode::Ok, "{env_q3:?}");
+    assert_eq!(jpath(&env_q3, &["data", "answered_by_expected_refusal"]), &JsonValue::Bool(true));
     assert_eq!(jpath(&env_q3, &["data", "authority_unchanged"]), &JsonValue::Bool(true));
 
     let (ex_w, env_w) = call(&mut node, &op_admin, "world.show", BTreeMap::new(), None);
