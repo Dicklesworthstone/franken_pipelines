@@ -1,0 +1,36 @@
+{
+  "action_id": "act_0000000000000001",
+  "cited_claims": [
+    "clm_meter_pt100_20250201"
+  ],
+  "consequence_channels": [
+    "netedit.planned"
+  ],
+  "deviation_acts": [],
+  "effect_digest": "blake3:e906dd72e647bf26a77a699fa7513feedd3b8ece6f629368faa6f5a881cfc652",
+  "flags": {
+    "custody_transfer_certified": false,
+    "execution_authorized": false,
+    "filing_claim": false,
+    "hca_designation": false,
+    "integrity_signoff": false,
+    "maop_of_record_claim": false,
+    "no_leak_claim": false,
+    "regulatory_compliance_claim": false,
+    "return_to_service": false,
+    "tariff_effectiveness_claim": false
+  },
+  "idempotency_key": {
+    "key": "idem_step01_0001",
+    "world": "sim.wabcdef.0123abcd"
+  },
+  "inputs": {
+    "gas_day": "2025-02-01",
+    "point": "PT-100"
+  },
+  "principal": "tf_scheduler",
+  "rationale": "Prepare alignment adjustment based on admitted meter claim.",
+  "schema": "franken.gym.action_envelope.v0",
+  "schema_version": 0,
+  "verb": "fpline alignment event prepare"
+}

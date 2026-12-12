@@ -1,0 +1,65 @@
+{
+  "budget_remaining": {
+    "max_steps": 119,
+    "max_tokens": 248200,
+    "max_tool_calls": 399,
+    "max_wall_secs": 3592
+  },
+  "decision_point": 1,
+  "effects": [
+    "blake3:e906dd72e647bf26a77a699fa7513feedd3b8ece6f629368faa6f5a881cfc652"
+  ],
+  "episode": "ep_11223344556677889900aabbccddeeff",
+  "interrupts": [],
+  "invalid_mask": [],
+  "needs_resume": false,
+  "next_decision_point": 2,
+  "observations": [
+    {
+      "access_class": "actor",
+      "evidence_class": "admitted_measurement",
+      "knowledge_state": "Known",
+      "obs_id": "obs_a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "payload": {
+        "gas_day": "2025-02-01",
+        "measured_dth": 98500,
+        "point_id": "PT-100"
+      },
+      "principal_scope": {
+        "kind": "tf"
+      },
+      "record_type": "Claim",
+      "schema": "franken.gym.observation.v0",
+      "schema_version": 0,
+      "stamp": {
+        "availability_unix_secs": 1738411200,
+        "decision_cut_anchor": "anc_0000000000000105",
+        "effective_unix_secs": 1738407600,
+        "recorded_unix_secs": 1738411260
+      },
+      "untrusted": {
+        "lane": "public",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "source_ref": "src:ebb-notice-20250201-01",
+        "text": "Operational flow order watch issued for mainline segment 01."
+      },
+      "valid_until_unix_secs": 1738494000
+    }
+  ],
+  "proposed_vs_applied": [
+    {
+      "action_id": "act_0000000000000001",
+      "applied_digest": "blake3:e906dd72e647bf26a77a699fa7513feedd3b8ece6f629368faa6f5a881cfc652",
+      "disposition": "applied",
+      "proposed_digest": "blake3:e906dd72e647bf26a77a699fa7513feedd3b8ece6f629368faa6f5a881cfc652"
+    }
+  ],
+  "refusals": [],
+  "schema": "franken.gym.step_result.v0",
+  "schema_version": 0,
+  "sim_from_unix_secs": 1738407600,
+  "sim_to_unix_secs": 1738411200,
+  "step_state": "committed",
+  "terminated": false,
+  "truncated": false
+}

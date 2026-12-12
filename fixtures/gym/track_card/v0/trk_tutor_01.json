@@ -1,0 +1,29 @@
+{
+  "declared_scenario_families": [
+    "FAM-COLD-SNAP",
+    "FAM-COMPRESSOR-OUTAGE",
+    "FAM-NOMINAL-WINTER"
+  ],
+  "headline_columns": [
+    "col_delta_v_usd",
+    "col_forecast_crps",
+    "col_imbalance_penalty"
+  ],
+  "null_arms": [
+    "arm_null_myopic_v0",
+    "arm_null_status_quo_v0"
+  ],
+  "principals": [
+    "mf_ops_lead",
+    "tf_scheduler"
+  ],
+  "role": "pipeline_operations_tutor",
+  "schema": "franken.gym.track_card.v0",
+  "schema_version": 0,
+  "tiers": [
+    "C",
+    "O"
+  ],
+  "title": "Hydrotest M1 Tutor Track",
+  "track": "TRK-TUTOR-01"
+}

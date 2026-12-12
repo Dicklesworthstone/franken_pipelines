@@ -1,0 +1,79 @@
+{
+  "budgets": {
+    "max_steps": 120,
+    "max_tokens": 250000,
+    "max_tool_calls": 400,
+    "max_wall_secs": 3600
+  },
+  "campaign": "cmp_m1_tutor_001",
+  "company_archetype": "blake3:0f4dc555709205fb8e7d5df2220a319ea51abda7b5fecb773c5b13445d9cc76b",
+  "company_brief": "blake3:4916a8d730c0404f3b3c2d642948c589735d993ede3583e009a0bd8b8e67326a",
+  "controller_params": {
+    "pressure_band": "tight",
+    "rebalance_mode": "conservative"
+  },
+  "controllers": {
+    "O": "ctrl_timely_v1"
+  },
+  "decision_cadence": {
+    "C": 86400,
+    "O": 3600
+  },
+  "discount_rate": {
+    "provisional_bps": 800,
+    "r_hi_bps": 1000,
+    "r_lo_bps": 600,
+    "r_mid_bps": 800
+  },
+  "engine": {
+    "dt_secs": 300,
+    "eos_id": "EOS-AGA8-DETAIL-v1",
+    "physics_lane": "steady_quasi_dynamic",
+    "rung_id": "RUNG-M1-GAS-01"
+  },
+  "episode": "ep_11223344556677889900aabbccddeeff",
+  "horizon": {
+    "end_gas_day": "2025-03-31",
+    "horizon_support_id": "HOR-Q1-90D",
+    "start_gas_day": "2025-01-01",
+    "truncation_rule": "mark_to_terminal_rule_v0"
+  },
+  "interrupts": {
+    "O": [
+      "compressor_trip",
+      "ofo_notice"
+    ]
+  },
+  "observation_catalogue": [
+    "obs.meter.daily",
+    "obs.notice.critical",
+    "obs.schedule.timely"
+  ],
+  "org_spec": "blake3:e3b9d2043ec087edb884a8361a394c374a6697bd215322824074a06c7f5d21b8",
+  "principals": [
+    "mf_ops_lead",
+    "tf_scheduler"
+  ],
+  "purchases": [
+    "feed.weather.noaa"
+  ],
+  "schema": "franken.gym.episode_spec.v0",
+  "schema_version": 0,
+  "task": "gasday_imbalance_control",
+  "terminal_value_spec": "TV-RAB-MULTIPLE-V0",
+  "tiers_controlled": [
+    "C",
+    "O"
+  ],
+  "track": "TRK-TUTOR-01",
+  "verb_scope": {
+    "mf_ops_lead": [
+      "fpline anchor show",
+      "fpline assay gas-props run"
+    ],
+    "tf_scheduler": [
+      "fpline alignment event prepare",
+      "fpline anchor show"
+    ]
+  }
+}

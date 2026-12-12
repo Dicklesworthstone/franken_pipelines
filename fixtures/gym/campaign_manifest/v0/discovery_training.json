@@ -1,0 +1,66 @@
+{
+  "alpha": {
+    "allowance": {
+      "mantissa": 5,
+      "scale": 2
+    },
+    "board_id": "ALPHA-BOARD-M1",
+    "reservation_receipt": "rcpt_alpha_disc_001",
+    "schedule_digest": "blake3:0064757f11c7342f1968e6095833ff1e903903e53472b336cfc53d2ad4f8de35",
+    "slot": "slot_disc_01"
+  },
+  "anchor": "anc_0000000000000100",
+  "arms": [
+    "arm_agent_cand_v0",
+    "arm_null_status_quo_v0"
+  ],
+  "battery_identity": "BAT-M1-TUTOR-DISC-01",
+  "budgets": {
+    "max_steps": 120,
+    "max_tokens": 250000,
+    "max_tool_calls": 400,
+    "max_wall_secs": 3600
+  },
+  "campaign": "cmp_m1_tutor_disc_001",
+  "caps": {
+    "max_episodes_total": 64,
+    "max_parallel_episodes": 8
+  },
+  "ensemble": {
+    "card_digest": "blake3:a8165257907c6f9d71030ca88c46ccd25b05e677b6f2f4a3fd12c54d30a86188",
+    "cell_ids": [
+      "CELL-01",
+      "CELL-02"
+    ],
+    "registered_cells": 2
+  },
+  "lane": "discovery",
+  "publication_rules": {
+    "harm_margins": {
+      "HARM-CURTAIL-BREACH": {
+        "mantissa": 0,
+        "scale": 2
+      },
+      "HARM-PRESSURE-FLOOR": {
+        "mantissa": 1,
+        "scale": 2
+      }
+    },
+    "harm_roster": [
+      "HARM-CURTAIL-BREACH",
+      "HARM-PRESSURE-FLOOR"
+    ]
+  },
+  "purpose": "training",
+  "schema": "franken.gym.campaign_manifest.v0",
+  "schema_version": 0,
+  "scorer_build": "fpline-scored-0.0.1-m1",
+  "scoring_rules": "blake3:b8d4af7643429566a2f3e5d45201ccaeab67221f991e19ddc540bc2f722cd9cf",
+  "seeds_per_cell": {
+    "auxiliary_windows": 1000,
+    "confirmation_paired_windows": 4
+  },
+  "study": "STD-M1-TUTOR",
+  "task": "gasday_imbalance_control",
+  "track": "TRK-TUTOR-01"
+}

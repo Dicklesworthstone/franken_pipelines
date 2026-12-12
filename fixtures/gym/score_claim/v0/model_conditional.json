@@ -1,0 +1,25 @@
+{
+  "cells_qualified": 2,
+  "cells_registered": 2,
+  "ensemble_id": "ENS-TUTOR-M1-V0",
+  "form": "constrained_economic_improvement",
+  "g_interval": {
+    "g_hi": {
+      "mantissa": 42,
+      "scale": 2
+    },
+    "g_lo": {
+      "mantissa": 18,
+      "scale": 2
+    },
+    "kind": "interval"
+  },
+  "harm_status": "no_harm_detected",
+  "lane": "confirmation",
+  "reversed_on": [],
+  "schema": "franken.gym.score_claim.v0",
+  "schema_version": 0,
+  "task": "gasday_imbalance_control",
+  "variant": "model_conditional",
+  "votes": 2
+}

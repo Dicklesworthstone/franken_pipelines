@@ -1,0 +1,7 @@
+{
+  "observed_grain": "gas_day_point_level",
+  "reference": "KEYSTONE-P700-2025",
+  "schema": "franken.gym.score_claim.v0",
+  "schema_version": 0,
+  "variant": "parity"
+}

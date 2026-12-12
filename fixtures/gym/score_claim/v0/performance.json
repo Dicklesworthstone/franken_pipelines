@@ -1,0 +1,6 @@
+{
+  "schema": "franken.gym.score_claim.v0",
+  "schema_version": 0,
+  "slo": "p99_step_latency_le_250ms",
+  "variant": "performance"
+}

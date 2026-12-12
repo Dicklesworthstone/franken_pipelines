@@ -1,0 +1,9 @@
+{
+  "baseline": "empirical_climatology_v0",
+  "n_resolved": 48,
+  "question_family": "QF-GAS-DEMAND-7D",
+  "rule": "crps_cdf_grid_certified",
+  "schema": "franken.gym.score_claim.v0",
+  "schema_version": 0,
+  "variant": "real_lane"
+}

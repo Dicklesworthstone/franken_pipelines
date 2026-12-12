@@ -1,0 +1,30 @@
+{
+  "adv_budgets": {
+    "max_queries": 10000,
+    "max_storage_bytes": 1073741824,
+    "max_time_secs": 86400,
+    "max_transcript_bytes": 67108864
+  },
+  "agent_commitment": "blake3:e91ce0e35846bcc247853eff737ad29539a6bd779142ebb9d3a6146327e73c4e",
+  "assurance_contracts": [
+    "computational_secrecy",
+    "process_custody_v0"
+  ],
+  "battery_identity": "BAT-M1-TUTOR-CONF-01",
+  "campaign": "cmp_m1_tutor_001",
+  "committed_at_anchor": "anc_0000000000000100",
+  "drawn_at_anchor": "anc_0000000000000101",
+  "ensemble_commitment": "blake3:2573493bf089b0005f4edf473214dadce1a8a5545bdc0da950c75ee1c2fb3a67",
+  "episode": "ep_11223344556677889900aabbccddeeff",
+  "log_root": "blake3:2863244b6bd8022dee1212e015379ea247385c1edefff9f0b4aec387e23c54b8",
+  "member_commitment": "blake3:b81d2e0293eb061d723c8d6f1a9b597cdc265da7a0681cdceb732a4572b0c9ea",
+  "receipt": "rcpt_seal_ep001",
+  "revealed_seed": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+  "schema": "franken.gym.seal_receipt.v0",
+  "schema_version": 0,
+  "score_digest": "blake3:2eca99e7941ceb6f63ebb0049b08f27b6e4596af4d88227d6156ba56903a0434",
+  "scorer_build": "fpline-scored-0.0.1-m1",
+  "seed_commitment": "blake3:a5336efe08e6196c9fdfdf453b89dfddd35d24553f3ecf1b48366c4533dccae0",
+  "signature": "ed25519:placeholder_contract_v0_fixture_sig_01",
+  "truth_commitment": "blake3:9e2859e0d0026fccb5c10b77ddfe6325216c5a1262e248e4f0b4b1f4a723e87c"
+}

@@ -32,6 +32,7 @@ members = [
     "crates/fpline-fa-bridge",
     "crates/fpline-lab",
     "crates/fpline-coupon",
+    "crates/fpline-gym-contract",
 ]
 exclude = [
     "crates/fpline-formats/fuzz",

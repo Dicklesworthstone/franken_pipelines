@@ -617,7 +617,8 @@ main_deps = ["claim", "forecast"]
 kloc_target = 5.0
 first_ship = "M1"
 first_ship_slices = ["M1"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-gym-contract/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-gym-world"

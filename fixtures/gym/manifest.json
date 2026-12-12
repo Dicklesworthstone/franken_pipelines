@@ -1,0 +1,142 @@
+{
+  "bead": "BD-146",
+  "files": {
+    "action_envelope/v0/prepare_action.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:0ee182b5cb76c3eded05ebccc28b66c12b107b4c13e11cf1bd63276576e728d2",
+      "bytes": 871,
+      "json": "action_envelope/v0/prepare_action.json",
+      "schema": "franken.gym.action_envelope.v0",
+      "schema_version": 0
+    },
+    "campaign_manifest/v0/confirmation_eval.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:f933415720d7ff8c722be905eb5f7328860f3af9a003b8ffe514a5884a161282",
+      "bytes": 1302,
+      "json": "campaign_manifest/v0/confirmation_eval.json",
+      "schema": "franken.gym.campaign_manifest.v0",
+      "schema_version": 0
+    },
+    "campaign_manifest/v0/discovery_training.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:c083d58cfc562405c569cce61a7d313fa589046ba4743bd10bbe99fe76dec44a",
+      "bytes": 1299,
+      "json": "campaign_manifest/v0/discovery_training.json",
+      "schema": "franken.gym.campaign_manifest.v0",
+      "schema_version": 0
+    },
+    "episode_spec/v0/discovery_episode.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:f14f113e6cfd2be0941a508dd44f6b872f53ece4cacba728256b462bcc2952c4",
+      "bytes": 1520,
+      "json": "episode_spec/v0/discovery_episode.json",
+      "schema": "franken.gym.episode_spec.v0",
+      "schema_version": 0
+    },
+    "observation/v0/actor_claim_with_untrusted.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:639b0f30cf5737c8ff7b072cb64131c59401cc85128dddceb89e7b6d13d5b477",
+      "bytes": 750,
+      "json": "observation/v0/actor_claim_with_untrusted.json",
+      "schema": "franken.gym.observation.v0",
+      "schema_version": 0
+    },
+    "score_claim/v0/model_conditional.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:a4d523ec1c6fd74c32deadaeadbb34d35820063320bd617807fd725d2777780f",
+      "bytes": 434,
+      "json": "score_claim/v0/model_conditional.json",
+      "schema": "franken.gym.score_claim.v0",
+      "schema_version": 0
+    },
+    "score_claim/v0/parity.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:36243b99baeec67626d71c663d431773c9089b34d54c34db3211c364a6b241f4",
+      "bytes": 165,
+      "json": "score_claim/v0/parity.json",
+      "schema": "franken.gym.score_claim.v0",
+      "schema_version": 0
+    },
+    "score_claim/v0/performance.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:f6e7800e271239927f4777c2e90543fc4df83596ee4c53d69d3faf80fb7498e9",
+      "bytes": 132,
+      "json": "score_claim/v0/performance.json",
+      "schema": "franken.gym.score_claim.v0",
+      "schema_version": 0
+    },
+    "score_claim/v0/real_lane.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:e9f6a036a5b7192e9a34da7958cf663a6f8cbe044757c8d16d23781857284df1",
+      "bytes": 220,
+      "json": "score_claim/v0/real_lane.json",
+      "schema": "franken.gym.score_claim.v0",
+      "schema_version": 0
+    },
+    "score_record/v0/post_retirement_authorized.bin": {
+      "access_view": "authorized_retired",
+      "blake3": "blake3:e22ffd6b2d4aa791db999f16883d028766e8e4f5356bef2480a8f8f1e88ad2ff",
+      "bytes": 2258,
+      "json": "score_record/v0/post_retirement_authorized.json",
+      "schema": "franken.gym.score_record.v0",
+      "schema_version": 0
+    },
+    "score_record/v0/pre_retirement_actor.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:6a62eab0c46cface4c24a7f5498d425ad8f539c1812be2c5e2b459a449940789",
+      "bytes": 2036,
+      "json": "score_record/v0/pre_retirement_actor.json",
+      "schema": "franken.gym.score_record.v0",
+      "schema_version": 0
+    },
+    "seal_receipt/v0/post_retirement_authorized.bin": {
+      "access_view": "authorized_retired",
+      "blake3": "blake3:0c65cb4d4d0f9959c76e21522bc330b82dfc4c66bd3c904a25c48965e214d8d6",
+      "bytes": 1325,
+      "json": "seal_receipt/v0/post_retirement_authorized.json",
+      "schema": "franken.gym.seal_receipt.v0",
+      "schema_version": 0
+    },
+    "seal_receipt/v0/pre_retirement_sealed.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:9bf77ceb94143654eabc4dda0ce6e5d878884720ed224ffaaef45a1fbd9aa48a",
+      "bytes": 1242,
+      "json": "seal_receipt/v0/pre_retirement_sealed.json",
+      "schema": "franken.gym.seal_receipt.v0",
+      "schema_version": 0
+    },
+    "step_result/v0/awaiting_step_commit.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:dbb04e7bce019990a2faedcb4f6f86344eb14559ba3d5ddd654ff7f4aae8b882",
+      "bytes": 527,
+      "json": "step_result/v0/awaiting_step_commit.json",
+      "schema": "franken.gym.step_result.v0",
+      "schema_version": 0
+    },
+    "step_result/v0/discovery_training_committed.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:393934d39a1ba83fba90edf806c4b764ae496a1b720eb9216e656cf3dea9400b",
+      "bytes": 1788,
+      "json": "step_result/v0/discovery_training_committed.json",
+      "schema": "franken.gym.step_result.v0",
+      "schema_version": 0
+    },
+    "step_result/v0/evaluation_committed.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:f6545118e8eee68e42cf68c50300ce29af7d4c9d50b2558472c349f240faf615",
+      "bytes": 1563,
+      "json": "step_result/v0/evaluation_committed.json",
+      "schema": "franken.gym.step_result.v0",
+      "schema_version": 0
+    },
+    "track_card/v0/trk_tutor_01.bin": {
+      "access_view": "actor",
+      "blake3": "blake3:f8ca0ba38d26e3ea03ab5b387439a5b69fa67d5d7cc4a82216c5ea958bb08cda",
+      "bytes": 463,
+      "json": "track_card/v0/trk_tutor_01.json",
+      "schema": "franken.gym.track_card.v0",
+      "schema_version": 0
+    }
+  },
+  "schema_version": 1
+}

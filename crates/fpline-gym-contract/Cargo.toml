@@ -1,0 +1,21 @@
+[package]
+name = "fpline-gym-contract"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file = "../../LICENSE"
+repository.workspace = true
+autobins = false
+description = "Hydrotest gym v0 data contract: nine versioned schemas (franken.gym.<object>.v0), actor/custody boundary split, AM-38/AM-43/AM-44 invariants, and canonical codecs (BD-146)"
+
+[dependencies]
+fpline-claim = { path = "../fpline-claim" }
+fpline-core = { path = "../fpline-core" }
+fpline-forecast = { path = "../fpline-forecast" }
+fpline-formats = { path = "../fpline-formats" }
+fpline-registry = { path = "../fpline-registry" }
+fpline-time = { path = "../fpline-time" }
+fpline-units = { path = "../fpline-units" }
+
+[lints]
+workspace = true

@@ -777,6 +777,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-gym-contract"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-forecast",
+ "fpline-formats",
+ "fpline-registry",
+ "fpline-time",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-harvest"
 version = "0.0.1"
 dependencies = [

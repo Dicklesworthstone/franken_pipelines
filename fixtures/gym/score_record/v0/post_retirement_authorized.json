@@ -1,0 +1,134 @@
+{
+  "agent_commitment": "blake3:e91ce0e35846bcc247853eff737ad29539a6bd779142ebb9d3a6146327e73c4e",
+  "campaign": "cmp_m1_tutor_001",
+  "cell_state": "qualified",
+  "claim": {
+    "cells_qualified": 2,
+    "cells_registered": 2,
+    "ensemble_id": "ENS-TUTOR-M1-V0",
+    "form": "constrained_economic_improvement",
+    "g_interval": {
+      "g_hi": {
+        "mantissa": 42,
+        "scale": 2
+      },
+      "g_lo": {
+        "mantissa": 18,
+        "scale": 2
+      },
+      "kind": "interval"
+    },
+    "harm_status": "no_harm_detected",
+    "lane": "confirmation",
+    "reversed_on": [],
+    "schema": "franken.gym.score_claim.v0",
+    "schema_version": 0,
+    "task": "gasday_imbalance_control",
+    "variant": "model_conditional",
+    "votes": 2
+  },
+  "columns": [
+    {
+      "ci_hi": {
+        "mantissa": 185000,
+        "scale": 2
+      },
+      "ci_lo": {
+        "mantissa": 92000,
+        "scale": 2
+      },
+      "column_id": "col_delta_v_usd",
+      "estimate": {
+        "mantissa": 138500,
+        "scale": 2
+      },
+      "estimator_id": "est_paired_wilcoxon_v0",
+      "forecast_meta": null,
+      "is_forecast_column": false
+    },
+    {
+      "ci_hi": {
+        "mantissa": 195,
+        "scale": 4
+      },
+      "ci_lo": {
+        "mantissa": 162,
+        "scale": 4
+      },
+      "column_id": "col_forecast_crps",
+      "estimate": {
+        "mantissa": 178,
+        "scale": 4
+      },
+      "estimator_id": "est_crps_mean_v0",
+      "forecast_meta": {
+        "elicited_object": "full_distribution",
+        "error_bound": {
+          "mantissa": 1,
+          "scale": 9
+        },
+        "quadrature_rule_id": "QUAD-TRAPEZOID-256",
+        "representation": "cdf_grid",
+        "tail_treatment": "clamped_zero_one",
+        "tolerance_id": "TOL-CRPS-1E9"
+      },
+      "is_forecast_column": true
+    }
+  ],
+  "cost": {
+    "compute_usd": {
+      "mantissa": 1420,
+      "scale": 2
+    },
+    "tokens_millions": {
+      "mantissa": 12,
+      "scale": 1
+    }
+  },
+  "delta_v": {
+    "mantissa": 138500,
+    "scale": 2
+  },
+  "determinism_class": "C0",
+  "episode_set": [
+    "ep_11223344556677889900aabbccddeeff"
+  ],
+  "g_interval": {
+    "g_hi": {
+      "mantissa": 42,
+      "scale": 2
+    },
+    "g_lo": {
+      "mantissa": 18,
+      "scale": 2
+    },
+    "kind": "interval"
+  },
+  "generator_family": "GEN-TUTOR-SYNTH-V0",
+  "hazard_model": "HAZ-WINTER-WEIBULL-V0",
+  "headroom": {
+    "mantissa": 450000,
+    "scale": 2
+  },
+  "lane": "confirmation",
+  "member": "MEM-TUTOR-COLD-01",
+  "schema": "franken.gym.score_record.v0",
+  "schema_version": 0,
+  "score_id": "sc_m1_tutor_001",
+  "seed_commitments": [
+    "blake3:a5336efe08e6196c9fdfdf453b89dfddd35d24553f3ecf1b48366c4533dccae0"
+  ],
+  "seed_openings": [
+    {
+      "episode": "ep_11223344556677889900aabbccddeeff",
+      "nonce_hex": "9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c",
+      "seed_hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+    }
+  ],
+  "task": "gasday_imbalance_control",
+  "track": "TRK-TUTOR-01",
+  "versions": {
+    "fpline-forecast": "0.0.1",
+    "fpline-gym-contract": "0.0.1"
+  }
+}

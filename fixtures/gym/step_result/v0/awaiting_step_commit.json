@@ -1,0 +1,25 @@
+{
+  "budget_remaining": {
+    "max_steps": 119,
+    "max_tokens": 248200,
+    "max_tool_calls": 399,
+    "max_wall_secs": 3592
+  },
+  "decision_point": 2,
+  "effects": [],
+  "episode": "ep_11223344556677889900aabbccddeeff",
+  "interrupts": [],
+  "invalid_mask": [],
+  "needs_resume": false,
+  "next_decision_point": null,
+  "observations": [],
+  "proposed_vs_applied": [],
+  "refusals": [],
+  "schema": "franken.gym.step_result.v0",
+  "schema_version": 0,
+  "sim_from_unix_secs": 1738411200,
+  "sim_to_unix_secs": 1738411200,
+  "step_state": "awaiting_step_commit",
+  "terminated": false,
+  "truncated": false
+}
