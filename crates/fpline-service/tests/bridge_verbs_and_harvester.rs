@@ -17,6 +17,9 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fpline_core::{DeploymentId, Opid, WorldId};
+#[cfg(feature = "m0")]
+#[path = "support/ratebase_closure.rs"]
+mod ratebase_closure;
 use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap, SessionCredential,
@@ -2243,17 +2246,32 @@ fn gate_run_gate_rb_01_evaluates_composite_and_refuses_live_mode_305() {
         let (ex_e, env_e) = call(&mut node, &ci, "gate.register", a, Some(&key));
         assert_eq!(ex_e, ExitCode::Ok, "{gid}/{stg}: {env_e:?}");
     }
-    // Also register a GATE-RB-05 record in CELL-GATE and verify subsequent gate.run GATE-RB-01 STILL PASSES (Pass 6A fix)!
+    // The same otherwise complete cut must stay unpublished while the
+    // tracker check is absent, count-only, or a zero-count positive.
+    let release_args = BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-RB-05")),
+        ("release".into(), JsonValue::string("rel-m0-test")),
+        ("anchor".into(), JsonValue::string(cut_anc)),
+        ("commit".into(), JsonValue::string("deadbeef")),
+    ]);
+    for (passed, count) in [(None, None), (None, Some(17)), (Some(true), Some(0)), (Some(true), None)] {
+        let mut args = release_args.clone();
+        if let Some(value) = passed { args.insert("closure_passed".into(), JsonValue::Bool(value)); }
+        if let Some(value) = count { args.insert("closure_count".into(), JsonValue::unsigned(value)); }
+        let (exit, envelope) = call(&mut node, &ci, "gate.run", args, None);
+        assert_eq!(exit, ExitCode::Ok);
+        let data = envelope.get("data").unwrap();
+        assert_eq!(data.get("outcome").and_then(JsonValue::as_str), Some("NOT-RUN"));
+        assert_eq!(data.get("attends"), Some(&JsonValue::Bool(true)));
+        assert_eq!(data.get("publishable"), Some(&JsonValue::Bool(false)));
+        assert_eq!(data.get("closure_passed"), Some(&JsonValue::Bool(false)));
+        assert_eq!(data.get("cell_gate_unchanged"), Some(&JsonValue::Bool(true)));
+    }
     let (ex_rb5_ok, env_rb5_ok) = call(
         &mut node,
         &ci,
         "gate.run",
-        BTreeMap::from([
-            ("gate_id".into(), JsonValue::string("GATE-RB-05")),
-            ("release".into(), JsonValue::string("rel-m0-test")),
-            ("anchor".into(), JsonValue::string(cut_anc)),
-            ("commit".into(), JsonValue::string("deadbeef")),
-        ]),
+        ratebase_closure::checked_release(release_args),
         None,
     );
     assert_eq!(ex_rb5_ok, ExitCode::Ok, "{env_rb5_ok:?}");

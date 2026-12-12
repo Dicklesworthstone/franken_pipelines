@@ -330,18 +330,67 @@ def _run_suite(
                 "accepted", f"GATE-RB-01 failed: {rb1}", ex_rb1,
             )
 
-            rc, rb5, _, ex_rb5, ms = cli.invoke(
-                op_cred,
-                ["gate", "run", "GATE-RB-05", "--release", "rel-slice-105", "--anchor", cut_anc, "--commit", "slice105"],
-                "gate.run",
-                {"gate_id": "GATE-RB-05", "release": "rel-slice-105", "anchor": cut_anc, "commit": "slice105"},
-                None,
-            )
-            step_ok(
-                "slice.gate_rb_05_publishable", ms,
-                rc == 0 and (rb5.get("data") or {}).get("publishable") is True,
-                "accepted", f"GATE-RB-05 failed: {rb5}", ex_rb5,
-            )
+            # Synthetic closure for this isolated slice, mirroring the Rust
+            # release fixture. It grants no evidence about the live tracker.
+            product = {"BD-240": ["BD-019", "BD-042", "BD-049", "BD-076", "BD-077",
+                                   "BD-078", "BD-079", "BD-080", "BD-082", "BD-083",
+                                   "BD-086", "BD-096", "BD-099", "BD-103", "BD-236"],
+                       "BD-236": ["BD-097"], "BD-097": ["BD-017"]}
+            pending = product["BD-240"].copy()
+            reached = set()
+            while pending:
+                dep = pending.pop()
+                if dep not in reached:
+                    reached.add(dep)
+                    pending.extend(product.get(dep, []))
+            blocked = sorted(reached.intersection({"BD-090", "BD-091", "BD-142", "BD-056"}))
+            if not reached or blocked:
+                raise RuntimeError("invalid synthetic product closure")
+            def check_release(step: str, commit: str, expected: str, *, measured: bool = True) -> str:
+                words = ["gate", "run", "GATE-RB-05", "--release", "rel-slice-105",
+                         "--anchor", cut_anc, "--commit", commit]
+                args = {"gate_id": "GATE-RB-05", "release": "rel-slice-105", "anchor": cut_anc,
+                        "commit": commit}
+                if measured:
+                    words.extend(["--closure-passed", "true", "--closure-count", str(len(reached))])
+                    args.update(closure_passed=True, closure_count=len(reached))
+                code, result, _, execution, elapsed = cli.invoke(op_cred, words, "gate.run", args, None)
+                data = result.get("data") or {}
+                qualified = {cap["id"] for cap in data.get("capabilities", []) if cap["disposition"] == "qualified"}
+                permitted = expected == "PASS"
+                wanted = {"oil.index_review_replay", "oil.ceiling_and_screen", "oil.keystone_volume",
+                          "gas.p520_census", "reader.questions"} if permitted else set()
+                step_ok(step, elapsed,
+                        code == 0 and data.get("outcome") == expected and data.get("attends") is True
+                        and data.get("publishable") is permitted and qualified == wanted
+                        and len(data.get("capabilities", [])) == 9 and data.get("cell_gate_unchanged") is True
+                        and data.get("closure_passed") is measured
+                        and data.get("closure_count") == (len(reached) if measured else 0)
+                        and len(data.get("receipt_digest", "")) == 64,
+                        "accepted", f"unexpected release for {commit}: {result}", execution)
+                return data["receipt_digest"]
+
+            def check_partial(step: str, commit: str, record_id: str, adverse: bool) -> str:
+                code, result, _, execution, elapsed = cli.invoke(
+                    op_cred, ["gate", "run", "GATE-RB-01", "--anchor", cut_anc, "--commit", commit],
+                    "gate.run", {"gate_id": "GATE-RB-01", "anchor": cut_anc, "commit": commit}, None)
+                data = result.get("data") or {}
+                rows = data.get("blocking_stages", [])
+                selected = [(r["stage_key"], r["selected_record_id"], r["outcome"]) for r in rows if r["eligible"]]
+                stop = data.get("stop_request")
+                step_ok(step, elapsed,
+                        code == 0 and data.get("disposition") == ("FAIL" if adverse else "NOT-RUN")
+                        and data.get("acceptance_permitted") is False and data.get("cell_gate_unchanged") is True
+                        and data.get("bd_107_report_attendance_met") is False and len(rows) == 9
+                        and selected == [("KA-RB-01/nopr", record_id, "FAIL" if adverse else "PASS")]
+                        and sum(bool(r["missing_reason"]) for r in rows) == 8
+                        and ((stop or {}).get("failing_stages") == ["KA-RB-01/nopr"] if adverse else stop is None)
+                        and len(data.get("verdict_digest", "")) == 64,
+                        "accepted", f"unexpected composite for {commit}: {result}", execution)
+                return data["verdict_digest"]
+
+            check_release("slice.deferred_closure", "slice105", "NOT-RUN", measured=False)
+            original = check_release("slice.gate_rb_05_publishable", "slice105", "PASS")
 
             # 6. Adverse KA-RB-01/nopr FAIL -> OB-M0-STOP -> stop -> refused premature lift (206) -> PASS -> lift.
             rc, f_env, _, ex_f, ms = cli.invoke(
@@ -361,6 +410,8 @@ def _run_suite(
                 rc == 0 and fail_gtr.startswith("gtr_") and fd.get("ob_m0_stop_open") is True and fd.get("delivery_stopped") is True,
                 "accepted", f"adverse FAIL did not open OB-M0-STOP: {f_env}", ex_f,
             )
+            adverse_verdict = check_partial("hard_stop.fail_with_missing", "slice105-bad", fail_gtr, True)
+            adverse_receipt = check_release("hard_stop.adverse_release", "slice105-bad", "FAIL")
 
             rc, st_env, _, ex_st, ms = cli.invoke(
                 owner_cred,
@@ -378,6 +429,16 @@ def _run_suite(
                 rc == 0 and std.get("ob_m0_stop_open") is False and std.get("delivery_stopped") is True,
                 "accepted", f"lead stop failed: {st_env}", ex_st,
             )
+            rc, replay, _, replay_exec, ms = cli.invoke(
+                owner_cred,
+                ["gate", "decision", "register", "--decision", "stop", "--cite", fail_gtr,
+                 "--reason", "acknowledging adverse KA-RB-01 hard stop"],
+                "gate.decision.register",
+                {"decision": "stop", "cite": fail_gtr, "reason": "acknowledging adverse KA-RB-01 hard stop"},
+                f"fpline1:{WORLD}:dec:KA-RB-01:M0:NT:g0",
+            )
+            step_ok("hard_stop.repeat_stop", ms, rc == 0 and (replay.get("data") or {}).get("already_prepared") is True,
+                    "accepted", f"stop was not idempotent: {replay}", replay_exec)
 
             rc, pr_env, _, ex_pr, ms = cli.invoke(
                 owner_cred,
@@ -410,6 +471,9 @@ def _run_suite(
                 f"fpline1:{WORLD}:gate:KA-RB-01:M0:NT:g4",
             )
             step_ok("hard_stop.newer_pass_registered", ms, rc == 0, "accepted", f"fix register failed: {fix_env}", ex_fix)
+            fixed_gtr = fix_env["data"]["record_id"]
+            fixed_verdict = check_partial("hard_stop.fixed_child_only", "slice105-fixed", fixed_gtr, False)
+            fixed_receipt = check_release("hard_stop.incomplete_release", "slice105-fixed", "NOT-RUN")
 
             rc, lf_env, _, ex_lf, ms = cli.invoke(
                 owner_cred,
@@ -428,13 +492,33 @@ def _run_suite(
                 "accepted", f"stop lift failed: {lf_env}", ex_lf,
             )
 
-            rc, rv_env, _, ex_rv, ms = cli.invoke(op_cred, ["replay", "verify"], "replay.verify", {}, None)
-            rvd = rv_env.get("data") or {}
-            step_ok(
-                "slice.replay_verify_clean", ms,
-                rc == 0 and rvd.get("verified") is True and rvd.get("live_projection_matched") is True,
-                "accepted", f"final replay.verify failed: {rv_env}", ex_rv,
+            def verify_projection(step: str) -> None:
+                code, env, _, execution, elapsed = cli.invoke(op_cred, ["replay", "verify"], "replay.verify", {}, None)
+                data = env.get("data") or {}
+                step_ok(step, elapsed,
+                        code == 0 and data.get("verified") is True and data.get("live_projection_matched") is True,
+                        "accepted", f"replay.verify failed: {env}", execution)
+
+            verify_projection("slice.replay_verify_clean")
+            # Restart with fresh socket and credentials over the same authority.
+            # The later fix must leave both earlier candidates reproducible.
+            km._stop_daemon(proc)
+            proc = None
+            sock, op_cred, owner_cred, ci_cred = (root / ("again." + n) for n in ("sock", "op", "owner", "ci"))
+            proc = km._start_daemon(fplined_bin, data_dir, sock, op_cred, owner_cred, ci_cred)
+            cli = km.Client(sock, fpline_bin, fpline_dig)
+            replayed = (
+                check_partial("restart.fixed", "slice105-fixed", fixed_gtr, False),
+                check_release("restart.incomplete", "slice105-fixed", "NOT-RUN"),
+                check_partial("restart.adverse", "slice105-bad", fail_gtr, True),
+                check_release("restart.adverse_release", "slice105-bad", "FAIL"),
+                check_release("restart.original", "slice105", "PASS"),
             )
+            compare_start = time.monotonic_ns()
+            matched = replayed == (fixed_verdict, fixed_receipt, adverse_verdict, adverse_receipt, original)
+            step_ok("restart.match_all_digests", (time.monotonic_ns() - compare_start) / 1_000_000, matched,
+                    "accepted", "replayed candidate digest changed")
+            verify_projection("restart.replay_verify_clean")
 
             # Export authoritative committed CELL-GATE CAS payloads for xtask check-facts
             # (gate.show omits measured_denominators & trace_digest; CAS holds the full signed payload).

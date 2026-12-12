@@ -792,7 +792,14 @@ fn detail_matches_slot(slot: GateRb01Stage, detail: &ChildEvidenceDetail) -> boo
         ChildEvidenceDetail::KaRb01 { .. } => {
             matches!(slot, GateRb01Stage::KaRb01Nopr | GateRb01Stage::KaRb01Final)
         }
-        ChildEvidenceDetail::GateRb04 { .. } => slot == GateRb01Stage::GateRb04,
+        // A class cannot catch more mutations than were injected. Reject
+        // malformed counts before selecting the latest eligible observation.
+        // A real miss is still eligible and triggers the stop below.
+        ChildEvidenceDetail::GateRb04 { deterministic_caught, stochastic_caught, .. } => {
+            slot == GateRb01Stage::GateRb04
+                && deterministic_caught.iter().all(|&n| n <= 1)
+                && stochastic_caught.iter().all(|&n| n <= 200)
+        }
         ChildEvidenceDetail::KaRbGas { .. } => slot == GateRb01Stage::KaRbGasReplay,
     }
 }

@@ -857,9 +857,7 @@ impl ServiceNode {
             }
             Some(_) => return self.reply_refusal("gate.run", 201, "InvalidClosureForbidden", "closure_forbidden must be a JSON string array.", ExitCode::Usage, vec![]),
         };
-        let explicit_closure = matches!(args.get("closure_passed"), Some(v) if !matches!(v, JsonValue::Null))
-            || matches!(args.get("closure_forbidden"), Some(v) if !matches!(v, JsonValue::Null));
-        let closure_passed_flag = match optional_bool_arg(args, "closure_passed", true) { Ok(v) => v, Err(m) => return self.reply_refusal("gate.run", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
+        let closure_passed_flag = match optional_bool_arg(args, "closure_passed", false) { Ok(v) => v, Err(m) => return self.reply_refusal("gate.run", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let closure_count: usize = match args.get("closure_count") {
             None | Some(JsonValue::Null) => 0,
             Some(JsonValue::Number(s)) => match s.parse::<usize>() {
@@ -868,10 +866,12 @@ impl ServiceNode {
             },
             Some(_) => return self.reply_refusal("gate.run", 201, "InvalidClosureCount", "closure_count must be a non-negative integer.", ExitCode::Usage, vec![]),
         };
-        let closure_ok = closure_passed_flag && forbidden.is_empty();
+        let explicit_closure = !forbidden.is_empty()
+            || (closure_count > 0 && matches!(args.get("closure_passed"), Some(JsonValue::Bool(_))));
+        let closure_ok = explicit_closure && closure_passed_flag && forbidden.is_empty();
         let closure = ClosureCheckResult {
             root: "BD-240".into(),
-            closure_count_excluding_root: closure_count,
+            closure_count_excluding_root: if explicit_closure { closure_count } else { 0 },
             passed: closure_ok,
             forbidden_nodes: forbidden,
         };
@@ -890,6 +890,8 @@ impl ServiceNode {
             ("common_set_satisfied".into(), JsonValue::Bool(rec.common_set_satisfied)),
             ("data_01_plan_digest_matched".into(), JsonValue::Bool(rec.data_01_plan_digest_matched)),
             ("closure_check_mode".into(), JsonValue::string(if explicit_closure { "explicit_closure_witness" } else { "deferred_to_tracker_ci_gate" })),
+            ("closure_count".into(), JsonValue::unsigned(rec.closure_check.closure_count_excluding_root as u64)),
+            ("closure_passed".into(), JsonValue::Bool(rec.closure_check.passed)),
             ("receipt_digest".into(), JsonValue::string(rec.receipt_digest.to_hex())),
             ("capabilities".into(), JsonValue::Array(caps)),
             ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == head_after)),

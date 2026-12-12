@@ -2,6 +2,9 @@
 //! `fpline-tariff`, `fpline-regscreen`, and `fpline-service::ServiceNode` daemon handlers.
 #![cfg(feature = "m0")]
 
+#[path = "support/ratebase_closure.rs"]
+mod ratebase_closure;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
@@ -219,12 +222,12 @@ fn mr1_daemon_gate_rb01_and_rb05_invariant_under_reversed_cell_gate_registration
             &mut node,
             &ci,
             "gate.run",
-            BTreeMap::from([
+            ratebase_closure::checked_release(BTreeMap::from([
                 ("gate_id".into(), JsonValue::string("GATE-RB-05")),
                 ("release".into(), JsonValue::string("rel-meta-01")),
                 ("anchor".into(), JsonValue::string(&cut_anc)),
                 ("commit".into(), JsonValue::string("meta104")),
-            ]),
+            ])),
             None,
         );
         assert_eq!(ex5, ExitCode::Ok, "{env5:?}");

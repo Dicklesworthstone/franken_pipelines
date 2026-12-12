@@ -230,6 +230,44 @@ fn ka_rb_01r_failed_and_ka_rb_gas_missing_or_failed_keep_blocking_pass_intact() 
 }
 
 #[test]
+fn each_mutation_class_distinguishes_a_measured_miss_from_an_impossible_count() {
+    let cut = base_cut();
+    let slot = GateRb01Stage::GateRb04;
+    for class in 0..12 {
+        let mut observations = complete_blocking_witnesses(&cut);
+        let index = observations.iter().position(|w| w.gate_id == "GATE-RB-04").unwrap();
+        let mut missed = observations[index].clone();
+        let mut malformed = missed.clone();
+        malformed.seq += 100;
+        malformed.record_id.push_str("_overcount");
+        malformed.record_digest = d(&malformed.record_id);
+        for (w, excess) in [(&mut missed, false), (&mut malformed, true)] {
+            let ChildEvidenceDetail::GateRb04 { deterministic_caught, stochastic_caught, .. }
+                = &mut w.detail else { unreachable!() };
+            if class < 8 {
+                deterministic_caught[class] = if excess { 2 } else { 0 };
+            } else {
+                stochastic_caught[class - 8] = if excess { 201 } else { 199 };
+            }
+        }
+        observations[index] = malformed.clone();
+        let absent = evaluate_gate_rb01(&cut, &observations, 0).unwrap();
+        assert_eq!(absent.disposition, CompositeDisposition::NotRunIncomplete);
+        assert_eq!(absent.blocking_stages[&slot].missing_reason, Some(IneligibilityReason::InvalidWitnessMetadata));
+        assert!(absent.stop_request.is_none());
+
+        // A newer malformed observation must not erase an earlier genuine miss.
+        observations.push(missed.clone());
+        let fail = evaluate_gate_rb01(&cut, &observations, 0).unwrap();
+        assert_eq!(fail.disposition, CompositeDisposition::Fail);
+        assert_eq!(fail.stop_request.unwrap().failing_stages, [slot.stage_key()]);
+        assert_eq!(fail.blocking_stages[&slot].selected_record_id, Some(missed.record_id));
+        assert_eq!(fail.blocking_stages[&slot].rejected_candidates,
+            [(malformed.record_id, IneligibilityReason::InvalidWitnessMetadata)]);
+    }
+}
+
+#[test]
 fn gate_rb04_macro_80_and_11_of_12_and_direct_control_missed_all_fail() {
     let cut = base_cut();
 

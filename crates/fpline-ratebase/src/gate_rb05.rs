@@ -236,6 +236,13 @@ pub struct ClosureCheckResult {
     pub forbidden_nodes: Vec<String>,
 }
 
+impl ClosureCheckResult {
+    fn permits_product_release(&self) -> bool {
+        self.root == "BD-240" && self.passed && self.closure_count_excluding_root > 0
+            && self.forbidden_nodes.is_empty()
+    }
+}
+
 /// Mechanically verify that `root` (`BD-240`) has zero direct or transitive dependencies on
 /// `BD-090` (shadow executor), `BD-091` (Stamp / WP-17), `BD-142`, `BD-056`, WP-17/18/19/20,
 /// EBB WP-06, or `frankensim` (`BD-240` AC #5, PR2 B04).
@@ -269,16 +276,29 @@ pub fn check_product_closure(
         }
     }
     let mut forbidden_nodes = Vec::new();
+    if root_node.external_ref != root {
+        forbidden_nodes.push(format!("mismatched_node:{root}"));
+    }
+    if visited.is_empty() {
+        forbidden_nodes.push(format!("empty_closure:{root}"));
+    }
     if is_forbidden_closure_node(root_node) {
         forbidden_nodes.push(root_node.external_ref.clone());
     }
     for id in &visited {
         if let Some(node) = graph.get(id) {
+            if &node.external_ref != id {
+                forbidden_nodes.push(format!("mismatched_node:{id}"));
+            }
             if is_forbidden_closure_node(node) {
                 forbidden_nodes.push(node.external_ref.clone());
             }
         } else if is_forbidden_ref(id) {
             forbidden_nodes.push(id.clone());
+        } else {
+            // An absent dependency has unknown labels and unknown outgoing
+            // edges. It cannot be treated as an inspected leaf.
+            forbidden_nodes.push(format!("missing_node:{id}"));
         }
     }
     forbidden_nodes.sort();
@@ -459,7 +479,7 @@ pub fn publishable(
 ) -> bool {
     if !attends(receipt)
         || receipt.outcome != ReleaseOutcome::Pass
-        || !receipt.closure_check.passed
+        || !receipt.closure_check.permits_product_release()
         || !receipt.common_set_satisfied
         || receipt.gate_rb_01_disposition != CompositeDisposition::Pass
         || claimed.is_empty()
@@ -500,7 +520,7 @@ pub fn evaluate_gate_rb05(
     cut: &GateRb01Cut,
     witnesses: &[ReleaseWitness],
     claimed: &BTreeSet<RatebaseCapability>,
-    closure_check: ClosureCheckResult,
+    mut closure_check: ClosureCheckResult,
     is_m0_release: bool,
 ) -> Result<GateRb05Receipt, GateRb05Error> {
     if release_id.trim().is_empty() {
@@ -608,8 +628,18 @@ pub fn evaluate_gate_rb05(
         common_failed.push("GATE-DATA-01/plan_digest_mismatch");
     }
 
-    let common_set_satisfied =
-        common_missing.is_empty() && common_failed.is_empty() && closure_check.passed;
+    // An unmeasured closure is pending. Unlike an actual forbidden edge,
+    // it is not evidence of a measured failure. Neither permits publication.
+    let closure_pending = closure_check.root == "BD-240"
+        && closure_check.closure_count_excluding_root == 0
+        && closure_check.forbidden_nodes.is_empty();
+    closure_check.passed = closure_check.permits_product_release();
+    if closure_pending {
+        common_missing.push("BD-240/closure");
+    } else if !closure_check.passed {
+        common_failed.push("BD-240/closure");
+    }
+    let common_set_satisfied = common_missing.is_empty() && common_failed.is_empty();
 
     // Evaluate all 9 capabilities deterministically.
     let mut capabilities = BTreeMap::new();
@@ -619,7 +649,7 @@ pub fn evaluate_gate_rb05(
             &rb01,
             &extra_selected,
             common_set_satisfied,
-            closure_check.passed,
+            closure_check.passed || closure_pending,
             is_m0_release,
         );
         capabilities.insert(cap, status);
@@ -648,7 +678,7 @@ pub fn evaluate_gate_rb05(
         .values()
         .any(|s| s.disposition == CapabilityDisposition::Qualified);
 
-    let outcome = if !closure_check.passed || !common_failed.is_empty() || any_claimed_failed {
+    let outcome = if !common_failed.is_empty() || any_claimed_failed {
         ReleaseOutcome::Fail
     } else if !common_set_satisfied || any_claimed_not_qualified || !any_qualified {
         ReleaseOutcome::NotRunCutIncomplete

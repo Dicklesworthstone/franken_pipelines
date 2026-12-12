@@ -12,6 +12,9 @@
 //!   refused premature lift (`206`) -> newer eligible `PASS` -> lead `resume --lift-stop`!
 #![cfg(feature = "m0")]
 
+#[path = "support/ratebase_closure.rs"]
+mod ratebase_closure;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -554,12 +557,12 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
         &mut node,
         &lead,
         "gate.run",
-        BTreeMap::from([
+        ratebase_closure::checked_release(BTreeMap::from([
             ("gate_id".into(), JsonValue::string("GATE-RB-05")),
             ("release".into(), JsonValue::string("rel-slice-105")),
             ("anchor".into(), JsonValue::string(&cut_anc)),
             ("commit".into(), JsonValue::string("slice105")),
-        ]),
+        ])),
         None,
     );
     assert_eq!(ex_rb5, ExitCode::Ok, "{env_rb5:?}");

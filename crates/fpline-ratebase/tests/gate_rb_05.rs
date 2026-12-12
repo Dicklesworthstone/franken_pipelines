@@ -156,6 +156,113 @@ fn core_claimed() -> BTreeSet<RatebaseCapability> {
 }
 
 #[test]
+fn every_blocking_vector_and_report_mask_keeps_stop_attendance_and_publication_distinct() {
+    use fpline_ratebase::gate_rb01::evaluate_gate_rb01;
+    use GateRb01Stage::*;
+    // Independent order and denominators from BD-961. Each trit is pass,
+    // measured failure, or absent. A report can attend without passing.
+    let slots = [SpineProvenance, SpineReplay, KaRb01Nopr, KaRb01Final, KaRb02Multiplier,
+        KaRb02Movement, KaRb03, KaRb04, GateRb04];
+    let cut = base_cut();
+    let base = full_qualified_m0_witnesses(&cut);
+    let claims = BTreeSet::from([
+        RatebaseCapability::OilIndexReviewReplay, RatebaseCapability::OilCeilingAndScreen,
+        RatebaseCapability::OilKeystoneVolume, RatebaseCapability::GasP520Census,
+        RatebaseCapability::ReaderQuestions,
+    ]);
+    assert_eq!(claims, core_claimed());
+    let mut without_questions = claims.clone();
+    without_questions.remove(&RatebaseCapability::ReaderQuestions);
+    let empty = BTreeSet::new();
+    let mut totals = [0_u32; 3];
+    let mut attended_passes = 0;
+    for vector in 0..19_683_u32 {
+        let mut trits = vector;
+        let mut evidence = Vec::with_capacity(16);
+        let mut failures = Vec::new();
+        let mut missing = Vec::new();
+        for (index, slot) in slots.iter().enumerate() {
+            let state = trits % 3;
+            trits /= 3;
+            if state == 2 {
+                missing.push(slot.stage_key());
+                continue;
+            }
+            let mut record = base[index].clone();
+            if state == 1 {
+                failures.push(slot.stage_key());
+                record.witness.outcome = ChildOutcome::Fail;
+                record.witness.record_digest = d(&format!("measured-fail:{index}"));
+            }
+            evidence.push(record);
+        }
+        let expected = if !failures.is_empty() {
+            CompositeDisposition::Fail
+        } else if !missing.is_empty() {
+            CompositeDisposition::NotRunIncomplete
+        } else {
+            CompositeDisposition::Pass
+        };
+        for mask in 0..4 {
+            let mut inputs = evidence.clone();
+            if mask & 1 != 0 { inputs.push(base[9].clone()); } // measured lineage failure
+            if mask & 2 != 0 { inputs.push(base[10].clone()); } // measured gas replay
+            if mask & 1 != 0 { inputs.reverse(); }
+            let children: Vec<_> = inputs.iter().map(|row| row.witness.clone()).collect();
+            let verdict = evaluate_gate_rb01(&cut, &children, 0).unwrap();
+            assert_eq!(verdict.disposition, expected, "vector={vector}, reports={mask}");
+            assert_eq!(verdict.acceptance_permitted, expected == CompositeDisposition::Pass);
+            assert_eq!(verdict.stop_request.as_ref().map(|stop| &stop.failing_stages),
+                (!failures.is_empty()).then_some(&failures));
+            assert_eq!(verdict.missing_blocking.iter().map(|row| row.0).collect::<Vec<_>>(), missing);
+            for (index, slot) in slots.iter().enumerate() {
+                let stage = &verdict.blocking_stages[slot];
+                let selected = (!missing.contains(&slot.stage_key())).then_some(&base[index].witness.record_id);
+                assert_eq!(stage.selected_record_id.as_ref(), selected);
+            }
+            assert_eq!(verdict.bd_107_report_attendance_met, mask == 3);
+            assert_eq!(verdict.report_stages[&KaRb01R].attendance_met, mask & 1 != 0);
+            assert_eq!(verdict.report_stages[&KaRbGasReplay].attendance_met, mask & 2 != 0);
+            assert!(!verdict.independent_lineage_claim_allowed);
+            assert_eq!(verdict.staff_comparable_gas_claim_allowed, mask & 2 != 0);
+
+            // Deliberately hold back the reader-question witness. Even the
+            // fully attended positive composite cannot supply that witness.
+            let (qst, extra) = base[11..].split_last().unwrap();
+            assert_eq!(qst.witness.gate_id, "GATE-QST-01");
+            inputs.extend_from_slice(extra);
+            let receipt = evaluate_gate_rb05("matrix", &cut, &inputs, &claims, clean_closure(), true).unwrap();
+            assert_eq!(receipt.gate_rb_01_verdict_digest, verdict.verdict_digest);
+            assert!(attends(&receipt));
+            assert!(!publishable(&receipt, &claims));
+            // QST is required by the reader capability only. The other four
+            // remain qualified when the common evidence and composite pass.
+            let qualified: BTreeSet<_> = receipt.capabilities.iter()
+                .filter_map(|(&cap, status)| (status.disposition == CapabilityDisposition::Qualified).then_some(cap))
+                .collect();
+            assert_eq!(&qualified, if expected == CompositeDisposition::Pass { &without_questions } else { &empty });
+            match verdict.disposition {
+                CompositeDisposition::Fail => totals[0] += 1,
+                CompositeDisposition::NotRunIncomplete => totals[1] += 1,
+                CompositeDisposition::Pass => {
+                    totals[2] += 1;
+                    attended_passes += u32::from(verdict.bd_107_report_attendance_met);
+                    inputs.push(qst.clone());
+                    let restored = evaluate_gate_rb05("matrix", &cut, &inputs, &claims, clean_closure(), true).unwrap();
+                    let qualified: BTreeSet<_> = restored.capabilities.iter()
+                        .filter_map(|(&cap, status)| (status.disposition == CapabilityDisposition::Qualified).then_some(cap))
+                        .collect();
+                    assert_eq!(qualified, claims);
+                    assert!(publishable(&restored, &claims));
+                }
+            }
+        }
+    }
+    assert_eq!(totals, [76_684, 2_044, 4]);
+    assert_eq!(attended_passes, 1);
+}
+
+#[test]
 fn failed_ka_rb_01r_qualifies_replay_not_lineage_and_gas_always_withheld_and_drafts_not_released() {
     let cut = base_cut();
     let ws = full_qualified_m0_witnesses(&cut);
@@ -375,6 +482,32 @@ fn product_closure_firewall_rejects_bd090_bd091_stamp_ebb_and_frankensim() {
 
     let clean_chk = check_product_closure("BD-240", &base_graph);
     assert!(clean_chk.passed && clean_chk.closure_count_excluding_root == 17, "{clean_chk:?}");
+
+    // Keep all positive product witnesses fixed. Losing the graph alone
+    // must prevent publication even if every measured child still passes.
+    let mut empty = base_graph.clone();
+    empty.get_mut("BD-240").unwrap().depends_on.clear();
+    let mut missing = base_graph.clone();
+    missing.remove("BD-017");
+    let mut mismatched = base_graph.clone();
+    mismatched.get_mut("BD-017").unwrap().external_ref = "BD-018".into();
+    let cut = base_cut();
+    let witnesses = full_qualified_m0_witnesses(&cut);
+    let claimed = core_claimed();
+    for (graph, diagnostic) in [
+        (empty, "empty_closure:BD-240"),
+        (missing, "missing_node:BD-017"),
+        (mismatched, "mismatched_node:BD-017"),
+    ] {
+        let checked = check_product_closure("BD-240", &graph);
+        assert!(!checked.passed);
+        assert!(checked.forbidden_nodes.iter().any(|reason| reason == diagnostic));
+        let receipt = evaluate_gate_rb05("closure", &cut, &witnesses, &claimed, checked, true).unwrap();
+        assert_eq!(receipt.gate_rb_01_disposition, CompositeDisposition::Pass);
+        assert!(attends(&receipt));
+        assert!(!publishable(&receipt, &claimed));
+        assert!(receipt.capabilities.values().all(|cap| cap.disposition != CapabilityDisposition::Qualified));
+    }
 
     // 1. Direct edge to BD-090 (shadow executor) -> MUST FAIL firewall.
     let mut g_090 = base_graph.clone();
