@@ -113,7 +113,7 @@ struct PageCursor {
     next_seq: u64,
 }
 
-struct StoredAnchor {
+pub(crate) struct StoredAnchor {
     anchor: Anchor,
     observed_at: i64,
 }
@@ -153,7 +153,7 @@ pub struct ServiceNode {
     pub(crate) idempotency: IdempotencyTable,
     pub(crate) wording: Option<WordingLint>,
     pub(crate) open_registry: OpenRegistry,
-    anchors: BTreeMap<String, StoredAnchor>,
+    pub(crate) anchors: BTreeMap<String, StoredAnchor>,
     pub(crate) latest_anchor_id: Option<String>,
     pub(crate) prepared_repairs: BTreeMap<String, RepairPlan>,
     pub(crate) executed_repairs: BTreeMap<String, JsonValue>,
@@ -857,6 +857,9 @@ impl ServiceNode {
             "repair.prepare" => {
                 self.handle_repair_prepare(&session, &req.args, req.idempotency_key.as_deref())
             }
+            "repair.check" => {
+                self.handle_repair_check(&session, &req.args, req.idempotency_key.as_deref())
+            }
             "repair.run" => {
                 self.handle_repair_run(&session, &req.args, req.idempotency_key.as_deref())
             }
@@ -904,8 +907,15 @@ impl ServiceNode {
             "crosswalk.normalize" => self.handle_crosswalk_normalize(&session, &req.args),
             #[cfg(feature = "m0")]
             "stamp.draft.prepare" => self.handle_stamp_draft_prepare(&session, &req.args, req.idempotency_key.as_deref()),
+            "stamp.draft.check" => self.handle_stamp_draft_check(&session, &req.args, req.idempotency_key.as_deref()),
             "packet.prepare" => {
                 self.handle_packet_prepare(&session, &req.args, req.idempotency_key.as_deref())
+            }
+            "packet.check" => {
+                self.handle_packet_check(&session, &req.args, req.idempotency_key.as_deref())
+            }
+            "effect.check" => {
+                self.handle_effect_check(&session, &req.args, req.idempotency_key.as_deref())
             }
             "open.list" => self.handle_open_list(&session, &req.args),
             "open.show" => self.handle_open_show(&session, &req.args),
@@ -977,6 +987,9 @@ impl ServiceNode {
             "replay.bundle.prepare" => {
                 self.handle_replay_bundle_prepare(&session, &req.args, req.idempotency_key.as_deref())
             }
+            "replay.bundle.check" => {
+                self.handle_replay_bundle_check(&session, &req.args, req.idempotency_key.as_deref())
+            }
             "replay.bundle.show" => self.handle_replay_bundle_show(&session, &req.args),
             "replay.bundle.verify" => self.handle_replay_bundle_verify(&session, &req.args),
             "replay.verify" => self.handle_replay_verify(&session, &req.args, req.idempotency_key.as_deref()),
@@ -988,7 +1001,7 @@ impl ServiceNode {
     }
 
     /// Inspect a context segment file non-mutatingly with `verify_segment_bytes` (§39.11 F2).
-    fn inspect_context_segment(&self, ctx: ContextId) -> Result<(F2Disposition, Vec<u8>), String> {
+    pub(crate) fn inspect_context_segment(&self, ctx: ContextId) -> Result<(F2Disposition, Vec<u8>), String> {
         let seg_path = self.ledger.active_segment_path(ctx);
         if let Some(ctx_dir) = seg_path.parent() {
             for dir in [ctx_dir.parent(), Some(ctx_dir)].into_iter().flatten() {
@@ -1306,6 +1319,9 @@ impl ServiceNode {
     fn handle_repair_prepare(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::RepairAdmin) { return self.reply_auth_err("repair.prepare", &e); }
         if let Err(e) = self.sessions.require_interactive_human(session) { return self.reply_auth_err("repair.prepare", &e); }
+        if let Some(refusal_reply) = self.repair_prepare_preflight_refusal(session, args, idem_key) {
+            return refusal_reply;
+        }
         let (scoped_key, req_digest) = match self.check_required_keyed(session, None, "repair.prepare", "rep", args, idem_key, "Idempotency key already committed with a different repair.prepare payload.") {
             Ok(Ok((_ck, sk, rd))) => (sk, rd),
             Ok(Err((_sk, rec))) => {
@@ -1352,7 +1368,7 @@ impl ServiceNode {
         self.reply_ok("repair.prepare", anchor, data, format!("prepared repair plan {plan_hex}"))
     }
 
-    fn compute_repair_candidate(&self, args: &BTreeMap<String, JsonValue>, affected: Vec<String>) -> Result<(ContextId, F2Disposition, RepairPlan), ServiceReply> {
+    pub(crate) fn compute_repair_candidate(&self, args: &BTreeMap<String, JsonValue>, affected: Vec<String>) -> Result<(ContextId, F2Disposition, RepairPlan), ServiceReply> {
         let ctx_str = optional_str_arg(args, "context", "CELL-FIL").map_err(|m| self.reply_refusal("repair.prepare", 201, "InvalidContext", m, ExitCode::Usage, vec![]))?;
         let Some(ctx) = ContextId::parse(ctx_str) else { return Err(self.reply_refusal("repair.prepare", 201, "InvalidContext", "Unknown context for repair prepare.", ExitCode::Usage, vec![])); };
         let (disp, _) = self.inspect_context_segment(ctx).map_err(|e| self.reply_refusal("repair.prepare", 542, "RepairInspectFailed", &e, ExitCode::Degraded, vec![]))?;
@@ -2080,6 +2096,9 @@ impl ServiceNode {
     fn handle_replay_bundle_prepare(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         let verb = "replay.bundle.prepare";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
+        if let Some(refusal_reply) = self.replay_bundle_prepare_preflight_refusal(session, args, idem_key) {
+            return refusal_reply;
+        }
         let (_ck, scoped_key, req_digest) =
             match self.begin_keyed_write(session, None, verb, "erb", "erb_id", args, idem_key) {
                 Ok(v) => v,
@@ -2887,6 +2906,31 @@ impl ServiceNode {
             exit,
             human: format!("FPLINE-REF-{code:03} {safe_title}: {safe_why}"),
         }
+    }
+
+    pub(crate) fn reply_refusal_object(
+        &self,
+        verb: &str,
+        refusal: Refusal,
+        exit: ExitCode,
+    ) -> ServiceReply {
+        let safe_verb = if is_valid_wire_verb(verb) { verb } else { "service.dispatch" };
+        let human = format!(
+            "FPLINE-REF-{:03} {}: {}",
+            refusal.code(),
+            refusal.title(),
+            refusal.why()
+        );
+        let actions = refusal.fix().to_vec();
+        let envelope = Envelope::from_outcome(
+            safe_verb,
+            self.latest_anchor_id.clone(),
+            self.mode,
+            Err(refusal),
+        )
+        .and_then(|env| env.with_actions(actions))
+        .expect("valid FMT-ENV-1 refusal envelope");
+        ServiceReply { envelope, exit, human }
     }
 
     pub(crate) fn build_read_action(

@@ -4,6 +4,7 @@
 //! durable key table, authenticated session, dispatcher or release authority.
 #![forbid(unsafe_code)]
 mod admission;
+pub mod check_twin;
 mod key;
 mod request;
 mod surface;

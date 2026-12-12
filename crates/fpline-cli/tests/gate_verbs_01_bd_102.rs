@@ -147,7 +147,7 @@ fn gate_verbs_01_all_installed_verbs_schema_help_docs_and_refusals_coherent() {
             );
         }
 
-        // Canonical registries/verbs.toml cross-check (known explicit M0 companion mappings).
+        // Canonical registries/verbs.toml cross-check (known explicit M0/M1 companion mappings).
         let canonical_cli = match id {
             "doctor.run" => "fpline doctor".to_owned(),
             "world.explain" | "explain.id" => "fpline explain".to_owned(),
@@ -155,6 +155,11 @@ fn gate_verbs_01_all_installed_verbs_schema_help_docs_and_refusals_coherent() {
             "forecast.receipt.record" => "fpline forecast show".to_owned(),
             "ratebase.screen.register" => "fpline ratebase screen run".to_owned(),
             "obligation.register" => "fpline obligation list".to_owned(),
+            "packet.check" => "fpline packet prepare".to_owned(),
+            "repair.check" => "fpline repair prepare".to_owned(),
+            "replay.bundle.check" => "fpline replay bundle prepare".to_owned(),
+            "stamp.draft.check" => "fpline stamp draft prepare".to_owned(),
+            "effect.check" => "fpline effect prepare".to_owned(),
             other => format!("fpline {}", other.replace('.', " ")),
         };
         assert!(
@@ -298,6 +303,9 @@ fn gate_verbs_01_generated_mcp_tools_and_tui_palette_exclude_admin_and_surface_o
     let fpline_verbs::Rows::Verbs(rows) = verbs_reg.rows() else {
         panic!("expected Verbs rows");
     };
+    let covered_twins = fpline_verbs::check_twin::verify_catalog_twin_coverage(rows)
+        .expect("BD-116 CI rule: every prepare verb in catalog/verbs.toml must have its check twin and obey <=7 MCP cap");
+    assert_eq!(covered_twins, 4, "expected all 4 installed prepare verbs to have verified check twins");
     let mut expected_mcp = BTreeSet::new();
     let mut expected_tui = BTreeSet::new();
     let mut all_ids = BTreeSet::new();

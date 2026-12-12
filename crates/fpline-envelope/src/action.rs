@@ -335,7 +335,7 @@ impl Action {
         }
         Ok(())
     }
-    pub(crate) fn to_value(&self)->JsonValue{
+    pub fn to_value(&self)->JsonValue{
         let mut map=BTreeMap::from([
             ("verb_id".into(),optional_value(&self.verb_id)),
             ("schema_version".into(),self.schema_version.map_or(JsonValue::Null,|v|JsonValue::unsigned(v.into()))),

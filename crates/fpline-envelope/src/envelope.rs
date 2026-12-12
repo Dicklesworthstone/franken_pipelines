@@ -143,7 +143,9 @@ impl Refusal {
     }
     pub fn code(&self)->u16{self.code}
     pub fn title(&self)->&str{&self.title}
+    pub fn why(&self)->&str{&self.why}
     pub fn fix(&self)->&[Action]{&self.fix}
+    pub fn also_failing(&self)->&[Self]{&self.also_failing}
     pub fn registered_exit(&self,row:&RefusalRow)->Result<ExitCode,EnvelopeError>{
         if row.code!=self.code || row.title!=self.title.as_ref() {
             return Err(EnvelopeError::RegistryMismatch("refusal identity".into()));

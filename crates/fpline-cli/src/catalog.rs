@@ -435,6 +435,20 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         Some("prepare"),
     );
     add_daemon(
+        "packet.check",
+        "packet_check",
+        "Read-only IW-10 precondition check twin for packet.prepare (evaluates all visible guards without stopping or claiming a key).",
+        vec![
+            str_arg("kind", "Packet kind (ratebase).", false),
+            str_arg("company_id", "CID bound to the committed screen.", false),
+            str_arg("screen_ref", "Committed CELL-SCR rsc_ reference.", false),
+            str_arg("summary_note", "Optional authored packet summary note screened by wording lint.", false),
+            str_arg("title", "Optional authored packet title screened by wording lint.", false),
+            str_arg("expect_anchor", "Anchor supplying the expected CELL-SCR write head.", false),
+        ],
+        None,
+    );
+    add_daemon(
         "open.list",
         "open_list",
         "List OPEN queue items with filtering, milestone sort, and CELL-DEC resolution status.",
@@ -514,8 +528,21 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "repair.prepare",
         "repair_prepare",
         "Prepare a non-mutating F2 repair plan for a context segment.",
-        vec![str_arg("context", "Context cell ID.", true)],
+        vec![
+            str_arg("context", "Context cell ID.", true),
+            str_arg("expect_anchor", "Optional checked witness anchor revalidated before commit.", false),
+        ],
         Some("prepare"),
+    );
+    add_daemon(
+        "repair.check",
+        "repair_check",
+        "Read-only IW-10 precondition check twin for repair.prepare (evaluates all visible guards without stopping or claiming a key).",
+        vec![
+            str_arg("context", "Context cell ID.", false),
+            str_arg("expect_anchor", "Optional checked witness anchor.", false),
+        ],
+        None,
     );
     add_daemon(
         "repair.run",
@@ -960,6 +987,19 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         Some("erb_prepare"),
     );
     add_daemon(
+        "replay.bundle.check",
+        "replay_bundle_check",
+        "Read-only IW-10 precondition check twin for replay.bundle.prepare (evaluates all visible guards without mutating state or claiming a key).",
+        vec![
+            str_arg("anchor", "Published sealed-cut anchor ID (anc_...).", false),
+            str_arg("class", "Requested replay class (integrity|decode|reproduce|reexecute).", false),
+            str_arg("destination", "Optional separate failure-domain backup directory.", false),
+            str_arg("destination_domain", "Separate failure-domain host identifier.", false),
+            bool_arg("include_blinding_vault", "Include owner forecast blinding vault if present."),
+        ],
+        None,
+    );
+    add_daemon(
         "replay.bundle.show",
         "replay_bundle_show",
         "Show a sealed FMT-ERB-1 bundle manifest, lane join, absence list, and supported replay classes (BD-308).",
@@ -1157,6 +1197,34 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             object_arg("disclosure_use", "Optional disclosure venue, form, and declared source-rights usage."),
         ],
         Some("draft"),
+    );
+    add_daemon(
+        "stamp.draft.check",
+        "stamp_draft_check",
+        "Read-only IW-10 precondition check twin for stamp.draft.prepare (evaluates all visible guards without mutating CAS or claiming a key).",
+        vec![
+            str_arg("rules_id", "Admitted CELL-FIL p700 rules/spec subject.", false),
+            str_arg("policy_id", "Admitted CELL-FIL disclosure policy subject.", false),
+            str_arg("cut_unix_secs", "Explicit integer UTC Unix seconds knowledge cut.", false),
+            str_arg("audience", "Target disclosure audience (internal|public).", false),
+            str_arg("as_of", "Optional published anchor ID capping replay.", false),
+            str_arg("expect_anchor", "Optional checked witness anchor.", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "effect.check",
+        "effect_check",
+        "Generic IW-10 check twin for effect families (`effect check <family> --body <json>`); authorizes first, evaluates visible guards without stopping, never previews approvers or advances Gym time.",
+        vec![
+            Argument {
+                position: Some(0),
+                ..str_arg("family", "Effect family identifier (e.g. rate_filing, withdraw, reconcile).", true)
+            },
+            str_arg("body", "JSON effect body object to evaluate against visible guards.", false),
+            bool_arg("tainted", "Simulate a tainted session for Q-AGENT-04 302 authorization-first verification."),
+        ],
+        None,
     );
 
     for output in &mut outputs {

@@ -813,7 +813,7 @@ impl ServiceNode {
         Ok(scoped_idem_key(self.sessions.active_world(), &session.principal_id, raw))
     }
 
-    fn find_committed_screen(&self, session: &VerifiedSession, screen_id: &str) -> Option<(ContextRef, Digest, BTreeMap<String, JsonValue>)> {
+    pub(crate) fn find_committed_screen(&self, session: &VerifiedSession, screen_id: &str) -> Option<(ContextRef, Digest, BTreeMap<String, JsonValue>)> {
         self.find_committed_screen_at(session, screen_id, self.ledger.head(ContextId::CellScr).seq)
     }
 
@@ -917,7 +917,7 @@ impl ServiceNode {
         self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, code, title, &error.to_string(), exit, vec![])
     }
 
-    fn check_wording_text(&self, verb: &str, text: &str) -> Option<ServiceReply> {
+    pub(crate) fn check_wording_text(&self, verb: &str, text: &str) -> Option<ServiceReply> {
         let lint = self.wording.as_ref()?;
         let verdict = lint.check_text(RenderContext::Ratebase, text);
         if verdict.passed { return None; }
@@ -930,6 +930,9 @@ impl ServiceNode {
     pub(crate) fn handle_packet_prepare(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         let verb = "packet.prepare";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) { return self.reply_auth_err(verb, &e); }
+        if let Some(refusal_reply) = self.packet_prepare_preflight_refusal(session, args, idem_key) {
+            return refusal_reply;
+        }
         let kind = match optional_str_arg(args, "kind", "ratebase") { Ok(v) => v, Err(msg) => return self.reply_refusal(verb, 201, "InvalidKind", msg, ExitCode::Usage, vec![]) };
         if kind != "ratebase" { return self.reply_refusal(verb, 201, "UnsupportedPacketKind", "M0 packet prepare supports --kind ratebase.", ExitCode::Usage, vec![]); }
         let company_id = match optional_opt_str_arg(args, "company_id") { Ok(v) => v, Err(msg) => return self.reply_refusal(verb, 201, "InvalidCompanyId", msg, ExitCode::Usage, vec![]) };

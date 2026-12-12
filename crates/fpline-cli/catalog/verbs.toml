@@ -171,7 +171,23 @@ examples = [
   { description = "Prepare the FY2025 packet. Replace SCREEN_ID_2025 in both positions with data.screen_id returned by the FY2025 screen register example.", argv = ["fpline", "packet", "prepare", "--kind", "ratebase", "--cid", "C000118", "--screen", "SCREEN_ID_2025", "--key", "fpline1:sho.local.1:pkt:C000118:SCREEN_ID_2025:FY2025:g0"] },
   { description = "Prepare the FY2024 packet. Replace SCREEN_ID_2024 in both positions with data.screen_id returned by the FY2024 screen register example.", argv = ["fpline", "packet", "prepare", "--kind", "ratebase", "--cid", "C000118", "--screen", "SCREEN_ID_2024", "--key", "fpline1:sho.local.1:pkt:C000118:SCREEN_ID_2024:FY2024:g0"] },
 ]
-mcp_cluster = "ratebase"
+mcp_cluster = "packet"
+tui_view = "packet"
+
+[[verbs]]
+id = "packet.check"
+class = "compute"
+effect = "none"
+modes = ["S", "L"]
+input_schema = "urn:fpline:packet.check:input:1"
+output_schema = "urn:fpline:packet.check:output:1"
+refusals = [201, 272, 301, 302, 303, 305, 306, 307, 505, 542, 561, 618]
+idempotency = "none"
+examples = [
+  { description = "Check preconditions for preparing a Ratebase evidence packet without claiming any key", argv = ["fpline", "packet", "check", "--kind", "ratebase", "--cid", "C000118", "--screen", "SCREEN_ID_2025"] },
+  { description = "Check packet preconditions against an explicit expected write-head anchor", argv = ["fpline", "packet", "check", "--kind", "ratebase", "--cid", "C000118", "--screen", "SCREEN_ID_2024", "--expect-anchor", "anc_0000000000000001"] },
+]
+mcp_cluster = "packet"
 tui_view = "packet"
 
 [[verbs]]
@@ -278,7 +294,23 @@ output_schema = "urn:fpline:repair.prepare:output:1"
 refusals = [201, 305, 306, 309, 505, 542, 560, 561]
 idempotency = "required"
 examples = [{ description = "Prepare a non-mutating F2 repair plan for CELL-FIL", argv = ["fpline", "repair", "prepare", "--context", "CELL-FIL", "--key", "fpline1:shp.acme:rep:C000118:ex1:FY2025:g0"] }, { description = "Prepare a non-mutating F2 repair plan for CELL-SCR", argv = ["fpline", "repair", "prepare", "--context", "CELL-SCR", "--key", "fpline1:shp.acme:rep:C000118:ex2:FY2025:g0"] }]
-mcp_cluster = "ops"
+mcp_cluster = "repair"
+tui_view = "repair"
+
+[[verbs]]
+id = "repair.check"
+class = "compute"
+effect = "none"
+modes = ["S", "L"]
+input_schema = "urn:fpline:repair.check:input:1"
+output_schema = "urn:fpline:repair.check:output:1"
+refusals = [201, 301, 302, 303, 305, 306, 309, 505, 542, 561]
+idempotency = "none"
+examples = [
+  { description = "Check all visible preconditions for preparing an F2 repair plan without mutating state or claiming any key", argv = ["fpline", "repair", "check", "--context", "CELL-FIL"] },
+  { description = "Check CELL-SCR repair preconditions against an explicit witness anchor", argv = ["fpline", "repair", "check", "--context", "CELL-SCR", "--expect-anchor", "anc_0000000000000001"] },
+]
+mcp_cluster = "repair"
 tui_view = "repair"
 
 [[verbs]]
@@ -760,6 +792,22 @@ mcp_cluster = "replay"
 tui_view = "replay"
 
 [[verbs]]
+id = "replay.bundle.check"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:replay.bundle.check:input:1"
+output_schema = "urn:fpline:replay.bundle.check:output:1"
+refusals = [201, 301, 302, 303, 305, 306, 505, 561]
+idempotency = "none"
+examples = [
+  { description = "Check all visible preconditions for preparing a sealed FMT-ERB-1 recovery bundle without mutating state", argv = ["fpline", "replay", "bundle", "check", "--anchor", "anc_0000000000000001", "--class", "decode"] },
+  { description = "Check integrity-class recovery bundle preconditions for a separate failure-domain destination", argv = ["fpline", "replay", "bundle", "check", "--anchor", "anc_0000000000000001", "--class", "integrity", "--destination-domain", "backup-host-b"] },
+]
+mcp_cluster = "replay"
+tui_view = "replay"
+
+[[verbs]]
 id = "replay.bundle.show"
 class = "read"
 effect = "none"
@@ -920,6 +968,38 @@ examples = [
 ]
 mcp_cluster = "stamp"
 tui_view = "stamp"
+
+[[verbs]]
+id = "stamp.draft.check"
+class = "compute"
+effect = "none"
+modes = ["S", "L"]
+input_schema = "urn:fpline:stamp.draft.check:input:1"
+output_schema = "urn:fpline:stamp.draft.check:output:1"
+refusals = [103, 107, 182, 184, 201, 207, 208, 221, 242, 270, 301, 302, 303, 305, 306, 307, 344, 346, 380, 505, 542, 561, 618, 796, 797, 798]
+idempotency = "none"
+examples = [
+  { description = "Check all visible preconditions for preparing a Form 6 Page 700 draft without mutating state or claiming any key", argv = ["fpline", "stamp", "draft", "check", "--rules-id", "p700-2025", "--policy-id", "pol-1", "--cut-unix-secs", "1767225600"] },
+  { description = "Check public-audience Form 6 Page 700 draft preconditions against an expected anchor", argv = ["fpline", "stamp", "draft", "check", "--rules-id", "p700-2025", "--policy-id", "pol-1", "--audience", "public", "--cut-unix-secs", "1767225600", "--expect-anchor", "anc_0000000000000001"] },
+]
+mcp_cluster = "stamp"
+tui_view = "stamp"
+
+[[verbs]]
+id = "effect.check"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:effect.check:input:1"
+output_schema = "urn:fpline:effect.check:output:1"
+refusals = [201, 301, 302, 303, 305, 306, 402, 561]
+idempotency = "none"
+examples = [
+  { description = "Evaluate all visible preconditions for an effect family at the pinned anchor without advancing Gym time or previewing approvers", argv = ["fpline", "effect", "check", "rate_filing", "--body", "{\"floor_removal\":false}"] },
+  { description = "Evaluate a floor-removal candidate body returning a not-ready 402 FloorRemoval precondition report", argv = ["fpline", "effect", "check", "rate_filing", "--body", "{\"floor_removal\":true}"] },
+]
+mcp_cluster = "effect"
+tui_view = "effect"
 
 [[verbs]]
 id = "explain.id"

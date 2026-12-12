@@ -335,8 +335,9 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
         assert_eq!(refusal.get("title"), Some(&JsonValue::string(title)));
     }
 
-    // The existing Ratebase cluster is full; source-derived COS has its own
-    // tariff cluster so installing it preserves the seven-tool bound.
+    // Ratebase keeps six tools, packet.prepare + packet.check share the packet cluster,
+    // repair.prepare + repair.check share the repair cluster, and tariff.cos.run has tariff
+    // so every MCP cluster stays within the seven-tool cap (BD-116 IW-10).
     let rb_out = Command::new(env!("CARGO_BIN_EXE_fpline"))
         .args(["robot-docs", "--cluster", "ratebase"])
         .output()
@@ -350,8 +351,22 @@ fn robot_docs_publishes_installed_m0_ratebase_and_open_verbs() {
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(ratebase_ids, std::collections::BTreeSet::from([
         "filing.get", "filing.query", "tariff.ceiling.run", "ratebase.screen.run",
-        "ratebase.screen.register", "ratebase.known-answer.run", "packet.prepare",
+        "ratebase.screen.register", "ratebase.known-answer.run",
     ]));
+    for (cluster, expected) in [
+        ("packet", ["packet.prepare", "packet.check"]),
+        ("repair", ["repair.prepare", "repair.check"]),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fpline"))
+            .args(["robot-docs", "--cluster", cluster])
+            .output()
+            .expect("spawn robot-docs cluster");
+        assert_eq!(out.status.code(), Some(0));
+        let env = validate_ndjson(&out.stdout).expect("valid FMT-ENV-1");
+        let Some(JsonValue::Array(vs)) = env.data()["catalog"].get("verbs") else { panic!("verbs array"); };
+        let ids: std::collections::BTreeSet<_> = vs.iter().map(|v| v.get("id").and_then(JsonValue::as_str).unwrap()).collect();
+        assert_eq!(ids, std::collections::BTreeSet::from(expected));
+    }
 }
 
 #[test]

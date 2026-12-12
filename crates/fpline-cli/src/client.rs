@@ -95,6 +95,7 @@ fn parse_daemon_command_opt(
         ["anchor", "show", rest @ ..] => ("anchor.show", rest),
         ["anchor", "diff", rest @ ..] => ("anchor.diff", rest),
         ["repair", "prepare", rest @ ..] => ("repair.prepare", rest),
+        ["repair", "check", rest @ ..] => ("repair.check", rest),
         ["repair", "run", rest @ ..] => ("repair.run", rest),
         ["filing", "ingest", rest @ ..] => ("filing.ingest", rest),
         ["filing", "query", rest @ ..] => ("filing.query", rest),
@@ -120,10 +121,13 @@ fn parse_daemon_command_opt(
         ["position", "event", "list", rest @ ..] => ("position.event.list", rest),
         ["crosswalk", "normalize", rest @ ..] => ("crosswalk.normalize", rest),
         ["stamp", "draft", "prepare", rest @ ..] => ("stamp.draft.prepare", rest),
+        ["stamp", "draft", "check", rest @ ..] => ("stamp.draft.check", rest),
         ["alignment", "xwalk", "get", rest @ ..] => ("alignment.xwalk.get", rest),
         ["alignment", "xwalk", "explain", rest @ ..] => ("alignment.xwalk.explain", rest),
         ["principal", "show", rest @ ..] => ("principal.show", rest),
         ["packet", "prepare", rest @ ..] => ("packet.prepare", rest),
+        ["packet", "check", rest @ ..] => ("packet.check", rest),
+        ["effect", "check", rest @ ..] => ("effect.check", rest),
         ["open", "list", rest @ ..] => ("open.list", rest),
         ["open", "show", rest @ ..] => ("open.show", rest),
         ["open", "resolve", rest @ ..] => ("open.resolve", rest),
@@ -161,6 +165,7 @@ fn parse_daemon_command_opt(
         ["reg", "list", rest @ ..] => ("reg.list", rest),
         ["replay", "verify", rest @ ..] => ("replay.verify", rest),
         ["replay", "bundle", "prepare", rest @ ..] => ("replay.bundle.prepare", rest),
+        ["replay", "bundle", "check", rest @ ..] => ("replay.bundle.check", rest),
         ["replay", "bundle", "show", rest @ ..] => ("replay.bundle.show", rest),
         ["replay", "bundle", "verify", rest @ ..] => ("replay.bundle.verify", rest),
         ["replay", "restore", "run", rest @ ..] => ("replay.restore.run", rest),
@@ -1424,7 +1429,7 @@ fn parse_daemon_command_opt(
                 args.insert(key, JsonValue::Number(n.to_string()));
                 i += 2;
             }
-            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--require-resolved" | "--decision-facing" | "--require-basis-join" | "--closure-passed" | "--enforce-m0-ingested-inputs" | "--only-eligible-downloads" | "--reject-quarantined" | "--link-check") => {
+            flag @ ("--freshness-required" | "--attach-d-plus-3" | "--include-nonotice" | "--require-measured" | "--require-resolved" | "--decision-facing" | "--require-basis-join" | "--closure-passed" | "--enforce-m0-ingested-inputs" | "--only-eligible-downloads" | "--reject-quarantined" | "--link-check" | "--tainted") => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 if i + 1 < rest.len() && matches!(rest[i + 1], "true" | "false") {
                     args.insert(key, JsonValue::Bool(rest[i + 1] == "true"));
@@ -1435,7 +1440,7 @@ fn parse_daemon_command_opt(
                 }
             }
             flag @ (
-                "--record-kind" | "--tariff-id" | "--pipeline-id" | "--section-id" | "--body"
+                "--record-kind" | "--tariff-id" | "--pipeline-id" | "--section-id" | "--body" | "--family"
                 | "--effective-utc-ns" | "--raw-xbrl" | "--raw-xml" | "--raw-json" | "--dbf-hex"
                 | "--fpt-hex" | "--series-id" | "--part" | "--edition" | "--expected-sha256"
                 | "--last-verified-date" | "--cadence-days" | "--row-id" | "--cycle" | "--gas-day"
@@ -1597,6 +1602,10 @@ fn parse_daemon_command_opt(
                 if !ok_shape { return Err("unexpected JSON type for witness/stamp structured option"); }
                 if args.insert(key, parsed).is_some() { return Err("duplicate witness/stamp structured option"); }
                 i += 2;
+            }
+            tok if verb == "effect.check" && !tok.starts_with('-') && !args.contains_key("family") => {
+                args.insert("family".into(), JsonValue::string(tok));
+                i += 1;
             }
             tok if verb == "replay.verify" && !tok.starts_with('-') && !args.contains_key("anchor") => {
                 args.insert("anchor".into(), JsonValue::string(tok));
