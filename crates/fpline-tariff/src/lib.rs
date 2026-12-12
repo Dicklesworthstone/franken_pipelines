@@ -7,9 +7,17 @@
 #![forbid(unsafe_code)]
 
 pub mod ceiling;
+pub mod chargeability;
 pub mod movement;
 pub mod pct;
 pub mod rollover;
+
+pub use chargeability::{
+    ChargeabilityChronology, ChargeabilityError, ChargeabilityEvent, ChargeabilityQuery,
+    ChargeabilitySelection, OperativeRateView, OperativeRoute, RefundScope, SelectionOutcome,
+    StayRecord, SuspensionClock, SuspensionRecord, TariffFlags, TariffHardFalse,
+    UndecidableReason, select_chargeability,
+};
 
 pub use ceiling::{
     CeilingCents, CeilingError, CeilingOperand, CeilingOutcome, CeilingRoundingWitness,

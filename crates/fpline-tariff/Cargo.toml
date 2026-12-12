@@ -10,7 +10,10 @@ description = "Exact, source-bound oil index ceiling calculations"
 
 [dependencies]
 fpline-claim = { path = "../fpline-claim" }
+fpline-core = { path = "../fpline-core" }
+fpline-formats = { path = "../fpline-formats" }
 fpline-money = { path = "../fpline-money" }
+fpline-registry = { path = "../fpline-registry" }
 fpline-time = { path = "../fpline-time" }
 
 [dev-dependencies]
