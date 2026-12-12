@@ -2167,6 +2167,74 @@ fn wave9_repair_restart_replay_unkeyed_durability_and_gate_register_strict_args(
 
 #[cfg(feature = "m0")]
 #[test]
+fn review_rejections_preserve_the_key_and_replay_requires_the_measured_result() {
+    use fpline_ledger::ContextId;
+
+    let dir = temp_dir("bd959_review");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x42; 32], None).unwrap();
+    let mut roles = all_roles();
+    roles.insert(ServiceRoleCap::CiGateRunner);
+    let ci = node.sessions_mut().issue("review-ci", roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (cut, log) = register_reviews(&mut node, &ci, "bd959");
+    let raw = log.as_str().unwrap();
+    let key = "fpline1:sho.deplocal.1:gate:KA-RB-01:M0:PAIR:g1";
+    let args = BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("KA-RB-01")),
+        ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("PASS")),
+        ("commit".into(), JsonValue::string("bd959")),
+        ("anchor".into(), cut),
+        ("testlog".into(), log.clone()),
+    ]);
+    let head = node.ledger().head(ContextId::CellGate);
+    for (from, to, rule) in [
+        ("2026-12-12T00:00:00.000Z", "not-a-date", "V-02"),
+        ("2026-12-12T00:00:00.000Z", "2026-02-30T00:00:00.000Z", "V-02"),
+        (r#""vt_ns":null"#, r#""vt_ns":"18446744073709551616""#, "V-02"),
+        (r#""vt_ns":null"#, r#""vt_ns":"-1""#, "V-02"),
+        (r#""vt_ns":null"#, r#""vt_ns":1"#, "V-17"),
+        (r#""decision":"none""#, r#""decision":"bad decision""#, "V-02"),
+        (r#""decision":"none""#, r#""decision":"missed""#, "V-10"),
+        (r#""decision":"none""#, r#""decision":"caught""#, "V-10"),
+    ] {
+        let changed = raw.replacen(from, to, 1);
+        assert_ne!(changed, raw, "{from}");
+        let mut bad = args.clone();
+        bad.insert("testlog".into(), JsonValue::string(changed));
+        let (exit, response) = call(&mut node, &ci, "gate.register", bad, Some(key));
+        assert_eq!(exit, ExitCode::Verification, "{response:?}");
+        let refusal = response.get("refusal").unwrap();
+        assert_eq!(refusal.get("code").unwrap().as_str(), Some("FPLINE-REF-504"));
+        let why = refusal.get("why").unwrap().as_str().unwrap();
+        assert!(why.contains(&format!("log_invalid:{rule}")), "{why}");
+        assert_eq!(node.ledger().head(ContextId::CellGate), head);
+    }
+    let (exit, receipt) = call(&mut node, &ci, "gate.register", args, Some(key));
+    assert_eq!(exit, ExitCode::Ok, "{receipt:?}");
+    let data = receipt.get("data").unwrap();
+    let id = data.get("record_id").unwrap();
+    let registered = node.ledger().head(ContextId::CellGate);
+    assert_eq!(registered.seq, head.seq + 1);
+    let (exit, shown) = call(&mut node, &ci, "gate.show", BTreeMap::from([("gate_id".into(), id.clone())]), None);
+    assert_eq!(exit, ExitCode::Ok);
+    for field in ["cas_root", "witness_digest", "verdict_digest"] {
+        let pin = shown.get("data").unwrap().get(field).unwrap();
+        let (exit, reply) = call(&mut node, &ci, "gate.run", BTreeMap::from([
+            ("from_record".into(), id.clone()), ("expected_digest".into(), pin.clone()),
+        ]), None);
+        if field == "verdict_digest" {
+            assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+            assert_eq!(reply.get("data").unwrap().get("reproduced"), Some(&JsonValue::Bool(true)));
+        } else {
+            assert_eq!(exit, ExitCode::Authorization, "{reply:?}");
+            assert_eq!(reply.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-614"));
+        }
+        assert_eq!(node.ledger().head(ContextId::CellGate), registered);
+    }
+}
+
+#[cfg(feature = "m0")]
+#[test]
 fn wave11_audit_fixes_witness_integrity_and_gate_core12() {
     use fpline_core::hash::{hash, keyed_hash};
     use fpline_forecast::{

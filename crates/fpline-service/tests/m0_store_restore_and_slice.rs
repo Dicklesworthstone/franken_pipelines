@@ -394,6 +394,91 @@ fn gate_restore_01_empty_host_restore_from_ledger_and_cas_preserves_filings_fore
 }
 
 #[test]
+fn ratebase_queries_cannot_relabel_review_inputs_and_replay_keeps_the_original_cohort() {
+    use fpline_ledger::ContextId;
+    use fpline_ratebase::gate_rb01::GateRb01Stage;
+
+    let dir = temp_dir("bd959-cohort");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), [0x52; 32], None).unwrap();
+    let ci = node.sessions_mut().issue("cohort-ci", BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::CiGateRunner,
+    ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (exit, world) = call(&mut node, &ci, "world.show", BTreeMap::new(), None);
+    assert_eq!(exit, ExitCode::Ok);
+    let cohort = JsonValue::string(hash(b"bd959-explicit-cohort").to_hex());
+    let base = BTreeMap::from([
+        ("anchor".to_owned(), world.get("anchor").unwrap().clone()),
+        ("subject".into(), JsonValue::string("M0")),
+        ("commit".into(), JsonValue::string("cohort959")),
+    ]);
+    let mut query = base.clone();
+    query.insert("gate_id".into(), JsonValue::string("GATE-RB-01"));
+    query.insert("cohort_digest".into(), cohort.clone());
+    let key = "fpline1:sho.deplocal.1:gate:GATE-RB-01:M0:PAIR:g1";
+    let mut publish = query.clone();
+    publish.insert("outcome".into(), JsonValue::string("PASS"));
+    publish.insert("stage".into(), JsonValue::string("M0"));
+
+    // The first nine records predate an explicit cohort pin. Only the
+    // second nine, individually bound to the new cohort, can support it.
+    for generation in [1, 2] {
+        for (i, slot) in GateRb01Stage::BLOCKING.iter().enumerate() {
+            let (gate, stage) = slot.child_gate_and_stage();
+            let mut child = base.clone();
+            child.insert("gate_id".into(), JsonValue::string(gate));
+            child.insert("stage".into(), JsonValue::string(stage));
+            child.insert("outcome".into(), JsonValue::string("PASS"));
+            if generation == 2 {
+                child.insert("filing_cohort_digest".into(), cohort.clone());
+            }
+            let child_key = format!("fpline1:sho.deplocal.1:gate:{gate}:M0:OBS{i}:g{generation}");
+            let (exit, child) = call(&mut node, &ci, "gate.register", child, Some(&child_key));
+            assert_eq!(exit, ExitCode::Ok, "{child:?}");
+        }
+        let head = node.ledger().head(ContextId::CellGate);
+        let (exit, response) = call(&mut node, &ci, "gate.run", query.clone(), None);
+        assert_eq!(exit, ExitCode::Ok, "{response:?}");
+        let result = response.get("data").unwrap();
+        let digest = result.get("verdict_digest").unwrap().clone();
+        publish.insert("expected_digest".into(), digest.clone());
+        if generation == 1 {
+            assert_eq!(result.get("disposition").unwrap().as_str(), Some("NOT-RUN"));
+            let JsonValue::Array(stages) = result.get("blocking_stages").unwrap() else { panic!("missing stages") };
+            assert_eq!(stages.len(), 9);
+            assert!(stages.iter().all(|s| s.get("missing_reason").and_then(JsonValue::as_str) == Some("cohort_mismatch")));
+            let (exit, rejection) = call(&mut node, &ci, "gate.register", publish.clone(), Some(key));
+            assert_eq!(exit, ExitCode::Verification, "{rejection:?}");
+            assert_eq!(node.ledger().head(ContextId::CellGate), head);
+            continue;
+        }
+        assert_eq!(result.get("disposition").unwrap().as_str(), Some("PASS"));
+        let mut ambiguous = publish.clone();
+        ambiguous.insert("filing_cohort_digest".into(), JsonValue::string(hash(b"another cohort").to_hex()));
+        assert_eq!(call(&mut node, &ci, "gate.register", ambiguous, Some(key)).0, ExitCode::Usage);
+        assert_eq!(node.ledger().head(ContextId::CellGate), head);
+        let (exit, registered) = call(&mut node, &ci, "gate.register", publish.clone(), Some(key));
+        assert_eq!(exit, ExitCode::Ok, "{registered:?}");
+        let id = registered.get("data").unwrap().get("record_id").unwrap();
+        let head = node.ledger().head(ContextId::CellGate);
+        for pin in [JsonValue::string(hash(b"wrong").to_hex()), cohort.clone()] {
+            let (exit, response) = call(&mut node, &ci, "gate.run", BTreeMap::from([
+                ("from_record".into(), id.clone()), ("filing_cohort_digest".into(), pin.clone()),
+            ]), None);
+            if pin == cohort {
+                assert_eq!(exit, ExitCode::Ok, "{response:?}");
+                let replay = response.get("data").unwrap();
+                assert_eq!(replay.get("reproduced"), Some(&JsonValue::Bool(true)));
+                assert_eq!(replay.get("verdict_digest"), Some(&digest));
+            } else {
+                assert_eq!(exit, ExitCode::Authorization);
+                assert_eq!(response.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-614"));
+            }
+            assert_eq!(node.ledger().head(ContextId::CellGate), head);
+        }
+    }
+}
+
+#[test]
 fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
     let dir = temp_dir("bd105-slice");
     let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), [0x77u8; 32], None)
@@ -596,6 +681,16 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
     );
     assert_eq!(ex_rb5, ExitCode::Ok, "{env_rb5:?}");
     assert_eq!(env_rb5.get("data").and_then(|d| d.get("publishable")), Some(&JsonValue::Bool(true)));
+    let (exit, other) = call(&mut node, &lead, "gate.run", ratebase_closure::checked_release(BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-RB-05")),
+        ("release".into(), JsonValue::string("rel-slice-105")),
+        ("anchor".into(), JsonValue::string(&cut_anc)),
+        ("commit".into(), JsonValue::string("slice105")),
+        ("filing_cohort_digest".into(), JsonValue::string(hash(b"other cohort").to_hex())),
+    ]), count), None);
+    assert_eq!(exit, ExitCode::Ok, "{other:?}");
+    assert_eq!(other.get("data").unwrap().get("publishable"), Some(&JsonValue::Bool(false)));
+    assert_eq!(after, node.ledger().head(fpline_ledger::ContextId::CellGate));
 
     // 5. Exercise adverse KA-RB-01 hard-stop path (BD-310 full protocol):
     //    FAIL -> OB-M0-STOP opens & delivery_stopped=true -> lead records `stop` (discharges OB-M0-STOP,

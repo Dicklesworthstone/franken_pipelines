@@ -1,6 +1,7 @@
 //! Admission for the two BD-076 observations used by KA-RB-01/M0. The
 //! independently selected ledger witnesses determine the expected results.
 use super::{Digest, Hasher, JsonValue, hash};
+use fpline_formats::CodecError;
 use fpline_formats::testlog::{self, Value, encode_sorted_json};
 use std::collections::BTreeMap;
 
@@ -13,6 +14,15 @@ fn pin(d: Digest) -> Value {
     Value::string(format!("blake3:{}", d.to_hex()))
 }
 
+/// The producer always orders these by review, independent of NDJSON order.
+pub(super) fn verdict(nopr: Digest, final_review: Digest) -> Digest {
+    let mut trace = Hasher::new();
+    trace.update(b"fpline.ka-rb-01.reviews/1\0");
+    trace.update(nopr.as_bytes());
+    trace.update(final_review.as_bytes());
+    trace.finalize()
+}
+
 pub(super) fn verify(
     raw: &str,
     fields: &BTreeMap<String, JsonValue>,
@@ -22,17 +32,29 @@ pub(super) fn verify(
     if raw.len() > 64 * 1024 || !raw.ends_with('\n') || raw.lines().count() != 4 {
         return Err(BRACKETS);
     }
-    let rows = testlog::decode(raw.as_bytes()).map_err(|_| SHAPE)?;
+    let rows = testlog::decode(raw.as_bytes()).map_err(|error| match error {
+        CodecError::MissingField(_) => "log_invalid:V-01 missing required review field",
+        CodecError::UnsupportedVersion { .. } | CodecError::ArchivedDecoderRequired { .. }
+        | CodecError::InvalidField("schema") | CodecError::NonCanonical("schema") =>
+            "log_invalid:V-03 expected fpline.testlog/1",
+        CodecError::InvalidField("vt_ns") =>
+            "log_invalid:V-17 encode vt_ns as a decimal string or null",
+        CodecError::NonCanonical(_) => "log_invalid:V-20 use canonical review JSON",
+        _ => SHAPE,
+    })?;
     let [start, left, right, end] = rows.as_slice() else { return Err(BRACKETS) };
     let [nopr, final_review] = selected else { return Err(BRACKETS) };
+    if nopr == final_review {
+        return Err("log_invalid:V-18 supply two distinct review witnesses");
+    }
     if start.get("step").and_then(Value::as_str) != Some("run.start")
         || end.get("step").and_then(Value::as_str) != Some("run.end")
     {
         return Err(BRACKETS);
     }
     let run = start.get("run_id").and_then(Value::as_str).ok_or(SHAPE)?;
-    if !(8..=128).contains(&run.len()) || !run.bytes().all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c)) {
-        return Err(SHAPE);
+    if !testlog::is_valid_run_id(run) {
+        return Err("log_invalid:V-02 invalid review run_id");
     }
     let mut trace = Hasher::new();
     for (index, row) in rows.iter().enumerate() {
@@ -41,6 +63,22 @@ pub(super) fn verify(
         }
         if row.get("run_id") != start.get("run_id") || row.get("bead").and_then(Value::as_str) != Some("BD-076") {
             return Err("log_invalid:V-06 expected one BD-076 producer run");
+        }
+        if !row.get("ts").and_then(Value::as_str).is_some_and(testlog::is_valid_ts) {
+            return Err("log_invalid:V-02 supply a valid UTC ts with millisecond precision");
+        }
+        if let Some(Value::String(ns)) = row.get("vt_ns")
+            && !testlog::is_valid_u64_str(ns)
+        {
+            return Err("log_invalid:V-02 supply a canonical u64 decimal string or null for vt_ns");
+        }
+        // This producer measures two positive witnesses. A fault control
+        // or refusal cannot stand in for either observation.
+        match row.get("decision").and_then(Value::as_str) {
+            Some("none") => {}
+            Some("accepted") if matches!(index, 1 | 2) => {}
+            Some("caught" | "missed") => return Err("log_invalid:V-10 expected a review without a fault"),
+            _ => return Err("log_invalid:V-02 invalid decision for a passing review"),
         }
         let inputs = row.get("inputs").ok_or(SHAPE)?;
         if row.get("inputs_digest") != Some(&pin(hash(&encode_sorted_json(inputs).map_err(|_| SHAPE)?))) {

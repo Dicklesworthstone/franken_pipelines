@@ -16,6 +16,7 @@ use fpline_core::hash::hash;
 use fpline_formats::CodecError;
 use fpline_formats::testlog::{
     KEYS, MAX_LOG_BYTES, MAX_RECORD_BYTES, Record, SCHEMA, Value, parse_source_json,
+    is_valid_run_id, is_valid_ts, is_valid_u64_str,
 };
 use fpline_formats::unicode::is_nfc;
 use fpline_object::CasStore;
@@ -181,43 +182,6 @@ fn is_digest_str(s: &str, blake3_only: bool) -> bool {
         .is_some_and(is_hex64)
 }
 
-fn is_valid_ts(s: &str) -> bool {
-    let b = s.as_bytes();
-    if b.len() != 24
-        || b[4] != b'-' || b[7] != b'-' || b[10] != b'T'
-        || b[13] != b':' || b[16] != b':' || b[19] != b'.' || b[23] != b'Z'
-    {
-        return false;
-    }
-    let dig = |r: std::ops::Range<usize>| {
-        let slice = &b[r];
-        if slice.iter().all(u8::is_ascii_digit) {
-            std::str::from_utf8(slice).ok()?.parse::<u32>().ok()
-        } else {
-            None
-        }
-    };
-    let (Some(y), Some(m), Some(d), Some(hh), Some(mm), Some(ss), Some(_ms)) = (
-        dig(0..4), dig(5..7), dig(8..10), dig(11..13), dig(14..16), dig(17..19), dig(20..23),
-    ) else {
-        return false;
-    };
-    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let max_d = match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if leap => 29,
-        2 => 28,
-        _ => return false,
-    };
-    (1..=max_d).contains(&d) && hh <= 23 && mm <= 59 && ss <= 59
-}
-
-fn is_valid_run_id(s: &str) -> bool {
-    (8..=128).contains(&s.len())
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
-}
-
 fn is_valid_bead(s: &str) -> bool {
     s.strip_prefix("BD-")
         .is_some_and(|t| (3..=4).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_digit()))
@@ -233,13 +197,6 @@ fn is_valid_step(s: &str) -> bool {
 
 fn is_valid_decision(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
-}
-
-fn is_valid_u64_str(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes().all(|b| b.is_ascii_digit())
-        && (s.len() == 1 || !s.starts_with('0'))
-        && s.parse::<u64>().is_ok()
 }
 
 fn is_neg_zero_str(s: &str) -> bool {

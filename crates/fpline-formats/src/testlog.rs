@@ -41,6 +41,57 @@ pub const KEYS: [&str; 24] = [
     "crash_pack",
 ];
 
+/// Validate the UTC calendar date and the fixed millisecond spelling of `ts`.
+pub fn is_valid_ts(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 24
+        || b[4] != b'-' || b[7] != b'-' || b[10] != b'T'
+        || b[13] != b':' || b[16] != b':' || b[19] != b'.' || b[23] != b'Z'
+    {
+        return false;
+    }
+    let dig = |r: std::ops::Range<usize>| {
+        let slice = &b[r];
+        if slice.iter().all(u8::is_ascii_digit) {
+            std::str::from_utf8(slice).ok()?.parse::<u32>().ok()
+        } else {
+            None
+        }
+    };
+    let (Some(y), Some(m), Some(d), Some(hh), Some(mm), Some(ss), Some(_ms)) = (
+        dig(0..4), dig(5..7), dig(8..10), dig(11..13), dig(14..16), dig(17..19), dig(20..23),
+    ) else {
+        return false;
+    };
+    let leap = (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
+    let max_d = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    y != 0 && (1..=max_d).contains(&d) && hh <= 23 && mm <= 59 && ss <= 59
+}
+
+/// Validate the bounded ASCII run identifier shared by all records of one run.
+pub fn is_valid_run_id(s: &str) -> bool {
+    (8..=128).contains(&s.len())
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// Validate a canonical unsigned decimal string, including the u64 bound.
+pub fn is_valid_u64_str(s: &str) -> bool {
+    parse_unsigned(s).is_some()
+}
+
+fn parse_unsigned(s: &str) -> Option<u64> {
+    if (s.len() > 1 && s.starts_with('0')) || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
 /// Neutral JSON values. Numbers retain their lexical decimal representation;
 /// no codec operation converts quantity mantissas or integers through f64.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -349,13 +400,7 @@ fn unsigned(value: &Value, name: &'static str) -> Result<u64, CodecError> {
     let Value::Number(number) = value else {
         return Err(CodecError::InvalidField(name));
     };
-    if !number.bytes().all(|b| b.is_ascii_digit())
-        || number.is_empty()
-        || (number.len() > 1 && number.starts_with('0'))
-    {
-        return Err(CodecError::InvalidField(name));
-    }
-    number.parse().map_err(|_| CodecError::InvalidField(name))
+    parse_unsigned(number).ok_or(CodecError::InvalidField(name))
 }
 
 fn elapsed(value: &Value) -> Result<(), CodecError> {
@@ -1041,5 +1086,37 @@ impl Writer {
             }
         }
         self.push("\"")
+    }
+}
+
+#[cfg(test)]
+mod scalar_tests {
+    use super::{is_valid_run_id, is_valid_ts, is_valid_u64_str};
+
+    #[test]
+    fn review_scalar_boundaries() {
+        assert!(is_valid_ts("2000-02-29T23:59:59.999Z"));
+        for ts in [
+            "0000-01-01T00:00:00.000Z",
+            "1900-02-29T00:00:00.000Z",
+            "2026-02-30T00:00:00.000Z",
+            "2026-04-31T00:00:00.000Z",
+            "2026-04-30T24:00:00.000Z",
+            "2026-04-30T00:00:00.00Z",
+            "2026-04-30T00:00:00.0éZ",
+        ] {
+            assert!(!is_valid_ts(ts), "{ts}");
+        }
+        for value in ["0", "18446744073709551615"] {
+            assert!(is_valid_u64_str(value));
+        }
+        for value in ["", "-1", "+1", "01", "1.0", "18446744073709551616"] {
+            assert!(!is_valid_u64_str(value), "{value}");
+        }
+        assert!(is_valid_run_id("BD-076.1"));
+        assert!(is_valid_run_id(&"a".repeat(128)));
+        assert!(!is_valid_run_id(&"a".repeat(129)));
+        assert!(!is_valid_run_id("short"));
+        assert!(!is_valid_run_id("BD-076 1"));
     }
 }

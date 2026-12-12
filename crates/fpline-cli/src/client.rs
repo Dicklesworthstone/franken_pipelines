@@ -244,16 +244,14 @@ fn parse_daemon_command_opt(
 
     let mut i = 0;
     while i < rest.len() {
-        if matches!(verb, "gate.run" | "gate.register" | "gate.show") {
-            let pin = match rest[i] {
-                "--cut" => Some("anchor".to_owned()),
-                "--gate-id" | "--anchor" | "--from-record" | "--expected-digest" | "--commit"
-                | "--profile" | "--subject" | "--scope" | "--stage" | "--trace-digest"
-                | "--log-digest" | "--measured-denominators" | "--outcome" | "--claim-kind"
-                | "--cited-prerequisites" | "--as-of" => Some(rest[i][2..].replace('-', "_")),
-                _ => None,
-            };
-            if pin.is_some_and(|key| args.contains_key(&key)) {
+        if verb.starts_with("gate.")
+            && let Some(flag) = rest[i].strip_prefix("--")
+            && !matches!(flag, "input-digest" | "admitted-m0-input" | "closure-forbidden" | "source-digest" | "required-right")
+        {
+            // Check the wire key so a flag cannot replace a positional gate or
+            // its alias. The list parsers below handle their own conflicts.
+            let name = if flag == "cut" { "anchor" } else { flag };
+            if args.contains_key(&name.replace('-', "_")) {
                 return Err("gate evidence pins must be supplied exactly once");
             }
         }
@@ -3090,15 +3088,39 @@ mod tests {
         ]).unwrap().unwrap();
         assert_eq!(gate_reg.verb, "gate.register");
         assert_eq!(gate_reg.args.get("stage"), Some(&JsonValue::string("M0")));
-        for duplicate in [
-            ["--stage", "other", "--stage", "M0"],
-            ["--cut", "a", "--anchor", "b"],
-            ["--from-record", "gtr_other", "--from-record", "gtr_original"],
-            ["--expected-digest", "bad", "--expected-digest", "good"],
+        for (verb, flag, first, other, second) in [
+            ("run", "--stage", "other", "--stage", "M0"),
+            ("run", "--cut", "a", "--anchor", "b"),
+            ("run", "--anchor", "a", "--cut", "b"),
+            ("run", "--from-record", "gtr_other", "--from-record", "gtr_original"),
+            ("run", "--expected-digest", "bad", "--expected-digest", "good"),
+            ("run", "--cohort-digest", "a", "--cohort-digest", "b"),
+            ("run", "--enforce-m0-ingested-inputs", "true", "--enforce-m0-ingested-inputs", "false"),
+            ("register", "--reason", "a", "--reason", "b"),
+            ("register", "--registry-digest", "a", "--registry-digest", "b"),
+            ("register", "--filing-cohort-digest", "a", "--filing-cohort-digest", "b"),
+            ("register", "--catalogue-plan-digest", "a", "--catalogue-plan-digest", "b"),
+            ("check", "--gate-id", "GATE-RB-01", "--gate-id", "KA-RB-01"),
+            ("check", "--commit", "a", "--commit", "b"),
+            ("check", "--milestone", "M0", "--milestone", "M1"),
+            ("list", "--milestone", "M0", "--milestone", "M1"),
+            ("show", "--as-of", "a", "--as-of", "b"),
         ] {
-            let mut args = vec!["gate", "run"];
-            args.extend(duplicate);
-            assert!(parse_daemon_command(&args).is_err());
+            for value in [first, second] {
+                let args = ["gate", verb, flag, first, other, value];
+                assert_eq!(parse_daemon_command(&args).unwrap_err(),
+                    "gate evidence pins must be supplied exactly once", "{args:?}");
+            }
+        }
+        assert!(parse_daemon_command(&["gate", "run", "GATE-RB-01", "--gate-id", "KA-RB-01"]).is_err());
+        for (flag, key) in [
+            ("--input-digest", "input_digests"),
+            ("--admitted-m0-input", "admitted_m0_inputs"),
+            ("--closure-forbidden", "closure_forbidden"),
+        ] {
+            let request = parse_daemon_command(&["gate", "run", "GATE-RB-01", flag, "a", flag, "b"])
+                .unwrap().unwrap();
+            assert_eq!(request.args[key], JsonValue::Array(vec![JsonValue::string("a"), JsonValue::string("b")]));
         }
         let log_path = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
         let from_file = parse_daemon_command(&["gate", "register", "--testlog-file", log_path])

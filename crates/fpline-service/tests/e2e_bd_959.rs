@@ -1,4 +1,4 @@
-//! A real CLI and two daemon lifetimes on one isolated shadow deployment.
+//! A real CLI and three daemon lifetimes on one isolated shadow deployment.
 #![cfg(all(feature = "m0", unix))]
 #![forbid(unsafe_code)]
 
@@ -23,7 +23,17 @@ fn gate_measurement_replay_across_restart() {
     let rows = fpline_formats::testlog::decode(&raw).expect("valid FMT-TESTLOG-1");
     assert!(run.status.success(), "BD-959 {:?}, log {log:?}: {} {}",
         run.status.code(), String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
-    for step in ["short", "mismatch", "registered", "retry", "substitution", "historical", "unchanged"] {
+    for step in [
+        "unauthorized", "foreign.world", "short", "no.inputs", "no.append", "missing.nopr",
+        "truncated", "wrong.producer", "copied.witness", "producer", "counts", "observation", "timestamp", "calendar",
+        "overflow", "negative", "padded", "numeric", "decision", "caught", "missed",
+        "mismatch", "empty.count", "copied.trace", "wrong.log", "wrong.input",
+        "rejected.unchanged", "registered", "filtered", "milestone", "retry", "conflict",
+        "original", "unavailable", "changed", "substitution", "substitution.cas_root",
+        "substitution.witness_digest", "historical", "unchanged",
+        "show.replacement", "publish.interrupted", "first.writer", "one.append",
+        "recovered.conflict", "recovered.retry", "recovered.history", "recovered.rerun",
+    ] {
         assert!(rows.iter().any(|r| r.get("step").and_then(|v| v.as_str()) == Some(step)
             && r.get("verdict").and_then(|v| v.as_str()) == Some("PASS")), "missing {step}");
     }
