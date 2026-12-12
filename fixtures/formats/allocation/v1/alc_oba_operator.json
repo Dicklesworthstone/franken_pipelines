@@ -1,0 +1,25 @@
+{
+  "curtailment_ref": null,
+  "gas_day": "2025-02-01",
+  "id": "alc_pt100_oba_op",
+  "method": "oba",
+  "ms": "ms_pt100_20250201_v1",
+  "party": {
+    "kind": "oba_operator_account",
+    "operator_account_id": "OBA-INTERCONNECT-01"
+  },
+  "point": "PT-100",
+  "qty": {
+    "basis": "BTU-IT",
+    "currency": null,
+    "kind": "Dth",
+    "mantissa": 2,
+    "reporting_scale": 0,
+    "scale": 0,
+    "source_scale": 0
+  },
+  "schema": "fpline.allocation.allocation",
+  "state": "binding",
+  "supersedes": null,
+  "version": 1
+}

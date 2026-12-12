@@ -1,0 +1,26 @@
+{
+  "curtailment_ref": null,
+  "gas_day": "2025-02-01",
+  "id": "alc_pt100_shipb_40",
+  "method": "pda",
+  "ms": "ms_pt100_20250201_v1",
+  "party": {
+    "contract_id": "CTR-FT-002",
+    "kind": "shipper_contract",
+    "shipper_id": "SHP-BETA"
+  },
+  "point": "PT-100",
+  "qty": {
+    "basis": "BTU-IT",
+    "currency": null,
+    "kind": "Dth",
+    "mantissa": 40,
+    "reporting_scale": 0,
+    "scale": 0,
+    "source_scale": 0
+  },
+  "schema": "fpline.allocation.allocation",
+  "state": "binding",
+  "supersedes": null,
+  "version": 1
+}

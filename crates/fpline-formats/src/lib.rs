@@ -4,6 +4,7 @@
 //! semantics, evidence admission and authority belong to the consuming crates.
 #![forbid(unsafe_code)]
 
+pub mod allocation;
 pub mod decision_header;
 pub mod erb;
 pub mod frame;

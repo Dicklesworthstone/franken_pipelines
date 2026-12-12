@@ -1,0 +1,80 @@
+{
+  "affected_rights": [
+    "CTR-FT-001",
+    "CTR-FT-002"
+  ],
+  "affected_scope": [
+    "PT-100",
+    "SEG-MAIN-01"
+  ],
+  "anchor_id": "anc_0000000000000010",
+  "applied_rule": "TRF-GTC-12.3-v2",
+  "cause": "compressor_outage",
+  "credit_inputs": {
+    "firm_reservation_shortfall": {
+      "basis": "BTU-IT",
+      "currency": null,
+      "kind": "Dth",
+      "mantissa": 20,
+      "reporting_scale": 0,
+      "scale": 0,
+      "source_scale": 0
+    }
+  },
+  "cycle": "ID1",
+  "elapsed_qty": {
+    "basis": "BTU-IT",
+    "currency": null,
+    "kind": "Dth",
+    "mantissa": 25,
+    "reporting_scale": 0,
+    "scale": 0,
+    "source_scale": 0
+  },
+  "event_instant_unix_secs": 1738425600,
+  "event_vintage": 1,
+  "gas_day": "2025-02-01",
+  "id": "curt_20250201_001",
+  "initiating_schedule_receipt": {
+    "digest": "130030e09dbdfe3aec3ef7dd1e5b097cfefc855e043cbf472e4f0a07fdfbcb13",
+    "receipt_id": "rcpt_sch_init_1"
+  },
+  "notice_receipts": [
+    {
+      "digest": "dd26526d93024a30aec9d28e143da5d371b6962440c8103a85464aec63f18208",
+      "receipt_id": "rcpt_notice_curt_1"
+    }
+  ],
+  "originating_receipt": {
+    "digest": "0470839cefc422fd3c1d6181ae4020d14c2b617b802eab6232a398f011b2f857",
+    "receipt_id": "rcpt_curt_orig_1"
+  },
+  "predecessor_schedules": [
+    "sch_pre_001",
+    "sch_pre_002"
+  ],
+  "remaining_flow_limit": {
+    "basis": "BTU-IT",
+    "currency": null,
+    "kind": "Dth_per_d",
+    "mantissa": 80,
+    "reporting_scale": 0,
+    "scale": 0,
+    "source_scale": 0
+  },
+  "schedule_vintage": 2,
+  "schema": "fpline.allocation.curtailment_event",
+  "shortfall": {
+    "basis": "BTU-IT",
+    "currency": null,
+    "kind": "Dth_per_d",
+    "mantissa": 20,
+    "reporting_scale": 0,
+    "scale": 0,
+    "source_scale": 0
+  },
+  "source_access_scope": "scope:public-tariff-curtailment",
+  "supersedes": null,
+  "system_id": "SYS-GAS-1",
+  "version": 1
+}

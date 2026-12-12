@@ -57,7 +57,7 @@ const RUNTIME_PREFIXES: &[&str] = &[
     "org_", "dir_", "rpt_", "esc_", "pub_", "ep_", "cmp_", "sc_", "dfc_", "ivq_", "obo_", "wcx_",
     "avt_", "ff_", "pkt_", "drf_", "dsa_", "dve_", "mkc_", "lpr_", "sab_", "bil_", "tup_", "curt_",
     "wfr_", "rcl_", "erb_", "vpk_", "rdt_", "fid_", "red_", "gtr_", "trk_", "rfd_", "rhz_", "rbs_",
-    "cat_", "cr_", "cbr_", "wch_", "pev_", "odr_",
+    "cat_", "cr_", "cbr_", "wch_", "pev_", "odr_", "sch_", "ms_", "alc_", "nom_",
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -336,6 +336,22 @@ id_kind!(Anchor, AnchorId, |value: &str| prefixed(value, &["anc_"]));
 id_kind!(Receipt, ReceiptId, |value: &str| prefixed(
     value,
     &["rcpt_"]
+));
+id_kind!(Point, PointId, |value: &str| prefixed(value, &["PT-"]));
+id_kind!(Contract, ContractId, |value: &str| prefixed(value, &["CTR-"]));
+id_kind!(Nomination, NominationId, |value: &str| prefixed(value, &["nom_"]));
+id_kind!(ScheduledQuantity, ScheduledQuantityId, |value: &str| prefixed(
+    value,
+    &["sch_"]
+));
+id_kind!(MeasurementVintage, MeasurementVintageId, |value: &str| prefixed(
+    value,
+    &["ms_"]
+));
+id_kind!(Allocation, AllocationId, |value: &str| prefixed(value, &["alc_"]));
+id_kind!(CurtailmentEvent, CurtailmentEventId, |value: &str| prefixed(
+    value,
+    &["curt_"]
 ));
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]

@@ -1,0 +1,22 @@
+{
+  "basis_ref": "BTU-IT-DRY-1473",
+  "gas_day": "2025-02-01",
+  "id": "ms_pt100_20250201_v1",
+  "measured_qty": {
+    "basis": "BTU-IT",
+    "currency": null,
+    "kind": "Dth",
+    "mantissa": 100,
+    "reporting_scale": 0,
+    "scale": 0,
+    "source_scale": 0
+  },
+  "point": "PT-100",
+  "schema": "fpline.allocation.measurement_vintage",
+  "source_receipt": {
+    "digest": "534b86df0fa6abdd608ef313341ebef05781f8c20216a423a5d2125066c291dd",
+    "receipt_id": "rcpt_ms_pt100_v1"
+  },
+  "version": 1,
+  "vintage": 1
+}

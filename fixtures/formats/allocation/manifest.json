@@ -1,0 +1,97 @@
+{
+  "bead": "BD-816",
+  "files": {
+    "v1/alc_curt_covered.bin": {
+      "blake3": "blake3:23b9db2fe1c6011b537d3ce748b8a96bf764279245457a0400fb4c1f5702767a",
+      "bytes": 289,
+      "json": "v1/alc_curt_covered.json",
+      "schema": "fpline.allocation.allocation",
+      "version": 1
+    },
+    "v1/alc_oba_operator.bin": {
+      "blake3": "blake3:3e140c56082cd98a9ce61176715d8287586cd87d19037d6f1216a61dae43f902",
+      "bytes": 147,
+      "json": "v1/alc_oba_operator.json",
+      "schema": "fpline.allocation.allocation",
+      "version": 1
+    },
+    "v1/alc_prior_period_adjusted.bin": {
+      "blake3": "blake3:29322c8c3a6ed6f5421d35898938b9de5a37d0ade12c2a5638ccd1a2eb5739dc",
+      "bytes": 171,
+      "json": "v1/alc_prior_period_adjusted.json",
+      "schema": "fpline.allocation.allocation",
+      "version": 1
+    },
+    "v1/alc_shipper_a_60dth.bin": {
+      "blake3": "blake3:fb23d8001aa363e1c60f87ac15325010d5777a1e04828c380fc1b0b4b2670437",
+      "bytes": 151,
+      "json": "v1/alc_shipper_a_60dth.json",
+      "schema": "fpline.allocation.allocation",
+      "version": 1
+    },
+    "v1/alc_shipper_b_40dth.bin": {
+      "blake3": "blake3:aa80b36111c50e1d3987c6bc593e2fc54dfefab4724751f1ee24277b295dc10e",
+      "bytes": 150,
+      "json": "v1/alc_shipper_b_40dth.json",
+      "schema": "fpline.allocation.allocation",
+      "version": 1
+    },
+    "v1/bil_curt_credit_1.bin": {
+      "blake3": "blake3:b46f7656a561ada7041c6df3d48e3952c96063f359564488380cf5109c85058e",
+      "bytes": 268,
+      "json": "v1/bil_curt_credit_1.json",
+      "schema": "fpline.allocation.service_credit_citation",
+      "version": 1
+    },
+    "v1/curt_event_001.bin": {
+      "blake3": "blake3:bf4fc3b563c29e36215fa500fe6cbf46cb97f37a62f99a94d1024ea5bf3fa3ca",
+      "bytes": 653,
+      "json": "v1/curt_event_001.json",
+      "schema": "fpline.allocation.curtailment_event",
+      "version": 1
+    },
+    "v1/curt_event_001_superseding.bin": {
+      "blake3": "blake3:5d7e17179f9bdd2acfe4c2a799830797671358a53bb0050dd2914d34667eac5c",
+      "bytes": 675,
+      "json": "v1/curt_event_001_superseding.json",
+      "schema": "fpline.allocation.curtailment_event",
+      "version": 1
+    },
+    "v1/ms_pt100_100dth.bin": {
+      "blake3": "blake3:74283cf5af57eab1f9e732400fbdd5cfd8db604ed54a4a0ae3dd15bc6802f24a",
+      "bytes": 174,
+      "json": "v1/ms_pt100_100dth.json",
+      "schema": "fpline.allocation.measurement_vintage",
+      "version": 1
+    },
+    "v1/sch_legacy_unreconstructible.bin": {
+      "blake3": "blake3:7ae4062dfd9e0dfa7bc4be26f348d577cb63da04994e849501e63695862a83d1",
+      "bytes": 343,
+      "json": "v1/sch_legacy_unreconstructible.json",
+      "schema": "fpline.allocation.scheduled_quantity",
+      "version": 1
+    },
+    "v2/sch_bumped_epsq_curt_1.bin": {
+      "blake3": "blake3:ad591f60efebeba490995a459dbbffb0783739eb039a77c32319e4a60b25e358",
+      "bytes": 475,
+      "json": "v2/sch_bumped_epsq_curt_1.json",
+      "schema": "fpline.allocation.scheduled_quantity",
+      "version": 2
+    },
+    "v2/sch_curt_2.bin": {
+      "blake3": "blake3:38fbc533aafe8b6db12ee5cf8c7ec935d5cf8cb3da0e4529fb0b5906a3ef22f1",
+      "bytes": 475,
+      "json": "v2/sch_curt_2.json",
+      "schema": "fpline.allocation.scheduled_quantity",
+      "version": 2
+    },
+    "v2/sch_legacy_mapped.bin": {
+      "blake3": "blake3:109e5d03f4b073fc144d57018e2ad7b0865bdc102709bc5d928ea6a4a71fcf6a",
+      "bytes": 344,
+      "json": "v2/sch_legacy_mapped.json",
+      "schema": "fpline.allocation.scheduled_quantity",
+      "version": 2
+    }
+  },
+  "schema_version": 1
+}

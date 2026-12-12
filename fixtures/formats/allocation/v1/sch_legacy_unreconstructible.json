@@ -1,0 +1,44 @@
+{
+  "binding_constraint": null,
+  "bumped_qty": {
+    "basis": "BTU-IT",
+    "currency": null,
+    "kind": "Dth_per_d",
+    "mantissa": 0,
+    "reporting_scale": 0,
+    "scale": 0,
+    "source_scale": 0
+  },
+  "curtailment_ref": null,
+  "cycle": "TIMELY",
+  "epsq": {
+    "basis": "BTU-IT",
+    "currency": null,
+    "kind": "Dth_per_d",
+    "mantissa": 0,
+    "reporting_scale": 0,
+    "scale": 0,
+    "source_scale": 0
+  },
+  "gas_day": "2024-01-15",
+  "id": "sch_legacy_20240115_001",
+  "nom": "nom_legacy_20240115_001",
+  "point": "PT-100",
+  "posted_receipt": {
+    "digest": "b1ee035792685bf01c15941dd4d954dd4a6618b34ce0c81abee9356822ec4c03",
+    "receipt_id": "rcpt_sch_legacy_1"
+  },
+  "priority_class": "firm_primary",
+  "qty": {
+    "basis": "BTU-IT",
+    "currency": null,
+    "kind": "Dth_per_d",
+    "mantissa": 50,
+    "reporting_scale": 0,
+    "scale": 0,
+    "source_scale": 0
+  },
+  "receipt_scope": "scope:historical-pre-curtail-v1",
+  "schema": "fpline.allocation.scheduled_quantity",
+  "version": 1
+}

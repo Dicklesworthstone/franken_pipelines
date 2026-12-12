@@ -17,8 +17,9 @@ pub mod world;
 pub use determinism::{Classified, ClassifiedOutput, OutputClass};
 pub use hash::{Digest, EffectDigest};
 pub use ids::{
-    BasisId, CalendarId, ClaimId, ClauseId, DomainId, IdError, MeterId, PlanId, RuleId, RuntimeId,
-    TariffId,
+    AllocationId, AnchorId, BasisId, CalendarId, ClaimId, ClauseId, ContractId,
+    CurtailmentEventId, DomainId, IdError, MeasurementVintageId, MeterId, NominationId, PlanId,
+    PointId, ReceiptId, RuleId, RuntimeId, ScheduledQuantityId, TariffId,
 };
 pub use numeric::{CanonicalF64, NumericError, checked_sum_i128, pairwise_sum};
 pub use world::{DeploymentId, EpisodeAlias, Opid, WorldId};

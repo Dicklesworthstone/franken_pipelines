@@ -1,0 +1,34 @@
+{
+  "curtailment_ref": {
+    "curtailment_id": "curt_20250201_001",
+    "event_digest": "bf4fc3b563c29e36215fa500fe6cbf46cb97f37a62f99a94d1024ea5bf3fa3ca",
+    "originating_receipt": {
+      "digest": "0470839cefc422fd3c1d6181ae4020d14c2b617b802eab6232a398f011b2f857",
+      "receipt_id": "rcpt_curt_orig_1"
+    },
+    "source_access_scope": "scope:public-tariff-curtailment"
+  },
+  "gas_day": "2025-02-01",
+  "id": "alc_pt100_curt_covered",
+  "method": "pro_rata",
+  "ms": "ms_pt100_20250201_v1",
+  "party": {
+    "contract_id": "CTR-FT-001",
+    "kind": "shipper_contract",
+    "shipper_id": "SHP-ALPHA"
+  },
+  "point": "PT-100",
+  "qty": {
+    "basis": "BTU-IT",
+    "currency": null,
+    "kind": "Dth",
+    "mantissa": 45,
+    "reporting_scale": 0,
+    "scale": 0,
+    "source_scale": 0
+  },
+  "schema": "fpline.allocation.allocation",
+  "state": "binding",
+  "supersedes": null,
+  "version": 1
+}
