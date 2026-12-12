@@ -103,6 +103,38 @@ mcp_cluster = "tariff"
 tui_view = "ratebase"
 
 [[verbs]]
+id = "tariff.hazard.run"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:tariff.hazard.run:input:1"
+output_schema = "urn:fpline:tariff.hazard.run:output:1"
+refusals = [151, 201, 221, 305, 601]
+idempotency = "none"
+examples = [
+  { description = "Evaluate anchored M1 RegHazard scenario intervals and scoped moratoria for a pipeline over a 5-year horizon.", argv = ["fpline", "tariff", "hazard", "run", "--cid", "C000118", "--horizon", "5y"] },
+  { description = "Replay an anchored multi-vintage RegHazard evaluation with an explicit filing vintage policy.", argv = ["fpline", "tariff", "hazard", "run", "--cid", "C000118", "--horizon", "5y", "--vintage-policy", "latest-at-cut", "--as-of", "anc_0000000000000001"] },
+]
+mcp_cluster = "tariff"
+tui_view = "ratebase"
+
+[[verbs]]
+id = "legal.exposure.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:legal.exposure.show:input:1"
+output_schema = "urn:fpline:legal.exposure.show:output:1"
+refusals = [151, 201, 305, 561]
+idempotency = "none"
+examples = [
+  { description = "Inspect the refund-exposure Claim for a NGA §4 rate case LegalFact.", argv = ["fpline", "legal", "exposure", "show", "lf_sys_gas_1_rp23_0001"] },
+  { description = "Inspect the ProspectiveOnly exposure Claim for a NGA §5 proceeding at a retained anchor.", argv = ["fpline", "legal", "exposure", "show", "lf_rp16_299_sec5", "--as-of", "anc_0000000000000001"] },
+]
+mcp_cluster = "legal"
+tui_view = "ratebase"
+
+[[verbs]]
 id = "ratebase.screen.run"
 class = "compute"
 effect = "none"

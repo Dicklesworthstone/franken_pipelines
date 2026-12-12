@@ -337,6 +337,39 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "tariff.hazard.run",
+        "tariff_hazard_run",
+        "Compute anchored M1 RegHazard (rhz_) scenario intervals, cause-specific drivers, scoped moratorium masks, and competing-event lineages (BD-127, Q-EXEC-01).",
+        vec![
+            str_arg("company_id", "Canonical FERC respondent CID (passed via --cid).", true),
+            str_arg("horizon", "Evaluation horizon (e.g. 5y or 12m; defaults to 5y).", false),
+            str_arg("as_of", "Retained input anchor pin.", false),
+            str_arg("as_effective", "Effective evaluation civil date YYYY-MM-DD.", false),
+            str_arg("as_known", "Knowledge cut civil date YYYY-MM-DD.", false),
+            str_arg("party", "Optional party identifier for party-scoped moratorium evaluation.", false),
+            str_arg("vintage_policy", "Explicit filing vintage policy (unspecified|latest-at-cut|explicit:<id>).", false),
+            str_arg("vintages", "Optional comma-separated filing vintage IDs present at the cut.", false),
+            bool_arg("gym", "Evaluate synthetic company v0 actor-visible estimate in Gym mode."),
+            bool_arg("sealed_law", "Probe direct sealed-law read boundary (always refuses 601 SealedTruthAccess)."),
+            str_arg("calendar_json", "Optional rate-event calendar JSON (enforces INV-TRF-04 151 at load).", false),
+        ],
+        None,
+    );
+    add_daemon(
+        "legal.exposure.show",
+        "legal_exposure_show",
+        "Inspect the anchored refund-exposure Claim (rfd_) for a RateCase LegalFact (BD-127, §8.8).",
+        vec![
+            Argument {
+                position: Some(0),
+                ..str_arg("legal_fact_id", "RateCase LegalFact ID (lf_...) or RateCase ID (RC-...).", true)
+            },
+            str_arg("as_of", "Retained input anchor pin.", false),
+            str_arg("calendar_json", "Optional rate-event calendar JSON (enforces INV-TRF-04 151 at load).", false),
+        ],
+        None,
+    );
+    add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
         "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay).",

@@ -102,6 +102,8 @@ fn parse_daemon_command_opt(
         ["filing", "get", rest @ ..] => ("filing.get", rest),
         ["tariff", "search", rest @ ..] => ("tariff.search", rest),
         ["tariff", "cos", "run", rest @ ..] => ("tariff.cos", rest),
+        ["tariff", "hazard", "run", rest @ ..] => ("tariff.hazard.run", rest),
+        ["legal", "exposure", "show", rest @ ..] => ("legal.exposure.show", rest),
         ["tariff", "ceiling", "run", rest @ ..] => ("tariff.ceiling", rest),
         ["tariff", "ceiling", rest @ ..] => ("tariff.ceiling", rest),
         ["ratebase", "pct", rest @ ..] => ("ratebase.pct", rest),
@@ -1316,6 +1318,54 @@ fn parse_daemon_command_opt(
                 args.insert("venue".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            "--horizon" if i + 1 < rest.len() => {
+                args.insert("horizon".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--as-effective" if i + 1 < rest.len() => {
+                args.insert("as_effective".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--as-known" if i + 1 < rest.len() => {
+                args.insert("as_known".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--party" if i + 1 < rest.len() => {
+                args.insert("party".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--vintage-policy" if i + 1 < rest.len() => {
+                args.insert("vintage_policy".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--vintages" if i + 1 < rest.len() => {
+                args.insert("vintages".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--legal-fact" if i + 1 < rest.len() => {
+                args.insert("legal_fact_id".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--gym" => {
+                args.insert("gym".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--sealed-law" => {
+                args.insert("sealed_law".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            "--calendar-json" if i + 1 < rest.len() => {
+                args.insert("calendar_json".into(), JsonValue::string(rest[i + 1]));
+                i += 2;
+            }
+            "--calendar-file" if i + 1 < rest.len() => {
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), json::MAX_BYTES)
+                    .map_err(|_| "cannot safely read regular bounded --calendar-file")?;
+                let txt = String::from_utf8(bytes)
+                    .map_err(|_| "--calendar-file must be valid UTF-8")?;
+                args.insert("calendar_json".into(), JsonValue::string(txt));
+                i += 2;
+            }
             // Wave-13: complete daemon parity flags (clocks, decoded filing ingest, screens, GATE-RB-05,
             // real_lane, position_event, replay.verify, business calendar, decision header, forecast correction).
             "--cards-json" if i + 1 < rest.len() => {
@@ -1613,6 +1663,13 @@ fn parse_daemon_command_opt(
             }
             tok if verb == "time.gasday.show" && !tok.starts_with('-') && !args.contains_key("date") => {
                 args.insert("date".into(), JsonValue::string(tok));
+                i += 1;
+            }
+            tok if verb == "legal.exposure.show"
+                && !tok.starts_with('-')
+                && !args.contains_key("legal_fact_id") =>
+            {
+                args.insert("legal_fact_id".into(), JsonValue::string(tok));
                 i += 1;
             }
             tok if matches!(verb, "explain.id" | "lane.show") && !tok.starts_with('-') && !args.contains_key("id") => {

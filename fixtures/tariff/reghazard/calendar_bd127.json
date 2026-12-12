@@ -1,0 +1,556 @@
+{
+  "schema": "fpline.reghazard.calendar/1",
+  "bead": "BD-127",
+  "description": "Pinned BD-088 SYS-GAS-1/SYS-GAS-2/NBPL settlement & comeback slice, 2016 RP16-299..302 §5 calibration calendar entries, and synthetic gym company v0 calendar.",
+  "coverage": [
+    {
+      "system_key": "SYS-GAS-1",
+      "pipeline_cid": "C000118",
+      "outcome": "none_found",
+      "search_record_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "available_at_unix_secs": 1750000000
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "RC-SYS-GAS-1-RP23-0001",
+      "legal_fact_id": "lf_sys_gas_1_rp23_0001",
+      "pipeline_cid": "C000118",
+      "system_key": "SYS-GAS-1",
+      "docket": "RP23-1001-000",
+      "consolidated_dockets": [],
+      "lineage_id": "lin_sys_gas_1_2023",
+      "kind": "sec4",
+      "test_period": "2022-07-01..2023-06-30",
+      "filed_cos_cents": 41250000000,
+      "is_owner_action": true,
+      "operative_route": "nga_section_4_notice",
+      "states": [
+        {
+          "state": "filed",
+          "effective_from": "2023-07-01",
+          "effective_to": "2023-08-01",
+          "known_at": "2023-07-01",
+          "legal_status": "Pending",
+          "source_citation": "eLibrary:20230701-5001 (Alliance US §4 general rate filing)"
+        },
+        {
+          "state": "suspended",
+          "max_months": 5,
+          "until": "2024-01-01",
+          "clock_unknown": false,
+          "effective_from": "2023-08-01",
+          "effective_to": "2024-01-01",
+          "known_at": "2023-07-31",
+          "legal_status": "Suspended",
+          "source_citation": "eLibrary:20230731-3004 (5-month NGA §4 suspension order)"
+        },
+        {
+          "state": "effective_subject_to_refund",
+          "effective_from": "2024-01-01",
+          "effective_to": null,
+          "known_at": "2024-01-01",
+          "legal_status": "Effective",
+          "source_citation": "eLibrary:20240101-5010 (motion placing rates in effect subject to refund)"
+        }
+      ],
+      "moratorium": null,
+      "comeback_pev": null,
+      "exposure": {
+        "claim_id": "rfd_sys_gas_1_rp23_0001",
+        "kind": "subject_to_refund_range",
+        "collected_rate_cents_per_dth": 92,
+        "r_final_low_cents_per_dth": 78,
+        "r_final_high_cents_per_dth": 86,
+        "billing_determinants_dth": 50000000,
+        "legal_status": "Effective",
+        "open_due_to_vacatur_or_rehearing": false,
+        "anchor_id": "anc_0000000000000001"
+      }
+    },
+    {
+      "case_id": "RC-SYS-GAS-2-RP22-0412",
+      "legal_fact_id": "lf_sys_gas_2_rp22_0412",
+      "pipeline_cid": "C000581",
+      "system_key": "SYS-GAS-2",
+      "docket": "RP22-412-000",
+      "consolidated_dockets": [],
+      "lineage_id": "lin_sys_gas_2_2022",
+      "kind": "settlement",
+      "test_period": "2021-01-01..2021-12-31",
+      "filed_cos_cents": 8950000000,
+      "is_owner_action": false,
+      "operative_route": "commission_order",
+      "states": [
+        {
+          "state": "settled",
+          "moratorium_until": "2026-11-01",
+          "effective_from": "2022-11-01",
+          "effective_to": "2026-11-01",
+          "known_at": "2022-10-20",
+          "legal_status": "Final",
+          "source_citation": "eLibrary:20221020-3018 (BD-088 SYS-GAS-2 Viking stipulation and agreement)"
+        }
+      ],
+      "moratorium": {
+        "provision_citation": "RP22-412-000 Art. IV §4.1 (shipper complaint bar)",
+        "barred_causes": ["shipper_complaint"],
+        "barred_parties": ["party_settling_shipper_a"],
+        "all_parties_barred": false,
+        "effective_from": "2022-11-01",
+        "effective_until": "2026-11-01",
+        "scope_resolved": true,
+        "unresolved_reason": null
+      },
+      "comeback_pev": {
+        "event_id": "pev_sys_gas_2_comeback_20261101",
+        "right_id": "rgt_sys_gas_2_settlement",
+        "system_key": "SYS-GAS-2",
+        "legal_fact_id": "lf_sys_gas_2_rp22_0412",
+        "legal_fact_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "moratorium_end_date": "2026-11-01",
+        "comeback_date": "2026-11-01",
+        "opens_red": true,
+        "elibrary_accession": "20221020-3018",
+        "available_at_unix_secs": 1666224000
+      },
+      "exposure": {
+        "claim_id": "rfd_sys_gas_2_rp22_0412",
+        "kind": "prospective_only",
+        "prospective_effective_date": "2022-11-01",
+        "legal_status": "Final",
+        "anchor_id": "anc_0000000000000001"
+      }
+    },
+    {
+      "case_id": "RC-NBPL-RP18-0287",
+      "legal_fact_id": "lf_nbpl_settlement_2019",
+      "pipeline_cid": "C000626",
+      "system_key": "DEMOTED-NBPL",
+      "docket": "RP18-287-000",
+      "consolidated_dockets": ["RP19-1450-000"],
+      "lineage_id": "lin_nbpl_2019_settlement",
+      "kind": "settlement",
+      "test_period": "2018-01-01..2018-12-31",
+      "filed_cos_cents": null,
+      "is_owner_action": false,
+      "operative_route": "commission_order",
+      "states": [
+        {
+          "state": "settled",
+          "moratorium_until": "2024-07-01",
+          "effective_from": "2019-01-01",
+          "effective_to": "2024-07-01",
+          "known_at": "2019-01-19",
+          "legal_status": "Final",
+          "source_citation": "eLibrary:20180119-3012 (B3 §1 #17 NBPL 2019 settlement extended to 2024-07-01)"
+        }
+      ],
+      "moratorium": {
+        "provision_citation": "RP18-287-000 Art. III (extended to 2024-07-01 unless superseded)",
+        "barred_causes": ["shipper_complaint"],
+        "barred_parties": [],
+        "all_parties_barred": true,
+        "effective_from": "2019-01-01",
+        "effective_until": "2024-07-01",
+        "scope_resolved": true,
+        "unresolved_reason": null
+      },
+      "comeback_pev": {
+        "event_id": "pev_nbpl_comeback_20240701",
+        "right_id": "rgt_nbpl_moratorium",
+        "system_key": "DEMOTED-NBPL",
+        "legal_fact_id": "lf_nbpl_settlement_2019",
+        "legal_fact_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+        "moratorium_end_date": "2024-07-01",
+        "comeback_date": "2024-07-01",
+        "opens_red": true,
+        "elibrary_accession": "20180119-3012",
+        "available_at_unix_secs": 1719792000
+      },
+      "exposure": {
+        "claim_id": "rfd_nbpl_rp18_0287",
+        "kind": "prospective_only",
+        "prospective_effective_date": "2019-01-01",
+        "legal_status": "Final",
+        "anchor_id": "anc_0000000000000001"
+      }
+    },
+    {
+      "case_id": "RC-RP16-299",
+      "legal_fact_id": "lf_rp16_299_sec5",
+      "pipeline_cid": "C000411",
+      "system_key": "HIST-RP16-299",
+      "docket": "RP16-299-000",
+      "consolidated_dockets": [],
+      "lineage_id": "lin_rp16_299",
+      "kind": "sec5",
+      "test_period": "2013-01-01..2014-12-31",
+      "filed_cos_cents": null,
+      "is_owner_action": false,
+      "operative_route": "commission_order",
+      "recorded_roe_bps": 2490,
+      "states": [
+        {
+          "state": "investigation",
+          "effective_from": "2016-01-21",
+          "effective_to": "2016-09-22",
+          "known_at": "2016-01-21",
+          "legal_status": "Pending",
+          "source_citation": "154 FERC ¶ 61,033 (RP16-299 §5 investigation)"
+        },
+        {
+          "state": "settled",
+          "moratorium_until": "2021-10-01",
+          "effective_from": "2016-10-01",
+          "effective_to": "2021-10-01",
+          "known_at": "2016-09-22",
+          "legal_status": "Final",
+          "source_citation": "RP16-299 2016 settlement order"
+        }
+      ],
+      "moratorium": {
+        "provision_citation": "RP16-299 settlement moratorium",
+        "barred_causes": ["shipper_complaint"],
+        "barred_parties": [],
+        "all_parties_barred": true,
+        "effective_from": "2016-10-01",
+        "effective_until": "2021-10-01",
+        "scope_resolved": true,
+        "unresolved_reason": null
+      },
+      "comeback_pev": {
+        "event_id": "pev_rp16_299_comeback",
+        "right_id": "rgt_rp16_299",
+        "system_key": "HIST-RP16-299",
+        "legal_fact_id": "lf_rp16_299_sec5",
+        "legal_fact_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+        "moratorium_end_date": "2021-10-01",
+        "comeback_date": "2021-10-01",
+        "opens_red": true,
+        "elibrary_accession": "20160922-3001",
+        "available_at_unix_secs": 1474502400
+      },
+      "exposure": {
+        "claim_id": "rfd_rp16_299",
+        "kind": "prospective_only",
+        "prospective_effective_date": "2016-10-01",
+        "legal_status": "Final",
+        "anchor_id": "anc_0000000000000001"
+      }
+    },
+    {
+      "case_id": "RC-RP16-300",
+      "legal_fact_id": "lf_rp16_300_sec5",
+      "pipeline_cid": "C000412",
+      "system_key": "HIST-RP16-300",
+      "docket": "RP16-300-000",
+      "consolidated_dockets": [],
+      "lineage_id": "lin_rp16_300",
+      "kind": "sec5",
+      "test_period": "2013-01-01..2014-12-31",
+      "filed_cos_cents": null,
+      "is_owner_action": false,
+      "operative_route": "commission_order",
+      "recorded_roe_bps": 2110,
+      "states": [
+        {
+          "state": "investigation",
+          "effective_from": "2016-01-21",
+          "effective_to": "2016-10-01",
+          "known_at": "2016-01-21",
+          "legal_status": "Pending",
+          "source_citation": "154 FERC ¶ 61,034 (RP16-300 §5 investigation)"
+        },
+        {
+          "state": "settled",
+          "moratorium_until": "2020-11-01",
+          "effective_from": "2016-11-01",
+          "effective_to": "2020-11-01",
+          "known_at": "2016-10-20",
+          "legal_status": "Final",
+          "source_citation": "RP16-300 2016 settlement order"
+        }
+      ],
+      "moratorium": {
+        "provision_citation": "RP16-300 settlement moratorium",
+        "barred_causes": ["shipper_complaint"],
+        "barred_parties": [],
+        "all_parties_barred": true,
+        "effective_from": "2016-11-01",
+        "effective_until": "2020-11-01",
+        "scope_resolved": true,
+        "unresolved_reason": null
+      },
+      "comeback_pev": {
+        "event_id": "pev_rp16_300_comeback",
+        "right_id": "rgt_rp16_300",
+        "system_key": "HIST-RP16-300",
+        "legal_fact_id": "lf_rp16_300_sec5",
+        "legal_fact_digest": "5555555555555555555555555555555555555555555555555555555555555555",
+        "moratorium_end_date": "2020-11-01",
+        "comeback_date": "2020-11-01",
+        "opens_red": true,
+        "elibrary_accession": "20161020-3002",
+        "available_at_unix_secs": 1476921600
+      },
+      "exposure": {
+        "claim_id": "rfd_rp16_300",
+        "kind": "prospective_only",
+        "prospective_effective_date": "2016-11-01",
+        "legal_status": "Final",
+        "anchor_id": "anc_0000000000000001"
+      }
+    },
+    {
+      "case_id": "RC-RP16-301",
+      "legal_fact_id": "lf_rp16_301_sec5",
+      "pipeline_cid": "C000413",
+      "system_key": "HIST-RP16-301",
+      "docket": "RP16-301-000",
+      "consolidated_dockets": [],
+      "lineage_id": "lin_rp16_301",
+      "kind": "sec5",
+      "test_period": "2013-01-01..2014-12-31",
+      "filed_cos_cents": null,
+      "is_owner_action": false,
+      "operative_route": "commission_order",
+      "recorded_roe_bps": 1820,
+      "states": [
+        {
+          "state": "investigation",
+          "effective_from": "2016-01-21",
+          "effective_to": "2016-11-01",
+          "known_at": "2016-01-21",
+          "legal_status": "Pending",
+          "source_citation": "154 FERC ¶ 61,035 (RP16-301 §5 investigation)"
+        },
+        {
+          "state": "settled",
+          "moratorium_until": "2020-01-01",
+          "effective_from": "2016-12-01",
+          "effective_to": "2020-01-01",
+          "known_at": "2016-11-17",
+          "legal_status": "Final",
+          "source_citation": "RP16-301 2016 settlement order"
+        }
+      ],
+      "moratorium": {
+        "provision_citation": "RP16-301 settlement moratorium",
+        "barred_causes": ["shipper_complaint"],
+        "barred_parties": [],
+        "all_parties_barred": true,
+        "effective_from": "2016-12-01",
+        "effective_until": "2020-01-01",
+        "scope_resolved": true,
+        "unresolved_reason": null
+      },
+      "comeback_pev": {
+        "event_id": "pev_rp16_301_comeback",
+        "right_id": "rgt_rp16_301",
+        "system_key": "HIST-RP16-301",
+        "legal_fact_id": "lf_rp16_301_sec5",
+        "legal_fact_digest": "6666666666666666666666666666666666666666666666666666666666666666",
+        "moratorium_end_date": "2020-01-01",
+        "comeback_date": "2020-01-01",
+        "opens_red": true,
+        "elibrary_accession": "20161117-3003",
+        "available_at_unix_secs": 1479340800
+      },
+      "exposure": {
+        "claim_id": "rfd_rp16_301",
+        "kind": "prospective_only",
+        "prospective_effective_date": "2016-12-01",
+        "legal_status": "Final",
+        "anchor_id": "anc_0000000000000001"
+      }
+    },
+    {
+      "case_id": "RC-RP16-302",
+      "legal_fact_id": "lf_rp16_302_sec5",
+      "pipeline_cid": "C000414",
+      "system_key": "HIST-RP16-302",
+      "docket": "RP16-302-000",
+      "consolidated_dockets": [],
+      "lineage_id": "lin_rp16_302",
+      "kind": "sec5",
+      "test_period": "2013-01-01..2014-12-31",
+      "filed_cos_cents": null,
+      "is_owner_action": false,
+      "operative_route": "commission_order",
+      "recorded_roe_bps": 1580,
+      "states": [
+        {
+          "state": "investigation",
+          "effective_from": "2016-01-21",
+          "effective_to": "2016-12-01",
+          "known_at": "2016-01-21",
+          "legal_status": "Pending",
+          "source_citation": "154 FERC ¶ 61,036 (RP16-302 §5 investigation)"
+        },
+        {
+          "state": "settled",
+          "moratorium_until": "2021-01-01",
+          "effective_from": "2016-12-15",
+          "effective_to": "2021-01-01",
+          "known_at": "2016-12-08",
+          "legal_status": "Final",
+          "source_citation": "RP16-302 2016 settlement order"
+        }
+      ],
+      "moratorium": {
+        "provision_citation": "RP16-302 settlement moratorium",
+        "barred_causes": ["shipper_complaint"],
+        "barred_parties": [],
+        "all_parties_barred": true,
+        "effective_from": "2016-12-15",
+        "effective_until": "2021-01-01",
+        "scope_resolved": true,
+        "unresolved_reason": null
+      },
+      "comeback_pev": {
+        "event_id": "pev_rp16_302_comeback",
+        "right_id": "rgt_rp16_302",
+        "system_key": "HIST-RP16-302",
+        "legal_fact_id": "lf_rp16_302_sec5",
+        "legal_fact_digest": "7777777777777777777777777777777777777777777777777777777777777777",
+        "moratorium_end_date": "2021-01-01",
+        "comeback_date": "2021-01-01",
+        "opens_red": true,
+        "elibrary_accession": "20161208-3004",
+        "available_at_unix_secs": 1481155200
+      },
+      "exposure": {
+        "claim_id": "rfd_rp16_302",
+        "kind": "prospective_only",
+        "prospective_effective_date": "2016-12-15",
+        "legal_status": "Final",
+        "anchor_id": "anc_0000000000000001"
+      }
+    },
+    {
+      "case_id": "RC-SYNTH-SEC4-01",
+      "legal_fact_id": "lf_synth_sec4_01",
+      "pipeline_cid": "C900001",
+      "system_key": "SYS-SYNTH-01",
+      "docket": "RP27-9001-000",
+      "consolidated_dockets": ["RP27-9002-000"],
+      "lineage_id": "lin_synth_2027_competing",
+      "kind": "sec4",
+      "test_period": "2026-01-01..2026-12-31",
+      "filed_cos_cents": 25000000000,
+      "is_owner_action": true,
+      "operative_route": "nga_section_4_notice",
+      "states": [
+        {
+          "state": "effective_subject_to_refund",
+          "effective_from": "2027-02-01",
+          "effective_to": null,
+          "known_at": "2027-02-01",
+          "legal_status": "Effective",
+          "source_citation": "synth:company-v0:sec4-motion"
+        }
+      ],
+      "moratorium": null,
+      "comeback_pev": null,
+      "exposure": {
+        "claim_id": "rfd_synth_sec4_01",
+        "kind": "subject_to_refund_range",
+        "collected_rate_cents_per_dth": 110,
+        "r_final_low_cents_per_dth": 90,
+        "r_final_high_cents_per_dth": 100,
+        "billing_determinants_dth": 20000000,
+        "legal_status": "Effective",
+        "open_due_to_vacatur_or_rehearing": false,
+        "anchor_id": "anc_0000000000000001"
+      }
+    },
+    {
+      "case_id": "RC-SYNTH-SEC5-01",
+      "legal_fact_id": "lf_synth_sec5_01",
+      "pipeline_cid": "C900001",
+      "system_key": "SYS-SYNTH-01",
+      "docket": "RP27-9002-000",
+      "consolidated_dockets": ["RP27-9001-000"],
+      "lineage_id": "lin_synth_2027_competing",
+      "kind": "complaint",
+      "test_period": "2026-01-01..2026-12-31",
+      "filed_cos_cents": null,
+      "is_owner_action": false,
+      "operative_route": null,
+      "states": [
+        {
+          "state": "complaint",
+          "effective_from": "2027-02-15",
+          "effective_to": null,
+          "known_at": "2027-02-15",
+          "legal_status": "Pending",
+          "source_citation": "synth:company-v0:shipper-complaint"
+        }
+      ],
+      "moratorium": null,
+      "comeback_pev": null,
+      "exposure": {
+        "claim_id": "rfd_synth_sec5_01",
+        "kind": "prospective_only",
+        "prospective_effective_date": null,
+        "legal_status": "Pending",
+        "anchor_id": "anc_0000000000000001"
+      }
+    },
+    {
+      "case_id": "RC-SYNTH-SETTLE-01",
+      "legal_fact_id": "lf_synth_settle_01",
+      "pipeline_cid": "C900001",
+      "system_key": "SYS-SYNTH-01",
+      "docket": "RP26-8800-000",
+      "consolidated_dockets": [],
+      "lineage_id": "lin_synth_2026_settle",
+      "kind": "settlement",
+      "test_period": "2025-01-01..2025-12-31",
+      "filed_cos_cents": null,
+      "is_owner_action": false,
+      "operative_route": "commission_order",
+      "states": [
+        {
+          "state": "settled",
+          "moratorium_until": "2028-01-01",
+          "effective_from": "2026-01-01",
+          "effective_to": "2028-01-01",
+          "known_at": "2026-01-01",
+          "legal_status": "Final",
+          "source_citation": "synth:company-v0:settlement-2026"
+        }
+      ],
+      "moratorium": {
+        "provision_citation": "RP26-8800-000 Art. V (shipper complaints barred for named signatory)",
+        "barred_causes": ["shipper_complaint"],
+        "barred_parties": ["party_alpha_shipper"],
+        "all_parties_barred": false,
+        "effective_from": "2026-01-01",
+        "effective_until": "2028-01-01",
+        "scope_resolved": true,
+        "unresolved_reason": null
+      },
+      "comeback_pev": {
+        "event_id": "pev_synth_comeback_20280101",
+        "right_id": "rgt_synth_settlement_2026",
+        "system_key": "SYS-SYNTH-01",
+        "legal_fact_id": "lf_synth_settle_01",
+        "legal_fact_digest": "8888888888888888888888888888888888888888888888888888888888888888",
+        "moratorium_end_date": "2028-01-01",
+        "comeback_date": "2028-01-01",
+        "opens_red": true,
+        "elibrary_accession": "synth-20260101-0001",
+        "available_at_unix_secs": 1767225600
+      },
+      "exposure": {
+        "claim_id": "rfd_synth_settle_01",
+        "kind": "prospective_only",
+        "prospective_effective_date": "2026-01-01",
+        "legal_status": "Final",
+        "anchor_id": "anc_0000000000000001"
+      }
+    }
+  ]
+}

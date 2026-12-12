@@ -87,6 +87,8 @@ mod notice_known_answer_wire;
 #[cfg(feature = "m0")]
 mod notice_known_answer_compute;
 #[cfg(feature = "m0")]
+mod reghazard_verbs;
+#[cfg(feature = "m0")]
 pub mod ceiling_inputs;
 #[cfg(feature = "m0")]
 mod ceiling_compute;
