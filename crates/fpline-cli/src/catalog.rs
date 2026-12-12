@@ -711,8 +711,9 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "gate.show",
         "gate_show",
-        "Show a gate specification, stages, and committed CELL-GATE witness records.",
-        vec![str_arg("gate_id", "Canonical gate ID or alias.", true)],
+        "Show a gate and its history, or inspect a single committed witness.",
+        vec![str_arg("gate_id", "Canonical gate ID, alias or gtr_ record ID.", true),
+             str_arg("as_of", "Limit the search to this retained anchor.", false)],
         None,
     );
     add_daemon(
@@ -730,11 +731,11 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "gate.run",
         "gate_run",
-        "Offline deterministic rerun of a pinned CELL-GATE witness record or GATE-RB-01/GATE-RB-05/GATE-SYS-01/GATE-CORE-12 evaluator (G/S only; L->305; mismatch->614).",
+        "Verify a pinned CELL-GATE record or run a gate evaluator offline. Check reproduced for execution and cas_payload_verified for integrity.",
         vec![
             str_arg("gate_id", "Optional canonical gate ID for evaluator runs (GATE-RB-01|GATE-RB-05|GATE-SYS-01|GATE-CORE-12).", false),
             str_arg("from_record", "Pinned CELL-GATE record ID (gtr_...) when replaying a witness record.", false),
-            str_arg("expected_digest", "Optional expected 64-hex witness or CAS digest.", false),
+            str_arg("expected_digest", "Expected 64-hex witness, CAS or measured verdict digest.", false),
             str_arg("commit", "Optional pinned commit SHA assertion.", false),
             str_arg("candidate_commit", "Optional candidate commit SHA (alias for commit).", false),
             str_arg("profile", "Optional pinned BuildProfile assertion.", false),
@@ -760,12 +761,19 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("gate_id", "Canonical gate ID or alias.", true),
             str_arg("stage", "Gate stage identifier.", false),
-            str_arg("outcome", "Witness outcome (PASS|FAIL|NOT-RUN|KILL-TRIGGERED).", false),
+            str_arg("outcome", "Witness outcome (PASS|FAIL|NOT-RUN|KILL-TRIGGERED).", true),
+            str_arg("reason", "Explain the outcome. Required for NOT-RUN.", false),
             str_arg("claim_kind", "Claim kind (K|R|D|P|F).", false),
             str_arg("commit", "Commit SHA.", false),
             str_arg("log_digest", "Optional 64-hex testlog BLAKE3 digest.", false),
             str_arg("trace_digest", "Optional 64-hex trace BLAKE3 digest.", false),
-            str_arg("measured_denominators", "Measured denominator count (default 1).", false),
+            str_arg("measured_denominators", "Assert the measured denominator count.", false),
+            str_arg("subject", "Test subject shared by the selected measurements.", false),
+            str_arg("scope", "Evidence scope.", false),
+            str_arg("profile", "Pinned build profile.", false),
+            str_arg("anchor", "Input anchor shared by the selected measurements.", false),
+            str_arg("expected_digest", "Recompute a Ratebase composite against this verdict digest before registration.", false),
+            str_arg("testlog", "KA-RB-01/M0 PASS requires a BD-076 review log. Supply a local file with --testlog-file.", false),
         ],
         None,
     );

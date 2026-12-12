@@ -84,6 +84,89 @@ fn call(
     call_as(node, cred, 1000, verb, args, idem_key)
 }
 
+/// Two separate child submissions exercise the real ledger and CAS. These are
+/// test inputs to the aggregate, never evidence of Commission workpaper accuracy.
+#[cfg(feature = "m0")]
+fn register_reviews(node: &mut ServiceNode, cred: &SessionCredential, commit: &str) -> (JsonValue, JsonValue) {
+    use fpline_core::hash::hash;
+    use fpline_formats::testlog::{Record, Value, encode, encode_sorted_json};
+    let (exit, world) = call(node, cred, "world.show", BTreeMap::new(), None);
+    assert_eq!(exit, ExitCode::Ok);
+    let cut = world.get("anchor").unwrap().clone();
+    let mut pins = Vec::new();
+    for review in ["nopr", "final"] {
+        let key = format!("fpline1:sho.deplocal.1:gate:KA-RB-01:{review}:{commit}:g1");
+        let (exit, receipt) = call(node, cred, "gate.register", BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("KA-RB-01")),
+            ("stage".into(), JsonValue::string(review)),
+            ("outcome".into(), JsonValue::string("PASS")),
+            ("commit".into(), JsonValue::string(commit)),
+            ("subject".into(), JsonValue::string("subject:KA-RB-01/M0")),
+            ("anchor".into(), cut.clone()),
+        ]), Some(&key));
+        assert_eq!(exit, ExitCode::Ok, "{receipt:?}");
+        let root = receipt.get("data").unwrap().get("cas_root").unwrap().as_str().unwrap();
+        let (_, bytes) = node.cas().get_verified(fpline_core::Digest::parse_hex(root).unwrap()).unwrap();
+        assert_eq!(json::parse(&bytes).unwrap().get("stage").unwrap().as_str(), Some(review));
+        let id = receipt.get("data").unwrap().get("record_id").unwrap().as_str().unwrap();
+        let seq = node.ledger().head(fpline_ledger::ContextId::CellGate).seq;
+        pins.push(hash(format!("gtr:{id}:{seq}:{root}").as_bytes()));
+    }
+    let pin = |bytes: &[u8]| Value::string(format!("blake3:{}", hash(bytes).to_hex()));
+    let mut records = Vec::new();
+    for (seq, step) in ["run.start", "nopr", "final", "run.end"].into_iter().enumerate() {
+        let mut fields: BTreeMap<String, Value> = fpline_formats::testlog::KEYS
+            .into_iter().map(|k| (k.to_owned(), Value::Null)).collect();
+        let mut inputs = vec![];
+        fields.extend([
+            ("schema".into(), Value::string("fpline.testlog/1")),
+            ("ts".into(), Value::string("2026-12-12T00:00:00.000Z")),
+            ("seq".into(), Value::unsigned(seq as u64)),
+            ("run_id".into(), Value::string(format!("review.{commit}"))),
+            ("bead".into(), Value::string("BD-076")),
+            ("step".into(), Value::string(step)),
+            ("seed".into(), Value::Object(vec![("kind".into(), Value::string("none")), ("value".into(), Value::Null)])),
+            ("verdict".into(), Value::string("PASS")),
+            ("decision".into(), Value::string("none")),
+            ("cmp".into(), Value::string("none")),
+            ("elapsed_ms".into(), Value::unsigned(0)),
+        ]);
+        let observed = if seq == 0 {
+            inputs = vec![
+                ("anchor_id".into(), pin(cut.as_str().unwrap().as_bytes())),
+                ("commit".into(), pin(commit.as_bytes())),
+                ("fixtures".into(), pin(&[pins[0].as_bytes().as_slice(), pins[1].as_bytes()].concat())),
+                ("registry".into(), pin(include_bytes!("../../../registries/gates.toml"))),
+                ("scope".into(), pin(b"m0")),
+                ("stack_lock".into(), pin(include_bytes!("../../../franken-stack.lock"))),
+                ("stage".into(), pin(b"M0")),
+                ("subject".into(), pin(b"subject:KA-RB-01/M0")),
+            ];
+            let profile = Value::Object(vec![("t".into(), Value::string("str")), ("v".into(), Value::string("m0"))]);
+            vec![("t".into(), Value::string("map")), ("v".into(), Value::Object(vec![("build_profile".into(), profile)]))]
+        } else if seq == 3 {
+            [("t", "counts"), ("n", "2"), ("pass", "2"), ("fail", "0"), ("not_run", "0")]
+                .into_iter().map(|(k, v)| (k.into(), Value::string(v))).collect()
+        } else {
+            let witness = Value::string(format!("blake3:{}", pins[seq - 1].to_hex()));
+            inputs.push(("witness".into(), witness.clone()));
+            let value = vec![("t".into(), Value::string("digest")), ("v".into(), witness)];
+            let mut expected = value.clone();
+            expected.push(("src".into(), Value::string("spec:BD-076")));
+            fields.insert("expected".into(), Value::Object(expected));
+            fields.insert("cmp".into(), Value::string("eq"));
+            fields.insert("gate".into(), Value::string("KA-RB-01"));
+            value
+        };
+        let inputs = Value::Object(inputs);
+        fields.insert("inputs_digest".into(), pin(&encode_sorted_json(&inputs).unwrap()));
+        fields.insert("inputs".into(), inputs);
+        fields.insert("observed".into(), Value::Object(observed));
+        records.push(Record::from_fields(fields).unwrap());
+    }
+    (cut, JsonValue::string(String::from_utf8(encode(&records).unwrap()).unwrap()))
+}
+
 #[test]
 fn certificate_and_tariff_doc_persist_across_restart_and_doctor_checks_all_contexts() {
     let dir = temp_dir("persist_doctor");
@@ -1984,7 +2067,7 @@ fn wave9_repair_restart_replay_unkeyed_durability_and_gate_register_strict_args(
         ("anchor", JsonValue::Bool(false)),
         ("anchor", JsonValue::string("   ")),
     ].into_iter().enumerate() {
-        let mut a = BTreeMap::from([("gate_id".into(), JsonValue::string("KA-RB-03"))]);
+        let mut a = BTreeMap::from([("gate_id".into(), JsonValue::string("KA-RB-03")), ("outcome".into(), JsonValue::string("PASS"))]);
         a.insert(extra.0.into(), extra.1);
         let key = format!("fpline1:sho.deplocal.1:gate:KA-RB-03:M0:W9BAD{idx}:g0");
         let (ex, env) = call(&mut node, &cred, "gate.register", a, Some(&key));
@@ -2161,7 +2244,21 @@ fn wave11_audit_fixes_witness_integrity_and_gate_core12() {
     // honors real historical --as-of cut (no future CELL-GATE/CELL-DEC/stop leak, envelope anchor pinned),
     // and CAS omits _idem_*.
     let stale_reg = hash(b"stale-gates-registry").to_hex();
+    let original = node.ledger().head(fpline_ledger::ContextId::CellGate);
+    let mut short = BTreeMap::from([
+        ("gate_id".to_owned(), JsonValue::string("KA-RB-01")),
+        ("stage".to_owned(), JsonValue::string("M0")),
+        ("commit".to_owned(), JsonValue::string("c11")),
+    ]);
+    let positive_key = "fpline1:sho.deplocal.1:gate:KA-RB-01:M0:C11OK:g0";
+    assert_eq!(call(&mut node, &cred, "gate.register", short.clone(), Some(positive_key)).0, ExitCode::Usage);
+    short.insert("outcome".into(), JsonValue::string("PASS"));
+    let (rejected, refusal) = call(&mut node, &cred, "gate.register", short, Some(positive_key));
+    assert_eq!(rejected, ExitCode::Verification, "{refusal:?}");
+    assert_eq!(original, node.ledger().head(fpline_ledger::ContextId::CellGate));
+    let reviews = register_reviews(&mut node, &cred, "c11");
     let (gr_e, gr_env) = call(&mut node, &cred, "gate.register", BTreeMap::from([
+        ("anchor".into(), reviews.0.clone()), ("testlog".into(), reviews.1.clone()),
         ("gate_id".into(), JsonValue::string("KA-RB-01")),
         ("stage".into(), JsonValue::string("M0")),
         ("outcome".into(), JsonValue::string("PASS")),
@@ -2184,8 +2281,9 @@ fn wave11_audit_fixes_witness_integrity_and_gate_core12() {
     assert_eq!(st0.get("missing_reason"), Some(&JsonValue::string("no_eligible_witness")), "{st0:?}");
     let JsonValue::Array(exs) = st0.get("exclusions").unwrap() else { panic!("expected exclusions array") };
     assert!(exs.iter().any(|x| x.get("reason") == Some(&JsonValue::string("registry_digest_mismatch"))), "expected registry_digest_mismatch exclusion: {st0:?}");
-    // Positive control: canonical registry_digest satisfies KA-RB-01/M0!
+    // The same idempotency key is still available after both refusals.
     let (gp_e, gp_env) = call(&mut node, &cred, "gate.register", BTreeMap::from([
+        ("anchor".into(), reviews.0), ("testlog".into(), reviews.1),
         ("gate_id".into(), JsonValue::string("KA-RB-01")),
         ("stage".into(), JsonValue::string("M0")),
         ("outcome".into(), JsonValue::string("PASS")),
@@ -2483,7 +2581,9 @@ fn wave12_audit_fixes_and_m0_engine_wiring() {
     }
 
     // 3. MED #9: gate.check excludes witness citing missing prerequisite gtr_!
+    let reviews = register_reviews(&mut node, &cred, "c_pre");
     let (mp_e, _) = call(&mut node, &cred, "gate.register", BTreeMap::from([
+        ("anchor".into(), reviews.0), ("testlog".into(), reviews.1),
         ("gate_id".into(), JsonValue::string("KA-RB-01")),
         ("stage".into(), JsonValue::string("M0")),
         ("outcome".into(), JsonValue::string("PASS")),
@@ -2872,12 +2972,13 @@ fn wave13_audit_fixes_and_m0_capabilities() {
     ]), Some("fpline1:sho.deplocal.1:gate:KA-RB-01:M0:F1:g0"));
     assert_eq!(kf_e, ExitCode::Ok);
     let kf_id = kf_env.get("data").unwrap().get("record_id").unwrap().as_str().unwrap().to_owned();
+    let reviews = register_reviews(&mut node, &ci, "w13c1");
     let (kp_e, _) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("anchor".into(), reviews.0), ("testlog".into(), reviews.1),
         ("gate_id".into(), JsonValue::string("KA-RB-01")), ("stage".into(), JsonValue::string("M0")),
         ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
         ("commit".into(), JsonValue::string("w13c1")), ("profile".into(), JsonValue::string("m0")),
         ("registry_digest".into(), JsonValue::string(dig(b"stale-reg-digest"))),
-        ("log_digest".into(), JsonValue::string(dig(b"kl2"))), ("trace_digest".into(), JsonValue::string(dig(b"kt2"))),
     ]), Some("fpline1:sho.deplocal.1:gate:KA-RB-01:M0:PSTALE:g0"));
     assert_eq!(kp_e, ExitCode::Ok);
     let (res_e, res_env) = call(&mut node, &cred, "gate.decision.register", BTreeMap::from([
@@ -3295,11 +3396,12 @@ fn wave13_audit_fixes_and_m0_capabilities() {
     ]), None);
     assert_eq!(gc2_env.get("data").and_then(|d| d.get("overall_pass")), Some(&JsonValue::Bool(false)), "adverse FAIL citing same-stage PASS must supersede it: {gc2_env:?}");
     // Wave-14 W13-SV-9 & W14-A-5/11: cross-stage PASS citing FAIL prereq (gf2_id) + FAIL->PASS->NOT-RUN(denom=0) must NOT lift KA-RB-01 hard stop (206)!
+    let reviews = register_reviews(&mut node, &ci, "w14c1");
     let (kpf_e, _) = call(&mut node, &ci, "gate.register", BTreeMap::from([
+        ("anchor".into(), reviews.0.clone()), ("testlog".into(), reviews.1.clone()),
         ("gate_id".into(), JsonValue::string("KA-RB-01")), ("stage".into(), JsonValue::string("M0")),
         ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
         ("commit".into(), JsonValue::string("w14c1")), ("profile".into(), JsonValue::string("m0")),
-        ("log_digest".into(), JsonValue::string(dig(b"kpf"))), ("trace_digest".into(), JsonValue::string(dig(b"kpt"))),
         ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&gf2_id)])),
     ]), Some("fpline1:sho.deplocal.1:gate:KA-RB-01:M0:W14PF:g0"));
     assert_eq!(kpf_e, ExitCode::Ok);
@@ -3314,11 +3416,12 @@ fn wave13_audit_fixes_and_m0_capabilities() {
         ("gate_id".into(), JsonValue::string("KA-RB-01")), ("stage".into(), JsonValue::string("M0")),
         ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
         ("commit".into(), JsonValue::string("w14c1")), ("profile".into(), JsonValue::string("m0")),
-        ("log_digest".into(), JsonValue::string(dig(b"kpg"))), ("trace_digest".into(), JsonValue::string(dig(b"kpgt"))),
+        ("anchor".into(), reviews.0), ("testlog".into(), reviews.1),
     ]), Some("fpline1:sho.deplocal.1:gate:KA-RB-01:M0:W14PG:g0")).0, ExitCode::Ok);
     assert_eq!(call(&mut node, &ci, "gate.register", BTreeMap::from([
         ("gate_id".into(), JsonValue::string("KA-RB-01")), ("stage".into(), JsonValue::string("M0")),
         ("outcome".into(), JsonValue::string("NOT-RUN")), ("claim_kind".into(), JsonValue::string("K")),
+        ("reason".into(), JsonValue::string("independent comparison unavailable")),
         ("measured_denominators".into(), JsonValue::unsigned(0)),
         ("commit".into(), JsonValue::string("w14c1")), ("profile".into(), JsonValue::string("m0")),
         ("log_digest".into(), JsonValue::string(dig(b"kpnr"))), ("trace_digest".into(), JsonValue::string(dig(b"kpnrt"))),
@@ -3515,11 +3618,12 @@ fn wave15_audit_fixes_gate_prereqs_harvester_and_etariff() {
         ("commit".into(), JsonValue::string("w15c2")), ("profile".into(), JsonValue::string("m0")),
         ("log_digest".into(), JsonValue::string(dig(b"w15gf3"))), ("trace_digest".into(), JsonValue::string(dig(b"w15gf3t"))),
     ]), Some("fpline1:sho.deplocal.1:gate:GATE-CORE-03:M0:W15GF3:g0")).0, ExitCode::Ok);
+    let reviews = register_reviews(&mut node, &ci, "w15c2");
     assert_eq!(call(&mut node, &ci, "gate.register", BTreeMap::from([
         ("gate_id".into(), JsonValue::string("KA-RB-01")), ("stage".into(), JsonValue::string("M0")),
         ("outcome".into(), JsonValue::string("PASS")), ("claim_kind".into(), JsonValue::string("K")),
         ("commit".into(), JsonValue::string("w15c2")), ("profile".into(), JsonValue::string("m0")),
-        ("log_digest".into(), JsonValue::string(dig(b"w15kp"))), ("trace_digest".into(), JsonValue::string(dig(b"w15kpt"))),
+        ("anchor".into(), reviews.0), ("testlog".into(), reviews.1),
         ("cited_prerequisites".into(), JsonValue::Array(vec![JsonValue::string(&gp_id)])),
     ]), Some("fpline1:sho.deplocal.1:gate:KA-RB-01:M0:W15KP:g0")).0, ExitCode::Ok);
     let (cont_e, cont_env) = call(&mut node, &cred, "gate.decision.register", BTreeMap::from([

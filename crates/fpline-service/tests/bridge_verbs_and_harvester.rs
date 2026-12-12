@@ -813,18 +813,58 @@ fn gate_rerun_invalidation_multi_fail_stop_and_explain_id_resolution() {
         1000,
     );
 
-    // 1. Register PASS on GATE-RB-01/M0, verify gate.check passes.
-    let (ex_p1, env_p1) = call(
-        &mut node,
-        &ci_cred,
-        "gate.register",
-        BTreeMap::from([
-            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+    // No profile may turn a bare assertion into a passing composite.
+    for alias in ["GATE-RB-01", "GATE-RB-KA"] {
+        let previous = node.ledger().head(fpline_ledger::ContextId::CellGate);
+        let (exit, refusal) = call(&mut node, &ci_cred, "gate.register", BTreeMap::from([
+            ("gate_id".into(), JsonValue::string(alias)),
             ("stage".into(), JsonValue::string("M0")),
             ("outcome".into(), JsonValue::string("PASS")),
-        ]),
-        Some("fpline1:sho.deplocal.1:gate:m0:GATE-RB-01:p1:g0"),
-    );
+        ]), Some("fpline1:sho.deplocal.1:gate:m0:GATE-RB-01:p1:g0"));
+        assert_eq!(exit, ExitCode::Verification, "{refusal:?}");
+        assert_eq!(node.ledger().head(fpline_ledger::ContextId::CellGate), previous);
+    }
+    // Exercise both directions of the two-gate stop lifecycle. Only an M0
+    // service can execute the GATE-RB-01 producer.
+    let (first, second) = if cfg!(feature = "m0") {
+        ("GATE-RB-01", "GATE-RB-04")
+    } else {
+        ("GATE-RB-04", "GATE-RB-01")
+    };
+    let register_pass = |node: &mut ServiceNode, generation: u64| {
+        let mut args = BTreeMap::from([
+            ("gate_id".into(), JsonValue::string(first)),
+            ("stage".into(), JsonValue::string("M0")),
+            ("outcome".into(), JsonValue::string("PASS")),
+            ("subject".into(), JsonValue::string("M0")),
+            ("commit".into(), JsonValue::string("bd047")),
+        ]);
+        if first == "GATE-RB-01" {
+            let (_, world) = call(node, &ci_cred, "world.show", BTreeMap::new(), None);
+            let anchor = jpath(&world, &["anchor"]).clone();
+            args.insert("anchor".into(), anchor);
+            for (i, (gate, stage)) in [
+                ("GATE-DATA-02", "M0"), ("GATE-STORE-01", "k"),
+                ("KA-RB-01", "nopr"), ("KA-RB-01", "final"),
+                ("KA-RB-02", "M0/multiplier"), ("KA-RB-02", "M0/movement"),
+                ("KA-RB-03", "M0"), ("KA-RB-04", "M0"), ("GATE-RB-04", "M0"),
+            ].into_iter().enumerate() {
+                let mut child = args.clone();
+                child.insert("gate_id".into(), JsonValue::string(gate));
+                child.insert("stage".into(), JsonValue::string(stage));
+                let key = format!("fpline1:sho.deplocal.1:gate:{gate}:M0:CHILD{i}:g{generation}");
+                let (exit, reply) = call(node, &ci_cred, "gate.register", child, Some(&key));
+                assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+            }
+            let (exit, run) = call(node, &ci_cred, "gate.run", args.clone(), None);
+            assert_eq!(exit, ExitCode::Ok, "{run:?}");
+            assert_eq!(jpath(&run, &["data", "acceptance_permitted"]), &JsonValue::Bool(true));
+            args.insert("expected_digest".into(), jpath(&run, &["data", "verdict_digest"]).clone());
+        }
+        let key = format!("fpline1:sho.deplocal.1:gate:m0:{first}:p{generation}:g0");
+        call(node, &ci_cred, "gate.register", args, Some(&key))
+    };
+    let (ex_p1, env_p1) = register_pass(&mut node, 1);
     assert_eq!(ex_p1, ExitCode::Ok, "{env_p1:?}");
     let gtr_pass_id = jpath(&env_p1, &["data", "record_id"]).as_str().expect("gtr id").to_owned();
     let (ex_c1, env_c1) = call(
@@ -833,7 +873,8 @@ fn gate_rerun_invalidation_multi_fail_stop_and_explain_id_resolution() {
         "gate.check",
         BTreeMap::from([
             ("milestone".into(), JsonValue::string("M0")),
-            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("gate_id".into(), JsonValue::string(first)),
+            ("commit".into(), JsonValue::string("bd047")),
         ]),
         None,
     );
@@ -848,9 +889,9 @@ fn gate_rerun_invalidation_multi_fail_stop_and_explain_id_resolution() {
         "open.resolve",
         BTreeMap::from([
             ("open_id".into(), JsonValue::string("OPEN-001")),
-            ("decision".into(), JsonValue::string("Force rerun of GATE-RB-01 after scope decision")),
+            ("decision".into(), JsonValue::string(format!("Force rerun of {first} after scope decision"))),
             ("evidence".into(), JsonValue::Array(vec![JsonValue::string(&ev_hex)])),
-            ("gates_rerun".into(), JsonValue::Array(vec![JsonValue::string("GATE-RB-01")])),
+            ("gates_rerun".into(), JsonValue::Array(vec![JsonValue::string(first)])),
         ]),
         Some("fpline1:sho.deplocal.1:odr:m0:OPEN-001:2025-07-01:g0"),
     );
@@ -861,7 +902,8 @@ fn gate_rerun_invalidation_multi_fail_stop_and_explain_id_resolution() {
         "gate.check",
         BTreeMap::from([
             ("milestone".into(), JsonValue::string("M0")),
-            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("gate_id".into(), JsonValue::string(first)),
+            ("commit".into(), JsonValue::string("bd047")),
         ]),
         None,
     );
@@ -896,9 +938,10 @@ fn gate_rerun_invalidation_multi_fail_stop_and_explain_id_resolution() {
         &ci_cred,
         "gate.register",
         BTreeMap::from([
-            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("gate_id".into(), JsonValue::string(first)),
             ("stage".into(), JsonValue::string("M0")),
             ("outcome".into(), JsonValue::string("FAIL")),
+            ("subject".into(), JsonValue::string("M0")),
             ("reason".into(), JsonValue::string("cycle 1 defect")),
         ]),
         Some("fpline1:sho.deplocal.1:gate:m0:GATE-RB-01:f1:g0"),
@@ -920,17 +963,7 @@ fn gate_rerun_invalidation_multi_fail_stop_and_explain_id_resolution() {
     );
     assert_eq!(ex_st1, ExitCode::Ok);
 
-    let (ex_p2, _) = call(
-        &mut node,
-        &ci_cred,
-        "gate.register",
-        BTreeMap::from([
-            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
-            ("stage".into(), JsonValue::string("M0")),
-            ("outcome".into(), JsonValue::string("PASS")),
-        ]),
-        Some("fpline1:sho.deplocal.1:gate:m0:GATE-RB-01:p2:g0"),
-    );
+    let (ex_p2, _) = register_pass(&mut node, 2);
     assert_eq!(ex_p2, ExitCode::Ok);
 
     let (ex_res1, env_res1) = call(
@@ -955,10 +988,10 @@ fn gate_rerun_invalidation_multi_fail_stop_and_explain_id_resolution() {
         &ci_cred,
         "gate.register",
         BTreeMap::from([
-            ("gate_id".into(), JsonValue::string("GATE-RB-04")),
+            ("gate_id".into(), JsonValue::string(second)),
             ("stage".into(), JsonValue::string("M0")),
             ("outcome".into(), JsonValue::string("FAIL")),
-            ("reason".into(), JsonValue::string("rb04 defect")),
+            ("reason".into(), JsonValue::string("second gate defect")),
         ]),
         Some("fpline1:sho.deplocal.1:gate:m0:GATE-RB-04:f4:g0"),
     );
@@ -1135,6 +1168,40 @@ fn harvester_security_chunked_100_continue_and_multihost_plan_inference() {
 }
 
 #[test]
+fn gate_record_identity_and_keyed_retries_have_the_same_principal_scope() {
+    let dir = temp_dir("gate_identity");
+    let mut node = open_node(&dir);
+    let key = "fpline1:sho.deplocal.1:gate:m0:GATE-RB-01:shared:g0";
+    let mut ids = BTreeSet::new();
+    for principal in ["ci-account-a", "ci-account-b"] {
+        let ci = node.sessions_mut().issue(principal,
+            BTreeSet::from([ServiceRoleCap::PublicRead, ServiceRoleCap::CiGateRunner]),
+            CallerSurface::Service, "fplined", 1000);
+        let mut args = BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+            ("outcome".into(), JsonValue::string("NOT-RUN")),
+        ]);
+        let head = node.ledger().head(fpline_ledger::ContextId::CellGate);
+        assert_eq!(call(&mut node, &ci, "gate.register", args.clone(), Some(key)).0, ExitCode::Usage);
+        assert_eq!(head, node.ledger().head(fpline_ledger::ContextId::CellGate));
+        args.insert("reason".into(), JsonValue::string("no observations"));
+        let (exit, rec) = call(&mut node, &ci, "gate.register", args.clone(), Some(key));
+        assert_eq!(exit, ExitCode::Ok, "{rec:?}");
+        let id = jpath(&rec, &["data", "record_id"]).clone();
+        assert!(ids.insert(id.as_str().unwrap().to_owned()));
+        let (exit, replay) = call(&mut node, &ci, "gate.register", args, Some(key));
+        assert_eq!(exit, ExitCode::Ok, "{replay:?}");
+        assert_eq!(jpath(&replay, &["data", "already_prepared"]), &JsonValue::Bool(true));
+        assert_eq!(jpath(&replay, &["data", "record_id"]), &id);
+        let (exit, show) = call(&mut node, &ci, "gate.show", BTreeMap::from([("id".into(), id)]), None);
+        assert_eq!(exit, ExitCode::Ok, "{show:?}");
+        assert_eq!(jpath(&show, &["data", "cas_root"]), jpath(&rec, &["data", "cas_root"]));
+        assert_eq!(jpath(&show, &["data", "measured_denominators"]), &JsonValue::unsigned(0));
+        assert_eq!(node.ledger().head(fpline_ledger::ContextId::CellGate).seq, head.seq + 1);
+    }
+}
+
+#[test]
 fn bd281_keyed_write_admission_matrix_and_gate_run_replay_mismatch() {
     let dir = temp_dir("bd281_grun");
     let mut node = open_node(&dir);
@@ -1275,7 +1342,7 @@ fn bd281_keyed_write_admission_matrix_and_gate_run_replay_mismatch() {
     let raw_ou = String::from_utf8_lossy(&json::encode(&env_ou).unwrap()).into_owned();
     assert!(!raw_ou.contains(&odr_id) && !raw_ou.contains("987654"));
 
-    // === Part B: BD-097 AC #5 gate.run --from-record (reproduce Ok, mismatch -> 614, Live -> 305) ===
+    // BD-097/959: an intact ledger witness alone cannot reproduce a producer.
     let (ex_g, env_g) = call(
         &mut node,
         &ci_cred,
@@ -1299,7 +1366,43 @@ fn bd281_keyed_write_admission_matrix_and_gate_run_replay_mismatch() {
         None,
     );
     assert_eq!(ex_run_ok, ExitCode::Ok, "{env_run_ok:?}");
-    assert_eq!(jpath(&env_run_ok, &["data", "reproduced"]), &JsonValue::Bool(true));
+    assert_eq!(jpath(&env_run_ok, &["data", "cas_payload_verified"]), &JsonValue::Bool(true));
+    assert_eq!(jpath(&env_run_ok, &["data", "witness_decoded"]), &JsonValue::Bool(true));
+    assert_eq!(jpath(&env_run_ok, &["data", "reproduced"]), &JsonValue::Bool(false));
+    assert_eq!(jpath(&env_run_ok, &["data", "execution_status"]).as_str(), Some("unavailable"));
+    let root = jpath(&env_g, &["data", "cas_root"]).as_str().unwrap();
+    let seq = gate_head_before.seq;
+    let witness = fpline_core::hash::hash(format!("gtr:{gtr_id}:{seq}:{root}").as_bytes()).to_hex();
+    assert_eq!(jpath(&env_run_ok, &["data", "recomputed_witness_digest"]).as_str(), Some(witness.as_str()));
+    let legacy = fpline_core::hash::hash(format!("gtr:{gtr_id}:{seq}").as_bytes()).to_hex();
+    for (field, v) in [
+        ("expected_digest", JsonValue::string(legacy)),
+        ("stage", JsonValue::string("substitution")),
+        ("gate_id", JsonValue::string("GATE-CORE-01")),
+        ("anchor", JsonValue::string("anc_changed")),
+        ("profile", JsonValue::string("alternate")),
+        ("candidate_commit", JsonValue::string("changed")),
+        ("subject", JsonValue::string("another")),
+        ("scope", JsonValue::string("m1")),
+        ("outcome", JsonValue::string("FAIL")),
+        ("measured_denominators", JsonValue::unsigned(0)),
+        ("trace_digest", JsonValue::string(&witness)),
+        ("log_digest", JsonValue::string(&witness)),
+        ("registry_digest", JsonValue::string(&witness)),
+        ("input_digests", JsonValue::Array(vec![JsonValue::string(&witness)])),
+        ("cited_prerequisites", JsonValue::string("gtr_changed")),
+        ("filing_cohort_digest", JsonValue::Null),
+        ("producer", JsonValue::string("arbitrary")),
+    ] {
+        let (exit, reply) = call(&mut node, &other_unauth, "gate.run", BTreeMap::from([
+            ("from_record".into(), JsonValue::string(&gtr_id)),
+            ("commit".into(), JsonValue::string("HEAD")),
+            (field.into(), v),
+        ]), None);
+        assert_eq!(exit, ExitCode::Authorization, "{field}: {reply:?}");
+        assert_eq!(jpath(&reply, &["refusal", "code"]).as_str(), Some("FPLINE-REF-614"));
+        assert_eq!(node.ledger().head(fpline_ledger::ContextId::CellGate), gate_head_before);
+    }
     assert_eq!(jpath(&env_run_ok, &["data", "cell_gate_unchanged"]), &JsonValue::Bool(true));
     assert_eq!(node.ledger().head(fpline_ledger::ContextId::CellGate), gate_head_before);
 
@@ -1434,27 +1537,31 @@ fn real_multiprocess_daemon_and_harvester_over_unix_socket() {
     assert_eq!(jpath(&r1, &["exit"]).as_str(), None);
     assert_eq!(jpath(&r1, &["envelope", "verb"]).as_str(), Some("world.show"));
 
-    // Req 2: CI registers GATE-RB-01 PASS over real Unix socket.
+    // Req 2: with no child measurements the only truthful record is NOT-RUN.
     let r2 = send(
         &ci_cred_path,
         "gate.register",
         BTreeMap::from([
             ("gate_id".into(), JsonValue::string("GATE-RB-01")),
             ("stage".into(), JsonValue::string("M0")),
-            ("outcome".into(), JsonValue::string("PASS")),
+            ("outcome".into(), JsonValue::string("NOT-RUN")),
+            ("reason".into(), JsonValue::string("no measured children installed")),
+            ("measured_denominators".into(), JsonValue::unsigned(0)),
         ]),
         Some("fpline1:sho.deplocal.1:gate:m0:GATE-RB-01:mp1:g0"),
     );
     let gtr_id = jpath(&r2, &["envelope", "data", "record_id"]).as_str().unwrap().to_owned();
 
-    // Req 3: gate.run --from-record reproduces gtr_id offline over real Unix socket.
+    // Req 3: a CAS read over a real Unix socket verifies the record only.
     let r3 = send(
         &op_cred_path,
         "gate.run",
         BTreeMap::from([("from_record".into(), JsonValue::string(&gtr_id))]),
         None,
     );
-    assert_eq!(jpath(&r3, &["envelope", "data", "reproduced"]), &JsonValue::Bool(true));
+    assert_eq!(jpath(&r3, &["envelope", "data", "cas_payload_verified"]), &JsonValue::Bool(true));
+    assert_eq!(jpath(&r3, &["envelope", "data", "cell_gate_unchanged"]), &JsonValue::Bool(true));
+    assert_eq!(jpath(&r3, &["envelope", "data", "reproduced"]), &JsonValue::Bool(false));
 
     // Req 4: obligation.register reserves OB-OAC over real Unix socket.
     let r4 = send(

@@ -84,6 +84,7 @@ fn first_adverse_no_wait_dispatches_single_stop_and_ignores_not_run_or_ineligibl
             ("gate_id".into(), JsonValue::string("GATE-RB-04")),
             ("stage".into(), JsonValue::string("M0")),
             ("outcome".into(), JsonValue::string("NOT-RUN")),
+            ("reason".into(), JsonValue::string("mutation library unavailable")),
             ("claim_kind".into(), JsonValue::string("K")),
             ("measured_denominators".into(), JsonValue::unsigned(0)),
             ("log_valid".into(), JsonValue::Bool(true)),

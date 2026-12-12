@@ -297,7 +297,14 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             rc, gr_b, _, ex_grb, ms = cli.invoke(
                 op_cred, ["gate", "run", "--from-record", gtr_id], "gate.run", {"from_record": gtr_id}, None
             )
-            step_ok("node_b.gate_run_from_record", ms, rc == 0 and (gr_b.get("data") or {}).get("reproduced") is True, "accepted", f"gate run --from-record failed: {gr_b}", ex_grb)
+            restored = gr_b.get("data") or {}
+            step_ok("node_b.gate_run_from_record", ms, rc == 0
+                    and restored.get("cas_payload_verified") is True
+                    and restored.get("witness_decoded") is True
+                    and restored.get("cell_gate_unchanged") is True
+                    and restored.get("reproduced") is False
+                    and restored.get("verification_mode") == "cas_witness_integrity",
+                    "accepted", f"gate run --from-record failed: {gr_b}", ex_grb)
 
             # Prepare blinded forecast resolution arguments for Step 4 post-recovery verification.
             proof_bytes = f"RFC3161-TSTINFO:{fc_commit_hex}".encode("ascii")

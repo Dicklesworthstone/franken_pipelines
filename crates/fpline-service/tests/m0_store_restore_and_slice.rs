@@ -363,7 +363,7 @@ fn gate_restore_01_empty_host_restore_from_ledger_and_cas_preserves_filings_fore
         Some("42000000")
     );
 
-    // 3b. Verify CELL-GATE witness reproduces offline on Host C (`gate.run --from-record`).
+    // 3b. Storage recovery proves integrity. This record has no executable producer.
     let (ex_rep, env_rep) = call(
         &mut node_c,
         &op_c,
@@ -372,10 +372,10 @@ fn gate_restore_01_empty_host_restore_from_ledger_and_cas_preserves_filings_fore
         None,
     );
     assert_eq!(ex_rep, ExitCode::Ok, "restored gate.run --from-record failed: {env_rep:?}");
-    assert_eq!(
-        env_rep.get("data").and_then(|d| d.get("reproduced")),
-        Some(&JsonValue::Bool(true))
-    );
+    for field in ["cas_payload_verified", "witness_decoded", "cell_gate_unchanged"] {
+        assert_eq!(env_rep.get("data").and_then(|d| d.get(field)), Some(&JsonValue::Bool(true)));
+    }
+    assert_eq!(env_rep.get("data").and_then(|d| d.get("reproduced")), Some(&JsonValue::Bool(false)));
 
     // 3c. Verify pre-committed blinded forecast resolves cleanly on Host C with authorized principal.
     let proof_bytes = format!("RFC3161-TSTINFO:{fc_commit}").into_bytes();
@@ -553,6 +553,34 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
         Some("PASS")
     );
 
+    // Register the evaluated result, then execute the same producer against
+    // the frozen prefix. A seeded result mismatch cannot advance CELL-GATE.
+    let digest = env_rb1.get("data").unwrap().get("verdict_digest").unwrap().clone();
+    let mut measured = BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+        ("stage".into(), JsonValue::string("M0")),
+        ("subject".into(), JsonValue::string("M0")),
+        ("anchor".into(), JsonValue::string(&cut_anc)),
+        ("commit".into(), JsonValue::string("slice105")),
+        ("outcome".into(), JsonValue::string("PASS")),
+        ("expected_digest".into(), JsonValue::string(hash(b"changed result").to_hex())),
+    ]);
+    let key = "fpline1:sho.deplocal.1:gate:GATE-RB-01:M0:REPLAY:g1";
+    let before = node.ledger().head(fpline_ledger::ContextId::CellGate);
+    let (exit, bad) = call(&mut node, &lead, "gate.register", measured.clone(), Some(key));
+    assert_eq!(exit, ExitCode::Authorization, "{bad:?}");
+    assert_eq!(bad.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-614"));
+    assert_eq!(before, node.ledger().head(fpline_ledger::ContextId::CellGate));
+    measured.insert("expected_digest".into(), digest.clone());
+    let (exit, registered) = call(&mut node, &lead, "gate.register", measured, Some(key));
+    assert_eq!(exit, ExitCode::Ok, "{registered:?}");
+    let id = registered.get("data").unwrap().get("record_id").unwrap().clone();
+    let after = node.ledger().head(fpline_ledger::ContextId::CellGate);
+    let (exit, rerun) = call(&mut node, &lead, "gate.run", BTreeMap::from([("from_record".into(), id)]), None);
+    assert_eq!(exit, ExitCode::Ok, "{rerun:?}");
+    assert_eq!(rerun.get("data").unwrap().get("reproduced"), Some(&JsonValue::Bool(true)));
+    assert_eq!(rerun.get("data").unwrap().get("verdict_digest"), Some(&digest));
+    assert_eq!(after, node.ledger().head(fpline_ledger::ContextId::CellGate));
     let count = ratebase_closure::install(&mut node, "slice105");
     let (ex_rb5, env_rb5) = call(
         &mut node,

@@ -244,6 +244,19 @@ fn parse_daemon_command_opt(
 
     let mut i = 0;
     while i < rest.len() {
+        if matches!(verb, "gate.run" | "gate.register" | "gate.show") {
+            let pin = match rest[i] {
+                "--cut" => Some("anchor".to_owned()),
+                "--gate-id" | "--anchor" | "--from-record" | "--expected-digest" | "--commit"
+                | "--profile" | "--subject" | "--scope" | "--stage" | "--trace-digest"
+                | "--log-digest" | "--measured-denominators" | "--outcome" | "--claim-kind"
+                | "--cited-prerequisites" | "--as-of" => Some(rest[i][2..].replace('-', "_")),
+                _ => None,
+            };
+            if pin.is_some_and(|key| args.contains_key(&key)) {
+                return Err("gate evidence pins must be supplied exactly once");
+            }
+        }
         match rest[i] {
             "--socket" if i + 1 < rest.len() => {
                 socket_path = Some(rest[i + 1].to_owned());
@@ -1032,6 +1045,18 @@ fn parse_daemon_command_opt(
             "--lift-stop" => {
                 args.insert("lift_stop".into(), JsonValue::Bool(true));
                 i += 1;
+            }
+            "--testlog-file" if verb == "gate.register" && i + 1 < rest.len() => {
+                if args.contains_key("testlog") {
+                    return Err("gate register accepts only one --testlog-file");
+                }
+                // Only the caller opens the path. The keyed request pins the
+                // exact bytes even if the file is replaced before a retry.
+                let bytes = read_bounded_regular_file(Path::new(rest[i + 1]), 64 * 1024)
+                    .map_err(|_| "cannot read gate review log (maximum 64 KiB)")?;
+                let log = String::from_utf8(bytes).map_err(|_| "expected UTF-8 FMT-TESTLOG-1")?;
+                args.insert("testlog".into(), JsonValue::string(log));
+                i += 2;
             }
             "--log-digest" if i + 1 < rest.len() => {
                 args.insert("log_digest".into(), JsonValue::string(rest[i + 1]));
@@ -3065,6 +3090,21 @@ mod tests {
         ]).unwrap().unwrap();
         assert_eq!(gate_reg.verb, "gate.register");
         assert_eq!(gate_reg.args.get("stage"), Some(&JsonValue::string("M0")));
+        for duplicate in [
+            ["--stage", "other", "--stage", "M0"],
+            ["--cut", "a", "--anchor", "b"],
+            ["--from-record", "gtr_other", "--from-record", "gtr_original"],
+            ["--expected-digest", "bad", "--expected-digest", "good"],
+        ] {
+            let mut args = vec!["gate", "run"];
+            args.extend(duplicate);
+            assert!(parse_daemon_command(&args).is_err());
+        }
+        let log_path = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let from_file = parse_daemon_command(&["gate", "register", "--testlog-file", log_path])
+            .unwrap().unwrap();
+        assert_eq!(from_file.args["testlog"].as_str(), Some(include_str!("../Cargo.toml")));
+        assert!(parse_daemon_command(&["gate", "register", "--testlog-file", log_path, "--testlog-file", log_path]).is_err());
 
         // 2. Canonical world.show, world.explain, obligation.register, and newly wired flags.
         let ws = parse_daemon_command(&["world", "show", "--world", "sho.deplocal.1"]).unwrap().unwrap();

@@ -1,0 +1,32 @@
+//! A real CLI and two daemon lifetimes on one isolated shadow deployment.
+#![cfg(all(feature = "m0", unix))]
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[test]
+fn gate_measurement_replay_across_restart() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    let daemon = Path::new(env!("CARGO_BIN_EXE_fplined"));
+    let cli = std::env::var_os("FPLINE_BIN").map(PathBuf::from)
+        .unwrap_or_else(|| daemon.with_file_name("fpline"));
+    assert!(cli.is_file(), "provide the same-candidate fpline CLI through FPLINE_BIN");
+    let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let dir = std::env::temp_dir().join(format!("bd959-{}-{}", std::process::id(), started.as_nanos()));
+    std::fs::create_dir(&dir).expect("fresh BD-959 log directory");
+    let log = dir.join("gate.ndjson");
+    let run = Command::new("bash").arg(repo.join("tests/e2e/bd-959.sh"))
+        .env("FPLINE_BIN", cli).env("FPLINED_BIN", daemon)
+        .env("FPLINE_TESTLOG_OUT", &log).output().expect("launch BD-959");
+    let raw = std::fs::read(&log).expect("BD-959 test log");
+    let rows = fpline_formats::testlog::decode(&raw).expect("valid FMT-TESTLOG-1");
+    assert!(run.status.success(), "BD-959 {:?}, log {log:?}: {} {}",
+        run.status.code(), String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+    for step in ["short", "mismatch", "registered", "retry", "substitution", "historical", "unchanged"] {
+        assert!(rows.iter().any(|r| r.get("step").and_then(|v| v.as_str()) == Some(step)
+            && r.get("verdict").and_then(|v| v.as_str()) == Some("PASS")), "missing {step}");
+    }
+    assert_eq!(rows.last().unwrap().get("step").and_then(|v| v.as_str()), Some("run.end"));
+    assert_eq!(rows.last().unwrap().get("verdict").and_then(|v| v.as_str()), Some("PASS"));
+}

@@ -218,6 +218,24 @@ impl Record {
         Ok(out)
     }
 
+    /// Canonical trace projection for an already decoded record. The field
+    /// order is the wire order, including in typed values. Only run.start
+    /// loses host and runner. A virtual timestamp remains part of the trace.
+    pub fn encode_trace_line(&self) -> Result<Vec<u8>, CodecError> {
+        let mut projected = self.value.clone();
+        if self.get("step").and_then(Value::as_str) == Some("run.start")
+            && let Some(Value::Object(entries)) = projected.get_mut("observed").and_then(|v| v.get_mut("v"))
+        {
+            entries.retain(|(k, _)| !matches!(k.as_str(), "host" | "runner"));
+        }
+        if let Value::Object(fields) = &mut projected {
+            fields.retain(|(k, _)| !matches!(k.as_str(), "ts" | "run_id" | "elapsed_ms" | "crash_pack"));
+        }
+        let mut out = json_bytes(&projected)?;
+        out.push(b'\n');
+        Ok(out)
+    }
+
     pub fn decode_line(bytes: &[u8]) -> Result<Self, CodecError> {
         if bytes.len() > MAX_RECORD_BYTES {
             return Err(CodecError::LengthLimit {
