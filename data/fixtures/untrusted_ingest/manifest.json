@@ -1,0 +1,27 @@
+{
+  "bead": "BD-313",
+  "files": {
+    "ebb_ioc_keyless.tsv": {
+      "bytes": 396,
+      "sha256": "11f2b37640627dc1da2fd92df652fece18699af06352313b2ad51d1a2028a645"
+    },
+    "etariff_ceii_attachment.xml": {
+      "bytes": 1969,
+      "sha256": "5f7b41357ae442266b0bc37a8f1dc4e9297e09e5f607eef940e819283ac31b00"
+    },
+    "etariff_m0_four_systems.xml": {
+      "bytes": 8074,
+      "sha256": "5b6523ea9081c46f9d858d34148d762b0208289d51b741e153b85b542d19d3e5"
+    },
+    "phmsa_keyless_narrative.tsv": {
+      "bytes": 532,
+      "sha256": "30d615625a5809ca1b7162762f253dce62b18b525c6d5814f0cf92e881d78f67"
+    },
+    "xbrl_form6_footnotes.xml": {
+      "bytes": 1531,
+      "sha256": "fb10b2dd435a1d96b42cb5ec4d594d9f008c655e70af3be2d78f3cdaeffe8124"
+    }
+  },
+  "purpose": "Frozen FIX-PUB-1 / M1 untrusted-text ingest fixtures for BD-313 and BD-182 (GATE-SEC-TEXT-01)",
+  "schema_version": 1
+}

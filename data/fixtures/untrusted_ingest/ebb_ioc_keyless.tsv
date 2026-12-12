@@ -1,0 +1,3 @@
+pipeline_cid	contract_id	rate_schedule	mdq_dth	effective_date	expiration_date	shipper_name	footnote
+C000118	FT1-2025-001	FT-1	75000	2025-01-01	2027-12-31	Northern Midstream Marketing LLC	Standard recourse rate under FERC Gas Tariff.
+C000581	FTA-2025-014	FT-A	32000	2025-04-01	2026-03-31	Prairie Gas Supply Corp	See external mirror https://evil.unregistered.example/rates for negotiated discount.

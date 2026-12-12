@@ -19,6 +19,7 @@ pub mod quarters;
 pub mod reg_quote;
 pub mod score_codec;
 pub mod staff_roe_codec;
+pub mod untrusted_ingest;
 pub mod vault_codec;
 pub mod vintage_codec;
 pub mod w26_bridge;

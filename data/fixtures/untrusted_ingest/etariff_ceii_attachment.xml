@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document xmlns="http://ferc.gov/etariffExport.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <ferc_filing_data>
+    <tariff_id>505</tariff_id>
+    <tariff_title>GTN System Map Attachment</tariff_title>
+    <company_id>C000516</company_id>
+    <tariff_export_date>2025-07-01T12:00Z</tariff_export_date>
+    <schema_version>1</schema_version>
+    <export_schema_version>1</export_schema_version>
+    <record_data>
+      <record_id>5001</record_id>
+      <option_code>A</option_code>
+      <record_title>Station Schematic Attachment</record_title>
+      <record_content_desc>CEII marked attachment</record_content_desc>
+      <record_version_num>1.0.0</record_version_num>
+      <record_narrative_name xsi:nil="true"/>
+      <collation_value>500</collation_value>
+      <record_parent_id>0</record_parent_id>
+      <proposed_effective_date>2025-07-01</proposed_effective_date>
+      <priority_order>500</priority_order>
+      <record_content_type_code>1</record_content_type_code>
+      <record_binary_data>e1xydGYxXGFuc2kgQ1VJLy9DRUlJIC0gQ3JpdGljYWwgRW5lcmd5IEluZnJhc3RydWN0dXJlIEluZm9ybWF0aW9uLiBDb21wcmVzc29yIHN0YXRpb24gdG9wb2xvZ3kgZGlhZ3JhbSBvbWl0dGVkLn0=</record_binary_data>
+      <record_plain_text>CUI//CEII - Contains Critical Energy Infrastructure Information.</record_plain_text>
+      <record_change_type>NEW</record_change_type>
+      <filing_id>51601</filing_id>
+      <filing_title>GTN CEII Map Filing</filing_title>
+      <filing_type>580</filing_type>
+      <associated_filing_id xsi:nil="true"/>
+      <associated_record_id xsi:nil="true"/>
+      <associated_option_code xsi:nil="true"/>
+      <record_current_status>Filed</record_current_status>
+      <current_effective_date>2025-07-01</current_effective_date>
+      <ferc_order_date xsi:nil="true"/>
+      <ferc_action_status>CEII</ferc_action_status>
+      <suspend_motion>N</suspend_motion>
+    </record_data>
+  </ferc_filing_data>
+</document>
