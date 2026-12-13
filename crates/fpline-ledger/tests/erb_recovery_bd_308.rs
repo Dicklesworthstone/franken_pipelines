@@ -1282,6 +1282,113 @@ fn offline_recovery_requires_a_locked_complete_transfer_and_the_full_digest() {
 }
 
 #[test]
+fn restore_distinguishes_a_detached_frame_from_a_conflicting_or_withdrawn_publication() {
+    use fpline_ledger::recovery::{restore_bundle_to_empty_host_checked, verify_bundle_at_destination_checked};
+    let base = temp_dir("published-frame");
+    let dir = base.join("source");
+    let target = base.join("target");
+    fs::create_dir_all(dir.join("ops")).unwrap();
+    fs::write(dir.join("ops/forecast_vault.json"), b"sealed keys").unwrap();
+    let mut store = LedgerStore::open(dir.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut store, "frame");
+    drop(store);
+    let prepared = prepare_recovery_bundle(&dir, make_input("backup", true)).unwrap();
+    let file = &prepared.bundle_path;
+    let pin = &prepared.bundle_digest_hex;
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &prepared.bundle.registry_epochs;
+    let restore = |expected: Option<&str>, during: &dyn Fn()| restore_bundle_to_empty_host_checked(
+        &dir, &prepared.frame_bytes, expected, &target, "origin", "restore", &versions, epochs,
+        Some(&|_, keys| {
+            assert_eq!(keys, Some(b"sealed keys".as_slice()));
+            during();
+            Ok(())
+        }), |dst| rebuild_filings(dst, &prepared.bundle).map(Some),
+    );
+    let unexpected = || panic!("unverified publication reached private openings");
+    for blank in ["", " \t"] {
+        assert!(matches!(restore(Some(blank), &unexpected), Err(RecoveryError::BundleDigestMismatch { .. })));
+    }
+    let mut relabeled = prepared.bundle.clone();
+    relabeled.failure_domain_id = "other-host".into();
+    assert_eq!(relabeled.bundle_digest().unwrap(), prepared.bundle.bundle_digest().unwrap());
+    let replacement = relabeled.encode_frame(ERB_CURRENT_VERSION).unwrap();
+    assert!(matches!(restore(Some(pin), &|| fs::write(file, &replacement).unwrap()),
+        Err(RecoveryError::BundleDigestMismatch { .. })));
+    assert!(matches!(restore(None, &unexpected), Err(RecoveryError::BundleDigestMismatch { .. })));
+    let check = verify_bundle_at_destination_checked(&dir, &prepared.frame_bytes,
+        "origin", "backup", &versions, epochs, false, 0, Some(&|_, _| panic!("unverified frame")));
+    assert!(matches!(check, Err(RecoveryError::BundleDigestMismatch { .. })));
+    fs::write(file, &prepared.frame_bytes).unwrap();
+    let pending = dir.join(".erb.pending");
+    assert!(matches!(restore(Some(pin), &|| fs::rename(dir.join("erb"), &pending).unwrap()),
+        Err(RecoveryError::Io(e)) if e.contains("unpublished")));
+    fs::rename(pending, dir.join("erb")).unwrap();
+    let detached = base.join("historical.erb");
+    assert!(matches!(restore(Some(pin), &|| fs::rename(file, &detached).unwrap()),
+        Err(RecoveryError::BundleNotFound(_))));
+    assert!(!target.exists());
+    // A new offline request with a separately retained frame is legitimate.
+    assert_eq!(fs::read(&detached).unwrap(), prepared.frame_bytes);
+    let report = restore(Some(&pin.to_ascii_uppercase()), &|| {}).unwrap();
+    assert_eq!(report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert!(!file.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn published_verify_and_restore_reject_identical_replacement_directories() {
+    use fpline_ledger::recovery::{RestoreSource, restore_bundle_to_empty_host_checked, verify_bundle_at_destination_checked};
+    let base = temp_dir("source-pin");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let other = base.join("other");
+    let held = base.join("held");
+    let target = base.join("target");
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join("ops/forecast_vault.json"), b"sealed keys").unwrap();
+    let mut store = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut store, "same-cut");
+    drop(store);
+    let prepared = prepare_recovery_bundle(&primary, make_input("backup", true)).unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &prepared.bundle.registry_epochs;
+    for dir in [&backup, &other] {
+        let report = backup_bundle_to_domain(&primary, &prepared, dir, "origin", "backup", &versions, epochs).unwrap();
+        assert_eq!(report.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    }
+    let source = RestoreSource::open(&backup, &prepared.bundle_digest_hex).unwrap();
+    // Published readers pin an inode without acquiring a writer lock.
+    fs::File::open(&backup).unwrap().try_lock().unwrap();
+    let swap = || {
+        fs::rename(&backup, &held).unwrap();
+        fs::rename(&other, &backup).unwrap();
+    };
+    let refused = |result| {
+        assert!(matches!(result, Err(RecoveryError::Io(e)) if e.contains("selected recovery directory changed")));
+        assert!(!target.exists());
+        fs::rename(&backup, &other).unwrap();
+        fs::rename(&held, &backup).unwrap();
+    };
+    let during = |_: &[_], keys: Option<&[u8]>| {
+        assert_eq!(keys, Some(b"sealed keys".as_slice()));
+        swap();
+        Ok(())
+    };
+    let rebuild = |dir: &std::path::Path| rebuild_filings(dir, &prepared.bundle).map(Some);
+    swap();
+    refused(source.restore_to_empty_host(&target, "origin", "restore", &versions, epochs,
+        Some(&|_, _| panic!("stale selection reached private openings")), rebuild));
+    refused(source.restore_to_empty_host(&target, "origin", "restore", &versions, epochs, Some(&during), rebuild));
+    refused(restore_bundle_to_empty_host_checked(&backup, &prepared.frame_bytes, Some(&prepared.bundle_digest_hex),
+        &target, "origin", "restore", &versions, epochs, Some(&during), rebuild));
+    refused(verify_bundle_at_destination_checked(&backup, &prepared.frame_bytes, "origin", "backup",
+        &versions, epochs, false, 0, Some(&during)));
+    let restored = source.restore_to_empty_host(&target, "origin", "restore", &versions, epochs, None, rebuild).unwrap();
+    assert_eq!(restored.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+}
+
+#[test]
 fn restore_pins_the_verified_inventory_across_the_opening_check() {
     use fpline_ledger::recovery::restore_bundle_to_empty_host_checked;
 
