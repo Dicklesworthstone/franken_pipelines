@@ -294,7 +294,7 @@ impl ServiceNode {
         let flush_mode = fpline_runtime::storage::DurableFs::flush_mode(&osfs_init);
         fpline_runtime::storage::DurableFs::flush_dir(&mut osfs_init, data_dir, flush_mode)
             .map_err(|e| format!("sync service data dir: {e}"))?;
-        let anchors = load_anchors(&ops_dir, sessions.active_world())?;
+        let anchors = load_anchors(data_dir, sessions.active_world(), &ledger)?;
         let mut persisted_anchor_counter = load_anchor_counter(&ops_dir);
         if let Some((counter, latest)) = anchors.iter()
             .filter_map(|(id, stored)| anchor_number(id).map(|number| (number, stored)))
@@ -302,8 +302,7 @@ impl ServiceNode {
         {
             // Verify before draining queued work, reconciling retry keys or
             // publishing an anchor over an unexpectedly shortened history.
-            ledger.verify_published_cut(&latest.anchor)
-                .map_err(|e| format!("verify durable anchor {}: {e}", latest.anchor.anchor_id))?;
+            ledger.verify_published_cut(&latest.anchor).map_err(|e| e.to_string())?;
             persisted_anchor_counter = persisted_anchor_counter.max(counter);
         }
         let ledger_total_seq: u64 = ALL_SERVICE_CONTEXTS.iter().map(|c| ledger.head(*c).seq).sum();
@@ -1135,14 +1134,25 @@ impl ServiceNode {
                 data.insert("torn_tail_bytes".into(), JsonValue::unsigned(tail_bytes.len() as u64));
                 if quarantine_torn && !tail_bytes.is_empty() {
                     let qdir = self.data_dir.join("quarantine");
-                    if let Err(e) = fs::create_dir_all(&qdir) { return self.reply_refusal("log.verify", 542, "QuarantineWriteFailed", &format!("failed creating quarantine dir: {e}"), ExitCode::Degraded, vec![]); }
-                    let qname = format!(
-                        "torn-{}-{}.bin",
-                        ctx.as_str().to_ascii_lowercase(),
-                        torn_offset
-                    );
+                    if let Err(e) = create_private_dir_all(&qdir) { return self.reply_refusal("log.verify", 542, "QuarantineWriteFailed", &format!("failed creating quarantine dir: {e}"), ExitCode::Degraded, vec![]); }
+                    if !fs::symlink_metadata(&qdir).is_ok_and(|meta| meta.is_dir()) {
+                        return self.reply_refusal("log.verify", 542, "QuarantineWriteFailed", "Quarantine must be a local directory.", ExitCode::Degraded, vec![]);
+                    }
+                    // A subsequent tear can occur at the same offset. Retain
+                    // distinct evidence and verify identical retries in place.
                     let digest = hash(tail_bytes);
+                    let qname = format!(
+                        "torn-{}-{}-{}.bin",
+                        ctx.as_str().to_ascii_lowercase(),
+                        torn_offset,
+                        digest.to_hex(),
+                    );
                     let mut osfs = OsDurableFs::default();
+                    use fpline_runtime::storage::DurableFs;
+                    let mode = osfs.flush_mode();
+                    if let Err(e) = osfs.flush_dir(&self.data_dir, mode) {
+                        return self.reply_refusal("log.verify", 542, "QuarantineWriteFailed", &format!("failed syncing quarantine directory entry: {e}"), ExitCode::Degraded, vec![]);
+                    }
                     if let Err(e) = publish_durable_with_fs(
                         &mut osfs,
                         &qdir,
@@ -1150,7 +1160,7 @@ impl ServiceNode {
                         tail_bytes,
                         IntegrityCheck::Blake3(digest),
                         DurabilityClass::Durable,
-                        false,
+                        true,
                     ) {
                         return self.reply_refusal("log.verify", 542, "QuarantineWriteFailed", &format!("failed persisting torn tail quarantine: {e}"), ExitCode::Degraded, vec![]);
                     }
@@ -2679,7 +2689,7 @@ impl ServiceNode {
         )
         .map_err(|e| format!("publish anchor: {e}"))?;
         let stored = StoredAnchor { anchor, observed_at: evidence.observed_at().unix_seconds() };
-        stored.persist(&self.data_dir.join("ops"), self.sessions.active_world())?;
+        stored.persist(&self.data_dir, self.sessions.active_world())?;
         self.anchors.insert(anchor_id.clone(), stored);
         self.latest_anchor_id = Some(anchor_id.clone());
         self.pending_repair_anchor = false;
@@ -3388,9 +3398,24 @@ fn anchor_number(id: &str) -> Option<u64> {
     fpline_ledger::anchor::anchor_number(id)
 }
 
-fn load_anchors(dir: &Path, world: &WorldId) -> Result<BTreeMap<String, StoredAnchor>, String> {
+// Keep the last acknowledged cut outside the numbered archive. Otherwise
+// losing its newest file and the corresponding ledger suffix together looks
+// exactly like a clean restart at the preceding cut.
+const PUBLISHED_ANCHOR: &str = "published.anchor";
+
+fn load_anchors(
+    data_dir: &Path,
+    world: &WorldId,
+    ledger: &LedgerStore,
+) -> Result<BTreeMap<String, StoredAnchor>, String> {
+    let dir = data_dir.join("ops");
+    let reader = OsDurableFs::new();
+    // Older stores have only the archive. A present but unreadable copy
+    // cannot be treated as an older store.
+    let mut published = reader.read_bytes_bounded_opt(&data_dir.join(PUBLISHED_ANCHOR), json::MAX_BYTES)
+        .map_err(|e| format!("FPLINE-REF-542 read published anchor: {e}"))?;
     let mut anchors = BTreeMap::new();
-    for entry in fs::read_dir(dir).map_err(|e| format!("read anchor archive: {e}"))? {
+    for entry in fs::read_dir(&dir).map_err(|e| format!("read anchor archive: {e}"))? {
         let entry = entry.map_err(|e| format!("read anchor directory entry: {e}"))?;
         let name = entry.file_name();
         let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json")).filter(|s| s.starts_with("anc_")) else {
@@ -3401,22 +3426,57 @@ fn load_anchors(dir: &Path, world: &WorldId) -> Result<BTreeMap<String, StoredAn
         if anchor_number(id).is_none() || !meta.is_file() || meta.len() > json::MAX_BYTES as u64 {
             return Err(format!("invalid durable anchor file {id}"));
         }
-        let bytes = fpline_runtime::storage::DurableFs::read_bytes(&OsDurableFs::new(), &path)
+        let bytes = reader.read_bytes_bounded(&path, json::MAX_BYTES)
             .map_err(|e| format!("read durable anchor {id}: {e}"))?;
         let record = StoredAnchor::decode(&bytes, id, world)
             .ok_or_else(|| format!("corrupt or foreign durable anchor {id}"))?;
+        // A crash after archive publication can leave the copy one or more
+        // cuts behind. The newer immutable entries still win in that case.
+        if published.as_deref() == Some(bytes.as_slice()) {
+            published = None;
+        }
+        anchors.insert(id.to_owned(), record);
+    }
+    if let Some(bytes) = published {
+        let envelope = json::parse(&bytes)
+            .map_err(|e| format!("FPLINE-REF-542 invalid published anchor: {e}"))?;
+        let id = envelope.get("body").and_then(|body| body.get("id")).and_then(JsonValue::as_str)
+            .filter(|id| anchor_number(id).is_some())
+            .ok_or("FPLINE-REF-542 invalid published anchor ID")?;
+        let record = StoredAnchor::decode(&bytes, id, world)
+            .ok_or_else(|| format!("FPLINE-REF-542 corrupt or foreign published anchor {id}"))?;
+        if anchors.contains_key(id) {
+            return Err(format!("FPLINE-REF-542 published anchor {id} conflicts with its archive"));
+        }
+        // Restore only a missing latest entry, never a conflicting file or
+        // an unverified historical cut. Do not rewrite the receipt on error.
+        if anchors.keys().filter_map(|key| anchor_number(key)).max() > anchor_number(id) {
+            return Err(format!("FPLINE-REF-542 missing historical archive for published anchor {id}"));
+        }
+        ledger.verify_published_cut(&record.anchor).map_err(|e| e.to_string())?;
+        persist_archive_entry(&dir, id, &bytes)?;
         anchors.insert(id.to_owned(), record);
     }
     Ok(anchors)
 }
 
+fn persist_archive_entry(dir: &Path, id: &str, bytes: &[u8]) -> Result<(), String> {
+    publish_durable(
+        dir, &format!("{id}.json"), bytes,
+        IntegrityCheck::Blake3(hash(bytes)), DurabilityClass::Durable, true,
+    ).map(|_| ()).map_err(|e| format!("persist durable anchor {id}: {e}"))
+}
+
 impl StoredAnchor {
-    fn persist(&self, dir: &Path, world: &WorldId) -> Result<(), String> {
+    fn persist(&self, data_dir: &Path, world: &WorldId) -> Result<(), String> {
         let bytes = fpline_ledger::anchor::encode_stored_anchor_json(&self.anchor, self.observed_at, &world.to_string())?;
+        persist_archive_entry(&data_dir.join("ops"), &self.anchor.anchor_id, &bytes)?;
+        // Acknowledge only once both names have been flushed. The caller
+        // keeps the prior in-memory cut if this second publication fails.
         publish_durable(
-            dir, &format!("{}.json", self.anchor.anchor_id), &bytes,
-            IntegrityCheck::Blake3(hash(&bytes)), DurabilityClass::Durable, true,
-        ).map(|_| ()).map_err(|e| format!("persist durable anchor {}: {e}", self.anchor.anchor_id))
+            data_dir, PUBLISHED_ANCHOR, &bytes,
+            IntegrityCheck::Blake3(hash(&bytes)), DurabilityClass::Durable, false,
+        ).map(|_| ()).map_err(|e| format!("persist published anchor {}: {e}", self.anchor.anchor_id))
     }
 
     fn decode(bytes: &[u8], id: &str, world: &WorldId) -> Option<Self> {

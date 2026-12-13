@@ -2335,12 +2335,17 @@ fn acknowledged_gate_history_is_checked_before_repair_and_before_restart_publica
         let mut roles = all_roles();
         roles.insert(ServiceRoleCap::CiGateRunner);
         let ci = node.sessions_mut().issue("ci", roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+        let mut latest = String::new();
         for n in 1..=2 {
             let key = format!("fpline1:sho.deplocal.1:gate:m0:GATE-RB-04:loss:g{n}");
             let (exit, env) = call(&mut node, &ci, "gate.register", ledger_failure_args("check"), Some(&key));
             assert_eq!(exit, ExitCode::Ok, "{env:?}");
+            latest = env.get("anchor").unwrap().as_str().unwrap().to_owned();
             assert_eq!(node.ledger().head(ctx).seq, n);
         }
+        let query = BTreeMap::from([("anchor".into(), JsonValue::string(&latest))]);
+        let (exit, prior) = call(&mut node, &ci, "anchor.show", query.clone(), None);
+        assert_eq!(exit, ExitCode::Ok, "{prior:?}");
         let head = node.ledger().head(ctx);
         let path = node.ledger().active_segment_path(ctx);
         let saved = dir.join("retained.seg");
@@ -2377,10 +2382,120 @@ fn acknowledged_gate_history_is_checked_before_repair_and_before_restart_publica
         assert_eq!(fs::read(&keys).unwrap(), receipts);
         assert_eq!(fs::read(&path).unwrap(), replacement);
         assert_eq!(fs::read(&saved).unwrap(), original);
+
+        // Now lose the latest numbered archive as well. The preceding cut
+        // must not become authoritative or allow reuse of the second ID.
+        let entry = dir.join("ops").join(format!("{latest}.json"));
+        let copy = dir.join("published.anchor");
+        let archive = fs::read(&entry).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), archive);
+        fs::rename(&entry, dir.join("saved.anchor")).unwrap();
+        let error = open().err().expect("a missing archive cannot excuse a rollback");
+        assert!(error.contains("CELL-GATE") && error.contains("FPLINE-REF-542"), "{error}");
+        assert!(!entry.exists());
+        assert_eq!(archive_size(), count - 1);
+        assert_eq!(fs::read(&copy).unwrap(), archive);
+        assert_eq!(fs::read(&keys).unwrap(), receipts);
+        assert_eq!(fs::read(&path).unwrap(), replacement);
         fs::rename(&path, dir.join("diagnosed.seg")).unwrap();
         fs::rename(saved, &path).unwrap();
+        let mut recovered = open().unwrap();
+        assert_eq!(recovered.ledger().head(ctx), head);
+        assert_eq!(fs::read(&entry).unwrap(), archive);
+        let ci = recovered.sessions_mut().issue("ci", all_roles(), CallerSurface::InteractiveHuman, "fplined", 1000);
+        let (exit, restored) = call(&mut recovered, &ci, "anchor.show", query, None);
+        assert_eq!(exit, ExitCode::Ok, "{restored:?}");
+        assert_eq!(restored.get("anchor"), prior.get("anchor"));
+        assert_eq!(restored.get("data"), prior.get("data"));
+        drop(recovered);
         assert_eq!(open().unwrap().ledger().head(ctx), head);
+        assert_eq!(fs::read(&entry).unwrap(), archive);
     }
+}
+
+#[test]
+fn published_cut_rejects_corrupt_foreign_and_conflicting_copies_and_upgrades_legacy_stores() {
+    use fpline_ledger::anchor::{decode_stored_anchor_json, encode_stored_anchor_json};
+
+    let dir = temp_dir("bd023_anchor_conflict");
+    let open = || ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x36; 32], None);
+    let mut node = open().unwrap();
+    let user = node.sessions_mut().issue("op", all_roles(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (exit, view) = call(&mut node, &user, "anchor.show", BTreeMap::new(), None);
+    assert_eq!(exit, ExitCode::Ok, "{view:?}");
+    let id = view.get("anchor").unwrap().as_str().unwrap();
+    drop(node);
+    let entry = dir.join("ops").join(format!("{id}.json"));
+    let copy = dir.join("published.anchor");
+    let original = fs::read(&entry).unwrap();
+    let world = test_world().to_string();
+    let (observed, mut anchor) = decode_stored_anchor_json(&original, id, &world).unwrap();
+    let foreign = encode_stored_anchor_json(&anchor, observed, "sho.deplocal.2").unwrap();
+    anchor.policy_epoch += 1;
+    let conflict = encode_stored_anchor_json(&anchor, observed, &world).unwrap();
+    assert!(decode_stored_anchor_json(&conflict, id, &world).is_some());
+    fs::rename(&copy, dir.join("saved.anchor")).unwrap();
+    for (name, invalid) in [("corrupt", b"{}".to_vec()), ("foreign", foreign), ("conflict", conflict)] {
+        fs::write(&copy, &invalid).unwrap();
+        let error = open().err().expect("invalid copy cannot authorize publication");
+        assert!(error.contains("FPLINE-REF-542"), "{name} {error}");
+        assert_eq!(fs::read(&entry).unwrap(), original);
+        assert_eq!(fs::read(&copy).unwrap(), invalid);
+        fs::rename(&copy, dir.join(name)).unwrap();
+    }
+    // Stores predating the independent copy have only the numbered archive.
+    let mut node = open().unwrap();
+    let user = node.sessions_mut().issue("op", all_roles(), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (exit, next) = call(&mut node, &user, "anchor.show", BTreeMap::new(), None);
+    assert_eq!(exit, ExitCode::Ok, "{next:?}");
+    let next = next.get("anchor").unwrap().as_str().unwrap();
+    assert_ne!(next, id);
+    assert_eq!(fs::read(&copy).unwrap(), fs::read(dir.join("ops").join(format!("{next}.json"))).unwrap());
+    assert_eq!(fs::read(&entry).unwrap(), original);
+}
+
+#[test]
+fn interrupted_publication_recovers_the_committed_gate_once_even_if_the_copy_lags() {
+    let dir = temp_dir("bd023_interrupted_copy");
+    let open = || ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x37; 32], None).unwrap();
+    let issue = |node: &mut ServiceNode| node.sessions_mut().issue(
+        "ci", BTreeSet::from([ServiceRoleCap::CiGateRunner, ServiceRoleCap::PublicRead]),
+        CallerSurface::Service, "fplined", 1000,
+    );
+    let mut node = open();
+    let ci = issue(&mut node);
+    let copy = dir.join("published.anchor");
+    let older = dir.join("older.anchor");
+    fs::rename(&copy, &older).unwrap();
+    // An actual directory in the way of the second atomic rename forces
+    // the failure after the new immutable entry has become durable.
+    fs::create_dir(&copy).unwrap();
+    let key = "fpline1:sho.deplocal.1:gate:m0:GATE-RB-04:interrupted:g1";
+    let args = ledger_failure_args("interrupted publication");
+    let (exit, refused) = call(&mut node, &ci, "gate.register", args.clone(), Some(key));
+    assert_eq!(exit, ExitCode::Indeterminate, "{refused:?}");
+    assert_eq!(refused.get("refusal").unwrap().get("code"), Some(&JsonValue::string("FPLINE-REF-505")));
+    let committed = node.ledger().head(ContextId::CellGate);
+    assert_eq!(committed.seq, 1);
+    let archive = fs::read_dir(dir.join("ops")).unwrap().map(|p| p.unwrap().path())
+        .filter(|p| p.file_stem().unwrap().to_string_lossy().starts_with("anc_")).max().unwrap();
+    let bytes = fs::read(&archive).unwrap();
+    let id = archive.file_stem().unwrap().to_str().unwrap();
+    let (_, cut) = fpline_ledger::anchor::decode_stored_anchor_json(&bytes, id, &test_world().to_string()).unwrap();
+    assert_eq!(cut.contexts[&ContextId::CellGate], committed);
+    drop(node);
+    fs::rename(&copy, dir.join("blocked-copy")).unwrap();
+    fs::rename(older, &copy).unwrap();
+    let mut node = open();
+    let ci = issue(&mut node);
+    let (exit, retry) = call(&mut node, &ci, "gate.register", args, Some(key));
+    assert_eq!(exit, ExitCode::Ok, "{retry:?}");
+    assert_eq!(retry.get("data").unwrap().get("already_prepared"), Some(&JsonValue::Bool(true)));
+    assert_eq!(node.ledger().head(ContextId::CellGate), committed);
+    let next = retry.get("anchor").unwrap().as_str().unwrap();
+    assert_ne!(next, id);
+    assert_eq!(fs::read(&copy).unwrap(), fs::read(dir.join("ops").join(format!("{next}.json"))).unwrap());
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
 }
 
 #[test]

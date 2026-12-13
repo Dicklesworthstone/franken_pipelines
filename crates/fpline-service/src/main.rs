@@ -314,7 +314,12 @@ fn main() -> process::ExitCode {
         Ok(n) => n,
         Err(e) => {
             eprintln!("fplined startup failed: {e}");
-            return process::ExitCode::from(5);
+            let exit = if e.starts_with("FPLINE-REF-542 ") {
+                fpline_envelope::ExitCode::Degraded
+            } else {
+                fpline_envelope::ExitCode::FoundationIo
+            };
+            return process::ExitCode::from(exit as u8);
         }
     };
     #[cfg(feature = "m0")]
