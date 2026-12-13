@@ -766,6 +766,109 @@ fn ledger_cas_references_survive_missing_files_and_exclude_later_objects() {
 }
 
 #[test]
+fn fresh_backup_refuses_new_losses_without_consuming_the_destination() {
+    let base = temp_dir("retry-source");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let vault = primary.join("ops/forecast_vault.json");
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(&vault, b"{}").unwrap();
+    let mut store = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut store, "retry");
+    drop(store);
+    let mut cas = CasStore::open(primary.join("cas")).unwrap();
+    let (object, seal) = cas.put_bytes(b"sealed evidence").unwrap();
+    let chunk = cas.chunk_path(object.chunks[0].digest);
+    let root = cas.root_path(object.root);
+    drop(cas);
+    let journal = format!("cas/journal/{seal}.obseal");
+    let prepared = prepare_recovery_bundle(&primary, make_input("backup", true)).unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &prepared.bundle.registry_epochs;
+    let copy = || backup_bundle_to_domain(&primary, &prepared, &backup, "origin", "backup", &versions, epochs);
+    let saved = base.join("saved");
+    for (path, reason) in [
+        (primary.clone(), "missing recovery source"),
+        (primary.join("ledger"), "ledger contents differ"),
+        (vault, "ops:forecast_vault.json"),
+        (chunk, "missing sealed CAS chunk"),
+        (root, "cas_root:"),
+        (primary.join(&journal), "cas_seal:"),
+        (primary.join("cas"), "missing sealed CAS chunk"),
+    ] {
+        fs::rename(&path, &saved).unwrap();
+        let err = copy().unwrap_err();
+        assert!(matches!(&err, RecoveryError::Io(m) if m.contains(reason)), "{path:?}: {err:?}");
+        assert!(!backup.exists(), "source loss at {path:?} consumed the destination");
+        fs::rename(&saved, &path).unwrap();
+    }
+
+    // A loose entry must fail before even an empty existing directory
+    // receives a ledger. Correcting the source alone makes the retry safe.
+    fs::create_dir(&backup).unwrap();
+    let loose = primary.join("cas/journal/unlisted-directory");
+    fs::create_dir(&loose).unwrap();
+    assert!(matches!(copy(), Err(RecoveryError::Io(m)) if m.contains("non-regular")));
+    assert_eq!(fs::read_dir(&backup).unwrap().count(), 0);
+    fs::rename(loose, base.join("unlisted")).unwrap();
+    let original = copy().unwrap();
+    assert_eq!(original.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    fs::rename(&primary, &saved).unwrap();
+    assert_eq!(copy().unwrap(), original);
+
+    // Loss on the sole remaining copy still permits an honest partial restore.
+    fs::rename(backup.join(&journal), base.join("lost-seal")).unwrap();
+    let missing_seal = format!("missing_receipt:cas_seal:{seal}.obseal");
+    let target = base.join("restore");
+    let restored = restore_bundle_to_empty_host(&backup, &prepared.frame_bytes, Some(&prepared.bundle_digest_hex),
+        &target, "origin", "recovery", &versions, epochs,
+        |dir| rebuild_filings(dir, &prepared.bundle).map(Some)).unwrap();
+    for report in [copy().unwrap(), restored] {
+        assert_eq!(report.class_statuses[&ReplayClass::Integrity],
+            ReplayClassStatus::Partial { missing: vec![missing_seal.clone()] });
+    }
+    assert!(!target.join(journal).exists());
+    assert_eq!(fs::read(target.join(format!("cas/chunks/{}.chunk", object.chunks[0].digest))).unwrap(),
+        b"sealed evidence");
+}
+
+#[test]
+fn restore_pins_the_verified_inventory_across_the_opening_check() {
+    use fpline_ledger::recovery::restore_bundle_to_empty_host_checked;
+
+    let base = temp_dir("restore-transfer");
+    let source = base.join("source");
+    fs::create_dir_all(source.join("ops")).unwrap();
+    fs::write(source.join("ops/forecast_vault.json"), b"{}").unwrap();
+    let mut cas = CasStore::open(source.join("cas")).unwrap();
+    let (object, _) = cas.put_bytes(b"transfer").unwrap();
+    let chunk = cas.chunk_path(object.chunks[0].digest);
+    let saved = base.join("retained");
+    let prepared = prepare_recovery_bundle(&source, make_input("backup", true)).unwrap();
+    // Move the actual file in the interval between inventory and installation.
+    // No scheduler timing or concurrent writer is needed.
+    let restore = |target: &std::path::Path, from: &std::path::Path, to: &std::path::Path| {
+        restore_bundle_to_empty_host_checked(&source, &prepared.frame_bytes, Some(&prepared.bundle_digest_hex),
+            target, "origin", "restore", &BTreeSet::from([1, 2]), &prepared.bundle.registry_epochs,
+            Some(&|batches, vault| {
+                assert!(batches.is_empty());
+                assert_eq!(vault, Some(b"{}".as_slice()));
+                fs::rename(from, to).map_err(|e| e.to_string())
+            }), |_| Ok(false))
+    };
+    let lost = base.join("lost");
+    assert!(matches!(restore(&lost, &chunk, &saved), Err(RecoveryError::Io(m)) if m.contains(".chunk")));
+    assert!(saved.exists());
+    assert!(!lost.join("erb").exists());
+    let partial = base.join("partial");
+    let report = restore(&partial, &saved, &chunk).unwrap();
+    assert!(chunk.exists());
+    assert!(!partial.join(chunk.strip_prefix(&source).unwrap()).exists());
+    assert!(matches!(&report.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing } if missing.len() == 1 && missing[0].starts_with("missing_cas:")));
+}
+
+#[test]
 fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store() {
     let base = temp_dir("immutable");
     let primary = base.join("primary");
@@ -922,6 +1025,29 @@ fn numbered_anchor_must_match_the_replayed_cut_before_sealing_or_installation() 
     refuse();
     fs::write(backup.join(&path), &original).unwrap();
     assert_eq!(read_verified_bundle_context(&backup, bundle, ContextId::CellFil).unwrap().len(), 1);
+    #[cfg(unix)]
+    {
+        let stale = backup.join("projection/stale");
+        let journal = backup.join("cas/journal");
+        fs::create_dir_all(&stale).unwrap();
+        fs::create_dir_all(&journal).unwrap();
+        fs::write(stale.join("ignored"), b"untrusted projection").unwrap();
+        // Neither an unlisted CAS entry nor an ignored projection may
+        // leave the numbered anchor installed on a failed restore.
+        for (i, dir) in [&journal, &stale].into_iter().enumerate() {
+            let link = dir.join("loose");
+            std::os::unix::fs::symlink(backup.join(&path), &link).unwrap();
+            refuse();
+            fs::rename(link, base.join(format!("saved-link-{i}"))).unwrap();
+        }
+        let restored = restore_bundle_to_empty_host(&backup, &prepared.frame_bytes,
+            Some(&prepared.bundle_digest_hex), &target, "origin", "restored", &versions, epochs,
+            |dir| rebuild_filings(dir, bundle).map(Some)).unwrap();
+        assert!(restored.projections_rebuilt_from_genesis);
+        assert_eq!(restored.copied_projections_ignored, 1);
+        assert!(!target.join("projection").exists());
+        assert_eq!(fs::read(target.join(&path)).unwrap(), original);
+    }
     commit_pair(&mut store, "second");
     assert!(matches!(prepare(), Err(RecoveryError::Io(detail))
         if detail.contains("does not match sealed recovery anchor")));

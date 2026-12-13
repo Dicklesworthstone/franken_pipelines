@@ -893,15 +893,7 @@ pub fn backup_bundle_with_rebuild(
     } else {
         None
     };
-    // Refuse copying a newer history under an older seal. A CAS-only tree
-    // still goes through the same inventory and post-transfer cut checks.
-    let (cut, archive) = if is_real_dir_present(&norm_src.join("ledger"))? {
-        verified_cut_from(&norm_src, &decoded, LedgerSource::Primary)?
-    } else {
-        (RecoveryCut::default(), ArchivedCut::pinned(&norm_src, &decoded)?)
-    };
-    let vault = verified_vault(&norm_src, &decoded)?;
-    preflight_cas(&norm_src, &decoded, &cut)?;
+    let transfer = SealedTransfer::read(&norm_src, &decoded, LedgerSource::Primary)?;
     let _guard = match existing {
         Some(lock) => lock,
         None => {
@@ -913,21 +905,7 @@ pub fn backup_bundle_with_rebuild(
             lock
         }
     };
-    if let Some(entry) = archive {
-        entry.install(&norm_backup)?;
-    }
-
-    copy_sealed_ledger(&norm_src, &norm_backup, &decoded, &cut, LedgerSource::Primary)?;
-    drop(cut);
-    copy_sealed_cas(&norm_src, &norm_backup, &decoded)?;
-    if let Some(bytes) = vault {
-        install_vault(&norm_backup, &bytes)?;
-    }
-    // The source can advance during the copy. Publish the manifest last,
-    // after checking what actually arrived.
-    preflight_cas(&norm_backup, &decoded, &verified_cut(&norm_backup, &decoded)?.0)?;
-    let dst_erb_dir = ensure_real_subdir(&norm_backup, &["erb"])?;
-    write_atomic(&dst_erb_dir.join(format!("{canon_id}.erb")), &prepared.frame_bytes)?;
+    transfer.install(&norm_backup, &prepared.frame_bytes)?;
     verify()
 }
 
@@ -1135,38 +1113,112 @@ fn cas_receipt_path(id: &str) -> Result<Option<(&'static str, String)>, Recovery
     Ok(None)
 }
 
-// Transfer only the named objects. A later write (including a repaired
-// absence) cannot become part of an earlier cut by sharing the directory.
-fn copy_sealed_cas(src: &Path, dst: &Path, bundle: &EvidenceRecoveryBundle) -> Result<(), RecoveryError> {
-    if check_real_subdir_chain(src, &["cas"])?.is_none() {
-        return Ok(());
-    }
-    let mut files = BTreeMap::new();
-    for c in &bundle.cas_objects {
-        files.insert(("chunks", format!("{}.chunk", hex32(&c.root_digest))), c.root_digest);
-    }
-    for entry in &bundle.external_receipts {
-        if let Some(key) = cas_receipt_path(&entry.receipt_id)? {
-            files.insert(key, entry.digest);
+// Resolve the source before the first destination write. A failed copy
+// cannot be retried over an occupied directory without replacing evidence.
+struct SealedTransfer<'a> {
+    src: &'a Path,
+    bundle: &'a EvidenceRecoveryBundle,
+    source: LedgerSource,
+    cut: RecoveryCut,
+    archive: Option<ArchivedCut>,
+    vault: Option<Vec<u8>>,
+    sections: Vec<&'static str>,
+    cas: DestinationInventory,
+}
+
+impl<'a> SealedTransfer<'a> {
+    fn read(src: &'a Path, bundle: &'a EvidenceRecoveryBundle, source: LedgerSource) -> Result<Self, RecoveryError> {
+        if !is_real_dir_present(src)? {
+            return Err(RecoveryError::Io(format!("missing recovery source {}", src.display())));
         }
-    }
-    for section in ["chunks", "roots", "journal"] {
-        let Some(from) = check_real_subdir_chain(src, &["cas", section])? else { continue };
-        let to = ensure_real_subdir(dst, &["cas", section])?;
-        for path in sorted_dir_paths(&from)? {
-            if !is_regular_present(&path)? {
-                continue;
+        // Keep empty store directories and reject unsafe entries even when
+        // they are outside the seal. Only inventoried files will be copied.
+        let mut sections = Vec::new();
+        for section in ["chunks", "roots", "journal"] {
+            let Some(dir) = check_real_subdir_chain(src, &["cas", section])? else { continue };
+            for path in sorted_dir_paths(&dir)? {
+                if is_regular_present(&path)? {
+                    entry_utf8_name(&path)?;
+                }
             }
-            let name = entry_utf8_name(&path)?;
-            let Some(expected) = files.get(&(section, name.to_owned())) else { continue };
-            let bytes = read_regular_bytes(&path)?;
+            sections.push(section);
+        }
+        let (cut, archive) = verified_cut_from(src, bundle, source)?;
+        let vault = verified_vault(src, bundle)?;
+        let cas = preflight_cas(src, bundle, &cut)?;
+        // Absences declared at preparation are part of the cut. Losing a
+        // promised file afterwards must not freeze a new incomplete backup.
+        // An existing backup may be the last copy, so allow partial restore.
+        if matches!(source, LedgerSource::Primary) {
+            if vault.is_none() && vault_digest(bundle)?.is_some() {
+                return Err(RecoveryError::Io(format!("missing sealed {VAULT_RECEIPT}")));
+            }
+            for chunk in &bundle.cas_objects {
+                if !cas.cas_digests.contains_key(&chunk.root_digest) {
+                    return Err(RecoveryError::Io(format!("missing sealed CAS chunk {}", hex32(&chunk.root_digest))));
+                }
+            }
+            for r in &bundle.external_receipts {
+                if cas_receipt_path(&r.receipt_id)?.is_some() && !cas.receipt_digests.contains_key(&r.receipt_id) {
+                    return Err(RecoveryError::Io(format!("missing sealed {}", r.receipt_id)));
+                }
+            }
+        }
+        Ok(Self { src, bundle, source, cut, archive, vault, sections, cas })
+    }
+
+    fn install(self, dst: &Path, frame: &[u8]) -> Result<(), RecoveryError> {
+        let Self { src, bundle, source, cut, archive, vault, sections, cas } = self;
+        if let Some(entry) = archive {
+            entry.install(dst)?;
+        }
+        copy_sealed_ledger(src, dst, bundle, &cut, source)?;
+        drop(cut);
+        copy_sealed_cas(src, dst, &sections, &cas)?;
+        let has_vault = vault.is_some();
+        if let Some(bytes) = vault {
+            install_vault(dst, &bytes)?;
+        }
+        // Recheck the exact set we read, including on a partial restore.
+        // Neither a later repair nor a new loss may change it mid-transfer.
+        let installed = preflight_cas(dst, bundle, &verified_cut(dst, bundle)?.0)?;
+        if installed.cas_digests != cas.cas_digests || installed.receipt_digests != cas.receipt_digests
+            || verified_vault(dst, bundle)?.is_some() != has_vault
+        {
+            return Err(RecoveryError::Io("recovery inventory changed during transfer".into()));
+        }
+        let erb = ensure_real_subdir(dst, &["erb"])?;
+        write_atomic(&erb.join(format!("{}.erb", bundle.erb_id()?)), frame)
+    }
+}
+
+fn copy_sealed_cas(
+    src: &Path, dst: &Path, sections: &[&str], cas: &DestinationInventory,
+) -> Result<(), RecoveryError> {
+    for &section in sections {
+        let from = check_real_subdir_chain(src, &["cas", section])?
+            .ok_or_else(|| RecoveryError::Io(format!("missing CAS directory {section}")))?;
+        let to = ensure_real_subdir(dst, &["cas", section])?;
+        let copy = |name: &str, expected: &[u8; 32]| {
+            let bytes = read_regular_bytes(&from.join(name))?;
             let actual = hash(&bytes);
             if actual.as_bytes() != expected {
                 return Err(RecoveryError::BundleDigestMismatch {
                     expected: hex32(expected), observed: actual.to_hex(),
                 });
             }
-            write_atomic(&to.join(name), &bytes)?;
+            write_atomic(&to.join(name), &bytes)
+        };
+        if section == "chunks" {
+            for digest in cas.cas_digests.keys() {
+                copy(&format!("{}.chunk", hex32(digest)), digest)?;
+            }
+        } else {
+            for (id, digest) in &cas.receipt_digests {
+                if let Some((parent, name)) = cas_receipt_path(id)? && parent == section {
+                    copy(&name, digest)?;
+                }
+            }
         }
     }
     Ok(())
@@ -1212,7 +1264,9 @@ fn inventory_cas(
     Ok(())
 }
 
-fn preflight_cas(dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut) -> Result<(), RecoveryError> {
+fn preflight_cas(
+    dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut,
+) -> Result<DestinationInventory, RecoveryError> {
     let mut inv = DestinationInventory::default();
     inventory_cas(dir, bundle, &mut inv)?;
     let chunks = inv.cas_digests.iter();
@@ -1226,7 +1280,8 @@ fn preflight_cas(dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut)
             });
         }
     }
-    check_cas_coverage(dir, bundle, cut, &inv)
+    check_cas_coverage(dir, bundle, cut, &inv)?;
+    Ok(inv)
 }
 
 /// Evidence supplied by the destination projector. A success flag alone can
@@ -1467,10 +1522,14 @@ where
 
     // A missing decision must never be installed as an older, valid-looking
     // ordinary cut. Refuse before creating files or starting the projection.
-    let (cut, archive) = verified_cut(&norm_backup, &bundle)?;
-    let vault = verified_vault(&norm_backup, &bundle)?;
-    preflight_cas(&norm_backup, &bundle, &cut)?;
-    check_forecasts(check_vault, &cut, vault.as_deref())?;
+    let transfer = SealedTransfer::read(&norm_backup, &bundle, LedgerSource::Backup)?;
+    check_forecasts(check_vault, &transfer.cut, transfer.vault.as_deref())?;
+    // Ignored projections have no authority. Even their directory walk can
+    // fail, so finish it before claiming an empty host or installing an anchor.
+    let copied_projections_ignored = match check_real_subdir_chain(&norm_backup, &["projection"])? {
+        Some(pdir) => count_files_recursive(&pdir)?,
+        None => 0,
+    };
 
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).
@@ -1479,26 +1538,7 @@ where
     if !sorted_dir_paths(&norm_target)?.is_empty() {
         return Err(RecoveryError::TargetNotEmpty);
     }
-    if let Some(entry) = archive {
-        entry.install(&norm_target)?;
-    }
-    let copied_projections_ignored = match check_real_subdir_chain(&norm_backup, &["projection"])? {
-        Some(pdir) => count_files_recursive(&pdir)?,
-        None => 0,
-    };
-    copy_sealed_ledger(&norm_backup, &norm_target, &bundle, &cut, LedgerSource::Backup)?;
-    drop(cut);
-    copy_sealed_cas(&norm_backup, &norm_target, &bundle)?;
-    if let Some(bytes) = vault {
-        install_vault(&norm_target, &bytes)?;
-    }
-    // As in backup, publish the manifest only after verifying the installed cut.
-    preflight_cas(&norm_target, &bundle, &verified_cut(&norm_target, &bundle)?.0)?;
-    let tgt_erb = ensure_real_subdir(&norm_target, &["erb"])?;
-    write_atomic(
-        &tgt_erb.join(format!("{}.erb", bundle.erb_id()?)),
-        bundle_frame_bytes,
-    )?;
+    transfer.install(&norm_target, bundle_frame_bytes)?;
     // Step 3: Rebuild projections from genesis (never copy projections).
     let projections_rebuilt = rebuild_projections(&norm_target)
         .map_err(RecoveryError::ProjectionRebuildFailed)?;
