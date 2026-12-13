@@ -15,7 +15,7 @@ use fpline_formats::CodecError;
 use fpline_formats::erb::{
     BundleAbsenceEntry, BundleCasEntry, BundleExternalReceipt, BundleSegmentEntry,
     DestinationInventory, ERB_CURRENT_VERSION, EvidenceRecoveryBundle, RecoveryVerificationReport,
-    ReplayClass, evaluate_replay_classes,
+    PROJECTION_DIGEST_RECEIPT, ReplayClass, evaluate_replay_classes,
 };
 use fpline_runtime::storage::{
     DurabilityClass, DurableFs as _, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
@@ -413,6 +413,16 @@ pub fn prepare_recovery_bundle(
     data_dir: &Path,
     input: PrepareBundleInput,
 ) -> Result<PreparedErbArtifact, RecoveryError> {
+    prepare_recovery_bundle_with_projection(data_dir, input, None)
+}
+
+/// Seal the source projection's canonical digest into the original bundle
+/// identity. Ledger-only callers can still prepare a cut without a projector.
+pub fn prepare_recovery_bundle_with_projection(
+    data_dir: &Path,
+    input: PrepareBundleInput,
+    projection_digest: Option<[u8; 32]>,
+) -> Result<PreparedErbArtifact, RecoveryError> {
     let archive = if anchor_number(&input.anchor_id).is_some() {
         Some(ArchivedCut::read(data_dir, &input.anchor_id, &input.world_id,
             input.anchor_digest, input.stack_lock_digest)?)
@@ -424,6 +434,11 @@ pub fn prepare_recovery_bundle(
     if let Some(entry) = archive {
         external_receipts.push(BundleExternalReceipt {
             receipt_id: ANCHOR_RECEIPT.into(), digest: *hash(&entry.bytes).as_bytes(),
+        });
+    }
+    if let Some(digest) = projection_digest {
+        external_receipts.push(BundleExternalReceipt {
+            receipt_id: PROJECTION_DIGEST_RECEIPT.into(), digest,
         });
     }
     let mut cas_objects = Vec::new();
@@ -707,7 +722,7 @@ pub fn backup_bundle_with_rebuild(
         });
     }
     let verify = || {
-        let rebuilt = rebuild.is_some_and(|run| run(&norm_backup, &decoded).is_ok());
+        let rebuilt = rebuild.and_then(|run| run(&norm_backup, &decoded).ok());
         verify_bundle_at_destination(
             &norm_backup, &prepared.frame_bytes, source_domain_id, dest_domain_id,
             live_segment_versions, available_registry_epochs, rebuilt, 0,
@@ -852,6 +867,27 @@ fn preflight_cas(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<(), Reco
     Ok(())
 }
 
+/// Evidence supplied by the destination projector. A success flag alone can
+/// only satisfy older bundles with no sealed reference digest.
+#[derive(Clone, Copy, Debug)]
+pub enum ProjectionReplay {
+    Skipped,
+    RebuiltWithoutDigest,
+    Rebuilt([u8; 32]),
+}
+
+impl From<bool> for ProjectionReplay {
+    fn from(rebuilt: bool) -> Self {
+        if rebuilt { Self::RebuiltWithoutDigest } else { Self::Skipped }
+    }
+}
+
+impl From<Option<[u8; 32]>> for ProjectionReplay {
+    fn from(digest: Option<[u8; 32]>) -> Self {
+        digest.map_or(Self::Skipped, Self::Rebuilt)
+    }
+}
+
 /// Verify an `FMT-ERB-1` bundle against actual bytes present on disk at `dest_dir` (`BD-308`).
 #[allow(clippy::too_many_arguments)]
 pub fn verify_bundle_at_destination(
@@ -861,7 +897,7 @@ pub fn verify_bundle_at_destination(
     dest_domain_id: &str,
     live_segment_versions: &BTreeSet<u16>,
     available_registry_epochs: &BTreeMap<String, u64>,
-    projections_rebuilt_from_genesis: bool,
+    replay: impl Into<ProjectionReplay>,
     copied_projections_ignored: usize,
 ) -> Result<RecoveryVerificationReport, RecoveryError> {
     let (bundle, _) = EvidenceRecoveryBundle::decode_frame(frame_bytes)?;
@@ -872,13 +908,18 @@ pub fn verify_bundle_at_destination(
     } else {
         None
     };
+    let replay = replay.into();
     let mut inv = DestinationInventory {
         destination_domain_id: dest_domain_id.to_owned(),
         source_domain_id: source_domain_id.to_owned(),
         live_segment_versions: live_segment_versions.clone(),
         available_registry_epochs: available_registry_epochs.clone(),
         blinding_vault_present: expected_vault.is_some() && observed_vault == expected_vault,
-        projections_rebuilt_from_genesis,
+        projections_rebuilt_from_genesis: !matches!(replay, ProjectionReplay::Skipped),
+        rebuilt_projection_digest: match replay {
+            ProjectionReplay::Rebuilt(digest) => Some(digest),
+            _ => None,
+        },
         copied_projections_ignored,
         ..DestinationInventory::default()
     };
@@ -964,7 +1005,7 @@ pub fn verify_bundle_at_destination(
 /// 4. Re-hash every retained segment, CAS object, and receipt on `target_dir`.
 /// 5. Emit honest per-class `RecoveryVerificationReport`.
 #[allow(clippy::too_many_arguments)]
-pub fn restore_bundle_to_empty_host<F>(
+pub fn restore_bundle_to_empty_host<F, T>(
     backup_dir: &Path,
     bundle_frame_bytes: &[u8],
     expected_digest_hex: Option<&str>,
@@ -976,7 +1017,8 @@ pub fn restore_bundle_to_empty_host<F>(
     rebuild_projections: F,
 ) -> Result<RecoveryVerificationReport, RecoveryError>
 where
-    F: FnOnce(&Path) -> Result<bool, String>,
+    F: FnOnce(&Path) -> Result<T, String>,
+    T: Into<ProjectionReplay>,
 {
     let norm_backup = norm_dir_path(backup_dir)?;
     let norm_target = norm_dir_path(target_dir)?;

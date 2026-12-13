@@ -16,7 +16,8 @@ use fpline_ledger::batch::{ContextId, DeltaRecord};
 use fpline_ledger::recovery::{
     PrepareBundleInput, RecoveryError, backup_bundle_to_domain, backup_bundle_with_rebuild,
     load_bundle_by_id_or_digest, read_verified_bundle_context,
-    prepare_recovery_bundle, restore_bundle_to_empty_host, verify_bundle_at_destination,
+    prepare_recovery_bundle, prepare_recovery_bundle_with_projection, restore_bundle_to_empty_host,
+    verify_bundle_at_destination,
 };
 use fpline_ledger::store::LedgerStore;
 use fpline_projection::{
@@ -192,7 +193,7 @@ fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restor
         assert!(read().is_err());
         assert!(restore_bundle_to_empty_host(&destination, &prepared.frame_bytes,
             Some(&prepared.bundle_digest_hex), &target, "origin", "restored", &versions, epochs,
-            |_| panic!("an incomplete cut must not reach projection rebuild")).is_err());
+            |_| -> Result<bool, String> { panic!("an incomplete cut must not reach projection rebuild") }).is_err());
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
         let mut bad = fs::read(&saved).unwrap();
         bad[0] ^= 1;
@@ -226,7 +227,10 @@ fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store
     let mut writer = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
     commit_pair(&mut writer, "first");
     let first_head = writer.head(ContextId::CellFil);
-    let first = prepare_recovery_bundle(&primary, make_input("backup", true)).unwrap();
+    let unpinned = prepare_recovery_bundle(&primary, make_input("backup", true)).unwrap();
+    let expected = rebuild_filings(&primary, &unpinned.bundle).unwrap();
+    let first = prepare_recovery_bundle_with_projection(&primary, make_input("backup", true), Some(expected)).unwrap();
+    assert_ne!(first.erb_id, unpinned.erb_id);
     let versions = BTreeSet::from([1, 2]);
     let epochs = &first.bundle.registry_epochs;
     let copy = |prepared, dir: &std::path::Path| backup_bundle_with_rebuild(
@@ -240,6 +244,16 @@ fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store
     drop(lock);
     let original = copy(&first, &backup).unwrap();
     assert_eq!(original.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    let flag_only = verify_bundle_at_destination(&backup, &first.frame_bytes, "origin", "backup",
+        &versions, epochs, true, 0).unwrap();
+    assert_eq!(flag_only.class_statuses[&ReplayClass::Decode].tag(), "not_met");
+    let mut different = expected;
+    different[0] ^= 1;
+    let wrong = prepare_recovery_bundle_with_projection(&primary, make_input("backup", true), Some(different)).unwrap();
+    let mismatched = copy(&wrong, &base.join("mismatched")).unwrap();
+    assert!(mismatched.projections_rebuilt_from_genesis);
+    assert_eq!(mismatched.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    assert_eq!(mismatched.class_statuses[&ReplayClass::Decode].tag(), "not_met");
     let heads = fs::read(backup.join("ledger/combiner.heads")).unwrap();
     let frame = backup.join("erb").join(format!("{}.erb", first.erb_id));
     commit_pair(&mut writer, "second");
@@ -272,7 +286,7 @@ fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store
     let restored = base.join("restored");
     let result = restore_bundle_to_empty_host(&backup, &first.frame_bytes,
         Some(&first.bundle_digest_hex), &restored, "origin", "recovery", &versions, epochs,
-        |dir| rebuild_filings(dir, &first.bundle).map(|_| true)).unwrap();
+        |dir| rebuild_filings(dir, &first.bundle).map(Some)).unwrap();
     assert_eq!(result.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
     let reopened = LedgerStore::open(restored.join("ledger"), "local-posix-fs").unwrap();
     assert_eq!(reopened.head(ContextId::CellFil), first_head);
@@ -346,7 +360,7 @@ fn numbered_anchor_must_match_the_replayed_cut_before_sealing_or_installation() 
     let refuse = || {
         let result = restore_bundle_to_empty_host(&backup, &prepared.frame_bytes,
             Some(&prepared.bundle_digest_hex), &target, "origin", "restored", &versions, epochs,
-            |_| panic!("invalid anchor must be refused before projection replay"));
+            |_| -> Result<bool, String> { panic!("invalid anchor must be refused before projection replay") });
         assert!(result.is_err());
         assert!(!target.exists());
     };
@@ -670,7 +684,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
         let result = restore_bundle_to_empty_host(
             &backup_dir, &prepared.frame_bytes, Some(&prepared.bundle_digest_hex),
             &restore_dir, "primary-host-a", "recovery-host-c", &live_vers, &epochs,
-            |_| panic!("corrupt CAS must never be installed"),
+            |_| -> Result<bool, String> { panic!("corrupt CAS must never be installed") },
         );
         assert!(matches!(result, Err(RecoveryError::BundleDigestMismatch { .. })));
         assert_eq!(fs::read_dir(&restore_dir).unwrap().count(), 0);

@@ -19,7 +19,7 @@ use fpline_formats::CodecError;
 use fpline_formats::erb::{
     BundleAbsenceEntry, BundleCasEntry, BundleExternalReceipt, BundleSegmentEntry,
     DestinationInventory, ERB_CURRENT_VERSION, EvidenceRecoveryBundle, FMT_ERB_KIND, ReplayClass,
-    ReplayClassStatus, evaluate_replay_classes,
+    PROJECTION_DIGEST_RECEIPT, ReplayClassStatus, evaluate_replay_classes,
 };
 use fpline_formats::frame::{self, VersionPolicy};
 
@@ -265,6 +265,43 @@ fn erb_absence_listed() {
         }
         other => panic!("expected Integrity Partial, got {other:?}"),
     }
+}
+
+#[test]
+fn projection_receipt_requires_an_independent_rebuild_at_the_sealed_cut() {
+    let mut bundle = sample_bundle();
+    let legacy = bundle.bundle_digest().unwrap();
+    let expected = dig(b"projection at sealed cut");
+    bundle.external_receipts.push(BundleExternalReceipt {
+        receipt_id: PROJECTION_DIGEST_RECEIPT.into(),
+        digest: expected,
+    });
+    let pinned = bundle.bundle_digest().unwrap();
+    assert_ne!(pinned, legacy);
+    for version in [1, ERB_CURRENT_VERSION] {
+        let (decoded, _) = EvidenceRecoveryBundle::decode_frame(&bundle.encode_frame(version).unwrap()).unwrap();
+        assert_eq!(decoded.expected_projection_digest(), Some(expected));
+        assert_eq!(decoded.bundle_digest().unwrap(), pinned);
+    }
+
+    // Even an inventory containing every receipt cannot stand in for replay.
+    let mut dest = matching_destination(&bundle);
+    for observed in [None, Some(dig(b"different projection"))] {
+        dest.rebuilt_projection_digest = observed;
+        let report = evaluate_replay_classes(&bundle, &dest).unwrap();
+        assert_eq!(report.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+        assert!(matches!(&report.class_statuses[&ReplayClass::Decode],
+            ReplayClassStatus::NotMet { reason } if reason.contains("projection digest")));
+    }
+    let mismatch = evaluate_replay_classes(&bundle, &dest).unwrap();
+    dest.receipt_digests.remove(PROJECTION_DIGEST_RECEIPT);
+    dest.rebuilt_projection_digest = Some(expected);
+    let matched = evaluate_replay_classes(&bundle, &dest).unwrap();
+    assert_eq!(matched.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert_ne!(mismatch.report_digest, matched.report_digest);
+    dest.projections_rebuilt_from_genesis = false;
+    assert_eq!(evaluate_replay_classes(&bundle, &dest).unwrap()
+        .class_statuses[&ReplayClass::Decode].tag(), "not_met");
 }
 
 #[test]

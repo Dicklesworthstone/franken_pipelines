@@ -3,6 +3,7 @@
 
 use fpline_core::{DeploymentId, Opid, WorldId, hash};
 use fpline_envelope::{ExitCode, JsonValue};
+use fpline_formats::erb::{ERB_CURRENT_VERSION, PROJECTION_DIGEST_RECEIPT};
 use fpline_ledger::{ContextId, DeltaRecord, LedgerStore};
 use fpline_object::CasStore;
 use fpline_service::{CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap};
@@ -10,6 +11,10 @@ use fpline_time::{Instant, TimeEvidence, TimeSource};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+fn class_status<'a>(report: &'a JsonValue, class: &str) -> &'a str {
+    report.get("classes").unwrap().get(class).unwrap().get("status").unwrap().as_str().unwrap()
+}
 
 #[test]
 fn service_verifies_and_restores_the_combined_filing_cut() {
@@ -50,6 +55,7 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
         deployment: DeploymentId::new("deplocal").unwrap(), opid: Opid::new(1).unwrap(),
     };
     let mut node = ServiceNode::open(ProcessRole::Daemon, &primary, world.clone(), [0x23; 32], None).unwrap();
+    let source_digest = node.projection().canonical_digest().unwrap();
     let credential = node.sessions_mut().issue("operator",
         BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::PublicRead, ServiceRoleCap::RepairAdmin]),
         CallerSurface::InteractiveHuman, "fplined", 1000);
@@ -79,6 +85,11 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert!(!backup.join("ops/node_state.json").exists());
     assert!(!backup.join("published.anchor").exists());
     assert_eq!(data["backup_report"].get("projections_rebuilt_from_genesis"), Some(&JsonValue::Bool(true)));
+    assert_eq!(class_status(&data["backup_report"], "decode"), "partial");
+    let sealed = fpline_ledger::recovery::load_bundle_by_id_or_digest(
+        &backup, data["erb_id"].as_str().unwrap(),
+    ).unwrap();
+    assert_eq!(sealed.bundle.expected_projection_digest(), Some(source_digest));
     // No blinding vault was requested. A verified transfer is still partial.
     assert_eq!(data["backup_complete"], JsonValue::Bool(false));
     let requested = root.join("requested-vault");
@@ -102,7 +113,33 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
         assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
         reply.envelope.data()["report"].get("projections_rebuilt_from_genesis").cloned().unwrap()
     };
-    assert_eq!(rebuild(&call("replay.bundle.verify", verify.clone(), None)), JsonValue::Bool(true));
+    let checked = call("replay.bundle.verify", verify.clone(), None);
+    assert_eq!(rebuild(&checked), JsonValue::Bool(true));
+    assert_eq!(class_status(&checked.envelope.data()["report"], "decode"), "partial");
+
+    // Keep valid framing, a matching ID and every file intact. Only the
+    // expected result of projecting the authority log is different.
+    let mut wrong = sealed.bundle.clone();
+    wrong.external_receipts.iter_mut().find(|r| r.receipt_id == PROJECTION_DIGEST_RECEIPT)
+        .unwrap().digest[0] ^= 1;
+    let wrong_id = wrong.erb_id().unwrap();
+    assert_ne!(wrong_id, sealed.erb_id);
+    fs::write(backup.join("erb").join(format!("{wrong_id}.erb")), wrong.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
+    let mut wrong_verify = verify.clone();
+    wrong_verify.insert("erb_id".into(), JsonValue::string(&wrong_id));
+    let mismatch = call("replay.bundle.verify", wrong_verify, None);
+    assert_eq!(rebuild(&mismatch), JsonValue::Bool(true));
+    assert_eq!(class_status(&mismatch.envelope.data()["report"], "integrity"), "partial");
+    assert_eq!(class_status(&mismatch.envelope.data()["report"], "decode"), "not_met");
+    let refused_target = root.join("refused");
+    let refused = call("replay.restore.run", BTreeMap::from([
+        ("digest".into(), JsonValue::string(&wrong_id)),
+        ("source_dir".into(), JsonValue::string(backup.to_string_lossy())),
+        ("target".into(), JsonValue::string(refused_target.to_string_lossy())),
+    ]), Some("fpline1:sho.deplocal.1:erb:m0:mismatch:FY2025:g0"));
+    assert_eq!(refused.exit, ExitCode::DomainLaw, "{}", refused.human);
+    assert!(refused.human.contains("projection digest"), "{}", refused.human);
+    assert!(!refused_target.exists());
     let frame = backup.join("erb").join(format!("{}.erb", data["erb_id"].as_str().unwrap()));
     let retained_frame = root.join("retained.erb");
     fs::rename(&frame, &retained_frame).unwrap();
@@ -183,6 +220,7 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     fs::rename(missing_chunk, &copied).unwrap();
     let result = recover();
     assert_eq!(rebuild(&result), JsonValue::Bool(true));
+    assert_eq!(class_status(&result.envelope.data()["report"], "decode"), "partial");
     assert_eq!(result.envelope.anchor(), Some(original_id));
     assert_eq!(fs::read(recovered.join(&archive)).unwrap(), original);
     #[cfg(unix)]

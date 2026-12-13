@@ -19,6 +19,9 @@ use crate::{CodecError, canonical_set};
 pub const FMT_ERB_KIND: u16 = 0xE2B1;
 /// Current `FMT-ERB-1` wire version (`N = 2` so both `v1` (N-1) and `v2` (N) live readers decode).
 pub const ERB_CURRENT_VERSION: u16 = 2;
+/// Canonical projection digest at the original cut. Only a genesis rebuild
+/// can supply the observation for this receipt (§39.5).
+pub const PROJECTION_DIGEST_RECEIPT: &str = "projection:genesis:v1";
 /// Maximum bounded wire body size (8 MiB).
 pub const MAX_ERB_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum entries in any single ERB collection (prevents DoS on malformed length prefixes).
@@ -154,6 +157,14 @@ impl ClassifiedOutput for EvidenceRecoveryBundle {
 }
 
 impl EvidenceRecoveryBundle {
+    /// Earlier bundles may lack a reference digest for the decoded state.
+    #[must_use]
+    pub fn expected_projection_digest(&self) -> Option<[u8; 32]> {
+        self.external_receipts.iter()
+            .find(|r| r.receipt_id == PROJECTION_DIGEST_RECEIPT)
+            .map(|r| r.digest)
+    }
+
     /// Compute the exact monotone set-union confidentiality lane join across all contents (`INV-OT-04`).
     #[must_use]
     pub fn compute_lane_join(&self) -> BTreeSet<String> {
@@ -507,6 +518,8 @@ pub struct DestinationInventory {
     pub blinding_vault_present: bool,
     /// Whether projections at the destination were rebuilt from genesis (never trusted from copies, `§39.5`).
     pub projections_rebuilt_from_genesis: bool,
+    /// Observed canonical state, independent of stored file and receipt digests.
+    pub rebuilt_projection_digest: Option<[u8; 32]>,
     /// Count of any copied projection files found in the transfer and explicitly ignored before rebuild.
     pub copied_projections_ignored: usize,
 }
@@ -535,7 +548,8 @@ pub struct RecoveryVerificationReport {
 ///   - `Met` iff separate failure domain + every reachable object present & matching digest +
 ///     empty `absence_list` + blinding vault included & present.
 /// - `Decode`:
-///   - `NotMet` if `Integrity` is `NotMet` or if `projections_rebuilt_from_genesis` is false (`§39.5`).
+///   - `NotMet` if integrity fails, genesis replay is skipped, or a sealed projection
+///     digest lacks a matching observation from that replay (`§39.5`).
 ///   - `Partial { missing }` naming every missing segment format decoder version, missing registry
 ///     epoch, or inherited `Integrity::Partial` item.
 ///   - `Met` iff `Integrity` is `Met` + projections rebuilt from genesis + all decoders & registry
@@ -576,6 +590,11 @@ pub fn evaluate_replay_classes(
         }
     }
     for r in &canon.external_receipts {
+        // This receipt describes a derived result. It neither requires a
+        // stored projection nor counts as a verified authority object.
+        if r.receipt_id == PROJECTION_DIGEST_RECEIPT {
+            continue;
+        }
         total_authority_objects += 1;
         match dest.receipt_digests.get(&r.receipt_id) {
             Some(obs) if *obs == r.digest => verified_authority_objects += 1,
@@ -612,6 +631,11 @@ pub fn evaluate_replay_classes(
         _ if !dest.projections_rebuilt_from_genesis => ReplayClassStatus::NotMet {
             reason: "projections were not rebuilt from genesis; copied projections have no authority (§39.5)"
                 .into(),
+        },
+        _ if canon.expected_projection_digest().is_some_and(|expected| {
+            dest.rebuilt_projection_digest != Some(expected)
+        }) => ReplayClassStatus::NotMet {
+            reason: "rebuilt projection digest is missing or differs from the sealed cut".into(),
         },
         _ => {
             let mut decode_missing = partial_missing.clone();

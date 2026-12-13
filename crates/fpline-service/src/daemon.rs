@@ -2188,7 +2188,17 @@ impl ServiceNode {
         let dest_domain = match optional_str_arg(args, "destination_domain", "backup-domain") { Ok(s) => s.to_owned(), Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
         let include_vault = match optional_bool_arg(args, "include_blinding_vault", false) { Ok(b) => b, Err(m) => return self.reply_refusal(verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let epochs = self.erb_registry_epochs();
-        let prepared = match fpline_ledger::recovery::prepare_recovery_bundle(
+        // A non-projecting write can advance the anchor without changing
+        // projected rows. The anchor ID is itself part of the digest.
+        let cut = ProjectionCut::from_heads(anchor.anchor_id.clone(), Self::projected_heads_from_anchor(&anchor));
+        let projection_digest = match self.projection.sealed_digest().filter(|_| self.projection.cut() == &cut) {
+            Some(digest) => digest,
+            None => match self.replay_filing_cut(cut).and_then(|store| store.canonical_digest()) {
+                Ok(digest) => digest,
+                Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
+            },
+        };
+        let prepared = match fpline_ledger::recovery::prepare_recovery_bundle_with_projection(
             &self.data_dir,
             fpline_ledger::recovery::PrepareBundleInput {
                 anchor_id: anchor.anchor_id.clone(),
@@ -2202,6 +2212,7 @@ impl ServiceNode {
                 absence_list: Vec::new(),
                 extra_lanes: BTreeSet::new(),
             },
+            Some(projection_digest),
         ) {
             Ok(p) => p,
             Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
@@ -2287,10 +2298,10 @@ impl ServiceNode {
             dest_dom_opt.as_deref().unwrap_or(&loaded.bundle.failure_domain_id)
         };
         let copied_projections = count_regular_files_readonly(&dest_dir.join("projection"));
-        let rebuilt_ok = if verify_rebuild {
-            self.verify_disposable_projection_rebuild(&dest_dir, &loaded.bundle).is_ok()
+        let rebuilt_digest = if verify_rebuild {
+            self.verify_disposable_projection_rebuild(&dest_dir, &loaded.bundle).ok()
         } else {
-            false
+            None
         };
         let live_vers = BTreeSet::from([1u16, 2u16]);
         let epochs = self.erb_registry_epochs();
@@ -2301,7 +2312,7 @@ impl ServiceNode {
             dest_domain,
             &live_vers,
             &epochs,
-            rebuilt_ok,
+            rebuilt_digest,
             copied_projections,
         ) {
             Ok(rep) => {
@@ -2380,8 +2391,13 @@ impl ServiceNode {
         // Missing objects may be reported as partial only when the live
         // projectors can actually restart without them. Check that before the
         // first target write so a repaired backup can retry the same request.
-        if let Err(e) = self.verify_disposable_projection_rebuild(&source_dir, &loaded.bundle) {
-            return self.reply_refusal(verb, 201, "RestoreFailed", &e, ExitCode::DomainLaw, vec![]);
+        let replayed = match self.verify_disposable_projection_rebuild(&source_dir, &loaded.bundle) {
+            Ok(digest) => digest,
+            Err(e) => return self.reply_refusal(verb, 201, "RestoreFailed", &e, ExitCode::DomainLaw, vec![]),
+        };
+        if loaded.bundle.expected_projection_digest().is_some_and(|expected| expected != replayed) {
+            return self.reply_refusal(verb, 201, "RestoreFailed",
+                "Rebuilt projection digest differs from the sealed cut.", ExitCode::DomainLaw, vec![]);
         }
         match fpline_ledger::recovery::restore_bundle_to_empty_host(
             &source_dir,
@@ -2393,7 +2409,7 @@ impl ServiceNode {
             &live_vers,
             &epochs,
             |restored_dir| {
-                let rebuilt = ServiceNode::open(ProcessRole::Daemon, restored_dir, world, secret, None)?;
+                let mut rebuilt = ServiceNode::open(ProcessRole::Daemon, restored_dir, world, secret, None)?;
                 // The recovery engine checks the installed manifest around
                 // this callback. Check the resulting writer state independently
                 // of whether a context came from generations or the journal.
@@ -2413,8 +2429,14 @@ impl ServiceNode {
                 {
                     return Err(format!("restored anchor mismatch for {id}"));
                 }
-                let _ = rebuilt.projection.canonical_digest().map_err(|e| e.to_string())?;
-                Ok(true)
+                // Compare the restarted backend to the disposable replay at
+                // the archived ID. Only this temporary in-memory cut changes.
+                let cut = ProjectionCut::from_heads(id.clone(), Self::projected_heads_from_anchor(installed));
+                let digest = rebuilt.projection.seal_cut(cut).map_err(|e| e.to_string())?;
+                if digest != replayed {
+                    return Err(format!("restored projection differs from backup replay at {id}"));
+                }
+                Ok(fpline_ledger::recovery::ProjectionReplay::Rebuilt(digest))
             },
         ) {
             Ok(rep) => {
