@@ -296,6 +296,36 @@ impl std::error::Error for LedgerError {}
 
 type CrossContextEntry = (ContextId, String, String, Vec<DeltaRecord>, Vec<HeadWitness>);
 
+// Remember the actual encoding that was verified, including legacy v1 bytes.
+// A reconstructed head alone cannot detect an added tail or a damaged footer.
+#[derive(Clone, Copy)]
+struct SegmentPin {
+    len: usize,
+    digest: Digest,
+    snapshot: bool,
+}
+
+// A witness described the state at submission. A later update to that
+// subject is fine, provided the observed batch itself is still reachable.
+fn retains_witness(history: &[LedgerBatch], witness: &HeadWitness) -> bool {
+    if witness.expected_seq == 0 {
+        return witness.expected_digest == ContextHead::GENESIS.digest;
+    }
+    usize::try_from(witness.expected_seq - 1).ok()
+        .and_then(|i| history.get(i))
+        .is_some_and(|batch| {
+            batch.context == witness.context && batch.seq == witness.expected_seq
+                && (witness.subject == "*" || batch.deltas.iter().any(|d| d.subject == witness.subject))
+                && batch.digest() == witness.expected_digest
+        })
+}
+
+fn include_sources(contexts: &mut BTreeSet<ContextId>, batch: &LedgerBatch) {
+    contexts.insert(batch.context);
+    contexts.extend(batch.witnesses.iter().map(|w| w.context));
+    contexts.extend(batch.deltas.iter().flat_map(|d| d.refs.iter().map(|r| r.context)));
+}
+
 /// Single-writer Trench authority log across M0 contexts.
 pub struct LedgerStore {
     root_dir: PathBuf,
@@ -315,7 +345,7 @@ pub struct LedgerStore {
     generations: BTreeMap<ContextId, u64>,
     staged_combiner: BTreeMap<String, Vec<LedgerBatch>>,
     committed_combiner: BTreeMap<String, combiner::CommittedTransaction>,
-    active_combiner_segments: BTreeMap<ContextId, Digest>,
+    active_segments: BTreeMap<ContextId, SegmentPin>,
     laws: Vec<Box<dyn CommitLaw>>,
 }
 
@@ -457,7 +487,7 @@ impl LedgerStore {
             generations: BTreeMap::new(),
             staged_combiner: BTreeMap::new(),
             committed_combiner: BTreeMap::new(),
-            active_combiner_segments: BTreeMap::new(),
+            active_segments: BTreeMap::new(),
             laws: vec![
                 Box::new(AllocationConservationLaw),
                 Box::new(CellEpBoundaryLaw),
@@ -465,6 +495,19 @@ impl LedgerStore {
         };
         store.load_existing_segments()?;
         store.load_committed_transactions()?;
+        // The provider may be installed by a different transaction, so only
+        // check historical witnesses after every context has been recovered.
+        for batch in store.batches.values().flatten() {
+            for witness in &batch.witnesses {
+                if !retains_witness(store.batches_for(witness.context), witness) {
+                    return Err(LedgerError::WriterDegraded(RuntimeRefusal::writer_degraded(
+                        batch.context.as_str(), batch.seq - 1,
+                        format!("{} seq {} lost its witness to {} seq {}",
+                            batch.context, batch.seq, witness.context, witness.expected_seq),
+                    )));
+                }
+            }
+        }
         Ok(store)
     }
 
@@ -527,16 +570,20 @@ impl LedgerStore {
         self.root_dir.join(context.as_str())
     }
 
+    fn active_snapshot(&self, context: ContextId) -> Option<Digest> {
+        self.active_segments.get(&context).filter(|pin| pin.snapshot).map(|pin| pin.digest)
+    }
+
     pub fn active_segment_name(&self, context: ContextId) -> String {
-        if let Some(digest) = self.active_combiner_segments.get(&context) {
-            return combiner::snapshot_name(*digest);
+        if let Some(digest) = self.active_snapshot(context) {
+            return combiner::snapshot_name(digest);
         }
         let generation = self.generations.get(&context).copied().unwrap_or(1);
         format!("gen-{generation:06}.seg")
     }
 
     pub fn active_segment_path(&self, context: ContextId) -> PathBuf {
-        if self.active_combiner_segments.contains_key(&context) {
+        if self.active_snapshot(context).is_some() {
             return self.combiner_dir().join(self.active_segment_name(context));
         }
         self.context_dir(context).join(self.active_segment_name(context))
@@ -587,7 +634,7 @@ impl LedgerStore {
             }
             let current = self.head(ctx);
             if current.seq < published.seq && self.is_degraded(ctx).is_none()
-                && !self.active_combiner_segments.contains_key(&ctx)
+                && self.active_snapshot(ctx).is_none()
                 && let Some(&generation) = self.generations.get(&ctx).filter(|&&n| n > 1)
             {
                 let expected = retirement_digest(ctx, generation, &anchor.anchor_id, published, current);
@@ -857,17 +904,19 @@ impl LedgerStore {
         if verify_os_dirs {
             self.verify_pinned_root_dir()?;
         }
+        self.check_append_sources(fs, std::slice::from_ref(&batch))?;
         ensure_real_ledger_dir(&dir, false)?;
         // A committed combiner snapshot is immutable evidence. Roll the next ordinary
         // append into a new standard generation instead of replacing that snapshot.
         let mut generation = self.generations.get(&context).copied().unwrap_or(1);
-        if self.active_combiner_segments.contains_key(&context) {
+        if self.active_snapshot(context).is_some() {
             generation = generation.checked_add(1).ok_or_else(|| LedgerError::Io {
                 detail: "ledger generation exhausted".to_owned(),
             })?;
         }
         let seg_name = format!("gen-{generation:06}.seg");
         let seg_digest = hash::hash(&seg_bytes);
+        let new_file = self.active_segments.get(&context).is_none_or(|pin| pin.snapshot);
         let publication = (|| {
             // An existing directory may have survived an earlier failed flush.
             // Re-confirm its name before acknowledging any referenced segment.
@@ -883,7 +932,7 @@ impl LedgerStore {
                 &seg_bytes,
                 IntegrityCheck::Blake3(seg_digest),
                 durability,
-                false,
+                new_file,
             )
         })();
         if let Err(fault) = publication {
@@ -924,7 +973,9 @@ impl LedgerStore {
         }
         self.batches.insert(context, candidate_batches);
         self.generations.insert(context, generation);
-        self.active_combiner_segments.remove(&context);
+        self.active_segments.insert(context, SegmentPin {
+            len: seg_bytes.len(), digest: seg_digest, snapshot: false,
+        });
 
         let mut mmr = MmrAccumulator::new();
         for b in self.batches_for(context) {
@@ -941,6 +992,74 @@ impl LedgerStore {
             backend_manifest_digest: self.backend_manifest_digest(),
             segment_file: seg_name,
         })
+    }
+
+    /// Appends rebuild whole segments from memory. Before replacing a file or
+    /// committing a dependency, make sure its original bytes are still there.
+    /// Failure precedes submission: no uncertain write and no consumed seq.
+    fn check_append_sources(
+        &mut self,
+        fs: &impl DurableFs,
+        batches: &[LedgerBatch],
+    ) -> Result<(), LedgerError> {
+        let mut contexts = BTreeSet::new();
+        for batch in batches {
+            include_sources(&mut contexts, batch);
+        }
+        self.check_active_sources(fs, contexts)
+    }
+
+    fn check_active_sources(
+        &mut self,
+        fs: &impl DurableFs,
+        mut contexts: BTreeSet<ContextId>,
+    ) -> Result<(), LedgerError> {
+        // Re-encoding a whole history also carries forward old dependencies.
+        // Visit each context once, including cycles between transaction members.
+        let mut visited = BTreeSet::new();
+        while let Some(ctx) = contexts.difference(&visited).next().copied() {
+            visited.insert(ctx);
+            for batch in self.batches_for(ctx) {
+                include_sources(&mut contexts, batch);
+                if let Some(id) = &batch.combiner_tx_id {
+                    self.include_transaction_members(&mut contexts, id)?;
+                }
+            }
+        }
+        self.check_commit_markers(&contexts)?;
+        let os = OsDurableFs::new();
+        for ctx in contexts {
+            if let Some(refusal) = self.degraded.get(&ctx) {
+                return Err(LedgerError::WriterDegraded(refusal.clone()));
+            }
+            // A generation that appeared while this writer was open wins on
+            // restart. Writing the cached generation would lose the new batch.
+            let latest = Self::latest_generation(&self.context_dir(ctx))?;
+            if latest > self.generations.get(&ctx).copied().unwrap_or(0) {
+                let refusal = RuntimeRefusal::writer_degraded(
+                    ctx.as_str(), 0, format!("unexpected {ctx} generation {latest} since open"),
+                );
+                self.degraded.insert(ctx, refusal.clone());
+                return Err(LedgerError::WriterDegraded(refusal));
+            }
+            let Some(pin) = self.active_segments.get(&ctx) else { continue };
+            let path = self.active_segment_path(ctx);
+            // A fault-injection filesystem may own only the new write. Read
+            // existing disk evidence directly, including its no-follow checks.
+            let bytes = match os.read_bytes_bounded_opt(&path, pin.len) {
+                Ok(None) if fs.path_present(&path) => fs.read_bytes_bounded(&path, pin.len).ok(),
+                Ok(value) => value,
+                Err(_) => None,
+            };
+            if !bytes.is_some_and(|b| b.len() == pin.len && hash::hash(&b) == pin.digest) {
+                let refusal = RuntimeRefusal::writer_degraded(
+                    ctx.as_str(), 0, format!("active {ctx} segment missing, unreadable or changed since verification"),
+                );
+                self.degraded.insert(ctx, refusal.clone());
+                return Err(LedgerError::WriterDegraded(refusal));
+            }
+        }
+        Ok(())
     }
 
     fn check_real_context_dir(dir: &Path, allow_missing: bool) -> Result<(), LedgerError> {
@@ -1020,7 +1139,7 @@ impl LedgerStore {
             detail: format!("failed reading segment `{}`: {e}", seg_path.display()),
         })?;
         let cross_context = has_staged_cross_context
-            || self.active_combiner_segments.contains_key(&context)
+            || self.active_snapshot(context).is_some()
             || self.staged_combiner.values().flatten().any(|batch| batch.context == context);
         let disposition = verify_segment_against_history(
             context,
@@ -1209,6 +1328,7 @@ impl LedgerStore {
         }
         self.check_combiner_repair_prefix(ctx, &verified_batches)?;
         self.check_retained_references(ctx, &verified_batches)?;
+        self.check_commit_markers(&BTreeSet::from([ctx]))?;
         let new_gen = self
             .generations
             .get(&ctx)
@@ -1227,6 +1347,18 @@ impl LedgerStore {
         let ctx_dir = self.context_dir(ctx);
         ensure_real_ledger_dir(&ctx_dir, false)?;
         let mut os_fs = OsDurableFs::new();
+        // A prior attempt may have published the exact reviewed generation
+        // before a directory sync failed. Never bless different bytes with
+        // the retirement record or write behind a newer generation.
+        let latest = Self::latest_generation(&ctx_dir)?;
+        if latest > new_gen || (latest == new_gen
+            && !os_fs.read_bytes_bounded(&ctx_dir.join(&new_seg_name), new_bytes.len())
+                .is_ok_and(|bytes| bytes == new_bytes))
+        {
+            return Err(LedgerError::InvalidRepairPlan {
+                detail: format!("unexpected {ctx} generation {latest} before repair"),
+            });
+        }
         let mode = os_fs.flush_mode();
         os_fs.flush_dir(&self.root_dir, mode).map_err(|cause| LedgerError::Io {
             detail: format!("repair context directory publication failed: {cause}"),
@@ -1261,14 +1393,16 @@ impl LedgerStore {
             &new_bytes,
             IntegrityCheck::Blake3(new_digest),
             DurabilityClass::Durable,
-            false,
+            true,
         )
         .map_err(|cause| LedgerError::Io {
             detail: format!("repair publish failed: {cause}"),
         })?;
 
         self.generations.insert(ctx, new_gen);
-        self.active_combiner_segments.remove(&ctx);
+        self.active_segments.insert(ctx, SegmentPin {
+            len: new_bytes.len(), digest: new_digest, snapshot: false,
+        });
         self.batches.insert(ctx, verified_batches);
         self.degraded.remove(&ctx);
         self.rebuild_subject_heads();
@@ -1294,6 +1428,16 @@ impl LedgerStore {
         for (&source, batches) in &self.batches {
             let retained = if source == context { prefix } else { batches.as_slice() };
             for batch in retained {
+                for witness in &batch.witnesses {
+                    if witness.context == context && !retains_witness(prefix, witness) {
+                        return Err(LedgerError::InvalidRepairPlan {
+                            detail: format!(
+                                "repair would break witness from {source} seq {} to {context} seq {}",
+                                batch.seq, witness.expected_seq,
+                            ),
+                        });
+                    }
+                }
                 for target in batch.deltas.iter().flat_map(|delta| &delta.refs) {
                     if target.context != context {
                         continue;
@@ -1488,6 +1632,34 @@ impl LedgerStore {
         }
     }
 
+    fn latest_generation(dir: &Path) -> Result<u64, LedgerError> {
+        match fs::symlink_metadata(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(LedgerError::Io { detail: e.to_string() }),
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => return Err(LedgerError::Io {
+                detail: format!("refusing symlink or non-directory context `{}`", dir.display()),
+            }),
+        }
+        let io = |e: std::io::Error| LedgerError::Io { detail: e.to_string() };
+        let mut latest = 0;
+        for entry in fs::read_dir(dir).map_err(io)? {
+            let name = entry.map_err(io)?.file_name();
+            let name = name.to_str().ok_or_else(|| LedgerError::Io {
+                detail: format!("non-UTF-8 segment entry in `{}`", dir.display()),
+            })?;
+            let Some(digits) = name.strip_prefix("gen-").and_then(|s| s.strip_suffix(".seg"))
+                .filter(|s| s.len() >= 6 && s.bytes().all(|b| b.is_ascii_digit())
+                    && (s.len() == 6 || !s.starts_with('0')))
+            else { continue };
+            let generation = digits.parse::<u64>().map_err(|_| LedgerError::Io {
+                detail: format!("segment generation overflow in `{}`", dir.join(name).display()),
+            })?;
+            latest = latest.max(generation);
+        }
+        Ok(latest)
+    }
+
     fn load_existing_segments(&mut self) -> Result<(), LedgerError> {
         let mut contexts = BTreeSet::new();
         for ctx in ContextId::ALL_KNOWN {
@@ -1496,45 +1668,7 @@ impl LedgerStore {
 
         for ctx in contexts {
             let dir = self.context_dir(ctx);
-            match fs::symlink_metadata(&dir) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(LedgerError::Io { detail: e.to_string() }),
-                Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
-                Ok(_) => {
-                    return Err(LedgerError::Io {
-                        detail: format!("refusing symlink or non-directory context `{}`", dir.display()),
-                    });
-                }
-            }
-            let mut max_gen = 0u64;
-            for entry in fs::read_dir(&dir).map_err(|e| LedgerError::Io {
-                detail: e.to_string(),
-            })? {
-                let entry = entry.map_err(|e| LedgerError::Io {
-                    detail: e.to_string(),
-                })?;
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                    return Err(LedgerError::Io {
-                        detail: format!("non-UTF-8 segment entry in `{}`", dir.display()),
-                    });
-                };
-                if let Some(digits) = name
-                    .strip_prefix("gen-")
-                    .and_then(|s| s.strip_suffix(".seg"))
-                    .filter(|s| {
-                        s.len() >= 6
-                            && s.bytes().all(|b| b.is_ascii_digit())
-                            && !(s.len() > 6 && s.starts_with('0'))
-                    })
-                {
-                    let num = digits.parse::<u64>().map_err(|_| LedgerError::Io {
-                        detail: format!("segment generation overflow in `{}`", dir.join(&name).display()),
-                    })?;
-                    if num > 0 && format!("gen-{num:06}.seg") == name {
-                        max_gen = max_gen.max(num);
-                    }
-                }
-            }
+            let max_gen = Self::latest_generation(&dir)?;
             if max_gen == 0 {
                 continue;
             }
@@ -1544,24 +1678,31 @@ impl LedgerStore {
                 detail: e.to_string(),
             })?;
             let disp = verify_segment_bytes(ctx, &bytes, 0, false);
-            let (prefix_seq, damage_reason): (u64, Option<&'static str>) = match disp {
-                F2Disposition::Healthy { last_seq, .. } => (last_seq, None),
+            let (prefix_seq, damage_reason, source_digest) = match disp {
+                F2Disposition::Healthy { last_seq, source_digest, .. } => (last_seq, None, source_digest),
                 F2Disposition::QuarantinedTornTail {
                     verified_prefix_seq,
+                    source_digest,
                     ..
                 }
                 | F2Disposition::StoppedPossiblyCommitted {
                     verified_prefix_seq,
+                    source_digest,
                     ..
                 } => (
                     verified_prefix_seq,
                     Some("segment damage detected at open; writer read-only"),
+                    source_digest,
                 ),
-                F2Disposition::RecordedLoss { damaged_seq, .. } => (
+                F2Disposition::RecordedLoss { damaged_seq, source_digest, .. } => (
                     damaged_seq.saturating_sub(1),
                     Some("committed range corrupt (F2(c) recorded loss)"),
+                    source_digest,
                 ),
             };
+            self.active_segments.insert(ctx, SegmentPin {
+                len: bytes.len(), digest: source_digest, snapshot: false,
+            });
             let mut loaded = decode_verified_prefix(ctx, &bytes, prefix_seq)?;
             let mut mixed_producer_at: Option<u64> = None;
             if ctx != ContextId::CellQuar

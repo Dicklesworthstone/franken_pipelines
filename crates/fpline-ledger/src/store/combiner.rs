@@ -231,7 +231,11 @@ impl LedgerStore {
         tx_id: &str,
     ) -> Result<Vec<CommitReceipt>, LedgerError> {
         if let Some(committed) = self.committed_combiner.get(tx_id) {
-            return Ok(committed.receipts.clone());
+            let contexts = committed.record.members.iter().map(|member| member.context).collect();
+            let receipts = committed.receipts.clone();
+            self.verify_pinned_root_dir()?;
+            self.check_active_sources(fs, contexts)?;
+            return Ok(receipts);
         }
         let staged = self.staged_combiner.get(tx_id).cloned().ok_or_else(|| {
             LedgerError::InvalidRepairPlan {
@@ -267,6 +271,7 @@ impl LedgerStore {
         // A staged transaction can outlive the directory it was staged in.
         // Never publish into a different ledger or recreate a lost journal.
         self.verify_pinned_root_dir()?;
+        self.check_append_sources(fs, &staged)?;
         Self::check_real_context_dir(&journal, self.committed_combiner.is_empty())?;
         fs::create_dir_all(&journal).map_err(|e| LedgerError::Io {
             detail: format!("create combiner journal `{}`: {e}", journal.display()),
@@ -327,13 +332,15 @@ impl LedgerStore {
         }
 
         let mut receipts = Vec::with_capacity(record.members.len());
-        for (member, (batches, _)) in record.members.iter().zip(snapshots) {
+        for (member, (batches, bytes)) in record.members.iter().zip(snapshots) {
             receipts.push(receipt(&record, member, &batches));
             self.owners.entry(member.context).or_insert_with(|| {
                 batches.last().expect("non-empty member").producer.clone()
             });
             self.batches.insert(member.context, batches);
-            self.active_combiner_segments.insert(member.context, member.snapshot_digest);
+            self.active_segments.insert(member.context, SegmentPin {
+                len: bytes.len(), digest: member.snapshot_digest, snapshot: true,
+            });
         }
         self.rebuild_subject_heads();
         self.staged_combiner.remove(tx_id);
@@ -393,6 +400,40 @@ impl LedgerStore {
         Ok(())
     }
 
+    pub(super) fn include_transaction_members(
+        &self,
+        contexts: &mut BTreeSet<ContextId>,
+        id: &str,
+    ) -> Result<(), LedgerError> {
+        let tx = self.committed_combiner.get(id)
+            .ok_or_else(|| integrity(format!("no commit record for transaction `{id}`")))?;
+        contexts.extend(tx.record.members.iter().map(|m| m.context));
+        Ok(())
+    }
+
+    /// A later ordinary segment can carry the entire batch chain but cannot
+    /// replace the commit decision. Recheck each relevant marker once, even
+    /// when several of its members participate in this write.
+    pub(super) fn check_commit_markers(&self, contexts: &BTreeSet<ContextId>) -> Result<(), LedgerError> {
+        let mut records = self.committed_combiner.values().map(|tx| &tx.record)
+            .filter(|record| record.members.iter().any(|m| contexts.contains(&m.context)))
+            .peekable();
+        if records.peek().is_none() {
+            return Ok(());
+        }
+        let journal = self.combiner_dir();
+        Self::check_real_context_dir(&journal, false)?;
+        let reader = OsDurableFs::new();
+        for record in records {
+            let path = journal.join(commit_name(&record.transaction_id));
+            let expected = record.encode()?;
+            if !reader.read_bytes_bounded(&path, expected.len()).is_ok_and(|bytes| bytes == expected) {
+                return Err(integrity(format!("missing or changed commit record `{}`", path.display())));
+            }
+        }
+        Ok(())
+    }
+
     /// Verify all committed evidence before installing any recovered transaction.
     /// Staged `.seg` files and temporary files have no authority without a marker.
     pub(super) fn load_committed_transactions(&mut self) -> Result<(), LedgerError> {
@@ -418,7 +459,7 @@ impl LedgerStore {
         paths.sort();
         let reader = OsDurableFs::new();
         let mut selected = self.batches.clone();
-        let mut selected_files = BTreeMap::new();
+        let mut selected_files = self.active_segments.clone();
         let mut committed = BTreeMap::new();
         for path in paths {
             let bytes = reader
@@ -454,7 +495,9 @@ impl LedgerStore {
                         return Err(integrity(format!("{} needs reviewed repair before transaction replay", member.context)));
                     }
                     *current = batches;
-                    selected_files.insert(member.context, member.snapshot_digest);
+                    selected_files.insert(member.context, SegmentPin {
+                        len: snapshot.len(), digest: member.snapshot_digest, snapshot: true,
+                    });
                 }
             }
             if request_digest(&submitted) != record.request_digest {
@@ -497,7 +540,7 @@ impl LedgerStore {
             }
         }
         self.batches = selected;
-        self.active_combiner_segments = selected_files;
+        self.active_segments = selected_files;
         self.committed_combiner = committed;
         self.rebuild_subject_heads();
         Ok(())

@@ -467,6 +467,394 @@ fn repair_preserves_external_dependencies_of_ordinary_and_combined_batches() {
     }
 }
 
+fn witnessed_filing(store: &mut LedgerStore, combined: bool, subject: &str) {
+    let mut members = entries();
+    let observed = store.head(ContextId::CellReg);
+    members[1].4 = vec![
+        HeadWitness {
+            context: ContextId::CellReg, subject: subject.into(),
+            expected_seq: observed.seq, expected_digest: observed.digest,
+        },
+        HeadWitness {
+            context: ContextId::CellReg, subject: "unseen".into(),
+            expected_seq: 0, expected_digest: ContextHead::GENESIS.digest,
+        },
+    ];
+    if combined {
+        stage(store, "witnessed", members).unwrap();
+        store.commit_staged_transaction("witnessed").unwrap();
+    } else {
+        let (ctx, id, producer, deltas, witnesses) = members.pop().unwrap();
+        store.append_batch(ctx, id, producer, "test-rev", hash::hash(b"stack"),
+            DurabilityClass::Durable, deltas, witnesses, Some(time())).unwrap();
+    }
+}
+
+#[test]
+fn witnessed_history_survives_supersession_and_cannot_be_retired_by_repair() {
+    for (combined, subject) in [(false, "*"), (false, "used"), (true, "*"), (true, "used")] {
+        let dir = directory("witness-retirement");
+        let mut store = baseline(&dir);
+        let reg = ContextId::CellReg;
+        append(&mut store, reg, "used", "registry");
+        let used = store.head(reg);
+        witnessed_filing(&mut store, combined, subject);
+        // Both the original subject and a previously absent subject change.
+        // Neither change invalidates the filing's original submission cut.
+        store.append_batch(reg, "supersede", "registry", "rev2", hash::hash(b"stack"),
+            DurabilityClass::Durable, vec![delta("used", b"new"), delta("unseen", b"first")],
+            vec![], Some(time())).unwrap();
+        let before = store.all_heads();
+        let source = store.active_segment_path(reg);
+        let original = fs::read(&source).unwrap();
+        drop(store);
+        let mut store = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(store.all_heads(), before);
+        assert_eq!(store.subject_head(reg, "used").seq, 2);
+        assert_eq!(store.subject_head(reg, "unseen").seq, 2);
+        let review = |head: ContextHead| F2Disposition::StoppedPossiblyCommitted {
+            context: reg, verified_prefix_seq: head.seq, verified_head_digest: head.digest,
+            damaged_seq: head.seq + 1, source_digest: hash::hash(&original),
+            reason: "reviewed prefix".into(),
+        };
+        let unsafe_plan = store.repair_prepare(reg, &review(ContextHead::GENESIS), vec![]).unwrap();
+        assert!(matches!(store.repair_run(&unsafe_plan, unsafe_plan.plan_digest),
+            Err(LedgerError::InvalidRepairPlan { detail }) if detail.contains("witness")
+                && detail.contains("CELL-FIL") && detail.contains("CELL-REG")));
+        assert_eq!(store.all_heads(), before);
+        assert!(!source.with_file_name("gen-000002.seg").exists());
+        assert_eq!(fs::read(&source).unwrap(), original);
+
+        let plan = store.repair_prepare(reg, &review(used), vec![]).unwrap();
+        let receipt = store.repair_run(&plan, plan.plan_digest).unwrap();
+        assert_eq!(receipt.restored_head, used);
+        assert_eq!(store.subject_head(reg, "unseen"), ContextHead::GENESIS);
+        append(&mut store, reg, "after-repair", "registry");
+        let expected = store.all_heads();
+        drop(store);
+        let mut restored = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(restored.all_heads(), expected);
+        assert_eq!(restored.subject_head(reg, "used"), used);
+        if combined {
+            assert_eq!(restored.commit_staged_transaction("witnessed").unwrap().len(), 2);
+            assert_eq!(restored.all_heads(), expected);
+        }
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+}
+
+#[test]
+fn reopening_requires_the_exact_witness_provider_even_without_a_service_anchor() {
+    for combined in [false, true] {
+        let dir = directory("witness-reopen");
+        let mut store = baseline(&dir);
+        let reg = ContextId::CellReg;
+        append(&mut store, reg, "used", "registry");
+        witnessed_filing(&mut store, combined, "used");
+        let before = store.all_heads();
+        let mut alternate = store.batches_for(reg).to_vec();
+        alternate[0].deltas[0].payload = b"alternative".to_vec();
+        let (fork, _) = fpline_ledger::encode_segment(reg, &alternate, 2).unwrap();
+        let provider = store.active_segment_path(reg);
+        let consumer = store.active_segment_path(ContextId::CellFil);
+        let retained = fs::read(&consumer).unwrap();
+        drop(store);
+        let saved = dir.join("original.seg");
+        fs::rename(&provider, &saved).unwrap();
+        for missing in [true, false] {
+            if !missing {
+                fs::write(&provider, &fork).unwrap();
+            }
+            let error = LedgerStore::open(&dir, "local_testfs").err().expect("lost witness");
+            assert_eq!(error.exit_code(), 4);
+            let message = error.to_string();
+            assert!(message.contains("FPLINE-REF-542") && message.contains("CELL-FIL")
+                && message.contains("CELL-REG"), "{message}");
+            assert_eq!(fs::read(&consumer).unwrap(), retained);
+            if missing {
+                assert!(!provider.exists());
+            } else {
+                assert_eq!(fs::read(&provider).unwrap(), fork);
+                fs::rename(&provider, dir.join("alternate.seg")).unwrap();
+            }
+        }
+        fs::rename(saved, provider).unwrap();
+        assert_eq!(LedgerStore::open(&dir, "local_testfs").unwrap().all_heads(), before);
+    }
+}
+
+#[test]
+fn changed_active_bytes_stop_writes_before_publication_and_survive_reviewed_recovery() {
+    let ctx = ContextId::CellFil;
+    for snapshot in [false, true] {
+        for combined in [false, true] {
+            let dir = directory("changed-active-segment");
+            let mut store = baseline(&dir);
+            if snapshot {
+                stage(&mut store, "initial", entries()).unwrap();
+                store.commit_staged_transaction("initial").unwrap();
+            }
+            let before = store.all_heads();
+            let path = store.active_segment_path(ctx);
+            let mut damaged = fs::read(&path).unwrap();
+            drop(store);
+            let mut store = LedgerStore::open(&dir, "local_testfs").unwrap();
+            assert_eq!(store.active_segment_path(ctx), path);
+            let mut members = entries();
+            members[0].1 = "next-source".into();
+            members[1].1 = "next-filing".into();
+            if combined {
+                stage(&mut store, "pending", members).unwrap();
+            }
+            damaged.extend_from_slice(&[0xfa, 0xce]);
+            fs::rename(&path, dir.join("healthy.seg")).unwrap();
+            fs::write(&path, &damaged).unwrap();
+            let error = if combined {
+                store.commit_staged_transaction("pending").unwrap_err()
+            } else {
+                store.append_batch(ctx, "next-filing", "filing-writer", "test-rev",
+                    hash::hash(b"stack"), DurabilityClass::Durable, vec![delta("next", b"new")],
+                    vec![], Some(time())).unwrap_err()
+            };
+            assert!(matches!(error, LedgerError::WriterDegraded(ref r) if r.code.code() == 542));
+            assert_eq!(store.all_heads(), before);
+            assert!(store.is_degraded(ctx).is_some());
+            assert!(store.is_degraded(ContextId::CellSrc).is_none());
+            assert_eq!(store.active_segment_path(ctx), path);
+            assert_eq!(fs::read(&path).unwrap(), damaged);
+            if snapshot {
+                assert_eq!(commit_paths(&dir).len(), 1);
+            } else {
+                assert!(!dir.join("combiner").exists());
+            }
+
+            let (diagnosis, bytes) = store.inspect_active_segment(ctx).unwrap();
+            assert_eq!(bytes, damaged);
+            let plan = store.repair_prepare(ctx, &diagnosis, vec![]).unwrap();
+            assert_eq!(plan.verified_prefix_seq, before[&ctx].seq);
+            let receipt = store.repair_run(&plan, plan.plan_digest).unwrap();
+            assert_eq!(receipt.retained_old_segment, path);
+            assert_eq!(receipt.restored_head, before[&ctx]);
+            if combined {
+                assert_eq!(store.commit_staged_transaction("pending").unwrap().len(), 2);
+            } else {
+                append(&mut store, ctx, "next-filing", "filing-writer");
+            }
+            let after = store.all_heads();
+            assert_eq!(after[&ctx].seq, before[&ctx].seq + 1);
+            drop(store);
+            let restored = LedgerStore::open(&dir, "local_testfs").unwrap();
+            assert_eq!(restored.all_heads(), after);
+            assert_eq!(fs::read(&path).unwrap(), damaged);
+        }
+    }
+}
+
+#[test]
+fn a_damaged_witness_provider_blocks_the_dependent_write_without_degrading_the_consumer() {
+    let dir = directory("live-provider");
+    let mut store = baseline(&dir);
+    let reg = ContextId::CellReg;
+    append(&mut store, reg, "used", "registry");
+    let before = store.all_heads();
+    let provider = store.active_segment_path(reg);
+    let mut damaged = fs::read(&provider).unwrap();
+    let consumer = store.active_segment_path(ContextId::CellFil);
+    let untouched = fs::read(&consumer).unwrap();
+    // Same size and valid batch prefix, corrupt footer.
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::rename(&provider, dir.join("prior.seg")).unwrap();
+    fs::write(&provider, &damaged).unwrap();
+    let witness = HeadWitness {
+        context: reg, subject: "used".into(),
+        expected_seq: before[&reg].seq, expected_digest: before[&reg].digest,
+    };
+    let error = store.append_batch(ContextId::CellFil, "new", "filing-writer", "rev",
+        hash::hash(b"stack"), DurabilityClass::Durable, vec![delta("new", b"new")],
+        vec![witness], Some(time())).unwrap_err();
+    assert_eq!(error.exit_code(), 4);
+    assert!(store.is_degraded(reg).is_some());
+    assert!(store.is_degraded(ContextId::CellFil).is_none());
+    assert_eq!(store.all_heads(), before);
+    assert_eq!(fs::read(&provider).unwrap(), damaged);
+    assert_eq!(fs::read(&consumer).unwrap(), untouched);
+    append(&mut store, ContextId::CellFil, "independent", "filing-writer");
+    assert_eq!(store.head(ContextId::CellFil).seq, before[&ContextId::CellFil].seq + 1);
+}
+
+#[test]
+fn newer_generations_fence_stale_writers_and_survive_conflicting_repairs() {
+    let ctx = ContextId::CellFil;
+    for generation in [2, 9] {
+        let dir = directory("stale-generation");
+        let mut store = baseline(&dir);
+        let before = store.all_heads();
+        let path = store.active_segment_path(ctx);
+        let original = fs::read(&path).unwrap();
+        let mut fork = store.batches_for(ctx).to_vec();
+        fork[0].batch_id = "other-filing".into();
+        let (other, _) = fpline_ledger::encode_segment(ctx, &fork, 2).unwrap();
+        let newer = path.with_file_name(format!("gen-{generation:06}.seg"));
+        fs::write(&newer, &other).unwrap();
+        let err = store.append_batch(ctx, "stale", "filing-writer", "test-rev",
+            hash::hash(b"stack"), DurabilityClass::Durable, vec![delta("next", b"new")],
+            vec![], Some(time())).unwrap_err();
+        assert!(matches!(err, LedgerError::WriterDegraded(ref r) if r.code.code() == 542));
+        assert_eq!(store.all_heads(), before);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&newer).unwrap(), other);
+
+        let disposition = F2Disposition::StoppedPossiblyCommitted {
+            context: ctx, verified_prefix_seq: 0, verified_head_digest: ContextHead::GENESIS.digest,
+            damaged_seq: 1, source_digest: hash::hash(&original), reason: "reviewed loss".into(),
+        };
+        let plan = store.repair_prepare(ctx, &disposition, vec!["anc_0000000000000001".into()]).unwrap();
+        assert!(matches!(store.repair_run(&plan, plan.plan_digest),
+            Err(LedgerError::InvalidRepairPlan { detail }) if detail.contains("generation")));
+        assert_eq!(store.all_heads(), before);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&newer).unwrap(), other);
+        let marker = path.with_file_name("gen-000002.retirement");
+        assert!(!marker.exists());
+        let repaired = path.with_file_name("gen-000002.seg");
+        if generation > 2 {
+            assert!(!repaired.exists());
+        }
+
+        // Resolve the conflict, then retry with the exact generation already
+        // visible as it could be after an interrupted directory flush.
+        let retained = dir.join("other.seg");
+        fs::rename(&newer, &retained).unwrap();
+        let (empty, _) = fpline_ledger::encode_segment(ctx, &[], 2).unwrap();
+        fs::write(&repaired, &empty).unwrap();
+        let receipt = store.repair_run(&plan, plan.plan_digest).unwrap();
+        assert_eq!(receipt.restored_head, ContextHead::GENESIS);
+        assert_eq!(receipt.new_generation, 2);
+        assert_eq!(fs::read(&repaired).unwrap(), empty);
+        assert!(marker.is_file());
+        append(&mut store, ctx, "post-repair", "filing-writer");
+        let after = store.all_heads();
+        assert_ne!(after[&ctx], before[&ctx]);
+        drop(store);
+        assert_eq!(LedgerStore::open(&dir, "local_testfs").unwrap().all_heads(), after);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&retained).unwrap(), other);
+    }
+}
+
+#[test]
+fn an_unchanged_legacy_segment_accepts_an_append_and_reopens_with_the_same_prefix() {
+    let dir = directory("legacy-segment");
+    let store = baseline(&dir);
+    let ctx = ContextId::CellFil;
+    let path = store.active_segment_path(ctx);
+    let before = store.head(ctx);
+    let (legacy, _) = fpline_ledger::encode_segment(ctx, store.batches_for(ctx), 1).unwrap();
+    drop(store);
+    assert_ne!(fs::read(&path).unwrap(), legacy);
+    fs::rename(&path, dir.join("previous.seg")).unwrap();
+    fs::write(&path, &legacy).unwrap();
+
+    let mut store = LedgerStore::open(&dir, "local_testfs").unwrap();
+    assert_eq!(store.head(ctx), before);
+    append(&mut store, ctx, "next", "filing-writer");
+    let expected = store.head(ctx);
+    assert_eq!(expected.seq, 2);
+    drop(store);
+    let reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+    assert_eq!(reopened.head(ctx), expected);
+    assert_eq!(reopened.batches_for(ctx)[0].digest(), before.digest);
+}
+
+#[test]
+fn live_marker_loss_blocks_retries_repairs_and_new_writes_even_after_rollover() {
+    let dir = directory("live-marker");
+    let mut store = baseline(&dir);
+    stage(&mut store, "first", entries()).unwrap();
+    let receipts = store.commit_staged_transaction("first").unwrap();
+    let marker = commit_paths(&dir).pop().unwrap();
+    let decision = fs::read(&marker).unwrap();
+    let ctx = ContextId::CellSrc;
+    append(&mut store, ctx, "ordinary", "source-writer");
+    let before = store.all_heads();
+    let path = store.active_segment_path(ctx);
+    let original = fs::read(&path).unwrap();
+    let disposition = F2Disposition::StoppedPossiblyCommitted {
+        context: ctx, verified_prefix_seq: before[&ctx].seq, verified_head_digest: before[&ctx].digest,
+        damaged_seq: before[&ctx].seq + 1, source_digest: hash::hash(&original),
+        reason: "reviewed full prefix".into(),
+    };
+    let plan = store.compute_repair_plan(ctx, &disposition, vec![]).unwrap();
+    stage(&mut store, "pending", entries()).unwrap();
+    let saved = marker.with_extension("saved");
+    fs::rename(&marker, &saved).unwrap();
+    for missing in [true, false] {
+        if !missing {
+            let mut corrupt = decision.clone();
+            *corrupt.last_mut().unwrap() ^= 1;
+            fs::write(&marker, &corrupt).unwrap();
+        }
+        for id in ["first", "pending"] {
+            assert!(matches!(store.commit_staged_transaction(id), Err(LedgerError::CombinerIntegrity { .. })));
+        }
+        assert!(matches!(store.repair_run(&plan, plan.plan_digest), Err(LedgerError::CombinerIntegrity { .. })));
+        let err = store.append_batch(ctx, "another", "source-writer", "test-rev",
+            hash::hash(b"stack"), DurabilityClass::Durable, vec![delta("new", b"new")],
+            vec![], Some(time())).unwrap_err();
+        assert!(matches!(err, LedgerError::CombinerIntegrity { .. }));
+        assert_eq!(store.all_heads(), before);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(!path.with_file_name("gen-000003.seg").exists());
+        assert_eq!(commit_paths(&dir).len(), usize::from(!missing));
+    }
+    fs::rename(&marker, marker.with_extension("corrupt")).unwrap();
+    fs::rename(saved, marker).unwrap();
+    assert_eq!(store.commit_staged_transaction("first").unwrap(), receipts);
+    assert_eq!(store.commit_staged_transaction("pending").unwrap().len(), 2);
+    let after = store.all_heads();
+    assert_eq!(after[&ctx].seq, before[&ctx].seq + 1);
+    drop(store);
+    assert_eq!(LedgerStore::open(&dir, "local_testfs").unwrap().all_heads(), after);
+}
+
+#[test]
+fn a_retry_or_an_append_through_a_sibling_cannot_hide_a_lost_witness() {
+    let dir = directory("indirect-witness");
+    let mut store = baseline(&dir);
+    let reg = ContextId::CellReg;
+    append(&mut store, reg, "used", "registry");
+    witnessed_filing(&mut store, true, "used");
+    let ctx = ContextId::CellSrc;
+    append(&mut store, ctx, "ordinary", "source-writer");
+    let before = store.all_heads();
+    let source = store.active_segment_path(ctx);
+    let original = fs::read(&source).unwrap();
+    let provider = store.active_segment_path(reg);
+    let saved = dir.join("saved-registry.seg");
+    fs::rename(&provider, &saved).unwrap();
+
+    // CELL-SRC only reaches CELL-REG via the CELL-FIL transaction member.
+    let err = store.append_batch(ctx, "after", "source-writer", "test-rev",
+        hash::hash(b"stack"), DurabilityClass::Durable, vec![delta("new", b"new")],
+        vec![], Some(time())).unwrap_err();
+    assert!(matches!(err, LedgerError::WriterDegraded(ref r) if r.code.code() == 542));
+    assert!(store.is_degraded(reg).is_some());
+    assert!(store.is_degraded(ctx).is_none());
+    assert!(matches!(store.commit_staged_transaction("witnessed"), Err(LedgerError::WriterDegraded(_))));
+    assert_eq!(store.all_heads(), before);
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert!(!provider.exists());
+    append(&mut store, ContextId::CellDec, "unrelated", "decision-writer");
+    let expected = store.all_heads();
+    drop(store);
+    fs::rename(saved, provider).unwrap();
+    let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+    assert_eq!(reopened.all_heads(), expected);
+    assert_eq!(reopened.commit_staged_transaction("witnessed").unwrap().len(), 2);
+    append(&mut reopened, ctx, "after", "source-writer");
+    assert_eq!(reopened.head(ctx).seq, before[&ctx].seq + 1);
+}
+
 #[test]
 fn staged_transaction_prevents_automatic_torn_tail_quarantine() {
     let dir = directory("staged-tail");
