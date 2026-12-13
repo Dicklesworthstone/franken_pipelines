@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 
@@ -108,6 +109,60 @@ def withhold_root(data_dir, digest):
         parked.rename(original)
 
 
+def read_frame(stream):
+    stream.settimeout(10)
+    with stream.makefile("rb") as reader:
+        line = reader.readline(1024 * 1024 + 1)
+    if not line.endswith(b"\n") or b"\r" in line:
+        raise RuntimeError("incomplete gate transport frame")
+    return line
+
+
+def lose_committed_reply(path, client, credential, first, second, key, anchor):
+    """Pass the original CLI frame to the real daemon. Return no bytes to that CLI."""
+    isolated = km.Client(path, client.fpline_bin, client.fpline_dig)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(max_workers=1) as pool:
+        listener.bind(str(path))
+        listener.listen(1)
+        listener.settimeout(10)
+        attempt = pool.submit(isolated.invoke, credential, first, "gate.register", {}, key, anchor_before=anchor)
+        downstream, _ = listener.accept()
+        with downstream, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as upstream:
+            request = read_frame(downstream)
+            upstream.settimeout(10)
+            upstream.connect(str(client.sock_path))
+            upstream.sendall(request)
+            # Never print or retain the request, which carries credentials.
+            wire = read_frame(upstream)
+            reply = json.loads(wire)
+            env = reply["envelope"]
+            if (reply["exit"] != 0 or env["verb"] != "gate.register" or env["event"] != "result"
+                    or env["data"]["already_prepared"] or not env["anchor"] or env["anchor"] == anchor):
+                raise RuntimeError("no new registration to interrupt")
+            # Hold the reply while a second authenticated CLI uses the
+            # same key. The server must serialize it after the first writer.
+            conflict = client.invoke(credential, second, "gate.register", {}, key, anchor_before=env["anchor"])
+            if attempt.done():
+                raise RuntimeError("client did not wait for the withheld reply")
+        return attempt.result(), conflict, env, tl.blake3_bytes(wire)
+
+
+def swap_cached_receipts(path, earlier_key, later_key):
+    """Exchange two real cache entries without changing the ledger or the keys."""
+    rows = json.loads(path.read_bytes())
+    first, = [row for row in rows if row["key"].endswith(":" + earlier_key)]
+    second, = [row for row in rows if row["key"].endswith(":" + later_key)]
+    if (first["origin_principal"] != second["origin_principal"]
+            or first["request_digest"] == second["request_digest"]
+            or first["status_ref"] == second["status_ref"]):
+        raise RuntimeError("need two distinct committed results for one principal")
+    for field in ("request_digest", "status_ref", "outcome_json"):
+        first[field], second[field] = second[field], first[field]
+    path.rename(path.with_name("before-swap.json"))
+    with path.open("x", encoding="utf-8") as out:
+        out.write(tl.canonical_json(rows))
+
+
 def main():
     scratch = Path(tempfile.mkdtemp(prefix="fpl959-", dir="/tmp"))
     # Never run the fault injections in the seed deployment itself.
@@ -135,10 +190,11 @@ def main():
     )
     proc = None
     anchor = None
+    receipt_pins = {}
 
     def record(step, ok, ms, execution=None, refusal=None, fault=None):
         log.emit(step=step, gate="GATE-RB-01" if step.startswith("source.") else GATE,
-                 inputs={"fixtures": fixture, "commit": revision, **captured},
+                 inputs={"fixtures": fixture, "commit": revision, **captured, **receipt_pins},
                  expected={"t": "bool", "v": True, "src": "spec:BD-959"},
                  observed={"t": "bool", "v": bool(ok)}, cmp_op="eq", verdict="PASS" if ok else "FAIL",
                  decision=("caught" if ok else "missed") if fault else ("refused" if refusal else "accepted"),
@@ -199,7 +255,7 @@ def main():
                 and sum(row["missing_reason"] == "input_not_m0_ingested" for row in stages) == 1)
 
     try:
-        for epoch in range(3):
+        for epoch in range(4):
             sock, op, owner, ci = (scratch / (str(epoch) + s) for s in ("sock", "op", "owner", "ci"))
             proc = km._start_daemon(bins["fplined"], data_dir, sock, op, owner, ci)
             client = km.Client(sock, bins["fpline"], pins["bin:fpline"])
@@ -352,7 +408,7 @@ def main():
                                    [x["seq"] for x in r["data"]["records"]] == list(range(1, 7))
                                    and r["data"]["records"][-1]["log_digest"] == contenders[winner][0]
                                    and r["data"]["records"][-1]["verdict_digest"] == digest)
-            else:
+            elif epoch == 2:
                 invoke("recovered.conflict", contenders[loser][1], refused, key=next_key, error=(6, 560))
                 recovered = committed["records"][-1]
                 invoke("recovered.retry", contenders[winner][1], lambda r:
@@ -401,11 +457,53 @@ def main():
                     invoke("source.lost", query, incomplete, fault="input_not_m0_ingested")
                     invoke("source.pin.lost", pinned, refused, error=(2, 201))
                 invoke("source.restored", pinned, lambda r: r["data"] == selected)
-            km._stop_daemon(proc, abrupt=epoch < 2)
+
+                # Reverse the earlier winning payload so the two real cache
+                # entries bind different log bytes for the same verdict.
+                lost_key = KEY[:-1] + "3"
+                first, second = contenders[loser][1], contenders[winner][1]
+                lost, conflict, withheld, pin = lose_committed_reply(
+                    scratch / "lost.sock", client, ci, first, second, lost_key, anchor)
+                receipt_pins["withheld_reply"] = pin
+                receipt_pins["review_log"] = "blake3:" + contenders[loser][0]
+                original_commit = withheld["data"]
+                receive("lost.client", "gate.register", lost, lambda r:
+                        refused(r) and original_commit["verdict_digest"] == digest
+                        and original_commit["cell_gate_seq"] == 10
+                        and original_commit["record_id"] != recovered["record_id"],
+                        error=(9, 505), fault="Indeterminate")
+                receive("lost.conflict", "gate.register", conflict, refused, error=(6, 560), fault="KeyConflict")
+                # Only the original request and key are supplied for recovery.
+                # The intercepted reply is an independent check on the result.
+                anchor = withheld["anchor"]
+                retry = invoke("lost.retry", first, lambda r:
+                               r["data"]["already_prepared"] and r["anchor"] == withheld["anchor"]
+                               and r["data"]["record_id"] == original_commit["record_id"]
+                               and json.loads(r["data"]["outcome_json"])["record_id"] == original_commit["record_id"],
+                               key=lost_key)
+                history = invoke("lost.history", ["gate", "show", GATE], lambda r:
+                                 r["data"]["records"][:-1] == committed["records"]
+                                 and r["data"]["records"][-1]["seq"] == 10
+                                 and r["data"]["records"][-1]["record_id"] == retry["record_id"]
+                                 and r["data"]["records"][-1]["log_digest"] == contenders[loser][0])
+            else:
+                invoke("restart.conflict", second, refused, key=lost_key, error=(6, 560), fault="KeyConflict")
+                invoke("restart.retry", first, lambda r: r["data"] == retry, key=lost_key)
+                invoke("restart.earlier", second, lambda r: r["data"]["already_prepared"]
+                       and r["data"]["record_id"] == recovered["record_id"], key=next_key)
+                invoke("restart.history", ["gate", "show", GATE], lambda r:
+                       r["data"]["records"] == history["records"])
+                invoke("restart.replay", ["gate", "run", "--from-record", retry["record_id"],
+                                           "--expected-digest", digest], lambda r:
+                       r["data"]["reproduced"] and r["data"]["verdict_digest"] == digest
+                       and r["data"]["cell_gate_unchanged"])
+            km._stop_daemon(proc, abrupt=epoch < 3)
             proc = None
             if epoch == 1:
                 table.rename(scratch / "blocked-publish")
                 stale.rename(table)
+            if epoch == 2:
+                swap_cached_receipts(table, next_key, lost_key)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         if not log.step_fail:
             record(("launch." if proc is None else "invoke.") + type(error).__name__.lower(), False, 0)

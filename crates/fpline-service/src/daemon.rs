@@ -359,21 +359,24 @@ impl ServiceNode {
         Ok(node)
     }
 
-    /// Recover committed idempotency keys embedded in authoritative ledger deltas across
-    /// `CELL-FIL`, `CELL-SCR`, `CELL-FCST`, and `CELL-DEC`, closing the crash window between
-    /// durable ledger append and `idempotency.json` persistence.
+    /// A committed gate key always has a ledger delta. Reconstruct those
+    /// outcomes from the retained history even when a stale table claims
+    /// a different winner. Other key families can have table-only state.
     fn reconcile_idempotency_from_ledger(&mut self) {
         for (ctx, prefix) in [
+            // Rebuild the gate namespace before filling gaps from other
+            // contexts. Optional-key writes can use a canonical key too.
+            (ContextId::CellGate, "gtr"),
             (ContextId::CellSrc, "raw"),
             (ContextId::CellFil, "fil"),
             (ContextId::CellScr, "scr"),
             (ContextId::CellFcst, "fcst"),
             (ContextId::CellDec, "odr"),
-            (ContextId::CellGate, "gtr"),
             (ContextId::CellPost, "post"),
             (ContextId::CellMeas, "meas"),
             (ContextId::CellEp, "ep"),
         ] {
+            let mut gate_keys = BTreeMap::new();
             for b in self.ledger.batches_for(ctx) {
                 for d in &b.deltas {
                     if let Ok(JsonValue::Object(map)) = json::parse(&d.payload)
@@ -397,15 +400,23 @@ impl ServiceNode {
                             .or_else(|| map.get("_idem_outcome_json"))
                             .and_then(JsonValue::as_str)
                             .map_or_else(|| String::from_utf8_lossy(&d.payload).into_owned(), str::to_owned);
-                        self.idempotency.insert_recovered(StoredIdempotencyRecord {
+                        let record = StoredIdempotencyRecord {
                             key: key.to_owned(),
                             request_digest: req_digest.to_owned(),
                             origin_principal,
                             status_ref,
                             outcome_json,
-                        });
+                        };
+                        if ctx == ContextId::CellGate && d.kind == "gate.record" {
+                            gate_keys.entry(record.key.clone()).or_insert(record);
+                        } else {
+                            self.idempotency.insert_recovered(record);
+                        }
                     }
                 }
+            }
+            if ctx == ContextId::CellGate {
+                self.idempotency.reconcile_gate_keys(self.sessions.active_world(), gate_keys);
             }
         }
     }
@@ -1473,6 +1484,10 @@ impl ServiceNode {
                 return self.reply_refusal_for(Some(session), Some(plan.context.as_str()), "repair.run", 542, "RepairRunFailed", &e.to_string(), ExitCode::Degraded, vec![]);
             }
         };
+        if receipt.context == ContextId::CellGate {
+            // A reviewed repair may have retired a suffix of the gate log.
+            self.reconcile_idempotency_from_ledger();
+        }
 
         let receipt_obj = JsonValue::Object(BTreeMap::from([
             ("context".into(), JsonValue::string(receipt.context.as_str())),

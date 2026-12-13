@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use fpline_core::hash::hash;
+use fpline_core::{WorldId, hash::hash};
+use fpline_envelope::IdempotencyKey;
 pub use fpline_envelope::wire_args::StoredIdempotencyRecord;
 use fpline_envelope::wire_args::{encode_idempotency_table_json, parse_idempotency_table_json};
 use fpline_runtime::storage::{
@@ -72,6 +73,40 @@ impl IdempotencyTable {
     /// (closes crash window between ledger commit and idempotency-file persistence).
     pub fn insert_recovered(&mut self, record: StoredIdempotencyRecord) {
         self.records.entry(record.key.clone()).or_insert(record);
+    }
+
+    /// Only CELL-GATE can authorize a gate registration replay. The cached
+    /// principal, request digest, reference and outcome are all replaceable.
+    pub(crate) fn reconcile_gate_keys(
+        &mut self,
+        world: &WorldId,
+        mut committed: BTreeMap<String, StoredIdempotencyRecord>,
+    ) {
+        let scope = format!("{}:{world}:", world.to_string().len());
+        let mut changed = false;
+        self.records.retain(|key, cached| {
+            if let Some(actual) = committed.remove(key) {
+                if *cached != actual {
+                    *cached = actual;
+                    changed = true;
+                }
+                return true;
+            }
+            // Match the suffix after the length-prefixed principal. A
+            // principal containing ':' must not move a key between families.
+            let gate_key = key.strip_prefix(&scope)
+                .and_then(|tail| tail.split_once(':'))
+                .and_then(|(len, tail)| tail.get(len.parse::<usize>().ok()?..))
+                .and_then(|tail| tail.strip_prefix(':'))
+                .and_then(|raw| IdempotencyKey::parse(raw).ok())
+                .is_some_and(|parsed| parsed.world() == world && parsed.family() == "gate");
+            changed |= gate_key;
+            !gate_key
+        });
+        if changed || !committed.is_empty() {
+            self.records.append(&mut committed);
+            self.dirty.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Record a committed ledger outcome in memory immediately after an authoritative

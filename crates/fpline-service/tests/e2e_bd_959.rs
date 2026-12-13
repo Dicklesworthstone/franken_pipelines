@@ -1,4 +1,4 @@
-//! A real CLI and three daemon lifetimes on one isolated shadow deployment.
+//! A real CLI and four daemon lifetimes on one isolated shadow deployment.
 #![cfg(all(feature = "m0", unix))]
 #![forbid(unsafe_code)]
 
@@ -44,6 +44,8 @@ fn gate_measurement_replay_across_restart() {
         "source.empty", "source.missing", "source.unknown", "source.unverified",
         "source.forged", "source.disabled", "source.retained", "source.selected",
         "source.lost", "source.pin.lost", "source.restored",
+        "lost.client", "lost.conflict", "lost.retry", "lost.history",
+        "restart.conflict", "restart.retry", "restart.earlier", "restart.history", "restart.replay",
     ] {
         assert!(rows.iter().any(|r| r.get("step").and_then(|v| v.as_str()) == Some(step)
             && r.get("verdict").and_then(|v| v.as_str()) == Some("PASS")), "missing {step}");

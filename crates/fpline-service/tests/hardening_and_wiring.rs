@@ -2317,6 +2317,136 @@ fn current_review_needs_retained_inputs_and_the_latest_same_cut_witness() {
 
 #[cfg(feature = "m0")]
 #[test]
+fn gate_retries_recover_the_ledger_winner_over_a_well_formed_stale_table() {
+    use fpline_envelope::wire_args::{encode_idempotency_table_json, parse_idempotency_table_json};
+
+    let dir = temp_dir("bd959_stale_retry");
+    let open = || {
+        let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x37; 32], None).unwrap();
+        let mut roles = all_roles();
+        roles.insert(ServiceRoleCap::CiGateRunner);
+        let ci = node.sessions_mut().issue("review:ci", roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+        (node, ci)
+    };
+    let (mut node, ci) = open();
+    let (cut, log) = register_reviews(&mut node, &ci, "retry959");
+    let args = BTreeMap::from([
+        ("gate_id".to_owned(), JsonValue::string("KA-RB-01")),
+        ("anchor".into(), cut),
+        ("testlog".into(), log),
+        ("commit".into(), JsonValue::string("retry959")),
+        ("outcome".into(), JsonValue::string("PASS")),
+    ]);
+    let key = "fpline1:sho.deplocal.1:gate:KA-RB-01:M0:RETRY:g1";
+    let (exit, receipt) = call(&mut node, &ci, "gate.register", args.clone(), Some(key));
+    assert_eq!(exit, ExitCode::Ok, "{receipt:?}");
+    let id = receipt.get("data").unwrap().get("record_id").unwrap();
+    let head = node.ledger().head(ContextId::CellGate);
+    drop(node);
+    let path = dir.join("idempotency").join("idempotency.json");
+    let read = || parse_idempotency_table_json(&fs::read(&path).unwrap()).unwrap();
+    let expected = read();
+    let scoped = expected.keys().find(|k| k.ends_with(key)).unwrap();
+    let winner = expected.get(scoped).unwrap();
+    assert_eq!(Some(winner.status_ref.as_str()), id.as_str());
+    let other = expected.values().find(|r| r.key != *scoped).unwrap();
+
+    // Substitute one field at a time with another genuine receipt's value.
+    // No failed attempt is allowed to overwrite the recovered first writer.
+    for field in ["request", "principal", "reference", "outcome", "missing"] {
+        let mut stale = expected.clone();
+        let entry = stale.get_mut(scoped).unwrap();
+        match field {
+            "request" => entry.request_digest.clone_from(&other.request_digest),
+            "principal" => entry.origin_principal = "another-ci".into(),
+            "reference" => entry.status_ref.clone_from(&other.status_ref),
+            "outcome" => entry.outcome_json.clone_from(&other.outcome_json),
+            _ => { stale.remove(scoped); }
+        }
+        assert_ne!(stale, expected);
+        fs::write(&path, encode_idempotency_table_json(&stale).unwrap()).unwrap();
+        let (mut node, ci) = open();
+        let mut different = args.clone();
+        different.insert("reason".into(), JsonValue::string("competing request"));
+        let (exit, conflict) = call(&mut node, &ci, "gate.register", different, Some(key));
+        assert_eq!(exit, ExitCode::Conflict, "{field}: {conflict:?}");
+        let (exit, retry) = call(&mut node, &ci, "gate.register", args.clone(), Some(key));
+        assert_eq!(exit, ExitCode::Ok, "{field}: {retry:?}");
+        let data = retry.get("data").unwrap();
+        assert_eq!(data.get("already_prepared"), Some(&JsonValue::Bool(true)));
+        assert_eq!(data.get("record_id"), Some(id));
+        assert_eq!(data.get("outcome_json").and_then(JsonValue::as_str), Some(winner.outcome_json.as_str()));
+        assert_eq!(node.ledger().head(ContextId::CellGate), head);
+        assert_eq!(read(), expected, "repair the durable table after {field}");
+    }
+
+    // A syntactically valid extra row must not manufacture an earlier
+    // registration. Other families and worlds have independent lifetimes.
+    let orphan = key.replace(":g1", ":g2");
+    let mut table = expected.clone();
+    let mut keep = expected.clone();
+    for (name, retained) in [
+        (scoped.replace(key, &orphan), false),
+        (scoped.replace(":gate:", ":rep:"), true),
+        (scoped.replace("sho.deplocal.1", "sho.deplocal.2"), true),
+    ] {
+        let mut row = winner.clone();
+        row.key.clone_from(&name);
+        if retained { keep.insert(name.clone(), row.clone()); }
+        table.insert(name, row);
+    }
+    fs::write(&path, encode_idempotency_table_json(&table).unwrap()).unwrap();
+    let (mut node, ci) = open();
+    let (exit, retry) = call(&mut node, &ci, "gate.register", args.clone(), Some(key));
+    assert_eq!(exit, ExitCode::Ok, "{retry:?}");
+    assert_eq!(read(), keep);
+    let (exit, invalid) = call(&mut node, &ci, "gate.register", BTreeMap::new(), Some(&orphan));
+    assert_eq!(exit, ExitCode::Usage, "{invalid:?}");
+    assert_eq!(node.ledger().head(ContextId::CellGate), head);
+    let (exit, fresh) = call(&mut node, &ci, "gate.register", args.clone(), Some(&orphan));
+    assert_eq!(exit, ExitCode::Ok, "{fresh:?}");
+    let data = fresh.get("data").unwrap();
+    assert_eq!(data.get("already_prepared"), Some(&JsonValue::Bool(false)));
+    assert_ne!(data.get("record_id").unwrap(), id);
+    assert_eq!(node.ledger().head(ContextId::CellGate).seq, head.seq + 1);
+
+    // Model an explicitly reviewed retirement of just the last batch.
+    // Stop after the real generation switch, before the service can flush
+    // its retry table. The old segment and the old receipt both still exist.
+    let context = ContextId::CellGate;
+    let segment = node.ledger().active_segment_path(context);
+    let bytes = fs::read(&segment).unwrap();
+    let disposition = fpline_ledger::F2Disposition::StoppedPossiblyCommitted {
+        context,
+        verified_prefix_seq: head.seq,
+        verified_head_digest: head.digest,
+        damaged_seq: head.seq + 1,
+        source_digest: fpline_core::hash::hash(&bytes),
+        reason: "BD-959 test input requesting retirement to the preceding gate head".into(),
+    };
+    let affected = vec![fresh.get("anchor").unwrap().as_str().unwrap().to_owned()];
+    let plan = node.ledger_mut().repair_prepare(context, &disposition, affected).unwrap();
+    let switched = node.ledger_mut().repair_run(&plan, plan.plan_digest).unwrap();
+    assert_eq!(switched.restored_head, head);
+    assert_eq!(switched.retained_old_segment, segment);
+    drop(node);
+    assert_eq!(fs::read(&segment).unwrap(), bytes);
+    assert_eq!(read()[&scoped.replace(key, &orphan)].status_ref, data.get("record_id").unwrap().as_str().unwrap());
+
+    let (mut node, ci) = open();
+    let (exit, invalid) = call(&mut node, &ci, "gate.register", BTreeMap::new(), Some(&orphan));
+    assert_eq!(exit, ExitCode::Usage, "retired key must be fresh: {invalid:?}");
+    let (exit, replay) = call(&mut node, &ci, "gate.register", args, Some(key));
+    assert_eq!(exit, ExitCode::Ok, "{replay:?}");
+    let retained = replay.get("data").unwrap();
+    assert_eq!(retained.get("already_prepared"), Some(&JsonValue::Bool(true)));
+    assert_eq!(retained.get("record_id"), Some(id));
+    assert_eq!(node.ledger().head(context), head);
+    assert_eq!(read(), keep);
+}
+
+#[cfg(feature = "m0")]
+#[test]
 fn review_recovery_keeps_only_the_committed_request_across_write_failures_and_lost_reply() {
     for block_anchor in [false, true] {
         for (first, second) in [("a", "b"), ("b", "a")] {
