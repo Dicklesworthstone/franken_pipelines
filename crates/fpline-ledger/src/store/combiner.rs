@@ -680,12 +680,29 @@ impl LedgerStore {
     /// Replay an existing directory without opening a lock file, creating
     /// directories or updating a checkpoint. Only committed members belong
     /// in a sealed recovery cut, even when an interrupted write left orphans.
-    pub(crate) fn read_recovery_cut(root: &Path) -> Result<RecoveryCut, LedgerError> {
+    pub(crate) fn read_recovery_cut(
+        root: &Path,
+        expected: Option<&crate::anchor::Anchor>,
+    ) -> Result<RecoveryCut, LedgerError> {
         let root = norm_ledger_dir(root)?;
         Self::check_real_context_dir(&root, false)?;
         let store = Self::load(root, BackendManifest::current("read-only"), None)?;
-        if let Some(refusal) = store.degraded.into_values().next() {
+        if let Some(refusal) = store.degraded.values().next().cloned() {
             return Err(LedgerError::WriterDegraded(refusal));
+        }
+        if let Some(anchor) = expected {
+            // A retained prefix is valid for as-of reads. A full-host backup
+            // must reproduce the exact published cut, including every head.
+            let replayed = crate::anchor::publish_anchor(
+                &store, &anchor.anchor_id, anchor.registry_epoch, anchor.schema_epoch,
+                anchor.policy_epoch, anchor.tz_snapshot, anchor.stack_lock_digest,
+                &anchor.code_rev, anchor.record_time,
+            ).map_err(|e| integrity(format!("cannot replay recovery anchor: {e}")))?;
+            if &replayed != anchor {
+                return Err(integrity(format!(
+                    "ledger does not match sealed recovery anchor {}", anchor.anchor_id
+                )));
+            }
         }
         let mut cut = RecoveryCut {
             batches: store.batches,

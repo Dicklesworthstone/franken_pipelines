@@ -49,7 +49,7 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let world = WorldId::ShadowOperator {
         deployment: DeploymentId::new("deplocal").unwrap(), opid: Opid::new(1).unwrap(),
     };
-    let mut node = ServiceNode::open(ProcessRole::Daemon, &primary, world, [0x23; 32], None).unwrap();
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &primary, world.clone(), [0x23; 32], None).unwrap();
     let credential = node.sessions_mut().issue("operator",
         BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::PublicRead, ServiceRoleCap::RepairAdmin]),
         CallerSurface::InteractiveHuman, "fplined", 1000);
@@ -63,6 +63,9 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
         ("context".into(), JsonValue::string("CELL-FIL")),
     ]), None);
     assert_eq!(cut.exit, ExitCode::Ok, "{}", cut.human);
+    let original_id = cut.envelope.anchor().unwrap();
+    let archive = format!("ops/{original_id}.json");
+    let original = fs::read(primary.join(&archive)).unwrap();
     let prepared = call("replay.bundle.prepare", BTreeMap::from([
         ("anchor".into(), JsonValue::string(cut.envelope.anchor().unwrap())),
         ("class".into(), JsonValue::string("decode")),
@@ -72,6 +75,9 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert_eq!(prepared.exit, ExitCode::Ok, "{}", prepared.human);
     let data = prepared.envelope.data();
     assert_eq!(data["backup_verified"], JsonValue::Bool(true));
+    assert_eq!(fs::read(backup.join(&archive)).unwrap(), original);
+    assert!(!backup.join("ops/node_state.json").exists());
+    assert!(!backup.join("published.anchor").exists());
     assert_eq!(data["backup_report"].get("projections_rebuilt_from_genesis"), Some(&JsonValue::Bool(true)));
     // No blinding vault was requested. A verified transfer is still partial.
     assert_eq!(data["backup_complete"], JsonValue::Bool(false));
@@ -136,9 +142,54 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     ]), Some("fpline1:sho.deplocal.1:erb:m0:restore:FY2025:g0"));
     assert_eq!(rebuild(&restored), JsonValue::Bool(true));
     assert!(restored.human.contains("partial"));
+    assert_eq!(fs::read(target.join(&archive)).unwrap(), original);
     let mut reopened = LedgerStore::open(target.join("ledger"), "local-posix-fs").unwrap();
     assert_eq!(reopened.all_heads(), heads);
     assert!(reopened.meas_vintage_is_active("pt_01", "2026-01-15", 0));
     assert_eq!(fs::read(target.join(chunk.strip_prefix(&primary).unwrap())).unwrap(), evidence);
     assert_eq!(reopened.commit_staged_transaction("tx-308").unwrap(), receipts);
+    drop(reopened);
+    drop(node);
+
+    // A fresh admin process cannot consult the primary's in-memory archive.
+    // Keep the original directory out of reach even under its old path.
+    fs::rename(&primary, root.join("offline-primary")).unwrap();
+    let control = root.join("fresh-admin");
+    let mut admin = ServiceNode::open(ProcessRole::Daemon, &control, world.clone(), [0x45; 32], None).unwrap();
+    assert!(!control.join(&archive).exists());
+    let admin_key = admin.sessions_mut().issue("operator", BTreeSet::from([ServiceRoleCap::RepairAdmin]),
+        CallerSurface::InteractiveHuman, "fplined", 1000);
+    let recovered = root.join("empty-host");
+    let mut recover = || admin.dispatch(ServiceRequest {
+        credential: admin_key.clone(), peer_uid: 1000, audience: "fplined".into(),
+        verb: "replay.restore.run".into(),
+        args: BTreeMap::from([
+            ("digest".into(), data["bundle_digest"].clone()),
+            ("source_dir".into(), JsonValue::string(backup.to_string_lossy())),
+            ("target".into(), JsonValue::string(recovered.to_string_lossy())),
+            ("destination_domain".into(), JsonValue::string("new-host")),
+        ]),
+        idempotency_key: Some("fpline1:sho.deplocal.1:erb:m0:offline:FY2025:g0".into()),
+    });
+    let saved_anchor = root.join("retained-anchor");
+    fs::rename(backup.join(&archive), &saved_anchor).unwrap();
+    assert_eq!(recover().exit, ExitCode::DomainLaw);
+    assert!(!recovered.exists());
+    fs::rename(saved_anchor, backup.join(&archive)).unwrap();
+    let result = recover();
+    assert_eq!(rebuild(&result), JsonValue::Bool(true));
+    assert_eq!(result.envelope.anchor(), Some(original_id));
+    assert_eq!(fs::read(recovered.join(&archive)).unwrap(), original);
+    let mut restarted = ServiceNode::open(ProcessRole::Daemon, &recovered, world, [0x67; 32], None).unwrap();
+    assert_eq!(restarted.ledger().all_heads(), heads);
+    let reader = restarted.sessions_mut().issue("reader", BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::InteractiveHuman, "fplined", 1000);
+    let shown = restarted.dispatch(ServiceRequest {
+        credential: reader, peer_uid: 1000, audience: "fplined".into(), verb: "anchor.show".into(),
+        args: BTreeMap::from([("anchor".into(), JsonValue::string(original_id))]),
+        idempotency_key: None,
+    });
+    assert_eq!(shown.exit, ExitCode::Ok, "{}", shown.human);
+    assert_eq!(shown.envelope.data()["anchor_id"], JsonValue::string(original_id));
+    assert!(!primary.exists());
 }

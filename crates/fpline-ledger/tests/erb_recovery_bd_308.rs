@@ -216,6 +216,91 @@ fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restor
 }
 
 #[test]
+fn numbered_anchor_must_match_the_replayed_cut_before_sealing_or_installation() {
+    use fpline_ledger::anchor::{encode_stored_anchor_json, publish_anchor};
+
+    let base = temp_dir("numbered");
+    let source = base.join("source");
+    let backup = base.join("backup");
+    let target = base.join("target");
+    fs::create_dir_all(source.join("ops")).unwrap();
+    let mut store = LedgerStore::open(source.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut store, "first");
+    let time = TimeEvidence::new(TimeSource::Ntp, Instant::from_unix_seconds(1_796_083_222), Some(7)).unwrap();
+    let stack = hash(b"Cargo.lock:bd308");
+    let anchor = publish_anchor(&store, "anc_0000000000000042", 2, 3, 4, hash(b"tz"),
+        stack, "rev-a", time).unwrap();
+    let mut input = make_input("backup", false);
+    input.anchor_id = anchor.anchor_id.clone();
+    input.anchor_digest = *anchor.digest().as_bytes();
+    let path = format!("ops/{}.json", anchor.anchor_id);
+    let seconds = time.observed_at().unix_seconds();
+    let encode = |a, world: &str| encode_stored_anchor_json(a, seconds, world).unwrap();
+    let prepare = || prepare_recovery_bundle(&source, input.clone());
+    assert!(prepare().is_err(), "missing numbered anchor");
+    fs::write(source.join(&path), encode(&anchor, "sho.foreign.1")).unwrap();
+    assert!(prepare().is_err(), "valid envelope from another world");
+    let original = encode(&anchor, &input.world_id);
+    fs::write(source.join(&path), &original).unwrap();
+    let mut bad_stack = input.clone();
+    bad_stack.stack_lock_digest = *hash(b"another lock").as_bytes();
+    assert!(prepare_recovery_bundle(&source, bad_stack).is_err());
+
+    // Re-seal the envelope AND the caller's anchor digest around a false
+    // state root. Only recomputing the cut from the real history catches it.
+    let mut forged = anchor.clone();
+    forged.state_roots.insert(ContextId::CellFil, hash(b"another root"));
+    fs::write(source.join(&path), encode(&forged, &input.world_id)).unwrap();
+    let mut bad_root = input.clone();
+    bad_root.anchor_digest = *forged.digest().as_bytes();
+    assert!(matches!(prepare_recovery_bundle(&source, bad_root),
+        Err(RecoveryError::Io(detail)) if detail.contains("does not match sealed recovery anchor")));
+    assert!(!source.join("erb").exists());
+    fs::write(source.join(&path), &original).unwrap();
+    let prepared = prepare().unwrap();
+    let bundle = &prepared.bundle;
+    assert!(bundle.external_receipts.iter().any(|r|
+        r.receipt_id == "ops:sealed_anchor" && r.digest == *hash(&original).as_bytes()));
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &bundle.registry_epochs;
+    let copy = || backup_bundle_to_domain(&source, &prepared, &backup, "origin", "backup", &versions, epochs);
+    // The archive frame itself is pinned, including data outside the
+    // canonical Anchor digest. No copy may take a substitute from disk.
+    let mut alternate = anchor.clone();
+    alternate.record_time = TimeEvidence::new(TimeSource::Manual, time.observed_at(), Some(7)).unwrap();
+    assert_eq!(alternate.digest(), anchor.digest());
+    let other = encode(&alternate, &input.world_id);
+    assert_ne!(other, original);
+    fs::write(source.join(&path), &other).unwrap();
+    assert!(matches!(copy(), Err(RecoveryError::BundleDigestMismatch { .. })));
+    assert!(!backup.exists());
+    fs::write(source.join(&path), &original).unwrap();
+    copy().unwrap();
+    assert_eq!(fs::read(backup.join(&path)).unwrap(), original);
+    let verify = || verify_bundle_at_destination(&backup, &prepared.frame_bytes, "origin", "backup",
+        &versions, epochs, false, 0).unwrap();
+    let refuse = || {
+        let result = restore_bundle_to_empty_host(&backup, &prepared.frame_bytes,
+            Some(&prepared.bundle_digest_hex), &target, "origin", "restored", &versions, epochs,
+            |_| panic!("invalid anchor must be refused before projection replay"));
+        assert!(result.is_err());
+        assert!(!target.exists());
+    };
+    fs::rename(backup.join(&path), base.join("saved-anchor")).unwrap();
+    assert!(matches!(&verify().class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing } if missing.iter().any(|s| s == "missing_receipt:ops:sealed_anchor")));
+    refuse();
+    fs::write(backup.join(&path), &other).unwrap();
+    assert_eq!(verify().class_statuses[&ReplayClass::Integrity].tag(), "not_met");
+    refuse();
+    fs::write(backup.join(&path), &original).unwrap();
+    assert_eq!(read_verified_bundle_context(&backup, bundle, ContextId::CellFil).unwrap().len(), 1);
+    commit_pair(&mut store, "second");
+    assert!(matches!(prepare(), Err(RecoveryError::Io(detail))
+        if detail.contains("does not match sealed recovery anchor")));
+}
+
+#[test]
 fn vault_is_sealed_even_without_forecasts_and_only_authenticated_bytes_are_installed() {
     let base = temp_dir("vault");
     let primary = base.join("primary");

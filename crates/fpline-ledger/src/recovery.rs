@@ -21,6 +21,7 @@ use fpline_runtime::storage::{
     DurabilityClass, DurableFs as _, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
 
+use crate::anchor::{Anchor, anchor_number, decode_stored_anchor_json};
 use crate::batch::{ContextId, LedgerBatch};
 use crate::store::{LedgerStore, RecoveryCut};
 
@@ -226,6 +227,74 @@ const MEMBER: &str = "combiner:";
 const DECISION: &str = "ledger_commit:";
 const CHECKPOINT: &str = "ledger:combiner.heads";
 const VAULT_RECEIPT: &str = "ops:forecast_vault.json";
+const ANCHOR_RECEIPT: &str = "ops:sealed_anchor";
+
+// Only a canonical service ID may become a filename. Detached ledger callers
+// can supply their own cut identifiers without a service archive.
+fn read_archive(dir: &Path, id: &str) -> Result<Option<Vec<u8>>, RecoveryError> {
+    if anchor_number(id).is_none() {
+        return Err(RecoveryError::Io("invalid service anchor ID".into()));
+    }
+    let Some(ops) = check_real_subdir_chain(dir, &["ops"])? else { return Ok(None) };
+    OsDurableFs::new()
+        .read_bytes_bounded_opt(&ops.join(format!("{id}.json")), fpline_formats::json::MAX_BYTES)
+        .map_err(|e| RecoveryError::Io(format!("read sealed anchor {id}: {e}")))
+}
+
+struct ArchivedCut {
+    anchor: Anchor,
+    bytes: Vec<u8>,
+}
+
+impl ArchivedCut {
+    fn read(
+        dir: &Path, id: &str, world: &str, digest: [u8; 32], stack: [u8; 32],
+    ) -> Result<Self, RecoveryError> {
+        let bytes = read_archive(dir, id)?
+            .ok_or_else(|| RecoveryError::Io(format!("missing sealed anchor {id}")))?;
+        let (observed, anchor) = decode_stored_anchor_json(&bytes, id, world)
+            .ok_or_else(|| RecoveryError::Io(format!("invalid or foreign sealed anchor {id}")))?;
+        if observed != anchor.record_time.observed_at().unix_seconds()
+            || anchor.stack_lock_digest.as_bytes() != &stack
+            || anchor.digest().as_bytes() != &digest
+        {
+            return Err(RecoveryError::Io(format!("sealed anchor metadata mismatch for {id}")));
+        }
+        Ok(Self { anchor, bytes })
+    }
+
+    fn pinned(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<Option<Self>, RecoveryError> {
+        let Some(receipt) = archive_receipt(bundle)? else { return Ok(None) };
+        let entry = Self::read(dir, &bundle.anchor_id, &bundle.world_id,
+            bundle.anchor_digest, bundle.stack_lock_digest)?;
+        let observed = hash(&entry.bytes);
+        if observed.as_bytes() != &receipt.digest {
+            return Err(RecoveryError::BundleDigestMismatch {
+                expected: hex32(&receipt.digest), observed: observed.to_hex(),
+            });
+        }
+        Ok(Some(entry))
+    }
+
+    fn install(&self, dir: &Path) -> Result<(), RecoveryError> {
+        let ops = ensure_real_subdir(dir, &["ops"])?;
+        let name = format!("{}.json", self.anchor.anchor_id);
+        publish_durable_with_fs(
+            &mut OsDurableFs::new(), &ops, &name, &self.bytes,
+            IntegrityCheck::Blake3(hash(&self.bytes)), DurabilityClass::Durable, true,
+        ).map(|_| ()).map_err(|e| RecoveryError::Io(format!("install sealed anchor: {e}")))
+    }
+}
+
+fn archive_receipt(bundle: &EvidenceRecoveryBundle) -> Result<Option<&BundleExternalReceipt>, RecoveryError> {
+    let receipt = bundle.external_receipts.iter().find(|r| r.receipt_id == ANCHOR_RECEIPT);
+    if receipt.is_none() && anchor_number(&bundle.anchor_id).is_some() {
+        return Err(RecoveryError::Io(
+            "service bundle lacks a sealed anchor archive, prepare a new bundle at the source".into(),
+        ));
+    }
+    Ok(receipt)
+}
 
 fn read_vault(dir: &Path) -> Result<Option<Vec<u8>>, RecoveryError> {
     let Some(ops) = check_real_subdir_chain(dir, &["ops"])? else { return Ok(None) };
@@ -292,11 +361,14 @@ struct SealedLedger {
     cut: RecoveryCut,
 }
 
-fn sealed_ledger(data_dir: &Path) -> Result<SealedLedger, RecoveryError> {
+fn sealed_ledger(data_dir: &Path, archive: Option<&ArchivedCut>) -> Result<SealedLedger, RecoveryError> {
     let Some(root) = check_real_subdir_chain(data_dir, &["ledger"])? else {
+        if archive.is_some() {
+            return Err(RecoveryError::Io("missing ledger for sealed anchor".into()));
+        }
         return Ok(SealedLedger::default());
     };
-    let cut = LedgerStore::read_recovery_cut(&root)
+    let cut = LedgerStore::read_recovery_cut(&root, archive.map(|a| &a.anchor))
         .map_err(|e| RecoveryError::Io(format!("cannot verify ledger cut: {e}")))?;
     let mut segments = Vec::new();
     for ctx in ContextId::ALL_KNOWN {
@@ -340,7 +412,19 @@ pub fn prepare_recovery_bundle(
     data_dir: &Path,
     input: PrepareBundleInput,
 ) -> Result<PreparedErbArtifact, RecoveryError> {
-    let SealedLedger { segments, receipts: mut external_receipts, .. } = sealed_ledger(data_dir)?;
+    let archive = if anchor_number(&input.anchor_id).is_some() {
+        Some(ArchivedCut::read(data_dir, &input.anchor_id, &input.world_id,
+            input.anchor_digest, input.stack_lock_digest)?)
+    } else {
+        None
+    };
+    let SealedLedger { segments, receipts: mut external_receipts, .. } =
+        sealed_ledger(data_dir, archive.as_ref())?;
+    if let Some(entry) = archive {
+        external_receipts.push(BundleExternalReceipt {
+            receipt_id: ANCHOR_RECEIPT.into(), digest: *hash(&entry.bytes).as_bytes(),
+        });
+    }
     let mut cas_objects = Vec::new();
     if let Some(chunks_dir) = check_real_subdir_chain(data_dir, &["cas", "chunks"])? {
         for path in sorted_dir_paths(&chunks_dir)? {
@@ -590,8 +674,12 @@ pub fn backup_bundle_with_rebuild(
             observed: obs,
         });
     }
+    let archive = ArchivedCut::pinned(&norm_src, &decoded)?;
     let vault = verified_vault(&norm_src, &decoded)?;
     ensure_real_dir(&norm_backup)?;
+    if let Some(entry) = archive {
+        entry.install(&norm_backup)?;
+    }
 
     if let Some(src_ledger) = check_real_subdir_chain(&norm_src, &["ledger"])? {
         copy_tree_files(&src_ledger, &norm_backup.join("ledger"))?;
@@ -629,15 +717,18 @@ fn ledger_receipt(id: &str) -> bool {
 // Matching every listed hash is insufficient if another generation or
 // unlisted commit would win on restart. Compare the complete replayable cut
 // with the sealed inventory, including context, length, version and lanes.
-fn verified_cut(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<RecoveryCut, RecoveryError> {
-    let mut actual = sealed_ledger(dir)?;
+fn verified_cut(
+    dir: &Path, bundle: &EvidenceRecoveryBundle,
+) -> Result<(RecoveryCut, Option<ArchivedCut>), RecoveryError> {
+    let archive = ArchivedCut::pinned(dir, bundle)?;
+    let mut actual = sealed_ledger(dir, archive.as_ref())?;
     actual.segments.sort_by(|a, b| (&a.context, a.seq).cmp(&(&b.context, b.seq)));
     actual.receipts.sort_by(|a, b| a.receipt_id.cmp(&b.receipt_id));
     let expected = bundle.external_receipts.iter().filter(|r| ledger_receipt(&r.receipt_id));
     if actual.segments != bundle.segments || !actual.receipts.iter().eq(expected) {
         return Err(RecoveryError::Io("ledger contents differ from the sealed recovery cut".into()));
     }
-    Ok(actual.cut)
+    Ok((actual.cut, archive))
 }
 
 /// Read a context for disposable projection replay. This performs the same
@@ -645,14 +736,14 @@ fn verified_cut(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<RecoveryC
 pub fn read_verified_bundle_context(
     dir: &Path, bundle: &EvidenceRecoveryBundle, context: ContextId,
 ) -> Result<Vec<LedgerBatch>, RecoveryError> {
-    Ok(verified_cut(dir, bundle)?.batches.remove(&context).unwrap_or_default())
+    Ok(verified_cut(dir, bundle)?.0.batches.remove(&context).unwrap_or_default())
 }
 
 /// Recover all histories in a single pass so projection replay cannot mix cuts.
 pub fn read_verified_bundle_histories(
     dir: &Path, bundle: &EvidenceRecoveryBundle,
 ) -> Result<BTreeMap<ContextId, Vec<LedgerBatch>>, RecoveryError> {
-    Ok(verified_cut(dir, bundle)?.batches)
+    Ok(verified_cut(dir, bundle)?.0.batches)
 }
 
 /// Verify an `FMT-ERB-1` bundle against actual bytes present on disk at `dest_dir` (`BD-308`).
@@ -688,6 +779,10 @@ pub fn verify_bundle_at_destination(
 
     if let Some(digest) = observed_vault {
         inv.receipt_digests.insert(VAULT_RECEIPT.into(), digest);
+    }
+    let archive = archive_receipt(&bundle)?;
+    if archive.is_some() && let Some(bytes) = read_archive(dest_dir, &bundle.anchor_id)? {
+        inv.receipt_digests.insert(ANCHOR_RECEIPT.into(), *hash(&bytes).as_bytes());
     }
     let ledger_dir = check_real_subdir_chain(dest_dir, &["ledger"])?;
     for s in &bundle.segments {
@@ -763,7 +858,8 @@ pub fn verify_bundle_at_destination(
 
     // Preserve the evaluator's named Partial/NotMet report when an expected
     // file is missing or damaged. Otherwise require an exact restart as well.
-    if bundle.segments.iter().all(|s| inv.segment_digests.get(&(s.context.clone(), s.seq)) == Some(&s.digest))
+    if archive.is_none_or(|r| inv.receipt_digests.get(ANCHOR_RECEIPT) == Some(&r.digest))
+        && bundle.segments.iter().all(|s| inv.segment_digests.get(&(s.context.clone(), s.seq)) == Some(&s.digest))
         && bundle.external_receipts.iter().filter(|r| ledger_receipt(&r.receipt_id))
             .all(|r| inv.receipt_digests.get(&r.receipt_id) == Some(&r.digest))
     {
@@ -848,12 +944,15 @@ where
 
     // A missing decision must never be installed as an older, valid-looking
     // ordinary cut. Refuse before creating files or starting the projection.
-    verified_cut(&norm_backup, &bundle)?;
+    let (_, archive) = verified_cut(&norm_backup, &bundle)?;
     let vault = verified_vault(&norm_backup, &bundle)?;
 
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).
     ensure_real_dir(&norm_target)?;
+    if let Some(entry) = archive {
+        entry.install(&norm_target)?;
+    }
     let copied_projections_ignored = match check_real_subdir_chain(&norm_backup, &["projection"])? {
         Some(pdir) => count_files_recursive(&pdir)?,
         None => 0,

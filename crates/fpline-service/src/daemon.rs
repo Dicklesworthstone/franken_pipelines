@@ -2369,7 +2369,10 @@ impl ServiceNode {
         let epochs = self.erb_registry_epochs();
         let world = self.sessions.active_world().clone();
         let secret = self.lane_secret;
-        let orig_anchor = self.anchors.get(&loaded.bundle.anchor_id).map(|s| s.anchor.clone());
+        if anchor_number(&loaded.bundle.anchor_id).is_none() {
+            return self.reply_refusal(verb, 201, "RestoreFailed",
+                "Service recovery requires a numbered, sealed service anchor.", ExitCode::DomainLaw, vec![]);
+        }
         match fpline_ledger::recovery::restore_bundle_to_empty_host(
             &source_dir,
             &loaded.frame_bytes,
@@ -2389,17 +2392,16 @@ impl ServiceNode {
                         return Err(format!("restored context {ctx} is degraded"));
                     }
                 }
-                let expected_anc = &loaded.bundle.anchor_id;
-                let (reg_ep, sch_ep, pol_ep, tz_dig, stack_dig, code_rev, ev) = if let Some(ref orig) = orig_anchor {
-                    (orig.registry_epoch, orig.schema_epoch, orig.policy_epoch, orig.tz_snapshot, orig.stack_lock_digest, orig.code_rev.as_str(), orig.record_time)
-                } else {
-                    let ev = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).map_err(|e| e.to_string())?;
-                    let ep = loaded.bundle.registry_epochs.get("gates.toml").copied().unwrap_or(rebuilt.sessions.policy_epoch()).max(1);
-                    (1, 1, ep, rebuilt.tz_snapshot_digest, rebuilt.stack_lock_digest, "m0-dev", ev)
-                };
-                let recomputed = publish_anchor(&rebuilt.ledger, expected_anc, reg_ep, sch_ep, pol_ep, tz_dig, stack_dig, code_rev, ev).map_err(|e| e.to_string())?;
-                if *recomputed.digest().as_bytes() != loaded.bundle.anchor_digest {
-                    return Err(format!("restored anchor digest mismatch for {expected_anc}"));
+                // Restart publishes a new cut. The old cut must remain queryable
+                // by its original ID on the restored host, even after total loss
+                // of the source and regardless of the admin node's own anchors.
+                let id = &loaded.bundle.anchor_id;
+                let installed = rebuilt.anchor_at(id)
+                    .ok_or_else(|| format!("restored anchor {id} is unavailable"))?;
+                if installed.contexts != rebuilt.ledger.all_heads()
+                    || *installed.digest().as_bytes() != loaded.bundle.anchor_digest
+                {
+                    return Err(format!("restored anchor mismatch for {id}"));
                 }
                 let _ = rebuilt.projection.canonical_digest().map_err(|e| e.to_string())?;
                 Ok(true)
