@@ -10,6 +10,7 @@ description = "Trench single-writer authority log (FMT-LEDGER-1, FMT-SEG-1, MMR,
 [dependencies]
 fpline-core = { path = "../fpline-core" }
 fpline-formats = { path = "../fpline-formats" }
+fpline-object = { path = "../fpline-object" }
 fpline-runtime = { path = "../fpline-runtime" }
 fpline-time = { path = "../fpline-time" }
 

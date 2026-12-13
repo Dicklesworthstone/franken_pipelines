@@ -17,6 +17,7 @@ use fpline_formats::erb::{
     DestinationInventory, ERB_CURRENT_VERSION, EvidenceRecoveryBundle, RecoveryVerificationReport,
     PROJECTION_DIGEST_RECEIPT, ReplayClass, evaluate_replay_classes,
 };
+use fpline_object::{CasManifest, CasStore, ObSealRecord};
 use fpline_runtime::storage::{
     DurabilityClass, DurableFs as _, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
@@ -429,7 +430,7 @@ pub fn prepare_recovery_bundle_with_projection(
     } else {
         None
     };
-    let SealedLedger { segments, receipts: mut external_receipts, .. } =
+    let SealedLedger { segments, receipts: mut external_receipts, cut } =
         sealed_ledger(data_dir, archive.as_ref())?;
     if let Some(entry) = archive {
         external_receipts.push(BundleExternalReceipt {
@@ -490,7 +491,28 @@ pub fn prepare_recovery_bundle_with_projection(
         }
     }
 
+    if let Some(journal) = check_real_subdir_chain(data_dir, &["cas", "journal"])? {
+        for path in sorted_dir_paths(&journal)? {
+            let name = entry_utf8_name(&path)?;
+            if name.starts_with('.') || !name.ends_with(".obseal") {
+                continue;
+            }
+            let bytes = read_regular_bytes(&path)?;
+            let record = ObSealRecord::decode_frame(&bytes).map_err(|e| RecoveryError::Io(e.to_string()))?;
+            if !valid_seal_name(name) || name != format!("{}.obseal", record.obligation_id) {
+                return Err(RecoveryError::Io(format!("invalid CAS journal filename {name}")));
+            }
+            external_receipts.push(BundleExternalReceipt {
+                receipt_id: format!("cas_seal:{name}"),
+                digest: *hash(&bytes).as_bytes(),
+            });
+        }
+    }
+
     let mut lane_tags = input.extra_lanes;
+    for batch in cut.batches.values().flatten() {
+        lane_tags.extend(batch.deltas.iter().map(|delta| delta.lane.clone()));
+    }
     let blinding_vault_included = if input.include_blinding_vault && let Some(bytes) = read_vault(data_dir)? {
         lane_tags.insert("internal".into());
         external_receipts.push(BundleExternalReceipt {
@@ -509,7 +531,7 @@ pub fn prepare_recovery_bundle_with_projection(
         });
     }
 
-    let bundle = EvidenceRecoveryBundle {
+    let mut bundle = EvidenceRecoveryBundle {
         anchor_id: input.anchor_id,
         anchor_digest: input.anchor_digest,
         world_id: input.world_id,
@@ -524,8 +546,14 @@ pub fn prepare_recovery_bundle_with_projection(
         blinding_vault_included,
         failure_domain_id: input.failure_domain_id,
     }
-    .with_computed_lane_join()
-    .canonicalized()?;
+    .with_computed_lane_join();
+    for object_ref in referenced_cas_gaps(data_dir, &bundle, &cut, None)? {
+        bundle.absence_list.push(BundleAbsenceEntry {
+            object_ref,
+            reason: "referenced by the sealed ledger but unavailable at preparation".into(),
+        });
+    }
+    let bundle = bundle.canonicalized()?;
 
     let dig = bundle.bundle_digest()?;
     let bundle_digest_hex = hex32(&dig);
@@ -741,13 +769,14 @@ pub fn backup_bundle_with_rebuild(
     };
     // Refuse copying a newer history under an older seal. A CAS-only tree
     // still goes through the same inventory and post-transfer cut checks.
-    let archive = if is_real_dir_present(&norm_src.join("ledger"))? {
-        verified_cut(&norm_src, &decoded)?.1
+    let (cut, archive) = if is_real_dir_present(&norm_src.join("ledger"))? {
+        verified_cut(&norm_src, &decoded)?
     } else {
-        ArchivedCut::pinned(&norm_src, &decoded)?
+        (RecoveryCut::default(), ArchivedCut::pinned(&norm_src, &decoded)?)
     };
     let vault = verified_vault(&norm_src, &decoded)?;
-    preflight_cas(&norm_src, &decoded)?;
+    preflight_cas(&norm_src, &decoded, &cut)?;
+    drop(cut);
     let _guard = match existing {
         Some(lock) => lock,
         None => {
@@ -766,16 +795,13 @@ pub fn backup_bundle_with_rebuild(
     if let Some(src_ledger) = check_real_subdir_chain(&norm_src, &["ledger"])? {
         copy_tree_files(&src_ledger, &norm_backup.join("ledger"))?;
     }
-    if let Some(src_cas) = check_real_subdir_chain(&norm_src, &["cas"])? {
-        copy_tree_files(&src_cas, &norm_backup.join("cas"))?;
-    }
+    copy_sealed_cas(&norm_src, &norm_backup, &decoded)?;
     if let Some(bytes) = vault {
         install_vault(&norm_backup, &bytes)?;
     }
     // The source can advance during the copy. Publish the manifest last,
     // after checking what actually arrived.
-    verified_cut(&norm_backup, &decoded)?;
-    preflight_cas(&norm_backup, &decoded)?;
+    preflight_cas(&norm_backup, &decoded, &verified_cut(&norm_backup, &decoded)?.0)?;
     let dst_erb_dir = ensure_real_subdir(&norm_backup, &["erb"])?;
     write_atomic(&dst_erb_dir.join(format!("{canon_id}.erb")), &prepared.frame_bytes)?;
     verify()
@@ -817,6 +843,147 @@ pub fn read_verified_bundle_histories(
     Ok(verified_cut(dir, bundle)?.0.batches)
 }
 
+// Walk the ledger, not just the surviving CAS files. A referenced root
+// may have disappeared before preparation, even in a non-projected context.
+// A listed but subsequently lost file already has its own inventory status.
+fn referenced_cas_gaps(
+    dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut,
+    observed: Option<&DestinationInventory>,
+) -> Result<BTreeSet<String>, RecoveryError> {
+    let required: BTreeSet<_> = cut.batches.values().flatten()
+        .flat_map(|b| b.deltas.iter().filter_map(|d| d.cas_root)).collect();
+    let mut gaps = BTreeSet::new();
+    if required.is_empty() {
+        return Ok(gaps);
+    }
+    let roots: BTreeMap<_, _> = bundle.external_receipts.iter()
+        .map(|r| (r.receipt_id.as_str(), r.digest)).collect();
+    let chunks: BTreeMap<_, _> = bundle.cas_objects.iter()
+        .map(|c| (c.root_digest, c.byte_len)).collect();
+    let mut complete = Vec::new();
+    for root in required {
+        let id = format!("cas_root:{root}");
+        let Some(expected) = roots.get(id.as_str()) else {
+            gaps.insert(id);
+            continue;
+        };
+        if observed.is_some_and(|inv| inv.receipt_digests.get(&id) != Some(expected)) {
+            continue;
+        }
+        let bytes = read_regular_bytes(&dir.join("cas/roots").join(format!("{root}.root")))?;
+        let actual = hash(&bytes);
+        if actual.as_bytes() != expected {
+            return Err(RecoveryError::BundleDigestMismatch {
+                expected: hex32(expected), observed: actual.to_hex(),
+            });
+        }
+        let manifest = CasManifest::decode_frame(&bytes).map_err(|e| RecoveryError::Io(e.to_string()))?;
+        if manifest.root != root {
+            return Err(RecoveryError::BundleDigestMismatch {
+                expected: root.to_hex(), observed: manifest.root.to_hex(),
+            });
+        }
+        let mut available = true;
+        for chunk in &manifest.chunks {
+            let digest = chunk.digest.as_bytes();
+            match chunks.get(digest) {
+                None => {
+                    gaps.insert(format!("cas_chunk:{}", chunk.digest));
+                    available = false;
+                }
+                Some(&len) if len != u64::from(chunk.byte_len) => {
+                    return Err(RecoveryError::Io(format!("wrong byte length for CAS chunk {}", chunk.digest)));
+                }
+                Some(_) if observed.is_some_and(|inv| inv.cas_digests.get(digest) != Some(digest)) => {
+                    available = false;
+                }
+                Some(_) => {}
+            }
+        }
+        if available {
+            complete.push(root);
+        }
+    }
+    // The CAS verifier also checks the full raw SHA-256 in chunk order.
+    if !complete.is_empty() {
+        CasStore::inspect_existing(dir.join("cas"), |cas| {
+            complete.into_iter().try_for_each(|root| cas.verify_object(root).map(|_| ()))
+        }).and_then(|result| result).map_err(|e| RecoveryError::Io(e.to_string()))?;
+    }
+    for entry in &bundle.absence_list {
+        gaps.remove(&entry.object_ref);
+    }
+    Ok(gaps)
+}
+
+fn check_cas_coverage(
+    dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut, inv: &DestinationInventory,
+) -> Result<(), RecoveryError> {
+    if let Some(missing) = referenced_cas_gaps(dir, bundle, cut, Some(inv))?.first() {
+        return Err(RecoveryError::Io(format!("unlisted ledger evidence {missing}")));
+    }
+    Ok(())
+}
+
+fn valid_seal_name(name: &str) -> bool {
+    name.strip_prefix("obseal_").and_then(|s| s.strip_suffix(".obseal"))
+        .and_then(|s| s.parse::<u64>().ok())
+        .is_some_and(|n| name == format!("obseal_{n:08}.obseal"))
+}
+
+fn cas_receipt_path(id: &str) -> Result<Option<(&'static str, String)>, RecoveryError> {
+    if let Some(stem) = id.strip_prefix("cas_root:") {
+        if parse_hex32_lower(stem).is_none() {
+            return Err(RecoveryError::Io(format!("refusing non-canonical bundle cas_root receipt `{id}`")));
+        }
+        return Ok(Some(("roots", format!("{stem}.root"))));
+    }
+    if let Some(name) = id.strip_prefix("cas_seal:") {
+        if !valid_seal_name(name) {
+            return Err(RecoveryError::Io(format!("invalid CAS journal receipt {id}")));
+        }
+        return Ok(Some(("journal", name.to_owned())));
+    }
+    Ok(None)
+}
+
+// Transfer only the named objects. A later write (including a repaired
+// absence) cannot become part of an earlier cut by sharing the directory.
+fn copy_sealed_cas(src: &Path, dst: &Path, bundle: &EvidenceRecoveryBundle) -> Result<(), RecoveryError> {
+    if check_real_subdir_chain(src, &["cas"])?.is_none() {
+        return Ok(());
+    }
+    let mut files = BTreeMap::new();
+    for c in &bundle.cas_objects {
+        files.insert(("chunks", format!("{}.chunk", hex32(&c.root_digest))), c.root_digest);
+    }
+    for entry in &bundle.external_receipts {
+        if let Some(key) = cas_receipt_path(&entry.receipt_id)? {
+            files.insert(key, entry.digest);
+        }
+    }
+    for section in ["chunks", "roots", "journal"] {
+        let Some(from) = check_real_subdir_chain(src, &["cas", section])? else { continue };
+        let to = ensure_real_subdir(dst, &["cas", section])?;
+        for path in sorted_dir_paths(&from)? {
+            if !is_regular_present(&path)? {
+                continue;
+            }
+            let name = entry_utf8_name(&path)?;
+            let Some(expected) = files.get(&(section, name.to_owned())) else { continue };
+            let bytes = read_regular_bytes(&path)?;
+            let actual = hash(&bytes);
+            if actual.as_bytes() != expected {
+                return Err(RecoveryError::BundleDigestMismatch {
+                    expected: hex32(expected), observed: actual.to_hex(),
+                });
+            }
+            write_atomic(&to.join(name), &bytes)?;
+        }
+    }
+    Ok(())
+}
+
 // Verification reports absent objects separately from changed bytes. Restore
 // can still recover a partial inventory, but must never install known bad bytes.
 fn inventory_cas(
@@ -827,20 +994,21 @@ fn inventory_cas(
             let path = chunks.join(format!("{}.chunk", hex32(&c.root_digest)));
             if is_regular_present(&path)? {
                 let bytes = read_regular_bytes(&path)?;
-                inv.cas_digests.insert(c.root_digest, *hash(&bytes).as_bytes());
+                let actual = *hash(&bytes).as_bytes();
+                if actual == c.root_digest && bytes.len() as u64 != c.byte_len {
+                    return Err(RecoveryError::Io(format!("wrong byte length for CAS chunk {}", hex32(&actual))));
+                }
+                inv.cas_digests.insert(c.root_digest, actual);
             }
         }
     }
     let roots = check_real_subdir_chain(dir, &["cas", "roots"])?;
+    let journal = check_real_subdir_chain(dir, &["cas", "journal"])?;
     for entry in &bundle.external_receipts {
-        let Some(stem) = entry.receipt_id.strip_prefix("cas_root:") else { continue };
-        if parse_hex32_lower(stem).is_none() {
-            return Err(RecoveryError::Io(format!(
-                "refusing non-canonical bundle cas_root receipt `{}`", entry.receipt_id
-            )));
-        }
-        if let Some(ref roots) = roots {
-            let path = roots.join(format!("{stem}.root"));
+        let Some((section, name)) = cas_receipt_path(&entry.receipt_id)? else { continue };
+        let parent = if section == "roots" { &roots } else { &journal };
+        if let Some(parent) = parent {
+            let path = parent.join(name);
             if is_regular_present(&path)? {
                 let bytes = read_regular_bytes(&path)?;
                 inv.receipt_digests.insert(entry.receipt_id.clone(), *hash(&bytes).as_bytes());
@@ -850,7 +1018,7 @@ fn inventory_cas(
     Ok(())
 }
 
-fn preflight_cas(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<(), RecoveryError> {
+fn preflight_cas(dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut) -> Result<(), RecoveryError> {
     let mut inv = DestinationInventory::default();
     inventory_cas(dir, bundle, &mut inv)?;
     let chunks = inv.cas_digests.iter();
@@ -864,7 +1032,7 @@ fn preflight_cas(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<(), Reco
             });
         }
     }
-    Ok(())
+    check_cas_coverage(dir, bundle, cut, &inv)
 }
 
 /// Evidence supplied by the destination projector. A success flag alone can
@@ -976,6 +1144,7 @@ pub fn verify_bundle_at_destination(
         }
     }
 
+    let report = evaluate_replay_classes(&bundle, &inv)?;
     // Preserve the evaluator's named Partial/NotMet report when an expected
     // file is missing or damaged. Otherwise require an exact restart as well.
     if archive.is_none_or(|r| inv.receipt_digests.get(ANCHOR_RECEIPT) == Some(&r.digest))
@@ -983,7 +1152,14 @@ pub fn verify_bundle_at_destination(
         && bundle.external_receipts.iter().filter(|r| ledger_receipt(&r.receipt_id))
             .all(|r| inv.receipt_digests.get(&r.receipt_id) == Some(&r.digest))
     {
-        verified_cut(dest_dir, &bundle)?;
+        let (cut, _) = verified_cut(dest_dir, &bundle)?;
+        // Opening a store with a damaged journal would replace the precise
+        // receipt mismatch with a generic store-open failure.
+        if !matches!(report.class_statuses[&ReplayClass::Integrity],
+            fpline_formats::erb::ReplayClassStatus::NotMet { .. })
+        {
+            check_cas_coverage(dest_dir, &bundle, &cut, &inv)?;
+        }
     }
     // A caller can retain the frame in memory after the on-disk copy has
     // disappeared or changed. Re-read it after replay and inventory checks.
@@ -994,7 +1170,7 @@ pub fn verify_bundle_at_destination(
             observed: hash(&installed.frame_bytes).to_hex(),
         });
     }
-    Ok(evaluate_replay_classes(&bundle, &inv)?)
+    Ok(report)
 }
 
 /// Execute the five `§39.13` restore steps onto an EMPTY target host directory (`BD-308`):
@@ -1065,9 +1241,10 @@ where
 
     // A missing decision must never be installed as an older, valid-looking
     // ordinary cut. Refuse before creating files or starting the projection.
-    let (_, archive) = verified_cut(&norm_backup, &bundle)?;
+    let (cut, archive) = verified_cut(&norm_backup, &bundle)?;
     let vault = verified_vault(&norm_backup, &bundle)?;
-    preflight_cas(&norm_backup, &bundle)?;
+    preflight_cas(&norm_backup, &bundle, &cut)?;
+    drop(cut);
 
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).
@@ -1086,9 +1263,7 @@ where
     if let Some(src_ledger) = check_real_subdir_chain(&norm_backup, &["ledger"])? {
         copy_tree_files(&src_ledger, &norm_target.join("ledger"))?;
     }
-    if let Some(src_cas) = check_real_subdir_chain(&norm_backup, &["cas"])? {
-        copy_tree_files(&src_cas, &norm_target.join("cas"))?;
-    }
+    copy_sealed_cas(&norm_backup, &norm_target, &bundle)?;
     let tgt_erb = ensure_real_subdir(&norm_target, &["erb"])?;
     write_atomic(
         &tgt_erb.join(format!("{}.erb", bundle.erb_id()?)),
@@ -1099,7 +1274,7 @@ where
     }
 
     // Step 3: Rebuild projections from genesis (never copy projections).
-    verified_cut(&norm_target, &bundle)?;
+    preflight_cas(&norm_target, &bundle, &verified_cut(&norm_target, &bundle)?.0)?;
     let projections_rebuilt = rebuild_projections(&norm_target)
         .map_err(RecoveryError::ProjectionRebuildFailed)?;
 

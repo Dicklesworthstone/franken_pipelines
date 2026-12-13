@@ -29,6 +29,8 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let mut cas = CasStore::open(primary.join("cas")).unwrap();
     let (manifest, _) = cas.put_bytes(evidence).unwrap();
     let chunk = cas.chunk_path(manifest.chunks[0].digest);
+    let (registry, _) = cas.put_bytes(b"operator register at original cut").unwrap();
+    let registry_chunk = cas.chunk_path(registry.chunks[0].digest);
     drop(cas);
     let entries = [ContextId::CellFil, ContextId::CellReg, ContextId::CellMeas].into_iter().map(|ctx| {
         let delta = if ctx == ContextId::CellMeas {
@@ -36,6 +38,11 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
                 subject: "meas:pt_01:2026-01-15:v0".into(), kind: "meas.vintage".into(),
                 lane: "internal".into(), payload: evidence.to_vec(),
                 cas_root: Some(manifest.root), refs: vec![],
+            }
+        } else if ctx == ContextId::CellReg {
+            DeltaRecord {
+                subject: ctx.to_string(), kind: "bd308".into(), lane: "operator".into(),
+                payload: b"sealed".to_vec(), cas_root: Some(registry.root), refs: vec![],
             }
         } else {
             DeltaRecord {
@@ -90,6 +97,30 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
         &backup, data["erb_id"].as_str().unwrap(),
     ).unwrap();
     assert_eq!(sealed.bundle.expected_projection_digest(), Some(source_digest));
+    assert!(sealed.bundle.lane_tags.contains("operator"));
+    // CELL-REG does not feed the projection. A successful replay and an
+    // intentionally excluded vault cannot excuse a lost registry chunk.
+    let retained_registry = root.join("retained-registry");
+    fs::rename(&registry_chunk, &retained_registry).unwrap();
+    let incomplete = root.join("incomplete");
+    let gap = call("replay.bundle.prepare", BTreeMap::from([
+        ("anchor".into(), JsonValue::string(original_id)),
+        ("class".into(), JsonValue::string("integrity")),
+        ("destination".into(), JsonValue::string(incomplete.to_string_lossy())),
+        ("destination_domain".into(), JsonValue::string("backup-host")),
+    ]), Some("fpline1:sho.deplocal.1:erb:m0:registrygap:FY2025:g0"));
+    assert_eq!(gap.exit, ExitCode::Ok, "{}", gap.human);
+    let gap_data = gap.envelope.data();
+    assert_eq!(gap_data["backup_verified"], JsonValue::Bool(false));
+    assert_eq!(gap_data["backup_complete"], JsonValue::Bool(false));
+    assert_eq!(gap_data["backup_report"].get("projections_rebuilt_from_genesis"), Some(&JsonValue::Bool(true)));
+    assert_eq!(class_status(&gap_data["backup_report"], "integrity"), "partial");
+    let listed = fpline_ledger::recovery::load_bundle_by_id_or_digest(
+        &incomplete, gap_data["erb_id"].as_str().unwrap(),
+    ).unwrap();
+    assert!(listed.bundle.absence_list.iter().any(|a|
+        a.object_ref == format!("cas_chunk:{}", registry.chunks[0].digest)));
+    fs::rename(retained_registry, &registry_chunk).unwrap();
     // No blinding vault was requested. A verified transfer is still partial.
     assert_eq!(data["backup_complete"], JsonValue::Bool(false));
     let requested = root.join("requested-vault");
@@ -223,6 +254,8 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert_eq!(class_status(&result.envelope.data()["report"], "decode"), "partial");
     assert_eq!(result.envelope.anchor(), Some(original_id));
     assert_eq!(fs::read(recovered.join(&archive)).unwrap(), original);
+    assert_eq!(fs::read(recovered.join(registry_chunk.strip_prefix(&primary).unwrap())).unwrap(),
+        b"operator register at original cut");
     #[cfg(unix)]
     for dir in [&backup, &recovered, &recovered.join("ops")] {
         use std::os::unix::fs::PermissionsExt;

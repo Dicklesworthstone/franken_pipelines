@@ -14,12 +14,13 @@ use fpline_core::hash::hash;
 use fpline_formats::erb::{ERB_CURRENT_VERSION, EvidenceRecoveryBundle, ReplayClass, ReplayClassStatus};
 use fpline_ledger::batch::{ContextId, DeltaRecord};
 use fpline_ledger::recovery::{
-    PrepareBundleInput, RecoveryError, backup_bundle_to_domain, backup_bundle_with_rebuild,
+    PrepareBundleInput, PreparedErbArtifact, RecoveryError, backup_bundle_to_domain, backup_bundle_with_rebuild,
     load_bundle_by_id_or_digest, read_verified_bundle_context,
     prepare_recovery_bundle, prepare_recovery_bundle_with_projection, restore_bundle_to_empty_host,
     verify_bundle_at_destination,
 };
 use fpline_ledger::store::LedgerStore;
+use fpline_object::CasStore;
 use fpline_projection::{
     DEFAULT_AMOUNT_SCALE, ProjectionBatch, ProjectionCut, ProjectionEvent, ProjectionStore,
     RegisteredScale, delta_codec::decode_tariff_delta_payload,
@@ -214,6 +215,103 @@ fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restor
     assert_eq!(report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
     let again = prepare_recovery_bundle(&target, make_input("next", true)).unwrap();
     assert_eq!(again.bundle_digest_hex, prepared.bundle_digest_hex);
+}
+
+#[test]
+fn ledger_cas_references_survive_missing_files_and_exclude_later_objects() {
+    let base = temp_dir("cas-coverage");
+    let primary = base.join("primary");
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join("ops/forecast_vault.json"), b"{}").unwrap();
+    let mut cas = CasStore::open_with_chunk_size(primary.join("cas"), 4).unwrap();
+    let (a, seal) = cas.put_bytes(b"same-A").unwrap();
+    let (b, _) = cas.put_bytes(b"same-B").unwrap();
+    let common = a.chunks[0].digest;
+    assert_eq!(b.chunks[0].digest, common);
+    let mut store = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    let time = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_200), Some(1)).unwrap();
+    let deltas = [a.root, b.root].into_iter().map(|root| DeltaRecord {
+        subject: root.to_hex(), kind: "source".into(), lane: "operator".into(),
+        cas_root: Some(root), refs: vec![], payload: root.as_bytes().to_vec(),
+    }).collect();
+    store.append_batch(ContextId::CellSrc, "batch-source", "writer-src", "rev1", hash(b"stack"),
+        DurabilityClass::Durable, deltas, vec![], Some(time)).unwrap();
+    let prepare = || prepare_recovery_bundle(&primary, make_input("backup", true));
+    let full = prepare().unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &full.bundle.registry_epochs;
+    let copy = |prepared: &PreparedErbArtifact, dir: &std::path::Path| backup_bundle_to_domain(
+        &primary, prepared, dir, "origin", "backup", &versions, epochs,
+    );
+    assert!(full.bundle.absence_list.is_empty());
+    assert!(full.bundle.lane_tags.contains("operator"));
+    let journal = format!("cas/journal/{seal}.obseal");
+    assert!(full.bundle.external_receipts.iter().any(|r| r.receipt_id == format!("cas_seal:{seal}.obseal")));
+
+    let saved = base.join("retained");
+    fs::rename(cas.chunk_path(common), &saved).unwrap();
+    let gap = prepare().unwrap();
+    assert_eq!(gap.bundle.absence_list.len(), 1);
+    assert_eq!(gap.bundle.absence_list[0].object_ref, format!("cas_chunk:{common}"));
+    fs::rename(&saved, cas.chunk_path(common)).unwrap();
+    let partial = base.join("partial");
+    let report = copy(&gap, &partial).unwrap();
+    assert!(matches!(&report.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing } if missing.len() == 1 && missing[0].contains(&common.to_hex())));
+    assert!(!partial.join(format!("cas/chunks/{common}.chunk")).exists());
+
+    fs::rename(cas.root_path(a.root), &saved).unwrap();
+    let root_gap = prepare().unwrap();
+    assert_eq!(root_gap.bundle.absence_list.len(), 1);
+    assert_eq!(root_gap.bundle.absence_list[0].object_ref, format!("cas_root:{}", a.root));
+    fs::rename(&saved, cas.root_path(a.root)).unwrap();
+    let root_partial = base.join("root-partial");
+    assert_eq!(copy(&root_gap, &root_partial).unwrap().class_statuses[&ReplayClass::Integrity].tag(), "partial");
+    assert!(!root_partial.join(format!("cas/roots/{}.root", a.root)).exists());
+
+    // Valid Merkle data and valid frame checksums cannot attest the raw SHA.
+    let mut wrong = a.clone();
+    wrong.raw_sha256[0] ^= 1;
+    fs::write(cas.root_path(a.root), wrong.encode_frame().unwrap()).unwrap();
+    assert!(prepare().is_err());
+    fs::write(cas.root_path(a.root), b.encode_frame().unwrap()).unwrap();
+    assert!(matches!(prepare(), Err(RecoveryError::BundleDigestMismatch { .. })));
+    fs::write(cas.root_path(a.root), a.encode_frame().unwrap()).unwrap();
+    assert_eq!(prepare().unwrap().frame_bytes, full.frame_bytes);
+
+    let (later, late_id) = cas.put_bytes(b"late").unwrap();
+    let backup = base.join("full");
+    assert_eq!(copy(&full, &backup).unwrap().class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    assert_eq!(fs::read(backup.join(&journal)).unwrap(), fs::read(primary.join(&journal)).unwrap());
+    assert!(!backup.join(format!("cas/journal/{late_id}.obseal")).exists());
+    assert!(!backup.join(format!("cas/roots/{}.root", later.root)).exists());
+    assert!(!backup.join(format!("cas/chunks/{}.chunk", later.chunks[0].digest)).exists());
+    CasStore::inspect_existing(backup.join("cas"), |copy| {
+        assert_eq!(copy.verify_object(a.root).unwrap(), a);
+        assert_eq!(copy.verify_object(b.root).unwrap(), b);
+    }).unwrap();
+
+    // Simulate older inventories that silently omitted a reachable item.
+    // Even with the missing bytes on disk, a valid frame cannot hide the gap.
+    for (idx, mut incomplete) in [gap.bundle, root_gap.bundle, full.bundle.clone()].into_iter().enumerate() {
+        incomplete.absence_list.clear();
+        if idx == 2 {
+            incomplete.cas_objects[0].byte_len += 1;
+        }
+        let bytes = incomplete.encode_frame(ERB_CURRENT_VERSION).unwrap();
+        fs::write(backup.join("erb").join(format!("{}.erb", incomplete.erb_id().unwrap())), &bytes).unwrap();
+        let check = verify_bundle_at_destination(&backup, &bytes, "origin", "backup", &versions, epochs, false, 0);
+        assert!(matches!(check, Err(RecoveryError::Io(ref m))
+            if m.contains("unlisted ledger evidence") || m.contains("wrong byte length")));
+        let target = base.join(format!("refused-{idx}"));
+        assert!(restore_bundle_to_empty_host(&backup, &bytes, None, &target, "origin", "restore",
+            &versions, epochs, |_| -> Result<bool, String> { panic!("incomplete manifest reached restore") }).is_err());
+        assert!(!target.exists());
+    }
+    fs::write(backup.join(&journal), b"changed").unwrap();
+    let check = copy(&full, &backup).unwrap();
+    assert_eq!(check.class_statuses[&ReplayClass::Integrity].tag(), "not_met");
+    assert_eq!(fs::read(backup.join(journal)).unwrap(), b"changed");
 }
 
 #[test]
