@@ -19,6 +19,18 @@ FACT = {
     "report_year": 2025, "schedule": "p700", "line_code": "11", "account": "400",
     "amount_unit": "bbl", "amount_mantissa": "207500000", "amount_scale": 0,
 }
+FORECAST = {
+    "question_id": "Q-REPLAY", "respondent_id": FACT["company_id"], "target_start_unix_secs": 2_000_000_000,
+    "filing_facts": [FACT["fact_id"]],
+    "law_kind": "gaussian", "quantity": "page700_cos", "unit": "USD", "mean": "0", "std_dev": "1",
+}
+
+
+def forecast_cut(report, anchor):
+    classes = report["classes"]
+    return (report["anchor_id"] == anchor and report["projections_rebuilt_from_genesis"]
+            and all(classes[c]["status"] == "met" for c in ("integrity", "decode"))
+            and all(classes[c]["status"] == "not_met" for c in ("reproduce", "reexecute")))
 
 
 @contextlib.contextmanager
@@ -38,7 +50,7 @@ def run(binary, cli, log):
         pass
     inputs = {
         "bin:fplined": tl.blake3_file(binary),
-        "fixtures": tl.blake3_bytes(tl.canonical_json(FACT).encode()),
+        "fixtures": tl.blake3_bytes(tl.canonical_json([FACT, FORECAST]).encode()),
         "driver": tl.blake3_file(__file__),
         "registry": tl.blake3_file(str(ROOT / "registries/replay_classes.toml")),
         "stack_lock": tl.blake3_file(str(ROOT / "franken-stack.lock")),
@@ -60,7 +72,7 @@ def run(binary, cli, log):
         for field, value in args.items():
             words.append("--" + field.replace("_", "-"))
             if value is not True:
-                words.append(str(value))
+                words.append(tl.canonical_json(value) if isinstance(value, list) else str(value))
         client, cred = host
         rc, env, raw, execution, elapsed = client.invoke(cred, words, verb, args, key, anchor_before=before)
         data = env.get("data") or {}
@@ -79,6 +91,8 @@ def run(binary, cli, log):
     with scratch as directory:
         work = Path(directory)
         primary, backup, target = (work / name for name in ("primary", "backup", "target"))
+        full, recovered = work / "full", work / "recovered"
+        vault = Path("ops/forecast_vault.json")
         boot = (binary, cli, inputs.get("bin:fpline"), work)
         started = time.monotonic()
         try:
@@ -94,7 +108,7 @@ def run(binary, cli, log):
                     "destination_domain": "backup-host-b",
                 }, lambda d: d["anchor_id"] == anchor and d["requested_class"] == "decode"
                    and d["backup_verified"] is True and d["backup_complete"] is False
-                   and d["backup_placement"] == "same_device",
+                   and d["backup_placement"] == "same_device" and d["forecast_recovery"] == "not_required",
                    f"fpline1:{km.WORLD}:erb:m0:cut1:FY2025:g0", anchor)["data"]
                 pin, erb_id = prepared["bundle_digest"], prepared["erb_id"]
                 relative = Path("erb") / f"{erb_id}.erb"
@@ -107,6 +121,35 @@ def run(binary, cli, log):
                        "Backup differs from the sealed source", {"frame": tl.blake3_bytes(frame), "anchor": tl.blake3_bytes(sealed)})
                 if not copied:
                     raise RuntimeError("backup copy failed")
+
+                # Advance the authority without changing the filing rows. Compare
+                # private openings in memory only. The log retains envelope digests.
+                registered = request("forecast.register", source, "forecast.register", FORECAST,
+                                     lambda d: not d["already_prepared"] and len(d["commitment_digest"]) == 64
+                                     and d["input_anchor"] == anchor,
+                                     f"fpline1:{km.WORLD}:fc:m0:forecast:NT:g0", anchor)
+                latest, commit = registered["anchor"], registered["data"]
+                # Startup publishes a fresh anchor, so compare the same sealed cut.
+                lookup = {"registration_id": commit["registration_id"], "as_of": latest}
+                shown = request("forecast.source", source, "forecast.show", lookup,
+                                lambda d: latest != anchor and d["commitment_digest"] == commit["commitment_digest"]
+                                and d["commit_seq"] == commit["cell_fcst_seq"] and d["question_id"] == FORECAST["question_id"]
+                                and d["registration"]["source_digests"] == [filing["data"]["cas_blake3"]]
+                                and len(d["opening"]["nonce_hex"]) == 64)["data"]
+                cut = {"anchor": latest, "class": "decode", "destination_domain": "backup-host-b"}
+                request("forecast.omitted", source, "replay.bundle.prepare", {**cut, "destination": str(work / "omitted")},
+                        lambda d: d["forecast_recovery"] == "missing_vault" and d["backup_verified"] is False
+                        and d["backup_complete"] is False and d["backup_report"]["projections_rebuilt_from_genesis"]
+                        and not (work / "omitted" / vault).exists(),
+                        f"fpline1:{km.WORLD}:erb:m0:omitted:FY2025:g0", latest)
+                sealed_vault = tl.blake3_file(str(primary / vault))
+                forecast_copy = request("forecast.prepare", source, "replay.bundle.prepare", {
+                    **cut, "destination": str(full), "include_blinding_vault": True,
+                }, lambda d: d["forecast_recovery"] == "verified" and d["backup_verified"] is True
+                   and d["backup_complete"] is False and d["backup_placement"] == "same_device"
+                   and forecast_cut(d["backup_report"], latest) and (full / archive).read_bytes() == sealed
+                   and tl.blake3_file(str(full / vault)) == sealed_vault,
+                   f"fpline1:{km.WORLD}:erb:m0:cut2:FY2025:g0", latest)["data"]
             primary.rename(work / "offline")
             with running(*boot, "admin", work / "admin") as admin:
                 verify = {"digest": pin, "destination": str(backup), "verify_rebuild": True}
@@ -125,7 +168,18 @@ def run(binary, cli, log):
                    and (target / archive).read_bytes() == sealed and (target / relative).read_bytes() == frame,
                    f"fpline1:{km.WORLD}:erb:m0:restore1:FY2025:g0")
                 report = restored["data"]["report"]
+                request("forecast.verify_dest", admin, "replay.bundle.verify", {
+                    "digest": forecast_copy["bundle_digest"], "destination": str(full), "verify_rebuild": True,
+                }, lambda d: d["forecast_recovery"] == "verified" and d["report"] == forecast_copy["backup_report"])
+                request("forecast.install", admin, "replay.restore.run", {
+                    "digest": forecast_copy["bundle_digest"], "source_dir": str(full), "target": str(recovered),
+                    "destination_domain": "recovery-host-c",
+                }, lambda d: not d["already_prepared"] and forecast_cut(d["report"], latest)
+                   and (recovered / archive).read_bytes() == sealed and tl.blake3_file(str(recovered / vault)) == sealed_vault,
+                   f"fpline1:{km.WORLD}:erb:m0:restore2:FY2025:g0")
             backup.rename(work / "offline-backup")
+            full.rename(work / "offline-full")
+            (work / "omitted").rename(work / "offline-omitted")
             with running(*boot, "restored", target) as cold:
                 request("restore.step3_rebuild", cold, "replay.verify",
                         {"anchor": anchor, "expected_projection_digest": projection},
@@ -143,6 +197,11 @@ def run(binary, cli, log):
                           and all(classes[c]["status"] == "not_met" for c in ("reproduce", "reexecute")))
                 record("restore.step5_report", honest, (time.monotonic() - started) * 1000, None,
                        "Unexpected recovery classes or missing evidence", {"report": tl.blake3_bytes(tl.canonical_json(report).encode())})
+            with running(*boot, "forecast", recovered) as cold:
+                request("forecast.reopen", cold, "forecast.show", lookup,
+                        lambda d: not primary.exists() and not full.exists()
+                        and all(d[field] == shown[field] for field in (
+                            "registration_id", "commitment_digest", "registration", "opening", "commit_seq", "cut_anchor_digest")))
         except Exception as exc:
             if not writer.step_fail:
                 record("erb.harness", False, (time.monotonic() - started) * 1000, None,

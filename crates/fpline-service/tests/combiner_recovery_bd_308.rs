@@ -18,6 +18,147 @@ fn class_status<'a>(report: &'a JsonValue, class: &str) -> &'a str {
 
 #[cfg(feature = "m0")]
 #[test]
+fn filing_backed_forecast_reopens_at_its_exact_input_anchor_after_a_pending_transfer() {
+    use fpline_ledger::anchor::{decode_stored_anchor_json, encode_stored_anchor_json};
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("bd308-input-{}-{nanos}", std::process::id()));
+    let (primary, backup, target) = (root.join("primary"), root.join("backup"), root.join("target"));
+    let world = WorldId::ShadowOperator {
+        deployment: DeploymentId::new("deplocal").unwrap(), opid: Opid::new(1).unwrap(),
+    };
+    let open = |dir: &std::path::Path, seed| {
+        let mut node = ServiceNode::open(ProcessRole::Daemon, dir, world.clone(), [seed; 32], None).unwrap();
+        let who = node.sessions_mut().issue("owner", BTreeSet::from([
+            ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite, ServiceRoleCap::RepairAdmin,
+        ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+        move |verb: &str, args, key: Option<&str>| node.dispatch(ServiceRequest {
+            credential: who.clone(), peer_uid: 1000, audience: "fplined".into(), verb: verb.into(),
+            args, idempotency_key: key.map(str::to_owned),
+        })
+    };
+    let mut source = open(&primary, 1);
+    let fact = |amount| BTreeMap::from([
+        ("fact_id".into(), JsonValue::string("ff_input")),
+        ("company_id".into(), JsonValue::string("C999001")),
+        ("amount_mantissa".into(), JsonValue::string(amount)),
+    ]);
+    let first = source("filing.ingest", fact("20"), None);
+    assert_eq!(first.exit, ExitCode::Ok, "{}", first.human);
+    let input = first.envelope.anchor().unwrap();
+    let newer = source("filing.ingest", fact("30"), None);
+    assert_eq!(newer.exit, ExitCode::Ok, "{}", newer.human);
+    let registered = source("forecast.register", BTreeMap::from([
+        ("as_of".into(), JsonValue::string(input)),
+        ("filing_facts".into(), JsonValue::Array(vec![JsonValue::string("ff_input")])),
+        ("question_id".into(), JsonValue::string("Q-CUT")),
+        ("respondent_id".into(), JsonValue::string("C999001")),
+        ("target_start_unix_secs".into(), JsonValue::unsigned(2_000_000_000)),
+        ("law_kind".into(), JsonValue::string("gaussian")),
+        ("mean".into(), JsonValue::string("0")),
+        ("std_dev".into(), JsonValue::string("1")),
+    ]), None);
+    assert_eq!(registered.exit, ExitCode::Ok, "{}", registered.human);
+    let anchor = registered.envelope.anchor().unwrap();
+    let lookup = BTreeMap::from([
+        ("registration_id".into(), registered.envelope.data()["registration_id"].clone()),
+        ("as_of".into(), JsonValue::string(anchor)),
+    ]);
+    let before = source("forecast.show", lookup.clone(), None);
+    assert_eq!(before.exit, ExitCode::Ok, "{}", before.human);
+    let copied = source("replay.bundle.prepare", BTreeMap::from([
+        ("anchor".into(), JsonValue::string(anchor)),
+        ("include_blinding_vault".into(), JsonValue::Bool(true)),
+        ("destination".into(), JsonValue::string(backup.to_string_lossy())),
+        ("destination_domain".into(), JsonValue::string("backup-host")),
+    ]), Some("fpline1:sho.deplocal.1:erb:m0:source:FY2025:g0"));
+    assert_eq!(copied.exit, ExitCode::Ok, "{}", copied.human);
+    assert_eq!(copied.envelope.data()["forecast_recovery"], JsonValue::string("verified"));
+    drop(source);
+    let path = backup.join(format!("ops/{input}.json"));
+    let original = fs::read(primary.join(format!("ops/{input}.json"))).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(!backup.join(format!("ops/{}.json", newer.envelope.anchor().unwrap())).exists());
+    fs::rename(&primary, root.join("offline")).unwrap();
+    let digest = copied.envelope.data()["bundle_digest"].as_str().unwrap();
+    let sealed = fpline_ledger::recovery::load_bundle_by_id_or_digest(&backup, digest).unwrap();
+    let receipt = format!("ops:forecast_input:{input}");
+    let slot = sealed.bundle.external_receipts.iter().position(|r| r.receipt_id == receipt).unwrap();
+    assert_eq!(sealed.bundle.external_receipts[slot].digest, *hash::hash(&original).as_bytes());
+    let mut admin = open(&root.join("admin"), 2);
+    let mut request = |pin: &str, restore: bool| {
+        let mut args = BTreeMap::from([("digest".into(), JsonValue::string(pin))]);
+        if restore {
+            args.insert("source_dir".into(), JsonValue::string(backup.to_string_lossy()));
+            args.insert("target".into(), JsonValue::string(target.to_string_lossy()));
+            admin("replay.restore.run", args, Some("fpline1:sho.deplocal.1:erb:m0:recover:FY2025:g0"))
+        } else {
+            args.insert("destination".into(), JsonValue::string(backup.to_string_lossy()));
+            admin("replay.bundle.verify", args, None)
+        }
+    };
+    fs::rename(&path, root.join("saved-input")).unwrap();
+    let missing = request(digest, false);
+    assert_eq!(class_status(&missing.envelope.data()["report"], "integrity"), "partial");
+    assert_eq!(missing.envelope.data()["forecast_recovery"], JsonValue::string("unavailable"));
+    let integrity = missing.envelope.data()["report"].get("classes").unwrap().get("integrity").unwrap();
+    assert_eq!(integrity.get("missing"), Some(&JsonValue::Array(vec![
+        JsonValue::string(format!("missing_receipt:{receipt}")),
+    ])));
+    assert_eq!(request(digest, true).exit, ExitCode::DomainLaw);
+    assert!(!target.exists());
+    // A valid checksum cannot turn a different filing head into this input.
+    let (time, original_cut) = decode_stored_anchor_json(&original, input, &world.to_string()).unwrap();
+    for case in ["changed", "state", "commit", "foreign", "loose", "extra"] {
+        let mut bad = sealed.bundle.clone();
+        fs::write(&path, &original).unwrap();
+        match case {
+            "loose" => { bad.external_receipts.remove(slot); }
+            "extra" => bad.external_receipts.push(fpline_formats::erb::BundleExternalReceipt {
+                receipt_id: format!("ops:forecast_input:{anchor}"),
+                digest: *hash::hash(&fs::read(backup.join(format!("ops/{anchor}.json"))).unwrap()).as_bytes(),
+            }),
+            _ => {
+                let mut changed = original_cut.clone();
+                let mut scope = world.to_string();
+                match case {
+                    "changed" => {
+                        changed.contexts.insert(ContextId::CellFil, fpline_ledger::ContextHead::GENESIS);
+                        changed.commit_record_head = fpline_ledger::anchor::commit_record_head(&changed.contexts);
+                        changed.state_roots.insert(ContextId::CellFil, fpline_ledger::anchor::compute_state_root(&[], 0));
+                    }
+                    "state" => { changed.state_roots.insert(ContextId::CellFil, hash::hash(b"wrong state")); }
+                    "commit" => changed.commit_record_head = hash::hash(b"wrong commit"),
+                    "foreign" => scope = "sho.deplocal.2".into(),
+                    _ => unreachable!(),
+                }
+                let wrong = encode_stored_anchor_json(&changed, time, &scope).unwrap();
+                fs::write(&path, &wrong).unwrap();
+                assert_eq!(class_status(&request(digest, false).envelope.data()["report"], "integrity"), "not_met");
+                bad.external_receipts[slot].digest = *hash::hash(&wrong).as_bytes();
+            }
+        }
+        let frame = backup.join(format!("erb/{}.erb", bad.erb_id().unwrap()));
+        fs::write(&frame, bad.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
+        let pin = hash::Digest::from_bytes(bad.bundle_digest().unwrap()).to_hex();
+        assert_eq!(request(&pin, false).exit, ExitCode::DomainLaw, "{case}");
+        assert_eq!(request(&pin, true).exit, ExitCode::DomainLaw, "{case}");
+        assert!(!target.exists());
+        fs::rename(frame, root.join(format!("{case}.erb"))).unwrap();
+    }
+    fs::rename(backup.join("erb"), backup.join(".erb.pending")).unwrap();
+    let installed = request(digest, true);
+    assert_eq!(installed.exit, ExitCode::Ok, "{}", installed.human);
+    assert_eq!(fs::read(target.join(format!("ops/{input}.json"))).unwrap(), original);
+    fs::rename(&backup, root.join("offline-backup")).unwrap();
+    let after = open(&target, 3)("forecast.show", lookup, None);
+    assert_eq!(after.exit, ExitCode::Ok, "{}", after.human);
+    assert!(after.envelope.data()["opening"] == before.envelope.data()["opening"]);
+    assert!(after.envelope.data()["registration"] == before.envelope.data()["registration"]);
+    assert_eq!(after.envelope.data()["commitment_digest"], registered.envelope.data()["commitment_digest"]);
+}
+
+#[cfg(feature = "m0")]
+#[test]
 fn forecast_recovery_checks_the_opening_before_publication_and_before_install() {
     use fpline_envelope::json;
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -82,6 +223,7 @@ fn forecast_recovery_checks_the_opening_before_publication_and_before_install() 
     assert_eq!(copied.exit, ExitCode::Ok, "{}", copied.human);
     let data = copied.envelope.data();
     assert_eq!(data["backup_verified"], JsonValue::Bool(true));
+    assert_eq!(data["forecast_recovery"], JsonValue::string("verified"));
     assert_eq!(class_status(&data["backup_report"], "decode"), "met");
     // Even a full decode with a working private opening is only a local copy.
     assert_eq!(data["backup_complete"], JsonValue::Bool(false));
@@ -89,12 +231,48 @@ fn forecast_recovery_checks_the_opening_before_publication_and_before_install() 
     assert!(copied.human.contains("backup incomplete"), "{}", copied.human);
     let id = data["erb_id"].as_str().unwrap();
     let sealed = fpline_ledger::recovery::load_bundle_by_id_or_digest(&backup, id).unwrap();
+    // The public projection can rebuild without opening the forecast. The
+    // operator must still see that the daemon could not reopen this copy.
+    let omitted = root.join("without-vault");
+    let partial = node.dispatch(ServiceRequest {
+        credential: who.clone(), peer_uid: 1000, audience: "fplined".into(),
+        verb: "replay.bundle.prepare".into(),
+        idempotency_key: Some("fpline1:sho.deplocal.1:erb:m0:omitted:FY2025:g0".into()),
+        args: BTreeMap::from([
+            ("anchor".into(), JsonValue::string(anchor)),
+            ("class".into(), JsonValue::string("decode")),
+            ("destination".into(), JsonValue::string(omitted.to_string_lossy())),
+            ("destination_domain".into(), JsonValue::string("backup-host")),
+        ]),
+    });
+    assert_eq!(partial.exit, ExitCode::Ok, "{}", partial.human);
+    let partial_data = partial.envelope.data();
+    assert_eq!(partial_data["backup_verified"], JsonValue::Bool(false));
+    assert_eq!(partial_data["backup_complete"], JsonValue::Bool(false));
+    assert_eq!(partial_data["forecast_recovery"], JsonValue::string("missing_vault"));
+    assert!(partial.human.contains("requires the sealed vault"));
+    assert_eq!(class_status(&partial_data["backup_report"], "decode"), "partial");
+    assert!(!omitted.join(vault).exists());
     drop(node);
     fs::rename(&primary, root.join("offline")).unwrap();
     let mut admin = ServiceNode::open(ProcessRole::Daemon, &root.join("admin"), world.clone(), [0x42; 32], None).unwrap();
     let key = admin.sessions_mut().issue("owner", BTreeSet::from([
         ServiceRoleCap::OperatorRead, ServiceRoleCap::RepairAdmin,
     ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+    // Even an exact, loose copy is not covered by this bundle's receipts.
+    fs::write(omitted.join(vault), &original).unwrap();
+    let loose = admin.dispatch(ServiceRequest {
+        credential: key.clone(), peer_uid: 1000, audience: "fplined".into(),
+        verb: "replay.bundle.verify".into(), idempotency_key: None,
+        args: BTreeMap::from([
+            ("erb_id".into(), partial_data["erb_id"].clone()),
+            ("destination".into(), JsonValue::string(omitted.to_string_lossy())),
+            ("verify_rebuild".into(), JsonValue::Bool(true)),
+        ]),
+    });
+    assert_eq!(loose.exit, ExitCode::Ok, "{}", loose.human);
+    assert_eq!(loose.envelope.data()["forecast_recovery"], JsonValue::string("missing_vault"));
+    assert_eq!(loose.envelope.data()["report"], partial_data["backup_report"]);
     let mut request = |bundle: &str, restore: bool| {
         let mut args = BTreeMap::new();
         let verb = if restore {
@@ -125,14 +303,36 @@ fn forecast_recovery_checks_the_opening_before_publication_and_before_install() 
     assert_eq!(request(&old_id, false).exit, ExitCode::DomainLaw);
     assert_eq!(request(&old_id, true).exit, ExitCode::DomainLaw);
     assert!(!target.exists());
-    assert_eq!(class_status(&request(id, false).envelope.data()["report"], "integrity"), "not_met");
+    let damaged = request(id, false);
+    assert_eq!(class_status(&damaged.envelope.data()["report"], "integrity"), "not_met");
+    assert_eq!(damaged.envelope.data()["forecast_recovery"], JsonValue::string("not_checked"));
+    // An unrelated absence must neither hide a bad opening nor invalidate a good one.
+    let with_gap = |mut bundle: fpline_formats::erb::EvidenceRecoveryBundle| {
+        bundle.absence_list.push(fpline_formats::erb::BundleAbsenceEntry {
+            object_ref: "external:registry".into(), reason: "unavailable at preparation".into(),
+        });
+        let name = bundle.erb_id().unwrap();
+        fs::write(backup.join(format!("erb/{name}.erb")), bundle.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
+        name
+    };
+    let bad = request(&with_gap(old.clone()), false);
+    assert_eq!(bad.exit, ExitCode::Ok, "{}", bad.human);
+    assert_eq!(class_status(&bad.envelope.data()["report"], "integrity"), "partial");
+    assert_eq!(bad.envelope.data()["forecast_recovery"], JsonValue::string("unavailable"));
+    assert!(!bad.human.contains("PRIVATE-WRONG-QUESTION"));
+    assert!(!String::from_utf8(json::encode_object(bad.envelope.data()).unwrap()).unwrap().contains("PRIVATE-WRONG-QUESTION"));
     fs::rename(backup.join(vault), root.join("damaged-vault")).unwrap();
-    assert_eq!(class_status(&request(id, false).envelope.data()["report"], "integrity"), "partial");
+    let lost = request(id, false);
+    assert_eq!(class_status(&lost.envelope.data()["report"], "integrity"), "partial");
+    assert_eq!(lost.envelope.data()["forecast_recovery"], JsonValue::string("missing_vault"));
     let missing = request(id, true);
     assert_eq!(missing.exit, ExitCode::DomainLaw);
     assert!(missing.human.contains("forecast_blinding_vault"), "{}", missing.human);
     assert!(!target.exists());
     fs::write(backup.join(vault), &original).unwrap();
+    let good = request(&with_gap(sealed.bundle.clone()), false);
+    assert_eq!(class_status(&good.envelope.data()["report"], "integrity"), "partial");
+    assert_eq!(good.envelope.data()["forecast_recovery"], JsonValue::string("verified"));
     old.external_receipts.remove(vault_slot);
     let unbound = old.erb_id().unwrap();
     fs::write(backup.join(format!("erb/{unbound}.erb")), old.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
@@ -159,13 +359,17 @@ fn forecast_recovery_checks_the_opening_before_publication_and_before_install() 
         });
         let partial = incomplete.erb_id().unwrap();
         fs::write(backup.join(format!("erb/{partial}.erb")), incomplete.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
-        assert_eq!(class_status(&request(&partial, false).envelope.data()["report"], "integrity"), "partial");
+        let inventory = request(&partial, false);
+        assert_eq!(class_status(&inventory.envelope.data()["report"], "integrity"), "partial");
+        assert_eq!(inventory.envelope.data()["forecast_recovery"], JsonValue::string("unavailable"));
         let rejected = request(&partial, true);
         assert_eq!(rejected.exit, ExitCode::DomainLaw);
         assert!(rejected.human.contains("CELL-FCST"), "{}", rejected.human);
         assert!(!target.exists());
     }
-    assert_eq!(class_status(&request(id, false).envelope.data()["report"], "integrity"), "met");
+    let verified = request(id, false);
+    assert_eq!(class_status(&verified.envelope.data()["report"], "integrity"), "met");
+    assert_eq!(verified.envelope.data()["forecast_recovery"], JsonValue::string("verified"));
     let restored = request(id, true);
     assert_eq!(restored.exit, ExitCode::Ok, "{}", restored.human);
     assert_eq!(class_status(&restored.envelope.data()["report"], "decode"), "met");
@@ -275,6 +479,7 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let saved = repeated.envelope.data()["outcome_json"].as_str().unwrap();
     assert_eq!(fpline_envelope::json::parse(saved.as_bytes()).unwrap(), JsonValue::Object(data.clone()));
     assert_eq!(data["backup_verified"], JsonValue::Bool(true));
+    assert_eq!(data["forecast_recovery"], JsonValue::string("not_required"));
     assert_eq!(fs::read(backup.join(&archive)).unwrap(), original);
     assert!(!backup.join("ops/node_state.json").exists());
     assert!(!backup.join("published.anchor").exists());

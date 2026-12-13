@@ -1168,7 +1168,27 @@ fn backup_placement_tracks_the_verified_directory_even_on_retry() {
 }
 
 #[test]
+fn historical_recovery_roots_match_the_published_v1_bytes_at_each_prefix() {
+    let base = temp_dir("input-roots");
+    let mut store = LedgerStore::open(base.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut store, "first");
+    commit_pair(&mut store, "second");
+    for ctx in [ContextId::CellFil, ContextId::CellFcst] {
+        let history = store.batches_for(ctx);
+        assert_eq!(history.len(), 2);
+        let mut bytes = b"fpline.state_root.v1\0".to_vec();
+        assert_eq!(fpline_ledger::anchor::compute_state_root(history, 0), hash(&bytes));
+        for batch in history {
+            bytes.extend_from_slice(&batch.seq.to_le_bytes());
+            bytes.extend_from_slice(batch.digest().as_bytes());
+            assert_eq!(fpline_ledger::anchor::compute_state_root(history, batch.seq), hash(&bytes));
+        }
+    }
+}
+
+#[test]
 fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store() {
+    use fpline_ledger::recovery::{ForecastRecovery, backup_bundle_with_openings};
     let base = temp_dir("immutable");
     let primary = base.join("primary");
     let backup = base.join("backup");
@@ -1187,13 +1207,30 @@ fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store
     let copy = |prepared, dir: &std::path::Path| backup_bundle_with_rebuild(
         &primary, prepared, dir, "origin", "backup", &versions, epochs, Some(&rebuild_filings),
     );
+    let checks = std::cell::Cell::new(0);
+    let checked_copy = || backup_bundle_with_openings(
+        &primary, &first, &backup, "origin", "backup", &versions, epochs, Some(&rebuild_filings),
+        Some(&|batches, bytes| {
+            let lock = fs::File::open(&backup).unwrap();
+            assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+            assert_eq!(batches.len(), 1);
+            assert_eq!(batches[0].deltas[0].payload, b"first");
+            assert_eq!(bytes, Some(fs::read(backup.join(vault)).unwrap().as_slice()));
+            assert_eq!(bytes, Some(b"first keys".as_slice()));
+            checks.set(checks.get() + 1);
+            Ok(())
+        }),
+    ).unwrap().0;
     fs::create_dir(&backup).unwrap();
     let lock = fs::File::open(&backup).unwrap();
     lock.try_lock().unwrap();
     assert!(matches!(copy(&first, &backup), Err(RecoveryError::Io(e)) if e.contains("lock recovery directory")));
     assert_eq!(fs::read_dir(&backup).unwrap().count(), 0);
     drop(lock);
-    let original = copy(&first, &backup).unwrap();
+    let initial = checked_copy();
+    assert_eq!(initial.forecast_recovery, ForecastRecovery::NotRequired);
+    assert_eq!(checks.get(), 1);
+    let original = initial.report;
     assert_eq!(original.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
     let flag_only = verify_bundle_at_destination(&backup, &first.frame_bytes, "origin", "backup",
         &versions, epochs, true, 0).unwrap();
@@ -1216,6 +1253,8 @@ fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store
     assert_ne!(next.erb_id, first.erb_id);
     assert!(matches!(copy(&next, &backup), Err(RecoveryError::Io(e)) if e.contains("occupied")));
     assert_eq!(copy(&first, &backup).unwrap(), original);
+    assert_eq!(checked_copy().report, original);
+    assert_eq!(checks.get(), 2);
     assert_eq!(fs::read(backup.join("ledger/combiner.heads")).unwrap(), heads);
     assert_eq!(fs::read(backup.join(vault)).unwrap(), b"first keys");
     assert_eq!(fs::read(&frame).unwrap(), first.frame_bytes);
@@ -1228,6 +1267,8 @@ fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store
     assert!(matches!(&incomplete.class_statuses[&ReplayClass::Integrity],
         ReplayClassStatus::Partial { missing } if missing.iter().any(|s| s == "missing_receipt:ledger:combiner.heads")));
     assert!(!incomplete.projections_rebuilt_from_genesis);
+    assert_eq!(checked_copy().forecast_recovery, ForecastRecovery::NotChecked);
+    assert_eq!(checks.get(), 2);
     assert!(!backup.join("ledger/combiner.heads").exists());
     fs::rename(saved, backup.join("ledger/combiner.heads")).unwrap();
     let fresh = base.join("next");

@@ -2267,7 +2267,7 @@ impl ServiceNode {
         let mut summary = format!("prepared {} ({})", prepared.erb_id, requested_class.as_str());
         if let Some(dest_dir) = destination {
             let live_vers = BTreeSet::from([1u16, 2u16]);
-            match fpline_ledger::recovery::backup_bundle_with_placement(
+            match fpline_ledger::recovery::backup_bundle_with_openings(
                 &self.data_dir,
                 &prepared,
                 dest_dir,
@@ -2276,12 +2276,17 @@ impl ServiceNode {
                 &live_vers,
                 &epochs,
                 Some(&|dir, bundle| self.verify_disposable_projection_rebuild(dir, bundle)),
+                Some(&|batches, vault| self.check_backup_forecasts(dest_dir, &prepared.bundle, batches, vault)),
             ) {
-                Ok((rep, placement)) => {
+                Ok((checked, placement)) => {
                     use fpline_formats::erb::{ReplayClass, ReplayClassStatus};
-                    // An intentionally excluded vault need not prevent byte
-                    // verification of a transfer. Missing promised files do.
-                    let verified = rep.separate_failure_domain && match rep.class_statuses.get(&ReplayClass::Integrity) {
+                    use fpline_ledger::recovery::ForecastRecovery;
+                    let rep = checked.report;
+                    // Omitting a vault is harmless only when the sealed history
+                    // can actually be reopened without any private openings.
+                    let openings_ok = matches!(checked.forecast_recovery,
+                        ForecastRecovery::Verified | ForecastRecovery::NotRequired);
+                    let verified = rep.separate_failure_domain && openings_ok && match rep.class_statuses.get(&ReplayClass::Integrity) {
                         Some(ReplayClassStatus::Met) => true,
                         Some(ReplayClassStatus::Partial { missing }) => {
                             !include_vault && !prepared.bundle.blinding_vault_included
@@ -2302,6 +2307,7 @@ impl ServiceNode {
                     data.insert("backup_report".into(), report);
                     let state = if complete { "complete" } else { "incomplete" };
                     summary.push_str(&format!(", backup {state} ({})", placement.description()));
+                    summary.push_str(record_forecast_recovery(&mut data, checked.forecast_recovery));
                 }
                 Err(e) => return self.reply_refusal(verb, 201, "BackupVerificationFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
             }
@@ -2360,7 +2366,7 @@ impl ServiceNode {
         };
         let live_vers = BTreeSet::from([1u16, 2u16]);
         let epochs = self.erb_registry_epochs();
-        match fpline_ledger::recovery::verify_bundle_at_destination_checked(
+        match fpline_ledger::recovery::verify_recovery_evidence(
             &dest_dir,
             &loaded.frame_bytes,
             "primary-host",
@@ -2371,8 +2377,9 @@ impl ServiceNode {
             copied_projections,
             Some(&|batches, vault| self.check_backup_forecasts(&dest_dir, &loaded.bundle, batches, vault)),
         ) {
-            Ok(rep) => {
+            Ok(checked) => {
                 use fpline_ledger::recovery::BackupPlacement;
+                let rep = checked.report;
                 let placement = destination.as_ref().map_or(BackupPlacement::Unconfirmed, |dir| {
                     BackupPlacement::observe(&self.data_dir, &dest_dir, dir, &loaded.bundle,
                         dest_dom_opt.as_deref().unwrap_or(&loaded.bundle.failure_domain_id))
@@ -2384,10 +2391,11 @@ impl ServiceNode {
                     Err(e) => return self.reply_refusal(verb, 201, "ErbReportEncodingFailed", &e, ExitCode::DomainLaw, vec![]),
                 };
                 data.insert("report".into(), report);
+                let note = record_forecast_recovery(&mut data, checked.forecast_recovery);
                 let class = loaded.bundle.requested_class;
                 let status = rep.class_statuses[&class].tag();
                 self.reply_ok(verb, Some(loaded.bundle.anchor_id), data,
-                    format!("{} verification for {} is {status}, {}", class.as_str(), loaded.erb_id, placement.description()))
+                    format!("{} verification for {} is {status}, {}{note}", class.as_str(), loaded.erb_id, placement.description()))
             }
             Err(e) => self.reply_refusal(verb, 201, "ErbVerifyFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         }
@@ -2409,7 +2417,7 @@ impl ServiceNode {
         &self, batches: &[fpline_ledger::LedgerBatch], vault: Option<&[u8]>,
         cas: &CasStore, bundle: Option<&fpline_formats::erb::EvidenceRecoveryBundle>,
     ) -> Result<(), String> {
-        if vault.is_none() && batches.iter().flat_map(|b| &b.deltas).any(|d| d.kind == "forecast.commit") {
+        if vault.is_none() && fpline_ledger::recovery::requires_forecast_vault(batches) {
             return Err("partial recovery: forecast_blinding_vault(OPEN-SUB-14) is required to reopen committed forecasts".into());
         }
         #[cfg(not(feature = "m0"))]
@@ -3755,6 +3763,21 @@ fn erb_object(encoded: Result<Vec<u8>, fpline_formats::CodecError>) -> Result<BT
         Ok(_) => Err("Recovery evidence must be a JSON object.".into()),
         Err(e) => Err(format!("Cannot represent recovery evidence in a service reply. {e}")),
     }
+}
+
+fn record_forecast_recovery(
+    data: &mut BTreeMap<String, JsonValue>, recovery: fpline_ledger::recovery::ForecastRecovery,
+) -> &'static str {
+    use fpline_ledger::recovery::ForecastRecovery;
+    let (tag, note) = match recovery {
+        ForecastRecovery::NotChecked => ("not_checked", ", forecast recovery unchecked"),
+        ForecastRecovery::NotRequired => ("not_required", ""),
+        ForecastRecovery::Verified => ("verified", ""),
+        ForecastRecovery::MissingVault => ("missing_vault", ", forecast recovery requires the sealed vault"),
+        ForecastRecovery::Unavailable => ("unavailable", ", forecast history could not be reopened"),
+    };
+    data.insert("forecast_recovery".into(), JsonValue::string(tag));
+    note
 }
 
 fn erb_manifest_json(

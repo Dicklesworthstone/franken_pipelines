@@ -277,15 +277,36 @@ impl fmt::Display for AnchorError {
 
 impl std::error::Error for AnchorError {}
 
+/// The same prefix commitment is used at publication and when checking a
+/// sequence of historical cuts during recovery.
+pub(crate) struct StateRoot(Hasher);
+
+impl StateRoot {
+    pub(crate) fn new() -> Self {
+        let mut h = Hasher::new();
+        h.update(b"fpline.state_root.v1\0");
+        Self(h)
+    }
+
+    pub(crate) fn append(&mut self, batch: &LedgerBatch) -> ContextHead {
+        let head = ContextHead { seq: batch.seq, digest: batch.digest() };
+        self.0.update(&head.seq.to_le_bytes());
+        self.0.update(head.digest.as_bytes());
+        head
+    }
+
+    pub(crate) fn digest(&self) -> Digest {
+        self.0.finalize()
+    }
+}
+
 /// Compute deterministic state root for a context up to `max_seq`.
 pub fn compute_state_root(batches: &[LedgerBatch], max_seq: u64) -> Digest {
-    let mut h = Hasher::new();
-    h.update(b"fpline.state_root.v1\0");
-    for b in batches.iter().filter(|b| b.seq <= max_seq) {
-        h.update(&b.seq.to_le_bytes());
-        h.update(b.digest().as_bytes());
+    let mut root = StateRoot::new();
+    for batch in batches.iter().filter(|b| b.seq <= max_seq) {
+        root.append(batch);
     }
-    h.finalize()
+    root.digest()
 }
 
 /// Reproduce the canonical whole-cut commitment from its ordered context heads.

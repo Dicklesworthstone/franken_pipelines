@@ -15,16 +15,16 @@ use fpline_formats::{CodecError, frame};
 use fpline_formats::erb::{
     BundleAbsenceEntry, BundleCasEntry, BundleExternalReceipt, BundleSegmentEntry,
     DestinationInventory, ERB_CURRENT_VERSION, EvidenceRecoveryBundle, RecoveryVerificationReport,
-    PROJECTION_DIGEST_RECEIPT, ReplayClass, evaluate_replay_classes,
+    PROJECTION_DIGEST_RECEIPT, ReplayClass, ReplayClassStatus, evaluate_replay_classes,
 };
 use fpline_object::{CasManifest, ObSealRecord};
 use fpline_runtime::storage::{
     DurabilityClass, DurableFs as _, FlushMode, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
 
-use crate::anchor::{Anchor, anchor_number, decode_stored_anchor_json};
+use crate::anchor::{Anchor, StateRoot, anchor_number, commit_record_head, decode_stored_anchor_json};
 use crate::batch::{ContextId, DeltaRecord, LedgerBatch};
-use crate::store::{LedgerStore, RecoveryCut, read_segment_for_context};
+use crate::store::{ContextHead, LedgerStore, RecoveryCut, read_segment_for_context};
 
 mod placement;
 pub use placement::BackupPlacement;
@@ -242,6 +242,7 @@ const RETIREMENT: &str = "ledger_retirement:";
 const CHECKPOINT: &str = "ledger:combiner.heads";
 const VAULT_RECEIPT: &str = "ops:forecast_vault.json";
 const ANCHOR_RECEIPT: &str = "ops:sealed_anchor";
+const FORECAST_INPUT: &str = "ops:forecast_input:";
 
 // Only a canonical service ID may become a filename. Detached ledger callers
 // can supply their own cut identifiers without a service archive.
@@ -261,20 +262,25 @@ struct ArchivedCut {
 }
 
 impl ArchivedCut {
-    fn read(
-        dir: &Path, id: &str, world: &str, digest: [u8; 32], stack: [u8; 32],
-    ) -> Result<Self, RecoveryError> {
+    fn load(dir: &Path, id: &str, world: &str) -> Result<Self, RecoveryError> {
         let bytes = read_archive(dir, id)?
             .ok_or_else(|| RecoveryError::Io(format!("missing sealed anchor {id}")))?;
         let (observed, anchor) = decode_stored_anchor_json(&bytes, id, world)
             .ok_or_else(|| RecoveryError::Io(format!("invalid or foreign sealed anchor {id}")))?;
-        if observed != anchor.record_time.observed_at().unix_seconds()
-            || anchor.stack_lock_digest.as_bytes() != &stack
-            || anchor.digest().as_bytes() != &digest
-        {
+        if observed != anchor.record_time.observed_at().unix_seconds() {
             return Err(RecoveryError::Io(format!("sealed anchor metadata mismatch for {id}")));
         }
         Ok(Self { anchor, bytes })
+    }
+
+    fn read(
+        dir: &Path, id: &str, world: &str, digest: [u8; 32], stack: [u8; 32],
+    ) -> Result<Self, RecoveryError> {
+        let entry = Self::load(dir, id, world)?;
+        if entry.anchor.stack_lock_digest.as_bytes() != &stack || entry.anchor.digest().as_bytes() != &digest {
+            return Err(RecoveryError::Io(format!("sealed anchor metadata mismatch for {id}")));
+        }
+        Ok(entry)
     }
 
     fn pinned(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<Option<Self>, RecoveryError> {
@@ -298,6 +304,85 @@ impl ArchivedCut {
             IntegrityCheck::Blake3(hash(&self.bytes)), DurabilityClass::Durable, true,
         ).map(|_| ()).map_err(|e| RecoveryError::Io(format!("install sealed anchor: {e}")))
     }
+}
+
+// A filing-backed commitment freezes a historical CELL-FIL head. The service
+// rechecks disclosure at that anchor on every private read. Only transport
+// anchors named by the sealed commitments, never the rest of ops/.
+fn visit_forecast_inputs(
+    dir: &Path, world: &str, latest: &str, cut: &RecoveryCut,
+    mut visit: impl FnMut(BundleExternalReceipt, ArchivedCut) -> Result<(), RecoveryError>,
+) -> Result<(), RecoveryError> {
+    let mut inputs = BTreeMap::new();
+    for batch in cut.batches.get(&ContextId::CellFcst).into_iter().flatten() {
+        for delta in batch.deltas.iter().filter(|d| d.kind == "forecast.commit") {
+            let mut refs = delta.refs.iter().filter(|r| r.context == ContextId::CellFil);
+            let Some(filing) = refs.next() else { continue };
+            let invalid = || RecoveryError::Io("invalid forecast input anchor reference".into());
+            let payload = fpline_formats::json::parse(&delta.payload).map_err(|_| invalid())?;
+            let id = payload.get("anchor_id").and_then(|v| v.as_str()).ok_or_else(invalid)?;
+            let number = anchor_number(id).ok_or_else(invalid)?;
+            if refs.next().is_some() || filing.seq == 0 || number >= anchor_number(latest).ok_or_else(invalid)? {
+                return Err(invalid());
+            }
+            let head = ContextHead { seq: filing.seq, digest: filing.digest };
+            let input = inputs.entry(id.to_owned()).or_insert((head, batch.seq));
+            if input.0 != head {
+                return Err(invalid());
+            }
+        }
+    }
+    // Many forecasts share most of their history. Extend each context's
+    // prefix once as the input anchors advance, including genesis roots.
+    let mut prefixes = BTreeMap::new();
+    for (id, (head, first_commit)) in inputs {
+        let entry = ArchivedCut::load(dir, &id, world)?;
+        let contexts = &entry.anchor.contexts;
+        if contexts.get(&ContextId::CellFil) != Some(&head)
+            || contexts.get(&ContextId::CellFcst).is_some_and(|h| h.seq >= first_commit)
+            || !ContextId::M0_CONTEXTS.iter().all(|ctx| contexts.contains_key(ctx))
+            || commit_record_head(contexts) != entry.anchor.commit_record_head
+            || !contexts.iter().all(|(ctx, h)| {
+                let (seen, root) = prefixes.entry(*ctx).or_insert_with(|| (ContextHead::GENESIS, StateRoot::new()));
+                if h.seq < seen.seq {
+                    *seen = ContextHead::GENESIS;
+                    *root = StateRoot::new();
+                }
+                let history = cut.batches.get(ctx).map_or(&[][..], Vec::as_slice);
+                let (Ok(start), Ok(end)) = (usize::try_from(seen.seq), usize::try_from(h.seq)) else { return false };
+                let Some(suffix) = history.get(start..end) else { return false };
+                for batch in suffix {
+                    *seen = root.append(batch);
+                }
+                *seen == *h && entry.anchor.state_roots.get(ctx) == Some(&root.digest())
+            })
+        {
+            return Err(RecoveryError::Io(format!("forecast input anchor {id} disagrees with sealed history")));
+        }
+        visit(BundleExternalReceipt {
+            receipt_id: format!("{FORECAST_INPUT}{id}"), digest: *hash(&entry.bytes).as_bytes(),
+        }, entry)?;
+    }
+    Ok(())
+}
+
+fn check_forecast_inputs(
+    dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut, install_to: Option<&Path>,
+) -> Result<(), RecoveryError> {
+    let mut receipts = bundle.external_receipts.iter().filter(|r| r.receipt_id.starts_with(FORECAST_INPUT));
+    visit_forecast_inputs(dir, &bundle.world_id, &bundle.anchor_id, cut, |receipt, entry| {
+        if receipts.next() != Some(&receipt) {
+            return Err(RecoveryError::Io("forecast input anchor is unsealed or changed".into()));
+        }
+        if let Some(dst) = install_to {
+            entry.install(dst)?;
+        }
+        Ok(())
+    })?;
+    if receipts.next().is_some() {
+        return Err(RecoveryError::Io("unreferenced forecast input anchor".into()));
+    }
+    Ok(())
 }
 
 fn archive_receipt(bundle: &EvidenceRecoveryBundle) -> Result<Option<&BundleExternalReceipt>, RecoveryError> {
@@ -545,6 +630,26 @@ pub fn prepare_recovery_bundle_with_projection(
 /// used by the operation. An unbound file never supplies an opening.
 pub type VaultCheck<'a> = dyn Fn(&[LedgerBatch], Option<&[u8]>) -> Result<(), String> + 'a;
 
+/// A sealed commitment needs its private opening even if no projection uses it.
+pub fn requires_forecast_vault(batches: &[LedgerBatch]) -> bool {
+    batches.iter().flat_map(|b| &b.deltas).any(|d| d.kind == "forecast.commit")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForecastRecovery {
+    NotChecked,
+    NotRequired,
+    Verified,
+    MissingVault,
+    Unavailable,
+}
+
+/// Keep opening evidence separate from the format's byte and replay classes.
+pub struct DestinationVerification {
+    pub report: RecoveryVerificationReport,
+    pub forecast_recovery: ForecastRecovery,
+}
+
 fn check_forecasts(
     check: Option<&VaultCheck<'_>>, cut: &RecoveryCut, vault: Option<&[u8]>,
 ) -> Result<(), RecoveryError> {
@@ -574,6 +679,10 @@ pub fn prepare_recovery_bundle_checked(
         external_receipts.push(BundleExternalReceipt {
             receipt_id: ANCHOR_RECEIPT.into(), digest: *hash(&entry.bytes).as_bytes(),
         });
+        visit_forecast_inputs(data_dir, &input.world_id, &input.anchor_id, &cut, |receipt, _| {
+            external_receipts.push(receipt);
+            Ok(())
+        })?;
     }
     if let Some(digest) = projection_digest {
         external_receipts.push(BundleExternalReceipt {
@@ -884,6 +993,8 @@ fn check_unpublished_backup(
             dir.join("cas").join(parent).join(name)
         } else if id == ANCHOR_RECEIPT && anchor_number(&bundle.anchor_id).is_some() {
             dir.join("ops").join(format!("{}.json", bundle.anchor_id))
+        } else if let Some(input) = id.strip_prefix(FORECAST_INPUT).filter(|id| anchor_number(id).is_some()) {
+            dir.join("ops").join(format!("{input}.json"))
         } else if id == VAULT_RECEIPT {
             vault.clone()
         } else if id == PROJECTION_DIGEST_RECEIPT {
@@ -977,6 +1088,26 @@ pub fn backup_bundle_with_placement(
     available_registry_epochs: &BTreeMap<String, u64>,
     rebuild: Option<&ProjectionRebuild<'_>>,
 ) -> Result<(RecoveryVerificationReport, BackupPlacement), RecoveryError> {
+    backup_bundle_with_openings(
+        source_data_dir, prepared, backup_dir, source_domain_id, dest_domain_id,
+        live_segment_versions, available_registry_epochs, rebuild, None,
+    ).map(|(verified, placement)| (verified.report, placement))
+}
+
+/// Validate the installed cut and its openings under the same directory lock
+/// on both the original copy and a retry against an existing destination.
+#[allow(clippy::too_many_arguments)]
+pub fn backup_bundle_with_openings(
+    source_data_dir: &Path,
+    prepared: &PreparedErbArtifact,
+    backup_dir: &Path,
+    source_domain_id: &str,
+    dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>,
+    available_registry_epochs: &BTreeMap<String, u64>,
+    rebuild: Option<&ProjectionRebuild<'_>>,
+    check_vault: Option<&VaultCheck<'_>>,
+) -> Result<(DestinationVerification, BackupPlacement), RecoveryError> {
     if dest_domain_id.trim().is_empty()
         || source_domain_id.trim().is_empty()
         || dest_domain_id.trim() == source_domain_id.trim()
@@ -1020,9 +1151,9 @@ pub fn backup_bundle_with_placement(
     let verify = |lock: &fs::File| {
         check_locked_directory(&norm_backup, lock)?;
         let rebuilt = rebuild.and_then(|run| run(&norm_backup, &decoded).ok());
-        let report = verify_bundle_at_destination(
+        let report = verify_recovery_evidence(
             &norm_backup, &prepared.frame_bytes, source_domain_id, dest_domain_id,
-            live_segment_versions, available_registry_epochs, rebuilt, 0,
+            live_segment_versions, available_registry_epochs, rebuilt, 0, check_vault,
         )?;
         let placement = BackupPlacement::observe(&norm_src, &norm_backup, lock, &decoded, dest_domain_id);
         check_locked_directory(&norm_backup, lock)?;
@@ -1317,6 +1448,7 @@ impl<'a> SealedTransfer<'a> {
             sections.push(section);
         }
         let (cut, archive) = verified_cut_from(src, bundle, source)?;
+        check_forecast_inputs(src, bundle, &cut, None)?;
         let vault = verified_vault(src, bundle)?;
         let cas = preflight_cas(src, bundle, &cut)?;
         // Absences declared at preparation are part of the cut. Losing a
@@ -1345,6 +1477,7 @@ impl<'a> SealedTransfer<'a> {
         if let Some(entry) = archive {
             entry.install(dst)?;
         }
+        check_forecast_inputs(src, bundle, &cut, Some(dst))?;
         copy_sealed_ledger(src, dst, bundle, &cut, source)?;
         drop(cut);
         copy_sealed_cas(src, dst, &sections, &cas)?;
@@ -1354,7 +1487,9 @@ impl<'a> SealedTransfer<'a> {
         }
         // Recheck the exact set we read, including on a partial restore.
         // Neither a later repair nor a new loss may change it mid-transfer.
-        let installed = preflight_cas(dst, bundle, &verified_cut(dst, bundle)?.0)?;
+        let (installed_cut, _) = verified_cut(dst, bundle)?;
+        check_forecast_inputs(dst, bundle, &installed_cut, None)?;
+        let installed = preflight_cas(dst, bundle, &installed_cut)?;
         if installed.cas_digests != cas.cas_digests || installed.receipt_digests != cas.receipt_digests
             || verified_vault(dst, bundle)?.is_some() != has_vault
         {
@@ -1509,6 +1644,26 @@ pub fn verify_bundle_at_destination_checked(
     copied_projections_ignored: usize,
     check_vault: Option<&VaultCheck<'_>>,
 ) -> Result<RecoveryVerificationReport, RecoveryError> {
+    verify_recovery_evidence(
+        dest_dir, frame_bytes, source_domain_id, dest_domain_id, live_segment_versions,
+        available_registry_epochs, replay, copied_projections_ignored, check_vault,
+    ).map(|verified| verified.report)
+}
+
+/// Evaluate forecast availability even on a partial inventory. Never use a
+/// loose vault, an unauthenticated ledger cut or bytes that failed integrity.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_recovery_evidence(
+    dest_dir: &Path,
+    frame_bytes: &[u8],
+    source_domain_id: &str,
+    dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>,
+    available_registry_epochs: &BTreeMap<String, u64>,
+    replay: impl Into<ProjectionReplay>,
+    copied_projections_ignored: usize,
+    check_vault: Option<&VaultCheck<'_>>,
+) -> Result<DestinationVerification, RecoveryError> {
     let (bundle, _) = EvidenceRecoveryBundle::decode_frame(frame_bytes)?;
 
     let expected_vault = vault_digest(&bundle)?;
@@ -1557,7 +1712,15 @@ pub fn verify_bundle_at_destination_checked(
     }
 
     inventory_cas(dest_dir, &bundle, &mut inv)?;
+    let mut inputs_present = true;
     for r in &bundle.external_receipts {
+        if let Some(id) = r.receipt_id.strip_prefix(FORECAST_INPUT) {
+            if let Some(bytes) = read_archive(dest_dir, id)? {
+                inv.receipt_digests.insert(r.receipt_id.clone(), *hash(&bytes).as_bytes());
+            } else {
+                inputs_present = false;
+            }
+        }
         if ledger_receipt(&r.receipt_id) {
             let (dir, name) = ledger_receipt_location(&r.receipt_id)?;
             if let Some(ref ldir) = ledger_dir
@@ -1571,6 +1734,7 @@ pub fn verify_bundle_at_destination_checked(
     }
 
     let report = evaluate_replay_classes(&bundle, &inv)?;
+    let mut forecast_recovery = ForecastRecovery::NotChecked;
     // Preserve the evaluator's named Partial/NotMet report when an expected
     // file is missing or damaged. Otherwise require an exact restart as well.
     if archive.is_none_or(|r| inv.receipt_digests.get(ANCHOR_RECEIPT) == Some(&r.digest))
@@ -1580,12 +1744,24 @@ pub fn verify_bundle_at_destination_checked(
     {
         let (cut, _) = verified_cut(dest_dir, &bundle)?;
         // Preserve the evaluator's precise receipt and digest failures.
-        if !matches!(report.class_statuses[&ReplayClass::Integrity],
-            fpline_formats::erb::ReplayClassStatus::NotMet { .. })
-        {
+        let integrity = &report.class_statuses[&ReplayClass::Integrity];
+        if !matches!(integrity, ReplayClassStatus::NotMet { .. }) {
             check_cas_coverage(dest_dir, &bundle, &cut, &inv)?;
-            if matches!(report.class_statuses.get(&ReplayClass::Integrity), Some(fpline_formats::erb::ReplayClassStatus::Met)) {
-                check_forecasts(check_vault, &cut, vault.as_deref())?;
+            if !inputs_present {
+                forecast_recovery = ForecastRecovery::Unavailable;
+            } else {
+                check_forecast_inputs(dest_dir, &bundle, &cut, None)?;
+                if let Some(check) = check_vault {
+                    let batches = cut.batches.get(&ContextId::CellFcst).map_or(&[][..], Vec::as_slice);
+                    let required = requires_forecast_vault(batches);
+                    forecast_recovery = match check(batches, vault.as_deref()) {
+                        Err(e) if matches!(integrity, ReplayClassStatus::Met) => return Err(RecoveryError::Io(e)),
+                        _ if required && vault.is_none() => ForecastRecovery::MissingVault,
+                        Err(_) => ForecastRecovery::Unavailable,
+                        Ok(()) if required => ForecastRecovery::Verified,
+                        Ok(()) => ForecastRecovery::NotRequired,
+                    };
+                }
             }
         }
     }
@@ -1598,7 +1774,7 @@ pub fn verify_bundle_at_destination_checked(
             observed: hash(&installed.frame_bytes).to_hex(),
         });
     }
-    Ok(report)
+    Ok(DestinationVerification { report, forecast_recovery })
 }
 
 /// A manifest selected for restore. The admin can inspect its world and
