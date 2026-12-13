@@ -219,6 +219,49 @@ fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restor
 }
 
 #[test]
+fn fresh_copy_reconstructs_an_ancestor_but_backup_verification_requires_the_file() {
+    let base = temp_dir("materialize-ancestor");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let target = base.join("target");
+    let mut ledger = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    let ctx = ContextId::CellFil;
+    commit_pair(&mut ledger, "ancestor");
+    let ancestor = ledger.active_segment_path(ctx);
+    let expected = fs::read(&ancestor).unwrap();
+    commit_pair(&mut ledger, "successor");
+    let prepare = || prepare_recovery_bundle(&primary, make_input("backup", false)).unwrap();
+    let original = prepare();
+    fs::rename(&ancestor, base.join("saved-ancestor")).unwrap();
+    let cut = prepare();
+    assert_eq!(cut.frame_bytes, original.frame_bytes);
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &cut.bundle.registry_epochs;
+    let copy = || backup_bundle_to_domain(&primary, &cut, &backup, "origin", "backup", &versions, epochs).unwrap();
+    let complete = copy();
+    let member = backup.join(ancestor.strip_prefix(&primary).unwrap());
+    assert_eq!(fs::read(&member).unwrap(), expected);
+    assert!(!ancestor.exists());
+    fs::rename(&member, base.join("lost")).unwrap();
+    let missing = copy();
+    assert!(matches!(&missing.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing } if missing.contains(&"missing_segment:combiner:CELL-FIL#1".to_owned())));
+    assert!(read_verified_bundle_context(&backup, &cut.bundle, ctx).is_err());
+    let restore = || restore_bundle_to_empty_host(
+        &backup, &cut.frame_bytes, Some(&cut.bundle_digest_hex), &target, "origin", "restore",
+        &versions, epochs, |dir| rebuild_filings(dir, &cut.bundle).map(Some),
+    );
+    assert!(restore().is_err());
+    assert!(!target.exists() && !member.exists());
+    fs::rename(base.join("lost"), &member).unwrap();
+    assert_eq!(copy(), complete);
+    restore().unwrap();
+    assert_eq!(fs::read(target.join(ancestor.strip_prefix(&primary).unwrap())).unwrap(), expected);
+    let reopened = LedgerStore::open(target.join("ledger"), "local-posix-fs").unwrap();
+    assert_eq!(reopened.all_heads(), ledger.all_heads());
+}
+
+#[test]
 fn backup_materializes_reviewed_members_but_never_heals_a_damaged_backup() {
     let base = temp_dir("reviewed-member");
     let primary = base.join("source");
@@ -1206,6 +1249,37 @@ fn restore_pins_the_verified_inventory_across_the_opening_check() {
     assert!(!partial.join(chunk.strip_prefix(&source).unwrap()).exists());
     assert!(matches!(&report.class_statuses[&ReplayClass::Integrity],
         ReplayClassStatus::Partial { missing } if missing.len() == 1 && missing[0].starts_with("missing_cas:")));
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_refuses_a_parent_redirected_during_preflight_before_writing_any_files() {
+    use fpline_ledger::recovery::restore_bundle_to_empty_host_checked;
+    use std::os::unix::fs::symlink;
+    let base = temp_dir("restore-alias");
+    let source = base.join("source");
+    let safe = base.join("empty-host");
+    let link = base.join("selected");
+    let unrelated = base.join("live-host");
+    fs::create_dir_all(source.join("ops")).unwrap();
+    fs::write(source.join("ops/forecast_vault.json"), b"{}").unwrap();
+    let mut writer = LedgerStore::open(source.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut writer, "redirect");
+    let cut = prepare_recovery_bundle(&source, make_input("backup", true)).unwrap();
+    fs::create_dir(&safe).unwrap();
+    fs::create_dir(&unrelated).unwrap();
+    symlink(&safe, &link).unwrap();
+    let result = restore_bundle_to_empty_host_checked(
+        &source, &cut.frame_bytes, Some(&cut.bundle_digest_hex), &link.join("new"),
+        "origin", "restore", &BTreeSet::from([1, 2]), &cut.bundle.registry_epochs,
+        Some(&|_, _| {
+            fs::rename(&link, base.join("old-selection")).unwrap();
+            symlink(&unrelated, &link).unwrap();
+            Ok(())
+        }), |_| -> Result<bool, String> { panic!("redirected target reached rebuild") },
+    );
+    assert!(matches!(result, Err(RecoveryError::Io(e)) if e.contains("restore target changed")));
+    assert!(!safe.join("new").exists() && !unrelated.join("new").exists());
 }
 
 #[cfg(unix)]

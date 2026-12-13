@@ -438,8 +438,8 @@ fn registry_compatibility_tracks_bytes_and_sealed_epochs_not_session_policy() {
     }
     node.sessions_mut().bump_policy_epoch();
     who = issue(&mut node);
-    let second = call(&mut node, &who, "replay.bundle.prepare", args,
-        Some("fpline1:sho.deplocal.1:erb:m0:rotated:FY2025:g0"));
+    let rotated_key = Some("fpline1:sho.deplocal.1:erb:m0:rotated:FY2025:g0");
+    let second = call(&mut node, &who, "replay.bundle.prepare", args.clone(), rotated_key);
     assert_eq!(second.exit, ExitCode::Ok, "{}", second.human);
     assert_eq!(second.envelope.data()["bundle_digest"], data["bundle_digest"]);
     let verify = |node: &mut ServiceNode, id: &str| call(node, &who, "replay.bundle.verify", BTreeMap::from([
@@ -497,6 +497,24 @@ fn registry_compatibility_tracks_bytes_and_sealed_epochs_not_session_policy() {
     }
     assert_eq!(fs::read_to_string(target.join(&path)).unwrap(), bytes);
     assert!(!target.join(format!("ops/registry-{}.toml", CanonicalReplayClasses::embedded().digest())).exists());
+
+    // Both new-write guards now fail. An exact committed retry must still
+    // return its original evidence without trying to use the path again.
+    let newer = call(&mut node, &who, "filing.ingest", BTreeMap::from([
+        ("fact_id".into(), JsonValue::string("ff_next")),
+        ("company_id".into(), JsonValue::string("C999001")),
+        ("amount_mantissa".into(), JsonValue::string("26")),
+    ]), None);
+    assert_eq!(newer.exit, ExitCode::Ok, "{}", newer.human);
+    assert_ne!(newer.envelope.anchor(), fact.envelope.anchor());
+    fs::rename(&backup, root.join("offline")).unwrap();
+    fs::write(&backup, b"occupied").unwrap();
+    let replay = call(&mut node, &who, "replay.bundle.prepare", args, rotated_key);
+    assert_eq!(replay.exit, ExitCode::Ok, "{}", replay.human);
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    let saved = replay.envelope.data()["outcome_json"].as_str().unwrap();
+    assert_eq!(fpline_envelope::json::parse(saved.as_bytes()).unwrap(), JsonValue::Object(second.envelope.data().clone()));
+    assert_eq!(fs::read(&backup).unwrap(), b"occupied");
 }
 
 #[test]
@@ -587,6 +605,30 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
         ]), None);
         assert_eq!(verify.exit, ExitCode::Usage);
     }
+    let nested = primary.join("ledger/CELL-FIL/gen-999999.seg");
+    let occupied = root.join("occupied");
+    fs::write(&occupied, b"retained").unwrap();
+    for (arg, value, expected) in [
+        ("destination", JsonValue::string(nested.to_string_lossy()), ExitCode::DomainLaw),
+        ("destination", JsonValue::string(occupied.to_string_lossy()), ExitCode::DomainLaw),
+        ("destination", JsonValue::string(root.to_string_lossy()), ExitCode::DomainLaw),
+        ("destination_domain", JsonValue::string(" primary-host "), ExitCode::DomainLaw),
+        ("destination_domain", JsonValue::string(" "), ExitCode::Usage),
+        ("destination_domain", JsonValue::Bool(true), ExitCode::Usage),
+        ("include_blinding_vault", JsonValue::string("false"), ExitCode::Usage),
+    ] {
+        let mut invalid = args.clone();
+        invalid.insert(arg.into(), value);
+        let checked = call("replay.bundle.check", invalid.clone(), key);
+        assert_eq!(checked.exit, ExitCode::Ok, "{}", checked.human);
+        assert_eq!(checked.envelope.data()["ready"], JsonValue::Bool(false));
+        let refused = call("replay.bundle.prepare", invalid, key);
+        assert_eq!(refused.exit, expected, "{}", refused.human);
+        assert_eq!(refused.envelope.refusal().unwrap().code(), 201);
+        assert!(!nested.exists() && !backup.exists());
+        assert_eq!(fs::read(&occupied).unwrap(), b"retained");
+        assert!(!primary.join("erb").exists() || fs::read_dir(primary.join("erb")).unwrap().next().is_none());
+    }
     let ready = call("replay.bundle.check", args.clone(), key);
     assert_eq!(ready.envelope.data()["ready"], JsonValue::Bool(true));
     let prepared = call("replay.bundle.prepare", args.clone(), key);
@@ -600,6 +642,12 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert_eq!(fpline_envelope::json::parse(saved.as_bytes()).unwrap(), JsonValue::Object(data.clone()));
     assert_eq!(data["backup_verified"], JsonValue::Bool(true));
     assert_eq!(data["forecast_recovery"], JsonValue::string("not_required"));
+    let local = call("replay.bundle.verify", BTreeMap::from([
+        ("erb_id".into(), data["erb_id"].clone()),
+        ("destination".into(), JsonValue::string(primary.to_string_lossy())),
+    ]), None);
+    assert_eq!(local.exit, ExitCode::Ok, "{}", local.human);
+    assert_eq!(local.envelope.data()["report"].get("separate_failure_domain"), Some(&JsonValue::Bool(false)));
     assert_eq!(fs::read(backup.join(&archive)).unwrap(), original);
     assert!(!backup.join("ops/node_state.json").exists());
     assert!(!backup.join("published.anchor").exists());
@@ -787,17 +835,33 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let admin_key = admin.sessions_mut().issue("operator", BTreeSet::from([ServiceRoleCap::RepairAdmin]),
         CallerSurface::InteractiveHuman, "fplined", 1000);
     let recovered = root.join("empty-host");
-    let mut recover = || admin.dispatch(ServiceRequest {
+    let mut recover_to = |destination: &std::path::Path| admin.dispatch(ServiceRequest {
         credential: admin_key.clone(), peer_uid: 1000, audience: "fplined".into(),
         verb: "replay.restore.run".into(),
         args: BTreeMap::from([
             ("digest".into(), data["bundle_digest"].clone()),
             ("source_dir".into(), JsonValue::string(backup.to_string_lossy())),
-            ("target".into(), JsonValue::string(recovered.to_string_lossy())),
+            ("target".into(), JsonValue::string(destination.to_string_lossy())),
             ("destination_domain".into(), JsonValue::string("new-host")),
         ]),
         idempotency_key: Some("fpline1:sho.deplocal.1:erb:m0:offline:FY2025:g0".into()),
     });
+    // The backup is independent of the running admin. A new directory with
+    // this name would be mistaken for a ledger generation on admin restart.
+    let live = control.join("ledger/CELL-FIL/gen-999999.seg");
+    let refused = recover_to(&live);
+    assert_eq!(refused.exit, ExitCode::DomainLaw, "{}", refused.human);
+    assert_eq!(refused.envelope.refusal().unwrap().title(), "RestoreFailed");
+    assert!(!live.exists());
+    #[cfg(unix)]
+    {
+        let alias = root.join("admin-alias");
+        std::os::unix::fs::symlink(control.join("ledger"), &alias).unwrap();
+        let refused = recover_to(&alias.join("CELL-FIL/gen-999999.seg"));
+        assert_eq!(refused.exit, ExitCode::DomainLaw, "{}", refused.human);
+        assert!(!live.exists());
+    }
+    let mut recover = || recover_to(&recovered);
     let saved_anchor = root.join("retained-anchor");
     fs::rename(backup.join(&archive), &saved_anchor).unwrap();
     assert_eq!(recover().exit, ExitCode::DomainLaw);

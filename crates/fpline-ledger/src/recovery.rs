@@ -1141,6 +1141,22 @@ pub fn backup_bundle_with_placement(
     ).map(|(verified, placement)| (verified.report, placement))
 }
 
+/// Read-only preflight shared by the service and the copier. A missing
+/// destination is fine. It must resolve outside the source and name a
+/// different logical domain, even when a parent is an alias.
+pub fn check_backup_destination(
+    source: &Path, destination: &Path, source_domain: &str, destination_domain: &str,
+) -> Result<(), RecoveryError> {
+    if destination_domain.trim().is_empty() || source_domain.trim().is_empty()
+        || destination_domain.trim() == source_domain.trim()
+        || paths_overlap(&norm_dir_path(source)?, &norm_dir_path(destination)?)?
+    {
+        return Err(RecoveryError::SameFailureDomain);
+    }
+    is_real_dir_present(destination)?;
+    Ok(())
+}
+
 /// Validate the installed cut and its openings under the same directory lock
 /// on both the original copy and a retry against an existing destination.
 #[allow(clippy::too_many_arguments)]
@@ -1155,17 +1171,9 @@ pub fn backup_bundle_with_openings(
     rebuild: Option<&ProjectionRebuild<'_>>,
     check_vault: Option<&VaultCheck<'_>>,
 ) -> Result<(DestinationVerification, BackupPlacement), RecoveryError> {
-    if dest_domain_id.trim().is_empty()
-        || source_domain_id.trim().is_empty()
-        || dest_domain_id.trim() == source_domain_id.trim()
-    {
-        return Err(RecoveryError::SameFailureDomain);
-    }
+    check_backup_destination(source_data_dir, backup_dir, source_domain_id, dest_domain_id)?;
     let norm_src = norm_dir_path(source_data_dir)?;
     let norm_backup = norm_dir_path(backup_dir)?;
-    if paths_overlap(&norm_src, &norm_backup)? {
-        return Err(RecoveryError::SameFailureDomain);
-    }
     let (decoded, _) = EvidenceRecoveryBundle::decode_frame(&prepared.frame_bytes)?;
     let canon_id = decoded.erb_id()?;
     let canon_dig_hex = hex32(&decoded.bundle_digest()?);
@@ -1221,6 +1229,7 @@ pub fn backup_bundle_with_openings(
     let guard = match existing {
         Some(lock) => lock,
         None => {
+            check_backup_destination(&norm_src, &norm_backup, source_domain_id, dest_domain_id)?;
             ensure_real_dir(&norm_backup)?;
             let lock = lock_destination(&norm_backup)?;
             if existing_backup(&norm_backup, prepared)? {
@@ -2028,6 +2037,7 @@ where
         return Err(RecoveryError::SameFailureDomain);
     }
     check_empty_restore_target(&norm_target)?;
+    let selected_target = canonical_best_effort(&norm_target)?;
 
     // Step 1: Decode and verify bundle frame & optional pinned digest.
     let (bundle, _) = EvidenceRecoveryBundle::decode_frame(bundle_frame_bytes)?;
@@ -2070,6 +2080,14 @@ where
 
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).
+    // Inventory and private opening checks can be slow. A parent symlink
+    // may now route the same spelling into a different host's live files.
+    if canonical_best_effort(&norm_target)? != selected_target {
+        return Err(RecoveryError::Io("restore target changed during verification".into()));
+    }
+    if paths_overlap(&norm_backup, &norm_target)? {
+        return Err(RecoveryError::SameFailureDomain);
+    }
     ensure_real_dir(&norm_target)?;
     let guard = lock_destination(&norm_target)?;
     if !sorted_dir_paths(&norm_target)?.is_empty() {
@@ -2108,7 +2126,30 @@ where
 pub fn paths_overlap(a: &Path, b: &Path) -> Result<bool, RecoveryError> {
     let ca = canonical_best_effort(a)?;
     let cb = canonical_best_effort(b)?;
-    Ok(ca.starts_with(&cb) || cb.starts_with(&ca))
+    if ca.starts_with(&cb) || cb.starts_with(&ca) {
+        return Ok(true);
+    }
+    // Case-insensitive filesystems and bind mounts can give an existing
+    // directory multiple names. Check ancestors even for a new leaf.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let identity = |path: &Path| match fs::metadata(path) {
+            Ok(m) => Ok(Some((m.dev(), m.ino()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(RecoveryError::Io(format!("stat {}: {e}", path.display()))),
+        };
+        for (root, other) in [(&ca, &cb), (&cb, &ca)] {
+            if let Some(id) = identity(root)? {
+                for ancestor in other.ancestors() {
+                    if identity(ancestor)? == Some(id) {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn canonical_best_effort(path: &Path) -> Result<PathBuf, RecoveryError> {

@@ -693,9 +693,9 @@ impl ServiceNode {
             ));
         }
 
-        if let Err(message) = crate::daemon::replay_destination(args) {
+        if let Err((title, message, exit)) = crate::daemon::backup_options(&self.data_dir, args) {
             preconds.push(DaemonPrecond::fail(
-                "G-FILE", 201, "InvalidDestination", message, ExitCode::Usage, Vec::new(),
+                "G-FILE", 201, title, message, exit, Vec::new(),
             ));
         }
 

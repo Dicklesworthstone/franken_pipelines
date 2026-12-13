@@ -191,7 +191,7 @@ pub struct ServiceNode {
 
 // Only omission (including the wire's optional null) selects manifest-only
 // preparation. Never change which directory the operator asked us to use.
-pub(crate) fn replay_destination(args: &BTreeMap<String, JsonValue>) -> Result<Option<&Path>, &'static str> {
+fn replay_destination(args: &BTreeMap<String, JsonValue>) -> Result<Option<&Path>, &'static str> {
     match args.get("destination") {
         None | Some(JsonValue::Null) => Ok(None),
         Some(JsonValue::String(value)) if !value.trim().is_empty() && !value.contains('\0') => {
@@ -203,6 +203,33 @@ pub(crate) fn replay_destination(args: &BTreeMap<String, JsonValue>) -> Result<O
         }
         _ => Err("Backup destination must be a nonblank directory path."),
     }
+}
+
+pub(crate) struct BackupOptions<'a> {
+    destination: Option<&'a Path>,
+    domain: &'a str,
+    include_vault: bool,
+}
+
+// Check and prepare must agree before sealing any local files. Read-only
+// verification may still inspect the primary, including an old local cut.
+pub(crate) fn backup_options<'a>(
+    primary: &Path, args: &'a BTreeMap<String, JsonValue>,
+) -> Result<BackupOptions<'a>, (&'static str, &'static str, ExitCode)> {
+    let destination = replay_destination(args).map_err(|m| ("InvalidDestination", m, ExitCode::Usage))?;
+    let domain = optional_str_arg(args, "destination_domain", "backup-domain")
+        .map_err(|m| ("InvalidDomain", m, ExitCode::Usage))?;
+    let include_vault = optional_bool_arg(args, "include_blinding_vault", false)
+        .map_err(|m| ("InvalidFlag", m, ExitCode::Usage))?;
+    if domain.trim().is_empty() {
+        return Err(("InvalidDomain", "Destination domain must not be blank.", ExitCode::Usage));
+    }
+    if let Some(dir) = destination {
+        fpline_ledger::recovery::check_backup_destination(primary, dir, "primary-host", domain)
+            .map_err(|_| ("BackupVerificationFailed",
+                "Use a separate backup directory and failure domain outside the running service.", ExitCode::DomainLaw))?;
+    }
+    Ok(BackupOptions { destination, domain, include_vault })
 }
 
 fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
@@ -2198,14 +2225,19 @@ impl ServiceNode {
     fn handle_replay_bundle_prepare(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         let verb = "replay.bundle.prepare";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
+        // A committed retry has no new destination write. Its original
+        // anchor and backup path may have both changed since publication.
+        let admission = match self.begin_keyed_write(session, None, verb, "erb", "erb_id", args, idem_key) {
+            Err(reply) if matches!(reply.exit, ExitCode::Ok | ExitCode::Indeterminate) => return reply,
+            result => result,
+        };
         if let Some(refusal_reply) = self.replay_bundle_prepare_preflight_refusal(session, args, idem_key) {
             return refusal_reply;
         }
-        let (_ck, scoped_key, req_digest) =
-            match self.begin_keyed_write(session, None, verb, "erb", "erb_id", args, idem_key) {
-                Ok(v) => v,
-                Err(reply) => return reply,
-            };
+        let (_, scoped_key, req_digest) = match admission {
+            Ok(v) => v,
+            Err(reply) => return reply,
+        };
         let Some(anchor_id) = args.get("anchor").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingAnchor", "replay bundle prepare requires --anchor <anc_>.", ExitCode::Usage, vec![]); };
         if !self.anchors.contains_key(anchor_id) { return self.reply_refusal(verb, 201, "UnsealedAnchor", "Anchor is not a published sealed cut.", ExitCode::DomainLaw, vec![]); }
         let Some(anchor) = self.anchor_at(anchor_id).cloned() else { return self.reply_refusal(verb, 561, "StaleAnchor", "Anchor was retired by repair or superseded.", ExitCode::Conflict, vec![]); };
@@ -2218,12 +2250,10 @@ impl ServiceNode {
             "reexecute" => fpline_formats::erb::ReplayClass::Reexecute,
             _ => return self.reply_refusal(verb, 201, "InvalidReplayClass", "class must be integrity|decode|reproduce|reexecute.", ExitCode::Usage, vec![]),
         };
-        let destination = match replay_destination(args) {
-            Ok(path) => path,
-            Err(m) => return self.reply_refusal(verb, 201, "InvalidDestination", m, ExitCode::Usage, vec![]),
+        let BackupOptions { destination, domain: dest_domain, include_vault } = match backup_options(&self.data_dir, args) {
+            Ok(options) => options,
+            Err((title, message, exit)) => return self.reply_refusal(verb, 201, title, message, exit, vec![]),
         };
-        let dest_domain = match optional_str_arg(args, "destination_domain", "backup-domain") { Ok(s) => s.to_owned(), Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
-        let include_vault = match optional_bool_arg(args, "include_blinding_vault", false) { Ok(b) => b, Err(m) => return self.reply_refusal(verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let registries = match replay_registries() {
             Ok(registries) if anchor.registry_epoch == REPLAY_REGISTRY_EPOCH => registries,
             Ok(_) => return self.reply_refusal(verb, 201, "ErbPrepareFailed",
@@ -2250,7 +2280,7 @@ impl ServiceNode {
                 requested_class,
                 stack_lock_digest: *self.stack_lock_digest.as_bytes(),
                 registry_epochs: epochs.clone(),
-                failure_domain_id: dest_domain.clone(),
+                failure_domain_id: dest_domain.to_owned(),
                 include_blinding_vault: include_vault,
                 absence_list: Vec::new(),
                 extra_lanes: BTreeSet::new(),
@@ -2275,7 +2305,7 @@ impl ServiceNode {
                 &prepared,
                 dest_dir,
                 "primary-host",
-                &dest_domain,
+                dest_domain,
                 &live_vers,
                 &epochs,
                 Some(&|dir, bundle| self.verify_disposable_projection_rebuild(dir, bundle)),
@@ -2550,6 +2580,13 @@ impl ServiceNode {
         if loaded.bundle.expected_projection_digest().is_some_and(|expected| expected != replayed) {
             return self.reply_refusal(verb, 201, "RestoreFailed",
                 "Rebuilt projection digest differs from the sealed cut.", ExitCode::DomainLaw, vec![]);
+        }
+        // With an external source the administrator is a third data root.
+        // Check after the slow projection replay, immediately before the
+        // ledger pins the target. Even a vacant generation path is unsafe.
+        if !matches!(fpline_ledger::recovery::paths_overlap(&self.data_dir, Path::new(target)), Ok(false)) {
+            return self.reply_refusal(verb, 201, "RestoreFailed",
+                "Choose an empty restore target outside the running service data directory.", ExitCode::DomainLaw, vec![]);
         }
         match source.restore_to_empty_host(
             Path::new(target),
