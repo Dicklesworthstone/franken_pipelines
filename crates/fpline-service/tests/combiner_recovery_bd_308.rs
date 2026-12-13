@@ -83,6 +83,10 @@ fn forecast_recovery_checks_the_opening_before_publication_and_before_install() 
     let data = copied.envelope.data();
     assert_eq!(data["backup_verified"], JsonValue::Bool(true));
     assert_eq!(class_status(&data["backup_report"], "decode"), "met");
+    // Even a full decode with a working private opening is only a local copy.
+    assert_eq!(data["backup_complete"], JsonValue::Bool(false));
+    assert_eq!(data["backup_placement"], JsonValue::string("same_device"));
+    assert!(copied.human.contains("backup incomplete"), "{}", copied.human);
     let id = data["erb_id"].as_str().unwrap();
     let sealed = fpline_ledger::recovery::load_bundle_by_id_or_digest(&backup, id).unwrap();
     drop(node);
@@ -302,6 +306,13 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let checked = call("replay.bundle.verify", verify.clone(), None);
     assert_eq!(rebuild(&checked), JsonValue::Bool(true));
     assert_eq!(class_status(&checked.envelope.data()["report"], "decode"), "partial");
+    assert_eq!(data["backup_placement"], JsonValue::string("same_device"));
+    assert_eq!(checked.envelope.data()["backup_placement"], JsonValue::string("same_device"));
+    let mut relabelled = verify.clone();
+    relabelled.insert("destination_domain".into(), JsonValue::string("offsite"));
+    let relabelled = call("replay.bundle.verify", relabelled, None);
+    assert_eq!(rebuild(&relabelled), JsonValue::Bool(true));
+    assert_eq!(relabelled.envelope.data()["backup_placement"], JsonValue::string("domain_mismatch"));
 
     // Keep valid framing, a matching ID and every file intact. Only the
     // expected result of projecting the authority log is different.

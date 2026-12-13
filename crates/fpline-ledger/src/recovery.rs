@@ -26,6 +26,9 @@ use crate::anchor::{Anchor, anchor_number, decode_stored_anchor_json};
 use crate::batch::{ContextId, DeltaRecord, LedgerBatch};
 use crate::store::{LedgerStore, RecoveryCut, read_segment_for_context};
 
+mod placement;
+pub use placement::BackupPlacement;
+
 fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
     // The inventory and copy passes read these files before their codecs do.
     // Apply the wire limits at open time, including the FPLN envelope.
@@ -972,6 +975,25 @@ pub fn backup_bundle_with_rebuild(
     available_registry_epochs: &BTreeMap<String, u64>,
     rebuild: Option<&ProjectionRebuild<'_>>,
 ) -> Result<RecoveryVerificationReport, RecoveryError> {
+    backup_bundle_with_placement(
+        source_data_dir, prepared, backup_dir, source_domain_id, dest_domain_id,
+        live_segment_versions, available_registry_epochs, rebuild,
+    ).map(|(report, _)| report)
+}
+
+/// Evaluate physical placement while holding the verified destination open.
+/// The replay report alone compares logical domain names and file contents.
+#[allow(clippy::too_many_arguments)]
+pub fn backup_bundle_with_placement(
+    source_data_dir: &Path,
+    prepared: &PreparedErbArtifact,
+    backup_dir: &Path,
+    source_domain_id: &str,
+    dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>,
+    available_registry_epochs: &BTreeMap<String, u64>,
+    rebuild: Option<&ProjectionRebuild<'_>>,
+) -> Result<(RecoveryVerificationReport, BackupPlacement), RecoveryError> {
     if dest_domain_id.trim().is_empty()
         || source_domain_id.trim().is_empty()
         || dest_domain_id.trim() == source_domain_id.trim()
@@ -1012,19 +1034,23 @@ pub fn backup_bundle_with_rebuild(
             observed: obs,
         });
     }
-    let verify = || {
+    let verify = |lock: &fs::File| {
+        check_locked_directory(&norm_backup, lock)?;
         let rebuilt = rebuild.and_then(|run| run(&norm_backup, &decoded).ok());
-        verify_bundle_at_destination(
+        let report = verify_bundle_at_destination(
             &norm_backup, &prepared.frame_bytes, source_domain_id, dest_domain_id,
             live_segment_versions, available_registry_epochs, rebuilt, 0,
-        )
+        )?;
+        let placement = BackupPlacement::observe(&norm_src, &norm_backup, lock, &decoded, dest_domain_id);
+        check_locked_directory(&norm_backup, lock)?;
+        Ok((report, placement))
     };
     // A retry must observe the original copy, even if the primary has moved
     // on or the destination is damaged. Never repair by overwriting evidence.
     let existing = if is_real_dir_present(&norm_backup)? {
         let lock = lock_destination(&norm_backup)?;
         if existing_backup(&norm_backup, prepared)? {
-            return verify();
+            return verify(&lock);
         }
         Some(lock)
     } else {
@@ -1037,13 +1063,13 @@ pub fn backup_bundle_with_rebuild(
             ensure_real_dir(&norm_backup)?;
             let lock = lock_destination(&norm_backup)?;
             if existing_backup(&norm_backup, prepared)? {
-                return verify();
+                return verify(&lock);
             }
             lock
         }
     };
     install_backup(&norm_backup, &guard, transfer, prepared)?;
-    verify()
+    verify(&guard)
 }
 
 // The caller holds the destination lock across installation and verification.

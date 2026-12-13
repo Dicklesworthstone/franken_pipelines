@@ -14,6 +14,10 @@ fpline-object = { path = "../fpline-object" }
 fpline-runtime = { path = "../fpline-runtime" }
 fpline-time = { path = "../fpline-time" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Enumerate local interface addresses without DNS or outbound connections.
+nix = { version = "0.32", default-features = false, features = ["net"] }
+
 [dev-dependencies]
 fpline-projection = { path = "../fpline-projection", default-features = false }
 

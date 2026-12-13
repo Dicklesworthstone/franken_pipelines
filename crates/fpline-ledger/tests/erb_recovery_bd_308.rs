@@ -1079,6 +1079,48 @@ fn restore_pins_the_verified_inventory_across_the_opening_check() {
         ReplayClassStatus::Partial { missing } if missing.len() == 1 && missing[0].starts_with("missing_cas:")));
 }
 
+#[cfg(unix)]
+#[test]
+fn backup_placement_tracks_the_verified_directory_even_on_retry() {
+    use fpline_ledger::recovery::{BackupPlacement, backup_bundle_with_placement};
+    let base = temp_dir("placement");
+    let primary = base.join("source");
+    let backup = base.join("copy");
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join("ops/forecast_vault.json"), b"retained").unwrap();
+    let mut writer = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut writer, "placement");
+    drop(writer);
+    let prepared = prepare_recovery_bundle(&primary, make_input("vault", true)).unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &prepared.bundle.registry_epochs;
+    let copy = |domain: &str| backup_bundle_with_placement(
+        &primary, &prepared, &backup, "origin", domain, &versions, epochs, Some(&rebuild_filings),
+    ).unwrap();
+    let (report, location) = copy("vault");
+    assert_eq!(report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert_eq!(location, BackupPlacement::SameDevice);
+    assert_eq!(copy("other").1, BackupPlacement::DomainMismatch);
+    let offline = base.join("offline");
+    fs::rename(&primary, &offline).unwrap();
+    assert_eq!(copy("vault"), (report, BackupPlacement::Unconfirmed));
+    fs::rename(offline, &primary).unwrap();
+
+    // A replacement with the same bytes can pass every replay and digest
+    // check. Its directory identity must still match the publisher's lock.
+    let replacement = base.join("replacement");
+    backup_bundle_to_domain(&primary, &prepared, &replacement, "origin", "vault", &versions, epochs).unwrap();
+    let swap = |dir: &std::path::Path, bundle: &EvidenceRecoveryBundle| {
+        fs::rename(dir, base.join("held")).unwrap();
+        fs::rename(&replacement, dir).unwrap();
+        rebuild_filings(dir, bundle)
+    };
+    let result = backup_bundle_with_placement(
+        &primary, &prepared, &backup, "origin", "vault", &versions, epochs, Some(&swap),
+    );
+    assert!(matches!(result, Err(RecoveryError::Io(msg)) if msg.contains("locked recovery directory changed")));
+}
+
 #[test]
 fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store() {
     let base = temp_dir("immutable");
@@ -1519,7 +1561,8 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
         "rejected nested backup must not mutate source directory"
     );
 
-    // 5. Real separate-domain backup copies authority artifacts and verifies Met for Integrity & Decode.
+    // 5. Exercise distinct declared domains in local directories. Physical
+    // placement requires independent evidence beyond the class report.
     let backup_rep = backup_bundle_with_rebuild(
         &src_dir,
         &prepared,

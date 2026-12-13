@@ -834,6 +834,7 @@ dependencies = [
  "fpline-projection",
  "fpline-runtime",
  "fpline-time",
+ "nix 0.32.0",
 ]
 
 [[package]]

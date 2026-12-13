@@ -2220,9 +2220,10 @@ impl ServiceNode {
         };
         let mut data = erb_manifest_json(&prepared.erb_id, &prepared.bundle_digest_hex, &prepared.bundle);
         data.insert("already_prepared".into(), JsonValue::Bool(false));
+        let mut summary = format!("prepared {} ({})", prepared.erb_id, requested_class.as_str());
         if let Some(dest_dir) = args.get("destination").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) {
             let live_vers = BTreeSet::from([1u16, 2u16]);
-            match fpline_ledger::recovery::backup_bundle_with_rebuild(
+            match fpline_ledger::recovery::backup_bundle_with_placement(
                 &self.data_dir,
                 &prepared,
                 Path::new(dest_dir),
@@ -2232,7 +2233,7 @@ impl ServiceNode {
                 &epochs,
                 Some(&|dir, bundle| self.verify_disposable_projection_rebuild(dir, bundle)),
             ) {
-                Ok(rep) => {
+                Ok((rep, placement)) => {
                     use fpline_formats::erb::{ReplayClass, ReplayClassStatus};
                     // An intentionally excluded vault need not prevent byte
                     // verification of a transfer. Missing promised files do.
@@ -2245,9 +2246,14 @@ impl ServiceNode {
                         _ => false,
                     };
                     data.insert("backup_verified".into(), JsonValue::Bool(verified));
-                    let complete = verified && matches!(rep.class_statuses.get(&requested_class), Some(ReplayClassStatus::Met));
+                    let complete = verified
+                        && placement == fpline_ledger::recovery::BackupPlacement::RemoteMount
+                        && matches!(rep.class_statuses.get(&requested_class), Some(ReplayClassStatus::Met));
+                    data.insert("backup_placement".into(), JsonValue::string(placement.as_str()));
                     data.insert("backup_complete".into(), JsonValue::Bool(complete));
                     data.insert("backup_report".into(), erb_report_json(&rep));
+                    let state = if complete { "complete" } else { "incomplete" };
+                    summary.push_str(&format!(", backup {state} ({})", placement.description()));
                 }
                 Err(e) => return self.reply_refusal(verb, 201, "BackupVerificationFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
             }
@@ -2261,7 +2267,7 @@ impl ServiceNode {
             outcome_json: String::from_utf8_lossy(&outcome_bytes).into_owned(),
         });
         if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), None, verb, 505, "Indeterminate", &format!("ERB {} sealed on disk but idempotency persist failed (replay with same key): {e}", prepared.erb_id), ExitCode::Indeterminate, vec![]); }
-        self.reply_ok(verb, Some(anchor.anchor_id), data, format!("prepared {} ({})", prepared.erb_id, requested_class.as_str()))
+        self.reply_ok(verb, Some(anchor.anchor_id), data, summary)
     }
 
     pub(crate) fn handle_replay_bundle_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
@@ -2298,6 +2304,9 @@ impl ServiceNode {
         } else {
             dest_dom_opt.as_deref().unwrap_or(&loaded.bundle.failure_domain_id)
         };
+        // A standalone verify is read-only. Report observed placement from
+        // this host separately from the historical logical-domain report.
+        let destination = fs::File::open(&dest_dir).ok();
         let copied_projections = count_regular_files_readonly(&dest_dir.join("projection"));
         let rebuilt_digest = if verify_rebuild {
             self.verify_disposable_projection_rebuild(&dest_dir, &loaded.bundle).ok()
@@ -2318,12 +2327,18 @@ impl ServiceNode {
             Some(&|batches, vault| self.check_backup_forecasts(&dest_dir, &loaded.bundle, batches, vault)),
         ) {
             Ok(rep) => {
+                use fpline_ledger::recovery::BackupPlacement;
+                let placement = destination.as_ref().map_or(BackupPlacement::Unconfirmed, |dir| {
+                    BackupPlacement::observe(&self.data_dir, &dest_dir, dir, &loaded.bundle,
+                        dest_dom_opt.as_deref().unwrap_or(&loaded.bundle.failure_domain_id))
+                });
                 let mut data = BTreeMap::new();
+                data.insert("backup_placement".into(), JsonValue::string(placement.as_str()));
                 data.insert("report".into(), erb_report_json(&rep));
                 let class = loaded.bundle.requested_class;
                 let status = rep.class_statuses[&class].tag();
                 self.reply_ok(verb, Some(loaded.bundle.anchor_id), data,
-                    format!("{} verification for {} is {status}", class.as_str(), loaded.erb_id))
+                    format!("{} verification for {} is {status}, {}", class.as_str(), loaded.erb_id, placement.description()))
             }
             Err(e) => self.reply_refusal(verb, 201, "ErbVerifyFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         }
