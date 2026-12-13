@@ -229,6 +229,80 @@ impl ServiceNode {
         out
     }
 
+    /// The read cut includes CELL-GATE writes that were not yet present in
+    /// their own evidence anchors. Bound visibility by the former, then verify
+    /// that each receipt still describes the same Ratebase inputs.
+    #[cfg(feature = "m0")]
+    pub(crate) fn ratebase_gate_receipt_at(
+        &self,
+        cut: &fpline_ledger::Anchor,
+        ka_id: &str,
+        oracle: Option<&str>,
+    ) -> Option<(CommittedGateRecord, Option<String>)> {
+        let gates = CanonicalGates::embedded();
+        let catalogue = gates.build_stage_catalogue(None).ok()?;
+        let kind = ClaimKind::parse(&gates.show(ka_id)?.kind)?;
+        let limit = |ctx| Some(cut.contexts.get(&ctx).map_or(0, |head| head.seq));
+        let records = self.replay_gate_records(limit(ContextId::CellGate));
+        let matches = |r: &&CommittedGateRecord| {
+            r.gate_id == ka_id && r.scope == "m0" && r.build_profile == "m0"
+                && match (ka_id, oracle) {
+                    ("KA-RB-01", Some(o @ ("nopr" | "final"))) =>
+                        r.stage.strip_prefix("M0/").unwrap_or(&r.stage) == o,
+                    ("KA-RB-01", None) => matches!(r.stage.as_str(),
+                        "M0" | "nopr" | "final" | "M0/nopr" | "M0/final"),
+                    ("KA-RB-02", None) => matches!(r.stage.as_str(), "M0/multiplier" | "M0/movement"),
+                    (_, None) => r.stage == "M0",
+                    _ => false,
+                }
+        };
+        // Choose the newest attempt BEFORE checking its outcome. An adverse
+        // result, invalid log or broken prerequisite cannot revive an older PASS.
+        let mut attempts = records.iter().rev().filter(matches);
+        let latest = attempts.next()?;
+        let (_, reruns) = self.replay_owner_decisions_and_reruns_for_gate_eval(
+            gates, limit(ContextId::CellDec),
+        );
+        let (eligible, _) = build_eligible_pass_map(
+            &records, gates, Some(&catalogue), &reruns, gates.digest(), false, true,
+        );
+        let valid = |r: &CommittedGateRecord| {
+            r.outcome_str == "PASS" && r.claim_kind == kind
+                && r.subject == format!("subject:{ka_id}/{}", r.stage)
+                && eligible.contains_key(r.record_id.as_str())
+                && self.anchor_at(&r.anchor_id).is_some_and(|input| {
+                    input.digest() == r.anchor_digest
+                        && input.registry_epoch == cut.registry_epoch
+                        && input.schema_epoch == cut.schema_epoch
+                        && input.policy_epoch == cut.policy_epoch
+                        && input.stack_lock_digest == cut.stack_lock_digest
+                        && input.code_rev == cut.code_rev
+                        && [ContextId::CellSrc, ContextId::CellFil, ContextId::CellReg, ContextId::CellQuar]
+                            .iter().all(|ctx| input.contexts.get(ctx) == cut.contexts.get(ctx))
+                })
+        };
+        if !valid(latest) { return None; }
+        // Unqualified requests for multi-stage KAs need both blocking
+        // witnesses on one candidate. A record-only nowcast cannot fill in.
+        let stage = |r: &CommittedGateRecord| match r.stage.as_str() {
+            "M0/nopr" | "nopr" => "nopr",
+            "M0/final" | "final" => "final",
+            "M0/multiplier" => "multiplier",
+            "M0/movement" => "movement",
+            _ => "M0",
+        };
+        let counterpart = match (oracle, stage(latest)) {
+            (None, "nopr") => "final",
+            (None, "final") => "nopr",
+            (None, "multiplier") => "movement",
+            (None, "movement") => "multiplier",
+            _ => return Some((latest.clone(), None)),
+        };
+        let other = attempts.find(|r| stage(r) == counterpart)?;
+        (valid(other) && other.commit == latest.commit && other.anchor_digest == latest.anchor_digest)
+            .then(|| (latest.clone(), Some(other.record_id.clone())))
+    }
+
     pub(crate) fn replay_gate_decisions(&self, max_seq: Option<u64>) -> Vec<CommittedDecisionRecord> {
         let mut out = Vec::new();
         for batch in self.ledger.batches_for(ContextId::CellDec) {

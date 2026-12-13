@@ -653,3 +653,100 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
     assert_eq!(env_lift.get("data").unwrap().get("ob_m0_stop_open"), Some(&JsonValue::Bool(false)));
     assert_eq!(env_lift.get("data").unwrap().get("delivery_stopped"), Some(&JsonValue::Bool(false)));
 }
+
+#[test]
+fn ratebase_receipts_are_bound_to_the_served_cut_and_latest_attempt() {
+    let dir = temp_dir("known-answer-cut");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), [0x4a; 32], None)
+        .expect("open daemon");
+    let cred = node.sessions_mut().issue(
+        "ka-cut",
+        BTreeSet::from([
+            ServiceRoleCap::PublicRead,
+            ServiceRoleCap::OperatorRead,
+            ServiceRoleCap::CiGateRunner,
+        ]),
+        CallerSurface::InteractiveHuman,
+        "fplined",
+        1000,
+    );
+    let register = |node: &mut ServiceNode, gate: &str, outcome: &str, tag: &str,
+                    extra: BTreeMap<String, JsonValue>| {
+        let mut args = BTreeMap::from([
+            ("gate_id".into(), JsonValue::string(gate)),
+            ("stage".into(), JsonValue::string("M0")),
+            ("outcome".into(), JsonValue::string(outcome)),
+        ]);
+        args.extend(extra);
+        let key = format!("fpline1:sho.deplocal.1:gate:{gate}:M0:{tag}:g0");
+        let (exit, env) = call(node, &cred, "gate.register", args, Some(&key));
+        assert_eq!(exit, ExitCode::Ok, "{env:?}");
+        env.get("anchor").and_then(JsonValue::as_str).expect("commit cut").to_owned()
+    };
+    let run = |node: &mut ServiceNode, anchor: &str| {
+        call(node, &cred, "ratebase.known_answer", BTreeMap::from([
+            ("ka_id".into(), JsonValue::string("KA-RB-04")),
+            ("as_of".into(), JsonValue::string(anchor)),
+        ]), None)
+    };
+    // An unrelated gate's subject may look like the requested KA identifier.
+    let before = register(&mut node, "KA-RB-03", "PASS", "B0", BTreeMap::from([
+        ("subject".into(), JsonValue::string("KA-RB-04")),
+    ]));
+    let good = register(&mut node, "KA-RB-04", "PASS", "B1", BTreeMap::new());
+    let (exit, pass) = run(&mut node, &good);
+    assert_eq!(exit, ExitCode::Ok, "{pass:?}");
+    assert_eq!(pass.get("anchor").and_then(JsonValue::as_str), Some(good.as_str()));
+    let data = pass.get("data").expect("receipt");
+    assert_eq!(data.get("anchor_id").and_then(JsonValue::as_str), Some(before.as_str()));
+    assert_eq!(data.get("conforms"), Some(&JsonValue::Bool(true)));
+
+    let failed = register(&mut node, "KA-RB-04", "FAIL", "B2", BTreeMap::new());
+    let stale = register(&mut node, "KA-RB-04", "PASS", "B3", BTreeMap::from([
+        ("registry_digest".into(), JsonValue::string(hash(b"stale registry").to_hex())),
+    ]));
+    let broken = register(&mut node, "KA-RB-04", "PASS", "B4", BTreeMap::from([
+        ("cited_prerequisites".into(), JsonValue::string("gtr_missing")),
+    ]));
+    for cut in [&before, &failed, &stale, &broken] {
+        let (exit, refusal) = run(&mut node, cut);
+        assert_eq!(exit, ExitCode::DomainLaw, "{refusal:?}");
+        assert_eq!(refusal.get("anchor").and_then(JsonValue::as_str), Some(cut.as_str()));
+        assert_eq!(
+            refusal.get("refusal").and_then(|r| r.get("code")).and_then(JsonValue::as_str),
+            Some("FPLINE-REF-270"),
+        );
+    }
+    assert_eq!(run(&mut node, "anc_9999999999999999").0, ExitCode::Conflict);
+    assert_eq!(run(&mut node, &good).1, pass, "later writes changed the pinned reply");
+
+    // Two stages must agree on an input anchor and commit. The pair
+    // certifies the registered suite, never a caller-selected year.
+    let stage = |name: &str, commit: &str| BTreeMap::from([
+        ("stage".into(), JsonValue::string(name)),
+        ("anchor".into(), JsonValue::string(&good)),
+        ("commit".into(), JsonValue::string(commit)),
+    ]);
+    let index = |node: &mut ServiceNode, cut: &str, year: Option<u64>| {
+        let mut args = BTreeMap::from([
+            ("ka_id".into(), JsonValue::string("KA-RB-02")),
+            ("as_of".into(), JsonValue::string(cut)),
+        ]);
+        if let Some(y) = year {
+            args.insert("index_year".into(), JsonValue::unsigned(y));
+        }
+        call(node, &cred, "ratebase.known_answer", args, None)
+    };
+    let one = register(&mut node, "KA-RB-02", "PASS", "C1", stage("M0/multiplier", "a"));
+    let mixed = register(&mut node, "KA-RB-02", "PASS", "C2", stage("M0/movement", "b"));
+    let both = register(&mut node, "KA-RB-02", "PASS", "C3", stage("M0/movement", "a"));
+    for cut in [&one, &mixed] {
+        assert_eq!(index(&mut node, cut, None).0, ExitCode::DomainLaw);
+    }
+    let (exit, pair) = index(&mut node, &both, None);
+    assert_eq!(exit, ExitCode::Ok, "{pair:?}");
+    let data = pair.get("data").expect("pair");
+    assert_eq!(data.get("matching_pass_receipts"), Some(&JsonValue::unsigned(2)));
+    assert_ne!(data.get("record_id"), data.get("companion_record_id"));
+    assert_eq!(index(&mut node, &both, Some(2026)).0, ExitCode::DomainLaw);
+}
