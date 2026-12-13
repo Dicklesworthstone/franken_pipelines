@@ -11,13 +11,18 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fpline_core::hash::hash;
-use fpline_formats::erb::{ReplayClass, ReplayClassStatus};
+use fpline_formats::erb::{ERB_CURRENT_VERSION, EvidenceRecoveryBundle, ReplayClass, ReplayClassStatus};
 use fpline_ledger::batch::{ContextId, DeltaRecord};
 use fpline_ledger::recovery::{
-    PrepareBundleInput, RecoveryError, backup_bundle_to_domain, load_bundle_by_id_or_digest,
+    PrepareBundleInput, RecoveryError, backup_bundle_to_domain, backup_bundle_with_rebuild,
+    load_bundle_by_id_or_digest, read_verified_bundle_context,
     prepare_recovery_bundle, restore_bundle_to_empty_host, verify_bundle_at_destination,
 };
 use fpline_ledger::store::LedgerStore;
+use fpline_projection::{
+    DEFAULT_AMOUNT_SCALE, ProjectionBatch, ProjectionCut, ProjectionEvent, ProjectionStore,
+    RegisteredScale, delta_codec::decode_tariff_delta_payload,
+};
 use fpline_runtime::DurabilityClass;
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
@@ -62,6 +67,46 @@ fn make_input(domain: &str, include_vault: bool) -> PrepareBundleInput {
     }
 }
 
+fn tariff() -> DeltaRecord {
+    DeltaRecord {
+        subject: "tariff-308".into(), kind: "tariff.doc".into(), lane: "public".into(),
+        cas_root: None, refs: Vec::new(),
+        payload: br#"{"tariff_id":"tariff-308","body":"Interstate transportation"}"#.to_vec(),
+    }
+}
+
+fn rebuild_filings(dir: &std::path::Path, bundle: &EvidenceRecoveryBundle) -> Result<[u8; 32], String> {
+    let history = read_verified_bundle_context(dir, bundle, ContextId::CellFil)
+        .map_err(|e| e.to_string())?;
+    let mut batches = Vec::new();
+    for batch in history {
+        let mut events = Vec::new();
+        for d in &batch.deltas {
+            match d.kind.as_str() {
+                "tariff.doc" => {
+                    let row = decode_tariff_delta_payload(batch.seq, d.cas_root, &d.payload)
+                        .ok_or("invalid tariff")?;
+                    events.push(ProjectionEvent::UpsertTariffText(row));
+                }
+                "commit" | "filing" => {} // No projection event for these ledger markers.
+                other => return Err(format!("unexpected filing delta {other}")),
+            }
+        }
+        batches.push(ProjectionBatch {
+            context: batch.context.to_string(), seq: batch.seq,
+            batch_digest: *batch.digest().as_bytes(), events,
+        });
+    }
+    let head = batches.last().ok_or("missing filing batch")?.seq;
+    let cut = ProjectionCut::from_heads(bundle.anchor_id.clone(), BTreeMap::from([("CELL-FIL".into(), head)]));
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).map_err(|e| e.to_string())?;
+    let mut store = ProjectionStore::open_segments(scale);
+    let receipt = store.rebuild_from_log(&batches, cut).map_err(|e| e.to_string())?;
+    assert_eq!(receipt.batches_replayed, head);
+    assert_eq!(store.canonical_digest().unwrap(), receipt.projection_digest);
+    Ok(receipt.projection_digest)
+}
+
 fn commit_pair(store: &mut LedgerStore, id: &str) {
     let entries = [ContextId::CellFil, ContextId::CellFcst].into_iter().map(|ctx| {
         let record = DeltaRecord {
@@ -78,8 +123,6 @@ fn commit_pair(store: &mut LedgerStore, id: &str) {
 
 #[test]
 fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restore() {
-    use fpline_ledger::recovery::read_verified_bundle_context;
-
     let source = temp_dir("combined");
     let destination = temp_dir("combined-backup");
     let target = temp_dir("combined-target");
@@ -98,12 +141,18 @@ fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restor
     assert!(bundle.segments.iter().all(|s| s.context.starts_with("combiner:") && s.format_version == 2));
     assert!(bundle.lane_tags.contains("internal"));
     assert!(bundle.absence_list.is_empty());
-    assert_eq!(bundle.external_receipts.len(), 3);
+    assert_eq!(bundle.external_receipts.len(), 4);
+    assert_eq!(bundle.external_receipts.iter().filter(|r| r.receipt_id.starts_with("ledger_commit:")).count(), 2);
+    assert!(bundle.external_receipts.iter().any(|r| r.receipt_id == "ledger:combiner.heads"));
+    assert!(bundle.external_receipts.iter().any(|r|
+        r.receipt_id == "ops:forecast_vault.json" && r.digest == *hash(b"{}").as_bytes()));
     let versions = BTreeSet::from([1, 2]);
     let epochs = &bundle.registry_epochs;
     let report = backup_bundle_to_domain(&source, &prepared, &destination, "origin", "backup",
         &versions, epochs).unwrap();
     assert_eq!(report.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    assert!(!report.projections_rebuilt_from_genesis);
+    assert_eq!(report.class_statuses[&ReplayClass::Decode].tag(), "not_met");
     let root = destination.join("ledger");
     let journal = root.join("combiner");
     let lock = root.join(".ledger.lock");
@@ -111,7 +160,7 @@ fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restor
         fs::rename(&lock, destination.join("retained.lock")).unwrap();
     }
     let verify = || verify_bundle_at_destination(&destination, &prepared.frame_bytes,
-        "origin", "backup", &versions, epochs, true, 0).unwrap();
+        "origin", "backup", &versions, epochs, false, 0).unwrap();
     let read = || read_verified_bundle_context(&destination, bundle, ContextId::CellFil);
     let recovered = read().unwrap();
     assert_eq!(recovered.len(), 2);
@@ -122,6 +171,9 @@ fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restor
             format!("missing_segment:{}#{}", s.context, s.seq)));
     }
     for r in &bundle.external_receipts {
+        if r.receipt_id == "ops:forecast_vault.json" {
+            continue;
+        }
         let path = if let Some(name) = r.receipt_id.strip_prefix("ledger_commit:") {
             journal.join(name)
         } else {
@@ -130,6 +182,7 @@ fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restor
         };
         files.push((path, format!("missing_receipt:{}", r.receipt_id)));
     }
+    assert_eq!(files.len(), 7);
     for (index, (path, missing_name)) in files.iter().enumerate() {
         let saved = destination.join(format!("saved-{index}"));
         fs::rename(path, &saved).unwrap();
@@ -155,11 +208,91 @@ fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restor
             let opened = LedgerStore::open(dir.join("ledger"), "local-posix-fs").map_err(|e| e.to_string())?;
             assert_eq!(opened.head(ContextId::CellFil), last);
             assert_eq!(opened.head(ContextId::CellFcst), store.head(ContextId::CellFcst));
-            Ok(true)
+            rebuild_filings(dir, bundle).map(|_| true)
         }).unwrap();
     assert_eq!(report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
     let again = prepare_recovery_bundle(&target, make_input("next", true)).unwrap();
     assert_eq!(again.bundle_digest_hex, prepared.bundle_digest_hex);
+}
+
+#[test]
+fn vault_is_sealed_even_without_forecasts_and_only_authenticated_bytes_are_installed() {
+    let base = temp_dir("vault");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let vault = "ops/forecast_vault.json";
+    let original = br#"{"nonce":"abcd"}"#;
+    let replaced = br#"{"nonce":"abce"}"#;
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join(vault), original).unwrap();
+    let mut store = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    let time = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_200), Some(1)).unwrap();
+    store.append_batch(ContextId::CellFil, "batch-vault", "writer-fil", "rev1", hash(b"stack"),
+        DurabilityClass::Durable, vec![tariff()], vec![], Some(time)).unwrap();
+    let prepared = prepare_recovery_bundle(&primary, make_input("backup", true)).unwrap();
+    let bundle = &prepared.bundle;
+    assert!(bundle.lane_tags.contains("internal"));
+    assert!(bundle.blinding_vault_included);
+    assert_eq!(bundle.external_receipts.len(), 1);
+    assert_eq!(bundle.external_receipts[0].receipt_id, "ops:forecast_vault.json");
+    assert_eq!(bundle.external_receipts[0].digest, *hash(original).as_bytes());
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &bundle.registry_epochs;
+    let copy = || backup_bundle_with_rebuild(&primary, &prepared, &backup, "origin", "backup",
+        &versions, epochs, Some(&rebuild_filings));
+    fs::write(primary.join(vault), replaced).unwrap();
+    assert!(matches!(copy(), Err(RecoveryError::BundleDigestMismatch { .. })));
+    assert!(!backup.exists());
+    fs::write(primary.join(vault), original).unwrap();
+    assert_eq!(copy().unwrap().class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    let verify = |frame: &[u8]| verify_bundle_at_destination(&backup, frame,
+        "origin", "backup", &versions, epochs, false, 0);
+    let installed = backup.join("erb").join(format!("{}.erb", prepared.erb_id));
+    let retained = base.join("retained.erb");
+    fs::rename(&installed, &retained).unwrap();
+    assert!(matches!(verify(&prepared.frame_bytes), Err(RecoveryError::BundleNotFound(_))));
+    fs::rename(retained, installed).unwrap();
+    let restore = |manifest: &EvidenceRecoveryBundle, target: &str| {
+        restore_bundle_to_empty_host(&backup, &manifest.encode_frame(ERB_CURRENT_VERSION).unwrap(),
+            Some(&hex32(&manifest.bundle_digest().unwrap())), &base.join(target),
+            "origin", "recovery", &versions, epochs, |dir| rebuild_filings(dir, manifest).map(|_| true))
+    };
+    fs::write(backup.join(vault), replaced).unwrap();
+    let report = verify(&prepared.frame_bytes).unwrap();
+    assert_eq!(report.class_statuses[&ReplayClass::Integrity].tag(), "not_met");
+    assert!(matches!(restore(bundle, "corrupt"), Err(RecoveryError::BundleDigestMismatch { .. })));
+    assert!(!base.join("corrupt").exists());
+
+    fs::rename(backup.join(vault), base.join("retained")).unwrap();
+    let missing = restore(bundle, "missing").unwrap();
+    assert!(matches!(&missing.class_statuses[&ReplayClass::Decode],
+        ReplayClassStatus::Partial { missing } if
+            missing.iter().any(|s| s == "missing_receipt:ops:forecast_vault.json")
+            && missing.iter().any(|s| s == "forecast_blinding_vault(OPEN-SUB-14)")));
+    assert!(!base.join("missing").join(vault).exists());
+
+    // An old frame only claimed inclusion. Even a readable file cannot
+    // authenticate itself, and should never be installed as trusted keys.
+    fs::write(backup.join(vault), original).unwrap();
+    let mut legacy = bundle.clone();
+    legacy.external_receipts.clear();
+    let legacy_report = restore(&legacy, "legacy").unwrap();
+    assert!(matches!(&legacy_report.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing } if missing == &["forecast_blinding_vault(OPEN-SUB-14)"]));
+    assert!(!base.join("legacy").join(vault).exists());
+    let mut mislabeled = bundle.clone();
+    mislabeled.lane_tags.remove("internal");
+    assert!(verify(&mislabeled.encode_frame(ERB_CURRENT_VERSION).unwrap()).is_err());
+    let mut undeclared = bundle.clone();
+    undeclared.blinding_vault_included = false;
+    assert!(verify(&undeclared.encode_frame(ERB_CURRENT_VERSION).unwrap()).is_err());
+    assert_eq!(restore(bundle, "valid").unwrap().class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert_eq!(fs::read(base.join("valid").join(vault)).unwrap(), original);
+    #[cfg(unix)]
+    for path in [backup.join(vault), base.join("valid").join(vault)] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
 }
 
 #[test]
@@ -217,7 +350,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
                 cas_root: None,
                 refs: Vec::new(),
                 payload: b"185000000".to_vec(),
-            }],
+            }, tariff()],
             Vec::new(),
             Some(te1),
         )
@@ -279,7 +412,12 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
         "must record real FPLN v2 header format_version from disk segments"
     );
     assert_eq!(prepared.bundle.cas_objects.len(), 1);
-    assert_eq!(prepared.bundle.external_receipts.len(), 1);
+    assert_eq!(prepared.bundle.external_receipts.len(), 2);
+    assert!(prepared.bundle.external_receipts.iter().any(|r|
+        r.receipt_id == format!("cas_root:{root_hex}") && r.digest == *hash(root_bytes).as_bytes()));
+    assert!(prepared.bundle.external_receipts.iter().any(|r|
+        r.receipt_id == "ops:forecast_vault.json"
+            && r.digest == *hash(br#"{"fc_bd308_01":{"nonce":"abcd"}}"#).as_bytes()));
     assert!(prepared.bundle.blinding_vault_included);
 
     // Lookup by both erb_id and full 64-hex bundle_digest works cleanly; path traversal is refused!
@@ -340,7 +478,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
     );
 
     // 5. Real separate-domain backup copies authority artifacts and verifies Met for Integrity & Decode.
-    let backup_rep = backup_bundle_to_domain(
+    let backup_rep = backup_bundle_with_rebuild(
         &src_dir,
         &prepared,
         &backup_dir,
@@ -348,9 +486,11 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
         "backup-host-b",
         &live_vers,
         &epochs,
+        Some(&rebuild_filings),
     )
     .unwrap();
     assert!(backup_rep.separate_failure_domain);
+    assert!(backup_rep.projections_rebuilt_from_genesis);
     assert_eq!(backup_rep.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
     assert_eq!(backup_rep.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
     assert_eq!(backup_rep.class_statuses[&ReplayClass::Reproduce].tag(), "not_met");
@@ -403,7 +543,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
             {
                 return Err("restored ledger heads did not match committed sequences".into());
             }
-            Ok(true)
+            rebuild_filings(target, &prepared.bundle).map(|_| true)
         },
     )
     .unwrap();

@@ -28,11 +28,11 @@ impl ServiceNode {
         seq: u64,
         delta: &DeltaRecord,
     ) -> Result<FilingFactRow, ProjectionError> {
-        self.verified_filing_delta_in_batch(seq, delta, false)
+        Self::verified_filing_delta_in_batch(&self.cas, seq, delta, false)
     }
 
-    pub(crate) fn verified_filing_delta_in_batch(
-        &self,
+    fn verified_filing_delta_in_batch(
+        cas: &fpline_object::CasStore,
         seq: u64,
         delta: &DeltaRecord,
         raw_source_backed: bool,
@@ -43,7 +43,7 @@ impl ServiceNode {
         let root = delta.cas_root.ok_or_else(|| {
             filing_integrity(seq, "committed filing.fact has no CAS source root")
         })?;
-        let (_, bytes) = self.cas.get_verified(root).map_err(|error| {
+        let (_, bytes) = cas.get_verified(root).map_err(|error| {
             filing_integrity(seq, &format!("CAS source verification failed: {error}"))
         })?;
         if !raw_source_backed && bytes != delta.payload {
@@ -70,6 +70,13 @@ impl ServiceNode {
         &self,
         batch: &LedgerBatch,
     ) -> Result<ProjectionBatch, ProjectionError> {
+        Self::project_filing_from(&self.cas, batch)
+    }
+
+    pub(crate) fn project_filing_from(
+        cas: &fpline_object::CasStore,
+        batch: &LedgerBatch,
+    ) -> Result<ProjectionBatch, ProjectionError> {
         if batch.context != ContextId::CellFil {
             return Err(filing_integrity(batch.seq, "unexpected authority context"));
         }
@@ -84,7 +91,7 @@ impl ServiceNode {
         for delta in &batch.deltas {
             if delta.kind == "filing.fact" {
                 let raw_backed = delta.cas_root.is_some_and(|r| raw_source_roots.contains(&r));
-                let row = self.verified_filing_delta_in_batch(batch.seq, delta, raw_backed)?;
+                let row = Self::verified_filing_delta_in_batch(cas, batch.seq, delta, raw_backed)?;
                 if !subjects.insert(row.fact_id.clone()) {
                     return Err(filing_integrity(batch.seq, "multiple revisions of one fact in a batch"));
                 }

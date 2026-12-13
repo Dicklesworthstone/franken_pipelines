@@ -13,5 +13,8 @@ fpline-formats = { path = "../fpline-formats" }
 fpline-runtime = { path = "../fpline-runtime" }
 fpline-time = { path = "../fpline-time" }
 
+[dev-dependencies]
+fpline-projection = { path = "../fpline-projection", default-features = false }
+
 [lints]
 workspace = true

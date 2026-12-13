@@ -817,6 +817,7 @@ version = "0.0.1"
 dependencies = [
  "fpline-core",
  "fpline-formats",
+ "fpline-projection",
  "fpline-runtime",
  "fpline-time",
 ]

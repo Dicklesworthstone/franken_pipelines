@@ -2210,7 +2210,7 @@ impl ServiceNode {
         data.insert("already_prepared".into(), JsonValue::Bool(false));
         if let Some(dest_dir) = args.get("destination").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) {
             let live_vers = BTreeSet::from([1u16, 2u16]);
-            match fpline_ledger::recovery::backup_bundle_to_domain(
+            match fpline_ledger::recovery::backup_bundle_with_rebuild(
                 &self.data_dir,
                 &prepared,
                 Path::new(dest_dir),
@@ -2218,30 +2218,16 @@ impl ServiceNode {
                 &dest_domain,
                 &live_vers,
                 &epochs,
+                Some(&|dir, bundle| self.verify_disposable_projection_rebuild(dir, bundle)),
             ) {
-                Ok(transfer) => {
+                Ok(rep) => {
                     use fpline_formats::erb::{ReplayClass, ReplayClassStatus};
-                    // A byte-copy report alone cannot establish that the
-                    // destination's projection can be rebuilt. Exercise it here.
-                    let destination = Path::new(dest_dir);
-                    let rep = if self.verify_disposable_projection_rebuild(destination, &prepared.bundle).is_ok() {
-                        transfer
-                    } else {
-                        match fpline_ledger::recovery::verify_bundle_at_destination(
-                            destination, &prepared.frame_bytes, "primary-host", &dest_domain,
-                            &live_vers, &epochs, false, 0,
-                        ) {
-                            Ok(report) => report,
-                            Err(e) => return self.reply_refusal(verb, 201, "BackupVerificationFailed",
-                                &e.to_string(), ExitCode::DomainLaw, vec![]),
-                        }
-                    };
                     // An intentionally excluded vault need not prevent byte
                     // verification of a transfer. Missing promised files do.
                     let verified = rep.separate_failure_domain && match rep.class_statuses.get(&ReplayClass::Integrity) {
                         Some(ReplayClassStatus::Met) => true,
                         Some(ReplayClassStatus::Partial { missing }) => {
-                            !prepared.bundle.blinding_vault_included
+                            !include_vault && !prepared.bundle.blinding_vault_included
                                 && matches!(missing.as_slice(), [item] if item == "forecast_blinding_vault(OPEN-SUB-14)")
                         }
                         _ => false,
@@ -2283,9 +2269,8 @@ impl ServiceNode {
         let dest_opt = match optional_opt_str_arg(args, "destination") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidDestination", m, ExitCode::Usage, vec![]) };
         let verify_rebuild = match optional_bool_arg(args, "verify_rebuild", false) { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let dest_dir = dest_opt.map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
-        let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&dest_dir, needle)
-            .or_else(|_| fpline_ledger::recovery::load_bundle_by_id_or_digest(&self.data_dir, needle))
-        {
+        // The selected host must supply its own readable recovery manifest.
+        let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&dest_dir, needle) {
             Ok(v) => v,
             Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
@@ -2327,34 +2312,43 @@ impl ServiceNode {
         }
     }
 
-    fn verify_disposable_projection_rebuild(&self, dir: &Path, bundle: &fpline_formats::erb::EvidenceRecoveryBundle) -> Result<[u8; 32], String> {
-        let mut store = ProjectionStore::open_segments(self.projection.amount_scale().clone());
-        let mut batches = Vec::new();
-        let verified = fpline_ledger::recovery::read_verified_bundle_context(dir, bundle, ContextId::CellFil)
+    fn verify_disposable_projection_rebuild(
+        &self, dir: &Path, bundle: &fpline_formats::erb::EvidenceRecoveryBundle,
+    ) -> Result<[u8; 32], String> {
+        let histories = fpline_ledger::recovery::read_verified_bundle_histories(dir, bundle)
             .map_err(|e| e.to_string())?;
-        for batch in verified {
-            let mut events = Vec::new();
-            for delta in &batch.deltas {
-                if delta.kind == "filing.fact" {
-                    events.push(ProjectionEvent::UpsertFilingFact(
-                        decode_filing_delta(batch.seq, delta).ok_or("corrupt filing.fact delta")?,
-                    ));
-                } else if delta.kind == "tariff.doc" {
-                    events.push(ProjectionEvent::UpsertTariffText(
-                        decode_tariff_delta(batch.seq, delta).ok_or("corrupt tariff.doc delta")?,
-                    ));
+        let roots: BTreeSet<_> = bundle.external_receipts.iter()
+            .filter_map(|r| r.receipt_id.strip_prefix("cas_root:")).collect();
+        let chunks: BTreeSet<_> = bundle.cas_objects.iter().map(|c| c.root_digest).collect();
+        CasStore::inspect_existing(dir.join("cas"), |cas| {
+            let mut batches = Vec::new();
+            let mut heads = BTreeMap::new();
+            let mut checked = BTreeSet::new();
+            for ctx in crate::meas_ep::PROJECTED_CONTEXTS {
+                for batch in histories.get(&ctx).into_iter().flatten() {
+                    // A readable object outside this manifest cannot establish
+                    // that the sealed bundle alone is sufficient for replay.
+                    for root in batch.deltas.iter().filter_map(|d| d.cas_root) {
+                        if checked.insert(root) {
+                            if !roots.contains(root.to_hex().as_str()) {
+                                return Err(format!("unsealed CAS root in {ctx} batch {}", batch.seq));
+                            }
+                            let manifest = cas.verify_object(root).map_err(|e| e.to_string())?;
+                            if manifest.chunks.iter().any(|c| !chunks.contains(c.digest.as_bytes())) {
+                                return Err(format!("unsealed CAS chunk in {ctx} batch {}", batch.seq));
+                            }
+                        }
+                    }
+                    let projected = Self::project_context_from(cas, batch).map_err(|e| e.to_string())?;
+                    heads.insert(projected.context.clone(), projected.seq);
+                    batches.push(projected);
                 }
             }
-            batches.push(ProjectionBatch {
-                context: batch.context.as_str().to_owned(),
-                seq: batch.seq,
-                batch_digest: *batch.digest().as_bytes(),
-                events,
-            });
-        }
-        let max_seq = batches.iter().map(|b| b.seq).max().unwrap_or(0);
-        let cut = ProjectionCut { anchor_id: bundle.anchor_id.clone(), anchor_digest: bundle.anchor_digest, context_heads: BTreeMap::from([(ContextId::CellFil.as_str().to_owned(), max_seq)]) };
-        Ok(store.rebuild_from_log(&batches, cut).map_err(|e| e.to_string())?.projection_digest)
+            let mut store = ProjectionStore::open_segments(self.projection.amount_scale().clone());
+            let cut = ProjectionCut::from_heads(bundle.anchor_id.clone(), heads);
+            store.rebuild_from_log(&batches, cut)
+                .map(|r| r.projection_digest).map_err(|e| e.to_string())
+        }).map_err(|e| e.to_string())?
     }
 
     fn handle_replay_restore_run(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {

@@ -4,6 +4,7 @@
 use fpline_core::{DeploymentId, Opid, WorldId, hash};
 use fpline_envelope::{ExitCode, JsonValue};
 use fpline_ledger::{ContextId, DeltaRecord, LedgerStore};
+use fpline_object::CasStore;
 use fpline_service::{CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap};
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,10 +20,23 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let target = root.join("restored");
     fs::create_dir_all(&primary).unwrap();
     let mut ledger = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
-    let entries = [ContextId::CellFil, ContextId::CellReg].into_iter().map(|ctx| {
-        let delta = DeltaRecord {
-            subject: ctx.to_string(), kind: "bd308".into(), lane: "public".into(),
-            payload: b"sealed".to_vec(), cas_root: None, refs: vec![],
+    let evidence = br#"{"claim_id":"clm_308","point_id":"pt_01","gas_day":"2026-01-15","vintage":0,"qty_mantissa":"3400","qty_scale":2}"#;
+    let mut cas = CasStore::open(primary.join("cas")).unwrap();
+    let (manifest, _) = cas.put_bytes(evidence).unwrap();
+    let chunk = cas.chunk_path(manifest.chunks[0].digest);
+    drop(cas);
+    let entries = [ContextId::CellFil, ContextId::CellReg, ContextId::CellMeas].into_iter().map(|ctx| {
+        let delta = if ctx == ContextId::CellMeas {
+            DeltaRecord {
+                subject: "meas:pt_01:2026-01-15:v0".into(), kind: "meas.vintage".into(),
+                lane: "internal".into(), payload: evidence.to_vec(),
+                cas_root: Some(manifest.root), refs: vec![],
+            }
+        } else {
+            DeltaRecord {
+                subject: ctx.to_string(), kind: "bd308".into(), lane: "public".into(),
+                payload: b"sealed".to_vec(), cas_root: None, refs: vec![],
+            }
         };
         (ctx, format!("batch-{ctx}"), format!("writer-{ctx}"), vec![delta], vec![])
     }).collect();
@@ -58,8 +72,21 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert_eq!(prepared.exit, ExitCode::Ok, "{}", prepared.human);
     let data = prepared.envelope.data();
     assert_eq!(data["backup_verified"], JsonValue::Bool(true));
+    assert_eq!(data["backup_report"].get("projections_rebuilt_from_genesis"), Some(&JsonValue::Bool(true)));
     // No blinding vault was requested. A verified transfer is still partial.
     assert_eq!(data["backup_complete"], JsonValue::Bool(false));
+    let requested = root.join("requested-vault");
+    assert!(!primary.join("ops/forecast_vault.json").exists());
+    let missing = call("replay.bundle.prepare", BTreeMap::from([
+        ("anchor".into(), JsonValue::string(cut.envelope.anchor().unwrap())),
+        ("class".into(), JsonValue::string("integrity")),
+        ("include_blinding_vault".into(), JsonValue::Bool(true)),
+        ("destination".into(), JsonValue::string(requested.to_string_lossy())),
+        ("destination_domain".into(), JsonValue::string("backup-host")),
+    ]), Some("fpline1:sho.deplocal.1:erb:m0:vault:FY2025:g0"));
+    assert_eq!(missing.exit, ExitCode::Ok, "{}", missing.human);
+    assert_eq!(missing.envelope.data()["backup_verified"], JsonValue::Bool(false));
+    assert_eq!(missing.envelope.data()["backup_complete"], JsonValue::Bool(false));
     let verify = BTreeMap::from([
         ("erb_id".into(), data["erb_id"].clone()),
         ("destination".into(), JsonValue::string(backup.to_string_lossy())),
@@ -69,6 +96,31 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
         assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
         reply.envelope.data()["report"].get("projections_rebuilt_from_genesis").cloned().unwrap()
     };
+    assert_eq!(rebuild(&call("replay.bundle.verify", verify.clone(), None)), JsonValue::Bool(true));
+    let frame = backup.join("erb").join(format!("{}.erb", data["erb_id"].as_str().unwrap()));
+    let retained_frame = root.join("retained.erb");
+    fs::rename(&frame, &retained_frame).unwrap();
+    assert_eq!(call("replay.bundle.verify", verify.clone(), None).exit, ExitCode::DomainLaw);
+    fs::write(&frame, b"truncated").unwrap();
+    assert_eq!(call("replay.bundle.verify", verify.clone(), None).exit, ExitCode::DomainLaw);
+    assert_eq!(fs::read(&frame).unwrap(), b"truncated");
+    fs::rename(&frame, root.join("truncated.erb")).unwrap();
+    fs::rename(retained_frame, frame).unwrap();
+    // Losing the measurement source only on the destination must disable
+    // decode even with a healthy primary and an intact filing history.
+    let chunks = backup.join("cas/chunks");
+    let copied = chunks.join(chunk.file_name().unwrap());
+    let retained = root.join("retained-chunk");
+    fs::rename(&copied, &retained).unwrap();
+    assert_eq!(fs::read(&chunk).unwrap(), evidence);
+    assert_eq!(rebuild(&call("replay.bundle.verify", verify.clone(), None)), JsonValue::Bool(false));
+    assert!(!copied.exists());
+    fs::rename(retained, &copied).unwrap();
+    let saved_chunks = root.join("retained-chunks");
+    fs::rename(&chunks, &saved_chunks).unwrap();
+    assert_eq!(rebuild(&call("replay.bundle.verify", verify.clone(), None)), JsonValue::Bool(false));
+    assert!(!chunks.exists(), "inspection must never initialize missing CAS directories");
+    fs::rename(saved_chunks, &chunks).unwrap();
     assert_eq!(rebuild(&call("replay.bundle.verify", verify.clone(), None)), JsonValue::Bool(true));
     let journal = backup.join("ledger/combiner");
     let saved = root.join("retained");
@@ -86,5 +138,7 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert!(restored.human.contains("partial"));
     let mut reopened = LedgerStore::open(target.join("ledger"), "local-posix-fs").unwrap();
     assert_eq!(reopened.all_heads(), heads);
+    assert!(reopened.meas_vintage_is_active("pt_01", "2026-01-15", 0));
+    assert_eq!(fs::read(target.join(chunk.strip_prefix(&primary).unwrap())).unwrap(), evidence);
     assert_eq!(reopened.commit_staged_transaction("tx-308").unwrap(), receipts);
 }

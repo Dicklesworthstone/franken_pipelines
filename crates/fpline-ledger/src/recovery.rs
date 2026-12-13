@@ -225,6 +225,46 @@ pub struct PreparedErbArtifact {
 const MEMBER: &str = "combiner:";
 const DECISION: &str = "ledger_commit:";
 const CHECKPOINT: &str = "ledger:combiner.heads";
+const VAULT_RECEIPT: &str = "ops:forecast_vault.json";
+
+fn read_vault(dir: &Path) -> Result<Option<Vec<u8>>, RecoveryError> {
+    let Some(ops) = check_real_subdir_chain(dir, &["ops"])? else { return Ok(None) };
+    let path = ops.join("forecast_vault.json");
+    if !is_regular_present(&path)? {
+        return Ok(None);
+    }
+    read_regular_bytes(&path).map(Some)
+}
+
+fn install_vault(dir: &Path, bytes: &[u8]) -> Result<(), RecoveryError> {
+    let ops = ensure_real_subdir(dir, &["ops"])?;
+    // Reject symlinks, including dangling ones, before private publication.
+    is_regular_present(&ops.join("forecast_vault.json"))?;
+    fpline_runtime::fs_ops::write_atomic_private(&ops, "forecast_vault.json", bytes)
+        .map_err(RecoveryError::Io)
+}
+
+fn vault_digest(bundle: &EvidenceRecoveryBundle) -> Result<Option<[u8; 32]>, RecoveryError> {
+    let receipt = bundle.external_receipts.iter().find(|r| r.receipt_id == VAULT_RECEIPT);
+    if receipt.is_some() && (!bundle.blinding_vault_included || !bundle.lane_tags.contains("internal")) {
+        return Err(RecoveryError::Io("inconsistent forecast vault declaration or lane".into()));
+    }
+    Ok(receipt.map(|r| r.digest))
+}
+
+// A legacy inclusion bit alone cannot authenticate key material. Never
+// install it. Missing keys remain reportable as a partial recovery.
+fn verified_vault(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<Option<Vec<u8>>, RecoveryError> {
+    let Some(expected) = vault_digest(bundle)? else { return Ok(None) };
+    let Some(bytes) = read_vault(dir)? else { return Ok(None) };
+    let observed = hash(&bytes);
+    if *observed.as_bytes() != expected {
+        return Err(RecoveryError::BundleDigestMismatch {
+            expected: hex32(&expected), observed: observed.to_hex(),
+        });
+    }
+    Ok(Some(bytes))
+}
 
 fn segment_entry(
     ctx: ContextId, seq: u64, member: bool, bytes: &[u8],
@@ -350,11 +390,16 @@ pub fn prepare_recovery_bundle(
         }
     }
 
-    let blinding_vault_included = input.include_blinding_vault
-        && match check_real_subdir_chain(data_dir, &["ops"])? {
-            Some(ops_dir) => is_regular_present(&ops_dir.join("forecast_vault.json"))?,
-            None => false,
-        };
+    let mut lane_tags = input.extra_lanes;
+    let blinding_vault_included = if input.include_blinding_vault && let Some(bytes) = read_vault(data_dir)? {
+        lane_tags.insert("internal".into());
+        external_receipts.push(BundleExternalReceipt {
+            receipt_id: VAULT_RECEIPT.into(), digest: *hash(&bytes).as_bytes(),
+        });
+        true
+    } else {
+        false
+    };
 
     let mut absence_list = input.absence_list;
     if segments.is_empty() && cas_objects.is_empty() && absence_list.is_empty() {
@@ -375,7 +420,7 @@ pub fn prepare_recovery_bundle(
         cas_objects,
         external_receipts,
         absence_list,
-        lane_tags: input.extra_lanes,
+        lane_tags,
         blinding_vault_included,
         failure_domain_id: input.failure_domain_id,
     }
@@ -484,6 +529,27 @@ pub fn backup_bundle_to_domain(
     live_segment_versions: &BTreeSet<u16>,
     available_registry_epochs: &BTreeMap<String, u64>,
 ) -> Result<RecoveryVerificationReport, RecoveryError> {
+    backup_bundle_with_rebuild(
+        source_data_dir, prepared, backup_dir, source_domain_id, dest_domain_id,
+        live_segment_versions, available_registry_epochs, None,
+    )
+}
+
+/// A byte transfer proves integrity only. A caller that also needs decode
+/// supplies a genesis rebuild against the destination and the decoded frame.
+pub type ProjectionRebuild<'a> = dyn Fn(&Path, &EvidenceRecoveryBundle) -> Result<[u8; 32], String> + 'a;
+
+#[allow(clippy::too_many_arguments)]
+pub fn backup_bundle_with_rebuild(
+    source_data_dir: &Path,
+    prepared: &PreparedErbArtifact,
+    backup_dir: &Path,
+    source_domain_id: &str,
+    dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>,
+    available_registry_epochs: &BTreeMap<String, u64>,
+    rebuild: Option<&ProjectionRebuild<'_>>,
+) -> Result<RecoveryVerificationReport, RecoveryError> {
     if dest_domain_id.trim().is_empty()
         || source_domain_id.trim().is_empty()
         || dest_domain_id.trim() == source_domain_id.trim()
@@ -524,6 +590,7 @@ pub fn backup_bundle_to_domain(
             observed: obs,
         });
     }
+    let vault = verified_vault(&norm_src, &decoded)?;
     ensure_real_dir(&norm_backup)?;
 
     if let Some(src_ledger) = check_real_subdir_chain(&norm_src, &["ledger"])? {
@@ -538,17 +605,11 @@ pub fn backup_bundle_to_domain(
         &prepared.frame_bytes,
     )?;
 
-    if decoded.blinding_vault_included
-        && let Some(src_ops) = check_real_subdir_chain(&norm_src, &["ops"])?
-    {
-        let src_vault = src_ops.join("forecast_vault.json");
-        if is_regular_present(&src_vault)? {
-            let dst_ops = ensure_real_subdir(&norm_backup, &["ops"])?;
-            let bytes = read_regular_bytes(&src_vault)?;
-            write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
-        }
+    if let Some(bytes) = vault {
+        install_vault(&norm_backup, &bytes)?;
     }
 
+    let rebuilt = rebuild.is_some_and(|run| run(&norm_backup, &decoded).is_ok());
     verify_bundle_at_destination(
         &norm_backup,
         &prepared.frame_bytes,
@@ -556,7 +617,7 @@ pub fn backup_bundle_to_domain(
         dest_domain_id,
         live_segment_versions,
         available_registry_epochs,
-        true,
+        rebuilt,
         0,
     )
 }
@@ -587,6 +648,13 @@ pub fn read_verified_bundle_context(
     Ok(verified_cut(dir, bundle)?.batches.remove(&context).unwrap_or_default())
 }
 
+/// Recover all histories in a single pass so projection replay cannot mix cuts.
+pub fn read_verified_bundle_histories(
+    dir: &Path, bundle: &EvidenceRecoveryBundle,
+) -> Result<BTreeMap<ContextId, Vec<LedgerBatch>>, RecoveryError> {
+    Ok(verified_cut(dir, bundle)?.batches)
+}
+
 /// Verify an `FMT-ERB-1` bundle against actual bytes present on disk at `dest_dir` (`BD-308`).
 #[allow(clippy::too_many_arguments)]
 pub fn verify_bundle_at_destination(
@@ -601,21 +669,26 @@ pub fn verify_bundle_at_destination(
 ) -> Result<RecoveryVerificationReport, RecoveryError> {
     let (bundle, _) = EvidenceRecoveryBundle::decode_frame(frame_bytes)?;
 
-    let vault_present = match check_real_subdir_chain(dest_dir, &["ops"])? {
-        Some(ops_dir) => is_regular_present(&ops_dir.join("forecast_vault.json"))?,
-        None => false,
+    let expected_vault = vault_digest(&bundle)?;
+    let observed_vault = if expected_vault.is_some() {
+        read_vault(dest_dir)?.map(|bytes| *hash(&bytes).as_bytes())
+    } else {
+        None
     };
     let mut inv = DestinationInventory {
         destination_domain_id: dest_domain_id.to_owned(),
         source_domain_id: source_domain_id.to_owned(),
         live_segment_versions: live_segment_versions.clone(),
         available_registry_epochs: available_registry_epochs.clone(),
-        blinding_vault_present: vault_present,
+        blinding_vault_present: expected_vault.is_some() && observed_vault == expected_vault,
         projections_rebuilt_from_genesis,
         copied_projections_ignored,
         ..DestinationInventory::default()
     };
 
+    if let Some(digest) = observed_vault {
+        inv.receipt_digests.insert(VAULT_RECEIPT.into(), digest);
+    }
     let ledger_dir = check_real_subdir_chain(dest_dir, &["ledger"])?;
     for s in &bundle.segments {
         let member = s.context.strip_prefix(MEMBER);
@@ -696,6 +769,15 @@ pub fn verify_bundle_at_destination(
     {
         verified_cut(dest_dir, &bundle)?;
     }
+    // A caller can retain the frame in memory after the on-disk copy has
+    // disappeared or changed. Re-read it after replay and inventory checks.
+    let installed = load_bundle_by_id_or_digest(dest_dir, &bundle.erb_id()?)?;
+    if installed.frame_bytes != frame_bytes {
+        return Err(RecoveryError::BundleDigestMismatch {
+            expected: hash(frame_bytes).to_hex(),
+            observed: hash(&installed.frame_bytes).to_hex(),
+        });
+    }
     Ok(evaluate_replay_classes(&bundle, &inv)?)
 }
 
@@ -767,6 +849,7 @@ where
     // A missing decision must never be installed as an older, valid-looking
     // ordinary cut. Refuse before creating files or starting the projection.
     verified_cut(&norm_backup, &bundle)?;
+    let vault = verified_vault(&norm_backup, &bundle)?;
 
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).
@@ -786,15 +869,8 @@ where
         &tgt_erb.join(format!("{}.erb", bundle.erb_id()?)),
         bundle_frame_bytes,
     )?;
-    if bundle.blinding_vault_included
-        && let Some(src_ops) = check_real_subdir_chain(&norm_backup, &["ops"])?
-    {
-        let src_vault = src_ops.join("forecast_vault.json");
-        if is_regular_present(&src_vault)? {
-            let dst_ops = ensure_real_subdir(&norm_target, &["ops"])?;
-            let bytes = read_regular_bytes(&src_vault)?;
-            write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
-        }
+    if let Some(bytes) = vault {
+        install_vault(&norm_target, &bytes)?;
     }
 
     // Step 3: Rebuild projections from genesis (never copy projections).

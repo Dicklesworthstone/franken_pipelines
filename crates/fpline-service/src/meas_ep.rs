@@ -120,8 +120,8 @@ impl ServiceNode {
     }
 
     /// Project a committed `CELL-MEAS` batch after verifying every cited CAS root.
-    pub(crate) fn project_meas_batch(
-        &self,
+    fn project_meas_batch(
+        cas: &fpline_object::CasStore,
         batch: &LedgerBatch,
     ) -> Result<ProjectionBatch, ProjectionError> {
         if batch.context != ContextId::CellMeas {
@@ -134,7 +134,7 @@ impl ServiceNode {
         let mut events = Vec::new();
         for delta in &batch.deltas {
             if let Some(root) = delta.cas_root {
-                self.cas.get_verified(root).map_err(|e| {
+                cas.get_verified(root).map_err(|e| {
                     meas_integrity(
                         ContextId::CellMeas,
                         batch.seq,
@@ -182,8 +182,8 @@ impl ServiceNode {
 
     /// Project a committed `CELL-EP` batch after verifying every cited CAS episode bundle root
     /// (guaranteeing an accepted scorer receipt never points to a missing reachable chunk).
-    pub(crate) fn project_ep_batch(
-        &self,
+    fn project_ep_batch(
+        cas: &fpline_object::CasStore,
         batch: &LedgerBatch,
     ) -> Result<ProjectionBatch, ProjectionError> {
         if batch.context != ContextId::CellEp {
@@ -203,7 +203,7 @@ impl ServiceNode {
                         "committed ep.root missing CAS bundle root",
                     )
                 })?;
-                self.cas.get_verified(root).map_err(|e| {
+                cas.get_verified(root).map_err(|e| {
                     meas_integrity(
                         ContextId::CellEp,
                         batch.seq,
@@ -234,10 +234,17 @@ impl ServiceNode {
         &self,
         batch: &LedgerBatch,
     ) -> Result<ProjectionBatch, ProjectionError> {
+        Self::project_context_from(&self.cas, batch)
+    }
+
+    pub(crate) fn project_context_from(
+        cas: &fpline_object::CasStore,
+        batch: &LedgerBatch,
+    ) -> Result<ProjectionBatch, ProjectionError> {
         match batch.context {
-            ContextId::CellFil => self.project_filing_batch(batch),
-            ContextId::CellMeas => self.project_meas_batch(batch),
-            ContextId::CellEp => self.project_ep_batch(batch),
+            ContextId::CellFil => Self::project_filing_from(cas, batch),
+            ContextId::CellMeas => Self::project_meas_batch(cas, batch),
+            ContextId::CellEp => Self::project_ep_batch(cas, batch),
             other => Err(meas_integrity(other, batch.seq, "non-projected context")),
         }
     }
@@ -447,7 +454,7 @@ impl ServiceNode {
         let Some(committed_batch) = self.ledger.batches_for(ContextId::CellMeas).last().cloned() else {
             return self.reply_refusal(VERB, 542, "WriterDegraded", "missing committed CELL-MEAS batch", ExitCode::Degraded, vec![]);
         };
-        let proj_batch = match self.project_meas_batch(&committed_batch) {
+        let proj_batch = match Self::project_meas_batch(&self.cas, &committed_batch) {
             Ok(b) => b,
             Err(e) => {
                 self.projection.begin_rebuild(e.to_string());
@@ -682,7 +689,7 @@ impl ServiceNode {
         let Some(committed_batch) = self.ledger.batches_for(ContextId::CellMeas).last().cloned() else {
             return self.reply_refusal(VERB, 542, "WriterDegraded", "missing committed CELL-MEAS close batch", ExitCode::Degraded, vec![]);
         };
-        let proj_batch = match self.project_meas_batch(&committed_batch) {
+        let proj_batch = match Self::project_meas_batch(&self.cas, &committed_batch) {
             Ok(b) => b,
             Err(e) => {
                 self.projection.begin_rebuild(e.to_string());
@@ -943,7 +950,7 @@ impl ServiceNode {
         let Some(committed_batch) = self.ledger.batches_for(ContextId::CellEp).last().cloned() else {
             return self.reply_refusal(VERB, 542, "WriterDegraded", "missing committed CELL-EP batch", ExitCode::Degraded, vec![]);
         };
-        let proj_batch = match self.project_ep_batch(&committed_batch) {
+        let proj_batch = match Self::project_ep_batch(&self.cas, &committed_batch) {
             Ok(b) => b,
             Err(e) => {
                 self.projection.begin_rebuild(e.to_string());

@@ -447,6 +447,24 @@ impl CasStore {
         root_dir: impl AsRef<Path>,
         chunk_size: usize,
     ) -> Result<Self, CasError> {
+        Self::open_inner(root_dir, chunk_size, true)
+    }
+
+    /// Inspect an existing store without initializing missing directories or
+    /// handing out a writable store to a recovery verifier.
+    pub fn inspect_existing<T>(
+        root_dir: impl AsRef<Path>,
+        inspect: impl FnOnce(&Self) -> T,
+    ) -> Result<T, CasError> {
+        let store = Self::open_inner(root_dir, CHUNK_SIZE, false)?;
+        Ok(inspect(&store))
+    }
+
+    fn open_inner(
+        root_dir: impl AsRef<Path>,
+        chunk_size: usize,
+        create: bool,
+    ) -> Result<Self, CasError> {
         if chunk_size == 0 || chunk_size > CHUNK_SIZE {
             return Err(CasError::Io {
                 detail: "CAS chunk_size must be between 1 byte and 4 MiB".into(),
@@ -492,7 +510,7 @@ impl CasStore {
                         detail: format!("refusing symlink or non-directory `{}`", dir.display()),
                     });
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(e) if create && e.kind() == std::io::ErrorKind::NotFound => {
                     let cres = if idx == 0 { fs::create_dir_all(dir) } else { fs::create_dir(dir) };
                     match cres {
                         Ok(()) => {}
