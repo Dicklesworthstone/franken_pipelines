@@ -108,6 +108,13 @@ impl CasManifest {
         Self::decode_body(f.body)
     }
 
+    /// Check the chunks, length and raw SHA-256 of this decoded manifest.
+    /// Recovery has already authenticated the frame and checked the directory
+    /// chain. It must not reopen a different manifest or require a live journal.
+    pub fn verify_payload_in(&self, chunks_dir: &Path) -> Result<(), CasError> {
+        CasStore::visit_verified_chunks(chunks_dir, &OsDurableFs::new(), self, |_| Ok(()))
+    }
+
     pub fn decode_body(body: &[u8]) -> Result<Self, CasError> {
         let mut cursor = 0usize;
         let root = Digest::from_bytes(read_array::<32>(body, &mut cursor)?);
@@ -707,7 +714,11 @@ impl CasStore {
     }
 
     pub fn chunk_path(&self, digest: Digest) -> PathBuf {
-        self.chunks_dir.join(format!("{}.chunk", digest.to_hex()))
+        Self::chunk_path_in(&self.chunks_dir, digest)
+    }
+
+    fn chunk_path_in(dir: &Path, digest: Digest) -> PathBuf {
+        dir.join(format!("{digest}.chunk"))
     }
 
     pub fn root_path(&self, root: Digest) -> PathBuf {
@@ -903,7 +914,7 @@ impl CasStore {
         CasManifest::decode_frame(&frame)?;
         // Stage and commit may be separated by a restart or an external storage
         // fault. Existence alone proves neither byte integrity nor durability.
-        self.visit_verified_chunks(fs, manifest, |_| Ok(()))?;
+        Self::visit_verified_chunks(&self.chunks_dir, fs, manifest, |_| Ok(()))?;
         let mode = fs.flush_mode();
         let mut flushed = BTreeSet::new();
         for chunk in &manifest.chunks {
@@ -1054,7 +1065,7 @@ impl CasStore {
     ) -> Result<(CasManifest, Vec<u8>), CasError> {
         let manifest = self.read_manifest(fs, root)?;
         let mut payload = Vec::new();
-        self.visit_verified_chunks(fs, &manifest, |chunk_bytes| {
+        Self::visit_verified_chunks(&self.chunks_dir, fs, &manifest, |chunk_bytes| {
             payload.try_reserve(chunk_bytes.len()).map_err(|e| CasError::Io {
                 detail: format!("unable to allocate verified CAS payload: {e}"),
             })?;
@@ -1076,7 +1087,7 @@ impl CasStore {
         root: Digest,
     ) -> Result<CasManifest, CasError> {
         let manifest = self.read_manifest(fs, root)?;
-        self.visit_verified_chunks(fs, &manifest, |_| Ok(()))?;
+        Self::visit_verified_chunks(&self.chunks_dir, fs, &manifest, |_| Ok(()))?;
         Ok(manifest)
     }
 
@@ -1119,7 +1130,7 @@ impl CasStore {
     /// Internal staging visitor: no caller-visible output may be acknowledged
     /// until the final length and raw SHA-256 checks have succeeded.
     fn visit_verified_chunks<F: DurableFs + ?Sized>(
-        &self,
+        chunks_dir: &Path,
         fs: &F,
         manifest: &CasManifest,
         mut visit: impl FnMut(&[u8]) -> Result<(), CasError>,
@@ -1127,7 +1138,7 @@ impl CasStore {
         let mut source_hash = hash::Sha256Hasher::new();
         let mut total_bytes = 0_u64;
         for chunk in &manifest.chunks {
-            let chunk_bytes = self.read_verified_chunk(fs, manifest.root, chunk)?;
+            let chunk_bytes = Self::read_verified_chunk_at(chunks_dir, fs, manifest.root, chunk)?;
             total_bytes = total_bytes.checked_add(u64::from(chunk.byte_len))
                 .ok_or(CasError::Codec(CodecError::InvalidField("total_bytes")))?;
             source_hash.update(&chunk_bytes)
@@ -1154,10 +1165,19 @@ impl CasStore {
         root: Digest,
         chunk: &ChunkRef,
     ) -> Result<Vec<u8>, CasError> {
+        Self::read_verified_chunk_at(&self.chunks_dir, fs, root, chunk)
+    }
+
+    fn read_verified_chunk_at<F: DurableFs + ?Sized>(
+        chunks_dir: &Path,
+        fs: &F,
+        root: Digest,
+        chunk: &ChunkRef,
+    ) -> Result<Vec<u8>, CasError> {
         if chunk.byte_len as usize > CHUNK_SIZE {
             return Err(CasError::Codec(CodecError::InvalidField("chunk.byte_len")));
         }
-        let chunk_path = self.chunk_path(chunk.digest);
+        let chunk_path = Self::chunk_path_in(chunks_dir, chunk.digest);
         if !fs.exists(&chunk_path) {
             return Err(CasError::MissingChunk { root, chunk: chunk.digest });
         }

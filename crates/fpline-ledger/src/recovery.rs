@@ -11,13 +11,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fpline_core::hash::{Digest, hash};
-use fpline_formats::CodecError;
+use fpline_formats::{CodecError, frame};
 use fpline_formats::erb::{
     BundleAbsenceEntry, BundleCasEntry, BundleExternalReceipt, BundleSegmentEntry,
     DestinationInventory, ERB_CURRENT_VERSION, EvidenceRecoveryBundle, RecoveryVerificationReport,
     PROJECTION_DIGEST_RECEIPT, ReplayClass, evaluate_replay_classes,
 };
-use fpline_object::{CasManifest, CasStore, ObSealRecord};
+use fpline_object::{CasManifest, ObSealRecord};
 use fpline_runtime::storage::{
     DurabilityClass, DurableFs as _, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
@@ -27,9 +27,17 @@ use crate::batch::{ContextId, DeltaRecord, LedgerBatch};
 use crate::store::{LedgerStore, RecoveryCut};
 
 fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
-    OsDurableFs::new()
-        .read_bytes(path)
-        .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))
+    // The inventory and copy passes read these files before their codecs do.
+    // Apply the wire limits at open time, including the FPLN envelope.
+    const OVERHEAD: usize = frame::HEADER_LEN + frame::CHECKSUM_LEN;
+    let fs = OsDurableFs::new();
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some("chunk") => fs.read_bytes_bounded(path, fpline_object::CHUNK_SIZE),
+        Some("root" | "obseal") => fs.read_bytes_bounded(path, fpline_object::cas::MAX_MANIFEST_BYTES + OVERHEAD),
+        Some("erb") => fs.read_bytes_bounded(path, fpline_formats::erb::MAX_ERB_BODY_BYTES + OVERHEAD),
+        _ => fs.read_bytes(path),
+    }
+    .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))
 }
 
 fn is_regular_present(path: &Path) -> Result<bool, RecoveryError> {
@@ -968,7 +976,7 @@ fn referenced_cas_gaps(
     let mut gaps = BTreeSet::new();
     let chunks: BTreeMap<_, _> = bundle.cas_objects.iter()
         .map(|c| (c.root_digest, c.byte_len)).collect();
-    let mut complete = Vec::new();
+    let chunks_dir = check_real_subdir_chain(dir, &["cas", "chunks"])?;
     for receipt in &bundle.external_receipts {
         let Some(root) = cas_receipt_root(&receipt.receipt_id)? else { continue };
         unlisted.remove(&root);
@@ -1007,16 +1015,16 @@ fn referenced_cas_gaps(
             }
         }
         if available {
-            complete.push(root);
+            // Check the exact manifest whose receipt matched. Reopening the
+            // store would rescan unrelated objects and fail on a lost journal
+            // before we could report which seals are missing.
+            let path = chunks_dir.as_deref().ok_or_else(|| {
+                RecoveryError::Io(format!("missing chunk directory for CAS root {root}"))
+            })?;
+            manifest.verify_payload_in(path).map_err(|e| RecoveryError::Io(e.to_string()))?;
         }
     }
     gaps.extend(unlisted.into_iter().map(|root| format!("cas_root:{root}")));
-    // The CAS verifier also checks the full raw SHA-256 in chunk order.
-    if !complete.is_empty() {
-        CasStore::inspect_existing(dir.join("cas"), |cas| {
-            complete.into_iter().try_for_each(|root| cas.verify_object(root).map(|_| ()))
-        }).and_then(|result| result).map_err(|e| RecoveryError::Io(e.to_string()))?;
-    }
     for entry in &bundle.absence_list {
         gaps.remove(&entry.object_ref);
     }
@@ -1048,9 +1056,9 @@ fn check_seal(name: &str, bytes: &[u8]) -> Result<(), RecoveryError> {
 
 fn cas_receipt_root(id: &str) -> Result<Option<Digest>, RecoveryError> {
     let Some(stem) = id.strip_prefix("cas_root:") else { return Ok(None) };
-    let digest = parse_hex32_lower(stem).ok_or_else(||
-        RecoveryError::Io(format!("refusing non-canonical bundle cas_root receipt `{id}`")))?;
-    Ok(Some(Digest::from_bytes(digest)))
+    Digest::parse_hex(stem).map(Some).map_err(|_| {
+        RecoveryError::Io(format!("refusing non-canonical bundle cas_root receipt `{id}`"))
+    })
 }
 
 fn cas_receipt_path(id: &str) -> Result<Option<(&'static str, String)>, RecoveryError> {
@@ -1283,8 +1291,7 @@ pub fn verify_bundle_at_destination_checked(
             .all(|r| inv.receipt_digests.get(&r.receipt_id) == Some(&r.digest))
     {
         let (cut, _) = verified_cut(dest_dir, &bundle)?;
-        // Opening a store with a damaged journal would replace the precise
-        // receipt mismatch with a generic store-open failure.
+        // Preserve the evaluator's precise receipt and digest failures.
         if !matches!(report.class_statuses[&ReplayClass::Integrity],
             fpline_formats::erb::ReplayClassStatus::NotMet { .. })
         {

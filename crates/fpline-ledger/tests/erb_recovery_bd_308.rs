@@ -393,7 +393,7 @@ fn retained_objects_without_ledger_references_require_all_chunks_and_raw_digest(
     fs::create_dir_all(primary.join("ops")).unwrap();
     fs::write(primary.join("ops/forecast_vault.json"), b"{}").unwrap();
     let mut cas = CasStore::open_with_chunk_size(primary.join("cas"), 4).unwrap();
-    let (object, _) = cas.put_bytes(b"abcdabcdX").unwrap();
+    let (object, seal) = cas.put_bytes(b"abcdabcdX").unwrap();
     let common = object.chunks[0].digest;
     assert_eq!(common, object.chunks[1].digest);
     let prepare = || prepare_recovery_bundle(&primary, make_input("backup", true));
@@ -446,6 +446,23 @@ fn retained_objects_without_ledger_references_require_all_chunks_and_raw_digest(
     assert!(matches!(restore, Err(RecoveryError::Io(m)) if m.contains(&missing)));
     assert!(!target.exists());
 
+    // Loss of a whole journal is still a named absence. Recovery must
+    // neither initialize it nor stop checking the surviving payload.
+    let journal = backup.join("cas/journal");
+    fs::rename(&journal, base.join("saved-journal")).unwrap();
+    let report = verify(&full.frame_bytes).unwrap();
+    let missing_seal = format!("missing_receipt:cas_seal:{seal}.obseal");
+    assert_eq!(report.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing: vec![missing_seal] });
+    assert!(!journal.exists());
+    let restored = base.join("restored");
+    let result = restore_bundle_to_empty_host(&backup, &full.frame_bytes, Some(&full.bundle_digest_hex),
+        &restored, "origin", "restore", &versions, epochs, |_| Ok(false)).unwrap();
+    assert_eq!(result.class_statuses[&ReplayClass::Integrity], report.class_statuses[&ReplayClass::Integrity]);
+    object.verify_payload_in(&restored.join("cas/chunks")).unwrap();
+    assert!(!restored.join("cas/journal").exists());
+    assert!(!journal.exists());
+
     let mut resealed = full.bundle.clone();
     let root_id = format!("cas_root:{}", object.root);
     resealed.external_receipts.iter_mut().find(|r| r.receipt_id == root_id).unwrap().digest =
@@ -453,6 +470,42 @@ fn retained_objects_without_ledger_references_require_all_chunks_and_raw_digest(
     fs::write(backup.join(format!("cas/roots/{}.root", object.root)), bad_bytes).unwrap();
     let frame = install_frame(&backup, &resealed, ERB_CURRENT_VERSION);
     assert!(matches!(verify(&frame), Err(RecoveryError::Io(m)) if m.contains("SHA-256 mismatch")));
+}
+
+#[test]
+fn recovery_caps_inventory_reads_before_hashing_or_decoding() {
+    use fpline_formats::{erb::MAX_ERB_BODY_BYTES, frame};
+    use fpline_object::{CHUNK_SIZE, cas::MAX_MANIFEST_BYTES};
+    let overhead = frame::HEADER_LEN + frame::CHECKSUM_LEN;
+    let base = temp_dir("oversized");
+    let primary = base.join("primary");
+    let mut cas = CasStore::open(primary.join("cas")).unwrap();
+    let (object, seal) = cas.put_bytes(b"bounded").unwrap();
+    let prepare = || prepare_recovery_bundle(&primary, make_input("backup", false));
+    let prepared = prepare().unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &prepared.bundle.registry_epochs;
+    for (path, limit) in [
+        (cas.chunk_path(object.chunks[0].digest), CHUNK_SIZE),
+        (cas.root_path(object.root), MAX_MANIFEST_BYTES + overhead),
+        (primary.join(format!("cas/journal/{seal}.obseal")), MAX_MANIFEST_BYTES + overhead),
+        (prepared.bundle_path.clone(), MAX_ERB_BODY_BYTES + overhead),
+    ] {
+        let original = fs::read(&path).unwrap();
+        fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(limit as u64 + 1).unwrap();
+        let error = if path == prepared.bundle_path {
+            load_bundle_by_id_or_digest(&primary, &prepared.erb_id).unwrap_err()
+        } else {
+            prepare().unwrap_err()
+        };
+        let cap = format!("exceeds {limit}-byte cap");
+        assert!(matches!(error, RecoveryError::Io(m) if m.contains(&cap)));
+        let result = verify_bundle_at_destination(&primary, &prepared.frame_bytes, "origin", "backup",
+            &versions, epochs, false, 0);
+        assert!(matches!(result, Err(RecoveryError::Io(m)) if m.contains(&cap)));
+        fs::write(path, original).unwrap();
+    }
+    assert_eq!(prepare().unwrap().frame_bytes, prepared.frame_bytes);
 }
 
 #[test]
