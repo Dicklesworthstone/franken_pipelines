@@ -721,67 +721,50 @@ pub fn load_bundle_by_id_or_digest(
     load_frame_in(&erb_dir, needle)
 }
 
-fn load_frame_in(erb_dir: &Path, needle: &str) -> Result<PreparedErbArtifact, RecoveryError> {
-    if needle.starts_with("erb_") {
-        if needle.len() != 20
-            || !needle[4..]
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(RecoveryError::BundleNotFound(needle.to_owned()));
-        }
-        let p = erb_dir.join(format!("{needle}.erb"));
-        if !is_regular_present(&p)? {
-            return Err(RecoveryError::BundleNotFound(needle.to_owned()));
-        }
-        let frame_bytes = read_regular_bytes(&p)?;
-        let (bundle, _) = EvidenceRecoveryBundle::decode_frame(&frame_bytes)?;
-        let erb_id = bundle.erb_id()?;
-        if erb_id != needle {
-            return Err(RecoveryError::BundleDigestMismatch {
-                expected: needle.to_owned(),
-                observed: erb_id,
-            });
-        }
-        let bundle_digest_hex = hex32(&bundle.bundle_digest()?);
-        return Ok(PreparedErbArtifact {
-            erb_id,
-            bundle_digest_hex,
-            bundle,
-            frame_bytes,
-            bundle_path: p,
-        });
-    }
+fn canonical_erb_id(id: &str) -> bool {
+    id.len() == 20 && id.starts_with("erb_")
+        && id[4..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
 
-    if parse_hex32(needle).is_none() {
+fn load_frame_in(erb_dir: &Path, needle: &str) -> Result<PreparedErbArtifact, RecoveryError> {
+    // FMT-ERB-1 names the file with the first eight digest bytes. An
+    // unrelated damaged cut must never prevent reading the selected one.
+    let pinned = parse_hex32(needle);
+    let id = if pinned.is_some() {
+        format!("erb_{}", needle[..16].to_ascii_lowercase())
+    } else if canonical_erb_id(needle) {
+        needle.to_owned()
+    } else {
+        return Err(RecoveryError::BundleNotFound(needle.to_owned()));
+    };
+    let bundle_path = erb_dir.join(format!("{id}.erb"));
+    if !is_regular_present(&bundle_path)? {
+        // Preserve the misnamed-file diagnostic on a miss. Never accept
+        // or decode an alternate file in place of the requested frame.
+        if pinned.is_some() {
+            for path in sorted_dir_paths(erb_dir)? {
+                let name = entry_utf8_name(&path)?;
+                if !name.starts_with('.') && name.strip_suffix(".erb").is_some_and(|s| !canonical_erb_id(s)) {
+                    return Err(RecoveryError::BundleDigestMismatch {
+                        expected: format!("{id}.erb"), observed: name.to_owned(),
+                    });
+                }
+            }
+        }
         return Err(RecoveryError::BundleNotFound(needle.to_owned()));
     }
-    for p in sorted_dir_paths(erb_dir)? {
-        let name = entry_utf8_name(&p)?;
-        if name.starts_with('.') || !name.ends_with(".erb") {
-            continue;
-        }
-        let frame_bytes = read_regular_bytes(&p)?;
-        let (bundle, _) = EvidenceRecoveryBundle::decode_frame(&frame_bytes)?;
-        let erb_id = bundle.erb_id()?;
-        if name != format!("{erb_id}.erb") {
-            return Err(RecoveryError::BundleDigestMismatch {
-                expected: format!("{erb_id}.erb"),
-                observed: name.to_owned(),
-            });
-        }
-        let dig_hex = hex32(&bundle.bundle_digest()?);
-        if dig_hex.eq_ignore_ascii_case(needle) {
-            return Ok(PreparedErbArtifact {
-                erb_id,
-                bundle_digest_hex: dig_hex,
-                bundle,
-                frame_bytes,
-                bundle_path: p,
-            });
-        }
+    let frame_bytes = read_regular_bytes(&bundle_path)?;
+    let (bundle, _) = EvidenceRecoveryBundle::decode_frame(&frame_bytes)?;
+    let actual = bundle.bundle_digest()?;
+    let bundle_digest_hex = hex32(&actual);
+    let erb_id = format!("erb_{}", &bundle_digest_hex[..16]);
+    if erb_id != id || pinned.is_some_and(|expected| expected != actual) {
+        return Err(RecoveryError::BundleDigestMismatch {
+            expected: needle.to_owned(),
+            observed: if pinned.is_some() { bundle_digest_hex } else { erb_id },
+        });
     }
-    Err(RecoveryError::BundleNotFound(needle.to_owned()))
+    Ok(PreparedErbArtifact { erb_id, bundle_digest_hex, bundle, frame_bytes, bundle_path })
 }
 
 /// Copy immutable sealed authority artifacts (`ledger/`, `cas/`, `erb/`, and optional
@@ -1751,22 +1734,10 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn restore_checked<F, T>(
-    backup_dir: &Path, bundle_frame_bytes: &[u8], expected_digest_hex: Option<&str>,
-    source: Option<&RestoreSource>, target_dir: &Path, source_domain_id: &str, dest_domain_id: &str,
-    live_segment_versions: &BTreeSet<u16>, available_registry_epochs: &BTreeMap<String, u64>,
-    check_vault: Option<&VaultCheck<'_>>, rebuild_projections: F,
-) -> Result<RecoveryVerificationReport, RecoveryError>
-where
-    F: FnOnce(&Path) -> Result<T, String>,
-    T: Into<ProjectionReplay>,
-{
-    let norm_backup = norm_dir_path(backup_dir)?;
+/// Read-only admission before expensive replay. Installation repeats the
+/// emptiness check under the target lock before writing any evidence.
+pub fn check_empty_restore_target(target_dir: &Path) -> Result<(), RecoveryError> {
     let norm_target = norm_dir_path(target_dir)?;
-    if paths_overlap(&norm_backup, &norm_target)? {
-        return Err(RecoveryError::SameFailureDomain);
-    }
     match fs::symlink_metadata(&norm_target) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
@@ -1791,6 +1762,27 @@ where
             }
         }
     }
+
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn restore_checked<F, T>(
+    backup_dir: &Path, bundle_frame_bytes: &[u8], expected_digest_hex: Option<&str>,
+    source: Option<&RestoreSource>, target_dir: &Path, source_domain_id: &str, dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>, available_registry_epochs: &BTreeMap<String, u64>,
+    check_vault: Option<&VaultCheck<'_>>, rebuild_projections: F,
+) -> Result<RecoveryVerificationReport, RecoveryError>
+where
+    F: FnOnce(&Path) -> Result<T, String>,
+    T: Into<ProjectionReplay>,
+{
+    let norm_backup = norm_dir_path(backup_dir)?;
+    let norm_target = norm_dir_path(target_dir)?;
+    if paths_overlap(&norm_backup, &norm_target)? {
+        return Err(RecoveryError::SameFailureDomain);
+    }
+    check_empty_restore_target(&norm_target)?;
 
     // Step 1: Decode and verify bundle frame & optional pinned digest.
     let (bundle, _) = EvidenceRecoveryBundle::decode_frame(bundle_frame_bytes)?;

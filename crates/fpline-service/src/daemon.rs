@@ -2178,6 +2178,27 @@ impl ServiceNode {
         BTreeMap::from([("gates.toml".into(), ep), ("refusals.toml".into(), ep), ("replay_classes.toml".into(), ep), ("verbs.toml".into(), ep),])
     }
 
+    fn commit_erb_outcome(
+        &mut self, session: &VerifiedSession, key: String, request_digest: String,
+        erb_id: &str, data: &mut BTreeMap<String, JsonValue>,
+    ) -> Result<(), String> {
+        // Store the complete result data, including Envelope::result's default.
+        // A failed encoding must never become a successful empty replay.
+        data.entry("untrusted".into()).or_insert_with(|| JsonValue::Array(Vec::new()));
+        let bytes = json::encode_object(data).map_err(|e| e.to_string())?;
+        let outcome_json = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+        self.idempotency.commit(StoredIdempotencyRecord {
+            key, request_digest, origin_principal: session.principal_id.clone(),
+            status_ref: erb_id.to_owned(), outcome_json,
+        })
+    }
+
+    fn erb_write_indeterminate(&self, session: &VerifiedSession, verb: &str, id: &str, error: &str) -> ServiceReply {
+        self.reply_refusal_for(Some(session), None, verb, 505, "Indeterminate",
+            &format!("{verb} wrote {id} but could not save the outcome. Check the destination and retry only with the same key. {error}"),
+            ExitCode::Indeterminate, vec![])
+    }
+
     fn handle_replay_bundle_prepare(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         let verb = "replay.bundle.prepare";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
@@ -2238,7 +2259,10 @@ impl ServiceNode {
             Ok(p) => p,
             Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
-        let mut data = erb_manifest_json(&prepared.erb_id, &prepared.bundle_digest_hex, &prepared.bundle);
+        let mut data = match erb_manifest_json(&prepared.erb_id, &prepared.bundle_digest_hex, &prepared.bundle) {
+            Ok(data) => data,
+            Err(e) => return self.erb_write_indeterminate(session, verb, &prepared.erb_id, &e),
+        };
         data.insert("already_prepared".into(), JsonValue::Bool(false));
         let mut summary = format!("prepared {} ({})", prepared.erb_id, requested_class.as_str());
         if let Some(dest_dir) = destination {
@@ -2271,22 +2295,20 @@ impl ServiceNode {
                         && matches!(rep.class_statuses.get(&requested_class), Some(ReplayClassStatus::Met));
                     data.insert("backup_placement".into(), JsonValue::string(placement.as_str()));
                     data.insert("backup_complete".into(), JsonValue::Bool(complete));
-                    data.insert("backup_report".into(), erb_report_json(&rep));
+                    let report = match erb_report_json(&rep) {
+                        Ok(value) => value,
+                        Err(e) => return self.erb_write_indeterminate(session, verb, &prepared.erb_id, &e),
+                    };
+                    data.insert("backup_report".into(), report);
                     let state = if complete { "complete" } else { "incomplete" };
                     summary.push_str(&format!(", backup {state} ({})", placement.description()));
                 }
                 Err(e) => return self.reply_refusal(verb, 201, "BackupVerificationFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
             }
         }
-        let outcome_bytes = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
-        self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
-            key: scoped_key,
-            request_digest: req_digest,
-            origin_principal: session.principal_id.clone(),
-            status_ref: prepared.erb_id.clone(),
-            outcome_json: String::from_utf8_lossy(&outcome_bytes).into_owned(),
-        });
-        if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), None, verb, 505, "Indeterminate", &format!("ERB {} sealed on disk but idempotency persist failed (replay with same key): {e}", prepared.erb_id), ExitCode::Indeterminate, vec![]); }
+        if let Err(e) = self.commit_erb_outcome(session, scoped_key, req_digest, &prepared.erb_id, &mut data) {
+            return self.erb_write_indeterminate(session, verb, &prepared.erb_id, &e);
+        }
         self.reply_ok(verb, Some(anchor.anchor_id), data, summary)
     }
 
@@ -2296,7 +2318,10 @@ impl ServiceNode {
         let Some(needle) = args.get("erb_id").or_else(|| args.get("digest")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingErbId", "replay bundle show requires <erb_id|digest>.", ExitCode::Usage, vec![]); };
         let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&self.data_dir, needle) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]) };
         if loaded.bundle.world_id != session.world.to_string() { return self.reply_refusal_for(Some(session), None, verb, 305, "WorldMismatch", "ERB bundle belongs to a different world than the caller session.", ExitCode::Authorization, vec![]); }
-        let data = erb_manifest_json(&loaded.erb_id, &loaded.bundle_digest_hex, &loaded.bundle);
+        let data = match erb_manifest_json(&loaded.erb_id, &loaded.bundle_digest_hex, &loaded.bundle) {
+            Ok(data) => data,
+            Err(e) => return self.reply_refusal(verb, 201, "ErbManifestEncodingFailed", &e, ExitCode::DomainLaw, vec![]),
+        };
         self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("erb {}", loaded.erb_id))
     }
 
@@ -2354,7 +2379,11 @@ impl ServiceNode {
                 });
                 let mut data = BTreeMap::new();
                 data.insert("backup_placement".into(), JsonValue::string(placement.as_str()));
-                data.insert("report".into(), erb_report_json(&rep));
+                let report = match erb_report_json(&rep) {
+                    Ok(value) => value,
+                    Err(e) => return self.reply_refusal(verb, 201, "ErbReportEncodingFailed", &e, ExitCode::DomainLaw, vec![]),
+                };
+                data.insert("report".into(), report);
                 let class = loaded.bundle.requested_class;
                 let status = rep.class_statuses[&class].tag();
                 self.reply_ok(verb, Some(loaded.bundle.anchor_id), data,
@@ -2461,7 +2490,13 @@ impl ServiceNode {
         // Authorize FIRST (§44.4): admin + interactive human only (refuses 309 MintSurface for MCP/agent/non-interactive).
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::RepairAdmin) { return self.reply_auth_err(verb, &e); }
         if let Err(e) = self.sessions.require_interactive_human(session) { return self.reply_auth_err(verb, &e); }
-        let (scoped_key, req_digest) = match self.begin_optional_keyed_write(session, verb, None, args, idem_key, "Idempotency key already committed with a different replay.restore.run payload.", "replay restore") { Ok(v) => v, Err(r) => return r };
+        // An exact retry can return its committed outcome even if the
+        // backup is offline and the target is now populated. For a missing
+        // key preserve world and occupied-target refusal precedence.
+        let admission = match self.begin_keyed_write(session, None, verb, "erb", "status_ref", args, idem_key) {
+            Err(reply) if idem_key.is_some_and(|k| !k.trim().is_empty()) => return reply,
+            result => result,
+        };
         let Some(digest) = args.get("digest").or_else(|| args.get("erb_id")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingDigest", "replay restore run requires --digest <erb-digest|erb_>.", ExitCode::Usage, vec![]); };
         let Some(target) = args.get("target").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal(verb, 201, "MissingTarget", "replay restore run requires --target <empty-dir>.", ExitCode::Usage, vec![]); };
         let src_opt = match optional_opt_str_arg(args, "source_dir") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidSourceDir", m, ExitCode::Usage, vec![]) };
@@ -2472,6 +2507,13 @@ impl ServiceNode {
         };
         let loaded = source.artifact();
         if loaded.bundle.world_id != session.world.to_string() { return self.reply_refusal_for(Some(session), None, verb, 305, "WorldMismatch", &format!("ERB '{}' belongs to world '{}', not active world '{}'.", loaded.erb_id, loaded.bundle.world_id, session.world), ExitCode::Authorization, vec![]); }
+        if let Err(e) = fpline_ledger::recovery::check_empty_restore_target(Path::new(target)) {
+            return self.reply_refusal(verb, 201, "RestoreFailed", &e.to_string(), ExitCode::DomainLaw, vec![]);
+        }
+        let (_, scoped_key, req_digest) = match admission {
+            Ok(write) => write,
+            Err(missing_key) => return missing_key,
+        };
         let dest_domain = match optional_str_arg(args, "destination_domain", "recovery-host") { Ok(s) => s, Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
         let live_vers = BTreeSet::from([1u16, 2u16]);
         let epochs = self.erb_registry_epochs();
@@ -2533,17 +2575,13 @@ impl ServiceNode {
             Ok(rep) => {
                 let mut data = BTreeMap::new();
                 data.insert("already_prepared".into(), JsonValue::Bool(false));
-                data.insert("report".into(), erb_report_json(&rep));
-                if let Some(key) = scoped_key {
-                    let outcome_bytes = json::encode(&JsonValue::Object(data.clone())).unwrap_or_default();
-                    self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
-                        key,
-                        request_digest: req_digest,
-                        origin_principal: session.principal_id.clone(),
-                        status_ref: loaded.erb_id.clone(),
-                        outcome_json: String::from_utf8_lossy(&outcome_bytes).into_owned(),
-                    });
-                    if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), None, verb, 505, "Indeterminate", &format!("restore {} succeeded on target but idempotency persist failed (replay with same key): {e}", loaded.erb_id), ExitCode::Indeterminate, vec![]); }
+                let report = match erb_report_json(&rep) {
+                    Ok(value) => value,
+                    Err(e) => return self.erb_write_indeterminate(session, verb, &loaded.erb_id, &e),
+                };
+                data.insert("report".into(), report);
+                if let Err(e) = self.commit_erb_outcome(session, scoped_key, req_digest, &loaded.erb_id, &mut data) {
+                    return self.erb_write_indeterminate(session, verb, &loaded.erb_id, &e);
                 }
                 let class = loaded.bundle.requested_class;
                 let status = rep.class_statuses[&class].tag();
@@ -3720,18 +3758,26 @@ fn count_regular_files_readonly(dir: &Path) -> usize {
     n
 }
 
+// FMT-ERB-1 can hold more evidence than a single FMT-ENV-1 reply.
+fn erb_object(encoded: Result<Vec<u8>, fpline_formats::CodecError>) -> Result<BTreeMap<String, JsonValue>, String> {
+    let bytes = encoded.map_err(|e| format!("Cannot encode recovery evidence as JSON. {e}"))?;
+    match json::parse(&bytes) {
+        Ok(JsonValue::Object(data)) => Ok(data),
+        Ok(_) => Err("Recovery evidence must be a JSON object.".into()),
+        Err(e) => Err(format!("Cannot represent recovery evidence in a service reply. {e}")),
+    }
+}
+
 fn erb_manifest_json(
     erb_id: &str,
     digest_hex: &str,
     b: &fpline_formats::erb::EvidenceRecoveryBundle,
-) -> BTreeMap<String, JsonValue> {
+) -> Result<BTreeMap<String, JsonValue>, String> {
     let rc = fpline_registry::canonical::CanonicalReplayClasses::embedded();
     let m0: Vec<&str> = rc.m0_qualified_classes().into_iter().map(|c| c.id.as_str()).collect();
-    let bytes = fpline_formats::erb::encode_manifest_json(erb_id, digest_hex, b, &m0).unwrap_or_else(|_| b"{}".to_vec());
-    match json::parse(&bytes) { Ok(JsonValue::Object(m)) => m, _ => BTreeMap::new() }
+    erb_object(fpline_formats::erb::encode_manifest_json(erb_id, digest_hex, b, &m0))
 }
 
-fn erb_report_json(rep: &fpline_formats::erb::RecoveryVerificationReport) -> JsonValue {
-    let bytes = fpline_formats::erb::encode_report_json(rep).unwrap_or_else(|_| b"{}".to_vec());
-    json::parse(&bytes).unwrap_or(JsonValue::Null)
+fn erb_report_json(rep: &fpline_formats::erb::RecoveryVerificationReport) -> Result<JsonValue, String> {
+    erb_object(fpline_formats::erb::encode_report_json(rep)).map(JsonValue::Object)
 }

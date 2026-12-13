@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import http.server
@@ -296,7 +297,11 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
         raise RuntimeError("Ed25519 RFC 8032 TEST 1 signature mismatch")
     ed_anchor_dig = _b3_hex(ed_pub)
 
-    with tempfile.TemporaryDirectory(prefix="fpl_w26_", dir=_short_tmp_parent()) as td:
+    if os.environ.get("FPLINE_KEEP_TEST_TMP") == "1":
+        work = contextlib.nullcontext(tempfile.mkdtemp(prefix="fpl_w26_", dir=_short_tmp_parent()))
+    else:
+        work = tempfile.TemporaryDirectory(prefix="fpl_w26_", dir=_short_tmp_parent())
+    with work as td:
         tmp = Path(td)
         data_dir = tmp / "data"
         sock_path = tmp / "fplined.sock"
@@ -461,30 +466,71 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 {"erb_id": erb_id, "destination": str(erb_backup), "destination_domain": "offsite-w26", "verify_rebuild": True},
                 None,
             )
+            # Reverify the same sealed cut by its complete digest after a
+            # different manifest has torn. Never overwrite a real frame.
+            pin = (ep_env.get("data") or {}).get("bundle_digest")
+            torn = erb_backup / "erb" / "erb_0000000000000000.erb"
+            with torn.open("xb") as stream:
+                stream.write(b"torn")
+            rc, pinned, _, record, elapsed = cli.invoke(
+                cred_path,
+                ["replay", "bundle", "verify", "--digest", str(pin), "--destination", str(erb_backup),
+                 "--destination-domain", "offsite-w26", "--verify-rebuild"],
+                "replay.bundle.verify",
+                {"digest": pin, "destination": str(erb_backup), "destination_domain": "offsite-w26", "verify_rebuild": True},
+                None,
+            )
+            ev_rep = (ev_env.get("data") or {}).get("report") or {}
+            pin_ok = (ex_ev == 0 and rc == 0 and isinstance(pin, str) and len(pin) == 64
+                      and ev_rep.get("erb_id") == erb_id and (pinned.get("data") or {}).get("report") == ev_rep
+                      and torn.read_bytes() == b"torn")
+            emit_step("w26.erb_pinned_verify_with_torn_sibling", elapsed, pin_ok, "accepted",
+                      why="Pinned verification did not preserve the original cut and report", exec_rec=record)
             # Plant a stale projection file inside the backup source directory to prove restore ignores it!
             stale_proj_dir = erb_backup / "projection"
             stale_proj_dir.mkdir(parents=True, exist_ok=True)
             (stale_proj_dir / "stale.db").write_bytes(b"NOT_A_VALID_PROJECTION_DB")
             restore_target = tmp / "restored_host"
-            ex_er, er_env, _, _, _ = cli.invoke(
-                cred_path,
-                ["replay", "restore", "run", str(erb_id), "--target", str(restore_target), "--source-dir", str(erb_backup), "--destination-domain", "recovery-w26"],
-                "replay.restore.run",
-                {"digest": erb_id, "target": str(restore_target), "source_dir": str(erb_backup), "destination_domain": "recovery-w26"},
-                f"fpline1:{WORLD}:restore:w26:1:NT:g0",
-            )
-            ev_rep = (ev_env.get("data") or {}).get("report") or {}
+            restore_words = ["replay", "restore", "run", str(erb_id), "--target", str(restore_target),
+                             "--source-dir", str(erb_backup), "--destination-domain", "recovery-w26"]
+            restore_args = {"digest": erb_id, "target": str(restore_target), "source_dir": str(erb_backup),
+                            "destination_domain": "recovery-w26"}
+            for label, key, expected_title in [
+                ("missing_key", None, "MissingIdempotencyKey"),
+                ("wrong_family", f"fpline1:{WORLD}:restore:w26:1:NT:g0", "InvalidKeyFamily"),
+            ]:
+                rc, env, _, record, elapsed = cli.invoke(cred_path, restore_words, "replay.restore.run", restore_args, key)
+                code, title = km._refusal_pair(env)
+                refused = (rc == 2 and code == "FPLINE-REF-201" and title == expected_title
+                           and not restore_target.exists())
+                emit_step(f"w26.erb_restore_{label}", elapsed, refused, "refused",
+                          why=f"exit={rc} code={code} title={title} target_exists={restore_target.exists()}",
+                          refusal={"code": code, "title": title} if code and title else None, exec_rec=record)
+            restore_key = f"fpline1:{WORLD}:erb:w26:recover:NT:g0"
+            ex_er, er_env, _, exec_r, ms = cli.invoke(
+                cred_path, restore_words, "replay.restore.run", restore_args, restore_key)
             er_rep = (er_env.get("data") or {}).get("report") or {}
             erb_ok = (
                 ex_ep == 0 and isinstance(erb_id, str) and erb_id.startswith("erb_")
+                and ep_env["data"].get("backup_placement") == "same_device"
+                and ep_env["data"].get("backup_complete") is False
                 and ex_es == 0 and ex_ev == 0
                 and ev_rep.get("projections_rebuilt_from_genesis") is True
                 and ex_er == 0
+                and er_env["data"].get("already_prepared") is False
                 and er_rep.get("projections_rebuilt_from_genesis") is True
                 and er_rep.get("copied_projections_ignored", 0) >= 1
+                and not (restore_target / "erb" / torn.name).exists()
                 and not (restore_target / "projection" / "stale.db").exists()
             )
             emit_step("w26.erb_verify_rebuild_and_stale_projection_ignored", ms, erb_ok, "accepted", why=None if erb_ok else f"ep={ep_env} ev={ev_env} er={er_env}", exec_rec=exec_r)
+            rc, retry, _, record, elapsed = cli.invoke(
+                cred_path, restore_words, "replay.restore.run", restore_args, restore_key)
+            cached = retry.get("data") or {}
+            replay_ok = (rc == 0 and cached.get("already_prepared") is True and cached.get("status_ref") == erb_id
+                         and json.loads(cached["outcome_json"]) == er_env["data"])
+            emit_step("w26.erb_restore_exact_retry", elapsed, replay_ok, "accepted",
+                      why="Retry did not return the original restore outcome", exec_rec=record)
 
             # ==================================================================
             # 5. BD-095: Live Ed25519 PinnedReceiptVerifier on forecast.resolve --strict-receipt
@@ -1455,8 +1501,12 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             if proc is not None:
                 km._stop_daemon(proc)
 
-    rcpt = writer.finish_and_write(str(out_log))
-    raw_log = out_log.read_bytes()
+    # Stage and validate before publishing. A failed run's crash pack is
+    # addressed by the final log name and must be present when the log appears.
+    with tempfile.NamedTemporaryFile(dir=out_log.parent, prefix=".bd046_w26.", delete=False) as tmp_log:
+        staged = Path(tmp_log.name)
+    rcpt = writer.finish_and_write(str(staged))
+    raw_log = staged.read_bytes()
     expected_bins = {"fplined": fplined_dig}
     if fpline_dig is not None:
         expected_bins["fpline"] = fpline_dig
@@ -1464,8 +1514,19 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
         raw_log,
         expected_bead="BD-046",
         expected_bin_digests=expected_bins,
-        log_path=str(out_log),
+        log_path=str(staged),
     )
+    if out_log.is_symlink() or (out_log.exists() and not out_log.is_file()):
+        raise ValueError(f"unsafe log destination: {out_log}")
+    pack = tl.crash_pack_path(staged, rcpt["run_id"])
+    if pack.exists():
+        final_pack = tl.crash_pack_path(out_log, rcpt["run_id"])
+        if pack.is_symlink() or not pack.is_file() or final_pack.is_symlink() or final_pack.exists():
+            raise ValueError(f"unsafe crash pack destination: {final_pack}")
+        pack.rename(final_pack)
+    staged.replace(out_log)
+    if out_log.is_symlink() or not out_log.is_file():
+        raise ValueError(f"published log is not a regular file: {out_log}")
     return {
         "bead": "BD-046",
         "covers": [

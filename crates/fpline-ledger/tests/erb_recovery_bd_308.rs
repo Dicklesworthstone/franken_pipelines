@@ -930,6 +930,52 @@ fn resume_rejects_foreign_or_damaged_files_and_preserves_matching_inodes() {
 }
 
 #[test]
+fn pinned_digest_isolates_a_healthy_cut_from_unrelated_manifest_damage() {
+    use fpline_ledger::recovery::RestoreSource;
+
+    let base = temp_dir("pinned");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let target = base.join("target");
+    let mut writer = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut writer, "healthy");
+    let heads = writer.all_heads();
+    drop(writer);
+    let prepared = prepare_recovery_bundle(&primary, make_input("backup", false)).unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &prepared.bundle.registry_epochs;
+    backup_bundle_to_domain(&primary, &prepared, &backup, "origin", "backup", &versions, epochs).unwrap();
+    fs::rename(&primary, base.join("offline")).unwrap();
+
+    let dir = backup.join("erb");
+    let selected = dir.join(format!("{}.erb", prepared.erb_id));
+    let damaged = dir.join("erb_0000000000000000.erb");
+    assert!(damaged < selected);
+    fs::write(&damaged, b"torn").unwrap();
+    let pin = &prepared.bundle_digest_hex;
+    let by_pin = load_bundle_by_id_or_digest(&backup, &pin.to_ascii_uppercase()).unwrap();
+    assert_eq!(by_pin.bundle_path, selected);
+    assert_eq!(by_pin.frame_bytes, prepared.frame_bytes);
+    let mut wrong = pin.clone();
+    wrong.replace_range(63.., if pin.ends_with('0') { "1" } else { "0" });
+    assert!(matches!(RestoreSource::open(&backup, &wrong),
+        Err(RecoveryError::BundleDigestMismatch { expected, observed }) if expected == wrong && &observed == pin));
+    fs::rename(&selected, base.join("retained")).unwrap();
+    assert!(matches!(RestoreSource::open(&backup, pin), Err(RecoveryError::BundleNotFound(_))));
+    fs::write(&selected, b"damaged selected frame").unwrap();
+    assert!(matches!(RestoreSource::open(&backup, pin), Err(RecoveryError::Codec(_))));
+    fs::rename(&selected, base.join("damaged")).unwrap();
+    fs::rename(base.join("retained"), &selected).unwrap();
+    let source = RestoreSource::open(&backup, pin).unwrap();
+    let report = source.restore_to_empty_host(&target, "origin", "recovery", &versions, epochs, None,
+        |dir| rebuild_filings(dir, &prepared.bundle).map(Some)).unwrap();
+    assert!(report.projections_rebuilt_from_genesis);
+    assert_eq!(LedgerStore::open(target.join("ledger"), "local-posix-fs").unwrap().all_heads(), heads);
+    assert_eq!(fs::read(&damaged).unwrap(), b"torn");
+    assert!(!target.join("erb/erb_0000000000000000.erb").exists());
+}
+
+#[test]
 fn offline_recovery_requires_a_locked_complete_transfer_and_the_full_digest() {
     use fpline_ledger::recovery::RestoreSource;
 

@@ -265,10 +265,15 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     }
     let ready = call("replay.bundle.check", args.clone(), key);
     assert_eq!(ready.envelope.data()["ready"], JsonValue::Bool(true));
-    let prepared = call("replay.bundle.prepare", args, key);
+    let prepared = call("replay.bundle.prepare", args.clone(), key);
     assert_eq!(prepared.exit, ExitCode::Ok, "{}", prepared.human);
     assert!(!root.join("backup").exists());
     let data = prepared.envelope.data();
+    let repeated = call("replay.bundle.prepare", args, key);
+    assert_eq!(repeated.exit, ExitCode::Ok, "{}", repeated.human);
+    assert_eq!(repeated.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    let saved = repeated.envelope.data()["outcome_json"].as_str().unwrap();
+    assert_eq!(fpline_envelope::json::parse(saved.as_bytes()).unwrap(), JsonValue::Object(data.clone()));
     assert_eq!(data["backup_verified"], JsonValue::Bool(true));
     assert_eq!(fs::read(backup.join(&archive)).unwrap(), original);
     assert!(!backup.join("ops/node_state.json").exists());
@@ -336,6 +341,31 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let relabelled = call("replay.bundle.verify", relabelled, None);
     assert_eq!(rebuild(&relabelled), JsonValue::Bool(true));
     assert_eq!(relabelled.envelope.data()["backup_placement"], JsonValue::string("domain_mismatch"));
+
+    // The frame can encode more absences than a single service reply.
+    // Neither read may turn a failed conversion into empty evidence.
+    let mut large = sealed.bundle.clone();
+    large.absence_list.extend((0..20).map(|i| fpline_formats::erb::BundleAbsenceEntry {
+        object_ref: format!("missing-{i:02}"), reason: "x".repeat(55_000),
+    }));
+    let large_id = large.erb_id().unwrap();
+    let frame = large.encode_frame(ERB_CURRENT_VERSION).unwrap();
+    assert!(frame.len() > fpline_envelope::json::MAX_BYTES);
+    let relative = format!("erb/{large_id}.erb");
+    fs::write(primary.join(&relative), &frame).unwrap();
+    fs::write(backup.join(&relative), &frame).unwrap();
+    let shown = call("replay.bundle.show",
+        BTreeMap::from([("erb_id".into(), JsonValue::string(&large_id))]), None);
+    assert_eq!(shown.exit, ExitCode::DomainLaw, "{}", shown.human);
+    assert_eq!(shown.envelope.refusal().unwrap().title(), "ErbManifestEncodingFailed");
+    let mut large_verify = verify.clone();
+    large_verify.insert("erb_id".into(), JsonValue::string(&large_id));
+    let refused = call("replay.bundle.verify", large_verify, None);
+    assert_eq!(refused.exit, ExitCode::DomainLaw, "{}", refused.human);
+    assert_eq!(refused.envelope.refusal().unwrap().title(), "ErbReportEncodingFailed");
+    assert_eq!(fs::read(primary.join(&relative)).unwrap(), frame);
+    assert_eq!(fs::read(backup.join(&relative)).unwrap(), frame);
+    fs::rename(backup.join(&relative), root.join("large.erb")).unwrap();
 
     // Keep valid framing, a matching ID and every file intact. Only the
     // expected result of projecting the authority log is different.
@@ -451,7 +481,7 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(fs::metadata(dir).unwrap().permissions().mode() & 0o077, 0);
     }
-    let mut restarted = ServiceNode::open(ProcessRole::Daemon, &recovered, world, [0x67; 32], None).unwrap();
+    let mut restarted = ServiceNode::open(ProcessRole::Daemon, &recovered, world.clone(), [0x67; 32], None).unwrap();
     assert_eq!(restarted.ledger().all_heads(), heads);
     let reader = restarted.sessions_mut().issue("reader", BTreeSet::from([ServiceRoleCap::PublicRead]),
         CallerSurface::InteractiveHuman, "fplined", 1000);
@@ -486,6 +516,20 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let denied = admin.dispatch(request(agent_key, data["bundle_digest"].clone()));
     assert_eq!(denied.exit, ExitCode::Authorization);
     assert_eq!(denied.envelope.refusal().unwrap().code(), 309);
+    for (key, exit, code) in [
+        (None, ExitCode::Usage, 201),
+        (Some("  "), ExitCode::Usage, 201),
+        (Some("unscoped"), ExitCode::Usage, 201),
+        (Some("fpline1:sho.deplocal.1:restore:m0:transfer:FY2025:g0"), ExitCode::Usage, 201),
+        (Some("fpline1:sho.deplocal.2:erb:m0:transfer:FY2025:g0"), ExitCode::Authorization, 305),
+    ] {
+        let mut attempt = request(admin_key.clone(), data["bundle_digest"].clone());
+        attempt.idempotency_key = key.map(str::to_owned);
+        let refused = admin.dispatch(attempt);
+        assert_eq!(refused.exit, exit, "{key:?} {}", refused.human);
+        assert_eq!(refused.envelope.refusal().unwrap().code(), code);
+        assert!(!salvage.exists());
+    }
     assert_eq!(admin.dispatch(request(admin_key.clone(), data["erb_id"].clone())).exit, ExitCode::DomainLaw);
     assert!(!salvage.exists());
     let mut recover = || admin.dispatch(request(admin_key.clone(), data["bundle_digest"].clone()));
@@ -506,4 +550,27 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert_eq!(restored.all_heads(), heads);
     assert_eq!(fs::read(pending.join(format!("{}.erb", sealed.erb_id))).unwrap(), sealed.frame_bytes);
     assert!(!backup.join("erb").exists() && !primary.exists());
+
+    // The caller lost the reply. Only the persisted outcome is available
+    // after restart, with an occupied destination and no source host.
+    drop(admin);
+    fs::rename(&backup, root.join("offline-backup")).unwrap();
+    let mut admin = ServiceNode::open(ProcessRole::Daemon, &control, world, [0x45; 32], None).unwrap();
+    let fresh = admin.sessions_mut().issue("operator", BTreeSet::from([ServiceRoleCap::RepairAdmin]),
+        CallerSurface::InteractiveHuman, "fplined", 1000);
+    let retry = admin.dispatch(request(fresh.clone(), data["bundle_digest"].clone()));
+    assert_eq!(retry.exit, ExitCode::Ok, "{}", retry.human);
+    assert_eq!(retry.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(retry.envelope.data()["status_ref"], data["erb_id"]);
+    let outcome = retry.envelope.data()["outcome_json"].as_str().unwrap();
+    assert_eq!(fpline_envelope::json::parse(outcome.as_bytes()).unwrap(),
+        JsonValue::Object(from_transfer.envelope.data().clone()));
+    let other = root.join("different-target");
+    let mut changed = request(fresh, data["bundle_digest"].clone());
+    changed.args.insert("target".into(), JsonValue::string(other.to_string_lossy()));
+    let conflict = admin.dispatch(changed);
+    assert_eq!(conflict.exit, ExitCode::Conflict);
+    assert_eq!(conflict.envelope.refusal().unwrap().code(), 560);
+    assert!(!other.exists() && !backup.exists());
+    assert_eq!(fs::read(salvage.join(&archive)).unwrap(), original);
 }
