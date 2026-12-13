@@ -377,6 +377,116 @@ fn generation_retirement_is_pinned_and_a_pending_retirement_stays_local() {
     assert_eq!(fs::read(backup.join(marker)).unwrap(), [0x35; 32]);
 }
 
+#[test]
+fn retired_generations_bind_evidence_without_replaying_the_repaired_suffix() {
+    use fpline_ledger::{ContextHead, F2Disposition};
+    let base = temp_dir("retired-evidence");
+    let primary = base.join("primary");
+    let mut cas = CasStore::open(primary.join("cas")).unwrap();
+    let (object, _) = cas.put_bytes(b"retired source").unwrap();
+    let ctx = ContextId::CellSrc;
+    let mut store = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    let time = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_200), Some(1)).unwrap();
+    let delta = DeltaRecord {
+        subject: "retired".into(), kind: "source".into(), lane: "operator".into(),
+        cas_root: Some(object.root), refs: vec![], payload: object.root.as_bytes().to_vec(),
+    };
+    store.append_batch(ctx, "src-1", "writer-src", "rev1", hash(b"stack"),
+        DurabilityClass::Durable, vec![delta], vec![], Some(time)).unwrap();
+    let old = store.active_segment_path(ctx);
+    let relative = "ledger/CELL-SRC/gen-000001.seg";
+    assert_eq!(old, primary.join(relative));
+    let original = fs::read(&old).unwrap();
+    let mut damaged = original.clone();
+    damaged[4 + fpline_formats::frame::HEADER_LEN] ^= 1;
+    fs::write(&old, &damaged).unwrap();
+    let diagnosis = store.log_verify_segment(ctx, 0, false).unwrap();
+    assert!(matches!(diagnosis, F2Disposition::StoppedPossiblyCommitted { verified_prefix_seq: 0, .. }));
+    let plan = store.repair_prepare(ctx, &diagnosis, vec!["anc_0000000000000001".into()]).unwrap();
+    assert_eq!(store.repair_run(&plan, plan.plan_digest).unwrap().new_generation, 2);
+    assert_eq!(store.head(ctx), ContextHead::GENESIS);
+    drop(store);
+
+    let versions = BTreeSet::from([1, 2]);
+    let prepare = || prepare_recovery_bundle(&primary, make_input("backup", false)).unwrap();
+    let copy = |artifact: &PreparedErbArtifact, dir: &std::path::Path| backup_bundle_to_domain(
+        &primary, artifact, dir, "origin", "backup", &versions, &artifact.bundle.registry_epochs,
+    );
+    let partial = prepare();
+    assert_eq!(partial.bundle.segments.len(), 1);
+    assert_eq!(partial.bundle.segments[0].seq, 2);
+    assert_eq!(partial.bundle.absence_list.len(), 1);
+    let loss = &partial.bundle.absence_list[0];
+    assert_eq!(loss.object_ref, "retired_segment:CELL-SRC#1");
+    assert!(loss.reason.contains(&hash(&damaged).to_hex()));
+    let quarantine = base.join("partial");
+    let report = copy(&partial, &quarantine).unwrap();
+    assert!(matches!(&report.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing } if missing.iter().any(|m| m.contains(&loss.object_ref))));
+    assert_eq!(fs::read(&old).unwrap(), damaged);
+    assert!(!quarantine.join(relative).exists());
+    assert!(read_verified_bundle_context(&quarantine, &partial.bundle, ctx).unwrap().is_empty());
+
+    // A second unreadable file at the same path is a different loss.
+    let retained = base.join("retained-damage");
+    fs::rename(&old, &retained).unwrap();
+    fs::write(&old, &damaged[..damaged.len() - 1]).unwrap();
+    let stale = base.join("stale");
+    assert!(matches!(copy(&partial, &stale), Err(RecoveryError::Io(m)) if m.contains("sealed recovery cut")));
+    assert!(!stale.exists());
+    assert_eq!(fs::read(retained).unwrap(), damaged);
+
+    // Recovering the earlier bytes restores their classification and CAS
+    // obligations, but does not undo the reviewed switch to generation two.
+    fs::rename(&old, base.join("shortened")).unwrap();
+    fs::write(&old, &original).unwrap();
+    fs::rename(cas.root_path(object.root), base.join("saved-root")).unwrap();
+    let gap = prepare();
+    assert_eq!(gap.bundle.segments.len(), 2);
+    assert!(gap.bundle.lane_tags.contains("operator"));
+    assert_eq!(gap.bundle.absence_list.len(), 1);
+    let root_id = format!("cas_root:{}", object.root);
+    assert_eq!(gap.bundle.absence_list[0].object_ref, root_id);
+    fs::rename(base.join("saved-root"), cas.root_path(object.root)).unwrap();
+    let full = prepare();
+    assert!(full.bundle.absence_list.is_empty());
+    let backup = base.join("backup");
+    copy(&full, &backup).unwrap();
+    let epochs = &full.bundle.registry_epochs;
+    let verify = |bundle: &EvidenceRecoveryBundle| {
+        let frame = install_frame(&backup, bundle, ERB_CURRENT_VERSION);
+        verify_bundle_at_destination(&backup, &frame, "origin", "backup", &versions, epochs, false, 0)
+    };
+    let mut omitted = gap.bundle;
+    omitted.absence_list.clear();
+    assert!(matches!(verify(&omitted), Err(RecoveryError::Io(m)) if m.contains(&root_id)));
+    let mut downgraded = full.bundle.clone();
+    assert!(downgraded.lane_tags.remove("operator"));
+    assert!(matches!(verify(&downgraded), Err(RecoveryError::Codec(CodecError::InvalidField("lane_join")))));
+
+    let target = base.join("restored");
+    restore_bundle_to_empty_host(&backup, &full.frame_bytes, Some(&full.bundle_digest_hex), &target,
+        "origin", "restore", &versions, epochs, |dir| {
+            let reopened = LedgerStore::open(dir.join("ledger"), "local-posix-fs").map_err(|e| e.to_string())?;
+            assert_eq!(reopened.head(ctx), ContextHead::GENESIS);
+            Ok(false)
+        }).unwrap();
+    assert_eq!(fs::read(target.join(relative)).unwrap(), original);
+    assert_eq!(prepare_recovery_bundle(&target, make_input("backup", false)).unwrap().frame_bytes, full.frame_bytes);
+
+    // A matching receipt for unreadable archived bytes cannot make them
+    // decodable. Also bind a valid empty footer to its directory context.
+    let foreign = fpline_ledger::batch::encode_segment(ContextId::CellFil, &[], 2).unwrap().0;
+    for bytes in [damaged, foreign] {
+        let mut invalid = full.bundle.clone();
+        let retired = invalid.segments.iter_mut().find(|s| s.seq == 1).unwrap();
+        retired.digest = *hash(&bytes).as_bytes();
+        retired.byte_len = bytes.len() as u64;
+        fs::write(backup.join(relative), bytes).unwrap();
+        assert!(matches!(verify(&invalid), Err(RecoveryError::Io(m)) if m.contains("invalid retained")));
+    }
+}
+
 // Install a self-consistent frame so a refusal tests the contents of the
 // inventory, rather than a missing file, stale checksum or wrong bundle ID.
 fn install_frame(dir: &std::path::Path, bundle: &EvidenceRecoveryBundle, version: u16) -> Vec<u8> {

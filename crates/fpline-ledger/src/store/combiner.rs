@@ -689,7 +689,8 @@ impl LedgerStore {
     ) -> Result<RecoveryCut, LedgerError> {
         let root = norm_ledger_dir(root)?;
         Self::check_real_context_dir(&root, false)?;
-        let store = Self::load(root, BackendManifest::current("read-only"), None)?;
+        let mut cut = RecoveryCut::default();
+        let store = Self::load(root, BackendManifest::current("read-only"), None, Some(&mut cut))?;
         if let Some(refusal) = store.degraded.values().next().cloned() {
             return Err(LedgerError::WriterDegraded(refusal));
         }
@@ -707,11 +708,8 @@ impl LedgerStore {
                 )));
             }
         }
-        let mut cut = RecoveryCut {
-            batches: store.batches,
-            checkpoint: store.combiner_checkpoint.persisted,
-            ..RecoveryCut::default()
-        };
+        cut.batches = store.batches;
+        cut.checkpoint = store.combiner_checkpoint.persisted;
         for (id, tx) in store.committed_combiner {
             cut.decisions.insert(commit_name(&id), hash::hash(&tx.record.encode()?));
             for member in tx.record.members {

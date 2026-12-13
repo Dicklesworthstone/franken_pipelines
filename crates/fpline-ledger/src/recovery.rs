@@ -24,7 +24,7 @@ use fpline_runtime::storage::{
 
 use crate::anchor::{Anchor, anchor_number, decode_stored_anchor_json};
 use crate::batch::{ContextId, DeltaRecord, LedgerBatch};
-use crate::store::{LedgerStore, RecoveryCut};
+use crate::store::{LedgerStore, RecoveryCut, read_segment_for_context};
 
 fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
     // The inventory and copy passes read these files before their codecs do.
@@ -369,6 +369,7 @@ fn segment_entry(
 struct SealedLedger {
     segments: Vec<BundleSegmentEntry>,
     receipts: Vec<BundleExternalReceipt>,
+    omissions: Vec<BundleAbsenceEntry>,
     cut: RecoveryCut,
 }
 
@@ -415,30 +416,77 @@ fn sealed_ledger(
     };
     let cut = LedgerStore::read_recovery_cut(&root, archive.map(|a| &a.anchor))
         .map_err(|e| RecoveryError::Io(format!("cannot verify ledger cut: {e}")))?;
+    inventory_ledger(&root, cut, source, include_retirements)
+}
+
+// The writer may still be running. A second file scan must match the exact
+// generation and content that passed ledger recovery, including empty files.
+fn inventory_ledger(
+    root: &Path, mut cut: RecoveryCut, source: LedgerSource, include_retirements: bool,
+) -> Result<SealedLedger, RecoveryError> {
     let mut segments = Vec::new();
     let mut receipts = Vec::new();
+    let mut omissions = Vec::new();
     for ctx in ContextId::ALL_KNOWN {
         let dir = root.join(ctx.as_str());
+        let expected = cut.generations.get(&ctx).copied();
+        let changed = || RecoveryError::Io(format!("ledger generation changed during inventory for {ctx}"));
         if !is_real_dir_present(&dir)? {
+            if expected.is_some() {
+                return Err(changed());
+            }
             continue;
         }
+        let mut found = false;
         for path in sorted_dir_paths(&dir)? {
-            if let Some(seq) = parse_segment_gen(entry_utf8_name(&path)?, &path)? {
-                segments.push(segment_entry(ctx, seq, false, &read_regular_bytes(&path)?)?);
-                // Retirement is published before the generation it applies to.
-                // A record left behind without that generation has no authority.
-                let record = path.with_extension("retirement");
-                if include_retirements && is_regular_present(&record)? {
-                    let bytes = read_regular_bytes(&record)?;
-                    if bytes.len() != 32 {
-                        return Err(RecoveryError::Io(format!("invalid retirement record for {ctx} generation {seq}")));
+            let Some(seq) = parse_segment_gen(entry_utf8_name(&path)?, &path)? else { continue };
+            let (latest, digest) = expected.filter(|(n, _)| seq <= *n).ok_or_else(changed)?;
+            let bytes = read_regular_bytes(&path)?;
+            if seq < latest {
+                // A repair can leave a longer, differently classified
+                // history behind. Never promote its records to live heads.
+                let batches = match read_segment_for_context(ctx, &bytes) {
+                    Ok(batches) => batches,
+                    Err(_) if matches!(source, LedgerSource::Primary) => {
+                        // Quarantined bytes stay at the source. Name the
+                        // loss instead of sealing an undecodable segment.
+                        omissions.push(BundleAbsenceEntry {
+                            object_ref: format!("retired_segment:{ctx}#{seq}"),
+                            reason: format!("unverified retired generation, digest {}", hash(&bytes)),
+                        });
+                        continue;
                     }
-                    receipts.push(BundleExternalReceipt {
-                        receipt_id: format!("{RETIREMENT}{ctx}:{seq}"),
-                        digest: *hash(&bytes).as_bytes(),
-                    });
+                    Err(e) => return Err(RecoveryError::Io(format!("invalid retained {ctx}#{seq}: {e}"))),
+                };
+                for delta in batches.into_iter().flat_map(|b| b.deltas) {
+                    cut.retired_lanes.insert(delta.lane);
+                    cut.retired_roots.extend(delta.cas_root);
                 }
             }
+            let entry = segment_entry(ctx, seq, false, &bytes)?;
+            if seq == latest {
+                if &entry.digest != digest.as_bytes() {
+                    return Err(changed());
+                }
+                found = true;
+            }
+            segments.push(entry);
+            // Retirement is published before the generation it applies to.
+            // A record left behind without that generation has no authority.
+            let record = path.with_extension("retirement");
+            if include_retirements && is_regular_present(&record)? {
+                let bytes = read_regular_bytes(&record)?;
+                if bytes.len() != 32 {
+                    return Err(RecoveryError::Io(format!("invalid retirement record for {ctx} generation {seq}")));
+                }
+                receipts.push(BundleExternalReceipt {
+                    receipt_id: format!("{RETIREMENT}{ctx}:{seq}"),
+                    digest: *hash(&bytes).as_bytes(),
+                });
+            }
+        }
+        if expected.is_some() && !found {
+            return Err(changed());
         }
     }
     for (&(ctx, seq), &digest) in &cut.snapshots {
@@ -461,7 +509,7 @@ fn sealed_ledger(
             receipt_id: CHECKPOINT.into(), digest: *digest.as_bytes(),
         });
     }
-    Ok(SealedLedger { segments, receipts, cut })
+    Ok(SealedLedger { segments, receipts, omissions, cut })
 }
 
 /// Scan `<data_dir>` authority files (`ledger/`, `cas/`, `ops/forecast_vault.json`), seal a
@@ -510,7 +558,7 @@ pub fn prepare_recovery_bundle_checked(
     } else {
         None
     };
-    let SealedLedger { segments, receipts: mut external_receipts, cut } =
+    let SealedLedger { segments, receipts: mut external_receipts, omissions, cut } =
         sealed_ledger(data_dir, archive.as_ref(), LedgerSource::Primary, true)?;
     if let Some(entry) = archive {
         external_receipts.push(BundleExternalReceipt {
@@ -588,6 +636,7 @@ pub fn prepare_recovery_bundle_checked(
 
     let mut lane_tags = input.extra_lanes;
     lane_tags.extend(ledger_deltas(&cut).map(|delta| delta.lane.clone()));
+    lane_tags.extend(cut.retired_lanes.iter().cloned());
     let blinding_vault_included = if input.include_blinding_vault && let Some(bytes) = read_vault(data_dir)? {
         check_forecasts(check_vault, &cut, Some(&bytes))?;
         lane_tags.insert("internal".into());
@@ -600,6 +649,7 @@ pub fn prepare_recovery_bundle_checked(
     };
 
     let mut absence_list = input.absence_list;
+    absence_list.extend(omissions);
     if segments.is_empty() && cas_objects.is_empty() && absence_list.is_empty() {
         absence_list.push(BundleAbsenceEntry {
             object_ref: "ledger:genesis-empty".into(),
@@ -939,12 +989,22 @@ fn verified_cut_from(
     actual.segments.sort_by(|a, b| (&a.context, a.seq).cmp(&(&b.context, b.seq)));
     actual.receipts.sort_by(|a, b| a.receipt_id.cmp(&b.receipt_id));
     let expected = bundle.external_receipts.iter().filter(|r| ledger_receipt(&r.receipt_id));
-    if actual.segments != bundle.segments || !actual.receipts.iter().eq(expected) {
+    // Decoded absence entries are ordered by object_ref. The source digest
+    // in the reason also has to match a loss recorded at preparation.
+    let declared = |loss: &BundleAbsenceEntry| {
+        bundle.absence_list.binary_search_by(|a| a.object_ref.cmp(&loss.object_ref))
+            .is_ok_and(|i| bundle.absence_list.get(i) == Some(loss))
+    };
+    if actual.segments != bundle.segments || !actual.receipts.iter().eq(expected)
+        || !actual.omissions.iter().all(declared)
+    {
         return Err(RecoveryError::Io("ledger contents differ from the sealed recovery cut".into()));
     }
     // Segment metadata only gives the context's minimum classification.
     // Individual records can require additional lanes, even within one segment.
-    if ledger_deltas(&actual.cut).any(|delta| !bundle.lane_tags.contains(&delta.lane)) {
+    if !actual.cut.retired_lanes.is_subset(&bundle.lane_tags)
+        || ledger_deltas(&actual.cut).any(|delta| !bundle.lane_tags.contains(&delta.lane))
+    {
         return Err(CodecError::InvalidField("lane_join").into());
     }
     Ok((actual.cut, archive))
@@ -972,7 +1032,8 @@ fn referenced_cas_gaps(
     dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut,
     observed: Option<&DestinationInventory>,
 ) -> Result<BTreeSet<String>, RecoveryError> {
-    let mut unlisted: BTreeSet<_> = ledger_deltas(cut).filter_map(|d| d.cas_root).collect();
+    let mut unlisted = cut.retired_roots.clone();
+    unlisted.extend(ledger_deltas(cut).filter_map(|d| d.cas_root));
     let mut gaps = BTreeSet::new();
     let chunks: BTreeMap<_, _> = bundle.cas_objects.iter()
         .map(|c| (c.root_digest, c.byte_len)).collect();
@@ -1702,4 +1763,43 @@ fn count_files_recursive(dir: &Path) -> Result<usize, RecoveryError> {
         }
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ContextId, LedgerSource, LedgerStore, RecoveryError, fs, inventory_ledger};
+
+    #[test]
+    fn generation_inventory_must_match_the_files_seen_by_restart() {
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("bd308-inventory-{}-{started}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let ctx = ContextId::CellFil;
+        let dir = root.join(ctx.as_str());
+        fs::create_dir(&dir).unwrap();
+        let read = || LedgerStore::read_recovery_cut(&root, None).unwrap();
+        let capture = |cut| inventory_ledger(&root, cut, LedgerSource::Primary, true);
+        let changed = |cut| {
+            assert!(matches!(capture(cut), Err(RecoveryError::Io(m))
+                if m.contains("generation changed") && m.contains(ctx.as_str())));
+        };
+
+        // Both encodings have the same valid empty head. Changing only the
+        // version between replay and inventory must still invalidate the cut.
+        let before = read();
+        let first = dir.join("gen-000001.seg");
+        fs::write(&first, crate::encode_segment(ctx, &[], 1).unwrap().0).unwrap();
+        changed(before);
+        let legacy = read();
+        let bytes = crate::encode_segment(ctx, &[], 2).unwrap().0;
+        fs::write(&first, &bytes).unwrap();
+        changed(legacy);
+        let current = read();
+        fs::write(dir.join("gen-000002.seg"), &bytes).unwrap();
+        changed(current);
+        assert_eq!(capture(read()).unwrap().segments.len(), 2);
+        let both = read();
+        fs::rename(&dir, root.join("retained")).unwrap();
+        changed(both);
+    }
 }

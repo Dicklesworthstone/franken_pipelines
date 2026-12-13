@@ -352,6 +352,12 @@ struct WriterLock {
 #[derive(Default)]
 pub(crate) struct RecoveryCut {
     pub batches: BTreeMap<ContextId, Vec<LedgerBatch>>,
+    /// The latest ordinary file per context, before a committed snapshot
+    /// can supersede it. Inventory must read these exact bytes.
+    pub generations: BTreeMap<ContextId, (u64, Digest)>,
+    /// Older generations travel as evidence but never enter writer replay.
+    pub retired_lanes: BTreeSet<String>,
+    pub retired_roots: BTreeSet<Digest>,
     pub snapshots: BTreeMap<(ContextId, u64), Digest>,
     pub decisions: BTreeMap<String, Digest>,
     pub checkpoint: Option<Digest>,
@@ -506,11 +512,12 @@ impl LedgerStore {
             #[cfg(unix)]
             pinned_lock_id,
         };
-        Self::load(root_dir, BackendManifest::current(filesystem_label), Some(writer))
+        Self::load(root_dir, BackendManifest::current(filesystem_label), Some(writer), None)
     }
 
     fn load(
         root_dir: PathBuf, backend_manifest: BackendManifest, writer: Option<WriterLock>,
+        recovery: Option<&mut RecoveryCut>,
     ) -> Result<Self, LedgerError> {
         let mut store = Self {
             root_dir,
@@ -532,6 +539,14 @@ impl LedgerStore {
             ],
         };
         store.load_existing_segments()?;
+        if let Some(cut) = recovery {
+            for (&ctx, &generation) in &store.generations {
+                let pin = store.active_segments.get(&ctx).ok_or_else(|| LedgerError::Io {
+                    detail: format!("missing verified generation for {ctx}"),
+                })?;
+                cut.generations.insert(ctx, (generation, pin.digest));
+            }
+        }
         store.load_committed_transactions()?;
         // The provider may be installed by a different transaction, so only
         // check historical witnesses after every context has been recovered.
@@ -1879,6 +1894,13 @@ pub fn read_segment_batches_readonly(bytes: &[u8]) -> Result<Vec<LedgerBatch>, S
     } else {
         LedgerBatch::decode_frame(first).map_err(|e| e.to_string())?.0.context
     };
+    read_segment_for_context(context, bytes)
+}
+
+/// Bind even an empty segment's footer to its owning directory.
+pub(crate) fn read_segment_for_context(
+    context: ContextId, bytes: &[u8],
+) -> Result<Vec<LedgerBatch>, String> {
     let mut contents = SegmentContents::default();
     match verify_segment_against_history(context, bytes, 0, false, &[], Some(&mut contents)) {
         F2Disposition::Healthy { .. } => Ok(contents.batches),
