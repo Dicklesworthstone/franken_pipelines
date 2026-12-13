@@ -918,6 +918,7 @@ dependencies = [
  "fpline-claim",
  "fpline-core",
  "fpline-cos",
+ "fpline-coupon",
  "fpline-crosswalk",
  "fpline-envelope",
  "fpline-filing",

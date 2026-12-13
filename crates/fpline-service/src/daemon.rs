@@ -3729,17 +3729,6 @@ impl ServiceNode {
         }
         Ok(Ok((scoped_key, req_digest)))
     }
-
-    pub(crate) fn begin_optional_keyed_write(&mut self, session: &VerifiedSession, verb: &str, ctx: Option<&str>, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>, conflict_msg: &str, label: &str) -> Result<(Option<String>, String), ServiceReply> {
-        match self.check_optional_keyed(session, verb, ctx, args, idem_key, conflict_msg)? {
-            Ok(pair) => Ok(pair),
-            Err((key, rec)) => {
-                let anchor = self.flush_replay_durability(session, ctx, verb)?;
-                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), ("status_ref".into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
-                Err(self.reply_ok(verb, anchor, data, format!("{label} replay (already_prepared) for key {key}")))
-            }
-        }
-    }
 }
 
 fn count_regular_files_readonly(dir: &Path) -> usize {

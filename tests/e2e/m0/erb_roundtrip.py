@@ -1,0 +1,157 @@
+"""Exercise a real M0 backup after the primary and its process have gone offline."""
+
+import contextlib
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import keys_m0_matrix as km
+import testlog_v1 as tl
+
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = Path(__file__).with_suffix(".sh")
+FACT = {
+    "fact_id": "ff_bd308_live_01", "company_id": "C001060", "form_kind": "Form6",
+    "report_year": 2025, "schedule": "p700", "line_code": "11", "account": "400",
+    "amount_unit": "bbl", "amount_mantissa": "207500000", "amount_scale": 0,
+}
+
+
+@contextlib.contextmanager
+def running(binary, cli, cli_digest, work, name, data):
+    # Different sockets and credentials for each cold process.
+    sock, op, owner, ci = [work / f"{name}.{suffix}" for suffix in ("sock", "op", "owner", "ci")]
+    proc = km._start_daemon(binary, data, sock, op, owner, ci)
+    try:
+        yield km.Client(sock, cli, cli_digest), op
+    finally:
+        km._stop_daemon(proc)
+
+
+def run(binary, cli, log):
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("xb"):
+        pass
+    inputs = {
+        "bin:fplined": tl.blake3_file(binary),
+        "fixtures": tl.blake3_bytes(tl.canonical_json(FACT).encode()),
+        "driver": tl.blake3_file(__file__),
+        "registry": tl.blake3_file(str(ROOT / "registries/replay_classes.toml")),
+        "stack_lock": tl.blake3_file(str(ROOT / "franken-stack.lock")),
+    }
+    if cli:
+        inputs["bin:fpline"] = tl.blake3_file(cli)
+    label, inputs["commit"] = tl.commit_digest(str(ROOT), list(inputs.values()))
+    writer = tl.TestlogWriter("BD-308", str(ROOT), str(SCRIPT), "m0", inputs, label,
+                              replay_argv=["env", f"FPLINED_BIN={binary}", f"FPLINE_BIN={cli}", "bash", str(SCRIPT)])
+
+    def record(step, passed, elapsed, execution, reason, evidence):
+        writer.emit(step=step, inputs=evidence, expected=km._exp_bool(True, "spec:BD-308"),
+                    observed=km._tbool(passed), cmp_op="eq", verdict="PASS" if passed else "FAIL",
+                    decision="accepted" if passed else "refused", reason=None if passed else reason,
+                    refusal=None, fault=None, exec_rec=execution, elapsed_ms=elapsed)
+
+    def request(step, host, verb, args, check, key=None, before=None):
+        words = verb.split(".")
+        for field, value in args.items():
+            words.append("--" + field.replace("_", "-"))
+            if value is not True:
+                words.append(str(value))
+        client, cred = host
+        rc, env, raw, execution, elapsed = client.invoke(cred, words, verb, args, key, anchor_before=before)
+        data = env.get("data") or {}
+        passed = rc == 0 and env.get("event") == "result" and bool(check(data))
+        code, title = km._refusal_pair(env)
+        record(step, passed, elapsed, execution, f"{verb} failed its postcondition (exit {rc}, {code} {title})",
+               {"envelope": tl.blake3_bytes(raw)})
+        if not passed:
+            raise RuntimeError(f"{step} failed")
+        return env
+
+    report = None
+    scratch = (contextlib.nullcontext(tempfile.mkdtemp(prefix="erb_", dir="/tmp"))
+               if os.environ.get("FPLINE_KEEP_TEST_TMP") == "1"
+               else tempfile.TemporaryDirectory(prefix="erb_", dir="/tmp"))
+    with scratch as directory:
+        work = Path(directory)
+        primary, backup, target = (work / name for name in ("primary", "backup", "target"))
+        boot = (binary, cli, inputs.get("bin:fpline"), work)
+        started = time.monotonic()
+        try:
+            with running(*boot, "source", primary) as source:
+                filing = request("erb.ingest", source, "filing.ingest", FACT, lambda d: d.get("already_prepared") is not True,
+                                 f"fpline1:{km.WORLD}:fil:C001060:ff_bd308_live_01:FY2025:g0")
+                anchor = filing["anchor"]
+                baseline = request("erb.source_replay", source, "replay.verify", {"anchor": anchor},
+                                   lambda d: d["verified"] and d["authority_unchanged"] and d["batches_verified"] > 0)
+                projection = baseline["data"]["projection_digest"]
+                prepared = request("erb.prepare", source, "replay.bundle.prepare", {
+                    "anchor": anchor, "class": "decode", "destination": str(backup),
+                    "destination_domain": "backup-host-b",
+                }, lambda d: d["anchor_id"] == anchor and d["requested_class"] == "decode"
+                   and d["backup_verified"] is True and d["backup_complete"] is False
+                   and d["backup_placement"] == "same_device",
+                   f"fpline1:{km.WORLD}:erb:m0:cut1:FY2025:g0", anchor)["data"]
+                pin, erb_id = prepared["bundle_digest"], prepared["erb_id"]
+                relative = Path("erb") / f"{erb_id}.erb"
+                frame = (primary / relative).read_bytes()
+                archive = Path("ops") / f"{anchor}.json"
+                sealed = (primary / archive).read_bytes()
+                copied = ((backup / relative).read_bytes() == frame and (backup / archive).read_bytes() == sealed
+                          and not (backup / "projection").exists())
+                record("erb.backup.copy", copied, (time.monotonic() - started) * 1000, None,
+                       "Backup differs from the sealed source", {"frame": tl.blake3_bytes(frame), "anchor": tl.blake3_bytes(sealed)})
+                if not copied:
+                    raise RuntimeError("backup copy failed")
+            primary.rename(work / "offline")
+            with running(*boot, "admin", work / "admin") as admin:
+                verify = {"digest": pin, "destination": str(backup), "verify_rebuild": True}
+                verified = request("erb.backup.verify_dest", admin, "replay.bundle.verify", verify,
+                                   lambda d: d["report"]["erb_id"] == erb_id and d["report"]["projections_rebuilt_from_genesis"])
+                request("restore.step1_digest", admin, "replay.bundle.verify", {**verify, "digest": pin.upper()},
+                        lambda d: len(pin) == 64 and erb_id == "erb_" + pin[:16]
+                        and d["report"] == verified["data"]["report"] and not target.exists())
+                stale = backup / "projection" / "stale.db"
+                stale.parent.mkdir()
+                stale.write_bytes(b"must not be installed")
+                restored = request("restore.step2_install", admin, "replay.restore.run", {
+                    "digest": pin, "source_dir": str(backup), "target": str(target),
+                    "destination_domain": "recovery-host-c",
+                }, lambda d: not d["already_prepared"] and d["report"]["anchor_id"] == anchor
+                   and (target / archive).read_bytes() == sealed and (target / relative).read_bytes() == frame,
+                   f"fpline1:{km.WORLD}:erb:m0:restore1:FY2025:g0")
+                report = restored["data"]["report"]
+            backup.rename(work / "offline-backup")
+            with running(*boot, "restored", target) as cold:
+                request("restore.step3_rebuild", cold, "replay.verify",
+                        {"anchor": anchor, "expected_projection_digest": projection},
+                        lambda d: d["verified"] and d["authority_unchanged"] and d["projection_digest"] == projection
+                        and d["batches_verified"] == baseline["data"]["batches_verified"]
+                        and report["projections_rebuilt_from_genesis"] and report["copied_projections_ignored"] == 1
+                        and not (target / "projection/stale.db").exists())
+                request("restore.step4_verify", cold, "replay.bundle.show", {"digest": pin},
+                        lambda d: d["bundle_digest"] == pin and d["anchor_id"] == anchor
+                        and not primary.exists() and not backup.exists())
+                classes = report["classes"]
+                missing = "forecast_blinding_vault(OPEN-SUB-14)"
+                honest = (classes == verified["data"]["report"]["classes"]
+                          and all(classes[c] == {"status": "partial", "missing": [missing]} for c in ("integrity", "decode"))
+                          and all(classes[c]["status"] == "not_met" for c in ("reproduce", "reexecute")))
+                record("restore.step5_report", honest, (time.monotonic() - started) * 1000, None,
+                       "Unexpected recovery classes or missing evidence", {"report": tl.blake3_bytes(tl.canonical_json(report).encode())})
+        except Exception as exc:
+            if not writer.step_fail:
+                record("erb.harness", False, (time.monotonic() - started) * 1000, None,
+                       str(exc).encode("ascii", "replace")[:480].decode() or type(exc).__name__, {})
+    receipt = writer.finish_and_write(str(log))
+    print(json.dumps({"log": str(log), "log_digest": receipt["log_digest"], "verdict": receipt["verdict"],
+                      "transport": "fpline-cli" if cli else "unix-socket", "report": report}, sort_keys=True))
+    return 0 if receipt["verdict"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1], sys.argv[2], Path(sys.argv[3])))
