@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+mod gate_inputs;
 
 #[test]
 fn release_requires_the_candidate_graph_and_replays_its_checked_digest() {
@@ -18,7 +19,11 @@ fn release_requires_the_candidate_graph_and_replays_its_checked_digest() {
     let dir = std::env::temp_dir().join(format!("bd961-{}-{}", std::process::id(), start.as_nanos()));
     std::fs::create_dir(&dir).expect("fresh BD-961 testlog directory");
     let log = dir.join("publication.ndjson");
+    let data = dir.join("node");
+    let source = gate_inputs::seed(&data);
     let result = Command::new("bash").arg(root.join("tests/e2e/bd-961.sh"))
+        .env("FPLINE_TEST_CAPTURE_DIR", data)
+        .env("FPLINE_TEST_CAPTURE_DIGEST", source.content_digest.to_hex())
         .env("FPLINE_BIN", companion("FPLINE_BIN", "fpline"))
         .env("FPLINED_BIN", daemon)
         .env("XTASK_BIN", companion("XTASK_BIN", "xtask"))

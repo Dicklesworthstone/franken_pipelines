@@ -20,6 +20,8 @@ use fpline_core::{DeploymentId, Opid, WorldId};
 #[cfg(feature = "m0")]
 #[path = "support/ratebase_closure.rs"]
 mod ratebase_closure;
+#[cfg(feature = "m0")]
+mod gate_inputs;
 use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_service::{
     CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap, SessionCredential,
@@ -792,6 +794,8 @@ fn rates_questions_replay_only_the_requested_cut_and_never_infer_a_year_from_a_g
 #[test]
 fn gate_rerun_invalidation_multi_fail_stop_and_explain_id_resolution() {
     let dir = temp_dir("gate_exp");
+    #[cfg(feature = "m0")]
+    let input = gate_inputs::seed(&dir);
     let mut node = open_node(&dir);
     let ci_cred = node.sessions_mut().issue(
         "ci-bot",
@@ -850,6 +854,8 @@ fn gate_rerun_invalidation_multi_fail_stop_and_explain_id_resolution() {
                 ("KA-RB-03", "M0"), ("KA-RB-04", "M0"), ("GATE-RB-04", "M0"),
             ].into_iter().enumerate() {
                 let mut child = args.clone();
+                #[cfg(feature = "m0")]
+                child.insert("input_digests".into(), JsonValue::Array(vec![JsonValue::string(input.content_digest.to_hex())]));
                 child.insert("gate_id".into(), JsonValue::string(gate));
                 child.insert("stage".into(), JsonValue::string(stage));
                 let key = format!("fpline1:sho.deplocal.1:gate:{gate}:M0:CHILD{i}:g{generation}");
@@ -2120,6 +2126,8 @@ fn gate_run_gate_rb_01_evaluates_composite_and_refuses_live_mode_305() {
 
     // 2. Shadow mode: mint a real cut anchor first, then evaluate incomplete -> FAIL + stop_request -> PASS.
     let dir = temp_dir("rb01-shadow");
+    let input = gate_inputs::seed(&dir);
+    let cited = JsonValue::Array(vec![JsonValue::string(input.content_digest.to_hex())]);
     let mut node = open_node(&dir);
     let ci = node.sessions_mut().issue(
         "ci-runner",
@@ -2198,6 +2206,7 @@ fn gate_run_gate_rb_01_evaluates_composite_and_refuses_live_mode_305() {
             ("outcome".into(), JsonValue::string("FAIL")),
             ("subject".into(), JsonValue::string("M0")),
             ("commit".into(), JsonValue::string("deadbeef")),
+            ("input_digests".into(), cited.clone()),
             ("anchor".into(), JsonValue::string(cut_anc)),
         ]),
         Some("fpline1:sho.deplocal.1:gate:GATE-RB-04:M0:NT:g1"),
@@ -2243,6 +2252,7 @@ fn gate_run_gate_rb_01_evaluates_composite_and_refuses_live_mode_305() {
                 ("outcome".into(), JsonValue::string("PASS")),
                 ("subject".into(), JsonValue::string("M0")),
                 ("commit".into(), JsonValue::string("deadbeef")),
+                ("input_digests".into(), cited.clone()),
                 ("anchor".into(), JsonValue::string(cut_anc)),
             ]),
             Some(&key),

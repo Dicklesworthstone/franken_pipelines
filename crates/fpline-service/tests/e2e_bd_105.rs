@@ -8,6 +8,7 @@ use fpline_core::hash::hash;
 use fpline_formats::testlog::parse_source_json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+mod gate_inputs;
 
 fn discover_sibling_bin(fplined_bin: &Path, env_var: &str, bin_name: &str) -> Option<PathBuf> {
     if let Ok(p) = std::env::var(env_var)
@@ -41,7 +42,12 @@ fn e2e_bd_105_m0_vertical_slice_and_check_facts() {
     let out_log = std::env::temp_dir().join(format!("fpline_bd105_{}.ndjson", std::process::id()));
 
     let mut cmd = Command::new("bash");
+    let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let data = std::env::temp_dir().join(format!("bd105-{}-{}", std::process::id(), start.as_nanos()));
+    let source = gate_inputs::seed(&data);
     cmd.arg(&script)
+        .env("FPLINE_TEST_CAPTURE_DIR", data)
+        .env("FPLINE_TEST_CAPTURE_DIGEST", source.content_digest.to_hex())
         .arg(&out_log)
         .env("FPLINED_BIN", &fplined_bin);
     if let Some(fb) = discover_sibling_bin(&fplined_bin, "FPLINE_BIN", "fpline") {

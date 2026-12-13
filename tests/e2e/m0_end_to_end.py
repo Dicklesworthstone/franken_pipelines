@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -122,6 +123,9 @@ def _run_suite(
         start_inputs["bin:fpline"] = fpline_dig
     if xtask_dig is not None:
         start_inputs["bin:xtask"] = xtask_dig
+    seed = os.environ.get("FPLINE_TEST_CAPTURE_DIR")
+    if seed:
+        start_inputs["source"] = "blake3:" + os.environ["FPLINE_TEST_CAPTURE_DIGEST"]
 
     writer = tl.TestlogWriter(
         bead="BD-105",
@@ -163,7 +167,10 @@ def _run_suite(
     with tempfile.TemporaryDirectory(prefix="fpl_bd105_", dir=_short_tmp_parent()) as td:
         root = Path(td)
         data_dir = root / "node"
-        data_dir.mkdir()
+        if seed:
+            shutil.copytree(seed, data_dir)
+        else:
+            data_dir.mkdir()
         sock = root / "fplined.sock"
         op_cred = root / "op.cred.json"
         owner_cred = root / "owner.cred.json"
@@ -315,12 +322,15 @@ def _run_suite(
             ]
             t_reg = time.monotonic()
             registered_ids: dict[str, str] = {}
+            source = os.environ["FPLINE_TEST_CAPTURE_DIGEST"]
             for gid, stg, pl, gs in stages:
                 cli_w = [
                     "gate", "register", "--gate-id", gid, "--stage", stg, "--outcome", "PASS",
+                    "--input-digest", source,
                     "--subject", "M0", "--commit", "slice105", "--anchor", cut_anc,
                 ]
                 wire_a: dict[str, Any] = {
+                    "input_digests": [source],
                     "gate_id": gid, "stage": stg, "outcome": "PASS",
                     "subject": "M0", "commit": "slice105", "anchor": cut_anc,
                 }
@@ -406,9 +416,10 @@ def _run_suite(
                 [
                     "gate", "register", "--gate-id", "KA-RB-01", "--stage", "nopr", "--outcome", "FAIL",
                     "--subject", "M0", "--commit", "slice105-bad", "--anchor", cut_anc,
+                    "--input-digest", source,
                 ],
                 "gate.register",
-                {"gate_id": "KA-RB-01", "stage": "nopr", "outcome": "FAIL", "subject": "M0", "commit": "slice105-bad", "anchor": cut_anc},
+                {"gate_id": "KA-RB-01", "stage": "nopr", "outcome": "FAIL", "subject": "M0", "commit": "slice105-bad", "anchor": cut_anc, "input_digests": [source]},
                 f"fpline1:{WORLD}:gate:KA-RB-01:M0:NT:g3",
             )
             fd = f_env.get("data") or {}
@@ -473,9 +484,10 @@ def _run_suite(
                 [
                     "gate", "register", "--gate-id", "KA-RB-01", "--stage", "nopr", "--outcome", "PASS",
                     "--subject", "M0", "--commit", "slice105-fixed", "--anchor", cut_anc,
+                    "--input-digest", source,
                 ],
                 "gate.register",
-                {"gate_id": "KA-RB-01", "stage": "nopr", "outcome": "PASS", "subject": "M0", "commit": "slice105-fixed", "anchor": cut_anc},
+                {"gate_id": "KA-RB-01", "stage": "nopr", "outcome": "PASS", "subject": "M0", "commit": "slice105-fixed", "anchor": cut_anc, "input_digests": [source]},
                 f"fpline1:{WORLD}:gate:KA-RB-01:M0:NT:g4",
             )
             step_ok("hard_stop.newer_pass_registered", ms, rc == 0, "accepted", f"fix register failed: {fix_env}", ex_fix)

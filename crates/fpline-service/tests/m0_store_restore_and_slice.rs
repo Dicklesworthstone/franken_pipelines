@@ -14,6 +14,7 @@
 
 #[path = "support/ratebase_closure.rs"]
 mod ratebase_closure;
+mod gate_inputs;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -394,11 +395,80 @@ fn gate_restore_01_empty_host_restore_from_ledger_and_cas_preserves_filings_fore
 }
 
 #[test]
+fn ratebase_requires_a_governed_capture_available_at_the_original_anchor() {
+    use fpline_ledger::ContextId;
+    let dir = temp_dir("bd959-source");
+    let open = || ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), [0x52; 32], None).unwrap();
+    let mut node = open();
+    let reader = node.sessions_mut().issue("reader", BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (exit, empty) = call(&mut node, &reader, "world.show", BTreeMap::new(), None);
+    assert_eq!(exit, ExitCode::Ok, "{empty:?}");
+    let early = empty.get("anchor").unwrap().clone();
+    drop(node);
+    let source = gate_inputs::seed(&dir);
+    let mut node = open();
+    let ci = node.sessions_mut().issue("ci", BTreeSet::from([ServiceRoleCap::PublicRead, ServiceRoleCap::CiGateRunner]),
+        CallerSurface::InteractiveHuman, "fplined", 1000);
+    let harvester = node.sessions_mut().issue("manual", BTreeSet::from([ServiceRoleCap::Harvester]),
+        CallerSurface::InteractiveHuman, "fplined", 1000);
+    let bytes = "manual comparison panel";
+    let (exit, uploaded) = call(&mut node, &harvester, "survey.raw.register", BTreeMap::from([
+        ("source_key".into(), JsonValue::string("fixture.ratebase")),
+        ("locator".into(), JsonValue::string("https://example.invalid/manual.txt")),
+        ("raw_text".into(), JsonValue::string(bytes)), ("terms_resolved".into(), JsonValue::Bool(true)),
+    ]), Some("fpline1:sho.deplocal.1:raw:fixture:panel:202601:g0"));
+    assert_eq!(exit, ExitCode::Ok, "{uploaded:?}");
+    let current = uploaded.get("anchor").unwrap();
+    let captures = node.ledger().head(ContextId::CellSrc);
+    for (case, anchor, kind, digests, eligible) in [
+        ("EARLY", &early, "K", vec![source.content_digest], false),
+        ("MANUAL", current, "K", vec![hash(bytes.as_bytes())], false),
+        ("MIXED", current, "K", vec![source.content_digest, hash(bytes.as_bytes())], false),
+        ("OTHER", current, "D", vec![source.content_digest], false),
+        ("GOVERNED", current, "K", vec![source.content_digest], true),
+    ] {
+        let query = BTreeMap::from([
+            ("gate_id".to_owned(), JsonValue::string("GATE-RB-01")),
+            ("anchor".into(), anchor.clone()), ("commit".into(), JsonValue::string(case)),
+            ("subject".into(), JsonValue::string("M0")),
+        ]);
+        let mut child = query.clone();
+        child.insert("gate_id".into(), JsonValue::string("GATE-STORE-01"));
+        child.insert("stage".into(), JsonValue::string("k"));
+        child.insert("claim_kind".into(), JsonValue::string(kind));
+        child.insert("outcome".into(), JsonValue::string("PASS"));
+        child.insert("input_digests".into(), JsonValue::Array(digests.into_iter()
+            .map(|d| JsonValue::string(d.to_hex())).collect()));
+        let key = format!("fpline1:sho.deplocal.1:gate:GATE-STORE-01:M0:{case}:g1");
+        let (exit, receipt) = call(&mut node, &ci, "gate.register", child, Some(&key));
+        assert_eq!(exit, ExitCode::Ok, "{case}: {receipt:?}");
+        let id = receipt.get("data").unwrap().get("record_id").unwrap();
+        let head = node.ledger().head(ContextId::CellGate);
+        let (exit, verdict) = call(&mut node, &ci, "gate.run", query, None);
+        assert_eq!(exit, ExitCode::Ok, "{case}: {verdict:?}");
+        let data = verdict.get("data").unwrap();
+        assert_eq!(data.get("disposition").unwrap().as_str(), Some("NOT-RUN"));
+        let JsonValue::Array(rows) = data.get("blocking_stages").unwrap() else { panic!("missing stages") };
+        assert_eq!(rows.len(), 9);
+        let selected: Vec<_> = rows.iter().filter_map(|r| r.get("selected_record_id")?.as_str()).collect();
+        assert_eq!(selected, if eligible { vec![id.as_str().unwrap()] } else { vec![] }, "{case}: {data:?}");
+        if !eligible && kind == "K" {
+            assert!(rows.iter().any(|r| r.get("missing_reason").and_then(JsonValue::as_str) == Some("input_not_m0_ingested")));
+        }
+        assert_eq!(node.ledger().head(ContextId::CellGate), head);
+        assert_eq!(node.ledger().head(ContextId::CellSrc), captures);
+    }
+}
+
+#[test]
 fn ratebase_queries_cannot_relabel_review_inputs_and_replay_keeps_the_original_cohort() {
     use fpline_ledger::ContextId;
     use fpline_ratebase::gate_rb01::GateRb01Stage;
 
     let dir = temp_dir("bd959-cohort");
+    let input = gate_inputs::seed(&dir);
+    let cited = JsonValue::Array(vec![JsonValue::string(input.content_digest.to_hex())]);
     let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), [0x52; 32], None).unwrap();
     let ci = node.sessions_mut().issue("cohort-ci", BTreeSet::from([
         ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::CiGateRunner,
@@ -425,6 +495,7 @@ fn ratebase_queries_cannot_relabel_review_inputs_and_replay_keeps_the_original_c
         for (i, slot) in GateRb01Stage::BLOCKING.iter().enumerate() {
             let (gate, stage) = slot.child_gate_and_stage();
             let mut child = base.clone();
+            child.insert("input_digests".into(), cited.clone());
             child.insert("gate_id".into(), JsonValue::string(gate));
             child.insert("stage".into(), JsonValue::string(stage));
             child.insert("outcome".into(), JsonValue::string("PASS"));
@@ -452,6 +523,17 @@ fn ratebase_queries_cannot_relabel_review_inputs_and_replay_keeps_the_original_c
             continue;
         }
         assert_eq!(result.get("disposition").unwrap().as_str(), Some("PASS"));
+        assert_eq!(result.get("m0_ingested_input_check").unwrap().as_str(), Some("enforced_against_admitted_m0_inputs"));
+        let mut pinned = query.clone();
+        pinned.insert("admitted_m0_inputs".into(), cited.clone());
+        let (exit, exact) = call(&mut node, &ci, "gate.run", pinned.clone(), None);
+        assert_eq!(exit, ExitCode::Ok, "{exact:?}");
+        assert_eq!(exact.get("data").unwrap().get("verdict_digest"), Some(&digest));
+        pinned.insert("admitted_m0_inputs".into(), JsonValue::Array(vec![cohort.clone()]));
+        assert_eq!(call(&mut node, &ci, "gate.run", pinned, None).0, ExitCode::Usage);
+        let mut bypass = query.clone();
+        bypass.insert("enforce_m0_ingested_inputs".into(), JsonValue::Bool(false));
+        assert_eq!(call(&mut node, &ci, "gate.run", bypass, None).0, ExitCode::Usage);
         let mut ambiguous = publish.clone();
         ambiguous.insert("filing_cohort_digest".into(), JsonValue::string(hash(b"another cohort").to_hex()));
         assert_eq!(call(&mut node, &ci, "gate.register", ambiguous, Some(key)).0, ExitCode::Usage);
@@ -488,8 +570,44 @@ fn ratebase_queries_cannot_relabel_review_inputs_and_replay_keeps_the_original_c
             assert_eq!(data.get("overall_pass"), Some(&JsonValue::Bool(eligible)), "{data:?}");
         };
         check(&mut node, false, true);
+        // A valid parent, child and original request cannot compensate for
+        // loss of the raw bytes. Restoring those exact bytes recovers replay.
+        let source = node.cas().root_path(input.cas_root);
+        let withheld = dir.join("withheld-source");
+        let dispatch = node.ledger().batches_for(ContextId::CellSrc).first().unwrap();
+        let event = dispatch.deltas.iter().find(|d| d.kind == "harvest.store.event").unwrap();
+        let reservation = node.cas().root_path(event.cas_root.unwrap());
+        fs::rename(&reservation, &withheld).unwrap();
+        assert!(node.cas().get_verified(input.cas_root).is_ok());
+        check(&mut node, false, false);
+        fs::rename(&withheld, reservation).unwrap();
+        check(&mut node, false, true);
+        fs::rename(&source, &withheld).unwrap();
+        check(&mut node, false, false);
+        let (exit, lost) = call(&mut node, &ci, "gate.run", query.clone(), None);
+        assert_eq!(exit, ExitCode::Ok, "{lost:?}");
+        let data = lost.get("data").unwrap();
+        assert_eq!(data.get("disposition").unwrap().as_str(), Some("NOT-RUN"));
+        let JsonValue::Array(rows) = data.get("blocking_stages").unwrap() else { panic!("missing stages") };
+        assert_eq!(rows.len(), 9);
+        assert!(rows.iter().all(|r| r.get("missing_reason").and_then(JsonValue::as_str) == Some("input_not_m0_ingested")));
+        let replay = BTreeMap::from([("from_record".into(), id.clone())]);
+        let (exit, denied) = call(&mut node, &ci, "gate.run", replay.clone(), None);
+        assert_eq!(exit, ExitCode::Authorization, "{denied:?}");
+        assert_eq!(denied.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-614"));
+        let (exit, denied) = call(&mut node, &ci, "gate.register", publish.clone(),
+                                  Some("fpline1:sho.deplocal.1:gate:GATE-RB-01:M0:PAIR:g2"));
+        assert_eq!(exit, ExitCode::Verification, "{denied:?}");
+        assert!(denied.get("refusal").unwrap().get("why").unwrap().as_str().unwrap().contains("input_not_m0_ingested"));
+        assert_eq!(node.ledger().head(ContextId::CellGate), head);
+        fs::rename(withheld, source).unwrap();
+        let (exit, restored) = call(&mut node, &ci, "gate.run", replay, None);
+        assert_eq!(exit, ExitCode::Ok, "{restored:?}");
+        assert_eq!(restored.get("data").unwrap().get("verdict_digest"), Some(&digest));
+        check(&mut node, false, true);
         for (replacement, pin) in [hash(b"unrelated").to_hex(), cohort.as_str().unwrap().to_owned()].into_iter().enumerate() {
             let mut child = base.clone();
+            child.insert("input_digests".into(), cited.clone());
             child.insert("gate_id".into(), JsonValue::string("KA-RB-01"));
             child.insert("stage".into(), JsonValue::string("final"));
             child.insert("outcome".into(), JsonValue::string("PASS"));
@@ -499,6 +617,19 @@ fn ratebase_queries_cannot_relabel_review_inputs_and_replay_keeps_the_original_c
             assert_eq!(exit, ExitCode::Ok, "{reply:?}");
             check(&mut node, false, replacement == 0);
             check(&mut node, true, true);
+            if replacement == 1 {
+                // A second same-cut PASS is now selected. Its loss cannot
+                // silently revive the older intact final review.
+                let root = node.ledger().batches_for(ContextId::CellGate).last().unwrap().deltas.iter()
+                    .find(|d| d.kind == "gate.record").unwrap().cas_root.unwrap();
+                let current = node.cas().root_path(root);
+                let parked = dir.join("withheld-review");
+                fs::rename(&current, &parked).unwrap();
+                let (exit, lost) = call(&mut node, &ci, "gate.run", query.clone(), None);
+                fs::rename(parked, current).unwrap();
+                assert_eq!(exit, ExitCode::Ok, "{lost:?}");
+                assert_eq!(lost.get("data").unwrap().get("disposition").unwrap().as_str(), Some("NOT-RUN"));
+            }
         }
         let (exit, result) = call(&mut node, &ci, "gate.run", query.clone(), None);
         assert_eq!(exit, ExitCode::Ok, "{result:?}");
@@ -509,12 +640,31 @@ fn ratebase_queries_cannot_relabel_review_inputs_and_replay_keeps_the_original_c
                                Some("fpline1:sho.deplocal.1:gate:GATE-RB-01:M0:PAIR:g2"));
         assert_eq!(exit, ExitCode::Ok, "{new:?}");
         check(&mut node, false, true);
+        let owner = node.sessions_mut().issue("review-owner", BTreeSet::from([
+            ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::LeadDecision, ServiceRoleCap::Owner,
+        ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+        let head = node.ledger().head(ContextId::CellGate);
+        let (exit, decision) = call(&mut node, &owner, "open.resolve", BTreeMap::from([
+            ("open_id".into(), JsonValue::string("OPEN-001")),
+            ("decision".into(), JsonValue::string("Require both Ratebase reviews again")),
+            ("evidence".into(), cited.clone()),
+            ("gates_rerun".into(), JsonValue::Array(vec![JsonValue::string("KA-RB-01")])),
+        ]), Some("fpline1:sho.deplocal.1:odr:m0:OPEN-001:2025-07-01:g0"));
+        assert_eq!(exit, ExitCode::Ok, "{decision:?}");
+        let (exit, live) = call(&mut node, &ci, "gate.run", query.clone(), None);
+        assert_eq!(exit, ExitCode::Ok, "{live:?}");
+        assert_eq!(live.get("data").unwrap().get("disposition").unwrap().as_str(), Some("NOT-RUN"));
+        check(&mut node, false, false);
+        check(&mut node, true, true);
+        assert_eq!(node.ledger().head(ContextId::CellGate), head);
     }
 }
 
 #[test]
 fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
     let dir = temp_dir("bd105-slice");
+    let input = gate_inputs::seed(&dir);
+    let cited = JsonValue::Array(vec![JsonValue::string(input.content_digest.to_hex())]);
     let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), [0x77u8; 32], None)
         .expect("open slice node");
     let roles = BTreeSet::from([
@@ -640,6 +790,7 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
     ];
     for (gid, stg, pl, gs) in stages {
         let mut a = BTreeMap::from([
+            ("input_digests".into(), cited.clone()),
             ("gate_id".into(), JsonValue::string(gid)),
             ("stage".into(), JsonValue::string(stg)),
             ("outcome".into(), JsonValue::string("PASS")),
@@ -701,20 +852,37 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
     assert_eq!(rerun.get("data").unwrap().get("verdict_digest"), Some(&digest));
     assert_eq!(after, node.ledger().head(fpline_ledger::ContextId::CellGate));
     let count = ratebase_closure::install(&mut node, "slice105");
-    let (ex_rb5, env_rb5) = call(
-        &mut node,
-        &lead,
-        "gate.run",
-        ratebase_closure::checked_release(BTreeMap::from([
-            ("gate_id".into(), JsonValue::string("GATE-RB-05")),
-            ("release".into(), JsonValue::string("rel-slice-105")),
-            ("anchor".into(), JsonValue::string(&cut_anc)),
-            ("commit".into(), JsonValue::string("slice105")),
-        ]), count),
-        None,
-    );
+    let release = ratebase_closure::checked_release(BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-RB-05")),
+        ("release".into(), JsonValue::string("rel-slice-105")),
+        ("anchor".into(), JsonValue::string(&cut_anc)),
+        ("commit".into(), JsonValue::string("slice105")),
+    ]), count);
+    let (ex_rb5, env_rb5) = call(&mut node, &lead, "gate.run", release.clone(), None);
     assert_eq!(ex_rb5, ExitCode::Ok, "{env_rb5:?}");
     assert_eq!(env_rb5.get("data").and_then(|d| d.get("publishable")), Some(&JsonValue::Bool(true)));
+    let receipt = env_rb5.get("data").unwrap().get("receipt_digest").unwrap();
+    let child = |subject: &str| node.ledger().batches_for(fpline_ledger::ContextId::CellGate).iter()
+        .flat_map(|batch| &batch.deltas)
+        .find(|delta| delta.kind == "gate.record" && delta.subject == subject).unwrap().cas_root.unwrap();
+    // Exercise the raw input, a composite child and a release-only witness.
+    let roots = [input.cas_root, child("GATE-DATA-02/M0"), child("GATE-SEC-01/M0")];
+    for root in roots {
+        let path = node.cas().root_path(root);
+        let parked = dir.join("withheld-release");
+        fs::rename(&path, &parked).unwrap();
+        let (exit, missing) = call(&mut node, &lead, "gate.run", release.clone(), None);
+        fs::rename(parked, path).unwrap();
+        assert_eq!(exit, ExitCode::Ok, "{missing:?}");
+        assert_eq!(missing.get("data").unwrap().get("publishable"), Some(&JsonValue::Bool(false)));
+        assert_eq!(after, node.ledger().head(fpline_ledger::ContextId::CellGate));
+        let (exit, restored) = call(&mut node, &lead, "gate.run", release.clone(), None);
+        assert_eq!(exit, ExitCode::Ok, "{restored:?}");
+        let data = restored.get("data").unwrap();
+        assert_eq!(data.get("publishable"), Some(&JsonValue::Bool(true)));
+        assert_eq!(data.get("receipt_digest"), Some(receipt));
+        assert_eq!(after, node.ledger().head(fpline_ledger::ContextId::CellGate));
+    }
     let (exit, other) = call(&mut node, &lead, "gate.run", ratebase_closure::checked_release(BTreeMap::from([
         ("gate_id".into(), JsonValue::string("GATE-RB-05")),
         ("release".into(), JsonValue::string("rel-slice-105")),
@@ -740,6 +908,7 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
             ("outcome".into(), JsonValue::string("FAIL")),
             ("subject".into(), JsonValue::string("M0")),
             ("commit".into(), JsonValue::string("slice105-bad")),
+            ("input_digests".into(), cited.clone()),
             ("anchor".into(), JsonValue::string(&cut_anc)),
         ]),
         Some("fpline1:sho.deplocal.1:gate:KA-RB-01:M0:NT:g3"),
@@ -792,6 +961,7 @@ fn bd_105_m0_vertical_slice_ingest_ceiling_forecast_rb01_rb05_and_hard_stop() {
             ("outcome".into(), JsonValue::string("PASS")),
             ("subject".into(), JsonValue::string("M0")),
             ("commit".into(), JsonValue::string("slice105-fixed")),
+            ("input_digests".into(), cited),
             ("anchor".into(), JsonValue::string(&cut_anc)),
         ]),
         Some("fpline1:sho.deplocal.1:gate:KA-RB-01:M0:NT:g4"),

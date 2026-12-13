@@ -2,9 +2,11 @@
 computed witness pins. The child records are controlled regression inputs.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -93,10 +95,30 @@ def invalid_reviews(raw):
         yield case, "".join(changed), rule
 
 
+@contextmanager
+def withhold_root(data_dir, digest):
+    if not tl.DIGEST_RE.fullmatch("blake3:" + digest):
+        raise ValueError("invalid controlled CAS root")
+    original = data_dir / "cas" / "roots" / (digest + ".root")
+    parked = data_dir / "withheld.root"
+    original.rename(parked)
+    try:
+        yield
+    finally:
+        parked.rename(original)
+
+
 def main():
     scratch = Path(tempfile.mkdtemp(prefix="fpl959-", dir="/tmp"))
+    # Never run the fault injections in the seed deployment itself.
     data_dir = scratch / "data"
-    data_dir.mkdir()
+    captured = {}
+    if seed := os.environ.get("FPLINE_TEST_CAPTURE_DIR"):
+        shutil.copytree(seed, data_dir)
+        captured = {"source": "blake3:" + os.environ["FPLINE_TEST_CAPTURE_DIGEST"],
+                    "source_root": "blake3:" + os.environ["FPLINE_TEST_CAPTURE_ROOT"]}
+    else:
+        data_dir.mkdir()
     bins = {k: str(Path(os.environ[k.upper() + "_BIN"]).resolve(strict=True))
             for k in ("fpline", "fplined")}
     pins = {"bin:" + k: tl.blake3_file(v) for k, v in bins.items()}
@@ -107,7 +129,7 @@ def main():
     fixture = tl.blake3_file(__file__)
     log = tl.TestlogWriter(
         bead="BD-959", repo_root=str(ROOT), script_path=__file__, build_profile="m0", git_label=label,
-        start_inputs={**pins, "commit": revision, "stack_lock": lock, "registry": registry,
+        start_inputs={**pins, **captured, "commit": revision, "stack_lock": lock, "registry": registry,
                       "fixtures": fixture, "mutation_library": fixture},
         replay_argv=["bash", "tests/e2e/bd-959.sh"],
     )
@@ -115,7 +137,8 @@ def main():
     anchor = None
 
     def record(step, ok, ms, execution=None, refusal=None, fault=None):
-        log.emit(step=step, gate=GATE, inputs={"fixtures": fixture, "commit": revision},
+        log.emit(step=step, gate="GATE-RB-01" if step.startswith("source.") else GATE,
+                 inputs={"fixtures": fixture, "commit": revision, **captured},
                  expected={"t": "bool", "v": True, "src": "spec:BD-959"},
                  observed={"t": "bool", "v": bool(ok)}, cmp_op="eq", verdict="PASS" if ok else "FAIL",
                  decision=("caught" if ok else "missed") if fault else ("refused" if refusal else "accepted"),
@@ -158,6 +181,22 @@ def main():
 
     def refused(r):
         return bool(r["refusal"]["title"]) and not (r.get("data") or {}).get("record_id")
+
+    def submit(step, generation, inputs):
+        words = ["gate", "register", "--gate-id", "GATE-STORE-01",
+                 "--stage", "k", "--subject", "M0", "--commit", candidate,
+                 "--anchor", cut, "--outcome", "PASS"]
+        for pin in inputs:
+            words.extend(("--input-digest", pin))
+        return invoke(step, words, lambda r: r["data"]["outcome"] == "PASS",
+                      key=f"fpline1:{km.WORLD}:gate:GATE-STORE-01:M0:SRC:g{generation}")
+
+    def incomplete(r):
+        stages = r["data"]["blocking_stages"]
+        return (r["data"]["disposition"] == "NOT-RUN" and not r["data"]["acceptance_permitted"]
+                and r["data"]["cell_gate_unchanged"] and len(stages) == 9
+                and all(not row["eligible"] for row in stages)
+                and sum(row["missing_reason"] == "input_not_m0_ingested" for row in stages) == 1)
 
     try:
         for epoch in range(3):
@@ -277,9 +316,9 @@ def main():
                        r["data"]["satisfied_stages"] == 0 and any(
                            ex["record_id"] == record_id and ex["reason"] == "upstream_excluded"
                            and "Rerun" in ex["detail"] for ex in r["data"]["stages"][0]["exclusions"]))
-                row = invoke("show.replacement", ["gate", "show", fresh_id],
-                             lambda r: r["data"]["witness_digest"] == fresh)
-                observed["final"] = row["witness_digest"]
+                replacement = invoke("show.replacement", ["gate", "show", fresh_id],
+                                     lambda r: r["data"]["witness_digest"] == fresh)
+                observed["final"] = replacement["witness_digest"]
                 digest = tl.blake3_hex(b"fpline.ka-rb-01.reviews/1\0" + bytes.fromhex(nopr + fresh))
                 contenders = []
                 for index in range(2):
@@ -326,10 +365,42 @@ def main():
                        r["data"]["satisfied_stages"] == 1 and r["data"]["delivery_stopped"]
                        and not r["data"]["overall_pass"]
                        and r["data"]["stages"][0]["selected_record_id"] == recovered["record_id"])
-                invoke("recovered.rerun", ["gate", "run", "--from-record", recovered["record_id"],
-                                            "--expected-digest", digest], lambda r:
-                       r["data"]["reproduced"] and r["data"]["verdict_digest"] == digest
-                       and r["data"]["cell_gate_unchanged"])
+                rerun = ["gate", "run", "--from-record", recovered["record_id"], "--expected-digest", digest]
+                replayed = invoke("recovered.rerun", rerun, lambda r:
+                                  r["data"]["reproduced"] and r["data"]["verdict_digest"] == digest
+                                  and r["data"]["cell_gate_unchanged"])
+                # The parent and its review log are still present. Withhold
+                # just the selected final review, then restore the same root.
+                with withhold_root(data_dir, replacement["cas_root"]):
+                    invoke("review.lost", rerun, lambda r: refused(r) and cut in r["refusal"]["why"]
+                           and "CAS" in r["refusal"]["why"], error=(7, 614), fault="ReplayMismatch")
+                invoke("review.restored", rerun, lambda r: r["data"] == replayed)
+                invoke("review.unchanged", ["gate", "show", GATE], lambda r:
+                       r["data"]["records"] == committed["records"])
+
+                # The driver committed a governed capture before the first
+                # daemon launch. Only that retained input can qualify a child.
+                source = os.environ["FPLINE_TEST_CAPTURE_DIGEST"]
+                unknown = tl.blake3_hex(b"hand-loaded outside the source ledger")
+                query = ["gate", "run", "GATE-RB-01", "--commit", candidate, "--anchor", cut]
+
+                submit("source.empty", 1, [])
+                invoke("source.missing", query, incomplete)
+                submit("source.unknown", 2, [source, unknown])
+                invoke("source.unverified", query, incomplete)
+                invoke("source.forged", query + ["--admitted-m0-input", source, "--admitted-m0-input", unknown],
+                       refused, error=(2, 201))
+                invoke("source.disabled", query + ["--enforce-m0-ingested-inputs", "false"], refused, error=(2, 201))
+                accepted = submit("source.retained", 3, [source])
+                pinned = query + ["--admitted-m0-input", source]
+                selected = invoke("source.selected", pinned, lambda r:
+                                  r["data"]["disposition"] == "NOT-RUN" and r["data"]["cell_gate_unchanged"]
+                                  and [s["selected_record_id"] for s in r["data"]["blocking_stages"]
+                                       if s["eligible"]] == [accepted["record_id"]])
+                with withhold_root(data_dir, os.environ["FPLINE_TEST_CAPTURE_ROOT"]):
+                    invoke("source.lost", query, incomplete, fault="input_not_m0_ingested")
+                    invoke("source.pin.lost", pinned, refused, error=(2, 201))
+                invoke("source.restored", pinned, lambda r: r["data"] == selected)
             km._stop_daemon(proc, abrupt=epoch < 2)
             proc = None
             if epoch == 1:

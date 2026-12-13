@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+mod gate_inputs;
 
 #[test]
 fn gate_measurement_replay_across_restart() {
@@ -16,7 +17,12 @@ fn gate_measurement_replay_across_restart() {
     let dir = std::env::temp_dir().join(format!("bd959-{}-{}", std::process::id(), started.as_nanos()));
     std::fs::create_dir(&dir).expect("fresh BD-959 log directory");
     let log = dir.join("gate.ndjson");
+    let data = dir.join("node");
+    let source = gate_inputs::seed(&data);
     let run = Command::new("bash").arg(repo.join("tests/e2e/bd-959.sh"))
+        .env("FPLINE_TEST_CAPTURE_DIR", data)
+        .env("FPLINE_TEST_CAPTURE_DIGEST", source.content_digest.to_hex())
+        .env("FPLINE_TEST_CAPTURE_ROOT", source.cas_root.to_hex())
         .env("FPLINE_BIN", cli).env("FPLINED_BIN", daemon)
         .env("FPLINE_TESTLOG_OUT", &log).output().expect("launch BD-959");
     let raw = std::fs::read(&log).expect("BD-959 test log");
@@ -34,6 +40,10 @@ fn gate_measurement_replay_across_restart() {
         "historical.check", "replacement.pending", "show.replacement", "publish.interrupted",
         "first.writer", "one.append", "recovered.conflict", "recovered.retry",
         "recovered.history", "recovered.check", "recovered.rerun",
+        "review.lost", "review.restored", "review.unchanged",
+        "source.empty", "source.missing", "source.unknown", "source.unverified",
+        "source.forged", "source.disabled", "source.retained", "source.selected",
+        "source.lost", "source.pin.lost", "source.restored",
     ] {
         assert!(rows.iter().any(|r| r.get("step").and_then(|v| v.as_str()) == Some(step)
             && r.get("verdict").and_then(|v| v.as_str()) == Some("PASS")), "missing {step}");

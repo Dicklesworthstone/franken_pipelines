@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -51,7 +52,12 @@ def graph(case):
 def main():
     scratch = Path(tempfile.mkdtemp(prefix="fpl961-", dir="/tmp"))
     data_dir = scratch / "data"
-    data_dir.mkdir()
+    captured = {}
+    if seed := os.environ.get("FPLINE_TEST_CAPTURE_DIR"):
+        shutil.copytree(seed, data_dir)
+        captured["source"] = "blake3:" + os.environ["FPLINE_TEST_CAPTURE_DIGEST"]
+    else:
+        data_dir.mkdir()
     cases = ("original", "permuted", "changed", "cycle", "forbidden")
     files = {case: scratch / (case + ".jsonl") for case in cases}
     for case, path in files.items():
@@ -64,7 +70,7 @@ def main():
                              + "ppi:1019790->1018790;ceiling:nearest->floor").encode())
     log = tl.TestlogWriter(
         bead="BD-961", repo_root=str(ROOT), script_path=__file__, build_profile="m0", git_label=git,
-        start_inputs={**{"bin:" + k: v for k, v in pins.items()}, "commit": commit,
+        start_inputs={**{"bin:" + k: v for k, v in pins.items()}, **captured, "commit": commit,
                       "stack_lock": lock, "registry": registry, "mutation_library": faults,
                       "fixtures": tl.blake3_bytes(tl.canonical_json(STAGES).encode())},
         replay_argv=["bash", "tests/e2e/bd-961.sh"],
@@ -74,7 +80,7 @@ def main():
     graph_pin = faults
 
     def record(step, ok, elapsed, execution=None, fault=None, *, terminal=False, measurement=None):
-        inputs = {"fixtures": graph_pin, "registry": registry}
+        inputs = {"fixtures": graph_pin, "registry": registry, **captured}
         if measurement is not None:
             inputs["measurement"] = tl.blake3_bytes(tl.canonical_json(measurement).encode())
         control = "gate.rb01.ceiling" if fault in ("source", "formula") else "gate.rb05.closure"
@@ -120,12 +126,15 @@ def main():
             affected = (gate, stage) == ("KA-RB-02", adverse)
             outcome = "FAIL" if affected else "PASS"
             args = ["gate", "register", "--gate-id", gate, "--stage", stage, "--outcome", outcome,
-                    "--commit", candidate, "--subject", "M0", "--anchor", cut]
+                    "--commit", candidate, "--subject", "M0", "--anchor", cut,
+                    "--input-digest", os.environ["FPLINE_TEST_CAPTURE_DIGEST"]]
             if gate == "GATE-DATA-01":
                 args.extend(["--catalogue-plan-digest", tl.blake3_hex(b"BD-961/data-plan")])
             if affected:
+                # The comparison is an observation, separate from the
+                # governed operands used by both sides of the comparison.
                 args.extend(["--reason", "isolated comparison mismatch",
-                             "--input-digest", tl.blake3_hex(tl.canonical_json(measurement).encode())])
+                             "--log-digest", tl.blake3_hex(tl.canonical_json(measurement).encode())])
             row = invoke(f"register.{candidate}.{i}", args, "gate.register",
                          lambda d: d["stage"] == stage and d["outcome"] == outcome
                          and d["record_id"].startswith("gtr_"),

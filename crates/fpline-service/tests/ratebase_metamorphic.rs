@@ -4,6 +4,7 @@
 
 #[path = "support/ratebase_closure.rs"]
 mod ratebase_closure;
+mod gate_inputs;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -154,6 +155,7 @@ fn mr1_daemon_gate_rb01_and_rb05_invariant_under_reversed_cell_gate_registration
 
     let run_order = |tag: &str, specs: &[(&str, &str, Option<&str>, &str)]| -> (JsonValue, JsonValue) {
         let dir = temp_dir(tag);
+        let input = gate_inputs::seed(&dir);
         let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), [9u8; 32], None)
             .expect("open node");
         let ci = node.sessions_mut().issue(
@@ -193,6 +195,7 @@ fn mr1_daemon_gate_rb01_and_rb05_invariant_under_reversed_cell_gate_registration
         for &(gid, stg, plan, gen_s) in specs {
             let key = format!("fpline1:sho.deplocal.1:gate:{gid}:M0:NT:{gen_s}");
             let mut a = BTreeMap::from([
+                ("input_digests".into(), JsonValue::Array(vec![JsonValue::string(input.content_digest.to_hex())])),
                 ("gate_id".into(), JsonValue::string(gid)),
                 ("stage".into(), JsonValue::string(stg)),
                 ("outcome".into(), JsonValue::string("PASS")),

@@ -16,7 +16,7 @@ mod input;
 pub(crate) use input::{RetainedSourceInput, VerifiedSourceInput, retain_source_input,
     guard_source_inputs, project_source_inputs, encode_source_input, decode_source_input, source_input_checked_at};
 
-use std::{collections::BTreeMap, fmt, io::Read};
+use std::{collections::{BTreeMap, BTreeSet}, fmt, io::Read};
 use fpline_claim::{
     ClaimError, DisclosureForm, Existence, GuardedOutput, Label, Projected, Recipient,
     RightsManifest, ScopeId, SourceRights, SourceSha256, ViewContext, guard,
@@ -1004,10 +1004,55 @@ pub(crate) fn guard_captured_sources(
     Ok(Projected::Visible(()))
 }
 
+/// Internal membership only. Never disclose bytes, locators or admission
+/// metadata. Only governed completions count, not manual raw.register rows
+/// or objects that merely exist in CAS.
+pub(crate) fn gate_input_digests(
+    ledger: &LedgerStore, cas: &CasStore, world: &WorldId, anchor: &fpline_ledger::Anchor,
+    wanted: &BTreeSet<Digest>,
+) -> BTreeSet<Digest> {
+    let mut admitted = BTreeSet::new();
+    let Some(head) = anchor.contexts.get(&ContextId::CellSrc) else { return admitted };
+    if wanted.is_empty() || head.seq == 0 || ledger.is_degraded(ContextId::CellSrc).is_some() {
+        return admitted;
+    }
+    let batches = ledger.batches_for(ContextId::CellSrc);
+    let Ok(last) = batches.binary_search_by_key(&head.seq, |b| b.seq) else { return admitted };
+    let Some(prefix) = batches.get(..=last) else { return admitted };
+    if !prefix.last().is_some_and(|batch| batch.digest() == head.digest) { return admitted; }
+    let mut ready = BTreeMap::new();
+    for batch in prefix {
+        if admitted.len() == wanted.len() { break; }
+        let Some(delta) = batch.deltas.iter().find(|d| d.kind == RAW_KIND) else { continue };
+        let Ok(bytes) = <[u8; 32]>::try_from(delta.payload.as_slice()) else { continue };
+        let digest = Digest::from_bytes(bytes);
+        if !wanted.contains(&digest) || admitted.contains(&digest) { continue; }
+        let reference = ContextRef { context: ContextId::CellSrc, seq: batch.seq, digest: batch.digest() };
+        let Ok(event) = retained_capture_event(ledger, cas, reference) else { continue };
+        if event.world != *world { continue; }
+        let Some(raw) = event.raw() else { continue };
+        let handle = raw.handle.clone();
+        if handle.content_digest != digest || Some(handle.cas_root) != delta.cas_root { continue; }
+        let Ok(verified) = verify_source_event(ledger, cas, &handle, reference, event) else { continue };
+        if verified.refs.iter().all(|r| r.seq <= head.seq && crate::filing_store::operationally_available(
+            ledger, *r, anchor.record_time.observed_at(), &mut ready,
+        )) {
+            admitted.insert(digest);
+        }
+    }
+    admitted
+}
+
 pub(crate) fn verify_captured_source(
     ledger: &LedgerStore, cas: &CasStore, handle: &RawHandle, committed: ContextRef,
 ) -> Result<VerifiedCapturedSource, CaptureError> {
     let event = retained_capture_event(ledger, cas, committed)?;
+    verify_source_event(ledger, cas, handle, committed, event)
+}
+
+fn verify_source_event(
+    ledger: &LedgerStore, cas: &CasStore, handle: &RawHandle, committed: ContextRef, event: Event,
+) -> Result<VerifiedCapturedSource, CaptureError> {
     let EventKind::Complete(complete) = &event.kind else {
         return Err(CaptureError::Integrity("source reference is not an original capture completion"));
     };
@@ -1026,8 +1071,9 @@ pub(crate) fn verify_captured_source(
     { return Err(CaptureError::Integrity("source capture does not bind its original admitted bytes")); }
 
     let mut dispatch = None;
+    let subject = handle.request_id.to_hex();
     for batch in ledger.batches_for(ContextId::CellSrc).iter().take_while(|batch| batch.seq < committed.seq) {
-        if batch.deltas.iter().any(|delta| delta.kind == EVENT_KIND && delta.subject == handle.request_id.to_hex()) {
+        if batch.deltas.iter().any(|delta| delta.kind == EVENT_KIND && delta.subject == subject) {
             let reference = ContextRef {
                 context: ContextId::CellSrc, seq: batch.seq, digest: batch.digest(),
             };
@@ -1107,7 +1153,9 @@ pub(crate) fn decision_catalog_pin(
 
 fn retained_capture_event(ledger: &LedgerStore, cas: &CasStore, reference: ContextRef) -> Result<Event, CaptureError> {
     if reference.context != ContextId::CellSrc { return Err(CaptureError::Integrity("source reference has the wrong authority context")); }
-    let batch = ledger.batches_for(ContextId::CellSrc).iter().find(|batch| batch.seq == reference.seq)
+    let batches = ledger.batches_for(ContextId::CellSrc);
+    let batch = batches.binary_search_by_key(&reference.seq, |batch| batch.seq).ok()
+        .and_then(|i| batches.get(i))
         .ok_or(CaptureError::Integrity("source reference is outside retained authority history"))?;
     if batch.digest() != reference.digest { return Err(CaptureError::Integrity("source reference differs from its retained batch")); }
     let mut events = batch.deltas.iter().filter(|delta| delta.kind == EVENT_KIND);
