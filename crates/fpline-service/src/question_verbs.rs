@@ -59,13 +59,31 @@ pub(crate) fn verify_embedded_automata() -> Result<&'static VerifiedAutomataBund
     }
 }
 
-fn json_slot_value(v: &JsonValue) -> Option<String> {
-    match v {
-        JsonValue::String(s) => Some(s.clone()),
-        JsonValue::Number(n) => Some(n.clone()),
-        JsonValue::Bool(b) => Some(b.to_string()),
-        _ => None,
+// A malformed override must never fall through to the card's default subject.
+fn question_slot(kind: &str, value: &JsonValue) -> Option<String> {
+    let text = match value {
+        JsonValue::String(s) => s,
+        JsonValue::Number(s) if matches!(kind, "year" | "integer_string") => s,
+        _ => return None,
+    };
+    if text.is_empty() || text.len() > 4096 || text.trim() != text || text.chars().any(char::is_control) {
+        return None;
     }
+    let valid = match kind {
+        "company_id" => text.len() == 7 && text.strip_prefix('C')
+            .is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_digit())),
+        "year" => text.len() == 4 && text.parse::<u16>().is_ok_and(|y| (1900..=9998).contains(&y)),
+        "integer_string" => text.parse::<i128>().is_ok(),
+        "anchor_id" => fpline_ledger::anchor::anchor_number(text).is_some(),
+        "milestone" => matches!(text.as_bytes(), [b'M', b'0'..=b'6']),
+        "gate_id" => text.starts_with("KA-") || text.starts_with("GATE-"),
+        "fact_id" => text.starts_with("ff_") && text.len() > 3,
+        "registration_id" => text.starts_with("fc_") && text.len() > 3,
+        "workpaper" => matches!(text.as_str(), "nopr" | "final"),
+        "string" | "movement" => true,
+        _ => false,
+    };
+    valid.then(|| text.clone())
 }
 
 fn is_safe_request_id(s: &str) -> bool {
@@ -481,15 +499,25 @@ impl ServiceNode {
         if !card.modes.iter().any(|m| m == mode_letter) { return self.reply_refusal("question.run", 305, "WorldMismatch", &format!("Question '{}' is not permitted in mode {mode_letter}.", card.id), ExitCode::Authorization, vec![]); }
         if card.status != "active" { return self.reply_refusal("question.run", 201, "QuestionNotActiveInM0", &format!("Question '{}' is declared for milestone {} and not runnable in M0.", card.id, card.milestone), ExitCode::DomainLaw, vec![],); }
 
-        // Resolve typed slots against explicit caller overrides (strings, numbers, or bools) + defaults.
-        let mut slot_values: BTreeMap<String, String> = BTreeMap::new();
+        if args.keys().any(|key| !matches!(key.as_str(), "question_id" | "as_of")
+            && !card.slots.iter().any(|slot| &slot.name == key))
+        {
+            return self.reply_refusal("question.run", 201, "UnknownQuestionSlot",
+                "Supply only the slots listed by question show.", ExitCode::Usage, vec![]);
+        }
+        let mut slot_values = BTreeMap::new();
         for slot in &card.slots {
-            if let Some(v) = args.get(&slot.name).and_then(json_slot_value) {
-                slot_values.insert(slot.name.clone(), v);
-            } else if let Some(def) = &slot.default {
-                slot_values.insert(slot.name.clone(), def.clone());
+            let default = slot.default.as_ref().map(JsonValue::string);
+            if let Some(value) = args.get(&slot.name).or(default.as_ref()) {
+                if slot.name == "to" && value.as_str() == Some("latest") { continue; }
+                let Some(value) = question_slot(&slot.kind, value) else {
+                    return self.reply_refusal("question.run", 201, "InvalidQuestionSlot",
+                        &format!("Question '{}' requires a valid {} for '{}'.", card.id, slot.kind, slot.name),
+                        ExitCode::Usage, vec![]);
+                };
+                slot_values.insert(slot.name.clone(), value);
             } else if slot.required {
-                return self.reply_refusal("question.run", 201, "MissingQuestionSlot", &format!("Question '{}' requires slot '{}' ({}).", card.id, slot.name, slot.kind), ExitCode::Usage, vec![],);
+                return self.reply_refusal("question.run", 201, "MissingQuestionSlot", &format!("Question '{}' requires slot '{}' ({}).", card.id, slot.name, slot.kind), ExitCode::Usage, vec![]);
             }
         }
 
@@ -504,12 +532,21 @@ impl ServiceNode {
             Ok(None) => None,
             Err(m) => return self.reply_refusal("question.run", 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
         };
-        let pinned_anchor = explicit_as_of.or_else(|| self.latest_anchor_id.clone());
+        // A diff's upper endpoint is also the cut for every subsequent read.
+        let to = slot_values.get("to");
+        if let (Some(as_of), Some(to)) = (&explicit_as_of, to)
+            && as_of != to
+        {
+            return self.reply_refusal("question.run", 201, "ConflictingAnchorFilter",
+                "The diff endpoint and question anchor must agree.", ExitCode::Usage, vec![]);
+        }
+        let pinned_anchor = explicit_as_of.or_else(|| to.cloned()).or_else(|| self.latest_anchor_id.clone());
         let heads_before = self.ledger.all_heads();
 
         let mut step_results = Vec::new();
         let mut next_action: Option<JsonValue> = None;
         let mut answered_by_expected_refusal = false;
+        let mut failed = None;
 
         for (idx, step) in card.recipe.iter().enumerate() {
             // Single-pass `{slot}` expansion prevents cross-slot second-pass substitution and keeps literal `{` inside values.
@@ -517,11 +554,11 @@ impl ServiceNode {
             for (k, template) in &step.args {
                 let expanded = match expand_slot_template(template, &slot_values) { Ok(v) => v, Err(e) => return self.reply_refusal("question.run", 500, "MalformedQuestionTemplate", e, ExitCode::FoundationIo, vec![]) };
                 let Some(val) = expanded.filter(|s| !s.is_empty()) else { continue };
-                if val == "true" {
+                if template == "true" {
                     step_args.insert(k.clone(), JsonValue::Bool(true));
-                } else if val == "false" {
+                } else if template == "false" {
                     step_args.insert(k.clone(), JsonValue::Bool(false));
-                } else if matches!(k.as_str(), "limit" | "report_year_min" | "report_year_max" | "year" | "index_year")
+                } else if matches!(k.as_str(), "limit" | "report_year" | "report_year_min" | "report_year_max" | "year" | "index_year")
                     && let Ok(n) = val.parse::<u64>()
                 {
                     step_args.insert(k.clone(), JsonValue::unsigned(n));
@@ -529,10 +566,16 @@ impl ServiceNode {
                     step_args.insert(k.clone(), JsonValue::string(val));
                 }
             }
-            if let Some(ref anc) = pinned_anchor
-                && !step_args.contains_key("as_of")
-            {
-                step_args.insert("as_of".into(), JsonValue::string(anc));
+            if let Some(ref anc) = pinned_anchor {
+                let binding = match step.verb.as_str() {
+                    "anchor.diff" => "to",
+                    "anchor.show" => "anchor",
+                    _ => "as_of",
+                };
+                step_args.insert(binding.into(), JsonValue::string(anc));
+            }
+            if step.verb == "anchor.diff" {
+                step_args.insert("limit".into(), JsonValue::unsigned(u64::from(step.page_limit)));
             }
 
             // STOP at the VERY FIRST prepare or record step (ZERO authority writes!).
@@ -550,19 +593,16 @@ impl ServiceNode {
 
             let step_reply = self.dispatch_read_or_compute_step(session, &step.verb, &step_args);
             let step_ok = step_reply.exit == ExitCode::Ok;
-            let step_env_bytes = step_reply.envelope.encode_line().unwrap_or_default();
-            let step_env_json = json::parse(step_env_bytes.trim_ascii_end())
-                .unwrap_or(JsonValue::Null);
-            let refusal_code_opt = step_env_json
-                .get("refusal")
-                .and_then(|r| r.get("code"))
-                .and_then(JsonValue::as_str)
-                .and_then(|c| c.strip_prefix("FPLINE-REF-"))
-                .and_then(|n| n.parse::<u16>().ok());
-            let expected_refusal_answer = !step_ok
-                && refusal_code_opt.is_some_and(|code| card.expected_refusals.contains(&code));
-            if expected_refusal_answer {
-                answered_by_expected_refusal = true;
+            let exit = step_reply.exit as u64;
+            let Ok(step_env_json) = step_reply.envelope.to_value() else {
+                return self.reply_refusal("question.run", 542, "EnvelopeEncodeFailed",
+                    "Unable to preserve the answering step.", ExitCode::Degraded, vec![]);
+            };
+            let expected_refusal_answer = !step_ok && step_reply.envelope.refusal()
+                .is_some_and(|refusal| card.expected_refusals.contains(&refusal.code()));
+            if !step_ok {
+                answered_by_expected_refusal = expected_refusal_answer;
+                if !expected_refusal_answer { failed = Some(step_reply); }
             }
             step_results.push(JsonValue::Object(BTreeMap::from([
                 ("step_index".into(), JsonValue::unsigned(idx as u64)),
@@ -570,7 +610,7 @@ impl ServiceNode {
                 ("class".into(), JsonValue::string(&step.class)),
                 ("ok".into(), JsonValue::Bool(step_ok)),
                 ("expected_refusal_answer".into(), JsonValue::Bool(expected_refusal_answer)),
-                ("exit_code".into(), JsonValue::unsigned(step_reply.exit as u64)),
+                ("exit_code".into(), JsonValue::unsigned(exit)),
                 ("envelope".into(), step_env_json),
             ])));
             if !step_ok { break; }
@@ -578,6 +618,8 @@ impl ServiceNode {
 
         let authority_unchanged = heads_before == self.ledger.all_heads();
         let data = BTreeMap::from([
+            ("answered".into(), JsonValue::Bool(failed.is_none())),
+            ("questions_registry_digest".into(), JsonValue::string(qs.digest().to_hex())),
             ("question_id".into(), JsonValue::string(&card.id)), ("reader".into(), JsonValue::string(&card.reader)),
             ("question".into(), JsonValue::string(&card.question)), ("pinned_anchor".into(), pinned_anchor.as_ref().map_or(JsonValue::Null, JsonValue::string)),
             ("authority_unchanged".into(), JsonValue::Bool(authority_unchanged)), ("answered_by_expected_refusal".into(), JsonValue::Bool(answered_by_expected_refusal)),
@@ -585,6 +627,23 @@ impl ServiceNode {
             ("next_action".into(), next_action.unwrap_or(JsonValue::Null)),
             ("expected_refusals".into(), JsonValue::Array(card.expected_refusals.iter().map(|c| JsonValue::unsigned(u64::from(*c))).collect())),
         ]);
+        if let Some(reply) = failed {
+            // Preserve the failing step's typed refusal and authorized fixes at
+            // the command boundary. Keep the trace for callers inspecting why.
+            let mut data = data;
+            data.insert("untrusted".into(), JsonValue::Array(vec![]));
+            let envelope = fpline_envelope::Envelope::new(fpline_envelope::EnvelopeSpec {
+                event: reply.envelope.event(), verb: "question.run".into(), anchor: pinned_anchor,
+                mode: self.mode, data, certificate: None, warnings: vec![],
+                refusal: reply.envelope.refusal().cloned(),
+                next_actions: reply.envelope.next_actions().to_vec(),
+            });
+            return match envelope {
+                Ok(envelope) => ServiceReply { envelope, exit: reply.exit, human: reply.human },
+                Err(_) => self.reply_refusal("question.run", 542, "EnvelopeEncodeFailed",
+                    "The question trace exceeds the envelope limits.", ExitCode::Degraded, vec![]),
+            };
+        }
         self.reply_ok("question.run", pinned_anchor, data, format!("question run {}: authority_unchanged={authority_unchanged}", card.id))
     }
 
@@ -593,7 +652,7 @@ impl ServiceNode {
             "anchor.show" => self.handle_anchor_show(session, args),
             "anchor.diff" => self.handle_anchor_diff(session, args),
             "doctor.run" => self.handle_doctor(session, &BTreeMap::new()),
-            "replay.verify" => self.handle_replay_verify(session, args, None),
+            // replay.verify can rebuild a projection and is never a recipe read.
             "replay.bundle.show" => self.handle_replay_bundle_show(session, args),
             "replay.bundle.verify" => self.handle_replay_bundle_verify(session, args),
             "log.show" => self.handle_log_show(session, args),

@@ -109,6 +109,7 @@ struct PageCursor {
     principal_id: String,
     policy_epoch: u64,
     context: ContextId,
+    anchor: Option<String>,
     pinned_max_seq: u64,
     next_seq: u64,
 }
@@ -1198,7 +1199,13 @@ impl ServiceNode {
             },
         };
 
-        let (ctx, pinned_max, start_seq) = if let Some(cursor_id) =
+        let requested = match optional_opt_str_arg(args, "as_of") {
+            Ok(value) => value,
+            Err(message) => return self.reply_refusal("log.show", 201, "InvalidAnchor", message, ExitCode::Usage, vec![]),
+        };
+        let stale = || self.reply_refusal("log.show", 561, "StaleAnchor",
+            "Select a retained log cut and restart pagination.", ExitCode::Conflict, vec![]);
+        let (ctx, pinned_max, start_seq, anchor) = if let Some(cursor_id) =
             args.get("cursor").and_then(JsonValue::as_str)
         {
             let Some(cur) = self.cursors.get(cursor_id) else { return self.reply_refusal("log.show", 305, "WorldMismatch", "Unknown or expired page cursor; restart read at current anchor.", ExitCode::Authorization, vec![]); };
@@ -1206,12 +1213,23 @@ impl ServiceNode {
             {
                 return self.reply_refusal("log.show", 305, "WorldMismatch", "Page cursor cannot be reused by another principal or after a policy-epoch change.", ExitCode::Authorization, vec![]);
             }
-            (cur.context, cur.pinned_max_seq, cur.next_seq)
+            if requested.as_ref().is_some_and(|id| Some(id) != cur.anchor.as_ref())
+                || cur.anchor.as_deref().is_some_and(|id| self.anchor_at(id).is_none())
+            {
+                return stale();
+            }
+            (cur.context, cur.pinned_max_seq, cur.next_seq, cur.anchor.clone())
         } else {
             let ctx_str = match optional_str_arg(args, "context", "CELL-FIL") { Ok(v) => v, Err(msg) => return self.reply_refusal("log.show", 201, "InvalidContext", msg, ExitCode::Usage, vec![]) };
             let Some(ctx) = ContextId::parse(ctx_str) else { return self.reply_refusal("log.show", 201, "InvalidContext", "Unknown ledger context identifier.", ExitCode::Usage, vec![]); };
-            let max_seq = self.ledger.head(ctx).seq;
-            (ctx, max_seq, 1)
+            let anchor = requested.or_else(|| self.latest_anchor_id.clone());
+            let max_seq = if let Some(id) = &anchor {
+                let Some(cut) = self.anchor_at(id) else { return stale(); };
+                cut.contexts.get(&ctx).map_or(0, |head| head.seq)
+            } else {
+                self.ledger.head(ctx).seq
+            };
+            (ctx, max_seq, 1, anchor)
         };
 
         let all_batches = self.ledger.batches_for(ctx);
@@ -1253,6 +1271,7 @@ impl ServiceNode {
                     principal_id: session.principal_id.clone(),
                     policy_epoch: session.policy_epoch,
                     context: ctx,
+                    anchor: anchor.clone(),
                     pinned_max_seq: pinned_max,
                     next_seq: last_returned + 1,
                 },
@@ -1267,7 +1286,6 @@ impl ServiceNode {
         data.insert("pinned_max_seq".into(), JsonValue::unsigned(pinned_max));
         data.insert("batches".into(), JsonValue::Array(page));
         data.insert("next_cursor".into(), next_cursor.map_or(JsonValue::Null, JsonValue::string));
-        let anchor = self.latest_anchor_id.clone();
         self.reply_ok("log.show", anchor, data, format!("log show {} up to seq {}", ctx.as_str(), pinned_max))
     }
 

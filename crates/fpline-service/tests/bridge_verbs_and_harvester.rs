@@ -300,6 +300,95 @@ fn gate_authority_cell_gate_and_bd310_hard_stop_dispatch() {
 }
 
 #[test]
+fn question_rejects_bad_slots_and_propagates_unexpected_denials() {
+    let mut node = open_node(&temp_dir("qst-denied"));
+    let cred = node.sessions_mut().issue("public", BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::Agent, "fplined", 1000);
+    let before = node.ledger().all_heads();
+    let mut args = BTreeMap::from([("question_id".into(), JsonValue::string("Q-RATES-07"))]);
+    for (name, value) in [
+        ("year", JsonValue::Bool(false)), ("year", JsonValue::unsigned(10000)),
+        ("company_id", JsonValue::string("C12")), ("typo", JsonValue::string("ignored")),
+    ] {
+        args.insert(name.into(), value);
+        let (exit, reply) = call(&mut node, &cred, "question.run", args.clone(), None);
+        assert_eq!(exit, ExitCode::Usage, "{reply:?}");
+        assert!(reply.get("data").unwrap().get("steps").is_none());
+        args.remove(name);
+    }
+    let (exit, reply) = call(&mut node, &cred, "question.run", args, None);
+    assert_eq!(exit, ExitCode::Authorization, "{reply:?}");
+    let data = reply.get("data").unwrap();
+    assert_eq!(data.get("answered"), Some(&JsonValue::Bool(false)));
+    assert_eq!(data.get("next_action"), Some(&JsonValue::Null));
+    let Some(JsonValue::Array(steps)) = data.get("steps") else { panic!("missing trace") };
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].get("envelope").unwrap().get("refusal"), reply.get("refusal"));
+    assert_eq!(before, node.ledger().all_heads());
+}
+
+#[test]
+fn historical_question_and_paginated_log_keep_the_selected_cut() {
+    let mut node = open_node(&temp_dir("qst-cut"));
+    let cred = node.sessions_mut().issue("reader", BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite,
+    ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let mut append = |i| {
+        let fact = format!("ff_question_{i:03}");
+        let args = BTreeMap::from([
+            ("fact_id".into(), JsonValue::string(&fact)),
+            ("company_id".into(), JsonValue::string("C000118")),
+            ("form_kind".into(), JsonValue::string("Form6")),
+            ("report_year".into(), JsonValue::unsigned(2025)),
+            ("schedule".into(), JsonValue::string("Page700")),
+            ("line_code".into(), JsonValue::string(format!("L{i}"))),
+            ("account".into(), JsonValue::string("400")),
+            ("amount_mantissa".into(), JsonValue::string("150000")),
+            ("amount_scale".into(), JsonValue::unsigned(2)),
+            ("amount_unit".into(), JsonValue::string("USD")),
+        ]);
+        let key = format!("fpline1:sho.deplocal.1:fil:C000118:{fact}:FY2025:g0");
+        let (exit, env) = call(&mut node, &cred, "filing.ingest", args, Some(&key));
+        assert_eq!(exit, ExitCode::Ok, "{env:?}");
+        JsonValue::string(env.get("anchor").unwrap().as_str().unwrap())
+    };
+    let first = append(1);
+    let second = append(2);
+    let latest = append(3);
+    let before = node.ledger().all_heads();
+    let mut args = BTreeMap::from([
+        ("question_id".into(), JsonValue::string("Q-AGENT-03")),
+        ("from".into(), first), ("to".into(), second.clone()),
+    ]);
+    let (exit, reply) = call(&mut node, &cred, "question.run", args.clone(), None);
+    assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+    assert_eq!(reply.get("anchor"), Some(&second));
+    let Some(JsonValue::Array(steps)) = reply.get("data").unwrap().get("steps") else { panic!("missing trace") };
+    assert_eq!(steps.len(), 2);
+    for step in steps {
+        assert_eq!(step.get("envelope").unwrap().get("anchor"), Some(&second));
+    }
+    args.insert("as_of".into(), latest.clone());
+    assert_eq!(call(&mut node, &cred, "question.run", args, None).0, ExitCode::Usage);
+
+    let (exit, page) = call(&mut node, &cred, "log.show", BTreeMap::from([
+        ("as_of".into(), second.clone()), ("limit".into(), JsonValue::unsigned(1)),
+    ]), None);
+    assert_eq!(exit, ExitCode::Ok, "{page:?}");
+    let cursor = page.get("data").unwrap().get("next_cursor").unwrap().clone();
+    let mut resume = BTreeMap::from([("cursor".into(), cursor)]);
+    let (exit, tail) = call(&mut node, &cred, "log.show", resume.clone(), None);
+    assert_eq!(exit, ExitCode::Ok, "{tail:?}");
+    assert_eq!(tail.get("anchor"), Some(&second));
+    let data = tail.get("data").unwrap();
+    assert_eq!(data.get("pinned_max_seq"), Some(&JsonValue::unsigned(2)));
+    assert_eq!(data.get("next_cursor"), Some(&JsonValue::Null));
+    resume.insert("as_of".into(), latest);
+    assert_eq!(call(&mut node, &cred, "log.show", resume, None).0, ExitCode::Conflict);
+    assert_eq!(before, node.ledger().all_heads());
+}
+
+#[test]
 fn question_runner_stops_at_first_write_and_orient_returns_three_questions() {
     let dir = temp_dir("qst");
     let mut node = open_node(&dir);
@@ -1210,6 +1299,7 @@ fn bd281_keyed_write_admission_matrix_and_gate_run_replay_mismatch() {
         None,
     );
     assert_eq!(ex_q3, ExitCode::Ok, "{env_q3:?}");
+    assert_eq!(jpath(&env_q3, &["data", "answered_by_expected_refusal"]), &JsonValue::Bool(true));
     assert_eq!(jpath(&env_q3, &["data", "authority_unchanged"]), &JsonValue::Bool(true));
 
     let (ex_w, env_w) = call(&mut node, &op_admin, "world.show", BTreeMap::new(), None);
