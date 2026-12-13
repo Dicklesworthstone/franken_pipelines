@@ -427,8 +427,15 @@ fn registry_compatibility_tracks_bytes_and_sealed_epochs_not_session_policy() {
         r.receipt_id.as_str().cmp("ops:franken-stack.lock")).unwrap();
     assert_eq!(sealed.bundle.external_receipts[slot].digest, *lock_digest.as_bytes());
     let lock_path = format!("ops/franken-stack-{lock_digest}.lock");
+    let tzif = &data["tzif"];
+    let tzif_digest = fpline_time::chicago::CHICAGO_TZIF_BLAKE3;
+    assert_eq!(tzif.get("zone"), Some(&JsonValue::string("America/Chicago")));
+    assert_eq!(tzif.get("release"), Some(&JsonValue::string("2026c")));
+    assert_eq!(tzif.get("blake3"), Some(&JsonValue::string(tzif_digest)));
+    let tzif_path = format!("ops/timezone-{tzif_digest}.tzif");
     for dir in [&primary, &backup] {
         assert_eq!(fs::read(dir.join(&lock_path)).unwrap(), lock.as_slice());
+        assert_eq!(fs::read(dir.join(&tzif_path)).unwrap(), fpline_time::chicago::CHICAGO_TZIF_BYTES);
     }
     let mut historical = sealed.bundle.clone();
     historical.external_receipts.remove(slot);
@@ -476,6 +483,19 @@ fn registry_compatibility_tracks_bytes_and_sealed_epochs_not_session_policy() {
         fs::write(backup.join(format!("erb/{id}.erb")), bundle.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
         id
     };
+    // A loose file with exactly the current pin cannot repair a legacy frame.
+    let mut no_zone = sealed.bundle.clone();
+    no_zone.external_receipts.retain(|r| !r.receipt_id.starts_with("tzif:"));
+    let checked = verify(&mut node, &install(&no_zone));
+    assert_eq!(checked.exit, ExitCode::Ok, "{}", checked.human);
+    for name in ["integrity", "decode"] {
+        let class = checked.envelope.data()["report"].get("classes").unwrap().get(name).unwrap();
+        assert_eq!(class.get("status"), Some(&JsonValue::string("partial")));
+        assert_eq!(class.get("missing"), Some(&JsonValue::Array(vec![
+            JsonValue::string("missing_receipt:ops:tz_snapshot"),
+            JsonValue::string("forecast_blinding_vault(OPEN-SUB-14)"),
+        ])));
+    }
     let mut legacy = sealed.bundle.clone();
     legacy.external_receipts.retain(|r| !r.receipt_id.starts_with("registry:"));
     let checked = verify(&mut node, &install(&legacy));
@@ -520,6 +540,7 @@ fn registry_compatibility_tracks_bytes_and_sealed_epochs_not_session_policy() {
     }
     assert_eq!(fs::read_to_string(target.join(&path)).unwrap(), bytes);
     assert_eq!(fs::read(target.join(&lock_path)).unwrap(), lock.as_slice());
+    assert_eq!(fs::read(target.join(&tzif_path)).unwrap(), fpline_time::chicago::CHICAGO_TZIF_BYTES);
     assert!(!target.join("franken-stack.lock").exists());
     assert!(!target.join(format!("ops/registry-{}.toml", CanonicalReplayClasses::embedded().digest())).exists());
 

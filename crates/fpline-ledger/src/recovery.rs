@@ -15,12 +15,15 @@ use fpline_formats::{CodecError, frame};
 use fpline_formats::erb::{
     BundleAbsenceEntry, BundleCasEntry, BundleExternalReceipt, BundleSegmentEntry,
     DestinationInventory, ERB_CURRENT_VERSION, EvidenceRecoveryBundle, RecoveryVerificationReport,
-    PROJECTION_DIGEST_RECEIPT, ReplayClass, ReplayClassStatus, STACK_LOCK_RECEIPT, evaluate_replay_classes,
+    ANCHOR_RECEIPT, PROJECTION_DIGEST_RECEIPT, ReplayClass, ReplayClassStatus, STACK_LOCK_RECEIPT,
+    TZIF_RECEIPT_PREFIX, TZ_SNAPSHOT, evaluate_replay_classes,
 };
 use fpline_object::{CasManifest, ObSealRecord};
 use fpline_runtime::storage::{
     DurabilityClass, DurableFs as _, FlushMode, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
+use fpline_time::ZoneDatabase;
+use fpline_time::chicago::{CHICAGO_TZIF_BYTES, pinned_chicago_zones};
 
 use crate::anchor::{Anchor, StateRoot, anchor_number, commit_record_head, decode_stored_anchor_json};
 use crate::batch::{ContextId, DeltaRecord, LedgerBatch};
@@ -38,7 +41,7 @@ fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
         Some("chunk") => fs.read_bytes_bounded(path, fpline_object::CHUNK_SIZE),
         Some("root" | "obseal") => fs.read_bytes_bounded(path, fpline_object::cas::MAX_MANIFEST_BYTES + OVERHEAD),
         Some("erb") => fs.read_bytes_bounded(path, fpline_formats::erb::MAX_ERB_BODY_BYTES + OVERHEAD),
-        Some("toml" | "lock") => fs.read_bytes_bounded(path, MAX_POLICY_FILE_BYTES),
+        Some("toml" | "lock" | "tzif") => fs.read_bytes_bounded(path, MAX_POLICY_FILE_BYTES),
         _ => fs.read_bytes(path),
     }
     .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))
@@ -269,7 +272,6 @@ const DECISION: &str = "ledger_commit:";
 const RETIREMENT: &str = "ledger_retirement:";
 const CHECKPOINT: &str = "ledger:combiner.heads";
 const VAULT_RECEIPT: &str = "ops:forecast_vault.json";
-const ANCHOR_RECEIPT: &str = "ops:sealed_anchor";
 const FORECAST_INPUT: &str = "ops:forecast_input:";
 const REGISTRY_RECEIPT: &str = "registry:";
 const MAX_POLICY_FILE_BYTES: usize = 4 * 1024 * 1024;
@@ -284,10 +286,16 @@ fn stack_lock_file(digest: &[u8; 32]) -> String {
     format!("franken-stack-{}.lock", hex32(digest))
 }
 
+fn tzif_file(digest: &[u8; 32]) -> String {
+    format!("timezone-{}.tzif", hex32(digest))
+}
+
 // A historical lock is evidence. Never replace the running node's lock.
 fn policy_file(id: &str, digest: &[u8; 32]) -> Option<String> {
     if id == STACK_LOCK_RECEIPT {
         Some(stack_lock_file(digest))
+    } else if id.starts_with(TZIF_RECEIPT_PREFIX) {
+        Some(tzif_file(digest))
     } else {
         id.starts_with(REGISTRY_RECEIPT).then(|| registry_file(digest))
     }
@@ -772,7 +780,25 @@ pub fn prepare_recovery_bundle_with_policy(
     };
     let SealedLedger { segments, receipts: mut external_receipts, omissions, cut } =
         sealed_ledger(data_dir, archive.as_ref(), LedgerSource::Primary, true)?;
+    let mut absence_list = input.absence_list;
+    let mut tzif = None;
     if let Some(entry) = archive {
+        // Use the same byte-pinned database as the publisher. Never relabel
+        // today's zone file as evidence for a different historical release.
+        let zones = pinned_chicago_zones().map_err(RecoveryError::Io)?;
+        let snapshot = zones.snapshot();
+        if snapshot.digest() == entry.anchor.tz_snapshot {
+            let digest = *hash(CHICAGO_TZIF_BYTES).as_bytes();
+            external_receipts.push(BundleExternalReceipt {
+                receipt_id: format!("{TZIF_RECEIPT_PREFIX}{}", snapshot.release()), digest,
+            });
+            tzif = Some(digest);
+        } else {
+            absence_list.push(BundleAbsenceEntry {
+                object_ref: TZ_SNAPSHOT.into(),
+                reason: format!("unavailable sealed time zone snapshot {}", entry.anchor.tz_snapshot),
+            });
+        }
         external_receipts.push(BundleExternalReceipt {
             receipt_id: ANCHOR_RECEIPT.into(), digest: *hash(&entry.bytes).as_bytes(),
         });
@@ -864,7 +890,6 @@ pub fn prepare_recovery_bundle_with_policy(
         false
     };
 
-    let mut absence_list = input.absence_list;
     if stack_lock.is_some() {
         external_receipts.push(BundleExternalReceipt {
             receipt_id: STACK_LOCK_RECEIPT.into(), digest: input.stack_lock_digest,
@@ -931,8 +956,11 @@ pub fn prepare_recovery_bundle_with_policy(
         (bundle.encode_frame(ERB_CURRENT_VERSION)?, true)
     };
     ensure_real_dir(data_dir)?;
-    if stack_lock.is_some() || !registries.is_empty() {
+    if tzif.is_some() || stack_lock.is_some() || !registries.is_empty() {
         let ops = ensure_real_subdir(data_dir, &["ops"])?;
+        if let Some(digest) = tzif {
+            write_atomic(&ops.join(tzif_file(&digest)), CHICAGO_TZIF_BYTES, true)?;
+        }
         if let Some(bytes) = stack_lock {
             write_atomic(&ops.join(stack_lock_file(&bundle.stack_lock_digest)), bytes, true)?;
         }
@@ -1589,7 +1617,7 @@ impl<'a> SealedTransfer<'a> {
         let (cut, archive) = verified_cut_from(src, bundle, source)?;
         check_forecast_inputs(src, bundle, &cut, None)?;
         let vault = verified_vault(src, bundle)?;
-        let cas = preflight_objects(src, bundle, &cut)?;
+        let cas = preflight_objects(src, bundle, &cut, archive.as_ref())?;
         // Absences declared at preparation are part of the cut. Losing a
         // promised file afterwards must not freeze a new incomplete backup.
         // Only a published backup permits partial restore after such loss.
@@ -1628,9 +1656,9 @@ impl<'a> SealedTransfer<'a> {
         }
         // Recheck the exact set we read, including on a partial restore.
         // Neither a later repair nor a new loss may change it mid-transfer.
-        let (installed_cut, _) = verified_cut(dst, bundle)?;
+        let (installed_cut, installed_anchor) = verified_cut(dst, bundle)?;
         check_forecast_inputs(dst, bundle, &installed_cut, None)?;
-        let installed = preflight_objects(dst, bundle, &installed_cut)?;
+        let installed = preflight_objects(dst, bundle, &installed_cut, installed_anchor.as_ref())?;
         if installed.cas_digests != cas.cas_digests || installed.receipt_digests != cas.receipt_digests
             || verified_vault(dst, bundle)?.is_some() != has_vault
         {
@@ -1691,7 +1719,8 @@ fn copy_sealed_objects(
 // can still recover a partial inventory, but must never install known bad bytes.
 fn inventory_objects(
     dir: &Path, bundle: &EvidenceRecoveryBundle, inv: &mut DestinationInventory,
-) -> Result<(), RecoveryError> {
+) -> Result<Option<Digest>, RecoveryError> {
+    let mut snapshot = None;
     if let Some(chunks) = check_real_subdir_chain(dir, &["cas", "chunks"])? {
         for c in &bundle.cas_objects {
             let path = chunks.join(format!("{}.chunk", hex32(&c.root_digest)));
@@ -1717,7 +1746,17 @@ fn inventory_objects(
             if let Some(ops) = check_real_subdir_chain(dir, &["ops"])? {
                 let path = ops.join(file);
                 if is_regular_present(&path)? {
-                    let digest = *hash(&read_regular_bytes(&path)?).as_bytes();
+                    let bytes = read_regular_bytes(&path)?;
+                    let digest = *hash(&bytes).as_bytes();
+                    // Decode only the actual archived file. Changed bytes
+                    // keep the evaluator's named receipt digest failure.
+                    if digest == entry.digest
+                        && let Some(release) = entry.receipt_id.strip_prefix(TZIF_RECEIPT_PREFIX)
+                    {
+                        let zones = ZoneDatabase::from_tzif(release, "America/Chicago", &bytes, Digest::from_bytes(digest))
+                            .map_err(|e| RecoveryError::Io(format!("invalid archived TZif: {e}")))?;
+                        snapshot = Some(zones.snapshot().digest());
+                    }
                     inv.receipt_digests.insert(entry.receipt_id.clone(), digest);
                 }
             }
@@ -1739,14 +1778,23 @@ fn inventory_objects(
             }
         }
     }
+    Ok(snapshot)
+}
+
+fn check_snapshot(snapshot: Option<Digest>, archive: Option<&ArchivedCut>) -> Result<(), RecoveryError> {
+    if let Some(actual) = snapshot
+        && archive.map(|a| a.anchor.tz_snapshot) != Some(actual)
+    {
+        return Err(RecoveryError::Io("archived TZif disagrees with sealed anchor snapshot".into()));
+    }
     Ok(())
 }
 
 fn preflight_objects(
-    dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut,
+    dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut, archive: Option<&ArchivedCut>,
 ) -> Result<DestinationInventory, RecoveryError> {
     let mut inv = DestinationInventory::default();
-    inventory_objects(dir, bundle, &mut inv)?;
+    check_snapshot(inventory_objects(dir, bundle, &mut inv)?, archive)?;
     let chunks = inv.cas_digests.iter();
     let roots = bundle.external_receipts.iter().filter_map(|r| {
         inv.receipt_digests.get(&r.receipt_id).map(|observed| (&r.digest, observed))
@@ -1928,7 +1976,7 @@ fn inspect_destination(
         }
     }
 
-    inventory_objects(dest_dir, bundle, inv)?;
+    let snapshot = inventory_objects(dest_dir, bundle, inv)?;
     let mut inputs_present = true;
     for r in &bundle.external_receipts {
         if let Some(id) = r.receipt_id.strip_prefix(FORECAST_INPUT) {
@@ -1959,7 +2007,8 @@ fn inspect_destination(
         && bundle.external_receipts.iter().filter(|r| ledger_receipt(&r.receipt_id))
             .all(|r| inv.receipt_digests.get(&r.receipt_id) == Some(&r.digest))
     {
-        let (cut, _) = verified_cut(dest_dir, bundle)?;
+        let (cut, pinned) = verified_cut(dest_dir, bundle)?;
+        check_snapshot(snapshot, pinned.as_ref())?;
         // Preserve the evaluator's precise receipt and digest failures.
         let integrity = &report.class_statuses[&ReplayClass::Integrity];
         if !matches!(integrity, ReplayClassStatus::NotMet { .. }) {

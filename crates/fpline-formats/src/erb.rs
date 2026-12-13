@@ -25,6 +25,11 @@ pub const PROJECTION_DIGEST_RECEIPT: &str = "projection:genesis:v1";
 /// Exact franken-stack.lock bytes archived for this anchor. Older bundles
 /// retain the digest alone and have no such receipt.
 pub const STACK_LOCK_RECEIPT: &str = "ops:franken-stack.lock";
+pub const ANCHOR_RECEIPT: &str = "ops:sealed_anchor";
+/// M0 has one zone. The suffix preserves the historical release and the
+/// receipt digest pins raw TZif bytes, distinct from the anchor snapshot.
+pub const TZIF_RECEIPT_PREFIX: &str = "tzif:America/Chicago:";
+pub const TZ_SNAPSHOT: &str = "ops:tz_snapshot";
 /// Maximum bounded wire body size (8 MiB).
 pub const MAX_ERB_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum entries in any single ERB collection (prevents DoS on malformed length prefixes).
@@ -247,6 +252,7 @@ impl EvidenceRecoveryBundle {
                 }
             }
         }
+        let mut has_tzif = false;
         for r in &self.external_receipts {
             if r.receipt_id.trim().is_empty() || r.digest == [0u8; 32] {
                 return Err(CodecError::InvalidField("external_receipt"));
@@ -254,6 +260,17 @@ impl EvidenceRecoveryBundle {
             if r.receipt_id == STACK_LOCK_RECEIPT && r.digest != self.stack_lock_digest {
                 return Err(CodecError::InvalidField("stack_lock_receipt"));
             }
+            if let Some(release) = r.receipt_id.strip_prefix(TZIF_RECEIPT_PREFIX) {
+                if has_tzif || release.trim().is_empty() {
+                    return Err(CodecError::InvalidField("tzif_receipt"));
+                }
+                has_tzif = true;
+            }
+        }
+        if has_tzif && (!self.external_receipts.iter().any(|r| r.receipt_id == ANCHOR_RECEIPT)
+            || self.absence_list.iter().any(|a| a.object_ref == TZ_SNAPSHOT))
+        {
+            return Err(CodecError::InvalidField("tz_snapshot"));
         }
         for a in &self.absence_list {
             if a.object_ref.trim().is_empty() || a.reason.trim().is_empty() {
@@ -618,6 +635,14 @@ pub fn evaluate_replay_classes(
     for a in &canon.absence_list {
         partial_missing.push(format!("absent:{}({})", a.object_ref, a.reason));
     }
+    // Legacy service frames sealed only a snapshot digest inside the anchor.
+    // Keep their original identity and report the missing bytes explicitly.
+    if canon.external_receipts.iter().any(|r| r.receipt_id == ANCHOR_RECEIPT)
+        && !canon.external_receipts.iter().any(|r| r.receipt_id.starts_with(TZIF_RECEIPT_PREFIX))
+        && !canon.absence_list.iter().any(|a| a.object_ref == TZ_SNAPSHOT)
+    {
+        partial_missing.push(format!("missing_receipt:{TZ_SNAPSHOT}"));
+    }
     if !canon.blinding_vault_included || !dest.blinding_vault_present {
         partial_missing.push("forecast_blinding_vault(OPEN-SUB-14)".to_owned());
     }
@@ -887,6 +912,14 @@ pub fn encode_manifest_json(
     m0_qualified_classes: &[&str],
 ) -> Result<Vec<u8>, CodecError> {
     use crate::json::{Value, encode_sorted};
+    let tzif = b.external_receipts.iter().find_map(|r| {
+        let release = r.receipt_id.strip_prefix(TZIF_RECEIPT_PREFIX)?;
+        Some(Value::Object(vec![
+            ("zone".into(), Value::string("America/Chicago")),
+            ("release".into(), Value::string(release)),
+            ("blake3".into(), Value::string(fpline_core::Digest::from_bytes(r.digest).to_hex())),
+        ]))
+    });
     let val = Value::Object(vec![
         ("erb_id".into(), Value::string(erb_id)),
         ("bundle_digest".into(), Value::string(digest_hex)),
@@ -896,6 +929,7 @@ pub fn encode_manifest_json(
         ("segment_count".into(), Value::unsigned(b.segments.len() as u64)),
         ("cas_count".into(), Value::unsigned(b.cas_objects.len() as u64)),
         ("receipt_count".into(), Value::unsigned(b.external_receipts.len() as u64)),
+        ("tzif".into(), tzif.unwrap_or(Value::Null)),
         ("blinding_vault_included".into(), Value::Bool(b.blinding_vault_included)),
         ("failure_domain_id".into(), Value::string(&b.failure_domain_id)),
         (

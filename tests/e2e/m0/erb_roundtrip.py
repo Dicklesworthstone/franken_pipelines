@@ -68,15 +68,21 @@ def run(binary, cli, log):
         "driver": tl.blake3_file(__file__),
         "registry": tl.blake3_file(str(ROOT / "registries/replay_classes.toml")),
         "stack_lock": tl.blake3_file(str(ROOT / "franken-stack.lock")),
+        "tzif": tl.blake3_file(str(ROOT / "crates/fpline-time/fixtures/iana-2026c/America_Chicago.tzif")),
     }
     if cli:
         inputs["bin:fpline"] = tl.blake3_file(cli)
     lock_digest = inputs["stack_lock"].split(":", 1)[1]
     lock = Path("ops") / f"franken-stack-{lock_digest}.lock"
+    tzif_digest = inputs["tzif"].split(":", 1)[1]
+    tzif = Path("ops") / f"timezone-{tzif_digest}.tzif"
 
     def policy_bytes_match(data_dir, manifest):
         archived = data_dir / lock
+        zone = data_dir / tzif
         return (manifest["stack_lock_included"] is True and manifest["stack_lock_digest"] == lock_digest
+                and manifest["tzif"] == {"zone": "America/Chicago", "release": "2026c", "blake3": tzif_digest}
+                and zone.is_file() and not zone.is_symlink() and tl.blake3_file(str(zone)) == inputs["tzif"]
                 and registry_bytes_match(data_dir, manifest["registries"]) and archived.is_file()
                 and not archived.is_symlink() and tl.blake3_file(str(archived)) == inputs["stack_lock"])
 
@@ -195,12 +201,12 @@ def run(binary, cli, log):
                    f"fpline1:{km.WORLD}:erb:m0:restore1:FY2025:g0")
                 report = restored["data"]["report"]
                 verify_full = {"digest": forecast_copy["bundle_digest"], "destination": str(full), "verify_rebuild": True}
-                # The administrator embeds both files. Neither local copy
-                # can stand in for a missing file on the backup host.
+                # Embedded policy files cannot replace missing backup bytes.
                 registry = full / "ops" / f"registry-{registries['verbs.toml']['blake3']}.toml"
                 for step, archived, receipt_id in [
                     ("registry.missing", registry, "registry:verbs.toml"),
                     ("stack_lock.missing", full / lock, "ops:franken-stack.lock"),
+                    ("tzif.missing", full / tzif, "tzif:America/Chicago:2026c"),
                 ]:
                     held = archived.rename(work / f"retained-{archived.name}")
                     try:

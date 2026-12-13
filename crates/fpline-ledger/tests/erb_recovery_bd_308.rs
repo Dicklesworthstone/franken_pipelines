@@ -1667,6 +1667,83 @@ fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store
 }
 
 #[test]
+fn archived_zone_must_reconstruct_the_sealed_snapshot_without_the_primary() {
+    use fpline_ledger::anchor::{encode_stored_anchor_json, publish_anchor};
+    use fpline_time::chicago::{CHICAGO_TZIF_BLAKE3, CHICAGO_TZIF_BYTES, pinned_chicago_zones};
+
+    let base = temp_dir("tzif");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let target = base.join("target");
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join("ops/forecast_vault.json"), b"{}").unwrap();
+    let mut store = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut store, "tzif");
+    let time = TimeEvidence::new(TimeSource::Ntp, Instant::from_unix_seconds(1_796_083_222), Some(7)).unwrap();
+    let zones = pinned_chicago_zones().unwrap();
+    let anchor = publish_anchor(&store, "anc_0000000000000042", 1, 1, 1, zones.snapshot().digest(),
+        hash(b"Cargo.lock:bd308"), "rev-a", time).unwrap();
+    drop(store);
+    let mut input = make_input("backup", true);
+    input.anchor_id = anchor.anchor_id.clone();
+    input.anchor_digest = *anchor.digest().as_bytes();
+    fs::write(primary.join(format!("ops/{}.json", anchor.anchor_id)),
+        encode_stored_anchor_json(&anchor, time.observed_at().unix_seconds(), &input.world_id).unwrap()).unwrap();
+    let sealed = prepare_recovery_bundle(&primary, input.clone()).unwrap();
+    let path = format!("ops/timezone-{CHICAGO_TZIF_BLAKE3}.tzif");
+    let receipt = "tzif:America/Chicago:2026c";
+    let index = sealed.bundle.external_receipts.iter().position(|r| r.receipt_id == receipt).unwrap();
+    assert_eq!(hex32(&sealed.bundle.external_receipts[index].digest), CHICAGO_TZIF_BLAKE3);
+    assert_eq!(fs::read(primary.join(&path)).unwrap(), CHICAGO_TZIF_BYTES);
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &input.registry_epochs;
+    let copy = || backup_bundle_with_rebuild(&primary, &sealed, &backup, "origin", "backup",
+        &versions, epochs, Some(&rebuild_filings));
+    let held = base.join("held.tzif");
+    fs::rename(primary.join(&path), &held).unwrap();
+    assert!(matches!(copy(), Err(RecoveryError::Io(m)) if m.contains(receipt)));
+    assert!(!backup.exists());
+    fs::rename(&held, primary.join(&path)).unwrap();
+    let full = copy().unwrap();
+    assert_eq!(full.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    fs::rename(&primary, base.join("offline")).unwrap();
+    let verify = |frame: &[u8]| verify_bundle_at_destination(&backup, frame, "origin", "backup",
+        &versions, epochs, Some(rebuild_filings(&backup, &sealed.bundle).unwrap()), 0);
+    let restore = |frame: &[u8], dir: &std::path::Path| restore_bundle_to_empty_host(&backup, frame,
+        None, dir, "origin", "restore", &versions, epochs, |dir| rebuild_filings(dir, &sealed.bundle).map(Some));
+
+    // A matching file digest and valid frame do not authenticate the release.
+    let mut wrong = sealed.bundle.clone();
+    wrong.external_receipts[index].receipt_id = "tzif:America/Chicago:2026b".into();
+    let relabeled = install_frame(&backup, &wrong, 1);
+    for result in [verify(&relabeled), restore(&relabeled, &target)] {
+        assert!(matches!(result, Err(RecoveryError::Io(m)) if m.contains("sealed anchor snapshot")));
+    }
+    assert!(!target.exists());
+    let frame = &sealed.frame_bytes;
+    fs::rename(backup.join(&path), &held).unwrap();
+    fs::write(backup.join(&path), b"damaged").unwrap();
+    assert!(matches!(&verify(frame).unwrap().class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::NotMet { reason } if reason.contains(receipt)));
+    assert!(matches!(restore(frame, &target), Err(RecoveryError::BundleDigestMismatch { .. })));
+    assert!(!target.exists());
+    fs::rename(backup.join(&path), base.join("damaged.tzif")).unwrap();
+    let partial = base.join("partial");
+    let report = verify(frame).unwrap();
+    for class in [ReplayClass::Integrity, ReplayClass::Decode] {
+        assert_eq!(report.class_statuses[&class], ReplayClassStatus::Partial {
+            missing: vec![format!("missing_receipt:{receipt}")],
+        });
+    }
+    assert_eq!(restore(frame, &partial).unwrap(), report);
+    assert!(!partial.join(&path).exists());
+    fs::rename(&held, backup.join(&path)).unwrap();
+    assert_eq!(restore(frame, &target).unwrap(), full);
+    assert_eq!(fs::read(target.join(&path)).unwrap(), CHICAGO_TZIF_BYTES);
+    assert_eq!(prepare_recovery_bundle(&target, input).unwrap().frame_bytes, sealed.frame_bytes);
+}
+
+#[test]
 fn numbered_anchor_must_match_the_replayed_cut_before_sealing_or_installation() {
     use fpline_ledger::anchor::{encode_stored_anchor_json, publish_anchor};
 
@@ -1712,6 +1789,9 @@ fn numbered_anchor_must_match_the_replayed_cut_before_sealing_or_installation() 
     let bundle = &prepared.bundle;
     assert!(bundle.external_receipts.iter().any(|r|
         r.receipt_id == "ops:sealed_anchor" && r.digest == *hash(&original).as_bytes()));
+    assert!(bundle.absence_list.iter().any(|a|
+        a.object_ref == "ops:tz_snapshot" && a.reason.contains(&anchor.tz_snapshot.to_hex())));
+    assert!(!bundle.external_receipts.iter().any(|r| r.receipt_id.starts_with("tzif:")));
     let versions = BTreeSet::from([1, 2]);
     let epochs = &bundle.registry_epochs;
     let copy = || backup_bundle_to_domain(&source, &prepared, &backup, "origin", "backup", &versions, epochs);

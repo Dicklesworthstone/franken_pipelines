@@ -240,6 +240,47 @@ fn erb_lane_join() {
 }
 
 #[test]
+fn service_timezone_receipt_is_unambiguous_and_legacy_loss_is_visible() {
+    let mut bundle = sample_bundle();
+    let tzif = BundleExternalReceipt {
+        receipt_id: "tzif:America/Chicago:2026c".into(), digest: dig(b"zone-file"),
+    };
+    bundle.external_receipts.push(tzif.clone());
+    assert!(bundle.encode_frame(2).is_err(), "unbound timezone");
+    bundle.external_receipts.pop();
+    bundle.external_receipts.push(BundleExternalReceipt {
+        receipt_id: "ops:sealed_anchor".into(), digest: dig(b"sealed-anchor"),
+    });
+    for version in [1, 2] {
+        let bytes = bundle.encode_frame(version).unwrap();
+        let (legacy, _) = EvidenceRecoveryBundle::decode_frame(&bytes).unwrap();
+        let report = evaluate_replay_classes(&legacy, &matching_destination(&legacy)).unwrap();
+        for class in [ReplayClass::Integrity, ReplayClass::Decode] {
+            assert_eq!(report.class_statuses[&class], ReplayClassStatus::Partial {
+                missing: vec!["missing_receipt:ops:tz_snapshot".into()],
+            });
+        }
+        assert_eq!(legacy.encode_frame(version).unwrap(), bytes);
+        let mut current = legacy;
+        current.external_receipts.push(tzif.clone());
+        let encoded = current.encode_frame(version).unwrap();
+        let (decoded, _) = EvidenceRecoveryBundle::decode_frame(&encoded).unwrap();
+        assert_ne!(bundle.bundle_digest().unwrap(), decoded.bundle_digest().unwrap());
+        assert_eq!(evaluate_replay_classes(&decoded, &matching_destination(&decoded)).unwrap()
+            .class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+        current.external_receipts.push(BundleExternalReceipt {
+            receipt_id: "tzif:America/Chicago:2026b".into(), digest: tzif.digest,
+        });
+        assert!(current.encode_frame(version).is_err(), "ambiguous release");
+        current.external_receipts.pop();
+        current.absence_list.push(BundleAbsenceEntry {
+            object_ref: "ops:tz_snapshot".into(), reason: "not retained".into(),
+        });
+        assert!(current.encode_frame(version).is_err(), "contradictory absence");
+    }
+}
+
+#[test]
 fn erb_absence_listed() {
     let mut b = sample_bundle();
     b.absence_list.push(BundleAbsenceEntry {
