@@ -60,7 +60,9 @@ impl ServiceNode {
         let prepared = self.with_filing_read_context(session, verb, |registry, reader, context, _, _| {
             let input = self.configured_rev_cos_input(reader, cid, year as i32)
                 .ok_or_else(|| Box::new(self.rev_cos_unavailable(session, verb)))?;
-            self.prepare_rev_cos(session, verb, input, anchor, registry, reader, context)
+            let review = verb == "ratebase.screen"
+                && args.get("recipe").and_then(JsonValue::as_str) == Some("basis_review");
+            self.prepare_rev_cos(session, verb, input, anchor, registry, reader, context, review)
                 .map(|prepared| self.rev_cos_reply(session, verb, prepared, require_complete))
         });
         let mut reply = match prepared { Ok(Ok(reply)) => reply, Ok(Err(reply)) | Err(reply) => *reply };
@@ -79,7 +81,7 @@ impl ServiceNode {
     #[allow(clippy::too_many_arguments)]
     fn prepare_rev_cos(
         &self, session: &VerifiedSession, verb: &str, input: &RevCosInput, anchor: &Anchor,
-        registry: &Registry, reader: &FilingReader, context: &ViewContext<'_>,
+        registry: &Registry, reader: &FilingReader, context: &ViewContext<'_>, review: bool,
     ) -> Result<PreparedRevCos, Box<ServiceReply>> {
         let unavailable = || Box::new(self.rev_cos_unavailable(session, verb));
         let resolved = match resolve_rev_cos(&self.ledger, &self.cas, input, &reader.scope, anchor, registry, context) {
@@ -93,7 +95,7 @@ impl ServiceNode {
                 Ok(coverage) => coverage.unknown.minor() != 0 || coverage.conflicted.minor() != 0,
                 Err(_) => true,
             };
-        let data = crate::rev_cos_wire::rev_cos_data(input, &resolved, context).ok_or_else(unavailable)?;
+        let data = crate::rev_cos_wire::rev_cos_data(input, &resolved, context, review).ok_or_else(unavailable)?;
         if json::encode_object(&data).map_or(true, |bytes| bytes.len() > MAX_REPLY_BYTES) {
             return Err(Box::new(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
                 201, "RevenueCosViewTooLarge", "The complete revenue/COS evidence exceeds the bounded response size.",
@@ -140,7 +142,7 @@ impl ServiceNode {
             if input.spec.scope != reader.scope || input.spec.calendar_year != year || input.spec.id.as_str() != id
                 || !matches!(&input.spec.respondent, FilingRespondent::Cid(value) if value.as_str() == cid)
                 || input.fingerprint().ok()?.to_hex() != data.get("declaration_digest")?.as_str()? { return None; }
-            let prepared = self.prepare_rev_cos(session, "ratebase.screen", input, anchor, registry, reader, context).ok()?;
+            let prepared = self.prepare_rev_cos(session, "ratebase.screen", input, anchor, registry, reader, context, false).ok()?;
             if prepared.data.get("declaration_digest") != data.get("declaration_digest")
                 || prepared.data.get("calculation_digest") != data.get("calculation_digest") { return None; }
             let digest = hash(archive);

@@ -39,6 +39,53 @@ fn disposition(value: &RateBasisDisposition) -> JsonValue { match value {
     ]),
     RateBasisDisposition::Conflicted { reason } => object([("state", text("conflicted")), ("reason", text(reason))]),
 } }
+/// Re-evaluate only the clauses already resolved and disclosed by the source
+/// screen. Do not use its owner-declared method as classifier input or fallback.
+/// Include the comparison in a separate, read-only recipe before hashing it.
+pub(crate) fn add_basis_review<'a>(
+    data: &mut BTreeMap<String, JsonValue>,
+    bindings: impl Iterator<Item = (&'a fpline_claim::ScopeId, &'a RateBasisHandoff)>,
+    clauses: &[RevCosClause],
+) -> Option<()> {
+    use fpline_tariff::rate_basis::{BasisClause, RULES_VERSION, classify};
+
+    let mut by_row = BTreeMap::<_, Vec<_>>::new();
+    for clause in clauses {
+        by_row.entry(clause.row.clone()).or_default().push(
+            BasisClause::decoded(&clause.clause, clause.source_sha256, &clause.text,
+                clause.text_start, clause.text_end, clause.text_sha256).for_fact(clause.fact)
+        );
+    }
+    let mut reviews = Vec::new();
+    for (id, selected) in bindings {
+        let excerpts = by_row.remove(id).unwrap_or_default();
+        let review = classify(selected, &excerpts).ok()?;
+        let agrees = selected.require_basis().ok().zip(review.handoff.require_basis().ok())
+            .map_or(JsonValue::Null, |(owner, inferred)| JsonValue::Bool(owner == inferred));
+        let findings = review.findings.iter().zip(review.handoff.evidence()).map(|(finding, evidence)| {
+            Some(object([
+                ("fact_id", text(evidence.authority.as_ref()?.fact.as_str())),
+                ("clause_id", text(finding.clause.as_str())),
+                ("text_start", number(finding.text_start)), ("text_end", number(finding.text_end)),
+                ("text_sha256", text(finding.text_sha256.to_hex())),
+                ("kind", finding.kind.map_or(JsonValue::Null, |kind| text(kind.as_str()))),
+                ("recourse_available", finding.recourse_available.map_or(JsonValue::Null, JsonValue::Bool)),
+            ]))
+        }).collect::<Option<Vec<_>>>()?;
+        reviews.push(object([
+            ("id", text(id.as_str())), ("owner_fingerprint", text(selected.fingerprint())),
+            ("classification_digest", text(review.fingerprint())),
+            ("disposition", disposition(review.handoff.disposition())),
+            ("agrees_with_owner", agrees), ("findings", JsonValue::Array(findings)),
+        ]));
+    }
+    if !by_row.is_empty() { return None; }
+    let source_recipe = data.insert("recipe".into(), text("basis_review"))?;
+    data.insert("source_recipe".into(), source_recipe);
+    data.insert("basis_rules".into(), text(RULES_VERSION));
+    data.insert("basis_reviews".into(), JsonValue::Array(reviews));
+    Some(())
+}
 pub(crate) fn handoff(value: &RateBasisHandoff) -> Option<JsonValue> {
     Some(object([
         ("fingerprint", text(value.fingerprint())),
@@ -131,7 +178,7 @@ fn coverage(value: &Result<RevenueCoverage, RevenueCoverageUnavailable>) -> Json
     }))]),
 } }
 
-pub(crate) fn rev_cos_data(input: &RevCosInput, resolved: &ResolvedRevCos, context: &ViewContext<'_>)
+pub(crate) fn rev_cos_data(input: &RevCosInput, resolved: &ResolvedRevCos, context: &ViewContext<'_>, review: bool)
     -> Option<BTreeMap<String, JsonValue>>
 {
     let FilingRespondent::Cid(cid) = &input.spec.respondent else { return None; };
@@ -239,6 +286,10 @@ pub(crate) fn rev_cos_data(input: &RevCosInput, resolved: &ResolvedRevCos, conte
         ("evidence_refs".into(), JsonValue::Array(resolved.evidence_refs.iter().copied().map(reference).collect())),
         ("evidence_digests".into(), JsonValue::Array(evidence.into_iter().map(text).collect())),
     ]);
+    if review {
+        add_basis_review(&mut data, report.mapping().spec().basis.iter()
+            .map(|row| (&row.id, &row.handoff)), &resolved.clauses)?;
+    }
     let digest = hash(&json::encode_object(&data).ok()?);
     data.insert("calculation_digest".into(), text(digest));
     data.insert("disclosure_policy_epoch".into(), number(context.policy.epoch()));

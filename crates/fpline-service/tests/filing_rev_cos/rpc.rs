@@ -98,6 +98,54 @@ fn reopen_with_wording(mut setup: Setup) -> Setup {
 }
 
 #[test]
+fn clause_review_checks_retained_text_without_changing_owner_results_or_registration() {
+    for (name, method, agreement) in [
+        ("committed-clause", RateBasisKind::Negotiated, JsonValue::Bool(true)),
+        ("committed-clause", RateBasisKind::Index, JsonValue::Bool(false)),
+        ("ambiguous", RateBasisKind::Index, JsonValue::Null),
+    ] {
+        let mut setup = setup(2025, "84", Some("100"), vec![planned(name, method, Some("84"), 2025)]);
+        configure(&mut setup, true);
+        let mut request = args(&setup);
+        let heads = setup.rig.node.ledger().all_heads();
+        let source = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&source);
+        assert!(!source.envelope.data().contains_key("basis_reviews"));
+        request.insert("recipe".into(), JsonValue::string("basis_review"));
+        let reply = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&reply);
+        assert_untrusted_clauses(&setup, &reply);
+        let data = reply.envelope.data();
+        assert_eq!(data["source_recipe"], JsonValue::string("rev_cos"));
+        assert_eq!(data["classifier_qualified"], JsonValue::Bool(false));
+        for key in ["basis_rows", "coverage", "ratio_exact", "state", "source_calculation_digest", "input_anchor_digest"] {
+            assert_eq!(data[key], source.envelope.data()[key]);
+        }
+        assert_ne!(data["calculation_digest"], source.envelope.data()["calculation_digest"]);
+        let JsonValue::Array(rows) = &data["basis_reviews"] else { panic!() };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("agrees_with_owner"), Some(&agreement));
+        let disposition = rows[0].get("disposition").unwrap();
+        let JsonValue::Array(findings) = rows[0].get("findings").unwrap() else { panic!() };
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].get("text").is_none());
+        assert_eq!(findings[0].get("fact_id"), Some(&JsonValue::string(setup.facts[0].to_string())));
+        if name == "ambiguous" {
+            assert_eq!(disposition.get("state"), Some(&JsonValue::string("unresolved")));
+            assert_eq!(findings[0].get("kind"), Some(&JsonValue::Null));
+        } else {
+            assert_eq!(disposition.get("kind"), Some(&JsonValue::string("negotiated")));
+            assert_eq!(findings[0].get("text_sha256"), Some(&JsonValue::string(sha(b"Committed rate.").to_hex())));
+        }
+        let replay = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&replay);
+        assert_eq!(replay.envelope.data(), data);
+        refused(&call(&mut setup, "ratebase.screen.register", request.clone(),
+            Some("fpline1:sho.local.1:rsc:C001060:basis_review:FY2025:g0")), 201);
+        request.insert("basis_reviews".into(), data["basis_reviews"].clone());
+        refused(&call(&mut setup, "ratebase.screen", request, None), 201);
+        assert_eq!(setup.rig.node.ledger().all_heads(), heads);
+    }
+}
+
+#[test]
 fn rpc_resolves_installed_sources_and_refuses_caller_amounts_basis_rows_and_authority_flags() {
     let mut setup = setup(2025, "84", Some("100"), negotiated("84", 2025)); configure(&mut setup, true);
     let request = args(&setup);
