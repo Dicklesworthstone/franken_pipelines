@@ -190,6 +190,7 @@ fn persistence_boundaries(root: &Path) {
         ));
         assert_eq!(store.head(REG), before);
         assert!(store.is_degraded(REG).is_some());
+        assert!(store.verified_batch_matches(REG, "attempt").is_err());
         drop(store);
         let mut reopened = LedgerStore::open(&dir, "local-posix-fs").unwrap();
         let batches = reopened.batches_for(REG);
@@ -200,8 +201,12 @@ fn persistence_boundaries(root: &Path) {
         // An indeterminate result requires a lookup by original ID before
         // retry. A failed directory sync may already have published it.
         assert_eq!(count, usize::from(fs.renamed));
-        if count == 0 {
+        let matches: Vec<_> = reopened.verified_batch_matches(REG, "attempt").unwrap().collect();
+        assert_eq!(matches.len(), count);
+        if matches.is_empty() {
             append(&mut reopened, REG, "attempt");
+        } else {
+            assert_eq!(matches[0].digest(), reopened.head(REG).digest);
         }
         drop(reopened);
         let reconciled = LedgerStore::open(&dir, "local-posix-fs").unwrap();
@@ -270,6 +275,27 @@ fn service_scenarios(root: &Path) {
         })
     };
     let context = BTreeMap::from([("context".into(), JsonValue::string(REG.as_str()))]);
+    let lookup = |node: &mut ServiceNode, id: &str| {
+        let mut args = context.clone();
+        args.insert("batch".into(), JsonValue::string(id));
+        call(node, "log.show", args, None)
+    };
+    let found = lookup(&mut node, REG.as_str());
+    assert_eq!(found.exit, ExitCode::Ok, "{}", found.human);
+    assert_eq!(found.envelope.data()["batch_status"], JsonValue::string("committed"));
+    let JsonValue::Array(rows) = &found.envelope.data()["batches"] else { panic!("missing batches") };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("batch_digest"), Some(&JsonValue::string(heads[&REG].digest.to_hex())));
+    let missing = lookup(&mut node, "CELL-SRC");
+    assert_eq!(missing.envelope.data()["batch_status"], JsonValue::string("no_visible_match"));
+    assert_eq!(missing.envelope.data()["batches"], JsonValue::Array(vec![]));
+    assert_eq!(missing.envelope.data()["next_cursor"], JsonValue::Null);
+    for (field, value) in [("cursor", JsonValue::string("stale")), ("limit", JsonValue::unsigned(1))] {
+        let mut args = context.clone();
+        args.insert("batch".into(), JsonValue::string(REG.as_str()));
+        args.insert(field.into(), value);
+        assert_eq!(call(&mut node, "log.show", args, None).exit, ExitCode::Usage);
+    }
     let verify = |node: &mut ServiceNode| {
         let mut args = context.clone();
         args.insert("quarantine_torn_tail".into(), JsonValue::Bool(true));
@@ -292,6 +318,8 @@ fn service_scenarios(root: &Path) {
     corrupted[16] ^= 1;
     fs::rename(&path, root.join("healthy.seg")).unwrap();
     fs::write(&path, &corrupted).unwrap();
+    assert_eq!(lookup(&mut node, REG.as_str()).exit, ExitCode::Degraded);
+    assert!(node.ledger().is_degraded(REG).is_none(), "lookup must remain read-only");
     let loss = verify(&mut node);
     assert_eq!(loss.envelope.data()["damaged_seq"], JsonValue::unsigned(1));
     assert_eq!(fs::read(&path).unwrap(), corrupted);
@@ -407,6 +435,64 @@ fn service_scenarios(root: &Path) {
         &fs::read(&new_path).unwrap(),
         start,
     );
+}
+
+#[test]
+fn exact_batch_lookup_filters_before_counting_and_refuses_ambiguous_retries() {
+    let mut nonce = [0u8; 8];
+    fs::File::open("/dev/urandom").unwrap().read_exact(&mut nonce).unwrap();
+    let dir = std::env::temp_dir().join(format!("bd023-lookup-{:016x}", u64::from_ne_bytes(nonce)));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let world = WorldId::ShadowOperator {
+        deployment: DeploymentId::new("deplocal").unwrap(), opid: Opid::new(1).unwrap(),
+    };
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, world, [0x23; 32], None).unwrap();
+    let ledger = node.ledger_mut();
+    for i in 0..12 {
+        append(ledger, REG, &format!("id-{i}"));
+    }
+    for (id, kind) in [("private", "legal.admitted"), ("id-11", "legal.admitted.fact-archive")] {
+        let mut record = delta(id);
+        record.kind = kind.into();
+        ledger.append_batch(REG, id, "writer", "test", hash::hash(b"stack"),
+            DurabilityClass::Durable, vec![record], vec![], Some(time())).unwrap();
+    }
+    ledger.stage_cross_context("transaction", vec![
+        (REG, "member".into(), "writer".into(), vec![delta("member")], vec![]),
+    ], "test", hash::hash(b"stack"), time()).unwrap();
+    let query = |node: &mut ServiceNode, role, id: &str| {
+        let credential = node.sessions_mut().issue("reader", BTreeSet::from([role]),
+            CallerSurface::InteractiveHuman, "fplined", 1000);
+        node.dispatch(ServiceRequest {
+            credential, peer_uid: 1000, audience: "fplined".into(), verb: "log.show".into(),
+            args: BTreeMap::from([
+                ("context".into(), JsonValue::string(REG.as_str())),
+                ("batch".into(), JsonValue::string(id)),
+            ]),
+            idempotency_key: None,
+        })
+    };
+    let operator = ServiceRoleCap::OperatorRead;
+    assert_eq!(query(&mut node, ServiceRoleCap::PublicRead, "id-11").exit, ExitCode::Authorization);
+    let absent = query(&mut node, operator, "missing");
+    assert_eq!(absent.exit, ExitCode::Ok, "{}", absent.human);
+    for id in ["private", "transaction", "member"] {
+        let hidden = query(&mut node, operator, id);
+        assert_eq!(hidden.exit, ExitCode::Ok);
+        assert_eq!(hidden.envelope.data(), absent.envelope.data());
+    }
+    let latest = query(&mut node, operator, "id-11");
+    assert_eq!(latest.envelope.data()["batch_status"], JsonValue::string("committed"));
+    assert_eq!(latest.envelope.data()["next_cursor"], JsonValue::Null);
+    node.ledger_mut().commit_staged_transaction("transaction").unwrap();
+    let transaction = query(&mut node, operator, "transaction");
+    let member = query(&mut node, operator, "member");
+    assert_eq!(transaction.envelope.data()["batch_status"], JsonValue::string("committed"));
+    assert_eq!(transaction.envelope.data(), member.envelope.data());
+    append(node.ledger_mut(), REG, "id-11");
+    let ambiguous = query(&mut node, operator, "id-11");
+    assert_eq!(ambiguous.exit, ExitCode::Indeterminate);
+    assert_eq!(ambiguous.envelope.refusal().unwrap().code(), 505);
 }
 
 #[test]

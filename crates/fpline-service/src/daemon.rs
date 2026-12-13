@@ -1196,6 +1196,49 @@ impl ServiceNode {
     /// principal + policy epoch so reuse across principals or epoch changes refuses!
     pub(crate) fn handle_log_show(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("log.show", &e); }
+        let visible = |batch: &fpline_ledger::LedgerBatch| {
+            !batch.deltas.iter().any(|delta| matches!(delta.kind.as_str(),
+                "legal.admitted" | "legal.admitted.fact-archive"))
+        };
+        let summary = |b: &fpline_ledger::LedgerBatch| JsonValue::Object(BTreeMap::from([
+            ("context".into(), JsonValue::string(b.context.as_str())),
+            ("seq".into(), JsonValue::unsigned(b.seq)),
+            ("batch_id".into(), JsonValue::string(&b.batch_id)),
+            ("batch_digest".into(), JsonValue::string(b.digest().to_hex())),
+            ("delta_count".into(), JsonValue::unsigned(b.deltas.len() as u64)),
+        ]));
+        if let Some(batch) = args.get("batch") {
+            let ctx = args.get("context").and_then(JsonValue::as_str).and_then(ContextId::parse);
+            let id = batch.as_str().filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control));
+            let (Some(ctx), Some(id), 2) = (ctx, id, args.len()) else {
+                return self.reply_refusal("log.show", 201, "InvalidBatchLookup",
+                    "Supply exactly one context and batch ID without paging.", ExitCode::Usage, vec![]);
+            };
+            let Ok(matches) = self.ledger.verified_batch_matches(ctx, id) else {
+                return self.reply_refusal("log.show", 542, "WriterDegraded",
+                    "Cannot verify the committed cut for this lookup.", ExitCode::Degraded, vec![]);
+            };
+            // Apply the ordinary log visibility rule before counting matches.
+            // Neither a hidden record nor a staged write authorizes a retry.
+            let mut rows = matches.filter(|b| visible(b));
+            let found = rows.next();
+            if rows.next().is_some() {
+                return self.reply_refusal("log.show", 505, "Indeterminate",
+                    "Multiple committed records match this ID. Do not retry.", ExitCode::Indeterminate, vec![]);
+            }
+            let (status, message) = match found {
+                Some(_) => ("committed", "Batch committed."),
+                None => ("no_visible_match", "No visible committed match. A retry may still duplicate a write."),
+            };
+            let data = BTreeMap::from([
+                ("context".into(), JsonValue::string(ctx.as_str())),
+                ("pinned_max_seq".into(), JsonValue::unsigned(self.ledger.head(ctx).seq)),
+                ("batch_status".into(), JsonValue::string(status)),
+                ("batches".into(), JsonValue::Array(found.into_iter().map(summary).collect())),
+                ("next_cursor".into(), JsonValue::Null),
+            ]);
+            return self.reply_ok("log.show", self.latest_anchor_id.clone(), data, message.to_owned());
+        }
         let limit = match args.get("limit") {
             None | Some(JsonValue::Null) => 10u64,
             Some(v) => match json_u64(v) {
@@ -1234,8 +1277,7 @@ impl ServiceNode {
             // compartment checks; these records use the typed legal reader.
             // Advance across hidden batches even when the visible page is full
             // so a hidden-only suffix cannot create an empty continuation.
-            if b.deltas.iter().any(|delta| matches!(delta.kind.as_str(),
-                "legal.admitted" | "legal.admitted.fact-archive")) {
+            if !visible(b) {
                 last_returned = b.seq;
                 continue;
             }
@@ -1243,13 +1285,7 @@ impl ServiceNode {
                 break;
             }
             last_returned = b.seq;
-            page.push(JsonValue::Object(BTreeMap::from([
-                ("context".into(), JsonValue::string(b.context.as_str())),
-                ("seq".into(), JsonValue::unsigned(b.seq)),
-                ("batch_id".into(), JsonValue::string(&b.batch_id)),
-                ("batch_digest".into(), JsonValue::string(b.digest().to_hex())),
-                ("delta_count".into(), JsonValue::unsigned(b.deltas.len() as u64)),
-            ])));
+            page.push(summary(b));
         }
 
         let next_cursor = if last_returned < pinned_max {

@@ -300,6 +300,23 @@ fn parse_daemon_command_opt(
                 }
                 i += 1;
             }
+            flag if verb == "log.show" && matches!(flag.split_once('=').map_or(flag, |p| p.0), "--context" | "--batch") => {
+                let (name, value) = match flag.split_once('=') {
+                    Some(pair) => pair,
+                    None => {
+                        i += 1;
+                        let value = *rest.get(i).ok_or("missing log show option value")?;
+                        if value.starts_with("--") { return Err("missing log show option value"); }
+                        (flag, value)
+                    }
+                };
+                if value.trim().is_empty() || value.chars().any(char::is_control)
+                    || args.insert(name[2..].to_owned(), JsonValue::string(value)).is_some()
+                {
+                    return Err("log show requires a single nonempty value per option");
+                }
+                i += 1;
+            }
             "--context" if i + 1 < rest.len() => {
                 args.insert("context".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -1767,6 +1784,12 @@ fn parse_daemon_command_opt(
         }
     }
 
+    if verb == "log.show" && args.contains_key("batch")
+        && (args.len() != 2 || !args.contains_key("context"))
+    {
+        return Err("log show --batch requires --context and excludes pagination");
+    }
+
     // Validate FPLINE_PEER_UID lazily so explicit `--peer-uid` and strictly offline `anchor.show --public-snapshot` are not blocked.
     let offline_public_snapshot = verb == "anchor.show"
         && public_snapshot_path.as_deref().is_some_and(|p| !p.trim().is_empty())
@@ -2666,6 +2689,32 @@ mod tests {
             vec!["tariff", "ceiling", "run", "--movement", "epping-2025", "--movement", "substituted", "--index-year", "2025"],
         ] {
             assert!(parse_daemon_command(&words).is_err());
+        }
+    }
+
+    #[test]
+    fn log_show_accepts_the_505_recovery_command_with_an_exact_scope() {
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        for words in [
+            vec!["log", "show", "--context", "CELL-REG", "--batch", "attempt=2"],
+            vec!["log", "show", "--context=CELL-REG", "--batch=attempt=2"],
+        ] {
+            let invocation = parse_daemon_command(&words).unwrap().unwrap();
+            let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+            assert_eq!(invocation.args["batch"], JsonValue::string("attempt=2"));
+            assert_eq!(catalog.parse_cli(&argv).unwrap().into_arguments(), invocation.args);
+        }
+        for words in [
+            vec!["log", "show", "--batch", "a"],
+            vec!["log", "show", "--context", "CELL-REG", "--batch="],
+            vec!["log", "show", "--context", "CELL-REG", "--batch", "a", "--batch=b"],
+            vec!["log", "show", "--context", "CELL-REG", "--batch=a", "--context=CELL-FIL"],
+            vec!["log", "show", "--context", "CELL-REG", "--batch=a", "--limit", "1"],
+            vec!["log", "show", "--context", "CELL-REG", "--batch=a", "--cursor", "old"],
+            vec!["log", "verify", "--context", "CELL-REG", "--batch", "a"],
+        ] {
+            assert!(parse_daemon_command(&words).is_err(), "{words:?}");
         }
     }
 

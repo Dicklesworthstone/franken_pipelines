@@ -62,6 +62,12 @@ M0 as-of queries (`BD-026`), and composable log-suffix anchor diffs (`BD-027`).
   retain the journal snapshots. Recovery checks ancestor commit records even
   when their batches are also present in later ordinary generations. Reviewed
   repair cannot discard one member of a committed transaction.
+- `verified_batch_matches` checks the live cut and its dependencies without
+  writing or changing writer state. `log show --context <ctx> --batch <id>`
+  resolves an exact batch or transaction ID for authorized operators. A unique
+  visible match returns its sequence and digest. Ambiguity gives 505 and
+  unverifiable evidence gives 542. A miss cannot authorize a retry because
+  hidden and uncommitted batches are indistinguishable from absent ones.
 - `log_verify_segment` never modifies source bytes; `repair_run` refuses `561 StaleAnchor`
   (exit 6) if any context head moved since `repair_prepare` and retains the old generation.
 - `publish_anchor` rejects any dangling cross-context reference; `query_as_of_decision`

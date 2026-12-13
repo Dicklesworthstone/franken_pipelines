@@ -523,7 +523,10 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "log.show",
         "log_show",
         "Inspect committed ledger records for a context cell.",
-        vec![str_arg("context", "Context cell ID (e.g. CELL-FIL, CELL-DEC).", false)],
+        vec![
+            str_arg("context", "Context cell ID (e.g. CELL-FIL, CELL-DEC).", false),
+            str_arg("batch", "Exact batch or transaction ID for recovery. Requires a context and excludes paging.", false),
+        ],
         None,
     );
     add_daemon(

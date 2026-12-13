@@ -631,6 +631,24 @@ impl LedgerStore {
         self.batches.get(&context).map_or(&[], Vec::as_slice)
     }
 
+    /// Resolve a 505 lookup against the verified cut, including the original
+    /// transaction id used for a combined write. Callers must apply visibility
+    /// rules and handle ambiguous ids before reporting a committed result.
+    /// A missing match alone does not establish that retrying is safe.
+    pub fn verified_batch_matches<'a>(
+        &'a self, context: ContextId, id: &'a str,
+    ) -> Result<impl Iterator<Item = &'a LedgerBatch>, LedgerError> {
+        self.verify_pinned_root_dir()?;
+        if let Some((_, refusal)) = self.inspect_sources(
+            &OsDurableFs::new(), BTreeSet::from([context]), false,
+        )? {
+            return Err(LedgerError::WriterDegraded(refusal));
+        }
+        Ok(self.batches_for(context).iter().filter(move |batch| {
+            batch.batch_id == id || batch.combiner_tx_id.as_deref() == Some(id)
+        }))
+    }
+
     /// Before publishing a new cut, require every previously served head to
     /// survive recovery. A newer head is fine if it extends that exact chain.
     /// The only exception is a reviewed retirement that switched generations
@@ -1041,9 +1059,24 @@ impl LedgerStore {
     fn check_active_sources(
         &mut self,
         fs: &impl DurableFs,
-        mut contexts: BTreeSet<ContextId>,
+        contexts: BTreeSet<ContextId>,
         publishing_checkpoint: bool,
     ) -> Result<(), LedgerError> {
+        if let Some((ctx, refusal)) = self.inspect_sources(fs, contexts, publishing_checkpoint)? {
+            self.degraded.insert(ctx, refusal.clone());
+            return Err(LedgerError::WriterDegraded(refusal));
+        }
+        Ok(())
+    }
+
+    // Read-only status lookups must use the same evidence checks as writers
+    // without changing writer state or attempting a repair.
+    fn inspect_sources(
+        &self,
+        fs: &impl DurableFs,
+        mut contexts: BTreeSet<ContextId>,
+        publishing_checkpoint: bool,
+    ) -> Result<Option<(ContextId, RuntimeRefusal)>, LedgerError> {
         // Re-encoding a whole history also carries forward old dependencies.
         // Visit each context once, including cycles between transaction members.
         let mut visited = BTreeSet::new();
@@ -1063,8 +1096,7 @@ impl LedgerStore {
                 return Err(LedgerError::WriterDegraded(refusal.clone()));
             }
             if let Some(refusal) = self.generation_conflict(ctx)? {
-                self.degraded.insert(ctx, refusal.clone());
-                return Err(LedgerError::WriterDegraded(refusal));
+                return Ok(Some((ctx, refusal)));
             }
             let Some(pin) = self.active_segments.get(&ctx) else { continue };
             let path = self.active_segment_path(ctx);
@@ -1079,11 +1111,10 @@ impl LedgerStore {
                 let refusal = RuntimeRefusal::writer_degraded(
                     ctx.as_str(), 0, format!("active {ctx} segment missing, unreadable or changed since verification"),
                 );
-                self.degraded.insert(ctx, refusal.clone());
-                return Err(LedgerError::WriterDegraded(refusal));
+                return Ok(Some((ctx, refusal)));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     // A higher generation wins on restart. Neither verifying nor appending
