@@ -25,6 +25,7 @@ members = [
     "crates/fpline-filing",
     "crates/fpline-cos",
     "crates/fpline-tariff",
+    "crates/fpline-batch",
     "crates/fpline-regscreen",
     "crates/fpline-ratebase",
     "crates/fpline-crosswalk",

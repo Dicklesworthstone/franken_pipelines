@@ -655,6 +655,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-batch"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-formats",
+ "fpline-money",
+ "fpline-tariff",
+ "fpline-time",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-claim"
 version = "0.0.1"
 dependencies = [

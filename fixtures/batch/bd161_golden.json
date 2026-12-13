@@ -1,0 +1,67 @@
+{
+  "fixture_version": "bd161-golden.v1",
+  "bead": "BD-161",
+  "provenance": [
+    "R5-sims c07_qbank_basis.py (unequal-density sulfur counterexample)",
+    "R5-sims c08_linefill_lots.py (100 mi x 23.25 in ID linefill lots)",
+    "Dated Enbridge North Dakota FERC prorationing parameters (phi=0.10, kappa=0.025 and 0.01)",
+    "BD-161 hand calculations for KA-LIQ-02, KA-LIQ-03, KA-LIQ-04, KA-LIQ-05"
+  ],
+  "ka_liq_02_sulfur_counterexample": {
+    "water_density_60f_kg_m3": "999.016",
+    "tenders": [
+      { "shipper": "SHIP-A", "volume_bbl": 1000, "density_kg_m3": 800, "sulfur_mass_pct": "0.00" },
+      { "shipper": "SHIP-B", "volume_bbl": 1000, "density_kg_m3": 1000, "sulfur_mass_pct": "2.00" }
+    ],
+    "schedule_usd_per_bbl_per_1pct_s": "-0.50",
+    "expected": {
+      "blend_density_kg_m3": "900.0",
+      "blend_api_60f": "25.57",
+      "rejected_mean_api": "27.53",
+      "blend_sulfur_pct": "1.1111",
+      "volume_weighted_sulfur_pct": "1.0000",
+      "barrel_settlement_residual_cents": 11111,
+      "mass_settlement_residual_cents": 0
+    }
+  },
+  "ka_liq_03_constant_flow_arrival": {
+    "segment_id": "SEG-LIQ-CONST-1",
+    "length_miles": 100,
+    "area_bbl_per_mile": 2772,
+    "flow_rate_bbl_per_hour": 11550,
+    "expected_arrival_hours": 24,
+    "expected_arrival_seconds": 86400
+  },
+  "ka_liq_04_enbridge_nd": {
+    "phi": "0.10",
+    "kappa_early": "0.025",
+    "kappa_reduced": "0.01",
+    "capacity_bpd": 100000,
+    "equal_share_oracle": {
+      "reserve": 10,
+      "per_shipper_cap": 8,
+      "tenders": { "NEW-1": 2, "NEW-2": 8 },
+      "expected_awards": { "NEW-1": 2, "NEW-2": 8 },
+      "expected_spill": 0
+    },
+    "nomination_month_oracle": {
+      "delivery_month": "2027-09",
+      "rule": "noon_local_15th_preceding_month_roll_preceding_bday",
+      "expected_due_date": "2027-08-13",
+      "expected_due_weekday": "Friday",
+      "expected_due_local_time": "12:00:00"
+    }
+  },
+  "ka_liq_05_linefill_lots": {
+    "id_inches": "23.25",
+    "length_miles": 100,
+    "expected_bbl_per_mile_1dp": "2772.6",
+    "expected_total_whole_bbl": 277262,
+    "mixed_title_40_45_15": {
+      "shipper_bbl": 110905,
+      "carrier_bbl": 124768,
+      "jv_bbl": 41589
+    },
+    "expected_shipper_exit_return_obligation_bbl": 110905
+  }
+}
