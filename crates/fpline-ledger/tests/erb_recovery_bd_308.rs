@@ -833,6 +833,103 @@ fn fresh_backup_refuses_new_losses_without_consuming_the_destination() {
 }
 
 #[test]
+#[cfg(unix)]
+fn resume_rejects_foreign_or_damaged_files_and_preserves_matching_inodes() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    let base = temp_dir("resume");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let vault = "ops/forecast_vault.json";
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join(vault), b"private evidence").unwrap();
+    let mut writer = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut writer, "resume");
+    let mut cas = CasStore::open(primary.join("cas")).unwrap();
+    let (obj, _) = cas.put_bytes(b"payload").unwrap();
+    let prepared = prepare_recovery_bundle(&primary, make_input("backup", true)).unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &prepared.bundle.registry_epochs;
+    let copy = |p| backup_bundle_with_rebuild(&primary, p, &backup, "origin", "backup",
+        &versions, epochs, Some(&rebuild_filings));
+    let complete = copy(&prepared).unwrap();
+    assert_eq!(complete.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    let published = backup.join("erb");
+    let pending = backup.join(".erb.pending");
+    let heads = backup.join("ledger/combiner.heads");
+    let chunk = backup.join(format!("cas/chunks/{}.chunk", obj.chunks[0].digest));
+    let keys = backup.join(vault);
+    let frame = format!("{}.erb", prepared.erb_id);
+    let retained = [chunk.clone(), keys.clone(), heads.clone(), published.join(&frame)];
+    let inodes = |paths: &[PathBuf; 4]| paths.each_ref().map(|p| fs::metadata(p).unwrap().ino());
+    let original = inodes(&retained);
+
+    // Recreate a pre-publication tree with one missing file. The missing
+    // file must remain absent until all surviving evidence passes inspection.
+    fs::rename(&published, &pending).unwrap();
+    let root = backup.join(format!("cas/roots/{}.root", obj.root));
+    fs::rename(&root, base.join("saved-root")).unwrap();
+    let unchanged = || {
+        assert!(!published.exists());
+        assert!(!root.exists());
+        assert_eq!(fs::read(pending.join(&frame)).unwrap(), prepared.frame_bytes);
+    };
+    // The physical frame binds the destination even when the logical ID
+    // and digest match across failure domains.
+    let mut other = prepared.clone();
+    other.bundle.failure_domain_id = "other".into();
+    other.frame_bytes = other.bundle.encode_frame(ERB_CURRENT_VERSION).unwrap();
+    assert_eq!(other.bundle.erb_id().unwrap(), prepared.erb_id);
+    assert_ne!(other.frame_bytes, prepared.frame_bytes);
+    assert!(matches!(copy(&other), Err(RecoveryError::BundleDigestMismatch { .. })));
+    unchanged();
+    let second = pending.join("unrelated.erb");
+    fs::write(&second, &other.frame_bytes).unwrap();
+    assert!(matches!(copy(&prepared), Err(RecoveryError::Io(m)) if m.contains("occupied")));
+    unchanged();
+    fs::rename(&second, base.join("other.erb")).unwrap();
+    let loose = backup.join("cas/journal/unrelated");
+    fs::write(&loose, b"leave me alone").unwrap();
+    assert!(matches!(copy(&prepared), Err(RecoveryError::Io(m)) if m.contains("occupied")));
+    unchanged();
+    assert_eq!(fs::read(&loose).unwrap(), b"leave me alone");
+    fs::rename(&loose, base.join("unrelated")).unwrap();
+    fs::write(&chunk, b"damaged").unwrap();
+    assert!(matches!(copy(&prepared), Err(RecoveryError::BundleDigestMismatch { .. })));
+    unchanged();
+    assert_eq!(fs::read(&chunk).unwrap(), b"damaged");
+    fs::write(&chunk, b"payload").unwrap();
+    fs::set_permissions(&keys, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(matches!(copy(&prepared), Err(RecoveryError::Io(m)) if m.contains("unsafe retained")));
+    unchanged();
+    fs::set_permissions(&keys, fs::Permissions::from_mode(0o600)).unwrap();
+    let saved = base.join("saved-heads");
+    fs::rename(&heads, &saved).unwrap();
+    symlink(&saved, &heads).unwrap();
+    assert!(copy(&prepared).is_err());
+    unchanged();
+    fs::rename(&heads, base.join("saved-symlink")).unwrap();
+    let foreign = base.join("foreign-heads");
+    fs::copy(&saved, &foreign).unwrap();
+    fs::hard_link(&foreign, &heads).unwrap();
+    assert!(matches!(copy(&prepared), Err(RecoveryError::Io(m)) if m.contains("unsafe retained")));
+    unchanged();
+    fs::rename(&heads, base.join("saved-hard-link")).unwrap();
+    fs::rename(&saved, &heads).unwrap();
+    assert_eq!(copy(&prepared).unwrap(), complete);
+    assert_eq!(inodes(&retained), original);
+    assert_eq!(fs::metadata(&keys).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(fs::read(&root).unwrap(), fs::read(cas.root_path(obj.root)).unwrap());
+    assert!(!pending.exists());
+
+    // Loss of a published ERB is not permission to refill the directory.
+    fs::rename(&published, base.join("lost-manifest")).unwrap();
+    fs::rename(&root, base.join("lost-root")).unwrap();
+    assert!(matches!(copy(&prepared), Err(RecoveryError::Io(m)) if m.contains("occupied")));
+    assert!(!published.exists() && !pending.exists() && !root.exists());
+}
+
+#[test]
 fn restore_pins_the_verified_inventory_across_the_opening_check() {
     use fpline_ledger::recovery::restore_bundle_to_empty_host_checked;
 

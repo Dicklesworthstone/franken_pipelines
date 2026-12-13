@@ -19,7 +19,7 @@ use fpline_formats::erb::{
 };
 use fpline_object::{CasManifest, ObSealRecord};
 use fpline_runtime::storage::{
-    DurabilityClass, DurableFs as _, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
+    DurabilityClass, DurableFs as _, FlushMode, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
 
 use crate::anchor::{Anchor, anchor_number, decode_stored_anchor_json};
@@ -318,8 +318,15 @@ fn read_vault(dir: &Path) -> Result<Option<Vec<u8>>, RecoveryError> {
 
 fn install_vault(dir: &Path, bytes: &[u8]) -> Result<(), RecoveryError> {
     let ops = ensure_real_subdir(dir, &["ops"])?;
-    // Reject symlinks, including dangling ones, before private publication.
-    is_regular_present(&ops.join("forecast_vault.json"))?;
+    let path = ops.join("forecast_vault.json");
+    if is_regular_present(&path)? {
+        // A resumed copy must retain the private inode. Never recreate a
+        // missing vault through the general-purpose file publisher.
+        check_retained_file(&path, hash(bytes).as_bytes(), true)?;
+        OsDurableFs::new().flush_file(&path, FlushMode::for_current_target())
+            .map_err(|e| RecoveryError::Io(format!("flush retained vault: {e}")))?;
+        return flush_directory(&ops);
+    }
     fpline_runtime::fs_ops::write_atomic_private(&ops, "forecast_vault.json", bytes)
         .map_err(RecoveryError::Io)
 }
@@ -688,7 +695,7 @@ pub fn prepare_recovery_bundle_checked(
 
     let erb_dir = ensure_real_subdir(data_dir, &["erb"])?;
     let bundle_path = erb_dir.join(format!("{erb_id}.erb"));
-    write_atomic(&bundle_path, &frame_bytes)?;
+    write_atomic(&bundle_path, &frame_bytes, false)?;
 
     Ok(PreparedErbArtifact {
         erb_id,
@@ -803,6 +810,98 @@ fn lock_destination(dir: &Path) -> Result<fs::File, RecoveryError> {
     Ok(file)
 }
 
+fn flush_directory(dir: &Path) -> Result<(), RecoveryError> {
+    OsDurableFs::new().flush_dir(dir, FlushMode::for_current_target())
+        .map_err(|e| RecoveryError::Io(format!("flush directory {}: {e}", dir.display())))
+}
+
+// The only resume authority is the unpublished frame. Renaming its
+// directory publishes it and consumes that authority in one operation.
+const PENDING_ERB: &str = ".erb.pending";
+
+fn occupied_backup() -> RecoveryError {
+    RecoveryError::Io("backup destination is occupied by other data, use a fresh directory for a different cut".into())
+}
+
+fn check_retained_file(path: &Path, expected: &[u8; 32], private: bool) -> Result<(), RecoveryError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| RecoveryError::Io(format!("inspect retained {}: {e}", path.display())))?;
+        if meta.nlink() != 1 || (private && meta.mode() & 0o7777 != 0o600) {
+            return Err(RecoveryError::Io(format!("unsafe retained file {}", path.display())));
+        }
+    }
+    let observed = hash(&read_regular_bytes(path)?);
+    if observed.as_bytes() != expected {
+        return Err(RecoveryError::BundleDigestMismatch { expected: hex32(expected), observed: observed.to_hex() });
+    }
+    Ok(())
+}
+
+fn check_pending_frame(pending: &Path, prepared: &PreparedErbArtifact) -> Result<(), RecoveryError> {
+    let frame = pending.join(format!("{}.erb", prepared.erb_id));
+    if !is_real_dir_present(pending)? || sorted_dir_paths(pending)?.as_slice() != std::slice::from_ref(&frame) {
+        return Err(occupied_backup());
+    }
+    check_retained_file(&frame, hash(&prepared.frame_bytes).as_bytes(), false)
+}
+
+// Only retries pay for a full walk. A partial ledger cannot yet be opened
+// for replay, so match each retained name and digest directly to the seal.
+// Reject foreign data before adding even one missing file.
+fn check_unpublished_backup(dir: &Path, prepared: &PreparedErbArtifact) -> Result<(), RecoveryError> {
+    let pending = dir.join(PENDING_ERB);
+    check_pending_frame(&pending, prepared)?;
+    let bundle = &prepared.bundle;
+    let vault = dir.join("ops/forecast_vault.json");
+    let mut files = BTreeMap::new();
+    for s in &bundle.segments {
+        let (_, parent, name) = segment_location(s)?;
+        files.insert(dir.join("ledger").join(parent).join(name), s.digest);
+    }
+    for c in &bundle.cas_objects {
+        files.insert(dir.join("cas/chunks").join(format!("{}.chunk", hex32(&c.root_digest))), c.root_digest);
+    }
+    for r in &bundle.external_receipts {
+        let id = r.receipt_id.as_str();
+        let path = if ledger_receipt(id) {
+            let (parent, name) = ledger_receipt_location(id)?;
+            dir.join("ledger").join(parent).join(name)
+        } else if let Some((parent, name)) = cas_receipt_path(id)? {
+            dir.join("cas").join(parent).join(name)
+        } else if id == ANCHOR_RECEIPT && anchor_number(&bundle.anchor_id).is_some() {
+            dir.join("ops").join(format!("{}.json", bundle.anchor_id))
+        } else if id == VAULT_RECEIPT {
+            vault.clone()
+        } else {
+            continue;
+        };
+        files.insert(path, r.digest);
+    }
+    // Empty CAS sections and an empty ledger are legitimate store layouts.
+    let mut parents: BTreeSet<_> = ["ledger", "cas", "cas/chunks", "cas/roots", "cas/journal"]
+        .map(|name| dir.join(name)).into_iter().collect();
+    parents.extend(files.keys().filter_map(|p| p.parent().map(Path::to_owned)));
+    let mut stack = vec![dir.to_owned()];
+    while let Some(parent) = stack.pop() {
+        for path in sorted_dir_paths(&parent)? {
+            if path == pending {
+                continue;
+            }
+            if parents.contains(&path) && is_real_dir_present(&path)? {
+                stack.push(path);
+            } else if let Some(expected) = files.get(&path) {
+                check_retained_file(&path, expected, path == vault)?;
+            } else {
+                return Err(occupied_backup());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn existing_backup(dir: &Path, prepared: &PreparedErbArtifact) -> Result<bool, RecoveryError> {
     let entries = sorted_dir_paths(dir)?;
     if entries.is_empty() {
@@ -815,11 +914,21 @@ fn existing_backup(dir: &Path, prepared: &PreparedErbArtifact) -> Result<bool, R
             return Err(RecoveryError::Io(format!("refusing symlink {}", entry.display())));
         }
     }
+    let pending = dir.join(PENDING_ERB);
+    if is_real_dir_present(&pending)? {
+        if is_real_dir_present(&dir.join("erb"))? {
+            return Err(occupied_backup());
+        }
+        check_unpublished_backup(dir, prepared)?;
+        return Ok(false);
+    }
     match load_bundle_by_id_or_digest(dir, &prepared.erb_id) {
-        Ok(saved) if saved.frame_bytes == prepared.frame_bytes => Ok(true),
-        Ok(_) | Err(RecoveryError::BundleNotFound(_)) => Err(RecoveryError::Io(
-            "backup destination is occupied by other data, use a fresh directory for a different cut".into(),
-        )),
+        Ok(saved) if saved.frame_bytes == prepared.frame_bytes => {
+            // A retry can follow a successful rename but failed directory sync.
+            flush_directory(dir)?;
+            Ok(true)
+        }
+        Ok(_) | Err(RecoveryError::BundleNotFound(_)) => Err(occupied_backup()),
         Err(error) => Err(error),
     }
 }
@@ -905,8 +1014,34 @@ pub fn backup_bundle_with_rebuild(
             lock
         }
     };
-    transfer.install(&norm_backup, &prepared.frame_bytes)?;
+    install_backup(&norm_backup, transfer, prepared)?;
     verify()
+}
+
+// The caller holds the destination lock across installation and verification.
+fn install_backup(
+    dst: &Path, transfer: SealedTransfer<'_>, prepared: &PreparedErbArtifact,
+) -> Result<(), RecoveryError> {
+    let pending = ensure_real_subdir(dst, &[PENDING_ERB])?;
+    let frame = pending.join(format!("{}.erb", prepared.erb_id));
+    write_atomic(&frame, &prepared.frame_bytes, true)?;
+    flush_directory(dst)?;
+    transfer.install(dst)?;
+    // The durable publishers flush each file's containing directory.
+    // Persist the child directory names before making the ERB discoverable.
+    for name in ["ledger", "cas"] {
+        if let Some(dir) = check_real_subdir_chain(dst, &[name])? {
+            flush_directory(&dir)?;
+        }
+    }
+    flush_directory(dst)?;
+    check_pending_frame(&pending, prepared)?;
+    if is_real_dir_present(&dst.join("erb"))? {
+        return Err(occupied_backup());
+    }
+    fs::rename(&pending, dst.join("erb"))
+        .map_err(|e| RecoveryError::Io(format!("publish recovery manifest: {e}")))?;
+    flush_directory(dst)
 }
 
 fn ledger_receipt(id: &str) -> bool {
@@ -1113,8 +1248,7 @@ fn cas_receipt_path(id: &str) -> Result<Option<(&'static str, String)>, Recovery
     Ok(None)
 }
 
-// Resolve the source before the first destination write. A failed copy
-// cannot be retried over an occupied directory without replacing evidence.
+// Resolve the source before the first destination write.
 struct SealedTransfer<'a> {
     src: &'a Path,
     bundle: &'a EvidenceRecoveryBundle,
@@ -1130,6 +1264,9 @@ impl<'a> SealedTransfer<'a> {
     fn read(src: &'a Path, bundle: &'a EvidenceRecoveryBundle, source: LedgerSource) -> Result<Self, RecoveryError> {
         if !is_real_dir_present(src)? {
             return Err(RecoveryError::Io(format!("missing recovery source {}", src.display())));
+        }
+        if matches!(source, LedgerSource::Backup) && is_real_dir_present(&src.join(PENDING_ERB))? {
+            return Err(RecoveryError::Io("cannot restore an unpublished backup".into()));
         }
         // Keep empty store directories and reject unsafe entries even when
         // they are outside the seal. Only inventoried files will be copied.
@@ -1167,7 +1304,7 @@ impl<'a> SealedTransfer<'a> {
         Ok(Self { src, bundle, source, cut, archive, vault, sections, cas })
     }
 
-    fn install(self, dst: &Path, frame: &[u8]) -> Result<(), RecoveryError> {
+    fn install(self, dst: &Path) -> Result<(), RecoveryError> {
         let Self { src, bundle, source, cut, archive, vault, sections, cas } = self;
         if let Some(entry) = archive {
             entry.install(dst)?;
@@ -1187,8 +1324,7 @@ impl<'a> SealedTransfer<'a> {
         {
             return Err(RecoveryError::Io("recovery inventory changed during transfer".into()));
         }
-        let erb = ensure_real_subdir(dst, &["erb"])?;
-        write_atomic(&erb.join(format!("{}.erb", bundle.erb_id()?)), frame)
+        Ok(())
     }
 }
 
@@ -1207,7 +1343,7 @@ fn copy_sealed_cas(
                     expected: hex32(expected), observed: actual.to_hex(),
                 });
             }
-            write_atomic(&to.join(name), &bytes)
+            write_atomic(&to.join(name), &bytes, true)
         };
         if section == "chunks" {
             for digest in cas.cas_digests.keys() {
@@ -1538,7 +1674,9 @@ where
     if !sorted_dir_paths(&norm_target)?.is_empty() {
         return Err(RecoveryError::TargetNotEmpty);
     }
-    transfer.install(&norm_target, bundle_frame_bytes)?;
+    transfer.install(&norm_target)?;
+    let erb = ensure_real_subdir(&norm_target, &["erb"])?;
+    write_atomic(&erb.join(format!("{}.erb", bundle.erb_id()?)), bundle_frame_bytes, true)?;
     // Step 3: Rebuild projections from genesis (never copy projections).
     let projections_rebuilt = rebuild_projections(&norm_target)
         .map_err(RecoveryError::ProjectionRebuildFailed)?;
@@ -1705,7 +1843,7 @@ fn parse_hex32_lower(hex: &str) -> Option<[u8; 32]> {
     parse_hex32(hex)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), RecoveryError> {
+fn write_atomic(path: &Path, bytes: &[u8], preserve_existing: bool) -> Result<(), RecoveryError> {
     let parent = path
         .parent()
         .ok_or_else(|| RecoveryError::Io("invalid target parent directory".into()))?;
@@ -1721,7 +1859,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), RecoveryError> {
         bytes,
         IntegrityCheck::Blake3(hash(bytes)),
         DurabilityClass::Durable,
-        false,
+        preserve_existing,
     )
     .map_err(|e| RecoveryError::Io(format!("durable write {}: {e}", path.display())))?;
     Ok(())
@@ -1745,7 +1883,7 @@ fn copy_sealed_ledger(
                 expected: hex32(expected), observed: actual.to_hex(),
             });
         }
-        write_atomic(&ensure_real_subdir(&out, &[dir])?.join(name), bytes)
+        write_atomic(&ensure_real_subdir(&out, &[dir])?.join(name), bytes, true)
     };
     let install_receipt = |r: &BundleExternalReceipt| {
         let (dir, name) = ledger_receipt_location(&r.receipt_id)?;
@@ -1808,6 +1946,77 @@ fn count_files_recursive(dir: &Path) -> Result<usize, RecoveryError> {
 #[cfg(test)]
 mod tests {
     use super::{ContextId, LedgerSource, LedgerStore, RecoveryError, fs, inventory_ledger};
+
+    #[test]
+    fn interrupted_backup_resumes_the_unpublished_frame_after_source_recovery() {
+        use super::{
+            BTreeMap, BTreeSet, PENDING_ERB, PrepareBundleInput, ReplayClass, SealedTransfer,
+            backup_bundle_to_domain, hash, install_backup, load_bundle_by_id_or_digest,
+            lock_destination, prepare_recovery_bundle, restore_bundle_to_empty_host,
+        };
+        use fpline_formats::erb::ReplayClassStatus;
+        use fpline_object::CasStore;
+
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("bd308-interrupt-{}-{started}", std::process::id()));
+        let src = base.join("primary");
+        let dst = base.join("backup");
+        let target = base.join("target");
+        fs::create_dir_all(src.join("ops")).unwrap();
+        fs::create_dir(&dst).unwrap();
+        fs::write(src.join("ops/forecast_vault.json"), b"{}").unwrap();
+        let mut cas = CasStore::open(src.join("cas")).unwrap();
+        let (obj, id) = cas.put_bytes(b"interrupted transfer").unwrap();
+        let prepared = prepare_recovery_bundle(&src, PrepareBundleInput {
+            anchor_id: "anc_2026_12_05_000100".into(),
+            anchor_digest: *hash(b"anchor:100").as_bytes(),
+            world_id: "sho.deplocal.1".into(),
+            requested_class: ReplayClass::Integrity,
+            stack_lock_digest: *hash(b"stack").as_bytes(),
+            registry_epochs: BTreeMap::from([("verbs.toml".into(), 1)]),
+            failure_domain_id: "backup".into(),
+            include_blinding_vault: true,
+            absence_list: Vec::new(),
+            extra_lanes: BTreeSet::new(),
+        }).unwrap();
+
+        let seal = format!("cas/journal/{id}.obseal");
+        let saved = base.join("retained");
+        {
+            let _guard = lock_destination(&dst).unwrap();
+            let transfer = SealedTransfer::read(&src, &prepared.bundle, LedgerSource::Primary).unwrap();
+            // Force a real read failure after the chunks and root are installed.
+            fs::rename(src.join(&seal), &saved).unwrap();
+            assert!(matches!(install_backup(&dst, transfer, &prepared),
+                Err(RecoveryError::Io(m)) if m.contains(".obseal")));
+        }
+        obj.verify_payload_in(&dst.join("cas/chunks")).unwrap();
+        assert!(dst.join(format!("cas/roots/{}.root", obj.root)).exists());
+        assert!(!dst.join(&seal).exists());
+        assert!(!dst.join("erb").exists());
+        let frame = format!("{}.erb", prepared.erb_id);
+        assert_eq!(fs::read(dst.join(PENDING_ERB).join(&frame)).unwrap(), prepared.frame_bytes);
+        for needle in [&prepared.erb_id, &prepared.bundle_digest_hex] {
+            assert!(matches!(load_bundle_by_id_or_digest(&dst, needle), Err(RecoveryError::BundleNotFound(_))));
+        }
+        let versions = BTreeSet::from([1, 2]);
+        let epochs = &prepared.bundle.registry_epochs;
+        let restore = || restore_bundle_to_empty_host(&dst, &prepared.frame_bytes,
+            Some(&prepared.bundle_digest_hex), &target, "origin", "restore", &versions, epochs, |_| Ok(false));
+        assert!(matches!(restore(), Err(RecoveryError::Io(m)) if m.contains("unpublished")));
+        assert!(!target.exists());
+        let copy = || backup_bundle_to_domain(&src, &prepared, &dst, "origin", "backup", &versions, epochs);
+        assert!(matches!(copy(), Err(RecoveryError::Io(m)) if m.contains("missing sealed cas_seal")));
+        fs::rename(&saved, src.join(&seal)).unwrap();
+        let report = copy().unwrap();
+        assert_eq!(report.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+        assert!(!dst.join(PENDING_ERB).exists());
+        assert_eq!(fs::read(dst.join("erb").join(frame)).unwrap(), prepared.frame_bytes);
+        assert_eq!(fs::read(dst.join(&seal)).unwrap(), fs::read(src.join(&seal)).unwrap());
+        assert_eq!(copy().unwrap(), report);
+        assert_eq!(restore().unwrap().class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+        obj.verify_payload_in(&target.join("cas/chunks")).unwrap();
+    }
 
     #[test]
     fn generation_inventory_must_match_the_files_seen_by_restart() {
