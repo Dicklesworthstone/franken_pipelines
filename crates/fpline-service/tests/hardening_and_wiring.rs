@@ -2235,6 +2235,200 @@ fn review_rejections_preserve_the_key_and_replay_requires_the_measured_result() 
 
 #[cfg(feature = "m0")]
 #[test]
+fn current_review_needs_retained_inputs_and_the_latest_same_cut_witness() {
+    let dir = temp_dir("bd959_current");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x72; 32], None).unwrap();
+    let mut roles = all_roles();
+    roles.insert(ServiceRoleCap::CiGateRunner);
+    let ci = node.sessions_mut().issue("review-ci", roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (cut, log) = register_reviews(&mut node, &ci, "current959");
+    let gate = JsonValue::string("KA-RB-01");
+    let query = BTreeMap::from([
+        ("gate_id".to_owned(), gate.clone()),
+        ("commit".into(), JsonValue::string("current959")),
+    ]);
+    let mut write = query.clone();
+    write.insert("anchor".into(), cut);
+    write.insert("outcome".into(), JsonValue::string("PASS"));
+    let mut pair = write.clone();
+    pair.insert("testlog".into(), log);
+    let key = "fpline1:sho.deplocal.1:gate:KA-RB-01:M0:CURRENT:g1";
+    let check = |node: &mut ServiceNode, as_of: Option<&JsonValue>, eligible: bool| {
+        let mut args = query.clone();
+        if let Some(anchor) = as_of { args.insert("as_of".into(), anchor.clone()); }
+        let head = node.ledger().head(ContextId::CellGate);
+        let (exit, result) = call(node, &ci, "gate.check", args, None);
+        assert_eq!(exit, ExitCode::Ok, "{result:?}");
+        let data = result.get("data").unwrap();
+        assert_eq!(data.get("overall_pass"), Some(&JsonValue::Bool(eligible)), "{data:?}");
+        assert_eq!(data.get("satisfied_stages"), Some(&JsonValue::unsigned(u64::from(eligible))));
+        assert_eq!(head, node.ledger().head(ContextId::CellGate));
+    };
+    let (exit, reviews) = call(&mut node, &ci, "gate.show", BTreeMap::from([("gate_id".into(), gate)]), None);
+    assert_eq!(exit, ExitCode::Ok);
+    let JsonValue::Array(children) = reviews.get("data").unwrap().get("records").unwrap() else { panic!("missing reviews") };
+    assert_eq!(children.len(), 2);
+    let root = |row: &JsonValue| fpline_core::Digest::parse_hex(row.get("cas_root").unwrap().as_str().unwrap()).unwrap();
+    let child_manifest = node.cas().root_path(root(&children[0]));
+    let parked = dir.join("child-manifest");
+    let head = node.ledger().head(ContextId::CellGate);
+    fs::rename(&child_manifest, &parked).unwrap();
+    let (exit, refused) = call(&mut node, &ci, "gate.register", pair.clone(), Some(key));
+    assert_eq!(exit, ExitCode::Verification, "{refused:?}");
+    assert_eq!(head, node.ledger().head(ContextId::CellGate));
+    fs::rename(&parked, &child_manifest).unwrap();
+    let (exit, receipt) = call(&mut node, &ci, "gate.register", pair, Some(key));
+    assert_eq!(exit, ExitCode::Ok, "{receipt:?}");
+    let registered = receipt.get("anchor").unwrap();
+    let data = receipt.get("data").unwrap();
+    let replay = BTreeMap::from([("from_record".to_owned(), data.get("record_id").unwrap().clone())]);
+    check(&mut node, None, true);
+    for manifest in [child_manifest, node.cas().root_path(root(data))] {
+        fs::rename(&manifest, &parked).unwrap();
+        check(&mut node, None, false);
+        let (exit, missing) = call(&mut node, &ci, "gate.run", replay.clone(), None);
+        assert_eq!(exit, ExitCode::Authorization, "{missing:?}");
+        assert_eq!(missing.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-614"));
+        fs::rename(&parked, &manifest).unwrap();
+        check(&mut node, None, true);
+    }
+
+    write.insert("subject".into(), JsonValue::string("subject:KA-RB-01/M0"));
+    write.insert("stage".into(), JsonValue::string("M0/nopr"));
+    for (index, sibling) in [
+        Some(("subject", "other")), Some(("scope", "other")),
+        Some(("commit", "other")), Some(("profile", "other")),
+        Some(("filing_cohort_digest", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+        None,
+    ].into_iter().enumerate() {
+        let mut child = write.clone();
+        if let Some((field, value)) = sibling { child.insert(field.into(), JsonValue::string(value)); }
+        let key = format!("fpline1:sho.deplocal.1:gate:KA-RB-01:M0:NEW:g{index}");
+        let (exit, reply) = call(&mut node, &ci, "gate.register", child, Some(&key));
+        assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+        check(&mut node, None, sibling.is_some());
+    }
+    check(&mut node, Some(registered), true);
+    let (exit, historical) = call(&mut node, &ci, "gate.run", replay, None);
+    assert_eq!(exit, ExitCode::Ok, "{historical:?}");
+    assert_eq!(historical.get("data").unwrap().get("reproduced"), Some(&JsonValue::Bool(true)));
+    assert_eq!(historical.get("data").unwrap().get("verdict_digest"), data.get("verdict_digest"));
+}
+
+#[cfg(feature = "m0")]
+#[test]
+fn review_recovery_keeps_only_the_committed_request_across_write_failures_and_lost_reply() {
+    for block_anchor in [false, true] {
+        for (first, second) in [("a", "b"), ("b", "a")] {
+            let dir = temp_dir("bd959_restart");
+            let open = || {
+                let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x34; 32], None).unwrap();
+                let mut roles = all_roles();
+                roles.insert(ServiceRoleCap::CiGateRunner);
+                let ci = node.sessions_mut().issue("review-ci", roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+                (node, ci)
+            };
+            let (mut node, ci) = open();
+            let (cut, log) = register_reviews(&mut node, &ci, "restart959");
+            let request = |label: &str| BTreeMap::from([
+                ("gate_id".to_owned(), JsonValue::string("KA-RB-01")),
+                ("anchor".into(), cut.clone()),
+                ("testlog".into(), log.clone()),
+                ("commit".into(), JsonValue::string("restart959")),
+                ("outcome".into(), JsonValue::string("PASS")),
+                ("reason".into(), JsonValue::string(label)),
+            ]);
+            let key = "fpline1:sho.deplocal.1:gate:KA-RB-01:M0:RESTART:g1";
+            let before = node.ledger().head(ContextId::CellGate);
+            let roots = node.cas().published_roots().clone();
+
+            // Fail the competing request before CAS publication. The next
+            // journal name is unused in this isolated store. A directory at
+            // that name prevents the real atomic rename even as root.
+            let next = node.cas().obligations().keys()
+                .map(|id| id.strip_prefix("obseal_").unwrap().parse::<u64>().unwrap())
+                .max().unwrap() + 1;
+            let journal = node.cas().root_dir().join("journal").join(format!("obseal_{next:08}.obseal"));
+            fs::create_dir(&journal).unwrap();
+            let (exit, rejected) = call(&mut node, &ci, "gate.register", request(second), Some(key));
+            assert_eq!(exit, ExitCode::FoundationIo, "{rejected:?}");
+            assert_eq!(rejected.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-500"));
+            assert_eq!(node.cas().published_roots(), &roots);
+            assert_eq!(node.ledger().head(ContextId::CellGate), before);
+            drop(node);
+            fs::rename(journal, dir.join("blocked-journal")).unwrap();
+
+            // Now permit CAS publication but prevent the segment replacement.
+            // A retained object alone cannot reserve the key or earn a PASS.
+            let (mut node, ci) = open();
+            assert_eq!(node.ledger().head(ContextId::CellGate), before);
+            let segment = node.ledger().active_segment_path(ContextId::CellGate);
+            let saved = dir.join("committed-segment");
+            fs::rename(&segment, &saved).unwrap();
+            fs::create_dir(&segment).unwrap();
+            let (exit, rejected) = call(&mut node, &ci, "gate.register", request(second), Some(key));
+            assert_eq!(exit, ExitCode::Degraded, "{rejected:?}");
+            assert_eq!(rejected.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-542"));
+            assert_eq!(node.cas().published_roots().difference(&roots).count(), 1);
+            assert_eq!(node.ledger().head(ContextId::CellGate), before);
+            drop(node);
+            fs::rename(&segment, dir.join("blocked-segment")).unwrap();
+            fs::rename(saved, segment).unwrap();
+
+            let (mut node, ci) = open();
+            assert_eq!(node.ledger().head(ContextId::CellGate), before);
+            let (exit, report) = call(&mut node, &ci, "gate.check", BTreeMap::from([
+                ("gate_id".into(), JsonValue::string("KA-RB-01")),
+                ("commit".into(), JsonValue::string("restart959")),
+            ]), None);
+            assert_eq!(exit, ExitCode::Ok, "{report:?}");
+            assert_eq!(report.get("data").unwrap().get("satisfied_stages"), Some(&JsonValue::unsigned(0)));
+            if block_anchor {
+                let (exit, world) = call(&mut node, &ci, "world.show", BTreeMap::new(), None);
+                assert_eq!(exit, ExitCode::Ok);
+                let current = world.get("anchor").unwrap().as_str().unwrap();
+                let next = current.strip_prefix("anc_").unwrap().parse::<u64>().unwrap() + 1;
+                let obstacle = dir.join("ops").join(format!("anc_{next:016}.json"));
+                fs::create_dir(&obstacle).unwrap();
+                let (exit, response) = call(&mut node, &ci, "gate.register", request(first), Some(key));
+                assert_eq!(exit, ExitCode::Indeterminate, "{response:?}");
+                let refusal = response.get("refusal").unwrap();
+                assert_eq!(refusal.get("code").unwrap().as_str(), Some("FPLINE-REF-505"));
+                assert!(refusal.get("why").unwrap().as_str().unwrap().contains("anchor publish failed"));
+                fs::rename(obstacle, dir.join("blocked-anchor")).unwrap();
+            } else {
+                // No receipt is available to the caller. Recovery must start
+                // with the original request and cannot use a returned ID.
+                drop(node.dispatch(ServiceRequest {
+                    credential: ci.clone(), peer_uid: 1000, audience: "fplined".into(),
+                    verb: "gate.register".into(), args: request(first), idempotency_key: Some(key.into()),
+                }));
+            }
+            let committed = node.ledger().head(ContextId::CellGate);
+            assert_eq!(committed.seq, before.seq + 1);
+            drop(node);
+            let (mut node, ci) = open();
+            assert_eq!(node.ledger().head(ContextId::CellGate), committed);
+            let (exit, conflict) = call(&mut node, &ci, "gate.register", request(second), Some(key));
+            assert_eq!(exit, ExitCode::Conflict, "{conflict:?}");
+            assert_eq!(conflict.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-560"));
+            let (exit, retry) = call(&mut node, &ci, "gate.register", request(first), Some(key));
+            assert_eq!(exit, ExitCode::Ok, "{retry:?}");
+            let data = retry.get("data").unwrap();
+            assert_eq!(data.get("already_prepared"), Some(&JsonValue::Bool(true)));
+            let (exit, replay) = call(&mut node, &ci, "gate.run", BTreeMap::from([
+                ("from_record".into(), data.get("record_id").unwrap().clone()),
+                ("reason".into(), JsonValue::string(first)),
+            ]), None);
+            assert_eq!(exit, ExitCode::Ok, "{replay:?}");
+            assert_eq!(replay.get("data").unwrap().get("reproduced"), Some(&JsonValue::Bool(true)));
+            assert_eq!(node.ledger().head(ContextId::CellGate), committed);
+        }
+    }
+}
+
+#[cfg(feature = "m0")]
+#[test]
 fn wave11_audit_fixes_witness_integrity_and_gate_core12() {
     use fpline_core::hash::{hash, keyed_hash};
     use fpline_forecast::{

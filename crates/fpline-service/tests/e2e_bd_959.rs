@@ -29,10 +29,11 @@ fn gate_measurement_replay_across_restart() {
         "overflow", "negative", "padded", "numeric", "decision", "caught", "missed",
         "mismatch", "empty.count", "copied.trace", "wrong.log", "wrong.input",
         "rejected.unchanged", "registered", "filtered", "milestone", "retry", "conflict",
-        "original", "unavailable", "changed", "substitution", "substitution.cas_root",
+        "original", "unavailable", "failed.child", "changed", "substitution", "substitution.cas_root",
         "substitution.witness_digest", "historical", "unchanged",
-        "show.replacement", "publish.interrupted", "first.writer", "one.append",
-        "recovered.conflict", "recovered.retry", "recovered.history", "recovered.rerun",
+        "historical.check", "replacement.pending", "show.replacement", "publish.interrupted",
+        "first.writer", "one.append", "recovered.conflict", "recovered.retry",
+        "recovered.history", "recovered.check", "recovered.rerun",
     ] {
         assert!(rows.iter().any(|r| r.get("step").and_then(|v| v.as_str()) == Some(step)
             && r.get("verdict").and_then(|v| v.as_str()) == Some("PASS")), "missing {step}");

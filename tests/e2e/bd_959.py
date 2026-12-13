@@ -226,7 +226,8 @@ def main():
                     key=KEY)
                 record_id = receipt["record_id"]
                 registered = anchor
-                invoke("filtered", ["gate", "check", "--gate-id", GATE, "--commit", candidate],
+                check = ["gate", "check", "--gate-id", GATE, "--commit", candidate]
+                invoke("filtered", check,
                        lambda r: r["data"]["overall_pass"] and r["data"]["satisfied_stages"] == 1)
                 invoke("milestone", ["gate", "check", "--milestone", "M0", "--commit", candidate],
                        lambda r: not r["data"]["overall_pass"] and r["data"]["total_stages"] > 1)
@@ -246,6 +247,9 @@ def main():
                        and not r["data"]["reproduced"] and r["data"]["execution_status"] == "unavailable")
                 child("final", "FAIL", 4)
                 current = anchor
+                invoke("failed.child", check, lambda r:
+                       r["data"]["satisfied_stages"] == 0 and not r["data"]["overall_pass"]
+                       and r["data"]["delivery_stopped"])
                 next_key = KEY[:-1] + "2"
                 invoke("changed", base, lambda r: refused(r) and record_id in json.dumps(r["refusal"])
                        and cut in json.dumps(r["refusal"]), key=next_key, error=(8, 515))
@@ -266,6 +270,13 @@ def main():
                 # independently valid logs agree on the verdict but have different
                 # bytes. Either can win, and only its request may replay.
                 fresh_id, fresh = child("final", "PASS", 5)
+                invoke("historical.check", check + ["--as-of", registered], lambda r:
+                       r["anchor"] == registered and r["data"]["overall_pass"]
+                       and r["data"]["stages"][0]["selected_record_id"] == record_id)
+                invoke("replacement.pending", check, lambda r:
+                       r["data"]["satisfied_stages"] == 0 and any(
+                           ex["record_id"] == record_id and ex["reason"] == "upstream_excluded"
+                           and "Rerun" in ex["detail"] for ex in r["data"]["stages"][0]["exclusions"]))
                 row = invoke("show.replacement", ["gate", "show", fresh_id],
                              lambda r: r["data"]["witness_digest"] == fresh)
                 observed["final"] = row["witness_digest"]
@@ -309,6 +320,12 @@ def main():
                        r["data"]["already_prepared"] and r["data"]["record_id"] == recovered["record_id"],
                        key=next_key)
                 invoke("recovered.history", ["gate", "show", GATE], lambda r: r["data"]["records"] == committed["records"])
+                # Re-measurement satisfies the stage. An earlier hard stop still
+                # needs a separate lead decision before delivery can resume.
+                invoke("recovered.check", check, lambda r:
+                       r["data"]["satisfied_stages"] == 1 and r["data"]["delivery_stopped"]
+                       and not r["data"]["overall_pass"]
+                       and r["data"]["stages"][0]["selected_record_id"] == recovered["record_id"])
                 invoke("recovered.rerun", ["gate", "run", "--from-record", recovered["record_id"],
                                             "--expected-digest", digest], lambda r:
                        r["data"]["reproduced"] and r["data"]["verdict_digest"] == digest

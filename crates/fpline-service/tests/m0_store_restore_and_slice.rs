@@ -408,7 +408,7 @@ fn ratebase_queries_cannot_relabel_review_inputs_and_replay_keeps_the_original_c
     let cohort = JsonValue::string(hash(b"bd959-explicit-cohort").to_hex());
     let base = BTreeMap::from([
         ("anchor".to_owned(), world.get("anchor").unwrap().clone()),
-        ("subject".into(), JsonValue::string("M0")),
+        ("subject".into(), JsonValue::string("subject:GATE-RB-01/M0")),
         ("commit".into(), JsonValue::string("cohort959")),
     ]);
     let mut query = base.clone();
@@ -475,6 +475,40 @@ fn ratebase_queries_cannot_relabel_review_inputs_and_replay_keeps_the_original_c
             }
             assert_eq!(node.ledger().head(ContextId::CellGate), head);
         }
+        let check = |node: &mut ServiceNode, historical: bool, eligible: bool| {
+            let mut args = BTreeMap::from([
+                ("gate_id".into(), JsonValue::string("GATE-RB-01")),
+                ("commit".into(), JsonValue::string("cohort959")),
+            ]);
+            if historical { args.insert("as_of".into(), registered.get("anchor").unwrap().clone()); }
+            let (exit, reply) = call(node, &ci, "gate.check", args, None);
+            assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+            let data = reply.get("data").unwrap();
+            assert_eq!(data.get("satisfied_stages"), Some(&JsonValue::unsigned(u64::from(eligible))), "{data:?}");
+            assert_eq!(data.get("overall_pass"), Some(&JsonValue::Bool(eligible)), "{data:?}");
+        };
+        check(&mut node, false, true);
+        for (replacement, pin) in [hash(b"unrelated").to_hex(), cohort.as_str().unwrap().to_owned()].into_iter().enumerate() {
+            let mut child = base.clone();
+            child.insert("gate_id".into(), JsonValue::string("KA-RB-01"));
+            child.insert("stage".into(), JsonValue::string("final"));
+            child.insert("outcome".into(), JsonValue::string("PASS"));
+            child.insert("filing_cohort_digest".into(), JsonValue::string(pin));
+            let key = format!("fpline1:sho.deplocal.1:gate:KA-RB-01:M0:REPLACE:g{replacement}");
+            let (exit, reply) = call(&mut node, &ci, "gate.register", child, Some(&key));
+            assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+            check(&mut node, false, replacement == 0);
+            check(&mut node, true, true);
+        }
+        let (exit, result) = call(&mut node, &ci, "gate.run", query.clone(), None);
+        assert_eq!(exit, ExitCode::Ok, "{result:?}");
+        let fresh = result.get("data").unwrap().get("verdict_digest").unwrap().clone();
+        assert_ne!(fresh, digest);
+        publish.insert("expected_digest".into(), fresh);
+        let (exit, new) = call(&mut node, &ci, "gate.register", publish.clone(),
+                               Some("fpline1:sho.deplocal.1:gate:GATE-RB-01:M0:PAIR:g2"));
+        assert_eq!(exit, ExitCode::Ok, "{new:?}");
+        check(&mut node, false, true);
     }
 }
 
