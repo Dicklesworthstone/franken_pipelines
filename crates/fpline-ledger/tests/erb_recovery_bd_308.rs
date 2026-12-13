@@ -1551,6 +1551,67 @@ fn numbered_anchor_must_match_the_replayed_cut_before_sealing_or_installation() 
 }
 
 #[test]
+fn restore_missing_decoder_partial_for_later_batches_and_footers() {
+    let ctx = ContextId::CellFil;
+    // Isolate a footer, an interior batch, and a version repeated in both.
+    for (first, second, last) in [(2, 2, 1), (1, 2, 1), (2, 1, 1)] {
+        let base = temp_dir("mixed-decoders");
+        let primary = base.join("primary");
+        let backup = base.join("backup");
+        let target = base.join("restore");
+        fs::create_dir_all(primary.join("ops")).unwrap();
+        fs::write(primary.join("ops/forecast_vault.json"), b"{}").unwrap();
+        let mut store = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+        let time = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_200), Some(1)).unwrap();
+        let filing = DeltaRecord {
+            subject: "filing-308".into(), kind: "filing".into(), lane: "public".into(),
+            cas_root: None, refs: vec![], payload: b"filed".to_vec(),
+        };
+        for (id, delta) in [("tariff", tariff()), ("filing", filing)] {
+            store.append_batch(ctx, id, "writer-fil", "rev1", hash(b"Cargo.lock:bd308"),
+                DurabilityClass::Durable, vec![delta], vec![], Some(time)).unwrap();
+        }
+        let path = store.active_segment_path(ctx);
+        let batches = store.batches_for(ctx);
+        let (_, footer) = fpline_ledger::encode_segment(ctx, batches, last).unwrap();
+        let mut mixed = Vec::new();
+        for frame in [batches[0].encode_frame(first).unwrap(), batches[1].encode_frame(second).unwrap(),
+            footer.encode_frame(last).unwrap()] {
+            mixed.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+            mixed.extend_from_slice(&frame);
+        }
+        drop(store);
+        fs::rename(&path, base.join("uniform.seg")).unwrap();
+        fs::write(&path, &mixed).unwrap();
+
+        let cut = prepare_recovery_bundle(&primary, make_input("backup", true)).unwrap();
+        let expected = rebuild_filings(&primary, &cut.bundle).unwrap();
+        let prepared = prepare_recovery_bundle_with_projection(&primary, make_input("backup", true), Some(expected)).unwrap();
+        let bundle = &prepared.bundle;
+        assert_eq!(bundle.segments.len(), 1);
+        assert_eq!(bundle.segments[0].format_version, first);
+        let epochs = &bundle.registry_epochs;
+        let limited = BTreeSet::from([first]);
+        let copy = |versions| backup_bundle_with_rebuild(&primary, &prepared, &backup,
+            "origin", "backup", versions, epochs, Some(&rebuild_filings)).unwrap();
+        let partial = copy(&limited);
+        assert_eq!(partial.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+        let missing = if first == 1 { 2 } else { 1 };
+        assert_eq!(partial.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Partial {
+            missing: vec![format!("format_version:CELL-FIL#1@v{missing}")],
+        });
+        let full = copy(&BTreeSet::from([1, 2]));
+        assert_eq!(full.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+        assert_ne!(partial.report_digest, full.report_digest);
+        let restored = restore_bundle_to_empty_host(&backup, &prepared.frame_bytes,
+            Some(&prepared.bundle_digest_hex), &target, "origin", "restore", &limited, epochs,
+            |dir| rebuild_filings(dir, bundle).map(Some)).unwrap();
+        assert_eq!(restored, partial);
+        assert_eq!(fs::read(target.join(path.strip_prefix(&primary).unwrap())).unwrap(), mixed);
+    }
+}
+
+#[test]
 fn vault_is_sealed_even_without_forecasts_and_only_authenticated_bytes_are_installed() {
     let base = temp_dir("vault");
     let primary = base.join("primary");

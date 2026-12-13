@@ -469,7 +469,7 @@ fn segment_entry(
     Ok(BundleSegmentEntry {
         context: if member { format!("{MEMBER}{ctx}") } else { ctx.as_str().to_owned() },
         seq,
-        format_version: segment_format_version(bytes)?,
+        format_version: split_segment_frame(bytes)?.0,
         digest: *hash(bytes).as_bytes(),
         byte_len: bytes.len() as u64,
         lanes,
@@ -1783,8 +1783,20 @@ pub fn verify_recovery_evidence(
             let p = cdir.join(name);
             if is_regular_present(&p)? {
                 let bytes = read_regular_bytes(&p)?;
-                inv.segment_digests
-                    .insert((s.context.clone(), s.seq), *hash(&bytes).as_bytes());
+                let digest = *hash(&bytes).as_bytes();
+                inv.segment_digests.insert((s.context.clone(), s.seq), digest);
+                // Keep digest mismatches as integrity failures. Only inspect
+                // decoder requirements in bytes authenticated by this entry.
+                if digest == s.digest {
+                    let mut remaining = bytes.as_slice();
+                    while !remaining.is_empty() {
+                        let (version, rest) = split_segment_frame(remaining)?;
+                        if version != s.format_version {
+                            inv.additional_segment_versions.entry(digest).or_default().insert(version);
+                        }
+                        remaining = rest;
+                    }
+                }
             }
         }
     }
@@ -2230,21 +2242,34 @@ fn canonical_best_effort(path: &Path) -> Result<PathBuf, RecoveryError> {
     Ok(resolved)
 }
 
-fn segment_format_version(bytes: &[u8]) -> Result<u16, CodecError> {
-    let ver = if bytes.len() >= 12 && &bytes[4..8] == b"FPLN" {
-        u16::from_le_bytes([bytes[10], bytes[11]])
-    } else if bytes.len() >= 8 && &bytes[0..4] == b"FPLN" {
-        u16::from_le_bytes([bytes[6], bytes[7]])
+// Inventory only the envelope. The restart verifier checks frame bodies,
+// checksums, ordering and the MMR footer against the actual ledger history.
+fn split_segment_frame(bytes: &[u8]) -> Result<(u16, &[u8]), CodecError> {
+    let (record, rest) = if bytes.starts_with(&frame::MAGIC) {
+        (bytes, &[][..]) // Standalone frame.
     } else {
-        return Err(CodecError::BadMagic);
+        let (len, body) = bytes.split_first_chunk::<4>().ok_or(CodecError::Truncated {
+            needed: 4, available: bytes.len(),
+        })?;
+        let len = u32::from_le_bytes(*len) as usize;
+        body.split_at_checked(len).ok_or(CodecError::Truncated {
+            needed: len, available: body.len(),
+        })?
     };
+    let header = record.first_chunk::<{ frame::HEADER_LEN }>().ok_or(CodecError::Truncated {
+        needed: frame::HEADER_LEN, available: record.len(),
+    })?;
+    if !header.starts_with(&frame::MAGIC) {
+        return Err(CodecError::BadMagic);
+    }
+    let ver = u16::from_le_bytes([header[6], header[7]]);
     if ver == 0 {
         return Err(CodecError::UnsupportedVersion {
             observed: 0,
             current: crate::batch::SEG_VERSION_POLICY.current(),
         });
     }
-    Ok(ver)
+    Ok((ver, rest))
 }
 
 fn parse_segment_gen(filename: &str, path: &Path) -> Result<Option<u64>, RecoveryError> {

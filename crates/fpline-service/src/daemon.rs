@@ -2299,7 +2299,7 @@ impl ServiceNode {
         data.insert("already_prepared".into(), JsonValue::Bool(false));
         let mut summary = format!("prepared {} ({})", prepared.erb_id, requested_class.as_str());
         if let Some(dest_dir) = destination {
-            let live_vers = BTreeSet::from([1u16, 2u16]);
+            let live_vers = live_segment_versions();
             match fpline_ledger::recovery::backup_bundle_with_openings(
                 &self.data_dir,
                 &prepared,
@@ -2397,7 +2397,7 @@ impl ServiceNode {
         } else {
             None
         };
-        let live_vers = BTreeSet::from([1u16, 2u16]);
+        let live_vers = live_segment_versions();
         let epochs = match available_replay_epochs(&loaded.bundle) {
             Ok(epochs) => epochs,
             Err(e) => return self.reply_refusal(verb, 201, "ErbVerifyFailed", &e, ExitCode::DomainLaw, vec![]),
@@ -2559,7 +2559,7 @@ impl ServiceNode {
             Err(missing_key) => return missing_key,
         };
         let dest_domain = match optional_str_arg(args, "destination_domain", "recovery-host") { Ok(s) => s, Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
-        let live_vers = BTreeSet::from([1u16, 2u16]);
+        let live_vers = live_segment_versions();
         let epochs = match available_replay_epochs(&loaded.bundle) {
             Ok(epochs) => epochs,
             Err(e) => return self.reply_refusal(verb, 201, "RestoreFailed", &e, ExitCode::DomainLaw, vec![]),
@@ -3809,6 +3809,11 @@ fn erb_object(encoded: Result<Vec<u8>, fpline_formats::CodecError>) -> Result<BT
         Ok(_) => Err("Recovery evidence must be a JSON object.".into()),
         Err(e) => Err(format!("Cannot represent recovery evidence in a service reply. {e}")),
     }
+}
+
+fn live_segment_versions() -> BTreeSet<u16> {
+    let policy = fpline_ledger::SEG_VERSION_POLICY;
+    (policy.oldest_live()..=policy.current()).collect()
 }
 
 // Seal exactly the canonical TOML used by the shipped readers. Archive

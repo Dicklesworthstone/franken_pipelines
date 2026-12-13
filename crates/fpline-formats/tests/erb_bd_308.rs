@@ -455,6 +455,31 @@ fn restore_missing_decoder_partial() {
 }
 
 #[test]
+fn decoder_gaps_are_bound_to_the_matching_segment_and_report_digest() {
+    let b = sample_bundle();
+    let mut dest = matching_destination(&b);
+    dest.live_segment_versions.remove(&1);
+    let single = evaluate_replay_classes(&b, &dest).unwrap();
+    dest.additional_segment_versions.insert(dig(b"unrelated"), BTreeSet::from([3]));
+    assert_eq!(evaluate_replay_classes(&b, &dest).unwrap(), single);
+
+    // Both files need v1. A repeated version must be named only once per segment.
+    for s in &b.segments {
+        dest.additional_segment_versions.insert(s.digest, BTreeSet::from([1, 2]));
+    }
+    let mixed = evaluate_replay_classes(&b, &dest).unwrap();
+    assert_eq!(mixed.erb_id, single.erb_id);
+    assert_eq!(mixed.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    assert_eq!(mixed.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Partial {
+        missing: vec!["format_version:CELL-FCST#1@v1".into(), "format_version:CELL-SRC#1@v1".into()],
+    });
+    assert_ne!(mixed.report_digest, single.report_digest);
+    dest.live_segment_versions.insert(1);
+    assert_eq!(evaluate_replay_classes(&b, &dest).unwrap(),
+        evaluate_replay_classes(&b, &matching_destination(&b)).unwrap());
+}
+
+#[test]
 fn restore_missing_key_partial() {
     let b = sample_bundle();
     let mut dest = matching_destination(&b);

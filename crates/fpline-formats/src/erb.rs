@@ -100,6 +100,7 @@ impl ReplayClassStatus {
 pub struct BundleSegmentEntry {
     pub context: String,
     pub seq: u64,
+    /// Version of the first frame. Later batches and the footer may differ.
     pub format_version: u16,
     pub digest: [u8; 32],
     pub byte_len: u64,
@@ -506,6 +507,9 @@ pub struct DestinationInventory {
     pub source_domain_id: String,
     /// `(context, seq) -> actual blake3 digest of stored segment bytes`
     pub segment_digests: BTreeMap<(String, u64), [u8; 32]>,
+    /// Other FMT-SEG-1 versions observed in digest-matched segment bytes.
+    /// A uniform segment needs no entry. FMT-ERB-1 pins the entire file.
+    pub additional_segment_versions: BTreeMap<[u8; 32], BTreeSet<u16>>,
     /// `root_digest -> actual blake3 digest of stored CAS object bytes`
     pub cas_digests: BTreeMap<[u8; 32], [u8; 32]>,
     /// `receipt_id -> actual blake3 digest`
@@ -640,10 +644,15 @@ pub fn evaluate_replay_classes(
         _ => {
             let mut decode_missing = partial_missing.clone();
             for s in &canon.segments {
-                if !dest.live_segment_versions.contains(&s.format_version) {
+                let additional = dest.additional_segment_versions.get(&s.digest)
+                    .into_iter().flatten().copied().filter(|&v| v != s.format_version);
+                for version in std::iter::once(s.format_version).chain(additional) {
+                    if dest.live_segment_versions.contains(&version) {
+                        continue;
+                    }
                     decode_missing.push(format!(
                         "format_version:{}#{}@v{}",
-                        s.context, s.seq, s.format_version
+                        s.context, s.seq, version
                     ));
                 }
             }
