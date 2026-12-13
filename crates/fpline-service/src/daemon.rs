@@ -2198,7 +2198,7 @@ impl ServiceNode {
                 Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
             },
         };
-        let prepared = match fpline_ledger::recovery::prepare_recovery_bundle_with_projection(
+        let prepared = match fpline_ledger::recovery::prepare_recovery_bundle_checked(
             &self.data_dir,
             fpline_ledger::recovery::PrepareBundleInput {
                 anchor_id: anchor.anchor_id.clone(),
@@ -2213,6 +2213,7 @@ impl ServiceNode {
                 extra_lanes: BTreeSet::new(),
             },
             Some(projection_digest),
+            Some(&|batches, vault| self.check_forecast_openings(batches, vault, &self.cas, None)),
         ) {
             Ok(p) => p,
             Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
@@ -2305,7 +2306,7 @@ impl ServiceNode {
         };
         let live_vers = BTreeSet::from([1u16, 2u16]);
         let epochs = self.erb_registry_epochs();
-        match fpline_ledger::recovery::verify_bundle_at_destination(
+        match fpline_ledger::recovery::verify_bundle_at_destination_checked(
             &dest_dir,
             &loaded.frame_bytes,
             "primary-host",
@@ -2314,6 +2315,7 @@ impl ServiceNode {
             &epochs,
             rebuilt_digest,
             copied_projections,
+            Some(&|batches, vault| self.check_backup_forecasts(&dest_dir, &loaded.bundle, batches, vault)),
         ) {
             Ok(rep) => {
                 let mut data = BTreeMap::new();
@@ -2324,6 +2326,59 @@ impl ServiceNode {
                     format!("{} verification for {} is {status}", class.as_str(), loaded.erb_id))
             }
             Err(e) => self.reply_refusal(verb, 201, "ErbVerifyFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        }
+    }
+
+    fn check_backup_forecasts(
+        &self, dir: &Path, bundle: &fpline_formats::erb::EvidenceRecoveryBundle,
+        batches: &[fpline_ledger::LedgerBatch], vault: Option<&[u8]>,
+    ) -> Result<(), String> {
+        if batches.is_empty() && vault.is_none() {
+            return Ok(());
+        }
+        CasStore::inspect_existing(dir.join("cas"), |cas| {
+            self.check_forecast_openings(batches, vault, cas, Some(bundle))
+        }).map_err(|e| e.to_string())?
+    }
+
+    fn check_forecast_openings(
+        &self, batches: &[fpline_ledger::LedgerBatch], vault: Option<&[u8]>,
+        cas: &CasStore, bundle: Option<&fpline_formats::erb::EvidenceRecoveryBundle>,
+    ) -> Result<(), String> {
+        if vault.is_none() && batches.iter().flat_map(|b| &b.deltas).any(|d| d.kind == "forecast.commit") {
+            return Err("partial recovery: forecast_blinding_vault(OPEN-SUB-14) is required to reopen committed forecasts".into());
+        }
+        #[cfg(not(feature = "m0"))]
+        {
+            let _ = (cas, bundle);
+            if vault.is_some() {
+                return Err("forecast vault verification requires the m0 service profile".into());
+            }
+            Ok(())
+        }
+        #[cfg(feature = "m0")]
+        {
+            Self::recover_forecasts(self.sessions.active_world(), batches, vault, |root| {
+                // Loose files do not travel to the restored host. The decoder
+                // already enforces canonical receipt and chunk order.
+                if let Some(b) = bundle {
+                    let id = format!("cas_root:{root}");
+                    if b.external_receipts.binary_search_by(|r| r.receipt_id.cmp(&id)).is_err() {
+                        return Err("unsealed forecast record".into());
+                    }
+                }
+                let (manifest, bytes) = cas.get_verified(root).map_err(|e| e.to_string())?;
+                if let Some(b) = bundle
+                    && manifest.chunks.iter().any(|c|
+                        b.cas_objects.binary_search_by_key(c.digest.as_bytes(), |obj| obj.root_digest).is_err())
+                {
+                    return Err("unsealed forecast chunk".into());
+                }
+                Ok(bytes)
+            }).map(|_| ()).map_err(|_| {
+                // Never include parser details from private vault entries in an RPC response.
+                "forecast evidence or private openings disagree with the sealed CELL-FCST history".into()
+            })
         }
     }
 
@@ -2399,7 +2454,7 @@ impl ServiceNode {
             return self.reply_refusal(verb, 201, "RestoreFailed",
                 "Rebuilt projection digest differs from the sealed cut.", ExitCode::DomainLaw, vec![]);
         }
-        match fpline_ledger::recovery::restore_bundle_to_empty_host(
+        match fpline_ledger::recovery::restore_bundle_to_empty_host_checked(
             &source_dir,
             &loaded.frame_bytes,
             expected_hex,
@@ -2408,6 +2463,7 @@ impl ServiceNode {
             dest_domain,
             &live_vers,
             &epochs,
+            Some(&|batches, vault| self.check_backup_forecasts(&source_dir, &loaded.bundle, batches, vault)),
             |restored_dir| {
                 let mut rebuilt = ServiceNode::open(ProcessRole::Daemon, restored_dir, world, secret, None)?;
                 // The recovery engine checks the installed manifest around

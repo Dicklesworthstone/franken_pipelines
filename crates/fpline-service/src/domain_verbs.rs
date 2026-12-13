@@ -3310,13 +3310,32 @@ impl ServiceNode {
     /// The vault's cached resolution flags never define authority.
     #[cfg(feature = "m0")]
     pub(crate) fn reload_forecast_vault(&mut self) -> Result<(), String> {
+        let raw = fpline_runtime::storage::OsDurableFs::new()
+            .read_bytes_bounded_opt(&self.data_dir.join("ops/forecast_vault.json"), json::MAX_BYTES)
+            .map_err(|error| format!("committed forecast reveal vault unavailable: {error}"))?;
+        self.forecasts = Self::recover_forecasts(
+            self.sessions.active_world(), self.ledger.batches_for(ContextId::CellFcst), raw.as_deref(),
+            |root| self.cas.get_verified(root).map(|(_, bytes)| bytes).map_err(|e| e.to_string()),
+        )?;
+        Ok(())
+    }
+
+    /// Restart and read-only backup verification must open the same commitments.
+    /// The caller supplies the records available on the host being checked.
+    #[cfg(feature = "m0")]
+    pub(crate) fn recover_forecasts(
+        world: &WorldId,
+        batches: &[fpline_ledger::LedgerBatch],
+        vault: Option<&[u8]>,
+        mut read_record: impl FnMut(Digest) -> Result<Vec<u8>, String>,
+    ) -> Result<BTreeMap<String, StoredForecast>, String> {
         let mut committed_in_ledger = BTreeMap::new();
         let mut resolved_in_ledger = BTreeMap::new();
         let mut receipts_in_ledger = BTreeMap::new();
         let mut corrected_in_ledger: BTreeMap<String, Vec<JsonValue>> = BTreeMap::new();
         let mut legacy_corrections_in_ledger: BTreeMap<String, Digest> = BTreeMap::new();
         let mut correction_keys = BTreeSet::new();
-        for b in self.ledger.batches_for(ContextId::CellFcst) {
+        for b in batches {
             for d in &b.deltas {
                 if !matches!(
                     d.kind.as_str(),
@@ -3325,7 +3344,7 @@ impl ServiceNode {
                     continue;
                 }
                 let root = d.cas_root.ok_or("committed forecast record missing CAS root")?;
-                let (_, bytes) = self.cas.get_verified(root)
+                let bytes = read_record(root)
                     .map_err(|error| format!("forecast record CAS verification: {error}"))?;
                 if !forecast_lifecycle::forecast_cas_matches_payload(&bytes, &d.payload) {
                     return Err("forecast record CAS bytes disagree with the authority log".into());
@@ -3376,19 +3395,13 @@ impl ServiceNode {
                 }
             }
         }
-        let path = self.data_dir.join("ops/forecast_vault.json");
-        if matches!(std::fs::symlink_metadata(&path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
+        let Some(raw) = vault else {
             if committed_in_ledger.is_empty() {
-                return Ok(());
+                return Ok(BTreeMap::new());
             }
             return Err("committed forecast reveal vault unavailable: file not found".into());
-        }
-        let raw = fpline_runtime::storage::DurableFs::read_bytes(
-            &fpline_runtime::storage::OsDurableFs::new(),
-            &path,
-        )
-        .map_err(|error| format!("committed forecast reveal vault unavailable: {error}"))?;
-        let val = json::parse(&raw).map_err(|error| format!("parse forecast vault: {error}"))?;
+        };
+        let val = json::parse(raw).map_err(|error| format!("parse forecast vault: {error}"))?;
         if val.get("schema").and_then(JsonValue::as_str) != Some("fpline.forecast_vault/1") {
             return Err("unsupported forecast vault schema".into());
         }
@@ -3481,7 +3494,7 @@ impl ServiceNode {
                 source_digests.push(d);
             }
             let reg = fpline_forecast::ForecastRegistration::freeze(
-                self.sessions.active_world().clone(),
+                world.clone(),
                 question_id,
                 respondent_id,
                 anchor_id,
@@ -3550,8 +3563,7 @@ impl ServiceNode {
         if recovered.len() != committed_in_ledger.len() {
             return Err("one or more committed forecasts have no private reveal".into());
         }
-        self.forecasts = recovered;
-        Ok(())
+        Ok(recovered)
     }
 
     #[cfg(feature = "m0")]

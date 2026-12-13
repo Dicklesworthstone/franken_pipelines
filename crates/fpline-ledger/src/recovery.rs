@@ -324,8 +324,8 @@ fn vault_digest(bundle: &EvidenceRecoveryBundle) -> Result<Option<[u8; 32]>, Rec
     Ok(receipt.map(|r| r.digest))
 }
 
-// A legacy inclusion bit alone cannot authenticate key material. Never
-// install it. Missing keys remain reportable as a partial recovery.
+/// Only return the private bytes that restore would install. Neither a loose
+/// file nor a legacy inclusion flag authenticates recovery material.
 fn verified_vault(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<Option<Vec<u8>>, RecoveryError> {
     let Some(expected) = vault_digest(bundle)? else { return Ok(None) };
     let Some(bytes) = read_vault(dir)? else { return Ok(None) };
@@ -468,6 +468,30 @@ pub fn prepare_recovery_bundle_with_projection(
     input: PrepareBundleInput,
     projection_digest: Option<[u8; 32]>,
 ) -> Result<PreparedErbArtifact, RecoveryError> {
+    prepare_recovery_bundle_checked(data_dir, input, projection_digest, None)
+}
+
+/// Validate private openings against the same CELL-FCST cut and vault bytes
+/// used by the operation. An unbound file never supplies an opening.
+pub type VaultCheck<'a> = dyn Fn(&[LedgerBatch], Option<&[u8]>) -> Result<(), String> + 'a;
+
+fn check_forecasts(
+    check: Option<&VaultCheck<'_>>, cut: &RecoveryCut, vault: Option<&[u8]>,
+) -> Result<(), RecoveryError> {
+    if let Some(check) = check {
+        let batches = cut.batches.get(&ContextId::CellFcst).map_or(&[][..], Vec::as_slice);
+        check(batches, vault).map_err(RecoveryError::Io)?;
+    }
+    Ok(())
+}
+
+/// Apply the service's opening check before publishing a frame with a vault.
+pub fn prepare_recovery_bundle_checked(
+    data_dir: &Path,
+    input: PrepareBundleInput,
+    projection_digest: Option<[u8; 32]>,
+    check_vault: Option<&VaultCheck<'_>>,
+) -> Result<PreparedErbArtifact, RecoveryError> {
     let archive = if anchor_number(&input.anchor_id).is_some() {
         Some(ArchivedCut::read(data_dir, &input.anchor_id, &input.world_id,
             input.anchor_digest, input.stack_lock_digest)?)
@@ -558,6 +582,7 @@ pub fn prepare_recovery_bundle_with_projection(
         lane_tags.extend(batch.deltas.iter().map(|delta| delta.lane.clone()));
     }
     let blinding_vault_included = if input.include_blinding_vault && let Some(bytes) = read_vault(data_dir)? {
+        check_forecasts(check_vault, &cut, Some(&bytes))?;
         lane_tags.insert("internal".into());
         external_receipts.push(BundleExternalReceipt {
             receipt_id: VAULT_RECEIPT.into(), digest: *hash(&bytes).as_bytes(),
@@ -1153,14 +1178,35 @@ pub fn verify_bundle_at_destination(
     replay: impl Into<ProjectionReplay>,
     copied_projections_ignored: usize,
 ) -> Result<RecoveryVerificationReport, RecoveryError> {
+    verify_bundle_at_destination_checked(
+        dest_dir, frame_bytes, source_domain_id, dest_domain_id, live_segment_versions,
+        available_registry_epochs, replay, copied_projections_ignored, None,
+    )
+}
+
+/// Check that a byte-complete backup can open its forecasts, including when
+/// the requested replay class does not require a projection rebuild.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_bundle_at_destination_checked(
+    dest_dir: &Path,
+    frame_bytes: &[u8],
+    source_domain_id: &str,
+    dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>,
+    available_registry_epochs: &BTreeMap<String, u64>,
+    replay: impl Into<ProjectionReplay>,
+    copied_projections_ignored: usize,
+    check_vault: Option<&VaultCheck<'_>>,
+) -> Result<RecoveryVerificationReport, RecoveryError> {
     let (bundle, _) = EvidenceRecoveryBundle::decode_frame(frame_bytes)?;
 
     let expected_vault = vault_digest(&bundle)?;
-    let observed_vault = if expected_vault.is_some() {
-        read_vault(dest_dir)?.map(|bytes| *hash(&bytes).as_bytes())
+    let vault = if expected_vault.is_some() {
+        read_vault(dest_dir)?
     } else {
         None
     };
+    let observed_vault = vault.as_deref().map(|bytes| *hash(bytes).as_bytes());
     let replay = replay.into();
     let mut inv = DestinationInventory {
         destination_domain_id: dest_domain_id.to_owned(),
@@ -1228,6 +1274,9 @@ pub fn verify_bundle_at_destination(
             fpline_formats::erb::ReplayClassStatus::NotMet { .. })
         {
             check_cas_coverage(dest_dir, &bundle, &cut, &inv)?;
+            if matches!(report.class_statuses.get(&ReplayClass::Integrity), Some(fpline_formats::erb::ReplayClassStatus::Met)) {
+                check_forecasts(check_vault, &cut, vault.as_deref())?;
+            }
         }
     }
     // A caller can retain the frame in memory after the on-disk copy has
@@ -1259,6 +1308,31 @@ pub fn restore_bundle_to_empty_host<F, T>(
     dest_domain_id: &str,
     live_segment_versions: &BTreeSet<u16>,
     available_registry_epochs: &BTreeMap<String, u64>,
+    rebuild_projections: F,
+) -> Result<RecoveryVerificationReport, RecoveryError>
+where
+    F: FnOnce(&Path) -> Result<T, String>,
+    T: Into<ProjectionReplay>,
+{
+    restore_bundle_to_empty_host_checked(
+        backup_dir, bundle_frame_bytes, expected_digest_hex, target_dir, source_domain_id, dest_domain_id,
+        live_segment_versions, available_registry_epochs, None, rebuild_projections,
+    )
+}
+
+/// Run the service's restart check on the exact bytes to be installed,
+/// before creating the target or running its projection writer.
+#[allow(clippy::too_many_arguments)]
+pub fn restore_bundle_to_empty_host_checked<F, T>(
+    backup_dir: &Path,
+    bundle_frame_bytes: &[u8],
+    expected_digest_hex: Option<&str>,
+    target_dir: &Path,
+    source_domain_id: &str,
+    dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>,
+    available_registry_epochs: &BTreeMap<String, u64>,
+    check_vault: Option<&VaultCheck<'_>>,
     rebuild_projections: F,
 ) -> Result<RecoveryVerificationReport, RecoveryError>
 where
@@ -1313,6 +1387,7 @@ where
     let (cut, archive) = verified_cut(&norm_backup, &bundle)?;
     let vault = verified_vault(&norm_backup, &bundle)?;
     preflight_cas(&norm_backup, &bundle, &cut)?;
+    check_forecasts(check_vault, &cut, vault.as_deref())?;
 
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).

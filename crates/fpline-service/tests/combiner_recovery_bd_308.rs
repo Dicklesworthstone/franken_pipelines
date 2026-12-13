@@ -16,6 +16,161 @@ fn class_status<'a>(report: &'a JsonValue, class: &str) -> &'a str {
     report.get("classes").unwrap().get(class).unwrap().get("status").unwrap().as_str().unwrap()
 }
 
+#[cfg(feature = "m0")]
+#[test]
+fn forecast_recovery_checks_the_opening_before_publication_and_before_install() {
+    use fpline_envelope::json;
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("bd308-forecast-{}-{nanos}", std::process::id()));
+    let primary = root.join("primary");
+    let backup = root.join("backup");
+    let target = root.join("restored");
+    let world = WorldId::ShadowOperator {
+        deployment: DeploymentId::new("deplocal").unwrap(), opid: Opid::new(1).unwrap(),
+    };
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &primary, world.clone(), [0x41; 32], None).unwrap();
+    let who = node.sessions_mut().issue("owner", BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite,
+    ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let registered = node.dispatch(ServiceRequest {
+        credential: who.clone(), peer_uid: 1000, audience: "fplined".into(),
+        verb: "forecast.register".into(), idempotency_key: None,
+        args: BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-REPLAY")),
+            ("respondent_id".into(), JsonValue::string("C999001")),
+            ("target_start_unix_secs".into(), JsonValue::unsigned(2_000_000_000)),
+            ("law_kind".into(), JsonValue::string("gaussian")),
+            ("mean".into(), JsonValue::string("0")),
+            ("std_dev".into(), JsonValue::string("1")),
+        ]),
+    });
+    assert_eq!(registered.exit, ExitCode::Ok, "{}", registered.human);
+    let anchor = registered.envelope.anchor().unwrap();
+    let head = node.ledger().head(ContextId::CellFcst);
+    let forecast = node.ledger().batches_for(ContextId::CellFcst).first().unwrap();
+    let record = forecast.deltas.first().unwrap().cas_root.unwrap();
+    let chunk = node.cas().verify_object(record).unwrap().chunks.first().unwrap().digest;
+    let vault = "ops/forecast_vault.json";
+    let original = fs::read(primary.join(vault)).unwrap();
+    let mut doc = json::parse(&original).unwrap();
+    let JsonValue::Object(fields) = &mut doc else { panic!("vault object") };
+    let Some(JsonValue::Array(entries)) = fields.get_mut("entries") else { panic!("vault entries") };
+    let [JsonValue::Object(entry)] = entries.as_mut_slice() else { panic!("one forecast entry") };
+    entry.insert("question_id".into(), JsonValue::string("PRIVATE-WRONG-QUESTION"));
+    let invalid = json::encode(&doc).unwrap();
+    let mut prepare = || node.dispatch(ServiceRequest {
+        credential: who.clone(), peer_uid: 1000, audience: "fplined".into(),
+        verb: "replay.bundle.prepare".into(),
+        idempotency_key: Some("fpline1:sho.deplocal.1:erb:m0:forecast:FY2025:g0".into()),
+        args: BTreeMap::from([
+            ("anchor".into(), JsonValue::string(anchor)),
+            ("class".into(), JsonValue::string("decode")),
+            ("include_blinding_vault".into(), JsonValue::Bool(true)),
+            ("destination".into(), JsonValue::string(backup.to_string_lossy())),
+            ("destination_domain".into(), JsonValue::string("backup-host")),
+        ]),
+    });
+    // The live node still holds the original opening. Check the bytes on disk.
+    fs::write(primary.join(vault), &invalid).unwrap();
+    let refused = prepare();
+    assert_eq!(refused.exit, ExitCode::DomainLaw);
+    assert!(!refused.human.contains("PRIVATE-WRONG-QUESTION"));
+    assert!(!backup.exists());
+    assert!(!primary.join("erb").exists() || fs::read_dir(primary.join("erb")).unwrap().next().is_none());
+    fs::write(primary.join(vault), &original).unwrap();
+    let copied = prepare();
+    assert_eq!(copied.exit, ExitCode::Ok, "{}", copied.human);
+    let data = copied.envelope.data();
+    assert_eq!(data["backup_verified"], JsonValue::Bool(true));
+    assert_eq!(class_status(&data["backup_report"], "decode"), "met");
+    let id = data["erb_id"].as_str().unwrap();
+    let sealed = fpline_ledger::recovery::load_bundle_by_id_or_digest(&backup, id).unwrap();
+    drop(node);
+    fs::rename(&primary, root.join("offline")).unwrap();
+    let mut admin = ServiceNode::open(ProcessRole::Daemon, &root.join("admin"), world.clone(), [0x42; 32], None).unwrap();
+    let key = admin.sessions_mut().issue("owner", BTreeSet::from([
+        ServiceRoleCap::OperatorRead, ServiceRoleCap::RepairAdmin,
+    ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let mut request = |bundle: &str, restore: bool| {
+        let mut args = BTreeMap::new();
+        let verb = if restore {
+            args.insert("digest".into(), JsonValue::string(bundle));
+            args.insert("source_dir".into(), JsonValue::string(backup.to_string_lossy()));
+            args.insert("target".into(), JsonValue::string(target.to_string_lossy()));
+            "replay.restore.run"
+        } else {
+            args.insert("erb_id".into(), JsonValue::string(bundle));
+            args.insert("destination".into(), JsonValue::string(backup.to_string_lossy()));
+            "replay.bundle.verify"
+        };
+        admin.dispatch(ServiceRequest {
+            credential: key.clone(), peer_uid: 1000, audience: "fplined".into(),
+            verb: verb.into(), args,
+            idempotency_key: restore.then(|| "fpline1:sho.deplocal.1:erb:m0:recover:FY2025:g0".into()),
+        })
+    };
+    // Earlier software could seal bytes whose digest matches but whose
+    // private opening no longer corresponds to the published commitment.
+    let mut old = sealed.bundle.clone();
+    let vault_slot = old.external_receipts.binary_search_by(|r| r.receipt_id.as_str().cmp("ops:forecast_vault.json"))
+        .expect("sealed vault receipt");
+    old.external_receipts[vault_slot].digest = *hash::hash(&invalid).as_bytes();
+    let old_id = old.erb_id().unwrap();
+    fs::write(backup.join(format!("erb/{old_id}.erb")), old.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
+    fs::write(backup.join(vault), &invalid).unwrap();
+    assert_eq!(request(&old_id, false).exit, ExitCode::DomainLaw);
+    assert_eq!(request(&old_id, true).exit, ExitCode::DomainLaw);
+    assert!(!target.exists());
+    assert_eq!(class_status(&request(id, false).envelope.data()["report"], "integrity"), "not_met");
+    fs::rename(backup.join(vault), root.join("damaged-vault")).unwrap();
+    assert_eq!(class_status(&request(id, false).envelope.data()["report"], "integrity"), "partial");
+    let missing = request(id, true);
+    assert_eq!(missing.exit, ExitCode::DomainLaw);
+    assert!(missing.human.contains("forecast_blinding_vault"), "{}", missing.human);
+    assert!(!target.exists());
+    fs::write(backup.join(vault), &original).unwrap();
+    old.external_receipts.remove(vault_slot);
+    let unbound = old.erb_id().unwrap();
+    fs::write(backup.join(format!("erb/{unbound}.erb")), old.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
+    assert_eq!(request(&unbound, true).exit, ExitCode::DomainLaw);
+    assert!(!target.exists());
+    // Declaring an absence permits a partial inventory. A loose CAS file
+    // cannot make that inventory sufficient to restart this forecast.
+    for missing_root in [true, false] {
+        let mut incomplete = sealed.bundle.clone();
+        let object_ref = if missing_root {
+            let name = format!("cas_root:{record}");
+            let slot = incomplete.external_receipts.binary_search_by(|r| r.receipt_id.cmp(&name))
+                .expect("sealed forecast root");
+            incomplete.external_receipts.remove(slot);
+            name
+        } else {
+            let slot = incomplete.cas_objects.binary_search_by_key(chunk.as_bytes(), |c| c.root_digest)
+                .expect("sealed forecast chunk");
+            incomplete.cas_objects.remove(slot);
+            format!("cas_chunk:{chunk}")
+        };
+        incomplete.absence_list.push(fpline_formats::erb::BundleAbsenceEntry {
+            object_ref, reason: "unavailable at preparation".into(),
+        });
+        let partial = incomplete.erb_id().unwrap();
+        fs::write(backup.join(format!("erb/{partial}.erb")), incomplete.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
+        assert_eq!(class_status(&request(&partial, false).envelope.data()["report"], "integrity"), "partial");
+        let rejected = request(&partial, true);
+        assert_eq!(rejected.exit, ExitCode::DomainLaw);
+        assert!(rejected.human.contains("CELL-FCST"), "{}", rejected.human);
+        assert!(!target.exists());
+    }
+    assert_eq!(class_status(&request(id, false).envelope.data()["report"], "integrity"), "met");
+    let restored = request(id, true);
+    assert_eq!(restored.exit, ExitCode::Ok, "{}", restored.human);
+    assert_eq!(class_status(&restored.envelope.data()["report"], "decode"), "met");
+    assert_eq!(hash::hash(&fs::read(target.join(vault)).unwrap()), hash::hash(&original));
+    let restarted = ServiceNode::open(ProcessRole::Daemon, &target, world, [0x43; 32], None).unwrap();
+    assert_eq!(restarted.ledger().head(ContextId::CellFcst), head);
+    assert!(!primary.exists());
+}
+
 #[test]
 fn service_verifies_and_restores_the_combined_filing_cut() {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
