@@ -275,7 +275,7 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     ).unwrap();
     assert!(listed.bundle.absence_list.iter().any(|a|
         a.object_ref == format!("cas_chunk:{}", registry.chunks[0].digest)));
-    fs::rename(retained_registry, &registry_chunk).unwrap();
+    fs::rename(&retained_registry, &registry_chunk).unwrap();
     // No blinding vault was requested. A verified transfer is still partial.
     assert_eq!(data["backup_complete"], JsonValue::Bool(false));
     let requested = root.join("requested-vault");
@@ -428,4 +428,47 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert_eq!(shown.exit, ExitCode::Ok, "{}", shown.human);
     assert_eq!(shown.envelope.data()["anchor_id"], JsonValue::string(original_id));
     assert!(!primary.exists());
+
+    // The primary failed after the last object landed but before the ERB
+    // directory rename. Keep the first, published recovery as a control.
+    fs::rename(backup.join(format!("erb/{wrong_id}.erb")), root.join("alternate.erb")).unwrap();
+    let pending = backup.join(".erb.pending");
+    fs::rename(backup.join("erb"), &pending).unwrap();
+    let salvage = root.join("recovered-transfer");
+    let agent_key = admin.sessions_mut().issue("agent", BTreeSet::from([ServiceRoleCap::RepairAdmin]),
+        CallerSurface::Agent, "fplined", 1000);
+    let request = |credential, digest| ServiceRequest {
+        credential, peer_uid: 1000, audience: "fplined".into(),
+        verb: "replay.restore.run".into(),
+        args: BTreeMap::from([
+            ("digest".into(), digest),
+            ("source_dir".into(), JsonValue::string(backup.to_string_lossy())),
+            ("target".into(), JsonValue::string(salvage.to_string_lossy())),
+            ("destination_domain".into(), JsonValue::string("new-host")),
+        ]),
+        idempotency_key: Some("fpline1:sho.deplocal.1:erb:m0:transfer:FY2025:g0".into()),
+    };
+    let denied = admin.dispatch(request(agent_key, data["bundle_digest"].clone()));
+    assert_eq!(denied.exit, ExitCode::Authorization);
+    assert_eq!(denied.envelope.refusal().unwrap().code(), 309);
+    assert_eq!(admin.dispatch(request(admin_key.clone(), data["erb_id"].clone())).exit, ExitCode::DomainLaw);
+    assert!(!salvage.exists());
+    let mut recover = || admin.dispatch(request(admin_key.clone(), data["bundle_digest"].clone()));
+    // This chunk is not projected. Successful disposable replay cannot
+    // excuse an incomplete transfer, even when a vault was never requested.
+    let registry_copy = backup.join(registry_chunk.strip_prefix(&primary).unwrap());
+    fs::rename(&registry_copy, &retained_registry).unwrap();
+    assert_eq!(recover().exit, ExitCode::DomainLaw);
+    assert!(!salvage.exists());
+    fs::rename(retained_registry, &registry_copy).unwrap();
+    let from_transfer = recover();
+    assert_eq!(rebuild(&from_transfer), JsonValue::Bool(true));
+    assert!(from_transfer.human.contains("unpublished transfer"));
+    assert_eq!(from_transfer.envelope.data()["report"], result.envelope.data()["report"]);
+    assert_eq!(from_transfer.envelope.anchor(), Some(original_id));
+    assert_eq!(fs::read(salvage.join(&archive)).unwrap(), original);
+    let restored = LedgerStore::open(salvage.join("ledger"), "local-posix-fs").unwrap();
+    assert_eq!(restored.all_heads(), heads);
+    assert_eq!(fs::read(pending.join(format!("{}.erb", sealed.erb_id))).unwrap(), sealed.frame_bytes);
+    assert!(!backup.join("erb").exists() && !primary.exists());
 }

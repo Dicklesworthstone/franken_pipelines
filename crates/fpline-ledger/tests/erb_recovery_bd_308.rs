@@ -930,6 +930,120 @@ fn resume_rejects_foreign_or_damaged_files_and_preserves_matching_inodes() {
 }
 
 #[test]
+fn offline_recovery_requires_a_locked_complete_transfer_and_the_full_digest() {
+    use fpline_ledger::recovery::RestoreSource;
+
+    let base = temp_dir("offline");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let target = base.join("target");
+    let vault = "ops/forecast_vault.json";
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join(vault), b"private evidence").unwrap();
+    let mut writer = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut writer, "offline");
+    let heads = writer.all_heads();
+    drop(writer);
+    let mut cas = CasStore::open(primary.join("cas")).unwrap();
+    let (object, seal) = cas.put_bytes(b"only surviving copy").unwrap();
+    drop(cas);
+    let prepared = prepare_recovery_bundle(&primary, make_input("backup", true)).unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &prepared.bundle.registry_epochs;
+    let digest = &prepared.bundle_digest_hex;
+    let copy = || backup_bundle_to_domain(&primary, &prepared, &backup, "origin", "backup", &versions, epochs);
+    assert_eq!(copy().unwrap().class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    let pending = backup.join(".erb.pending");
+    let frame = pending.join(format!("{}.erb", prepared.erb_id));
+    let published = RestoreSource::open(&backup, &prepared.erb_id).unwrap();
+    assert!(!published.is_unpublished());
+    fs::rename(backup.join("erb"), &pending).unwrap();
+    fs::rename(&primary, base.join("offline-primary")).unwrap();
+    assert!(published.restore_to_empty_host(&target, "origin", "recovery", &versions, epochs, None,
+        |_| -> Result<bool, String> { panic!("withdrawn published frame reached replay") }).is_err());
+    assert!(!target.exists());
+    assert!(RestoreSource::open(&backup, &prepared.erb_id).is_err());
+    let mut wrong = digest.clone();
+    wrong.replace_range(63.., if digest.ends_with('0') { "1" } else { "0" });
+    assert!(RestoreSource::open(&backup, &wrong).is_err());
+    let publisher = fs::File::open(&backup).unwrap();
+    publisher.try_lock().unwrap();
+    assert!(matches!(RestoreSource::open(&backup, digest), Err(RecoveryError::Io(m)) if m.contains("lock")));
+    drop(publisher);
+    let source = RestoreSource::open(&backup, digest).unwrap();
+    assert!(source.is_unpublished());
+    assert_eq!(source.artifact().frame_bytes, prepared.frame_bytes);
+    assert!(matches!(copy(), Err(RecoveryError::Io(m)) if m.contains("lock")));
+    // A detached copy of the manifest must not confer the lock holder's authority.
+    assert!(matches!(restore_bundle_to_empty_host(&backup, &prepared.frame_bytes, Some(digest),
+        &target, "origin", "recovery", &versions, epochs, |_| Ok(false)),
+        Err(RecoveryError::Io(m)) if m.contains("unpublished")));
+    let refuse = || {
+        let result = source.restore_to_empty_host(&target, "origin", "recovery", &versions, epochs, None,
+            |_| -> Result<bool, String> { panic!("incomplete transfer reached projection replay") });
+        assert!(result.is_err());
+        assert!(!target.exists());
+    };
+    #[cfg(unix)]
+    {
+        // Moving the original bytes into a new directory preserves all
+        // hashes but leaves the lock attached to the old directory.
+        let held = base.join("held");
+        fs::rename(&backup, &held).unwrap();
+        fs::create_dir(&backup).unwrap();
+        let dirs = ["ledger", "cas", "ops", ".erb.pending"];
+        for entry in dirs {
+            fs::rename(held.join(entry), backup.join(entry)).unwrap();
+        }
+        let result = source.restore_to_empty_host(&target, "origin", "recovery", &versions, epochs, None,
+            |_| -> Result<bool, String> { panic!("swapped directory reached projection replay") });
+        assert!(matches!(result, Err(RecoveryError::Io(m)) if m.contains("locked recovery directory changed")));
+        assert!(!target.exists());
+        for entry in dirs {
+            fs::rename(backup.join(entry), held.join(entry)).unwrap();
+        }
+        fs::rename(&backup, base.join("replacement")).unwrap();
+        fs::rename(&held, &backup).unwrap();
+    }
+    let retained = base.join("retained");
+    for path in [
+        backup.join("ledger/combiner.heads"),
+        backup.join(format!("cas/chunks/{}.chunk", object.chunks[0].digest)),
+        backup.join(format!("cas/roots/{}.root", object.root)),
+        backup.join(format!("cas/journal/{seal}.obseal")),
+        backup.join(vault),
+        frame.clone(),
+    ] {
+        fs::rename(&path, &retained).unwrap();
+        refuse();
+        fs::rename(&retained, &path).unwrap();
+    }
+    // A different wire frame can have the same logical digest.
+    let mut changed = prepared.bundle.clone();
+    changed.failure_domain_id = "different".into();
+    assert_eq!(changed.bundle_digest().unwrap(), prepared.bundle.bundle_digest().unwrap());
+    fs::write(&frame, changed.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
+    refuse();
+    fs::write(&frame, &prepared.frame_bytes).unwrap();
+    fs::create_dir(backup.join("erb")).unwrap();
+    refuse();
+    fs::rename(backup.join("erb"), base.join("conflict")).unwrap();
+
+    let report = source.restore_to_empty_host(&target, "origin", "recovery", &versions, epochs, None,
+        |dir| rebuild_filings(dir, &prepared.bundle).map(Some)).unwrap();
+    assert_eq!(report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert_eq!(LedgerStore::open(target.join("ledger"), "local-posix-fs").unwrap().all_heads(), heads);
+    object.verify_payload_in(&target.join("cas/chunks")).unwrap();
+    assert_eq!(fs::read(target.join(vault)).unwrap(), b"private evidence");
+    assert_eq!(load_bundle_by_id_or_digest(&target, digest).unwrap().frame_bytes, prepared.frame_bytes);
+    assert_eq!(fs::read(frame).unwrap(), prepared.frame_bytes);
+    assert!(!primary.exists() && !backup.join("erb").exists());
+    assert!(matches!(load_bundle_by_id_or_digest(&backup, digest), Err(RecoveryError::BundleNotFound(_))));
+    drop(source);
+    fs::File::open(&backup).unwrap().try_lock().unwrap();
+}
+
+#[test]
 fn restore_pins_the_verified_inventory_across_the_opening_check() {
     use fpline_ledger::recovery::restore_bundle_to_empty_host_checked;
 

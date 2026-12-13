@@ -2431,9 +2431,12 @@ impl ServiceNode {
         let Some(target) = args.get("target").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingTarget", "replay restore run requires --target <empty-dir>.", ExitCode::Usage, vec![]); };
         let src_opt = match optional_opt_str_arg(args, "source_dir") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidSourceDir", m, ExitCode::Usage, vec![]) };
         let source_dir = src_opt.map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
-        let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&source_dir, digest) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]) };
+        let source = match fpline_ledger::recovery::RestoreSource::open(&source_dir, digest) {
+            Ok(v) => v,
+            Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        };
+        let loaded = source.artifact();
         if loaded.bundle.world_id != session.world.to_string() { return self.reply_refusal_for(Some(session), None, verb, 305, "WorldMismatch", &format!("ERB '{}' belongs to world '{}', not active world '{}'.", loaded.erb_id, loaded.bundle.world_id, session.world), ExitCode::Authorization, vec![]); }
-        let expected_hex = if digest.starts_with("erb_") { None } else { Some(digest) };
         let dest_domain = match optional_str_arg(args, "destination_domain", "recovery-host") { Ok(s) => s, Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
         let live_vers = BTreeSet::from([1u16, 2u16]);
         let epochs = self.erb_registry_epochs();
@@ -2454,10 +2457,7 @@ impl ServiceNode {
             return self.reply_refusal(verb, 201, "RestoreFailed",
                 "Rebuilt projection digest differs from the sealed cut.", ExitCode::DomainLaw, vec![]);
         }
-        match fpline_ledger::recovery::restore_bundle_to_empty_host_checked(
-            &source_dir,
-            &loaded.frame_bytes,
-            expected_hex,
+        match source.restore_to_empty_host(
             Path::new(target),
             "primary-host",
             dest_domain,
@@ -2512,8 +2512,9 @@ impl ServiceNode {
                 }
                 let class = loaded.bundle.requested_class;
                 let status = rep.class_statuses[&class].tag();
-                self.reply_ok(verb, Some(loaded.bundle.anchor_id), data,
-                    format!("{} recovery for {} at {target} is {status}", class.as_str(), loaded.erb_id))
+                let provenance = if source.is_unpublished() { " from an unpublished transfer" } else { "" };
+                self.reply_ok(verb, Some(loaded.bundle.anchor_id.clone()), data,
+                    format!("{} recovery for {} at {target} is {status}{provenance}", class.as_str(), loaded.erb_id))
             }
             Err(e) => self.reply_refusal(verb, 201, "RestoreFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         }

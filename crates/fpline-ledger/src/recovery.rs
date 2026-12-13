@@ -715,6 +715,10 @@ pub fn load_bundle_by_id_or_digest(
     let Some(erb_dir) = check_real_subdir_chain(root_dir, &["erb"])? else {
         return Err(RecoveryError::BundleNotFound(needle.to_owned()));
     };
+    load_frame_in(&erb_dir, needle)
+}
+
+fn load_frame_in(erb_dir: &Path, needle: &str) -> Result<PreparedErbArtifact, RecoveryError> {
     if needle.starts_with("erb_") {
         if needle.len() != 20
             || !needle[4..]
@@ -749,7 +753,7 @@ pub fn load_bundle_by_id_or_digest(
     if parse_hex32(needle).is_none() {
         return Err(RecoveryError::BundleNotFound(needle.to_owned()));
     }
-    for p in sorted_dir_paths(&erb_dir)? {
+    for p in sorted_dir_paths(erb_dir)? {
         let name = entry_utf8_name(&p)?;
         if name.starts_with('.') || !name.ends_with(".erb") {
             continue;
@@ -807,7 +811,27 @@ fn lock_destination(dir: &Path) -> Result<fs::File, RecoveryError> {
         .map_err(|e| RecoveryError::Io(format!("open recovery directory {}: {e}", dir.display())))?;
     file.try_lock()
         .map_err(|e| RecoveryError::Io(format!("lock recovery directory {}: {e}", dir.display())))?;
+    check_locked_directory(dir, &file)?;
     Ok(file)
+}
+
+// The lock follows the open directory across a rename. Path-based I/O
+// must still refer to that directory when we install or publish evidence.
+fn check_locked_directory(dir: &Path, lock: &fs::File) -> Result<(), RecoveryError> {
+    let changed = || RecoveryError::Io(format!("locked recovery directory changed: {}", dir.display()));
+    let current = fs::symlink_metadata(dir).map_err(|_| changed())?;
+    let held = lock.metadata().map_err(|_| changed())?;
+    if !current.is_dir() || !held.is_dir() {
+        return Err(changed());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (current.dev(), current.ino()) != (held.dev(), held.ino()) {
+            return Err(changed());
+        }
+    }
+    Ok(())
 }
 
 fn flush_directory(dir: &Path) -> Result<(), RecoveryError> {
@@ -848,10 +872,11 @@ fn check_pending_frame(pending: &Path, prepared: &PreparedErbArtifact) -> Result
     check_retained_file(&frame, hash(&prepared.frame_bytes).as_bytes(), false)
 }
 
-// Only retries pay for a full walk. A partial ledger cannot yet be opened
-// for replay, so match each retained name and digest directly to the seal.
-// Reject foreign data before adding even one missing file.
-fn check_unpublished_backup(dir: &Path, prepared: &PreparedErbArtifact) -> Result<(), RecoveryError> {
+// A partial ledger cannot yet be opened for replay. Match every retained
+// path directly to the seal. Only a retry with the primary can fill gaps.
+fn check_unpublished_backup(
+    dir: &Path, prepared: &PreparedErbArtifact,
+) -> Result<Option<PathBuf>, RecoveryError> {
     let pending = dir.join(PENDING_ERB);
     check_pending_frame(&pending, prepared)?;
     let bundle = &prepared.bundle;
@@ -875,8 +900,10 @@ fn check_unpublished_backup(dir: &Path, prepared: &PreparedErbArtifact) -> Resul
             dir.join("ops").join(format!("{}.json", bundle.anchor_id))
         } else if id == VAULT_RECEIPT {
             vault.clone()
-        } else {
+        } else if id == PROJECTION_DIGEST_RECEIPT {
             continue;
+        } else {
+            return Err(RecoveryError::Io(format!("unsupported unpublished receipt {id}")));
         };
         files.insert(path, r.digest);
     }
@@ -892,14 +919,14 @@ fn check_unpublished_backup(dir: &Path, prepared: &PreparedErbArtifact) -> Resul
             }
             if parents.contains(&path) && is_real_dir_present(&path)? {
                 stack.push(path);
-            } else if let Some(expected) = files.get(&path) {
-                check_retained_file(&path, expected, path == vault)?;
+            } else if let Some(expected) = files.remove(&path) {
+                check_retained_file(&path, &expected, path == vault)?;
             } else {
                 return Err(occupied_backup());
             }
         }
     }
-    Ok(())
+    Ok(files.into_keys().next())
 }
 
 fn existing_backup(dir: &Path, prepared: &PreparedErbArtifact) -> Result<bool, RecoveryError> {
@@ -919,7 +946,8 @@ fn existing_backup(dir: &Path, prepared: &PreparedErbArtifact) -> Result<bool, R
         if is_real_dir_present(&dir.join("erb"))? {
             return Err(occupied_backup());
         }
-        check_unpublished_backup(dir, prepared)?;
+        // Missing files will be supplied by the verified primary.
+        let _missing = check_unpublished_backup(dir, prepared)?;
         return Ok(false);
     }
     match load_bundle_by_id_or_digest(dir, &prepared.erb_id) {
@@ -1003,7 +1031,7 @@ pub fn backup_bundle_with_rebuild(
         None
     };
     let transfer = SealedTransfer::read(&norm_src, &decoded, LedgerSource::Primary)?;
-    let _guard = match existing {
+    let guard = match existing {
         Some(lock) => lock,
         None => {
             ensure_real_dir(&norm_backup)?;
@@ -1014,14 +1042,15 @@ pub fn backup_bundle_with_rebuild(
             lock
         }
     };
-    install_backup(&norm_backup, transfer, prepared)?;
+    install_backup(&norm_backup, &guard, transfer, prepared)?;
     verify()
 }
 
 // The caller holds the destination lock across installation and verification.
 fn install_backup(
-    dst: &Path, transfer: SealedTransfer<'_>, prepared: &PreparedErbArtifact,
+    dst: &Path, guard: &fs::File, transfer: SealedTransfer<'_>, prepared: &PreparedErbArtifact,
 ) -> Result<(), RecoveryError> {
+    check_locked_directory(dst, guard)?;
     let pending = ensure_real_subdir(dst, &[PENDING_ERB])?;
     let frame = pending.join(format!("{}.erb", prepared.erb_id));
     write_atomic(&frame, &prepared.frame_bytes, true)?;
@@ -1035,6 +1064,7 @@ fn install_backup(
         }
     }
     flush_directory(dst)?;
+    check_locked_directory(dst, guard)?;
     check_pending_frame(&pending, prepared)?;
     if is_real_dir_present(&dst.join("erb"))? {
         return Err(occupied_backup());
@@ -1265,9 +1295,6 @@ impl<'a> SealedTransfer<'a> {
         if !is_real_dir_present(src)? {
             return Err(RecoveryError::Io(format!("missing recovery source {}", src.display())));
         }
-        if matches!(source, LedgerSource::Backup) && is_real_dir_present(&src.join(PENDING_ERB))? {
-            return Err(RecoveryError::Io("cannot restore an unpublished backup".into()));
-        }
         // Keep empty store directories and reject unsafe entries even when
         // they are outside the seal. Only inventoried files will be copied.
         let mut sections = Vec::new();
@@ -1285,8 +1312,8 @@ impl<'a> SealedTransfer<'a> {
         let cas = preflight_cas(src, bundle, &cut)?;
         // Absences declared at preparation are part of the cut. Losing a
         // promised file afterwards must not freeze a new incomplete backup.
-        // An existing backup may be the last copy, so allow partial restore.
-        if matches!(source, LedgerSource::Primary) {
+        // Only a published backup permits partial restore after such loss.
+        if matches!(source, LedgerSource::Primary) || is_real_dir_present(&src.join(PENDING_ERB))? {
             if vault.is_none() && vault_digest(bundle)?.is_some() {
                 return Err(RecoveryError::Io(format!("missing sealed {VAULT_RECEIPT}")));
             }
@@ -1565,6 +1592,84 @@ pub fn verify_bundle_at_destination_checked(
     Ok(report)
 }
 
+/// A manifest selected for restore. The admin can inspect its world and
+/// projection cut before installation. Only a full digest can select an
+/// unpublished transfer, and its publisher must no longer hold the lock.
+pub struct RestoreSource {
+    dir: PathBuf,
+    artifact: PreparedErbArtifact,
+    pending_lock: Option<fs::File>,
+}
+
+impl RestoreSource {
+    pub fn open(dir: &Path, id_or_digest: &str) -> Result<Self, RecoveryError> {
+        let dir = norm_dir_path(dir)?;
+        let needle = id_or_digest.trim();
+        let Some(pending) = check_real_subdir_chain(&dir, &[PENDING_ERB])? else {
+            let artifact = load_bundle_by_id_or_digest(&dir, needle)?;
+            return Ok(Self { dir, artifact, pending_lock: None });
+        };
+        if parse_hex32(needle).is_none() {
+            return Err(RecoveryError::Io("unpublished recovery requires the full bundle digest".into()));
+        }
+        let lock = lock_destination(&dir)?;
+        if is_real_dir_present(&dir.join("erb"))? || !is_real_dir_present(&pending)? {
+            return Err(occupied_backup());
+        }
+        let artifact = load_frame_in(&pending, needle)?;
+        check_pending_frame(&pending, &artifact)?;
+        Ok(Self { dir, artifact, pending_lock: Some(lock) })
+    }
+
+    pub fn artifact(&self) -> &PreparedErbArtifact {
+        &self.artifact
+    }
+
+    pub fn is_unpublished(&self) -> bool {
+        self.pending_lock.is_some()
+    }
+
+    fn check_selected_frame(&self) -> Result<(), RecoveryError> {
+        if let Some(lock) = &self.pending_lock {
+            check_locked_directory(&self.dir, lock)?;
+            if is_real_dir_present(&self.dir.join("erb"))? {
+                return Err(occupied_backup());
+            }
+            return check_pending_frame(&self.dir.join(PENDING_ERB), &self.artifact);
+        }
+        if check_real_subdir_chain(&self.dir, &["erb"])?.is_none() {
+            return Err(RecoveryError::BundleNotFound(self.artifact.erb_id.clone()));
+        }
+        let current = read_regular_bytes(&self.artifact.bundle_path)?;
+        if current != self.artifact.frame_bytes {
+            return Err(RecoveryError::BundleDigestMismatch {
+                expected: hash(&self.artifact.frame_bytes).to_hex(),
+                observed: hash(&current).to_hex(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Keep the source read-only. A missing file in a staged transfer must
+    /// never be interpreted as a recoverable loss from a published backup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_to_empty_host<F, T>(
+        &self, target_dir: &Path, source_domain_id: &str, dest_domain_id: &str,
+        live_segment_versions: &BTreeSet<u16>, available_registry_epochs: &BTreeMap<String, u64>,
+        check_vault: Option<&VaultCheck<'_>>, rebuild_projections: F,
+    ) -> Result<RecoveryVerificationReport, RecoveryError>
+    where
+        F: FnOnce(&Path) -> Result<T, String>,
+        T: Into<ProjectionReplay>,
+    {
+        restore_checked(
+            &self.dir, &self.artifact.frame_bytes, Some(&self.artifact.bundle_digest_hex),
+            Some(self), target_dir, source_domain_id, dest_domain_id,
+            live_segment_versions, available_registry_epochs, check_vault, rebuild_projections,
+        )
+    }
+}
+
 /// Execute the five `§39.13` restore steps onto an EMPTY target host directory (`BD-308`):
 /// 1. Check bundle frame, CRC32C, digest, and anchor metadata.
 /// 2. Install sealed `ledger/`, `cas/`, `erb/`, and optional `ops/forecast_vault.json`,
@@ -1608,6 +1713,24 @@ pub fn restore_bundle_to_empty_host_checked<F, T>(
     available_registry_epochs: &BTreeMap<String, u64>,
     check_vault: Option<&VaultCheck<'_>>,
     rebuild_projections: F,
+) -> Result<RecoveryVerificationReport, RecoveryError>
+where
+    F: FnOnce(&Path) -> Result<T, String>,
+    T: Into<ProjectionReplay>,
+{
+    restore_checked(
+        backup_dir, bundle_frame_bytes, expected_digest_hex, None, target_dir,
+        source_domain_id, dest_domain_id, live_segment_versions, available_registry_epochs,
+        check_vault, rebuild_projections,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn restore_checked<F, T>(
+    backup_dir: &Path, bundle_frame_bytes: &[u8], expected_digest_hex: Option<&str>,
+    source: Option<&RestoreSource>, target_dir: &Path, source_domain_id: &str, dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>, available_registry_epochs: &BTreeMap<String, u64>,
+    check_vault: Option<&VaultCheck<'_>>, rebuild_projections: F,
 ) -> Result<RecoveryVerificationReport, RecoveryError>
 where
     F: FnOnce(&Path) -> Result<T, String>,
@@ -1658,8 +1781,23 @@ where
 
     // A missing decision must never be installed as an older, valid-looking
     // ordinary cut. Refuse before creating files or starting the projection.
+    if let Some(lock) = source.and_then(|s| s.pending_lock.as_ref()) {
+        check_locked_directory(&norm_backup, lock)?;
+    } else if is_real_dir_present(&norm_backup.join(PENDING_ERB))? {
+        return Err(RecoveryError::Io("cannot restore an unpublished backup from a detached frame".into()));
+    }
     let transfer = SealedTransfer::read(&norm_backup, &bundle, LedgerSource::Backup)?;
     check_forecasts(check_vault, &transfer.cut, transfer.vault.as_deref())?;
+    if let Some(selected) = source {
+        if let Some(lock) = &selected.pending_lock {
+            check_locked_directory(&norm_backup, lock)?;
+            if let Some(path) = check_unpublished_backup(&norm_backup, selected.artifact())? {
+                return Err(RecoveryError::Io(format!("unpublished backup lacks {}", path.display())));
+            }
+        } else {
+            selected.check_selected_frame()?;
+        }
+    }
     // Ignored projections have no authority. Even their directory walk can
     // fail, so finish it before claiming an empty host or installing an anchor.
     let copied_projections_ignored = match check_real_subdir_chain(&norm_backup, &["projection"])? {
@@ -1670,11 +1808,15 @@ where
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).
     ensure_real_dir(&norm_target)?;
-    let _guard = lock_destination(&norm_target)?;
+    let guard = lock_destination(&norm_target)?;
     if !sorted_dir_paths(&norm_target)?.is_empty() {
         return Err(RecoveryError::TargetNotEmpty);
     }
     transfer.install(&norm_target)?;
+    if let Some(selected) = source {
+        selected.check_selected_frame()?;
+    }
+    check_locked_directory(&norm_target, &guard)?;
     let erb = ensure_real_subdir(&norm_target, &["erb"])?;
     write_atomic(&erb.join(format!("{}.erb", bundle.erb_id()?)), bundle_frame_bytes, true)?;
     // Step 3: Rebuild projections from genesis (never copy projections).
@@ -1983,11 +2125,11 @@ mod tests {
         let seal = format!("cas/journal/{id}.obseal");
         let saved = base.join("retained");
         {
-            let _guard = lock_destination(&dst).unwrap();
+            let guard = lock_destination(&dst).unwrap();
             let transfer = SealedTransfer::read(&src, &prepared.bundle, LedgerSource::Primary).unwrap();
             // Force a real read failure after the chunks and root are installed.
             fs::rename(src.join(&seal), &saved).unwrap();
-            assert!(matches!(install_backup(&dst, transfer, &prepared),
+            assert!(matches!(install_backup(&dst, &guard, transfer, &prepared),
                 Err(RecoveryError::Io(m)) if m.contains(".obseal")));
         }
         obj.verify_payload_in(&dst.join("cas/chunks")).unwrap();
