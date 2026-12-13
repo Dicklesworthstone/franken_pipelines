@@ -99,7 +99,7 @@ fn same_movement(ceiling: &JsonValue, pct: &JsonValue) -> bool {
             }
         }
         facts.sort();
-        Some(facts)
+        (!facts.is_empty()).then_some(facts)
     }
     ["movement", "year", "input_anchor_digest"].iter().all(|key|
         ceiling.get(key).is_some_and(|value| Some(value) == pct.get(key)))
@@ -624,9 +624,11 @@ impl ServiceNode {
                     .and_then(|e| e.get("data")).zip(step_env_json.get("data"))
                     .is_some_and(|(ceiling, pct)| same_movement(ceiling, pct));
                 if !matched {
-                    return self.reply_refusal_for(Some(session), Some("CELL-REG"), "question.run", 270,
-                        "FilingIncomplete", "The ceiling and PCT require matching movement intervals and price evidence.",
-                        ExitCode::DomainLaw, vec![]);
+                    // Both reads may succeed independently without proving a
+                    // common movement. Keep both results and the requested cut.
+                    failed = Some(self.reply_refusal_for(Some(session), Some("CELL-REG"), "question.run", 270,
+                        "FilingIncomplete", "The ceiling and PCT require matching movement intervals and both price roles.",
+                        ExitCode::DomainLaw, vec![]));
                 }
             }
             let expected_refusal_answer = !step_ok && step_reply.envelope.refusal()
@@ -644,7 +646,7 @@ impl ServiceNode {
                 ("exit_code".into(), JsonValue::unsigned(exit)),
                 ("envelope".into(), step_env_json),
             ])));
-            if !step_ok { break; }
+            if !step_ok || failed.is_some() { break; }
         }
 
         let authority_unchanged = heads_before == self.ledger.all_heads();
@@ -984,6 +986,33 @@ mod w25_question_parity_tests {
     use fpline_core::{DeploymentId, Opid};
     use std::collections::BTreeSet;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn registration_needs_both_price_roles_from_the_same_facts_and_cut() {
+        fn token(role: &str, id: &str) -> JsonValue {
+            JsonValue::Object(BTreeMap::from([
+                ("role".into(), JsonValue::string(role)),
+                ("fact_id".into(), JsonValue::string(id)),
+                ("source_sha256".into(), JsonValue::string("retained")),
+            ]))
+        }
+        let prior = token("prior_filed_rate", "prior");
+        let proposed = token("proposed_rate", "proposed");
+        let evidence = |anchor: &str, rates| JsonValue::Object(BTreeMap::from([
+            ("movement".into(), JsonValue::string("movement")),
+            ("year".into(), JsonValue::unsigned(2025)),
+            ("input_anchor_digest".into(), JsonValue::string(anchor)),
+            ("rate_tokens".into(), JsonValue::Array(rates)),
+        ]));
+        let both = evidence("a", vec![prior.clone(), proposed.clone()]);
+        assert!(same_movement(&both, &evidence("a", vec![proposed.clone(), prior.clone()])));
+        assert!(!same_movement(&both, &evidence("b", vec![prior.clone(), proposed.clone()])));
+        assert!(!same_movement(&both, &evidence("a", vec![prior.clone(), token("proposed_rate", "other")])));
+        for missing in [vec![], vec![prior], vec![proposed]] {
+            let incomplete = evidence("a", missing);
+            assert!(!same_movement(&incomplete, &incomplete));
+        }
+    }
 
     #[test]
     fn dispatch_read_or_compute_step_routes_w25_parity_verbs_without_mutating_authority() {

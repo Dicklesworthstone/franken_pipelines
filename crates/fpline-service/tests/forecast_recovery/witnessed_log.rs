@@ -159,7 +159,7 @@ fn native_log_authenticates_a_pending_commitment_and_replays_its_retained_receip
     withheld(&show(&mut node, &who, &id, None, Some(&pending)));
     let mut corrupt = proof.clone(); corrupt[102] ^= 1;
     withheld(&show(&mut node, &who, &id, Some(&corrupt), Some(&pending)));
-    let outsider = node.sessions_mut().issue("different-operator", [ServiceRoleCap::OperatorRead].into_iter().collect(),
+    let outsider = node.sessions_mut().issue("different-operator", [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead].into_iter().collect(),
         CallerSurface::InteractiveHuman, "fplined", 501);
     withheld(&show(&mut node, &outsider, &id, Some(&proof), Some(&pending)));
     assert_eq!(node.ledger().head(ContextId::CellFcst), head);
@@ -191,8 +191,18 @@ fn native_log_authenticates_a_pending_commitment_and_replays_its_retained_receip
     assert_eq!(status.get("receipt_latest_unix_secs"), Some(&JsonValue::Number((RECEIPT + 1).to_string())));
     assert!(status.get("opening").is_none());
     assert!(status.get("registration").is_none());
-    withheld(&call(&mut node, &who, "question.run", question(&pending)));
-    withheld(&call(&mut node, &outsider, "question.run", question(&cut)));
+    for (reader, anchor) in [(&who, &pending), (&outsider, &cut)] {
+        let blocked = call(&mut node, reader, "question.run", question(anchor));
+        withheld(&blocked);
+        let JsonValue::Array(steps) = &blocked.envelope.data()["steps"] else { panic!("missing forecast step") };
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].get("verb"), Some(&JsonValue::string("forecast.show")));
+        assert_eq!(steps[0].get("ok"), Some(&JsonValue::Bool(false)));
+        let inner = steps[0].get("envelope").unwrap().get("data").unwrap();
+        for name in ["opening", "registration", "receipt_latest_unix_secs", "receipt_authentication", "original_resolution"] {
+            assert!(inner.get(name).is_none(), "forecast step exposed {name}");
+        }
+    }
     assert_eq!(heads, node.ledger().all_heads());
     withheld(&show(&mut node, &who, &id, None, Some(&pending)));
     assert_timing(&show(&mut node, &who, &id, Some(&proof), Some(&pending)), "submitted");
