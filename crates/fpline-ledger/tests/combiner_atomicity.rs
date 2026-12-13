@@ -756,7 +756,7 @@ fn repair_preserves_external_dependencies_of_ordinary_and_combined_batches() {
     }
 }
 
-fn witnessed_filing(store: &mut LedgerStore, combined: bool, subject: &str) {
+fn witnessed_entries(store: &LedgerStore, subject: &str) -> Vec<Entry> {
     let mut members = entries();
     let observed = store.head(ContextId::CellReg);
     members[1].4 = vec![
@@ -769,6 +769,11 @@ fn witnessed_filing(store: &mut LedgerStore, combined: bool, subject: &str) {
             expected_seq: 0, expected_digest: ContextHead::GENESIS.digest,
         },
     ];
+    members
+}
+
+fn witnessed_filing(store: &mut LedgerStore, combined: bool, subject: &str) {
+    let mut members = witnessed_entries(store, subject);
     if combined {
         stage(store, "witnessed", members).unwrap();
         store.commit_staged_transaction("witnessed").unwrap();
@@ -776,6 +781,242 @@ fn witnessed_filing(store: &mut LedgerStore, combined: bool, subject: &str) {
         let (ctx, id, producer, deltas, witnesses) = members.pop().unwrap();
         store.append_batch(ctx, id, producer, "test-rev", hash::hash(b"stack"),
             DurabilityClass::Durable, deltas, witnesses, Some(time())).unwrap();
+    }
+}
+
+fn registry_retirement(store: &LedgerStore) -> fpline_ledger::RepairPlan {
+    let context = ContextId::CellReg;
+    let original = fs::read(store.active_segment_path(context)).unwrap();
+    let review = F2Disposition::StoppedPossiblyCommitted {
+        context, verified_prefix_seq: 0, verified_head_digest: ContextHead::GENESIS.digest,
+        damaged_seq: 1, source_digest: hash::hash(&original), reason: "reviewed retirement".into(),
+    };
+    store.compute_repair_plan(context, &review, vec!["anc_0000000000000001".into()]).unwrap()
+}
+
+#[test]
+fn repair_cannot_retire_a_witness_after_an_indeterminate_publication() {
+    let reg = ContextId::CellReg;
+    let fil = ContextId::CellFil;
+    let setup = |dir: &Path| {
+        let mut store = baseline(dir);
+        append(&mut store, reg, "used", "registry");
+        store
+    };
+    for combined in [false, true] {
+        let publish = |store: &mut LedgerStore, writer: &mut BoundaryFs| {
+            let mut members = witnessed_entries(store, "*");
+            if combined {
+                stage(store, "witnessed", members).unwrap();
+                store.commit_staged_transaction_with_fs(writer, "witnessed").map(|_| ())
+            } else {
+                let (ctx, id, producer, deltas, witnesses) = members.pop().unwrap();
+                store.append_batch_with_fs(writer, ctx, id, producer, "test-rev", hash::hash(b"stack"),
+                    DurabilityClass::Durable, deltas, witnesses, Some(time()), None).map(|_| ())
+            }
+        };
+        let mut control = setup(&directory("witness-control"));
+        let mut recording = BoundaryFs::new(None);
+        publish(&mut control, &mut recording).unwrap();
+        let ops = recording.operations.into_inner();
+        // The two combined snapshots precede the only authoritative marker.
+        let (rename, _) = ops.iter().enumerate().filter(|(_, op)| **op == "rename")
+            .nth(if combined { 2 } else { 0 }).unwrap();
+        assert_eq!(ops[rename + 1], "directory-flush");
+
+        for landed in [false, true] {
+            let dir = directory("witness-boundary");
+            let mut store = setup(&dir);
+            let before = store.all_heads();
+            let path = store.active_segment_path(reg);
+            let original = fs::read(&path).unwrap();
+            let plan = registry_retirement(&store);
+            let mut fault = BoundaryFs::new(Some(rename + usize::from(landed)));
+            assert!(matches!(publish(&mut store, &mut fault),
+                Err(LedgerError::PersistenceFault { indeterminate_refusal, .. })
+                    if indeterminate_refusal.code.code() == 505));
+            assert_eq!(store.all_heads(), before);
+            assert!(store.is_degraded(fil).is_some());
+            assert!(!dir.join("combiner.heads").exists());
+            if combined {
+                assert_eq!(commit_paths(&dir).len(), usize::from(landed));
+            }
+            let result = store.repair_run(&plan, plan.plan_digest);
+            assert_eq!(fs::read(&path).unwrap(), original);
+            if !landed {
+                // A failed rename and abandoned snapshots introduce no witness.
+                assert_eq!(result.unwrap().restored_head, ContextHead::GENESIS);
+                drop(store);
+                let reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+                assert_eq!(reopened.head(reg), ContextHead::GENESIS);
+                assert_eq!(reopened.head(fil), before[&fil]);
+                continue;
+            }
+            if combined {
+                assert!(matches!(result, Err(LedgerError::CombinerIntegrity { .. })));
+            } else {
+                assert!(matches!(result, Err(LedgerError::WriterDegraded(r)) if r.code.code() == 542));
+            }
+            assert_eq!(store.all_heads(), before);
+            assert!(!path.with_file_name("gen-000002.retirement").exists());
+            assert!(!path.with_file_name("gen-000002.seg").exists());
+            drop(store);
+            let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+            assert_eq!(reopened.all_heads(), control.all_heads());
+            assert!(matches!(reopened.repair_run(&plan, plan.plan_digest),
+                Err(LedgerError::StaleRepairHeads { code: 561, exit_code: 6, .. })));
+            let fresh = registry_retirement(&reopened);
+            assert!(matches!(reopened.repair_run(&fresh, fresh.plan_digest),
+                Err(LedgerError::InvalidRepairPlan { detail }) if detail.contains("witness")));
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+    }
+}
+
+#[test]
+fn repair_rechecks_other_generations_even_for_initially_empty_contexts() {
+    let dir = directory("repair-peer");
+    let mut store = baseline(&dir);
+    let reg = ContextId::CellReg;
+    let fil = ContextId::CellFil;
+    append(&mut store, reg, "used", "registry");
+    let before = store.all_heads();
+    let plan = registry_retirement(&store);
+    let source = store.active_segment_path(reg);
+    let peer = store.active_segment_path(fil);
+    let saved = dir.join("saved.seg");
+    let refuse = |store: &mut LedgerStore| {
+        assert!(matches!(store.repair_run(&plan, plan.plan_digest),
+            Err(LedgerError::WriterDegraded(r)) if r.code.code() == 542));
+        assert_eq!(store.all_heads(), before);
+        assert_eq!(hash::hash(&fs::read(&source).unwrap()), plan.source_segment_digest);
+        assert!(!source.with_file_name("gen-000002.retirement").exists());
+        assert!(!source.with_file_name("gen-000002.seg").exists());
+    };
+    fs::rename(&peer, &saved).unwrap();
+    refuse(&mut store);
+    let mut other = store.batches_for(fil).to_vec();
+    other[0].deltas[0].payload[0] ^= 1;
+    let fork = fpline_ledger::encode_segment(fil, &other, 2).unwrap().0;
+    assert_eq!(fork.len(), fs::read(&saved).unwrap().len());
+    fs::write(&peer, &fork).unwrap();
+    refuse(&mut store);
+    let newer = peer.with_file_name("gen-000002.seg");
+    fs::rename(&peer, &newer).unwrap();
+    fs::rename(&saved, &peer).unwrap();
+    refuse(&mut store);
+    assert_eq!(fs::read(&newer).unwrap(), fork);
+    fs::rename(newer, dir.join("retained-fork.seg")).unwrap();
+
+    let gate = ContextId::CellGate;
+    let first = store.active_segment_path(gate);
+    fs::create_dir_all(store.context_dir(gate)).unwrap();
+    other[0].context = gate;
+    fs::write(&first, fpline_ledger::encode_segment(gate, &other, 2).unwrap().0).unwrap();
+    refuse(&mut store);
+    fs::rename(first, dir.join("retained-gate.seg")).unwrap();
+    assert_eq!(store.repair_run(&plan, plan.plan_digest).unwrap().restored_head, ContextHead::GENESIS);
+    let expected = store.all_heads();
+    drop(store);
+    assert_eq!(LedgerStore::open(&dir, "local_testfs").unwrap().all_heads(), expected);
+}
+
+#[test]
+fn repair_rechecks_disjoint_transaction_evidence_before_retirement() {
+    let dir = directory("repair-disjoint");
+    let mut store = baseline(&dir);
+    append(&mut store, ContextId::CellReg, "used", "registry");
+    stage(&mut store, "other", entries()).unwrap();
+    let receipts = store.commit_staged_transaction("other").unwrap();
+    let plan = registry_retirement(&store);
+    let source = store.active_segment_path(plan.context);
+    let marker = commit_paths(&dir).pop().unwrap();
+    let checkpoint = dir.join("combiner.heads");
+    let snapshot = store.active_segment_path(ContextId::CellFil);
+    for file in [&marker, &checkpoint, &snapshot] {
+        // Keep the count of decisions unchanged even when a name changes.
+        let moved = file.with_file_name("different").with_extension(file.extension().unwrap());
+        fs::rename(file, &moved).unwrap();
+        let err = store.repair_run(&plan, plan.plan_digest).unwrap_err();
+        if file == &snapshot {
+            assert!(matches!(err, LedgerError::WriterDegraded(r) if r.code.code() == 542));
+        } else {
+            assert!(matches!(err, LedgerError::CombinerIntegrity { .. }));
+        }
+        assert_eq!(store.all_heads(), plan.expected_heads);
+        assert!(!source.with_file_name("gen-000002.retirement").exists());
+        assert!(!source.with_file_name("gen-000002.seg").exists());
+        fs::rename(moved, file).unwrap();
+    }
+    store.repair_run(&plan, plan.plan_digest).unwrap();
+    drop(store);
+    let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+    assert_eq!(reopened.head(plan.context), ContextHead::GENESIS);
+    assert_eq!(reopened.commit_staged_transaction("other").unwrap(), receipts);
+}
+
+#[test]
+fn ordinary_replay_input_cannot_change_behind_a_committed_snapshot() {
+    let fil = ContextId::CellFil;
+    let reg = ContextId::CellReg;
+    for restart in [false, true] {
+        let dir = directory("snapshot-peer");
+        let mut store = baseline(&dir);
+        append(&mut store, reg, "used", "registry");
+        let ordinary = store.active_segment_path(fil);
+        stage(&mut store, "other", entries()).unwrap();
+        let receipts = store.commit_staged_transaction("other").unwrap();
+        let snapshot = store.active_segment_path(fil);
+        assert_ne!(snapshot, ordinary);
+        if restart {
+            drop(store);
+            store = LedgerStore::open(&dir, "local_testfs").unwrap();
+        }
+        let before = store.all_heads();
+        let plan = registry_retirement(&store);
+        let original = fs::read(&snapshot).unwrap();
+        let review = F2Disposition::StoppedPossiblyCommitted {
+            context: fil, verified_prefix_seq: before[&fil].seq,
+            verified_head_digest: before[&fil].digest, damaged_seq: before[&fil].seq + 1,
+            source_digest: hash::hash(&original), reason: "reviewed snapshot".into(),
+        };
+        let retain_snapshot = store.compute_repair_plan(fil, &review, vec![]).unwrap();
+
+        // The replacement extends the exact committed snapshot, so replay
+        // will prefer this longer ordinary history and its new witness.
+        let mut longer = store.batches_for(fil).to_vec();
+        let mut next = longer.last().unwrap().clone();
+        next.batch_id = "witness-after-snapshot".into();
+        next.prev_hash = before[&fil].digest;
+        next.seq += 1;
+        next.combiner_tx_id = None;
+        next.witnesses = witnessed_entries(&store, "*").pop().unwrap().4;
+        let extended = ContextHead { seq: next.seq, digest: next.digest() };
+        longer.push(next);
+        let replacement = fpline_ledger::encode_segment(fil, &longer, 2).unwrap().0;
+        fs::rename(&ordinary, dir.join("prior.seg")).unwrap();
+        fs::write(&ordinary, &replacement).unwrap();
+        for review in [&plan, &retain_snapshot] {
+            assert!(matches!(store.repair_run(review, review.plan_digest),
+                Err(LedgerError::WriterDegraded(r)) if r.code.code() == 542));
+            let context = store.context_dir(review.context);
+            assert!(!context.join("gen-000002.retirement").exists());
+            assert!(!context.join("gen-000002.seg").exists());
+        }
+        let mut writer = BoundaryFs::new(None);
+        assert!(matches!(store.append_batch_with_fs(&mut writer, fil, "stale", "filing-writer",
+            "test-rev", hash::hash(b"stack"), DurabilityClass::Durable,
+            vec![delta("later", b"x")], vec![], Some(time()), None),
+            Err(LedgerError::WriterDegraded(r)) if r.code.code() == 542));
+        assert_eq!(writer.calls.get(), 0);
+        assert_eq!(store.all_heads(), before);
+        assert_eq!(fs::read(&ordinary).unwrap(), replacement);
+        assert_eq!(fs::read(&snapshot).unwrap(), original);
+        drop(store);
+        let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(reopened.head(fil), extended);
+        assert_eq!(reopened.head(reg), before[&reg]);
+        assert_eq!(reopened.commit_staged_transaction("other").unwrap(), receipts);
     }
 }
 

@@ -426,7 +426,7 @@ impl LedgerStore {
                 batches.last().expect("non-empty member").producer.clone()
             });
             self.batches.insert(member.context, batches);
-            self.active_segments.insert(member.context, SegmentPin {
+            self.snapshots.insert(member.context, SegmentPin {
                 len: bytes.len(), digest: member.snapshot_digest, origin: SegmentOrigin::Snapshot,
             });
         }
@@ -557,9 +557,17 @@ impl LedgerStore {
         Ok(())
     }
 
-    /// Verify all committed evidence before installing any recovered transaction.
+    /// A new decision can precede its checkpoint. Check the inventory as well
+    /// as every expected marker's name and bytes before retiring any history.
+    pub(super) fn check_repair_decisions(&self) -> Result<(), LedgerError> {
+        if self.commit_paths()?.len() != self.committed_combiner.len() {
+            return Err(integrity("combiner decisions changed since open, reopen before repair"));
+        }
+        self.check_commit_markers(&BTreeSet::from(ContextId::ALL_KNOWN), true)
+    }
+
     /// Staged `.seg` files and temporary files have no authority without a marker.
-    pub(super) fn load_committed_transactions(&mut self) -> Result<(), LedgerError> {
+    fn commit_paths(&self) -> Result<Vec<PathBuf>, LedgerError> {
         let journal = self.combiner_dir();
         let mut paths = Vec::new();
         // Only a truly absent journal can mean "no transactions". Ignoring
@@ -579,6 +587,13 @@ impl LedgerStore {
                 }
             }
         }
+        Ok(paths)
+    }
+
+    /// Verify all committed evidence before installing any recovered transaction.
+    pub(super) fn load_committed_transactions(&mut self) -> Result<(), LedgerError> {
+        let journal = self.combiner_dir();
+        let mut paths = self.commit_paths()?;
         paths.sort();
         let reader = OsDurableFs::new();
         let mut records = Vec::with_capacity(paths.len());
@@ -605,7 +620,7 @@ impl LedgerStore {
         // can reproduce a lost earlier member even without an ordinary rollover.
         // Only members named by a decision participate, never staged files.
         let mut selected = self.batches.clone();
-        let mut selected_files = self.active_segments.clone();
+        let mut selected_snapshots = BTreeMap::new();
         let mut members: Vec<_> = records.iter().flat_map(|r| &r.members).collect();
         members.sort_unstable_by_key(|m| std::cmp::Reverse(m.seq));
         for member in members {
@@ -627,7 +642,7 @@ impl LedgerStore {
                     return Err(integrity(format!("{} needs reviewed repair before transaction replay", member.context)));
                 }
                 *current = contents.batches;
-                selected_files.insert(member.context, SegmentPin {
+                selected_snapshots.insert(member.context, SegmentPin {
                     len: snapshot.len(), digest: member.snapshot_digest, origin: SegmentOrigin::Snapshot,
                 });
             }
@@ -692,7 +707,7 @@ impl LedgerStore {
             }
         }
         self.batches = selected;
-        self.active_segments = selected_files;
+        self.snapshots = selected_snapshots;
         self.combiner_checkpoint = checkpoint;
         self.committed_combiner = committed;
         self.rebuild_subject_heads();

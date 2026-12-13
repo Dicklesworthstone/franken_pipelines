@@ -312,6 +312,19 @@ struct SegmentPin {
     origin: SegmentOrigin,
 }
 
+impl SegmentPin {
+    fn matches(&self, fs: &impl DurableFs, path: &Path) -> bool {
+        // A fault-injection filesystem may own only the new write. Read
+        // existing disk evidence directly, including its no-follow checks.
+        let bytes = match OsDurableFs::new().read_bytes_bounded_opt(path, self.len) {
+            Ok(None) if fs.path_present(path) => fs.read_bytes_bounded(path, self.len).ok(),
+            Ok(value) => value,
+            Err(_) => None,
+        };
+        bytes.is_some_and(|b| b.len() == self.len && hash::hash(&b) == self.digest)
+    }
+}
+
 #[derive(Default)]
 struct SegmentContents {
     batches: Vec<LedgerBatch>,
@@ -375,11 +388,13 @@ pub struct LedgerStore {
     /// Maps `(point_id, gas_day)` -> `{ vintage -> (batch_seq, claim_payload_digest) }`.
     meas_vintages: BTreeMap<(String, String), BTreeMap<u32, (u64, Digest)>>,
     degraded: BTreeMap<ContextId, RuntimeRefusal>,
-    generations: BTreeMap<ContextId, u64>,
+    // Startup reads the highest ordinary generation even when a longer
+    // transaction snapshot wins. Keep both pins until an ordinary rollover.
+    generations: BTreeMap<ContextId, (u64, SegmentPin)>,
+    snapshots: BTreeMap<ContextId, SegmentPin>,
     staged_combiner: BTreeMap<String, Vec<LedgerBatch>>,
     committed_combiner: BTreeMap<String, combiner::CommittedTransaction>,
     combiner_checkpoint: combiner::CommitCheckpoint,
-    active_segments: BTreeMap<ContextId, SegmentPin>,
     laws: Vec<Box<dyn CommitLaw>>,
 }
 
@@ -532,7 +547,7 @@ impl LedgerStore {
             staged_combiner: BTreeMap::new(),
             committed_combiner: BTreeMap::new(),
             combiner_checkpoint: combiner::CommitCheckpoint::default(),
-            active_segments: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
             laws: vec![
                 Box::new(AllocationConservationLaw),
                 Box::new(CellEpBoundaryLaw),
@@ -540,10 +555,7 @@ impl LedgerStore {
         };
         store.load_existing_segments()?;
         if let Some(cut) = recovery {
-            for (&ctx, &generation) in &store.generations {
-                let pin = store.active_segments.get(&ctx).ok_or_else(|| LedgerError::Io {
-                    detail: format!("missing verified generation for {ctx}"),
-                })?;
+            for (&ctx, &(generation, pin)) in &store.generations {
                 cut.generations.insert(ctx, (generation, pin.digest));
             }
         }
@@ -626,15 +638,19 @@ impl LedgerStore {
         self.root_dir.join(context.as_str())
     }
 
+    fn generation(&self, context: ContextId) -> Option<u64> {
+        self.generations.get(&context).map(|(number, _)| *number)
+    }
+
     fn active_snapshot(&self, context: ContextId) -> Option<Digest> {
-        self.active_segments.get(&context).filter(|pin| pin.origin == SegmentOrigin::Snapshot).map(|pin| pin.digest)
+        self.snapshots.get(&context).map(|pin| pin.digest)
     }
 
     pub fn active_segment_name(&self, context: ContextId) -> String {
         if let Some(digest) = self.active_snapshot(context) {
             return combiner::snapshot_name(digest);
         }
-        let generation = self.generations.get(&context).copied().unwrap_or(1);
+        let generation = self.generation(context).unwrap_or(1);
         format!("gen-{generation:06}.seg")
     }
 
@@ -709,7 +725,7 @@ impl LedgerStore {
             let current = self.head(ctx);
             if current.seq < published.seq && self.is_degraded(ctx).is_none()
                 && self.active_snapshot(ctx).is_none()
-                && let Some(&generation) = self.generations.get(&ctx).filter(|&&n| n > 1)
+                && let Some(generation) = self.generation(ctx).filter(|&n| n > 1)
             {
                 let expected = retirement_digest(ctx, generation, &anchor.anchor_id, published, current);
                 let path = self.context_dir(ctx).join(format!("gen-{generation:06}.retirement"));
@@ -982,9 +998,10 @@ impl LedgerStore {
         ensure_real_ledger_dir(&dir, false)?;
         // Re-encoding a legacy frame is a migration, even if its canonical
         // digest is unchanged. Keep the source just as we keep a snapshot.
-        let active = self.active_segments.get(&context);
+        let active = self.snapshots.get(&context)
+            .or_else(|| self.generations.get(&context).map(|(_, pin)| pin));
         let new_file = active.is_none_or(|pin| pin.origin != SegmentOrigin::Current);
-        let mut generation = self.generations.get(&context).copied().unwrap_or(1);
+        let mut generation = self.generation(context).unwrap_or(1);
         if active.is_some() && new_file {
             generation = generation.checked_add(1).ok_or_else(|| LedgerError::Io {
                 detail: "ledger generation exhausted".to_owned(),
@@ -1060,10 +1077,10 @@ impl LedgerStore {
             }
         }
         self.batches.insert(context, candidate_batches);
-        self.generations.insert(context, generation);
-        self.active_segments.insert(context, SegmentPin {
+        self.snapshots.remove(&context);
+        self.generations.insert(context, (generation, SegmentPin {
             len: seg_bytes.len(), digest: seg_digest, origin: SegmentOrigin::Current,
-        });
+        }));
 
         let mut mmr = MmrAccumulator::new();
         for b in self.batches_for(context) {
@@ -1131,38 +1148,46 @@ impl LedgerStore {
             }
         }
         self.check_commit_markers(&contexts, publishing_checkpoint)?;
-        let os = OsDurableFs::new();
         for ctx in contexts {
             if let Some(refusal) = self.degraded.get(&ctx) {
                 return Err(LedgerError::WriterDegraded(refusal.clone()));
             }
-            if let Some(refusal) = self.generation_conflict(ctx)? {
-                return Ok(Some((ctx, refusal)));
-            }
-            let Some(pin) = self.active_segments.get(&ctx) else { continue };
-            let path = self.active_segment_path(ctx);
-            // A fault-injection filesystem may own only the new write. Read
-            // existing disk evidence directly, including its no-follow checks.
-            let bytes = match os.read_bytes_bounded_opt(&path, pin.len) {
-                Ok(None) if fs.path_present(&path) => fs.read_bytes_bounded(&path, pin.len).ok(),
-                Ok(value) => value,
-                Err(_) => None,
-            };
-            if !bytes.is_some_and(|b| b.len() == pin.len && hash::hash(&b) == pin.digest) {
-                let refusal = RuntimeRefusal::writer_degraded(
-                    ctx.as_str(), 0, format!("active {ctx} segment missing, unreadable or changed since verification"),
-                );
+            if let Some(refusal) = self.inspect_segment_pin(fs, ctx)? {
                 return Ok(Some((ctx, refusal)));
             }
         }
         Ok(None)
     }
 
+    fn inspect_segment_pin(
+        &self, fs: &impl DurableFs, ctx: ContextId,
+    ) -> Result<Option<RuntimeRefusal>, LedgerError> {
+        if let Some(refusal) = self.generation_conflict(ctx)? {
+            return Ok(Some(refusal));
+        }
+        if let Some(pin) = self.snapshots.get(&ctx)
+            && !pin.matches(fs, &self.active_segment_path(ctx))
+        {
+            return Ok(Some(RuntimeRefusal::writer_degraded(
+                ctx.as_str(), 0, format!("active {ctx} snapshot missing, unreadable or changed since verification"),
+            )));
+        }
+        Ok(self.inspect_ordinary_pin(fs, ctx))
+    }
+
+    fn inspect_ordinary_pin(&self, fs: &impl DurableFs, ctx: ContextId) -> Option<RuntimeRefusal> {
+        let (generation, pin) = self.generations.get(&ctx)?;
+        let path = self.context_dir(ctx).join(format!("gen-{generation:06}.seg"));
+        (!pin.matches(fs, &path)).then(|| RuntimeRefusal::writer_degraded(
+            ctx.as_str(), 0, format!("active {ctx} segment missing, unreadable or changed since verification"),
+        ))
+    }
+
     // A higher generation wins on restart. Neither verifying nor appending
     // to the cached generation can establish the state that will be reopened.
     fn generation_conflict(&self, ctx: ContextId) -> Result<Option<RuntimeRefusal>, LedgerError> {
         let latest = Self::latest_generation(&self.context_dir(ctx))?;
-        Ok((latest > self.generations.get(&ctx).copied().unwrap_or(0)).then(|| {
+        Ok((latest > self.generation(ctx).unwrap_or(0)).then(|| {
             RuntimeRefusal::writer_degraded(
                 ctx.as_str(), 0, format!("unexpected {ctx} generation {latest} since open"),
             )
@@ -1464,11 +1489,26 @@ impl LedgerStore {
         }
         self.check_combiner_repair_prefix(ctx, &verified_batches)?;
         self.check_retained_references(ctx, &verified_batches)?;
-        self.check_commit_markers(&BTreeSet::from([ctx]), false)?;
-        let new_gen = self
-            .generations
-            .get(&ctx)
-            .copied()
+        // A rename can land before a failed directory sync leaves the writer
+        // with stale heads. Any peer, even one empty at review, could now cite
+        // the suffix. Check disk evidence independently of writer health so
+        // unchanged damaged contexts can still be repaired one at a time.
+        self.check_repair_decisions()?;
+        let mut os_fs = OsDurableFs::new();
+        for peer in ContextId::ALL_KNOWN {
+            if peer != ctx && let Some(refusal) = self.inspect_segment_pin(&os_fs, peer)? {
+                return Err(LedgerError::WriterDegraded(refusal));
+            }
+        }
+        // A snapshot repair reviewed the snapshot alone. Its ordinary
+        // generation is a separate replay candidate, just like a peer's.
+        if self.snapshots.contains_key(&ctx)
+            && let Some(refusal) = self.inspect_ordinary_pin(&os_fs, ctx)
+        {
+            return Err(LedgerError::WriterDegraded(refusal));
+        }
+        let current_generation = self.generation(ctx);
+        let new_gen = current_generation
             .unwrap_or(1)
             .checked_add(1)
             .ok_or_else(|| LedgerError::Io {
@@ -1482,13 +1522,12 @@ impl LedgerStore {
         self.verify_pinned_root_dir()?;
         let ctx_dir = self.context_dir(ctx);
         ensure_real_ledger_dir(&ctx_dir, false)?;
-        let mut os_fs = OsDurableFs::new();
         // A prior attempt may have published the exact reviewed generation
         // before a directory sync failed. Never bless different bytes with
         // the retirement record or write behind a newer generation.
         let latest = Self::latest_generation(&ctx_dir)?;
-        if latest > new_gen || (latest == new_gen
-            && !os_fs.read_bytes_bounded(&ctx_dir.join(&new_seg_name), new_bytes.len())
+        if latest > current_generation.unwrap_or(0)
+            && (latest != new_gen || !os_fs.read_bytes_bounded(&ctx_dir.join(&new_seg_name), new_bytes.len())
                 .is_ok_and(|bytes| bytes == new_bytes))
         {
             return Err(LedgerError::InvalidRepairPlan {
@@ -1535,10 +1574,10 @@ impl LedgerStore {
             detail: format!("repair publish failed: {cause}"),
         })?;
 
-        self.generations.insert(ctx, new_gen);
-        self.active_segments.insert(ctx, SegmentPin {
+        self.snapshots.remove(&ctx);
+        self.generations.insert(ctx, (new_gen, SegmentPin {
             len: new_bytes.len(), digest: new_digest, origin: SegmentOrigin::Current,
-        });
+        }));
         self.batches.insert(ctx, verified_batches);
         self.degraded.remove(&ctx);
         self.rebuild_subject_heads();
@@ -1808,7 +1847,6 @@ impl LedgerStore {
             if max_gen == 0 {
                 continue;
             }
-            self.generations.insert(ctx, max_gen);
             let seg_path = dir.join(format!("gen-{max_gen:06}.seg"));
             let bytes = OsDurableFs::new().read_bytes(&seg_path).map_err(|e| LedgerError::Io {
                 detail: e.to_string(),
@@ -1837,11 +1875,11 @@ impl LedgerStore {
                     source_digest,
                 ),
             };
-            self.active_segments.insert(ctx, SegmentPin {
+            self.generations.insert(ctx, (max_gen, SegmentPin {
                 len: bytes.len(),
                 digest: source_digest,
                 origin: if contents.legacy { SegmentOrigin::Legacy } else { SegmentOrigin::Current },
-            });
+            }));
             let mut loaded = contents.batches;
             if loaded.len() as u64 != prefix_seq {
                 return Err(LedgerError::InvalidRepairPlan {
