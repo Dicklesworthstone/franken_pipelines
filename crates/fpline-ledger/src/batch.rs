@@ -548,6 +548,10 @@ impl SegmentFooter {
     }
 
     pub fn decode_frame(bytes: &[u8]) -> Result<Self, CodecError> {
+        Self::decode_frame_with_version(bytes).map(|(footer, _)| footer)
+    }
+
+    pub(crate) fn decode_frame_with_version(bytes: &[u8]) -> Result<(Self, u16), CodecError> {
         let f = frame::decode(bytes, FMT_SEG_FOOTER_KIND, SEG_VERSION_POLICY, MAX_BATCH_BYTES)?;
         let mut cursor = 0usize;
         let context = ContextId::from_code(read_u8(f.body, &mut cursor)?)
@@ -574,13 +578,13 @@ impl SegmentFooter {
         if cursor != f.body.len() {
             return Err(CodecError::TrailingBytes);
         }
-        Ok(Self {
+        Ok((Self {
             context,
             first_seq,
             last_seq,
             head_digest,
             mmr_peaks,
-        })
+        }, f.version))
     }
 }
 

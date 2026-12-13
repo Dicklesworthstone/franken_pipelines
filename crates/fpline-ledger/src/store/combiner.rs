@@ -339,7 +339,7 @@ impl LedgerStore {
             });
             self.batches.insert(member.context, batches);
             self.active_segments.insert(member.context, SegmentPin {
-                len: bytes.len(), digest: member.snapshot_digest, snapshot: true,
+                len: bytes.len(), digest: member.snapshot_digest, origin: SegmentOrigin::Snapshot,
             });
         }
         self.rebuild_subject_heads();
@@ -474,12 +474,13 @@ impl LedgerStore {
             let mut submitted = Vec::with_capacity(record.members.len());
             for member in &record.members {
                 let snapshot = self.read_combiner_snapshot(&journal, member)?;
-                match verify_segment_bytes(member.context, &snapshot, member.seq, true) {
+                let mut contents = SegmentContents::default();
+                match verify_segment_against_history(member.context, &snapshot, member.seq, true, &[], Some(&mut contents)) {
                     F2Disposition::Healthy { last_seq, head_digest, .. }
                         if last_seq == member.seq && head_digest == member.head_digest => {}
                     _ => return Err(integrity(format!("invalid committed member {} seq {}", member.context, member.seq))),
                 }
-                let batches = decode_verified_prefix(member.context, &snapshot, member.seq)?;
+                let batches = contents.batches;
                 let last = batches.last().ok_or_else(|| integrity("empty committed member"))?;
                 if last.combiner_tx_id.as_deref() != Some(record.transaction_id.as_str()) {
                     return Err(integrity("member batch does not name its combiner transaction"));
@@ -496,7 +497,7 @@ impl LedgerStore {
                     }
                     *current = batches;
                     selected_files.insert(member.context, SegmentPin {
-                        len: snapshot.len(), digest: member.snapshot_digest, snapshot: true,
+                        len: snapshot.len(), digest: member.snapshot_digest, origin: SegmentOrigin::Snapshot,
                     });
                 }
             }

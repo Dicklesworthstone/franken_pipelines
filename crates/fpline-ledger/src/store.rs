@@ -8,7 +8,7 @@ use crate::batch::{
 use crate::law::{AllocationConservationLaw, CellEpBoundaryLaw, CommitLaw, LawRefusal};
 use fpline_core::determinism::{ClassifiedOutput, OutputClass};
 use fpline_core::hash::{self, Digest};
-use fpline_formats::CodecError;
+use fpline_formats::{CodecError, frame};
 use fpline_formats::json::{self, Value as JsonValue};
 use fpline_formats::trench_m1::MeasVintageDelta;
 use fpline_runtime::budget::RuntimeRefusal;
@@ -296,13 +296,26 @@ impl std::error::Error for LedgerError {}
 
 type CrossContextEntry = (ContextId, String, String, Vec<DeltaRecord>, Vec<HeadWitness>);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SegmentOrigin {
+    Current,
+    Legacy,
+    Snapshot,
+}
+
 // Remember the actual encoding that was verified, including legacy v1 bytes.
 // A reconstructed head alone cannot detect an added tail or a damaged footer.
 #[derive(Clone, Copy)]
 struct SegmentPin {
     len: usize,
     digest: Digest,
-    snapshot: bool,
+    origin: SegmentOrigin,
+}
+
+#[derive(Default)]
+struct SegmentContents {
+    batches: Vec<LedgerBatch>,
+    legacy: bool,
 }
 
 // A witness described the state at submission. A later update to that
@@ -571,7 +584,7 @@ impl LedgerStore {
     }
 
     fn active_snapshot(&self, context: ContextId) -> Option<Digest> {
-        self.active_segments.get(&context).filter(|pin| pin.snapshot).map(|pin| pin.digest)
+        self.active_segments.get(&context).filter(|pin| pin.origin == SegmentOrigin::Snapshot).map(|pin| pin.digest)
     }
 
     pub fn active_segment_name(&self, context: ContextId) -> String {
@@ -906,17 +919,18 @@ impl LedgerStore {
         }
         self.check_append_sources(fs, std::slice::from_ref(&batch))?;
         ensure_real_ledger_dir(&dir, false)?;
-        // A committed combiner snapshot is immutable evidence. Roll the next ordinary
-        // append into a new standard generation instead of replacing that snapshot.
+        // Re-encoding a legacy frame is a migration, even if its canonical
+        // digest is unchanged. Keep the source just as we keep a snapshot.
+        let active = self.active_segments.get(&context);
+        let new_file = active.is_none_or(|pin| pin.origin != SegmentOrigin::Current);
         let mut generation = self.generations.get(&context).copied().unwrap_or(1);
-        if self.active_snapshot(context).is_some() {
+        if active.is_some() && new_file {
             generation = generation.checked_add(1).ok_or_else(|| LedgerError::Io {
                 detail: "ledger generation exhausted".to_owned(),
             })?;
         }
         let seg_name = format!("gen-{generation:06}.seg");
         let seg_digest = hash::hash(&seg_bytes);
-        let new_file = self.active_segments.get(&context).is_none_or(|pin| pin.snapshot);
         let publication = (|| {
             // An existing directory may have survived an earlier failed flush.
             // Re-confirm its name before acknowledging any referenced segment.
@@ -924,6 +938,19 @@ impl LedgerStore {
             fs.flush_dir(&self.root_dir, mode)?;
             if let Some(parent) = self.root_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs.flush_dir(parent, mode)?;
+            }
+            if let Some(old) = active.filter(|pin| pin.origin == SegmentOrigin::Legacy) {
+                // Journal the source before publishing the new generation.
+                // An interrupted migration can resume only from the same
+                // bytes. The .seg name alone selects the active generation.
+                let intent = format!(
+                    "fpline.migration/1\n{context}\n{generation}\n{}\n{}\n{}:{}\n",
+                    SEG_VERSION_POLICY.current(), old.digest, current.seq, current.digest,
+                );
+                publish_durable_with_fs(
+                    fs, &dir, &format!("gen-{generation:06}.migration"), intent.as_bytes(),
+                    IntegrityCheck::Blake3(hash::hash(intent.as_bytes())), DurabilityClass::Durable, true,
+                )?;
             }
             publish_durable_with_fs(
                 fs,
@@ -974,7 +1001,7 @@ impl LedgerStore {
         self.batches.insert(context, candidate_batches);
         self.generations.insert(context, generation);
         self.active_segments.insert(context, SegmentPin {
-            len: seg_bytes.len(), digest: seg_digest, snapshot: false,
+            len: seg_bytes.len(), digest: seg_digest, origin: SegmentOrigin::Current,
         });
 
         let mut mmr = MmrAccumulator::new();
@@ -1032,13 +1059,7 @@ impl LedgerStore {
             if let Some(refusal) = self.degraded.get(&ctx) {
                 return Err(LedgerError::WriterDegraded(refusal.clone()));
             }
-            // A generation that appeared while this writer was open wins on
-            // restart. Writing the cached generation would lose the new batch.
-            let latest = Self::latest_generation(&self.context_dir(ctx))?;
-            if latest > self.generations.get(&ctx).copied().unwrap_or(0) {
-                let refusal = RuntimeRefusal::writer_degraded(
-                    ctx.as_str(), 0, format!("unexpected {ctx} generation {latest} since open"),
-                );
+            if let Some(refusal) = self.generation_conflict(ctx)? {
                 self.degraded.insert(ctx, refusal.clone());
                 return Err(LedgerError::WriterDegraded(refusal));
             }
@@ -1060,6 +1081,17 @@ impl LedgerStore {
             }
         }
         Ok(())
+    }
+
+    // A higher generation wins on restart. Neither verifying nor appending
+    // to the cached generation can establish the state that will be reopened.
+    fn generation_conflict(&self, ctx: ContextId) -> Result<Option<RuntimeRefusal>, LedgerError> {
+        let latest = Self::latest_generation(&self.context_dir(ctx))?;
+        Ok((latest > self.generations.get(&ctx).copied().unwrap_or(0)).then(|| {
+            RuntimeRefusal::writer_degraded(
+                ctx.as_str(), 0, format!("unexpected {ctx} generation {latest} since open"),
+            )
+        }))
     }
 
     fn check_real_context_dir(dir: &Path, allow_missing: bool) -> Result<(), LedgerError> {
@@ -1114,6 +1146,10 @@ impl LedgerStore {
         diagnose_missing: bool,
     ) -> Result<(F2Disposition, Vec<u8>), LedgerError> {
         self.verify_pinned_root_dir()?;
+        if let Some(refusal) = self.generation_conflict(context)? {
+            return Err(LedgerError::WriterDegraded(refusal));
+        }
+        self.check_commit_markers(&BTreeSet::from([context]))?;
         let seg_path = self.active_segment_path(context);
         if let Some(parent) = seg_path.parent() {
             Self::check_real_context_dir(parent, diagnose_missing)?;
@@ -1147,7 +1183,32 @@ impl LedgerStore {
             acked_boundary_seq,
             cross_context,
             self.batches_for(context),
+            None,
         );
+        if let F2Disposition::QuarantinedTornTail {
+            verified_prefix_seq, verified_head_digest, source_digest, ..
+        } = &disposition
+        {
+            // A separate context can still refer to a missing suffix even
+            // when no local receipt survived. Never auto-quarantine it.
+            let referenced = self.batches.values().flatten()
+                .chain(self.staged_combiner.values().flatten())
+                .any(|b| {
+                    b.witnesses.iter().any(|w| w.context == context && w.expected_seq > *verified_prefix_seq)
+                        || b.deltas.iter().flat_map(|d| &d.refs)
+                            .any(|r| r.context == context && r.seq > *verified_prefix_seq)
+                });
+            if referenced {
+                return Ok((F2Disposition::StoppedPossiblyCommitted {
+                    context,
+                    verified_prefix_seq: *verified_prefix_seq,
+                    verified_head_digest: *verified_head_digest,
+                    damaged_seq: *verified_prefix_seq + 1,
+                    source_digest: *source_digest,
+                    reason: "another batch references the damaged suffix".into(),
+                }, bytes));
+            }
+        }
         Ok((disposition, bytes))
     }
 
@@ -1401,7 +1462,7 @@ impl LedgerStore {
 
         self.generations.insert(ctx, new_gen);
         self.active_segments.insert(ctx, SegmentPin {
-            len: new_bytes.len(), digest: new_digest, snapshot: false,
+            len: new_bytes.len(), digest: new_digest, origin: SegmentOrigin::Current,
         });
         self.batches.insert(ctx, verified_batches);
         self.degraded.remove(&ctx);
@@ -1677,7 +1738,8 @@ impl LedgerStore {
             let bytes = OsDurableFs::new().read_bytes(&seg_path).map_err(|e| LedgerError::Io {
                 detail: e.to_string(),
             })?;
-            let disp = verify_segment_bytes(ctx, &bytes, 0, false);
+            let mut contents = SegmentContents::default();
+            let disp = verify_segment_against_history(ctx, &bytes, 0, false, &[], Some(&mut contents));
             let (prefix_seq, damage_reason, source_digest) = match disp {
                 F2Disposition::Healthy { last_seq, source_digest, .. } => (last_seq, None, source_digest),
                 F2Disposition::QuarantinedTornTail {
@@ -1701,9 +1763,16 @@ impl LedgerStore {
                 ),
             };
             self.active_segments.insert(ctx, SegmentPin {
-                len: bytes.len(), digest: source_digest, snapshot: false,
+                len: bytes.len(),
+                digest: source_digest,
+                origin: if contents.legacy { SegmentOrigin::Legacy } else { SegmentOrigin::Current },
             });
-            let mut loaded = decode_verified_prefix(ctx, &bytes, prefix_seq)?;
+            let mut loaded = contents.batches;
+            if loaded.len() as u64 != prefix_seq {
+                return Err(LedgerError::InvalidRepairPlan {
+                    detail: format!("verified {ctx} prefix and decoded batches disagree"),
+                });
+            }
             let mut mixed_producer_at: Option<u64> = None;
             if ctx != ContextId::CellQuar
                 && let Some(first_producer) = loaded.first().map(|b| b.producer.clone())
@@ -1740,28 +1809,25 @@ impl LedgerStore {
     }
 }
 
-/// Decode all `LedgerBatch` frames from raw `.seg` bytes without creating or mutating any files.
+/// Read one complete segment for recovery. A list of individually decodable
+/// batches is insufficient: it must end at its authenticated MMR footer.
 pub fn read_segment_batches_readonly(bytes: &[u8]) -> Result<Vec<LedgerBatch>, String> {
-    let mut cursor = 0usize;
-    let mut out = Vec::new();
-    while cursor < bytes.len() {
-        if cursor + 4 > bytes.len() {
-            return Err("truncated record length header".into());
+    let (len, rest) = bytes.split_first_chunk::<4>().ok_or("missing segment frame")?;
+    let first = rest.get(..u32::from_le_bytes(*len) as usize).ok_or("truncated first frame")?;
+    let context = if let Ok(footer) = SegmentFooter::decode_frame(first) {
+        footer.context // A valid empty segment contains just its footer.
+    } else {
+        LedgerBatch::decode_frame(first).map_err(|e| e.to_string())?.0.context
+    };
+    let mut contents = SegmentContents::default();
+    match verify_segment_against_history(context, bytes, 0, false, &[], Some(&mut contents)) {
+        F2Disposition::Healthy { .. } => Ok(contents.batches),
+        F2Disposition::QuarantinedTornTail { torn_offset, .. } => {
+            Err(format!("incomplete {context} segment at byte {torn_offset}"))
         }
-        let frame_len = u32::from_le_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
-        cursor += 4;
-        if cursor.saturating_add(frame_len) > bytes.len() {
-            return Err("truncated record payload".into());
-        }
-        let slice = &bytes[cursor..cursor + frame_len];
-        cursor += frame_len;
-        if SegmentFooter::decode_frame(slice).is_ok() {
-            continue;
-        }
-        let (batch, _) = LedgerBatch::decode_frame(slice).map_err(|e| e.to_string())?;
-        out.push(batch);
+        F2Disposition::StoppedPossiblyCommitted { reason, .. }
+        | F2Disposition::RecordedLoss { reason, .. } => Err(reason),
     }
-    Ok(out)
 }
 
 fn retirement_digest(
@@ -1773,6 +1839,43 @@ fn retirement_digest(
     ).as_bytes())
 }
 
+// Only a physically incomplete final record can be F2(a). Cross-check
+// the available inner FPLN header against the outer length. A damaged size
+// word must not hide a complete later frame inside the alleged torn tail.
+fn plausible_partial_frame(fragment: &[u8], declared: usize, after_footer: bool) -> bool {
+    // A verified footer already closes the segment. An incomplete append
+    // beyond it may have torn before even its header was durable. Only
+    // accept opaque trailing bytes if they contain no possible FPLN frame.
+    if after_footer && !fragment.windows(frame::MAGIC.len()).any(|w| w == frame::MAGIC) {
+        return true;
+    }
+    let Some(bytes) = fragment.get(4..) else { return false };
+    let overhead = frame::HEADER_LEN + frame::CHECKSUM_LEN;
+    if !(overhead..=overhead + crate::batch::MAX_BATCH_BYTES).contains(&declared) {
+        return false;
+    }
+    let header = &bytes[..bytes.len().min(frame::HEADER_LEN)];
+    let body_len = (declared - overhead) as u32;
+    let valid_prefix = [crate::batch::FMT_SEG_RECORD_KIND, crate::batch::FMT_SEG_FOOTER_KIND]
+        .into_iter().any(|kind| {
+            (SEG_VERSION_POLICY.oldest_live()..=SEG_VERSION_POLICY.current()).any(|version| {
+                let mut expected = [0u8; frame::HEADER_LEN];
+                expected[..4].copy_from_slice(&frame::MAGIC);
+                expected[4..6].copy_from_slice(&kind.to_le_bytes());
+                expected[6..8].copy_from_slice(&version.to_le_bytes());
+                expected[8..].copy_from_slice(&body_len.to_le_bytes());
+                expected.starts_with(header)
+            })
+        });
+    valid_prefix && !bytes.windows(frame::HEADER_LEN).skip(1).enumerate().any(|(i, candidate)| {
+        if !candidate.starts_with(&frame::MAGIC) {
+            return false;
+        }
+        let size = u32::from_le_bytes([candidate[8], candidate[9], candidate[10], candidate[11]]) as usize;
+        size.saturating_add(overhead) <= bytes.len() - (i + 1)
+    })
+}
+
 /// Pure, non-mutating §39.11 F2 segment verifier over raw segment bytes.
 pub fn verify_segment_bytes(
     context: ContextId,
@@ -1780,7 +1883,7 @@ pub fn verify_segment_bytes(
     acked_boundary_seq: u64,
     has_staged_cross_context: bool,
 ) -> F2Disposition {
-    verify_segment_against_history(context, bytes, acked_boundary_seq, has_staged_cross_context, &[])
+    verify_segment_against_history(context, bytes, acked_boundary_seq, has_staged_cross_context, &[], None)
 }
 
 fn verify_segment_against_history(
@@ -1789,6 +1892,7 @@ fn verify_segment_against_history(
     acked_boundary_seq: u64,
     has_staged_cross_context: bool,
     history: &[LedgerBatch],
+    mut recovered: Option<&mut SegmentContents>,
 ) -> F2Disposition {
     let source_digest = hash::hash(bytes);
     let mut cursor = 0usize;
@@ -1830,13 +1934,12 @@ fn verify_segment_against_history(
                 acked_boundary_seq,
                 has_staged_cross_context,
                 source_digest,
-                true,
+                plausible_partial_frame(&bytes[record_start..], frame_len, saw_footer),
                 "truncated record payload",
             );
         }
         let frame_slice = &bytes[cursor..cursor + frame_len];
         cursor += frame_len;
-        let is_final_record = cursor == bytes.len();
 
         if saw_footer {
             return classify_damage(
@@ -1848,13 +1951,13 @@ fn verify_segment_against_history(
                 acked_boundary_seq,
                 has_staged_cross_context,
                 source_digest,
-                is_final_record,
+                false,
                 "trailing frame after segment MMR footer",
             );
         }
 
         // Check if this is a footer frame or batch frame.
-        if let Ok(footer) = SegmentFooter::decode_frame(frame_slice) {
+        if let Ok((footer, version)) = SegmentFooter::decode_frame_with_version(frame_slice) {
             let expected_first_seq = if verified_seq == 0 { 0 } else { 1 };
             if footer.context != context
                 || footer.first_seq != expected_first_seq
@@ -1871,9 +1974,12 @@ fn verify_segment_against_history(
                     acked_boundary_seq,
                     has_staged_cross_context,
                     source_digest,
-                    is_final_record,
+                    false,
                     "segment footer MMR/head mismatch",
                 );
+            }
+            if let Some(out) = recovered.as_deref_mut() {
+                out.legacy |= version != SEG_VERSION_POLICY.current();
             }
             saw_footer = true;
             footer_peaks = footer.mmr_peaks;
@@ -1881,7 +1987,7 @@ fn verify_segment_against_history(
         }
 
         match LedgerBatch::decode_frame(frame_slice) {
-            Ok((batch, _ver)) => {
+            Ok((batch, version)) => {
                 if batch.context != context
                     || batch.seq != expected_seq
                     || batch.prev_hash != expected_prev
@@ -1895,7 +2001,7 @@ fn verify_segment_against_history(
                         acked_boundary_seq,
                         has_staged_cross_context,
                         source_digest,
-                        is_final_record,
+                        false,
                         "hash chain or sequence break",
                     );
                 }
@@ -1911,7 +2017,7 @@ fn verify_segment_against_history(
                                 acked_boundary_seq,
                                 has_staged_cross_context,
                                 source_digest,
-                                is_final_record,
+                                false,
                                 "mixed producer violates INV-SUB-08 single-writer scope",
                             );
                         }
@@ -1938,6 +2044,10 @@ fn verify_segment_against_history(
                 expected_prev = dig;
                 expected_seq += 1;
                 mmr.push(dig);
+                if let Some(out) = recovered.as_deref_mut() {
+                    out.legacy |= version != SEG_VERSION_POLICY.current();
+                    out.batches.push(batch);
+                }
             }
             Err(err) => {
                 return classify_damage(
@@ -1949,7 +2059,7 @@ fn verify_segment_against_history(
                     acked_boundary_seq,
                     has_staged_cross_context,
                     source_digest,
-                    is_final_record,
+                    false,
                     &format!("CRC32C or frame decode error: {err}"),
                 );
             }
@@ -1966,7 +2076,7 @@ fn verify_segment_against_history(
             acked_boundary_seq,
             has_staged_cross_context,
             source_digest,
-            true,
+            false,
             "missing segment MMR footer",
         );
     }
@@ -1999,7 +2109,7 @@ fn classify_damage(
     acked_boundary_seq: u64,
     has_staged_cross_context: bool,
     source_digest: Digest,
-    is_final_tail: bool,
+    partial_final_record: bool,
     reason: &str,
 ) -> F2Disposition {
     // F2(c): confirmed damage inside an already acknowledged committed range.
@@ -2012,8 +2122,8 @@ fn classify_damage(
             reason: reason.to_owned(),
         };
     }
-    // F2(b): staged cross-context damage or interior corruption that could have been committed.
-    if has_staged_cross_context || !is_final_tail {
+    // A full but invalid record is ambiguous, even at the end of the file.
+    if has_staged_cross_context || !partial_final_record {
         return F2Disposition::StoppedPossiblyCommitted {
             context,
             verified_prefix_seq: verified_seq,

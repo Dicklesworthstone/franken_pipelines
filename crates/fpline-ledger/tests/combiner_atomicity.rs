@@ -696,6 +696,8 @@ fn newer_generations_fence_stale_writers_and_survive_conflicting_repairs() {
         let (other, _) = fpline_ledger::encode_segment(ctx, &fork, 2).unwrap();
         let newer = path.with_file_name(format!("gen-{generation:06}.seg"));
         fs::write(&newer, &other).unwrap();
+        assert!(matches!(store.inspect_active_segment(ctx), Err(LedgerError::WriterDegraded(_))));
+        assert!(store.is_degraded(ctx).is_none(), "inspection must not mutate writer state");
         let err = store.append_batch(ctx, "stale", "filing-writer", "test-rev",
             hash::hash(b"stack"), DurabilityClass::Durable, vec![delta("next", b"new")],
             vec![], Some(time())).unwrap_err();
@@ -758,12 +760,162 @@ fn an_unchanged_legacy_segment_accepts_an_append_and_reopens_with_the_same_prefi
     let mut store = LedgerStore::open(&dir, "local_testfs").unwrap();
     assert_eq!(store.head(ctx), before);
     append(&mut store, ctx, "next", "filing-writer");
+    let current = path.with_file_name("gen-000002.seg");
+    assert_eq!(store.active_segment_path(ctx), current);
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+    let journal = path.with_file_name("gen-000002.migration");
+    let intent = fs::read_to_string(&journal).unwrap();
+    assert_eq!(intent, format!("fpline.migration/1\nCELL-FIL\n2\n2\n{}\n1:{}\n",
+        hash::hash(&legacy), before.digest));
+    let (upgraded, _) = fpline_ledger::encode_segment(ctx, store.batches_for(ctx), 2).unwrap();
+    assert_eq!(fs::read(&current).unwrap(), upgraded);
     let expected = store.head(ctx);
     assert_eq!(expected.seq, 2);
     drop(store);
-    let reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+    let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
     assert_eq!(reopened.head(ctx), expected);
     assert_eq!(reopened.batches_for(ctx)[0].digest(), before.digest);
+    append(&mut reopened, ctx, "third", "filing-writer");
+    assert_eq!(reopened.active_segment_path(ctx), current);
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+    assert_eq!(fs::read_to_string(journal).unwrap(), intent);
+}
+
+#[test]
+fn every_migration_boundary_retains_the_source_and_reconciles_a_single_append() {
+    let ctx = ContextId::CellFil;
+    let setup = |dir: &Path| {
+        let store = baseline(dir);
+        let path = store.active_segment_path(ctx);
+        let (legacy, _) = fpline_ledger::encode_segment(ctx, store.batches_for(ctx), 1).unwrap();
+        drop(store);
+        fs::rename(&path, dir.join("previous.seg")).unwrap();
+        fs::write(&path, &legacy).unwrap();
+        (LedgerStore::open(dir, "local_testfs").unwrap(), path, legacy)
+    };
+    let migrate = |store: &mut LedgerStore, fs: &mut BoundaryFs| {
+        store.append_batch_with_fs(fs, ctx, "next", "filing-writer", "test-rev",
+            hash::hash(b"stack"), DurabilityClass::Durable, vec![delta("next", b"next")],
+            vec![], Some(time()), None)
+    };
+    let (mut control, _, _) = setup(&directory("migration-control"));
+    let mut fs_log = BoundaryFs::new(None);
+    let receipt = migrate(&mut control, &mut fs_log).unwrap();
+    assert_eq!(receipt.segment_file, "gen-000002.seg");
+    let operations = fs_log.operations.into_inner();
+    assert_eq!(operations.iter().filter(|op| **op == "rename").count(), 2);
+    for (index, operation) in operations.iter().enumerate() {
+        let dir = directory("migration-fault");
+        let (mut store, path, legacy) = setup(&dir);
+        let before = store.head(ctx);
+        let err = migrate(&mut store, &mut BoundaryFs::new(Some(index))).unwrap_err();
+        assert_eq!(err.exit_code(), 9, "{operation} at {index}");
+        assert_eq!(store.head(ctx), before);
+        assert!(store.is_degraded(ctx).is_some());
+        assert_eq!(fs::read(&path).unwrap(), legacy);
+        let visible = path.with_file_name("gen-000002.seg").exists();
+        if visible {
+            assert!(path.with_file_name("gen-000002.migration").is_file());
+        }
+        drop(store);
+        let mut recovered = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(recovered.head(ctx).seq, if visible { 2 } else { 1 });
+        if !visible {
+            append(&mut recovered, ctx, "next", "filing-writer");
+        }
+        drop(recovered);
+        let reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(reopened.head(ctx), control.head(ctx));
+        let [first, next] = reopened.batches_for(ctx) else { panic!("expected one migration append") };
+        assert_eq!(first.digest(), before.digest);
+        assert_eq!(next.batch_id, "next");
+        assert_eq!(next.prev_hash, before.digest);
+        assert_eq!(fs::read(&path).unwrap(), legacy);
+    }
+}
+
+#[test]
+fn a_conflicting_migration_intent_cannot_be_replaced_by_an_append() {
+    let dir = directory("migration-conflict");
+    let store = baseline(&dir);
+    let ctx = ContextId::CellFil;
+    let path = store.active_segment_path(ctx);
+    let before = store.head(ctx);
+    let (legacy, _) = fpline_ledger::encode_segment(ctx, store.batches_for(ctx), 1).unwrap();
+    drop(store);
+    fs::rename(&path, dir.join("previous.seg")).unwrap();
+    fs::write(&path, &legacy).unwrap();
+    let intent = path.with_file_name("gen-000002.migration");
+    let other = b"unresolved earlier migration";
+    fs::write(&intent, other).unwrap();
+    let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+    let err = reopened.append_batch(ctx, "next", "filing-writer", "test-rev",
+        hash::hash(b"stack"), DurabilityClass::Durable, vec![delta("next", b"next")],
+        vec![], Some(time())).unwrap_err();
+    assert!(matches!(err, LedgerError::PersistenceFault {
+        cause: PersistFault::VerificationFailed { .. }, ..
+    }));
+    assert!(reopened.is_degraded(ctx).is_some());
+    assert_eq!(reopened.head(ctx), before);
+    assert!(!path.with_file_name("gen-000002.seg").exists());
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+    assert_eq!(fs::read(&intent).unwrap(), other);
+}
+
+#[test]
+fn migration_recognizes_a_legacy_footer_or_a_legacy_batch_in_a_mixed_segment() {
+    let ctx = ContextId::CellFil;
+    for (batch_version, footer_version) in [(1, 2), (2, 1)] {
+        let dir = directory("mixed-version");
+        let store = baseline(&dir);
+        let path = store.active_segment_path(ctx);
+        let batches = store.batches_for(ctx);
+        let (mut mixed, footer) = fpline_ledger::encode_segment(ctx, batches, batch_version).unwrap();
+        mixed.truncate(4 + batches[0].encode_frame(batch_version).unwrap().len());
+        let frame = footer.encode_frame(footer_version).unwrap();
+        mixed.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        mixed.extend_from_slice(&frame);
+        drop(store);
+        fs::rename(&path, dir.join("current.seg")).unwrap();
+        fs::write(&path, &mixed).unwrap();
+        let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+        append(&mut reopened, ctx, "migrated", "filing-writer");
+        assert_eq!(reopened.active_segment_name(ctx), "gen-000002.seg");
+        assert_eq!(fs::read(&path).unwrap(), mixed);
+    }
+}
+
+#[test]
+fn a_surviving_reference_to_a_torn_suffix_requires_review_even_after_restart() {
+    let ctx = ContextId::CellReg;
+    let dir = directory("referenced-tail");
+    let mut store = baseline(&dir);
+    append(&mut store, ctx, "first", "registry");
+    append(&mut store, ctx, "used", "registry");
+    let used = store.head(ctx);
+    let mut fact = delta("fact", b"filing");
+    fact.refs.push(ContextRef { context: ctx, seq: used.seq, digest: used.digest });
+    store.append_batch(ContextId::CellFil, "dependent", "filing-writer", "rev", hash::hash(b"stack"),
+        DurabilityClass::Durable, vec![fact], vec![], Some(time())).unwrap();
+    let path = store.active_segment_path(ctx);
+    let first_end = 4 + store.batches_for(ctx)[0].encode_frame(2).unwrap().len();
+    let torn = fs::read(&path).unwrap()[..first_end + 9].to_vec();
+    drop(store);
+    fs::rename(&path, dir.join("original.seg")).unwrap();
+    fs::write(&path, &torn).unwrap();
+    let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+    assert!(reopened.is_degraded(ctx).is_some());
+    assert_eq!(reopened.head(ctx).seq, 1);
+    let (report, bytes) = reopened.inspect_active_segment(ctx).unwrap();
+    assert!(matches!(report, F2Disposition::StoppedPossiblyCommitted {
+        verified_prefix_seq: 1, damaged_seq: 2, ..
+    }));
+    assert_eq!(bytes, torn);
+    let plan = reopened.repair_prepare(ctx, &report, vec![]).unwrap();
+    assert!(matches!(reopened.repair_run(&plan, plan.plan_digest),
+        Err(LedgerError::InvalidRepairPlan { detail }) if detail.contains("reference")));
+    assert_eq!(fs::read(&path).unwrap(), torn);
+    assert!(!path.with_file_name("gen-000002.seg").exists());
 }
 
 #[test]
@@ -797,6 +949,7 @@ fn live_marker_loss_blocks_retries_repairs_and_new_writes_even_after_rollover() 
         for id in ["first", "pending"] {
             assert!(matches!(store.commit_staged_transaction(id), Err(LedgerError::CombinerIntegrity { .. })));
         }
+        assert!(matches!(store.inspect_active_segment(ctx), Err(LedgerError::CombinerIntegrity { .. })));
         assert!(matches!(store.repair_run(&plan, plan.plan_digest), Err(LedgerError::CombinerIntegrity { .. })));
         let err = store.append_batch(ctx, "another", "source-writer", "test-rev",
             hash::hash(b"stack"), DurabilityClass::Durable, vec![delta("new", b"new")],

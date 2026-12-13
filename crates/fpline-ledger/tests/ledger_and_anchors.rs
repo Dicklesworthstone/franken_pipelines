@@ -131,6 +131,87 @@ fn batch_crc_chain_and_v1_v2_readers() {
 }
 
 #[test]
+fn only_partial_final_frames_beyond_the_acknowledged_boundary_can_be_quarantined() {
+    let ctx = ContextId::CellFil;
+    let dir = temp_ledger_dir("partial-only");
+    let mut store = LedgerStore::open(&dir, "local_testfs").unwrap();
+    for id in ["first", "second"] {
+        store.append_batch(ctx, id, "writer", "rev", hash::hash(b"lock"), DurabilityClass::Durable,
+            vec![simple_delta(id, "filing", "public", id.as_bytes())], vec![], Some(time_ev(1_700_000_000))).unwrap();
+    }
+    let batches = store.batches_for(ctx);
+    for version in [1, 2] {
+        let (bytes, _) = encode_segment(ctx, batches, version).unwrap();
+        let first_end = 4 + batches[0].encode_frame(version).unwrap().len();
+        let second_end = first_end + 4 + batches[1].encode_frame(version).unwrap().len();
+        let digest = batches[0].digest();
+        for cut in first_end + 1..second_end {
+            let part = &bytes[..cut];
+            assert!(matches!(verify_segment_bytes(ctx, part, 1, false),
+                F2Disposition::QuarantinedTornTail { verified_prefix_seq: 1, verified_head_digest, torn_offset, .. }
+                if verified_head_digest == digest && torn_offset == first_end), "v{version} cut {cut}");
+            assert!(matches!(verify_segment_bytes(ctx, part, 1, true),
+                F2Disposition::StoppedPossiblyCommitted { damaged_seq: 2, .. }), "staged v{version} cut {cut}");
+            assert!(matches!(verify_segment_bytes(ctx, part, 2, false),
+                F2Disposition::RecordedLoss { damaged_seq: 2, .. }), "ack v{version} cut {cut}");
+        }
+
+        let must_stop = |damaged: &[u8], prefix| {
+            let original = hash::hash(damaged);
+            let result = verify_segment_bytes(ctx, damaged, 1, false);
+            assert!(matches!(result, F2Disposition::StoppedPossiblyCommitted {
+                verified_prefix_seq, source_digest, ..
+            } if verified_prefix_seq == prefix && source_digest == original), "v{version} {result:?}");
+            assert!(fpline_ledger::read_segment_batches_readonly(damaged).is_err());
+            assert_eq!(hash::hash(damaged), original);
+        };
+        // A full frame with an invalid checksum is not a partial append.
+        let mut bad_crc = bytes[..second_end].to_vec();
+        bad_crc[second_end - 1] ^= 1;
+        must_stop(&bad_crc, 1);
+        must_stop(&bytes[..second_end], 2); // no footer
+        let mut bad_footer = bytes.clone();
+        *bad_footer.last_mut().unwrap() ^= 1;
+        must_stop(&bad_footer, 2);
+
+        // An outer length can swallow the complete footer. Even a matching
+        // corrupt inner length cannot prove this was a torn final record.
+        let mut hidden = bytes.clone();
+        let enlarged = (bytes.len() - first_end + 64) as u32;
+        hidden[first_end..first_end + 4].copy_from_slice(&enlarged.to_le_bytes());
+        must_stop(&hidden, 1);
+        hidden[first_end + 12..first_end + 16].copy_from_slice(&(enlarged - 16).to_le_bytes());
+        must_stop(&hidden, 1);
+        let mut invalid = bytes[..first_end].to_vec();
+        invalid.extend_from_slice(&u32::MAX.to_le_bytes());
+        must_stop(&invalid, 1);
+
+        let mut broken_chain = batches.to_vec();
+        broken_chain[1].prev_hash = ContextHead::GENESIS.digest;
+        let (broken, _) = encode_segment(ctx, &broken_chain, version).unwrap();
+        must_stop(&broken, 1); // valid CRC and recomputed footer
+        let mut after_footer = bytes.clone();
+        after_footer.extend_from_slice(&bytes[first_end..second_end]);
+        must_stop(&after_footer, 2);
+        let mut unframed = bytes.clone();
+        unframed.extend_from_slice(&bytes[first_end + 4..second_end]);
+        must_stop(&unframed, 2);
+        let mut tail = bytes.clone();
+        tail.extend_from_slice(b"partial-uncommitted-tail");
+        assert!(matches!(verify_segment_bytes(ctx, &tail, 1, false),
+            F2Disposition::QuarantinedTornTail { torn_offset, .. } if torn_offset == bytes.len()));
+        assert!(matches!(verify_segment_bytes(ctx, &tail, 1, true),
+            F2Disposition::StoppedPossiblyCommitted { .. }));
+        tail.extend_from_slice(&bytes[first_end..second_end]);
+        must_stop(&tail, 2);
+        assert_eq!(fpline_ledger::read_segment_batches_readonly(&bytes).unwrap(), batches);
+        let (empty, _) = encode_segment(ctx, &[], version).unwrap();
+        assert!(fpline_ledger::read_segment_batches_readonly(&empty).unwrap().is_empty());
+    }
+    assert!(fpline_ledger::read_segment_batches_readonly(&[]).is_err());
+}
+
+#[test]
 fn valid_alternate_chain_cannot_replace_an_acknowledged_batch_during_repair() {
     let dir = temp_ledger_dir("different-acknowledged-chain");
     let mut store = LedgerStore::open(&dir, "local_testfs").unwrap();
