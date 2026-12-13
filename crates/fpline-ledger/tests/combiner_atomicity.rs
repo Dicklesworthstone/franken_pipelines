@@ -181,6 +181,9 @@ fn every_persistence_failure_reopens_to_the_previous_or_complete_cut() {
     let operation_count = recording.calls.get();
     assert!(operation_count >= 15, "two five-step members and one five-step commit are exercised");
     let operations = recording.operations.into_inner();
+    assert_eq!(operations.iter().filter(|op| **op == "rename").count(), 4,
+        "two members, commit decision and checkpoint must each publish");
+    let expected_checkpoint = fs::read(control_dir.join("combiner.heads")).unwrap();
 
     for (fail_at, operation) in operations.iter().enumerate() {
         let dir = directory(&format!("fault-{fail_at}"));
@@ -200,6 +203,11 @@ fn every_persistence_failure_reopens_to_the_previous_or_complete_cut() {
             assert_eq!(&fs::read(path).unwrap(), bytes, "prior evidence was rewritten at {fail_at}");
         }
         let marker_exists = !commit_paths(&dir).is_empty();
+        let checkpoint = dir.join("combiner.heads");
+        if checkpoint.exists() {
+            assert!(marker_exists, "the checkpoint cannot anticipate a decision at {fail_at}");
+            assert_eq!(fs::read(&checkpoint).unwrap(), expected_checkpoint);
+        }
         drop(store);
         let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
         let recovered = heads(&reopened);
@@ -217,8 +225,190 @@ fn every_persistence_failure_reopens_to_the_previous_or_complete_cut() {
             reopened.commit_staged_transaction("tx-boundary").unwrap();
             assert_eq!([heads(&reopened)[0].seq, heads(&reopened)[1].seq], [2, 2]);
         }
+        assert_eq!(fs::read(&checkpoint).unwrap(), expected_checkpoint, "retry at {fail_at}");
+        assert_eq!(commit_paths(&dir).len(), 1);
+        drop(reopened);
+        assert_eq!(heads(&LedgerStore::open(&dir, "local_testfs").unwrap()), heads(&control));
     }
     assert_eq!(operation_count, operations.len());
+}
+
+#[test]
+fn losing_the_last_marker_or_the_whole_journal_never_reverts_to_the_ordinary_cut() {
+    for entire_journal in [false, true] {
+        let dir = directory("lost-decision");
+        let mut store = baseline(&dir);
+        let old = heads(&store);
+        let ordinary = store.active_segment_path(ContextId::CellFil);
+        let retained = fs::read(&ordinary).unwrap();
+        stage(&mut store, "acknowledged", entries()).unwrap();
+        let expected = store.commit_staged_transaction("acknowledged").unwrap();
+        let committed = heads(&store);
+        assert_ne!(old, committed);
+        let checkpoint = dir.join("combiner.heads");
+        let original = fs::read(&checkpoint).unwrap();
+        let evidence = if entire_journal { dir.join("combiner") } else { commit_paths(&dir).pop().unwrap() };
+        drop(store);
+        let saved = dir.join("retained");
+        fs::rename(&evidence, &saved).unwrap();
+        let err = LedgerStore::open(&dir, "local_testfs").err().expect("missing acknowledged decision");
+        assert_eq!(err.exit_code(), 4);
+        assert!(matches!(err, LedgerError::CombinerIntegrity { detail } if detail.contains("checkpoint")));
+        assert!(!evidence.exists());
+        assert_eq!(fs::read(&ordinary).unwrap(), retained);
+        assert_eq!(fs::read(&checkpoint).unwrap(), original);
+        fs::rename(saved, evidence).unwrap();
+        let mut recovered = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(heads(&recovered), committed);
+        assert_eq!(recovered.commit_staged_transaction("acknowledged").unwrap(), expected);
+        assert_eq!(fs::read(checkpoint).unwrap(), original);
+    }
+}
+
+#[test]
+fn checkpoint_covers_disjoint_contexts_and_an_older_checkpoint_allows_a_complete_new_commit() {
+    let dir = directory("disjoint");
+    let mut store = baseline(&dir);
+    let checkpoint = dir.join("combiner.heads");
+    let first = vec![entries().remove(0)];
+    let second = vec![entries().remove(1)];
+    stage(&mut store, "z-source", first).unwrap();
+    let original = store.commit_staged_transaction("z-source").unwrap();
+    let old_marker = commit_paths(&dir).pop().unwrap();
+    let previous = fs::read(&checkpoint).unwrap();
+    stage(&mut store, "a-filing", second).unwrap();
+    let saved = old_marker.with_extension("saved");
+    fs::rename(&old_marker, &saved).unwrap();
+    let mut recording = BoundaryFs::new(None);
+    assert!(matches!(store.commit_staged_transaction_with_fs(&mut recording, "a-filing"),
+        Err(LedgerError::CombinerIntegrity { .. })));
+    assert_eq!(recording.calls.get(), 0);
+    assert_eq!(fs::read(&checkpoint).unwrap(), previous);
+    fs::rename(&saved, &old_marker).unwrap();
+    let current = store.commit_staged_transaction("a-filing").unwrap();
+    let complete = fs::read(&checkpoint).unwrap();
+    assert_ne!(complete, previous);
+    let expected = heads(&store);
+    drop(store);
+
+    // Simulate a crash between durable marker and checkpoint publication.
+    fs::rename(&checkpoint, dir.join("complete.heads")).unwrap();
+    fs::write(&checkpoint, &previous).unwrap();
+    let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+    assert_eq!(heads(&reopened), expected);
+    assert_eq!(fs::read(&checkpoint).unwrap(), previous, "opening never advances the checkpoint");
+    assert_eq!(reopened.commit_staged_transaction("a-filing").unwrap(), current);
+    assert_eq!(fs::read(&checkpoint).unwrap(), complete);
+    drop(reopened);
+    fs::rename(&old_marker, &saved).unwrap();
+    assert!(matches!(LedgerStore::open(&dir, "local_testfs"), Err(LedgerError::CombinerIntegrity { .. })));
+    assert_eq!(fs::read(&checkpoint).unwrap(), complete);
+    fs::rename(saved, old_marker).unwrap();
+    let mut recovered = LedgerStore::open(&dir, "local_testfs").unwrap();
+    assert_eq!(recovered.commit_staged_transaction("z-source").unwrap(), original);
+    assert_eq!(heads(&recovered), expected);
+}
+
+#[test]
+fn repeated_transactions_pin_only_the_latest_decision_regardless_of_marker_order() {
+    use fpline_formats::frame::{self, VersionPolicy};
+
+    let dir = directory("checkpoint-order");
+    let mut store = baseline(&dir);
+    let path = dir.join("combiner.heads");
+    let mut ids = ["one", "two", "three", "four"];
+    // Make the most recent commit sort first in the journal.
+    ids.sort_by_cached_key(|id| {
+        let mut h = hash::Hasher::new();
+        h.update(b"fpline.ledger.combiner.id.v1\0");
+        h.update(id.as_bytes());
+        std::cmp::Reverse(h.finalize().to_hex())
+    });
+    let mut expected = Vec::new();
+    for id in ids {
+        stage(&mut store, id, entries()).unwrap();
+        expected = store.commit_staged_transaction(id).unwrap();
+        let marker = commit_paths(&dir).remove(0);
+        let digest = hash::hash(&fs::read(marker).unwrap());
+        let bytes = fs::read(&path).unwrap();
+        let frame = frame::decode(&bytes, 0x4C48, VersionPolicy::initial(), 32).unwrap();
+        assert_eq!(frame.body, digest.as_bytes());
+    }
+    let before = heads(&store);
+    let checkpoint = fs::read(&path).unwrap();
+    drop(store);
+    let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+    assert_eq!(reopened.commit_staged_transaction(ids[3]).unwrap(), expected);
+    assert_eq!(heads(&reopened), before);
+    assert_eq!(fs::read(&path).unwrap(), checkpoint);
+    drop(reopened);
+    let newest = commit_paths(&dir).remove(0);
+    fs::rename(&newest, newest.with_extension("saved")).unwrap();
+    assert!(matches!(LedgerStore::open(&dir, "local_testfs"), Err(LedgerError::CombinerIntegrity { .. })));
+    assert_eq!(fs::read(path).unwrap(), checkpoint);
+}
+
+#[test]
+fn legacy_journal_reconciliation_never_returns_a_receipt_on_a_checkpoint_failure() {
+    let dir = directory("legacy-journal");
+    let mut store = baseline(&dir);
+    stage(&mut store, "legacy", entries()).unwrap();
+    let receipts = store.commit_staged_transaction("legacy").unwrap();
+    let committed = heads(&store);
+    drop(store);
+    let checkpoint = dir.join("combiner.heads");
+    let saved = dir.join("saved.heads");
+    fs::rename(&checkpoint, &saved).unwrap();
+    let mut reopened = LedgerStore::open(&dir, "another_candidate").unwrap();
+    assert_eq!(heads(&reopened), committed);
+    assert!(!checkpoint.exists());
+    let mut failure = BoundaryFs::new(Some(1));
+    let err = reopened.commit_staged_transaction_with_fs(&mut failure, "legacy").unwrap_err();
+    assert_eq!(failure.operations.into_inner(), ["directory-flush", "write"]);
+    assert_eq!(err.exit_code(), 9);
+    assert!(!checkpoint.exists());
+    assert_eq!(heads(&reopened), committed);
+    for receipt in &receipts {
+        assert!(reopened.is_degraded(receipt.context).is_some());
+    }
+    assert_eq!(reopened.commit_staged_transaction("legacy").unwrap_err().exit_code(), 4);
+    drop(reopened);
+    let mut recovered = LedgerStore::open(&dir, "another_candidate").unwrap();
+    assert_eq!(recovered.commit_staged_transaction("legacy").unwrap(), receipts);
+    assert_eq!(fs::read(&checkpoint).unwrap(), fs::read(saved).unwrap());
+    assert_eq!(commit_paths(&dir).len(), 1);
+}
+
+#[test]
+fn a_changed_checkpoint_blocks_live_retries_and_publication_without_erasing_evidence() {
+    let dir = directory("checkpoint-change");
+    let mut store = baseline(&dir);
+    stage(&mut store, "confirmed", entries()).unwrap();
+    store.commit_staged_transaction("confirmed").unwrap();
+    let committed = heads(&store);
+    stage(&mut store, "pending", entries()).unwrap();
+    let checkpoint = dir.join("combiner.heads");
+    let saved = dir.join("saved.heads");
+    fs::rename(&checkpoint, &saved).unwrap();
+    let mut damaged = fs::read(&saved).unwrap();
+    *damaged.last_mut().unwrap() ^= 1;
+    for missing in [true, false] {
+        if !missing {
+            fs::write(&checkpoint, &damaged).unwrap();
+        }
+        for id in ["confirmed", "pending"] {
+            assert!(matches!(store.commit_staged_transaction(id), Err(LedgerError::CombinerIntegrity { .. })));
+        }
+        assert_eq!(heads(&store), committed);
+        assert_eq!(commit_paths(&dir).len(), 1);
+        assert_eq!(checkpoint.exists(), !missing);
+    }
+    drop(store);
+    assert!(matches!(LedgerStore::open(&dir, "local_testfs"), Err(LedgerError::CombinerIntegrity { .. })));
+    assert_eq!(fs::read(&checkpoint).unwrap(), damaged);
+    fs::rename(&checkpoint, dir.join("damaged.heads")).unwrap();
+    fs::rename(saved, checkpoint).unwrap();
+    assert_eq!(heads(&LedgerStore::open(&dir, "local_testfs").unwrap()), committed);
 }
 
 #[test]

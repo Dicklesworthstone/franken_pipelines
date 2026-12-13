@@ -11,7 +11,88 @@ const COMMIT_KIND: u16 = 0x4C43;
 const COMMIT_VERSION: VersionPolicy = VersionPolicy::initial();
 const MAX_COMMIT_BYTES: usize = 64 * 1024;
 const MAX_TRANSACTION_ID_BYTES: usize = 4096;
-const MAX_CONTEXTS: usize = 12;
+const MAX_CONTEXTS: usize = ContextId::ALL_KNOWN.len();
+const CHECKPOINT_FILE: &str = "combiner.heads";
+const CHECKPOINT_KIND: u16 = 0x4C48;
+const MAX_CHECKPOINT_BYTES: usize = MAX_CONTEXTS * 32;
+
+// An intact older generation cannot reveal that the last transaction or
+// the whole journal vanished. Keep the last decision for each participating
+// context in the ledger root. The member chains bind all earlier decisions.
+// This is a lower bound, never a second way to commit a transaction.
+#[derive(Clone, Default)]
+pub(super) struct CommitCheckpoint {
+    confirmed: bool,
+    latest: BTreeMap<ContextId, (u64, Digest)>,
+    persisted: Option<Digest>,
+}
+
+impl CommitCheckpoint {
+    fn observe(&mut self, record: &CommitRecord, digest: Digest) {
+        for member in &record.members {
+            let slot = self.latest.entry(member.context).or_insert((member.seq, digest));
+            if member.seq > slot.0 {
+                *slot = (member.seq, digest);
+            }
+        }
+    }
+
+    fn encode(&self) -> Result<Vec<u8>, LedgerError> {
+        let decisions: BTreeSet<_> = self.latest.values().map(|&(_, digest)| digest).collect();
+        let mut body = Vec::with_capacity(decisions.len() * 32);
+        for digest in decisions {
+            body.extend_from_slice(digest.as_bytes());
+        }
+        frame::encode(CHECKPOINT_KIND, 1, &body, MAX_CHECKPOINT_BYTES).map_err(LedgerError::Codec)
+    }
+
+    fn read(root: &Path) -> Result<Option<Vec<u8>>, LedgerError> {
+        OsDurableFs::new().read_bytes_bounded_opt(
+            &root.join(CHECKPOINT_FILE),
+            frame::HEADER_LEN + MAX_CHECKPOINT_BYTES + frame::CHECKSUM_LEN,
+        ).map_err(|e| integrity(format!("read combiner checkpoint: {e}")))
+    }
+
+    fn recover(&mut self, root: &Path, decisions: &BTreeSet<Digest>) -> Result<(), LedgerError> {
+        // Old stores and a crash after publishing the first marker can
+        // legitimately have no checkpoint. A retry will establish it.
+        let Some(bytes) = Self::read(root)? else { return Ok(()) };
+        let frame = frame::decode(&bytes, CHECKPOINT_KIND, VersionPolicy::initial(), MAX_CHECKPOINT_BYTES)
+            .map_err(|e| integrity(format!("invalid combiner checkpoint: {e}")))?;
+        let mut input = frame.body;
+        if input.is_empty() || !input.len().is_multiple_of(32) {
+            return Err(integrity("invalid combiner checkpoint length"));
+        }
+        let mut previous = None;
+        while !input.is_empty() {
+            let digest = Digest::from_bytes(take_array(&mut input)?);
+            if previous.is_some_and(|last| last >= digest) || !decisions.contains(&digest) {
+                return Err(integrity("combiner checkpoint names a missing or changed decision"));
+            }
+            previous = Some(digest);
+        }
+        self.persisted = Some(hash::hash(&bytes));
+        Ok(())
+    }
+
+    fn check_unchanged(&self, root: &Path) -> Result<(), LedgerError> {
+        if Self::read(root)?.as_deref().map(hash::hash) != self.persisted {
+            return Err(integrity("combiner checkpoint changed since open"));
+        }
+        Ok(())
+    }
+
+    fn persist(&mut self, fs: &mut impl DurableFs, root: &Path, bytes: &[u8]) -> Result<(), PersistFault> {
+        let digest = hash::hash(bytes);
+        publish_durable_with_fs(
+            fs, root, CHECKPOINT_FILE, bytes, IntegrityCheck::Blake3(digest),
+            DurabilityClass::Durable, self.persisted.is_none(),
+        )?;
+        self.persisted = Some(digest);
+        self.confirmed = true;
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug)]
 struct CommitMember {
@@ -170,7 +251,7 @@ impl LedgerStore {
             || entries.is_empty() || entries.len() > MAX_CONTEXTS
         {
             return Err(LedgerError::InvalidRepairPlan {
-                detail: "combiner requires a bounded transaction id and 1..=10 distinct contexts".into(),
+                detail: format!("combiner requires a bounded transaction id and 1..={MAX_CONTEXTS} distinct contexts"),
             });
         }
         let mut staged = Vec::with_capacity(entries.len());
@@ -234,7 +315,26 @@ impl LedgerStore {
             let contexts = committed.record.members.iter().map(|member| member.context).collect();
             let receipts = committed.receipts.clone();
             self.verify_pinned_root_dir()?;
-            self.check_active_sources(fs, contexts)?;
+            self.check_active_sources(fs, contexts, !self.combiner_checkpoint.confirmed)?;
+            if !self.combiner_checkpoint.confirmed {
+                // A marker may have landed before a directory flush or the
+                // checkpoint completed. Re-establish both names before
+                // returning the original receipts after a restart.
+                let bytes = self.combiner_checkpoint.encode()?;
+                let mode = fs.flush_mode();
+                let result = fs.flush_dir(&self.combiner_dir(), mode).and_then(|()| {
+                    if self.combiner_checkpoint.persisted == Some(hash::hash(&bytes)) {
+                        fs.flush_dir(&self.root_dir, mode)?;
+                        self.combiner_checkpoint.confirmed = true;
+                        Ok(())
+                    } else {
+                        self.combiner_checkpoint.persist(fs, &self.root_dir, &bytes)
+                    }
+                });
+                if let Err(cause) = result {
+                    return Err(self.combiner_fault(tx_id, receipts.iter().map(|r| r.context), cause));
+                }
+            }
             return Ok(receipts);
         }
         let staged = self.staged_combiner.get(tx_id).cloned().ok_or_else(|| {
@@ -267,6 +367,10 @@ impl LedgerStore {
             members,
         };
         let commit_bytes = record.encode()?;
+        let commit_digest = hash::hash(&commit_bytes);
+        let mut checkpoint = self.combiner_checkpoint.clone();
+        checkpoint.observe(&record, commit_digest);
+        let checkpoint_bytes = checkpoint.encode()?;
         let journal = self.combiner_dir();
         // A staged transaction can outlive the directory it was staged in.
         // Never publish into a different ledger or recreate a lost journal.
@@ -303,33 +407,17 @@ impl LedgerStore {
                 &journal,
                 &commit_name(tx_id),
                 &commit_bytes,
-                IntegrityCheck::Blake3(hash::hash(&commit_bytes)),
+                IntegrityCheck::Blake3(commit_digest),
                 DurabilityClass::Durable,
                 true,
             )?;
-            Ok(())
+            // Acknowledgement requires a surviving record outside the journal.
+            checkpoint.persist(fs, &self.root_dir, &checkpoint_bytes)
         })();
         if let Err(cause) = publication {
-            // Even a directory-flush failure after the marker's rename remains
-            // unknown. Stop every participant; only a reopen can reconcile it.
-            for batch in &staged {
-                let verified_seq = self.head(batch.context).seq;
-                self.degraded.insert(batch.context, RuntimeRefusal::writer_degraded(
-                    batch.context.as_str(),
-                    verified_seq,
-                    format!("combiner `{tx_id}` persistence failed: {cause}"),
-                ));
-            }
-            let context = staged[0].context;
-            return Err(LedgerError::PersistenceFault {
-                context,
-                degraded_refusal: Box::new(self.degraded[&context].clone()),
-                indeterminate_refusal: Box::new(RuntimeRefusal::indeterminate(
-                    context.as_str(), tx_id, format!("combiner outcome unknown: {cause}"),
-                )),
-                cause,
-            });
+            return Err(self.combiner_fault(tx_id, staged.iter().map(|b| b.context), cause));
         }
+        self.combiner_checkpoint = checkpoint;
 
         let mut receipts = Vec::with_capacity(record.members.len());
         for (member, (batches, bytes)) in record.members.iter().zip(snapshots) {
@@ -349,6 +437,30 @@ impl LedgerStore {
             receipts: receipts.clone(),
         });
         Ok(receipts)
+    }
+
+    fn combiner_fault(
+        &mut self, tx_id: &str, contexts: impl Iterator<Item = ContextId>, cause: PersistFault,
+    ) -> LedgerError {
+        // Even a directory-flush failure after publication remains unknown.
+        // Stop every participant until the original id can be reconciled.
+        let mut first = None;
+        for context in contexts {
+            first.get_or_insert(context);
+            self.degraded.insert(context, RuntimeRefusal::writer_degraded(
+                context.as_str(), self.head(context).seq,
+                format!("combiner `{tx_id}` persistence failed: {cause}"),
+            ));
+        }
+        let Some(context) = first else { return integrity("empty transaction during persistence") };
+        LedgerError::PersistenceFault {
+            context,
+            degraded_refusal: Box::new(self.degraded[&context].clone()),
+            indeterminate_refusal: Box::new(RuntimeRefusal::indeterminate(
+                context.as_str(), tx_id, format!("combiner outcome unknown: {cause}"),
+            )),
+            cause,
+        }
     }
 
     fn validate_combiner(&self, staged: &[LedgerBatch]) -> Result<(), LedgerError> {
@@ -414,10 +526,21 @@ impl LedgerStore {
     /// A later ordinary segment can carry the entire batch chain but cannot
     /// replace the commit decision. Recheck each relevant marker once, even
     /// when several of its members participate in this write.
-    pub(super) fn check_commit_markers(&self, contexts: &BTreeSet<ContextId>) -> Result<(), LedgerError> {
+    pub(super) fn check_commit_markers(
+        &self, contexts: &BTreeSet<ContextId>, publishing_checkpoint: bool,
+    ) -> Result<(), LedgerError> {
+        // A replacement checkpoint also vouches for the latest decisions in
+        // disjoint contexts. Check those markers before carrying them forward.
+        let checkpoint = &self.combiner_checkpoint;
         let mut records = self.committed_combiner.values().map(|tx| &tx.record)
-            .filter(|record| record.members.iter().any(|m| contexts.contains(&m.context)))
+            .filter(|record| record.members.iter().any(|m| {
+                contexts.contains(&m.context)
+                    || publishing_checkpoint && checkpoint.latest.get(&m.context).is_some_and(|v| v.0 == m.seq)
+            }))
             .peekable();
+        if publishing_checkpoint || records.peek().is_some() {
+            checkpoint.check_unchanged(&self.root_dir)?;
+        }
         if records.peek().is_none() {
             return Ok(());
         }
@@ -461,6 +584,8 @@ impl LedgerStore {
         let mut selected = self.batches.clone();
         let mut selected_files = self.active_segments.clone();
         let mut committed = BTreeMap::new();
+        let mut checkpoint = CommitCheckpoint::default();
+        let mut decisions = BTreeSet::new();
         for path in paths {
             let bytes = reader
                 .read_bytes_bounded(&path, MAX_COMMIT_BYTES + frame::HEADER_LEN + frame::CHECKSUM_LEN)
@@ -504,11 +629,15 @@ impl LedgerStore {
             if request_digest(&submitted) != record.request_digest {
                 return Err(integrity("combiner submitted-input digest mismatch"));
             }
+            let digest = hash::hash(&bytes);
+            decisions.insert(digest);
+            checkpoint.observe(&record, digest);
             let id = record.transaction_id.clone();
             if committed.insert(id, CommittedTransaction { record, receipts }).is_some() {
                 return Err(integrity("duplicate combiner transaction id"));
             }
         }
+        checkpoint.recover(&self.root_dir, &decisions)?;
         // Check the entire resulting history, including transaction batches now
         // carried by later ordinary generations. Missing ancestor markers must
         // not be mistaken for legacy evidence or an absent transaction.
@@ -542,6 +671,7 @@ impl LedgerStore {
         }
         self.batches = selected;
         self.active_segments = selected_files;
+        self.combiner_checkpoint = checkpoint;
         self.committed_combiner = committed;
         self.rebuild_subject_heads();
         Ok(())

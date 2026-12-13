@@ -358,6 +358,7 @@ pub struct LedgerStore {
     generations: BTreeMap<ContextId, u64>,
     staged_combiner: BTreeMap<String, Vec<LedgerBatch>>,
     committed_combiner: BTreeMap<String, combiner::CommittedTransaction>,
+    combiner_checkpoint: combiner::CommitCheckpoint,
     active_segments: BTreeMap<ContextId, SegmentPin>,
     laws: Vec<Box<dyn CommitLaw>>,
 }
@@ -500,6 +501,7 @@ impl LedgerStore {
             generations: BTreeMap::new(),
             staged_combiner: BTreeMap::new(),
             committed_combiner: BTreeMap::new(),
+            combiner_checkpoint: combiner::CommitCheckpoint::default(),
             active_segments: BTreeMap::new(),
             laws: vec![
                 Box::new(AllocationConservationLaw),
@@ -1033,13 +1035,14 @@ impl LedgerStore {
         for batch in batches {
             include_sources(&mut contexts, batch);
         }
-        self.check_active_sources(fs, contexts)
+        self.check_active_sources(fs, contexts, batches.iter().any(|b| b.combiner_tx_id.is_some()))
     }
 
     fn check_active_sources(
         &mut self,
         fs: &impl DurableFs,
         mut contexts: BTreeSet<ContextId>,
+        publishing_checkpoint: bool,
     ) -> Result<(), LedgerError> {
         // Re-encoding a whole history also carries forward old dependencies.
         // Visit each context once, including cycles between transaction members.
@@ -1053,7 +1056,7 @@ impl LedgerStore {
                 }
             }
         }
-        self.check_commit_markers(&contexts)?;
+        self.check_commit_markers(&contexts, publishing_checkpoint)?;
         let os = OsDurableFs::new();
         for ctx in contexts {
             if let Some(refusal) = self.degraded.get(&ctx) {
@@ -1149,7 +1152,7 @@ impl LedgerStore {
         if let Some(refusal) = self.generation_conflict(context)? {
             return Err(LedgerError::WriterDegraded(refusal));
         }
-        self.check_commit_markers(&BTreeSet::from([context]))?;
+        self.check_commit_markers(&BTreeSet::from([context]), false)?;
         let seg_path = self.active_segment_path(context);
         if let Some(parent) = seg_path.parent() {
             Self::check_real_context_dir(parent, diagnose_missing)?;
@@ -1389,7 +1392,7 @@ impl LedgerStore {
         }
         self.check_combiner_repair_prefix(ctx, &verified_batches)?;
         self.check_retained_references(ctx, &verified_batches)?;
-        self.check_commit_markers(&BTreeSet::from([ctx]))?;
+        self.check_commit_markers(&BTreeSet::from([ctx]), false)?;
         let new_gen = self
             .generations
             .get(&ctx)

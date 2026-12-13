@@ -45,6 +45,15 @@ M0 as-of queries (`BD-026`), and composable log-suffix anchor diffs (`BD-027`).
   durable, CRC-framed commit record referring to immutable, digest-addressed
   member snapshots. All witnesses are checked against the same original cut;
   no participant head advances before the final publication succeeds.
+- Before acknowledging a combined transaction the writer durably publishes
+  `combiner.heads` in the ledger root. This v1 CRC-framed checkpoint contains
+  the sorted distinct BLAKE3 digests of the latest commit record per context
+  (at most 400 bytes including framing). Every listed decision must verify
+  on restart. Only a commit record can make a transaction visible.
+- A complete journal may be ahead of the checkpoint after interruption.
+  Opening leaves both intact. The first exact retry after restart confirms
+  the directory flushes and publishes any missing or stale checkpoint before
+  returning receipts. This also covers stores predating the checkpoint.
 - A persistence fault leaves every participant degraded and the transaction
   outcome indeterminate. Reopening verifies all committed members before
   exposing any recovered transaction. The original transaction id returns its
@@ -98,11 +107,16 @@ M0 as-of queries (`BD-026`), and composable log-suffix anchor diffs (`BD-027`).
 - `tests/combiner_atomicity.rs` exercises mutual witnesses at the original cut,
   interruption at every filesystem publication boundary, restart before
   acknowledgment, exact retries and conflicting ids, corrupt/missing members,
-  missing ancestor markers, subsequent ordinary appends, repair preservation,
-  and parent-directory durability faults.
+  missing ancestor or latest markers, whole-journal loss, independent contexts,
+  checkpoint damage, interrupted checkpoint replacement, legacy reconciliation,
+  subsequent ordinary appends, repair preservation and directory flush faults.
 
 ## Known gaps
 
+- If the checkpoint and journal disappear or roll back together, detection
+  requires surviving evidence such as a later ordinary segment or an external
+  anchor. Legacy stores lack this checkpoint until the next combined commit
+  or successful retry. Combined commits incur an extra durable file publication.
 - 1,000-seed lab fault injection (`BD-031`), `GATE-CORE-10` 30-gas-day replay (`BD-030`),
   `GATE-TRENCH-LAB-01` (`BD-109`), and `fplined` CLI/socket wiring (`BD-046`) live in their
   owning beads.
