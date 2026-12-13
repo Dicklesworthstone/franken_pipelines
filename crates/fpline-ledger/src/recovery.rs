@@ -15,7 +15,7 @@ use fpline_formats::{CodecError, frame};
 use fpline_formats::erb::{
     BundleAbsenceEntry, BundleCasEntry, BundleExternalReceipt, BundleSegmentEntry,
     DestinationInventory, ERB_CURRENT_VERSION, EvidenceRecoveryBundle, RecoveryVerificationReport,
-    PROJECTION_DIGEST_RECEIPT, ReplayClass, ReplayClassStatus, evaluate_replay_classes,
+    PROJECTION_DIGEST_RECEIPT, ReplayClass, ReplayClassStatus, STACK_LOCK_RECEIPT, evaluate_replay_classes,
 };
 use fpline_object::{CasManifest, ObSealRecord};
 use fpline_runtime::storage::{
@@ -38,7 +38,7 @@ fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
         Some("chunk") => fs.read_bytes_bounded(path, fpline_object::CHUNK_SIZE),
         Some("root" | "obseal") => fs.read_bytes_bounded(path, fpline_object::cas::MAX_MANIFEST_BYTES + OVERHEAD),
         Some("erb") => fs.read_bytes_bounded(path, fpline_formats::erb::MAX_ERB_BODY_BYTES + OVERHEAD),
-        Some("toml") => fs.read_bytes_bounded(path, MAX_REGISTRY_BYTES),
+        Some("toml" | "lock") => fs.read_bytes_bounded(path, MAX_POLICY_FILE_BYTES),
         _ => fs.read_bytes(path),
     }
     .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))
@@ -245,12 +245,25 @@ const VAULT_RECEIPT: &str = "ops:forecast_vault.json";
 const ANCHOR_RECEIPT: &str = "ops:sealed_anchor";
 const FORECAST_INPUT: &str = "ops:forecast_input:";
 const REGISTRY_RECEIPT: &str = "registry:";
-const MAX_REGISTRY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_POLICY_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 // A registry name is a manifest key, never a path. Historical versions can
 // coexist on the primary even when a file keeps the same logical name.
 fn registry_file(digest: &[u8; 32]) -> String {
     format!("registry-{}.toml", hex32(digest))
+}
+
+fn stack_lock_file(digest: &[u8; 32]) -> String {
+    format!("franken-stack-{}.lock", hex32(digest))
+}
+
+// A historical lock is evidence. Never replace the running node's lock.
+fn policy_file(id: &str, digest: &[u8; 32]) -> Option<String> {
+    if id == STACK_LOCK_RECEIPT {
+        Some(stack_lock_file(digest))
+    } else {
+        id.starts_with(REGISTRY_RECEIPT).then(|| registry_file(digest))
+    }
 }
 
 /// Look up an archive in a prepared or decoded (canonically ordered) bundle.
@@ -695,8 +708,32 @@ pub fn prepare_recovery_bundle_with_registries(
     check_vault: Option<&VaultCheck<'_>>,
     registries: &BTreeMap<String, String>,
 ) -> Result<PreparedErbArtifact, RecoveryError> {
+    prepare_recovery_bundle_with_policy(data_dir, input, projection_digest, check_vault, registries, None)
+}
+
+/// Seal the service's embedded policy files. A digest-only caller cannot
+/// supply a substitute lock from the current working directory.
+pub fn prepare_recovery_bundle_with_policy(
+    data_dir: &Path,
+    input: PrepareBundleInput,
+    projection_digest: Option<[u8; 32]>,
+    check_vault: Option<&VaultCheck<'_>>,
+    registries: &BTreeMap<String, String>,
+    stack_lock: Option<&[u8]>,
+) -> Result<PreparedErbArtifact, RecoveryError> {
+    if let Some(bytes) = stack_lock {
+        if bytes.is_empty() || bytes.len() > MAX_POLICY_FILE_BYTES {
+            return Err(RecoveryError::Io("empty or oversized recovery stack lock".into()));
+        }
+        let observed = hash(bytes);
+        if *observed.as_bytes() != input.stack_lock_digest {
+            return Err(RecoveryError::BundleDigestMismatch {
+                expected: hex32(&input.stack_lock_digest), observed: observed.to_hex(),
+            });
+        }
+    }
     if !registries.is_empty() && (!registries.keys().eq(input.registry_epochs.keys())
-        || registries.values().any(|s| s.is_empty() || s.len() > MAX_REGISTRY_BYTES))
+        || registries.values().any(|s| s.is_empty() || s.len() > MAX_POLICY_FILE_BYTES))
     {
         return Err(RecoveryError::Io("incomplete or oversized recovery registry set".into()));
     }
@@ -801,6 +838,11 @@ pub fn prepare_recovery_bundle_with_registries(
     };
 
     let mut absence_list = input.absence_list;
+    if stack_lock.is_some() {
+        external_receipts.push(BundleExternalReceipt {
+            receipt_id: STACK_LOCK_RECEIPT.into(), digest: input.stack_lock_digest,
+        });
+    }
     for (name, text) in registries {
         external_receipts.push(BundleExternalReceipt {
             receipt_id: format!("{REGISTRY_RECEIPT}{name}"), digest: *hash(text.as_bytes()).as_bytes(),
@@ -843,8 +885,11 @@ pub fn prepare_recovery_bundle_with_registries(
     let erb_id = bundle.erb_id()?;
     let frame_bytes = bundle.encode_frame(ERB_CURRENT_VERSION)?;
 
-    if !registries.is_empty() {
+    if stack_lock.is_some() || !registries.is_empty() {
         let ops = ensure_real_subdir(data_dir, &["ops"])?;
+        if let Some(bytes) = stack_lock {
+            write_atomic(&ops.join(stack_lock_file(&bundle.stack_lock_digest)), bytes, true)?;
+        }
         for text in registries.values() {
             let path = ops.join(registry_file(hash(text.as_bytes()).as_bytes()));
             write_atomic(&path, text.as_bytes(), true)?;
@@ -1040,8 +1085,8 @@ fn check_unpublished_backup(
             dir.join("ops").join(format!("{}.json", bundle.anchor_id))
         } else if let Some(input) = id.strip_prefix(FORECAST_INPUT).filter(|id| anchor_number(id).is_some()) {
             dir.join("ops").join(format!("{input}.json"))
-        } else if id.starts_with(REGISTRY_RECEIPT) {
-            dir.join("ops").join(registry_file(&r.digest))
+        } else if let Some(name) = policy_file(id, &r.digest) {
+            dir.join("ops").join(name)
         } else if id == VAULT_RECEIPT {
             vault.clone()
         } else if id == PROJECTION_DIGEST_RECEIPT {
@@ -1520,7 +1565,7 @@ impl<'a> SealedTransfer<'a> {
                 }
             }
             for r in &bundle.external_receipts {
-                if (r.receipt_id.starts_with(REGISTRY_RECEIPT) || cas_receipt_path(&r.receipt_id)?.is_some())
+                if (policy_file(&r.receipt_id, &r.digest).is_some() || cas_receipt_path(&r.receipt_id)?.is_some())
                     && !cas.receipt_digests.contains_key(&r.receipt_id)
                 {
                     return Err(RecoveryError::Io(format!("missing sealed {}", r.receipt_id)));
@@ -1571,10 +1616,10 @@ fn copy_sealed_objects(
         write_atomic(&to.join(name), &bytes, true)
     };
     for (id, digest) in &cas.receipt_digests {
-        if id.starts_with(REGISTRY_RECEIPT) {
+        if let Some(name) = policy_file(id, digest) {
             let from = check_real_subdir_chain(src, &["ops"])?
                 .ok_or_else(|| RecoveryError::Io(format!("missing sealed {id}")))?;
-            copy(&from, &ensure_real_subdir(dst, &["ops"])?, &registry_file(digest), digest)?;
+            copy(&from, &ensure_real_subdir(dst, &["ops"])?, &name, digest)?;
         }
     }
     for &section in sections {
@@ -1617,12 +1662,14 @@ fn inventory_objects(
     let roots = check_real_subdir_chain(dir, &["cas", "roots"])?;
     let journal = check_real_subdir_chain(dir, &["cas", "journal"])?;
     for entry in &bundle.external_receipts {
-        if let Some(name) = entry.receipt_id.strip_prefix(REGISTRY_RECEIPT) {
-            if !bundle.registry_epochs.contains_key(name) {
+        if let Some(file) = policy_file(&entry.receipt_id, &entry.digest) {
+            if let Some(name) = entry.receipt_id.strip_prefix(REGISTRY_RECEIPT)
+                && !bundle.registry_epochs.contains_key(name)
+            {
                 return Err(RecoveryError::Io("registry receipt lacks its declared epoch".into()));
             }
             if let Some(ops) = check_real_subdir_chain(dir, &["ops"])? {
-                let path = ops.join(registry_file(&entry.digest));
+                let path = ops.join(file);
                 if is_regular_present(&path)? {
                     let digest = *hash(&read_regular_bytes(&path)?).as_bytes();
                     inv.receipt_digests.insert(entry.receipt_id.clone(), digest);

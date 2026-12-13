@@ -540,6 +540,72 @@ fn install_frame(dir: &std::path::Path, bundle: &EvidenceRecoveryBundle, version
 }
 
 #[test]
+fn stack_lock_is_pinned_before_backup_and_rechecked_without_the_primary() {
+    use fpline_ledger::recovery::prepare_recovery_bundle_with_policy;
+
+    let base = temp_dir("stack");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let target = base.join("target");
+    let lock = include_bytes!("../../../franken-stack.lock");
+    let digest = hash(lock);
+    let path = format!("ops/franken-stack-{digest}.lock");
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join("ops/forecast_vault.json"), b"{}").unwrap();
+    let mut writer = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut writer, "stack-archive");
+    drop(writer);
+    let mut input = make_input("backup", true);
+    input.stack_lock_digest = *digest.as_bytes();
+    let prepare = |bytes: &[u8]| prepare_recovery_bundle_with_policy(
+        &primary, input.clone(), None, None, &BTreeMap::new(), Some(bytes),
+    );
+    assert!(matches!(prepare(b"other lock"), Err(RecoveryError::BundleDigestMismatch { .. })));
+    assert!(matches!(prepare(&vec![0; 4 * 1024 * 1024 + 1]), Err(RecoveryError::Io(m)) if m.contains("oversized")));
+    assert!(!primary.join("erb").exists());
+    let sealed = prepare(lock).unwrap();
+    assert_eq!(prepare(lock).unwrap().frame_bytes, sealed.frame_bytes);
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &input.registry_epochs;
+    let copy = || backup_bundle_with_rebuild(&primary, &sealed, &backup, "origin", "backup",
+        &versions, epochs, Some(&rebuild_filings));
+    let saved = base.join("saved.lock");
+    fs::rename(primary.join(&path), &saved).unwrap();
+    assert!(matches!(copy(), Err(RecoveryError::Io(m)) if m.contains("missing sealed ops:franken-stack.lock")));
+    assert!(!backup.exists());
+    fs::rename(&saved, primary.join(&path)).unwrap();
+    let full = copy().unwrap();
+    assert_eq!(full.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert_eq!(fs::read(backup.join(&path)).unwrap(), lock.as_slice());
+    fs::rename(&primary, base.join("offline")).unwrap();
+    let verify = || verify_bundle_at_destination(&backup, &sealed.frame_bytes, "origin", "backup",
+        &versions, epochs, Some(rebuild_filings(&backup, &sealed.bundle).unwrap()), 0);
+    let restore = |dir: &std::path::Path| restore_bundle_to_empty_host(&backup, &sealed.frame_bytes,
+        Some(&sealed.bundle_digest_hex), dir, "origin", "restore", &versions, epochs,
+        |dir| rebuild_filings(dir, &sealed.bundle).map(Some));
+
+    fs::rename(backup.join(&path), &saved).unwrap();
+    fs::write(backup.join(&path), b"different lock").unwrap();
+    assert!(matches!(&verify().unwrap().class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::NotMet { reason } if reason.contains("ops:franken-stack.lock")));
+    assert!(matches!(restore(&target), Err(RecoveryError::BundleDigestMismatch { .. })));
+    assert!(!target.exists());
+    fs::rename(backup.join(&path), base.join("corrupt.lock")).unwrap();
+    let partial = base.join("partial");
+    let report = verify().unwrap();
+    for class in [ReplayClass::Integrity, ReplayClass::Decode] {
+        assert_eq!(report.class_statuses[&class], ReplayClassStatus::Partial {
+            missing: vec!["missing_receipt:ops:franken-stack.lock".into()],
+        });
+    }
+    assert_eq!(restore(&partial).unwrap(), report);
+    assert!(!partial.join(&path).exists());
+    fs::rename(&saved, backup.join(&path)).unwrap();
+    assert_eq!(restore(&target).unwrap(), full);
+    assert_eq!(fs::read(target.join(&path)).unwrap(), lock.as_slice());
+}
+
+#[test]
 fn registry_bytes_are_pinned_across_retry_loss_and_restore() {
     use fpline_ledger::recovery::{prepare_recovery_bundle_with_registries, registry_digest};
     let base = temp_dir("registries");

@@ -22,6 +22,9 @@ pub const ERB_CURRENT_VERSION: u16 = 2;
 /// Canonical projection digest at the original cut. Only a genesis rebuild
 /// can supply the observation for this receipt (§39.5).
 pub const PROJECTION_DIGEST_RECEIPT: &str = "projection:genesis:v1";
+/// Exact franken-stack.lock bytes archived for this anchor. Older bundles
+/// retain the digest alone and have no such receipt.
+pub const STACK_LOCK_RECEIPT: &str = "ops:franken-stack.lock";
 /// Maximum bounded wire body size (8 MiB).
 pub const MAX_ERB_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum entries in any single ERB collection (prevents DoS on malformed length prefixes).
@@ -247,6 +250,9 @@ impl EvidenceRecoveryBundle {
         for r in &self.external_receipts {
             if r.receipt_id.trim().is_empty() || r.digest == [0u8; 32] {
                 return Err(CodecError::InvalidField("external_receipt"));
+            }
+            if r.receipt_id == STACK_LOCK_RECEIPT && r.digest != self.stack_lock_digest {
+                return Err(CodecError::InvalidField("stack_lock_receipt"));
             }
         }
         for a in &self.absence_list {

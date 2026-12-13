@@ -71,6 +71,15 @@ def run(binary, cli, log):
     }
     if cli:
         inputs["bin:fpline"] = tl.blake3_file(cli)
+    lock_digest = inputs["stack_lock"].split(":", 1)[1]
+    lock = Path("ops") / f"franken-stack-{lock_digest}.lock"
+
+    def policy_bytes_match(data_dir, manifest):
+        archived = data_dir / lock
+        return (manifest["stack_lock_included"] is True and manifest["stack_lock_digest"] == lock_digest
+                and registry_bytes_match(data_dir, manifest["registries"]) and archived.is_file()
+                and not archived.is_symlink() and tl.blake3_file(str(archived)) == inputs["stack_lock"])
+
     label, inputs["commit"] = tl.commit_digest(str(ROOT), list(inputs.values()))
     writer = tl.TestlogWriter("BD-308", str(ROOT), str(SCRIPT), "m0", inputs, label,
                               replay_argv=["env", f"FPLINED_BIN={binary}", f"FPLINE_BIN={cli}", "bash", str(SCRIPT)])
@@ -131,7 +140,7 @@ def run(binary, cli, log):
                 archive = Path("ops") / f"{anchor}.json"
                 sealed = (primary / archive).read_bytes()
                 copied = ((backup / relative).read_bytes() == frame and (backup / archive).read_bytes() == sealed
-                          and registry_bytes_match(primary, registries) and registry_bytes_match(backup, registries)
+                          and policy_bytes_match(primary, prepared) and policy_bytes_match(backup, prepared)
                           and not (backup / "projection").exists())
                 record("erb.backup.copy", copied, (time.monotonic() - started) * 1000, None,
                        "Backup differs from the sealed source", {"frame": tl.blake3_bytes(frame), "anchor": tl.blake3_bytes(sealed)})
@@ -163,7 +172,7 @@ def run(binary, cli, log):
                     **cut, "destination": str(full), "include_blinding_vault": True,
                 }, lambda d: d["forecast_recovery"] == "verified" and d["backup_verified"] is True
                    and d["backup_complete"] is False and d["backup_placement"] == "same_device"
-                   and d["registries"] == registries and registry_bytes_match(full, registries)
+                   and d["registries"] == registries and policy_bytes_match(full, d)
                    and forecast_cut(d["backup_report"], latest) and (full / archive).read_bytes() == sealed
                    and tl.blake3_file(str(full / vault)) == sealed_vault,
                    f"fpline1:{km.WORLD}:erb:m0:cut2:FY2025:g0", latest)["data"]
@@ -186,19 +195,24 @@ def run(binary, cli, log):
                    f"fpline1:{km.WORLD}:erb:m0:restore1:FY2025:g0")
                 report = restored["data"]["report"]
                 verify_full = {"digest": forecast_copy["bundle_digest"], "destination": str(full), "verify_rebuild": True}
-                # The running administrator embeds this registry too. It cannot
-                # make a missing archived copy count as destination evidence.
+                # The administrator embeds both files. Neither local copy
+                # can stand in for a missing file on the backup host.
                 registry = full / "ops" / f"registry-{registries['verbs.toml']['blake3']}.toml"
-                held = registry.rename(work / "retained-verbs.toml")
-                try:
-                    request("registry.missing", admin, "replay.bundle.verify", verify_full,
-                            lambda d: not registry.exists() and d["forecast_recovery"] == "verified"
-                            and all(d["report"]["classes"][c] == {
-                                "status": "partial", "missing": ["missing_receipt:registry:verbs.toml"],
-                            } for c in ("integrity", "decode")))
-                finally:
-                    if not registry.exists():
-                        held.rename(registry)
+                for step, archived, receipt_id in [
+                    ("registry.missing", registry, "registry:verbs.toml"),
+                    ("stack_lock.missing", full / lock, "ops:franken-stack.lock"),
+                ]:
+                    held = archived.rename(work / f"retained-{archived.name}")
+                    try:
+                        request(step, admin, "replay.bundle.verify", verify_full,
+                                lambda d, path=archived, name=receipt_id:
+                                not path.exists() and d["forecast_recovery"] == "verified"
+                                and all(d["report"]["classes"][c] == {
+                                    "status": "partial", "missing": [f"missing_receipt:{name}"],
+                                } for c in ("integrity", "decode")))
+                    finally:
+                        if not archived.exists():
+                            held.rename(archived)
                 request("forecast.verify_dest", admin, "replay.bundle.verify", verify_full,
                         lambda d: d["forecast_recovery"] == "verified" and d["report"] == forecast_copy["backup_report"])
                 request("forecast.install", admin, "replay.restore.run", {
@@ -219,7 +233,7 @@ def run(binary, cli, log):
                         and not (target / "projection/stale.db").exists())
                 request("restore.step4_verify", cold, "replay.bundle.show", {"digest": pin},
                         lambda d: d["bundle_digest"] == pin and d["anchor_id"] == anchor
-                        and d["registries"] == registries and registry_bytes_match(target, registries)
+                        and d["registries"] == registries and policy_bytes_match(target, d)
                         and not primary.exists() and not backup.exists())
                 classes = report["classes"]
                 missing = "forecast_blinding_vault(OPEN-SUB-14)"
@@ -230,7 +244,7 @@ def run(binary, cli, log):
                        "Unexpected recovery classes or missing evidence", {"report": tl.blake3_bytes(tl.canonical_json(report).encode())})
             with running(*boot, "forecast", recovered) as cold:
                 request("registry.reopen", cold, "replay.bundle.show", {"digest": forecast_copy["bundle_digest"]},
-                        lambda d: d["registries"] == registries and registry_bytes_match(recovered, registries)
+                        lambda d: d["registries"] == registries and policy_bytes_match(recovered, d)
                         and not primary.exists() and not full.exists())
                 request("forecast.reopen", cold, "forecast.show", lookup,
                         lambda d: not primary.exists() and not full.exists()

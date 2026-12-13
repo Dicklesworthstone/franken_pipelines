@@ -19,7 +19,7 @@ use fpline_formats::CodecError;
 use fpline_formats::erb::{
     BundleAbsenceEntry, BundleCasEntry, BundleExternalReceipt, BundleSegmentEntry,
     DestinationInventory, ERB_CURRENT_VERSION, EvidenceRecoveryBundle, FMT_ERB_KIND, ReplayClass,
-    PROJECTION_DIGEST_RECEIPT, ReplayClassStatus, evaluate_replay_classes,
+    PROJECTION_DIGEST_RECEIPT, ReplayClassStatus, STACK_LOCK_RECEIPT, evaluate_replay_classes,
 };
 use fpline_formats::frame::{self, VersionPolicy};
 
@@ -264,6 +264,34 @@ fn erb_absence_listed() {
             );
         }
         other => panic!("expected Integrity Partial, got {other:?}"),
+    }
+}
+
+#[test]
+fn archived_stack_lock_must_match_the_cut_on_both_readers() {
+    let legacy = sample_bundle().canonicalized().unwrap();
+    let mut sealed = legacy.clone();
+    sealed.external_receipts.push(BundleExternalReceipt {
+        receipt_id: STACK_LOCK_RECEIPT.into(), digest: legacy.stack_lock_digest,
+    });
+    let sealed = sealed.canonicalized().unwrap();
+    assert_ne!(legacy.erb_id().unwrap(), sealed.erb_id().unwrap());
+    for version in [1, ERB_CURRENT_VERSION] {
+        for bundle in [&legacy, &sealed] {
+            let wire = bundle.encode_frame(version).unwrap();
+            let (decoded, reader) = EvidenceRecoveryBundle::decode_frame(&wire).unwrap();
+            assert_eq!(reader, version);
+            assert_eq!(decoded.bundle_digest().unwrap(), bundle.bundle_digest().unwrap());
+            assert_eq!(decoded.external_receipts, bundle.external_receipts);
+        }
+        // Keep the wire checksum valid and change only the receipt digest.
+        let wire = sealed.encode_frame(version).unwrap();
+        let mut body = wire[frame::HEADER_LEN..wire.len() - frame::CHECKSUM_LEN].to_vec();
+        let receipt = body.windows(32).rposition(|d| d == sealed.stack_lock_digest).unwrap();
+        body[receipt] ^= 1;
+        let changed = frame::encode(FMT_ERB_KIND, version, &body, body.len()).unwrap();
+        assert!(matches!(EvidenceRecoveryBundle::decode_frame(&changed),
+            Err(CodecError::InvalidField("stack_lock_receipt"))));
     }
 }
 

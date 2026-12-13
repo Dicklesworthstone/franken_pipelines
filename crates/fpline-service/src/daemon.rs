@@ -2271,7 +2271,7 @@ impl ServiceNode {
                 Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
             },
         };
-        let prepared = match fpline_ledger::recovery::prepare_recovery_bundle_with_registries(
+        let prepared = match fpline_ledger::recovery::prepare_recovery_bundle_with_policy(
             &self.data_dir,
             fpline_ledger::recovery::PrepareBundleInput {
                 anchor_id: anchor.anchor_id.clone(),
@@ -2288,6 +2288,7 @@ impl ServiceNode {
             Some(projection_digest),
             Some(&|batches, vault| self.check_forecast_openings(batches, vault, &self.cas, None)),
             registries,
+            Some(STACK_LOCK_BYTES),
         ) {
             Ok(p) => p,
             Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
@@ -3880,6 +3881,11 @@ fn erb_manifest_json(
     let rc = fpline_registry::canonical::CanonicalReplayClasses::embedded();
     let m0: Vec<&str> = rc.m0_qualified_classes().into_iter().map(|c| c.id.as_str()).collect();
     let mut data = erb_object(fpline_formats::erb::encode_manifest_json(erb_id, digest_hex, b, &m0))?;
+    // Show the historical pin even when this binary embeds a newer stack.
+    // Only destination verification can establish that the file survived.
+    let included = b.external_receipts.iter().any(|r| r.receipt_id == fpline_formats::erb::STACK_LOCK_RECEIPT);
+    data.insert("stack_lock_digest".into(), JsonValue::string(Digest::from_bytes(b.stack_lock_digest).to_hex()));
+    data.insert("stack_lock_included".into(), JsonValue::Bool(included));
     let registries = b.registry_epochs.iter().map(|(name, epoch)| {
         let digest = fpline_ledger::recovery::registry_digest(b, name);
         (name.clone(), JsonValue::Object(BTreeMap::from([

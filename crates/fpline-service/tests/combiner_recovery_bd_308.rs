@@ -418,6 +418,29 @@ fn registry_compatibility_tracks_bytes_and_sealed_epochs_not_session_policy() {
     let data = first.envelope.data();
     let id = data["erb_id"].as_str().unwrap();
     let sealed = fpline_ledger::recovery::load_bundle_by_id_or_digest(&backup, id).unwrap();
+    let lock = include_bytes!("../../../franken-stack.lock");
+    let lock_digest = hash::hash(lock);
+    assert_eq!(data["stack_lock_digest"], JsonValue::string(lock_digest.to_hex()));
+    assert_eq!(data["stack_lock_included"], JsonValue::Bool(true));
+    assert_eq!(sealed.bundle.stack_lock_digest, *lock_digest.as_bytes());
+    let slot = sealed.bundle.external_receipts.binary_search_by(|r|
+        r.receipt_id.as_str().cmp("ops:franken-stack.lock")).unwrap();
+    assert_eq!(sealed.bundle.external_receipts[slot].digest, *lock_digest.as_bytes());
+    let lock_path = format!("ops/franken-stack-{lock_digest}.lock");
+    for dir in [&primary, &backup] {
+        assert_eq!(fs::read(dir.join(&lock_path)).unwrap(), lock.as_slice());
+    }
+    let mut historical = sealed.bundle.clone();
+    historical.external_receipts.remove(slot);
+    let previous = hash::hash(b"earlier stack");
+    historical.stack_lock_digest = *previous.as_bytes();
+    let old_id = historical.erb_id().unwrap();
+    fs::write(primary.join(format!("erb/{old_id}.erb")), historical.encode_frame(1).unwrap()).unwrap();
+    let shown = call(&mut node, &who, "replay.bundle.show",
+        BTreeMap::from([("erb_id".into(), JsonValue::string(old_id))]), None);
+    assert_eq!(shown.exit, ExitCode::Ok, "{}", shown.human);
+    assert_eq!(shown.envelope.data()["stack_lock_digest"], JsonValue::string(previous.to_hex()));
+    assert_eq!(shown.envelope.data()["stack_lock_included"], JsonValue::Bool(false));
     let expected = [
         ("gates.toml", CanonicalGates::embedded().digest()),
         ("verbs.toml", CanonicalVerbs::embedded().digest()),
@@ -496,6 +519,8 @@ fn registry_compatibility_tracks_bytes_and_sealed_epochs_not_session_policy() {
         ])));
     }
     assert_eq!(fs::read_to_string(target.join(&path)).unwrap(), bytes);
+    assert_eq!(fs::read(target.join(&lock_path)).unwrap(), lock.as_slice());
+    assert!(!target.join("franken-stack.lock").exists());
     assert!(!target.join(format!("ops/registry-{}.toml", CanonicalReplayClasses::embedded().digest())).exists());
 
     // Both new-write guards now fail. An exact committed retry must still

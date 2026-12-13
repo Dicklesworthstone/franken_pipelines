@@ -45,7 +45,8 @@ fn cold_restore_retains_the_filing_cut_and_reports_the_missing_vault() {
             "erb.ingest", "erb.source_replay", "erb.prepare", "erb.backup.verify_dest",
             "restore.step1_digest", "restore.step2_install", "restore.step3_rebuild", "restore.step4_verify",
             "forecast.register", "forecast.source", "forecast.omitted", "forecast.prepare",
-            "registry.missing", "forecast.verify_dest", "forecast.install", "registry.reopen", "forecast.reopen",
+            "registry.missing", "stack_lock.missing", "forecast.verify_dest", "forecast.install",
+            "registry.reopen", "forecast.reopen",
         ].map(String::from));
     }
     let result = cmd.output().expect("run the M0 ERB script");
@@ -62,7 +63,7 @@ fn cold_restore_retains_the_filing_cut_and_reports_the_missing_vault() {
         "run.start", "erb.ingest", "erb.source_replay", "erb.prepare", "erb.backup.copy",
         "forecast.register", "forecast.source", "forecast.omitted", "forecast.prepare",
         "erb.backup.verify_dest", "restore.step1_digest", "restore.step2_install",
-        "registry.missing", "forecast.verify_dest", "forecast.install",
+        "registry.missing", "stack_lock.missing", "forecast.verify_dest", "forecast.install",
         "restore.step3_rebuild", "restore.step4_verify", "restore.step5_report",
         "registry.reopen", "forecast.reopen", "run.end",
     ]);
