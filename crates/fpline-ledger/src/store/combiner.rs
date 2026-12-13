@@ -581,9 +581,7 @@ impl LedgerStore {
         }
         paths.sort();
         let reader = OsDurableFs::new();
-        let mut selected = self.batches.clone();
-        let mut selected_files = self.active_segments.clone();
-        let mut committed = BTreeMap::new();
+        let mut records = Vec::with_capacity(paths.len());
         let mut checkpoint = CommitCheckpoint::default();
         let mut decisions = BTreeSet::new();
         for path in paths {
@@ -595,52 +593,73 @@ impl LedgerStore {
             if path.file_name().and_then(|n| n.to_str()) != Some(expected_name.as_str()) {
                 return Err(integrity("combiner filename does not bind its transaction id"));
             }
+            let digest = hash::hash(&bytes);
+            decisions.insert(digest);
+            checkpoint.observe(&record, digest);
+            records.push(record);
+        }
+        checkpoint.recover(&self.root_dir, &decisions)?;
+
+        // A marker's filename hashes its id, not its place in a chain. Visit
+        // each context's longest committed snapshot first. Its verified prefix
+        // can reproduce a lost earlier member even without an ordinary rollover.
+        // Only members named by a decision participate, never staged files.
+        let mut selected = self.batches.clone();
+        let mut selected_files = self.active_segments.clone();
+        let mut members: Vec<_> = records.iter().flat_map(|r| &r.members).collect();
+        members.sort_unstable_by_key(|m| std::cmp::Reverse(m.seq));
+        for member in members {
+            let current = selected.entry(member.context).or_default();
+            let snapshot = Self::read_combiner_snapshot(
+                &journal, member.context, member.seq, member.snapshot_digest, current,
+            )?;
+            let mut contents = SegmentContents::default();
+            match verify_segment_against_history(member.context, &snapshot, member.seq, true, &[], Some(&mut contents)) {
+                F2Disposition::Healthy { last_seq, head_digest, .. }
+                    if last_seq == member.seq && head_digest == member.head_digest => {}
+                _ => return Err(integrity(format!("invalid committed member {} seq {}", member.context, member.seq))),
+            }
+            if current.iter().zip(&contents.batches).any(|(a, b)| a.digest() != b.digest()) {
+                return Err(integrity(format!("conflicting committed history for {}", member.context)));
+            }
+            if contents.batches.len() > current.len() {
+                if self.degraded.contains_key(&member.context) {
+                    return Err(integrity(format!("{} needs reviewed repair before transaction replay", member.context)));
+                }
+                *current = contents.batches;
+                selected_files.insert(member.context, SegmentPin {
+                    len: snapshot.len(), digest: member.snapshot_digest, origin: SegmentOrigin::Snapshot,
+                });
+            }
+        }
+
+        // Reconcile each decision in its original member order. Its receipt
+        // commits to the MMR at that sequence, excluding any later batches.
+        let mut committed = BTreeMap::new();
+        for record in records {
             let mut receipts = Vec::with_capacity(record.members.len());
             let mut submitted = Vec::with_capacity(record.members.len());
             for member in &record.members {
-                let snapshot = Self::read_combiner_snapshot(
-                    &journal, member.context, member.seq, member.snapshot_digest,
-                    self.batches_for(member.context),
-                )?;
-                let mut contents = SegmentContents::default();
-                match verify_segment_against_history(member.context, &snapshot, member.seq, true, &[], Some(&mut contents)) {
-                    F2Disposition::Healthy { last_seq, head_digest, .. }
-                        if last_seq == member.seq && head_digest == member.head_digest => {}
-                    _ => return Err(integrity(format!("invalid committed member {} seq {}", member.context, member.seq))),
-                }
-                let batches = contents.batches;
+                let batches = selected.get(&member.context)
+                    .and_then(|chain| chain.get(..usize::try_from(member.seq).ok()?))
+                    .ok_or_else(|| integrity("missing committed prefix"))?;
                 let last = batches.last().ok_or_else(|| integrity("empty committed member"))?;
-                if last.combiner_tx_id.as_deref() != Some(record.transaction_id.as_str()) {
+                if last.combiner_tx_id.as_deref() != Some(record.transaction_id.as_str())
+                    || last.digest() != member.head_digest
+                {
                     return Err(integrity("member batch does not name its combiner transaction"));
                 }
                 submitted.push(last.clone());
-                receipts.push(receipt(&record, member, &batches));
-                let current = selected.entry(member.context).or_default();
-                if current.iter().zip(&batches).any(|(a, b)| a.digest() != b.digest()) {
-                    return Err(integrity(format!("conflicting committed history for {}", member.context)));
-                }
-                if batches.len() > current.len() {
-                    if self.degraded.contains_key(&member.context) {
-                        return Err(integrity(format!("{} needs reviewed repair before transaction replay", member.context)));
-                    }
-                    *current = batches;
-                    selected_files.insert(member.context, SegmentPin {
-                        len: snapshot.len(), digest: member.snapshot_digest, origin: SegmentOrigin::Snapshot,
-                    });
-                }
+                receipts.push(receipt(&record, member, batches));
             }
             if request_digest(&submitted) != record.request_digest {
                 return Err(integrity("combiner submitted-input digest mismatch"));
             }
-            let digest = hash::hash(&bytes);
-            decisions.insert(digest);
-            checkpoint.observe(&record, digest);
             let id = record.transaction_id.clone();
             if committed.insert(id, CommittedTransaction { record, receipts }).is_some() {
                 return Err(integrity("duplicate combiner transaction id"));
             }
         }
-        checkpoint.recover(&self.root_dir, &decisions)?;
         // Check the entire resulting history, including transaction batches now
         // carried by later ordinary generations. Missing ancestor markers must
         // not be mistaken for legacy evidence or an absent transaction.
@@ -730,9 +749,8 @@ impl LedgerStore {
         {
             return Ok(bytes);
         }
-        // A reviewed repair may have retained the damaged journal member and
-        // published a new ordinary generation. Accept it only when its exact
-        // prefix reproduces the original committed bytes, not merely the head.
+        // A verified ordinary generation or later committed member can
+        // supply the exact old bytes. Never rewrite the damaged source.
         if let Ok(count) = usize::try_from(seq)
             && let Some(prefix) = history.get(..count)
         {

@@ -59,9 +59,12 @@ M0 as-of queries (`BD-026`), and composable log-suffix anchor diffs (`BD-027`).
   exposing any recovered transaction. The original transaction id returns its
   original receipts after recovery; changed inputs under that id conflict.
 - Ordinary appends after a combiner commit use a new segment generation and
-  retain the journal snapshots. Recovery checks ancestor commit records even
-  when their batches are also present in later ordinary generations. Reviewed
-  repair cannot discard one member of a committed transaction.
+  retain the journal snapshots. Recovery checks the longest committed chain
+  first for each context. A later committed snapshot or ordinary generation
+  can supply an earlier member only if its prefix reproduces the exact segment
+  digest in the original decision. Recovery leaves the source files untouched
+  and computes each receipt at its original sequence. Reviewed repair cannot
+  discard one member of a committed transaction.
 - `verified_batch_matches` checks the live cut and its dependencies without
   writing or changing writer state. `log show --context <ctx> --batch <id>`
   resolves an exact batch or transaction ID for authorized operators. A unique
@@ -126,8 +129,6 @@ M0 as-of queries (`BD-026`), and composable log-suffix anchor diffs (`BD-027`).
 - 1,000-seed lab fault injection (`BD-031`), `GATE-CORE-10` 30-gas-day replay (`BD-030`),
   `GATE-TRENCH-LAB-01` (`BD-109`), and `fplined` CLI/socket wiring (`BD-046`) live in their
   owning beads.
-- Legacy cross-context batches without a commit record fail closed: their
-  atomicity cannot be established from separate context files. A missing or
-  damaged journal snapshot is recoverable only when a retained ordinary
-  generation reproduces its exact committed bytes. Otherwise reopening refuses;
-  this change does not add an offline repair or legacy migration command.
+- Legacy cross-context batches without a commit record still fail closed.
+  Recovery requires every original decision and enough verified history to
+  reproduce every committed member. Staged snapshots cannot fill a gap.

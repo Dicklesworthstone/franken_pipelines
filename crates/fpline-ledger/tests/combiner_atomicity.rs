@@ -491,6 +491,105 @@ fn corrupt_or_missing_committed_member_stops_the_entire_reopen() {
 }
 
 #[test]
+fn later_decisions_reproduce_exact_earlier_members_in_either_marker_order() {
+    // Swap the ids so the source successor sorts both before and after its
+    // ancestor. Filing and source have different successor transactions.
+    for [first, next] in [["one", "two"], ["two", "one"]] {
+        let dir = directory("recover-prefix");
+        let mut store = baseline(&dir);
+        stage(&mut store, first, entries()).unwrap();
+        let original = store.commit_staged_transaction(first).unwrap();
+        let source = store.active_segment_path(ContextId::CellSrc);
+        let filing = store.active_segment_path(ContextId::CellFil);
+        let source_bytes = fs::read(&source).unwrap();
+        let filing_bytes = fs::read(&filing).unwrap();
+        let mut participants = entries();
+        let filing_entry = participants.pop().unwrap();
+        stage(&mut store, next, participants).unwrap();
+        let source_receipt = store.commit_staged_transaction(next).unwrap();
+        stage(&mut store, "three", vec![filing_entry]).unwrap();
+        let filing_receipt = store.commit_staged_transaction("three").unwrap();
+        let expected = store.all_heads();
+        let active = [ContextId::CellSrc, ContextId::CellFil].map(|ctx| store.active_segment_path(ctx));
+        let checkpoint = dir.join("combiner.heads");
+        let saved = fs::read(&checkpoint).unwrap();
+        drop(store);
+
+        let retained = dir.join("retained-original");
+        fs::rename(&source, &retained).unwrap();
+        let damaged = &filing_bytes[..filing_bytes.len() - 1];
+        fs::write(&filing, damaged).unwrap();
+        let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(reopened.all_heads(), expected);
+        assert_eq!([ContextId::CellSrc, ContextId::CellFil].map(|ctx| reopened.active_segment_path(ctx)), active);
+        stage(&mut reopened, first, entries()).unwrap();
+        assert_eq!(reopened.commit_staged_transaction(first).unwrap(), original);
+        assert_eq!(reopened.commit_staged_transaction(next).unwrap(), source_receipt);
+        assert_eq!(reopened.commit_staged_transaction("three").unwrap(), filing_receipt);
+        assert_eq!(fs::read(&checkpoint).unwrap(), saved);
+        assert_eq!(commit_paths(&dir).len(), 3);
+        append(&mut reopened, ContextId::CellSrc, "ordinary-after", "source-writer");
+        let after = reopened.all_heads();
+        drop(reopened);
+        let mut again = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(again.all_heads(), after);
+        assert_eq!(again.commit_staged_transaction(first).unwrap(), original);
+        assert!(!source.exists());
+        assert_eq!(fs::read(retained).unwrap(), source_bytes);
+        assert_eq!(fs::read(filing).unwrap(), damaged);
+    }
+}
+
+#[test]
+fn reconstruction_needs_both_decisions_and_the_exact_original_segment_digest() {
+    use fpline_formats::frame::{self, VersionPolicy};
+
+    let dir = directory("prefix-authority");
+    let mut store = baseline(&dir);
+    stage(&mut store, "parent", entries()).unwrap();
+    let receipts = store.commit_staged_transaction("parent").unwrap();
+    let parent = commit_paths(&dir).pop().unwrap();
+    let checkpoint = dir.join("combiner.heads");
+    let earlier = fs::read(&checkpoint).unwrap();
+    let member = store.active_segment_path(ContextId::CellFil);
+    stage(&mut store, "child", entries()).unwrap();
+    store.commit_staged_transaction("child").unwrap();
+    let child = commit_paths(&dir).into_iter().find(|path| path != &parent).unwrap();
+    let later = fs::read(&checkpoint).unwrap();
+    drop(store);
+    fs::rename(&member, dir.join("saved-member")).unwrap();
+    let refused = || {
+        assert!(matches!(LedgerStore::open(&dir, "local_testfs"), Err(LedgerError::CombinerIntegrity { .. })));
+        assert!(!member.exists());
+    };
+    // A crash before the child decision can leave fully flushed snapshots.
+    // Neither the checkpoint nor those orphan bytes grant recovery authority.
+    fs::rename(&child, dir.join("saved-child")).unwrap();
+    fs::write(&checkpoint, earlier).unwrap();
+    refused();
+    fs::rename(dir.join("saved-child"), child).unwrap();
+    fs::write(&checkpoint, &later).unwrap();
+    fs::rename(&parent, dir.join("saved-parent")).unwrap();
+    refused();
+
+    // Change only the last member's snapshot digest, preserving its claimed
+    // head, the request digest and the frame CRC. The child still matches.
+    let marker = fs::read(dir.join("saved-parent")).unwrap();
+    let mut body = frame::decode(&marker, 0x4C43, VersionPolicy::initial(), 65536).unwrap().body.to_vec();
+    *body.last_mut().unwrap() ^= 1;
+    let changed = frame::encode(0x4C43, 1, &body, 65536).unwrap();
+    fs::write(&parent, &changed).unwrap();
+    refused();
+    assert_eq!(fs::read(&parent).unwrap(), changed);
+    assert_eq!(fs::read(&checkpoint).unwrap(), later);
+    fs::rename(&parent, dir.join("changed-parent")).unwrap();
+    fs::rename(dir.join("saved-parent"), parent).unwrap();
+    let mut recovered = LedgerStore::open(&dir, "local_testfs").unwrap();
+    assert_eq!(recovered.commit_staged_transaction("parent").unwrap(), receipts);
+    assert!(!member.exists());
+}
+
+#[test]
 fn displaced_journal_cannot_publish_or_silently_lose_committed_members() {
     let dir = directory("displaced-journal");
     let mut store = baseline(&dir);
