@@ -182,6 +182,7 @@ fn parse_daemon_command_opt(
     // including the --flag=value form emitted by typed read actions.
     let mut args = BTreeMap::new();
     let mut closure_forbidden_from_json = false;
+    let recovery = verb.starts_with("replay.bundle.") || verb == "replay.restore.run";
     let tariff_source_mode = verb == "tariff.ceiling" && !is_tariff_witness_mode(rest);
     let normalized = if matches!(verb, "filing.query" | "ratebase.known_answer" | "forecast.show")
         || tariff_source_mode
@@ -209,7 +210,7 @@ fn parse_daemon_command_opt(
         Some(normalize_anchor_diff_options(rest)?)
     } else if verb == "explain.id" {
         Some(normalize_explain_options(rest)?)
-    } else if matches!(
+    } else if recovery || matches!(
         verb,
         "ratebase.screen"
             | "ratebase.screen.register"
@@ -217,7 +218,7 @@ fn parse_daemon_command_opt(
             | "forecast.resolve"
             | "forecast.receipt.record"
     ) {
-        Some(normalize_domain_options(verb, rest)?)
+        Some(normalize_domain_options(verb, rest, recovery)?)
     } else {
         None
     };
@@ -244,6 +245,15 @@ fn parse_daemon_command_opt(
 
     let mut i = 0;
     while i < rest.len() {
+        // A positional ID and a later flag write the same key. Do not let
+        // the latter silently redirect a verified restore or backup.
+        if recovery && let Some(flag) = rest[i].strip_prefix("--") {
+            let name = flag.split_once('=').map_or(flag, |(name, _)| name);
+            let name = if name == "cut" { "anchor" } else { name };
+            if args.contains_key(&name.replace('-', "_")) {
+                return Err("recovery options must be supplied exactly once");
+            }
+        }
         if verb.starts_with("gate.")
             && let Some(flag) = rest[i].strip_prefix("--")
             && !matches!(flag, "input-digest" | "admitted-m0-input" | "closure-forbidden" | "source-digest" | "required-right")
@@ -343,6 +353,12 @@ fn parse_daemon_command_opt(
             }
             "--rebuild-projections" => {
                 args.insert("rebuild_projections".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            flag if recovery && (flag.starts_with("--verify-rebuild=") || flag.starts_with("--include-blinding-vault=")) => {
+                let (name, value) = flag.split_once('=').ok_or("missing recovery flag value")?;
+                let enabled = value.parse::<bool>().map_err(|_| "recovery flag must be true or false")?;
+                args.insert(name[2..].replace('-', "_"), JsonValue::Bool(enabled));
                 i += 1;
             }
             "--verify-rebuild" => {
@@ -1881,10 +1897,16 @@ fn parse_daemon_command_opt(
 /// Preserve existing screen options while accepting the catalog's lossless
 /// equals form. A spaced option's value is copied untouched, even when it looks
 /// like another option. Explicit false booleans stay distinct from absence.
-fn normalize_domain_options(verb: &str, words: &[&str]) -> Result<Vec<String>, &'static str> {
+fn normalize_domain_options(verb: &str, words: &[&str], recovery: bool) -> Result<Vec<String>, &'static str> {
     let mut output = Vec::new();
     let mut words = words.iter().copied().peekable();
     while let Some(word) = words.next() {
+        if recovery && matches!(word.split_once('=').map_or(word, |(name, _)| name),
+            "--verify-rebuild" | "--include-blinding-vault")
+        {
+            output.push(word.to_owned());
+            continue;
+        }
         if verb == "forecast.resolve" && word == "--outcome-occurred" {
             output.push(word.to_owned());
             let value = words.next_if(|value| matches!(*value, "true" | "false")).unwrap_or("true");
@@ -1912,7 +1934,12 @@ fn normalize_domain_options(verb: &str, words: &[&str]) -> Result<Vec<String>, &
                 | "--require-complete" | "--require-rules" | "--strict-receipt" | "--panel"
                 | "--require-basis-join" | "--only-eligible-downloads")
                 && let Some(value) = words.next()
-            { output.push(value.to_owned()); }
+            {
+                if recovery && value.starts_with("--") {
+                    return Err("missing recovery option value");
+                }
+                output.push(value.to_owned());
+            }
         }
     }
     Ok(output)
@@ -2484,6 +2511,75 @@ mod tests {
             let words = ["filing", "query"].into_iter().chain(rest).collect::<Vec<_>>();
             assert!(super::parse_daemon_command(&words, &catalog).is_err());
         }
+    }
+
+    #[test]
+    fn recovery_catalog_commands_keep_the_selected_host_digest_and_boolean_options() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let pin = JsonValue::string("0123456789abcdef".repeat(4));
+        let id = JsonValue::string("erb_0123456789abcdef");
+        let path = JsonValue::string("backup host/slot=2 ");
+        let anchor = JsonValue::string("anc_0000000000000001");
+        for enabled in [false, true] {
+            for (verb, mut args) in [
+                ("replay.bundle.check", BTreeMap::from([
+                    ("anchor".into(), anchor.clone()), ("destination".into(), path.clone()),
+                    ("include_blinding_vault".into(), JsonValue::Bool(enabled)),
+                ])),
+                ("replay.bundle.prepare", BTreeMap::from([
+                    ("key".into(), JsonValue::string("fpline1:sho.deplocal.1:erb:m0:prepare:FY2025:g0")),
+                    ("anchor".into(), anchor.clone()), ("destination".into(), path.clone()),
+                    ("include_blinding_vault".into(), JsonValue::Bool(enabled)),
+                ])),
+                ("replay.bundle.show", BTreeMap::from([
+                    ("erb_id".into(), id.clone()), ("destination".into(), path.clone()),
+                    ("expected_digest".into(), pin.clone()),
+                ])),
+                ("replay.bundle.verify", BTreeMap::from([
+                    ("erb_id".into(), id.clone()), ("destination".into(), path.clone()),
+                    ("expected_digest".into(), pin.clone()), ("verify_rebuild".into(), JsonValue::Bool(enabled)),
+                ])),
+                ("replay.restore.run", BTreeMap::from([
+                    ("key".into(), JsonValue::string("fpline1:sho.deplocal.1:erb:m0:restore:FY2025:g0")),
+                    ("digest".into(), id.clone()), ("source_dir".into(), path.clone()),
+                    ("expected_digest".into(), pin.clone()), ("target".into(), JsonValue::string("empty host")),
+                ])),
+            ] {
+                let cmd = catalog.validate_input(verb, args.clone()).unwrap();
+                let rendered = catalog.render_argv(&cmd).unwrap();
+                let words: Vec<_> = rendered[1..].iter().map(String::as_str).collect();
+                let parsed = parse_daemon_command_fast(&words).unwrap().unwrap();
+                assert_eq!(parsed.verb, verb);
+                let key = args.remove("key");
+                assert_eq!(parsed.idempotency_key.as_deref(), key.as_ref().and_then(JsonValue::as_str));
+                assert_eq!(parsed.args, args, "{rendered:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_cli_refuses_overwritten_pins_and_redirected_paths() {
+        for tail in [
+            vec!["bundle", "show", "first", "--erb-id", "second"],
+            vec!["bundle", "verify", "--digest=first", "--digest", "second"],
+            vec!["bundle", "verify", "--verify-rebuild", "--verify-rebuild=false"],
+            vec!["bundle", "verify", "--verify-rebuild=maybe"],
+            vec!["bundle", "prepare", "--cut", "first", "--anchor=second"],
+            vec!["bundle", "check", "--destination=one", "--destination", "two"],
+            vec!["restore", "run", "first", "--digest", "second"],
+            vec!["restore", "run", "--source-dir", "one", "--source-dir=two"],
+            vec!["restore", "run", "--target=one", "--target", "two"],
+            vec!["restore", "run", "--target", "--source-dir", "backup"],
+            vec!["restore", "run", "--expected-digest", "first", "--expected-digest=second"],
+        ] {
+            let words = ["replay"].into_iter().chain(tail).collect::<Vec<_>>();
+            assert!(parse_daemon_command_fast(&words).is_err(), "{words:?}");
+        }
+        let parsed = parse_daemon_command_fast(&[
+            "replay", "bundle", "verify", "erb_0123456789abcdef", "--verify-rebuild", "--destination=backup",
+        ]).unwrap().unwrap();
+        assert_eq!(parsed.args["destination"], JsonValue::string("backup"));
+        assert_eq!(parsed.args["verify_rebuild"], JsonValue::Bool(true));
     }
 
     #[test]

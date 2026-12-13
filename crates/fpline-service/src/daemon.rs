@@ -216,6 +216,9 @@ pub(crate) struct BackupOptions<'a> {
 pub(crate) fn backup_options<'a>(
     primary: &Path, args: &'a BTreeMap<String, JsonValue>,
 ) -> Result<BackupOptions<'a>, (&'static str, &'static str, ExitCode)> {
+    if ["source_dir", "target", "digest", "erb_id", "expected_digest"].iter().any(|key| args.contains_key(*key)) {
+        return Err(("InvalidDestination", "Prepare takes an anchor and an optional backup destination.", ExitCode::Usage));
+    }
     let destination = replay_destination(args).map_err(|m| ("InvalidDestination", m, ExitCode::Usage))?;
     let domain = optional_str_arg(args, "destination_domain", "backup-domain")
         .map_err(|m| ("InvalidDomain", m, ExitCode::Usage))?;
@@ -2352,12 +2355,73 @@ impl ServiceNode {
         self.reply_ok(verb, Some(anchor.anchor_id), data, summary)
     }
 
+    // Both positional operands and named arguments can carry either form.
+    // Resolve them identically for inspection, verification and installation.
+    // Always pass the full pin to the reader, even when the short ID matches.
+    fn recovery_selector<'a>(
+        &self, verb: &str, args: &'a BTreeMap<String, JsonValue>,
+    ) -> Result<&'a str, ServiceReply> {
+        let restore = verb == "replay.restore.run";
+        let invalid = |message| self.reply_refusal(verb, 201, "InvalidBundleSelector", message, ExitCode::Usage, vec![]);
+        if restore && args.contains_key("destination") {
+            return Err(invalid("Use --source-dir and --target for restore."));
+        }
+        if !restore && (args.contains_key("source_dir") || args.contains_key("target")) {
+            return Err(invalid("Use --destination to read a backup directory."));
+        }
+        let mut id: Option<&str> = None;
+        let mut digest: Option<&str> = None;
+        let mut selected = false;
+        for name in ["erb_id", "digest", "expected_digest"] {
+            let Some(value) = args.get(name) else { continue };
+            if value == &JsonValue::Null { continue; }
+            selected |= name != "expected_digest";
+            let Some(pin) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                return Err(invalid("Bundle identifiers must be nonblank strings."));
+            };
+            if pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if digest.replace(pin).is_some_and(|other| !pin.eq_ignore_ascii_case(other)) {
+                    return Err(invalid("Conflicting bundle digests."));
+                }
+            } else if name == "expected_digest" {
+                return Err(invalid("--expected-digest requires the full 64-hex bundle digest."));
+            } else if id.replace(pin).is_some_and(|other| other != pin) {
+                return Err(invalid("Conflicting bundle identifiers."));
+            }
+        }
+        if let (Some(id), Some(pin)) = (id, digest)
+            && id != format!("erb_{}", pin[..16].to_ascii_lowercase())
+        {
+            return Err(invalid("Bundle ID disagrees with the supplied digest."));
+        }
+        digest.or(id).filter(|_| selected).ok_or_else(|| self.reply_refusal(verb, 201,
+            if restore { "MissingDigest" } else { "MissingErbId" },
+            "Supply an erb_ ID or a full 64-hex bundle digest.", ExitCode::Usage, vec![]))
+    }
+
+    fn load_recovery_bundle(
+        &self, session: &VerifiedSession, verb: &str, args: &BTreeMap<String, JsonValue>,
+    ) -> Result<(PathBuf, fpline_ledger::recovery::PreparedErbArtifact), ServiceReply> {
+        let needle = self.recovery_selector(verb, args)?;
+        let dir = replay_destination(args)
+            .map_err(|m| self.reply_refusal(verb, 201, "InvalidDestination", m, ExitCode::Usage, vec![]))?
+            .map_or_else(|| self.data_dir.clone(), Path::to_owned);
+        let loaded = fpline_ledger::recovery::load_bundle_by_id_or_digest(&dir, needle)
+            .map_err(|e| self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]))?;
+        if loaded.bundle.world_id != session.world.to_string() {
+            return Err(self.reply_refusal_for(Some(session), None, verb, 305, "WorldMismatch",
+                "ERB bundle belongs to a different world than the caller session.", ExitCode::Authorization, vec![]));
+        }
+        Ok((dir, loaded))
+    }
+
     pub(crate) fn handle_replay_bundle_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         let verb = "replay.bundle.show";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
-        let Some(needle) = args.get("erb_id").or_else(|| args.get("digest")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingErbId", "replay bundle show requires <erb_id|digest>.", ExitCode::Usage, vec![]); };
-        let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&self.data_dir, needle) { Ok(v) => v, Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]) };
-        if loaded.bundle.world_id != session.world.to_string() { return self.reply_refusal_for(Some(session), None, verb, 305, "WorldMismatch", "ERB bundle belongs to a different world than the caller session.", ExitCode::Authorization, vec![]); }
+        let (_, loaded) = match self.load_recovery_bundle(session, verb, args) {
+            Ok(found) => found,
+            Err(reply) => return reply,
+        };
         let data = match erb_manifest_json(&loaded.erb_id, &loaded.bundle_digest_hex, &loaded.bundle) {
             Ok(data) => data,
             Err(e) => return self.reply_refusal(verb, 201, "ErbManifestEncodingFailed", &e, ExitCode::DomainLaw, vec![]),
@@ -2368,16 +2432,11 @@ impl ServiceNode {
     pub(crate) fn handle_replay_bundle_verify(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         let verb = "replay.bundle.verify";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
-        let Some(needle) = args.get("erb_id").or_else(|| args.get("digest")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingErbId", "replay bundle verify requires <erb_id|digest>.", ExitCode::Usage, vec![]); };
-        let dest_opt = match replay_destination(args) { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidDestination", m, ExitCode::Usage, vec![]) };
         let verify_rebuild = match optional_bool_arg(args, "verify_rebuild", false) { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
-        let dest_dir = dest_opt.map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
-        // The selected host must supply its own readable recovery manifest.
-        let loaded = match fpline_ledger::recovery::load_bundle_by_id_or_digest(&dest_dir, needle) {
-            Ok(v) => v,
-            Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]),
+        let (dest_dir, loaded) = match self.load_recovery_bundle(session, verb, args) {
+            Ok(found) => found,
+            Err(reply) => return reply,
         };
-        if loaded.bundle.world_id != session.world.to_string() { return self.reply_refusal_for(Some(session), None, verb, 305, "WorldMismatch", "ERB bundle belongs to a different world than the caller session.", ExitCode::Authorization, vec![]); }
         if anchor_number(&loaded.bundle.anchor_id).is_none() {
             return self.reply_refusal(verb, 201, "ErbVerifyFailed",
                 "Service verification requires a numbered, sealed service anchor.", ExitCode::DomainLaw, vec![]);
@@ -2542,7 +2601,10 @@ impl ServiceNode {
             Err(reply) if idem_key.is_some_and(|k| !k.trim().is_empty()) => return reply,
             result => result,
         };
-        let Some(digest) = args.get("digest").or_else(|| args.get("erb_id")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingDigest", "replay restore run requires --digest <erb-digest|erb_>.", ExitCode::Usage, vec![]); };
+        let digest = match self.recovery_selector(verb, args) {
+            Ok(pin) => pin,
+            Err(reply) => return reply,
+        };
         let Some(target) = args.get("target").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal(verb, 201, "MissingTarget", "replay restore run requires --target <empty-dir>.", ExitCode::Usage, vec![]); };
         let src_opt = match optional_opt_str_arg(args, "source_dir") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidSourceDir", m, ExitCode::Usage, vec![]) };
         let source_dir = src_opt.map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());

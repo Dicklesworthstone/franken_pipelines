@@ -184,17 +184,22 @@ def run(binary, cli, log):
                    f"fpline1:{km.WORLD}:erb:m0:cut2:FY2025:g0", latest)["data"]
             primary.rename(work / "offline")
             with running(*boot, "admin", work / "admin") as admin:
+                request("erb.backup.show", admin, "replay.bundle.show", {
+                    "erb_id": erb_id, "destination": str(backup), "expected_digest": pin.upper(),
+                }, lambda d: d["bundle_digest"] == pin and d["anchor_id"] == anchor
+                   and d["registries"] == registries and policy_bytes_match(backup, d)
+                   and not primary.exists())
                 verify = {"digest": pin, "destination": str(backup), "verify_rebuild": True}
                 verified = request("erb.backup.verify_dest", admin, "replay.bundle.verify", verify,
                                    lambda d: d["report"]["erb_id"] == erb_id and d["report"]["projections_rebuilt_from_genesis"])
-                request("restore.step1_digest", admin, "replay.bundle.verify", {**verify, "digest": pin.upper()},
+                request("restore.step1_digest", admin, "replay.bundle.verify", {**verify, "erb_id": erb_id, "digest": pin.upper()},
                         lambda d: len(pin) == 64 and erb_id == "erb_" + pin[:16]
                         and d["report"] == verified["data"]["report"] and not target.exists())
                 stale = backup / "projection" / "stale.db"
                 stale.parent.mkdir()
                 stale.write_bytes(b"must not be installed")
                 restored = request("restore.step2_install", admin, "replay.restore.run", {
-                    "digest": pin, "source_dir": str(backup), "target": str(target),
+                    "digest": pin, "expected_digest": pin.upper(), "source_dir": str(backup), "target": str(target),
                     "destination_domain": "recovery-host-c",
                 }, lambda d: not d["already_prepared"] and d["report"]["anchor_id"] == anchor
                    and (target / archive).read_bytes() == sealed and (target / relative).read_bytes() == frame,

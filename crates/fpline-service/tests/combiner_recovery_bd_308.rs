@@ -662,6 +662,11 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
         ("destination_domain", JsonValue::string(" "), ExitCode::Usage),
         ("destination_domain", JsonValue::Bool(true), ExitCode::Usage),
         ("include_blinding_vault", JsonValue::string("false"), ExitCode::Usage),
+        ("source_dir", JsonValue::string(primary.to_string_lossy()), ExitCode::Usage),
+        ("target", JsonValue::string(target.to_string_lossy()), ExitCode::Usage),
+        ("expected_digest", JsonValue::string("0".repeat(64)), ExitCode::Usage),
+        ("digest", JsonValue::string("0".repeat(64)), ExitCode::Usage),
+        ("erb_id", JsonValue::string("erb_0000000000000000"), ExitCode::Usage),
     ] {
         let mut invalid = args.clone();
         invalid.insert(arg.into(), value);
@@ -823,9 +828,65 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert_eq!(refused.exit, ExitCode::DomainLaw, "{}", refused.human);
     assert!(refused.human.contains("projection digest"), "{}", refused.human);
     assert!(!refused_target.exists());
+
+    // A short ID authenticates only the first eight bytes. Even a pin with
+    // exactly that prefix must be checked against the selected frame.
+    let pin = data["bundle_digest"].as_str().unwrap();
+    let mut wrong_tail = pin.to_owned();
+    wrong_tail.replace_range(63.., if pin.ends_with('0') { "1" } else { "0" });
+    let restore_key = Some("fpline1:sho.deplocal.1:erb:m0:restore:FY2025:g0");
+    for verb in ["replay.bundle.show", "replay.bundle.verify", "replay.restore.run"] {
+        let restore = verb == "replay.restore.run";
+        let key = if restore { restore_key } else { None };
+        let mut selected = BTreeMap::from([("erb_id".into(), data["erb_id"].clone())]);
+        let host = if restore { "source_dir" } else { "destination" };
+        selected.insert(host.into(), JsonValue::string(backup.to_string_lossy()));
+        if restore {
+            selected.insert("target".into(), JsonValue::string(target.to_string_lossy()));
+        }
+        for name in ["digest", "expected_digest"] {
+            let mut forged = selected.clone();
+            forged.insert(name.into(), JsonValue::string(&wrong_tail));
+            let reply = call(verb, forged, key);
+            assert_eq!(reply.exit, ExitCode::DomainLaw, "{verb} {name}: {}", reply.human);
+            assert_eq!(reply.envelope.refusal().unwrap().title(), "BundleNotFound");
+        }
+        let mut pinned = selected.clone();
+        pinned.insert("digest".into(), data["bundle_digest"].clone());
+        let other_host = if restore { "destination" } else { "source_dir" };
+        for (name, value) in [
+            ("erb_id", JsonValue::string(&wrong_id)),
+            ("expected_digest", JsonValue::string(&wrong_tail)),
+            ("expected_digest", data["erb_id"].clone()),
+            ("expected_digest", JsonValue::string(" ")),
+            ("expected_digest", JsonValue::Bool(false)),
+            (other_host, JsonValue::string(primary.to_string_lossy())),
+        ] {
+            let mut conflicting = pinned.clone();
+            conflicting.insert(name.into(), value);
+            let reply = call(verb, conflicting, key);
+            assert_eq!(reply.exit, ExitCode::Usage, "{verb} {name}: {}", reply.human);
+            assert_eq!(reply.envelope.refusal().unwrap().title(), "InvalidBundleSelector");
+        }
+        assert!(!target.exists());
+        if !restore {
+            selected.insert("expected_digest".into(), JsonValue::string(pin.to_ascii_uppercase()));
+            let reply = call(verb, selected, key);
+            assert_eq!(reply.exit, ExitCode::Ok, "{verb}: {}", reply.human);
+            if verb == "replay.bundle.show" {
+                assert_eq!(reply.envelope.data()["bundle_digest"], data["bundle_digest"]);
+            } else {
+                assert_eq!(reply.envelope.data()["report"].get("erb_id"), Some(&data["erb_id"]));
+            }
+        }
+    }
     let frame = backup.join("erb").join(format!("{}.erb", data["erb_id"].as_str().unwrap()));
     let retained_frame = root.join("retained.erb");
     fs::rename(&frame, &retained_frame).unwrap();
+    let mut show = BTreeMap::from([("erb_id".into(), data["erb_id"].clone())]);
+    assert_eq!(call("replay.bundle.show", show.clone(), None).exit, ExitCode::Ok);
+    show.insert("destination".into(), JsonValue::string(backup.to_string_lossy()));
+    assert_eq!(call("replay.bundle.show", show, None).exit, ExitCode::DomainLaw);
     assert_eq!(call("replay.bundle.verify", verify.clone(), None).exit, ExitCode::DomainLaw);
     fs::write(&frame, b"truncated").unwrap();
     assert_eq!(call("replay.bundle.verify", verify.clone(), None).exit, ExitCode::DomainLaw);
@@ -854,12 +915,15 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert_eq!(rebuild(&call("replay.bundle.verify", verify, None)), JsonValue::Bool(false));
     assert!(!journal.exists());
     fs::rename(saved, journal).unwrap();
+    // No refused selector may consume the restore key or create the target.
     let restored = call("replay.restore.run", BTreeMap::from([
+        ("erb_id".into(), data["erb_id"].clone()),
         ("digest".into(), data["bundle_digest"].clone()),
+        ("expected_digest".into(), JsonValue::string(pin.to_ascii_uppercase())),
         ("source_dir".into(), JsonValue::string(backup.to_string_lossy())),
         ("target".into(), JsonValue::string(target.to_string_lossy())),
         ("destination_domain".into(), JsonValue::string("restore-host")),
-    ]), Some("fpline1:sho.deplocal.1:erb:m0:restore:FY2025:g0"));
+    ]), restore_key);
     assert_eq!(rebuild(&restored), JsonValue::Bool(true));
     assert!(restored.human.contains("partial"));
     assert!(!root.join("restored").exists());

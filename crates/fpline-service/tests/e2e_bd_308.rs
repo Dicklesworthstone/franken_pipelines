@@ -42,7 +42,7 @@ fn cold_restore_retains_the_filing_cut_and_reports_the_missing_vault() {
     if let Some(cli) = std::env::var_os("FPLINE_BIN").filter(|s| !s.is_empty()) {
         ctx.expected_bin_digests.insert("fpline".into(), binary_digest(Path::new(&cli)));
         ctx.require_exec_steps.extend([
-            "erb.ingest", "erb.source_replay", "erb.prepare", "erb.backup.verify_dest",
+            "erb.ingest", "erb.source_replay", "erb.prepare", "erb.backup.show", "erb.backup.verify_dest",
             "restore.step1_digest", "restore.step2_install", "restore.step3_rebuild", "restore.step4_verify",
             "forecast.register", "forecast.source", "forecast.omitted", "forecast.prepare",
             "registry.missing", "stack_lock.missing", "tzif.missing", "forecast.verify_dest", "forecast.install",
@@ -62,7 +62,7 @@ fn cold_restore_retains_the_filing_cut_and_reports_the_missing_vault() {
     assert_eq!(steps, [
         "run.start", "erb.ingest", "erb.source_replay", "erb.prepare", "erb.backup.copy",
         "forecast.register", "forecast.source", "forecast.omitted", "forecast.prepare",
-        "erb.backup.verify_dest", "restore.step1_digest", "restore.step2_install",
+        "erb.backup.show", "erb.backup.verify_dest", "restore.step1_digest", "restore.step2_install",
         "registry.missing", "stack_lock.missing", "tzif.missing", "forecast.verify_dest", "forecast.install",
         "restore.step3_rebuild", "restore.step4_verify", "restore.step5_report",
         "registry.reopen", "forecast.reopen", "run.end",

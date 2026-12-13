@@ -1054,7 +1054,11 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "replay.bundle.show",
         "replay_bundle_show",
         "Show a sealed FMT-ERB-1 bundle manifest, lane join, absence list, and supported replay classes (BD-308).",
-        vec![str_arg("erb_id", "Bundle ID (erb_...) or 64-hex bundle digest.", true)],
+        vec![
+            str_arg("erb_id", "Bundle ID (erb_...) or 64-hex bundle digest.", true),
+            str_arg("expected_digest", "Require this full 64-hex bundle digest.", false),
+            str_arg("destination", "Read the manifest from this backup directory.", false),
+        ],
         None,
     );
     add_daemon(
@@ -1063,6 +1067,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "Verify a sealed FMT-ERB-1 bundle against bytes on a separate failure-domain destination, with optional clean-room projection rebuild check (BD-308).",
         vec![
             str_arg("erb_id", "Bundle ID (erb_...) or 64-hex bundle digest.", true),
+            str_arg("expected_digest", "Require this full 64-hex bundle digest.", false),
             str_arg("destination", "Backup directory path to verify.", false),
             str_arg("destination_domain", "Separate failure-domain host identifier.", false),
             bool_arg("verify_rebuild", "Rebuild projections from bundle ledger segments into a clean temp dir and verify digest match."),
@@ -1085,6 +1090,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "Five-step empty-host restore rebuilding projections from genesis (interactive admin only, no MCP; BD-308).",
         vec![
             str_arg("digest", "Pinned 64-hex bundle digest or erb_ ID.", true),
+            str_arg("expected_digest", "Require this full 64-hex bundle digest before installation.", false),
             str_arg("target", "Empty destination host data directory.", true),
             str_arg("source_dir", "Backup source directory holding sealed ledger/, cas/, and erb/.", false),
             str_arg("destination_domain", "Recovery host domain identifier.", false),
