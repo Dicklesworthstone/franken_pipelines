@@ -23,7 +23,7 @@ use fpline_runtime::storage::{
 };
 
 use crate::anchor::{Anchor, anchor_number, decode_stored_anchor_json};
-use crate::batch::{ContextId, LedgerBatch};
+use crate::batch::{ContextId, DeltaRecord, LedgerBatch};
 use crate::store::{LedgerStore, RecoveryCut};
 
 fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
@@ -364,6 +364,10 @@ struct SealedLedger {
     cut: RecoveryCut,
 }
 
+fn ledger_deltas(cut: &RecoveryCut) -> impl Iterator<Item = &DeltaRecord> {
+    cut.batches.values().flatten().flat_map(|batch| &batch.deltas)
+}
+
 #[derive(Clone, Copy)]
 enum LedgerSource {
     Primary,
@@ -566,10 +570,7 @@ pub fn prepare_recovery_bundle_checked(
                 continue;
             }
             let bytes = read_regular_bytes(&path)?;
-            let record = ObSealRecord::decode_frame(&bytes).map_err(|e| RecoveryError::Io(e.to_string()))?;
-            if !valid_seal_name(name) || name != format!("{}.obseal", record.obligation_id) {
-                return Err(RecoveryError::Io(format!("invalid CAS journal filename {name}")));
-            }
+            check_seal(name, &bytes)?;
             external_receipts.push(BundleExternalReceipt {
                 receipt_id: format!("cas_seal:{name}"),
                 digest: *hash(&bytes).as_bytes(),
@@ -578,9 +579,7 @@ pub fn prepare_recovery_bundle_checked(
     }
 
     let mut lane_tags = input.extra_lanes;
-    for batch in cut.batches.values().flatten() {
-        lane_tags.extend(batch.deltas.iter().map(|delta| delta.lane.clone()));
-    }
+    lane_tags.extend(ledger_deltas(&cut).map(|delta| delta.lane.clone()));
     let blinding_vault_included = if input.include_blinding_vault && let Some(bytes) = read_vault(data_dir)? {
         check_forecasts(check_vault, &cut, Some(&bytes))?;
         lane_tags.insert("internal".into());
@@ -619,7 +618,7 @@ pub fn prepare_recovery_bundle_checked(
     for object_ref in referenced_cas_gaps(data_dir, &bundle, &cut, None)? {
         bundle.absence_list.push(BundleAbsenceEntry {
             object_ref,
-            reason: "referenced by the sealed ledger but unavailable at preparation".into(),
+            reason: "referenced by the sealed recovery cut but unavailable at preparation".into(),
         });
     }
     let bundle = bundle.canonicalized()?;
@@ -935,6 +934,11 @@ fn verified_cut_from(
     if actual.segments != bundle.segments || !actual.receipts.iter().eq(expected) {
         return Err(RecoveryError::Io("ledger contents differ from the sealed recovery cut".into()));
     }
+    // Segment metadata only gives the context's minimum classification.
+    // Individual records can require additional lanes, even within one segment.
+    if ledger_deltas(&actual.cut).any(|delta| !bundle.lane_tags.contains(&delta.lane)) {
+        return Err(CodecError::InvalidField("lane_join").into());
+    }
     Ok((actual.cut, archive))
 }
 
@@ -953,31 +957,23 @@ pub fn read_verified_bundle_histories(
     Ok(verified_cut(dir, bundle)?.0.batches)
 }
 
-// Walk the ledger, not just the surviving CAS files. A referenced root
-// may have disappeared before preparation, even in a non-projected context.
-// A listed but subsequently lost file already has its own inventory status.
+// Check every retained manifest, including objects outside ledger deltas.
+// Track delta references separately to catch roots lost before preparation.
+// Listed files lost after sealing already have their own inventory status.
 fn referenced_cas_gaps(
     dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut,
     observed: Option<&DestinationInventory>,
 ) -> Result<BTreeSet<String>, RecoveryError> {
-    let required: BTreeSet<_> = cut.batches.values().flatten()
-        .flat_map(|b| b.deltas.iter().filter_map(|d| d.cas_root)).collect();
+    let mut unlisted: BTreeSet<_> = ledger_deltas(cut).filter_map(|d| d.cas_root).collect();
     let mut gaps = BTreeSet::new();
-    if required.is_empty() {
-        return Ok(gaps);
-    }
-    let roots: BTreeMap<_, _> = bundle.external_receipts.iter()
-        .map(|r| (r.receipt_id.as_str(), r.digest)).collect();
     let chunks: BTreeMap<_, _> = bundle.cas_objects.iter()
         .map(|c| (c.root_digest, c.byte_len)).collect();
     let mut complete = Vec::new();
-    for root in required {
-        let id = format!("cas_root:{root}");
-        let Some(expected) = roots.get(id.as_str()) else {
-            gaps.insert(id);
-            continue;
-        };
-        if observed.is_some_and(|inv| inv.receipt_digests.get(&id) != Some(expected)) {
+    for receipt in &bundle.external_receipts {
+        let Some(root) = cas_receipt_root(&receipt.receipt_id)? else { continue };
+        unlisted.remove(&root);
+        let expected = &receipt.digest;
+        if observed.is_some_and(|inv| inv.receipt_digests.get(&receipt.receipt_id) != Some(expected)) {
             continue;
         }
         let bytes = read_regular_bytes(&dir.join("cas/roots").join(format!("{root}.root")))?;
@@ -1014,6 +1010,7 @@ fn referenced_cas_gaps(
             complete.push(root);
         }
     }
+    gaps.extend(unlisted.into_iter().map(|root| format!("cas_root:{root}")));
     // The CAS verifier also checks the full raw SHA-256 in chunk order.
     if !complete.is_empty() {
         CasStore::inspect_existing(dir.join("cas"), |cas| {
@@ -1038,15 +1035,27 @@ fn check_cas_coverage(
 fn valid_seal_name(name: &str) -> bool {
     name.strip_prefix("obseal_").and_then(|s| s.strip_suffix(".obseal"))
         .and_then(|s| s.parse::<u64>().ok())
-        .is_some_and(|n| name == format!("obseal_{n:08}.obseal"))
+        .is_some_and(|n| n < u64::MAX && name == format!("obseal_{n:08}.obseal"))
+}
+
+fn check_seal(name: &str, bytes: &[u8]) -> Result<(), RecoveryError> {
+    let record = ObSealRecord::decode_frame(bytes).map_err(|e| RecoveryError::Io(e.to_string()))?;
+    if !valid_seal_name(name) || name != format!("{}.obseal", record.obligation_id) {
+        return Err(RecoveryError::Io(format!("invalid CAS journal filename {name}")));
+    }
+    Ok(())
+}
+
+fn cas_receipt_root(id: &str) -> Result<Option<Digest>, RecoveryError> {
+    let Some(stem) = id.strip_prefix("cas_root:") else { return Ok(None) };
+    let digest = parse_hex32_lower(stem).ok_or_else(||
+        RecoveryError::Io(format!("refusing non-canonical bundle cas_root receipt `{id}`")))?;
+    Ok(Some(Digest::from_bytes(digest)))
 }
 
 fn cas_receipt_path(id: &str) -> Result<Option<(&'static str, String)>, RecoveryError> {
-    if let Some(stem) = id.strip_prefix("cas_root:") {
-        if parse_hex32_lower(stem).is_none() {
-            return Err(RecoveryError::Io(format!("refusing non-canonical bundle cas_root receipt `{id}`")));
-        }
-        return Ok(Some(("roots", format!("{stem}.root"))));
+    if let Some(root) = cas_receipt_root(id)? {
+        return Ok(Some(("roots", format!("{root}.root"))));
     }
     if let Some(name) = id.strip_prefix("cas_seal:") {
         if !valid_seal_name(name) {
@@ -1118,10 +1127,16 @@ fn inventory_cas(
         let Some((section, name)) = cas_receipt_path(&entry.receipt_id)? else { continue };
         let parent = if section == "roots" { &roots } else { &journal };
         if let Some(parent) = parent {
-            let path = parent.join(name);
+            let path = parent.join(&name);
             if is_regular_present(&path)? {
                 let bytes = read_regular_bytes(&path)?;
-                inv.receipt_digests.insert(entry.receipt_id.clone(), *hash(&bytes).as_bytes());
+                let digest = *hash(&bytes).as_bytes();
+                // A historical seal can outlive its object. Check its identity
+                // even when there is no complete root to open the store for.
+                if section == "journal" && digest == entry.digest {
+                    check_seal(&name, &bytes)?;
+                }
+                inv.receipt_digests.insert(entry.receipt_id.clone(), digest);
             }
         }
     }

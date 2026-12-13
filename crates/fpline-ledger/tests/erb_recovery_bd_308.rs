@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fpline_core::hash::hash;
+use fpline_formats::CodecError;
 use fpline_formats::erb::{ERB_CURRENT_VERSION, EvidenceRecoveryBundle, ReplayClass, ReplayClassStatus};
 use fpline_ledger::batch::{ContextId, DeltaRecord};
 use fpline_ledger::recovery::{
@@ -20,7 +21,7 @@ use fpline_ledger::recovery::{
     verify_bundle_at_destination,
 };
 use fpline_ledger::store::LedgerStore;
-use fpline_object::CasStore;
+use fpline_object::{CasStore, ObSealRecord};
 use fpline_projection::{
     DEFAULT_AMOUNT_SCALE, ProjectionBatch, ProjectionCut, ProjectionEvent, ProjectionStore,
     RegisteredScale, delta_codec::decode_tariff_delta_payload,
@@ -376,6 +377,116 @@ fn generation_retirement_is_pinned_and_a_pending_retirement_stays_local() {
     assert_eq!(fs::read(backup.join(marker)).unwrap(), [0x35; 32]);
 }
 
+// Install a self-consistent frame so a refusal tests the contents of the
+// inventory, rather than a missing file, stale checksum or wrong bundle ID.
+fn install_frame(dir: &std::path::Path, bundle: &EvidenceRecoveryBundle, version: u16) -> Vec<u8> {
+    let frame = bundle.encode_frame(version).unwrap();
+    let id = bundle.erb_id().unwrap();
+    fs::write(dir.join("erb").join(format!("{id}.erb")), &frame).unwrap();
+    frame
+}
+
+#[test]
+fn retained_objects_without_ledger_references_require_all_chunks_and_raw_digest() {
+    let base = temp_dir("cas-only");
+    let primary = base.join("primary");
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join("ops/forecast_vault.json"), b"{}").unwrap();
+    let mut cas = CasStore::open_with_chunk_size(primary.join("cas"), 4).unwrap();
+    let (object, _) = cas.put_bytes(b"abcdabcdX").unwrap();
+    let common = object.chunks[0].digest;
+    assert_eq!(common, object.chunks[1].digest);
+    let prepare = || prepare_recovery_bundle(&primary, make_input("backup", true));
+
+    // The frame CRC and Merkle tree both pass. Only the ordered payload
+    // check can detect this error. No bundle may be published on failure.
+    let path = cas.root_path(object.root);
+    let mut wrong = object.clone();
+    wrong.raw_sha256[0] ^= 1;
+    let bad_bytes = wrong.encode_frame().unwrap();
+    fs::write(&path, &bad_bytes).unwrap();
+    assert!(matches!(prepare(), Err(RecoveryError::Io(m)) if m.contains("SHA-256 mismatch")));
+    assert!(!primary.join("erb").exists());
+    fs::write(&path, object.encode_frame().unwrap()).unwrap();
+    let full = prepare().unwrap();
+    assert!(full.bundle.segments.is_empty());
+    assert!(full.bundle.absence_list.is_empty());
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &full.bundle.registry_epochs;
+    let copy = |artifact: &PreparedErbArtifact, dir: &std::path::Path| {
+        backup_bundle_to_domain(&primary, artifact, dir, "origin", "backup", &versions, epochs)
+    };
+    let saved = base.join("retained");
+    fs::rename(cas.chunk_path(common), &saved).unwrap();
+    let gap = prepare().unwrap();
+    let missing = format!("cas_chunk:{common}");
+    assert_eq!(gap.bundle.absence_list.len(), 1);
+    assert_eq!(gap.bundle.absence_list[0].object_ref, missing);
+    fs::rename(&saved, cas.chunk_path(common)).unwrap();
+    let partial = base.join("partial");
+    let report = copy(&gap, &partial).unwrap();
+    assert!(matches!(&report.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing: items } if items.len() == 1 && items[0].contains(&missing)));
+    assert!(!partial.join(format!("cas/chunks/{common}.chunk")).exists());
+
+    let backup = base.join("full");
+    assert_eq!(copy(&full, &backup).unwrap().class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    let verify = |bytes: &[u8]| verify_bundle_at_destination(
+        &backup, bytes, "origin", "backup", &versions, epochs, false, 0,
+    );
+    // The omitted chunk happens to be on disk. Its presence cannot repair
+    // the incomplete manifest or authorize installing the object.
+    let mut omitted = gap.bundle;
+    omitted.absence_list.clear();
+    let frame = install_frame(&backup, &omitted, ERB_CURRENT_VERSION);
+    assert!(matches!(verify(&frame), Err(RecoveryError::Io(m)) if m.contains(&missing)));
+    let target = base.join("refused");
+    let restore = restore_bundle_to_empty_host(&backup, &frame, None, &target, "origin", "restore",
+        &versions, epochs, |_| -> Result<bool, String> { panic!("incomplete object reached replay") });
+    assert!(matches!(restore, Err(RecoveryError::Io(m)) if m.contains(&missing)));
+    assert!(!target.exists());
+
+    let mut resealed = full.bundle.clone();
+    let root_id = format!("cas_root:{}", object.root);
+    resealed.external_receipts.iter_mut().find(|r| r.receipt_id == root_id).unwrap().digest =
+        *hash(&bad_bytes).as_bytes();
+    fs::write(backup.join(format!("cas/roots/{}.root", object.root)), bad_bytes).unwrap();
+    let frame = install_frame(&backup, &resealed, ERB_CURRENT_VERSION);
+    assert!(matches!(verify(&frame), Err(RecoveryError::Io(m)) if m.contains("SHA-256 mismatch")));
+}
+
+#[test]
+fn historical_seals_must_decode_under_their_own_restartable_names() {
+    let dir = temp_dir("cas-seals");
+    let mut cas = CasStore::open(dir.join("cas")).unwrap();
+    let (object, seal) = cas.put_bytes(b"history").unwrap();
+    // A committed journal record may outlive a collected root.
+    fs::rename(cas.root_path(object.root), dir.join("old-root")).unwrap();
+    let prepare = || prepare_recovery_bundle(&dir, make_input("backup", false));
+    let sealed = prepare().unwrap();
+    assert!(sealed.bundle.absence_list.is_empty());
+    let journal = dir.join("cas/journal");
+    let path = journal.join(format!("{seal}.obseal"));
+    let mut record = ObSealRecord::decode_frame(&fs::read(&path).unwrap()).unwrap();
+    record.obligation_id = "obseal_00000002".into();
+    assert_ne!(record.obligation_id, seal);
+    let bytes = record.encode_frame().unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let mut mislabeled = sealed.bundle;
+    assert_eq!(mislabeled.external_receipts.len(), 1);
+    mislabeled.external_receipts[0].digest = *hash(&bytes).as_bytes();
+    let frame = install_frame(&dir, &mislabeled, ERB_CURRENT_VERSION);
+    let result = verify_bundle_at_destination(&dir, &frame, "origin", "backup",
+        &BTreeSet::from([1, 2]), &mislabeled.registry_epochs, false, 0);
+    assert!(matches!(result, Err(RecoveryError::Io(m)) if m.contains("invalid CAS journal filename")));
+
+    // Reload needs a representable next obligation number.
+    record.obligation_id = format!("obseal_{}", u64::MAX);
+    fs::rename(path, dir.join("previous-seal")).unwrap();
+    fs::write(journal.join(format!("{}.obseal", record.obligation_id)), record.encode_frame().unwrap()).unwrap();
+    assert!(matches!(prepare(), Err(RecoveryError::Io(m)) if m.contains("invalid CAS journal filename")));
+}
+
 #[test]
 fn ledger_cas_references_survive_missing_files_and_exclude_later_objects() {
     let base = temp_dir("cas-coverage");
@@ -450,6 +561,25 @@ fn ledger_cas_references_survive_missing_files_and_exclude_later_objects() {
         assert_eq!(copy.verify_object(b.root).unwrap(), b);
     }).unwrap();
 
+    // The segment context has no minimum operator label. Only replay
+    // reveals that the enclosed deltas require it, on both live versions.
+    let mut labels = full.bundle.clone();
+    labels.lane_tags.insert("review".into());
+    assert_eq!(read_verified_bundle_context(&backup, &labels, ContextId::CellSrc).unwrap().len(), 1);
+    assert!(labels.lane_tags.remove("operator"));
+    assert!(matches!(read_verified_bundle_context(&backup, &labels, ContextId::CellSrc),
+        Err(RecoveryError::Codec(CodecError::InvalidField("lane_join")))));
+    for version in [1, ERB_CURRENT_VERSION] {
+        let frame = install_frame(&backup, &labels, version);
+        let check = verify_bundle_at_destination(&backup, &frame, "origin", "backup", &versions, epochs, false, 0);
+        assert!(matches!(check, Err(RecoveryError::Codec(CodecError::InvalidField("lane_join")))));
+        let target = base.join(format!("downgraded-v{version}"));
+        let restore = restore_bundle_to_empty_host(&backup, &frame, None, &target, "origin", "restore",
+            &versions, epochs, |_| -> Result<bool, String> { panic!("downgraded bundle reached replay") });
+        assert!(matches!(restore, Err(RecoveryError::Codec(CodecError::InvalidField("lane_join")))));
+        assert!(!target.exists());
+    }
+
     // Simulate older inventories that silently omitted a reachable item.
     // Even with the missing bytes on disk, a valid frame cannot hide the gap.
     for (idx, mut incomplete) in [gap.bundle, root_gap.bundle, full.bundle.clone()].into_iter().enumerate() {
@@ -457,8 +587,7 @@ fn ledger_cas_references_survive_missing_files_and_exclude_later_objects() {
         if idx == 2 {
             incomplete.cas_objects[0].byte_len += 1;
         }
-        let bytes = incomplete.encode_frame(ERB_CURRENT_VERSION).unwrap();
-        fs::write(backup.join("erb").join(format!("{}.erb", incomplete.erb_id().unwrap())), &bytes).unwrap();
+        let bytes = install_frame(&backup, &incomplete, ERB_CURRENT_VERSION);
         let check = verify_bundle_at_destination(&backup, &bytes, "origin", "backup", &versions, epochs, false, 0);
         assert!(matches!(check, Err(RecoveryError::Io(ref m))
             if m.contains("unlisted ledger evidence") || m.contains("wrong byte length")));
@@ -799,22 +928,13 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
 
     // 2. Write real CAS chunk + root + forecast blinding vault.
     let chunk_bytes = b"sealed-filing-pdf-payload-bytes";
-    let chunk_dig = *hash(chunk_bytes).as_bytes();
-    let chunk_hex = hex32(&chunk_dig);
-    fs::create_dir_all(src_dir.join("cas").join("chunks")).unwrap();
-    fs::create_dir_all(src_dir.join("cas").join("roots")).unwrap();
-    fs::write(
-        src_dir.join("cas").join("chunks").join(format!("{chunk_hex}.chunk")),
-        chunk_bytes,
-    )
-    .unwrap();
-    let root_bytes = b"FPLN-root-frame-payload";
-    let root_hex = hex32(hash(root_bytes).as_bytes());
-    fs::write(
-        src_dir.join("cas").join("roots").join(format!("{root_hex}.root")),
-        root_bytes,
-    )
-    .unwrap();
+    let mut cas = CasStore::open(src_dir.join("cas")).unwrap();
+    let (object, seal) = cas.put_bytes(chunk_bytes).unwrap();
+    assert_eq!(cas.verify_object(object.root).unwrap(), object);
+    let chunk_hex = hex32(hash(chunk_bytes).as_bytes());
+    let root_hex = object.root.to_hex();
+    let root_bytes = fs::read(cas.root_path(object.root)).unwrap();
+    let seal_bytes = fs::read(src_dir.join("cas/journal").join(format!("{seal}.obseal"))).unwrap();
     fs::create_dir_all(src_dir.join("ops")).unwrap();
     fs::write(
         src_dir.join("ops").join("forecast_vault.json"),
@@ -832,9 +952,11 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
         "must record real FPLN v2 header format_version from disk segments"
     );
     assert_eq!(prepared.bundle.cas_objects.len(), 1);
-    assert_eq!(prepared.bundle.external_receipts.len(), 2);
+    assert_eq!(prepared.bundle.external_receipts.len(), 3);
     assert!(prepared.bundle.external_receipts.iter().any(|r|
-        r.receipt_id == format!("cas_root:{root_hex}") && r.digest == *hash(root_bytes).as_bytes()));
+        r.receipt_id == format!("cas_root:{root_hex}") && r.digest == *hash(&root_bytes).as_bytes()));
+    assert!(prepared.bundle.external_receipts.iter().any(|r|
+        r.receipt_id == format!("cas_seal:{seal}.obseal") && r.digest == *hash(&seal_bytes).as_bytes()));
     assert!(prepared.bundle.external_receipts.iter().any(|r|
         r.receipt_id == "ops:forecast_vault.json"
             && r.digest == *hash(br#"{"fc_bd308_01":{"nonce":"abcd"}}"#).as_bytes()));
@@ -989,6 +1111,10 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
     );
     assert_eq!(restore_rep.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
     assert_eq!(restore_rep.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    CasStore::inspect_existing(restore_dir.join("cas"), |restored| {
+        assert_eq!(restored.verify_object(object.root).unwrap(), object);
+        assert_eq!(restored.obligations()[&seal], ObSealRecord::decode_frame(&seal_bytes).unwrap());
+    }).unwrap();
 
     // 8. Restoring onto a non-empty target, regular file, or overlapping backup dir MUST be refused.
     let non_empty_err = restore_bundle_to_empty_host(
