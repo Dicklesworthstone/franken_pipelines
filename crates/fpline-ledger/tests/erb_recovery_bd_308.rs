@@ -216,6 +216,70 @@ fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restor
 }
 
 #[test]
+fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store() {
+    let base = temp_dir("immutable");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let vault = "ops/forecast_vault.json";
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join(vault), b"first keys").unwrap();
+    let mut writer = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut writer, "first");
+    let first_head = writer.head(ContextId::CellFil);
+    let first = prepare_recovery_bundle(&primary, make_input("backup", true)).unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &first.bundle.registry_epochs;
+    let copy = |prepared, dir: &std::path::Path| backup_bundle_with_rebuild(
+        &primary, prepared, dir, "origin", "backup", &versions, epochs, Some(&rebuild_filings),
+    );
+    fs::create_dir(&backup).unwrap();
+    let lock = fs::File::open(&backup).unwrap();
+    lock.try_lock().unwrap();
+    assert!(matches!(copy(&first, &backup), Err(RecoveryError::Io(e)) if e.contains("lock recovery directory")));
+    assert_eq!(fs::read_dir(&backup).unwrap().count(), 0);
+    drop(lock);
+    let original = copy(&first, &backup).unwrap();
+    assert_eq!(original.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    let heads = fs::read(backup.join("ledger/combiner.heads")).unwrap();
+    let frame = backup.join("erb").join(format!("{}.erb", first.erb_id));
+    commit_pair(&mut writer, "second");
+    let stale = base.join("stale");
+    assert!(copy(&first, &stale).is_err());
+    assert!(!stale.exists());
+    fs::write(primary.join(vault), b"second keys").unwrap();
+    let next = prepare_recovery_bundle(&primary, make_input("backup", true)).unwrap();
+    assert_ne!(next.erb_id, first.erb_id);
+    assert!(matches!(copy(&next, &backup), Err(RecoveryError::Io(e)) if e.contains("occupied")));
+    assert_eq!(copy(&first, &backup).unwrap(), original);
+    assert_eq!(fs::read(backup.join("ledger/combiner.heads")).unwrap(), heads);
+    assert_eq!(fs::read(backup.join(vault)).unwrap(), b"first keys");
+    assert_eq!(fs::read(&frame).unwrap(), first.frame_bytes);
+    assert_eq!(fs::read_dir(backup.join("erb")).unwrap().count(), 1);
+
+    // Even a retry with a usable primary cannot conceal a damaged destination.
+    let saved = base.join("retained-heads");
+    fs::rename(backup.join("ledger/combiner.heads"), &saved).unwrap();
+    let incomplete = copy(&first, &backup).unwrap();
+    assert!(matches!(&incomplete.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing } if missing.iter().any(|s| s == "missing_receipt:ledger:combiner.heads")));
+    assert!(!incomplete.projections_rebuilt_from_genesis);
+    assert!(!backup.join("ledger/combiner.heads").exists());
+    fs::rename(saved, backup.join("ledger/combiner.heads")).unwrap();
+    let fresh = base.join("next");
+    assert_eq!(copy(&next, &fresh).unwrap().class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert_eq!(fs::read(fresh.join(vault)).unwrap(), b"second keys");
+
+    let restored = base.join("restored");
+    let result = restore_bundle_to_empty_host(&backup, &first.frame_bytes,
+        Some(&first.bundle_digest_hex), &restored, "origin", "recovery", &versions, epochs,
+        |dir| rebuild_filings(dir, &first.bundle).map(|_| true)).unwrap();
+    assert_eq!(result.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    let reopened = LedgerStore::open(restored.join("ledger"), "local-posix-fs").unwrap();
+    assert_eq!(reopened.head(ContextId::CellFil), first_head);
+    assert_eq!(fs::read(restored.join(vault)).unwrap(), b"first keys");
+}
+
+#[test]
 fn numbered_anchor_must_match_the_replayed_cut_before_sealing_or_installation() {
     use fpline_ledger::anchor::{encode_stored_anchor_json, publish_anchor};
 

@@ -624,6 +624,37 @@ pub fn backup_bundle_to_domain(
 /// supplies a genesis rebuild against the destination and the decoded frame.
 pub type ProjectionRebuild<'a> = dyn Fn(&Path, &EvidenceRecoveryBundle) -> Result<[u8; 32], String> + 'a;
 
+// One destination holds one ledger and one vault. Hold the directory itself
+// across the emptiness check and publication so there is no lock file to copy.
+fn lock_destination(dir: &Path) -> Result<fs::File, RecoveryError> {
+    let file = fs::File::open(dir)
+        .map_err(|e| RecoveryError::Io(format!("open recovery directory {}: {e}", dir.display())))?;
+    file.try_lock()
+        .map_err(|e| RecoveryError::Io(format!("lock recovery directory {}: {e}", dir.display())))?;
+    Ok(file)
+}
+
+fn existing_backup(dir: &Path, prepared: &PreparedErbArtifact) -> Result<bool, RecoveryError> {
+    let entries = sorted_dir_paths(dir)?;
+    if entries.is_empty() {
+        return Ok(false);
+    }
+    for entry in entries {
+        let meta = fs::symlink_metadata(&entry)
+            .map_err(|e| RecoveryError::Io(format!("inspect {}: {e}", entry.display())))?;
+        if meta.file_type().is_symlink() {
+            return Err(RecoveryError::Io(format!("refusing symlink {}", entry.display())));
+        }
+    }
+    match load_bundle_by_id_or_digest(dir, &prepared.erb_id) {
+        Ok(saved) if saved.frame_bytes == prepared.frame_bytes => Ok(true),
+        Ok(_) | Err(RecoveryError::BundleNotFound(_)) => Err(RecoveryError::Io(
+            "backup destination is occupied by other data, use a fresh directory for a different cut".into(),
+        )),
+        Err(error) => Err(error),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn backup_bundle_with_rebuild(
     source_data_dir: &Path,
@@ -675,9 +706,44 @@ pub fn backup_bundle_with_rebuild(
             observed: obs,
         });
     }
-    let archive = ArchivedCut::pinned(&norm_src, &decoded)?;
+    let verify = || {
+        let rebuilt = rebuild.is_some_and(|run| run(&norm_backup, &decoded).is_ok());
+        verify_bundle_at_destination(
+            &norm_backup, &prepared.frame_bytes, source_domain_id, dest_domain_id,
+            live_segment_versions, available_registry_epochs, rebuilt, 0,
+        )
+    };
+    // A retry must observe the original copy, even if the primary has moved
+    // on or the destination is damaged. Never repair by overwriting evidence.
+    let existing = if is_real_dir_present(&norm_backup)? {
+        let lock = lock_destination(&norm_backup)?;
+        if existing_backup(&norm_backup, prepared)? {
+            return verify();
+        }
+        Some(lock)
+    } else {
+        None
+    };
+    // Refuse copying a newer history under an older seal. A CAS-only tree
+    // still goes through the same inventory and post-transfer cut checks.
+    let archive = if is_real_dir_present(&norm_src.join("ledger"))? {
+        verified_cut(&norm_src, &decoded)?.1
+    } else {
+        ArchivedCut::pinned(&norm_src, &decoded)?
+    };
     let vault = verified_vault(&norm_src, &decoded)?;
-    ensure_real_dir(&norm_backup)?;
+    preflight_cas(&norm_src, &decoded)?;
+    let _guard = match existing {
+        Some(lock) => lock,
+        None => {
+            ensure_real_dir(&norm_backup)?;
+            let lock = lock_destination(&norm_backup)?;
+            if existing_backup(&norm_backup, prepared)? {
+                return verify();
+            }
+            lock
+        }
+    };
     if let Some(entry) = archive {
         entry.install(&norm_backup)?;
     }
@@ -688,27 +754,16 @@ pub fn backup_bundle_with_rebuild(
     if let Some(src_cas) = check_real_subdir_chain(&norm_src, &["cas"])? {
         copy_tree_files(&src_cas, &norm_backup.join("cas"))?;
     }
-    let dst_erb_dir = ensure_real_subdir(&norm_backup, &["erb"])?;
-    write_atomic(
-        &dst_erb_dir.join(format!("{canon_id}.erb")),
-        &prepared.frame_bytes,
-    )?;
-
     if let Some(bytes) = vault {
         install_vault(&norm_backup, &bytes)?;
     }
-
-    let rebuilt = rebuild.is_some_and(|run| run(&norm_backup, &decoded).is_ok());
-    verify_bundle_at_destination(
-        &norm_backup,
-        &prepared.frame_bytes,
-        source_domain_id,
-        dest_domain_id,
-        live_segment_versions,
-        available_registry_epochs,
-        rebuilt,
-        0,
-    )
+    // The source can advance during the copy. Publish the manifest last,
+    // after checking what actually arrived.
+    verified_cut(&norm_backup, &decoded)?;
+    preflight_cas(&norm_backup, &decoded)?;
+    let dst_erb_dir = ensure_real_subdir(&norm_backup, &["erb"])?;
+    write_atomic(&dst_erb_dir.join(format!("{canon_id}.erb")), &prepared.frame_bytes)?;
+    verify()
 }
 
 fn ledger_receipt(id: &str) -> bool {
@@ -975,6 +1030,10 @@ where
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).
     ensure_real_dir(&norm_target)?;
+    let _guard = lock_destination(&norm_target)?;
+    if !sorted_dir_paths(&norm_target)?.is_empty() {
+        return Err(RecoveryError::TargetNotEmpty);
+    }
     if let Some(entry) = archive {
         entry.install(&norm_target)?;
     }
