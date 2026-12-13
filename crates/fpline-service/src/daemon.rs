@@ -18,7 +18,7 @@ use fpline_envelope::{
 };
 use fpline_ledger::{
     Anchor, ContextHead, ContextId, DeltaRecord, F2Disposition, HeadWitness, LedgerStore, RepairPlan,
-    ServedAnchor, ServedContextHead, publish_anchor, verify_segment_bytes,
+    ServedAnchor, ServedContextHead, publish_anchor,
 };
 use fpline_object::CasStore;
 use fpline_projection::{
@@ -296,7 +296,14 @@ impl ServiceNode {
             .map_err(|e| format!("sync service data dir: {e}"))?;
         let anchors = load_anchors(&ops_dir, sessions.active_world())?;
         let mut persisted_anchor_counter = load_anchor_counter(&ops_dir);
-        if let Some(counter) = anchors.keys().filter_map(|id| anchor_number(id)).max() {
+        if let Some((counter, latest)) = anchors.iter()
+            .filter_map(|(id, stored)| anchor_number(id).map(|number| (number, stored)))
+            .max_by_key(|(number, _)| *number)
+        {
+            // Verify before draining queued work, reconciling retry keys or
+            // publishing an anchor over an unexpectedly shortened history.
+            ledger.verify_published_cut(&latest.anchor)
+                .map_err(|e| format!("verify durable anchor {}: {e}", latest.anchor.anchor_id))?;
             persisted_anchor_counter = persisted_anchor_counter.max(counter);
         }
         let ledger_total_seq: u64 = ALL_SERVICE_CONTEXTS.iter().map(|c| ledger.head(*c).seq).sum();
@@ -1034,33 +1041,9 @@ impl ServiceNode {
         }
     }
 
-    /// Inspect a context segment file non-mutatingly with `verify_segment_bytes` (§39.11 F2).
+    /// Diagnosis, quarantine and repair must observe the same committed history.
     pub(crate) fn inspect_context_segment(&self, ctx: ContextId) -> Result<(F2Disposition, Vec<u8>), String> {
-        let seg_path = self.ledger.active_segment_path(ctx);
-        if let Some(ctx_dir) = seg_path.parent() {
-            for dir in [ctx_dir.parent(), Some(ctx_dir)].into_iter().flatten() {
-                match fs::symlink_metadata(dir) {
-                    Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
-                    Ok(_) => return Err(format!("refusing symlink or non-directory ledger dir {}", dir.display())),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(format!("stat ledger dir {}: {e}", dir.display())),
-                }
-            }
-        }
-        if matches!(fs::symlink_metadata(&seg_path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
-            let head = self.ledger.head(ctx);
-            let disp = if head.seq == 0 {
-                F2Disposition::Healthy { context: ctx, last_seq: 0, head_digest: head.digest, mmr_peaks: Vec::new(), source_digest: hash(b"") }
-            } else {
-                F2Disposition::RecordedLoss { context: ctx, damaged_seq: 1, acked_boundary_seq: head.seq, source_digest: hash(b""), reason: "missing committed segment file".into() }
-            };
-            return Ok((disp, Vec::new()));
-        }
-        let bytes = fpline_runtime::storage::DurableFs::read_bytes(&OsDurableFs::new(), &seg_path)
-            .map_err(|e| format!("read segment {}: {e}", seg_path.display()))?;
-        let acked = self.ledger.head(ctx).seq;
-        let disp = verify_segment_bytes(ctx, &bytes, acked, false);
-        Ok((disp, bytes))
+        self.ledger.inspect_active_segment(ctx).map_err(|error| error.to_string())
     }
 
     /// §44.6 `fpline doctor`: fast non-mutating check returning `{id, status, evidence, fix}` rows,

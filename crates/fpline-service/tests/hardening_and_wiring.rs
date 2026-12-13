@@ -2315,6 +2315,161 @@ fn current_review_needs_retained_inputs_and_the_latest_same_cut_witness() {
     assert_eq!(historical.get("data").unwrap().get("verdict_digest"), data.get("verdict_digest"));
 }
 
+fn ledger_failure_args(reason: &str) -> BTreeMap<String, JsonValue> {
+    BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-RB-04")),
+        ("stage".into(), JsonValue::string("M0")),
+        ("outcome".into(), JsonValue::string("FAIL")),
+        ("subject".into(), JsonValue::string("M0")),
+        ("reason".into(), JsonValue::string(reason)),
+    ])
+}
+
+#[test]
+fn acknowledged_gate_history_is_checked_before_repair_and_before_restart_publication() {
+    let ctx = ContextId::CellGate;
+    for shorter in [true, false] {
+        let dir = temp_dir("bd023_published_head");
+        let open = || ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x23; 32], None);
+        let mut node = open().unwrap();
+        let mut roles = all_roles();
+        roles.insert(ServiceRoleCap::CiGateRunner);
+        let ci = node.sessions_mut().issue("ci", roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+        for n in 1..=2 {
+            let key = format!("fpline1:sho.deplocal.1:gate:m0:GATE-RB-04:loss:g{n}");
+            let (exit, env) = call(&mut node, &ci, "gate.register", ledger_failure_args("check"), Some(&key));
+            assert_eq!(exit, ExitCode::Ok, "{env:?}");
+            assert_eq!(node.ledger().head(ctx).seq, n);
+        }
+        let head = node.ledger().head(ctx);
+        let path = node.ledger().active_segment_path(ctx);
+        let saved = dir.join("retained.seg");
+        let original = fs::read(&path).unwrap();
+        let mut history = node.ledger().batches_for(ctx).to_vec();
+        if shorter {
+            history.pop();
+        } else {
+            history[1].batch_id = "different-second-batch".into();
+        }
+        let (replacement, _) = fpline_ledger::encode_segment(ctx, &history, 2).unwrap();
+        fs::rename(&path, &saved).unwrap();
+        fs::write(&path, &replacement).unwrap();
+        let args = BTreeMap::from([("context".into(), JsonValue::string("CELL-GATE"))]);
+        let (exit, env) = call(&mut node, &ci, "log.verify", args.clone(), None);
+        assert_eq!(exit, ExitCode::Ok, "{env:?}");
+        let report = env.get("data").unwrap();
+        assert_eq!(report.get("damage_class"), Some(&JsonValue::string("F2(c):recorded_loss")));
+        assert_eq!(report.get("damaged_seq"), Some(&JsonValue::unsigned(2)));
+        assert_eq!(report.get("auto_repaired"), Some(&JsonValue::Bool(false)));
+        let key = "fpline1:sho.deplocal.1:rep:CELL-GATE:loss:prepare:g1";
+        let (exit, refused) = call(&mut node, &ci, "repair.prepare", args, Some(key));
+        assert_eq!(exit, ExitCode::Degraded, "{refused:?}");
+        assert_eq!(refused.get("refusal").unwrap().get("code"), Some(&JsonValue::string("FPLINE-REF-542")));
+        assert_eq!(node.ledger().head(ctx), head);
+        drop(node);
+        let keys = dir.join("idempotency/idempotency.json");
+        let receipts = fs::read(&keys).unwrap();
+        let archive_size = || fs::read_dir(dir.join("ops")).unwrap().count();
+        let count = archive_size();
+        let error = open().err().expect("startup must refuse an unexplained change to a served cut");
+        assert!(error.contains("CELL-GATE") && error.contains("FPLINE-REF-542"), "{error}");
+        assert_eq!(archive_size(), count);
+        assert_eq!(fs::read(&keys).unwrap(), receipts);
+        assert_eq!(fs::read(&path).unwrap(), replacement);
+        assert_eq!(fs::read(&saved).unwrap(), original);
+        fs::rename(&path, dir.join("diagnosed.seg")).unwrap();
+        fs::rename(saved, &path).unwrap();
+        assert_eq!(open().unwrap().ledger().head(ctx), head);
+    }
+}
+
+#[test]
+fn reviewed_gate_retirement_cannot_transfer_a_lead_decision_to_a_reused_key() {
+    let dir = temp_dir("bd023_reviewed");
+    let open = || ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x42; 32], None);
+    let issue = |node: &mut ServiceNode| node.sessions_mut().issue(
+        "ci", BTreeSet::from([ServiceRoleCap::CiGateRunner, ServiceRoleCap::PublicRead]),
+        CallerSurface::Service, "fplined", 1000,
+    );
+    let mut node = open().unwrap();
+    let ci = issue(&mut node);
+    let lead = node.sessions_mut().issue(
+        "lead", BTreeSet::from([ServiceRoleCap::LeadDecision, ServiceRoleCap::PublicRead]),
+        CallerSurface::InteractiveHuman, "fplined", 1000,
+    );
+    let key = "fpline1:sho.deplocal.1:gate:m0:GATE-RB-04:review:g1";
+    let args = ledger_failure_args("requires a lead decision");
+    let (exit, first) = call(&mut node, &ci, "gate.register", args.clone(), Some(key));
+    assert_eq!(exit, ExitCode::Ok, "{first:?}");
+    let first = first.get("data").unwrap();
+    assert_eq!(first.get("ob_m0_stop_open"), Some(&JsonValue::Bool(true)));
+    let old_id = first.get("record_id").unwrap();
+    let (exit, stop) = call(&mut node, &lead, "gate.decision.register", BTreeMap::from([
+        ("cite".into(), old_id.clone()),
+        ("decision".into(), JsonValue::string("stop")),
+        ("reason".into(), JsonValue::string("acknowledge the first failure")),
+    ]), Some("fpline1:sho.deplocal.1:dec:m0:GATE-RB-04:ack:g1"));
+    assert_eq!(exit, ExitCode::Ok, "{stop:?}");
+    assert_eq!(stop.get("data").unwrap().get("ob_m0_stop_open"), Some(&JsonValue::Bool(false)));
+
+    let ctx = ContextId::CellGate;
+    let path = node.ledger().active_segment_path(ctx);
+    let bytes = fs::read(&path).unwrap();
+    let disposition = fpline_ledger::F2Disposition::StoppedPossiblyCommitted {
+        context: ctx, verified_prefix_seq: 0, verified_head_digest: fpline_ledger::ContextHead::GENESIS.digest,
+        damaged_seq: 1, source_digest: fpline_core::hash::hash(&bytes),
+        reason: "test input requesting retirement of first failure".into(),
+    };
+    let affected = vec![stop.get("anchor").unwrap().as_str().unwrap().to_owned()];
+    let plan = node.ledger_mut().repair_prepare(ctx, &disposition, affected).unwrap();
+    let switched = node.ledger_mut().repair_run(&plan, plan.plan_digest).unwrap();
+    assert_eq!(switched.restored_head, fpline_ledger::ContextHead::GENESIS);
+    let active = node.ledger().active_segment_path(ctx);
+    let empty = fs::read(&active).unwrap();
+    drop(node);
+
+    // Stop after generation switch, before anchor publication. Neither the
+    // generation number alone nor a damaged retirement can authorize recovery.
+    let proof = path.with_file_name(format!("gen-{:06}.retirement", switched.new_generation));
+    let retained = dir.join("retained.retirement");
+    fs::rename(&proof, &retained).unwrap();
+    assert!(open().err().unwrap().contains("FPLINE-REF-542"));
+    fs::write(&proof, [0; 32]).unwrap();
+    assert!(open().err().unwrap().contains("FPLINE-REF-542"));
+    fs::rename(&proof, dir.join("corrupt.retirement")).unwrap();
+    fs::rename(retained, proof).unwrap();
+    let mut node = open().unwrap();
+    let ci = issue(&mut node);
+    let (exit, fresh) = call(&mut node, &ci, "gate.register", args.clone(), Some(key));
+    assert_eq!(exit, ExitCode::Ok, "{fresh:?}");
+    let data = fresh.get("data").unwrap();
+    assert_ne!(data.get("record_id").unwrap(), old_id);
+    assert_eq!(data.get("ob_m0_stop_open"), Some(&JsonValue::Bool(true)));
+    assert_eq!(data.get("already_prepared"), Some(&JsonValue::Bool(false)));
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    drop(node);
+    let mut node = open().unwrap();
+    let ci = issue(&mut node);
+    let (exit, retry) = call(&mut node, &ci, "gate.register", args, Some(key));
+    assert_eq!(exit, ExitCode::Ok, "{retry:?}");
+    let replay = retry.get("data").unwrap();
+    assert_eq!(replay.get("record_id"), data.get("record_id"));
+    assert_eq!(replay.get("already_prepared"), Some(&JsonValue::Bool(true)));
+    assert_eq!(node.ledger().head(ctx).seq, 1);
+    drop(node);
+
+    // The retirement still exists, but a later submission in this generation
+    // has its own published anchor. Rolling it back needs a new review.
+    let current = dir.join("current.seg");
+    fs::rename(&active, &current).unwrap();
+    fs::write(&active, &empty).unwrap();
+    assert!(open().err().unwrap().contains("FPLINE-REF-542"));
+    assert_eq!(fs::read(&active).unwrap(), empty);
+    fs::rename(&active, dir.join("rolled-back.seg")).unwrap();
+    fs::rename(current, active).unwrap();
+    assert_eq!(open().unwrap().ledger().head(ctx).seq, 1);
+}
+
 #[cfg(feature = "m0")]
 #[test]
 fn gate_retries_recover_the_ledger_winner_over_a_well_formed_stale_table() {

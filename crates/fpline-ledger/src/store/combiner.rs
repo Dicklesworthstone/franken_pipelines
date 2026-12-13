@@ -264,9 +264,14 @@ impl LedgerStore {
         };
         let commit_bytes = record.encode()?;
         let journal = self.combiner_dir();
+        // A staged transaction can outlive the directory it was staged in.
+        // Never publish into a different ledger or recreate a lost journal.
+        self.verify_pinned_root_dir()?;
+        Self::check_real_context_dir(&journal, self.committed_combiner.is_empty())?;
         fs::create_dir_all(&journal).map_err(|e| LedgerError::Io {
             detail: format!("create combiner journal `{}`: {e}", journal.display()),
         })?;
+        Self::check_real_context_dir(&journal, false)?;
         let publication = (|| -> Result<(), PersistFault> {
             let mode = fs.flush_mode();
             // The journal directory's own name must survive before it can hold
@@ -393,7 +398,15 @@ impl LedgerStore {
     pub(super) fn load_committed_transactions(&mut self) -> Result<(), LedgerError> {
         let journal = self.combiner_dir();
         let mut paths = Vec::new();
-        if fs::symlink_metadata(&journal).is_ok_and(|m| m.file_type().is_dir()) {
+        // Only a truly absent journal can mean "no transactions". Ignoring
+        // a replaced or unreadable directory would expose pre-commit heads.
+        let present = match fs::symlink_metadata(&journal) {
+            Ok(meta) if meta.is_dir() => true,
+            Ok(_) => return Err(integrity("combiner journal is not a real directory")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(integrity(format!("inspect combiner journal: {e}"))),
+        };
+        if present {
             for entry in fs::read_dir(&journal).map_err(|e| integrity(e.to_string()))? {
                 let entry = entry.map_err(|e| integrity(e.to_string()))?;
                 let name = entry.file_name().to_string_lossy().into_owned();

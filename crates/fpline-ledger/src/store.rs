@@ -569,6 +569,45 @@ impl LedgerStore {
         self.batches.get(&context).map_or(&[], Vec::as_slice)
     }
 
+    /// Before publishing a new cut, require every previously served head to
+    /// survive recovery. A newer head is fine if it extends that exact chain.
+    /// The only exception is a reviewed retirement that switched generations
+    /// before the service could publish its replacement anchor.
+    pub fn verify_published_cut(&self, anchor: &crate::anchor::Anchor) -> Result<(), LedgerError> {
+        for (&ctx, &published) in &anchor.contexts {
+            if published == ContextHead::GENESIS {
+                continue;
+            }
+            if published.seq.checked_sub(1)
+                .and_then(|index| usize::try_from(index).ok())
+                .and_then(|index| self.batches_for(ctx).get(index))
+                .is_some_and(|batch| batch.digest() == published.digest)
+            {
+                continue;
+            }
+            let current = self.head(ctx);
+            if current.seq < published.seq && self.is_degraded(ctx).is_none()
+                && !self.active_combiner_segments.contains_key(&ctx)
+                && let Some(&generation) = self.generations.get(&ctx).filter(|&&n| n > 1)
+            {
+                let expected = retirement_digest(ctx, generation, &anchor.anchor_id, published, current);
+                let path = self.context_dir(ctx).join(format!("gen-{generation:06}.retirement"));
+                if OsDurableFs::new().read_bytes_bounded(&path, 32)
+                    .is_ok_and(|bytes| bytes == expected.as_bytes())
+                {
+                    continue;
+                }
+            }
+            // One mismatched head alone cannot prove any shared prefix.
+            return Err(LedgerError::WriterDegraded(RuntimeRefusal::writer_degraded(
+                ctx.as_str(), 0,
+                format!("recovered {ctx} does not retain {} seq {} from published anchor {}",
+                    published.digest, published.seq, anchor.anchor_id),
+            )));
+        }
+        Ok(())
+    }
+
     pub fn is_degraded(&self, context: ContextId) -> Option<&RuntimeRefusal> {
         self.degraded.get(&context)
     }
@@ -935,20 +974,62 @@ impl LedgerStore {
         acked_boundary_seq: u64,
         has_staged_cross_context: bool,
     ) -> Result<F2Disposition, LedgerError> {
+        self.inspect_segment(context, acked_boundary_seq, has_staged_cross_context, false)
+            .map(|(disposition, _)| disposition)
+    }
+
+    /// Diagnose the on-disk segment against the writer's committed cut. Return
+    /// the same bytes for quarantine so a second read cannot change the source.
+    pub fn inspect_active_segment(
+        &self,
+        context: ContextId,
+    ) -> Result<(F2Disposition, Vec<u8>), LedgerError> {
+        self.inspect_segment(context, self.head(context).seq, false, true)
+    }
+
+    fn inspect_segment(
+        &self,
+        context: ContextId,
+        acked_boundary_seq: u64,
+        has_staged_cross_context: bool,
+        diagnose_missing: bool,
+    ) -> Result<(F2Disposition, Vec<u8>), LedgerError> {
         self.verify_pinned_root_dir()?;
         let seg_path = self.active_segment_path(context);
         if let Some(parent) = seg_path.parent() {
-            Self::check_real_context_dir(parent, false)?;
+            Self::check_real_context_dir(parent, diagnose_missing)?;
+        }
+        if diagnose_missing
+            && matches!(fs::symlink_metadata(&seg_path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            let source_digest = hash::hash(b"");
+            let disposition = if acked_boundary_seq == 0 {
+                F2Disposition::Healthy {
+                    context, last_seq: 0, head_digest: ContextHead::GENESIS.digest,
+                    mmr_peaks: Vec::new(), source_digest,
+                }
+            } else {
+                F2Disposition::RecordedLoss {
+                    context, damaged_seq: 1, acked_boundary_seq, source_digest,
+                    reason: "missing committed segment file".into(),
+                }
+            };
+            return Ok((disposition, Vec::new()));
         }
         let bytes = OsDurableFs::new().read_bytes(&seg_path).map_err(|e| LedgerError::Io {
             detail: format!("failed reading segment `{}`: {e}", seg_path.display()),
         })?;
-        Ok(verify_segment_bytes(
+        let cross_context = has_staged_cross_context
+            || self.active_combiner_segments.contains_key(&context)
+            || self.staged_combiner.values().flatten().any(|batch| batch.context == context);
+        let disposition = verify_segment_against_history(
             context,
             &bytes,
             acked_boundary_seq,
-            has_staged_cross_context || self.active_combiner_segments.contains_key(&context),
-        ))
+            cross_context,
+            self.batches_for(context),
+        );
+        Ok((disposition, bytes))
     }
 
     /// `fpline repair prepare`: freezes an immutable `RepairPlan` for an F2(b) context,
@@ -1117,7 +1198,17 @@ impl LedgerStore {
                 ),
             });
         }
+        // A matching source digest only proves the file is unchanged since
+        // prepare. It does not prove those bytes were the writer's history.
+        if let Some(index) = verified_batches.len().checked_sub(1)
+            && self.batches_for(ctx).get(index).is_none_or(|b| b.digest() != restored_head.digest)
+        {
+            return Err(LedgerError::InvalidRepairPlan {
+                detail: format!("repair prefix differs from the committed history for {ctx}"),
+            });
+        }
         self.check_combiner_repair_prefix(ctx, &verified_batches)?;
+        self.check_retained_references(ctx, &verified_batches)?;
         let new_gen = self
             .generations
             .get(&ctx)
@@ -1143,6 +1234,24 @@ impl LedgerStore {
         if let Some(parent) = self.root_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
             os_fs.flush_dir(parent, mode).map_err(|cause| LedgerError::Io {
                 detail: format!("repair ledger directory publication failed: {cause}"),
+            })?;
+        }
+        // This commitment has no effect until its exact generation becomes
+        // active. Persist it first so a crash after publication cannot turn
+        // an approved retirement into an unexplained rollback on reopen.
+        let before = self.head(ctx);
+        if restored_head.seq < before.seq
+            && let Some(anchor) = plan.affected_anchors.iter()
+                .filter_map(|id| crate::anchor::anchor_number(id).map(|n| (n, id)))
+                .max_by_key(|(n, _)| *n).map(|(_, id)| id)
+        {
+            let digest = retirement_digest(ctx, new_gen, anchor, before, restored_head);
+            let bytes = digest.as_bytes();
+            publish_durable_with_fs(
+                &mut os_fs, &ctx_dir, &format!("gen-{new_gen:06}.retirement"),
+                bytes, IntegrityCheck::Blake3(hash::hash(bytes)), DurabilityClass::Durable, false,
+            ).map_err(|cause| LedgerError::Io {
+                detail: format!("repair retirement publication failed: {cause}"),
             })?;
         }
         publish_durable_with_fs(
@@ -1173,6 +1282,37 @@ impl LedgerStore {
             new_segment_file: new_seg_name,
             restored_head: self.head(ctx),
         })
+    }
+
+    /// A surviving batch can depend on an ordinary batch outside its
+    /// transaction. Check before publishing a generation, not only at reopen.
+    fn check_retained_references(
+        &self,
+        context: ContextId,
+        prefix: &[LedgerBatch],
+    ) -> Result<(), LedgerError> {
+        for (&source, batches) in &self.batches {
+            let retained = if source == context { prefix } else { batches.as_slice() };
+            for batch in retained {
+                for target in batch.deltas.iter().flat_map(|delta| &delta.refs) {
+                    if target.context != context {
+                        continue;
+                    }
+                    let found = target.seq.checked_sub(1)
+                        .and_then(|index| usize::try_from(index).ok())
+                        .and_then(|index| prefix.get(index));
+                    if !found.is_some_and(|b| b.digest() == target.digest) {
+                        return Err(LedgerError::InvalidRepairPlan {
+                            detail: format!(
+                                "repair would break reference from {source} seq {} to {context} seq {}",
+                                batch.seq, target.seq,
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1483,12 +1623,31 @@ pub fn read_segment_batches_readonly(bytes: &[u8]) -> Result<Vec<LedgerBatch>, S
     Ok(out)
 }
 
+fn retirement_digest(
+    context: ContextId, generation: u64, anchor_id: &str, before: ContextHead, after: ContextHead,
+) -> Digest {
+    hash::hash(format!(
+        "fpline.retirement/1\n{context}\n{generation}\n{anchor_id}\n{}:{}\n{}:{}\n",
+        before.seq, before.digest, after.seq, after.digest,
+    ).as_bytes())
+}
+
 /// Pure, non-mutating §39.11 F2 segment verifier over raw segment bytes.
 pub fn verify_segment_bytes(
     context: ContextId,
     bytes: &[u8],
     acked_boundary_seq: u64,
     has_staged_cross_context: bool,
+) -> F2Disposition {
+    verify_segment_against_history(context, bytes, acked_boundary_seq, has_staged_cross_context, &[])
+}
+
+fn verify_segment_against_history(
+    context: ContextId,
+    bytes: &[u8],
+    acked_boundary_seq: u64,
+    has_staged_cross_context: bool,
+    history: &[LedgerBatch],
 ) -> F2Disposition {
     let source_digest = hash::hash(bytes);
     let mut cursor = 0usize;
@@ -1619,7 +1778,20 @@ pub fn verify_segment_bytes(
                         first_producer = Some(batch.producer.clone());
                     }
                 }
+                // A different, internally consistent chain can have a valid
+                // footer and the same length. Bind every known acknowledged
+                // batch, including when the segment has an additional tail.
                 let dig = batch.digest();
+                if batch.seq <= acked_boundary_seq
+                    && let Ok(index) = usize::try_from(verified_seq)
+                    && let Some(known) = history.get(index)
+                    && known != &batch && known.digest() != dig
+                {
+                    return F2Disposition::RecordedLoss {
+                        context, damaged_seq: batch.seq, acked_boundary_seq, source_digest,
+                        reason: "batch differs from acknowledged history".into(),
+                    };
+                }
                 verified_seq = batch.seq;
                 verified_head = dig;
                 expected_prev = dig;
@@ -1656,6 +1828,15 @@ pub fn verify_segment_bytes(
             true,
             "missing segment MMR footer",
         );
+    }
+
+    // The footer authenticates what is present. A complete older generation
+    // can still be missing one or more acknowledged batches.
+    if verified_seq < acked_boundary_seq {
+        return F2Disposition::RecordedLoss {
+            context, damaged_seq: expected_seq, acked_boundary_seq, source_digest,
+            reason: "segment ends before the acknowledged boundary".into(),
+        };
     }
 
     F2Disposition::Healthy {

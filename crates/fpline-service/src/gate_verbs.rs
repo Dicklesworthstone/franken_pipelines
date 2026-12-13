@@ -1302,13 +1302,13 @@ impl ServiceNode {
         };
 
         let mut idh = Hasher::new();
-        // Different authorized CI principals can use the same key text. Bind
-        // the id to the same scope as the durable first-writer check.
-        idh.update(b"fpline.gtr.v2\0");
-        idh.update(canon_gate.as_bytes());
-        idh.update(b"/");
-        idh.update(stage.as_bytes());
-        idh.update(b":");
+        // A reviewed retirement can free a scoped key while a lead decision
+        // still cites its old record. A replacement in the new generation must
+        // never inherit that decision. Retries return their stored id above.
+        idh.update(b"fpline.gtr.v3\0");
+        idh.update(req_digest.as_bytes());
+        idh.update(self.ledger.active_segment_name(ContextId::CellGate).as_bytes());
+        idh.update(b"\0");
         idh.update(scoped_key.as_bytes());
         let record_id = format!("gtr_{}", &idh.finalize().to_hex()[..16]);
 

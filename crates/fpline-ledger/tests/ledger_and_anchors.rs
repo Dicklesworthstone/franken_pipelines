@@ -88,6 +88,29 @@ fn batch_crc_chain_and_v1_v2_readers() {
         let (encoded, _) = encode_segment(ContextId::CellFil, &batches, ver).expect("encode seg");
         let check = verify_segment_bytes(ContextId::CellFil, &encoded, 3, false);
         assert!(matches!(check, F2Disposition::Healthy { last_seq: 3, .. }));
+
+        // Every prefix is a complete segment with its own correct footer.
+        // A receipt for a later batch must still expose the first missing seq.
+        for count in 0..=batches.len() {
+            let (prefix, _) = encode_segment(ContextId::CellFil, &batches[..count], ver).unwrap();
+            let digest = hash::hash(&prefix);
+            for ack in [0, 1, 2, 3, u64::MAX] {
+                for staged in [false, true] {
+                    let result = verify_segment_bytes(ContextId::CellFil, &prefix, ack, staged);
+                    let n = count as u64;
+                    if ack > n {
+                        assert!(matches!(result, F2Disposition::RecordedLoss {
+                            context: ContextId::CellFil, damaged_seq, acked_boundary_seq, source_digest, ..
+                        } if damaged_seq == n + 1 && acked_boundary_seq == ack && source_digest == digest),
+                            "v{ver} prefix {n} ack {ack} staged {staged}: {result:?}");
+                        assert!(store.compute_repair_plan(ContextId::CellFil, &result, vec![]).is_err());
+                    } else {
+                        assert!(matches!(result, F2Disposition::Healthy { last_seq, source_digest, .. }
+                            if last_seq == n && source_digest == digest), "{result:?}");
+                    }
+                }
+            }
+        }
     }
 
     // Flip one byte inside batch 2 -> CRC32C fails and F2(c) RecordedLoss fires on acked range;
@@ -105,6 +128,58 @@ fn batch_crc_chain_and_v1_v2_readers() {
         }
     ));
     assert_eq!(hash::hash(&corrupted), corrupt_digest);
+}
+
+#[test]
+fn valid_alternate_chain_cannot_replace_an_acknowledged_batch_during_repair() {
+    let dir = temp_ledger_dir("different-acknowledged-chain");
+    let mut store = LedgerStore::open(&dir, "local_testfs").unwrap();
+    let ctx = ContextId::CellFil;
+    for i in 1..=3 {
+        store.append_batch(
+            ctx, format!("batch-{i}"), "writer", "rev", hash::hash(b"stack"),
+            DurabilityClass::Durable, vec![simple_delta("ff", "fact", "public", &[i])],
+            vec![], Some(time_ev(1_700_000_000 + i64::from(i))),
+        ).unwrap();
+    }
+    let path = store.active_segment_path(ctx);
+    let original = fs::read(&path).unwrap();
+    let retained = dir.join("original.seg");
+    let before = store.all_heads();
+    let mut fork = store.batches_for(ctx).to_vec();
+    fork[1].deltas[0].payload = b"alternate".to_vec();
+    fork[2].prev_hash = fork[1].digest();
+    let (bytes, footer) = encode_segment(ctx, &fork, 2).unwrap();
+    assert_ne!(footer.head_digest, store.head(ctx).digest);
+    assert!(matches!(verify_segment_bytes(ctx, &bytes, 3, false),
+        F2Disposition::Healthy { last_seq: 3, .. }), "fixture has a complete chain");
+    fs::rename(&path, &retained).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    assert!(matches!(store.log_verify_segment(ctx, 1, false).unwrap(),
+        F2Disposition::Healthy { last_seq: 3, .. }));
+    for ack in [2, 3] {
+        assert!(matches!(store.log_verify_segment(ctx, ack, false).unwrap(),
+            F2Disposition::RecordedLoss { damaged_seq: 2, acked_boundary_seq, .. }
+            if acked_boundary_seq == ack));
+    }
+    let (diagnosis, inspected) = store.inspect_active_segment(ctx).unwrap();
+    assert_eq!(inspected, bytes);
+    assert!(matches!(diagnosis, F2Disposition::RecordedLoss { damaged_seq: 2, .. }));
+
+    // Even approval of a self-consistent source and plan must not install
+    // a different chain under the live writer's acknowledged sequence.
+    let alternate = F2Disposition::StoppedPossiblyCommitted {
+        context: ctx, verified_prefix_seq: 3, verified_head_digest: footer.head_digest,
+        damaged_seq: 4, source_digest: hash::hash(&bytes), reason: "alternate chain".into(),
+    };
+    let plan = store.repair_prepare(ctx, &alternate, vec![]).unwrap();
+    assert!(matches!(store.repair_run(&plan, plan.plan_digest),
+        Err(LedgerError::InvalidRepairPlan { .. })));
+    assert_eq!(store.all_heads(), before);
+    assert_eq!(store.active_segment_path(ctx), path);
+    assert!(!path.with_file_name("gen-000002.seg").exists());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read(retained).unwrap(), original);
 }
 
 #[test]

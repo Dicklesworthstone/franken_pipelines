@@ -2,7 +2,9 @@
 #![forbid(unsafe_code)]
 
 use fpline_core::hash;
-use fpline_ledger::{ContextHead, ContextId, DeltaRecord, HeadWitness, LedgerError, LedgerStore};
+use fpline_ledger::{
+    ContextHead, ContextId, ContextRef, DeltaRecord, F2Disposition, HeadWitness, LedgerError, LedgerStore,
+};
 use fpline_runtime::storage::{DurabilityClass, DurableFs, FlushMode, OsDurableFs, PersistFault};
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 use std::cell::{Cell, RefCell};
@@ -299,6 +301,55 @@ fn corrupt_or_missing_committed_member_stops_the_entire_reopen() {
 }
 
 #[test]
+fn displaced_journal_cannot_publish_or_silently_lose_committed_members() {
+    let dir = directory("displaced-journal");
+    let mut store = baseline(&dir);
+    stage(&mut store, "first", entries()).unwrap();
+    let receipts = store.commit_staged_transaction("first").unwrap();
+    let committed = heads(&store);
+    stage(&mut store, "next", entries()).unwrap();
+    let journal = dir.join("combiner");
+    let retained = dir.join("original-journal");
+    fs::rename(&journal, &retained).unwrap();
+    assert!(matches!(store.commit_staged_transaction("next"), Err(LedgerError::Io { .. })));
+    assert!(!journal.exists());
+    assert_eq!(heads(&store), committed);
+    fs::write(&journal, b"not a directory").unwrap();
+    assert!(matches!(store.commit_staged_transaction("next"), Err(LedgerError::Io { .. })));
+    assert_eq!(heads(&store), committed);
+    drop(store);
+    assert!(matches!(LedgerStore::open(&dir, "local_testfs"), Err(LedgerError::CombinerIntegrity { .. })));
+    assert_eq!(fs::read(&journal).unwrap(), b"not a directory");
+    fs::rename(&journal, dir.join("displaced-file")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&retained, &journal).unwrap();
+        assert!(matches!(LedgerStore::open(&dir, "local_testfs"), Err(LedgerError::CombinerIntegrity { .. })));
+        fs::rename(&journal, dir.join("displaced-link")).unwrap();
+    }
+    fs::rename(retained, journal).unwrap();
+    let mut recovered = LedgerStore::open(&dir, "local_testfs").unwrap();
+    assert_eq!(heads(&recovered), committed);
+    assert_eq!(recovered.commit_staged_transaction("first").unwrap(), receipts);
+    assert_eq!(commit_paths(&dir).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_commit_rechecks_the_original_store_lock_before_writing() {
+    let dir = directory("displaced-lock");
+    let mut store = baseline(&dir);
+    let before = heads(&store);
+    stage(&mut store, "pending", entries()).unwrap();
+    let lock = dir.join(".ledger.lock");
+    fs::rename(&lock, dir.join("original-lock")).unwrap();
+    fs::File::create_new(&lock).unwrap();
+    assert!(matches!(store.commit_staged_transaction("pending"), Err(LedgerError::Io { .. })));
+    assert_eq!(heads(&store), before);
+    assert!(!dir.join("combiner").exists());
+}
+
+#[test]
 fn missing_ancestor_marker_cannot_be_hidden_by_a_later_complete_transaction() {
     let dir = directory("ancestor");
     let mut store = baseline(&dir);
@@ -353,6 +404,88 @@ fn repair_cannot_remove_one_committed_member() {
     assert!(matches!(store.repair_run(&plan, plan.plan_digest), Err(LedgerError::InvalidRepairPlan { .. })));
     assert_eq!(heads(&store), before);
     assert_eq!(fs::read(&member).unwrap(), damaged);
+}
+
+#[test]
+fn repair_preserves_external_dependencies_of_ordinary_and_combined_batches() {
+    for combined in [false, true] {
+        let dir = directory("repair-reference");
+        let mut store = baseline(&dir);
+        let context = ContextId::CellReg;
+        append(&mut store, context, "registry-used", "registry-writer");
+        let cited = store.head(context);
+        append(&mut store, context, "registry-unused", "registry-writer");
+        let mut consumers = entries();
+        consumers[1].3[0].refs.push(ContextRef { context, seq: cited.seq, digest: cited.digest });
+        if combined {
+            stage(&mut store, "tx-ref", consumers).unwrap();
+            store.commit_staged_transaction("tx-ref").unwrap();
+        } else {
+            let (ctx, id, producer, deltas, witnesses) = consumers.pop().unwrap();
+            store.append_batch(ctx, id, producer, "test-rev", hash::hash(b"stack"),
+                DurabilityClass::Durable, deltas, witnesses, Some(time())).unwrap();
+        }
+        let before = store.all_heads();
+        let path = store.active_segment_path(context);
+        let source = fs::read(&path).unwrap();
+        let disposition = |head: ContextHead| F2Disposition::StoppedPossiblyCommitted {
+            context,
+            verified_prefix_seq: head.seq,
+            verified_head_digest: head.digest,
+            damaged_seq: head.seq + 1,
+            source_digest: hash::hash(&source),
+            reason: "explicitly reviewed prefix".into(),
+        };
+        // CELL-REG is not a member of the transaction. Dropping its first
+        // batch would make the retained filing's reference impossible to open.
+        let plan = store.repair_prepare(context, &disposition(ContextHead::GENESIS), vec![]).unwrap();
+        assert!(matches!(store.repair_run(&plan, plan.plan_digest),
+            Err(LedgerError::InvalidRepairPlan { detail }) if detail.contains("CELL-FIL")
+                && detail.contains("CELL-REG")));
+        assert_eq!(store.all_heads(), before);
+        assert_eq!(store.active_segment_path(context), path);
+        assert!(store.is_degraded(context).is_some());
+        assert!(!path.with_file_name("gen-000002.seg").exists());
+        assert_eq!(fs::read(&path).unwrap(), source);
+
+        // Dropping only the unreferenced suffix must still work and the
+        // complete transaction must be visible after a real reopen.
+        let plan = store.repair_prepare(context, &disposition(cited), vec![]).unwrap();
+        let result = store.repair_run(&plan, plan.plan_digest).unwrap();
+        assert_eq!(result.restored_head, cited);
+        assert_eq!(result.retained_old_segment, path);
+        assert_eq!(fs::read(&path).unwrap(), source);
+        let expected = heads(&store);
+        drop(store);
+        let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(reopened.head(context), cited);
+        assert_eq!(heads(&reopened), expected);
+        if combined {
+            assert_eq!(reopened.commit_staged_transaction("tx-ref").unwrap().len(), 2);
+            assert_eq!(heads(&reopened), expected);
+        }
+    }
+}
+
+#[test]
+fn staged_transaction_prevents_automatic_torn_tail_quarantine() {
+    let dir = directory("staged-tail");
+    let mut store = baseline(&dir);
+    let context = ContextId::CellFil;
+    let path = store.active_segment_path(context);
+    let mut tail = fs::read(&path).unwrap();
+    tail.extend_from_slice(&[0xff, 0x01]);
+    fs::rename(&path, dir.join("original.seg")).unwrap();
+    fs::write(&path, &tail).unwrap();
+    assert!(matches!(store.inspect_active_segment(context).unwrap().0,
+        F2Disposition::QuarantinedTornTail { verified_prefix_seq: 1, .. }));
+    stage(&mut store, "tx-pending", entries()).unwrap();
+    let (diagnosis, bytes) = store.inspect_active_segment(context).unwrap();
+    assert!(matches!(diagnosis, F2Disposition::StoppedPossiblyCommitted {
+        verified_prefix_seq: 1, damaged_seq: 2, ..
+    }));
+    assert_eq!(bytes, tail);
+    assert_eq!(fs::read(&path).unwrap(), tail);
 }
 
 #[test]
