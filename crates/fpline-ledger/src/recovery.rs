@@ -93,12 +93,13 @@ fn ensure_real_dir_inner(path: &Path, recursive: bool) -> Result<(), RecoveryErr
             norm.display()
         ))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let cres = if recursive {
-                fs::create_dir_all(&norm)
-            } else {
-                fs::create_dir(&norm)
-            };
-            match cres {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.recursive(recursive).create(&norm) {
                 Ok(()) => {}
                 Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(ce) => {
@@ -746,6 +747,56 @@ pub fn read_verified_bundle_histories(
     Ok(verified_cut(dir, bundle)?.0.batches)
 }
 
+// Verification reports absent objects separately from changed bytes. Restore
+// can still recover a partial inventory, but must never install known bad bytes.
+fn inventory_cas(
+    dir: &Path, bundle: &EvidenceRecoveryBundle, inv: &mut DestinationInventory,
+) -> Result<(), RecoveryError> {
+    if let Some(chunks) = check_real_subdir_chain(dir, &["cas", "chunks"])? {
+        for c in &bundle.cas_objects {
+            let path = chunks.join(format!("{}.chunk", hex32(&c.root_digest)));
+            if is_regular_present(&path)? {
+                let bytes = read_regular_bytes(&path)?;
+                inv.cas_digests.insert(c.root_digest, *hash(&bytes).as_bytes());
+            }
+        }
+    }
+    let roots = check_real_subdir_chain(dir, &["cas", "roots"])?;
+    for entry in &bundle.external_receipts {
+        let Some(stem) = entry.receipt_id.strip_prefix("cas_root:") else { continue };
+        if parse_hex32_lower(stem).is_none() {
+            return Err(RecoveryError::Io(format!(
+                "refusing non-canonical bundle cas_root receipt `{}`", entry.receipt_id
+            )));
+        }
+        if let Some(ref roots) = roots {
+            let path = roots.join(format!("{stem}.root"));
+            if is_regular_present(&path)? {
+                let bytes = read_regular_bytes(&path)?;
+                inv.receipt_digests.insert(entry.receipt_id.clone(), *hash(&bytes).as_bytes());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn preflight_cas(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<(), RecoveryError> {
+    let mut inv = DestinationInventory::default();
+    inventory_cas(dir, bundle, &mut inv)?;
+    let chunks = inv.cas_digests.iter();
+    let roots = bundle.external_receipts.iter().filter_map(|r| {
+        inv.receipt_digests.get(&r.receipt_id).map(|observed| (&r.digest, observed))
+    });
+    for (expected, observed) in chunks.chain(roots) {
+        if observed != expected {
+            return Err(RecoveryError::BundleDigestMismatch {
+                expected: hex32(expected), observed: hex32(observed),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Verify an `FMT-ERB-1` bundle against actual bytes present on disk at `dest_dir` (`BD-308`).
 #[allow(clippy::too_many_arguments)]
 pub fn verify_bundle_at_destination(
@@ -811,19 +862,7 @@ pub fn verify_bundle_at_destination(
         }
     }
 
-    let chunks_dir = check_real_subdir_chain(dest_dir, &["cas", "chunks"])?;
-    for c in &bundle.cas_objects {
-        if let Some(ref cdir) = chunks_dir {
-            let p = cdir.join(format!("{}.chunk", hex32(&c.root_digest)));
-            if is_regular_present(&p)? {
-                let bytes = read_regular_bytes(&p)?;
-                inv.cas_digests
-                    .insert(c.root_digest, *hash(&bytes).as_bytes());
-            }
-        }
-    }
-
-    let roots_dir = check_real_subdir_chain(dest_dir, &["cas", "roots"])?;
+    inventory_cas(dest_dir, &bundle, &mut inv)?;
     for r in &bundle.external_receipts {
         if ledger_receipt(&r.receipt_id) {
             let path = if let Some(name) = r.receipt_id.strip_prefix(DECISION) {
@@ -837,21 +876,6 @@ pub fn verify_bundle_at_destination(
             };
             if let Some(path) = path && is_regular_present(&path)? {
                 inv.receipt_digests.insert(r.receipt_id.clone(), *hash(&read_regular_bytes(&path)?).as_bytes());
-            }
-        } else if let Some(stem) = r.receipt_id.strip_prefix("cas_root:") {
-            if parse_hex32_lower(stem).is_none() {
-                return Err(RecoveryError::Io(format!(
-                    "refusing non-canonical bundle cas_root receipt `{}`",
-                    r.receipt_id
-                )));
-            }
-            if let Some(ref rdir) = roots_dir {
-                let p = rdir.join(format!("{stem}.root"));
-                if is_regular_present(&p)? {
-                    let bytes = read_regular_bytes(&p)?;
-                    inv.receipt_digests
-                        .insert(r.receipt_id.clone(), *hash(&bytes).as_bytes());
-                }
             }
         }
     }
@@ -946,6 +970,7 @@ where
     // ordinary cut. Refuse before creating files or starting the projection.
     let (_, archive) = verified_cut(&norm_backup, &bundle)?;
     let vault = verified_vault(&norm_backup, &bundle)?;
+    preflight_cas(&norm_backup, &bundle)?;
 
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).

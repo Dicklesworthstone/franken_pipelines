@@ -2275,6 +2275,10 @@ impl ServiceNode {
             Err(e) => return self.reply_refusal(verb, 201, "BundleNotFound", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
         if loaded.bundle.world_id != session.world.to_string() { return self.reply_refusal_for(Some(session), None, verb, 305, "WorldMismatch", "ERB bundle belongs to a different world than the caller session.", ExitCode::Authorization, vec![]); }
+        if anchor_number(&loaded.bundle.anchor_id).is_none() {
+            return self.reply_refusal(verb, 201, "ErbVerifyFailed",
+                "Service verification requires a numbered, sealed service anchor.", ExitCode::DomainLaw, vec![]);
+        }
         let same_dir = fpline_ledger::recovery::paths_overlap(&dest_dir, &self.data_dir).unwrap_or(true);
         let dest_dom_opt = match optional_opt_str_arg(args, "destination_domain") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
         let dest_domain = if same_dir {
@@ -2372,6 +2376,12 @@ impl ServiceNode {
         if anchor_number(&loaded.bundle.anchor_id).is_none() {
             return self.reply_refusal(verb, 201, "RestoreFailed",
                 "Service recovery requires a numbered, sealed service anchor.", ExitCode::DomainLaw, vec![]);
+        }
+        // Missing objects may be reported as partial only when the live
+        // projectors can actually restart without them. Check that before the
+        // first target write so a repaired backup can retry the same request.
+        if let Err(e) = self.verify_disposable_projection_rebuild(&source_dir, &loaded.bundle) {
+            return self.reply_refusal(verb, 201, "RestoreFailed", &e, ExitCode::DomainLaw, vec![]);
         }
         match fpline_ledger::recovery::restore_bundle_to_empty_host(
             &source_dir,

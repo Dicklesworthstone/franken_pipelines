@@ -176,10 +176,20 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert_eq!(recover().exit, ExitCode::DomainLaw);
     assert!(!recovered.exists());
     fs::rename(saved_anchor, backup.join(&archive)).unwrap();
+    let missing_chunk = root.join("offline-chunk");
+    fs::rename(&copied, &missing_chunk).unwrap();
+    assert_eq!(recover().exit, ExitCode::DomainLaw);
+    assert!(!recovered.exists(), "failed preflight must leave the destination reusable");
+    fs::rename(missing_chunk, &copied).unwrap();
     let result = recover();
     assert_eq!(rebuild(&result), JsonValue::Bool(true));
     assert_eq!(result.envelope.anchor(), Some(original_id));
     assert_eq!(fs::read(recovered.join(&archive)).unwrap(), original);
+    #[cfg(unix)]
+    for dir in [&backup, &recovered, &recovered.join("ops")] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(dir).unwrap().permissions().mode() & 0o077, 0);
+    }
     let mut restarted = ServiceNode::open(ProcessRole::Daemon, &recovered, world, [0x67; 32], None).unwrap();
     assert_eq!(restarted.ledger().all_heads(), heads);
     let reader = restarted.sessions_mut().issue("reader", BTreeSet::from([ServiceRoleCap::PublicRead]),

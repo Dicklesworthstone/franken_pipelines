@@ -602,8 +602,22 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
     .unwrap();
     assert_eq!(bad_rep.class_statuses[&ReplayClass::Integrity].tag(), "not_met");
     assert_eq!(bad_rep.class_statuses[&ReplayClass::Decode].tag(), "not_met");
+    let reject_corrupt_cas = || {
+        let result = restore_bundle_to_empty_host(
+            &backup_dir, &prepared.frame_bytes, Some(&prepared.bundle_digest_hex),
+            &restore_dir, "primary-host-a", "recovery-host-c", &live_vers, &epochs,
+            |_| panic!("corrupt CAS must never be installed"),
+        );
+        assert!(matches!(result, Err(RecoveryError::BundleDigestMismatch { .. })));
+        assert_eq!(fs::read_dir(&restore_dir).unwrap().count(), 0);
+    };
+    reject_corrupt_cas();
     // Restore original chunk bytes.
     fs::write(&backup_chunk, chunk_bytes).unwrap();
+    let backup_root = backup_dir.join("cas/roots").join(format!("{root_hex}.root"));
+    fs::write(&backup_root, b"incorrect root").unwrap();
+    reject_corrupt_cas();
+    fs::write(&backup_root, root_bytes).unwrap();
 
     // 7. Plant 2 fake copied projection files in backup_dir/projection/ and verify restore IGNORES them (§39.5).
     fs::create_dir_all(backup_dir.join("projection")).unwrap();
