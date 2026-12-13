@@ -164,6 +164,17 @@ fn strict_tariff_defaults_and_optional_screen_rules_preserve_breach_and_missed_d
         let screen = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&screen);
         assert_eq!(screen.envelope.data()["comparison"], JsonValue::string(state));
         let tariff = call(&mut setup, "tariff.ceiling", tariff_request.clone(), None); refused(&tariff, code);
+        let mut question = tariff_request.clone();
+        question.remove("vintage");
+        question.insert("question_id".into(), JsonValue::string("Q-RATES-02"));
+        let result = call(&mut setup, "question.run", question, None);
+        ok(&result);
+        let data = result.envelope.data();
+        assert_eq!(data["answered_by_expected_refusal"], JsonValue::Bool(true));
+        assert_eq!(data["next_action"], JsonValue::Null);
+        let JsonValue::Array(steps) = &data["steps"] else { panic!("missing ceiling step") };
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].get("envelope"), Some(&tariff.envelope.to_value().unwrap()));
         let mut strict = request; strict.insert("require_rules".into(), JsonValue::Bool(true));
         let screen_refusal = call(&mut setup, "ratebase.screen", strict, None); refused(&screen_refusal, code);
         let mut diagnostic = tariff_request; diagnostic.insert("require_rules".into(), JsonValue::Bool(false));

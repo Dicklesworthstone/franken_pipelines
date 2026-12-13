@@ -262,6 +262,78 @@ fn an_absent_original_filing_line_retains_the_correct_three_denominators() {
 }
 
 #[test]
+fn filer_question_reports_missing_lauf_and_keeps_the_independent_comparison() {
+    let mut panel = setup_panel(Case::RawAbsentLauf).deploy(true);
+    let heads = panel.rig.node.ledger().all_heads();
+    let args = Args::from([
+        ("question_id".into(), text("Q-RATES-05")),
+        ("company_id".into(), text("C001060")),
+        ("report_year".into(), number(2025)),
+        ("as_of".into(), text(&panel.anchor)),
+    ]);
+    let reply = call(&mut panel.rig, "question.run", args.clone(), None);
+    ok(&reply);
+    let answer = reply.envelope.data();
+    assert_eq!(answer["answered_by_expected_refusal"], JsonValue::Bool(true));
+    assert_eq!(answer["pinned_anchor"], text(&panel.anchor));
+    assert_eq!(answer["next_action"], JsonValue::Null);
+    let steps = array(&answer["steps"]);
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].get("verb"), Some(&text("ratebase.known_answer")));
+    let envelope = steps[0].get("envelope").unwrap();
+    assert_eq!(envelope.get("anchor"), Some(&text(&panel.anchor)));
+    assert_eq!(envelope.get("refusal").unwrap().get("code"), Some(&text("FPLINE-REF-270")));
+    // This captured one-row panel cannot meet the full frozen tallies.
+    let data = envelope.get("data").unwrap();
+    assert_eq!(data.get("conforms"), Some(&JsonValue::Bool(false)));
+    assert_eq!(data.get("known_answer_qualified"), Some(&JsonValue::Bool(false)));
+    assert_eq!(data.get("oracle_sha256"), Some(&text(&panel.oracle)));
+    assert_eq!(data.get("company_id"), Some(&text("C001060")));
+    assert_eq!(data.get("report_year"), Some(&number(2025)));
+    assert_eq!(data.get("member_count"), Some(&number(1)));
+    let rows = array(data.get("rows").unwrap());
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.get("filed_arithmetic"), Some(&JsonValue::Null));
+    assert_eq!(row.get("complete_receipts"), Some(&JsonValue::Null));
+    assert_eq!(row.get("zero_fill_receipts"), Some(&JsonValue::Bool(false)));
+    assert_eq!(array(data.get("missing_line_32").unwrap()), &[row.get("key").unwrap().clone()]);
+    assert!(array(data.get("missing_line_30").unwrap()).is_empty());
+    let repeated = call(&mut panel.rig, "question.run", args, None);
+    assert_eq!(repeated.envelope.data(), answer);
+    assert_eq!(panel.rig.node.ledger().all_heads(), heads);
+}
+
+#[test]
+fn filer_lookup_requires_a_complete_key_and_never_falls_back_to_another_row() {
+    let mut panel = setup_panel(Case::Complete).deploy(true);
+    let args = Args::from([
+        ("ka_id".into(), text("KA-RB-04")),
+        ("company_id".into(), text("C001060")),
+        ("report_year".into(), number(2025)),
+        ("as_of".into(), text(&panel.anchor)),
+        ("allow_older_cut".into(), JsonValue::Bool(true)),
+    ]);
+    for key in ["company_id", "report_year"] {
+        let mut incomplete = args.clone();
+        incomplete.remove(key);
+        refused(&call(&mut panel.rig, "ratebase.known_answer", incomplete, None), 201);
+    }
+    for (key, value) in [("company_id", text("C00106")), ("report_year", text("2025")),
+        ("report_year", number(2026)), ("report_year", number(4_294_969_321))] {
+        let mut invalid = args.clone();
+        invalid.insert(key.into(), value);
+        refused(&call(&mut panel.rig, "ratebase.known_answer", invalid, None), 201);
+    }
+    for (key, value) in [("company_id", text("C001061")), ("report_year", number(2024)),
+        ("as_of", text(&panel.old_anchor)), ("oracle", text(sha(b"other").to_hex()))] {
+        let mut absent = args.clone();
+        absent.insert(key.into(), value);
+        withheld(&call(&mut panel.rig, "ratebase.known_answer", absent, None));
+    }
+}
+
+#[test]
 fn oracle_revocation_suppresses_the_panel_even_when_its_capture_is_corrupt() {
     let mut panel = setup_panel(Case::Complete).deploy(true);
     let original = panel.run(true, false, None);

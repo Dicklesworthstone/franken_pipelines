@@ -26,6 +26,15 @@ fn both_captured_panels_deliver_exact_cohorts_operands_and_unrounded_comparisons
         let reply = rig.call("ratebase.known_answer", invocation(review, &anchor));
         ok(&reply);
         assert_eq!(reply.envelope.anchor(), Some(anchor.as_str()));
+        let question = rig.call("question.run", BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-RATES-01")),
+            ("oracle".into(), JsonValue::string(oracle_name(review))),
+            ("as_of".into(), JsonValue::string(&anchor)),
+        ]));
+        ok(&question);
+        let steps = array(&question.envelope.data()["steps"]);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].get("envelope"), Some(&reply.envelope.to_value().unwrap()));
         let data = reply.envelope.data();
         assert_eq!(data["ka_id"], JsonValue::string("KA-RB-01"));
         assert_eq!(data["oracle"], JsonValue::string(oracle_name(review)));

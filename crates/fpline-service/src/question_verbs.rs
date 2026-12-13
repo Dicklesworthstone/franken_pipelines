@@ -86,6 +86,27 @@ fn question_slot(kind: &str, value: &JsonValue) -> Option<String> {
     valid.then(|| text.clone())
 }
 
+// A declaration ID is local to each source adapter. Match the selected
+// movement and actual price facts as well, before suggesting registration.
+fn same_movement(ceiling: &JsonValue, pct: &JsonValue) -> bool {
+    fn rates(data: &JsonValue, role: &str) -> Option<Vec<(String, String)>> {
+        let JsonValue::Array(tokens) = data.get("rate_tokens")? else { return None };
+        let mut facts = Vec::new();
+        for token in tokens {
+            if token.get("role")?.as_str()? == role {
+                facts.push((token.get("fact_id")?.as_str()?.to_owned(),
+                    token.get("source_sha256")?.as_str()?.to_owned()));
+            }
+        }
+        facts.sort();
+        Some(facts)
+    }
+    ["movement", "year", "input_anchor_digest"].iter().all(|key|
+        ceiling.get(key).is_some_and(|value| Some(value) == pct.get(key)))
+        && ["prior_filed_rate", "proposed_rate"].iter().all(|role|
+            rates(ceiling, role).is_some_and(|facts| Some(facts) == rates(pct, role)))
+}
+
 fn is_safe_request_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
@@ -543,7 +564,7 @@ impl ServiceNode {
         let pinned_anchor = explicit_as_of.or_else(|| to.cloned()).or_else(|| self.latest_anchor_id.clone());
         let heads_before = self.ledger.all_heads();
 
-        let mut step_results = Vec::new();
+        let mut step_results: Vec<JsonValue> = Vec::new();
         let mut next_action: Option<JsonValue> = None;
         let mut answered_by_expected_refusal = false;
         let mut failed = None;
@@ -598,6 +619,16 @@ impl ServiceNode {
                 return self.reply_refusal("question.run", 542, "EnvelopeEncodeFailed",
                     "Unable to preserve the answering step.", ExitCode::Degraded, vec![]);
             };
+            if step_ok && card.id == "Q-RATES-02" && step.verb == "ratebase.screen" {
+                let matched = step_results.first().and_then(|s| s.get("envelope"))
+                    .and_then(|e| e.get("data")).zip(step_env_json.get("data"))
+                    .is_some_and(|(ceiling, pct)| same_movement(ceiling, pct));
+                if !matched {
+                    return self.reply_refusal_for(Some(session), Some("CELL-REG"), "question.run", 270,
+                        "FilingIncomplete", "The ceiling and PCT require matching movement intervals and price evidence.",
+                        ExitCode::DomainLaw, vec![]);
+                }
+            }
             let expected_refusal_answer = !step_ok && step_reply.envelope.refusal()
                 .is_some_and(|refusal| card.expected_refusals.contains(&refusal.code()));
             if !step_ok {
@@ -716,6 +747,26 @@ impl ServiceNode {
             "survey.vintage.get" => self.handle_survey_vintage_get(session, args),
             #[cfg(feature = "m0")]
             "position.event.list" => self.handle_position_event_list(session, args),
+            #[cfg(feature = "m0")]
+            "forecast.show" => {
+                // Reuse the same private history, disclosure and timing checks.
+                // A timing question never needs the nonce or canonical opening.
+                let reply = self.handle_forecast_show(session, args);
+                if reply.exit != ExitCode::Ok { return reply; }
+                let fields = reply.envelope.data();
+                let mut data = BTreeMap::new();
+                for name in ["registration_id", "commitment_digest", "receipt_authentication",
+                    "receipt_source", "receipt_earliest_unix_secs", "receipt_latest_unix_secs",
+                    "receipt_policy_digest", "receipt_proof_digest", "disposition", "counted_eligible"]
+                {
+                    if let Some(value) = fields.get(name) { data.insert(name.into(), value.clone()); }
+                }
+                if let Some(nowcast) = fields.get("registration").and_then(|r| r.get("is_nowcast_at_issue")) {
+                    data.insert("is_nowcast_at_issue".into(), nowcast.clone());
+                }
+                self.reply_ok(verb, reply.envelope.anchor().map(str::to_owned), data,
+                    "Forecast commitment and receipt timing at the selected cut.".into())
+            }
             #[cfg(feature = "m0")]
             "forecast.real_lane.evaluate" => self.handle_forecast_real_lane_evaluate(session, args),
             other => self.reply_refusal("question.run", 201, "StepUnavailable", &format!("Read/compute step '{other}' is not installed in this M0 service."), ExitCode::DomainLaw, vec![],),

@@ -57,6 +57,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
     match words {
         ["filing", "query", ..]
         | ["ratebase", "known-answer", ..]
+        | ["question", "run", ..]
         | ["forecast", "show", ..] => true,
         ["tariff", "ceiling", rest @ ..] => {
             let rest = rest.strip_prefix(&["run"]).unwrap_or(rest);
@@ -183,7 +184,7 @@ fn parse_daemon_command_opt(
     let mut args = BTreeMap::new();
     let mut closure_forbidden_from_json = false;
     let tariff_source_mode = verb == "tariff.ceiling" && !is_tariff_witness_mode(rest);
-    let normalized = if matches!(verb, "filing.query" | "ratebase.known_answer" | "forecast.show")
+    let normalized = if matches!(verb, "filing.query" | "ratebase.known_answer" | "forecast.show" | "question.run")
         || tariff_source_mode
     {
         let Some(cat) = catalog else {
@@ -1886,6 +1887,7 @@ fn catalog_read_arguments(
     verb: &str, words: &[&str], catalog: &fpline_verbs::SurfaceCatalog<crate::catalog::Handler>,
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
     let route: &[&str] = match verb {
+        "question.run" => &["fpline", "question", "run"],
         "filing.query" => &["fpline", "filing", "query"],
         "ratebase.known_answer" => &["fpline", "ratebase", "known-answer", "run"],
         "forecast.show" => &["fpline", "forecast", "show"],
@@ -1915,6 +1917,7 @@ fn catalog_read_arguments(
         let value = inline.or_else(|| tokens.next().filter(|next| !next.starts_with("--")))
             .ok_or("missing read option value")?;
         if (verb == "ratebase.known_answer" && matches!(name, "--id" | "--ka-id"))
+            || (verb == "question.run" && name == "--question-id")
             || (verb == "forecast.show" && name == "--registration-id")
         {
             positions.push(value);
@@ -2376,6 +2379,19 @@ mod tests {
             assert!(super::parse_daemon_command(&["ratebase", "known-answer", "run", "KA-RB-02",
                 "--stage=historical", operand], &catalog).is_err());
         }
+    }
+
+    #[test]
+    fn questions_accept_typed_source_selectors_and_reject_duplicate_subjects() {
+        let request = parse_daemon_command(&["question", "run", "Q-RATES-02",
+            "--cid=C001060", "--movement", "item-12", "--index-year", "2026"]).unwrap().unwrap();
+        assert_eq!(request.args["company_id"], JsonValue::string("C001060"));
+        assert_eq!(request.args["index_year"], JsonValue::unsigned(2026));
+        assert!(parse_daemon_command(&["question", "run", "Q-RATES-05", "--question-id", "Q-RATES-06"]).is_err());
+        assert!(parse_daemon_command(&["question", "run", "Q-RATES-02", "--prior-units", "13906"]).is_err());
+        let census = parse_daemon_command(&["ratebase", "known-answer", "run", "KA-RB-04",
+            "--cid", "C000118", "--report-year", "2025"]).unwrap().unwrap();
+        assert_eq!(census.args["report_year"], JsonValue::unsigned(2025));
     }
 
     #[test]

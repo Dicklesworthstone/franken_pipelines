@@ -85,6 +85,17 @@ fn rpc_completeness_preserves_exact_tie_in_the_refusal_payload() {
     let mut request = args(&setup.anchor);
     let computed = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&computed);
     assert_eq!(computed.envelope.data()["disposition"], JsonValue::string("undecidable"));
+    let question = call(&mut setup, "question.run", BTreeMap::from([
+        ("question_id".into(), JsonValue::string("Q-REGR-01")),
+        ("company_id".into(), request["company_id"].clone()),
+        ("movement".into(), request["movement"].clone()),
+        ("index_year".into(), request["year"].clone()),
+        ("as_of".into(), request["as_of"].clone()),
+    ]), None);
+    ok(&question);
+    let JsonValue::Array(steps) = &question.envelope.data()["steps"] else { panic!("missing steps") };
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].get("envelope"), Some(&computed.envelope.to_value().unwrap()));
     request.insert("require_complete".into(), JsonValue::Bool(true));
     let refused_reply = call(&mut setup, "ratebase.screen", request, None); refused(&refused_reply, 270);
     assert_eq!(refused_reply.envelope.data()["gap_pp_exact"], JsonValue::string("10/1"));

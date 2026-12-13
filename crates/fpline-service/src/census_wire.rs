@@ -48,12 +48,27 @@ fn line(value: FiledDth) -> JsonValue {
 
 /// The aggregate and conformance decision always cover the full population.
 /// Page both observed and oracle-only keys so every discrepancy is addressable.
-pub(super) fn data(result: &CensusResult, comparison: &CensusComparison, offset: usize, limit: usize)
+/// Apply a reader's CID/year selection before pagination, keeping every system.
+pub(super) fn data(result: &CensusResult, comparison: &CensusComparison, offset: usize, limit: usize,
+    filer: Option<(&str, i32)>)
     -> Option<BTreeMap<String, JsonValue>>
 {
-    let all_keys: BTreeSet<_> = result.rows.keys().chain(&comparison.missing).collect();
+    let mut all_keys: BTreeSet<_> = result.rows.keys().chain(&comparison.missing).collect();
     let total_keys = all_keys.len();
-    if offset > total_keys { return None; }
+    if let Some((cid, year)) = filer {
+        all_keys.retain(|id| id.cid.as_str() == cid && id.year == year);
+    }
+    let selected_keys = all_keys.len();
+    if offset > selected_keys { return None; }
+    let count = |n: usize| JsonValue::unsigned(n as u64);
+    let mut fields = BTreeMap::new();
+    if let Some((cid, year)) = filer {
+        let members = all_keys.iter().filter(|&&id| result.rows.contains_key(id)).count();
+        fields.insert("company_id".into(), JsonValue::string(cid));
+        fields.insert("report_year".into(), JsonValue::Number(year.to_string()));
+        fields.insert("member_count".into(), count(members));
+        fields.insert("selected_key_count".into(), count(selected_keys));
+    }
     let page: BTreeSet<_> = all_keys.into_iter().skip(offset).take(limit).collect();
     let end = offset + page.len();
     let decision = |v: Option<bool>| v.map_or(JsonValue::Null, JsonValue::Bool);
@@ -76,8 +91,7 @@ pub(super) fn data(result: &CensusResult, comparison: &CensusComparison, offset:
         ("line_30", JsonValue::Bool(*d)), ("line_32", JsonValue::Bool(*l)), ("line_34", JsonValue::Bool(*t)),
         ("count", JsonValue::unsigned(members.len() as u64)),
     ])).collect();
-    let count = |n: usize| JsonValue::unsigned(n as u64);
-    Some(BTreeMap::from([
+    fields.extend([
         ("ka_id".into(), JsonValue::string("KA-RB-04")), ("known_answer_qualified".into(), JsonValue::Bool(false)), ("recipe".into(), JsonValue::string("census")),
         ("conforms".into(), JsonValue::Bool(comparison.agrees())), ("same_inputs".into(), JsonValue::Bool(comparison.same_inputs)),
         ("cut_unix_secs".into(), JsonValue::Number(result.cut.unix_seconds().to_string())),
@@ -90,7 +104,7 @@ pub(super) fn data(result: &CensusResult, comparison: &CensusComparison, offset:
         ("presence".into(), JsonValue::Array(presence)),
         ("row_count".into(), count(result.rows.len())), ("total_keys".into(), count(total_keys)),
         ("row_offset".into(), count(offset)), ("page_key_count".into(), count(page.len())),
-        ("next_offset".into(), if end < total_keys { count(end) } else { JsonValue::Null }),
+        ("next_offset".into(), if end < selected_keys { count(end) } else { JsonValue::Null }),
         ("missing_line_30".into(), keys_in_page(&result.missing_line_30, &page)),
         ("missing_line_32".into(), keys_in_page(&result.missing_line_32, &page)),
         ("missing_line_30_count".into(), count(result.missing_line_30.len())),
@@ -103,7 +117,8 @@ pub(super) fn data(result: &CensusResult, comparison: &CensusComparison, offset:
         ("unexpected_count".into(), count(comparison.unexpected.len())),
         ("changed_count".into(), count(comparison.changed.len())),
         ("outside_period_count".into(), count(comparison.outside_period.len())),
-    ]))
+    ]);
+    Some(fields)
 }
 
 #[cfg(test)]
@@ -139,8 +154,8 @@ mod tests {
             rows: BTreeMap::from([(oracle_key.clone(), expected)]) };
         let measured = run_page520(std::slice::from_ref(&filing), cut, pins).unwrap();
         let comparison = compare_measured_census(&measured, &oracle);
-        let first = data(&measured, &comparison, 0, 1).unwrap();
-        let second = data(&measured, &comparison, 1, 1).unwrap();
+        let first = data(&measured, &comparison, 0, 1, None).unwrap();
+        let second = data(&measured, &comparison, 1, 1, None).unwrap();
         assert_eq!(first["rows"], JsonValue::Array(vec![]));
         assert_eq!(first["missing"], JsonValue::Array(vec![key(&oracle_key)]));
         assert_eq!(first["next_offset"], JsonValue::unsigned(1));
@@ -150,5 +165,29 @@ mod tests {
         assert_eq!(first["zero_fill_receipts"], second["zero_fill_receipts"]);
         assert_eq!(first["total_keys"], JsonValue::unsigned(2));
         assert_eq!(second["missing_count"], JsonValue::unsigned(1));
+
+        // A second system, a prior year and a different carrier cannot
+        // contaminate the selected members or change the whole-panel verdict.
+        let mut other_system = filing.clone();
+        other_system.key.system = FilingDimensionValue::Typed("c".into());
+        let mut prior = filing.clone();
+        prior.key.year = 2023;
+        let mut other = filing.clone();
+        other.key.cid = ScopeId::parse("C000117").unwrap();
+        let measured = run_page520(&[prior, other, filing.clone(), other_system.clone()], cut, pins).unwrap();
+        let comparison = compare_measured_census(&measured, &oracle);
+        let filer = Some(("C000118", 2024));
+        let selected = data(&measured, &comparison, 0, 3, filer).unwrap();
+        assert_eq!(selected["member_count"], JsonValue::unsigned(2));
+        assert_eq!(selected["selected_key_count"], JsonValue::unsigned(3));
+        assert_eq!(selected["total_keys"], JsonValue::unsigned(5));
+        assert_eq!(selected["missing"], JsonValue::Array(vec![key(&oracle_key)]));
+        assert_eq!(selected["missing_line_32"], JsonValue::Array(vec![key(&filing.key), key(&other_system.key)]));
+        assert_eq!(selected["next_offset"], JsonValue::Null);
+        assert_eq!(selected["zero_fill_receipts"].get("denominator"), Some(&JsonValue::unsigned(4)));
+        let last = data(&measured, &comparison, 2, 1, filer).unwrap();
+        assert_eq!(last["unexpected"], JsonValue::Array(vec![key(&other_system.key)]));
+        assert_eq!(last["next_offset"], JsonValue::Null);
+        assert!(data(&measured, &comparison, 4, 1, filer).is_none());
     }
 }

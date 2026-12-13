@@ -14,16 +14,29 @@ impl ServiceNode {
         args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
         let known_answer = verb == "ratebase.known_answer";
         let invalid = || self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 201, "InvalidCensusSelection",
-            "Select the retained anchor and the installed Page 520 panel. Census operands are recovered from evidence.",
+            "Select a retained Page 520 panel. An optional known-answer lookup requires both a six-digit FERC CID (company_id) and a numeric report_year in 2021–2025.",
             ExitCode::Usage, vec![]);
         let id = args.get("ka_id").or_else(|| args.get("id")).and_then(JsonValue::as_str);
         if (known_answer && !matches!(id.map(str::trim), Some("KA-RB-04" | "KA-MEAS-02")))
             || (args.contains_key("ka_id") && args.contains_key("id")) || args.keys().any(|key| match key.as_str() {
             "as_of" | "allow_older_cut" | "limit" | "row_offset" | "oracle" => false,
-            "ka_id" | "id" => !known_answer,
+            "ka_id" | "id" | "company_id" | "report_year" => !known_answer,
             "recipe" => known_answer,
             _ => true,
         }) { return invalid(); }
+        // BD-096: a filer question selects an annual slice of the measured
+        // evidence, never a subset on which to recompute the KA verdict.
+        let filer = match (args.get("company_id"), args.get("report_year")) {
+            (None, None) => None,
+            (Some(JsonValue::String(cid)), Some(JsonValue::Number(year)))
+                if cid.len() == 7 && cid.strip_prefix('C')
+                    .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit())) => {
+                let Some(year) = year.parse::<i32>().ok().filter(|y| (2021..=2025).contains(y))
+                    else { return invalid(); };
+                Some((cid.as_str(), year))
+            }
+            _ => return invalid(),
+        };
         let allow_older = match args.get("allow_older_cut") {
             None | Some(JsonValue::Null) => false, Some(JsonValue::Bool(value)) => *value, _ => return invalid(),
         };
@@ -67,7 +80,7 @@ impl ServiceNode {
         // The underlying calculation and all source authorization checks are complete.
         limit = limit.min(result.rows.len().saturating_add(comparison.missing.len()).max(1));
         let data = loop {
-            let Some(page) = crate::census_wire::data(&result, &comparison, offset, limit) else {
+            let Some(page) = crate::census_wire::data(&result, &comparison, offset, limit, filer) else {
                 return self.filing_reply_at_cut(invalid(), &cut);
             };
             if json::encode_object(&page).is_ok_and(|bytes| bytes.len() <= MAX_RESPONSE) { break page; }
@@ -77,6 +90,12 @@ impl ServiceNode {
             }
             limit /= 2;
         };
+        if filer.is_some() && data.get("selected_key_count") == Some(&JsonValue::unsigned(0)) {
+            let reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270,
+                "FilingIncomplete", "No retained Page 520 member matches this company and reporting year.",
+                ExitCode::DomainLaw, vec![]);
+            return self.filing_reply_at_cut(reply, &cut);
+        }
         if known_answer && !comparison.agrees() {
             let mut reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270, "CensusComparisonMismatch",
                 "The measured census differs from the frozen comparison. Inspect the exact tallies and changed membership.",

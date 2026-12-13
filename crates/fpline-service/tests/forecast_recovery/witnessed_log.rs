@@ -177,6 +177,23 @@ fn native_log_authenticates_a_pending_commitment_and_replays_its_retained_receip
     let cut = resolved.envelope.anchor().unwrap().to_owned();
     assert_timing(&show(&mut node, &who, &id, None, Some(&cut)), "retained_resolution");
     // A later retained outcome must not affect a historical pending read.
+    let question = |anchor: &str| BTreeMap::from([
+        ("question_id".into(), JsonValue::string("Q-RATES-08")),
+        ("registration_id".into(), JsonValue::string(&id)),
+        ("as_of".into(), JsonValue::string(anchor)),
+    ]);
+    let heads = node.ledger().all_heads();
+    let timing = call(&mut node, &who, "question.run", question(&cut));
+    assert_eq!(timing.exit, ExitCode::Ok, "{}", timing.human);
+    let JsonValue::Array(steps) = &timing.envelope.data()["steps"] else { panic!("missing steps") };
+    let status = steps[0].get("envelope").unwrap().get("data").unwrap();
+    assert_eq!(status.get("receipt_authentication"), Some(&JsonValue::string("timing_verified")));
+    assert_eq!(status.get("receipt_latest_unix_secs"), Some(&JsonValue::Number((RECEIPT + 1).to_string())));
+    assert!(status.get("opening").is_none());
+    assert!(status.get("registration").is_none());
+    withheld(&call(&mut node, &who, "question.run", question(&pending)));
+    withheld(&call(&mut node, &outsider, "question.run", question(&cut)));
+    assert_eq!(heads, node.ledger().all_heads());
     withheld(&show(&mut node, &who, &id, None, Some(&pending)));
     assert_timing(&show(&mut node, &who, &id, Some(&proof), Some(&pending)), "submitted");
 
