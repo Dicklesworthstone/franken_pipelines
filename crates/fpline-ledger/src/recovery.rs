@@ -97,7 +97,7 @@ fn check_real_subdir_chain(root: &Path, parts: &[&str]) -> Result<Option<PathBuf
     Ok(Some(cur))
 }
 
-fn ensure_real_dir_inner(path: &Path, recursive: bool) -> Result<(), RecoveryError> {
+fn ensure_directory_entry(path: &Path) -> Result<(), RecoveryError> {
     let norm = norm_dir_path(path)?;
     match fs::symlink_metadata(&norm) {
         Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(()),
@@ -112,7 +112,7 @@ fn ensure_real_dir_inner(path: &Path, recursive: bool) -> Result<(), RecoveryErr
                 use std::os::unix::fs::DirBuilderExt;
                 builder.mode(0o700);
             }
-            match builder.recursive(recursive).create(&norm) {
+            match builder.create(&norm) {
                 Ok(()) => {}
                 Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(ce) => {
@@ -137,15 +137,42 @@ fn ensure_real_dir_inner(path: &Path, recursive: bool) -> Result<(), RecoveryErr
 }
 
 fn ensure_real_dir(path: &Path) -> Result<(), RecoveryError> {
-    ensure_real_dir_inner(path, true)
+    if is_real_dir_present(path)? {
+        return Ok(());
+    }
+    // A durable file inside a directory does not persist the name of the
+    // directory itself. Publish missing ancestors from the top down.
+    let selected = canonical_best_effort(path)?;
+    let mut missing = Vec::new();
+    for dir in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+        match fs::symlink_metadata(dir) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(dir),
+            Err(e) => return Err(RecoveryError::Io(format!("stat {}: {e}", dir.display()))),
+        }
+    }
+    for dir in missing.into_iter().rev() {
+        ensure_directory_entry(dir)?;
+        if let Some(parent) = canonical_best_effort(dir)?.parent() {
+            flush_directory(parent)?;
+        }
+    }
+    if !is_real_dir_present(path)? || canonical_best_effort(path)? != selected {
+        return Err(RecoveryError::Io("recovery directory changed during creation".into()));
+    }
+    Ok(())
 }
 
 fn ensure_real_subdir(root: &Path, parts: &[&str]) -> Result<PathBuf, RecoveryError> {
     let mut cur = norm_dir_path(root)?;
-    ensure_real_dir_inner(&cur, true)?;
+    // All callers already established the root. Recreating it after a
+    // rename would publish outside the directory held by the caller.
+    if !is_real_dir_present(&cur)? {
+        return Err(RecoveryError::Io(format!("missing recovery directory {}", cur.display())));
+    }
     for part in parts {
         cur.push(part);
-        ensure_real_dir_inner(&cur, false)?;
+        ensure_directory_entry(&cur)?;
     }
     Ok(cur)
 }
@@ -883,8 +910,27 @@ pub fn prepare_recovery_bundle_with_policy(
     let dig = bundle.bundle_digest()?;
     let bundle_digest_hex = hex32(&dig);
     let erb_id = bundle.erb_id()?;
-    let frame_bytes = bundle.encode_frame(ERB_CURRENT_VERSION)?;
-
+    let filename = format!("{erb_id}.erb");
+    // Filenames use a short id. Never overwrite a damaged frame or a
+    // different full digest. Reuse a matching N-1 frame. Only the destination
+    // label may change without changing the logical digest (FMT-ERB-1 v2).
+    let (frame_bytes, preserve) = if let Some(erb_dir) = check_real_subdir_chain(data_dir, &["erb"])?
+        && is_regular_present(&erb_dir.join(&filename))?
+    {
+        let mut saved = load_frame_in(&erb_dir, &bundle_digest_hex)?;
+        if saved.bundle == bundle {
+            (saved.frame_bytes, true)
+        } else {
+            saved.bundle.failure_domain_id.clone_from(&bundle.failure_domain_id);
+            if saved.bundle != bundle {
+                return Err(RecoveryError::Io("conflicting sealed recovery manifest".into()));
+            }
+            (bundle.encode_frame(ERB_CURRENT_VERSION)?, false)
+        }
+    } else {
+        (bundle.encode_frame(ERB_CURRENT_VERSION)?, true)
+    };
+    ensure_real_dir(data_dir)?;
     if stack_lock.is_some() || !registries.is_empty() {
         let ops = ensure_real_subdir(data_dir, &["ops"])?;
         if let Some(bytes) = stack_lock {
@@ -895,9 +941,9 @@ pub fn prepare_recovery_bundle_with_policy(
             write_atomic(&path, text.as_bytes(), true)?;
         }
     }
-    let erb_dir = ensure_real_subdir(data_dir, &["erb"])?;
-    let bundle_path = erb_dir.join(format!("{erb_id}.erb"));
-    write_atomic(&bundle_path, &frame_bytes, false)?;
+    let bundle_path = ensure_real_subdir(data_dir, &["erb"])?.join(filename);
+    flush_directory(data_dir)?;
+    write_atomic(&bundle_path, &frame_bytes, preserve)?;
 
     Ok(PreparedErbArtifact {
         erb_id,
@@ -1297,14 +1343,6 @@ fn install_backup(
     write_atomic(&frame, &prepared.frame_bytes, true)?;
     flush_directory(dst)?;
     transfer.install(dst)?;
-    // The durable publishers flush each file's containing directory.
-    // Persist the child directory names before making the ERB discoverable.
-    for name in ["ledger", "cas"] {
-        if let Some(dir) = check_real_subdir_chain(dst, &[name])? {
-            flush_directory(&dir)?;
-        }
-    }
-    flush_directory(dst)?;
     check_locked_directory(dst, guard)?;
     check_pending_frame(&pending, prepared)?;
     if is_real_dir_present(&dst.join("erb"))? {
@@ -1598,7 +1636,15 @@ impl<'a> SealedTransfer<'a> {
         {
             return Err(RecoveryError::Io("recovery inventory changed during transfer".into()));
         }
-        Ok(())
+        // File publishers flush their immediate directories. Both backup
+        // and restore must persist the intermediate names before making
+        // the manifest visible, including when resuming an interrupted copy.
+        for name in ["ledger", "cas"] {
+            if let Some(dir) = check_real_subdir_chain(dst, &[name])? {
+                flush_directory(&dir)?;
+            }
+        }
+        flush_directory(dst)
     }
 }
 
@@ -1790,21 +1836,12 @@ pub fn verify_recovery_evidence(
     check_vault: Option<&VaultCheck<'_>>,
 ) -> Result<DestinationVerification, RecoveryError> {
     let (bundle, _) = EvidenceRecoveryBundle::decode_frame(frame_bytes)?;
-
-    let expected_vault = vault_digest(&bundle)?;
-    let vault = if expected_vault.is_some() {
-        read_vault(dest_dir)?
-    } else {
-        None
-    };
-    let observed_vault = vault.as_deref().map(|bytes| *hash(bytes).as_bytes());
     let replay = replay.into();
-    let mut inv = DestinationInventory {
+    let inventory = || DestinationInventory {
         destination_domain_id: dest_domain_id.to_owned(),
         source_domain_id: source_domain_id.to_owned(),
         live_segment_versions: live_segment_versions.clone(),
         available_registry_epochs: available_registry_epochs.clone(),
-        blinding_vault_present: expected_vault.is_some() && observed_vault == expected_vault,
         projections_rebuilt_from_genesis: !matches!(replay, ProjectionReplay::Skipped),
         rebuilt_projection_digest: match replay {
             ProjectionReplay::Rebuilt(digest) => Some(digest),
@@ -1813,11 +1850,54 @@ pub fn verify_recovery_evidence(
         copied_projections_ignored,
         ..DestinationInventory::default()
     };
+    let mut before = inventory();
+    let mut verified = inspect_destination(dest_dir, &bundle, &mut before, check_vault)?;
+    if check_vault.is_some() && verified.forecast_recovery != ForecastRecovery::NotChecked {
+        // The opening check may take long enough for a transfer to change.
+        // A directory lock protects the publisher, not every file inside it.
+        // Reobserve the cut once without running the private check again.
+        let mut after = inventory();
+        let current = inspect_destination(dest_dir, &bundle, &mut after, None)?;
+        if after.segment_digests != before.segment_digests || after.cas_digests != before.cas_digests
+            || after.receipt_digests != before.receipt_digests
+        {
+            // Preserve named losses and digest failures. A newly available
+            // object was never checked with these openings and needs a retry.
+            if after.segment_digests.keys().any(|k| !before.segment_digests.contains_key(k))
+                || after.cas_digests.keys().any(|k| !before.cas_digests.contains_key(k))
+                || after.receipt_digests.keys().any(|k| !before.receipt_digests.contains_key(k))
+            {
+                return Err(RecoveryError::Io("recovery evidence appeared during forecast verification, retry".into()));
+            }
+            verified = current;
+            verified.forecast_recovery = ForecastRecovery::Unavailable;
+        }
+    }
+    // A caller can retain the frame in memory after the on-disk copy has
+    // disappeared or changed. Re-read it after replay and inventory checks.
+    let installed = load_bundle_by_id_or_digest(dest_dir, &bundle.erb_id()?)?;
+    if installed.frame_bytes != frame_bytes {
+        return Err(RecoveryError::BundleDigestMismatch {
+            expected: hash(frame_bytes).to_hex(),
+            observed: hash(&installed.frame_bytes).to_hex(),
+        });
+    }
+    Ok(verified)
+}
+
+fn inspect_destination(
+    dest_dir: &Path, bundle: &EvidenceRecoveryBundle, inv: &mut DestinationInventory,
+    check_vault: Option<&VaultCheck<'_>>,
+) -> Result<DestinationVerification, RecoveryError> {
+    let expected_vault = vault_digest(bundle)?;
+    let vault = if expected_vault.is_some() { read_vault(dest_dir)? } else { None };
+    let observed_vault = vault.as_deref().map(|bytes| *hash(bytes).as_bytes());
+    inv.blinding_vault_present = expected_vault.is_some() && observed_vault == expected_vault;
 
     if let Some(digest) = observed_vault {
         inv.receipt_digests.insert(VAULT_RECEIPT.into(), digest);
     }
-    let archive = archive_receipt(&bundle)?;
+    let archive = archive_receipt(bundle)?;
     if archive.is_some() && let Some(bytes) = read_archive(dest_dir, &bundle.anchor_id)? {
         inv.receipt_digests.insert(ANCHOR_RECEIPT.into(), *hash(&bytes).as_bytes());
     }
@@ -1848,7 +1928,7 @@ pub fn verify_recovery_evidence(
         }
     }
 
-    inventory_objects(dest_dir, &bundle, &mut inv)?;
+    inventory_objects(dest_dir, bundle, inv)?;
     let mut inputs_present = true;
     for r in &bundle.external_receipts {
         if let Some(id) = r.receipt_id.strip_prefix(FORECAST_INPUT) {
@@ -1870,7 +1950,7 @@ pub fn verify_recovery_evidence(
         }
     }
 
-    let report = evaluate_replay_classes(&bundle, &inv)?;
+    let report = evaluate_replay_classes(bundle, inv)?;
     let mut forecast_recovery = ForecastRecovery::NotChecked;
     // Preserve the evaluator's named Partial/NotMet report when an expected
     // file is missing or damaged. Otherwise require an exact restart as well.
@@ -1879,15 +1959,15 @@ pub fn verify_recovery_evidence(
         && bundle.external_receipts.iter().filter(|r| ledger_receipt(&r.receipt_id))
             .all(|r| inv.receipt_digests.get(&r.receipt_id) == Some(&r.digest))
     {
-        let (cut, _) = verified_cut(dest_dir, &bundle)?;
+        let (cut, _) = verified_cut(dest_dir, bundle)?;
         // Preserve the evaluator's precise receipt and digest failures.
         let integrity = &report.class_statuses[&ReplayClass::Integrity];
         if !matches!(integrity, ReplayClassStatus::NotMet { .. }) {
-            check_cas_coverage(dest_dir, &bundle, &cut, &inv)?;
+            check_cas_coverage(dest_dir, bundle, &cut, inv)?;
             if !inputs_present {
                 forecast_recovery = ForecastRecovery::Unavailable;
             } else {
-                check_forecast_inputs(dest_dir, &bundle, &cut, None)?;
+                check_forecast_inputs(dest_dir, bundle, &cut, None)?;
                 if let Some(check) = check_vault {
                     let batches = cut.batches.get(&ContextId::CellFcst).map_or(&[][..], Vec::as_slice);
                     let required = requires_forecast_vault(batches);
@@ -1901,15 +1981,6 @@ pub fn verify_recovery_evidence(
                 }
             }
         }
-    }
-    // A caller can retain the frame in memory after the on-disk copy has
-    // disappeared or changed. Re-read it after replay and inventory checks.
-    let installed = load_bundle_by_id_or_digest(dest_dir, &bundle.erb_id()?)?;
-    if installed.frame_bytes != frame_bytes {
-        return Err(RecoveryError::BundleDigestMismatch {
-            expected: hash(frame_bytes).to_hex(),
-            observed: hash(&installed.frame_bytes).to_hex(),
-        });
     }
     Ok(DestinationVerification { report, forecast_recovery })
 }
@@ -2158,6 +2229,7 @@ where
     }
     check_locked_directory(&norm_target, &guard)?;
     let erb = ensure_real_subdir(&norm_target, &["erb"])?;
+    flush_directory(&norm_target)?;
     write_atomic(&erb.join(format!("{}.erb", bundle.erb_id()?)), bundle_frame_bytes, true)?;
     // Step 3: Rebuild projections from genesis (never copy projections).
     let projections_rebuilt = rebuild_projections(&norm_target)
@@ -2469,6 +2541,25 @@ fn count_files_recursive(dir: &Path) -> Result<usize, RecoveryError> {
 #[cfg(test)]
 mod tests {
     use super::{ContextId, LedgerSource, LedgerStore, RecoveryError, fs, inventory_ledger};
+
+    #[test]
+    fn installing_children_never_recreates_a_displaced_recovery_root() {
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("bd308-root-{}-{started}", std::process::id()));
+        let dst = base.join("host/backup");
+        super::ensure_real_dir(&dst).unwrap();
+        let guard = super::lock_destination(&dst).unwrap();
+        let retained = base.join("moved");
+        fs::rename(&dst, &retained).unwrap();
+        assert!(matches!(super::ensure_real_subdir(&dst, &["cas", "chunks"]),
+            Err(RecoveryError::Io(e)) if e.contains("missing recovery directory")));
+        assert!(!dst.exists());
+        assert_eq!(fs::read_dir(&retained).unwrap().count(), 0);
+        super::check_locked_directory(&retained, &guard).unwrap();
+        fs::rename(&retained, &dst).unwrap();
+        super::check_locked_directory(&dst, &guard).unwrap();
+        assert!(super::ensure_real_subdir(&dst, &["cas", "chunks"]).unwrap().is_dir());
+    }
 
     #[test]
     fn interrupted_backup_resumes_the_unpublished_frame_after_source_recovery() {

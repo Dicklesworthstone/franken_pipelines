@@ -1410,6 +1410,164 @@ fn historical_recovery_roots_match_the_published_v1_bytes_at_each_prefix() {
 }
 
 #[test]
+fn preparing_again_preserves_the_manifest_and_only_rebinds_a_verified_domain() {
+    let base = temp_dir("sealed-retry");
+    let primary = base.join("primary");
+    let backup = base.join("nested/host/backup");
+    let target = base.join("other/host/restored");
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join("ops/forecast_vault.json"), b"{}").unwrap();
+    let mut writer = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut writer, "pinned");
+    let prepare = |domain| prepare_recovery_bundle(&primary, make_input(domain, true));
+    let first = prepare("one").unwrap();
+    let file = &first.bundle_path;
+    let saved = base.join("first.erb");
+    fs::rename(file, &saved).unwrap();
+
+    // Neither a checksum failure nor a valid frame filed under the wrong
+    // short id permits a new preparation to overwrite the old evidence.
+    let mut damaged = first.frame_bytes.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(file, &damaged).unwrap();
+    assert!(matches!(prepare("one"), Err(RecoveryError::Codec(_))));
+    assert_eq!(fs::read(file).unwrap(), damaged);
+    fs::rename(file, base.join("damaged.erb")).unwrap();
+    let mut different = first.bundle.clone();
+    different.requested_class = ReplayClass::Integrity;
+    let other = different.encode_frame(ERB_CURRENT_VERSION).unwrap();
+    fs::write(file, &other).unwrap();
+    assert!(matches!(prepare("two"), Err(RecoveryError::BundleDigestMismatch { .. })));
+    assert_eq!(fs::read(file).unwrap(), other);
+    fs::rename(file, base.join("different.erb")).unwrap();
+
+    // An unchanged legacy artifact stays byte-identical and in place.
+    let legacy = first.bundle.encode_frame(1).unwrap();
+    fs::write(file, &legacy).unwrap();
+    let (decoded, _) = EvidenceRecoveryBundle::decode_frame(&legacy).unwrap();
+    let prior = fs::File::open(file).unwrap();
+    let same = prepare(&decoded.failure_domain_id).unwrap();
+    assert_eq!(same.bundle, decoded);
+    assert_eq!(same.frame_bytes, legacy);
+    assert_eq!(fs::read(file).unwrap(), legacy);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(prior.metadata().unwrap().ino(), fs::metadata(file).unwrap().ino());
+    }
+    drop(prior);
+    let next = prepare("two").unwrap();
+    assert_eq!(next.bundle_digest_hex, first.bundle_digest_hex);
+    assert_eq!(next.bundle.failure_domain_id, "two");
+    assert_eq!(next.frame_bytes, next.bundle.encode_frame(ERB_CURRENT_VERSION).unwrap());
+    assert_eq!(fs::read(file).unwrap(), next.frame_bytes);
+    assert_eq!(fs::read(saved).unwrap(), first.frame_bytes);
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &next.bundle.registry_epochs;
+    let copy = || backup_bundle_with_rebuild(&primary, &next, &backup, "source", "two",
+        &versions, epochs, Some(&rebuild_filings)).unwrap();
+    let report = copy();
+    assert_eq!(report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert_eq!(copy(), report);
+    let restore = restore_bundle_to_empty_host(&backup, &next.frame_bytes, Some(&next.bundle_digest_hex),
+        &target, "source", "restored", &versions, epochs,
+        |dir| rebuild_filings(dir, &next.bundle).map(Some)).unwrap();
+    assert_eq!(restore, report);
+    assert_eq!(load_bundle_by_id_or_digest(&target, &next.bundle_digest_hex).unwrap().frame_bytes, next.frame_bytes);
+    assert_eq!(LedgerStore::open(target.join("ledger"), "local-posix-fs").unwrap().all_heads(), writer.all_heads());
+}
+
+#[test]
+fn backup_verification_rechecks_files_after_private_openings_on_copy_and_retry() {
+    use fpline_ledger::recovery::{ForecastRecovery, backup_bundle_with_openings};
+    let base = temp_dir("opening-drift");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let vault = "ops/forecast_vault.json";
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join(vault), b"sealed keys").unwrap();
+    let mut writer = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut writer, "sealed");
+    let mut cas = CasStore::open(primary.join("cas")).unwrap();
+    let (object, _) = cas.put_bytes(b"retained evidence").unwrap();
+    let digest = object.chunks[0].digest;
+    let original = cas.chunk_path(digest);
+    let chunk = backup.join(original.strip_prefix(&primary).unwrap());
+    let saved = base.join("saved.chunk");
+    let prepared = prepare_recovery_bundle(&primary, make_input("backup", true)).unwrap();
+    let frame = backup.join(format!("erb/{}.erb", prepared.erb_id));
+    let verify = |during: &dyn Fn()| {
+        let calls = std::cell::Cell::new(0);
+        let result = backup_bundle_with_openings(
+            &primary, &prepared, &backup, "origin", "backup", &BTreeSet::from([1, 2]),
+            &prepared.bundle.registry_epochs, Some(&rebuild_filings),
+            Some(&|batches, keys| {
+                assert_eq!(calls.replace(1), 0, "private check ran twice");
+                assert_eq!(batches, writer.batches_for(ContextId::CellFcst));
+                assert_eq!(keys, Some(b"sealed keys".as_slice()));
+                during();
+                Ok(())
+            }),
+        );
+        assert_eq!(calls.get(), 1);
+        assert_eq!(fs::read(&frame).unwrap(), prepared.frame_bytes);
+        result.map(|(checked, _)| checked)
+    };
+
+    // Move a real chunk after its first successful inventory. A stale
+    // report could otherwise acknowledge this first transfer as complete.
+    let lost = verify(&|| fs::rename(&chunk, &saved).unwrap()).unwrap();
+    let missing_cas = format!("missing_cas:{}", &digest.to_hex()[..16]);
+    assert!(matches!(&lost.report.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing } if missing == &[missing_cas]));
+    assert_eq!(lost.forecast_recovery, ForecastRecovery::Unavailable);
+    assert!(!chunk.exists());
+    assert_eq!(fs::read(&original).unwrap(), b"retained evidence");
+
+    // The inverse change cannot promote an opening checked against a
+    // partial copy. Only a fresh stable observation earns credit.
+    assert!(matches!(verify(&|| fs::rename(&saved, &chunk).unwrap()),
+        Err(RecoveryError::Io(e)) if e.contains("appeared during forecast verification")));
+    let stable = verify(&|| {}).unwrap();
+    assert_eq!(stable.report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert_eq!(stable.forecast_recovery, ForecastRecovery::NotRequired);
+
+    let damaged = verify(&|| {
+        fs::rename(&chunk, &saved).unwrap();
+        fs::write(&chunk, b"altered evidence!").unwrap();
+    }).unwrap();
+    assert!(matches!(&damaged.report.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::NotMet { reason } if reason.contains("CAS object digest mismatch")));
+    assert_eq!(damaged.forecast_recovery, ForecastRecovery::Unavailable);
+    fs::rename(&chunk, base.join("corrupt.chunk")).unwrap();
+    fs::rename(&saved, &chunk).unwrap();
+
+    for (filename, receipt) in [("ledger/combiner.heads", "ledger:combiner.heads"),
+        (vault, "ops:forecast_vault.json")]
+    {
+        let file = backup.join(filename);
+        let held = base.join("retained");
+        let partial = verify(&|| fs::rename(&file, &held).unwrap()).unwrap();
+        assert!(matches!(&partial.report.class_statuses[&ReplayClass::Integrity],
+            ReplayClassStatus::Partial { missing } if missing.contains(&format!("missing_receipt:{receipt}"))));
+        assert_eq!(partial.forecast_recovery, ForecastRecovery::Unavailable);
+        assert!(!file.exists());
+        fs::rename(held, file).unwrap();
+        assert_eq!(verify(&|| {}).unwrap().report, stable.report);
+    }
+
+    // Every listed byte still matches, but restart would select a different
+    // cut if another context appeared while the callback was running.
+    let advanced = verify(&|| {
+        let mut other = LedgerStore::open(backup.join("ledger"), "local-posix-fs").unwrap();
+        let time = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_201), Some(1)).unwrap();
+        other.append_batch(ContextId::CellReg, "new", "registry", "rev1", hash(b"stack"),
+            DurabilityClass::Durable, vec![tariff()], vec![], Some(time)).unwrap();
+    });
+    assert!(matches!(advanced, Err(RecoveryError::Io(e)) if e.contains("sealed recovery cut")));
+}
+
+#[test]
 fn backup_retry_rechecks_the_saved_cut_and_never_replaces_it_with_the_live_store() {
     use fpline_ledger::recovery::{ForecastRecovery, backup_bundle_with_openings};
     let base = temp_dir("immutable");
