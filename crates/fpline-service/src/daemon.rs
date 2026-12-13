@@ -2219,13 +2219,36 @@ impl ServiceNode {
                 &live_vers,
                 &epochs,
             ) {
-                Ok(rep) => {
-                    let verified = rep.separate_failure_domain
-                        && !matches!(
-                            rep.class_statuses.get(&fpline_formats::erb::ReplayClass::Integrity),
-                            Some(fpline_formats::erb::ReplayClassStatus::NotMet { .. })
-                        );
+                Ok(transfer) => {
+                    use fpline_formats::erb::{ReplayClass, ReplayClassStatus};
+                    // A byte-copy report alone cannot establish that the
+                    // destination's projection can be rebuilt. Exercise it here.
+                    let destination = Path::new(dest_dir);
+                    let rep = if self.verify_disposable_projection_rebuild(destination, &prepared.bundle).is_ok() {
+                        transfer
+                    } else {
+                        match fpline_ledger::recovery::verify_bundle_at_destination(
+                            destination, &prepared.frame_bytes, "primary-host", &dest_domain,
+                            &live_vers, &epochs, false, 0,
+                        ) {
+                            Ok(report) => report,
+                            Err(e) => return self.reply_refusal(verb, 201, "BackupVerificationFailed",
+                                &e.to_string(), ExitCode::DomainLaw, vec![]),
+                        }
+                    };
+                    // An intentionally excluded vault need not prevent byte
+                    // verification of a transfer. Missing promised files do.
+                    let verified = rep.separate_failure_domain && match rep.class_statuses.get(&ReplayClass::Integrity) {
+                        Some(ReplayClassStatus::Met) => true,
+                        Some(ReplayClassStatus::Partial { missing }) => {
+                            !prepared.bundle.blinding_vault_included
+                                && matches!(missing.as_slice(), [item] if item == "forecast_blinding_vault(OPEN-SUB-14)")
+                        }
+                        _ => false,
+                    };
                     data.insert("backup_verified".into(), JsonValue::Bool(verified));
+                    let complete = verified && matches!(rep.class_statuses.get(&requested_class), Some(ReplayClassStatus::Met));
+                    data.insert("backup_complete".into(), JsonValue::Bool(complete));
                     data.insert("backup_report".into(), erb_report_json(&rep));
                 }
                 Err(e) => return self.reply_refusal(verb, 201, "BackupVerificationFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
@@ -2295,7 +2318,10 @@ impl ServiceNode {
             Ok(rep) => {
                 let mut data = BTreeMap::new();
                 data.insert("report".into(), erb_report_json(&rep));
-                self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("verified {}", loaded.erb_id))
+                let class = loaded.bundle.requested_class;
+                let status = rep.class_statuses[&class].tag();
+                self.reply_ok(verb, Some(loaded.bundle.anchor_id), data,
+                    format!("{} verification for {} is {status}", class.as_str(), loaded.erb_id))
             }
             Err(e) => self.reply_refusal(verb, 201, "ErbVerifyFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         }
@@ -2304,32 +2330,27 @@ impl ServiceNode {
     fn verify_disposable_projection_rebuild(&self, dir: &Path, bundle: &fpline_formats::erb::EvidenceRecoveryBundle) -> Result<[u8; 32], String> {
         let mut store = ProjectionStore::open_segments(self.projection.amount_scale().clone());
         let mut batches = Vec::new();
-        let fil_dir = dir.join("ledger").join(ContextId::CellFil.as_str());
-        let has_fil = bundle.segments.iter().any(|s| s.context == ContextId::CellFil.as_str());
-        match fs::symlink_metadata(&fil_dir) {
-            Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {
-                let mut best: Option<(u64, PathBuf)> = None;
-                for ent in fs::read_dir(&fil_dir).map_err(|e| format!("read CELL-FIL dir: {e}"))? {
-                    let p = ent.map_err(|e| format!("CELL-FIL entry: {e}"))?.path();
-                    let gen_id = p.file_name().and_then(|s| s.to_str()).and_then(|n| n.strip_prefix("gen-")?.strip_suffix(".seg"))
-                        .filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_digit())).and_then(|d| d.parse::<u64>().ok());
-                    if let Some(g) = gen_id && best.as_ref().is_none_or(|(cur, _)| g > *cur) { best = Some((g, p)); }
+        let verified = fpline_ledger::recovery::read_verified_bundle_context(dir, bundle, ContextId::CellFil)
+            .map_err(|e| e.to_string())?;
+        for batch in verified {
+            let mut events = Vec::new();
+            for delta in &batch.deltas {
+                if delta.kind == "filing.fact" {
+                    events.push(ProjectionEvent::UpsertFilingFact(
+                        decode_filing_delta(batch.seq, delta).ok_or("corrupt filing.fact delta")?,
+                    ));
+                } else if delta.kind == "tariff.doc" {
+                    events.push(ProjectionEvent::UpsertTariffText(
+                        decode_tariff_delta(batch.seq, delta).ok_or("corrupt tariff.doc delta")?,
+                    ));
                 }
-                if let Some((_, seg_path)) = best {
-                    let bytes = read_bounded_regular_file(&seg_path, 64 * 1024 * 1024)?;
-                    for batch in fpline_ledger::read_segment_batches_readonly(&bytes).map_err(|e| format!("decode seg: {e}"))? {
-                        let mut events = Vec::new();
-                        for delta in &batch.deltas {
-                            if delta.kind == "filing.fact" { events.push(ProjectionEvent::UpsertFilingFact(decode_filing_delta(batch.seq, delta).ok_or("corrupt filing.fact delta")?)); }
-                            else if delta.kind == "tariff.doc" { events.push(ProjectionEvent::UpsertTariffText(decode_tariff_delta(batch.seq, delta).ok_or("corrupt tariff.doc delta")?)); }
-                        }
-                        batches.push(ProjectionBatch { context: ContextId::CellFil.as_str().to_owned(), seq: batch.seq, batch_digest: *batch.digest().as_bytes(), events });
-                    }
-                } else if has_fil { return Err("ERB declares CELL-FIL segment but no canonical gen-*.seg exists".into()); }
             }
-            Ok(_) => return Err("CELL-FIL ledger path is symlink or non-directory".into()),
-            Err(_) if !has_fil => {}
-            Err(e) => return Err(format!("missing CELL-FIL dir for ERB segment: {e}")),
+            batches.push(ProjectionBatch {
+                context: batch.context.as_str().to_owned(),
+                seq: batch.seq,
+                batch_digest: *batch.digest().as_bytes(),
+                events,
+            });
         }
         let max_seq = batches.iter().map(|b| b.seq).max().unwrap_or(0);
         let cut = ProjectionCut { anchor_id: bundle.anchor_id.clone(), anchor_digest: bundle.anchor_digest, context_heads: BTreeMap::from([(ContextId::CellFil.as_str().to_owned(), max_seq)]) };
@@ -2366,14 +2387,12 @@ impl ServiceNode {
             &epochs,
             |restored_dir| {
                 let rebuilt = ServiceNode::open(ProcessRole::Daemon, restored_dir, world, secret, None)?;
-                for seg in &loaded.bundle.segments {
-                    let ctx = ContextId::parse(&seg.context).ok_or_else(|| format!("unknown restored context {}", seg.context))?;
+                // The recovery engine checks the installed manifest around
+                // this callback. Check the resulting writer state independently
+                // of whether a context came from generations or the journal.
+                for ctx in ContextId::ALL_KNOWN {
                     if rebuilt.ledger.is_degraded(ctx).is_some() {
-                        return Err(format!("restored context {} is degraded", seg.context));
-                    }
-                    let seg_p = restored_dir.join("ledger").join(ctx.as_str()).join(format!("gen-{:06}.seg", seg.seq));
-                    if !fs::symlink_metadata(&seg_p).is_ok_and(|m| m.file_type().is_file()) {
-                        return Err(format!("restored ledger missing {}", seg_p.display()));
+                        return Err(format!("restored context {ctx} is degraded"));
                     }
                 }
                 let expected_anc = &loaded.bundle.anchor_id;
@@ -2407,7 +2426,10 @@ impl ServiceNode {
                     });
                     if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), None, verb, 505, "Indeterminate", &format!("restore {} succeeded on target but idempotency persist failed (replay with same key): {e}", loaded.erb_id), ExitCode::Indeterminate, vec![]); }
                 }
-                self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("restored {} to {target}", loaded.erb_id))
+                let class = loaded.bundle.requested_class;
+                let status = rep.class_statuses[&class].tag();
+                self.reply_ok(verb, Some(loaded.bundle.anchor_id), data,
+                    format!("{} recovery for {} at {target} is {status}", class.as_str(), loaded.erb_id))
             }
             Err(e) => self.reply_refusal(verb, 201, "RestoreFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         }

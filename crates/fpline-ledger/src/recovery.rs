@@ -21,7 +21,8 @@ use fpline_runtime::storage::{
     DurabilityClass, DurableFs as _, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
 
-use crate::batch::ContextId;
+use crate::batch::{ContextId, LedgerBatch};
+use crate::store::{LedgerStore, RecoveryCut};
 
 fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
     OsDurableFs::new()
@@ -218,56 +219,89 @@ pub struct PreparedErbArtifact {
     pub bundle_path: PathBuf,
 }
 
+// FMT-ERB-1 keys ordinary segments by generation. A combiner member instead
+// uses its committed sequence in a distinct namespace and is addressed by
+// its content digest. Decision records use the existing receipt inventory.
+const MEMBER: &str = "combiner:";
+const DECISION: &str = "ledger_commit:";
+const CHECKPOINT: &str = "ledger:combiner.heads";
+
+fn segment_entry(
+    ctx: ContextId, seq: u64, member: bool, bytes: &[u8],
+) -> Result<BundleSegmentEntry, RecoveryError> {
+    let mut lanes = BTreeSet::new();
+    if matches!(ctx, ContextId::CellFcst | ContextId::CellDec | ContextId::CellAud
+        | ContextId::CellMeas | ContextId::CellEp)
+    {
+        lanes.insert("internal".into());
+    }
+    Ok(BundleSegmentEntry {
+        context: if member { format!("{MEMBER}{ctx}") } else { ctx.as_str().to_owned() },
+        seq,
+        format_version: segment_format_version(bytes)?,
+        digest: *hash(bytes).as_bytes(),
+        byte_len: bytes.len() as u64,
+        lanes,
+    })
+}
+
+#[derive(Default)]
+struct SealedLedger {
+    segments: Vec<BundleSegmentEntry>,
+    receipts: Vec<BundleExternalReceipt>,
+    cut: RecoveryCut,
+}
+
+fn sealed_ledger(data_dir: &Path) -> Result<SealedLedger, RecoveryError> {
+    let Some(root) = check_real_subdir_chain(data_dir, &["ledger"])? else {
+        return Ok(SealedLedger::default());
+    };
+    let cut = LedgerStore::read_recovery_cut(&root)
+        .map_err(|e| RecoveryError::Io(format!("cannot verify ledger cut: {e}")))?;
+    let mut segments = Vec::new();
+    for ctx in ContextId::ALL_KNOWN {
+        let dir = root.join(ctx.as_str());
+        if !is_real_dir_present(&dir)? {
+            continue;
+        }
+        for path in sorted_dir_paths(&dir)? {
+            if let Some(seq) = parse_segment_gen(entry_utf8_name(&path)?, &path)? {
+                segments.push(segment_entry(ctx, seq, false, &read_regular_bytes(&path)?)?);
+            }
+        }
+    }
+    for (&(ctx, seq), &digest) in &cut.snapshots {
+        let path = root.join("combiner").join(format!("segment-{digest}.seg"));
+        let entry = segment_entry(ctx, seq, true, &read_regular_bytes(&path)?)?;
+        if entry.digest != *digest.as_bytes() {
+            return Err(RecoveryError::BundleDigestMismatch {
+                expected: digest.to_hex(), observed: hex32(&entry.digest),
+            });
+        }
+        segments.push(entry);
+    }
+    let mut receipts = Vec::new();
+    for (name, digest) in &cut.decisions {
+        receipts.push(BundleExternalReceipt {
+            receipt_id: format!("{DECISION}{name}"), digest: *digest.as_bytes(),
+        });
+    }
+    if let Some(digest) = cut.checkpoint {
+        receipts.push(BundleExternalReceipt {
+            receipt_id: CHECKPOINT.into(), digest: *digest.as_bytes(),
+        });
+    }
+    Ok(SealedLedger { segments, receipts, cut })
+}
+
 /// Scan `<data_dir>` authority files (`ledger/`, `cas/`, `ops/forecast_vault.json`), seal a
 /// canonical `FMT-ERB-1` `v2` frame, and persist it under `<data_dir>/erb/<erb_id>.erb`.
 pub fn prepare_recovery_bundle(
     data_dir: &Path,
     input: PrepareBundleInput,
 ) -> Result<PreparedErbArtifact, RecoveryError> {
-    const ALL_CONTEXTS: [ContextId; 12] = ContextId::ALL_KNOWN;
-    let mut segments = Vec::new();
-    if let Some(ledger_root) = check_real_subdir_chain(data_dir, &["ledger"])? {
-        for ctx in ALL_CONTEXTS {
-            let ctx_dir = ledger_root.join(ctx.as_str());
-            if !is_real_dir_present(&ctx_dir)? {
-                continue;
-            }
-            for path in sorted_dir_paths(&ctx_dir)? {
-                let name = entry_utf8_name(&path)?;
-                if name.starts_with('.') {
-                    continue;
-                }
-                let Some(seq) = parse_segment_gen(name, &path)? else {
-                    continue;
-                };
-                let bytes = read_regular_bytes(&path)?;
-                let format_version = segment_format_version(&bytes)?;
-                let digest = *hash(&bytes).as_bytes();
-                let mut lanes = BTreeSet::new();
-                if matches!(
-                    ctx,
-                    ContextId::CellFcst
-                        | ContextId::CellDec
-                        | ContextId::CellAud
-                        | ContextId::CellMeas
-                        | ContextId::CellEp
-                ) {
-                    lanes.insert("internal".into());
-                }
-                segments.push(BundleSegmentEntry {
-                    context: ctx.as_str().to_owned(),
-                    seq,
-                    format_version,
-                    digest,
-                    byte_len: bytes.len() as u64,
-                    lanes,
-                });
-            }
-        }
-    }
-
+    let SealedLedger { segments, receipts: mut external_receipts, .. } = sealed_ledger(data_dir)?;
     let mut cas_objects = Vec::new();
-    let mut external_receipts = Vec::new();
     if let Some(chunks_dir) = check_real_subdir_chain(data_dir, &["cas", "chunks"])? {
         for path in sorted_dir_paths(&chunks_dir)? {
             let name = entry_utf8_name(&path)?;
@@ -527,6 +561,32 @@ pub fn backup_bundle_to_domain(
     )
 }
 
+fn ledger_receipt(id: &str) -> bool {
+    id == CHECKPOINT || id.starts_with(DECISION)
+}
+
+// Matching every listed hash is insufficient if another generation or
+// unlisted commit would win on restart. Compare the complete replayable cut
+// with the sealed inventory, including context, length, version and lanes.
+fn verified_cut(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<RecoveryCut, RecoveryError> {
+    let mut actual = sealed_ledger(dir)?;
+    actual.segments.sort_by(|a, b| (&a.context, a.seq).cmp(&(&b.context, b.seq)));
+    actual.receipts.sort_by(|a, b| a.receipt_id.cmp(&b.receipt_id));
+    let expected = bundle.external_receipts.iter().filter(|r| ledger_receipt(&r.receipt_id));
+    if actual.segments != bundle.segments || !actual.receipts.iter().eq(expected) {
+        return Err(RecoveryError::Io("ledger contents differ from the sealed recovery cut".into()));
+    }
+    Ok(actual.cut)
+}
+
+/// Read a context for disposable projection replay. This performs the same
+/// recovery as opening the ledger without acquiring or creating a writer lock.
+pub fn read_verified_bundle_context(
+    dir: &Path, bundle: &EvidenceRecoveryBundle, context: ContextId,
+) -> Result<Vec<LedgerBatch>, RecoveryError> {
+    Ok(verified_cut(dir, bundle)?.batches.remove(&context).unwrap_or_default())
+}
+
 /// Verify an `FMT-ERB-1` bundle against actual bytes present on disk at `dest_dir` (`BD-308`).
 #[allow(clippy::too_many_arguments)]
 pub fn verify_bundle_at_destination(
@@ -558,16 +618,23 @@ pub fn verify_bundle_at_destination(
 
     let ledger_dir = check_real_subdir_chain(dest_dir, &["ledger"])?;
     for s in &bundle.segments {
-        if !ContextId::parse(&s.context).is_some_and(|c| c.as_str() == s.context) {
+        let member = s.context.strip_prefix(MEMBER);
+        let context = member.unwrap_or(&s.context);
+        if !ContextId::parse(context).is_some_and(|c| c.as_str() == context) {
             return Err(RecoveryError::Io(format!(
                 "refusing non-canonical bundle segment context `{}`",
                 s.context
             )));
         }
+        let (dir, name) = if member.is_some() {
+            ("combiner", format!("segment-{}.seg", hex32(&s.digest)))
+        } else {
+            (context, format!("gen-{:06}.seg", s.seq))
+        };
         if let Some(ref ldir) = ledger_dir
-            && let Some(cdir) = check_real_subdir_chain(ldir, &[&s.context])?
+            && let Some(cdir) = check_real_subdir_chain(ldir, &[dir])?
         {
-            let p = cdir.join(format!("gen-{:06}.seg", s.seq));
+            let p = cdir.join(name);
             if is_regular_present(&p)? {
                 let bytes = read_regular_bytes(&p)?;
                 inv.segment_digests
@@ -590,7 +657,20 @@ pub fn verify_bundle_at_destination(
 
     let roots_dir = check_real_subdir_chain(dest_dir, &["cas", "roots"])?;
     for r in &bundle.external_receipts {
-        if let Some(stem) = r.receipt_id.strip_prefix("cas_root:") {
+        if ledger_receipt(&r.receipt_id) {
+            let path = if let Some(name) = r.receipt_id.strip_prefix(DECISION) {
+                let stem = name.strip_prefix("tx-").and_then(|s| s.strip_suffix(".commit"));
+                if stem.and_then(parse_hex32_lower).is_none() {
+                    return Err(RecoveryError::Io("invalid ledger commit receipt".into()));
+                }
+                check_real_subdir_chain(dest_dir, &["ledger", "combiner"])?.map(|dir| dir.join(name))
+            } else {
+                ledger_dir.as_ref().map(|dir| dir.join("combiner.heads"))
+            };
+            if let Some(path) = path && is_regular_present(&path)? {
+                inv.receipt_digests.insert(r.receipt_id.clone(), *hash(&read_regular_bytes(&path)?).as_bytes());
+            }
+        } else if let Some(stem) = r.receipt_id.strip_prefix("cas_root:") {
             if parse_hex32_lower(stem).is_none() {
                 return Err(RecoveryError::Io(format!(
                     "refusing non-canonical bundle cas_root receipt `{}`",
@@ -608,6 +688,14 @@ pub fn verify_bundle_at_destination(
         }
     }
 
+    // Preserve the evaluator's named Partial/NotMet report when an expected
+    // file is missing or damaged. Otherwise require an exact restart as well.
+    if bundle.segments.iter().all(|s| inv.segment_digests.get(&(s.context.clone(), s.seq)) == Some(&s.digest))
+        && bundle.external_receipts.iter().filter(|r| ledger_receipt(&r.receipt_id))
+            .all(|r| inv.receipt_digests.get(&r.receipt_id) == Some(&r.digest))
+    {
+        verified_cut(dest_dir, &bundle)?;
+    }
     Ok(evaluate_replay_classes(&bundle, &inv)?)
 }
 
@@ -676,6 +764,10 @@ where
         });
     }
 
+    // A missing decision must never be installed as an older, valid-looking
+    // ordinary cut. Refuse before creating files or starting the projection.
+    verified_cut(&norm_backup, &bundle)?;
+
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).
     ensure_real_dir(&norm_target)?;
@@ -706,6 +798,7 @@ where
     }
 
     // Step 3: Rebuild projections from genesis (never copy projections).
+    verified_cut(&norm_target, &bundle)?;
     let projections_rebuilt = rebuild_projections(&norm_target)
         .map_err(RecoveryError::ProjectionRebuildFailed)?;
 

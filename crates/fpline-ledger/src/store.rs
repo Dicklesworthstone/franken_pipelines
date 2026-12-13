@@ -339,14 +339,28 @@ fn include_sources(contexts: &mut BTreeSet<ContextId>, batch: &LedgerBatch) {
     contexts.extend(batch.deltas.iter().flat_map(|d| d.refs.iter().map(|r| r.context)));
 }
 
-/// Single-writer Trench authority log across M0 contexts.
-pub struct LedgerStore {
-    root_dir: PathBuf,
+struct WriterLock {
     _store_lock: fs::File,
     #[cfg(unix)]
     pinned_root_id: (u64, u64),
     #[cfg(unix)]
     pinned_lock_id: (u64, u64),
+}
+
+/// Evidence extracted from the same verified histories used on writer restart.
+/// No writable handle escapes a recovery scan.
+#[derive(Default)]
+pub(crate) struct RecoveryCut {
+    pub batches: BTreeMap<ContextId, Vec<LedgerBatch>>,
+    pub snapshots: BTreeMap<(ContextId, u64), Digest>,
+    pub decisions: BTreeMap<String, Digest>,
+    pub checkpoint: Option<Digest>,
+}
+
+/// Single-writer Trench authority log across M0 contexts.
+pub struct LedgerStore {
+    root_dir: PathBuf,
+    writer: Option<WriterLock>,
     backend_manifest: BackendManifest,
     owners: BTreeMap<ContextId, String>,
     batches: BTreeMap<ContextId, Vec<LedgerBatch>>,
@@ -485,14 +499,23 @@ impl LedgerStore {
             }
             (fm.dev(), fm.ino())
         };
-        let mut store = Self {
-            root_dir,
+        let writer = WriterLock {
             _store_lock: lock_file,
             #[cfg(unix)]
             pinned_root_id,
             #[cfg(unix)]
             pinned_lock_id,
-            backend_manifest: BackendManifest::current(filesystem_label),
+        };
+        Self::load(root_dir, BackendManifest::current(filesystem_label), Some(writer))
+    }
+
+    fn load(
+        root_dir: PathBuf, backend_manifest: BackendManifest, writer: Option<WriterLock>,
+    ) -> Result<Self, LedgerError> {
+        let mut store = Self {
+            root_dir,
+            writer,
+            backend_manifest,
             owners: BTreeMap::new(),
             batches: BTreeMap::new(),
             subject_heads: BTreeMap::new(),
@@ -527,6 +550,9 @@ impl LedgerStore {
     }
 
     fn verify_pinned_root_dir(&self) -> Result<(), LedgerError> {
+        let Some(writer) = &self.writer else {
+            return Err(LedgerError::Io { detail: "read-only ledger inspection".into() });
+        };
         let rm = fs::symlink_metadata(&self.root_dir).map_err(|e| LedgerError::Io {
             detail: format!("failed stating ledger root `{}`: {e}", self.root_dir.display()),
         })?;
@@ -547,12 +573,12 @@ impl LedgerStore {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if (rm.dev(), rm.ino()) != self.pinned_root_id {
+            if (rm.dev(), rm.ino()) != writer.pinned_root_id {
                 return Err(LedgerError::Io {
                     detail: format!("ledger root identity changed since open `{}`", self.root_dir.display()),
                 });
             }
-            if (lm.dev(), lm.ino()) != self.pinned_lock_id {
+            if (lm.dev(), lm.ino()) != writer.pinned_lock_id {
                 return Err(LedgerError::Io {
                     detail: format!("ledger lock identity changed since open `{}`", lock_path.display()),
                 });

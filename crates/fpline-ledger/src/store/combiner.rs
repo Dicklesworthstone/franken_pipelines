@@ -677,6 +677,30 @@ impl LedgerStore {
         Ok(())
     }
 
+    /// Replay an existing directory without opening a lock file, creating
+    /// directories or updating a checkpoint. Only committed members belong
+    /// in a sealed recovery cut, even when an interrupted write left orphans.
+    pub(crate) fn read_recovery_cut(root: &Path) -> Result<RecoveryCut, LedgerError> {
+        let root = norm_ledger_dir(root)?;
+        Self::check_real_context_dir(&root, false)?;
+        let store = Self::load(root, BackendManifest::current("read-only"), None)?;
+        if let Some(refusal) = store.degraded.into_values().next() {
+            return Err(LedgerError::WriterDegraded(refusal));
+        }
+        let mut cut = RecoveryCut {
+            batches: store.batches,
+            checkpoint: store.combiner_checkpoint.persisted,
+            ..RecoveryCut::default()
+        };
+        for (id, tx) in store.committed_combiner {
+            cut.decisions.insert(commit_name(&id), hash::hash(&tx.record.encode()?));
+            for member in tx.record.members {
+                cut.snapshots.insert((member.context, member.seq), member.snapshot_digest);
+            }
+        }
+        Ok(cut)
+    }
+
     fn read_combiner_snapshot(&self, journal: &Path, member: &CommitMember) -> Result<Vec<u8>, LedgerError> {
         let path = journal.join(snapshot_name(member.snapshot_digest));
         if let Ok(bytes) = OsDurableFs::new().read_bytes(&path)

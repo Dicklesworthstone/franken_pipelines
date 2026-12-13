@@ -62,6 +62,133 @@ fn make_input(domain: &str, include_vault: bool) -> PrepareBundleInput {
     }
 }
 
+fn commit_pair(store: &mut LedgerStore, id: &str) {
+    let entries = [ContextId::CellFil, ContextId::CellFcst].into_iter().map(|ctx| {
+        let record = DeltaRecord {
+            subject: format!("{ctx}-{id}"), kind: "commit".into(),
+            lane: if ctx == ContextId::CellFcst { "internal" } else { "public" }.into(),
+            cas_root: None, refs: vec![], payload: id.as_bytes().to_vec(),
+        };
+        (ctx, format!("batch-{ctx}-{id}"), format!("writer-{ctx}"), vec![record], vec![])
+    }).collect();
+    let time = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_200), Some(1)).unwrap();
+    store.stage_cross_context(id, entries, "rev1", hash(b"Cargo.lock:bd308"), time).unwrap();
+    assert_eq!(store.commit_staged_transaction(id).unwrap().len(), 2);
+}
+
+#[test]
+fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restore() {
+    use fpline_ledger::recovery::read_verified_bundle_context;
+
+    let source = temp_dir("combined");
+    let destination = temp_dir("combined-backup");
+    let target = temp_dir("combined-target");
+    let mut store = LedgerStore::open(source.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut store, "first");
+    let first = store.head(ContextId::CellFil);
+    commit_pair(&mut store, "second");
+    let last = store.head(ContextId::CellFil);
+    fs::create_dir(source.join("ops")).unwrap();
+    fs::write(source.join("ops/forecast_vault.json"), b"{}").unwrap();
+    // The live writer still owns its exclusive lock. Preparation must not open
+    // a second writer, and the cut has no ordinary segment generations.
+    let prepared = prepare_recovery_bundle(&source, make_input("backup", true)).unwrap();
+    let bundle = &prepared.bundle;
+    assert_eq!(bundle.segments.len(), 4);
+    assert!(bundle.segments.iter().all(|s| s.context.starts_with("combiner:") && s.format_version == 2));
+    assert!(bundle.lane_tags.contains("internal"));
+    assert!(bundle.absence_list.is_empty());
+    assert_eq!(bundle.external_receipts.len(), 3);
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &bundle.registry_epochs;
+    let report = backup_bundle_to_domain(&source, &prepared, &destination, "origin", "backup",
+        &versions, epochs).unwrap();
+    assert_eq!(report.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    let root = destination.join("ledger");
+    let journal = root.join("combiner");
+    let lock = root.join(".ledger.lock");
+    if lock.exists() {
+        fs::rename(&lock, destination.join("retained.lock")).unwrap();
+    }
+    let verify = || verify_bundle_at_destination(&destination, &prepared.frame_bytes,
+        "origin", "backup", &versions, epochs, true, 0).unwrap();
+    let read = || read_verified_bundle_context(&destination, bundle, ContextId::CellFil);
+    let recovered = read().unwrap();
+    assert_eq!(recovered.len(), 2);
+    assert_eq!([recovered[0].digest(), recovered[1].digest()], [first.digest, last.digest]);
+    let mut files = Vec::new();
+    for s in &bundle.segments {
+        files.push((journal.join(format!("segment-{}.seg", hex32(&s.digest))),
+            format!("missing_segment:{}#{}", s.context, s.seq)));
+    }
+    for r in &bundle.external_receipts {
+        let path = if let Some(name) = r.receipt_id.strip_prefix("ledger_commit:") {
+            journal.join(name)
+        } else {
+            assert_eq!(r.receipt_id, "ledger:combiner.heads");
+            root.join("combiner.heads")
+        };
+        files.push((path, format!("missing_receipt:{}", r.receipt_id)));
+    }
+    for (index, (path, missing_name)) in files.iter().enumerate() {
+        let saved = destination.join(format!("saved-{index}"));
+        fs::rename(path, &saved).unwrap();
+        let report = verify();
+        assert!(matches!(&report.class_statuses[&ReplayClass::Integrity],
+            ReplayClassStatus::Partial { missing } if missing.contains(missing_name)), "{missing_name}");
+        assert!(read().is_err());
+        assert!(restore_bundle_to_empty_host(&destination, &prepared.frame_bytes,
+            Some(&prepared.bundle_digest_hex), &target, "origin", "restored", &versions, epochs,
+            |_| panic!("an incomplete cut must not reach projection rebuild")).is_err());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        let mut bad = fs::read(&saved).unwrap();
+        bad[0] ^= 1;
+        fs::write(path, &bad).unwrap();
+        assert_eq!(verify().class_statuses[&ReplayClass::Integrity].tag(), "not_met");
+        assert_eq!(fs::read(path).unwrap(), bad);
+        fs::rename(path, destination.join(format!("damaged-{index}"))).unwrap();
+        fs::rename(saved, path).unwrap();
+    }
+    assert!(!lock.exists());
+    let report = restore_bundle_to_empty_host(&destination, &prepared.frame_bytes,
+        Some(&prepared.bundle_digest_hex), &target, "origin", "restored", &versions, epochs, |dir| {
+            let opened = LedgerStore::open(dir.join("ledger"), "local-posix-fs").map_err(|e| e.to_string())?;
+            assert_eq!(opened.head(ContextId::CellFil), last);
+            assert_eq!(opened.head(ContextId::CellFcst), store.head(ContextId::CellFcst));
+            Ok(true)
+        }).unwrap();
+    assert_eq!(report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    let again = prepare_recovery_bundle(&target, make_input("next", true)).unwrap();
+    assert_eq!(again.bundle_digest_hex, prepared.bundle_digest_hex);
+}
+
+#[test]
+fn legacy_combiner_cut_rejects_unlisted_authority_and_noncanonical_receipt_names() {
+    let dir = temp_dir("legacy-cut");
+    let root = dir.join("ledger");
+    let mut store = LedgerStore::open(&root, "local-posix-fs").unwrap();
+    commit_pair(&mut store, "one");
+    drop(store);
+    fs::rename(root.join("combiner.heads"), dir.join("old.heads")).unwrap();
+    let sealed = prepare_recovery_bundle(&dir, make_input("backup", false)).unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let verify = |frame: &[u8]| verify_bundle_at_destination(&dir, frame, "origin", "backup", &versions,
+        &sealed.bundle.registry_epochs, false, 0);
+    assert!(verify(&sealed.frame_bytes).is_ok());
+    assert!(!root.join("combiner.heads").exists());
+    let mut forged = sealed.bundle.clone();
+    forged.external_receipts[0].receipt_id = "ledger_commit:tx-../../outside.commit".into();
+    assert!(verify(&forged.encode_frame(2).unwrap()).is_err());
+    let mut store = LedgerStore::open(&root, "local-posix-fs").unwrap();
+    commit_pair(&mut store, "two");
+    drop(store);
+    fs::rename(root.join("combiner.heads"), dir.join("new.heads")).unwrap();
+    // All original files still match, but this journal replays a later cut.
+    assert!(verify(&sealed.frame_bytes).is_err());
+    assert!(fpline_ledger::recovery::read_verified_bundle_context(
+        &dir, &sealed.bundle, ContextId::CellFil).is_err());
+}
+
 #[test]
 fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
     let src_dir = temp_dir("src");
