@@ -380,6 +380,126 @@ fn forecast_recovery_checks_the_opening_before_publication_and_before_install() 
 }
 
 #[test]
+fn restore_rejects_unreportable_outcomes_before_consuming_the_target_or_key() {
+    use fpline_envelope::json;
+    use fpline_formats::erb::BundleAbsenceEntry;
+    use fpline_ledger::recovery::load_bundle_by_id_or_digest;
+
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("bd308-report-{}-{nanos}", std::process::id()));
+    let primary = root.join("primary");
+    let backup = root.join("backup");
+    let target = root.join("recovered");
+    let world = WorldId::ShadowOperator {
+        deployment: DeploymentId::new("deplocal").unwrap(), opid: Opid::new(1).unwrap(),
+    };
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &primary, world, [0x48; 32], None).unwrap();
+    let credential = node.sessions_mut().issue("operator", BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::RepairAdmin, ServiceRoleCap::FilingWrite,
+    ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let mut call = |verb: &str, args, key: Option<&str>| node.dispatch(ServiceRequest {
+        credential: credential.clone(), peer_uid: 1000, audience: "fplined".into(),
+        verb: verb.into(), args, idempotency_key: key.map(str::to_owned),
+    });
+    let filing = call("filing.ingest", BTreeMap::from([
+        ("fact_id".into(), JsonValue::string("ff_report")),
+        ("company_id".into(), JsonValue::string("C999001")),
+        ("amount_mantissa".into(), JsonValue::string("25")),
+    ]), None);
+    assert_eq!(filing.exit, ExitCode::Ok, "{}", filing.human);
+    let args = BTreeMap::from([
+        ("anchor".into(), JsonValue::string(filing.envelope.anchor().unwrap())),
+        ("class".into(), JsonValue::string("decode")),
+        ("destination".into(), JsonValue::string(backup.to_string_lossy())),
+        ("destination_domain".into(), JsonValue::string("backup-host")),
+    ]);
+    let prepare = call("replay.bundle.prepare", args.clone(), Some("fpline1:sho.deplocal.1:erb:m0:cut:FY2025:g0"));
+    assert_eq!(prepare.exit, ExitCode::Ok, "{}", prepare.human);
+    let sealed = load_bundle_by_id_or_digest(&backup, prepare.envelope.data()["erb_id"].as_str().unwrap()).unwrap();
+    // Populate the real durable table enough to distinguish the limit on
+    // saved outcomes from the limit on a single escaped reply.
+    for i in 0..3 {
+        let key = format!("fpline1:sho.deplocal.1:erb:m0:copy{i}:FY2025:g0");
+        let copy = call("replay.bundle.prepare", args.clone(), Some(&key));
+        assert_eq!(copy.exit, ExitCode::Ok, "{}", copy.human);
+        assert_eq!(copy.envelope.data()["erb_id"], prepare.envelope.data()["erb_id"]);
+    }
+    let table = primary.join("idempotency/idempotency.json");
+    let before = fs::read(&table).unwrap();
+    assert!(before.len() > json::MAX_BYTES - 2 * 9 * 58_000);
+    // Measure a real result, then grow only its ASCII reasons. Keep the
+    // envelope within its limit and cross the boundary in the socket wrapper.
+    for (verb, copies, title) in [
+        ("replay.bundle.show", 1, "ErbManifestEncodingFailed"),
+        ("replay.bundle.verify", 2, "ErbReportEncodingFailed"),
+    ] {
+        let mut read = |width: usize| {
+            let mut bundle = sealed.bundle.clone();
+            bundle.absence_list.extend((0..18 / copies).map(|i| BundleAbsenceEntry {
+                object_ref: format!("read-{i:02}"), reason: "x".repeat(width),
+            }));
+            let id = bundle.erb_id().unwrap();
+            let path = backup.join(format!("erb/{id}.erb"));
+            fs::write(path, bundle.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
+            let mut fields = BTreeMap::from([
+                ("erb_id".into(), JsonValue::string(id)),
+                ("destination".into(), JsonValue::string(backup.to_string_lossy())),
+            ]);
+            if copies == 2 {
+                fields.insert("verify_rebuild".into(), JsonValue::Bool(true));
+            }
+            call(verb, fields, None)
+        };
+        let small = read(57_000);
+        assert_eq!(small.exit, ExitCode::Ok, "{}", small.human);
+        let remaining = json::MAX_BYTES - small.envelope.encode_line().unwrap().len();
+        let refused = read(57_000 + remaining / 18);
+        assert_eq!(refused.exit, ExitCode::DomainLaw, "{}", refused.human);
+        assert_eq!(refused.envelope.refusal().unwrap().title(), title);
+        assert!(refused.human.contains("encode wire reply"), "{}", refused.human);
+        assert!(refused.envelope.encode_line().unwrap().len() < 4096);
+    }
+    let mut restore = |digest: &str| call("replay.restore.run", BTreeMap::from([
+        ("digest".into(), JsonValue::string(digest)),
+        ("source_dir".into(), JsonValue::string(backup.to_string_lossy())),
+        ("target".into(), JsonValue::string(target.to_string_lossy())),
+    ]), Some("fpline1:sho.deplocal.1:erb:m0:restore:FY2025:g0"));
+    // Both integrity and decode list each absence. Quotes double again
+    // when the stored outcome is returned as a JSON string on replay.
+    for (count, reason, failure) in [
+        (20, "x".repeat(55_000), "Cannot encode recovery evidence"),
+        (4, "\"".repeat(40_000), "encode wire reply"),
+        (9, "x".repeat(58_000), "encode idempotency table"),
+    ] {
+        let mut bundle = sealed.bundle.clone();
+        bundle.absence_list.extend((0..count).map(|i| BundleAbsenceEntry {
+            object_ref: format!("absent-{i:02}"), reason: reason.clone(),
+        }));
+        let path = backup.join(format!("erb/{}.erb", bundle.erb_id().unwrap()));
+        let bytes = bundle.encode_frame(ERB_CURRENT_VERSION).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let digest = hash::Digest::from_bytes(bundle.bundle_digest().unwrap()).to_hex();
+        let refused = restore(&digest);
+        assert_eq!(refused.exit, ExitCode::DomainLaw, "{}", refused.human);
+        assert_eq!(refused.envelope.refusal().unwrap().code(), 201);
+        assert!(refused.human.contains(failure), "expected {failure} in {}", refused.human);
+        assert!(!target.exists());
+        assert_eq!(fs::read(&table).unwrap(), before);
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+    let success = restore(&sealed.bundle_digest_hex);
+    assert_eq!(success.exit, ExitCode::Ok, "{}", success.human);
+    assert_eq!(success.envelope.data()["already_prepared"], JsonValue::Bool(false));
+    assert_eq!(load_bundle_by_id_or_digest(&target, &sealed.bundle_digest_hex).unwrap().frame_bytes, sealed.frame_bytes);
+    fs::rename(&backup, root.join("offline")).unwrap();
+    let replay = restore(&sealed.bundle_digest_hex);
+    assert_eq!(replay.exit, ExitCode::Ok, "{}", replay.human);
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    let saved = replay.envelope.data()["outcome_json"].as_str().unwrap();
+    assert_eq!(json::parse(saved.as_bytes()).unwrap(), JsonValue::Object(success.envelope.data().clone()));
+}
+
+#[test]
 fn registry_compatibility_tracks_bytes_and_sealed_epochs_not_session_policy() {
     use fpline_registry::canonical::{CanonicalGates, CanonicalRefusals, CanonicalReplayClasses, CanonicalVerbs};
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();

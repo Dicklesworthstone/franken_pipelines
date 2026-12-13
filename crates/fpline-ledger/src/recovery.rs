@@ -505,8 +505,25 @@ fn verified_vault(dir: &Path, bundle: &EvidenceRecoveryBundle) -> Result<Option<
     Ok(Some(bytes))
 }
 
+// A generation can contain more than one decoder version. Inspect the same
+// bytes during transfer admission and independent destination verification.
+fn segment_versions(
+    bytes: &[u8], digest: [u8; 32], first: u16, additional: &mut BTreeMap<[u8; 32], BTreeSet<u16>>,
+) -> Result<(), RecoveryError> {
+    let mut remaining = bytes;
+    while !remaining.is_empty() {
+        let (version, rest) = split_segment_frame(remaining)?;
+        if version != first {
+            additional.entry(digest).or_default().insert(version);
+        }
+        remaining = rest;
+    }
+    Ok(())
+}
+
 fn segment_entry(
     ctx: ContextId, seq: u64, member: bool, bytes: &[u8],
+    additional: &mut BTreeMap<[u8; 32], BTreeSet<u16>>,
 ) -> Result<BundleSegmentEntry, RecoveryError> {
     let mut lanes = BTreeSet::new();
     if matches!(ctx, ContextId::CellFcst | ContextId::CellDec | ContextId::CellAud
@@ -514,11 +531,14 @@ fn segment_entry(
     {
         lanes.insert("internal".into());
     }
+    let format_version = split_segment_frame(bytes)?.0;
+    let digest = *hash(bytes).as_bytes();
+    segment_versions(bytes, digest, format_version, additional)?;
     Ok(BundleSegmentEntry {
         context: if member { format!("{MEMBER}{ctx}") } else { ctx.as_str().to_owned() },
         seq,
-        format_version: split_segment_frame(bytes)?.0,
-        digest: *hash(bytes).as_bytes(),
+        format_version,
+        digest,
         byte_len: bytes.len() as u64,
         lanes,
     })
@@ -527,6 +547,7 @@ fn segment_entry(
 #[derive(Default)]
 struct SealedLedger {
     segments: Vec<BundleSegmentEntry>,
+    additional_versions: BTreeMap<[u8; 32], BTreeSet<u16>>,
     receipts: Vec<BundleExternalReceipt>,
     omissions: Vec<BundleAbsenceEntry>,
     cut: RecoveryCut,
@@ -584,6 +605,7 @@ fn inventory_ledger(
     root: &Path, mut cut: RecoveryCut, source: LedgerSource, include_retirements: bool,
 ) -> Result<SealedLedger, RecoveryError> {
     let mut segments = Vec::new();
+    let mut additional_versions = BTreeMap::new();
     let mut receipts = Vec::new();
     let mut omissions = Vec::new();
     for ctx in ContextId::ALL_KNOWN {
@@ -622,7 +644,7 @@ fn inventory_ledger(
                     cut.retired_roots.extend(delta.cas_root);
                 }
             }
-            let entry = segment_entry(ctx, seq, false, &bytes)?;
+            let entry = segment_entry(ctx, seq, false, &bytes, &mut additional_versions)?;
             if seq == latest {
                 if &entry.digest != digest.as_bytes() {
                     return Err(changed());
@@ -650,7 +672,7 @@ fn inventory_ledger(
     }
     for (&(ctx, seq), &digest) in &cut.snapshots {
         let bytes = source.member_bytes(&root.join("combiner"), &cut, ctx, seq, digest)?;
-        let entry = segment_entry(ctx, seq, true, &bytes)?;
+        let entry = segment_entry(ctx, seq, true, &bytes, &mut additional_versions)?;
         if entry.digest != *digest.as_bytes() {
             return Err(RecoveryError::BundleDigestMismatch {
                 expected: digest.to_hex(), observed: hex32(&entry.digest),
@@ -668,7 +690,7 @@ fn inventory_ledger(
             receipt_id: CHECKPOINT.into(), digest: *digest.as_bytes(),
         });
     }
-    Ok(SealedLedger { segments, receipts, omissions, cut })
+    Ok(SealedLedger { segments, additional_versions, receipts, omissions, cut })
 }
 
 /// Scan `<data_dir>` authority files (`ledger/`, `cas/`, `ops/forecast_vault.json`), seal a
@@ -778,7 +800,7 @@ pub fn prepare_recovery_bundle_with_policy(
     } else {
         None
     };
-    let SealedLedger { segments, receipts: mut external_receipts, omissions, cut } =
+    let SealedLedger { segments, receipts: mut external_receipts, omissions, cut, .. } =
         sealed_ledger(data_dir, archive.as_ref(), LedgerSource::Primary, true)?;
     let mut absence_list = input.absence_list;
     let mut tzif = None;
@@ -1468,11 +1490,12 @@ fn verified_cut(
     dir: &Path, bundle: &EvidenceRecoveryBundle,
 ) -> Result<(RecoveryCut, Option<ArchivedCut>), RecoveryError> {
     verified_cut_from(dir, bundle, LedgerSource::Backup)
+        .map(|(ledger, archive)| (ledger.cut, archive))
 }
 
 fn verified_cut_from(
     dir: &Path, bundle: &EvidenceRecoveryBundle, source: LedgerSource,
-) -> Result<(RecoveryCut, Option<ArchivedCut>), RecoveryError> {
+) -> Result<(SealedLedger, Option<ArchivedCut>), RecoveryError> {
     let archive = ArchivedCut::pinned(dir, bundle)?;
     // Older transfers copied the entire directory without sealing retirements.
     // Their loose records cannot authorize a rollback on the restored host.
@@ -1500,7 +1523,7 @@ fn verified_cut_from(
     {
         return Err(CodecError::InvalidField("lane_join").into());
     }
-    Ok((actual.cut, archive))
+    Ok((actual, archive))
 }
 
 /// Read a context for disposable projection replay. This performs the same
@@ -1633,7 +1656,7 @@ struct SealedTransfer<'a> {
     src: &'a Path,
     bundle: &'a EvidenceRecoveryBundle,
     source: LedgerSource,
-    cut: RecoveryCut,
+    ledger: SealedLedger,
     archive: Option<ArchivedCut>,
     vault: Option<Vec<u8>>,
     sections: Vec<&'static str>,
@@ -1657,10 +1680,10 @@ impl<'a> SealedTransfer<'a> {
             }
             sections.push(section);
         }
-        let (cut, archive) = verified_cut_from(src, bundle, source)?;
-        check_forecast_inputs(src, bundle, &cut, None)?;
+        let (ledger, archive) = verified_cut_from(src, bundle, source)?;
+        check_forecast_inputs(src, bundle, &ledger.cut, None)?;
         let vault = verified_vault(src, bundle)?;
-        let cas = preflight_objects(src, bundle, &cut, archive.as_ref())?;
+        let cas = preflight_objects(src, bundle, &ledger.cut, archive.as_ref())?;
         // Absences declared at preparation are part of the cut. Losing a
         // promised file afterwards must not freeze a new incomplete backup.
         // Only a published backup permits partial restore after such loss.
@@ -1681,11 +1704,37 @@ impl<'a> SealedTransfer<'a> {
                 }
             }
         }
-        Ok(Self { src, bundle, source, cut, archive, vault, sections, cas })
+        Ok(Self { src, bundle, source, ledger, archive, vault, sections, cas })
+    }
+
+    // Forecast inputs, the anchor and the ledger have already passed exact
+    // receipt checks. For objects that can be absent, count only bytes we
+    // actually verified. Never use this preview as evidence of installation.
+    fn preview_report(&self, mut inv: DestinationInventory) -> Result<RecoveryVerificationReport, RecoveryError> {
+        inv.cas_digests.clone_from(&self.cas.cas_digests);
+        inv.receipt_digests.clone_from(&self.cas.receipt_digests);
+        inv.additional_segment_versions.clone_from(&self.ledger.additional_versions);
+        for s in &self.ledger.segments {
+            inv.segment_digests.insert((s.context.clone(), s.seq), s.digest);
+        }
+        for r in self.ledger.receipts.iter().chain(self.bundle.external_receipts.iter()
+            .filter(|r| r.receipt_id.starts_with(FORECAST_INPUT)))
+        {
+            inv.receipt_digests.insert(r.receipt_id.clone(), r.digest);
+        }
+        if let Some(anchor) = &self.archive {
+            inv.receipt_digests.insert(ANCHOR_RECEIPT.into(), *hash(&anchor.bytes).as_bytes());
+        }
+        if let Some(vault) = &self.vault {
+            inv.blinding_vault_present = true;
+            inv.receipt_digests.insert(VAULT_RECEIPT.into(), *hash(vault).as_bytes());
+        }
+        Ok(evaluate_replay_classes(self.bundle, &inv)?)
     }
 
     fn install(self, dst: &Path) -> Result<(), RecoveryError> {
-        let Self { src, bundle, source, cut, archive, vault, sections, cas } = self;
+        let Self { src, bundle, source, ledger, archive, vault, sections, cas } = self;
+        let cut = ledger.cut;
         if let Some(entry) = archive {
             entry.install(dst)?;
         }
@@ -1874,6 +1923,25 @@ impl From<Option<[u8; 32]>> for ProjectionReplay {
     }
 }
 
+fn replay_inventory(
+    source: &str, destination: &str, versions: &BTreeSet<u16>, epochs: &BTreeMap<String, u64>,
+    replay: ProjectionReplay, ignored: usize,
+) -> DestinationInventory {
+    DestinationInventory {
+        destination_domain_id: destination.to_owned(),
+        source_domain_id: source.to_owned(),
+        live_segment_versions: versions.clone(),
+        available_registry_epochs: epochs.clone(),
+        projections_rebuilt_from_genesis: !matches!(replay, ProjectionReplay::Skipped),
+        rebuilt_projection_digest: match replay {
+            ProjectionReplay::Rebuilt(digest) => Some(digest),
+            _ => None,
+        },
+        copied_projections_ignored: ignored,
+        ..DestinationInventory::default()
+    }
+}
+
 /// Verify an `FMT-ERB-1` bundle against actual bytes present on disk at `dest_dir` (`BD-308`).
 #[allow(clippy::too_many_arguments)]
 pub fn verify_bundle_at_destination(
@@ -1933,19 +2001,8 @@ pub fn verify_recovery_evidence(
         check_published_frame(dest_dir, &id, frame_bytes)?;
     }
     let replay = replay.into();
-    let inventory = || DestinationInventory {
-        destination_domain_id: dest_domain_id.to_owned(),
-        source_domain_id: source_domain_id.to_owned(),
-        live_segment_versions: live_segment_versions.clone(),
-        available_registry_epochs: available_registry_epochs.clone(),
-        projections_rebuilt_from_genesis: !matches!(replay, ProjectionReplay::Skipped),
-        rebuilt_projection_digest: match replay {
-            ProjectionReplay::Rebuilt(digest) => Some(digest),
-            _ => None,
-        },
-        copied_projections_ignored,
-        ..DestinationInventory::default()
-    };
+    let inventory = || replay_inventory(source_domain_id, dest_domain_id, live_segment_versions,
+        available_registry_epochs, replay, copied_projections_ignored);
     let mut before = inventory();
     let mut verified = inspect_destination(dest_dir, &bundle, &mut before, check_vault)?;
     if check_vault.is_some() && verified.forecast_recovery != ForecastRecovery::NotChecked {
@@ -2007,14 +2064,7 @@ fn inspect_destination(
                 // Keep digest mismatches as integrity failures. Only inspect
                 // decoder requirements in bytes authenticated by this entry.
                 if digest == s.digest {
-                    let mut remaining = bytes.as_slice();
-                    while !remaining.is_empty() {
-                        let (version, rest) = split_segment_frame(remaining)?;
-                        if version != s.format_version {
-                            inv.additional_segment_versions.entry(digest).or_default().insert(version);
-                        }
-                        remaining = rest;
-                    }
+                    segment_versions(&bytes, digest, s.format_version, &mut inv.additional_segment_versions)?;
                 }
             }
         }
@@ -2088,6 +2138,13 @@ pub struct RestoreSource {
     unpublished: bool,
 }
 
+/// Admission for consumers that must represent a full restore outcome. The
+/// digest comes from the caller's disposable replay of the selected backup.
+pub struct RestoreReportCheck<'a> {
+    pub replay_digest: [u8; 32],
+    pub check: &'a dyn Fn(&RecoveryVerificationReport) -> Result<(), String>,
+}
+
 impl RestoreSource {
     pub fn open(dir: &Path, id_or_digest: &str) -> Result<Self, RecoveryError> {
         let dir = norm_dir_path(dir)?;
@@ -2131,10 +2188,27 @@ impl RestoreSource {
         F: FnOnce(&Path) -> Result<T, String>,
         T: Into<ProjectionReplay>,
     {
+        self.restore_with_report_check(target_dir, source_domain_id, dest_domain_id,
+            live_segment_versions, available_registry_epochs, check_vault, None, rebuild_projections)
+    }
+
+    /// Check the proposed report before touching the target. Always rebuild
+    /// and verify the installed copy independently, even after admission.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_with_report_check<F, T>(
+        &self, target_dir: &Path, source_domain_id: &str, dest_domain_id: &str,
+        live_segment_versions: &BTreeSet<u16>, available_registry_epochs: &BTreeMap<String, u64>,
+        check_vault: Option<&VaultCheck<'_>>, report_check: Option<RestoreReportCheck<'_>>,
+        rebuild_projections: F,
+    ) -> Result<RecoveryVerificationReport, RecoveryError>
+    where
+        F: FnOnce(&Path) -> Result<T, String>,
+        T: Into<ProjectionReplay>,
+    {
         restore_checked(
             &self.dir, &self.artifact.frame_bytes, Some(&self.artifact.bundle_digest_hex),
             Some(self), target_dir, source_domain_id, dest_domain_id,
-            live_segment_versions, available_registry_epochs, check_vault, rebuild_projections,
+            live_segment_versions, available_registry_epochs, check_vault, report_check, rebuild_projections,
         )
     }
 }
@@ -2190,7 +2264,7 @@ where
     restore_checked(
         backup_dir, bundle_frame_bytes, expected_digest_hex, None, target_dir,
         source_domain_id, dest_domain_id, live_segment_versions, available_registry_epochs,
-        check_vault, rebuild_projections,
+        check_vault, None, rebuild_projections,
     )
 }
 
@@ -2231,7 +2305,7 @@ fn restore_checked<F, T>(
     backup_dir: &Path, bundle_frame_bytes: &[u8], expected_digest_hex: Option<&str>,
     source: Option<&RestoreSource>, target_dir: &Path, source_domain_id: &str, dest_domain_id: &str,
     live_segment_versions: &BTreeSet<u16>, available_registry_epochs: &BTreeMap<String, u64>,
-    check_vault: Option<&VaultCheck<'_>>, rebuild_projections: F,
+    check_vault: Option<&VaultCheck<'_>>, report_check: Option<RestoreReportCheck<'_>>, rebuild_projections: F,
 ) -> Result<RecoveryVerificationReport, RecoveryError>
 where
     F: FnOnce(&Path) -> Result<T, String>,
@@ -2286,13 +2360,20 @@ where
     };
     check_source()?;
     let transfer = SealedTransfer::read(&norm_backup, &bundle, LedgerSource::Backup)?;
-    check_forecasts(check_vault, &transfer.cut, transfer.vault.as_deref())?;
+    check_forecasts(check_vault, &transfer.ledger.cut, transfer.vault.as_deref())?;
     // Ignored projections have no authority. Even their directory walk can
     // fail, so finish it before claiming an empty host or installing an anchor.
     let copied_projections_ignored = match check_real_subdir_chain(&norm_backup, &["projection"])? {
         Some(pdir) => count_files_recursive(&pdir)?,
         None => 0,
     };
+    if let Some(admission) = report_check {
+        let preview = transfer.preview_report(replay_inventory(
+            source_domain_id, dest_domain_id, live_segment_versions, available_registry_epochs,
+            ProjectionReplay::Rebuilt(admission.replay_digest), copied_projections_ignored,
+        ))?;
+        (admission.check)(&preview).map_err(RecoveryError::Io)?;
+    }
     check_source()?;
     if let Some(selected) = pending
         && let Some(path) = check_unpublished_backup(&norm_backup, selected.artifact())?

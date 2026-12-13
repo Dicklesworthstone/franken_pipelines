@@ -2204,16 +2204,16 @@ impl ServiceNode {
         self.reply_ok("cert.show", Some(cert.anchor_id.clone()), data, format!("cert {} ({})", cert.cert_id, cert.gate_id))
     }
 
-    fn commit_erb_outcome(
-        &mut self, session: &VerifiedSession, key: String, request_digest: String,
+    fn erb_record(
+        session: &VerifiedSession, key: String, request_digest: String,
         erb_id: &str, data: &mut BTreeMap<String, JsonValue>,
-    ) -> Result<(), String> {
+    ) -> Result<StoredIdempotencyRecord, String> {
         // Store the complete result data, including Envelope::result's default.
         // A failed encoding must never become a successful empty replay.
         data.entry("untrusted".into()).or_insert_with(|| JsonValue::Array(Vec::new()));
         let bytes = json::encode_object(data).map_err(|e| e.to_string())?;
         let outcome_json = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-        self.idempotency.commit(StoredIdempotencyRecord {
+        Ok(StoredIdempotencyRecord {
             key, request_digest, origin_principal: session.principal_id.clone(),
             status_ref: erb_id.to_owned(), outcome_json,
         })
@@ -2349,7 +2349,9 @@ impl ServiceNode {
                 Err(e) => return self.reply_refusal(verb, 201, "BackupVerificationFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
             }
         }
-        if let Err(e) = self.commit_erb_outcome(session, scoped_key, req_digest, &prepared.erb_id, &mut data) {
+        if let Err(e) = Self::erb_record(session, scoped_key, req_digest, &prepared.erb_id, &mut data)
+            .and_then(|record| self.idempotency.commit(record))
+        {
             return self.erb_write_indeterminate(session, verb, &prepared.erb_id, &e);
         }
         self.reply_ok(verb, Some(anchor.anchor_id), data, summary)
@@ -2415,6 +2417,14 @@ impl ServiceNode {
         Ok((dir, loaded))
     }
 
+    fn recovery_read_reply(&self, verb: &str, title: &str, reply: ServiceReply) -> ServiceReply {
+        // A bounded report can still overflow once wrapped for the client.
+        if reply.exit == ExitCode::Ok && let Err(error) = check_recovery_reply(&reply) {
+            return self.reply_refusal(verb, 201, title, &error, ExitCode::DomainLaw, vec![]);
+        }
+        reply
+    }
+
     pub(crate) fn handle_replay_bundle_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         let verb = "replay.bundle.show";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
@@ -2426,7 +2436,8 @@ impl ServiceNode {
             Ok(data) => data,
             Err(e) => return self.reply_refusal(verb, 201, "ErbManifestEncodingFailed", &e, ExitCode::DomainLaw, vec![]),
         };
-        self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("erb {}", loaded.erb_id))
+        let reply = self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("erb {}", loaded.erb_id));
+        self.recovery_read_reply(verb, "ErbManifestEncodingFailed", reply)
     }
 
     pub(crate) fn handle_replay_bundle_verify(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
@@ -2490,8 +2501,9 @@ impl ServiceNode {
                 let note = record_forecast_recovery(&mut data, checked.forecast_recovery);
                 let class = loaded.bundle.requested_class;
                 let status = rep.class_statuses[&class].tag();
-                self.reply_ok(verb, Some(loaded.bundle.anchor_id), data,
-                    format!("{} verification for {} is {status}, {}{note}", class.as_str(), loaded.erb_id, placement.description()))
+                let reply = self.reply_ok(verb, Some(loaded.bundle.anchor_id), data,
+                    format!("{} verification for {} is {status}, {}{note}", class.as_str(), loaded.erb_id, placement.description()));
+                self.recovery_read_reply(verb, "ErbReportEncodingFailed", reply)
             }
             Err(e) => self.reply_refusal(verb, 201, "ErbVerifyFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         }
@@ -2651,13 +2663,39 @@ impl ServiceNode {
             return self.reply_refusal(verb, 201, "RestoreFailed",
                 "Choose an empty restore target outside the running service data directory.", ExitCode::DomainLaw, vec![]);
         }
-        match source.restore_to_empty_host(
+        // The report, its enclosing socket response, the escaped retry and
+        // the durable table each have a byte limit. An encoding failure after
+        // installation would leave the caller with a nonempty, unusable target.
+        let outcome = |rep: &fpline_formats::erb::RecoveryVerificationReport| -> Result<_, String> {
+            let mut data = BTreeMap::from([
+                ("already_prepared".into(), JsonValue::Bool(false)),
+                ("report".into(), erb_report_json(rep)?),
+            ]);
+            let record = Self::erb_record(session, scoped_key.clone(), req_digest.clone(), &loaded.erb_id, &mut data)?;
+            let class = loaded.bundle.requested_class;
+            let status = rep.class_statuses[&class].tag();
+            let provenance = if source.is_unpublished() { " from an unpublished transfer" } else { "" };
+            let result = self.reply_ok(verb, Some(loaded.bundle.anchor_id.clone()), data,
+                format!("{} recovery for {} at {target} is {status}{provenance}", class.as_str(), loaded.erb_id));
+            check_recovery_reply(&result)?;
+            let replay = self.keyed_replay_reply(verb, self.latest_anchor_id.clone(), "status_ref", &record);
+            check_recovery_reply(&replay)?;
+            Ok((result, record))
+        };
+        match source.restore_with_report_check(
             Path::new(target),
             "primary-host",
             dest_domain,
             &live_vers,
             &epochs,
             Some(&|batches, vault| self.check_backup_forecasts(&source_dir, &loaded.bundle, batches, vault)),
+            Some(fpline_ledger::recovery::RestoreReportCheck {
+                replay_digest: replayed,
+                check: &|preview| {
+                    let (_, record) = outcome(preview)?;
+                    self.idempotency.check_capacity(record)
+                },
+            }),
             |restored_dir| {
                 let mut rebuilt = ServiceNode::open(ProcessRole::Daemon, restored_dir, world, secret, None)?;
                 // The recovery engine checks the installed manifest around
@@ -2690,21 +2728,14 @@ impl ServiceNode {
             },
         ) {
             Ok(rep) => {
-                let mut data = BTreeMap::new();
-                data.insert("already_prepared".into(), JsonValue::Bool(false));
-                let report = match erb_report_json(&rep) {
-                    Ok(value) => value,
+                let (result, record) = match outcome(&rep) {
+                    Ok(pair) => pair,
                     Err(e) => return self.erb_write_indeterminate(session, verb, &loaded.erb_id, &e),
                 };
-                data.insert("report".into(), report);
-                if let Err(e) = self.commit_erb_outcome(session, scoped_key, req_digest, &loaded.erb_id, &mut data) {
+                if let Err(e) = self.idempotency.commit(record) {
                     return self.erb_write_indeterminate(session, verb, &loaded.erb_id, &e);
                 }
-                let class = loaded.bundle.requested_class;
-                let status = rep.class_statuses[&class].tag();
-                let provenance = if source.is_unpublished() { " from an unpublished transfer" } else { "" };
-                self.reply_ok(verb, Some(loaded.bundle.anchor_id.clone()), data,
-                    format!("{} recovery for {} at {target} is {status}{provenance}", class.as_str(), loaded.erb_id))
+                result
             }
             Err(e) => self.reply_refusal(verb, 201, "RestoreFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         }
@@ -3080,10 +3111,20 @@ impl ServiceNode {
             Ok(triple) => Ok(triple),
             Err((_sk, rec)) => {
                 let anchor = self.flush_replay_durability(session, cell, verb)?;
-                let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(true)), (ref_field.into(), JsonValue::string(&rec.status_ref)), ("outcome_json".into(), JsonValue::string(&rec.outcome_json))]);
-                Err(self.reply_ok(verb, anchor, data, format!("{verb} replay {}", rec.status_ref)))
+                Err(self.keyed_replay_reply(verb, anchor, ref_field, &rec))
             }
         }
+    }
+
+    fn keyed_replay_reply(
+        &self, verb: &str, anchor: Option<String>, ref_field: &str, rec: &StoredIdempotencyRecord,
+    ) -> ServiceReply {
+        let data = BTreeMap::from([
+            ("already_prepared".into(), JsonValue::Bool(true)),
+            (ref_field.into(), JsonValue::string(&rec.status_ref)),
+            ("outcome_json".into(), JsonValue::string(&rec.outcome_json)),
+        ]);
+        self.reply_ok(verb, anchor, data, format!("{verb} replay {}", rec.status_ref))
     }
 
     /// Retry pending idempotency-file persistence and lagging anchor publication on idempotent replay.
@@ -3959,6 +4000,14 @@ fn erb_manifest_json(
     // Names and digests are also subject to the envelope's size bound.
     json::encode_object(&data).map_err(|e| format!("Cannot represent recovery registries in a service reply. {e}"))?;
     Ok(data)
+}
+
+fn check_recovery_reply(reply: &ServiceReply) -> Result<(), String> {
+    if reply.exit != ExitCode::Ok {
+        return Err(reply.human.clone());
+    }
+    let envelope = reply.envelope.to_value().map_err(|e| e.to_string())?;
+    crate::socket::encode_wire_reply(reply.exit, &reply.human, envelope).map(|_| ())
 }
 
 fn erb_report_json(rep: &fpline_formats::erb::RecoveryVerificationReport) -> Result<JsonValue, String> {

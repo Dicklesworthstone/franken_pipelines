@@ -15,7 +15,8 @@ use fpline_formats::CodecError;
 use fpline_formats::erb::{ERB_CURRENT_VERSION, EvidenceRecoveryBundle, ReplayClass, ReplayClassStatus};
 use fpline_ledger::batch::{ContextId, DeltaRecord};
 use fpline_ledger::recovery::{
-    PrepareBundleInput, PreparedErbArtifact, RecoveryError, backup_bundle_to_domain, backup_bundle_with_rebuild,
+    PrepareBundleInput, PreparedErbArtifact, RecoveryError, RestoreReportCheck,
+    backup_bundle_to_domain, backup_bundle_with_rebuild,
     load_bundle_by_id_or_digest, read_verified_bundle_context,
     prepare_recovery_bundle, prepare_recovery_bundle_with_projection, restore_bundle_to_empty_host,
     verify_bundle_at_destination,
@@ -1267,6 +1268,17 @@ fn offline_recovery_requires_a_locked_complete_transfer_and_the_full_digest() {
     refuse();
     fs::rename(backup.join("erb"), base.join("conflict")).unwrap();
 
+    let replay_digest = rebuild_filings(&backup, &prepared.bundle).unwrap();
+    let refused = source.restore_with_report_check(&target, "origin", "recovery", &versions, epochs, None,
+        Some(RestoreReportCheck { replay_digest, check: &|preview| {
+            assert_eq!(preview.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+            assert!(!target.exists());
+            Err("report refused before installation".into())
+        }}), |_| -> Result<bool, String> { panic!("refused report reached installation") });
+    assert!(matches!(refused, Err(RecoveryError::Io(m)) if m == "report refused before installation"));
+    assert!(!target.exists());
+    assert_eq!(fs::read(&frame).unwrap(), prepared.frame_bytes);
+
     let report = source.restore_to_empty_host(&target, "origin", "recovery", &versions, epochs, None,
         |dir| rebuild_filings(dir, &prepared.bundle).map(Some)).unwrap();
     assert_eq!(report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
@@ -2014,6 +2026,27 @@ fn restore_missing_decoder_partial_for_later_batches_and_footers() {
         let full = copy(&BTreeSet::from([1, 2]));
         assert_eq!(full.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
         assert_ne!(partial.report_digest, full.report_digest);
+        let source = fpline_ledger::recovery::RestoreSource::open(&backup, &prepared.bundle_digest_hex).unwrap();
+        let empty = base.join("empty");
+        fs::create_dir(&empty).unwrap();
+        let admitted = std::cell::Cell::new(false);
+        let checked = source.restore_with_report_check(&empty, "origin", "restore", &limited, epochs, None,
+            Some(RestoreReportCheck { replay_digest: expected, check: &|preview| {
+                assert_eq!(preview, &partial);
+                assert!(fs::read_dir(&empty).unwrap().next().is_none());
+                assert!(!admitted.replace(true));
+                Ok(())
+            }}), |dir| {
+                assert!(admitted.get());
+                let digest = rebuild_filings(dir, bundle)?;
+                // The independently measured result must supersede admission.
+                fs::rename(dir.join("ops/forecast_vault.json"), base.join("held-vault"))
+                    .map_err(|e| e.to_string())?;
+                Ok(Some(digest))
+            }).unwrap();
+        assert_ne!(checked.report_digest, partial.report_digest);
+        assert!(matches!(&checked.class_statuses[&ReplayClass::Integrity],
+            ReplayClassStatus::Partial { missing } if missing.iter().any(|item| item.contains("forecast_blinding_vault"))));
         let restored = restore_bundle_to_empty_host(&backup, &prepared.frame_bytes,
             Some(&prepared.bundle_digest_hex), &target, "origin", "restore", &limited, epochs,
             |dir| rebuild_filings(dir, bundle).map(Some)).unwrap();

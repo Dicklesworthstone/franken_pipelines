@@ -122,6 +122,15 @@ impl IdempotencyTable {
         self.dirty.store(true, Ordering::Relaxed);
     }
 
+    /// Check the same aggregate encoding used by persist, without reserving
+    /// a key or marking the table dirty. A single reply can fit by itself
+    /// while its escaped outcome and the existing records exceed the limit.
+    pub(crate) fn check_capacity(&self, record: StoredIdempotencyRecord) -> Result<(), String> {
+        let mut proposed = self.records.clone();
+        proposed.insert(record.key.clone(), record);
+        encode_idempotency_table_json(&proposed).map(|_| ())
+    }
+
     /// Persist the current in-memory table durably to `idempotency.json`.
     pub fn persist(&self) -> Result<(), String> {
         let bytes = encode_idempotency_table_json(&self.records)?;

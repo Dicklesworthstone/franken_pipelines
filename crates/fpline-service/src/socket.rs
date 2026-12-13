@@ -129,18 +129,23 @@ fn write_wire_reply(
     human: String,
     env_val: JsonValue,
 ) -> Result<(), String> {
-    let wire = JsonValue::Object(BTreeMap::from([
-        ("exit".into(), JsonValue::unsigned(exit as u64)),
-        ("human".into(), JsonValue::string(&human)),
-        ("envelope".into(), env_val),
-    ]));
-    let mut bytes = json::encode(&wire).map_err(|e| format!("encode wire reply: {e}"))?;
-    bytes.push(b'\n');
+    let bytes = encode_wire_reply(exit, &human, env_val)?;
     stream
         .write_all(&bytes)
         .and_then(|()| stream.flush())
         .map_err(|e| format!("write unix socket reply: {e}"))?;
     Ok(())
+}
+
+pub(crate) fn encode_wire_reply(exit: ExitCode, human: &str, env_val: JsonValue) -> Result<Vec<u8>, String> {
+    let wire = JsonValue::Object(BTreeMap::from([
+        ("exit".into(), JsonValue::unsigned(exit as u64)),
+        ("human".into(), JsonValue::string(human)),
+        ("envelope".into(), env_val),
+    ]));
+    let mut bytes = json::encode(&wire).map_err(|e| format!("encode wire reply: {e}"))?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 /// Bind a local Unix domain socket (owner-only 0600 inside 0700 dir, removing only verified
