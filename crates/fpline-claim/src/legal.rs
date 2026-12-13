@@ -236,6 +236,17 @@ pub(crate) fn put_basis_row(out: &mut Canonical, row: &fpline_units::BasisRow) {
         BasisDefinition::Duration => out.tag(9),
         BasisDefinition::Power => out.tag(10),
         BasisDefinition::Length => out.tag(11),
+        BasisDefinition::Mass => out.tag(12),
+        BasisDefinition::Density(basis) => {
+            out.tag(13);
+            out.tag(match basis {
+                LiqBasis::Gsv60F => 0,
+                LiqBasis::Nsv60F => 1,
+                LiqBasis::Gsv15C => 2,
+                LiqBasis::Nsv15C => 3,
+                LiqBasis::Observed => 4,
+            });
+        }
     }
 }
 fn put_price(out: &mut Canonical, price: &Price) {

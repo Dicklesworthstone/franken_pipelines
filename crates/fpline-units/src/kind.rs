@@ -16,6 +16,8 @@ pub enum KindId {
     Duration,
     Power,
     Length,
+    Mass,
+    Density,
 }
 impl KindId {
     pub const fn name(self) -> &'static str {
@@ -32,6 +34,8 @@ impl KindId {
             Self::Duration => "duration",
             Self::Power => "power",
             Self::Length => "length",
+            Self::Mass => "mass",
+            Self::Density => "density",
         }
     }
 }
@@ -63,6 +67,11 @@ kind!(TempDeltaKind, TempDelta);
 kind!(DurationKind, Duration);
 kind!(PowerKind, Power);
 kind!(LengthKind, Length);
+kind!(MassKind, Mass);
+// Intensive fluid density at an explicitly cited standard state.
+// Intentionally does NOT implement `AdditiveKind`: averaging densities
+// directly is physically invalid (R5-ext1 C-07).
+kind!(DensityKind, Density);
 impl AdditiveKind for GasVolume {}
 impl AdditiveKind for EnergyKind {}
 impl AdditiveKind for LiquidVolume {}
@@ -73,3 +82,4 @@ impl AdditiveKind for TempDeltaKind {}
 impl AdditiveKind for DurationKind {}
 impl AdditiveKind for PowerKind {}
 impl AdditiveKind for LengthKind {}
+impl AdditiveKind for MassKind {}

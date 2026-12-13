@@ -249,10 +249,12 @@ fn basis_conversion<'a, K: Kind>(
             a == b && (from.id() == target.id() || from.unit() != target.unit())
         }
         (BasisDefinition::Liquid(a), BasisDefinition::Liquid(b))
-        | (BasisDefinition::VolumeDistance(a), BasisDefinition::VolumeDistance(b)) => a == b,
+        | (BasisDefinition::VolumeDistance(a), BasisDefinition::VolumeDistance(b))
+        | (BasisDefinition::Density(a), BasisDefinition::Density(b)) => a == b,
         (BasisDefinition::Duration, BasisDefinition::Duration)
         | (BasisDefinition::Power, BasisDefinition::Power)
-        | (BasisDefinition::Length, BasisDefinition::Length) => true,
+        | (BasisDefinition::Length, BasisDefinition::Length)
+        | (BasisDefinition::Mass, BasisDefinition::Mass) => true,
         (a, b) => a == b && from.id() == target.id(),
     };
     if !compatible {

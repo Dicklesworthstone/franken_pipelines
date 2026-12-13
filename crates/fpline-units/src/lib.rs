@@ -38,5 +38,7 @@ pub use source::{RoundingRule, Source};
 pub type StdGasVolume = Qty<GasVolume>;
 pub type Energy = Qty<EnergyKind>;
 pub type LiqVolume = Qty<LiquidVolume>;
+pub type Mass = ExactQty<MassKind>;
+pub type Density = ExactQty<DensityKind>;
 pub type Fraction = ExactQty<FractionKind>;
 pub type FractionDelta = ExactQty<FractionDeltaKind>;

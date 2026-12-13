@@ -19,9 +19,9 @@ use fpline_claim::{
 use fpline_money::Ccy;
 use fpline_time::{AvailabilityTime, CivilDate, Instant, TimeInterval};
 use fpline_units::{
-    BasisId, DurationKind, EnergyKind, ExactQty, FractionDeltaKind, FractionKind, GasVolume,
-    Kind, LengthKind, LiquidVolume, PowerKind, PressureKind, Registry, TempAbsKind, TempDeltaKind,
-    Unit, VolumeDistance, WorldId,
+    BasisId, DensityKind, DurationKind, EnergyKind, ExactQty, FractionDeltaKind, FractionKind,
+    GasVolume, Kind, LengthKind, LiquidVolume, MassKind, PowerKind, PressureKind, Registry,
+    TempAbsKind, TempDeltaKind, Unit, VolumeDistance, WorldId,
 };
 use fpline_xbrl::xbrl::{ContextMember, PeriodDate, PeriodDateKind, SourceLocator, XbrlPeriod, XbrlValue};
 use std::{collections::BTreeMap, fmt, ops::Range};
@@ -416,6 +416,8 @@ fn exact_value(
                 Unit::Hour | Unit::Second => qty!(DurationKind),
                 Unit::MechanicalHorsepower | Unit::Watt => qty!(PowerKind),
                 Unit::Mile | Unit::Metre => qty!(LengthKind),
+                Unit::Kilogram => qty!(MassKind),
+                Unit::KgPerCubicMetre => qty!(DensityKind),
             }
         }
         _ => Err(AdmissionError::UndeclaredUnit),

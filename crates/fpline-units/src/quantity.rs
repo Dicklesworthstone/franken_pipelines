@@ -74,7 +74,7 @@ impl<K: Kind> ExactQty<K> {
         {
             return Err(UnitError::Invalid("fraction outside [0,1]"));
         }
-        if matches!(K::ID, KindId::Pressure | KindId::TempAbs) && mantissa <= 0 {
+        if matches!(K::ID, KindId::Pressure | KindId::TempAbs | KindId::Density) && mantissa <= 0 {
             return Err(UnitError::Invalid("positive absolute quantity"));
         }
         Ok(Self {
@@ -249,7 +249,7 @@ impl Repr for f64 {
         if kind == KindId::Fraction && !(0.0..=1.0).contains(self) {
             return Err(UnitError::Invalid("fraction outside [0,1]"));
         }
-        if matches!(kind, KindId::Pressure | KindId::TempAbs) && *self <= 0.0 {
+        if matches!(kind, KindId::Pressure | KindId::TempAbs | KindId::Density) && *self <= 0.0 {
             return Err(UnitError::Invalid("positive absolute quantity"));
         }
         Ok(())
@@ -263,7 +263,7 @@ impl Repr for Rational {
         {
             return Err(UnitError::Invalid("fraction outside [0,1]"));
         }
-        if matches!(kind, KindId::Pressure | KindId::TempAbs) && !self.is_positive() {
+        if matches!(kind, KindId::Pressure | KindId::TempAbs | KindId::Density) && !self.is_positive() {
             return Err(UnitError::Invalid("positive absolute quantity"));
         }
         Ok(())

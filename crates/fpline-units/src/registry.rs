@@ -29,6 +29,8 @@ pub enum Unit {
     Watt,
     Mile,
     Metre,
+    Kilogram,
+    KgPerCubicMetre,
 }
 impl Unit {
     pub const fn kind(self) -> KindId {
@@ -45,6 +47,8 @@ impl Unit {
             Self::Hour | Self::Second => KindId::Duration,
             Self::MechanicalHorsepower | Self::Watt => KindId::Power,
             Self::Mile | Self::Metre => KindId::Length,
+            Self::Kilogram => KindId::Mass,
+            Self::KgPerCubicMetre => KindId::Density,
         }
     }
     pub const fn symbol(self) -> &'static str {
@@ -68,6 +72,8 @@ impl Unit {
             Self::Watt => "W",
             Self::Mile => "mi",
             Self::Metre => "m",
+            Self::Kilogram => "kg",
+            Self::KgPerCubicMetre => "kg/m3",
         }
     }
     pub fn parse(symbol: &str) -> Result<Self, UnitError> {
@@ -91,6 +97,8 @@ impl Unit {
             Self::Watt,
             Self::Mile,
             Self::Metre,
+            Self::Kilogram,
+            Self::KgPerCubicMetre,
         ]
         .into_iter()
         .find(|unit| unit.symbol() == symbol)
@@ -124,6 +132,10 @@ pub enum BasisDefinition {
     Power,
     /// Physical length. The mile is exactly 5280 international feet.
     Length,
+    /// Physical mass (extensive, SI base kilogram).
+    Mass,
+    /// Intensive density (kg/m³) at an explicitly cited liquid standard state (R5-ext1 C-07).
+    Density(LiqBasis),
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BasisRow {
@@ -159,6 +171,10 @@ impl BasisRow {
             BasisDefinition::Length => {
                 id.as_str().starts_with("BASE-") || (id.as_str() == "SI" && unit == Unit::Metre)
             }
+            BasisDefinition::Mass => {
+                id.as_str().starts_with("BASE-") || (id.as_str() == "SI" && unit == Unit::Kilogram)
+            }
+            BasisDefinition::Density(_) => id.as_str().starts_with("BASE-"),
             _ => id.as_str() == "SI" || id.as_str().starts_with("BASE-"),
         };
         if !identity_matches {
@@ -175,7 +191,9 @@ impl BasisRow {
             | (BasisDefinition::TemperatureDelta, Unit::KelvinDelta)
             | (BasisDefinition::Duration, Unit::Hour | Unit::Second)
             | (BasisDefinition::Power, Unit::MechanicalHorsepower | Unit::Watt)
-            | (BasisDefinition::Length, Unit::Mile | Unit::Metre) => true,
+            | (BasisDefinition::Length, Unit::Mile | Unit::Metre)
+            | (BasisDefinition::Mass, Unit::Kilogram)
+            | (BasisDefinition::Density(_), Unit::KgPerCubicMetre) => true,
             (
                 BasisDefinition::Energy {
                     btu,
