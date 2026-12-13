@@ -10,6 +10,7 @@ pub mod ceiling;
 pub mod chargeability;
 pub mod movement;
 pub mod pct;
+pub mod rate_basis;
 pub mod reghazard;
 pub mod rollover;
 
