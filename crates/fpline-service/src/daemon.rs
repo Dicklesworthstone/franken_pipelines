@@ -188,6 +188,22 @@ pub struct ServiceNode {
     pub(crate) tz_snapshot_digest: Digest,
 }
 
+// Only omission (including the wire's optional null) selects manifest-only
+// preparation. Never change which directory the operator asked us to use.
+pub(crate) fn replay_destination(args: &BTreeMap<String, JsonValue>) -> Result<Option<&Path>, &'static str> {
+    match args.get("destination") {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(value)) if !value.trim().is_empty() && !value.contains('\0') => {
+            let path = Path::new(value);
+            if path.components().any(|part| part == std::path::Component::ParentDir) {
+                return Err("Backup destination must not contain parent traversal.");
+            }
+            Ok(Some(path))
+        }
+        _ => Err("Backup destination must be a nonblank directory path."),
+    }
+}
+
 fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -2185,6 +2201,10 @@ impl ServiceNode {
             "reexecute" => fpline_formats::erb::ReplayClass::Reexecute,
             _ => return self.reply_refusal(verb, 201, "InvalidReplayClass", "class must be integrity|decode|reproduce|reexecute.", ExitCode::Usage, vec![]),
         };
+        let destination = match replay_destination(args) {
+            Ok(path) => path,
+            Err(m) => return self.reply_refusal(verb, 201, "InvalidDestination", m, ExitCode::Usage, vec![]),
+        };
         let dest_domain = match optional_str_arg(args, "destination_domain", "backup-domain") { Ok(s) => s.to_owned(), Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
         let include_vault = match optional_bool_arg(args, "include_blinding_vault", false) { Ok(b) => b, Err(m) => return self.reply_refusal(verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let epochs = self.erb_registry_epochs();
@@ -2221,12 +2241,12 @@ impl ServiceNode {
         let mut data = erb_manifest_json(&prepared.erb_id, &prepared.bundle_digest_hex, &prepared.bundle);
         data.insert("already_prepared".into(), JsonValue::Bool(false));
         let mut summary = format!("prepared {} ({})", prepared.erb_id, requested_class.as_str());
-        if let Some(dest_dir) = args.get("destination").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(dest_dir) = destination {
             let live_vers = BTreeSet::from([1u16, 2u16]);
             match fpline_ledger::recovery::backup_bundle_with_placement(
                 &self.data_dir,
                 &prepared,
-                Path::new(dest_dir),
+                dest_dir,
                 "primary-host",
                 &dest_domain,
                 &live_vers,
@@ -2284,7 +2304,7 @@ impl ServiceNode {
         let verb = "replay.bundle.verify";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
         let Some(needle) = args.get("erb_id").or_else(|| args.get("digest")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingErbId", "replay bundle verify requires <erb_id|digest>.", ExitCode::Usage, vec![]); };
-        let dest_opt = match optional_opt_str_arg(args, "destination") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidDestination", m, ExitCode::Usage, vec![]) };
+        let dest_opt = match replay_destination(args) { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidDestination", m, ExitCode::Usage, vec![]) };
         let verify_rebuild = match optional_bool_arg(args, "verify_rebuild", false) { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let dest_dir = dest_opt.map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
         // The selected host must supply its own readable recovery manifest.
@@ -2443,7 +2463,7 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_interactive_human(session) { return self.reply_auth_err(verb, &e); }
         let (scoped_key, req_digest) = match self.begin_optional_keyed_write(session, verb, None, args, idem_key, "Idempotency key already committed with a different replay.restore.run payload.", "replay restore") { Ok(v) => v, Err(r) => return r };
         let Some(digest) = args.get("digest").or_else(|| args.get("erb_id")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingDigest", "replay restore run requires --digest <erb-digest|erb_>.", ExitCode::Usage, vec![]); };
-        let Some(target) = args.get("target").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal(verb, 201, "MissingTarget", "replay restore run requires --target <empty-dir>.", ExitCode::Usage, vec![]); };
+        let Some(target) = args.get("target").and_then(JsonValue::as_str).filter(|s| !s.trim().is_empty()) else { return self.reply_refusal(verb, 201, "MissingTarget", "replay restore run requires --target <empty-dir>.", ExitCode::Usage, vec![]); };
         let src_opt = match optional_opt_str_arg(args, "source_dir") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidSourceDir", m, ExitCode::Usage, vec![]) };
         let source_dir = src_opt.map(PathBuf::from).unwrap_or_else(|| self.data_dir.clone());
         let source = match fpline_ledger::recovery::RestoreSource::open(&source_dir, digest) {

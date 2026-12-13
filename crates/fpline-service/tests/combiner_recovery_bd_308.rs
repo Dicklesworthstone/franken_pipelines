@@ -180,8 +180,9 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let root = std::env::temp_dir().join(format!("bd308-{}-{nanos}", std::process::id()));
     let primary = root.join("primary");
-    let backup = root.join("backup");
-    let target = root.join("restored");
+    // A legal space in the directory name must survive both prepare and verify.
+    let backup = root.join("backup ");
+    let target = root.join("restored ");
     fs::create_dir_all(&primary).unwrap();
     let mut ledger = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
     let evidence = br#"{"claim_id":"clm_308","point_id":"pt_01","gas_day":"2026-01-15","vintage":0,"qty_mantissa":"3400","qty_scale":2}"#;
@@ -238,13 +239,35 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     let original_id = cut.envelope.anchor().unwrap();
     let archive = format!("ops/{original_id}.json");
     let original = fs::read(primary.join(&archive)).unwrap();
-    let prepared = call("replay.bundle.prepare", BTreeMap::from([
+    let key = Some("fpline1:sho.deplocal.1:erb:m0:combined:FY2025:g0");
+    let args = BTreeMap::from([
         ("anchor".into(), JsonValue::string(cut.envelope.anchor().unwrap())),
         ("class".into(), JsonValue::string("decode")),
         ("destination".into(), JsonValue::string(backup.to_string_lossy())),
         ("destination_domain".into(), JsonValue::string("backup-host")),
-    ]), Some("fpline1:sho.deplocal.1:erb:m0:combined:FY2025:g0"));
+    ]);
+    for invalid in [JsonValue::Bool(false), JsonValue::string("  "), JsonValue::string("../elsewhere")] {
+        let mut malformed = args.clone();
+        malformed.insert("destination".into(), invalid.clone());
+        let check = call("replay.bundle.check", malformed.clone(), key);
+        assert_eq!(check.exit, ExitCode::Ok);
+        assert_eq!(check.envelope.data()["ready"], JsonValue::Bool(false));
+        let refused = call("replay.bundle.prepare", malformed, key);
+        assert_eq!(refused.exit, ExitCode::Usage, "{}", refused.human);
+        assert_eq!(refused.envelope.refusal().unwrap().code(), 201);
+        assert!(!backup.exists());
+        assert!(!primary.join("erb").exists() || fs::read_dir(primary.join("erb")).unwrap().next().is_none());
+        let verify = call("replay.bundle.verify", BTreeMap::from([
+            ("erb_id".into(), JsonValue::string("erb_0000000000000000")),
+            ("destination".into(), invalid),
+        ]), None);
+        assert_eq!(verify.exit, ExitCode::Usage);
+    }
+    let ready = call("replay.bundle.check", args.clone(), key);
+    assert_eq!(ready.envelope.data()["ready"], JsonValue::Bool(true));
+    let prepared = call("replay.bundle.prepare", args, key);
     assert_eq!(prepared.exit, ExitCode::Ok, "{}", prepared.human);
+    assert!(!root.join("backup").exists());
     let data = prepared.envelope.data();
     assert_eq!(data["backup_verified"], JsonValue::Bool(true));
     assert_eq!(fs::read(backup.join(&archive)).unwrap(), original);
@@ -376,6 +399,7 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     ]), Some("fpline1:sho.deplocal.1:erb:m0:restore:FY2025:g0"));
     assert_eq!(rebuild(&restored), JsonValue::Bool(true));
     assert!(restored.human.contains("partial"));
+    assert!(!root.join("restored").exists());
     assert_eq!(fs::read(target.join(&archive)).unwrap(), original);
     let mut reopened = LedgerStore::open(target.join("ledger"), "local-posix-fs").unwrap();
     assert_eq!(reopened.all_heads(), heads);

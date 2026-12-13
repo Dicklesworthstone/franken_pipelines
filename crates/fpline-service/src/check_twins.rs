@@ -693,6 +693,12 @@ impl ServiceNode {
             ));
         }
 
+        if let Err(message) = crate::daemon::replay_destination(args) {
+            preconds.push(DaemonPrecond::fail(
+                "G-FILE", 201, "InvalidDestination", message, ExitCode::Usage, Vec::new(),
+            ));
+        }
+
         let target_anchor = args
             .get("anchor")
             .and_then(JsonValue::as_str)
