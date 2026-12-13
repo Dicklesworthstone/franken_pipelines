@@ -24,6 +24,20 @@ FORECAST = {
     "filing_facts": [FACT["fact_id"]],
     "law_kind": "gaussian", "quantity": "page700_cos", "unit": "USD", "mean": "0", "std_dev": "1",
 }
+REGISTRIES = {"gates.toml", "verbs.toml", "refusals.toml", "replay_classes.toml"}
+
+
+def registry_bytes_match(data_dir, pins):
+    if set(pins) != REGISTRIES:
+        return False
+    for pin in pins.values():
+        digest = pin["blake3"]
+        if pin["epoch"] != 1 or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            return False
+        path = data_dir / "ops" / f"registry-{digest}.toml"
+        if not path.is_file() or tl.blake3_file(str(path)) != f"blake3:{digest}":
+            return False
+    return True
 
 
 def forecast_cut(report, anchor):
@@ -111,11 +125,13 @@ def run(binary, cli, log):
                    and d["backup_placement"] == "same_device" and d["forecast_recovery"] == "not_required",
                    f"fpline1:{km.WORLD}:erb:m0:cut1:FY2025:g0", anchor)["data"]
                 pin, erb_id = prepared["bundle_digest"], prepared["erb_id"]
+                registries = prepared["registries"]
                 relative = Path("erb") / f"{erb_id}.erb"
                 frame = (primary / relative).read_bytes()
                 archive = Path("ops") / f"{anchor}.json"
                 sealed = (primary / archive).read_bytes()
                 copied = ((backup / relative).read_bytes() == frame and (backup / archive).read_bytes() == sealed
+                          and registry_bytes_match(primary, registries) and registry_bytes_match(backup, registries)
                           and not (backup / "projection").exists())
                 record("erb.backup.copy", copied, (time.monotonic() - started) * 1000, None,
                        "Backup differs from the sealed source", {"frame": tl.blake3_bytes(frame), "anchor": tl.blake3_bytes(sealed)})
@@ -147,6 +163,7 @@ def run(binary, cli, log):
                     **cut, "destination": str(full), "include_blinding_vault": True,
                 }, lambda d: d["forecast_recovery"] == "verified" and d["backup_verified"] is True
                    and d["backup_complete"] is False and d["backup_placement"] == "same_device"
+                   and d["registries"] == registries and registry_bytes_match(full, registries)
                    and forecast_cut(d["backup_report"], latest) and (full / archive).read_bytes() == sealed
                    and tl.blake3_file(str(full / vault)) == sealed_vault,
                    f"fpline1:{km.WORLD}:erb:m0:cut2:FY2025:g0", latest)["data"]
@@ -168,9 +185,22 @@ def run(binary, cli, log):
                    and (target / archive).read_bytes() == sealed and (target / relative).read_bytes() == frame,
                    f"fpline1:{km.WORLD}:erb:m0:restore1:FY2025:g0")
                 report = restored["data"]["report"]
-                request("forecast.verify_dest", admin, "replay.bundle.verify", {
-                    "digest": forecast_copy["bundle_digest"], "destination": str(full), "verify_rebuild": True,
-                }, lambda d: d["forecast_recovery"] == "verified" and d["report"] == forecast_copy["backup_report"])
+                verify_full = {"digest": forecast_copy["bundle_digest"], "destination": str(full), "verify_rebuild": True}
+                # The running administrator embeds this registry too. It cannot
+                # make a missing archived copy count as destination evidence.
+                registry = full / "ops" / f"registry-{registries['verbs.toml']['blake3']}.toml"
+                held = registry.rename(work / "retained-verbs.toml")
+                try:
+                    request("registry.missing", admin, "replay.bundle.verify", verify_full,
+                            lambda d: not registry.exists() and d["forecast_recovery"] == "verified"
+                            and all(d["report"]["classes"][c] == {
+                                "status": "partial", "missing": ["missing_receipt:registry:verbs.toml"],
+                            } for c in ("integrity", "decode")))
+                finally:
+                    if not registry.exists():
+                        held.rename(registry)
+                request("forecast.verify_dest", admin, "replay.bundle.verify", verify_full,
+                        lambda d: d["forecast_recovery"] == "verified" and d["report"] == forecast_copy["backup_report"])
                 request("forecast.install", admin, "replay.restore.run", {
                     "digest": forecast_copy["bundle_digest"], "source_dir": str(full), "target": str(recovered),
                     "destination_domain": "recovery-host-c",
@@ -189,6 +219,7 @@ def run(binary, cli, log):
                         and not (target / "projection/stale.db").exists())
                 request("restore.step4_verify", cold, "replay.bundle.show", {"digest": pin},
                         lambda d: d["bundle_digest"] == pin and d["anchor_id"] == anchor
+                        and d["registries"] == registries and registry_bytes_match(target, registries)
                         and not primary.exists() and not backup.exists())
                 classes = report["classes"]
                 missing = "forecast_blinding_vault(OPEN-SUB-14)"
@@ -198,6 +229,9 @@ def run(binary, cli, log):
                 record("restore.step5_report", honest, (time.monotonic() - started) * 1000, None,
                        "Unexpected recovery classes or missing evidence", {"report": tl.blake3_bytes(tl.canonical_json(report).encode())})
             with running(*boot, "forecast", recovered) as cold:
+                request("registry.reopen", cold, "replay.bundle.show", {"digest": forecast_copy["bundle_digest"]},
+                        lambda d: d["registries"] == registries and registry_bytes_match(recovered, registries)
+                        and not primary.exists() and not full.exists())
                 request("forecast.reopen", cold, "forecast.show", lookup,
                         lambda d: not primary.exists() and not full.exists()
                         and all(d[field] == shown[field] for field in (

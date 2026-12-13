@@ -497,6 +497,89 @@ fn install_frame(dir: &std::path::Path, bundle: &EvidenceRecoveryBundle, version
 }
 
 #[test]
+fn registry_bytes_are_pinned_across_retry_loss_and_restore() {
+    use fpline_ledger::recovery::{prepare_recovery_bundle_with_registries, registry_digest};
+    let base = temp_dir("registries");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let mut writer = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut writer, "registry");
+    let name = "replay_classes.toml";
+    let original = include_str!("../../../registries/replay_classes.toml");
+    let mut input = make_input("backup", false);
+    input.registry_epochs = BTreeMap::from([(name.to_owned(), 1)]);
+    let prepare = |text: &str| prepare_recovery_bundle_with_registries(
+        &primary, input.clone(), None, None, &BTreeMap::from([(name.to_owned(), text.to_owned())]),
+    ).unwrap();
+    let first = prepare(original);
+    let digest = hash(original.as_bytes());
+    assert_eq!(registry_digest(&first.bundle, name), Some(*digest.as_bytes()));
+    let path = format!("ops/registry-{digest}.toml");
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &input.registry_epochs;
+    let copy = |dir: &std::path::Path| backup_bundle_to_domain(
+        &primary, &first, dir, "origin", "backup", &versions, epochs,
+    );
+    let report = copy(&backup).unwrap();
+    assert_eq!(fs::read_to_string(backup.join(&path)).unwrap(), original);
+    // Different bytes with the same name and epoch must not overwrite the first cut.
+    let updated = original.replace("0.1.0", "0.2.0");
+    let next = prepare(&updated);
+    assert_ne!(first.erb_id, next.erb_id);
+    assert_eq!(first.erb_id, prepare(original).erb_id);
+    assert_eq!(fs::read_to_string(primary.join(&path)).unwrap(), original);
+    let retained = base.join("retained");
+    fs::rename(primary.join(&path), &retained).unwrap();
+    let fresh = base.join("fresh");
+    assert!(copy(&fresh).is_err());
+    assert!(!fresh.exists());
+    assert_eq!(copy(&backup).unwrap(), report);
+    let restore = |target: &std::path::Path| restore_bundle_to_empty_host(
+        &backup, &first.frame_bytes, Some(&first.bundle_digest_hex), target, "origin", "restore",
+        &versions, epochs, |dir| rebuild_filings(dir, &first.bundle).map(Some),
+    );
+    fs::write(backup.join(&path), &updated).unwrap();
+    let damaged = copy(&backup).unwrap();
+    assert!(matches!(&damaged.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::NotMet { reason } if reason.contains("registry:replay_classes.toml")));
+    assert!(matches!(restore(&fresh), Err(RecoveryError::BundleDigestMismatch { .. })));
+    assert!(!fresh.exists());
+    fs::rename(backup.join(&path), base.join("damaged")).unwrap();
+    let missing = copy(&backup).unwrap();
+    assert!(matches!(&missing.class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing } if missing.iter().any(|s| s == "missing_receipt:registry:replay_classes.toml")));
+    assert!(!backup.join(&path).exists());
+    let partial = base.join("partial");
+    assert_eq!(restore(&partial).unwrap().class_statuses[&ReplayClass::Integrity],
+        missing.class_statuses[&ReplayClass::Integrity]);
+    assert!(!partial.join(&path).exists());
+    fs::rename(retained, backup.join(&path)).unwrap();
+    restore(&fresh).unwrap();
+    assert_eq!(fs::read_to_string(fresh.join(&path)).unwrap(), original);
+    assert!(!fresh.join(format!("ops/registry-{}.toml", hash(updated.as_bytes()))).exists());
+
+    // A separate restore has identical evidence but does not hold the lock.
+    #[cfg(unix)]
+    {
+        let target = base.join("swapped");
+        let retained_target = base.join("retained-target");
+        let result = restore_bundle_to_empty_host(
+            &backup, &first.frame_bytes, Some(&first.bundle_digest_hex), &target, "origin", "restore",
+            &versions, epochs, |dir| {
+                let rebuilt = rebuild_filings(dir, &first.bundle)?;
+                fs::rename(dir, &retained_target).unwrap();
+                fs::rename(&fresh, dir).unwrap();
+                Ok(Some(rebuilt))
+            },
+        );
+        assert!(matches!(result, Err(RecoveryError::Io(e)) if e.contains("locked recovery directory changed")));
+        for dir in [target, retained_target] {
+            assert_eq!(fs::read_to_string(dir.join(&path)).unwrap(), original);
+        }
+    }
+}
+
+#[test]
 fn retained_objects_without_ledger_references_require_all_chunks_and_raw_digest() {
     let base = temp_dir("cas-only");
     let primary = base.join("primary");

@@ -380,6 +380,126 @@ fn forecast_recovery_checks_the_opening_before_publication_and_before_install() 
 }
 
 #[test]
+fn registry_compatibility_tracks_bytes_and_sealed_epochs_not_session_policy() {
+    use fpline_registry::canonical::{CanonicalGates, CanonicalRefusals, CanonicalReplayClasses, CanonicalVerbs};
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("bd308-registries-{}-{nanos}", std::process::id()));
+    let primary = root.join("primary");
+    let backup = root.join("backup");
+    let world = WorldId::ShadowOperator {
+        deployment: DeploymentId::new("deplocal").unwrap(), opid: Opid::new(1).unwrap(),
+    };
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &primary, world, [0x35; 32], None).unwrap();
+    let issue = |node: &mut ServiceNode| node.sessions_mut().issue("operator", BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::RepairAdmin, ServiceRoleCap::FilingWrite,
+    ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let mut who = issue(&mut node);
+    let call = |node: &mut ServiceNode, who: &fpline_service::SessionCredential, verb: &str, args, key: Option<&str>| {
+        node.dispatch(ServiceRequest {
+            credential: who.clone(), peer_uid: 1000, audience: "fplined".into(),
+            verb: verb.into(), args, idempotency_key: key.map(str::to_owned),
+        })
+    };
+    let fact = call(&mut node, &who, "filing.ingest", BTreeMap::from([
+        ("fact_id".into(), JsonValue::string("ff_registry")),
+        ("company_id".into(), JsonValue::string("C999001")),
+        ("amount_mantissa".into(), JsonValue::string("25")),
+    ]), None);
+    assert_eq!(fact.exit, ExitCode::Ok, "{}", fact.human);
+    let args = BTreeMap::from([
+        ("anchor".into(), JsonValue::string(fact.envelope.anchor().unwrap())),
+        ("class".into(), JsonValue::string("decode")),
+        ("destination".into(), JsonValue::string(backup.to_string_lossy())),
+        ("destination_domain".into(), JsonValue::string("backup-host")),
+    ]);
+    let first = call(&mut node, &who, "replay.bundle.prepare", args.clone(),
+        Some("fpline1:sho.deplocal.1:erb:m0:registries:FY2025:g0"));
+    assert_eq!(first.exit, ExitCode::Ok, "{}", first.human);
+    let data = first.envelope.data();
+    let id = data["erb_id"].as_str().unwrap();
+    let sealed = fpline_ledger::recovery::load_bundle_by_id_or_digest(&backup, id).unwrap();
+    let expected = [
+        ("gates.toml", CanonicalGates::embedded().digest()),
+        ("verbs.toml", CanonicalVerbs::embedded().digest()),
+        ("refusals.toml", CanonicalRefusals::embedded().digest()),
+        ("replay_classes.toml", CanonicalReplayClasses::embedded().digest()),
+    ];
+    assert_eq!(sealed.bundle.registry_epochs.len(), expected.len());
+    for (name, digest) in expected {
+        let pin = data["registries"].get(name).unwrap();
+        assert_eq!(pin.get("epoch"), Some(&JsonValue::unsigned(1)));
+        assert_eq!(pin.get("blake3"), Some(&JsonValue::string(digest.to_hex())));
+        assert_eq!(fpline_ledger::recovery::registry_digest(&sealed.bundle, name), Some(*digest.as_bytes()));
+        let path = format!("ops/registry-{digest}.toml");
+        let archived = fs::read_to_string(backup.join(&path)).unwrap();
+        assert_eq!(hash::hash(archived.as_bytes()), digest);
+        assert_eq!(fs::read_to_string(primary.join(&path)).unwrap(), archived);
+        assert_eq!(fpline_registry::profile::canonical(&fpline_registry::profile::parse(&archived).unwrap()), archived);
+    }
+    node.sessions_mut().bump_policy_epoch();
+    who = issue(&mut node);
+    let second = call(&mut node, &who, "replay.bundle.prepare", args,
+        Some("fpline1:sho.deplocal.1:erb:m0:rotated:FY2025:g0"));
+    assert_eq!(second.exit, ExitCode::Ok, "{}", second.human);
+    assert_eq!(second.envelope.data()["bundle_digest"], data["bundle_digest"]);
+    let verify = |node: &mut ServiceNode, id: &str| call(node, &who, "replay.bundle.verify", BTreeMap::from([
+        ("erb_id".into(), JsonValue::string(id)),
+        ("destination".into(), JsonValue::string(backup.to_string_lossy())),
+        ("verify_rebuild".into(), JsonValue::Bool(true)),
+    ]), None);
+    assert_eq!(verify(&mut node, id).envelope.data()["report"], data["backup_report"]);
+    let install = |bundle: &fpline_formats::erb::EvidenceRecoveryBundle| {
+        let id = bundle.erb_id().unwrap();
+        fs::write(backup.join(format!("erb/{id}.erb")), bundle.encode_frame(ERB_CURRENT_VERSION).unwrap()).unwrap();
+        id
+    };
+    let mut legacy = sealed.bundle.clone();
+    legacy.external_receipts.retain(|r| !r.receipt_id.starts_with("registry:"));
+    let checked = verify(&mut node, &install(&legacy));
+    let report = &checked.envelope.data()["report"];
+    let missing = report.get("classes").unwrap().get("decode").unwrap().get("missing").unwrap();
+    let JsonValue::Array(items) = missing else { panic!("missing registry evidence must be named") };
+    for (name, _) in expected {
+        assert!(items.contains(&JsonValue::string(format!("registry:{name}@epoch1"))));
+    }
+    legacy.registry_epochs.remove("verbs.toml");
+    let incomplete = install(&legacy);
+    assert_eq!(verify(&mut node, &incomplete).exit, ExitCode::DomainLaw);
+    let target = root.join("target");
+    let restore = |node: &mut ServiceNode, id: &str| call(node, &who, "replay.restore.run", BTreeMap::from([
+        ("digest".into(), JsonValue::string(id)),
+        ("source_dir".into(), JsonValue::string(backup.to_string_lossy())),
+        ("target".into(), JsonValue::string(target.to_string_lossy())),
+    ]), Some("fpline1:sho.deplocal.1:erb:m0:regrestore:FY2025:g0"));
+    assert_eq!(restore(&mut node, &incomplete).exit, ExitCode::DomainLaw);
+    assert!(!target.exists());
+    // A historical document may be intact while this decoder has a different
+    // version at the same numeric epoch. Recover the bytes without promoting decode.
+    let mut historic = sealed.bundle.clone();
+    let text = include_str!("../../../registries/replay_classes.toml").replace("0.1.0", "0.2.0");
+    let digest = CanonicalReplayClasses::load(&text).unwrap().digest();
+    let bytes = fpline_registry::profile::canonical(&fpline_registry::profile::parse(&text).unwrap());
+    let path = format!("ops/registry-{digest}.toml");
+    fs::write(backup.join(&path), &bytes).unwrap();
+    let slot = historic.external_receipts.binary_search_by(|r| r.receipt_id.as_str().cmp("registry:replay_classes.toml")).unwrap();
+    historic.external_receipts[slot].digest = *digest.as_bytes();
+    let old = install(&historic);
+    let verified = verify(&mut node, &old);
+    let restored = restore(&mut node, &old);
+    for reply in [&verified, &restored] {
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        let classes = reply.envelope.data()["report"].get("classes").unwrap();
+        assert_eq!(classes.get("integrity"), data["backup_report"].get("classes").unwrap().get("integrity"));
+        assert_eq!(classes.get("decode").unwrap().get("missing"), Some(&JsonValue::Array(vec![
+            JsonValue::string("forecast_blinding_vault(OPEN-SUB-14)"),
+            JsonValue::string("registry:replay_classes.toml@epoch1"),
+        ])));
+    }
+    assert_eq!(fs::read_to_string(target.join(&path)).unwrap(), bytes);
+    assert!(!target.join(format!("ops/registry-{}.toml", CanonicalReplayClasses::embedded().digest())).exists());
+}
+
+#[test]
 fn service_verifies_and_restores_the_combined_filing_cut() {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let root = std::env::temp_dir().join(format!("bd308-{}-{nanos}", std::process::id()));
@@ -571,6 +691,20 @@ fn service_verifies_and_restores_the_combined_filing_cut() {
     assert_eq!(fs::read(primary.join(&relative)).unwrap(), frame);
     assert_eq!(fs::read(backup.join(&relative)).unwrap(), frame);
     fs::rename(backup.join(&relative), root.join("large.erb")).unwrap();
+
+    // Registry names are added after the base manifest has been encoded.
+    // They must fit in the same bounded reply as the rest of the evidence.
+    let mut oversized = sealed.bundle.clone();
+    for i in 0..20 {
+        oversized.registry_epochs.insert(format!("other-{i}-{}", "x".repeat(55_000)), 1);
+    }
+    let oversized_id = oversized.erb_id().unwrap();
+    let frame = oversized.encode_frame(ERB_CURRENT_VERSION).unwrap();
+    fs::write(primary.join(format!("erb/{oversized_id}.erb")), frame).unwrap();
+    let shown = call("replay.bundle.show",
+        BTreeMap::from([("erb_id".into(), JsonValue::string(&oversized_id))]), None);
+    assert_eq!(shown.exit, ExitCode::DomainLaw, "{}", shown.human);
+    assert_eq!(shown.envelope.refusal().unwrap().title(), "ErbManifestEncodingFailed");
 
     // Keep valid framing, a matching ID and every file intact. Only the
     // expected result of projecting the authority log is different.

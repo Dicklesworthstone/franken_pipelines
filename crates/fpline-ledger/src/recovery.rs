@@ -38,6 +38,7 @@ fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
         Some("chunk") => fs.read_bytes_bounded(path, fpline_object::CHUNK_SIZE),
         Some("root" | "obseal") => fs.read_bytes_bounded(path, fpline_object::cas::MAX_MANIFEST_BYTES + OVERHEAD),
         Some("erb") => fs.read_bytes_bounded(path, fpline_formats::erb::MAX_ERB_BODY_BYTES + OVERHEAD),
+        Some("toml") => fs.read_bytes_bounded(path, MAX_REGISTRY_BYTES),
         _ => fs.read_bytes(path),
     }
     .map_err(|e| RecoveryError::Io(format!("read {}: {e}", path.display())))
@@ -243,6 +244,21 @@ const CHECKPOINT: &str = "ledger:combiner.heads";
 const VAULT_RECEIPT: &str = "ops:forecast_vault.json";
 const ANCHOR_RECEIPT: &str = "ops:sealed_anchor";
 const FORECAST_INPUT: &str = "ops:forecast_input:";
+const REGISTRY_RECEIPT: &str = "registry:";
+const MAX_REGISTRY_BYTES: usize = 4 * 1024 * 1024;
+
+// A registry name is a manifest key, never a path. Historical versions can
+// coexist on the primary even when a file keeps the same logical name.
+fn registry_file(digest: &[u8; 32]) -> String {
+    format!("registry-{}.toml", hex32(digest))
+}
+
+/// Look up an archive in a prepared or decoded (canonically ordered) bundle.
+pub fn registry_digest(bundle: &EvidenceRecoveryBundle, name: &str) -> Option<[u8; 32]> {
+    let id = format!("{REGISTRY_RECEIPT}{name}");
+    let index = bundle.external_receipts.binary_search_by(|r| r.receipt_id.cmp(&id)).ok()?;
+    bundle.external_receipts.get(index).map(|r| r.digest)
+}
 
 // Only a canonical service ID may become a filename. Detached ledger callers
 // can supply their own cut identifiers without a service archive.
@@ -667,6 +683,23 @@ pub fn prepare_recovery_bundle_checked(
     projection_digest: Option<[u8; 32]>,
     check_vault: Option<&VaultCheck<'_>>,
 ) -> Result<PreparedErbArtifact, RecoveryError> {
+    prepare_recovery_bundle_with_registries(data_dir, input, projection_digest, check_vault, &BTreeMap::new())
+}
+
+/// Seal canonical registry bytes alongside the cut. Older callers can still
+/// supply an epoch-only manifest, which cannot prove decoder content identity.
+pub fn prepare_recovery_bundle_with_registries(
+    data_dir: &Path,
+    input: PrepareBundleInput,
+    projection_digest: Option<[u8; 32]>,
+    check_vault: Option<&VaultCheck<'_>>,
+    registries: &BTreeMap<String, String>,
+) -> Result<PreparedErbArtifact, RecoveryError> {
+    if !registries.is_empty() && (!registries.keys().eq(input.registry_epochs.keys())
+        || registries.values().any(|s| s.is_empty() || s.len() > MAX_REGISTRY_BYTES))
+    {
+        return Err(RecoveryError::Io("incomplete or oversized recovery registry set".into()));
+    }
     let archive = if anchor_number(&input.anchor_id).is_some() {
         Some(ArchivedCut::read(data_dir, &input.anchor_id, &input.world_id,
             input.anchor_digest, input.stack_lock_digest)?)
@@ -768,6 +801,11 @@ pub fn prepare_recovery_bundle_checked(
     };
 
     let mut absence_list = input.absence_list;
+    for (name, text) in registries {
+        external_receipts.push(BundleExternalReceipt {
+            receipt_id: format!("{REGISTRY_RECEIPT}{name}"), digest: *hash(text.as_bytes()).as_bytes(),
+        });
+    }
     absence_list.extend(omissions);
     if segments.is_empty() && cas_objects.is_empty() && absence_list.is_empty() {
         absence_list.push(BundleAbsenceEntry {
@@ -805,6 +843,13 @@ pub fn prepare_recovery_bundle_checked(
     let erb_id = bundle.erb_id()?;
     let frame_bytes = bundle.encode_frame(ERB_CURRENT_VERSION)?;
 
+    if !registries.is_empty() {
+        let ops = ensure_real_subdir(data_dir, &["ops"])?;
+        for text in registries.values() {
+            let path = ops.join(registry_file(hash(text.as_bytes()).as_bytes()));
+            write_atomic(&path, text.as_bytes(), true)?;
+        }
+    }
     let erb_dir = ensure_real_subdir(data_dir, &["erb"])?;
     let bundle_path = erb_dir.join(format!("{erb_id}.erb"));
     write_atomic(&bundle_path, &frame_bytes, false)?;
@@ -995,6 +1040,8 @@ fn check_unpublished_backup(
             dir.join("ops").join(format!("{}.json", bundle.anchor_id))
         } else if let Some(input) = id.strip_prefix(FORECAST_INPUT).filter(|id| anchor_number(id).is_some()) {
             dir.join("ops").join(format!("{input}.json"))
+        } else if id.starts_with(REGISTRY_RECEIPT) {
+            dir.join("ops").join(registry_file(&r.digest))
         } else if id == VAULT_RECEIPT {
             vault.clone()
         } else if id == PROJECTION_DIGEST_RECEIPT {
@@ -1450,7 +1497,7 @@ impl<'a> SealedTransfer<'a> {
         let (cut, archive) = verified_cut_from(src, bundle, source)?;
         check_forecast_inputs(src, bundle, &cut, None)?;
         let vault = verified_vault(src, bundle)?;
-        let cas = preflight_cas(src, bundle, &cut)?;
+        let cas = preflight_objects(src, bundle, &cut)?;
         // Absences declared at preparation are part of the cut. Losing a
         // promised file afterwards must not freeze a new incomplete backup.
         // Only a published backup permits partial restore after such loss.
@@ -1464,7 +1511,9 @@ impl<'a> SealedTransfer<'a> {
                 }
             }
             for r in &bundle.external_receipts {
-                if cas_receipt_path(&r.receipt_id)?.is_some() && !cas.receipt_digests.contains_key(&r.receipt_id) {
+                if (r.receipt_id.starts_with(REGISTRY_RECEIPT) || cas_receipt_path(&r.receipt_id)?.is_some())
+                    && !cas.receipt_digests.contains_key(&r.receipt_id)
+                {
                     return Err(RecoveryError::Io(format!("missing sealed {}", r.receipt_id)));
                 }
             }
@@ -1480,7 +1529,7 @@ impl<'a> SealedTransfer<'a> {
         check_forecast_inputs(src, bundle, &cut, Some(dst))?;
         copy_sealed_ledger(src, dst, bundle, &cut, source)?;
         drop(cut);
-        copy_sealed_cas(src, dst, &sections, &cas)?;
+        copy_sealed_objects(src, dst, &sections, &cas)?;
         let has_vault = vault.is_some();
         if let Some(bytes) = vault {
             install_vault(dst, &bytes)?;
@@ -1489,7 +1538,7 @@ impl<'a> SealedTransfer<'a> {
         // Neither a later repair nor a new loss may change it mid-transfer.
         let (installed_cut, _) = verified_cut(dst, bundle)?;
         check_forecast_inputs(dst, bundle, &installed_cut, None)?;
-        let installed = preflight_cas(dst, bundle, &installed_cut)?;
+        let installed = preflight_objects(dst, bundle, &installed_cut)?;
         if installed.cas_digests != cas.cas_digests || installed.receipt_digests != cas.receipt_digests
             || verified_vault(dst, bundle)?.is_some() != has_vault
         {
@@ -1499,31 +1548,38 @@ impl<'a> SealedTransfer<'a> {
     }
 }
 
-fn copy_sealed_cas(
+fn copy_sealed_objects(
     src: &Path, dst: &Path, sections: &[&str], cas: &DestinationInventory,
 ) -> Result<(), RecoveryError> {
+    let copy = |from: &Path, to: &Path, name: &str, expected: &[u8; 32]| {
+        let bytes = read_regular_bytes(&from.join(name))?;
+        let actual = hash(&bytes);
+        if actual.as_bytes() != expected {
+            return Err(RecoveryError::BundleDigestMismatch {
+                expected: hex32(expected), observed: actual.to_hex(),
+            });
+        }
+        write_atomic(&to.join(name), &bytes, true)
+    };
+    for (id, digest) in &cas.receipt_digests {
+        if id.starts_with(REGISTRY_RECEIPT) {
+            let from = check_real_subdir_chain(src, &["ops"])?
+                .ok_or_else(|| RecoveryError::Io(format!("missing sealed {id}")))?;
+            copy(&from, &ensure_real_subdir(dst, &["ops"])?, &registry_file(digest), digest)?;
+        }
+    }
     for &section in sections {
         let from = check_real_subdir_chain(src, &["cas", section])?
             .ok_or_else(|| RecoveryError::Io(format!("missing CAS directory {section}")))?;
         let to = ensure_real_subdir(dst, &["cas", section])?;
-        let copy = |name: &str, expected: &[u8; 32]| {
-            let bytes = read_regular_bytes(&from.join(name))?;
-            let actual = hash(&bytes);
-            if actual.as_bytes() != expected {
-                return Err(RecoveryError::BundleDigestMismatch {
-                    expected: hex32(expected), observed: actual.to_hex(),
-                });
-            }
-            write_atomic(&to.join(name), &bytes, true)
-        };
         if section == "chunks" {
             for digest in cas.cas_digests.keys() {
-                copy(&format!("{}.chunk", hex32(digest)), digest)?;
+                copy(&from, &to, &format!("{}.chunk", hex32(digest)), digest)?;
             }
         } else {
             for (id, digest) in &cas.receipt_digests {
                 if let Some((parent, name)) = cas_receipt_path(id)? && parent == section {
-                    copy(&name, digest)?;
+                    copy(&from, &to, &name, digest)?;
                 }
             }
         }
@@ -1533,7 +1589,7 @@ fn copy_sealed_cas(
 
 // Verification reports absent objects separately from changed bytes. Restore
 // can still recover a partial inventory, but must never install known bad bytes.
-fn inventory_cas(
+fn inventory_objects(
     dir: &Path, bundle: &EvidenceRecoveryBundle, inv: &mut DestinationInventory,
 ) -> Result<(), RecoveryError> {
     if let Some(chunks) = check_real_subdir_chain(dir, &["cas", "chunks"])? {
@@ -1552,6 +1608,19 @@ fn inventory_cas(
     let roots = check_real_subdir_chain(dir, &["cas", "roots"])?;
     let journal = check_real_subdir_chain(dir, &["cas", "journal"])?;
     for entry in &bundle.external_receipts {
+        if let Some(name) = entry.receipt_id.strip_prefix(REGISTRY_RECEIPT) {
+            if !bundle.registry_epochs.contains_key(name) {
+                return Err(RecoveryError::Io("registry receipt lacks its declared epoch".into()));
+            }
+            if let Some(ops) = check_real_subdir_chain(dir, &["ops"])? {
+                let path = ops.join(registry_file(&entry.digest));
+                if is_regular_present(&path)? {
+                    let digest = *hash(&read_regular_bytes(&path)?).as_bytes();
+                    inv.receipt_digests.insert(entry.receipt_id.clone(), digest);
+                }
+            }
+            continue;
+        }
         let Some((section, name)) = cas_receipt_path(&entry.receipt_id)? else { continue };
         let parent = if section == "roots" { &roots } else { &journal };
         if let Some(parent) = parent {
@@ -1571,11 +1640,11 @@ fn inventory_cas(
     Ok(())
 }
 
-fn preflight_cas(
+fn preflight_objects(
     dir: &Path, bundle: &EvidenceRecoveryBundle, cut: &RecoveryCut,
 ) -> Result<DestinationInventory, RecoveryError> {
     let mut inv = DestinationInventory::default();
-    inventory_cas(dir, bundle, &mut inv)?;
+    inventory_objects(dir, bundle, &mut inv)?;
     let chunks = inv.cas_digests.iter();
     let roots = bundle.external_receipts.iter().filter_map(|r| {
         inv.receipt_digests.get(&r.receipt_id).map(|observed| (&r.digest, observed))
@@ -1711,7 +1780,7 @@ pub fn verify_recovery_evidence(
         }
     }
 
-    inventory_cas(dest_dir, &bundle, &mut inv)?;
+    inventory_objects(dest_dir, &bundle, &mut inv)?;
     let mut inputs_present = true;
     for r in &bundle.external_receipts {
         if let Some(id) = r.receipt_id.strip_prefix(FORECAST_INPUT) {
@@ -2018,7 +2087,10 @@ where
         .map_err(RecoveryError::ProjectionRebuildFailed)?;
 
     // Steps 4 & 5: Verify every retained object on target_dir and produce per-class report.
-    verify_bundle_at_destination(
+    // Reopening a daemon can take time. A second copy of the same bundle
+    // at this path does not identify the directory we locked and installed.
+    check_locked_directory(&norm_target, &guard)?;
+    let report = verify_bundle_at_destination(
         &norm_target,
         bundle_frame_bytes,
         source_domain_id,
@@ -2027,7 +2099,9 @@ where
         available_registry_epochs,
         projections_rebuilt,
         copied_projections_ignored,
-    )
+    )?;
+    check_locked_directory(&norm_target, &guard)?;
+    Ok(report)
 }
 
 /// Return `true` if `a` and `b` resolve to the same path or one is nested inside the other.

@@ -45,7 +45,7 @@ fn cold_restore_retains_the_filing_cut_and_reports_the_missing_vault() {
             "erb.ingest", "erb.source_replay", "erb.prepare", "erb.backup.verify_dest",
             "restore.step1_digest", "restore.step2_install", "restore.step3_rebuild", "restore.step4_verify",
             "forecast.register", "forecast.source", "forecast.omitted", "forecast.prepare",
-            "forecast.verify_dest", "forecast.install", "forecast.reopen",
+            "registry.missing", "forecast.verify_dest", "forecast.install", "registry.reopen", "forecast.reopen",
         ].map(String::from));
     }
     let result = cmd.output().expect("run the M0 ERB script");
@@ -62,8 +62,9 @@ fn cold_restore_retains_the_filing_cut_and_reports_the_missing_vault() {
         "run.start", "erb.ingest", "erb.source_replay", "erb.prepare", "erb.backup.copy",
         "forecast.register", "forecast.source", "forecast.omitted", "forecast.prepare",
         "erb.backup.verify_dest", "restore.step1_digest", "restore.step2_install",
-        "forecast.verify_dest", "forecast.install",
-        "restore.step3_rebuild", "restore.step4_verify", "restore.step5_report", "forecast.reopen", "run.end",
+        "registry.missing", "forecast.verify_dest", "forecast.install",
+        "restore.step3_rebuild", "restore.step4_verify", "restore.step5_report",
+        "registry.reopen", "forecast.reopen", "run.end",
     ]);
     for row in &records {
         assert_eq!(row.get("bead").and_then(Value::as_str), Some("BD-308"));

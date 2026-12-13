@@ -35,6 +35,7 @@ mod diff;
 mod replay;
 
 const DEFAULT_OPEN_TOML: &str = include_str!("../../../registries/open.toml");
+const REPLAY_REGISTRY_EPOCH: u64 = 1;
 use fpline_runtime::region::{ChildFailure, NodeSupervisor};
 use fpline_runtime::storage::{
     BackendManifest, DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable,
@@ -2173,11 +2174,6 @@ impl ServiceNode {
         self.reply_ok("cert.show", Some(cert.anchor_id.clone()), data, format!("cert {} ({})", cert.cert_id, cert.gate_id))
     }
 
-    fn erb_registry_epochs(&self) -> BTreeMap<String, u64> {
-        let ep = self.sessions.policy_epoch().max(1);
-        BTreeMap::from([("gates.toml".into(), ep), ("refusals.toml".into(), ep), ("replay_classes.toml".into(), ep), ("verbs.toml".into(), ep),])
-    }
-
     fn commit_erb_outcome(
         &mut self, session: &VerifiedSession, key: String, request_digest: String,
         erb_id: &str, data: &mut BTreeMap<String, JsonValue>,
@@ -2228,7 +2224,13 @@ impl ServiceNode {
         };
         let dest_domain = match optional_str_arg(args, "destination_domain", "backup-domain") { Ok(s) => s.to_owned(), Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
         let include_vault = match optional_bool_arg(args, "include_blinding_vault", false) { Ok(b) => b, Err(m) => return self.reply_refusal(verb, 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
-        let epochs = self.erb_registry_epochs();
+        let registries = match replay_registries() {
+            Ok(registries) if anchor.registry_epoch == REPLAY_REGISTRY_EPOCH => registries,
+            Ok(_) => return self.reply_refusal(verb, 201, "ErbPrepareFailed",
+                "The sealed registry epoch is unavailable on this host.", ExitCode::DomainLaw, vec![]),
+            Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e, ExitCode::DomainLaw, vec![]),
+        };
+        let epochs: BTreeMap<_, _> = registries.keys().map(|name| (name.clone(), anchor.registry_epoch)).collect();
         // A non-projecting write can advance the anchor without changing
         // projected rows. The anchor ID is itself part of the digest.
         let cut = ProjectionCut::from_heads(anchor.anchor_id.clone(), Self::projected_heads_from_anchor(&anchor));
@@ -2239,7 +2241,7 @@ impl ServiceNode {
                 Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
             },
         };
-        let prepared = match fpline_ledger::recovery::prepare_recovery_bundle_checked(
+        let prepared = match fpline_ledger::recovery::prepare_recovery_bundle_with_registries(
             &self.data_dir,
             fpline_ledger::recovery::PrepareBundleInput {
                 anchor_id: anchor.anchor_id.clone(),
@@ -2255,6 +2257,7 @@ impl ServiceNode {
             },
             Some(projection_digest),
             Some(&|batches, vault| self.check_forecast_openings(batches, vault, &self.cas, None)),
+            registries,
         ) {
             Ok(p) => p,
             Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
@@ -2365,7 +2368,10 @@ impl ServiceNode {
             None
         };
         let live_vers = BTreeSet::from([1u16, 2u16]);
-        let epochs = self.erb_registry_epochs();
+        let epochs = match available_replay_epochs(&loaded.bundle) {
+            Ok(epochs) => epochs,
+            Err(e) => return self.reply_refusal(verb, 201, "ErbVerifyFailed", &e, ExitCode::DomainLaw, vec![]),
+        };
         match fpline_ledger::recovery::verify_recovery_evidence(
             &dest_dir,
             &loaded.frame_bytes,
@@ -2524,7 +2530,10 @@ impl ServiceNode {
         };
         let dest_domain = match optional_str_arg(args, "destination_domain", "recovery-host") { Ok(s) => s, Err(m) => return self.reply_refusal(verb, 201, "InvalidDomain", m, ExitCode::Usage, vec![]) };
         let live_vers = BTreeSet::from([1u16, 2u16]);
-        let epochs = self.erb_registry_epochs();
+        let epochs = match available_replay_epochs(&loaded.bundle) {
+            Ok(epochs) => epochs,
+            Err(e) => return self.reply_refusal(verb, 201, "RestoreFailed", &e, ExitCode::DomainLaw, vec![]),
+        };
         let world = self.sessions.active_world().clone();
         let secret = self.lane_secret;
         if anchor_number(&loaded.bundle.anchor_id).is_none() {
@@ -2903,7 +2912,7 @@ impl ServiceNode {
         let anchor = publish_anchor(
             &self.ledger,
             &anchor_id,
-            1,
+            REPLAY_REGISTRY_EPOCH,
             1,
             self.sessions.policy_epoch(),
             self.tz_snapshot_digest,
@@ -3765,6 +3774,47 @@ fn erb_object(encoded: Result<Vec<u8>, fpline_formats::CodecError>) -> Result<BT
     }
 }
 
+// Seal exactly the canonical TOML used by the shipped readers. Archive
+// contents are evidence only and never replace the running service's policy.
+fn replay_registries() -> Result<&'static BTreeMap<String, String>, String> {
+    use fpline_registry::canonical::{CanonicalGates, CanonicalRefusals, CanonicalReplayClasses, CanonicalVerbs};
+    use fpline_registry::profile::{canonical, parse};
+    static DOCS: std::sync::OnceLock<Result<BTreeMap<String, String>, String>> = std::sync::OnceLock::new();
+    DOCS.get_or_init(|| {
+        let mut docs = BTreeMap::new();
+        for (name, source, digest) in [
+            ("gates.toml", include_str!("../../../registries/gates.toml"), CanonicalGates::embedded().digest()),
+            ("refusals.toml", include_str!("../../../registries/refusals.toml"), CanonicalRefusals::embedded().digest()),
+            ("replay_classes.toml", include_str!("../../../registries/replay_classes.toml"), CanonicalReplayClasses::embedded().digest()),
+            ("verbs.toml", include_str!("../../../registries/verbs.toml"), CanonicalVerbs::embedded().digest()),
+        ] {
+            let text = canonical(&parse(source)?);
+            if hash(text.as_bytes()) != digest {
+                return Err(format!("Cannot reproduce shipped registry {name}."));
+            }
+            docs.insert(name.to_owned(), text);
+        }
+        Ok(docs)
+    }).as_ref().map_err(Clone::clone)
+}
+
+// An older epoch-only bundle can still recover bytes. It cannot establish
+// that the local decoder has the same registries, even at the same epoch.
+fn available_replay_epochs(
+    bundle: &fpline_formats::erb::EvidenceRecoveryBundle,
+) -> Result<BTreeMap<String, u64>, String> {
+    let mut epochs = BTreeMap::new();
+    for (name, text) in replay_registries()? {
+        if !bundle.registry_epochs.contains_key(name) {
+            return Err(format!("Missing required replay registry epoch for {name}."));
+        }
+        if fpline_ledger::recovery::registry_digest(bundle, name) == Some(*hash(text.as_bytes()).as_bytes()) {
+            epochs.insert(name.clone(), REPLAY_REGISTRY_EPOCH);
+        }
+    }
+    Ok(epochs)
+}
+
 fn record_forecast_recovery(
     data: &mut BTreeMap<String, JsonValue>, recovery: fpline_ledger::recovery::ForecastRecovery,
 ) -> &'static str {
@@ -3787,7 +3837,18 @@ fn erb_manifest_json(
 ) -> Result<BTreeMap<String, JsonValue>, String> {
     let rc = fpline_registry::canonical::CanonicalReplayClasses::embedded();
     let m0: Vec<&str> = rc.m0_qualified_classes().into_iter().map(|c| c.id.as_str()).collect();
-    erb_object(fpline_formats::erb::encode_manifest_json(erb_id, digest_hex, b, &m0))
+    let mut data = erb_object(fpline_formats::erb::encode_manifest_json(erb_id, digest_hex, b, &m0))?;
+    let registries = b.registry_epochs.iter().map(|(name, epoch)| {
+        let digest = fpline_ledger::recovery::registry_digest(b, name);
+        (name.clone(), JsonValue::Object(BTreeMap::from([
+            ("epoch".into(), JsonValue::unsigned(*epoch)),
+            ("blake3".into(), digest.map_or(JsonValue::Null, |d| JsonValue::string(Digest::from_bytes(d).to_hex()))),
+        ])))
+    }).collect();
+    data.insert("registries".into(), JsonValue::Object(registries));
+    // Names and digests are also subject to the envelope's size bound.
+    json::encode_object(&data).map_err(|e| format!("Cannot represent recovery registries in a service reply. {e}"))?;
+    Ok(data)
 }
 
 fn erb_report_json(rep: &fpline_formats::erb::RecoveryVerificationReport) -> Result<JsonValue, String> {
