@@ -218,6 +218,165 @@ fn combined_only_backup_pins_each_decision_snapshot_and_checkpoint_before_restor
 }
 
 #[test]
+fn backup_materializes_reviewed_members_but_never_heals_a_damaged_backup() {
+    let base = temp_dir("reviewed-member");
+    let primary = base.join("source");
+    let backup = base.join("backup");
+    let target = base.join("restored");
+    let ledger = primary.join("ledger");
+    fs::create_dir_all(primary.join("ops")).unwrap();
+    fs::write(primary.join("ops/forecast_vault.json"), b"{}").unwrap();
+    let mut store = LedgerStore::open(&ledger, "local-posix-fs").unwrap();
+    let ctx = ContextId::CellFil;
+    let append = |writer: &mut LedgerStore, id: &str| {
+        let time = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_200), Some(1)).unwrap();
+        writer.append_batch(ctx, id, "writer-CELL-FIL", "rev1", hash(b"Cargo.lock:bd308"),
+            DurabilityClass::Durable, vec![tariff()], vec![], Some(time)).unwrap();
+    };
+    append(&mut store, "before");
+    commit_pair(&mut store, "committed");
+    let committed = store.commit_staged_transaction("committed").unwrap();
+    let member = store.active_segment_path(ctx);
+    assert_eq!(member.parent().unwrap(), ledger.join("combiner"));
+    let pristine = fs::read(&member).unwrap();
+    let mut damaged = pristine.clone();
+    damaged.extend_from_slice(&[0xfa, 0xce]);
+    fs::rename(&member, base.join("original-member")).unwrap();
+    fs::write(&member, &damaged).unwrap();
+    let prepare = || prepare_recovery_bundle(&primary, make_input("backup", true));
+    assert!(prepare().is_err(), "shorter history cannot reconstruct the committed member");
+    let (diagnosis, evidence) = store.inspect_active_segment(ctx).unwrap();
+    assert_eq!(evidence, damaged);
+    let plan = store.repair_prepare(ctx, &diagnosis, vec![]).unwrap();
+    assert_eq!(plan.verified_prefix_seq, store.head(ctx).seq);
+    let repair = store.repair_run(&plan, plan.plan_digest).unwrap();
+    assert_eq!(repair.retained_old_segment, member);
+    append(&mut store, "after");
+    let heads = store.all_heads();
+    drop(store);
+    let prepared = prepare().unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &prepared.bundle.registry_epochs;
+    let copy = |dir: &std::path::Path| backup_bundle_with_rebuild(&primary, &prepared, dir,
+        "origin", "backup", &versions, epochs, Some(&rebuild_filings)).unwrap();
+
+    // Orphaned staging files are not part of any committed transaction.
+    let orphan = format!("combiner/segment-{}.seg", hash(b"unpublished"));
+    fs::write(ledger.join(&orphan), b"unpublished").unwrap();
+    assert_eq!(copy(&backup).class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert_eq!(fs::read(&member).unwrap(), damaged);
+    let relative = member.strip_prefix(&primary).unwrap();
+    let copied = backup.join(relative);
+    assert_eq!(fs::read(&copied).unwrap(), pristine);
+    assert!(!backup.join("ledger").join(&orphan).exists());
+    assert!(!backup.join("ledger/.ledger.lock").exists());
+    fs::rename(&member, base.join("retained-damage")).unwrap();
+    assert_eq!(prepare().unwrap().frame_bytes, prepared.frame_bytes);
+    let second = base.join("second");
+    assert_eq!(copy(&second).class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
+    assert_eq!(fs::read(second.join(relative)).unwrap(), pristine);
+    assert!(!member.exists());
+
+    // Even with the same verified prefix on the destination, the promised
+    // member itself has to survive. Retry must not fill it in from the primary.
+    let saved = base.join("saved-member");
+    fs::rename(&copied, &saved).unwrap();
+    for corrupt in [false, true] {
+        if corrupt {
+            fs::write(&copied, &damaged).unwrap();
+        }
+        let report = copy(&backup);
+        assert_eq!(report.class_statuses[&ReplayClass::Integrity].tag(),
+            if corrupt { "not_met" } else { "partial" });
+        assert!(!report.projections_rebuilt_from_genesis);
+        assert!(restore_bundle_to_empty_host(&backup, &prepared.frame_bytes, Some(&prepared.bundle_digest_hex),
+            &target, "origin", "restored", &versions, epochs,
+            |_| -> Result<bool, String> { panic!("incomplete backup reached restore") }).is_err());
+        assert!(!target.exists());
+        assert_eq!(copied.exists(), corrupt);
+    }
+    assert_eq!(fs::read(&copied).unwrap(), damaged);
+    fs::rename(&copied, base.join("retained-copy")).unwrap();
+    fs::rename(&saved, &copied).unwrap();
+    fs::write(backup.join("ledger").join(&orphan), b"unpublished").unwrap();
+    let restored = restore_bundle_to_empty_host(&backup, &prepared.frame_bytes, Some(&prepared.bundle_digest_hex),
+        &target, "origin", "restored", &versions, epochs,
+        |dir| rebuild_filings(dir, &prepared.bundle).map(Some)).unwrap();
+    assert_eq!(restored.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert!(!target.join("ledger").join(&orphan).exists());
+    assert!(!target.join("ledger/.ledger.lock").exists());
+    let mut reopened = LedgerStore::open(target.join("ledger"), "local-posix-fs").unwrap();
+    assert_eq!(reopened.all_heads(), heads);
+    assert_eq!(reopened.commit_staged_transaction("committed").unwrap(), committed);
+    assert_eq!(prepare_recovery_bundle(&target, make_input("backup", true)).unwrap().frame_bytes,
+        prepared.frame_bytes);
+}
+
+#[test]
+fn generation_retirement_is_pinned_and_a_pending_retirement_stays_local() {
+    use fpline_ledger::{ContextHead, F2Disposition};
+    let base = temp_dir("retirement");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let mut store = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    let ctx = ContextId::CellFil;
+    let time = TimeEvidence::new(TimeSource::Manual, Instant::from_unix_seconds(1_796_083_200), Some(1)).unwrap();
+    store.append_batch(ctx, "fil-1", "writer-fil", "rev1", hash(b"stack"),
+        DurabilityClass::Durable, vec![tariff()], vec![], Some(time)).unwrap();
+    let original = fs::read(store.active_segment_path(ctx)).unwrap();
+    let disposition = F2Disposition::StoppedPossiblyCommitted {
+        context: ctx, verified_prefix_seq: 0, verified_head_digest: ContextHead::GENESIS.digest,
+        damaged_seq: 1, source_digest: hash(&original), reason: "reviewed loss".into(),
+    };
+    let plan = store.repair_prepare(ctx, &disposition, vec!["anc_0000000000000001".into()]).unwrap();
+    let receipt = store.repair_run(&plan, plan.plan_digest).unwrap();
+    assert_eq!(receipt.new_generation, 2);
+    drop(store);
+    let marker = "ledger/CELL-FIL/gen-000002.retirement";
+    let pending = "ledger/CELL-FIL/gen-000003.retirement";
+    let bytes = fs::read(primary.join(marker)).unwrap();
+    fs::write(primary.join(pending), &bytes).unwrap();
+    let prepared = prepare_recovery_bundle(&primary, make_input("backup", false)).unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &prepared.bundle.registry_epochs;
+    let id = "ledger_retirement:CELL-FIL:2";
+    assert!(prepared.bundle.external_receipts.iter().any(|r|
+        r.receipt_id == id && r.digest == *hash(&bytes).as_bytes()));
+    let copy = || backup_bundle_to_domain(&primary, &prepared, &backup, "origin", "backup", &versions, epochs).unwrap();
+    copy();
+    assert_eq!(fs::read(backup.join(marker)).unwrap(), bytes);
+    assert!(!backup.join(pending).exists());
+    let saved = base.join("original-retirement");
+    fs::rename(backup.join(marker), &saved).unwrap();
+    assert!(matches!(&copy().class_statuses[&ReplayClass::Integrity],
+        ReplayClassStatus::Partial { missing } if missing.contains(&format!("missing_receipt:{id}"))));
+    fs::write(backup.join(marker), [0x35; 32]).unwrap();
+    assert_eq!(copy().class_statuses[&ReplayClass::Integrity].tag(), "not_met");
+    let target = base.join("refused");
+    assert!(restore_bundle_to_empty_host(&backup, &prepared.frame_bytes, None, &target,
+        "origin", "restored", &versions, epochs,
+        |_| -> Result<bool, String> { panic!("damaged retirement reached restore") }).is_err());
+    assert!(!target.exists());
+
+    // A pre-receipt bundle can still recover the exact sealed generations.
+    // Its loose retirement file must not be installed as an authorization.
+    let mut legacy = prepared.bundle.clone();
+    legacy.external_receipts.retain(|r| r.receipt_id != id);
+    let frame = legacy.encode_frame(ERB_CURRENT_VERSION).unwrap();
+    fs::write(backup.join("erb").join(format!("{}.erb", legacy.erb_id().unwrap())), &frame).unwrap();
+    let report = restore_bundle_to_empty_host(&backup, &frame, None, &target,
+        "origin", "restored", &versions, epochs, |dir| {
+            let reopened = LedgerStore::open(dir.join("ledger"), "local-posix-fs").map_err(|e| e.to_string())?;
+            assert_eq!(reopened.head(ctx), ContextHead::GENESIS);
+            Ok(false)
+        }).unwrap();
+    assert!(!report.projections_rebuilt_from_genesis);
+    assert_eq!(report.class_statuses[&ReplayClass::Integrity].tag(), "partial");
+    assert!(!target.join(marker).exists());
+    assert_eq!(fs::read(backup.join(marker)).unwrap(), [0x35; 32]);
+}
+
+#[test]
 fn ledger_cas_references_survive_missing_files_and_exclude_later_objects() {
     let base = temp_dir("cas-coverage");
     let primary = base.join("primary");

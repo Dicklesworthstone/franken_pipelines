@@ -598,7 +598,10 @@ impl LedgerStore {
             let mut receipts = Vec::with_capacity(record.members.len());
             let mut submitted = Vec::with_capacity(record.members.len());
             for member in &record.members {
-                let snapshot = self.read_combiner_snapshot(&journal, member)?;
+                let snapshot = Self::read_combiner_snapshot(
+                    &journal, member.context, member.seq, member.snapshot_digest,
+                    self.batches_for(member.context),
+                )?;
                 let mut contents = SegmentContents::default();
                 match verify_segment_against_history(member.context, &snapshot, member.seq, true, &[], Some(&mut contents)) {
                     F2Disposition::Healthy { last_seq, head_digest, .. }
@@ -718,23 +721,26 @@ impl LedgerStore {
         Ok(cut)
     }
 
-    fn read_combiner_snapshot(&self, journal: &Path, member: &CommitMember) -> Result<Vec<u8>, LedgerError> {
-        let path = journal.join(snapshot_name(member.snapshot_digest));
+    /// Restart and primary backup must agree on the exact committed bytes
+    /// even after repair moves the active history into a new generation.
+    pub(crate) fn read_combiner_snapshot(
+        journal: &Path, context: ContextId, seq: u64, digest: Digest, history: &[LedgerBatch],
+    ) -> Result<Vec<u8>, LedgerError> {
+        let path = journal.join(snapshot_name(digest));
         if let Ok(bytes) = OsDurableFs::new().read_bytes(&path)
-            && hash::hash(&bytes) == member.snapshot_digest
+            && hash::hash(&bytes) == digest
         {
             return Ok(bytes);
         }
         // A reviewed repair may have retained the damaged journal member and
         // published a new ordinary generation. Accept it only when its exact
         // prefix reproduces the original committed bytes, not merely the head.
-        let history = self.batches_for(member.context);
-        if let Ok(count) = usize::try_from(member.seq)
+        if let Ok(count) = usize::try_from(seq)
             && let Some(prefix) = history.get(..count)
         {
-            let (bytes, _) = encode_segment(member.context, prefix, SEG_VERSION_POLICY.current())
+            let (bytes, _) = encode_segment(context, prefix, SEG_VERSION_POLICY.current())
                 .map_err(LedgerError::Codec)?;
-            if hash::hash(&bytes) == member.snapshot_digest {
+            if hash::hash(&bytes) == digest {
                 return Ok(bytes);
             }
         }
