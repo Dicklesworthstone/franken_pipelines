@@ -151,7 +151,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn identifier(value: &str) -> bool {
+pub(super) fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
         && value
@@ -160,7 +160,7 @@ fn identifier(value: &str) -> bool {
         && value.as_bytes()[0].is_ascii_alphanumeric()
         && value.as_bytes()[value.len() - 1].is_ascii_alphanumeric()
 }
-fn dotted(value: &str) -> bool {
+pub(super) fn dotted(value: &str) -> bool {
     value.contains('.')
         && value.split('.').all(|part| {
             !part.is_empty()
@@ -659,7 +659,7 @@ fn action(r: Reader<'_>) -> Result<FixAction, RegistryError> {
             _ => return Err(a.invalid("kind", "action argument must be literal or binding")),
         };
         let name = id(&a, "name")?;
-        if !seen_names.insert(name.clone()) {
+        if !seen_names.insert(crate::refusal_rules::cli_option(&name)) {
             return Err(a.err("name", ErrorKind::DuplicateIdentity, "duplicate argument name in fix action"));
         }
         Ok(ActionArgument { name, value })

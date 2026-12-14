@@ -16,7 +16,7 @@ use fpline_registry::open_queue::{
 };
 use fpline_registry::refusal_rules::{
     CAUSE_RELATIONS, RESERVED_REFUSAL_CODE, TOMBSTONES, allowed_exits_for_code,
-    equivalent_codes_for, owner_block_for, render_next_actions, resolve_tombstone,
+    equivalent_codes_for, owner_block_for, render_bound_action, render_next_actions, resolve_tombstone,
     validate_cause_relations, validate_equivalences, validate_refusal_rows,
 };
 use fpline_registry::wording::{
@@ -945,6 +945,55 @@ fn refusal_rules_enforce_blocks_exits_tombstones_equivalences_and_registry_load(
     let unbound = BTreeMap::new();
     let quoted_ph = render_next_actions(&valid_rows[0].fix, &unbound, Some("anc_0001")).unwrap();
     assert_eq!(quoted_ph[0].cli_command, "fpline doctor check --anchor '<anchor_id>'");
+    let missing = render_bound_action(&valid_rows[0].fix[0], &unbound, None).unwrap_err();
+    assert_eq!(missing.kind, ErrorKind::MissingField);
+    assert_eq!(render_bound_action(&valid_rows[0].fix[0], &bindings, Some("anc_0001")).unwrap(), rendered[0]);
+    let aliases = dup_arg_toml.replacen("name = \"id\", kind = \"literal\", value = \"TOL-01\"",
+        "name = \"as_of\", kind = \"literal\", value = \"TOL-01\"", 1)
+        .replacen("name = \"id\", kind = \"literal\", value = \"TOL-02\"",
+            "name = \"as-of\", kind = \"literal\", value = \"TOL-02\"", 1);
+    assert!(aliases.contains("name = \"as_of\"") && aliases.contains("name = \"as-of\""));
+    assert_eq!(Registry::load("refusals.toml", &aliases).unwrap_err().kind, ErrorKind::DuplicateIdentity);
+}
+
+#[test]
+fn bound_fixes_keep_wire_names_but_emit_unambiguous_cli_options() {
+    let cut = "anc_0000000000000007";
+    let mut fix = FixAction { verb: "filing.get".into(), arguments: vec![
+        ActionArgument { name: "as_of".into(), value: ActionValue::Literal(cut.into()) },
+        ActionArgument { name: "fact_id".into(), value: ActionValue::Binding { name: "fact".into(), schema: "string".into() } },
+        ActionArgument { name: "vintage".into(), value: ActionValue::Literal("latest-at-cut".into()) },
+    ] };
+    let render = |fix: &FixAction, fact: &str|
+        render_bound_action(fix, &BTreeMap::from([("fact".into(), fact.into())]), Some(cut));
+    let value = "ff_O'Brien $rate";
+    let bound = render(&fix, value).unwrap();
+    assert_eq!(bound.verb_id, "filing.get");
+    assert_eq!(bound.anchor.as_deref(), Some(cut));
+    assert_eq!(bound.args["as_of"], cut);
+    assert_eq!(bound.args["fact_id"], value);
+    assert_eq!(bound.cli_command, r#"fpline filing get --as-of anc_0000000000000007 --fact-id 'ff_O'\''Brien $rate' --vintage latest-at-cut"#);
+    for unsafe_value in ["--human", "--json", "--socket", "ff_\0x", "ff_\nsecond", "ff_\u{1b}[31m"] {
+        assert_eq!(render(&fix, unsafe_value).unwrap_err().kind, ErrorKind::InvalidValue);
+    }
+    fix.arguments.push(ActionArgument { name: "as-of".into(), value: ActionValue::Literal("other".into()) });
+    assert_eq!(render(&fix, value).unwrap_err().kind, ErrorKind::DuplicateIdentity);
+    fix.arguments[0].name = "as_of extra".into();
+    assert_eq!(render(&fix, value).unwrap_err().kind, ErrorKind::InvalidValue);
+    fix.verb = "filing.get extra".into();
+    assert_eq!(render(&fix, value).unwrap_err().field, "verb");
+}
+
+#[test]
+fn every_canonical_refusal_has_a_bound_explanation() {
+    let rows = fpline_registry::canonical::CanonicalRefusals::embedded().to_runtime_refusal_toml();
+    let registry = Registry::load("refusals.toml", &rows).unwrap();
+    let fpline_registry::Rows::Refusals(rows) = registry.rows() else { panic!("expected refusal rows") };
+    assert_eq!(rows.len(), 272);
+    for row in rows {
+        let action = render_bound_action(&row.fix[0], &BTreeMap::new(), None).unwrap();
+        assert_eq!(action.cli_command, format!("fpline explain --id FPLINE-REF-{:03}", row.code));
+    }
 }
 
 #[test]

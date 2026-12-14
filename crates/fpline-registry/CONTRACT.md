@@ -16,6 +16,12 @@ can identify the exact rules it consumed. The library CLI entry point
 `fpline_registry::run_cli` inspects a local file through this same library path;
 there is no standalone binary under D-32 until the `fpline` CLI lands.
 
+`refusal_rules::render_next_actions` previews templates with unresolved bindings
+shown in angle brackets. For an eligible command, `render_bound_action` requires
+every binding, preserves the original argument names in the typed map and emits
+hyphenated CLI options. Both paths reject colliding option spellings. The caller
+checks the verb schema and session permissions before offering a command.
+
 ## Inputs
 
 UTF-8 files in the version-1 registry TOML profile documented in SCHEMA.md.

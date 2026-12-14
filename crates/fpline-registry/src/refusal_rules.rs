@@ -208,36 +208,70 @@ pub struct RenderedNextAction {
     pub anchor: Option<String>,
 }
 
-/// Render executable `next_actions` from typed `FixAction` templates and caller-supplied bindings.
+pub(super) fn cli_option(name: &str) -> String {
+    format!("--{}", name.replace('_', "-"))
+}
+
+/// Preview typed templates, retaining quoted placeholders for missing bindings.
+/// Use `render_bound_action` for a command offered to a caller.
 pub fn render_next_actions(
     fixes: &[FixAction],
     bindings: &BTreeMap<String, String>,
     anchor: Option<&str>,
 ) -> Result<Vec<RenderedNextAction>, RegistryError> {
-    let mut actions = Vec::with_capacity(fixes.len());
-    for fix in fixes {
-        let mut args = BTreeMap::new();
-        let mut cli_parts: Vec<String> = std::iter::once("fpline".to_owned())
-            .chain(crate::cli_command_words(&fix.verb).map(ToOwned::to_owned))
-            .collect();
-        for ActionArgument { name, value } in &fix.arguments {
-            if args.contains_key(name) {
-                return Err(ref_err(&fix.verb, "arguments", ErrorKind::DuplicateIdentity, format!("duplicate argument name '{name}' in fix action '{}'", fix.verb)));
-            }
-            let resolved = match value {
-                ActionValue::Literal(v) => v.clone(),
-                ActionValue::Binding { name: var, .. } => bindings.get(var).cloned().unwrap_or_else(|| format!("<{var}>")),
-            };
-            cli_parts.push(format!("--{name}"));
-            cli_parts.push(shell_quote_arg(&resolved));
-            args.insert(name.clone(), resolved);
-        }
-        actions.push(RenderedNextAction {
-            verb_id: fix.verb.clone(), schema_version: 1, args,
-            cli_command: cli_parts.join(" "), anchor: anchor.map(ToOwned::to_owned),
-        });
+    fixes.iter().map(|fix| render_action(fix, bindings, anchor, true)).collect()
+}
+
+/// Render one fully resolved command. The owning surface must first check
+/// eligibility and the argument schema against the authenticated request.
+pub fn render_bound_action(
+    fix: &FixAction,
+    bindings: &BTreeMap<String, String>,
+    anchor: Option<&str>,
+) -> Result<RenderedNextAction, RegistryError> {
+    render_action(fix, bindings, anchor, false)
+}
+
+fn render_action(
+    fix: &FixAction, bindings: &BTreeMap<String, String>, anchor: Option<&str>, preview: bool,
+) -> Result<RenderedNextAction, RegistryError> {
+    if !crate::schema::dotted(&fix.verb) || fix.verb.split('.').any(|part| part.starts_with('-')) {
+        return Err(ref_err("fix", "verb", ErrorKind::InvalidValue, "invalid fix verb"));
     }
-    Ok(actions)
+    let mut args = BTreeMap::new();
+    let mut options = BTreeSet::new();
+    let mut cli_parts: Vec<String> = std::iter::once("fpline".to_owned())
+        .chain(crate::cli_command_words(&fix.verb).map(ToOwned::to_owned))
+        .collect();
+    for ActionArgument { name, value } in &fix.arguments {
+        if !crate::schema::identifier(name) {
+            return Err(ref_err(&fix.verb, "arguments", ErrorKind::InvalidValue, "invalid fix argument name"));
+        }
+        let option = cli_option(name);
+        if !options.insert(option.clone()) {
+            return Err(ref_err(&fix.verb, "arguments", ErrorKind::DuplicateIdentity, "duplicate CLI option in fix action"));
+        }
+        let resolved = match value {
+            ActionValue::Literal(v) => v.clone(),
+            ActionValue::Binding { name: var, .. } => match bindings.get(var) {
+                Some(v) => v.clone(),
+                None if preview => format!("<{var}>"),
+                None => return Err(ref_err(&fix.verb, "arguments", ErrorKind::MissingField, "missing fix binding")),
+            },
+        };
+        // Output flags are parsed before the verb. Shell quoting cannot
+        // prevent a value like "--human" from being consumed as an option.
+        if resolved.chars().any(char::is_control) || (!preview && resolved.starts_with("--")) {
+            return Err(ref_err(&fix.verb, "arguments", ErrorKind::InvalidValue, "unsafe CLI fix argument"));
+        }
+        cli_parts.push(option);
+        cli_parts.push(shell_quote_arg(&resolved));
+        args.insert(name.clone(), resolved);
+    }
+    Ok(RenderedNextAction {
+        verb_id: fix.verb.clone(), schema_version: 1, args,
+        cli_command: cli_parts.join(" "), anchor: anchor.map(ToOwned::to_owned),
+    })
 }
 
 /// Validate a full table of `RefusalRow`s against BD-036's invariants.
@@ -281,7 +315,7 @@ pub fn validate_refusal_rows(rows: &[RefusalRow]) -> Result<(), Vec<RegistryErro
             for fix in &row.fix {
                 let mut seen_arg_names = BTreeSet::new();
                 for arg in &fix.arguments {
-                    if !seen_arg_names.insert(arg.name.as_str()) {
+                    if !seen_arg_names.insert(cli_option(&arg.name)) {
                         errors.push(ref_err(&row_id, "fix", ErrorKind::DuplicateIdentity, format!("duplicate argument name '{}' in fix action '{}'", arg.name, fix.verb)));
                     }
                 }
