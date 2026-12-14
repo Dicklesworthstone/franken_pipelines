@@ -22,6 +22,26 @@ const EVIDENCE_SCHEMA: &str = "fpline.forecast_correction_evidence/1";
 pub(super) const MAX_CORRECTION_EVIDENCE_BYTES: usize = 65_536;
 pub(super) const MAX_CORRECTION_TEXT_BYTES: usize = 4_096;
 
+/// Presentation derived from the opened law. Keep the original commitment,
+/// idempotency outcome and archived registration bytes stable.
+pub(super) fn scoring_fields(law: &RegisteredLaw) -> BTreeMap<String, JsonValue> {
+    use fpline_forecast::{ElicitedObject, ForecastScoreChannel};
+    let representation = crate::forecast_filing::representation(law);
+    let Ok(contract) = law.score_contract(ForecastScoreChannel::Primary) else { return BTreeMap::new(); };
+    let object = match contract.elicited_object() {
+        ElicitedObject::FullDistribution => "full_distribution",
+        ElicitedObject::CentralInterval => "central_interval",
+        ElicitedObject::FiniteQuantiles => "finite_quantiles",
+        ElicitedObject::BinaryProbability => "binary_probability",
+        ElicitedObject::DensityOnDeclaredMeasure => "density_on_declared_measure",
+    };
+    BTreeMap::from([
+        ("representation".into(), JsonValue::string(representation.schema_name())),
+        ("elicited_object".into(), JsonValue::string(object)),
+        ("score_rule".into(), JsonValue::string(crate::forecast_filing::score_name(contract.rule()))),
+    ])
+}
+
 /// Authorized reviewer materialization. Exact bits accompany readable values;
 /// the separate canonical opening remains the source of commitment identity.
 pub(super) fn registration_data(registration: &ForecastRegistration) -> BTreeMap<String, JsonValue> {
@@ -40,6 +60,7 @@ pub(super) fn registration_data(registration: &ForecastRegistration) -> BTreeMap
             .map(|digest| JsonValue::string(digest.to_hex())).collect())),
         ("is_nowcast_at_issue".into(), JsonValue::Bool(registration.is_nowcast_at_issue)),
     ]);
+    data.extend(scoring_fields(&registration.law));
     if let Some(policy) = super::forecast_policy::reviewer_view(registration) {
         data.insert("resolution_policy".into(), policy);
     }

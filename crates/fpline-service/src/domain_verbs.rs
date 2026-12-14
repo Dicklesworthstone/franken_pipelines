@@ -55,7 +55,7 @@ mod screen_diagnostics;
 mod forecast_mixture;
 #[cfg(feature = "m0")]
 #[path = "forecast_policy.rs"]
-mod forecast_policy;
+pub(crate) mod forecast_policy;
 #[cfg(feature = "m0")]
 #[path = "forecast_record.rs"]
 mod forecast_record;
@@ -2209,6 +2209,36 @@ impl ServiceNode {
         let Some(estimand) = fpline_forecast::ForecastEstimand::parse(estimand_str) else {
             return self.reply_refusal("forecast.register", 201, "InvalidEstimand", "estimand must be observable|interventional|counterfactual.", ExitCode::Usage, vec![]);
         };
+        let selectors = self.filing_reads.as_ref().map(|config|
+            config.forecast_sources_for(&session.principal_id, question_id, respondent_id)).unwrap_or_default();
+        // Keep historical, explicitly configured periods usable. A changed
+        // start without a selector cannot opt out of a scheduled question.
+        let scheduled = selectors.iter().any(|source| source.target.is_some())
+            && !selectors.iter().any(|source| source.target.is_none()
+                && source.target_start_unix_secs == target_start_unix_secs);
+        if scheduled {
+            if !selectors.iter().any(|source| source.target_start_unix_secs == target_start_unix_secs) {
+                return self.reply_refusal("forecast.register", 608, "ForecastVerificationFailed",
+                    "The filing period must match the frozen schedule.", ExitCode::Authorization, vec![]);
+            }
+            if let Some(raw) = args.get("source_digests")
+                && !matches!(raw, JsonValue::Null)
+                && !matches!(raw, JsonValue::Array(items) if items.is_empty()) {
+                return self.reply_refusal("forecast.register", 208, "AvailabilityLookahead",
+                    "Use filing facts available at the frozen anchor instead of external digests.",
+                    ExitCode::DomainLaw, vec![]);
+            }
+            let input = args.get("resolution_policy");
+            if input.and_then(|value| value.get("vintage")).and_then(JsonValue::as_str) != Some("first_published") {
+                return self.reply_refusal("forecast.register", 221, "VintageUnspecified",
+                    "The filing schedule requires first_published.", ExitCode::DomainLaw, vec![]);
+            }
+            if input.and_then(|value| value.get("information_cutoff_unix_secs")).and_then(json_u64)
+                .is_some_and(|cut| cut >= target_start_unix_secs as u64) {
+                return self.reply_refusal("forecast.register", 208, "AvailabilityLookahead",
+                    "The information cutoff must precede the filing period.", ExitCode::DomainLaw, vec![]);
+            }
+        }
         let policy = if let Some(input) = args.get("resolution_policy") {
             if args.contains_key("disclosure_search_rule") {
                 return self.reply_refusal("forecast.register", 201, "AmbiguousDisclosureRule",
@@ -2339,7 +2369,23 @@ impl ServiceNode {
             _ => return self.reply_refusal("forecast.register", 201, "InvalidLawKind", "law_kind must be gaussian|interval|bernoulli|discrete|quantiles|mixture.", ExitCode::Usage, vec![]),
         };
 
-        let (anchor_id, source_digests, source_ref) = if args.contains_key("source_digests") && !args.contains_key("filing_facts") {
+        let frozen_anchor = if scheduled && let Some(rule) = &policy {
+            let Some(source) = selectors.iter().find(|source| source.matches_rule(rule)) else {
+                return self.reply_refusal("forecast.register", 608, "ForecastVerificationFailed",
+                    "The source selection differs from the frozen schedule.", ExitCode::Authorization, vec![]);
+            };
+            if !source.accepts_law(&law) {
+                return self.reply_refusal("forecast.register", 617, "ImproperScoringRule",
+                    "An observable filing report must match the scheduled quantity, unit, law and primary score.",
+                    ExitCode::Authorization, vec![]);
+            }
+            if self.forecast_logs.find(question_id, rule.time_policy).is_none() {
+                return self.reply_refusal("forecast.register", 608, "ForecastTimePolicyUnavailable",
+                    "The scheduled forecast requires an independently enrolled log.", ExitCode::Authorization, vec![]);
+            }
+            source.target.as_ref().map(|target| target.input_anchor.as_str())
+        } else { None };
+        let (anchor_id, source_digests, source_ref) = if !scheduled && args.contains_key("source_digests") && !args.contains_key("filing_facts") {
             let source_digests: Vec<Digest> = match args.get("source_digests") {
                 None | Some(JsonValue::Null) => Vec::new(),
                 Some(JsonValue::Array(items)) => {
@@ -2373,6 +2419,10 @@ impl ServiceNode {
                 Err(reply) => return *reply,
             }
         };
+        if let Some(cut) = frozen_anchor && cut != anchor_id {
+            return self.reply_refusal("forecast.register", 208, "AvailabilityLookahead",
+                "Use the input anchor frozen in the filing schedule.", ExitCode::DomainLaw, vec![]);
+        }
         if let Some(policy) = &policy {
             if self.forecast_logs.contains_question(question_id) {
                 let native = self.forecast_logs.find(question_id, policy.time_policy);
@@ -2388,6 +2438,10 @@ impl ServiceNode {
             }
             let cutoff = Instant::from_unix_seconds(policy.information_cutoff_unix_secs);
             if !self.anchor_at(&anchor_id).is_some_and(|anchor| anchor.record_time.supported().available_by(cutoff)) {
+                if scheduled {
+                    return self.reply_refusal("forecast.register", 208, "AvailabilityLookahead",
+                        "The input anchor must be available at the scheduled cutoff.", ExitCode::DomainLaw, vec![]);
+                }
                 return self.reply_refusal("forecast.register", 608, "ForecastInputCutMismatch",
                     "The retained input anchor must be available by the registered information cutoff.",
                     ExitCode::Authorization, vec![]);
@@ -2417,6 +2471,7 @@ impl ServiceNode {
         let mut nonce_bytes = [0u8; 32];
         if let Err(e) = File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut nonce_bytes)) { return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "EntropyUnavailable", &format!("failed reading 256-bit blinding nonce from /dev/urandom: {e}"), ExitCode::Degraded, vec![]); }
         let Ok(nonce) = fpline_forecast::BlindingNonce::from_bytes(nonce_bytes) else { return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "WeakNonce", "entropy check failed.", ExitCode::Degraded, vec![]); };
+        let scoring = forecast_record::scoring_fields(&reg.law);
         let commitment = fpline_forecast::BlindedCommitment::commit(&reg, nonce);
         let reg_id = commitment.registration_id.clone();
         let commit_hex = commitment.commitment_digest.to_hex();
@@ -2549,6 +2604,8 @@ impl ServiceNode {
                 ExitCode::Indeterminate, vec![],
             );
         }
+        let mut data = data;
+        data.extend(scoring);
         self.reply_ok("forecast.register", Some(new_anchor), data,
             format!("registered blinded forecast {reg_id} (commitment={}, receipt unverified, unscored)", &commit_hex[..12]))
     }

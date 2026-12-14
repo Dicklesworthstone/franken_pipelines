@@ -1,7 +1,7 @@
 # Verify forecast scores against original oil and gas filings
 
 The daemon can verify registered oil and gas forecasts directly against
-retained, source-extracted Form 6 and Form 2 filings. The owner installs source
+retained, source-extracted Forms 6 and 2 and first-quarter Forms 6-Q and 3-Q. The owner installs source
 selectors before the outcome exists. `forecast show --verify` then selects the
 original issuer vintage, recovers the exact declared observation, checks its
 publication witness, verifies the independently witnessed transparency-log
@@ -12,7 +12,7 @@ An explicitly installed custom verifier continues to take precedence.
 
 ## Configure a source before publication
 
-Use owner deployment schema `fpline.filing-deployment/14`. It retains the
+For annual observations, owner deployment schema `fpline.filing-deployment/14` retains the
 `forecast_filing_sources` array introduced in version 13 and requires an explicit
 `observation` in every row. An object selects a typed observation; `null` retains
 the legacy cost-of-service policy described below. The array may be empty. A row selects an already
@@ -108,7 +108,7 @@ fplined --role daemon --filing-config owner.json --print-filing-forecast-policie
 fplined --role daemon --forecast-log-config log-policy.json --print-forecast-log-policies
 ```
 
-These are separate local configuration reads. The first prints
+These are separate local configuration reads. With legacy selectors the first prints
 `fpline.filing-forecast-policies/1` with each question, respondent, target period,
 source locator, forecast quantity, unit and `source_policy` digest. It opens no service state and issues
 no credentials. The second prints the independently pinned log policies using
@@ -127,6 +127,46 @@ forecast.
 
 For owner integrations, `FilingForecastSource::source_policy_digest()` and
 `resolution_rule(information_cutoff, time_policy)` expose the same contract.
+
+## Freeze a first-quarter or annual target
+
+Use `fpline.filing-deployment/15` and add a `target` field to every source.
+Set it to `null` to preserve an existing version 13 or 14 policy, keeping its
+original `observation` selection. Give scheduled questions their own IDs.
+For a scheduled row, keep the typed observation and supply the following
+fields in `target`.
+
+| Fields | Owner input |
+|---|---|
+| `concept`, `page`, `line` | Expanded name with `namespace` and `local_name`, plus the exact page and line strings in the approved mapping |
+| `support`, `q1_equivalence_sha256` | `annual` or `direct_quarter` with a null proof, or `q1_ytd` with the SHA-256 of retained evidence for equivalence of this concept and context |
+| `law`, `score_rule` | `interval` with `winkler`, or `gaussian`, `mixture` or `discrete` with `crps` |
+| `schedule_digest` | Nonzero BLAKE3 hex of the separately reviewed cohort, cadence, forecaster, comparators and fallback schedule |
+| `input_anchor`, `information_cutoff_unix_secs` | Retained anchor available by the UTC cutoff, strictly before the measured period |
+| `time_policy` | Policy digest from the independently enrolled log for the question |
+
+For 2027 use start `1798761600` and exclusive end `1806537600` for Q1 or
+`1830297600` for the year. Form 3-Q uses the same Page 520 measures, lines
+and units as Form 2. Form 6-Q uses `operating_revenue` in USD with its own
+reviewed mapping. Page 700 observations are annual only.
+
+When scheduled rows are present, the first command prints
+`fpline.filing-forecast-policies/2`. Keep this file private. The row's
+`target` is the reviewer's calendar card. Owner integrations can obtain the
+same object with `FilingForecastSource::calendar_card()`. Its `context` digest identifies
+the typed observation, basis and dimensions. The card retains the respondent,
+period, form and concept separately. Use the row's question, respondent,
+target start, quantity and unit with `fpline forecast register`. Pass
+`target.input_anchor` to `--as-of`, `target.law` to `--law-kind` and the
+serialized `resolution_policy` object to `--resolution-policy`. Supply the
+corresponding law parameters and use `--filing-facts` for retained inputs.
+
+Retain the reviewed schedule and equivalence evidence with the private cards.
+Digest checks bind those selections without establishing the contents of
+external evidence. A scheduled registration still needs an independent
+receipt strictly before both target start and first disclosure. Check the
+other applicable release channels, including eLibrary and public mirrors,
+before claiming precedence. An annual forecast can remain pending until 2028.
 
 ## Resolve and independently verify
 
@@ -213,7 +253,7 @@ authorization-epoch restart fence.
 
 ## Scope and evidence
 
-The built-in adapter supports the five annual observations listed above with
+The built-in adapter supports the five annual observations and three Q1 observations with
 XBRL extraction provenance and an enrolled, independently witnessed transparency
 log. It does not derive a fourth quarter, difference year-to-date values, infer a
 missing member total, or convert an undeclared physical basis. It does not supply a fallback TSA verifier or accept

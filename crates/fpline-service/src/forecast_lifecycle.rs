@@ -521,6 +521,7 @@ impl ServiceNode {
         let original = json::encode(&JsonValue::Object(data.clone())).map_err(|e| e.to_string())?;
         data.insert("outcome_json".into(), JsonValue::string(String::from_utf8(original).map_err(|e| e.to_string())?));
         data.insert("already_prepared".into(), JsonValue::Bool(true));
+        data.extend(forecast_record::scoring_fields(&stored.registration.law));
         data.insert("status_ref".into(), JsonValue::string(id));
         Ok(data)
     }
@@ -836,7 +837,7 @@ impl ServiceNode {
             let route = &stored.registration.question_id;
             totals.record(state, auth != "not_verified", admissible, reason);
             routes.entry(route.clone()).or_default().record(state, auth != "not_verified", admissible, reason);
-            rows.push(JsonValue::Object(BTreeMap::from([
+            let mut row = BTreeMap::from([
                 ("registration_id".into(), JsonValue::string(id)),
                 ("route".into(), JsonValue::string(route)),
                 ("state".into(), JsonValue::string(state)),
@@ -847,7 +848,9 @@ impl ServiceNode {
                 ("counted_eligible".into(), JsonValue::Bool(state == "counted")),
                 ("exclusion_reason".into(), reason.map_or(JsonValue::Null, JsonValue::string)),
                 ("refusal_code".into(), refusal.map_or(JsonValue::Null, JsonValue::unsigned)),
-            ])));
+            ]);
+            row.extend(forecast_record::scoring_fields(&stored.registration.law));
+            rows.push(JsonValue::Object(row));
         }
         let scope = if matches!(session.world, WorldId::Live { .. }) { "live" } else { "shadow" };
         let mut data = totals.fields();

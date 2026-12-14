@@ -1,4 +1,4 @@
-//! Source-derived forecast verification over admitted annual Form 6/2 filings.
+//! Source-derived forecast verification over admitted annual and Q1 filings.
 //!
 //! The owner installs selectors, never an outcome. Each verification repeats the
 //! current filing disclosure checks, selects the original issuer vintage at the
@@ -6,6 +6,10 @@
 //! adapter is scoped to that single authorized read; it is never a cached grant.
 
 use std::collections::BTreeMap;
+
+mod early;
+pub use early::{FilingForecastLaw, FilingForecastTarget, FilingSupport};
+pub(crate) use early::{representation, score_name};
 
 use fpline_claim::{
     FilingAccuracyDeclaration, FilingDecisionScope, FilingDimensionValue, FilingExtraction,
@@ -45,6 +49,7 @@ const MAX_DIMENSIONS: usize = 256;
 /// conversion from a different quantity. Its schedule and coordinate are fixed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FilingForecastMeasure {
+    OperatingRevenue,
     Page700Cos,
     Page700Revenue,
     Page700BarrelMiles,
@@ -55,6 +60,7 @@ pub enum FilingForecastMeasure {
 impl FilingForecastMeasure {
     pub const fn name(self) -> &'static str {
         match self {
+            Self::OperatingRevenue => "operating_revenue",
             Self::Page700Cos => "page700_cos",
             Self::Page700Revenue => "page700_revenue",
             Self::Page700BarrelMiles => "page700_barrel_miles",
@@ -65,35 +71,33 @@ impl FilingForecastMeasure {
     pub const fn quantity(self) -> &'static str { self.name() }
     pub const fn unit(self) -> &'static str {
         match self {
-            Self::Page700Cos | Self::Page700Revenue => "USD",
+            Self::OperatingRevenue | Self::Page700Cos | Self::Page700Revenue => "USD",
             Self::Page700BarrelMiles => "bbl-mi",
             Self::Page520Fuel | Self::Page520FiledLauf => "Dth",
         }
     }
     pub(crate) const fn quantity_kind(self) -> Option<KindId> {
         match self {
-            Self::Page700Cos | Self::Page700Revenue => None,
+            Self::OperatingRevenue | Self::Page700Cos | Self::Page700Revenue => None,
             Self::Page700BarrelMiles => Some(KindId::VolumeDistance),
             Self::Page520Fuel | Self::Page520FiledLauf => Some(KindId::Energy),
         }
     }
     fn form(self) -> FilingForm {
         match self {
+            Self::OperatingRevenue => FilingForm::Form6Q,
             Self::Page700Cos | Self::Page700Revenue | Self::Page700BarrelMiles => FilingForm::Form6,
             Self::Page520Fuel | Self::Page520FiledLauf => FilingForm::Form2,
         }
     }
-    const fn page(self) -> &'static str {
+    const fn fixed_line(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Page700Cos | Self::Page700Revenue | Self::Page700BarrelMiles => "700",
-            Self::Page520Fuel | Self::Page520FiledLauf => "520",
-        }
-    }
-    const fn line(self) -> &'static str {
-        match self {
-            Self::Page700Cos => "9", Self::Page700Revenue => "10",
-            Self::Page700BarrelMiles => "12", Self::Page520Fuel => "28",
-            Self::Page520FiledLauf => "32",
+            Self::OperatingRevenue => None,
+            Self::Page700Cos => Some(("700", "9")),
+            Self::Page700Revenue => Some(("700", "10")),
+            Self::Page700BarrelMiles => Some(("700", "12")),
+            Self::Page520Fuel => Some(("520", "28")),
+            Self::Page520FiledLauf => Some(("520", "32")),
         }
     }
 }
@@ -138,6 +142,12 @@ impl FilingForecastObservation {
             (Some(kind), Some(basis)) => registry.basis_for(kind, basis.id()).is_ok_and(|row| row == basis),
             _ => false,
         }
+    }
+
+    pub(crate) fn context_digest(&self) -> Digest {
+        let mut out = b"fpline.forecast.filing-context.v1\0".to_vec();
+        self.encode(&mut out);
+        hash(&out)
     }
 
     fn encode(&self, out: &mut Vec<u8>) {
@@ -213,6 +223,8 @@ pub struct FilingForecastSource {
     /// None preserves the original schema-13 Page 700 COS policy byte for byte.
     /// New declarations bind an explicit typed observation under policy v2.
     pub observation: Option<FilingForecastObservation>,
+    /// Version 3 of the source policy binds the exact calendar and schedule.
+    pub target: Option<FilingForecastTarget>,
 }
 
 impl FilingForecastSource {
@@ -232,6 +244,11 @@ impl FilingForecastSource {
             return Err("forecast filing source requires a complete original-filing identity, parser, mapping and configured decision scope");
         }
         if let Some(observation) = &self.observation { observation.validate()?; }
+        if let Some(target) = &self.target {
+            target.validate(self)?;
+        } else if self.measure() == FilingForecastMeasure::OperatingRevenue {
+            return Err("Form 6-Q requires an explicit calendar and mapped concept");
+        }
         Ok(())
     }
 
@@ -243,7 +260,9 @@ impl FilingForecastSource {
     /// Replacing a map, parser, source, period, respondent or owner scope cannot
     /// reinterpret an existing forecast under its earlier policy digest.
     pub fn source_policy_digest(&self) -> Digest {
-        let domain: &[u8] = if self.observation.is_some() {
+        let domain: &[u8] = if self.target.is_some() {
+            b"fpline.forecast.filing-source.v3\0"
+        } else if self.observation.is_some() {
             b"fpline.forecast.filing-source.v2\0"
         } else {
             b"fpline.forecast.filing-source.v1\0"
@@ -265,6 +284,7 @@ impl FilingForecastSource {
         out.extend_from_slice(self.mapping_sha256.as_bytes());
         out.push(match self.member_role { MemberRole::Reported => 0, MemberRole::Total => 1, MemberRole::Member => 2 });
         if let Some(observation) = &self.observation { observation.encode(&mut out); }
+        if let Some(target) = &self.target { target.encode(&mut out); }
         hash(&out)
     }
 
@@ -281,8 +301,11 @@ impl FilingForecastSource {
         }
     }
 
-    fn matches_rule(&self, rule: &ForecastResolutionRule) -> bool {
+    pub(crate) fn matches_rule(&self, rule: &ForecastResolutionRule) -> bool {
         self.validate().is_ok()
+            && self.target.as_ref().is_none_or(|target|
+                target.information_cutoff_unix_secs == rule.information_cutoff_unix_secs
+                    && target.time_policy == rule.time_policy)
             && self.resolution_rule(rule.information_cutoff_unix_secs, rule.time_policy) == *rule
     }
 
@@ -291,15 +314,23 @@ impl FilingForecastSource {
         let Ok(period) = TimeInterval::new(Instant::from_unix_seconds(self.target_start_unix_secs),
             Instant::from_unix_seconds(self.target_end_unix_secs)) else { return false; };
         let measure = self.measure();
+        let (form, page, line) = if let Some(target) = &self.target {
+            if !matches!(&fact.key().cell.locator, FilingLocator::Xbrl { element, .. }
+                if element == &target.concept) { return false; }
+            (target.form(measure), target.page.as_str(), target.line.as_str())
+        } else {
+            let Some((page, line)) = measure.fixed_line() else { return false; };
+            (measure.form(), page, line)
+        };
         fact.world() == &self.scope.world
             && fact.key().cell.respondent == FilingRespondent::Cid(self.respondent_id.clone())
-            && fact.key().cell.form == measure.form()
+            && fact.key().cell.form == form
             && fact.key().cell.period == FilingPeriod::Duration(period)
             && fact.extraction() == &self.parser
             && provenance.parser == self.parser
             && provenance.mapping_sha256 == *self.mapping_sha256.as_bytes()
-            && provenance.address.form == measure.form()
-            && provenance.address.page == measure.page() && provenance.address.line == measure.line()
+            && provenance.address.form == form
+            && provenance.address.page == page && provenance.address.line == line
             && provenance.address.column == self.column && provenance.member_role == self.member_role
             && matches!(&provenance.coordinate, ExtractionCoordinate::Xbrl { .. })
             && self.observation.as_ref().is_none_or(|observation| {
@@ -321,7 +352,8 @@ pub(crate) fn validate_sources(sources: &[FilingForecastSource], readers: &BTree
             && previous.question_id == source.question_id
             && previous.respondent_id == source.respondent_id
             && previous.target_start_unix_secs == source.target_start_unix_secs
-            && previous.target_end_unix_secs == source.target_end_unix_secs)
+            && (previous.target_end_unix_secs == source.target_end_unix_secs
+                || previous.target.is_some() != source.target.is_some()))
         {
             return Err("ambiguous forecast filing source for one scope and target");
         }
@@ -413,6 +445,12 @@ impl ServiceNode {
                 .filter(|source| source.scope == reader.scope && source.matches_rule(scope.rule));
             let source = candidates.next().ok_or(VerificationError::Unavailable)?;
             if candidates.next().is_some() { return Err(VerificationError::Failed); }
+            if let Some(target) = &source.target && !self.forecasts.get(scope.registration_id)
+                .is_some_and(|stored| source.accepts_law(&stored.registration.law)
+                    && stored.registration.estimand == fpline_forecast::ForecastEstimand::Observable
+                    && stored.registration.anchor_id == target.input_anchor) {
+                return Err(VerificationError::Failed);
+            }
             if source.observation.as_ref().is_some_and(|value| !value.current_basis_matches(registry)) {
                 return Err(VerificationError::Failed);
             }
@@ -554,7 +592,7 @@ mod tests {
             respondent_id: id("C001060"), target_start_unix_secs: 1000, target_end_unix_secs: 2000,
             parser: FilingExtraction { parser: id("ferc-xbrl"), parser_version: id("v1") },
             mapping_sha256: SourceSha256::parse_hex(&"02".repeat(32)).unwrap(),
-            column: "current".into(), member_role: MemberRole::Reported, observation: None,
+            column: "current".into(), member_role: MemberRole::Reported, observation: None, target: None,
         }
     }
 

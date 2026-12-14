@@ -74,19 +74,24 @@ impl FilingDeploymentConfig {
     /// Version 14 adds explicit measure, physical basis and dimension selectors
     /// for original oil revenue/barrel-mile and gas fuel/LAUF observations.
     /// An explicit null observation preserves an existing version-13 COS policy.
+    /// Version 15 adds explicit first-quarter and annual targets. A null
+    /// target preserves version 13/14 selectors and their policy digests.
     /// All fields are required, unknown fields and duplicate identities are
     /// rejected, and every nested world must equal the deployment world. Grant
     /// validity is half-open; no field can select the current disclosure time.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value = json::parse(bytes).map_err(|_| bad("configuration must be bounded valid JSON"))?;
         let schema = text(get(&value, "schema")?)?;
-        let has_census_panels = matches!(schema, "fpline.filing-deployment/6" | "fpline.filing-deployment/7" | "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_ceiling_inputs = matches!(schema, "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_workpaper_inputs = matches!(schema, "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_notice_inputs = matches!(schema, "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_index_known_answers = matches!(schema, "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_notice_history = matches!(schema, "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_forecast_sources = matches!(schema, "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
+        // The exact schema match below rejects aliases and unknown versions.
+        let version = schema.strip_prefix("fpline.filing-deployment/")
+            .and_then(|suffix| suffix.parse::<u8>().ok()).ok_or_else(|| bad("unsupported filing deployment schema"))?;
+        let has_census_panels = version >= 6;
+        let has_ceiling_inputs = version >= 8;
+        let has_workpaper_inputs = version >= 9;
+        let has_notice_inputs = version >= 10;
+        let has_index_known_answers = version >= 11;
+        let has_notice_history = version >= 12;
+        let has_forecast_sources = version >= 13;
         let (has_return_mappings, has_cross_schedule_inputs, has_keystone_inputs, has_pct_inputs, has_rev_cos_inputs) = match schema {
             "fpline.filing-deployment/1" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
@@ -136,7 +141,7 @@ impl FilingDeploymentConfig {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers", "notice_history_known_answers"])?;
                 (true, true, true, true, true)
             },
-            "fpline.filing-deployment/13" | "fpline.filing-deployment/14" => {
+            "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers", "notice_history_known_answers", "forecast_filing_sources"])?;
                 (true, true, true, true, true)
             },
@@ -317,7 +322,7 @@ impl FilingDeploymentConfig {
         }
         let forecast_filing_sources = if has_forecast_sources {
             forecast::load(get(&value, "forecast_filing_sources")?, &readers, &registry.registry,
-                schema == "fpline.filing-deployment/14")?
+                version)?
         } else {
             Vec::new()
         };
@@ -388,8 +393,10 @@ impl FilingDeploymentConfig {
     /// This is a local configuration manifest. It opens no source bytes, installs
     /// no authority and supplies neither a timing receipt nor a verified outcome.
     pub fn forecast_filing_manifest(&self) -> JsonValue {
-        let sources = self.reads.forecast_filing_sources().iter().map(|source| {
-            JsonValue::Object(BTreeMap::from([
+        let selectors = self.reads.forecast_filing_sources();
+        let extended = selectors.iter().any(|source| source.target.is_some());
+        let sources = selectors.iter().map(|source| {
+            let mut row = BTreeMap::from([
                 ("question_id".into(), JsonValue::string(&source.question_id)),
                 ("respondent_id".into(), JsonValue::string(source.respondent_id.as_str())),
                 ("target_start_unix_secs".into(), JsonValue::Number(source.target_start_unix_secs.to_string())),
@@ -400,10 +407,22 @@ impl FilingDeploymentConfig {
                 ("vintage".into(), JsonValue::string("first_published")),
                 ("quantity".into(), JsonValue::string(source.measure().quantity())),
                 ("unit".into(), JsonValue::string(source.measure().unit())),
-            ]))
+            ]);
+            if extended {
+                row.insert("target".into(), source.calendar_card().unwrap_or(JsonValue::Null));
+                // The private manifest can be passed to forecast register
+                // without retyping or inferring any policy coordinates.
+                let policy = source.target.as_ref().map(|target| {
+                    let rule = source.resolution_rule(target.information_cutoff_unix_secs, target.time_policy);
+                    crate::domain_verbs::forecast_policy::resolution_view(&rule)
+                });
+                row.insert("resolution_policy".into(), policy.unwrap_or(JsonValue::Null));
+            }
+            JsonValue::Object(row)
         }).collect();
         JsonValue::Object(BTreeMap::from([
-            ("schema".into(), JsonValue::string("fpline.filing-forecast-policies/1")),
+            ("schema".into(), JsonValue::string(if extended { "fpline.filing-forecast-policies/2" }
+                else { "fpline.filing-forecast-policies/1" })),
             ("world".into(), JsonValue::string(self.world.to_string())),
             ("authorization_digest".into(), JsonValue::string(self.authorization_digest.to_hex())),
             ("sources".into(), JsonValue::Array(sources)),

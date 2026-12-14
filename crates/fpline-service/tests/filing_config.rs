@@ -762,6 +762,172 @@ fn forecast_manifest_source(value: &JsonValue) -> JsonValue {
     rows[0].clone()
 }
 
+fn scheduled_source(measure: &str, page: &str, line: &str, support: &str) -> JsonValue {
+    let gas = measure.starts_with("page520");
+    let basis = if measure == "page700_barrel_miles" { Some("BASE-SYNTHETIC-BBL-MILES") }
+        else { gas.then_some("BTU-IT") };
+    let mut config = typed_forecast_configuration(measure, basis);
+    *path(&mut config, &["schema"]) = text("fpline.filing-deployment/15");
+    let row = path(&mut config, &["forecast_filing_sources", "0"]);
+    *path(row, &["question_id"]) = text(format!("synthetic-2027-{support}-{measure}"));
+    *path(row, &["source_locator"]) = text(format!("synthetic:2027:{support}:{measure}"));
+    if support != "annual" {
+        *path(row, &["target_end_unix_secs"]) = JsonValue::unsigned(1_806_537_600);
+        *path(row, &["parser", "parser"]) = text(if gas { "ferc-form3q" } else { "ferc-form6q" });
+    }
+    map(row).insert("target".into(), object([
+        ("page", text(page)), ("line", text(line)), ("support", text(support)),
+        ("concept", object([("namespace", text("urn:synthetic:calendar")), ("local_name", text("Current"))])),
+        ("law", text("gaussian")), ("score_rule", text("crps")), ("schedule_digest", text("12".repeat(32))),
+        ("input_anchor", text("anc_0000000000000051")), ("time_policy", text("fa".repeat(32))),
+        ("information_cutoff_unix_secs", JsonValue::unsigned(1_798_761_599)),
+        ("q1_equivalence_sha256", if support == "q1_ytd" { text("a1".repeat(32)) } else { JsonValue::Null }),
+    ]));
+    config
+}
+
+const CALENDAR: [(&str, &str, &str, &str, &str); 8] = [
+        ("page520_fuel", "520", "28", "direct_quarter", "3-Q"),
+        ("page520_filed_lauf", "520", "32", "q1_ytd", "3-Q"),
+        ("operating_revenue", "910", "1", "direct_quarter", "6-Q"),
+        ("page520_fuel", "520", "28", "annual", "2"),
+        ("page520_filed_lauf", "520", "32", "annual", "2"),
+        ("page700_cos", "700", "9", "annual", "6"),
+        ("page700_revenue", "700", "10", "annual", "6"),
+        ("page700_barrel_miles", "700", "12", "annual", "6"),
+];
+
+#[test]
+fn four_filing_routes_preserve_period_score_and_authority_in_the_private_manifest() {
+    for (measure, page, line, support, form) in CALENDAR {
+        let value = scheduled_source(measure, page, line, support);
+        let row = forecast_manifest_source(&value);
+        assert_eq!(row.get("quantity"), Some(&text(measure)));
+        let target = row.get("target").unwrap();
+        assert_eq!(target.get("form"), Some(&text(form)));
+        assert_eq!(target.get("support"), Some(&text(support)));
+        assert_eq!(target.get("route"), Some(&text(format!("{form}/{measure}"))));
+        assert_eq!(target.get("representation"), Some(&text("cdf_closed_form")));
+        assert_eq!(target.get("elicited_object"), Some(&text("full_distribution")));
+        assert_eq!(target.get("source_policy"), row.get("source_policy"));
+        assert_eq!(target.get("q1_equivalence_proof"), Some(&if support == "q1_ytd" {
+            text("a1".repeat(32))
+        } else { JsonValue::Null }));
+        let rule = row.get("resolution_policy").unwrap();
+        assert_eq!(rule.get("source_policy"), row.get("source_policy"));
+        assert_eq!(rule.get("vintage"), Some(&text("first_published")));
+        assert_eq!(rule.get("information_cutoff_unix_secs"), Some(&JsonValue::unsigned(1_798_761_599)));
+        assert_eq!(rule.get("time_policy"), Some(&text("fa".repeat(32))));
+        assert_eq!(rule.get("target_end_unix_secs"), Some(&JsonValue::unsigned(
+            if support == "annual" { 1_830_297_600 } else { 1_806_537_600 })));
+    }
+    let mut legacy = typed_forecast_configuration("page700_cos", None);
+    let original = parse(&legacy).forecast_filing_manifest();
+    *path(&mut legacy, &["schema"]) = text("fpline.filing-deployment/15");
+    map(path(&mut legacy, &["forecast_filing_sources", "0"])).insert("target".into(), JsonValue::Null);
+    let unchanged = forecast_manifest_source(&legacy);
+    let JsonValue::Array(rows) = original.get("sources").unwrap() else { unreachable!() };
+    assert_eq!(unchanged, rows[0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn owner_can_export_the_full_minimum_calendar_before_daemon_startup() -> std::io::Result<()> {
+    use std::fs::{DirBuilder, OpenOptions};
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::process::Command;
+    // Use the registry with both energy and volume-distance bases.
+    let mut config = scheduled_source("page700_barrel_miles", "700", "12", "annual");
+    let mut sources = Vec::new();
+    for (measure, page, line, support, _) in CALENDAR {
+        let mut example = scheduled_source(measure, page, line, support);
+        let row = path(&mut example, &["forecast_filing_sources", "0"]);
+        let gas = measure.starts_with("page520");
+        let population = if gas { 1..=40 } else { 41..=90 };
+        for respondent in population {
+            let mut entry = row.clone();
+            *path(&mut entry, &["respondent_id"]) = text(format!("C{respondent:06}"));
+            *path(&mut entry, &["source_locator"]) = text(format!("synthetic:{respondent}:{measure}:{support}"));
+            sources.push(entry);
+        }
+    }
+    assert_eq!(sources.len(), 360);
+    *path(&mut config, &["forecast_filing_sources"]) = JsonValue::Array(sources);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::fs::canonicalize("/tmp")?.join(format!("filing-calendar-{}-{stamp}", std::process::id()));
+    DirBuilder::new().mode(0o700).create(&root)?;
+    let owner = root.join("owner.json");
+    OpenOptions::new().create_new(true).write(true).mode(0o600).open(&owner)?
+        .write_all(&json::encode(&config).unwrap())?;
+    let output = Command::new(env!("CARGO_BIN_EXE_fplined")).current_dir(&root)
+        .args(["--role", "daemon", "--filing-config"]).arg(&owner)
+        .args(["--print-filing-forecast-policies", "--data-dir", "data", "--socket", "rpc.sock",
+            "--credential-out", "operator.json"]).output()?;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let manifest = json::parse(&output.stdout).unwrap();
+    assert_eq!(manifest.get("schema"), Some(&text("fpline.filing-forecast-policies/2")));
+    let JsonValue::Array(rows) = manifest.get("sources").unwrap() else { unreachable!() };
+    assert_eq!(rows.len(), 360);
+    let mut seen = BTreeSet::new();
+    for row in rows {
+        let card = row.get("target").unwrap();
+        let rule = row.get("resolution_policy").unwrap();
+        assert!(seen.insert((card.get("respondent_id").unwrap().as_str().unwrap(),
+            card.get("route").unwrap().as_str().unwrap())));
+        assert_eq!(card.get("source_policy"), rule.get("source_policy"));
+        assert_eq!(card.get("cutoff"), rule.get("information_cutoff_unix_secs"));
+        assert_eq!(card.get("end"), rule.get("target_end_unix_secs"));
+    }
+    assert_eq!(std::fs::read_dir(root)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn no_annual_substitution_or_unpinned_q1_ytd_conversion() {
+    let reject = |v: JsonValue| assert!(FilingDeploymentConfig::parse(&json::encode(&v).unwrap()).is_err());
+    reject(scheduled_source("page700_cos", "700", "9", "direct_quarter"));
+    reject(scheduled_source("page700_revenue", "700", "10", "q1_ytd"));
+    reject(scheduled_source("page700_barrel_miles", "700", "12", "direct_quarter"));
+    reject(scheduled_source("operating_revenue", "700", "10", "direct_quarter"));
+    reject(scheduled_source("operating_revenue", "910", "1", "annual"));
+    reject(scheduled_source("page520_fuel", "520", "32", "annual"));
+    reject(typed_forecast_configuration("operating_revenue", None));
+    let value = scheduled_source("page520_fuel", "520", "28", "q1_ytd");
+    let pin = forecast_manifest_source(&value);
+    for (key, replacement) in [
+        ("q1_equivalence_sha256", JsonValue::Null),
+        ("q1_equivalence_sha256", text("00".repeat(32))),
+        ("score_rule", text("log")),
+        ("score_rule", text("winkler")),
+        ("law", text("interval")),
+        ("law", text("quantiles")),
+        ("information_cutoff_unix_secs", JsonValue::unsigned(1_798_761_600)),
+        ("input_anchor", text("latest")),
+    ] {
+        let mut changed = value.clone();
+        *path(&mut changed, &["forecast_filing_sources", "0", "target", key]) = replacement;
+        reject(changed);
+    }
+    for (key, replacement) in [
+        ("q1_equivalence_sha256", text("83".repeat(32))),
+        ("schedule_digest", text("21".repeat(32))),
+        ("law", text("mixture")),
+        ("information_cutoff_unix_secs", JsonValue::unsigned(1_798_761_598)),
+        ("input_anchor", text("anc_0000000000000050")),
+        ("time_policy", text("ae".repeat(32))),
+    ] {
+        let mut changed = value.clone();
+        *path(&mut changed, &["forecast_filing_sources", "0", "target", key]) = replacement;
+        assert_ne!(forecast_manifest_source(&changed).get("source_policy"), pin.get("source_policy"), "{key}");
+    }
+    for end in [1_806_537_599, 1_806_537_601, 1_830_297_600] {
+        let mut changed = value.clone();
+        *path(&mut changed, &["forecast_filing_sources", "0", "target_end_unix_secs"]) = JsonValue::unsigned(end);
+        reject(changed);
+    }
+}
+
 #[test]
 fn typed_forecast_manifest_reports_each_oil_and_gas_measure() {
     for (measure, basis, unit) in [

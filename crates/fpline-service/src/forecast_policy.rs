@@ -64,13 +64,18 @@ pub(super) fn read(
 pub(super) fn reviewer_view(registration: &ForecastRegistration) -> Option<JsonValue> {
     let rule = ForecastResolutionRule::from_registration_binding(&registration.disclosure_search_rule).ok()?;
     rule.validate(registration).ok()?;
+    Some(resolution_view(&rule))
+}
+
+/// Export the same CLI policy before registration and after opening.
+pub(crate) fn resolution_view(rule: &ForecastResolutionRule) -> JsonValue {
     let vintage = match &rule.target.vintage {
         ResolutionVintage::FirstPublished => JsonValue::string("first_published"),
         ResolutionVintage::Named(name) => JsonValue::Object(BTreeMap::from([
             ("named".into(), JsonValue::string(name)),
         ])),
     };
-    Some(JsonValue::Object(BTreeMap::from([
+    JsonValue::Object(BTreeMap::from([
         ("source_locator".into(), JsonValue::string(&rule.target.source_locator)),
         ("target_end_unix_secs".into(), JsonValue::Number(rule.target.target_end_exclusive.to_string())),
         ("vintage".into(), vintage),
@@ -78,5 +83,5 @@ pub(super) fn reviewer_view(registration: &ForecastRegistration) -> Option<JsonV
         ("information_cutoff_unix_secs".into(), JsonValue::Number(rule.information_cutoff_unix_secs.to_string())),
         ("source_policy".into(), JsonValue::string(rule.source_policy.to_hex())),
         ("time_policy".into(), JsonValue::string(rule.time_policy.to_hex())),
-    ])))
+    ]))
 }

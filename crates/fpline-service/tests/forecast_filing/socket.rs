@@ -47,6 +47,11 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&private)?
         .write_all(&json::encode(&fields).unwrap())?;
     let socket = dir.join("signed.sock");
+    let card = dir.join("calendar-card.json");
+    if let Some(target) = registration.source.calendar_card() {
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&card)?
+            .write_all(&json::encode(&target).unwrap())?;
+    }
     let listener = UnixListener::bind(&socket)?;
     listener.set_nonblocking(true)?;
     let mut child = Command::new("bash").arg(root.join(format!("tests/e2e/bd-{number}.sh")))
@@ -55,6 +60,7 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
         .env("FPLINE_TESTLOG_OUT", &log)
         .env(format!("BD{number}_SIGNED_SOCKET"), socket)
         .env(format!("BD{number}_SIGNED_READER"), private)
+        .env(format!("BD{number}_SIGNED_CARD"), card)
         .env(format!("BD{number}_SIGNED_ID"), &registration.id)
         .env(format!("BD{number}_SIGNED_CUT"), recorded.envelope.anchor().unwrap())
         .env(format!("BD{number}_SIGNED_WORLD"), cos_rpc_common::world().to_string())

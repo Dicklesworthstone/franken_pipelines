@@ -5,6 +5,7 @@
 mod cos_rpc_common;
 #[path = "forecast_filing/common.rs"] mod metric_common;
 #[path = "forecast_filing/metrics.rs"] mod metrics;
+#[path = "forecast_filing/early.rs"] mod early;
 
 #[path = "forecast_filing/signed.rs"] mod signed;
 

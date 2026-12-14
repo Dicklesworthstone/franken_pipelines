@@ -89,28 +89,47 @@ pub(super) fn prepare(publication: bool) -> (Rig, Registered) {
 }
 
 pub(super) fn prepare_with_issue_mode(publication: bool, nowcast: bool) -> (Rig, Registered) {
-    prepare_period(publication, nowcast, 2025, 1_735_689_600, 1_767_225_600)
+    prepare_period(publication, nowcast, 2025, 1_735_689_600, 1_767_225_600, false)
 }
 
-pub(super) fn prepare_period(publication: bool, nowcast: bool, year: u16, start: i64, end: i64) -> (Rig, Registered) {
+pub(super) fn prepare_period(publication: bool, nowcast: bool, year: u16, start: i64, end: i64,
+    scheduled: bool) -> (Rig, Registered) {
     let mut registered = None;
     let rig = Rig::with_forecast_setup(false, 0, ISSUE,
         publication.then_some(SupportedTime::at(at(-15))),
         |node, credential, fixture, scope, fact, mapping| {
-            let source = FilingForecastSource {
+            let mut source = FilingForecastSource {
                 scope: scope.clone(), question_id: QUESTION.into(),
                 source_locator: format!("ferc:ecollection:C001060:form6:page700:line9:{year}"),
                 respondent_id: id("C001060"), target_start_unix_secs: start,
                 target_end_unix_secs: end, parser: fact.extraction().clone(),
                 mapping_sha256: SourceSha256::parse_hex(&mapping.to_hex()).unwrap(),
                 column: "current".into(), member_role: MemberRole::Reported,
-                observation: None,
+                observation: None, target: None,
             };
+            let policy = log(node);
+            if scheduled {
+                use fpline_service::{CallerSurface, FilingForecastMeasure, FilingForecastObservation,
+                    FilingForecastTarget, FilingSupport, ServiceRoleCap};
+                let observer = node.sessions_mut().issue("anchor-observer", [ServiceRoleCap::PublicRead].into(),
+                    CallerSurface::Service, "fplined", 501);
+                let cut = call(node, &observer, "anchor.show", BTreeMap::new());
+                source.observation = Some(FilingForecastObservation {
+                    measure: FilingForecastMeasure::Page700Cos, basis: None, dimensions: BTreeMap::new(),
+                });
+                source.target = Some(FilingForecastTarget {
+                    concept: fpline_claim::FilingQName { namespace: "urn:synthetic:page700".into(), local_name: "FiledTotal".into() },
+                    page: "700".into(), line: "9".into(), support: FilingSupport::Annual,
+                    schedule_digest: cos_rpc_common::digest("synthetic annual Page 700 schedule"),
+                    input_anchor: cut.envelope.anchor().unwrap().into(),
+                    information_cutoff_unix_secs: at(ISSUE).unix_seconds(),
+                    time_policy: policy.policy_digest(), law: fpline_service::FilingForecastLaw::Gaussian,
+                });
+            }
             let config = FilingReadConfig::new(registry(), fixture.disclosure.clone(), BTreeMap::from([
                 (id("reader"), FilingReader { scope: scope.clone(), purpose: id("analysis"), usage: fixture.usage.clone() }),
             ])).unwrap().with_forecast_filing_sources(vec![source.clone()]).unwrap();
             node.configure_filing_reads(config).unwrap();
-            let policy = log(node);
             let rule = source.resolution_rule(at(ISSUE).unix_seconds(), policy.policy_digest());
             let resolution_policy = JsonValue::Object(BTreeMap::from([
                 ("source_locator".into(), JsonValue::string(&rule.target.source_locator)),

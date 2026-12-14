@@ -294,6 +294,16 @@ impl FilingReadConfig {
     pub(crate) fn forecast_filing_sources(&self) -> &[crate::forecast_filing::FilingForecastSource] {
         &self.forecast_filing_sources
     }
+
+    /// Only bind a registration to the current principal's own declarations.
+    /// The registration path must not disclose another reader's schedule.
+    pub(crate) fn forecast_sources_for(&self, principal: &str, question: &str, respondent: &str)
+        -> Vec<&crate::forecast_filing::FilingForecastSource> {
+        let Some(reader) = ScopeId::parse(principal).ok().and_then(|id| self.readers.get(&id))
+            else { return Vec::new(); };
+        self.forecast_filing_sources.iter().filter(|source| source.scope == reader.scope
+            && source.question_id == question && source.respondent_id.as_str() == respondent).collect()
+    }
 }
 
 /// Content-addressed source records have the canonical 256-bit `ff_` identity.

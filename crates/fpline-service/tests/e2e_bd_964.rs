@@ -19,7 +19,7 @@ const END: i64 = 1_830_297_600;
 
 #[test]
 fn audit_frozen_calendar_against_retained_service() -> std::io::Result<()> {
-    let fixture = signed::prepare_period(true, false, 2027, START, END);
+    let fixture = signed::prepare_period(true, false, 2027, START, END, true);
     // Record the existing pre-period receipt after midnight. This dates the
     // audit of missed routes without backdating or moving the signed window.
     let records = socket::run(964, std::path::Path::new(env!("CARGO_BIN_EXE_fplined")),
@@ -49,7 +49,7 @@ fn audit_frozen_calendar_against_retained_service() -> std::io::Result<()> {
 
 #[test]
 fn unpinned_witness_cannot_fill_a_miss_and_the_upper_bound_controls() {
-    let (mut rig, reg) = signed::prepare_period(true, false, 2027, START, END);
+    let (mut rig, reg) = signed::prepare_period(true, false, 2027, START, END, false);
     let original = rig.node.ledger().head(ContextId::CellFcst);
     let mut forged = LogReceiptProof::decode(&reg.receipt).unwrap();
     forged.witness_signature = sign_ed25519(&[85; 32], &forged.witness_signing_bytes(&reg.policy)).1;

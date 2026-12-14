@@ -1,4 +1,4 @@
-//! Synthetic annual oil and gas filings through the actual XBRL admission path.
+//! Synthetic annual and quarterly filings through the actual XBRL admission path.
 //! The values, source ownership and log keys are regression fixtures, not live evidence.
 
 #[path = "../filing_batch_common/mod.rs"]
@@ -19,7 +19,7 @@ use fpline_filing::{
     mapping::{ConceptMap, MemberRole},
 };
 use fpline_service::{
-    CallerSurface, FilingForecastMeasure, FilingForecastObservation, FilingForecastSource,
+    CallerSurface, FilingForecastMeasure, FilingForecastObservation, FilingForecastSource, FilingForecastTarget, FilingSupport,
     FilingReadConfig, FilingReader, ProcessRole, ServiceNode, ServiceReply, ServiceRequest, ServiceRoleCap,
     SessionCredential, clock::RecordClock,
     filing_store::{FilingAvailabilityEvidence, RetainedFilingSource, XbrlBatchWrite},
@@ -29,12 +29,15 @@ use fpline_units::{BasisDefinition, BasisRow, BtuDef, LiqBasis, Rational, Regist
 use fpline_xbrl::taxonomy::{
     PinnedResource, PinnedTaxonomyPackage, TaxonomyLimits, TaxonomySet, package_manifest_sha256,
 };
+use fpline_xbrl::xbrl::{PeriodDate, PeriodDateKind, XbrlPeriod};
 
 use super::{ISSUE, LOG, QUESTION, Registered, call, hex, log, signed_receipt, source_request};
 use base::{at, digest, id, sha, world};
 
 const ENTRY: &str = "https://example.invalid/forecast-filings.xsd";
 const NS: &str = "urn:synthetic:forecast-filings";
+const ANNUAL_END: i64 = 1_767_225_600;
+const Q1_END: i64 = 1_743_465_600;
 
 #[derive(Clone, Copy)]
 enum ValueUnit { Usd, BarrelMile, Dth }
@@ -51,6 +54,10 @@ const OIL: &[Cell] = &[
     Cell { name: "Revenue", line: "10", token: "1234.56", unit: ValueUnit::Usd },
     Cell { name: "BarrelMiles", line: "12", token: "3456.75", unit: ValueUnit::BarrelMile },
 ];
+// Synthetic coordinate in this fixture's own map, never a production default.
+const OIL_Q1: &[Cell] = &[
+    Cell { name: "OperatingRevenue", line: "1", token: "277.21", unit: ValueUnit::Usd },
+];
 const GAS: &[Cell] = &[
     Cell { name: "Receipts", line: "16", token: "1000", unit: ValueUnit::Dth },
     Cell { name: "Fuel", line: "28", token: "87.125", unit: ValueUnit::Dth },
@@ -62,10 +69,11 @@ fn is_gas(measure: FilingForecastMeasure) -> bool {
     matches!(measure, FilingForecastMeasure::Page520Fuel | FilingForecastMeasure::Page520FiledLauf)
 }
 fn cells(measure: FilingForecastMeasure) -> &'static [Cell] {
-    if is_gas(measure) { GAS } else { OIL }
+    if is_gas(measure) { GAS } else if measure == FilingForecastMeasure::OperatingRevenue { OIL_Q1 } else { OIL }
 }
 fn selected_name(measure: FilingForecastMeasure) -> &'static str {
     match measure {
+        FilingForecastMeasure::OperatingRevenue => "OperatingRevenue",
         FilingForecastMeasure::Page700Cos => "Cos",
         FilingForecastMeasure::Page700Revenue => "Revenue",
         FilingForecastMeasure::Page700BarrelMiles => "BarrelMiles",
@@ -109,7 +117,7 @@ fn registry() -> Registry {
     Registry::new([energy_basis(), alternate_energy_basis(), distance_basis()], []).unwrap()
 }
 
-fn source(measure: FilingForecastMeasure) -> String {
+fn source(measure: FilingForecastMeasure, quarterly: bool) -> String {
     let dimension = if is_gas(measure) {
         "<xbrli:segment><xbrldi:explicitMember dimension=\"t:SystemAxis\">t:Main</xbrldi:explicitMember></xbrli:segment>"
     } else { "" };
@@ -120,6 +128,7 @@ fn source(measure: FilingForecastMeasure) -> String {
 <xbrli:unit id="distance"><xbrli:measure>t:BblMile</xbrli:measure></xbrli:unit>
 <xbrli:unit id="energy"><xbrli:measure>t:Dth</xbrli:measure></xbrli:unit>
 "#);
+    if quarterly { xml = xml.replace("2025-12-31", "2025-03-31"); }
     for cell in cells(measure) {
         let unit = match cell.unit { ValueUnit::Usd => "usd", ValueUnit::BarrelMile => "distance", ValueUnit::Dth => "energy" };
         xml.push_str(&format!("<t:{} contextRef=\"c\" unitRef=\"{unit}\" decimals=\"INF\">{}</t:{}>\n",
@@ -129,13 +138,21 @@ fn source(measure: FilingForecastMeasure) -> String {
     xml
 }
 
-fn request(measure: FilingForecastMeasure) -> ExtractionRequest {
+fn request(measure: FilingForecastMeasure, quarterly: bool) -> ExtractionRequest {
     let mut request = base::request();
-    request.form = if is_gas(measure) { FilingForm::Form2 } else { FilingForm::Form6 };
+    if quarterly {
+        request.form = if is_gas(measure) { FilingForm::Form3Q } else { FilingForm::Form6Q };
+        let date = |value: &str| PeriodDate { kind: PeriodDateKind::Date, lexical: value.into() };
+        request.periods.insert("current".into(), XbrlPeriod::Duration {
+            start: date("2025-01-01"), end: date("2025-03-31"),
+        });
+    } else {
+        request.form = if is_gas(measure) { FilingForm::Form2 } else { FilingForm::Form6 };
+    }
     request
 }
 
-fn handoff(measure: FilingForecastMeasure, bytes: &[u8], restrictions: SourceRestrictions)
+fn handoff(measure: FilingForecastMeasure, bytes: &[u8], restrictions: SourceRestrictions, end: i64)
     -> (FilingAdmissionContext, LegalFact) {
     let raw = sha(bytes);
     let filing_id = id("synthetic-forecast-filing");
@@ -147,9 +164,11 @@ fn handoff(measure: FilingForecastMeasure, bytes: &[u8], restrictions: SourceRes
         kind: LegalKind::FilingAct, issuer: Issuer::Transporter(id("C001060")),
         instrument: LegalInstrument { identity: filing_id.clone(), version: id("v1"),
             locator: "synthetic forecast filing source".into() },
-        act, payload: LegalPayload::clause("synthetic annual filing act".into(), raw).unwrap(),
+        act, payload: LegalPayload::clause(if end == ANNUAL_END {
+            "synthetic annual filing act"
+        } else { "synthetic quarterly filing act" }.into(), raw).unwrap(),
         time: LegalTime::new(SupportedTime::at(at(-20)), TimeInterval::new(
-            Instant::from_unix_seconds(1_735_689_600), Instant::from_unix_seconds(1_767_225_600),
+            Instant::from_unix_seconds(1_735_689_600), Instant::from_unix_seconds(end),
         ).unwrap(), AvailabilityTime::at(at(-15)),
             TimeEvidence::new(TimeSource::Filing, at(-10), Some(0)).unwrap()),
         status: LegalStatus::Filed, retroactivity: Retroactivity::None,
@@ -164,7 +183,7 @@ fn handoff(measure: FilingForecastMeasure, bytes: &[u8], restrictions: SourceRes
         rights: RightsManifest::default(), existence: Existence::ContentOnly }, legal)
 }
 
-fn with_parser<T>(measure: FilingForecastMeasure, run: impl FnOnce(&TaxonomySet<'_>, &ConceptMap) -> T) -> T {
+fn with_parser<T>(measure: FilingForecastMeasure, quarterly: bool, run: impl FnOnce(&TaxonomySet<'_>, &ConceptMap) -> T) -> T {
     let mut schema = format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" targetNamespace="{NS}">"#);
     for cell in cells(measure) {
         let kind = match cell.unit { ValueUnit::Usd => "monetaryItemType", _ => "decimalItemType" };
@@ -190,7 +209,10 @@ entrypoint_sha256 = "sha256:{}"
 effective_from = "2025-01-01"
 effective_to = "2026-01-01"
 "#, Digest::from_bytes(pin.package_sha256), Digest::from_bytes(pin.entrypoint_sha256));
-    let (form, page) = if is_gas(measure) { ("2", "520") } else { ("6", "700") };
+    let (form, page) = match (is_gas(measure), quarterly) {
+        (true, false) => ("2", "520"), (false, false) => ("6", "700"),
+        (true, true) => ("3Q", "520"), (false, true) => ("6Q", "910"),
+    };
     let dimensions = if is_gas(measure) {
         format!(r#"[{{ axis = "{{{NS}}}SystemAxis", container = "segment", member = "{{{NS}}}Main" }}]"#)
     } else { "[]".into() };
@@ -274,13 +296,20 @@ impl MetricRig {
     /// a genuinely different declared target, not a post-registration edit.
     pub fn prepare_with(measure: FilingForecastMeasure, law_measure: FilingForecastMeasure,
         edit_source: impl FnOnce(&mut FilingForecastSource)) -> (Self, Registered) {
-        let xml = source(measure);
+        Self::prepare_period(measure, law_measure, None, edit_source)
+    }
+
+    pub fn prepare_period(measure: FilingForecastMeasure, law_measure: FilingForecastMeasure,
+        support: Option<FilingSupport>, edit_source: impl FnOnce(&mut FilingForecastSource)) -> (Self, Registered) {
+        let quarterly = support.is_some_and(|value| value != FilingSupport::Annual);
+        let end = if quarterly { Q1_END } else { ANNUAL_END };
+        let xml = source(measure, quarterly);
         let mut fixture = base::fixture(xml.as_bytes());
         let raw_rights = fixture.sources[0].rights();
         let restrictions = SourceRestrictions { label: Label::public(), rights: fixture.request_spec.material_rights.clone() };
-        let (admission, act) = handoff(measure, xml.as_bytes(), restrictions.clone());
-        let (rows, mapping_source): (Vec<(&str, AdmittedExtraction)>, Digest) = with_parser(measure, |taxonomy, mapping| {
-            let extracted = extract_xbrl(xml.as_bytes(), sha256_bytes(xml.as_bytes()), taxonomy, mapping, &request(measure)).unwrap();
+        let (admission, act) = handoff(measure, xml.as_bytes(), restrictions.clone(), end);
+        let (rows, mapping_source): (Vec<(&str, AdmittedExtraction)>, Digest) = with_parser(measure, quarterly, |taxonomy, mapping| {
+            let extracted = extract_xbrl(xml.as_bytes(), sha256_bytes(xml.as_bytes()), taxonomy, mapping, &request(measure, quarterly)).unwrap();
             let rows = cells(measure).iter().map(|cell| (cell.name, admit_xbrl_observation(
                 &extracted, cell.name, 0, &base::respondent(), &admission, base::convention(),
                 &registry(), &act, &restrictions, &Label::public(),
@@ -316,27 +345,42 @@ impl MetricRig {
         let row = &rows.iter().find(|(name, _)| *name == selected_name(measure)).unwrap().1;
         let fact = visible(row.fact().project(&fixture.context()).unwrap()).unwrap();
         let basis = match measure {
-            FilingForecastMeasure::Page700Cos | FilingForecastMeasure::Page700Revenue => None,
+            FilingForecastMeasure::Page700Cos | FilingForecastMeasure::Page700Revenue |
+            FilingForecastMeasure::OperatingRevenue => None,
             FilingForecastMeasure::Page700BarrelMiles => Some(distance_basis()),
             FilingForecastMeasure::Page520Fuel | FilingForecastMeasure::Page520FiledLauf => Some(energy_basis()),
         };
-        let mut selected = FilingForecastSource {
-            scope: scope(), question_id: QUESTION.into(),
-            source_locator: format!("ferc:ecollection:C001060:{}:2025", measure.quantity()),
-            respondent_id: id("C001060"), target_start_unix_secs: 1_735_689_600,
-            target_end_unix_secs: 1_767_225_600, parser: fact.extraction().clone(),
-            mapping_sha256: sha_from_digest(mapping_source), column: "current".into(),
-            member_role: MemberRole::Reported,
-            observation: Some(FilingForecastObservation { measure, basis,
-                dimensions: if is_gas(measure) { dimensions("Main") } else { BTreeMap::new() } }),
-        };
-        edit_source(&mut selected);
         let clock = Clock(Arc::new(AtomicI64::new(ISSUE)));
         let dir = base::scratch("forecast-filing-metrics");
         let mut node = open(&dir, &clock);
         let credential = credential(&mut node);
-        node.configure_filing_reads(read_config(&fixture, selected.clone()).unwrap()).unwrap();
         let policy = log(&mut node);
+        let mut selected = FilingForecastSource {
+            scope: scope(), question_id: QUESTION.into(),
+            source_locator: format!("ferc:ecollection:C001060:{}:2025", measure.quantity()),
+            respondent_id: id("C001060"), target_start_unix_secs: 1_735_689_600,
+            target_end_unix_secs: end, parser: fact.extraction().clone(),
+            mapping_sha256: sha_from_digest(mapping_source), column: "current".into(),
+            member_role: MemberRole::Reported,
+            target: support.map(|support| {
+                let observer = node.sessions_mut().issue("anchor-observer", BTreeSet::from([ServiceRoleCap::PublicRead]),
+                    CallerSurface::Service, "fplined", 501);
+                let cut = call(&mut node, &observer, "anchor.show", BTreeMap::new());
+                FilingForecastTarget {
+                    concept: qname(selected_name(measure)), support,
+                    page: if is_gas(measure) { "520" } else if quarterly { "910" } else { "700" }.into(),
+                    line: cells(measure).iter().find(|c| c.name == selected_name(measure)).unwrap().line.into(),
+                    schedule_digest: digest("synthetic frozen filing schedule"),
+                    input_anchor: cut.envelope.anchor().unwrap().to_owned(),
+                    information_cutoff_unix_secs: at(ISSUE).unix_seconds(),
+                    time_policy: policy.policy_digest(), law: fpline_service::FilingForecastLaw::Gaussian,
+                }
+            }),
+            observation: Some(FilingForecastObservation { measure, basis,
+                dimensions: if is_gas(measure) { dimensions("Main") } else { BTreeMap::new() } }),
+        };
+        edit_source(&mut selected);
+        node.configure_filing_reads(read_config(&fixture, selected.clone()).unwrap()).unwrap();
         let rule = selected.resolution_rule(at(ISSUE).unix_seconds(), policy.policy_digest());
         let resolution_policy = JsonValue::Object(BTreeMap::from([
             ("source_locator".into(), JsonValue::string(&rule.target.source_locator)),
@@ -379,10 +423,10 @@ impl MetricRig {
             witness: RetainedFilingSource { raw: raw.receipt().raw.clone().unwrap(), committed: raw.receipt().committed },
             available_to_decider: AvailabilityTime::at(at(5)), public_at: Some(SupportedTime::at(at(-15))),
         };
-        let commit = visible(with_parser(measure, |taxonomy, mapping| node.admit_captured_xbrl(
+        let commit = visible(with_parser(measure, quarterly, |taxonomy, mapping| node.admit_captured_xbrl(
             &credential, 501, &scope(), &XbrlBatchWrite {
                 key: "forecast-metric-observations", capture: &raw, taxonomy, mapping,
-                request: &request(measure), respondent: &base::respondent(), admission: &admission,
+                request: &request(measure, quarterly), respondent: &base::respondent(), admission: &admission,
                 convention: base::convention(), filing_act: &act, sender_taint: &Label::public(), evidence: availability,
             }, &registry(), &fixture.context(),
         )).unwrap());
