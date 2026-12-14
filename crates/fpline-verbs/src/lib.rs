@@ -19,6 +19,7 @@ pub use fpline_registry::canonical::{
 /// Wire vocabulary used by generated command clients.
 pub mod wire {
     pub use fpline_envelope::{Envelope, ExitCode, JsonValue, Mode, json, validate_ndjson};
+    pub use fpline_registry::hash as snapshot_digest;
 }
 pub use admission::*;
 pub use key::*;

@@ -22,6 +22,15 @@ CLI arguments plus `--json` / `--human`, optional `--socket` (`FPLINE_SOCKET`),
 `--credential-id` (`FPLINE_CREDENTIAL_ID`), `--token` (`FPLINE_TOKEN`),
 `--idempotency-key`, and `--public-snapshot` (`FPLINE_PUBLIC_SNAPSHOT`).
 
+With no connection, `anchor show` accepts the four fields written by
+`snapshot export-public` — a canonical anchor ID, lane `public`, `stale: true`
+and projection backend `segments-only` or `fsqlite`. An explicit `--anchor`
+or `--cut` must match the file. An explicit `--latest` requires a live daemon.
+An unavailable cut or invalid export gives 542 (exit 4). The offline result
+reports `access_record_written: false`, `served_offline_f1: true` and the
+`snapshot_blake3` of the bytes read. Compare this digest with the receipt
+from the exporter to verify the file against a trusted copy.
+
 ## Outputs
 
 One flushed `FMT-ENV-1` terminal NDJSON line on stdout carrying the ten

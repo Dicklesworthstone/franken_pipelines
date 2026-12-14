@@ -7,9 +7,30 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use fpline_verbs::wire::{JsonValue, validate_ndjson};
+
+const PUBLIC_SNAPSHOT: &str = r#"{"anchor":"anc_0000000000000007","lane":"public","stale":true,"projection_backend":"segments-only"}"#;
+
+fn private_fixture_dir() -> PathBuf {
+    let mut random = [0u8; 8];
+    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).unwrap();
+    let dir = PathBuf::from(format!("/tmp/fpl-cli-{:016x}", u64::from_ne_bytes(random)));
+    fs::DirBuilder::new().mode(0o700).create(&dir).expect("exclusive fixture directory");
+    dir
+}
+
+fn offline_anchor(path: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(["anchor", "show", "--human"])
+        .args(args)
+        .env("FPLINE_PUBLIC_SNAPSHOT", path)
+        .env_remove("FPLINE_SOCKET")
+        .env_remove("FPLINE_CREDENTIAL_FILE")
+        .env_remove("FPLINE_PEER_UID")
+        .output()
+        .expect("spawn offline anchor show")
+}
 
 #[test]
 fn stopped_daemon_refuses_reads_and_writes_with_exit_4_and_valid_envelope() {
@@ -118,21 +139,14 @@ fn stopped_daemon_refuses_reads_and_writes_with_exit_4_and_valid_envelope() {
 
 #[test]
 fn stopped_daemon_serves_pre_exported_f1_public_snapshot_marked_stale() {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let snap = std::env::temp_dir().join(format!("fpline-f1-snap-{nanos}.json"));
-    fs::write(
-        &snap,
-        br#"{"anchor":"anc_0000000000000007","lane":"public","stale":true,"projection_backend":"segments-only"}"#,
-    )
-    .expect("write snapshot");
+    let snap = private_fixture_dir().join("public.json");
+    fs::write(&snap, PUBLIC_SNAPSHOT).expect("write snapshot");
 
     let out = Command::new(env!("CARGO_BIN_EXE_fpline"))
         .args(["anchor", "show", "--public-snapshot"])
         .arg(&snap)
         .env_remove("FPLINE_SOCKET")
+        .env_remove("FPLINE_CREDENTIAL_FILE")
         .output()
         .expect("spawn fpline");
     assert_eq!(out.status.code(), Some(0), "{out:?}");
@@ -140,12 +154,52 @@ fn stopped_daemon_serves_pre_exported_f1_public_snapshot_marked_stale() {
     assert_eq!(env.anchor(), Some("anc_0000000000000007"));
     assert_eq!(env.data()["stale"], JsonValue::Bool(true));
     assert_eq!(env.data()["served_offline_f1"], JsonValue::Bool(true));
+    assert_eq!(env.data()["access_record_written"], JsonValue::Bool(false));
+    // BLAKE3 of the exact file (including its original key order).
+    assert_eq!(env.data()["snapshot_blake3"], JsonValue::string(
+        "1c74a30e14c1dc1e2097af6bee7e4085fab2a59a2fec747ce73b4c35731e5be8"));
+}
+
+#[test]
+fn offline_anchor_binds_the_cut_and_never_promises_freshness() {
+    let snap = private_fixture_dir().join("public.json");
+    fs::write(&snap, PUBLIC_SNAPSHOT.replace("segments-only", "fsqlite")).unwrap();
+    let cut = "anc_0000000000000007";
+    let other = "anc_0000000000000008";
+    for args in [&["--anchor", cut][..], &["--cut", cut], &["--anchor=anc_0000000000000007"]] {
+        let out = offline_anchor(&snap, args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let env = validate_ndjson(&out.stdout).unwrap();
+        assert_eq!(env.anchor(), Some(cut));
+        assert_eq!(env.data()["anchor"], JsonValue::string(cut));
+        assert_eq!(env.data()["projection_backend"], JsonValue::string("fsqlite"));
+        assert_eq!(env.data()["access_record_written"], JsonValue::Bool(false));
+        let human = String::from_utf8(out.stderr).unwrap();
+        assert!(human.contains(cut) && human.contains("stale") && human.contains("No access record"));
+    }
+    for args in [&["--anchor", other][..], &["--cut", other], &["--latest"]] {
+        let out = offline_anchor(&snap, args);
+        assert_eq!(out.status.code(), Some(4), "{args:?}");
+        let env = validate_ndjson(&out.stdout).unwrap();
+        assert_eq!(env.refusal().unwrap().code(), 542);
+        assert_eq!(env.anchor(), None);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains(cut));
+    }
+    for args in [
+        &["--anchor", other, "--cut", cut][..], &["--latest", "--latest"],
+        &["--as-of", other], &["--expected-digest", "unregistered"],
+        &["--public-snapshot", "one", "--public-snapshot", "two"],
+    ] {
+        let out = offline_anchor(&snap, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        validate_ndjson(&out.stdout).unwrap();
+        assert!(!String::from_utf8_lossy(&out.stdout).contains(cut));
+    }
 }
 
 #[test]
 fn stopped_daemon_never_serves_a_forecast_opening_from_a_public_snapshot() {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let snapshot = std::env::temp_dir().join(format!("fpline-f1-forecast-{}-{nanos}.json", std::process::id()));
+    let snapshot = private_fixture_dir().join("forecast.json");
     fs::write(
         &snapshot,
         br#"{"anchor":"anc_0000000000000007","lane":"public","projection_backend":"segments-only","private_canary":"forecast-opening-must-not-leak"}"#,
@@ -167,12 +221,9 @@ fn stopped_daemon_never_serves_a_forecast_opening_from_a_public_snapshot() {
 
 #[test]
 fn f1_public_snapshot_rejects_non_regular_files_and_invalid_fields() {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("fpline-f1-dir-{nanos}"));
-    fs::create_dir_all(&dir).expect("create dir");
+    let dir = private_fixture_dir();
+    let valid = dir.join("public.json");
+    fs::write(&valid, PUBLIC_SNAPSHOT).unwrap();
 
     // Directory path (non-regular file) MUST be rejected with exit 4!
     let out_dir = Command::new(env!("CARGO_BIN_EXE_fpline"))
@@ -183,7 +234,7 @@ fn f1_public_snapshot_rejects_non_regular_files_and_invalid_fields() {
         .expect("spawn fpline with dir snapshot");
     assert_eq!(out_dir.status.code(), Some(4));
 
-    // Missing projection_backend or operator lane or bad anchor prefix MUST be rejected with exit 4!
+    // Every field is constrained even when the file labels itself public.
     for (label, body) in [
         (
             "op_lane",
@@ -197,21 +248,66 @@ fn f1_public_snapshot_rejects_non_regular_files_and_invalid_fields() {
             "missing_backend",
             br#"{"anchor":"anc_0000000000000007","lane":"public","stale":true}"#.as_slice(),
         ),
+        ("missing_stale", br#"{"anchor":"anc_0000000000000007","lane":"public","projection_backend":"segments-only"}"#.as_slice()),
+        ("fresh", br#"{"anchor":"anc_0000000000000007","lane":"public","stale":false,"projection_backend":"segments-only"}"#.as_slice()),
+        ("short_cut", br#"{"anchor":"anc_7","lane":"public","stale":true,"projection_backend":"segments-only"}"#.as_slice()),
+        ("bad_cut", br#"{"anchor":"anc_private-canary","lane":"public","stale":true,"projection_backend":"segments-only"}"#.as_slice()),
+        ("bad_backend", br#"{"anchor":"anc_0000000000000007","lane":"public","stale":true,"projection_backend":"private-canary"}"#.as_slice()),
+        ("extra", br#"{"anchor":"anc_0000000000000007","lane":"public","stale":true,"projection_backend":"segments-only","rows":[{"text":"private-canary"}]}"#.as_slice()),
+        ("duplicate", br#"{"anchor":"anc_0000000000000007","lane":"private-canary","lane":"public","stale":true,"projection_backend":"segments-only"}"#.as_slice()),
     ] {
         let p = dir.join(format!("{label}.json"));
         fs::write(&p, body).expect("write bad snapshot");
-        let out = Command::new(env!("CARGO_BIN_EXE_fpline"))
-            .args(["anchor", "show", "--public-snapshot"])
-            .arg(&p)
-            .env_remove("FPLINE_SOCKET")
-            .output()
-            .expect("spawn fpline bad snapshot");
+        // An invalid explicit path must never fall through to the valid ambient file.
+        let out = offline_anchor(&valid, &["--public-snapshot", p.to_str().unwrap()]);
         assert_eq!(
             out.status.code(),
             Some(4),
             "bad snapshot `{label}` must refuse exit 4: {out:?}"
         );
+        let env = validate_ndjson(&out.stdout).unwrap();
+        assert_eq!(env.refusal().unwrap().code(), 542);
+        assert_eq!(env.anchor(), None);
+        for channel in [&out.stdout, &out.stderr] {
+            assert!(!String::from_utf8_lossy(channel).contains("private-canary"), "{label}");
+        }
     }
+}
+
+#[test]
+fn offline_fallback_stops_at_socket_connect() {
+    let dir = private_fixture_dir();
+    let snap = dir.join("public.json");
+    let sock = dir.join("fplined.sock");
+    fs::write(&snap, PUBLIC_SNAPSHOT).unwrap();
+    let read = || Command::new(env!("CARGO_BIN_EXE_fpline"))
+        .args(["anchor", "show", "--anchor", "anc_0000000000000007"])
+        .env("FPLINE_PUBLIC_SNAPSHOT", &snap)
+        .env("FPLINE_SOCKET", &sock)
+        .env_remove("FPLINE_CREDENTIAL_FILE")
+        .env_remove("FPLINE_PEER_UID")
+        .output().unwrap();
+    let before = read();
+    assert_eq!(before.status.code(), Some(0));
+    let stale = validate_ndjson(&before.stdout).unwrap();
+    assert_eq!(stale.data()["served_offline_f1"], JsonValue::Bool(true));
+
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        line
+    });
+    let after = read();
+    let _ = std::os::unix::net::UnixStream::connect(&sock);
+    let line = server.join().unwrap();
+    let request = fpline_verbs::wire::json::parse(line.trim_end().as_bytes()).unwrap();
+    assert_eq!(request.get("verb"), Some(&JsonValue::string("anchor.show")));
+    assert_eq!(after.status.code(), Some(9));
+    let env = validate_ndjson(&after.stdout).unwrap();
+    assert_eq!(env.refusal().unwrap().code(), 505);
+    assert!(!env.data().contains_key("served_offline_f1"));
 }
 
 #[test]
@@ -240,15 +336,7 @@ fn truncated_or_invalid_daemon_reply_returns_505_indeterminate_exit_9() {
         ("duplicate_write_reply", packet.repeat(2), true),
         ("lost_write_ack", Vec::new(), true),
     ] {
-        let mut random = [0u8; 8];
-        fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut random))
-            .expect("random suffix");
-        let sock_dir = PathBuf::from(format!("/tmp/fpl-cli-{:016x}", u64::from_ne_bytes(random)));
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&sock_dir)
-            .expect("create socket dir");
+        let sock_dir = private_fixture_dir();
         let sock_path = sock_dir.join("mock.sock");
         let listener = UnixListener::bind(&sock_path).expect("bind mock socket");
         let server = thread::spawn(move || {

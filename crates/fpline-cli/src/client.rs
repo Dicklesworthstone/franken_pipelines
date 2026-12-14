@@ -232,6 +232,7 @@ fn parse_daemon_command_opt(
     let mut token = std::env::var("FPLINE_TOKEN").unwrap_or_default();
     let mut peer_uid: Option<u32> = None;
     let mut public_snapshot_path = std::env::var("FPLINE_PUBLIC_SNAPSHOT").ok();
+    let mut explicit_snapshot = false;
     let mut credential_file = std::env::var("FPLINE_CREDENTIAL_FILE").ok();
     let parse_uid = |raw: &str, msg: &'static str| -> Result<u32, &'static str> {
         let t = raw.trim();
@@ -287,8 +288,31 @@ fn parse_daemon_command_opt(
                 i += 2;
             }
             "--public-snapshot" if i + 1 < rest.len() => {
+                if explicit_snapshot {
+                    return Err("duplicate --public-snapshot");
+                }
+                explicit_snapshot = true;
                 public_snapshot_path = Some(rest[i + 1].to_owned());
                 i += 2;
+            }
+            "--latest" if verb == "anchor.show" && args.is_empty() => {
+                args.insert("latest".into(), JsonValue::Bool(true));
+                i += 1;
+            }
+            option if verb == "anchor.show" => {
+                let (flag, inline) = option.split_once('=').map_or((option, None), |(k, v)| (k, Some(v)));
+                if !matches!(flag, "--anchor" | "--cut") || !args.is_empty() {
+                    return Err("anchor show accepts only one of --latest or --anchor <id>");
+                }
+                let value = if let Some(id) = inline { id } else {
+                    i += 1;
+                    *rest.get(i).ok_or("missing --anchor")?
+                };
+                if value.trim().is_empty() || value.starts_with('-') {
+                    return Err("missing --anchor");
+                }
+                args.insert("anchor".into(), JsonValue::string(value));
+                i += 1;
             }
             "--idempotency-key" | "--key" if i + 1 < rest.len() => {
                 if idempotency_key.is_some() {
@@ -1151,20 +1175,8 @@ fn parse_daemon_command_opt(
                 args.insert("measured_denominators".into(), JsonValue::unsigned(n));
                 i += 2;
             }
-            "--latest" => {
-                if verb != "anchor.show" {
-                    return Err("--latest is only valid for anchor show");
-                }
-                if args.contains_key("anchor") {
-                    return Err("--latest cannot be combined with --anchor");
-                }
-                args.insert("latest".into(), JsonValue::Bool(true));
-                i += 1;
-            }
+            "--latest" => return Err("--latest is only valid for anchor show"),
             "--anchor" | "--cut" if i + 1 < rest.len() => {
-                if verb == "anchor.show" && args.get("latest") == Some(&JsonValue::Bool(true)) {
-                    return Err("--anchor cannot be combined with --latest");
-                }
                 args.insert("anchor".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
@@ -2247,37 +2259,8 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
         }
     }
 
-    // §39.11 F1: When fplined is down, ONLY a pre-exported stale Public-lane regular-file snapshot
-    // may be served for public read-only metadata (`anchor.show`); every other read and every write MUST exit 4!
-    if inv.verb == "anchor.show"
-        && let Some(ref snap_path) = inv.public_snapshot_path
-        && let Ok(bytes) = read_bounded_regular_file(Path::new(snap_path), json::MAX_BYTES)
-        && let Ok(JsonValue::Object(mut snap_map)) = json::parse(&bytes)
-        && snap_map.get("lane").and_then(JsonValue::as_str) == Some("public")
-        && snap_map
-            .get("anchor")
-            .and_then(JsonValue::as_str)
-            .is_some_and(|a| a.starts_with("anc_"))
-        && snap_map
-            .get("projection_backend")
-            .and_then(JsonValue::as_str)
-            .is_some_and(|b| !b.is_empty())
-    {
-        let anchor = snap_map
-            .get("anchor")
-            .and_then(JsonValue::as_str)
-            .map(ToOwned::to_owned);
-        snap_map.insert("stale".into(), JsonValue::Bool(true));
-        snap_map.insert("served_offline_f1".into(), JsonValue::Bool(true));
-        if let Ok(env) = Envelope::result(inv.verb, anchor, Mode::Shadow, snap_map)
-            && let Ok(line) = env.encode_line()
-        {
-            return DaemonOutcome {
-                envelope_line: line,
-                exit: ExitCode::Ok,
-                human: "Served pre-exported stale Public-lane F1 snapshot (fplined stopped).".into(),
-            };
-        }
+    if let Some(outcome) = offline_public_snapshot(inv) {
+        return outcome;
     }
 
     daemon_io_refusal(
@@ -2287,6 +2270,35 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
         542,
         "WriterDegraded",
     )
+}
+
+// §39.11 F1. A stale export cannot establish --latest. Only the exact
+// snapshot.export_public metadata is public, even if the file claims otherwise.
+fn offline_public_snapshot(inv: &DaemonInvocation) -> Option<DaemonOutcome> {
+    if inv.verb != "anchor.show" || inv.args.keys().any(|k| k != "anchor") {
+        return None;
+    }
+    let path = Path::new(inv.public_snapshot_path.as_deref()?);
+    let bytes = read_bounded_regular_file(path, json::MAX_BYTES).ok()?;
+    let JsonValue::Object(mut data) = json::parse(&bytes).ok()? else { return None };
+    let anchor = data.get("anchor")?.as_str()?;
+    if data.len() != 4
+        || !canonical_anchor_id(anchor)
+        || inv.args.get("anchor").is_some_and(|id| id.as_str() != Some(anchor))
+        || data.get("lane")?.as_str()? != "public"
+        || data.get("stale")? != &JsonValue::Bool(true)
+        || !matches!(data.get("projection_backend")?.as_str()?, "segments-only" | "fsqlite")
+    {
+        return None;
+    }
+    let anchor = anchor.to_owned();
+    let digest = fpline_verbs::wire::snapshot_digest(&bytes).to_hex();
+    data.insert("snapshot_blake3".into(), JsonValue::string(digest));
+    data.insert("served_offline_f1".into(), JsonValue::Bool(true));
+    data.insert("access_record_written".into(), JsonValue::Bool(false));
+    let human = format!("Served stale Public snapshot at {anchor} offline. No access record was written.");
+    let env = Envelope::result(inv.verb, Some(anchor), Mode::Shadow, data).ok()?;
+    Some(DaemonOutcome { envelope_line: env.encode_line().ok()?, exit: ExitCode::Ok, human })
 }
 
 // Each fplined connection carries exactly one request and one LF-terminated
