@@ -23,6 +23,9 @@ use fpline_runtime::storage::{
 
 use crate::batch::ContextId;
 
+mod archive;
+pub use archive::load_recovery_anchor;
+
 fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
     OsDurableFs::new()
         .read_bytes(path)
@@ -120,10 +123,6 @@ fn ensure_real_dir_inner(path: &Path, recursive: bool) -> Result<(), RecoveryErr
     }
 }
 
-fn ensure_real_dir(path: &Path) -> Result<(), RecoveryError> {
-    ensure_real_dir_inner(path, true)
-}
-
 fn ensure_real_subdir(root: &Path, parts: &[&str]) -> Result<PathBuf, RecoveryError> {
     let mut cur = norm_dir_path(root)?;
     ensure_real_dir_inner(&cur, true)?;
@@ -218,6 +217,62 @@ pub struct PreparedErbArtifact {
     pub bundle_path: PathBuf,
 }
 
+fn verified_recovery_segment(context: ContextId, bytes: &[u8]) -> Result<Vec<crate::LedgerBatch>, RecoveryError> {
+    if !matches!(crate::verify_segment_bytes(context, bytes, 0, true), crate::F2Disposition::Healthy { .. }) {
+        return Err(RecoveryError::Io(format!("invalid recovery segment for {context}")));
+    }
+    crate::read_segment_batches_readonly(bytes).map_err(RecoveryError::Io)
+}
+
+fn merge_recovery_history(
+    histories: &mut BTreeMap<ContextId, Vec<crate::LedgerBatch>>,
+    context: ContextId,
+    batches: Vec<crate::LedgerBatch>,
+) -> Result<(), RecoveryError> {
+    let previous = histories.entry(context).or_default();
+    if previous.iter().zip(&batches).any(|(a, b)| a.digest() != b.digest()) {
+        return Err(RecoveryError::Io(format!("conflicting recovery histories for {context}")));
+    }
+    if batches.len() > previous.len() { *previous = batches; }
+    Ok(())
+}
+
+fn verify_recovery_histories(
+    histories: &BTreeMap<ContextId, Vec<crate::LedgerBatch>>,
+    transactions: &crate::store::RecoveryTransactions,
+    anchor: Option<&crate::Anchor>,
+) -> Result<(), RecoveryError> {
+    for batches in histories.values() {
+        for batch in batches {
+            if let Some(id) = &batch.combiner_tx_id
+                && transactions.get(id).and_then(|members| members.get(&batch.context))
+                    != Some(&crate::ContextHead { seq: batch.seq, digest: batch.digest() }) {
+                return Err(RecoveryError::Io("recovery history lacks its exact committed transaction member".into()));
+            }
+            for reference in batch.deltas.iter().flat_map(|delta| &delta.refs) {
+                if !histories.get(&reference.context).and_then(|rows| rows.iter().find(|b| b.seq == reference.seq))
+                    .is_some_and(|b| b.digest() == reference.digest) {
+                    return Err(RecoveryError::Io("recovery history has a dangling authority reference".into()));
+                }
+            }
+        }
+    }
+    if let Some(anchor) = anchor {
+        if crate::anchor::commit_record_head(&anchor.contexts) != anchor.commit_record_head {
+            return Err(RecoveryError::Io("recovery anchor commit head is inconsistent".into()));
+        }
+        for context in ContextId::ALL_KNOWN {
+            let history = histories.get(&context).map(Vec::as_slice).unwrap_or(&[]);
+            let head = history.last().map_or(crate::ContextHead::GENESIS, |batch| crate::ContextHead { seq: batch.seq, digest: batch.digest() });
+            if anchor.contexts.get(&context).copied().unwrap_or(crate::ContextHead::GENESIS) != head
+                || anchor.state_roots.get(&context).is_some_and(|root| *root != crate::compute_state_root(history, head.seq)) {
+                return Err(RecoveryError::Io(format!("recovery authority for {context} differs from the sealed cut")));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Scan `<data_dir>` authority files (`ledger/`, `cas/`, `ops/forecast_vault.json`), seal a
 /// canonical `FMT-ERB-1` `v2` frame, and persist it under `<data_dir>/erb/<erb_id>.erb`.
 pub fn prepare_recovery_bundle(
@@ -226,12 +281,35 @@ pub fn prepare_recovery_bundle(
 ) -> Result<PreparedErbArtifact, RecoveryError> {
     const ALL_CONTEXTS: [ContextId; 12] = ContextId::ALL_KNOWN;
     let mut segments = Vec::new();
+    let mut external_receipts = Vec::new();
+    let mut histories = BTreeMap::new();
+    let mut lanes = input.extra_lanes.clone();
+    if crate::anchor::anchor_number(&input.anchor_id).is_none() {
+        return Err(RecoveryError::Io("recovery requires a canonical anchor identifier".into()));
+    }
+    let anchor_bytes = match check_real_subdir_chain(data_dir, &["ops"])? {
+        Some(ops) if is_regular_present(&ops.join(format!("{}.json", input.anchor_id)))? =>
+            Some(read_regular_bytes(&ops.join(format!("{}.json", input.anchor_id)))?),
+        _ => None,
+    };
+    let selected_anchor = if let Some(bytes) = &anchor_bytes {
+        let (_, anchor) = crate::anchor::decode_stored_anchor_json(bytes, &input.anchor_id, &input.world_id)
+            .ok_or_else(|| RecoveryError::Io("invalid or foreign sealed anchor archive".into()))?;
+        if *anchor.digest().as_bytes() != input.anchor_digest || *anchor.stack_lock_digest.as_bytes() != input.stack_lock_digest {
+            return Err(RecoveryError::Io("sealed anchor differs from requested recovery cut".into()));
+        }
+        external_receipts.push(BundleExternalReceipt { receipt_id: format!("anchor:{}", input.anchor_id), digest: *hash(bytes).as_bytes() });
+        // The full authority anchor contains heads hidden by lane-scoped views.
+        lanes.insert("internal".into());
+        Some(anchor)
+    } else { None };
     if let Some(ledger_root) = check_real_subdir_chain(data_dir, &["ledger"])? {
         for ctx in ALL_CONTEXTS {
             let ctx_dir = ledger_root.join(ctx.as_str());
             if !is_real_dir_present(&ctx_dir)? {
                 continue;
             }
+            let mut active: Option<(u64, PathBuf)> = None;
             for path in sorted_dir_paths(&ctx_dir)? {
                 let name = entry_utf8_name(&path)?;
                 if name.starts_with('.') {
@@ -240,10 +318,22 @@ pub fn prepare_recovery_bundle(
                 let Some(seq) = parse_segment_gen(name, &path)? else {
                     continue;
                 };
+                if active.as_ref().is_none_or(|(generation, _)| seq > *generation) {
+                    active = Some((seq, path));
+                }
+            }
+            // Generations are complete prefixes. Preserve the current one;
+            // retired damaged generations are repair evidence, not live authority.
+            if let Some((seq, path)) = active {
                 let bytes = read_regular_bytes(&path)?;
                 let format_version = segment_format_version(&bytes)?;
                 let digest = *hash(&bytes).as_bytes();
                 let mut lanes = BTreeSet::new();
+                let batches = verified_recovery_segment(ctx, &bytes)?;
+                for delta in batches.iter().flat_map(|batch| &batch.deltas) {
+                    if !delta.lane.is_empty() && delta.lane != "public" { lanes.insert(delta.lane.clone()); }
+                }
+                merge_recovery_history(&mut histories, ctx, batches)?;
                 if matches!(
                     ctx,
                     ContextId::CellFcst
@@ -266,8 +356,24 @@ pub fn prepare_recovery_bundle(
         }
     }
 
+    let mut committed_transactions = BTreeMap::new();
+    if let Some(journal) = check_real_subdir_chain(data_dir, &["ledger", "combiner"])? {
+        let (files, recovered, transactions) = crate::store::recovery_journal(&journal, None)
+            .map_err(|e| RecoveryError::Io(format!("verify recovery journal: {e}")))?;
+        committed_transactions = transactions;
+        for (name, digest) in files {
+            external_receipts.push(BundleExternalReceipt { receipt_id: format!("combiner:{name}"), digest: *digest.as_bytes() });
+        }
+        for (context, batches) in recovered {
+            for delta in batches.iter().flat_map(|batch| &batch.deltas) {
+                if !delta.lane.is_empty() && delta.lane != "public" { lanes.insert(delta.lane.clone()); }
+            }
+            merge_recovery_history(&mut histories, context, batches)?;
+        }
+    }
+    verify_recovery_histories(&histories, &committed_transactions, selected_anchor.as_ref())?;
+
     let mut cas_objects = Vec::new();
-    let mut external_receipts = Vec::new();
     if let Some(chunks_dir) = check_real_subdir_chain(data_dir, &["cas", "chunks"])? {
         for path in sorted_dir_paths(&chunks_dir)? {
             let name = entry_utf8_name(&path)?;
@@ -321,6 +427,11 @@ pub fn prepare_recovery_bundle(
             Some(ops_dir) => is_regular_present(&ops_dir.join("forecast_vault.json"))?,
             None => false,
         };
+    if blinding_vault_included {
+        let bytes = read_regular_bytes(&data_dir.join("ops").join("forecast_vault.json"))?;
+        external_receipts.push(BundleExternalReceipt { receipt_id: archive::VAULT_RECEIPT.into(), digest: *hash(&bytes).as_bytes() });
+        lanes.insert("internal".into());
+    }
 
     let mut absence_list = input.absence_list;
     if segments.is_empty() && cas_objects.is_empty() && absence_list.is_empty() {
@@ -330,7 +441,7 @@ pub fn prepare_recovery_bundle(
         });
     }
 
-    let bundle = EvidenceRecoveryBundle {
+    let mut bundle = EvidenceRecoveryBundle {
         anchor_id: input.anchor_id,
         anchor_digest: input.anchor_digest,
         world_id: input.world_id,
@@ -341,12 +452,12 @@ pub fn prepare_recovery_bundle(
         cas_objects,
         external_receipts,
         absence_list,
-        lane_tags: input.extra_lanes,
+        lane_tags: lanes,
         blinding_vault_included,
         failure_domain_id: input.failure_domain_id,
-    }
-    .with_computed_lane_join()
-    .canonicalized()?;
+    };
+    archive::require_portable_receipts(&mut bundle);
+    let bundle = bundle.with_computed_lane_join().canonicalized()?;
 
     let dig = bundle.bundle_digest()?;
     let bundle_digest_hex = hex32(&dig);
@@ -364,6 +475,40 @@ pub fn prepare_recovery_bundle(
         frame_bytes,
         bundle_path,
     })
+}
+
+/// Decode only manifest-pinned authority, including committed cross-context
+/// members, and prove that it reproduces the full retained anchor exactly.
+pub fn read_recovery_histories(
+    root: &Path, bundle: &EvidenceRecoveryBundle,
+) -> Result<BTreeMap<ContextId, Vec<crate::LedgerBatch>>, RecoveryError> {
+    let anchor = load_recovery_anchor(root, bundle)?;
+    let mut histories = BTreeMap::new();
+    // Preflight all reachable files before interpreting any authority bytes.
+    for file in archive::manifest_files(bundle)? {
+        let bytes = archive::read_file(root, &file)?.ok_or_else(|| RecoveryError::Io(format!("missing recovery file {}", file.path.join("/"))))?;
+        archive::verify_file(&file, &bytes)?;
+        if file.path.len() == 3 && file.path[0] == "ledger" && file.path[1] != "combiner" {
+            let context = ContextId::parse(&file.path[1]).ok_or_else(|| RecoveryError::Io("unknown recovery context".into()))?;
+            merge_recovery_history(&mut histories, context, verified_recovery_segment(context, &bytes)?)?;
+        }
+    }
+    let expected: BTreeMap<String, fpline_core::Digest> = bundle.external_receipts.iter()
+        .filter_map(|r| r.receipt_id.strip_prefix("combiner:").map(|name| (name.to_owned(), fpline_core::Digest::from_bytes(r.digest))))
+        .collect();
+    let mut transactions = BTreeMap::new();
+    if !expected.is_empty() {
+        let markers = expected.keys().filter(|name| name.ends_with(".commit")).cloned().collect();
+        let journal = check_real_subdir_chain(root, &["ledger", "combiner"])?
+            .ok_or_else(|| RecoveryError::Io("missing recovery transaction journal".into()))?;
+        let (observed, recovered, ids) = crate::store::recovery_journal(&journal, Some(&markers))
+            .map_err(|e| RecoveryError::Io(e.to_string()))?;
+        if observed != expected { return Err(RecoveryError::Io("recovery journal differs from its manifest".into())); }
+        transactions = ids;
+        for (context, batches) in recovered { merge_recovery_history(&mut histories, context, batches)?; }
+    }
+    verify_recovery_histories(&histories, &transactions, Some(&anchor))?;
+    Ok(histories)
 }
 
 /// Load a sealed `FMT-ERB-1` bundle from `<root_dir>/erb/` by `erb_` ID or full 64-hex `bundle_digest`.
@@ -490,30 +635,12 @@ pub fn backup_bundle_to_domain(
             observed: obs,
         });
     }
-    ensure_real_dir(&norm_backup)?;
-
-    if let Some(src_ledger) = check_real_subdir_chain(&norm_src, &["ledger"])? {
-        copy_tree_files(&src_ledger, &norm_backup.join("ledger"))?;
-    }
-    if let Some(src_cas) = check_real_subdir_chain(&norm_src, &["cas"])? {
-        copy_tree_files(&src_cas, &norm_backup.join("cas"))?;
-    }
+    archive::copy_manifest(&norm_src, &norm_backup, &decoded)?;
     let dst_erb_dir = ensure_real_subdir(&norm_backup, &["erb"])?;
     write_atomic(
         &dst_erb_dir.join(format!("{canon_id}.erb")),
         &prepared.frame_bytes,
     )?;
-
-    if decoded.blinding_vault_included
-        && let Some(src_ops) = check_real_subdir_chain(&norm_src, &["ops"])?
-    {
-        let src_vault = src_ops.join("forecast_vault.json");
-        if is_regular_present(&src_vault)? {
-            let dst_ops = ensure_real_subdir(&norm_backup, &["ops"])?;
-            let bytes = read_regular_bytes(&src_vault)?;
-            write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
-        }
-    }
 
     verify_bundle_at_destination(
         &norm_backup,
@@ -522,7 +649,7 @@ pub fn backup_bundle_to_domain(
         dest_domain_id,
         live_segment_versions,
         available_registry_epochs,
-        true,
+        false,
         0,
     )
 }
@@ -588,23 +715,10 @@ pub fn verify_bundle_at_destination(
         }
     }
 
-    let roots_dir = check_real_subdir_chain(dest_dir, &["cas", "roots"])?;
     for r in &bundle.external_receipts {
-        if let Some(stem) = r.receipt_id.strip_prefix("cas_root:") {
-            if parse_hex32_lower(stem).is_none() {
-                return Err(RecoveryError::Io(format!(
-                    "refusing non-canonical bundle cas_root receipt `{}`",
-                    r.receipt_id
-                )));
-            }
-            if let Some(ref rdir) = roots_dir {
-                let p = rdir.join(format!("{stem}.root"));
-                if is_regular_present(&p)? {
-                    let bytes = read_regular_bytes(&p)?;
-                    inv.receipt_digests
-                        .insert(r.receipt_id.clone(), *hash(&bytes).as_bytes());
-                }
-            }
+        if let Some(file) = archive::receipt_file(&bundle, r)?
+            && let Some(bytes) = archive::read_file(dest_dir, &file)? {
+            inv.receipt_digests.insert(r.receipt_id.clone(), *hash(&bytes).as_bytes());
         }
     }
 
@@ -676,34 +790,22 @@ where
         });
     }
 
+    // No access to the original daemon or its memory is needed. Refuse legacy
+    // manifests that retained only a digest, rather than inventing anchor fields.
+    let _ = load_recovery_anchor(&norm_backup, &bundle)?;
+
     // Step 2: Install authority log, CAS, ERB frame, and optional blinding vault;
     // count and IGNORE any copied projection files present in backup_dir (§39.5).
-    ensure_real_dir(&norm_target)?;
     let copied_projections_ignored = match check_real_subdir_chain(&norm_backup, &["projection"])? {
         Some(pdir) => count_files_recursive(&pdir)?,
         None => 0,
     };
-    if let Some(src_ledger) = check_real_subdir_chain(&norm_backup, &["ledger"])? {
-        copy_tree_files(&src_ledger, &norm_target.join("ledger"))?;
-    }
-    if let Some(src_cas) = check_real_subdir_chain(&norm_backup, &["cas"])? {
-        copy_tree_files(&src_cas, &norm_target.join("cas"))?;
-    }
+    archive::copy_manifest(&norm_backup, &norm_target, &bundle)?;
     let tgt_erb = ensure_real_subdir(&norm_target, &["erb"])?;
     write_atomic(
         &tgt_erb.join(format!("{}.erb", bundle.erb_id()?)),
         bundle_frame_bytes,
     )?;
-    if bundle.blinding_vault_included
-        && let Some(src_ops) = check_real_subdir_chain(&norm_backup, &["ops"])?
-    {
-        let src_vault = src_ops.join("forecast_vault.json");
-        if is_regular_present(&src_vault)? {
-            let dst_ops = ensure_real_subdir(&norm_target, &["ops"])?;
-            let bytes = read_regular_bytes(&src_vault)?;
-            write_atomic(&dst_ops.join("forecast_vault.json"), &bytes)?;
-        }
-    }
 
     // Step 3: Rebuild projections from genesis (never copy projections).
     let projections_rebuilt = rebuild_projections(&norm_target)
@@ -893,7 +995,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), RecoveryError> {
     Ok(())
 }
 
-fn copy_tree_files(src: &Path, dst: &Path) -> Result<(), RecoveryError> {
+fn validate_tree_entries(src: &Path) -> Result<(), RecoveryError> {
     let src_meta = fs::symlink_metadata(src)
         .map_err(|e| RecoveryError::Io(format!("stat {}: {e}", src.display())))?;
     if src_meta.file_type().is_symlink() || !src_meta.file_type().is_dir() {
@@ -902,24 +1004,19 @@ fn copy_tree_files(src: &Path, dst: &Path) -> Result<(), RecoveryError> {
             src.display()
         )));
     }
-    ensure_real_dir_inner(dst, false)?;
     for from in sorted_dir_paths(src)? {
-        let fname = entry_utf8_name(&from)?;
+        let _ = entry_utf8_name(&from)?;
         let meta = fs::symlink_metadata(&from)
             .map_err(|e| RecoveryError::Io(format!("stat {}: {e}", from.display())))?;
         let ty = meta.file_type();
-        let to = dst.join(fname);
         if ty.is_symlink() {
             return Err(RecoveryError::Io(format!(
                 "refusing symlink {} during recovery copy",
                 from.display()
             )));
         } else if ty.is_dir() {
-            copy_tree_files(&from, &to)?;
-        } else if ty.is_file() {
-            let bytes = read_regular_bytes(&from)?;
-            write_atomic(&to, &bytes)?;
-        } else {
+            validate_tree_entries(&from)?;
+        } else if !ty.is_file() {
             return Err(RecoveryError::Io(format!(
                 "refusing non-regular entry {} during recovery copy",
                 from.display()

@@ -23,6 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod combiner;
+pub(crate) use combiner::{RecoveryTransactions, recovery_journal};
 
 /// Committed head pointer for one context.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]

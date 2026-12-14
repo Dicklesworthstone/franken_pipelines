@@ -72,6 +72,67 @@ fn invoke(
 }
 
 #[test]
+fn bd_308_restore_from_an_independent_daemon_without_source_anchor_memory() {
+    let source_dir = temp_dir("independent-source");
+    let mut source = ServiceNode::open(ProcessRole::Daemon, &source_dir, shadow_world(), [31; 32], None).unwrap();
+    let writer = source.sessions_mut().issue("source-writer", BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite,
+    ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (exit, result) = invoke(&mut source, &writer, "filing.ingest", BTreeMap::from([
+        ("fact_id".into(), JsonValue::string("ff_portable_01")),
+        ("company_id".into(), JsonValue::string("C001060")),
+        ("form_kind".into(), JsonValue::string("Form6")),
+        ("report_year".into(), JsonValue::unsigned(2025)),
+        ("schedule".into(), JsonValue::string("p700")),
+        ("line_code".into(), JsonValue::string("11")),
+        ("amount_unit".into(), JsonValue::string("bbl")),
+        ("amount_mantissa".into(), JsonValue::string("207500000")),
+        ("amount_scale".into(), JsonValue::unsigned(0)),
+    ]), Some("fpline1:sho.deplocal.1:fil:C001060:ff_portable_01:FY2025:g0"));
+    assert_eq!(exit, ExitCode::Ok, "{result:?}");
+    let anchor = result.anchor().unwrap().to_owned();
+    let expected_projection = source.projection().canonical_digest().unwrap();
+    let backup = temp_dir("independent-backup");
+    let (exit, prepared) = invoke(&mut source, &writer, "replay.bundle.prepare", BTreeMap::from([
+        ("anchor".into(), JsonValue::string(&anchor)),
+        ("class".into(), JsonValue::string("decode")),
+        ("destination".into(), JsonValue::string(backup.to_string_lossy())),
+        ("destination_domain".into(), JsonValue::string("backup-host")),
+    ]), Some("fpline1:sho.deplocal.1:erb:m0:portable:FY2025:g0"));
+    assert_eq!(exit, ExitCode::Ok, "{prepared:?}");
+    let digest = prepared.data()["bundle_digest"].as_str().unwrap().to_owned();
+    drop(source);
+    fs::rename(&source_dir, source_dir.with_extension("unavailable")).unwrap();
+
+    // This administration process has never opened the original data directory.
+    let admin_dir = temp_dir("independent-admin");
+    let mut admin = ServiceNode::open(ProcessRole::Daemon, &admin_dir, shadow_world(), [97; 32], None).unwrap();
+    let operator = admin.sessions_mut().issue("recovery-operator", BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::RepairAdmin,
+    ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let target = temp_dir("independent-target");
+    let (exit, restored) = invoke(&mut admin, &operator, "replay.restore.run", BTreeMap::from([
+        ("digest".into(), JsonValue::string(&digest)),
+        ("source_dir".into(), JsonValue::string(backup.to_string_lossy())),
+        ("target".into(), JsonValue::string(target.to_string_lossy())),
+        ("destination_domain".into(), JsonValue::string("fresh-host")),
+    ]), Some("fpline1:sho.deplocal.1:erb:m0:restore-portable:FY2025:g0"));
+    assert_eq!(exit, ExitCode::Ok, "fresh-host restore failed: {restored:?}");
+    assert_eq!(restored.data()["report"].get("projections_rebuilt_from_genesis"), Some(&JsonValue::Bool(true)));
+    assert_eq!(fs::read(target.join("ops").join(format!("{anchor}.json"))).unwrap(),
+        fs::read(backup.join("ops").join(format!("{anchor}.json"))).unwrap());
+    let mut reopened = ServiceNode::open(ProcessRole::Daemon, &target, shadow_world(), [101; 32], None).unwrap();
+    let reader = reopened.sessions_mut().issue("restored-reader", BTreeSet::from([
+        ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead,
+    ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+    let (exit, replay) = invoke(&mut reopened, &reader, "replay.verify", BTreeMap::from([
+        ("anchor".into(), JsonValue::string(&anchor)),
+        ("expected_projection_digest".into(), JsonValue::string(fpline_core::Digest::from_bytes(expected_projection).to_hex())),
+    ]), None);
+    assert_eq!(exit, ExitCode::Ok, "the original cut must reproduce its original projection digest: {replay:?}");
+}
+
+#[test]
 fn gate_verbs_01_live_m0_handlers_cert_views_and_admin_309_refusal() {
     let dir = temp_dir("handlers");
     let secret = [0x5Au8; 32];
@@ -424,7 +485,8 @@ fn bd_308_live_replay_bundle_and_restore_lifecycle() {
     );
     assert_eq!(prep_ex, ExitCode::Ok, "replay.bundle.prepare failed: {prep_env:?}");
     assert_eq!(prep_env.data().get("already_prepared"), Some(&JsonValue::Bool(false)));
-    assert_eq!(prep_env.data().get("backup_verified"), Some(&JsonValue::Bool(true)));
+    assert_eq!(prep_env.data().get("backup_verified"), Some(&JsonValue::Bool(false)),
+        "a partial backup without its vault must not be recorded as complete");
     let erb_id = prep_env.data()["erb_id"].as_str().expect("erb_id").to_owned();
     let bundle_digest = prep_env.data()["bundle_digest"].as_str().expect("bundle_digest").to_owned();
     assert!(erb_id.starts_with("erb_"));

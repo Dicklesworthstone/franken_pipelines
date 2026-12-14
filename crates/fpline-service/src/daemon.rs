@@ -2195,9 +2195,9 @@ impl ServiceNode {
             ) {
                 Ok(rep) => {
                     let verified = rep.separate_failure_domain
-                        && !matches!(
+                        && matches!(
                             rep.class_statuses.get(&fpline_formats::erb::ReplayClass::Integrity),
-                            Some(fpline_formats::erb::ReplayClassStatus::NotMet { .. })
+                            Some(fpline_formats::erb::ReplayClassStatus::Met)
                         );
                     data.insert("backup_verified".into(), JsonValue::Bool(verified));
                     data.insert("backup_report".into(), erb_report_json(&rep));
@@ -2276,37 +2276,32 @@ impl ServiceNode {
     }
 
     fn verify_disposable_projection_rebuild(&self, dir: &Path, bundle: &fpline_formats::erb::EvidenceRecoveryBundle) -> Result<[u8; 32], String> {
+        let histories = fpline_ledger::recovery::read_recovery_histories(dir, bundle)
+            .map_err(|e| e.to_string())?;
+        let anchor = fpline_ledger::recovery::load_recovery_anchor(dir, bundle)
+            .map_err(|e| e.to_string())?;
+        // This disposable verifier owns the M0 filing projection. Other contexts
+        // require the full restore runner and must not be silently omitted.
+        if [ContextId::CellMeas, ContextId::CellEp].iter()
+            .any(|context| histories.get(context).is_some_and(|rows| !rows.is_empty())) {
+            return Err("measurement and episode projections require the full recovery runner".into());
+        }
         let mut store = ProjectionStore::open_segments(self.projection.amount_scale().clone());
         let mut batches = Vec::new();
-        let fil_dir = dir.join("ledger").join(ContextId::CellFil.as_str());
-        let has_fil = bundle.segments.iter().any(|s| s.context == ContextId::CellFil.as_str());
-        match fs::symlink_metadata(&fil_dir) {
-            Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {
-                let mut best: Option<(u64, PathBuf)> = None;
-                for ent in fs::read_dir(&fil_dir).map_err(|e| format!("read CELL-FIL dir: {e}"))? {
-                    let p = ent.map_err(|e| format!("CELL-FIL entry: {e}"))?.path();
-                    let gen_id = p.file_name().and_then(|s| s.to_str()).and_then(|n| n.strip_prefix("gen-")?.strip_suffix(".seg"))
-                        .filter(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_digit())).and_then(|d| d.parse::<u64>().ok());
-                    if let Some(g) = gen_id && best.as_ref().is_none_or(|(cur, _)| g > *cur) { best = Some((g, p)); }
+        for batch in histories.get(&ContextId::CellFil).into_iter().flatten() {
+            let mut events = Vec::new();
+            for delta in &batch.deltas {
+                if delta.kind == "filing.fact" {
+                    events.push(ProjectionEvent::UpsertFilingFact(decode_filing_delta(batch.seq, delta).ok_or("corrupt filing.fact delta")?));
+                } else if delta.kind == "tariff.doc" {
+                    events.push(ProjectionEvent::UpsertTariffText(decode_tariff_delta(batch.seq, delta).ok_or("corrupt tariff.doc delta")?));
                 }
-                if let Some((_, seg_path)) = best {
-                    let bytes = read_bounded_regular_file(&seg_path, 64 * 1024 * 1024)?;
-                    for batch in fpline_ledger::read_segment_batches_readonly(&bytes).map_err(|e| format!("decode seg: {e}"))? {
-                        let mut events = Vec::new();
-                        for delta in &batch.deltas {
-                            if delta.kind == "filing.fact" { events.push(ProjectionEvent::UpsertFilingFact(decode_filing_delta(batch.seq, delta).ok_or("corrupt filing.fact delta")?)); }
-                            else if delta.kind == "tariff.doc" { events.push(ProjectionEvent::UpsertTariffText(decode_tariff_delta(batch.seq, delta).ok_or("corrupt tariff.doc delta")?)); }
-                        }
-                        batches.push(ProjectionBatch { context: ContextId::CellFil.as_str().to_owned(), seq: batch.seq, batch_digest: *batch.digest().as_bytes(), events });
-                    }
-                } else if has_fil { return Err("ERB declares CELL-FIL segment but no canonical gen-*.seg exists".into()); }
             }
-            Ok(_) => return Err("CELL-FIL ledger path is symlink or non-directory".into()),
-            Err(_) if !has_fil => {}
-            Err(e) => return Err(format!("missing CELL-FIL dir for ERB segment: {e}")),
+            batches.push(ProjectionBatch { context: ContextId::CellFil.as_str().to_owned(), seq: batch.seq,
+                batch_digest: *batch.digest().as_bytes(), events });
         }
-        let max_seq = batches.iter().map(|b| b.seq).max().unwrap_or(0);
-        let cut = ProjectionCut { anchor_id: bundle.anchor_id.clone(), anchor_digest: bundle.anchor_digest, context_heads: BTreeMap::from([(ContextId::CellFil.as_str().to_owned(), max_seq)]) };
+        let cut = ProjectionCut { anchor_id: bundle.anchor_id.clone(), anchor_digest: bundle.anchor_digest,
+            context_heads: Self::projected_heads_from_anchor(&anchor) };
         Ok(store.rebuild_from_log(&batches, cut).map_err(|e| e.to_string())?.projection_digest)
     }
 
@@ -2328,7 +2323,6 @@ impl ServiceNode {
         let epochs = self.erb_registry_epochs();
         let world = self.sessions.active_world().clone();
         let secret = self.lane_secret;
-        let orig_anchor = self.anchors.get(&loaded.bundle.anchor_id).map(|s| s.anchor.clone());
         match fpline_ledger::recovery::restore_bundle_to_empty_host(
             &source_dir,
             &loaded.frame_bytes,
@@ -2339,6 +2333,8 @@ impl ServiceNode {
             &live_vers,
             &epochs,
             |restored_dir| {
+                let archived = fpline_ledger::recovery::load_recovery_anchor(restored_dir, &loaded.bundle)
+                    .map_err(|e| e.to_string())?;
                 let rebuilt = ServiceNode::open(ProcessRole::Daemon, restored_dir, world, secret, None)?;
                 for seg in &loaded.bundle.segments {
                     let ctx = ContextId::parse(&seg.context).ok_or_else(|| format!("unknown restored context {}", seg.context))?;
@@ -2351,14 +2347,10 @@ impl ServiceNode {
                     }
                 }
                 let expected_anc = &loaded.bundle.anchor_id;
-                let (reg_ep, sch_ep, pol_ep, tz_dig, stack_dig, code_rev, ev) = if let Some(ref orig) = orig_anchor {
-                    (orig.registry_epoch, orig.schema_epoch, orig.policy_epoch, orig.tz_snapshot, orig.stack_lock_digest, orig.code_rev.as_str(), orig.record_time)
-                } else {
-                    let ev = TimeEvidence::new(TimeSource::Filing, Instant::from_unix_seconds(1_751_328_000), Some(1)).map_err(|e| e.to_string())?;
-                    let ep = loaded.bundle.registry_epochs.get("gates.toml").copied().unwrap_or(rebuilt.sessions.policy_epoch()).max(1);
-                    (1, 1, ep, rebuilt.tz_snapshot_digest, rebuilt.stack_lock_digest, "m0-dev", ev)
-                };
-                let recomputed = publish_anchor(&rebuilt.ledger, expected_anc, reg_ep, sch_ep, pol_ep, tz_dig, stack_dig, code_rev, ev).map_err(|e| e.to_string())?;
+                let recomputed = publish_anchor(&rebuilt.ledger, expected_anc,
+                    archived.registry_epoch, archived.schema_epoch, archived.policy_epoch,
+                    archived.tz_snapshot, archived.stack_lock_digest, &archived.code_rev,
+                    archived.record_time).map_err(|e| e.to_string())?;
                 if *recomputed.digest().as_bytes() != loaded.bundle.anchor_digest {
                     return Err(format!("restored anchor digest mismatch for {expected_anc}"));
                 }
@@ -2381,7 +2373,7 @@ impl ServiceNode {
                     });
                     if let Err(e) = self.idempotency.persist() { return self.reply_refusal_for(Some(session), None, verb, 505, "Indeterminate", &format!("restore {} succeeded on target but idempotency persist failed (replay with same key): {e}", loaded.erb_id), ExitCode::Indeterminate, vec![]); }
                 }
-                self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("restored {} to {target}", loaded.erb_id))
+                self.reply_ok(verb, Some(loaded.bundle.anchor_id), data, format!("recovery report for {} at {target}; inspect each replay class", loaded.erb_id))
             }
             Err(e) => self.reply_refusal(verb, 201, "RestoreFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         }

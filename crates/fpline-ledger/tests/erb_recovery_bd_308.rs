@@ -45,7 +45,7 @@ fn hex32(bytes: &[u8; 32]) -> String {
 
 fn make_input(domain: &str, include_vault: bool) -> PrepareBundleInput {
     PrepareBundleInput {
-        anchor_id: "anc_2026_12_05_000100".into(),
+        anchor_id: "anc_0000000000000100".into(),
         anchor_digest: *hash(b"anchor:100").as_bytes(),
         world_id: "sho.deplocal.1".into(),
         requested_class: ReplayClass::Decode,
@@ -115,6 +115,13 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
             Some(te2),
         )
         .unwrap();
+    let mut bundle_input = make_input("backup-host-b", true);
+    let anchor = fpline_ledger::publish_anchor(&store, &bundle_input.anchor_id, 7, 11, 13,
+        hash(b"pinned-zone"), lock_dig, "sealed-recovery-revision", te2).unwrap();
+    bundle_input.anchor_digest = *anchor.digest().as_bytes();
+    fs::create_dir_all(src_dir.join("ops")).unwrap();
+    fs::write(src_dir.join("ops").join(format!("{}.json", anchor.anchor_id)),
+        fpline_ledger::anchor::encode_stored_anchor_json(&anchor, 1_796_083_211, &bundle_input.world_id).unwrap()).unwrap();
     drop(store);
 
     // 2. Write real CAS chunk + root + forecast blinding vault.
@@ -143,7 +150,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
     .unwrap();
 
     // 3. Prepare sealed ERB bundle; CELL-FCST automatically taints lane_tags with "internal".
-    let prepared = prepare_recovery_bundle(&src_dir, make_input("backup-host-b", true)).unwrap();
+    let prepared = prepare_recovery_bundle(&src_dir, bundle_input.clone()).unwrap();
     assert!(prepared.erb_id.starts_with("erb_"));
     assert!(prepared.bundle.lane_tags.contains("internal"));
     assert_eq!(prepared.bundle.segments.len(), 2);
@@ -152,7 +159,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
         "must record real FPLN v2 header format_version from disk segments"
     );
     assert_eq!(prepared.bundle.cas_objects.len(), 1);
-    assert_eq!(prepared.bundle.external_receipts.len(), 1);
+    assert_eq!(prepared.bundle.external_receipts.len(), 3);
     assert!(prepared.bundle.blinding_vault_included);
 
     // Lookup by both erb_id and full 64-hex bundle_digest works cleanly; path traversal is refused!
@@ -212,7 +219,7 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
         "rejected nested backup must not mutate source directory"
     );
 
-    // 5. Real separate-domain backup copies authority artifacts and verifies Met for Integrity & Decode.
+    // 5. Copy verification proves integrity; it does not pretend to rebuild projections.
     let backup_rep = backup_bundle_to_domain(
         &src_dir,
         &prepared,
@@ -225,7 +232,8 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
     .unwrap();
     assert!(backup_rep.separate_failure_domain);
     assert_eq!(backup_rep.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
-    assert_eq!(backup_rep.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
+    assert_eq!(backup_rep.class_statuses[&ReplayClass::Decode].tag(), "not_met");
+    assert!(!backup_rep.projections_rebuilt_from_genesis);
     assert_eq!(backup_rep.class_statuses[&ReplayClass::Reproduce].tag(), "not_met");
     assert_eq!(backup_rep.class_statuses[&ReplayClass::Reexecute].tag(), "not_met");
 
@@ -335,7 +343,8 @@ fn erb_prepare_backup_verify_corrupt_partial_and_empty_host_restore() {
     );
 
     // 9. Metamorphic invariant: Prepare -> backup -> restore -> re-prepare at same anchor yields identical digest!
-    let reprepared = prepare_recovery_bundle(&restore_dir, make_input("backup-host-d", true)).unwrap();
+    bundle_input.failure_domain_id = "backup-host-d".into();
+    let reprepared = prepare_recovery_bundle(&restore_dir, bundle_input).unwrap();
     assert_eq!(reprepared.bundle_digest_hex, prepared.bundle_digest_hex);
     assert_eq!(reprepared.erb_id, prepared.erb_id);
 

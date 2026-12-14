@@ -132,6 +132,64 @@ fn take_array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], LedgerError>
     Ok(value)
 }
 
+/// Enumerate only committed journal members for a recovery manifest. A staged
+/// snapshot has no authority, and a marker never substitutes for its members.
+pub(crate) type RecoveryTransactions = BTreeMap<String, BTreeMap<ContextId, ContextHead>>;
+
+pub(crate) fn recovery_journal(
+    journal: &Path,
+    selected_markers: Option<&BTreeSet<String>>,
+) -> Result<(BTreeMap<String, Digest>, BTreeMap<ContextId, Vec<LedgerBatch>>, RecoveryTransactions), LedgerError> {
+    let mut files = BTreeMap::new();
+    let mut histories: BTreeMap<ContextId, Vec<LedgerBatch>> = BTreeMap::new();
+    let mut transactions = BTreeMap::new();
+    let reader = OsDurableFs::new();
+    for entry in fs::read_dir(journal).map_err(|e| integrity(e.to_string()))? {
+        let entry = entry.map_err(|e| integrity(e.to_string()))?;
+        let name = entry.file_name().into_string().map_err(|_| integrity("non-UTF-8 journal entry"))?;
+        if name.starts_with('.') || !name.ends_with(".commit") { continue; }
+        if selected_markers.is_some_and(|selected| !selected.contains(&name)) { continue; }
+        let bytes = reader.read_bytes_bounded(&entry.path(), MAX_COMMIT_BYTES + frame::HEADER_LEN + frame::CHECKSUM_LEN)
+            .map_err(|e| integrity(e.to_string()))?;
+        let record = CommitRecord::decode(&bytes)?;
+        if name != commit_name(&record.transaction_id) || transactions.contains_key(&record.transaction_id) {
+            return Err(integrity("noncanonical or duplicate recovery transaction"));
+        }
+        transactions.insert(record.transaction_id.clone(), record.members.iter().map(|member|
+            (member.context, ContextHead { seq: member.seq, digest: member.head_digest })).collect());
+        files.insert(name, hash::hash(&bytes));
+        let mut submitted = Vec::new();
+        for member in &record.members {
+            let name = snapshot_name(member.snapshot_digest);
+            let bytes = reader.read_bytes(&journal.join(&name)).map_err(|e| integrity(e.to_string()))?;
+            if hash::hash(&bytes) != member.snapshot_digest {
+                return Err(integrity("recovery transaction member digest mismatch"));
+            }
+            match verify_segment_bytes(member.context, &bytes, member.seq, true) {
+                F2Disposition::Healthy { last_seq, head_digest, .. }
+                    if last_seq == member.seq && head_digest == member.head_digest => {}
+                _ => return Err(integrity("invalid recovery transaction member")),
+            }
+            let batches = decode_verified_prefix(member.context, &bytes, member.seq)?;
+            let last = batches.last().ok_or_else(|| integrity("empty recovery transaction member"))?;
+            if last.combiner_tx_id.as_deref() != Some(record.transaction_id.as_str()) {
+                return Err(integrity("recovery member belongs to another transaction"));
+            }
+            submitted.push(last.clone());
+            let history = histories.entry(member.context).or_default();
+            if history.iter().zip(&batches).any(|(a, b)| a.digest() != b.digest()) {
+                return Err(integrity("conflicting recovery transaction histories"));
+            }
+            if batches.len() > history.len() { *history = batches; }
+            files.insert(name, member.snapshot_digest);
+        }
+        if request_digest(&submitted) != record.request_digest {
+            return Err(integrity("recovery transaction request digest mismatch"));
+        }
+    }
+    Ok((files, histories, transactions))
+}
+
 fn receipt(record: &CommitRecord, member: &CommitMember, batches: &[LedgerBatch]) -> CommitReceipt {
     let batch = batches.last().expect("verified non-empty combiner member");
     let mut mmr = MmrAccumulator::new();

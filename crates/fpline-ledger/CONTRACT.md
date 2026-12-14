@@ -103,6 +103,18 @@ M0 as-of queries (`BD-026`), and composable log-suffix anchor diffs (`BD-027`).
 
 ## Known gaps
 
+Recovery manifests retain the complete, world-bound anchor archive, the current
+ordinary segment generations, and every committed combiner marker/member. The
+optional forecast vault is digest-pinned. Backup and restore copy only named
+manifest files and verify their digests before writing; unrelated later files
+cannot enter the restored authority. A source segment rewritten after sealing
+refuses a delayed copy and requires preparing a new cut. Copy verification
+establishes byte integrity, while decode remains unverified until an actual
+projection rebuild succeeds. Existing v1/v2 bundles remain readable; a legacy
+bundle lacking the full anchor archive explicitly refuses fresh-host restore.
+`tests/recovery_portability.rs` covers independent restoration, journal and vault
+tampering, source changes after sealing, and unsupported legacy restoration.
+
 - 1,000-seed lab fault injection (`BD-031`), `GATE-CORE-10` 30-gas-day replay (`BD-030`),
   `GATE-TRENCH-LAB-01` (`BD-109`), and `fplined` CLI/socket wiring (`BD-046`) live in their
   owning beads.
