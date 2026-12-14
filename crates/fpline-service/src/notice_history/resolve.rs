@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 
 use fpline_claim::{DisclosureForm, DisclosureVenue, Label, Projected, RecordError,
-    Restriction, SourceRestrictions, ViewContext, project_filing_calculation};
+    Restriction, ViewContext, project_filing_calculation};
 use fpline_envelope::json;
 use fpline_ledger::Anchor;
 use fpline_units::Registry;
