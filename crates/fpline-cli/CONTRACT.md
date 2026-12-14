@@ -136,6 +136,15 @@ metadata, and local Unix-socket `fplined` RPCs.
 argument non-echo) and `tests/daemon_f1.rs` (stopped-daemon exit 4 across
 reads/writes and stale F1 Public snapshot serving).
 
+## Forecast membership (BD-965)
+
+`forecast real-lane evaluate --registration-ids-json '["fc_0123456789abcdef"]'`
+accepts an optional `--as-of` anchor. The private read accepts 1 to 128 IDs
+and reports the exact eligible set within the selected world. Duplicate IDs
+count once. This mode rejects schedules, cards and caller-supplied evidence.
+In schedule mode, `timing_candidate` describes the claimed time only.
+Use `forecast show <id> --verify` to check an individual resolution.
+
 ## Known gaps
 
 Reference-host SLO-SUB-06 qualification belongs to `BD-282`; full abnormal

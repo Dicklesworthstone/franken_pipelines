@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use fpline_core::{DeploymentId, Opid, WorldId, hash::hash};
+use fpline_core::{DeploymentId, Digest, Opid, WorldId, hash::hash};
 use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ledger::{ContextId, DeltaRecord};
 use fpline_object::CasStore;
@@ -433,9 +433,28 @@ fn registration_freezes_verified_respondent_facts_at_the_requested_cut() {
     roots.sort();
     assert_eq!(opening.get("source_digests"), Some(&inputs(&[&roots[0], &roots[1]])));
     assert!(!roots.contains(&revised));
-    let replay = send(&mut recovered, &who, args, key);
+    let replay = send(&mut recovered, &who, args.clone(), key.clone());
     assert_eq!(replay.exit, ExitCode::Ok);
     assert_eq!(replay.envelope.data()["input_anchor"].as_str(), Some(before.as_str()));
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    assert_eq!(replay.envelope.data()["counted_eligible"], JsonValue::Bool(false));
+    assert_eq!(replay.envelope.data()["receipt_authentication"], JsonValue::string("not_verified"));
+    for field in ["registration_id", "commitment_digest", "input_anchor", "cas_blake3",
+        "cell_fcst_seq", "is_nowcast_at_issue"] {
+        assert_eq!(replay.envelope.data()[field], reply.envelope.data()[field], "{field}");
+    }
+    assert_eq!(recovered.ledger().head(ContextId::CellFcst), head);
+
+    // Remove access to the committed opening evidence while keeping the cache intact.
+    let root = Digest::parse_hex(reply.envelope.data()["cas_blake3"].as_str().unwrap()).unwrap();
+    let manifest = recovered.cas().get_verified(root).unwrap().0;
+    let chunk = recovered.cas().chunk_path(manifest.chunks[0].digest);
+    let retained = chunk.with_extension("retained");
+    fs::rename(&chunk, &retained).unwrap();
+    let missing = send(&mut recovered, &who, args, key);
+    fs::rename(&retained, &chunk).unwrap();
+    assert_eq!(missing.envelope.refusal().unwrap().code(), 542);
+    assert!(!missing.envelope.data().contains_key("outcome_json"));
     assert_eq!(recovered.ledger().head(ContextId::CellFcst), head);
 
     // Historical-anchor-only registration is valid for an ordinary writer.

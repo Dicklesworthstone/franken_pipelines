@@ -386,7 +386,7 @@ fn bd444_dual_clock_dispositions_and_am43_scoring_guard() {
     // Valid pre-period receipt -> CountedCandidate.
     let ok = classify_pre_period_forecast(&base).expect("counted candidate");
     assert_eq!(ok.disposition, PrePeriodDisposition::CountedCandidate);
-    assert!(ok.counted_eligible);
+    assert!(ok.timing_candidate());
     assert_eq!(ok.refusal_code, None);
 
     // Synthetic receipt stays strictly outside counted evidence!
@@ -394,14 +394,14 @@ fn bd444_dual_clock_dispositions_and_am43_scoring_guard() {
     synth.is_synthetic_receipt = true;
     let sv = classify_pre_period_forecast(&synth).expect("synth excluded");
     assert_eq!(sv.disposition, PrePeriodDisposition::ExcludedSynthetic);
-    assert!(!sv.counted_eligible);
+    assert!(!sv.timing_candidate());
 
     // In-period receipt (between target_start and first_disclosure) -> NowcastUnscored!
     let mut in_period = base.clone();
     in_period.receipt_unix_secs = Some(CALENDAR_2027_START_UNIX);
     let nv = classify_pre_period_forecast(&in_period).expect("in-period nowcast");
     assert_eq!(nv.disposition, PrePeriodDisposition::NowcastUnscored);
-    assert!(!nv.counted_eligible);
+    assert!(!nv.timing_candidate());
 
     // At/after first_disclosure or missing receipt -> MissedDeadline (FPLINE-REF-608).
     let mut late = base.clone();
@@ -437,7 +437,16 @@ fn bd444_dual_clock_dispositions_and_am43_scoring_guard() {
     wrong_start.target_start_unix_secs = 1_900_000_000;
     assert_eq!(classify_pre_period_forecast(&wrong_start).unwrap_err().refusal_code(), 201);
 
-    // Contaminated information_cutoff >= disclosure OR > receipt refuses 208; valid in-period nowcast has receipt >= info_cut!
+    // The verifier needs the entire receipt window strictly after the cutoff.
+    for offset in [-1, 0, 1] {
+        let mut edge = base.clone();
+        edge.receipt_unix_secs = Some(base.information_cutoff_unix_secs.unwrap() + offset);
+        let verdict = classify_pre_period_forecast(&edge).unwrap();
+        assert_eq!(verdict.timing_candidate(), offset > 0);
+        assert_eq!(verdict.refusal_code, (offset <= 0).then_some(208));
+        edge.family = ForecastFamily::T1Nowcast;
+        assert!(!classify_pre_period_forecast(&edge).unwrap().timing_candidate());
+    }
     let mut bad_cut = base.clone();
     bad_cut.information_cutoff_unix_secs = Some(first_disclosure);
     assert_eq!(classify_pre_period_forecast(&bad_cut).unwrap().refusal_code, Some(208));
@@ -453,7 +462,7 @@ fn bd444_dual_clock_dispositions_and_am43_scoring_guard() {
     // Missing info_cut on prospective Calendar2027 cannot become CountedCandidate!
     bad_cut.information_cutoff_unix_secs = None;
     assert_eq!(classify_pre_period_forecast(&bad_cut).unwrap().refusal_code, Some(208));
-    // Valid in-period info_cut <= receipt < disclosure -> NowcastUnscored.
+    // Valid in-period info_cut < receipt < disclosure -> NowcastUnscored.
     bad_cut.information_cutoff_unix_secs = Some(CALENDAR_2027_START_UNIX);
     bad_cut.receipt_unix_secs = Some(CALENDAR_2027_START_UNIX + 60);
     assert_eq!(

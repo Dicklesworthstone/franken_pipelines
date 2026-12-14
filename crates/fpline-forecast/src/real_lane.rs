@@ -871,8 +871,14 @@ pub struct ScheduleVerdict {
     pub family: ForecastFamily,
     pub disposition: PrePeriodDisposition,
     pub refusal_code: Option<u16>,
-    pub counted_eligible: bool,
     pub digest: Digest,
+}
+
+impl ScheduleVerdict {
+    /// Schedule inputs contain a claimed time, never an authenticated receipt.
+    pub fn timing_candidate(&self) -> bool {
+        self.disposition == PrePeriodDisposition::CountedCandidate
+    }
 }
 
 /// Evaluate one `BD-444` dual-clock pre-period forecast registration under `D-26` and `AM-43`.
@@ -914,8 +920,8 @@ pub fn classify_pre_period_forecast(
     let cutoff_after_disclosure = entry
         .information_cutoff_unix_secs
         .is_some_and(|c| c >= entry.earliest_public_disclosure_unix_secs);
-    let cutoff_after_receipt = match (entry.information_cutoff_unix_secs, entry.receipt_unix_secs) {
-        (Some(c), Some(r)) => c > r,
+    let cutoff_overlaps_receipt = match (entry.information_cutoff_unix_secs, entry.receipt_unix_secs) {
+        (Some(c), Some(r)) => c >= r,
         _ => false,
     };
     let cutoff_in_period = entry
@@ -923,7 +929,7 @@ pub fn classify_pre_period_forecast(
         .is_some_and(|c| c >= entry.target_start_unix_secs);
     let is_prospective_family =
         matches!(entry.family, ForecastFamily::EarlyQ1 | ForecastFamily::Calendar2027);
-    let (base_disp, refusal_code) = if cutoff_after_disclosure || cutoff_after_receipt {
+    let (base_disp, refusal_code) = if cutoff_after_disclosure || cutoff_overlaps_receipt {
         (PrePeriodDisposition::MissedDeadline, Some(208))
     } else if let Some(rcpt_ts) = entry.receipt_unix_secs {
         if rcpt_ts >= entry.earliest_public_disclosure_unix_secs {
@@ -987,7 +993,6 @@ pub fn classify_pre_period_forecast(
         family: entry.family,
         disposition,
         refusal_code,
-        counted_eligible: disposition == PrePeriodDisposition::CountedCandidate,
         digest,
     })
 }

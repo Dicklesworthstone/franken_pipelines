@@ -1661,9 +1661,11 @@ impl ServiceNode {
         let unverified = || self.reply_refusal("gate.run", 608, "UnverifiedReceipt", "Forecast registration absent or external receipt verification failed.", ExitCode::Authorization, vec![]);
         let mut owned: Vec<(String, &crate::domain_verbs::StoredForecast, IndependentTimeReceipt)> = Vec::new();
         for (tkey, rid, fam, ico, evd, msd, rts, ta, proof_bytes, rkind, extra_cutoff, is_hindcast) in parsed_items {
-            let Some(sf) = self.forecasts.get(rid) else { return unverified(); };
+            let Some(sf) = self.forecasts.get(rid).filter(|sf| sf.committed && sf.registration.world == session.world)
+                else { return unverified(); };
             let receipt = IndependentTimeReceipt { commitment_digest: sf.commitment.commitment_digest, receipt_unix_secs: rts, trust_anchor_digest: ta, proof_bytes, kind: rkind };
-            if receipt.verify_strict(&sf.commitment, verifier.as_ref()).is_err() { return unverified(); }
+            if receipt.verify_strict(&sf.commitment, verifier.as_ref()).is_err()
+                || !self.matches_forecast_audit_receipt(sf, &receipt) { return unverified(); }
             let sub = M0Submission { target_key: tkey, family: fam, commitment: &sf.commitment, receipt: &receipt, information_cutoff_unix_secs: ico, earliest_verifiable_disclosure_unix_secs: evd, extra_cutoff_unix_secs: extra_cutoff, is_hindcast, model_spec_digest: msd };
             match batch.register_verified(&sub, verifier.as_ref()) {
                 Ok(_) => owned.push((tkey.into(), sf, receipt)),

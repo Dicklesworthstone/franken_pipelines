@@ -1697,6 +1697,9 @@ impl ServiceNode {
         use fpline_forecast::real_lane::*;
         let verb = "forecast.real_lane.evaluate";
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
+        if args.contains_key("registration_ids") {
+            return self.forecast_population(session, args, verb);
+        }
         let bad = |m: &str| self.reply_refusal(verb, 201, "InvalidArg", m, ExitCode::Usage, vec![]);
         let rl_err = |e: RealLaneError| {
             let c = e.refusal_code();
@@ -1767,9 +1770,18 @@ impl ServiceNode {
                 let fam = match rs.family.as_str() { "early_q1" => ForecastFamily::EarlyQ1, "calendar_2027" => ForecastFamily::Calendar2027, _ => ForecastFamily::T1Nowcast };
                 let sc = match rs.scoring_claim.as_str() { "central_interval_winkler" => ScoringClaimKind::CentralIntervalWinkler, "full_law_crps" => ScoringClaimKind::FullLawCrps, "binary_brier_log" => ScoringClaimKind::BinaryBrierLog, _ => ScoringClaimKind::EndpointOnlyCrps };
                 let v = match classify_pre_period_forecast(&ScheduledFilingForecast { schedule_key: rs.schedule_key, family: fam, card_id: rs.card_id, target_start_unix_secs: rs.target_start_unix_secs, earliest_public_disclosure_unix_secs: rs.earliest_public_disclosure_unix_secs, information_cutoff_unix_secs: rs.information_cutoff_unix_secs, scoring_claim: sc, receipt_unix_secs: rs.receipt_unix_secs, is_synthetic_receipt: rs.is_synthetic_receipt, commitment_digest: rs.commitment_digest }) { Ok(v) => v, Err(e) => return rl_err(e) };
-                svs.push(JsonValue::Object(BTreeMap::from([("entry_id".into(), JsonValue::string(&v.entry_id)), ("disposition".into(), JsonValue::string(format!("{:?}", v.disposition))), ("counted_eligible".into(), JsonValue::Bool(v.counted_eligible)), ("refusal_code".into(), v.refusal_code.map_or(JsonValue::Null, |c| JsonValue::unsigned(u64::from(c)))), ("digest".into(), JsonValue::string(v.digest.to_hex()))])));
+                svs.push(JsonValue::Object(BTreeMap::from([
+                    ("entry_id".into(), JsonValue::string(&v.entry_id)),
+                    ("disposition".into(), JsonValue::string(format!("{:?}", v.disposition))),
+                    ("timing_candidate".into(), JsonValue::Bool(v.timing_candidate())),
+                    ("receipt_authentication".into(), JsonValue::string("not_verified")),
+                    ("counted_eligible".into(), JsonValue::Bool(false)),
+                    ("refusal_code".into(), v.refusal_code.map_or(JsonValue::Null, |c| JsonValue::unsigned(u64::from(c)))),
+                    ("digest".into(), JsonValue::string(v.digest.to_hex())),
+                ])));
             }
             data.insert("schedule_verdicts".into(), JsonValue::Array(svs));
+            data.insert("evaluation_scope".into(), JsonValue::string("schedule_diagnostic"));
         }
         self.reply_ok(verb, self.latest_anchor_id.clone(), data, format!("real_lane: oil={} gas={} excluded={}", den.oil_distinct_filers, den.gas_distinct_filers, den.excluded_count))
     }
@@ -2138,17 +2150,19 @@ impl ServiceNode {
                     if let Err(reply) = self.verify_forecast_source_access(session, stored, "forecast.register") {
                         return *reply;
                     }
-                    let mut data = BTreeMap::new();
-                    data.insert("input_anchor".into(), JsonValue::string(&stored.registration.anchor_id));
-                    data.insert("already_prepared".into(), JsonValue::Bool(true));
-                    data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
-                    data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                    let data = match self.verified_registration_replay(stored, key, &req_digest) {
+                        Ok(data) => data,
+                        Err(error) => return self.reply_refusal_for(
+                            Some(session), Some("CELL-FCST"), "forecast.register", 542, "ForecastEvidenceUnavailable",
+                            &error, ExitCode::Degraded, vec![],
+                        ),
+                    };
                     let anchor = self.latest_anchor_id.clone();
                     return self.reply_ok(
                         "forecast.register",
                         anchor,
                         data,
-                        format!("forecast register replay (already_prepared) for key {key}"),
+                        format!("already prepared {} (receipt unverified, unscored)", rec.status_ref),
                     );
                 }
                 IdempotencyDecision::Conflict { .. } => {
@@ -2448,15 +2462,7 @@ impl ServiceNode {
             }
         };
         let head = self.ledger.head(ContextId::CellFcst);
-        let data = BTreeMap::from([
-            ("already_prepared".into(), JsonValue::Bool(false)),
-            ("registration_id".into(), JsonValue::string(&reg_id)),
-            ("input_anchor".into(), JsonValue::string(&anchor_id)),
-            ("commitment_digest".into(), JsonValue::string(&commit_hex)),
-            ("cas_blake3".into(), JsonValue::string(cas_manifest.root.to_hex())),
-            ("cell_fcst_seq".into(), JsonValue::unsigned(head.seq + 1)),
-            ("is_nowcast_at_issue".into(), JsonValue::Bool(is_nowcast)),
-        ]);
+        let data = Self::registration_data(&reg_id, &anchor_id, &commit_hex, cas_manifest.root, head.seq + 1, is_nowcast);
         let outcome_str = json::encode(&JsonValue::Object(data.clone()))
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
@@ -2543,7 +2549,8 @@ impl ServiceNode {
                 ExitCode::Indeterminate, vec![],
             );
         }
-        self.reply_ok("forecast.register", Some(new_anchor), data, format!("registered blinded forecast {reg_id} (commitment={})", &commit_hex[..12]))
+        self.reply_ok("forecast.register", Some(new_anchor), data,
+            format!("registered blinded forecast {reg_id} (commitment={}, receipt unverified, unscored)", &commit_hex[..12]))
     }
 
     /// `fpline forecast resolve` (`BD-038`/`BD-039`): enforces principal wall & idempotency,
@@ -2609,7 +2616,7 @@ impl ServiceNode {
         };
         if let Some(ref key) = scoped_key {
             match self.idempotency.check(key, &req_digest) {
-                IdempotencyDecision::Replay(rec) => {
+                IdempotencyDecision::Replay(_) => {
                     let source_replay_anchor = if from_source {
                         match self.verify_forecast_source_resolution_replay(session, stored) {
                             Ok(anchor) => Some(anchor),
@@ -2623,9 +2630,12 @@ impl ServiceNode {
                             &error, ExitCode::Indeterminate, vec![],
                         ),
                     };
+                    if source_replay_anchor.is_some() {
+                        // The source replay above reauthenticated this exact retained resolution.
+                        data.insert("receipt_authentication".into(), JsonValue::string("independently_verified"));
+                    }
                     data.insert("already_prepared".into(), JsonValue::Bool(true));
-                    data.insert("status_ref".into(), JsonValue::string(&rec.status_ref));
-                    data.insert("outcome_json".into(), JsonValue::string(&rec.outcome_json));
+                    data.insert("status_ref".into(), JsonValue::string(reg_id));
                     let anchor = match source_replay_anchor {
                         Some(anchor) => anchor,
                         None => match self.current_forecast_anchor() {
@@ -2640,7 +2650,7 @@ impl ServiceNode {
                         "forecast.resolve",
                         Some(anchor),
                         data,
-                        format!("forecast resolve replay (already_prepared) for key {key}"),
+                        format!("already resolved {reg_id} (replayed, unscored)"),
                     );
                 }
                 IdempotencyDecision::Conflict { .. } => {
@@ -3081,7 +3091,8 @@ impl ServiceNode {
                 ExitCode::Indeterminate, vec![],
             );
         }
-        self.reply_ok("forecast.resolve", Some(anchor_id), data, format!("resolved forecast {reg_id} ({})", resolved.disposition.as_str()))
+        self.reply_ok("forecast.resolve", Some(anchor_id), data, format!(
+            "resolved forecast {reg_id} (protocol {}, unscored until verified)", resolved.disposition.as_str()))
     }
 
     /// `fpline crosswalk normalize` (`BD-072`): validates issuer identifiers (`ferc_cid`, `phmsa_opid`,

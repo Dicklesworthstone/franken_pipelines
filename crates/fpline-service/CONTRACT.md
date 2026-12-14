@@ -251,6 +251,24 @@ decision dates, and refusal before a reviewed repair switches generations
 when the clock is unavailable or precedes a retained head. These newly authored
 Rust tests require remote execution.
 
+## Private forecast membership (BD-965)
+
+The `registration_ids` mode of `forecast.real_lane.evaluate` reopens each
+commitment at one retained cut and applies current access checks. A missing or
+unauthorized registration prevents a partial reply. Registration replay
+reconstructs the prepared identity from the ledger and verified CAS bytes.
+Neither the cache nor a protocol disposition grants scoring eligibility.
+
+The `counted`, `excluded`, `pending` and `nowcast` totals partition the unique
+requested IDs. `authenticated` overlaps these groups and includes timing-only
+verification. `admissible` counts independently verified observed resolutions
+with a counted or nowcast disposition. Only the pre-period counted subset is
+eligible for prospective scoring. Rows and eligible IDs use ascending ID order.
+Each private route groups one frozen question and reports its first exclusion in
+that order. The counts describe the submitted set within `world_scope`.
+Shadow results supply no live evidence. This read confers no gate authority
+and makes no claim of paired skill or complete cohort coverage.
+
 ## Known gaps
 
 Reference-host SLO-SUB-08 (`<= 5 s`) qualification belongs to `BD-282`; full

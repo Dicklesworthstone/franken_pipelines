@@ -236,6 +236,12 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     let mut lookahead_sub = sub.clone();
     lookahead_sub.information_cutoff_unix_secs = rcpt_ts + 1;
     assert_eq!(batch.register_verified(&lookahead_sub, &verifier).unwrap_err().refusal_code(), 208);
+    lookahead_sub.information_cutoff_unix_secs = rcpt_ts;
+    assert_eq!(batch.register_verified(&lookahead_sub, &verifier).unwrap_err().refusal_code(), 208);
+    let mut tied_policy = M0RegistrationBatch::new();
+    tied_policy.pin_policy(FamilyReceiptPolicy::pin("same_second", sub.family, rcpt_ts, pol.authority.clone()).unwrap()).unwrap();
+    assert_eq!(tied_policy.register_verified(&sub, &verifier).unwrap_err().refusal_code(), 608);
+    assert!(tied_policy.public_manifest().is_empty());
 
     // BDF-070 holdouts (incl. case/whitespace/canonical wrapper) & HC-XPRESS-2024 hindcasts rejected!
     for key_bad in [
@@ -257,6 +263,37 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     let mut derived_sub = sub.clone();
     derived_sub.family = M0TargetFamily::July2027Multiplier;
     assert_eq!(batch.register_verified(&derived_sub, &verifier).unwrap_err().refusal_code(), 201);
+
+    // Use the same signed log leaf against each possible binding M0 deadline.
+    // These are relative test instants, never predictions of a release date.
+    for (family, first, extra, deadline) in [
+        (M0TargetFamily::T1Page520, rcpt_ts + 1, None, rcpt_ts + 1),
+        (M0TargetFamily::July2027Multiplier, rcpt_ts + 10, Some(rcpt_ts), rcpt_ts),
+        (M0TargetFamily::SysLiq2July2027Ceiling, rcpt_ts, Some(rcpt_ts + 10), rcpt_ts),
+        (M0TargetFamily::July2027Multiplier, rcpt_ts + 20, Some(rcpt_ts + 1), rcpt_ts + 1),
+        (M0TargetFamily::T1Page700, rcpt_ts + 90_000, None, M0_END_CUTOFF_2027_02_26_UTC),
+    ] {
+        let mut cohort = M0RegistrationBatch::new();
+        cohort.pin_policy(FamilyReceiptPolicy::pin("isolated", family, rcpt_ts - 7_200, pol.authority.clone()).unwrap()).unwrap();
+        let mut item = M0Submission { family, earliest_verifiable_disclosure_unix_secs: first,
+            extra_cutoff_unix_secs: extra, ..sub.clone() };
+        if deadline == rcpt_ts {
+            for _ in 0..2 {
+                assert_eq!(cohort.register_verified(&item, &verifier).unwrap_err().refusal_code(), 608);
+            }
+            item.earliest_verifiable_disclosure_unix_secs += 30;
+            item.extra_cutoff_unix_secs = Some(rcpt_ts + 30);
+            assert_eq!(cohort.register_verified(&item, &verifier).unwrap_err().refusal_code(), 560);
+            assert_eq!(cohort.exclusions()[0].refusal_code, Some(608));
+            assert!(cohort.public_manifest().is_empty());
+        } else {
+            let accepted = cohort.register_verified(&item, &verifier).unwrap();
+            assert_eq!(accepted.effective_cutoff_unix_secs, deadline);
+            assert!(accepted.is_nowcast);
+            assert_eq!(cohort.register_verified(&item, &verifier).unwrap(), accepted);
+            assert_eq!(cohort.public_manifest().len(), 1);
+        }
+    }
 
     // Valid T-1 registration succeeds; exact repeat is idempotent; altered commitment or cross-key reuse -> 560!
     let entry = batch.register_verified(&sub, &verifier).expect("register valid T-1");

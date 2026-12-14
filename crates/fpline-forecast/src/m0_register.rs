@@ -505,9 +505,9 @@ fn check_policy_match(
     policy: &FamilyReceiptPolicy,
     att: &VerifiedReceiptAttestation,
 ) -> Result<(), M0RegisterError> {
-    if att.earliest_defensible_unix_secs < policy.pinned_at_unix_secs {
+    if att.earliest_defensible_unix_secs <= policy.pinned_at_unix_secs {
         return Err(M0RegisterError::ReceiptRejected(
-            "receipt earliest defensible time predates pinned family receipt policy",
+            "family receipt policy must be pinned before the earliest defensible receipt time",
         ));
     }
     match &policy.authority {
@@ -755,9 +755,9 @@ impl M0RegistrationBatch {
         }
         let att = verify_receipt_strict(sub.receipt, sub.commitment, sig_verifier)
             .map_err(|_| M0RegisterError::ReceiptRejected("strict external receipt verification failed"))?;
-        if sub.information_cutoff_unix_secs > att.earliest_defensible_unix_secs {
+        if sub.information_cutoff_unix_secs >= att.earliest_defensible_unix_secs {
             return Err(M0RegisterError::InformationLookahead(
-                "information_cutoff_unix_secs must not post-date receipt earliest defensible instant (FPLINE-REF-208)",
+                "information cutoff must strictly precede the earliest defensible receipt instant (FPLINE-REF-208)",
             ));
         }
         check_policy_match(policy, &att)?;
@@ -966,7 +966,7 @@ impl M0RegistrationBatch {
             };
             if att.proof_digest != entry.receipt_digest
                 || check_policy_match(policy, &att).is_err()
-                || entry.information_cutoff_unix_secs > att.earliest_defensible_unix_secs
+                || entry.information_cutoff_unix_secs >= att.earliest_defensible_unix_secs
                 || entry.information_cutoff_unix_secs >= entry.effective_cutoff_unix_secs
                 || att.latest_defensible_unix_secs >= entry.effective_cutoff_unix_secs
             {

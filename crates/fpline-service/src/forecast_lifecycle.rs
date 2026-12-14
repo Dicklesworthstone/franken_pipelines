@@ -38,8 +38,55 @@ struct RecordedCorrection {
     root: Digest,
 }
 
+// Only the independent verifier can construct this type. Neither the submitted
+// schedule nor the structurally replayed resolution is sufficient.
+fn prospective(score: &VerifiedForecastScore) -> bool {
+    matches!(score.effective_disposition(), ResolutionDisposition::Counted)
+        && !score.registration().is_nowcast_at_issue
+        && score.receipt_latest_unix_secs() < score.registration().target_start_unix_secs
+}
+
+#[derive(Default)]
+struct PopulationCounts {
+    counted: u64,
+    pending: u64,
+    excluded: u64,
+    nowcast: u64,
+    authenticated: u64,
+    admissible: u64,
+    first_exclusion: Option<&'static str>,
+}
+
+impl PopulationCounts {
+    fn record(&mut self, state: &str, authenticated: bool, admissible: bool, reason: Option<&'static str>) {
+        self.authenticated += u64::from(authenticated);
+        self.admissible += u64::from(admissible);
+        self.first_exclusion = self.first_exclusion.or(reason);
+        match state {
+            "counted" => self.counted += 1,
+            "pending" => self.pending += 1,
+            "nowcast" => self.nowcast += 1,
+            _ => self.excluded += 1,
+        }
+    }
+
+    fn fields(&self) -> BTreeMap<String, JsonValue> {
+        BTreeMap::from([
+            ("counted".into(), JsonValue::unsigned(self.counted)),
+            ("pending".into(), JsonValue::unsigned(self.pending)),
+            ("excluded".into(), JsonValue::unsigned(self.excluded)),
+            ("nowcast".into(), JsonValue::unsigned(self.nowcast)),
+            ("authenticated".into(), JsonValue::unsigned(self.authenticated)),
+            ("admissible".into(), JsonValue::unsigned(self.admissible)),
+            ("first_exclusion".into(), self.first_exclusion.map_or(JsonValue::Null, JsonValue::string)),
+        ])
+    }
+}
+
 struct ForecastHistory {
     commit_seq: u64,
+    commit_root: Digest,
+    commit_record: JsonValue,
     commit_earliest_unix_secs: i64,
     receipt: Option<RecordedReceipt>,
     original: Option<ForecastResolution>,
@@ -316,6 +363,7 @@ impl ServiceNode {
                             return Err("forecast opening disagrees with its committed evidence".into());
                         }
                         history = Some(ForecastHistory {
+                            commit_root: root, commit_record: record,
                             commit_seq: batch.seq, commit_earliest_unix_secs: batch.record_time.supported().earliest().unix_seconds(),
                             receipt: None, original: None, original_record: None,
                             original_seq: None, original_root: None, corrections: Vec::new(),
@@ -391,6 +439,18 @@ impl ServiceNode {
         Ok(history)
     }
 
+    /// An audit may supply evidence for a bare commitment, but cannot replace
+    /// evidence already fixed by a receipt or a resolution.
+    pub(crate) fn matches_forecast_audit_receipt(
+        &self, stored: &StoredForecast, receipt: &fpline_forecast::IndependentTimeReceipt,
+    ) -> bool {
+        let Ok(Some(history)) = self.forecast_history_at(stored, self.ledger.head(ContextId::CellFcst))
+            else { return false; };
+        history.receipt.iter().map(|r| &r.value).chain(history.original_record.iter())
+            .all(|record| forecast_record::retained_time_receipt(record, &stored.commitment)
+                .is_ok_and(|retained| retained == *receipt))
+    }
+
     /// Fill optional resolution arguments from the immutable pre-outcome receipt.
     /// Substitution checks happen before outcome processing or a durable write.
     pub(super) fn forecast_resolution_args(
@@ -423,6 +483,48 @@ impl ServiceNode {
         self.forecast_read_reply(session, args, "forecast.show", true)
     }
 
+    pub(super) fn registration_data(
+        id: &str, input_anchor: &str, commitment: &str, root: Digest, seq: u64, nowcast: bool,
+    ) -> BTreeMap<String, JsonValue> {
+        BTreeMap::from([
+            ("already_prepared".into(), JsonValue::Bool(false)),
+            ("registration_id".into(), JsonValue::string(id)),
+            ("input_anchor".into(), JsonValue::string(input_anchor)),
+            ("commitment_digest".into(), JsonValue::string(commitment)),
+            ("cas_blake3".into(), JsonValue::string(root.to_hex())),
+            ("cell_fcst_seq".into(), JsonValue::unsigned(seq)),
+            ("is_nowcast_at_issue".into(), JsonValue::Bool(nowcast)),
+            ("receipt_authentication".into(), JsonValue::string("not_verified")),
+            ("counted_eligible".into(), JsonValue::Bool(false)),
+        ])
+    }
+
+    /// The idempotency cache locates a candidate. Recover the prepared identity
+    /// from the verified commitment, even if resolution has since advanced.
+    pub(super) fn verified_registration_replay(
+        &self, stored: &StoredForecast, scoped_key: &str, request_digest: &str,
+    ) -> Result<BTreeMap<String, JsonValue>, String> {
+        let history = self.forecast_history_at(stored, self.ledger.head(ContextId::CellFcst))?
+            .ok_or("forecast commitment unavailable")?;
+        let id = &stored.commitment.registration_id;
+        for (field, expected) in [
+            ("_idem_key", scoped_key), ("_idem_req_digest", request_digest),
+            ("_idem_status_ref", id.as_str()), ("_idem_principal", stored.registration.author_principal.as_str()),
+        ] {
+            if history.commit_record.get(field).and_then(JsonValue::as_str) != Some(expected) {
+                return Err("replay identity disagrees with committed registration".into());
+            }
+        }
+        let mut data = Self::registration_data(id, &stored.registration.anchor_id,
+            &stored.commitment.commitment_digest.to_hex(), history.commit_root, history.commit_seq,
+            stored.registration.is_nowcast_at_issue);
+        let original = json::encode(&JsonValue::Object(data.clone())).map_err(|e| e.to_string())?;
+        data.insert("outcome_json".into(), JsonValue::string(String::from_utf8(original).map_err(|e| e.to_string())?));
+        data.insert("already_prepared".into(), JsonValue::Bool(true));
+        data.insert("status_ref".into(), JsonValue::string(id));
+        Ok(data)
+    }
+
     pub(super) fn verified_forecast_resolution_replay(
         &self,
         id: &str,
@@ -440,6 +542,11 @@ impl ServiceNode {
             return Err("cached forecast outcome has no matching authoritative resolution".into());
         }
         let mut data = forecast_record::resolution_data(original);
+        // Preserve the historical response only from the checked ledger prefix.
+        // The cache has no authority to supply a different nested outcome.
+        if let Some(outcome) = record.get("_idem_outcome").and_then(JsonValue::as_str) {
+            data.insert("outcome_json".into(), JsonValue::string(outcome));
+        }
         data.insert("original_disposition".into(), JsonValue::string(original.disposition.as_str()));
         data.extend(history.status_data());
         // Source provenance belongs to the authoritative original resolution,
@@ -556,7 +663,7 @@ impl ServiceNode {
             data.extend([
                 ("disposition".into(), JsonValue::string(&disposition)),
                 ("effective_disposition".into(), JsonValue::string(&disposition)),
-                ("counted_eligible".into(), JsonValue::Bool(matches!(score.effective_disposition(), ResolutionDisposition::Counted))),
+                ("counted_eligible".into(), JsonValue::Bool(prospective(&score))),
                 ("receipt_authentication".into(), JsonValue::string("independently_verified")),
                 ("receipt_latest_unix_secs".into(), JsonValue::Number(score.receipt_latest_unix_secs().to_string())),
                 ("source_observation_digest".into(), JsonValue::string(score.observation_digest().to_hex())),
@@ -569,6 +676,7 @@ impl ServiceNode {
         }
         data.insert("registration_id".into(), JsonValue::string(id));
         data.insert("commitment_digest".into(), JsonValue::string(stored.commitment.commitment_digest.to_hex()));
+        data.insert("is_nowcast_at_issue".into(), JsonValue::Bool(stored.registration.is_nowcast_at_issue));
         data.insert("question_id".into(), JsonValue::string(&stored.registration.question_id));
         data.insert("respondent_id".into(), JsonValue::string(&stored.registration.respondent_id));
         data.insert("cell_fcst_seq".into(), JsonValue::unsigned(head.seq));
@@ -610,8 +718,149 @@ impl ServiceNode {
             data.insert("owning_context".into(), JsonValue::string("CELL-FCST (BD-038)"));
             data.insert("found_live".into(), JsonValue::Bool(true));
         }
+        let eligible = data.get("counted_eligible") == Some(&JsonValue::Bool(true));
+        let authentication = data.get("receipt_authentication").and_then(JsonValue::as_str).unwrap_or("not_verified");
+        let summary = format!("forecast {id}: {disposition} ({authentication}, counted_eligible={eligible}, {} corrections)",
+            history.corrections.len());
+        self.reply_ok(verb, Some(anchor.anchor_id.clone()), data, summary)
+    }
+
+    /// Recompute membership at one retained cut. Never return an opening, a
+    /// submitted proof or a partial cohort when a registration is inaccessible.
+    pub(super) fn forecast_population(
+        &self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str,
+    ) -> ServiceReply {
+        let invalid = || self.reply_refusal(verb, 201, "InvalidPopulation",
+            "Supply 1 to 128 registration IDs and optionally one retained as_of anchor only.",
+            ExitCode::Usage, vec![]);
+        if matches!(session.world, WorldId::Sim { .. }) {
+            return self.reply_refusal(verb, 305, "WorldMismatch", "A retained Shadow or Live cut is required.",
+                ExitCode::Authorization, vec![]);
+        }
+        let Some(JsonValue::Array(requested)) = args.get("registration_ids") else { return invalid(); };
+        if !(1..=128).contains(&requested.len())
+            || args.keys().any(|k| !matches!(k.as_str(), "registration_ids" | "as_of")) {
+            return invalid();
+        }
+        let mut ids = BTreeSet::new();
+        for value in requested {
+            let Some(id) = value.as_str() else { return invalid(); };
+            if !id.strip_prefix("fc_").is_some_and(|s| s.len() == 16
+                && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))) {
+                return invalid();
+            }
+            ids.insert(id);
+        }
+        let cut = match args.get("as_of") {
+            None => self.latest_anchor_id.as_deref(),
+            Some(value) => value.as_str(),
+        };
+        let Some(anchor) = cut.and_then(|id| self.anchor_at(id)) else { return invalid(); };
+        let head = anchor.contexts.get(&ContextId::CellFcst).copied().unwrap_or(ContextHead::GENESIS);
+        let time = anchor.record_time.supported().earliest().unix_seconds();
+        let digest = anchor.digest();
+        let denied = || self.forecast_reply_at_cut(self.forecast_not_found(verb), &anchor.anchor_id);
+        let mut rows = Vec::with_capacity(ids.len());
+        let mut eligible = Vec::new();
+        let mut totals = PopulationCounts::default();
+        let mut routes = BTreeMap::<String, PopulationCounts>::new();
+        for id in ids {
+            let Some(stored) = self.forecasts.get(id).filter(|stored| stored.committed
+                && stored.registration.world == session.world
+                && (stored.registration.author_principal == session.principal_id
+                    || session.roles.contains(&ServiceRoleCap::RepairAdmin))) else { return denied(); };
+            let history = match self.forecast_history_at(stored, head) {
+                Ok(Some(history)) => history,
+                Ok(None) => return denied(),
+                Err(_) => return self.forecast_reply_at_cut(
+                    self.verification_refusal(verb, VerificationError::Unavailable), &anchor.anchor_id),
+            };
+            if self.verify_forecast_source_access(session, stored, verb).is_err() { return denied(); }
+            let issued_nowcast = stored.registration.is_nowcast_at_issue;
+            let mut auth = "not_verified";
+            let mut effective = None;
+            let mut admissible = false;
+            let mut refusal = None;
+            let (state, reason) = if history.original.is_none() {
+                let mut in_period = false;
+                let mut overlaps = false;
+                if history.receipt.is_some() {
+                    match self.verify_log_receipt_at(stored, &history, None, time) {
+                        Ok(fields) => {
+                            auth = "timing_verified";
+                            in_period = fields.get("receipt_in_period") == Some(&JsonValue::Bool(true));
+                            overlaps = fields.get("receipt_before_target_start") != Some(&JsonValue::Bool(true));
+                        }
+                        Err(VerificationError::Denied) => return denied(),
+                        Err(_) => refusal = Some(608),
+                    }
+                }
+                if issued_nowcast { ("nowcast", Some("nowcast_at_issue")) }
+                else if in_period { ("nowcast", Some("in_period_receipt")) }
+                else if overlaps { ("excluded", Some("receipt_not_before_target")) }
+                else if refusal.is_some() { ("excluded", Some("receipt_unverified")) }
+                else { ("pending", Some(if history.receipt.is_some() { "awaiting_outcome" } else { "missing_receipt" })) }
+            } else {
+                match self.verify_forecast_history(session, stored, &history, &anchor.anchor_id, digest, time) {
+                    Ok(score) => {
+                        auth = "independently_verified";
+                        let disposition = score.effective_disposition().as_str();
+                        effective = Some(disposition);
+                        admissible = matches!(score.effective_disposition(),
+                            ResolutionDisposition::Counted | ResolutionDisposition::Nowcast);
+                        if prospective(&score) {
+                            eligible.push(JsonValue::string(id));
+                            ("counted", None)
+                        } else if issued_nowcast || disposition == "nowcast" { ("nowcast", Some("nowcast")) }
+                        else { ("excluded", Some(disposition)) }
+                    }
+                    Err(VerificationError::Denied) => return denied(),
+                    Err(error) => {
+                        refusal = Some(608);
+                        // An outcome or source mismatch cannot erase a separately
+                        // verifiable commitment. Keep its weaker timing claim.
+                        if self.verify_log_receipt_at(stored, &history, None, time).is_ok() {
+                            auth = "timing_verified";
+                        }
+                        if issued_nowcast { ("nowcast", Some("nowcast_at_issue")) }
+                        else if matches!(error, VerificationError::Unavailable) { ("excluded", Some("verification_unavailable")) }
+                        else { ("excluded", Some("verification_failed")) }
+                    }
+                }
+            };
+            // Group by the frozen question within this authorized private read.
+            let route = &stored.registration.question_id;
+            totals.record(state, auth != "not_verified", admissible, reason);
+            routes.entry(route.clone()).or_default().record(state, auth != "not_verified", admissible, reason);
+            rows.push(JsonValue::Object(BTreeMap::from([
+                ("registration_id".into(), JsonValue::string(id)),
+                ("route".into(), JsonValue::string(route)),
+                ("state".into(), JsonValue::string(state)),
+                ("protocol_disposition".into(), JsonValue::string(history.disposition())),
+                ("effective_disposition".into(), effective.map_or(JsonValue::Null, JsonValue::string)),
+                ("receipt_authentication".into(), JsonValue::string(auth)),
+                ("admissible".into(), JsonValue::Bool(admissible)),
+                ("counted_eligible".into(), JsonValue::Bool(state == "counted")),
+                ("exclusion_reason".into(), reason.map_or(JsonValue::Null, JsonValue::string)),
+                ("refusal_code".into(), refusal.map_or(JsonValue::Null, JsonValue::unsigned)),
+            ])));
+        }
+        let scope = if matches!(session.world, WorldId::Live { .. }) { "live" } else { "shadow" };
+        let mut data = totals.fields();
+        data.extend([
+            ("evaluation_scope".into(), JsonValue::string("retained_registrations")),
+            ("world_scope".into(), JsonValue::string(scope)),
+            ("cut_anchor_digest".into(), JsonValue::string(digest.to_hex())),
+            ("submitted".into(), JsonValue::unsigned(requested.len() as u64)),
+            ("unique_registrations".into(), JsonValue::unsigned(rows.len() as u64)),
+            ("eligible_registration_ids".into(), JsonValue::Array(eligible)),
+            ("registrations".into(), JsonValue::Array(rows)),
+            ("routes".into(), JsonValue::Object(routes.into_iter()
+                .map(|(k, counts)| (k, JsonValue::Object(counts.fields()))).collect())),
+        ]);
         self.reply_ok(verb, Some(anchor.anchor_id.clone()), data,
-            format!("forecast {id}: {disposition} ({} corrections)", history.corrections.len()))
+            format!("{scope} forecast population ({} counted, {} pending, {} nowcast, {} excluded)",
+                totals.counted, totals.pending, totals.nowcast, totals.excluded))
     }
 
     /// Verify timing of an existing commitment even while its target is outstanding.
@@ -663,6 +912,8 @@ impl ServiceNode {
             // receipt can still overlap the target or belong to a nowcast.
             ("receipt_before_target_start".into(),
                 JsonValue::Bool(window.latest_unix_secs < registration.target_start_unix_secs)),
+            ("receipt_in_period".into(),
+                JsonValue::Bool(window.earliest_unix_secs >= registration.target_start_unix_secs)),
         ]))
     }
 

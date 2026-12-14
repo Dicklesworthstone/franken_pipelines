@@ -3,7 +3,7 @@
 Exercises compiled `fplined` + `fpline` (+ compiled `xtask` when available) end-to-end:
   1. `filing.ingest` (Form 6 Page 700 fact -> candidate cut anchor `cut_anc`).
   2. `tariff.ceiling` (1 July 2026 exact oil index ceiling: 13906 * 1.014290 -> 14105).
-  3. `forecast.register` + `forecast.resolve` (blinded commitment + RFC3161 receipt -> counted).
+  3. Exercise forecast transport with ASCII bytes. Require independent verification to refuse them.
   4. `gate.register` (CI principal) for all 14 M0 blocking & product-release stages on `cut_anc`.
   5. `gate.run GATE-RB-01` -> PASS, and `gate.run GATE-RB-05` -> publishable=true.
   6. Adverse `KA-RB-01/nopr` FAIL -> `OB-M0-STOP` opens & `delivery_stopped=true` -> lead `stop`
@@ -272,7 +272,10 @@ def _run_suite(
             fcd = fc_env.get("data") or {}
             fc_id = str(fcd.get("registration_id", ""))
             fc_commit = str(fcd.get("commitment_digest", ""))
-            step_ok("slice.forecast_register", ms, rc == 0 and fc_id.startswith("fc_") and len(fc_commit) == 64, "accepted", f"forecast.register failed: {fc_env}", ex_fc)
+            step_ok("slice.forecast_register", ms,
+                    rc == 0 and fc_id.startswith("fc_") and len(fc_commit) == 64
+                    and fcd.get("counted_eligible") is False and fcd.get("receipt_authentication") == "not_verified",
+                    "accepted", "registration must not authenticate a receipt", ex_fc)
 
             proof_bytes = f"RFC3161-SLICE:{fc_commit}".encode("ascii")
             proof_hex = proof_bytes.hex()
@@ -296,10 +299,26 @@ def _run_suite(
                 },
                 fres_key,
             )
+            # Preserve the transport disposition while checking the independent scoring boundary.
+            resolution = fres_env.get("data") or {}
             step_ok(
                 "slice.forecast_resolve", ms,
-                rc == 0 and (fres_env.get("data") or {}).get("disposition") == "counted",
-                "accepted", f"forecast.resolve failed: {fres_env}", ex_fres,
+                rc == 0 and resolution.get("disposition") == "counted"
+                and resolution.get("counted_eligible") is False
+                and resolution.get("receipt_authentication") == "not_verified",
+                "accepted", "synthetic resolution was missing or promoted", ex_fres,
+            )
+            rc, verified, _, ex_verify, ms = cli.invoke(
+                op_cred, ["forecast", "show", fc_id, "--verify"], "forecast.show",
+                {"registration_id": fc_id, "verify": True}, None, anchor_before=fres_env.get("anchor"),
+            )
+            refusal = verified.get("refusal") or {}
+            step_ok(
+                "slice.forecast_synthetic_refused", ms,
+                rc == 7 and verified.get("event") == "refusal" and refusal.get("code") == "FPLINE-REF-608"
+                and not {"opening", "counted_eligible"}.intersection(verified.get("data") or {}),
+                "refused", "ASCII token must fail verification with 608", ex_verify,
+                {k: refusal[k] for k in ("code", "title")} if refusal else None,
             )
 
             # 4. Register all 14 M0 blocking + release stages via CI principal on cut_anc.

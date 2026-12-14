@@ -228,6 +228,15 @@ transparency-log receipt validation, FPLINE-REF-608 late-registration refusal
 The test quadrature is not a public numerical CRPS certificate. Python rehearsal
 of its analytic integration shape is not execution of the Rust implementation.
 
+## Schedule timing and prospective eligibility (BD-965)
+
+`ScheduleVerdict::timing_candidate()` reports only whether the supplied
+schedule meets the pre-period rules. It replaces the ambiguous
+`ScheduleVerdict.counted_eligible` field. The entire authenticated receipt
+window must follow the policy pin and information cutoff. M0 registration and
+review require its upper bound to precede every applicable publication and
+the February 26 limit. An M0 registration remains a nowcast.
+
 ## Known gaps
 
 No bead or gate closes from crate-local tests alone. Full BD-039 still

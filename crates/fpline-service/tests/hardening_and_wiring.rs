@@ -3279,6 +3279,19 @@ fn wave11_audit_fixes_witness_integrity_and_gate_core12() {
     assert_eq!(c12d.get("holdout_count"), Some(&JsonValue::unsigned(3)));
     assert_eq!(c12d.get("cell_gate_unchanged"), Some(&JsonValue::Bool(true)));
 
+    // A well-formed transport token, even with its matching digest, is not a
+    // signed checkpoint. Keep the valid policy and commitment fixed.
+    let slice = format!("RFC3161-SLICE:{}", cmt_dig.to_hex());
+    let mut synthetic = c12_args.clone();
+    let Some(JsonValue::Array(items)) = synthetic.get_mut("items") else { panic!("missing items") };
+    let JsonValue::Object(item) = &mut items[0] else { panic!("missing item") };
+    item.insert("proof_hex".into(), JsonValue::string(slice.bytes().map(|b| format!("{b:02x}")).collect::<String>()));
+    item.insert("inclusion_proof_digest".into(), JsonValue::string(hash(slice.as_bytes()).to_hex()));
+    let (denied, negative) = call(&mut node, &rev_cred, "gate.run", synthetic, None);
+    assert_eq!(denied, ExitCode::Authorization);
+    assert_eq!(negative.get("refusal").unwrap().get("code"), Some(&JsonValue::string("FPLINE-REF-608")));
+    assert_ne!(negative.get("data").and_then(|d| d.get("passed")), Some(&JsonValue::Bool(true)));
+
     // Wave-12 HIGH #3 & MED #10a: zero fc_ existence oracle, malformed hex checked before lookup, dup target_key rejected.
     let make_probe = |rid: &str, phex: &str| {
         let mut m = c12_args.clone();
@@ -3565,9 +3578,14 @@ fn wave12_audit_fixes_and_m0_engine_wiring() {
     // Wave-13 W12-SV-15: assert schedule_verdicts explicitly (CountedCandidate vs MissedDeadline/208).
     let JsonValue::Array(svs) = rl_env.get("data").unwrap().get("schedule_verdicts").unwrap() else { panic!("expected schedule_verdicts") };
     assert_eq!(svs[0].get("disposition"), Some(&JsonValue::string("CountedCandidate")));
-    assert_eq!(svs[0].get("counted_eligible"), Some(&JsonValue::Bool(true)));
+    assert_eq!(svs[0].get("timing_candidate"), Some(&JsonValue::Bool(true)));
+    assert_eq!(svs[0].get("counted_eligible"), Some(&JsonValue::Bool(false)));
+    for row in svs {
+        assert_eq!(row.get("receipt_authentication"), Some(&JsonValue::string("not_verified")));
+    }
     assert_eq!(svs[0].get("refusal_code"), Some(&JsonValue::Null));
     assert_eq!(svs[1].get("disposition"), Some(&JsonValue::string("MissedDeadline")));
+    assert_eq!(svs[1].get("timing_candidate"), Some(&JsonValue::Bool(false)));
     assert_eq!(svs[1].get("counted_eligible"), Some(&JsonValue::Bool(false)));
     assert_eq!(svs[1].get("refusal_code"), Some(&JsonValue::unsigned(208)));
     // AM-43: endpoint_only_crps refuses 617!

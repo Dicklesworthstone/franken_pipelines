@@ -944,6 +944,10 @@ fn parse_daemon_command_opt(
                 i += 2;
             }
             "--as-of" if i + 1 < rest.len() => {
+                if verb == "forecast.real_lane.evaluate" &&
+                    (args.contains_key("as_of") || !canonical_anchor_id(rest[i + 1])) {
+                    return Err("real-lane evaluation requires a single canonical --as-of anchor");
+                }
                 args.insert("as_of".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
@@ -1504,6 +1508,12 @@ fn parse_daemon_command_opt(
             }
             "--baseline-file" if i + 1 < rest.len() => {
                 insert_json_arg(&mut args, "baseline", rest[i + 1], true, false, "duplicate or conflicting --baseline-json / --baseline-file", "invalid JSON in --baseline-file", "--baseline-file must contain a JSON object")?;
+                i += 2;
+            }
+            "--registration-ids-json" if verb == "forecast.real_lane.evaluate" && i + 1 < rest.len() => {
+                insert_json_arg(&mut args, "registration_ids", rest[i + 1], false, true,
+                    "duplicate --registration-ids-json", "invalid JSON for --registration-ids-json",
+                    "--registration-ids-json must be a JSON array")?;
                 i += 2;
             }
             "--schedules-json" if i + 1 < rest.len() => {
@@ -3857,6 +3867,17 @@ mod tests {
         assert_eq!(rv.args.get("anchor"), Some(&JsonValue::string("anc_0000000000000001")));
         let rl = parse_daemon_command(&["forecast", "real-lane", "evaluate", "--cards-json", "[]", "--baseline-json", "{}", "--peer-uid", "1000"]).unwrap().unwrap();
         assert_eq!(rl.verb, "forecast.real_lane.evaluate");
+        let population = ["forecast", "real-lane", "evaluate", "--registration-ids-json",
+            r#"["fc_0123456789abcdef"]"#, "--as-of", "anc_0000000000000001"];
+        let request = parse_daemon_command(&population).unwrap().unwrap();
+        assert_eq!(request.args["registration_ids"], JsonValue::Array(vec![JsonValue::string("fc_0123456789abcdef")]));
+        assert_eq!(request.args["as_of"], JsonValue::string("anc_0000000000000001"));
+        for extra in [["--as-of", "anc_0000000000000002"], ["--registration-ids-json", "[]"]] {
+            let mut duplicate = population.to_vec();
+            duplicate.extend(extra);
+            assert!(parse_daemon_command(&duplicate).is_err());
+        }
+        assert!(parse_daemon_command(&["forecast", "real-lane", "evaluate", "--registration-ids-json", "{}"]).is_err());
         let pe = parse_daemon_command(&["position", "event", "list", "--as-of-unix", "1700000000", "--required-right", "r1", "--required-right", "r2", "--peer-uid", "1000"]).unwrap().unwrap();
         assert_eq!(pe.verb, "position.event.list");
         assert!(matches!(pe.args.get("required_rights"), Some(JsonValue::Array(a)) if a.len() == 2));
