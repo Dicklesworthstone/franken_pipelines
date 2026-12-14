@@ -375,6 +375,37 @@ fn parse_daemon_command_opt(
                 args.insert("verify_rebuild".into(), JsonValue::Bool(true));
                 i += 1;
             }
+            flag @ ("--from-unit" | "--from" | "--to-unit" | "--to" | "--value" | "--from-basis" | "--to-basis")
+                if verb == "units.conversion.run" =>
+            {
+                let value = rest.get(i + 1).filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+                    .ok_or("missing unit conversion argument")?;
+                let key = flag[2..].trim_end_matches("-unit").replace('-', "_");
+                if args.insert(key, JsonValue::string(*value)).is_some() {
+                    return Err("supply each conversion argument once, including aliases");
+                }
+                i += 2;
+            }
+            flag @ ("--same-base" | "--ideal") if verb == "units.conversion.run" => {
+                if args.insert(flag[2..].replace('-', "_"), JsonValue::Bool(true)).is_some() {
+                    return Err("supply each conversion flag once");
+                }
+                i += 1;
+            }
+            flag @ ("--kind" | "--basis" | "--tariff") if verb == "units.basis.list" => {
+                let value = rest.get(i + 1).filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+                    .ok_or("missing basis filter")?;
+                if args.insert(flag[2..].into(), JsonValue::string(*value)).is_some() {
+                    return Err("supply each basis filter once");
+                }
+                i += 2;
+            }
+            "--registered" if verb == "units.basis.list" => {
+                if args.insert("registered".into(), JsonValue::Bool(true)).is_some() {
+                    return Err("supply --registered once");
+                }
+                i += 1;
+            }
             "--from" if i + 1 < rest.len() => {
                 args.insert("from".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -1368,18 +1399,6 @@ fn parse_daemon_command_opt(
                 args.insert("value".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
-            "--from-unit" if i + 1 < rest.len() => {
-                args.insert("from".into(), JsonValue::string(rest[i + 1]));
-                i += 2;
-            }
-            "--to-unit" if i + 1 < rest.len() => {
-                args.insert("to".into(), JsonValue::string(rest[i + 1]));
-                i += 2;
-            }
-            "--same-base" => {
-                args.insert("same_base".into(), JsonValue::Bool(true));
-                i += 1;
-            }
             "--venue" if i + 1 < rest.len() => {
                 args.insert("venue".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -1882,6 +1901,14 @@ fn parse_daemon_command_opt(
         );
     }
 
+    if verb == "units.conversion.run" {
+        let named = args.contains_key("from_basis");
+        if named != args.contains_key("to_basis") || (!named && args.contains_key("ideal"))
+            || (named && args.contains_key("same_base"))
+        {
+            return Err("pair --from-basis and --to-basis for registered conversions, including --ideal. Omit --same-base with named bases");
+        }
+    }
     let peer_uid = match peer_uid {
         Some(uid) => uid,
         None => fpline_runtime::current_euid()
@@ -3502,6 +3529,26 @@ mod tests {
         assert_eq!(gd.verb, "time.gasday.show");
         assert_eq!(gd.args.get("date"), Some(&JsonValue::string("2026-03-07")));
         assert_eq!(gd.args.get("zone"), Some(&JsonValue::string("America/Chicago")));
+
+        let filtered = parse_daemon_command(&["units", "basis", "list", "--registered",
+            "--kind", "std_gas_volume", "--tariff", "TRF-SYNTHETIC-US", "--basis", "BASE-US"]).unwrap().unwrap();
+        assert_eq!(filtered.args["registered"], JsonValue::Bool(true));
+        assert_eq!(filtered.args["tariff"], JsonValue::string("TRF-SYNTHETIC-US"));
+        assert_eq!(filtered.args["basis"], JsonValue::string("BASE-US"));
+        let mut words = vec!["units", "conversion", "run", "--from-unit", "Mcf", "--to", "10^3m3", "--value", "-1.000"];
+        for bad in [&["--from", "Mcf"][..], &["--from-basis", "A"], &["--ideal"], &["--to-basis", "--ideal"]] {
+            let mut invalid = words.clone();
+            invalid.extend_from_slice(bad);
+            assert!(parse_daemon_command(&invalid).is_err(), "{bad:?}");
+        }
+        words.extend(["--from-basis", "BASE-US", "--to-basis", "BASE-CA", "--ideal"]);
+        let named = parse_daemon_command(&words).unwrap().unwrap();
+        assert_eq!(named.args["from_basis"], JsonValue::string("BASE-US"));
+        assert_eq!(named.args["to_basis"], JsonValue::string("BASE-CA"));
+        assert_eq!(named.args["ideal"], JsonValue::Bool(true));
+        assert_eq!(named.args["value"], JsonValue::string("-1.000"));
+        words.push("--same-base");
+        assert!(parse_daemon_command(&words).is_err());
 
         let ub = parse_daemon_command(&["units", "basis", "list", "--kind", "energy"]).unwrap().unwrap();
         assert_eq!(ub.verb, "units.basis.list");

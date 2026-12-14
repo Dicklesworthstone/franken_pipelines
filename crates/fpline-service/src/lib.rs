@@ -125,6 +125,7 @@ pub mod wngsr_store;
 pub mod idempotency;
 mod meas_ep;
 mod question_verbs;
+mod unit_verbs;
 pub mod session;
 pub mod socket;
 #[cfg(feature = "m0")]

@@ -395,6 +395,37 @@ private archive diagnostics and transitive clock uncertainty. Source policies
 and issuer acts are synthetic fixtures; the tests require execution through
 the repository's prescribed Rust runner.
 
+### Exact unit inspection
+
+`units basis list` and `units conversion run` require PublicRead. The public
+list contains declared symbols and cited constants. For example,
+`fpline units conversion run --value 101.325 --from kPa --to psia` returns
+the exact fraction. Unqualified Dth and MMBtu use the IT definition. Changing
+gas or liquid volume units without named bases requires an explicit
+`--same-base` acknowledgement. Gauge pressure requires atmospheric evidence
+(183) and converting gas volume to energy requires a heating-value claim (181).
+
+On an M0 daemon with an installed filing registry, a configured internal
+reader with OperatorRead, current internal content entitlement and current
+source rights can also run the following commands.
+
+```sh
+fpline units basis list --registered --kind std_gas_volume
+fpline units basis list --tariff "$tariff_id"
+fpline units conversion run --value 1000.000 --from Mcf --from-basis "$source_id" \
+  --to '10^3m3' --to-basis "$target_id" --ideal
+```
+
+The tariff filter matches an exact source reference. Use `--basis` for one
+installed ID. The registry supplies both symbols and definitions. An absent
+selection refuses with 184. Incompatible bases refuse with 180. Only explicit
+`--ideal` applies the absolute pressure and temperature ratios, and the water
+basis must match. The result carries a `modelled_uncalibrated` evidence cap.
+JSON includes the original decimal scale, cited factors, exact numerator and
+denominator, and a decimal only when it terminates within 18 places.
+Inspection leaves `rounding_rule` null and writes no quantity or claim.
+A tariff reference alone establishes neither a calendar nor an entitlement.
+
 ### Typed filing RPCs and operational forecast inputs
 
 The owner installs `FilingReadConfig` with the unit registry, current disclosure

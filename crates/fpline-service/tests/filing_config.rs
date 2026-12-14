@@ -45,6 +45,127 @@ fn minimal() -> JsonValue {
 }
 
 #[test]
+fn installed_bases_drive_cited_exact_conversions_only_for_authorized_readers() {
+    use fpline_service::{CallerSurface, ServiceRoleCap, SessionCredential};
+    const US: &str = "BASE-US-1473-60F-DRY";
+    const CA: &str = "BASE-CA-101325-15C";
+    const LIST: &str = "units.basis.list";
+    const RUN: &str = "units.conversion.run";
+    let filing = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
+    let mut rig = Rig::new(&[&filing]);
+    for grant in &mut rig.fixture.current_rights {
+        grant.validity = TimeInterval::new(at(-100), at(101)).unwrap();
+    }
+    rig.fixture.refresh_disclosure(2);
+    let mut config = configuration(&rig);
+    *path(&mut config, &["registry", "bindings"]) = JsonValue::Array(
+        [(US, "Mcf"), (CA, "10^3m3"), ("BTU-IT", "Dth"), ("SI", "GJ")].into_iter()
+            .map(|(basis, unit)| object([("basis", text(basis)), ("unit", text(unit))])).collect(),
+    );
+    let roles = BTreeSet::from([ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead]);
+    let mut issue = |principal: &str, roles| rig.node.sessions_mut().issue(
+        principal, roles, CallerSurface::InteractiveHuman, "fplined", 501,
+    );
+    let public = issue("reader", BTreeSet::from([ServiceRoleCap::PublicRead]));
+    let other = issue("unconfigured", roles.clone());
+    let reader = issue("reader", roles);
+    let request = |credential: &SessionCredential, verb: &str, args| ServiceRequest {
+        credential: credential.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: verb.into(), idempotency_key: None, args,
+    };
+    let list = BTreeMap::from([
+        ("registered".into(), JsonValue::Bool(true)), ("kind".into(), text("std_gas_volume")),
+        ("tariff".into(), text("TRF-SYNTHETIC-US")),
+    ]);
+    let rebase = BTreeMap::from([
+        ("value".into(), text("1000.000")), ("from".into(), text("Mcf")), ("to".into(), text("10^3m3")),
+        ("from_basis".into(), text(US)), ("to_basis".into(), text(CA)), ("ideal".into(), JsonValue::Bool(true)),
+    ]);
+    let absent = rig.node.dispatch(request(&reader, LIST, list.clone()));
+    assert_eq!(absent.envelope.refusal().unwrap().code(), 270);
+    install(&mut rig, &config);
+    let before = rig.node.ledger().all_heads();
+    for credential in [&public, &other] {
+        for (verb, args) in [(LIST, &list), (RUN, &rebase)] {
+            let rejected = rig.node.dispatch(request(credential, verb, args.clone()));
+            assert_eq!(rejected.envelope.refusal().unwrap().code(), 306, "{}", rejected.human);
+            assert!(rejected.envelope.data().is_empty());
+            assert!(!rejected.human.contains("TRF-SYNTHETIC"));
+        }
+    }
+    let listed = rig.node.dispatch(request(&reader, LIST, list.clone()));
+    assert_eq!(listed.exit, ExitCode::Ok, "{}", listed.human);
+    assert!(listed.human.contains(US) && !listed.human.contains(CA));
+    let JsonValue::Array(rows) = &listed.envelope.data()["bases"] else { panic!("missing bases") };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("basis"), Some(&text(US)));
+    let source = rows[0].get("source").unwrap();
+    assert_eq!(source.get("reference"), Some(&text("TRF-SYNTHETIC-US")));
+    assert_eq!(source.get("origin"), Some(&text("synthetic")));
+    assert_eq!(source.get("algorithm"), Some(&text("sha256")));
+    let btu = rig.node.dispatch(request(&reader, LIST, BTreeMap::from([("basis".into(), text("BTU-IT"))])));
+    let JsonValue::Array(definitions) = &btu.envelope.data()["bases"] else { panic!("missing energy definitions") };
+    assert_eq!(definitions.len(), 1);
+    assert_eq!(definitions[0].get("btu"), Some(&text("IT")));
+    assert_eq!(source.get("digest"), Some(&text("691b185de65aa938171f1689a4ae223132a554c7dc79390c54dc756073f12323")));
+    let mut absent = list.clone();
+    absent.insert("tariff".into(), text("TRF-UNKNOWN"));
+    let absent = rig.node.dispatch(request(&reader, LIST, absent));
+    assert_eq!(absent.envelope.refusal().unwrap().code(), 184);
+
+    let reply = rig.node.dispatch(request(&reader, RUN, rebase.clone()));
+    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    let data = reply.envelope.data();
+    // Independently reduced from 1000 Mcf × 28.316846592 × P_us/P_ca × T_ca/T_us ÷ 1000.
+    assert_eq!(data["result_numerator"], text("110983515677091737911539"));
+    assert_eq!(data["result_denominator"], text("3917824609375000000000"));
+    assert_eq!(data["source_scale"], JsonValue::unsigned(3));
+    assert_eq!(data["rounding_rule"], JsonValue::Null);
+    assert_eq!(data["evidence_cap"], text("modelled_uncalibrated"));
+    assert_eq!(data["same_base_assumed"], JsonValue::Bool(false));
+    let JsonValue::Array(factors) = &data["factors"] else { panic!("missing cited factors") };
+    assert_eq!(factors.len(), 6);
+    assert_eq!(factors[1].get("source"), Some(source));
+    assert_eq!(factors[2].get("source").and_then(|s| s.get("reference")), Some(&text("TRF-SYNTHETIC-CA")));
+    let replay = rig.node.dispatch(request(&reader, RUN, rebase.clone()));
+    assert_eq!(replay.envelope.data(), data);
+    for (key, value, code) in [
+        ("from", text("10^3m3"), 180), ("ideal", JsonValue::Bool(false), 180),
+        ("from_basis", text("BASE-MISSING"), 184), ("same_base", JsonValue::Bool(true), 201),
+        ("factor", text("1"), 184), ("from", text("psig"), 183),
+    ] {
+        let mut invalid = rebase.clone();
+        invalid.insert(key.into(), value);
+        let reply = rig.node.dispatch(request(&reader, RUN, invalid));
+        assert_eq!(reply.envelope.refusal().unwrap().code(), code, "{key} {}", reply.human);
+    }
+    let mut missing = rebase.clone();
+    missing.remove("to_basis");
+    let reply = rig.node.dispatch(request(&reader, RUN, missing));
+    assert_eq!(reply.envelope.refusal().unwrap().code(), 201);
+    let mut energy = rebase.clone();
+    energy.remove("ideal");
+    energy.insert("to".into(), text("GJ"));
+    energy.insert("to_basis".into(), text("SI"));
+    let reply = rig.node.dispatch(request(&reader, RUN, energy.clone()));
+    assert_eq!(reply.envelope.refusal().unwrap().code(), 181);
+    energy.insert("from".into(), text("Dth"));
+    energy.insert("from_basis".into(), text("BTU-IT"));
+    energy.insert("value".into(), text("1"));
+    let reply = rig.node.dispatch(request(&reader, RUN, energy));
+    assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    assert_eq!(reply.envelope.data()["exact_decimal"], text("1.05505585262"));
+    assert_eq!(reply.envelope.data()["evidence_cap"], text("exact_definition"));
+    rig.set_time(101);
+    for (verb, args) in [(LIST, list), (RUN, rebase)] {
+        let expired = rig.node.dispatch(request(&reader, verb, args));
+        assert_eq!(expired.envelope.refusal().unwrap().code(), 306, "{}", expired.human);
+        assert!(expired.envelope.data().is_empty());
+    }
+    assert_eq!(rig.node.ledger().all_heads(), before);
+}
+
+#[test]
 fn owner_bundle_restores_typed_filing_reads_with_current_rights_and_service_time() {
     let filing = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
     let mut rig = Rig::new(&[&filing]);

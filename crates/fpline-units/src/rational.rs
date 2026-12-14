@@ -566,13 +566,7 @@ fn round_factor_ratio(
     if numerators.contains(&0) {
         return round_product_wide(Wide::from(0), Wide::from(1), negative, mode);
     }
-    for numerator in &mut numerators {
-        for denominator in &mut denominators {
-            let common = gcd(*numerator, *denominator);
-            *numerator /= common;
-            *denominator /= common;
-        }
-    }
+    cancel_factors(&mut numerators, &mut denominators);
     let numerator = numerators
         .into_iter()
         .try_fold(Wide::from(1), Wide::checked_mul_u128)?;
@@ -580,6 +574,37 @@ fn round_factor_ratio(
         .into_iter()
         .try_fold(Wide::from(1), Wide::checked_mul_u128)?;
     round_product_wide(numerator, denominator, negative, mode)
+}
+
+fn cancel_factors(numerators: &mut [u128], denominators: &mut [u128]) {
+    for numerator in numerators {
+        for denominator in &mut *denominators {
+            let common = gcd(*numerator, *denominator);
+            *numerator /= common;
+            *denominator /= common;
+        }
+    }
+}
+
+/// Physical factors can include a large pressure followed by its reciprocal.
+/// Reduce the entire chain before checking the exact result's storage bounds.
+pub(crate) fn exact_factor_product(
+    factors: impl ExactSizeIterator<Item = Rational>,
+) -> Result<Rational, UnitError> {
+    let mut numerators = Vec::with_capacity(factors.len());
+    let mut denominators = Vec::with_capacity(factors.len());
+    for factor in factors {
+        if !factor.is_positive() {
+            return Err(UnitError::Invalid("nonpositive conversion factor"));
+        }
+        numerators.push(factor.numerator.unsigned_abs());
+        denominators.push(factor.denominator);
+    }
+    cancel_factors(&mut numerators, &mut denominators);
+    let product = |parts: Vec<u128>| {
+        parts.into_iter().try_fold(1u128, u128::checked_mul).ok_or(UnitError::Overflow)
+    };
+    Rational::new(signed(product(numerators)?, false)?, product(denominators)?)
 }
 
 /// Parse an exact signed decimal string (`[-]digits[.digits]`) into a `Rational` without floating-point intermediates.

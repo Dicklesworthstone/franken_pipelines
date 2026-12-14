@@ -3,6 +3,78 @@ mod support;
 use support::*;
 
 #[test]
+fn exact_inspection_and_rounded_gas_conversion_use_the_same_cited_factors() {
+    let registry = registry();
+    let a = id("BASE-US-1473-60F-DRY");
+    let b = id("BASE-REF-14696-60F-DRY");
+    let calculate = |value, from, to| calculate_basis_change(
+        value, (Unit::Mcf, from), (Unit::Mcf, to), BasisOperation::IdealGasRebase, &registry,
+    );
+    let input = Rational::from_integer(1000);
+    let ideal = calculate(input, &a, &b).unwrap();
+    assert_eq!(ideal.value, oracles::oracle("KA-SUB-01").exact);
+    assert_eq!(ideal.cap, EvidenceCap::ModelledUncalibrated);
+    assert_eq!(calculate(ideal.value, &b, &a).unwrap().value, input);
+    let rounded = rebase_gas(
+        &qty::<GasVolume>(1_000_000, 3, a.as_str()), &b,
+        MeasurementContext { meter: &meter(), period: period() },
+        &Compressibility::Ideal, 3, &rule(), &registry,
+    ).unwrap();
+    assert_eq!(ideal.factors, rounded.receipt.factors);
+    assert_eq!(rounded.quantity.mantissa(), 1_002_314);
+    for value in [i128::MIN, 0, i128::MAX] {
+        let v = Rational::from_integer(value);
+        assert_eq!(calculate(v, &a, &a).unwrap().value, v);
+    }
+    assert_eq!(calculate(Rational::from_integer(i128::MAX), &a, &b), Err(UnitError::Overflow));
+    assert_eq!(calculate_basis_change(input, (Unit::Mcf, &a), (Unit::Mcf, &b),
+        BasisOperation::Convert, &registry).unwrap_err().code(), Some("FPLINE-REF-180"));
+}
+
+#[test]
+fn ideal_inspection_cancels_before_multiplication_and_refuses_changes_in_water_basis() {
+    let dry = gas(Rational::from_integer(i128::MAX), PressureUnit::Pascal,
+        TempAbs::fahrenheit(Rational::from_integer(60)).unwrap());
+    let wet = GasBase { water: WaterBasis::Saturated, ..dry.clone() };
+    let (a, b) = (id("BASE-DRY"), id("BASE-WET"));
+    let row = |name, base| BasisRow::new(name, Unit::Mcf, BasisDefinition::Gas(base), source()).unwrap();
+    let registry = Registry::new([row(a.clone(), dry), row(b.clone(), wet)], []).unwrap();
+    let calculate = |target| calculate_basis_change(
+        Rational::ONE, (Unit::Mcf, &a), (Unit::Mcf, target), BasisOperation::IdealGasRebase, &registry,
+    );
+    // The volume factor times the pressure cannot fit before the reciprocal cancels it.
+    let identity = calculate(&a).unwrap();
+    assert_eq!(identity.factors[0].value.checked_mul(identity.factors[1].value), Err(UnitError::Overflow));
+    assert_eq!(identity.multiplier, Rational::ONE);
+    assert_eq!(identity.value, Rational::ONE);
+    assert_eq!(calculate(&b).unwrap_err().code(), Some("FPLINE-REF-181"));
+}
+
+#[test]
+fn exact_basis_calculation_checks_both_units_and_uses_the_named_btu_definition() {
+    let registry = registry();
+    let calculate = |from, a: &str, to, b: &str| calculate_basis_change(
+        Rational::ONE, (from, &id(a)), (to, &id(b)), BasisOperation::Convert, &registry,
+    );
+    let it = calculate(Unit::Dth, "BTU-IT", Unit::Gigajoule, "SI").unwrap();
+    let other = calculate(Unit::Mmbtu, "BTU-59F", Unit::Gigajoule, "SI").unwrap();
+    assert_eq!(it.value, constants::dth_it_gigajoules());
+    assert_eq!(other.value, Rational::new(2637, 2500).unwrap());
+    assert_ne!(it.value, other.value);
+    assert_eq!(other.cap, EvidenceCap::ExactDefinition);
+    assert_eq!(other.factors.len(), 2);
+    assert_eq!(other.factors[0].source, source());
+    for (from, a, to, b, code) in [
+        (Unit::Dth, "BTU-59F", Unit::Gigajoule, "SI", "FPLINE-REF-180"),
+        (Unit::Dth, "BTU-IT", Unit::Dth, "BTU-UNKNOWN", "FPLINE-REF-184"),
+        (Unit::Mcf, "BASE-US-1473-60F-DRY", Unit::Dth, "BTU-IT", "FPLINE-REF-181"),
+        (Unit::Barrel, "BASE-BBL-60F-GSV", Unit::Barrel, "BASE-BBL-60F-NSV", "FPLINE-REF-180"),
+    ] {
+        assert_eq!(calculate(from, a, to, b).unwrap_err().code(), Some(code));
+    }
+}
+
+#[test]
 fn ideal_rebase_and_inverse_match_independent_oracle() {
     let registry = registry();
     let m = meter();

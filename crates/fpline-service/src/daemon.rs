@@ -2966,32 +2966,22 @@ impl ServiceNode {
     pub(crate) fn handle_units_basis_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         use fpline_units::Unit as U;
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("units.basis.list", &e); }
+        if args.keys().any(|k| k != "kind") {
+            if let Some(JsonValue::String(kind)) = args.get("kind")
+                && !ALL_UNITS.iter().map(|(u, _)| *u).chain([U::Kilogram, U::KgPerCubicMetre])
+                    .any(|u| u.kind().name() == kind.trim())
+            {
+                return self.reply_refusal("units.basis.list", 201, "InvalidKind",
+                    "Unknown unit kind filter.", ExitCode::Usage, vec![]);
+            }
+            return self.handle_registered_bases(session, args);
+        }
         const ALL_UNITS: [(U, Option<&str>); 19] = [(U::Dth, Some("BTU-IT")), (U::Mmbtu, Some("BTU-IT")), (U::Gigajoule, Some("SI")), (U::Mcf, None), (U::ThousandCubicMetres, None), (U::Barrel, None), (U::CubicMetre, None), (U::BarrelMile, None), (U::Hour, Some("BASE-HOUR")), (U::Second, Some("SI")), (U::MechanicalHorsepower, Some("BASE-HP-MECH")), (U::Watt, Some("SI")), (U::Mile, Some("BASE-MILE")), (U::Metre, Some("SI")), (U::Pascal, Some("SI")), (U::Kelvin, Some("SI")), (U::KelvinDelta, Some("SI")), (U::Fraction, Some("SI")), (U::FractionDelta, Some("SI"))];
         let kind_filter = match args.get("kind") { None | Some(JsonValue::Null) => None, Some(JsonValue::String(s)) => { let k = s.trim(); if !ALL_UNITS.iter().any(|(u, _)| u.kind().name() == k) { return self.reply_refusal("units.basis.list", 201, "InvalidKind", "unknown unit kind filter.", ExitCode::Usage, vec![]); } Some(k) }, Some(_) => return self.reply_refusal("units.basis.list", 201, "InvalidKind", "kind must be a string.", ExitCode::Usage, vec![]) };
         let units: Vec<JsonValue> = ALL_UNITS.iter().filter(|(u, _)| kind_filter.is_none_or(|k| u.kind().name() == k)).map(|(u, basis)| JsonValue::Object(BTreeMap::from([("symbol".into(), JsonValue::string(u.symbol())), ("kind".into(), JsonValue::string(u.kind().name())), ("default_basis".into(), basis.map_or(JsonValue::Null, JsonValue::string)), ("target_scale".into(), JsonValue::unsigned(u64::from(u.target_scale()))), ("requires_cited_tariff_row".into(), JsonValue::Bool(basis.is_none()))]))).collect();
         let constants: Vec<JsonValue> = fpline_units::constants::all().into_iter().map(|c| JsonValue::Object(BTreeMap::from([("id".into(), JsonValue::string(c.id)), ("numerator".into(), JsonValue::string(c.value.numerator().to_string())), ("denominator".into(), JsonValue::string(c.value.denominator().to_string())), ("source".into(), JsonValue::string(c.source))]))).collect();
         let data = BTreeMap::from([("units".into(), JsonValue::Array(units.clone())), ("constants".into(), JsonValue::Array(constants.clone())), ("tariff_gas_and_liquid_bases_require_cited_rows".into(), JsonValue::Bool(true)), ("heating_value_requires_claim".into(), JsonValue::Bool(true))]);
         self.reply_ok("units.basis.list", self.latest_anchor_id.clone(), data, format!("{} unit(s), {} exact §38.2 constant(s)", units.len(), constants.len()))
-    }
-
-    pub(crate) fn handle_units_conversion_run(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
-        use fpline_units::{KindId, Rational, Unit as U, constants as c};
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("units.conversion.run", &e); }
-        let raw_val = match args.get("value") { Some(JsonValue::String(s)) | Some(JsonValue::Number(s)) => s.as_str(), _ => return self.reply_refusal("units.conversion.run", 201, "InvalidValue", "value must be a plain non-scientific signed decimal string or JSON number.", ExitCode::Usage, vec![]) };
-        let Ok(val) = fpline_units::rational::parse_exact_decimal_rational(raw_val) else { return self.reply_refusal("units.conversion.run", 201, "InvalidValue", "value must be a plain non-scientific finite signed decimal fitting exact i128 rational arithmetic.", ExitCode::Usage, vec![]); };
-        let (Some(fs), Some(ts)) = (args.get("from").and_then(JsonValue::as_str), args.get("to").and_then(JsonValue::as_str)) else { return self.reply_refusal("units.conversion.run", 201, "InvalidArg", "from and to unit symbols are required strings.", ExitCode::Usage, vec![]); };
-        let (Ok(from), Ok(to)) = (U::parse(fs.trim()), U::parse(ts.trim())) else { return self.reply_refusal("units.conversion.run", 184, "UndeclaredUnit", "from or to is not a declared fpline-units symbol.", ExitCode::DomainLaw, vec![]); };
-        let same_base = match args.get("same_base") { None | Some(JsonValue::Null) => false, Some(JsonValue::Bool(b)) => *b, Some(_) => return self.reply_refusal("units.conversion.run", 201, "InvalidArg", "same_base must be a boolean.", ExitCode::Usage, vec![]) };
-        if matches!((from.kind(), to.kind()), (KindId::GasVolume, KindId::Energy) | (KindId::Energy, KindId::GasVolume)) { return self.reply_refusal("units.conversion.run", 181, "HeatingValueOrEosMismatch", "Gas volume to energy conversion requires an admitted heating-value claim.", ExitCode::DomainLaw, vec![]); }
-        if from.kind() != to.kind() { return self.reply_refusal("units.conversion.run", 180, "BasisMismatch", "Cannot convert between incompatible unit kinds.", ExitCode::DomainLaw, vec![]); }
-        if matches!(from.kind(), KindId::GasVolume | KindId::LiquidVolume) && from != to && !same_base { return self.reply_refusal("units.conversion.run", 180, "BasisMismatch", "Gas/liquid volume unit conversion requires explicit same_base=true or a cited tariff base row.", ExitCode::DomainLaw, vec![]); }
-        if let Err(e) = fpline_units::Repr::validate(&val, from.kind()) { return self.reply_refusal("units.conversion.run", 201, "InvalidValue", &e.to_string(), ExitCode::Usage, vec![]); }
-        let si = |u: U| match u { U::Dth | U::Mmbtu => c::dth_it_gigajoules(), U::Hour => c::hour_seconds(), U::MechanicalHorsepower => c::mechanical_horsepower_watts(), U::Mile => c::mile_metres(), U::Mcf => c::mcf_cubic_metres(), U::ThousandCubicMetres => Rational::from_integer(1000), U::Barrel => c::barrel_cubic_metres(), _ => Rational::ONE };
-        let Ok(factor) = si(from).checked_div(si(to)) else { return self.reply_refusal("units.conversion.run", 201, "NumericOverflow", "exact rational factor overflowed i128 bounds.", ExitCode::Usage, vec![]); };
-        let Ok(res) = val.checked_mul(factor) else { return self.reply_refusal("units.conversion.run", 201, "NumericOverflow", "exact rational conversion overflowed i128 bounds.", ExitCode::Usage, vec![]); };
-        let dec = fpline_units::rational::format_terminating_decimal(res, 18);
-        let data = BTreeMap::from([("from".into(), JsonValue::string(from.symbol())), ("to".into(), JsonValue::string(to.symbol())), ("kind".into(), JsonValue::string(from.kind().name())), ("value".into(), JsonValue::string(raw_val.trim())), ("factor_numerator".into(), JsonValue::string(factor.numerator().to_string())), ("factor_denominator".into(), JsonValue::string(factor.denominator().to_string())), ("result_numerator".into(), JsonValue::string(res.numerator().to_string())), ("result_denominator".into(), JsonValue::string(res.denominator().to_string())), ("exact_decimal".into(), dec.as_ref().map_or(JsonValue::Null, JsonValue::string)), ("same_base_assumed".into(), JsonValue::Bool(same_base && matches!(from.kind(), KindId::GasVolume | KindId::LiquidVolume) && from != to)), ("evidence_cap".into(), JsonValue::string("exact_definition"))]);
-        self.reply_ok("units.conversion.run", self.latest_anchor_id.clone(), data, format!("{} {} = {}/{} {}", raw_val.trim(), from.symbol(), res.numerator(), res.denominator(), to.symbol()))
     }
 
     #[cfg(feature = "m0")]

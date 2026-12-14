@@ -1485,6 +1485,21 @@ fn wave6_time_units_verbs_real_tzif_and_archive_dest() {
         call(n, &pub_cred, "units.conversion.run", a, None)
     };
     let (ce1, cv1) = conv(&mut node, "1", "Dth", "MMBtu", None);
+    let (exit, pressure) = conv(&mut node, "101.325", "kPa", "psia", None);
+    assert_eq!(exit, ExitCode::Ok, "{pressure:?}");
+    let p = pressure.get("data").unwrap();
+    assert_eq!(p.get("result_numerator"), Some(&JsonValue::string("18677382000000")));
+    assert_eq!(p.get("result_denominator"), Some(&JsonValue::string("1270920461503")));
+    assert_eq!(p.get("exact_decimal"), Some(&JsonValue::Null));
+    assert_eq!(p.get("source_scale"), Some(&JsonValue::unsigned(3)));
+    assert_eq!(p.get("evidence_cap"), Some(&JsonValue::string("exact_definition")));
+    let Some(JsonValue::Array(factors)) = p.get("factors") else { panic!("missing pressure factors") };
+    assert_eq!(factors[1].get("source").and_then(|s| s.get("id")), Some(&JsonValue::string("CONST-PSI-PA")));
+    for (from, to) in [("psig", "Pa"), ("kPa", "kPag")] {
+        let (exit, gauge) = conv(&mut node, "1", from, to, None);
+        assert_eq!(exit, ExitCode::DomainLaw);
+        assert_eq!(gauge.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string("FPLINE-REF-183")));
+    }
     assert_eq!(ce1, ExitCode::Ok);
     assert_eq!(cv1.get("data").unwrap().get("exact_decimal"), Some(&JsonValue::string("1")));
     let (ce2, cv2) = conv(&mut node, "1", "Dth", "GJ", None);

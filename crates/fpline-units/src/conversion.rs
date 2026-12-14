@@ -43,6 +43,57 @@ pub struct Conversion<K: Kind> {
     pub receipt: ConversionReceipt,
 }
 
+/// An unrounded calculation for inspection. Authority quantities still need
+/// the registered scale and rounding rule used by `convert_basis` or `rebase_gas`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExactBasisCalculation {
+    pub value: Rational,
+    pub multiplier: Rational,
+    pub factors: Vec<Factor>,
+    pub cap: EvidenceCap,
+}
+impl ClassifiedOutput for ExactBasisCalculation {
+    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BasisOperation {
+    Convert,
+    IdealGasRebase,
+}
+
+/// Resolve both symbols against the owner's registry before doing arithmetic.
+/// An explicit ideal-gas operation can never supply a measured EOS claim.
+pub fn calculate_basis_change(
+    value: Rational,
+    from: (Unit, &BasisId),
+    to: (Unit, &BasisId),
+    operation: BasisOperation,
+    registry: &Registry,
+) -> Result<ExactBasisCalculation, UnitError> {
+    let source = registry.basis_for(from.0.kind(), from.1)?;
+    let target = registry.basis_for(to.0.kind(), to.1)?;
+    if source.unit() != from.0 || target.unit() != to.0 {
+        return Err(Refusal::BasisMismatch.into());
+    }
+    if matches!((from.0.kind(), to.0.kind()),
+        (KindId::GasVolume, KindId::Energy) | (KindId::Energy, KindId::GasVolume)) {
+        return Err(Refusal::HeatingValueOrEosMismatch.into());
+    }
+    if from.0.kind() != to.0.kind() {
+        return Err(Refusal::BasisMismatch.into());
+    }
+    value.validate(from.0.kind())?;
+    let inputs = match operation {
+        BasisOperation::Convert => basis_inputs(source, target, false)?,
+        BasisOperation::IdealGasRebase => gas_inputs(source, target, None)?,
+    };
+    let multiplier = rational::exact_factor_product(inputs.factors.iter().map(|f| f.value))?;
+    let result = value.checked_mul(multiplier)?;
+    result.validate(to.0.kind())?;
+    Ok(ExactBasisCalculation { value: result, multiplier, factors: inputs.factors, cap: inputs.cap })
+}
+
 /// An energy amount quantized for a terminal report. Its presentation values
 /// carry no exact-quantity capability.
 ///
@@ -240,6 +291,14 @@ fn basis_conversion<'a, K: Kind>(
 ) -> Result<(&'a BasisRow, ConversionInputs), UnitError> {
     let from = registered_source(quantity, registry)?;
     let target = registry.basis::<K>(to)?;
+    Ok((target, basis_inputs(from, target, check_round_trip)?))
+}
+
+fn basis_inputs(
+    from: &BasisRow,
+    target: &BasisRow,
+    check_round_trip: bool,
+) -> Result<ConversionInputs, UnitError> {
     let compatible = match (from.definition(), target.definition()) {
         (
             BasisDefinition::Energy { .. } | BasisDefinition::SiEnergy,
@@ -268,17 +327,14 @@ fn basis_conversion<'a, K: Kind>(
             target.source(),
         ),
     ];
-    Ok((
-        target,
-        ConversionInputs {
-            factors,
-            claims: vec![],
-            heating_value: None,
-            cap: EvidenceCap::ExactDefinition,
-            aggregation: "single quantity",
-            check_round_trip,
-        },
-    ))
+    Ok(ConversionInputs {
+        factors,
+        claims: vec![],
+        heating_value: None,
+        cap: EvidenceCap::ExactDefinition,
+        aggregation: "single quantity",
+        check_round_trip,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -322,6 +378,19 @@ pub fn rebase_gas(
 ) -> Result<Conversion<GasVolume>, UnitError> {
     let from_row = registered_source(quantity, registry)?;
     let to_row = registry.basis::<GasVolume>(to)?;
+    let evidence = match compressibility {
+        Compressibility::Ideal => None,
+        Compressibility::Claim(claim) => Some((claim.as_ref(), context)),
+    };
+    let inputs = gas_inputs(from_row, to_row, evidence)?;
+    finish(quantity, to_row.clone(), target_scale, registry.rounding(rounding)?, inputs)
+}
+
+fn gas_inputs(
+    from_row: &BasisRow,
+    to_row: &BasisRow,
+    evidence: Option<(&EosClaim, MeasurementContext<'_>)>,
+) -> Result<ConversionInputs, UnitError> {
     let (BasisDefinition::Gas(from), BasisDefinition::Gas(target)) =
         (from_row.definition(), to_row.definition())
     else {
@@ -357,11 +426,11 @@ pub fn rebase_gas(
             &from.source,
         ),
     ];
-    let (claims, cap) = match compressibility {
-        Compressibility::Ideal => (vec![], EvidenceCap::ModelledUncalibrated),
-        Compressibility::Claim(claim) => {
-            if &claim.from != quantity.basis()
-                || &claim.to != to
+    let (claims, cap) = match evidence {
+        None => (vec![], EvidenceCap::ModelledUncalibrated),
+        Some((claim, context)) => {
+            if &claim.from != from_row.id()
+                || &claim.to != to_row.id()
                 || &claim.meter != context.meter
                 || claim.period != context.period
                 || claim.model == EosModel::PengRobinson
@@ -384,20 +453,14 @@ pub fn rebase_gas(
         Rational::ONE.checked_div(to_row.si_factor()?)?,
         to_row.source(),
     ));
-    finish(
-        quantity,
-        to_row.clone(),
-        target_scale,
-        registry.rounding(rounding)?,
-        ConversionInputs {
-            factors,
-            claims,
-            heating_value: None,
-            cap,
-            aggregation: "fixed gas amount",
-            check_round_trip: true,
-        },
-    )
+    Ok(ConversionInputs {
+        factors,
+        claims,
+        heating_value: None,
+        cap,
+        aggregation: "fixed gas amount",
+        check_round_trip: true,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

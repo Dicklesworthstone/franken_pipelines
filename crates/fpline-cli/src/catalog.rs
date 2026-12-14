@@ -1152,6 +1152,9 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "List exact §38.2 rational conversion constants and declared unit/basis declarations from fpline-units (BD-014).",
         vec![
             str_arg("kind", "Optional unit kind filter (e.g. energy, std_gas_volume, liq_volume, duration, power, length).", false),
+            bool_arg("registered", "List owner-installed bases and citations for the configured internal reader."),
+            str_arg("basis", "Select an installed basis by exact ID.", false),
+            str_arg("tariff", "Filter installed bases by exact TRF- source reference.", false),
         ],
         None,
     );
@@ -1161,9 +1164,12 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "Perform an exact rational unit conversion without floating point, refusing implicit heating values (181), missing gas/liquid bases (180), or undeclared units (184) (BD-014).",
         vec![
             str_arg("value", "Exact signed decimal value string (no f64 rounding).", true),
-            str_arg("from", "Source declared unit symbol (e.g. Dth, MMBtu, GJ, Mcf, bbl, h, s, mi, m).", true),
+            str_arg("from", "Source unit symbol (e.g. Dth, MMBtu, GJ, Mcf, bbl, kPa, psia, Pa, h, s, mi, m).", true),
             str_arg("to", "Target declared unit symbol.", true),
             bool_arg("same_base", "Acknowledge identical pressure/temperature base when converting Mcf<->10^3m3 or bbl<->m3."),
+            str_arg("from_basis", "Installed source basis ID. Requires to_basis and excludes same_base.", false),
+            str_arg("to_basis", "Installed target basis ID. Requires from_basis.", false),
+            bool_arg("ideal", "Apply the ideal gas pressure and temperature ratio for two named gas bases. The result is modelled and uncalibrated."),
         ],
         None,
     );
@@ -1350,6 +1356,8 @@ mod tests {
         }
 
         let cases: &[(&str, &[&str], &[&str])] = &[
+            ("units.basis.list", &["units", "basis", "list", "--registered", "--tariff", "TRF-SYNTHETIC-US", "--basis", "BASE-US", "--peer-uid", "1000"], &["registered", "tariff", "basis"]),
+            ("units.conversion.run", &["units", "conversion", "run", "--from", "Mcf", "--to", "10^3m3", "--value", "1000.00", "--from-basis", "BASE-US", "--to-basis", "BASE-CA", "--ideal", "--peer-uid", "1000"], &["from_basis", "to_basis", "ideal"]),
             ("doctor.run", &["doctor", "run", "--rebuild-projections", "--peer-uid", "1000"], &["rebuild_projections"]),
             ("replay.bundle.verify", &["replay", "bundle", "verify", "erb_1234", "--verify-rebuild", "--peer-uid", "1000"], &["erb_id", "verify_rebuild"]),
             ("reg.show", &["reg", "show", "18 CFR 342.3", "--as-of", "2025-07-01", "--reject-quarantined", "--peer-uid", "1000"], &["cite", "as_of", "reject_quarantined"]),
