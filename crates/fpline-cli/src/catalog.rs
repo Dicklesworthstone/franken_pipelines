@@ -356,6 +356,24 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "legal.show",
+        "legal_show",
+        "Inspect an admitted legal fact at a retained anchor, with optional history and effective and knowledge times.",
+        vec![
+            Argument {
+                position: Some(0),
+                ..str_arg("legal_fact_id", "Admitted legal fact ID (lf_ followed by 64 lowercase hex digits).", true)
+            },
+            bool_arg("history", "Include the authorized history of the instrument."),
+            str_arg("as_of", "Retained anchor ID. Reuse this anchor for every page.", false),
+            number_arg("as_effective", "Effective instant, in signed Unix seconds."),
+            number_arg("as_known", "Knowledge cut, in signed Unix seconds."),
+            number_arg("limit", "Maximum --history rows to return, from 1 through 128. Defaults to 32."),
+            number_arg("row_offset", "Resume from next_offset with --history, the same --as-of and the same time selectors."),
+        ],
+        None,
+    );
+    add_daemon(
         "legal.exposure.show",
         "legal_exposure_show",
         "Inspect an admitted rate’s status and refund conditions by legal fact ID, or a calendar exposure by rate-case ID.",

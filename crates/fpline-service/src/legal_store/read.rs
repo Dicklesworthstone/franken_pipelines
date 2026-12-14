@@ -204,7 +204,7 @@ pub(crate) fn read_rate_history(
     ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope, id: LegalFactId,
     registry: &Registry, context: &ViewContext<'_>, anchor: &Anchor,
 ) -> Result<Projected<Result<StoredLegalSelection, RecordError>>, LegalStoreError> {
-    let at = anchor.record_time.observed_at();
+    let at = anchor.record_time.supported().earliest();
     if at > context.viewer.at() { return Ok(Projected::NotFound); }
     let cap = anchor.contexts.get(&ContextId::CellReg).map_or(0, |head| head.seq);
     let Projected::Visible(state) = recover(ledger, cas, scope, registry, context, cap, Some(anchor), Some(at))?
@@ -228,7 +228,7 @@ pub(crate) fn read_rate_history(
     Ok(result)
 }
 
-fn select_interval(
+pub(super) fn select_interval(
     state: &State, scope: &FilingDecisionScope, instrument: &ScopeId, effective: TimeInterval,
     context: &ViewContext<'_>, anchor: &Anchor, at: Instant,
 ) -> Result<Projected<Result<StoredLegalSelection, RecordError>>, LegalStoreError> {

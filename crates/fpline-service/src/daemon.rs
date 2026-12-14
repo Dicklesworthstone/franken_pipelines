@@ -877,6 +877,8 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             "legal.exposure.show" => self.handle_legal_exposure_show(&session, &req.args),
             #[cfg(feature = "m0")]
+            "legal.show" => self.handle_legal_show(&session, &req.args),
+            #[cfg(feature = "m0")]
             "ratebase.pct" => self.handle_ratebase_pct(&session, &req.args),
             #[cfg(feature = "m0")]
             "ratebase.kahn" => self.handle_ratebase_kahn(&session, &req.args),
