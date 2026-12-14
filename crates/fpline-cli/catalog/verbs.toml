@@ -103,6 +103,22 @@ mcp_cluster = "tariff"
 tui_view = "ratebase"
 
 [[verbs]]
+id = "tariff.capture.show"
+class = "read"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:tariff.capture.show:input:1"
+output_schema = "urn:fpline:tariff.capture.show:output:1"
+refusals = [103, 180, 181, 184, 201, 208, 222, 270, 306, 542, 561]
+idempotency = "none"
+examples = [
+  { description = "Attribute an annual fuel surplus using the owner's retained filing and clause sources.", argv = ["fpline", "tariff", "capture", "show", "--term", "fuel-lauf", "--company-id", "C001060", "--year", "2025"] },
+  { description = "Read a bounded capture page at the retained anchor under current disclosure rights.", argv = ["fpline", "tariff", "capture", "show", "--as-of", "anc_0000000000000042", "--limit", "64", "--allow-older-cut"] },
+]
+mcp_cluster = "tariff"
+tui_view = "ratebase"
+
+[[verbs]]
 id = "tariff.hazard.run"
 class = "compute"
 effect = "none"

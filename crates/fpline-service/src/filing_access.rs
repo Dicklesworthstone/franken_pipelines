@@ -52,6 +52,7 @@ pub struct FilingReadConfig {
     rev_cos_inputs: Vec<RevCosInput>,
     ceiling_inputs: Vec<CeilingInput>,
     pub(crate) census_panels: Vec<crate::census_capture::Page520KnownAnswer>,
+    pub(crate) fuel_capture_inputs: Vec<crate::FuelCaptureInput>,
     workpaper_inputs: Vec<crate::workpaper_capture::WorkpaperKnownAnswer>,
     notice_inputs: Vec<crate::notice_inputs::NoticeInput>,
     index_known_answers: Vec<crate::index_capture::IndexKnownAnswer>,
@@ -82,7 +83,7 @@ impl FilingReadConfig {
             return_populations: Vec::new(), return_mappings: Vec::new(), cross_schedule_inputs: Vec::new(),
             keystone_inputs: Vec::new(), pct_inputs: Vec::new(), rev_cos_inputs: Vec::new(),
             ceiling_inputs: Vec::new(),
-            census_panels: Vec::new(), workpaper_inputs: Vec::new(), notice_inputs: Vec::new(),
+            census_panels: Vec::new(), fuel_capture_inputs: Vec::new(), workpaper_inputs: Vec::new(), notice_inputs: Vec::new(),
             index_known_answers: Vec::new(), notice_history_known_answers: Vec::new(),
             forecast_filing_sources: Vec::new() })
     }
@@ -171,6 +172,20 @@ impl FilingReadConfig {
     }
 
     pub(crate) fn pct_inputs(&self) -> &[PctInput] { &self.pct_inputs }
+
+    /// Install an original, governed source-owner interpretation of annual
+    /// fuel clauses. The captured declaration contains selectors, never gains
+    /// or shares. Each read verifies the declaration, its legal history and
+    /// the actual Page 520 operands at one retained anchor.
+    pub fn with_fuel_capture_inputs(mut self, inputs: Vec<crate::FuelCaptureInput>) -> Result<Self, &'static str> {
+        if inputs.len() > 64 || inputs.iter().enumerate().any(|(index, input)|
+            !self.readers.values().any(|reader| reader.scope == *input.scope())
+            || inputs[..index].iter().any(|prior| prior.scope() == input.scope())) {
+            return Err("fuel capture requires one retained declaration per authorized decision scope");
+        }
+        self.fuel_capture_inputs = inputs;
+        Ok(self)
+    }
 
     /// Install source-only carrier-year revenue/COS declarations and their
     /// captured known-basis interpretations. Values, clauses and authority

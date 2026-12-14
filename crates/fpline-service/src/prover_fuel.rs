@@ -1,6 +1,8 @@
 //! BD-121. Read the complete, authorized annual gas census before slicing it.
 //! None of the operands or tariff dispositions are supplied by a reader.
 mod e104;
+mod capture;
+pub use capture::{FUEL_CAPTURE_CLAUSE_FIELD, FuelCaptureInput};
 
 use crate::census_resolve::Supplements;
 use crate::census_wire::{key, line, ratio};
@@ -122,6 +124,7 @@ fn row(value: &RetentionRow, evidence: &Supplements, exception: bool) -> JsonVal
     ])
 }
 
+#[derive(Clone)]
 struct Page<'a> {
     cid: Option<&'a str>,
     year: Option<i32>,

@@ -20,8 +20,8 @@ pub use material::FilingMaterial;
 pub use read::StoredFilingView;
 pub(crate) use read::read_fact;
 pub(crate) use query::{FilingDiscovery, query_facts};
-pub(crate) use consumers::{ConsumerFiling, FilingConsumerState, filing_consumer_state,
-    guard_filing_consumer_scope};
+pub(crate) use consumers::{ConsumerFiling, FilingConsumerState, filing_consumer_restrictions,
+    filing_consumer_state, guard_filing_consumer_scope};
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
 use fpline_claim::{

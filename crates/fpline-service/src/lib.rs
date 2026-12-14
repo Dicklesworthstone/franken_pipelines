@@ -152,6 +152,8 @@ pub use forecast_filing::{FilingForecastMeasure, FilingForecastObservation, Fili
 #[cfg(feature = "m0")]
 pub use workpaper_capture::WorkpaperKnownAnswer;
 #[cfg(feature = "m0")]
+pub use prover_fuel::{FUEL_CAPTURE_CLAUSE_FIELD, FuelCaptureInput};
+#[cfg(feature = "m0")]
 pub use index_capture::IndexKnownAnswer;
 #[cfg(feature = "m0")]
 pub use notice_history_capture::NoticeHistoryKnownAnswer;

@@ -91,6 +91,17 @@ pub(crate) fn guard_filing_consumer_scope(ledger: &LedgerStore, scope: &FilingDe
     })
 }
 
+/// Return complete filing-scope restrictions after the current metadata guards.
+/// A downstream material read can narrow its source set without adding grants.
+pub(crate) fn filing_consumer_restrictions(ledger: &LedgerStore, scope: &FilingDecisionScope,
+    context: &ViewContext<'_>, anchor: &Anchor, at: Instant,
+) -> Result<Projected<SourceRestrictions>, FilingStoreError> {
+    Ok(match metadata(ledger, scope, context, anchor, Some(at))? {
+        Projected::Visible(metadata) => Projected::Visible(metadata.restrictions),
+        _ => Projected::NotFound,
+    })
+}
+
 pub(crate) fn filing_consumer_state(
     ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope,
     registry: &Registry, context: &ViewContext<'_>, anchor: &Anchor, at: Instant,

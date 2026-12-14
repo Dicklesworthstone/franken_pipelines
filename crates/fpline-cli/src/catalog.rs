@@ -388,6 +388,22 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "tariff.capture.show",
+        "tariff_capture_show",
+        "Attribute reported annual fuel value using retained clause evidence, preserving unattributed system value.",
+        vec![
+            str_arg("term", "fuel-lauf for the full selected panel, or a fuel-lauf term returned by an earlier read.", false),
+            str_arg("company_id", "Optional canonical FERC CID; includes every system of the filer.", false),
+            number_arg("year", "Optional annual reporting year (2021–2025)."),
+            str_arg("as_of", "Retained whole input anchor.", false),
+            bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
+            number_arg("limit", "At most 256 rows per response."),
+            number_arg("row_offset", "Resume at the same anchor and frozen Page 520 manifest."),
+            str_arg("snapshot_sha256", "Expected SHA-256 of the frozen Page 520 manifest.", false),
+        ],
+        None,
+    );
+    add_daemon(
         "prover.fuel.show",
         "prover_fuel_show",
         "Reconcile reported fuel and signed LAUF against retained gas at one annual Page 520 cut.",

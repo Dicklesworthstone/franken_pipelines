@@ -3,6 +3,8 @@
 #![cfg(unix)]
 #[path = "page520/releases.rs"]
 mod releases;
+#[path = "page520/capture.rs"]
+mod capture;
 use super::*;
 use fpline_service::{census_capture::Page520KnownAnswer, filing_config_io::load_filing_deployment};
 use fpline_units::BasisDefinition;

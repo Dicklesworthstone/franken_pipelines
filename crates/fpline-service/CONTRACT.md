@@ -911,3 +911,54 @@ without becoming a compliance decision. `known_answer_qualified` and
 `full_historical_suite_verified` remain false. Reads do not write ledger or CAS
 data. The owner workflow and oracle fields are documented in
 [`docs/source-index-comparison.md`](../../docs/source-index-comparison.md).
+
+
+## Clause-backed annual fuel capture (BD-124)
+
+`tariff.capture.show` is a read-only, source-backed annual Dth attribution.
+It accepts `term` (`fuel-lauf` or a returned term ID), optional `company_id`
+and `year`, a retained `as_of` anchor and the same manifest-pinned paging
+selectors as `prover.fuel.show`. RPC callers cannot supply prices, retention
+rates, amounts, a mechanism, legal status or an owner share. OperatorRead is
+checked before anchor lookup. Reads retain current disclosure policy even at
+an older cut and never write authority or advance time.
+
+With no installed clause interpretation, the exact reported retention surplus
+remains entirely in the system column. A missing reported operand remains
+absent. Negative LAUF stays signed, and `measurement_dominated` and
+`physical_savings_claimed = false` remain explicit at row level for every class.
+`capture_complete` describes the availability of the conserving value split;
+it does not assert that a legal mechanism is known or qualified.
+
+Owners install captured interpretation documents through
+`FuelCaptureInput::from_captured` and `with_fuel_capture_inputs`, or deployment
+schema `fpline.filing-deployment/15` with bounded `fuel_capture_inputs` rows
+containing `reader` and `capture`. Existing deployment schemas remain supported.
+The captured document schema is `fpline.fuel-capture/1`; each `terms` row pins
+`term`, `filing_source_sha256`, `instrument`, `legal_fact`, `mechanism`,
+`settlement_unix_secs` and a `rate` selector. The rate selector names
+`source_sha256`, `clause_start`, `clause_end`, `start`, `end`, `unit`
+(`fraction` or `percent`) and `determinant` (`receipts_16` or `deliveries_30`).
+Those are byte ranges in an original captured legal source, not calculated
+amounts. All interpretation and legal material rights must allow the explicit
+`fuel_capture.clause` field, TypedValue and FreeText. Grants for unrelated
+sources are not widened to FreeText.
+
+The selected operative Clause must cover the complete reporting year, match
+its original source digest and clause text digest, and be known by the retained
+cut. The resolver extracts an exact bounded decimal rate from that source and
+multiplies it by the actual Page 520 determinant. It separately exposes the
+reported surplus and tariff-derived surplus in `capture_basis`. The inherited
+`derived` tariff fields describe that same calculation; an annual tracker
+delta is not asserted to be an account balance without opening and posted
+true-up evidence. Annual population tallies retain their reported-cell scope.
+
+The service currently resolves whole-system annual `fixed_retention` and
+`tracker_with_true_up` declarations. A tracker needs a declared settlement time;
+its principal is allocated to holders, while monetary timing interest is not
+evaluated by this Dth endpoint. Zonal schedules, midyear changes, actual tracker
+account balances, physical savings attribution and billing authorization are
+not inferred. The pure tariff kernel also supports COS, contract and
+pass-through classes; these require separate source adapters before use here.
+`mechanism_qualified`, `tariff_recovery_verified` and
+`timing_interest_evaluated` remain false.

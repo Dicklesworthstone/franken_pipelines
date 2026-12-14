@@ -885,6 +885,8 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             "prover.fuel.show" => self.handle_prover_fuel(&session, &req.args),
             #[cfg(feature = "m0")]
+            "tariff.capture.show" => self.handle_tariff_capture(&session, &req.args),
+            #[cfg(feature = "m0")]
             "ratebase.screen" | "ratebase.screen.run" => self.handle_ratebase_screen(&session, &req.args),
             #[cfg(feature = "m0")]
             "ratebase.screen.register" => {

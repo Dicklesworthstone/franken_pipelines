@@ -58,6 +58,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         ["filing", "query", ..]
         | ["legal", "show", ..]
         | ["prover", "fuel", "show", ..]
+        | ["tariff", "capture", "show", ..]
         | ["ratebase", "known-answer", ..]
         | ["question", "run", ..]
         | ["forecast", "show", ..] => true,
@@ -113,6 +114,7 @@ fn parse_daemon_command_opt(
         ["ratebase", "pct", rest @ ..] => ("ratebase.pct", rest),
         ["ratebase", "kahn", rest @ ..] => ("ratebase.kahn", rest),
         ["prover", "fuel", "show", rest @ ..] => ("prover.fuel.show", rest),
+        ["tariff", "capture", "show", rest @ ..] => ("tariff.capture.show", rest),
         ["ratebase", "screen", "run", rest @ ..] => ("ratebase.screen", rest),
         ["ratebase", "screen", "register" | "record", rest @ ..] => ("ratebase.screen.register", rest),
         ["ratebase", "screen", rest @ ..] => ("ratebase.screen", rest),
@@ -188,7 +190,7 @@ fn parse_daemon_command_opt(
     let mut args = BTreeMap::new();
     let mut closure_forbidden_from_json = false;
     let tariff_source_mode = verb == "tariff.ceiling" && !is_tariff_witness_mode(rest);
-    let normalized = if matches!(verb, "prover.fuel.show" | "legal.show" | "filing.query" | "ratebase.known_answer" | "forecast.show" | "question.run")
+    let normalized = if matches!(verb, "prover.fuel.show" | "tariff.capture.show" | "legal.show" | "filing.query" | "ratebase.known_answer" | "forecast.show" | "question.run")
         || tariff_source_mode
     {
         let Some(cat) = catalog else {
@@ -1894,6 +1896,7 @@ fn catalog_read_arguments(
         "question.run" => &["fpline", "question", "run"],
         "legal.show" => &["fpline", "legal", "show"],
         "prover.fuel.show" => &["fpline", "prover", "fuel", "show"],
+        "tariff.capture.show" => &["fpline", "tariff", "capture", "show"],
         "filing.query" => &["fpline", "filing", "query"],
         "ratebase.known_answer" => &["fpline", "ratebase", "known-answer", "run"],
         "forecast.show" => &["fpline", "forecast", "show"],
@@ -2459,6 +2462,34 @@ mod tests {
             let mut words = vec!["legal", "show"];
             words.extend_from_slice(suffix);
             assert!(super::parse_daemon_command(&words, &catalog).is_err(), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn tariff_capture_show_round_trips_source_selectors_and_refuses_operands() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let snapshot = "ab".repeat(32);
+        let term = format!("fuel-lauf-{}", "cd".repeat(32));
+        let words = ["tariff", "capture", "show", "--term", term.as_str(), "--company-id", "C001060",
+            "--year", "2025", "--as-of", "anc_0000000000000042", "--snapshot-sha256", snapshot.as_str(),
+            "--limit", "32", "--row-offset", "64", "--allow-older-cut"];
+        assert!(super::needs_catalog_for_parse(&words));
+        assert!(super::parse_daemon_command_fast(&words).unwrap().is_none());
+        let call = super::parse_daemon_command(&words, &catalog).unwrap().unwrap();
+        assert_eq!(call.verb, "tariff.capture.show");
+        assert_eq!(call.args["term"], JsonValue::string(&term));
+        assert_eq!(call.args["row_offset"], JsonValue::unsigned(64));
+        assert_eq!(call.args["snapshot_sha256"], JsonValue::string(&snapshot));
+        let argv = std::iter::once("fpline").chain(words).map(str::to_owned).collect::<Vec<_>>();
+        let parsed = catalog.parse_cli(&argv).unwrap();
+        let replay = catalog.render_argv(&parsed).unwrap();
+        let decoded = super::parse_daemon_command(
+            &replay.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+        ).unwrap().unwrap();
+        assert_eq!(decoded.args, call.args);
+        for extra in ["--owner=1", "--retained=23", "--total=6", "--mechanism=fixed_retention",
+            "--status=final", "--alpha=1", "--rate=0.2", "--row-offset=-1", "--unknown=1"] {
+            assert!(super::parse_daemon_command(&["tariff", "capture", "show", extra], &catalog).is_err(), "{extra}");
         }
     }
 

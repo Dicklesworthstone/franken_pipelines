@@ -235,6 +235,22 @@ fn formula_requires_date_scope_clause_and_exact_expression_authorization() {
 }
 
 #[test]
+fn formula_requires_canonical_legal_proposition_identity() {
+    let mut invalid: Vec<String> = ["lpr_", "lpr_..", "lpr_-bad", "lpr_bad-",
+        "lpr_bad.clause", "lpr_bad clause", "lf_valid-other-family"]
+        .into_iter().map(str::to_owned).collect();
+    invalid.push(format!("lpr_{}", "a".repeat(4096)));
+    for proposition in invalid {
+        let mut input = formula_request(r(1));
+        if let CaptureTerms::ContractFormula { authorization, .. } = &mut input.terms {
+            authorization.proposition = proposition.clone();
+        }
+        assert_eq!(attribute(input).unwrap_err(), CaptureError::NegotiatedFormulaUnauthorized,
+            "noncanonical legal proposition was accepted: {proposition}");
+    }
+}
+
+#[test]
 fn unqualified_or_fixture_only_formula_cannot_be_used_in_real_world() {
     let mut input = formula_request(r(1));
     if let CaptureTerms::ContractFormula { authorization, .. } = &mut input.terms {

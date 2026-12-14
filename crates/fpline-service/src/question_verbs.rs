@@ -788,6 +788,8 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             "prover.fuel.show" => self.handle_prover_fuel(session, args),
             #[cfg(feature = "m0")]
+            "tariff.capture.show" => self.handle_tariff_capture(session, args),
+            #[cfg(feature = "m0")]
             "ratebase.pct" => self.handle_ratebase_pct(session, args),
             #[cfg(feature = "m0")]
             "ratebase.kahn" => self.handle_ratebase_kahn(session, args),

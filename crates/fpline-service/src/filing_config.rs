@@ -55,7 +55,7 @@ pub struct FilingDeploymentConfig {
 }
 
 impl FilingDeploymentConfig {
-    /// Parse fpline.filing-deployment/1 through /14. Version 2 additionally requires
+    /// Parse fpline.filing-deployment/1 through /15. Version 2 additionally requires
     /// return_mappings, selecting retained complete annual populations. Version
     /// 3 also requires canonical cross_schedule_inputs owner declarations, and
     /// version 4 requires keystone_inputs for captured monthly reconciliations.
@@ -74,19 +74,21 @@ impl FilingDeploymentConfig {
     /// Version 14 adds explicit measure, physical basis and dimension selectors
     /// for original oil revenue/barrel-mile and gas fuel/LAUF observations.
     /// An explicit null observation preserves an existing version-13 COS policy.
+    /// Version 15 adds captured, source-owned fuel-capture clause declarations.
     /// All fields are required, unknown fields and duplicate identities are
     /// rejected, and every nested world must equal the deployment world. Grant
     /// validity is half-open; no field can select the current disclosure time.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value = json::parse(bytes).map_err(|_| bad("configuration must be bounded valid JSON"))?;
         let schema = text(get(&value, "schema")?)?;
-        let has_census_panels = matches!(schema, "fpline.filing-deployment/6" | "fpline.filing-deployment/7" | "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_ceiling_inputs = matches!(schema, "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_workpaper_inputs = matches!(schema, "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_notice_inputs = matches!(schema, "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_index_known_answers = matches!(schema, "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_notice_history = matches!(schema, "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
-        let has_forecast_sources = matches!(schema, "fpline.filing-deployment/13" | "fpline.filing-deployment/14");
+        let has_census_panels = matches!(schema, "fpline.filing-deployment/6" | "fpline.filing-deployment/7" | "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
+        let has_ceiling_inputs = matches!(schema, "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
+        let has_workpaper_inputs = matches!(schema, "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
+        let has_notice_inputs = matches!(schema, "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
+        let has_index_known_answers = matches!(schema, "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
+        let has_notice_history = matches!(schema, "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
+        let has_forecast_sources = matches!(schema, "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
+        let has_fuel_capture = schema == "fpline.filing-deployment/15";
         let (has_return_mappings, has_cross_schedule_inputs, has_keystone_inputs, has_pct_inputs, has_rev_cos_inputs) = match schema {
             "fpline.filing-deployment/1" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
@@ -138,6 +140,10 @@ impl FilingDeploymentConfig {
             },
             "fpline.filing-deployment/13" | "fpline.filing-deployment/14" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers", "notice_history_known_answers", "forecast_filing_sources"])?;
+                (true, true, true, true, true)
+            },
+            "fpline.filing-deployment/15" => {
+                keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers", "notice_history_known_answers", "forecast_filing_sources", "fuel_capture_inputs"])?;
                 (true, true, true, true, true)
             },
             _ => return Err(bad("unsupported filing deployment schema")),
@@ -248,6 +254,17 @@ impl FilingDeploymentConfig {
                 ).map_err(|_| bad("invalid Page 520 panel capture handles"))?);
             }
         }
+        let mut fuel_capture_inputs = Vec::new();
+        if has_fuel_capture {
+            for row in array(get(&value, "fuel_capture_inputs")?, 64)? {
+                keys(row, &["reader", "capture"])?;
+                let reader = readers.get(&id(get(row, "reader")?)?)
+                    .ok_or_else(|| bad("fuel capture declaration references an unconfigured reader"))?;
+                fuel_capture_inputs.push(crate::FuelCaptureInput::from_handle(
+                    reader.scope.clone(), get(row, "capture")?,
+                ).map_err(|_| bad("invalid fuel capture declaration handle"))?);
+            }
+        }
         let mut rev_cos_inputs = Vec::new();
         if has_rev_cos_inputs {
             for declaration in array(get(&value, "rev_cos_inputs")?, 256)? {
@@ -317,7 +334,7 @@ impl FilingDeploymentConfig {
         }
         let forecast_filing_sources = if has_forecast_sources {
             forecast::load(get(&value, "forecast_filing_sources")?, &readers, &registry.registry,
-                schema == "fpline.filing-deployment/14")?
+                matches!(schema, "fpline.filing-deployment/14" | "fpline.filing-deployment/15"))?
         } else {
             Vec::new()
         };
@@ -340,6 +357,7 @@ impl FilingDeploymentConfig {
             .chain(has_index_known_answers.then_some("index_known_answers"))
             .chain(has_notice_history.then_some("notice_history_known_answers"))
             .chain(has_forecast_sources.then_some("forecast_filing_sources"))
+            .chain(has_fuel_capture.then_some("fuel_capture_inputs"))
             .map(|key| Ok((key.to_owned(), get(&value, key)?.clone())))
             .collect::<Result<BTreeMap<_, _>>>()?);
         let authorization_digest = hash(&json::encode(&authorization)
@@ -351,6 +369,7 @@ impl FilingDeploymentConfig {
             .with_keystone_inputs(keystone_inputs).map_err(bad)?
             .with_pct_inputs(pct_inputs).map_err(bad)?
             .with_page520_panels(census_panels).map_err(bad)?
+            .with_fuel_capture_inputs(fuel_capture_inputs).map_err(bad)?
             .with_rev_cos_inputs(rev_cos_inputs).map_err(bad)?
             .with_ceiling_inputs(ceiling_inputs).map_err(bad)?
             .with_workpaper_inputs(workpaper_inputs).map_err(bad)?

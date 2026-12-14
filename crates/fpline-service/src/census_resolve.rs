@@ -23,7 +23,8 @@ use fpline_units::{Registry, RuntimeId};
 
 use crate::census_capture::Page520KnownAnswer;
 use crate::census_inputs::{self, CensusDocuments};
-use crate::filing_store::{filing_consumer_state, guard_filing_consumer_scope, operationally_available};
+use crate::filing_store::{filing_consumer_restrictions, filing_consumer_state,
+    guard_filing_consumer_scope, operationally_available};
 use crate::harvest_store::{guard_source_inputs, material_binding_reference, project_source_inputs, source_input_checked_at};
 use crate::ServiceNode;
 
@@ -61,7 +62,10 @@ pub(crate) fn resolve_panel(node: &ServiceNode, input: &Page520KnownAnswer, anch
     // Source-wide occurrence checks will open original XBRL bytes. Preflight
     // the actual filing and material grants under BOTH forms before any CAS read,
     // including when no selected line was admitted.
+    let Projected::Visible(filing_restrictions) = filing_consumer_restrictions(
+        &node.ledger, &input.scope, context, anchor, at).ok()? else { return None; };
     let mut filing_usage = context.usage.clone();
+    filing_usage.sources.retain(|right, _| filing_restrictions.rights.sources().contains(right));
     filing_usage.form = DisclosureForm::FreeText;
     let raw_context = ViewContext { usage: &filing_usage, ..*context };
     for view in [context, &raw_context] {

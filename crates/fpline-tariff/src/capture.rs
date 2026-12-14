@@ -358,10 +358,9 @@ fn formula_payoff(request: &CaptureRequest, clause: &ClauseEvidence, auth: &Form
     formula: &BasisFormula, draw: &MarketDraw) -> Result<(Rational, bool), CaptureError> {
     let context = &request.context;
     formula.validate()?;
-    let proposition = auth.proposition.strip_prefix("lpr_")
-        .filter(|suffix| !suffix.is_empty() && suffix.len() <= 256
-            && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')));
-    if proposition.is_none() || auth.clause != clause.fact || auth.world != context.world
+    let proposition_valid = auth.proposition.starts_with("lpr_")
+        && fpline_core::ids::RuntimeId::parse(&auth.proposition).is_ok();
+    if !proposition_valid || auth.clause != clause.fact || auth.world != context.world
         || auth.scope != context.scope || !auth.effective.contains(context.at)
         || auth.known_at > context.decision_at || zero(auth.witness)
         || auth.formula_digest != formula.digest()? {
