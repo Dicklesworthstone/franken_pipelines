@@ -526,6 +526,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("context", "Context cell ID (e.g. CELL-FIL, CELL-DEC).", false),
             str_arg("batch", "Exact batch or transaction ID for recovery. Requires a context and excludes paging.", false),
+            number_arg("limit", "Visible batches per page. Defaults to 10 and is clamped to 1 through 100. May change between pages."),
+            str_arg("cursor", "Opaque next_cursor from log show. Continue at the same cut with the same permissions. Omit the context or repeat it exactly.", false),
         ],
         None,
     );
@@ -1310,6 +1312,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
             output.document = json::parse(include_bytes!("../catalog/replay-verify.schema.json"))?;
         } else if output.id == "urn:fpline:anchor.diff:output:1" {
             output.document = json::parse(include_bytes!("../catalog/anchor-diff.schema.json"))?;
+        } else if output.id == "urn:fpline:log.show:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/log-show.schema.json"))?;
         } else if output.id == "urn:fpline:tariff.cos.run:output:1" {
             output.document = json::parse(include_bytes!("../catalog/tariff-cos.schema.json"))?;
         }

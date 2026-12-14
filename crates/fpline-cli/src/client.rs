@@ -334,7 +334,8 @@ fn parse_daemon_command_opt(
                 }
                 i += 1;
             }
-            flag if verb == "log.show" && matches!(flag.split_once('=').map_or(flag, |p| p.0), "--context" | "--batch") => {
+            flag if verb == "log.show" && matches!(flag.split_once('=').map_or(flag, |p| p.0),
+                "--context" | "--batch" | "--cursor" | "--limit") => {
                 let (name, value) = match flag.split_once('=') {
                     Some(pair) => pair,
                     None => {
@@ -344,11 +345,15 @@ fn parse_daemon_command_opt(
                         (flag, value)
                     }
                 };
-                if value.trim().is_empty() || value.chars().any(char::is_control)
-                    || args.insert(name[2..].to_owned(), JsonValue::string(value)).is_some()
-                {
+                if value.trim().is_empty() || value.chars().any(char::is_control) || args.contains_key(&name[2..]) {
                     return Err("log show requires a single nonempty value per option");
                 }
+                let parsed = match name {
+                    "--limit" => JsonValue::unsigned(value.parse().map_err(|_| "invalid --limit")?),
+                    "--cursor" if value.len() > 16 * 1024 => return Err("log show cursor exceeds its size limit"),
+                    _ => JsonValue::string(value),
+                };
+                args.insert(name[2..].to_owned(), parsed);
                 i += 1;
             }
             "--context" if i + 1 < rest.len() => {
@@ -2966,6 +2971,33 @@ mod tests {
             vec!["tariff", "ceiling", "run", "--movement", "epping-2025", "--movement", "substituted", "--index-year", "2025"],
         ] {
             assert!(parse_daemon_command(&words).is_err());
+        }
+    }
+
+    #[test]
+    fn log_page_options_agree_with_the_catalog_and_cannot_be_overwritten() {
+        let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
+        let catalog = crate::catalog::build(&snapshot).unwrap();
+        for words in [
+            vec!["log", "show", "--context", "CELL-DEC", "--cursor", "cur_opaque", "--limit", "7"],
+            vec!["log", "show", "--context=CELL-DEC", "--cursor=cur_opaque", "--limit=7"],
+        ] {
+            let invocation = parse_daemon_command(&words).unwrap().unwrap();
+            let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+            assert_eq!(invocation.args["cursor"], JsonValue::string("cur_opaque"));
+            assert_eq!(invocation.args["limit"], JsonValue::unsigned(7));
+            assert_eq!(catalog.parse_cli(&argv).unwrap().into_arguments(), invocation.args);
+        }
+        for words in [
+            vec!["log", "show", "--cursor", "one", "--cursor=two"],
+            vec!["log", "show", "--limit=1", "--limit", "2"],
+            vec!["log", "show", "--cursor="],
+            vec!["log", "show", "--cursor", "bad\nline"],
+            vec!["log", "show", "--limit=-1"],
+            vec!["log", "show", "--cursor", "--limit", "2"],
+            vec!["log", "show", "--context=CELL-FIL", "--batch=one", "--cursor=two"],
+        ] {
+            assert!(parse_daemon_command(&words).is_err(), "{words:?}");
         }
     }
 

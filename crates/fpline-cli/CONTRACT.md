@@ -33,6 +33,12 @@ from the exporter to verify the file against a trusted copy.
 
 ## Outputs
 
+`log show` exposes both `--limit` and `--cursor` through help and robot docs.
+The next page uses the first page's published anchor. On refusal 305 start
+a fresh authorized read. An exact `--context` and `--batch` lookup excludes
+paging and returns `batch_status`. A `no_visible_match` result leaves the
+outcome uncertain. Repeating the write may duplicate it.
+
 One flushed `FMT-ENV-1` terminal NDJSON line on stdout carrying the ten
 hard-false flags. Human summaries and SLO-SUB-06 wall-clock microsecond timings appear
 exclusively on stderr when `--human` or a TTY is active. Designed exits are

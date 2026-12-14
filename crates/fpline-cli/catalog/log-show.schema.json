@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:log.show:output:1",
+  "title": "Visible ledger batches for an operator",
+  "type": "object",
+  "required": ["context", "pinned_max_seq", "batches", "next_cursor"],
+  "properties": {
+    "context": { "type": "string", "pattern": "^CELL-[A-Z]+$" },
+    "pinned_max_seq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Inclusive upper sequence at the page's retained cut, or the committed context head for an exact lookup."
+    },
+    "batches": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "required": ["context", "seq", "batch_id", "batch_digest", "delta_count"],
+        "properties": {
+          "context": { "type": "string", "pattern": "^CELL-[A-Z]+$" },
+          "seq": { "type": "integer", "minimum": 1 },
+          "batch_id": { "type": "string" },
+          "batch_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "delta_count": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "next_cursor": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "description": "Continue with --cursor. A null value ends the visible sequence."
+    },
+    "batch_status": {
+      "enum": ["committed", "no_visible_match"],
+      "description": "Only present for an exact batch lookup. No visible match does not establish that a write is safe to repeat."
+    }
+  },
+  "if": { "required": ["batch_status"] },
+  "then": {
+    "properties": { "next_cursor": { "type": "null" } },
+    "if": { "properties": { "batch_status": { "const": "committed" } } },
+    "then": { "properties": { "batches": { "minItems": 1, "maxItems": 1 } } },
+    "else": { "properties": { "batches": { "maxItems": 0 } } }
+  }
+}
