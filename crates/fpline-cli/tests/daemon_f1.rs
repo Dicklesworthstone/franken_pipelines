@@ -33,6 +33,40 @@ fn offline_anchor(path: &std::path::Path, args: &[&str]) -> std::process::Output
 }
 
 #[test]
+fn log_discovery_and_daemon_route_expose_the_same_page_options() {
+    let invoke = |args: &[&str], expected| {
+        let out = Command::new(env!("CARGO_BIN_EXE_fpline"))
+            .args(args)
+            .env_remove("FPLINE_SOCKET")
+            .env_remove("FPLINE_CREDENTIAL_FILE")
+            .env_remove("FPLINE_PEER_UID")
+            .output().unwrap();
+        assert_eq!(out.status.code(), Some(expected), "{args:?}");
+        validate_ndjson(&out.stdout).unwrap()
+    };
+    let help = invoke(&["log", "show", "--help"], 0);
+    for option in ["--limit", "--cursor", "--context", "--batch"] {
+        assert!(help.data()["help"].as_str().unwrap().contains(option), "{option}");
+    }
+    let docs = invoke(&["robot-docs", "--verb", "log.show"], 0);
+    let Some(JsonValue::Array(rows)) = docs.data()["catalog"].get("verbs") else { panic!("missing verbs") };
+    assert_eq!(rows.len(), 1);
+    let input = rows[0].get("input_schema").unwrap().get("properties").unwrap();
+    for (option, kind) in [("limit", "number"), ("cursor", "string")] {
+        assert_eq!(input.get(option).unwrap().get("type").and_then(JsonValue::as_str), Some(kind));
+    }
+    let schema = invoke(&["log", "show", "--schema"], 0);
+    let fields = schema.data()["schema"].get("properties").unwrap();
+    for name in ["context", "pinned_max_seq", "batches", "next_cursor", "batch_status"] {
+        assert!(fields.get(name).is_some(), "missing log field {name}");
+    }
+    assert_eq!(fields.get("batches").unwrap().get("maxItems"), Some(&JsonValue::unsigned(100)));
+    let page = invoke(&["log", "show", "--cursor=cur_opaque", "--limit=7"], 4);
+    assert_eq!(page.verb(), "log.show");
+    invoke(&["log", "show", "--cursor=cur_a", "--cursor", "cur_b"], 2);
+}
+
+#[test]
 fn stopped_daemon_refuses_reads_and_writes_with_exit_4_and_valid_envelope() {
     for args in [
         vec!["doctor"],
@@ -183,6 +217,9 @@ fn offline_anchor_binds_the_cut_and_never_promises_freshness() {
         let env = validate_ndjson(&out.stdout).unwrap();
         assert_eq!(env.refusal().unwrap().code(), 542);
         assert_eq!(env.anchor(), None);
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(message.contains("Disposition await_outcome (FPLINE-REF-542)"));
+        assert!(!message.contains("Fix") && !message.contains("<path>"));
         assert!(!String::from_utf8_lossy(&out.stdout).contains(cut));
     }
     for args in [
@@ -383,6 +420,9 @@ fn truncated_or_invalid_daemon_reply_returns_505_indeterminate_exit_9() {
             "case `{label}` must return exit 9 (505 Indeterminate), got: {out:?}"
         );
         let env = validate_ndjson(&out.stdout).expect("schema-valid FMT-ENV-1 505 envelope");
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(message.contains("Disposition await_outcome (FPLINE-REF-505)"));
+        assert!(!message.contains("Fix") && !message.contains(key));
         assert_eq!(env.verb(), expected);
         assert_eq!(env.refusal().expect("refusal").code(), 505);
     }
