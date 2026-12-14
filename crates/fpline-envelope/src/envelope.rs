@@ -260,6 +260,18 @@ impl Envelope {
     pub fn with_actions(mut self,actions:Vec<Action>)->Result<Self,EnvelopeError>{
         self.next_actions=actions;self.validate()?;Ok(self)
     }
+    /// Restrict an existing refusal to the actions visible to its caller.
+    /// Keep the rest of the envelope intact, including nested cause evidence.
+    pub fn retain_refusal_actions(&mut self, allowed: impl Fn(&Action) -> bool) {
+        fn filter(refusal: &mut Refusal, allowed: &impl Fn(&Action) -> bool) {
+            refusal.fix.retain(allowed);
+            for cause in &mut refusal.also_failing { filter(cause, allowed); }
+        }
+        if let Some(refusal) = &mut self.refusal {
+            self.next_actions.retain(&allowed);
+            filter(refusal, &allowed);
+        }
+    }
     pub fn with_warning(mut self,warning:Warning)->Self{self.warnings.push(warning);self}
     pub fn event(&self)->Event{self.event}
     pub fn verb(&self)->&str{&self.verb}

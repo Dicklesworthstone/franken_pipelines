@@ -97,11 +97,21 @@ impl ServiceReply {
     // Only dispatch has both the final served cut and the authenticated caller.
     // Never reconstruct authority from a wire envelope or interpolate refusal prose.
     fn with_refusal_guidance(mut self, session: &VerifiedSession, req: &ServiceRequest) -> Self {
+        // Some shared error constructors have no session, and can only propose
+        // a generic explanation. Apply the actual grants to both wire copies.
+        let operator = session.roles.contains(&ServiceRoleCap::OperatorRead);
+        let public = session.roles.contains(&ServiceRoleCap::PublicRead);
+        self.envelope.retain_refusal_actions(|action| match action.verb_id() {
+            Some("doctor.run" | "log.show" | "filing.get") => operator,
+            Some("explain.id" | "anchor.show" | "survey.source.check") => public,
+            Some("anchor.diff") => public || operator,
+            _ => true,
+        });
         let Some(refusal) = self.envelope.refusal() else { return self };
         let fixes = refusal.fix();
         let code = refusal.code();
         if let Some(command) = fixes.iter().find_map(|action| {
-            read_fix_command(action, session, req, code, self.envelope.anchor())
+            read_fix_command(action, req, code, self.envelope.anchor())
         }) {
             self.human.push_str("\nFix\n");
             self.human.push_str(&command);
@@ -117,7 +127,7 @@ impl ServiceReply {
 }
 
 fn read_fix_command(
-    action: &Action, session: &VerifiedSession, req: &ServiceRequest, code: u16, cut: Option<&str>,
+    action: &Action, req: &ServiceRequest, code: u16, cut: Option<&str>,
 ) -> Option<String> {
     use fpline_registry::{ActionArgument, ActionValue, FixAction, refusal_rules::render_bound_action};
 
@@ -129,23 +139,20 @@ fn read_fix_command(
     let verb = action.verb_id()?;
     let args = action.args();
     let text = |name: &str| args.get(name).and_then(JsonValue::as_str);
-    let operator = session.roles.contains(&ServiceRoleCap::OperatorRead);
-    let public = session.roles.contains(&ServiceRoleCap::PublicRead);
     // Match complete read shapes. In particular doctor.run with an option
     // could rebuild projections and arbitrary flags could redirect the CLI.
     let eligible = match verb {
-        "doctor.run" => operator && args.is_empty(),
-        "log.show" => operator && (args.is_empty()
-            || (args.len() == 1 && text("context").and_then(ContextId::parse).is_some())),
-        "explain.id" => public && args.len() == 1 && text("id")? == format!("FPLINE-REF-{code:03}"),
-        "anchor.show" => public && args.is_empty(),
-        "anchor.diff" => (public || operator) && args.len() == 2 && action.anchor() == cut
+        "doctor.run" | "anchor.show" => args.is_empty(),
+        "log.show" => args.is_empty()
+            || (args.len() == 1 && text("context").and_then(ContextId::parse).is_some()),
+        "explain.id" => args.len() == 1 && text("id")? == format!("FPLINE-REF-{code:03}"),
+        "anchor.diff" => args.len() == 2 && action.anchor() == cut
             && text("from")? == cut? && text("to")? == cut?,
-        "survey.source.check" => public && code == 342 && req.verb == verb && args.len() == 1
+        "survey.source.check" => code == 342 && req.verb == verb && args.len() == 1
             && !text("source_key")?.is_empty(),
         "filing.get" => {
             let requested = req.args.get("fact_id").or_else(|| req.args.get("id"))?.as_str()?.trim();
-            operator && code == 221 && req.verb == verb && args.len() == 3
+            code == 221 && req.verb == verb && args.len() == 3
                 && action.anchor() == cut && text("as_of")? == cut?
                 && !requested.is_empty() && text("fact_id")? == requested
                 && text("vintage")? == "latest-at-cut"

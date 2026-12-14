@@ -206,6 +206,30 @@ fn spec()->ActionSpec{
 }
 
 #[test]
+fn filtering_refusals_covers_mirrored_and_nested_fixes_without_losing_evidence() {
+    let world = WorldId::parse("shp.demo").unwrap();
+    let context = ActionContext {
+        world: &world, mode: Mode::Shadow, principal: "alice", interactive: false,
+        expected_schema_version: 1,
+    };
+    let action = Action::from_registry(&row(), spec(), &context).unwrap();
+    let wait = Action::wait(Disposition::AwaitOutcome, "await_ack", "Reconcile the original request").unwrap();
+    let build = |actions: Vec<Action>| {
+        let cause = Refusal::new(305, "WorldMismatch", "Scope changed.", vec!["evidence".into()], actions.clone()).unwrap();
+        let refusal = Refusal::new(306, "RoleNotHeld", "Role required.", vec![], actions.clone()).unwrap()
+            .with_retry_after(17).with_also_failing(vec![cause]).unwrap();
+        Envelope::from_outcome("query.run", Some("anc_snapshot".into()), Mode::Shadow, Err(refusal))
+            .unwrap().with_actions(actions).unwrap()
+    };
+    let mut envelope = build(vec![action.clone(), wait.clone()]);
+    envelope.retain_refusal_actions(|a| a.verb_id().is_none());
+    assert_eq!(envelope.encode_line().unwrap(), build(vec![wait]).encode_line().unwrap());
+    let mut result = frame(Event::Result).with_actions(vec![action.clone()]).unwrap();
+    result.retain_refusal_actions(|_| false);
+    assert_eq!(result.next_actions(), &[action]);
+}
+
+#[test]
 fn actor_visible_open_maps_reject_sealed_audit_keys() {
     let world = WorldId::parse("shp.demo").unwrap();
     let context = ActionContext {

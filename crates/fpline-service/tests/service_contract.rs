@@ -164,6 +164,28 @@ fn refusal_guidance_uses_verified_roles_and_preserves_wait_reasons() {
     assert!(denied.human.ends_with("Disposition await_outcome (FPLINE-REF-305)"));
     assert!(denied.envelope.next_actions().is_empty() && denied.envelope.anchor().is_none());
     assert!(!denied.human.contains(flag) && !denied.human.contains("fpline "));
+
+    // A handler using the shared error constructor cannot assume PublicRead.
+    for public in [false, true] {
+        let mut roles = BTreeSet::from([ServiceRoleCap::OperatorRead]);
+        if public { roles.insert(ServiceRoleCap::PublicRead); }
+        let credential = node.sessions_mut().issue("ops", roles, CallerSurface::InteractiveHuman, "fplined", 501);
+        let invalid = node.dispatch(ServiceRequest {
+            credential, peer_uid: 501, audience: "fplined".into(), verb: "doctor.run".into(),
+            args: BTreeMap::from([("rebuild_projections".into(), JsonValue::string("invalid"))]),
+            idempotency_key: None,
+        });
+        assert_eq!(invalid.exit, ExitCode::Usage);
+        let fixes = invalid.envelope.refusal().unwrap().fix();
+        assert_eq!(invalid.envelope.next_actions(), fixes);
+        if public {
+            assert_eq!(fixes[0].verb_id(), Some("explain.id"));
+            assert!(invalid.human.ends_with("\nFix\nfpline explain --id FPLINE-REF-201"));
+        } else {
+            assert!(fixes.is_empty());
+            assert!(invalid.human.ends_with("Disposition terminal (FPLINE-REF-201)"));
+        }
+    }
 }
 
 #[test]
@@ -908,7 +930,9 @@ fn log_cursor_requires_the_same_roles_epoch_and_retained_position() {
         assert_eq!(reply.exit, ExitCode::Authorization);
         assert_eq!(reply.envelope.refusal().unwrap().code(), 305);
         assert!(reply.human.ends_with("\nFix\nfpline log show"));
-        assert!(reply.envelope.data().is_empty());
+        assert_eq!(reply.envelope.data(), &BTreeMap::from([
+            ("untrusted".into(), JsonValue::Array(Vec::new())),
+        ]));
     };
     denied(resume(&mut node, BTreeSet::from([ServiceRoleCap::OperatorRead])));
     node.sessions_mut().bump_policy_epoch();

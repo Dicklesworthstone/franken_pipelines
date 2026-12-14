@@ -162,7 +162,9 @@ read in the refusal's typed fixes. It checks the session roles and the complete
 argument set, including the served cut and original fact ID on a vintage retry.
 Commands never carry credentials, transport options, administrative options or
 write keys. Without a callable read, human output gives a disposition and reason
-code. Guidance does not change the envelope, exit code or authority on retry.
+code. The same role check removes ineligible read suggestions from both
+`refusal.fix` and `next_actions`, including nested causes. The exit code and
+evidence are preserved. Retrying still requires normal authentication.
 
 - `305 WorldMismatch`, `306 RoleNotHeld`, `309 MintSurface` (exit 7)
 - `540 ProjectionBehind`, `541 ProjectionRebuilding`, `542 WriterDegraded` (exit 4)
