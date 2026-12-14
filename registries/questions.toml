@@ -105,6 +105,20 @@ fixture = "FIX-PUB-1"
 status = "active"
 
 [[question]]
+id = "Q-RATES-03"
+reader = "RATES"
+question = "What is the total-capital return interval for {company_id} in {year}, and does the evidence support a rank?"
+slots = [{ name = "company_id", kind = "company_id", required = true }, { name = "year", kind = "year", required = true }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "ratebase.screen", class = "compute", args = { recipe = "ror_stability", company_id = "{company_id}", year = "{year}", vintage = "latest-at-cut" }, page_limit = 1 }]
+answer_fields = ["company_id", "year", "interval", "eligibility", "stability", "rank_refusal", "stability_digest"]
+expected_refusals = [271]
+owner = "§19.8.5, BD-120"
+milestone = "M1"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
 id = "Q-RATES-05"
 reader = "RATES"
 question = "Which Page 520 census rows and missing lines belong to {company_id} in {report_year}?"

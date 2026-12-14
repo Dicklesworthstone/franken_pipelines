@@ -363,6 +363,11 @@ fn call(rig: &mut Rig, verb: &str, args: Args, key: Option<&str>) -> ServiceRepl
         verb: verb.into(), args, idempotency_key: key.map(str::to_owned) })
 }
 fn run(rig: &mut Rig, cid: &str, anchor: &str) -> ServiceReply { call(rig, "ratebase.screen", args(cid, anchor), None) }
+fn stability_args(cid: &str, anchor: &str) -> Args {
+    let mut request = args(cid, anchor);
+    request.insert("recipe".into(), JsonValue::string("ror_stability"));
+    request
+}
 fn ok(reply: &ServiceReply) { assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human); assert!(reply.envelope.refusal().is_none()); }
 fn refused(reply: &ServiceReply, code: u16) {
     assert_ne!(reply.exit, ExitCode::Ok, "{}", reply.human);
@@ -504,6 +509,62 @@ fn captured_form2_population_drives_exact_constructions_medians_and_ranks_withou
 }
 
 #[test]
+fn t4_never_grants_rank_even_for_an_unchanged_top_set() {
+    let low = Filing::new("C000101", VALUES, None, -20, FilingVintage::OriginallyFiled);
+    let mut values = VALUES; values[0] = "20000000";
+    let high = Filing::new("C000102", values, None, -20, FilingVintage::OriginallyFiled);
+    let (mut rig, _, _, cut) = setup(&[&low, &high]);
+    let heads = rig.node.ledger().all_heads(); let roots = rig.node.cas().published_roots().clone();
+    let source = run(&mut rig, &high.cid, &cut); ok(&source);
+    let mut request = stability_args(&high.cid, &cut);
+    let result = call(&mut rig, "ratebase.screen", request.clone(), None); ok(&result);
+    let data = result.envelope.data();
+    for key in ["year", "input_anchor_digest", "calculation_digest", "mapping_digest", "filing_inputs", "interval"] {
+        assert_eq!(data[key], source.envelope.data()[key]);
+    }
+    assert_eq!(data["recipe"], JsonValue::string("ror_stability"));
+    assert!(!data.contains_key("rank"));
+    let diag = &data["stability"];
+    assert_eq!(diag.get("status"), Some(&JsonValue::string("measured_unqualified")));
+    assert_eq!(diag.get("qualified"), Some(&JsonValue::Bool(false)));
+    assert_eq!(diag.get("reporting"), Some(&JsonValue::string("deciles_only")));
+    assert_eq!(diag.get("common_population"), Some(&JsonValue::unsigned(2)));
+    assert_eq!(diag.get("decile_interval").unwrap().get("best"), Some(&JsonValue::unsigned(1)));
+    let churn = diag.get("three_way").unwrap();
+    assert_eq!(churn.get("union_n"), Some(&JsonValue::unsigned(1)));
+    assert_eq!(churn.get("churn_exact"), Some(&JsonValue::string("0/1")));
+    assert_eq!(diag.get("pairwise").unwrap().get("C1_C3"), Some(churn));
+    let repeat = call(&mut rig, "ratebase.screen", request.clone(), None); ok(&repeat);
+    assert_eq!(repeat.envelope.encode_line().unwrap(), result.envelope.encode_line().unwrap());
+    let question = call(&mut rig, "question.run", Args::from([
+        ("question_id".into(), JsonValue::string("Q-RATES-03")),
+        ("company_id".into(), request["company_id"].clone()),
+        ("year".into(), request["year"].clone()),
+        ("as_of".into(), request["as_of"].clone()),
+    ]), None);
+    ok(&question);
+    let answer = question.envelope.data();
+    assert_eq!(answer["pinned_anchor"], JsonValue::string(&cut));
+    assert_eq!(answer["authority_unchanged"], JsonValue::Bool(true));
+    assert_eq!(answer["next_action"], JsonValue::Null);
+    let steps = array(&answer["steps"]);
+    assert_eq!(steps.len(), 1);
+    let nested = steps[0].get("envelope").unwrap().get("data").unwrap();
+    assert_eq!(nested.get("stability"), Some(diag));
+    assert_eq!(nested.get("interval"), Some(&data["interval"]));
+    assert!(nested.get("rank").is_none());
+    request.insert("rank".into(), JsonValue::Bool(true));
+    let blocked = call(&mut rig, "ratebase.screen", request.clone(), None); refused(&blocked, 271);
+    assert!(!blocked.envelope.data().contains_key("rank"));
+    assert_eq!(blocked.envelope.data()["stability_digest"], data["stability_digest"]);
+    assert_eq!(blocked.envelope.data()["rank_refusal"].get("detail").unwrap().get("reason"),
+        Some(&JsonValue::string("T-4:unqualified")));
+    request.insert("qualified".into(), JsonValue::Bool(true));
+    refused(&call(&mut rig, "ratebase.screen", request, None), 201);
+    assert_eq!(rig.node.ledger().all_heads(), heads); assert_eq!(rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
 fn inclusive_median_rank_refusal_keeps_the_interval_and_register_envelope_without_writing() {
     let filing = Filing::new("C000101", VALUES, None, -20, FilingVintage::OriginallyFiled);
     let (mut rig, _, _, cut) = setup(&[&filing]);
@@ -592,6 +653,14 @@ fn a_missing_declared_filer_does_not_shrink_rank_coverage_or_disappear() {
     let selector = population_selector(&rig, &commit);
     configure_mappings(&mut rig, std::slice::from_ref(&selector));
     let durable = run(&mut rig, &second.cid, &commit.anchor); ok(&durable);
+    let stability = stability_args(&second.cid, &commit.anchor);
+    let incomplete = call(&mut rig, "ratebase.screen", stability.clone(), None); ok(&incomplete);
+    let diag = &incomplete.envelope.data()["stability"];
+    assert_eq!(diag.get("status"), Some(&JsonValue::string("NOT-RUN")));
+    assert_eq!(diag.get("reason"), Some(&JsonValue::string("incomplete_c1_c2_c3")));
+    assert!(diag.get("three_way").is_none());
+    assert!(diag.get("decile_interval").is_none());
+    assert_eq!(incomplete.envelope.data()["population_archive_digest"], durable.envelope.data()["population_archive_digest"]);
     assert_eq!(durable.envelope.data()["declared_population"], JsonValue::unsigned(3));
     assert_eq!(durable.envelope.data()["population_n"], JsonValue::unsigned(2));
     assert_eq!(durable.envelope.data()["unavailable_population"], JsonValue::unsigned(1));
@@ -600,6 +669,8 @@ fn a_missing_declared_filer_does_not_shrink_rank_coverage_or_disappear() {
     assert_eq!(array(&durable.envelope.data()["filing_inputs"]).len(), 14);
     let mut rig = rig.reopen(); configure_mappings(&mut rig, std::slice::from_ref(&selector));
     let reread = run(&mut rig, &second.cid, &commit.anchor); ok(&reread);
+    let replay = call(&mut rig, "ratebase.screen", stability.clone(), None); ok(&replay);
+    assert_eq!(replay.envelope.data()["stability_digest"], incomplete.envelope.data()["stability_digest"]);
     assert_eq!(reread.envelope.data()["calculation_digest"], durable.envelope.data()["calculation_digest"]);
     assert_eq!(reread.envelope.data()["declared_population"], JsonValue::unsigned(3));
     let absent = run(&mut rig, &missing.cid, &commit.anchor); refused(&absent, 270);
@@ -608,6 +679,9 @@ fn a_missing_declared_filer_does_not_shrink_rank_coverage_or_disappear() {
     rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
     configure_mappings(&mut rig, &[selector]);
     hidden(&run(&mut rig, &second.cid, &commit.anchor));
+    let denied = call(&mut rig, "ratebase.screen", stability, None); hidden(&denied);
+    assert!(!denied.envelope.data().contains_key("stability"));
+    assert!(!denied.envelope.data().contains_key("stability_digest"));
     hidden(&run(&mut rig, &missing.cid, &commit.anchor));
 }
 

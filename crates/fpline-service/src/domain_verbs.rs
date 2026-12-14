@@ -1334,6 +1334,8 @@ impl ServiceNode {
             "rev_cos" | "rev-cos" => self.run_rev_cos_screen(session, args, "ratebase.screen"),
             "page700" | "cos" => self.run_page700_cos_screen(session, args, "ratebase.screen"),
             "cos_cohort" | "cos-cohort" => self.run_admitted_cos_cohort(session, args, "ratebase.screen"),
+            "ror_stability" | "ror-stability" =>
+                self.run_ror_interval_screen(session, args, "ratebase.screen"),
             "ror_interval" | "ror-interval" => {
                 if args.get("mapping_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
                     self.run_admitted_ror_interval(session, args, "ratebase.screen")
@@ -1361,7 +1363,7 @@ impl ServiceNode {
             "crosswalk_em" | "crosswalk-em" => self.run_crosswalk_em_screen(session, args, "ratebase.screen"),
             "staff_roe_replay" | "staff-roe-replay" => self.run_staff_roe_replay_screen(session, args, "ratebase.screen"),
             _ => {
-                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|basis_review|basis_coverage|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay.", ExitCode::Usage, vec![]);
+                return self.reply_refusal_for(Some(session), Some("CELL-SCR"), "ratebase.screen", 201, "UnknownScreenRecipe", "ratebase screen --recipe must be ceiling|pct|kahn|keystone|census|rev_cos|basis_review|basis_coverage|page700|cos_cohort|ror_interval|ror_stability|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay.", ExitCode::Usage, vec![]);
             }
         }
     }
@@ -1377,6 +1379,8 @@ impl ServiceNode {
         let Some(cid) = args.get("company_id").and_then(JsonValue::as_str).filter(|id| is_cid(id)) else { return self.reply_refusal(verb, 201, "InvalidCompanyId", "Record requires --cid C followed by six digits.", ExitCode::Usage, vec![]); };
         let Some(year) = args.get("year").and_then(json_u64).filter(|year| (1900..=9999).contains(year)) else { return self.reply_refusal(verb, 201, "InvalidReportYear", "Record requires a four-digit --year.", ExitCode::Usage, vec![]); };
         let recipe = match optional_str_arg(args, "recipe", "pct") {
+            Ok("ror_stability" | "ror-stability") => return self.reply_refusal(verb, 201, "ReadOnlyRecipe",
+                "Rank stability is a read-only diagnostic. Register the underlying return screen separately.", ExitCode::Usage, vec![]),
             Ok("basis_review" | "basis_coverage") => return self.reply_refusal(verb, 201, "ReadOnlyRecipe",
                 "Clause comparisons are read-only. Register the underlying source screen separately.", ExitCode::Usage, vec![]),
             Ok("rev-cos") => "rev_cos",

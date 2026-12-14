@@ -14,7 +14,7 @@ use fpline_core::{Digest, hash::hash};
 use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, json};
 use fpline_ledger::{Anchor, ContextId, ContextRef};
 use fpline_regscreen::ror_interval::{
-    self, BaseTiming, CellPosition, Construction, ConstructionUnavailable,
+    self, stability, BaseTiming, CellPosition, Construction, ConstructionUnavailable,
     RankRefusal, ReturnEligibility, ReturnError, ReturnMemberInputs,
     ReturnPopulationMapping, ReturnPopulationView, ReturnTerm, TaxAllowanceRegime,
 };
@@ -146,8 +146,10 @@ impl ServiceNode {
             Ok(cut) => cut, Err(reply) => return *reply,
         };
         let Some(anchor) = self.anchor_at(&cut.anchor_id) else { return self.return_unavailable(session, verb); };
+        let stability = matches!(args.get("recipe").and_then(JsonValue::as_str),
+            Some("ror_stability" | "ror-stability"));
         let result = self.with_filing_read_context(session, verb, |registry, reader, context, _, _| {
-            self.prepare_return(session, verb, cid, year as i32, anchor, registry, reader, context, None)
+            self.prepare_return(session, verb, cid, year as i32, anchor, registry, reader, context, None, stability)
                 .map(|prepared| self.return_reply(session, verb, prepared.data, rank))
         });
         pin_reply(match result {
@@ -159,7 +161,7 @@ impl ServiceNode {
     fn prepare_return(
         &self, session: &VerifiedSession, verb: &str, cid: &str, year: i32,
         anchor: &Anchor, registry: &Registry, reader: &FilingReader, context: &ViewContext<'_>,
-        retained_mapping: Option<&ReturnPopulationSelector>,
+        retained_mapping: Option<&ReturnPopulationSelector>, stability: bool,
     ) -> Result<PreparedReturn, Box<ServiceReply>> {
         let unavailable = || Box::new(self.return_unavailable(session, verb));
         let config = self.filing_reads.as_ref().ok_or_else(unavailable)?;
@@ -254,6 +256,11 @@ impl ServiceNode {
         if let Some(loaded) = &retained {
             retain_population_provenance(&mut data, loaded).ok_or_else(unavailable)?;
         }
+        if stability {
+            // Only derive population diagnostics after all declaration, source,
+            // filing and disclosure checks for the ordinary return screen.
+            add_stability(&mut data, &view, cid).ok_or_else(unavailable)?;
+        }
         if json::encode_object(&data).map_or(true, |bytes| bytes.len() > MAX_REPLY_BYTES) {
             return Err(Box::new(self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb,
                 201, "ReturnViewTooLarge", "The complete population evidence exceeds the bounded response size.",
@@ -266,7 +273,9 @@ impl ServiceNode {
         data: BTreeMap<String, JsonValue>, require_rank: bool,
     ) -> ServiceReply {
         let eligibility = data.get("eligibility").and_then(JsonValue::as_str);
-        let refusal = if require_rank && matches!(data.get("rank"), Some(JsonValue::Null)) {
+        let refusal = if require_rank && data.contains_key("stability") {
+            Some((271, "RankRefused", "T-4 permits deciles only. Omit the rank request to read the annual diagnostic."))
+        } else if require_rank && matches!(data.get("rank"), Some(JsonValue::Null)) {
             Some((271, "RankRefused", "The documented population does not support a rank for this interval."))
         } else if eligibility == Some("refused_incomplete") {
             Some((270, "FilingIncomplete", "Required qualified filing inputs do not support three return constructions."))
@@ -307,7 +316,7 @@ impl ServiceNode {
         self.with_filing_read_context(session, "ratebase.screen", |registry, reader, context, _, _| {
             let retained = archived_population_selector(data, reader)?;
             let prepared = self.prepare_return(session, "ratebase.screen", cid, year, anchor, registry, reader, context,
-                retained.as_ref()).ok()?;
+                retained.as_ref(), false).ok()?;
             if prepared.data.get("calculation_digest") != data.get("calculation_digest")
                 || prepared.data.get("mapping_digest") != data.get("mapping_digest")
                 || prepared.data.get("mapping_admission") != data.get("mapping_admission")
@@ -456,6 +465,79 @@ fn object<const N: usize>(fields: [(&str, JsonValue); N]) -> JsonValue {
     JsonValue::Object(fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
 }
 fn ratio(value: Rational) -> JsonValue { JsonValue::string(format!("{}/{}", value.numerator(), value.denominator())) }
+
+fn membership_change(change: stability::MembershipChange) -> Option<JsonValue> {
+    let changed = change.union.checked_sub(change.intersection)?;
+    let fraction = Rational::new(changed as i128, change.union as u128).ok()?;
+    Some(object([
+        ("intersection_n", JsonValue::unsigned(change.intersection as u64)),
+        ("union_n", JsonValue::unsigned(change.union as u64)),
+        ("changed_n", JsonValue::unsigned(changed as u64)),
+        ("churn_exact", ratio(fraction)),
+        ("above_half", JsonValue::Bool(change.exceeds_half())),
+    ]))
+}
+
+/// A read-only T-4 view. The calculation digest identifies the original interval
+/// input. The separate stability digest binds the rule and filing snapshot.
+fn add_stability(data: &mut BTreeMap<String, JsonValue>, view: &ReturnPopulationView, cid: &str)
+    -> Option<()> {
+    use stability::StabilityGap;
+    let mut diagnostic = BTreeMap::<String, JsonValue>::from([
+        ("stage".into(), JsonValue::string("GATE-RB-07/M1/t4")),
+        ("rules_version".into(), JsonValue::string(stability::RULES_VERSION)),
+        ("procedure_review".into(), JsonValue::string("OPEN-GYM-STAT-2")),
+        ("qualified".into(), JsonValue::Bool(false)),
+        ("reporting".into(), JsonValue::string("deciles_only")),
+        ("scope".into(), JsonValue::string("annual_owner_declared_c1_above_floor")),
+        ("year".into(), data.get("year")?.clone()),
+        ("input_anchor_digest".into(), data.get("input_anchor_digest")?.clone()),
+        ("mapping_digest".into(), data.get("mapping_digest")?.clone()),
+        ("interval_digest".into(), data.get("calculation_digest")?.clone()),
+        ("company_id".into(), JsonValue::string(cid)),
+        ("denominator".into(), JsonValue::string("union_of_top_deciles")),
+        ("cutoff".into(), JsonValue::string("inclusive_linear_p90_with_all_ties")),
+        ("threshold_exact".into(), JsonValue::string("1/2")),
+    ]);
+    let mut cause = "T-4:unqualified";
+    match view.stability() {
+        Ok(report) => {
+            let [c1, c2, c3] = report.top_counts.map(|n| JsonValue::unsigned(n as u64));
+            let [ab, ac, bc] = report.pairs;
+            let span = report.deciles.get(&ScopeId::parse(cid).ok()?).map_or(JsonValue::Null, |d| object([
+                ("best", JsonValue::unsigned(u64::from(d.best))),
+                ("worst", JsonValue::unsigned(u64::from(d.worst))),
+            ]));
+            if report.all.exceeds_half() { cause = "T-4:deciles_only"; }
+            diagnostic.extend([
+                ("status".into(), JsonValue::string("measured_unqualified")),
+                ("common_population".into(), JsonValue::unsigned(report.population as u64)),
+                ("top_decile_counts".into(), object([("C1", c1), ("C2", c2), ("C3", c3)])),
+                ("three_way".into(), membership_change(report.all)?),
+                ("pairwise".into(), object([("C1_C2", membership_change(ab)?),
+                    ("C1_C3", membership_change(ac)?), ("C2_C3", membership_change(bc)?)])),
+                ("decile_interval".into(), span),
+            ]);
+        }
+        Err(reason) => {
+            diagnostic.insert("status".into(), JsonValue::string("NOT-RUN"));
+            diagnostic.insert("reason".into(), JsonValue::string(match reason {
+                StabilityGap::NoEligibleMembers => "no_eligible_members",
+                StabilityGap::IncompleteConstructions => "incomplete_c1_c2_c3",
+                StabilityGap::DifferentNumerator => "different_operating_income",
+                StabilityGap::CohortMismatch => "cohort_mismatch",
+            }));
+        }
+    }
+    data.remove("rank");
+    data.insert("rank_refusal".into(), object([("code", JsonValue::unsigned(271)),
+        ("detail", object([("reason", JsonValue::string(cause))]))]));
+    data.insert("recipe".into(), JsonValue::string("ror_stability"));
+    let digest = hash(&json::encode_object(&diagnostic).ok()?);
+    data.insert("stability_digest".into(), JsonValue::string(digest.to_hex()));
+    data.insert("stability".into(), JsonValue::Object(diagnostic));
+    Some(())
+}
 fn integer(value: i64) -> JsonValue { JsonValue::Number(value.to_string()) }
 fn construction(value: Construction) -> &'static str { match value {
     Construction::C1 => "C1", Construction::C2 => "C2", Construction::C3 => "C3", Construction::C4 => "C4", Construction::C5 => "C5",
