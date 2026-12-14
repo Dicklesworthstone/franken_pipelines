@@ -682,6 +682,34 @@ fn displaced_journal_cannot_publish_or_silently_lose_committed_members() {
 
 #[cfg(unix)]
 #[test]
+fn explicit_filesystem_cannot_write_or_quarantine_after_lock_replacement() {
+    let dir = directory("displaced-append-lock");
+    let mut store = baseline(&dir);
+    let before = store.all_heads();
+    let segment = store.active_segment_path(ContextId::CellSrc);
+    let original = fs::read(&segment).unwrap();
+    let lock = dir.join(".ledger.lock");
+    fs::rename(&lock, dir.join("original-lock")).unwrap();
+    let replacement = LedgerStore::open(&dir, "local_testfs").unwrap();
+    for producer in ["source-writer", "another-writer"] {
+        let mut writer = BoundaryFs::new(None);
+        let result = store.append_batch_with_fs(
+            &mut writer, ContextId::CellSrc, "displaced", producer, "test-rev",
+            hash::hash(b"stack"), DurabilityClass::Durable, vec![delta("next", b"next")],
+            vec![], Some(time()), None,
+        );
+        assert!(matches!(result, Err(LedgerError::Io { .. })));
+        assert!(writer.operations.borrow().is_empty());
+        assert_eq!(store.all_heads(), before);
+        assert!(!store.context_dir(ContextId::CellQuar).exists());
+        assert_eq!(fs::read(&segment).unwrap(), original);
+    }
+    assert_eq!(replacement.all_heads(), before);
+    assert_eq!(replacement.verified_batch_matches(ContextId::CellSrc, "displaced").unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
 fn staged_commit_rechecks_the_original_store_lock_before_writing() {
     let dir = directory("displaced-lock");
     let mut store = baseline(&dir);

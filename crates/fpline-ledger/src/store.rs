@@ -430,7 +430,16 @@ impl LedgerStore {
     }
 
     pub fn open(root_dir: impl AsRef<Path>, filesystem_label: impl Into<String>) -> Result<Self, LedgerError> {
-        let root_dir = norm_ledger_dir(root_dir.as_ref())?;
+        let mut fs = OsDurableFs::new();
+        let mode = fs.flush_mode();
+        Self::open_with_recovery_sync(root_dir.as_ref(), filesystem_label, |dir| fs.flush_dir(dir, mode))
+    }
+
+    fn open_with_recovery_sync(
+        root_dir: &Path, filesystem_label: impl Into<String>,
+        mut sync: impl FnMut(&Path) -> Result<(), PersistFault>,
+    ) -> Result<Self, LedgerError> {
+        let root_dir = norm_ledger_dir(root_dir)?;
         crate::recovery::ensure_real_dir(&root_dir)
             .map_err(|e| LedgerError::Io { detail: e.to_string() })?;
         #[cfg(unix)]
@@ -511,7 +520,27 @@ impl LedgerStore {
             #[cfg(unix)]
             pinned_lock_id,
         };
-        Self::load(root_dir, BackendManifest::current(filesystem_label), Some(writer), None)
+        let store = Self::load(root_dir, BackendManifest::current(filesystem_label), Some(writer), None)?;
+        store.verify_pinned_root_dir()?;
+        // A process can restart after rename but before the directory sync.
+        // Replay verified the surviving bytes independently. Confirm their
+        // names before a 505 lookup or a new dependent write can use them.
+        // Keep this out of read-only recovery and never create a checkpoint
+        // here. Reconciliation by transaction ID still owns that decision.
+        let mut confirm = |dir: &Path| sync(dir).map_err(|cause| LedgerError::Io {
+            detail: format!("sync recovered ledger directory `{}`: {cause}", dir.display()),
+        });
+        for &ctx in store.generations.keys() {
+            confirm(&store.context_dir(ctx))?;
+        }
+        if !store.committed_combiner.is_empty() {
+            confirm(&store.combiner_dir())?;
+        }
+        if !store.generations.is_empty() || !store.committed_combiner.is_empty() {
+            confirm(&store.root_dir)?;
+        }
+        store.verify_pinned_root_dir()?;
+        Ok(store)
     }
 
     fn load(
@@ -780,7 +809,7 @@ impl LedgerStore {
         record_time: Option<TimeEvidence>,
     ) -> Result<CommitReceipt, LedgerError> {
         let mut fs = OsDurableFs::new();
-        self.append_batch_inner(
+        self.append_batch_with_fs(
             &mut fs,
             context,
             batch_id,
@@ -792,13 +821,11 @@ impl LedgerStore {
             witnesses,
             record_time,
             None,
-            true,
         )
     }
 
-    /// Virtual/fault-injection variant of `append_batch` that skips OS directory pinning and
-    /// directory creation (`verify_os_dirs = false`); callers must pass either a virtual
-    /// `DurableFs` or pre-verified, pre-created context directories.
+    /// Same writer lock, witness checks and publication protocol as `append_batch`,
+    /// with explicit filesystem operations for persistence fault injection.
     #[allow(clippy::too_many_arguments)]
     pub fn append_batch_with_fs<F: DurableFs>(
         &mut self,
@@ -813,61 +840,6 @@ impl LedgerStore {
         witnesses: Vec<HeadWitness>,
         record_time: Option<TimeEvidence>,
         combiner_tx_id: Option<String>,
-    ) -> Result<CommitReceipt, LedgerError> {
-        self.append_batch_inner(
-            fs,
-            context,
-            batch_id,
-            producer,
-            code_rev,
-            stack_lock_digest,
-            durability,
-            deltas,
-            witnesses,
-            record_time,
-            combiner_tx_id,
-            false,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn append_batch_inner<F: DurableFs>(
-        &mut self,
-        fs: &mut F,
-        context: ContextId,
-        batch_id: impl Into<String>,
-        producer: impl Into<String>,
-        code_rev: impl Into<String>,
-        stack_lock_digest: Digest,
-        durability: DurabilityClass,
-        deltas: Vec<DeltaRecord>,
-        witnesses: Vec<HeadWitness>,
-        record_time: Option<TimeEvidence>,
-        combiner_tx_id: Option<String>,
-        verify_os_dirs: bool,
-    ) -> Result<CommitReceipt, LedgerError> {
-        self.append_batch_core(
-            fs, context, batch_id, producer, code_rev, stack_lock_digest, durability, deltas,
-            witnesses, record_time, combiner_tx_id, verify_os_dirs, false,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn append_batch_core<F: DurableFs>(
-        &mut self,
-        fs: &mut F,
-        context: ContextId,
-        batch_id: impl Into<String>,
-        producer: impl Into<String>,
-        code_rev: impl Into<String>,
-        stack_lock_digest: Digest,
-        durability: DurabilityClass,
-        deltas: Vec<DeltaRecord>,
-        witnesses: Vec<HeadWitness>,
-        record_time: Option<TimeEvidence>,
-        combiner_tx_id: Option<String>,
-        verify_os_dirs: bool,
-        witnesses_prevalidated: bool,
     ) -> Result<CommitReceipt, LedgerError> {
         let batch_id = batch_id.into();
         let producer = producer.into();
@@ -893,9 +865,7 @@ impl LedgerStore {
         };
 
         // 2b. Verify pinned root/lock before mutating in-memory owner state or running quarantine writes.
-        if verify_os_dirs {
-            self.verify_pinned_root_dir()?;
-        }
+        self.verify_pinned_root_dir()?;
 
         // 3. Enforce single-writer scope (INV-SUB-08). A second writer's delta goes to CELL-QUAR.
         let mut new_owner: Option<String> = None;
@@ -910,7 +880,6 @@ impl LedgerStore {
                     context,
                     deltas,
                     record_time,
-                    verify_os_dirs,
                 )?;
                 return Err(LedgerError::DuplicateWriter {
                     context,
@@ -924,9 +893,7 @@ impl LedgerStore {
         }
 
         // 4. Validate all optimistic witnesses BEFORE consuming any sequence number.
-        if !witnesses_prevalidated {
-            self.validate_witnesses(&witnesses)?;
-        }
+        self.validate_witnesses(&witnesses)?;
 
         // 4b. Enforce CELL-MEAS immutability (`108 EditNotSupersede`) and supersession chain
         // against the writer's in-memory keyed vintage index BEFORE consuming any seq (`BD-110`).
@@ -975,11 +942,10 @@ impl LedgerStore {
         .map_err(LedgerError::Codec)?;
 
         let dir = self.context_dir(context);
-        if verify_os_dirs {
-            self.verify_pinned_root_dir()?;
-        }
+        self.verify_pinned_root_dir()?;
         self.check_append_sources(fs, std::slice::from_ref(&batch))?;
         ensure_ledger_child(&dir)?;
+        self.verify_pinned_root_dir()?;
         // Re-encoding a legacy frame is a migration, even if its canonical
         // digest is unchanged. Keep the source just as we keep a snapshot.
         let active = self.snapshots.get(&context)
@@ -1619,7 +1585,6 @@ impl LedgerStore {
         target_context: ContextId,
         deltas: Vec<DeltaRecord>,
         record_time: TimeEvidence,
-        verify_os_dirs: bool,
     ) -> Result<CommitReceipt, LedgerError> {
         let quar_deltas: Vec<DeltaRecord> = deltas
             .into_iter()
@@ -1632,7 +1597,7 @@ impl LedgerStore {
                 payload: d.payload,
             })
             .collect();
-        self.append_batch_inner(
+        self.append_batch_with_fs(
             fs,
             ContextId::CellQuar,
             format!("quar:{batch_id}"),
@@ -1644,7 +1609,6 @@ impl LedgerStore {
             Vec::new(),
             Some(record_time),
             None,
-            verify_os_dirs,
         )
     }
 
@@ -2316,4 +2280,74 @@ fn extract_meas_vintage_key(delta: &DeltaRecord) -> Option<(String, String, u32,
         _ => return None,
     };
     Some((point_id, gas_day, vintage, supersedes_vintage))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fpline_time::{Instant, TimeSource};
+
+    #[test]
+    fn writer_recovery_confirms_every_replayed_name_before_batch_lookup() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+        let root = std::env::temp_dir().join(format!("bd023-replay-{}-{}", std::process::id(), now.as_nanos()));
+        let mut store = LedgerStore::open(&root, "local_testfs").unwrap();
+        let src = ContextId::CellSrc;
+        let fil = ContextId::CellFil;
+        let stack = hash::hash(b"stack");
+        let time = || TimeEvidence::new(TimeSource::Ntp, Instant::from_unix_seconds(1_700_000_000), Some(1)).unwrap();
+        let delta = |id: &str| DeltaRecord {
+            subject: id.into(), kind: "fixture".into(), lane: "public".into(),
+            cas_root: None, refs: vec![], payload: id.as_bytes().to_vec(),
+        };
+        store.append_batch(src, "original", "writer", "rev", stack, DurabilityClass::Durable,
+            vec![delta("original")], vec![], Some(time())).unwrap();
+        let ordinary = store.active_segment_path(src);
+        store.stage_cross_context("tx", vec![
+            (src, "next".into(), "writer".into(), vec![delta("next")], vec![]),
+            (fil, "filing".into(), "filer".into(), vec![delta("filing")], vec![]),
+        ], "rev", stack, time()).unwrap();
+        let receipts = store.commit_staged_transaction("tx").unwrap();
+        let heads = store.all_heads();
+        let expected = [store.context_dir(src), store.combiner_dir(), root.clone()];
+        let checkpoint = root.join("combiner.heads");
+        let original = fs::read(&ordinary).unwrap();
+        let saved = fs::read(&checkpoint).unwrap();
+        drop(store);
+
+        let mut os = OsDurableFs::new();
+        let mode = os.flush_mode();
+        for fail_at in 0..expected.len() {
+            let mut seen = Vec::new();
+            let result = LedgerStore::open_with_recovery_sync(&root, "local_testfs", |dir| {
+                seen.push(dir.to_owned());
+                if dir == expected[fail_at] {
+                    return Err(PersistFault::DirFlushFailed { detail: "injected recovery fault".into() });
+                }
+                os.flush_dir(dir, mode)
+            });
+            assert!(matches!(result, Err(LedgerError::Io { detail }) if detail.contains("injected recovery fault")));
+            assert_eq!(seen, expected[..=fail_at]);
+            assert_eq!(fs::read(&ordinary).unwrap(), original);
+            assert_eq!(fs::read(&checkpoint).unwrap(), saved);
+        }
+        // A marker without its checkpoint is a possible post-rename 505.
+        // Opening and lookup must not synthesize a new checkpoint or batch.
+        fs::rename(&checkpoint, root.join("saved.heads")).unwrap();
+        let mut seen = Vec::new();
+        let mut recovered = LedgerStore::open_with_recovery_sync(&root, "local_testfs", |dir| {
+            seen.push(dir.to_owned());
+            os.flush_dir(dir, mode)
+        }).unwrap();
+        assert_eq!(seen, expected);
+        assert_eq!(recovered.all_heads(), heads);
+        for (ctx, id, seq) in [(src, "original", 1), (src, "tx", 2), (fil, "tx", 1)] {
+            let matches: Vec<_> = recovered.verified_batch_matches(ctx, id).unwrap().map(|b| b.seq).collect();
+            assert_eq!(matches, [seq]);
+        }
+        assert!(!checkpoint.exists());
+        assert_eq!(recovered.commit_staged_transaction("tx").unwrap(), receipts);
+        assert_eq!(fs::read(&checkpoint).unwrap(), saved);
+        assert_eq!(recovered.all_heads(), heads);
+    }
 }
