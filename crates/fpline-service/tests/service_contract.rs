@@ -128,6 +128,45 @@ fn wording_toml() -> String {
 }
 
 #[test]
+fn refusal_guidance_uses_verified_roles_and_preserves_wait_reasons() {
+    let dir = scratch_dir("refusal-guidance");
+    let mut node = ServiceNode::open(
+        ProcessRole::Daemon, &dir, shadow_world(), *hash(b"guidance").as_bytes(), Some(&wording_toml()),
+    ).unwrap();
+    let credential = node.sessions_mut().issue(
+        "write-only", BTreeSet::from([ServiceRoleCap::FilingWrite]),
+        CallerSurface::InteractiveHuman, "fplined", 501,
+    );
+    let mut request = ServiceRequest {
+        credential, peer_uid: 501, audience: "fplined".into(), verb: "filing.get".into(),
+        args: BTreeMap::new(), idempotency_key: None,
+    };
+    let no_role = node.dispatch(request.clone());
+    assert_eq!(no_role.exit, ExitCode::Authorization);
+    assert_eq!(no_role.envelope.refusal().unwrap().fix()[0].reason_code(), Some("FPLINE-REF-306"));
+    assert!(no_role.human.ends_with("Disposition await_outcome (FPLINE-REF-306)"));
+    assert!(!no_role.human.contains("fpline "));
+
+    request.verb = "missing.read".into();
+    let no_read = node.dispatch(request.clone());
+    assert!(no_read.human.ends_with("Disposition terminal (FPLINE-REF-201)"));
+    assert!(!no_read.human.contains("fpline "));
+
+    let flags = fpline_registry::canonical::CanonicalFlags::embedded();
+    let flag = &flags.flags()[0].name;
+    request.args.insert(flag.clone(), JsonValue::Bool(true));
+    let protected = node.dispatch(request.clone());
+    assert!(protected.human.ends_with("Disposition terminal (FPLINE-REF-307)"));
+    assert!(!protected.human.contains(flag) && !protected.human.contains("fpline "));
+
+    request.peer_uid = 502;
+    let denied = node.dispatch(request);
+    assert!(denied.human.ends_with("Disposition await_outcome (FPLINE-REF-305)"));
+    assert!(denied.envelope.next_actions().is_empty() && denied.envelope.anchor().is_none());
+    assert!(!denied.human.contains(flag) && !denied.human.contains("fpline "));
+}
+
+#[test]
 fn public_export_requires_operator_and_preserves_foreign_files() {
     let dir = scratch_dir("f1-refuse");
     let mut node = ServiceNode::open(
@@ -418,10 +457,12 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
         idempotency_key: None,
     });
     assert_eq!(p1.exit, ExitCode::Ok);
+    let page_cut = p1.envelope.anchor().expect("published log cut");
     let cursor = p1.envelope.data()["next_cursor"]
         .as_str()
         .expect("cursor for page 2")
         .to_owned();
+    assert!(cursor.starts_with("cur_fpline-page1."));
 
     // Concurrent append while Alice holds page cursor!
     let third = node.dispatch(ServiceRequest {
@@ -438,6 +479,7 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
     assert_eq!(third.exit, ExitCode::Ok);
 
     // Bob trying to reuse Alice's cursor refuses 305!
+    assert_ne!(third.envelope.anchor(), Some(page_cut));
     let stolen_cur = node.dispatch(ServiceRequest {
         credential: bob_reader.clone(),
         peer_uid: 501,
@@ -448,6 +490,31 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
     });
     assert_eq!(stolen_cur.exit, ExitCode::Authorization);
     assert_eq!(stolen_cur.envelope.refusal().unwrap().code(), 305);
+    assert!(stolen_cur.human.ends_with("\nFix\nfpline log show"));
+    let restart = stolen_cur.envelope.next_actions();
+    assert_eq!(restart.len(), 1);
+    assert_eq!(restart[0].verb_id(), Some("log.show"));
+    assert!(restart[0].args().is_empty());
+    assert_eq!(restart[0].anchor(), third.envelope.anchor());
+    let rejected = stolen_cur.envelope.encode_line().unwrap();
+    assert!(!String::from_utf8_lossy(&rejected).contains(&cursor));
+
+    let mut damaged = cursor.clone();
+    let last = damaged.pop().unwrap();
+    damaged.push(if last == '0' { '1' } else { '0' });
+    for args in [
+        BTreeMap::from([("cursor".into(), JsonValue::string(damaged))]),
+        BTreeMap::from([("cursor".into(), JsonValue::string(&cursor)), ("context".into(), JsonValue::string("CELL-DEC"))]),
+        BTreeMap::from([("cursor".into(), JsonValue::unsigned(1))]),
+        BTreeMap::from([("cursor".into(), JsonValue::string("cur_000000000001"))]),
+    ] {
+        let reply = node.dispatch(ServiceRequest {
+            credential: alice_admin.clone(), peer_uid: 501, audience: "fplined".into(),
+            verb: "log.show".into(), args, idempotency_key: None,
+        });
+        assert_eq!(reply.exit, ExitCode::Authorization);
+        assert_eq!(reply.envelope.encode_line().unwrap(), rejected);
+    }
 
     // Alice's page 2 stays pinned at max_seq = 2 (does not leak seq 3)!
     let p2 = node.dispatch(ServiceRequest {
@@ -459,8 +526,18 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
         idempotency_key: None,
     });
     assert_eq!(p2.exit, ExitCode::Ok);
+    assert_eq!(p2.envelope.anchor(), Some(page_cut));
     assert_eq!(p2.envelope.data()["pinned_max_seq"], JsonValue::unsigned(2));
     assert_eq!(p2.envelope.data()["next_cursor"], JsonValue::Null);
+    let repeated = node.dispatch(ServiceRequest {
+        credential: alice_admin.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: "log.show".into(), idempotency_key: None,
+        args: BTreeMap::from([
+            ("cursor".into(), JsonValue::string(&cursor)), ("context".into(), JsonValue::string("CELL-FIL")),
+            ("limit".into(), JsonValue::unsigned(100)),
+        ]),
+    });
+    assert_eq!(repeated.envelope.encode_line().unwrap(), p2.envelope.encode_line().unwrap());
 
     // 6. Composable anchor.diff sees all 3 ingested facts!
     let diff = node.dispatch(ServiceRequest {
@@ -794,6 +871,49 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
         panic!("expected rows array");
     };
     assert_eq!(rows.len(), 4);
+}
+
+#[test]
+fn log_cursor_requires_the_same_roles_epoch_and_retained_position() {
+    let dir = scratch_dir("log-scope");
+    let open = || ServiceNode::open(ProcessRole::Daemon, &dir, shadow_world(), [43; 32], None).unwrap();
+    let mut node = open();
+    let roles = BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite]);
+    let issue = |node: &mut ServiceNode, caps| {
+        node.sessions_mut().issue("reader", caps, CallerSurface::InteractiveHuman, "fplined", 501)
+    };
+    let session = issue(&mut node, roles.clone());
+    let read = |credential, args| ServiceRequest {
+        credential, peer_uid: 501, audience: "fplined".into(),
+        verb: "log.show".into(), args, idempotency_key: None,
+    };
+    for id in ["ff_scope_a", "ff_scope_b"] {
+        let reply = node.dispatch(ServiceRequest {
+            verb: "filing.ingest".into(), ..read(session.clone(), BTreeMap::from([
+                ("fact_id".into(), JsonValue::string(id)),
+                ("amount_mantissa".into(), JsonValue::string("100")),
+            ]))
+        });
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+    }
+    let first = node.dispatch(read(session, BTreeMap::from([("limit".into(), JsonValue::unsigned(1))])));
+    let cursor = first.envelope.data()["next_cursor"].as_str().unwrap();
+    let resume = |node: &mut ServiceNode, caps| {
+        let current = issue(node, caps);
+        node.dispatch(read(current, BTreeMap::from([("cursor".into(), JsonValue::string(cursor))])))
+    };
+    assert_eq!(resume(&mut node, roles.clone()).exit, ExitCode::Ok);
+    let denied = |reply: fpline_service::ServiceReply| {
+        assert_eq!(reply.exit, ExitCode::Authorization);
+        assert_eq!(reply.envelope.refusal().unwrap().code(), 305);
+        assert!(reply.human.ends_with("\nFix\nfpline log show"));
+        assert!(reply.envelope.data().is_empty());
+    };
+    denied(resume(&mut node, BTreeSet::from([ServiceRoleCap::OperatorRead])));
+    node.sessions_mut().bump_policy_epoch();
+    denied(resume(&mut node, roles.clone()));
+    drop(node);
+    denied(resume(&mut open(), roles));
 }
 
 #[test]
@@ -2104,6 +2224,7 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
     assert_eq!(conflict_odr.exit, ExitCode::Conflict);
     assert_eq!(conflict_odr.envelope.refusal().unwrap().code(), 560);
     assert_eq!(conflict_odr.envelope.next_actions()[0].verb_id(), Some("log.show"));
+    assert!(conflict_odr.human.ends_with("\nFix\nfpline log show --context CELL-DEC"));
     assert_eq!(
         conflict_odr.envelope.next_actions()[0].args().get("context"),
         Some(&JsonValue::string("CELL-DEC"))
@@ -2147,6 +2268,8 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
     });
     assert_eq!(no_op_conflict.exit, ExitCode::Conflict);
     assert_eq!(no_op_conflict.envelope.refusal().unwrap().code(), 560);
+    assert!(no_op_conflict.human.ends_with("\nFix\nfpline explain --id FPLINE-REF-560"));
+    assert!(!no_op_conflict.human.contains("log show"));
     assert_eq!(
         no_op_conflict.envelope.next_actions()[0].verb_id(),
         Some("explain.id"),
@@ -2379,6 +2502,10 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         assert!(ambiguous.human.contains("vintage_required"));
         assert!(ambiguous.human.contains("latest-at-cut"));
         assert!(ambiguous.human.contains("1, 2"));
+        assert_eq!(ambiguous.human.lines().filter(|line| line.starts_with("fpline ")).count(), 1);
+        assert!(ambiguous.human.ends_with(&format!(
+            "\nFix\nfpline filing get --as-of {anc2} --fact-id ff_rb_001 --vintage latest-at-cut"
+        )));
         let fixes = ambiguous.envelope.refusal().unwrap().fix();
         assert_eq!(fixes.len(), 3);
         for (action, expected) in fixes.iter().zip([

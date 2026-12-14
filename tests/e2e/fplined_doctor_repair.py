@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import shlex
 import socket
 import subprocess
 import sys
@@ -29,6 +30,7 @@ BASE_DOCTOR_IDS = [
 ]
 FAULT_LIB_DIGEST = tl.blake3_bytes(b"bd046.doctor_repair_fault_library.v1")
 SPEC_TITLES = {
+    "FPLINE-REF-221": "VintageUnspecified",
     "FPLINE-REF-305": "WorldMismatch",
     "FPLINE-REF-306": "RoleNotHeld",
     "FPLINE-REF-309": "MintSurface",
@@ -87,8 +89,10 @@ def _ingest_fact(
     fact_id: str,
     mantissa: str,
     anchor_before: str | None = None,
+    *,
+    generation: int = 0,
 ) -> tuple[int, dict[str, Any], bytes, dict[str, Any] | None, float]:
-    key = f"fpline1:{WORLD}:ingest:C000118:{fact_id}:FY2025:g0"
+    key = f"fpline1:{WORLD}:ingest:C000118:{fact_id}:FY2025:g{generation}"
     argv = [
         "filing",
         "ingest",
@@ -382,6 +386,53 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 exec_rec=ex_pg2,
                 reason=f"rc={rc_pg2} pin2={d_pg2.get('pinned_max_seq')!r} seqs2={seqs2!r}",
             )
+
+            if fpline_bin:
+                # BD-045. A second revision makes a bare read ambiguous. Compare
+                # human and machine stdout byte for byte before advancing again.
+                fact = "ff_bd046_01"
+                rc, rev, _, ex, ms = _ingest_fact(cli, op_cred, fact, "400", post_append_anc, generation=1)
+                pinned = rev.get("anchor")
+                emit_bool("daemon.fix_revision", rc == 0 and bool(pinned) and pinned != post_append_anc,
+                          "accepted", ms, exec_rec=ex)
+                read = ["filing", "get", "--fact-id", fact]
+                rc, refusal, raw, ex, ms = cli.invoke(
+                    op_cred, read, "filing.get", {"fact_id": fact}, None, anchor_before=pinned,
+                )
+                check_refusal("daemon.fix_refusal", rc, refusal, ex, ms, exp_exit=3, exp_codes={"FPLINE-REF-221"})
+                stderr = bytearray()
+                human_rc, _, human_raw, human_ex, human_ms = cli.invoke(
+                    op_cred, read, "filing.get", {"fact_id": fact}, None,
+                    extra_cli=["--human"], anchor_before=pinned, stderr_out=stderr,
+                )
+                lines = stderr.decode("utf-8").splitlines()
+                commands = [line for line in lines if line.startswith("fpline ")]
+                words = shlex.split(commands[0]) if len(commands) == 1 else []
+                expected = ["fpline", "filing", "get", "--as-of", pinned, "--fact-id", fact, "--vintage", "latest-at-cut"]
+                valid = (
+                    human_rc == rc == 3 and human_raw == raw and _terminal(raw, refusal, "filing.get", "refusal")
+                    and refusal.get("anchor") == pinned and words == expected
+                    and lines.count("Fix") == 1 and lines[lines.index("Fix") + 1:][:1] == commands
+                    and op_obj["token"].encode() not in stderr and str(op_cred).encode() not in stderr
+                )
+                emit_bool("daemon.fix_human", valid, "measured", human_ms, exec_rec=human_ex)
+                if not valid:
+                    raise RuntimeError("refusal did not provide exactly the safe cut-pinned read")
+                rc, later, _, ex, ms = _ingest_fact(cli, op_cred, fact, "500", pinned, generation=2)
+                post_append_anc = later.get("anchor")
+                emit_bool("daemon.fix_advance", rc == 0 and bool(post_append_anc) and post_append_anc != pinned,
+                          "accepted", ms, exec_rec=ex)
+                # Only the verified argv goes to the pinned binary, never a shell.
+                rc, retried, raw, ex, ms = cli.invoke(
+                    op_cred, words[1:], "filing.get", {"fact_id": fact, "as_of": pinned, "vintage": "latest-at-cut"},
+                    None, anchor_before=post_append_anc,
+                )
+                data = retried.get("data") or {}
+                emit_bool("daemon.fix_retry", (
+                    rc == 0 and _terminal(raw, retried, "filing.get", "result") and retried.get("anchor") == pinned
+                    and data.get("fact_id") == fact and data.get("amount_mantissa") == "400"
+                    and data.get("vintage") == 4 and data.get("served_from") == "ledger_cut"
+                ), "measured", ms, exec_rec=ex)
 
             # 6. Repair prepare, unprepared-digest refusal, repair run, and idempotent replay.
             prep_key = f"fpline1:{WORLD}:rep:CELL-FIL:bd046plan1:NT:g0"

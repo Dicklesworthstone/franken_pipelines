@@ -150,6 +150,13 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
 
 ## Refusals
 
+After authentication and cut selection, dispatch renders the first eligible
+read in the refusal's typed fixes. It checks the session roles and the complete
+argument set, including the served cut and original fact ID on a vintage retry.
+Commands never carry credentials, transport options, administrative options or
+write keys. Without a callable read, human output gives a disposition and reason
+code. Guidance does not change the envelope, exit code or authority on retry.
+
 - `305 WorldMismatch`, `306 RoleNotHeld`, `309 MintSurface` (exit 7)
 - `540 ProjectionBehind`, `541 ProjectionRebuilding`, `542 WriterDegraded` (exit 4)
 - `560 KeyConflict`, `561 StaleAnchor` (exit 6)

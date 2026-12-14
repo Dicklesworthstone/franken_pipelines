@@ -123,6 +123,21 @@ fn e2e_bd_046_fplined_doctor_repair() {
     };
     step("daemon.snapshot_auto");
     if stdout.contains("\"client_transport\":\"fpline-cli\"") {
+        step("daemon.fix_revision");
+        let refused = step("daemon.fix_refusal");
+        assert_eq!(refused.get("refusal").unwrap().get("code").and_then(Value::as_str), Some("FPLINE-REF-221"));
+        let original = refused.get("exec").unwrap();
+        assert_eq!(original.get("exit"), Some(&Value::unsigned(3)));
+        let pinned = original.get("anchor_after").and_then(Value::as_str).unwrap();
+        let human = step("daemon.fix_human").get("exec").unwrap();
+        assert_eq!(human.get("exit"), Some(&Value::unsigned(3)));
+        assert_eq!(human.get("envelope_digest"), original.get("envelope_digest"));
+        let advanced = step("daemon.fix_advance").get("exec").unwrap().get("anchor_after").and_then(Value::as_str).unwrap();
+        assert_ne!(advanced, pinned);
+        let retry = step("daemon.fix_retry").get("exec").unwrap();
+        assert_eq!(retry.get("exit"), Some(&Value::unsigned(0)));
+        assert_eq!(retry.get("anchor_before").and_then(Value::as_str), Some(advanced));
+        assert_eq!(retry.get("anchor_after").and_then(Value::as_str), Some(pinned));
         let export = step("daemon.snapshot_export").get("exec").unwrap();
         let cut = export.get("anchor_after").and_then(Value::as_str).expect("warm export cut");
         for (name, exit) in [

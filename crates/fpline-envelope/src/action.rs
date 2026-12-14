@@ -252,6 +252,7 @@ impl Action {
     }
     pub fn verb_id(&self)->Option<&str>{self.verb_id.as_deref()}
     pub fn disposition(&self)->Disposition{self.disposition}
+    pub fn reason_code(&self)->Option<&str>{self.reason_code.as_deref()}
     pub fn args(&self)->&BTreeMap<String,JsonValue>{&self.args}
     pub fn key(&self)->&ActionKey{&self.key}
     pub fn anchor(&self)->Option<&str>{self.anchor.as_deref()}

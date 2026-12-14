@@ -83,6 +83,11 @@ or future records produce the same missing-record response.
 
 ## Refusals
 
+When human output is enabled, the final guidance on stderr is a read command
+under `Fix` for the same configured session, or a disposition and reason code.
+The CLI never executes it. Missing transport and uncertain writes carry
+`await_outcome`. A retry of an uncertain write must reuse the original key and body.
+
 - Exit `2`: usage / parser diagnostics (`faceplate.diagnostic`).
 - Exit `4`: `FPLINE-REF-542` when `fplined` is down (§39.11 F1).
 - Exit `5`: local I/O or embedded catalog corruption.

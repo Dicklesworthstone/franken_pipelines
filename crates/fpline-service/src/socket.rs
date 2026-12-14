@@ -55,7 +55,7 @@ fn wire_refusal(
     let env = Envelope::from_outcome("service.wire", None, Mode::Shadow, Err(r))
         .map_err(|e| format!("build envelope: {e}"))?;
     let ev = env.to_value().map_err(|e| format!("encode envelope: {e}"))?;
-    Ok((exit, human.to_owned(), ev))
+    Ok((exit, format!("{human}\nDisposition terminal (FPLINE-REF-{code:03})"), ev))
 }
 
 /// Handle a single request stream with an explicit per-peer read/write timeout.
@@ -120,7 +120,7 @@ fn wire_authentication_refusal(why: &str) -> Result<(ExitCode, String, JsonValue
     let envelope = Envelope::from_outcome("service.wire", None, Mode::Shadow, Err(refusal))
         .and_then(|envelope| envelope.to_value())
         .map_err(|error| format!("encode authentication refusal: {error}"))?;
-    Ok((ExitCode::Authorization, why.to_owned(), envelope))
+    Ok((ExitCode::Authorization, format!("{why}\nDisposition await_outcome (FPLINE-REF-305)"), envelope))
 }
 
 fn write_wire_reply(

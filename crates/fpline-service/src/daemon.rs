@@ -3,18 +3,18 @@
 //! doctor checks (§44.6), reviewed repair (`repair prepare` / `repair run <digest>`),
 //! F2 torn-tail quarantine, F1 Public snapshot export, and `cert show` (BD-046).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(feature = "m0")]
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fpline_core::hash::{Hasher, hash};
+use fpline_core::hash::{Hasher, hash, keyed_hash};
 use fpline_core::{Digest, WorldId};
 use fpline_envelope::{
     Action, ActionBindings, ActionContext, ActionKey, ActionSpec, Disposition, Envelope, ExitCode,
-    IdempotencyKey, JsonValue, Mode, Refusal, json,
+    IdempotencyKey, JsonValue, Mode, PageScope, PageTokenCodec, Refusal, json,
 };
 use fpline_ledger::{
     Anchor, ContextHead, ContextId, DeltaRecord, F2Disposition, HeadWitness, LedgerStore, RepairPlan,
@@ -93,6 +93,73 @@ pub struct ServiceReply {
     pub human: String,
 }
 
+impl ServiceReply {
+    // Only dispatch has both the final served cut and the authenticated caller.
+    // Never reconstruct authority from a wire envelope or interpolate refusal prose.
+    fn with_refusal_guidance(mut self, session: &VerifiedSession, req: &ServiceRequest) -> Self {
+        let Some(refusal) = self.envelope.refusal() else { return self };
+        let fixes = refusal.fix();
+        let code = refusal.code();
+        if let Some(command) = fixes.iter().find_map(|action| {
+            read_fix_command(action, session, req, code, self.envelope.anchor())
+        }) {
+            self.human.push_str("\nFix\n");
+            self.human.push_str(&command);
+        } else if let Some((disposition, reason)) = fixes.iter().find_map(|action| {
+            Some((action.disposition().as_str(), action.reason_code()?))
+        }) {
+            self.human.push_str(&format!("\nDisposition {disposition} ({reason})"));
+        } else {
+            self.human.push_str(&format!("\nDisposition terminal (FPLINE-REF-{code:03})"));
+        }
+        self
+    }
+}
+
+fn read_fix_command(
+    action: &Action, session: &VerifiedSession, req: &ServiceRequest, code: u16, cut: Option<&str>,
+) -> Option<String> {
+    use fpline_registry::{ActionArgument, ActionValue, FixAction, refusal_rules::render_bound_action};
+
+    if action.disposition() != Disposition::ReadOrCompute || !matches!(action.key(), ActionKey::None)
+        || action.bindings() != &ActionBindings::default()
+    {
+        return None;
+    }
+    let verb = action.verb_id()?;
+    let args = action.args();
+    let text = |name: &str| args.get(name).and_then(JsonValue::as_str);
+    let operator = session.roles.contains(&ServiceRoleCap::OperatorRead);
+    let public = session.roles.contains(&ServiceRoleCap::PublicRead);
+    // Match complete read shapes. In particular doctor.run with an option
+    // could rebuild projections and arbitrary flags could redirect the CLI.
+    let eligible = match verb {
+        "doctor.run" => operator && args.is_empty(),
+        "log.show" => operator && (args.is_empty()
+            || (args.len() == 1 && text("context").and_then(ContextId::parse).is_some())),
+        "explain.id" => public && args.len() == 1 && text("id")? == format!("FPLINE-REF-{code:03}"),
+        "anchor.show" => public && args.is_empty(),
+        "anchor.diff" => (public || operator) && args.len() == 2 && action.anchor() == cut
+            && text("from")? == cut? && text("to")? == cut?,
+        "survey.source.check" => public && code == 342 && req.verb == verb && args.len() == 1
+            && !text("source_key")?.is_empty(),
+        "filing.get" => {
+            let requested = req.args.get("fact_id").or_else(|| req.args.get("id"))?.as_str()?.trim();
+            operator && code == 221 && req.verb == verb && args.len() == 3
+                && action.anchor() == cut && text("as_of")? == cut?
+                && !requested.is_empty() && text("fact_id")? == requested
+                && text("vintage")? == "latest-at-cut"
+        }
+        _ => false,
+    };
+    if !eligible { return None; }
+    let arguments = args.iter().map(|(name, value)| Some(ActionArgument {
+        name: name.clone(), value: ActionValue::Literal(value.as_str()?.to_owned()),
+    })).collect::<Option<Vec<_>>>()?;
+    let fix = FixAction { verb: verb.to_owned(), arguments };
+    render_bound_action(&fix, &BTreeMap::new(), action.anchor()).ok().map(|rendered| rendered.cli_command)
+}
+
 /// One typed certificate record served via authorized `cert.show`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CertificateRecord {
@@ -104,14 +171,34 @@ pub struct CertificateRecord {
     pub durability_claim: String,
 }
 
-/// Paged cursor pinned to an anchor cut, principal, and policy epoch (BD-045/BD-046).
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct PageCursor {
-    principal_id: String,
-    policy_epoch: u64,
+/// Keep positions server-side. A token MAC protects integrity but does not hide
+/// the sequence of records skipped by a visibility filter.
+#[derive(Debug)]
+struct LogPosition {
+    anchor_digest: Digest,
     context: ContextId,
-    pinned_max_seq: u64,
     next_seq: u64,
+}
+
+/// Separate bounded, non-consuming caches for log and anchor diff queries.
+struct Continuations<T> {
+    pages: BTreeMap<String, T>,
+    order: VecDeque<String>,
+}
+
+impl<T> Continuations<T> {
+    fn new() -> Self {
+        Self { pages: BTreeMap::new(), order: VecDeque::new() }
+    }
+
+    fn retain(&mut self, id: String, page: T) {
+        if self.pages.contains_key(&id) { return; }
+        if self.pages.len() >= 256 && let Some(oldest) = self.order.pop_front() {
+            self.pages.remove(&oldest);
+        }
+        self.order.push_back(id.clone());
+        self.pages.insert(id, page);
+    }
 }
 
 pub(crate) struct StoredAnchor {
@@ -159,8 +246,8 @@ pub struct ServiceNode {
     pub(crate) prepared_repairs: BTreeMap<String, RepairPlan>,
     pub(crate) executed_repairs: BTreeMap<String, JsonValue>,
     pending_repair_anchor: bool,
-    cursors: BTreeMap<String, PageCursor>,
-    diff_pages: diff::DiffPages,
+    log_pages: Continuations<LogPosition>,
+    diff_pages: Continuations<diff::Continuation>,
     pub(crate) certificates: BTreeMap<String, CertificateRecord>,
     #[cfg(feature = "m0")]
     pub(crate) forecasts: BTreeMap<String, crate::domain_verbs::StoredForecast>,
@@ -183,7 +270,6 @@ pub struct ServiceNode {
     pub(crate) batches_projected: Vec<ProjectionBatch>,
     pub(crate) projection_warm_status: String,
     pub(crate) anchor_counter: u64,
-    pub(crate) cursor_counter: u64,
     pub(crate) lane_secret: [u8; 32],
     pub(crate) stack_lock_digest: Digest,
     pub(crate) tz_snapshot_digest: Digest,
@@ -374,8 +460,8 @@ impl ServiceNode {
             prepared_repairs: BTreeMap::new(),
             executed_repairs: BTreeMap::new(),
             pending_repair_anchor: false,
-            cursors: BTreeMap::new(),
-            diff_pages: diff::DiffPages::default(),
+            log_pages: Continuations::new(),
+            diff_pages: Continuations::new(),
             certificates: BTreeMap::new(),
             #[cfg(feature = "m0")]
             forecasts: BTreeMap::new(),
@@ -398,7 +484,6 @@ impl ServiceNode {
             batches_projected: Vec::new(),
             projection_warm_status: "uninitialized".to_owned(),
             anchor_counter: persisted_anchor_counter,
-            cursor_counter: 0,
             lane_secret,
             stack_lock_digest,
             tz_snapshot_digest,
@@ -926,9 +1011,13 @@ impl ServiceNode {
         // BD-101 / D-02 / ADR-LEAD-01: refuse any request attempting to pass or assert
         // a protected flag key (canonical, retired alias, kebab/camel/past-tense spelling)
         // with 307 FlagAssertion and zero echo of the input flag key.
-        if args_contain_protected_flag_key(&req.args) { return self.reply_refusal_for(Some(&session), None, &req.verb, 307, "FlagAssertion", "Protected D-02 flags are hard-false and cannot be set or asserted by caller input.", ExitCode::Authorization, vec![]); }
+        if args_contain_protected_flag_key(&req.args) {
+            return self.reply_refusal_for(Some(&session), None, &req.verb, 307, "FlagAssertion",
+                "Protected D-02 flags are hard-false and cannot be set or asserted by caller input.",
+                ExitCode::Authorization, vec![]).with_refusal_guidance(&session, &req);
+        }
 
-        match req.verb.as_str() {
+        let reply = match req.verb.as_str() {
             "doctor.run" => self.handle_doctor(&session, &req.args),
             "log.verify" => self.handle_log_verify(&session, &req.args),
             "log.show" => self.handle_log_show(&session, &req.args),
@@ -1098,7 +1187,8 @@ impl ServiceNode {
                 self.handle_replay_restore_run(&session, &req.args, req.idempotency_key.as_deref())
             }
             _ => self.reply_refusal_for(Some(&session), None, "service.dispatch", 201, "UnknownVerb", "Requested service verb is not installed in this M0 build.", ExitCode::Usage, vec![]),
-        }
+        };
+        reply.with_refusal_guidance(&session, &req)
     }
 
     /// Diagnosis, quarantine and repair must observe the same committed history.
@@ -1299,8 +1389,19 @@ impl ServiceNode {
         self.reply_ok("log.verify", anchor, data, format!("log verify {}", ctx.as_str()))
     }
 
-    /// Paged `log.show` keeping its pinned cut under concurrent appends; cursor bound to
-    /// principal + policy epoch so reuse across principals or epoch changes refuses!
+    fn invalid_log_cursor(&self, session: &VerifiedSession) -> ServiceReply {
+        // OperatorRead is checked before any cursor lookup. Never disclose
+        // whether a rejected cursor exists, its owner, position or context.
+        let restart = self.build_read_action(session, "log.show", BTreeMap::new(),
+            "Start a new operator log read at the current published cut.");
+        self.reply_refusal_with_actions(
+            "log.show", 305, "WorldMismatch",
+            "The continuation is unavailable for this query or session. Start a fresh read.",
+            ExitCode::Authorization, vec![], restart.into_iter().collect(),
+        )
+    }
+
+    /// A log page and its envelope refer to the same retained publication.
     pub(crate) fn handle_log_show(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("log.show", &e); }
         let visible = |batch: &fpline_ledger::LedgerBatch| {
@@ -1356,29 +1457,49 @@ impl ServiceNode {
             },
         };
 
-        let (ctx, pinned_max, start_seq) = if let Some(cursor_id) =
-            args.get("cursor").and_then(JsonValue::as_str)
-        {
-            let Some(cur) = self.cursors.get(cursor_id) else { return self.reply_refusal("log.show", 305, "WorldMismatch", "Unknown or expired page cursor; restart read at current anchor.", ExitCode::Authorization, vec![]); };
-            if cur.principal_id != session.principal_id || cur.policy_epoch != session.policy_epoch
-            {
-                return self.reply_refusal("log.show", 305, "WorldMismatch", "Page cursor cannot be reused by another principal or after a policy-epoch change.", ExitCode::Authorization, vec![]);
+        if args.keys().any(|name| !matches!(name.as_str(), "context" | "cursor" | "limit")) {
+            return self.reply_refusal_for(Some(session), None, "log.show", 201, "InvalidArgument",
+                "Unknown log page argument.", ExitCode::Usage, vec![]);
+        }
+        let codec = PageTokenCodec::new(self.lane_secret);
+        let reader = keyed_hash(&self.lane_secret,
+            format!("fpline.log.reader/1\0{}", session.principal_id).as_bytes()).to_hex();
+        // The context and sequence are bound by the opaque position handle.
+        // Page size may change without changing the authorized query.
+        let query = hash(format!("fpline.log.show.seq/1\0{}\0{:?}\0{}",
+            session.world, session.roles, session.surface.as_str()).as_bytes());
+        let (ctx, anchor, start_seq) = if let Some(value) = args.get("cursor") {
+            let Some(cursor) = value.as_str().and_then(|s| s.strip_prefix("cur_")).and_then(|token| {
+                codec.resume_at_pinned_cut(token, &reader, session.policy_epoch, query).ok()
+            }) else { return self.invalid_log_cursor(session) };
+            let Some(position) = self.log_pages.pages.get(cursor.sort_key()) else {
+                return self.invalid_log_cursor(session);
+            };
+            let Some(anchor) = self.anchor_at(cursor.scope().anchor()) else {
+                return self.invalid_log_cursor(session);
+            };
+            if position.anchor_digest != anchor.digest()
+                || args.get("context").is_some_and(|v| v.as_str() != Some(position.context.as_str())) {
+                return self.invalid_log_cursor(session);
             }
-            (cur.context, cur.pinned_max_seq, cur.next_seq)
+            (position.context, anchor, position.next_seq)
         } else {
             let ctx_str = match optional_str_arg(args, "context", "CELL-FIL") { Ok(v) => v, Err(msg) => return self.reply_refusal("log.show", 201, "InvalidContext", msg, ExitCode::Usage, vec![]) };
             let Some(ctx) = ContextId::parse(ctx_str) else { return self.reply_refusal("log.show", 201, "InvalidContext", "Unknown ledger context identifier.", ExitCode::Usage, vec![]); };
-            let max_seq = self.ledger.head(ctx).seq;
-            (ctx, max_seq, 1)
+            let Some(anchor) = self.latest_anchor_id.as_deref().and_then(|id| self.anchor_at(id)) else {
+                return self.reply_refusal_for(Some(session), None, "log.show", 542, "WriterDegraded",
+                    "No verified published cut is available for this log read.", ExitCode::Degraded, vec![]);
+            };
+            (ctx, anchor, 1)
         };
+        let pinned_max = anchor.contexts.get(&ctx).map_or(0, |head| head.seq);
+        let anchor_id = anchor.anchor_id.clone();
 
         let all_batches = self.ledger.batches_for(ctx);
         let mut page = Vec::new();
         let mut last_returned = start_seq.saturating_sub(1);
-        for b in all_batches {
-            if b.seq < start_seq || b.seq > pinned_max {
-                continue;
-            }
+        let start = all_batches.partition_point(|batch| batch.seq < start_seq);
+        for b in all_batches[start..].iter().take_while(|batch| batch.seq <= pinned_max) {
             // A legal batch ID contains its private admission digest. Generic
             // operator log access does not replace current source and legal
             // compartment checks; these records use the typed legal reader.
@@ -1396,19 +1517,17 @@ impl ServiceNode {
         }
 
         let next_cursor = if last_returned < pinned_max {
-            self.cursor_counter += 1;
-            let cid = format!("cur_{:012}", self.cursor_counter);
-            self.cursors.insert(
-                cid.clone(),
-                PageCursor {
-                    principal_id: session.principal_id.clone(),
-                    policy_epoch: session.policy_epoch,
-                    context: ctx,
-                    pinned_max_seq: pinned_max,
-                    next_seq: last_returned + 1,
-                },
-            );
-            Some(cid)
+            let Ok(scope) = PageScope::new(&anchor_id, reader, session.policy_epoch, query) else {
+                return self.invalid_log_cursor(session);
+            };
+            let position = LogPosition {
+                anchor_digest: anchor.digest(), context: ctx, next_seq: last_returned + 1,
+            };
+            let handle = keyed_hash(&self.lane_secret,
+                format!("fpline.log.position/1\0{scope:?}\0{position:?}").as_bytes()).to_hex();
+            let Ok(token) = codec.issue(&scope, &handle) else { return self.invalid_log_cursor(session) };
+            self.log_pages.retain(handle, position);
+            Some(format!("cur_{token}"))
         } else {
             None
         };
@@ -1418,8 +1537,7 @@ impl ServiceNode {
         data.insert("pinned_max_seq".into(), JsonValue::unsigned(pinned_max));
         data.insert("batches".into(), JsonValue::Array(page));
         data.insert("next_cursor".into(), next_cursor.map_or(JsonValue::Null, JsonValue::string));
-        let anchor = self.latest_anchor_id.clone();
-        self.reply_ok("log.show", anchor, data, format!("log show {} up to seq {}", ctx.as_str(), pinned_max))
+        self.reply_ok("log.show", Some(anchor_id), data, format!("log show {} up to seq {}", ctx.as_str(), pinned_max))
     }
 
     /// Lane-scoped `anchor.show` (`[--anchor <anc_>]`) hiding restricted context sequences behind opaque commitment (ADR-LEAD-08).
@@ -3416,7 +3534,7 @@ impl ServiceNode {
         ServiceReply {
             envelope,
             exit: ExitCode::Authorization,
-            human: format!("FPLINE-REF-{:03} {safe_title}: {safe_why}", err.refusal_code()),
+            human: format!("FPLINE-REF-{0:03} {safe_title}: {safe_why}\nDisposition await_outcome (FPLINE-REF-{0:03})", err.refusal_code()),
         }
     }
 

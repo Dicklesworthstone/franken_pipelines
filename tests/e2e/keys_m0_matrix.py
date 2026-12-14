@@ -135,6 +135,8 @@ class Client:
         idem_key: str | None,
         extra_cli: list[str] | None = None,
         anchor_before: str | None = None,
+        *,
+        stderr_out: bytearray | None = None,
     ) -> tuple[int, dict[str, Any], bytes, dict[str, Any] | None, float]:
         t0 = time.monotonic_ns()
         if self.fpline_bin:
@@ -153,6 +155,8 @@ class Client:
             proc_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TZ": "UTC", "LANG": "C.UTF-8"}
             proc = subprocess.run(argv, capture_output=True, env=proc_env, check=False, timeout=15)
             elapsed_ms = (time.monotonic_ns() - t0) / 1_000_000.0
+            if stderr_out is not None:
+                stderr_out.extend(proc.stderr)
             raw = proc.stdout
             if proc.returncode < 0:
                 raise RuntimeError(f"fpline terminated by signal {-proc.returncode} on {wire_verb}")

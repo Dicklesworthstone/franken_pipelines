@@ -2265,7 +2265,7 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
 
     daemon_io_refusal(
         inv.verb,
-        "fplined is unavailable; only a pre-exported Public snapshot can be served offline (§39.11 F1). Fix: fplined --role daemon --socket <path>",
+        "fplined is unavailable. Only a pre-exported Public snapshot can be served offline (§39.11 F1).",
         ExitCode::Degraded,
         542,
         "WriterDegraded",
@@ -2371,10 +2371,15 @@ fn daemon_io_refusal(
     let env = Envelope::from_outcome(verb, None, Mode::Shadow, Err(refusal))
         .expect("valid refusal envelope");
     let envelope_line = env.encode_line().expect("encode refusal envelope");
+    let disposition = if matches!(exit, ExitCode::Indeterminate | ExitCode::Degraded) {
+        "await_outcome"
+    } else {
+        "terminal"
+    };
     DaemonOutcome {
         envelope_line,
         exit,
-        human: format!("FPLINE-REF-{code:03} {title}: {why}"),
+        human: format!("FPLINE-REF-{code:03} {title}: {why}\nDisposition {disposition} (FPLINE-REF-{code:03})"),
     }
 }
 
@@ -2386,6 +2391,43 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn refusal_commands_round_trip_to_read_only_requests() {
+        let cut = "anc_0000000000000007";
+        let cases: &[(&[&str], &str, &[(&str, &str)])] = &[
+            (&["filing", "get", "--as-of", cut, "--fact-id", "ff_rb_001", "--vintage", "latest-at-cut"],
+                "filing.get", &[("fact_id", "ff_rb_001"), ("as_of", cut), ("vintage", "latest-at-cut")]),
+            (&["explain", "--id", "FPLINE-REF-560"], "explain.id", &[("id", "FPLINE-REF-560")]),
+            (&["doctor", "run"], "doctor.run", &[]),
+            (&["log", "show"], "log.show", &[]),
+            (&["log", "show", "--context", "CELL-DEC"], "log.show", &[("context", "CELL-DEC")]),
+            (&["anchor", "show"], "anchor.show", &[]),
+            (&["anchor", "diff", "--from", cut, "--to", cut], "anchor.diff", &[("from", cut), ("to", cut)]),
+            (&["survey", "source", "check", "--source-key", "ebb.ioc"], "survey.source.check", &[("source_key", "ebb.ioc")]),
+        ];
+        for &(words, verb, expected) in cases {
+            let invocation = parse_daemon_command(words).unwrap().unwrap();
+            assert_eq!(invocation.verb, verb);
+            assert_eq!(invocation.args, expected.iter().map(|&(k, v)| (k.into(), JsonValue::string(v))).collect());
+            assert!(invocation.idempotency_key.is_none() && !requires_idempotency_key(verb));
+        }
+    }
+
+    #[test]
+    fn local_refusals_without_authority_never_suggest_privileged_commands() {
+        for (code, exit, disposition) in [
+            (201, ExitCode::Usage, "terminal"), (505, ExitCode::Indeterminate, "await_outcome"),
+            (542, ExitCode::Degraded, "await_outcome"),
+        ] {
+            let outcome = daemon_io_refusal("filing.ingest", "No response", exit, code, "Transport");
+            assert_eq!(outcome.human.lines().last().unwrap(), format!("Disposition {disposition} (FPLINE-REF-{code})"));
+            assert!(!outcome.human.contains("Fix"));
+            let env = Envelope::decode_line(&outcome.envelope_line).unwrap();
+            assert_eq!(env.refusal().unwrap().code(), code);
+            assert!(env.next_actions().is_empty());
+        }
     }
 
     #[test]
