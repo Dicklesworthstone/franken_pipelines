@@ -1,6 +1,6 @@
 //! Synthetic official-byte and publication handoffs for the real service path.
 //! Extractors, authenticated admission, governed capture, CAS and ledger remain real.
-use crate::{common, records_common, source_common};
+use crate::{records_common, source_common};
 
 use std::{collections::BTreeMap, path::{Path,PathBuf}, sync::{Arc,atomic::{AtomicBool,AtomicI64,AtomicU64,Ordering}}, time::{SystemTime,UNIX_EPOCH}};
 use fpline_claim::*;
@@ -10,7 +10,7 @@ use fpline_harvest::{AcquisitionAction,ConditionalGet,HarvestCadence,HarvestPlan
     governor::{GovernorConfig,HostClass,HostConfig}, response::ReceivedResponse};
 use fpline_service::{CallerSurface,ProcessRole,ServiceNode,ServiceRoleCap,SessionCredential,
     clock::RecordClock, filing_store::*, harvest_store::PrepareOutcome};
-use fpline_time::{AvailabilityTime,CivilDate,Instant,LegalTime,SupportedTime,TimeEvidence,TimeInterval,TimeSource};
+use fpline_time::{AvailabilityTime,CivilDate,LegalTime,SupportedTime,TimeEvidence,TimeInterval,TimeSource};
 use fpline_units::Registry;
 use fpline_xbrl::{taxonomy::{PinnedResource,PinnedTaxonomyPackage,TaxonomyLimits,TaxonomySet,package_manifest_sha256},
     xbrl::{PeriodDate,PeriodDateKind,XbrlPeriod}};
@@ -58,9 +58,6 @@ pub fn filing(token: &str, vintage: FilingVintage, published: i64, mapping_note:
 }
 fn filing_with_label(token: &str, vintage: FilingVintage, published: i64, mapping_note: &str, previous: Option<&Filing>, label:Label) -> Filing {
     filing_with_company_label(token,vintage,published,mapping_note,previous,label,"C001060")
-}
-pub fn filing_for_company(token: &str, vintage: FilingVintage, published: i64, mapping_note: &str, company: &str) -> Filing {
-    filing_with_company_label(token,vintage,published,mapping_note,None,Label::public(),company)
 }
 pub fn filing_with_company_label(token: &str, vintage: FilingVintage, published: i64, mapping_note: &str, previous: Option<&Filing>, label:Label, company: &str) -> Filing {
     let date = |s: &str| PeriodDate { lexical:s.into(),kind:PeriodDateKind::Date };

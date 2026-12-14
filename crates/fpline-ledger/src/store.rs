@@ -680,6 +680,16 @@ impl LedgerStore {
         self.backend_manifest.digest()
     }
 
+    /// Device observed at writer open, only while the ledger and lock still
+    /// name the pinned objects. Never attest a replacement directory.
+    #[cfg(unix)]
+    pub fn verified_backend_device(&self) -> Result<u64, LedgerError> {
+        self.verify_pinned_root_dir()?;
+        self.writer.as_ref().map(|w| w.pinned_root_id.0).ok_or_else(|| {
+            LedgerError::Io { detail: "read-only ledger inspection".into() }
+        })
+    }
+
     pub fn register_writer(&mut self, context: ContextId, principal: impl Into<String>) {
         self.owners.entry(context).or_insert_with(|| principal.into());
     }

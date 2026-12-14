@@ -15,9 +15,11 @@ use fpline_core::hash::sha256_bytes;
 #[cfg(feature = "m0")]
 use fpline_core::hash::hash;
 use fpline_envelope::{
-    Action, ActionBindings, ActionContext, ActionKey, ActionSpec, Disposition, Envelope, ExitCode,
+    Action, ActionBindings, ActionContext, ActionKey, ActionSpec, Envelope, ExitCode,
     IdempotencyKey, JsonValue, McpRoute, Refusal, json,
 };
+#[cfg(feature = "m0")]
+use fpline_envelope::Disposition;
 use fpline_ledger::{ContextHead, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError};
 use fpline_projection::FilingQuery;
 use fpline_automata::ObligationKind;
@@ -872,9 +874,13 @@ impl ServiceNode {
         if source_screen { return None; }
         let (_, bytes) = self.cas.get_verified(root).ok()?;
         if bytes != encoded { return None; }
-        if let Ok(JsonValue::Object(mut data)) = json::parse(&bytes) {
+        if let Ok(JsonValue::Object(data)) = json::parse(&bytes) {
             #[cfg(feature = "m0")]
-            if let Some(fresh) = fresh { data.extend(fresh); }
+            let data = {
+                let mut data = data;
+                if let Some(fresh) = fresh { data.extend(fresh); }
+                data
+            };
             return Some((ContextRef {
                 context: ContextId::CellScr, seq: batch.seq, digest: batch.digest(),
             }, root, data));
@@ -1648,7 +1654,7 @@ impl ServiceNode {
     #[cfg(feature = "m0")]
     fn run_rm26_6_screen(&self, args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
         use fpline_forecast::m0_register::{M0RegisterError, RM26_6_ADDER_MILLIONTHS, compute_ceiling_hundredths_cent, compute_rm26_6_multiplier_millionths};
-        let p_i128 = |k: &str| crate::daemon::parse_strict_i128_field(args, k);
+        let p_i128 = |k: &str| fpline_envelope::wire_args::parse_strict_i128_field(args, k);
         let map_err = |e: M0RegisterError| match e {
             M0RegisterError::RoundingTie { lower, upper } => {
                 let r = self.reply_refusal(verb, 505, "RoundingTie", &format!("exact half-way tie between {lower} and {upper}"), ExitCode::Indeterminate, vec![]);

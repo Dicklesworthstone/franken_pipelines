@@ -15,7 +15,7 @@ use fpline_core::hash::hash;
 use fpline_envelope::{ExitCode, JsonValue};
 use fpline_service::{ServiceReply, ServiceRequest, filing_access::{FilingReadConfig, FilingReader}};
 use fpline_time::{AvailabilityTime, SupportedTime, TimeInterval};
-use filing_rpc_common::{Filing, Rig, filing, filing_for_company, filing_with_company_label, registry, sha};
+use filing_rpc_common::{Filing, Rig, filing, filing_with_company_label, registry, sha};
 use source_common::{at, id};
 
 type Args = BTreeMap<String, JsonValue>;
@@ -59,7 +59,7 @@ fn refused(reply: &ServiceReply, code: u16) {
 }
 fn two_companies() -> (Filing, Filing, Rig, String) {
     let first = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
-    let second = filing_for_company("7", FilingVintage::OriginallyFiled, -10, "v1", "C000581");
+    let second = filing_with_company_label("7", FilingVintage::OriginallyFiled, -10, "v1", None, Label::public(), "C000581");
     let mut rig = Rig::new(&[&first, &second]);
     let (raw, witness) = rig.input(&first, 0);
     rig.admit(&first, &raw, &witness, "discovery-first", 100, AvailabilityTime::at(at(20)), None);
@@ -72,7 +72,7 @@ fn two_companies() -> (Filing, Filing, Rig, String) {
 #[test]
 fn source_discovery_returns_exact_values_and_stable_pages_after_restart_and_later_amendment() {
     let first = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
-    let second = filing_for_company("7", FilingVintage::OriginallyFiled, -10, "v1", "C000581");
+    let second = filing_with_company_label("7", FilingVintage::OriginallyFiled, -10, "v1", None, Label::public(), "C000581");
     let amended = filing("88", FilingVintage::Amended(1), 190, "v1", None);
     let mut rig = Rig::new(&[&first, &second, &amended]);
     let (raw, witness) = rig.input(&first, 0);

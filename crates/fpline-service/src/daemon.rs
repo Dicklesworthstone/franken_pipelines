@@ -38,7 +38,7 @@ const DEFAULT_OPEN_TOML: &str = include_str!("../../../registries/open.toml");
 const REPLAY_REGISTRY_EPOCH: u64 = 1;
 use fpline_runtime::region::{ChildFailure, NodeSupervisor};
 use fpline_runtime::storage::{
-    BackendManifest, DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable,
+    DurabilityClass, IntegrityCheck, OsDurableFs, admit_backend_support, publish_durable,
     publish_durable_with_fs,
 };
 use fpline_time::{Instant, TimeEvidence, TimeSource};
@@ -1112,7 +1112,7 @@ impl ServiceNode {
             fpline_projection::ProjectionBackendKind::Fsqlite => "m0",
             fpline_projection::ProjectionBackendKind::SegmentsOnly => "m0-kill-fsql",
         };
-        let manifest = BackendManifest::current("local-posix-fs");
+        let (durability, backend) = self.doctor_backend();
         let probe = self.supervisor.doctor_probe();
         let sup_status = if probe.degraded_contexts.is_empty() { "pass" } else { "degraded" };
         let (mut ledger_ok, mut damage_notes) = (true, Vec::new());
@@ -1133,7 +1133,7 @@ impl ServiceNode {
         };
         let mut checks = vec![
             doctor_row("CHK-PROFILE-01", "pass", &format!("active_profile={profile_str}, projection_backend={backend_str}"), "none"),
-            doctor_row("CHK-DURABILITY-01", "warn", &format!("os={} fs={} support={:?} (OPEN-SUB-13: candidate-only pending BD-109)", manifest.os, manifest.filesystem_label, manifest.support_status), "Run BD-109 power-loss qualification before claiming durable production status."),
+            durability,
             doctor_row("CHK-SUPERVISOR-01", sup_status, &format!("active_writers={} degraded_writers={} projection_gen={}", probe.active_contexts.len(), probe.degraded_contexts.len(), probe.projection_generation), if sup_status == "pass" { "none" } else { "fpline repair prepare --context <ctx>" }),
             doctor_row("CHK-LEDGER-F2", if ledger_ok { "pass" } else { "fail" }, &damage_notes.join("; "), if ledger_ok { "none" } else { "fpline log verify --context <ctx>" }),
             proj_row,
@@ -1146,10 +1146,47 @@ impl ServiceNode {
         data.insert("role".into(), JsonValue::string(self.role.as_str()));
         data.insert("profile".into(), JsonValue::string(profile_str));
         data.insert("projection_backend".into(), JsonValue::string(backend_str));
+        data.insert("backend_manifest".into(), backend);
         data.insert("projections_rebuilt".into(), JsonValue::Bool(rebuild_req));
         data.insert("checks".into(), JsonValue::Array(checks));
         let anchor = self.latest_anchor_id.clone();
         self.reply_ok("doctor.run", anchor, data, format!("doctor: profile={profile_str} backend={backend_str} ledger_ok={ledger_ok} rebuilt={rebuild_req}"))
+    }
+
+    fn doctor_backend(&self) -> (JsonValue, JsonValue) {
+        let manifest = self.ledger.backend_manifest();
+        let digest = self.ledger.backend_manifest_digest();
+        // The opened ledger supplies candidate evidence only. Neither a caller
+        // nor this host can supply the independent BD-109 qualification.
+        let (support, reason) = admit_backend_support(manifest, digest, true, None);
+        #[cfg(unix)]
+        let device = self.ledger.verified_backend_device().ok();
+        #[cfg(not(unix))]
+        let device: Option<u64> = None;
+        let (status, fix) = if device.is_some() {
+            ("warn", "Run BD-109 power-loss qualification before claiming durable production status.")
+        } else {
+            ("fail", "Verify the ledger directory and writer lock identity before resuming writes.")
+        };
+        let evidence = format!(
+            "os={} arch={} fs={} device={} flush={} manifest={} support={support} (OPEN-SUB-13: candidate-only pending BD-109)",
+            manifest.os, manifest.arch, manifest.filesystem_label,
+            device.map_or_else(|| "unverified".to_owned(), |d| d.to_string()),
+            manifest.flush_mode.as_str(), digest.to_hex()
+        );
+        let fields = BTreeMap::from([
+            ("os".into(), JsonValue::string(&manifest.os)),
+            ("arch".into(), JsonValue::string(&manifest.arch)),
+            ("filesystem_label".into(), JsonValue::string(&manifest.filesystem_label)),
+            ("flush_mode".into(), JsonValue::string(manifest.flush_mode.as_str())),
+            ("support_status".into(), JsonValue::string(manifest.support_status.as_str())),
+            ("digest".into(), JsonValue::string(digest.to_hex())),
+            ("device".into(), device.map_or(JsonValue::Null, JsonValue::unsigned)),
+            ("reference_host".into(), JsonValue::Null),
+            ("deployment_support".into(), JsonValue::string(support)),
+            ("support_reason".into(), JsonValue::string(reason)),
+        ]);
+        (doctor_row("CHK-DURABILITY-01", status, &evidence, fix), JsonValue::Object(fields))
     }
 
     /// Non-mutating §39.11 F2 verification; quarantines proven uncommitted F2(a) torn tail
@@ -3458,7 +3495,7 @@ fn doctor_row(id: &str, status: &str, evidence: &str, fix: &str) -> JsonValue {
 
 pub(crate) use fpline_envelope::wire_args::{
     insert_idem_fields, json_u64, optional_bool_arg, optional_nonblank_str_arg,
-    optional_opt_str_arg, optional_str_arg, parse_strict_i128_field, parse_strict_i64_field,
+    optional_opt_str_arg, optional_str_arg, parse_strict_i64_field,
 };
 use fpline_envelope::wire_args::{
     args_contain_protected_flag_key, is_valid_wire_verb, optional_u32_arg,

@@ -18,7 +18,7 @@ use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf},
 use fpline_claim::*;
 use fpline_claim::{filing_quarters::{FilingQuarterBinding, FilingQuarterSource}, rate_basis::*};
 use fpline_core::{Digest, WorldId, hash::{hash, sha256_bytes}};
-use fpline_filing::{admission::*, etariff::{EtariffRecordKey, decode_etariff}};
+use fpline_filing::{admission::*, etariff::decode_etariff};
 use fpline_harvest::{AcquisitionAction, ConditionalGet, HarvestCadence, HarvestPlanSpec,
     SourceOperation, governor::{GovernorConfig, HostClass, HostConfig}, response::ReceivedResponse};
 use fpline_ledger::{ContextId, ContextRef};

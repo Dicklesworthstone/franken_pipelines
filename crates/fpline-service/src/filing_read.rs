@@ -23,6 +23,7 @@ impl ServiceNode {
     /// The ledger payload is an indexable copy, not a substitute for its source
     /// object. Verify the committed root, all chunks, the raw hash and exact
     /// payload binding before a filing can enter a projection or a read.
+    #[cfg(feature = "m0")]
     pub(crate) fn verified_filing_delta(
         &self,
         seq: u64,
