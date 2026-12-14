@@ -1,0 +1,17 @@
+[package]
+name = "fpline-fa-conformance"
+version = "0.0.1"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+
+# No edge from the main workspace into the FA qualification process.
+[workspace]
+resolver = "3"
+
+[dependencies]
+fpline-core = { path = "../../crates/fpline-core" }
+fpline-fa-bridge = { path = "../../crates/fpline-fa-bridge" }
+fpline-formats = { path = "../../crates/fpline-formats" }
+fpline-money = { path = "../../crates/fpline-money" }
+fpline-units = { path = "../../crates/fpline-units" }

@@ -1,0 +1,257 @@
+//! BD-196 lab compiler. Always writes to stdout, never to a real operator book.
+#![forbid(unsafe_code)]
+use fpline_core::hash::hash;
+use fpline_fa_bridge::{native::*, *};
+use fpline_formats::testlog::{Value as V, encode_sorted_json, parse_source_json};
+use fpline_money::{Ccy, Money};
+use fpline_units::Rational;
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    fs,
+    io::{Read, Write},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const PART201: &str = include_str!("../../../registries/charts/ferc_part_201.toml");
+const PART352: &str = include_str!("../../../registries/charts/ferc_part_352.toml");
+const ENTITY: &str = "ENT-RC1";
+fn obj<const N: usize>(fields: [(&str, V); N]) -> V {
+    V::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+fn chart_json(chart: &ChartOfAccounts) -> Result<V> {
+    use StatementSection::*;
+    let mut accounts = Vec::new();
+    for row in chart.iter().filter(|r| r.leaf) {
+        let ty = match row.statement.ok_or("chart partition missing")? {
+            Asset | ContraAsset => "Asset",
+            Liability => "Liability",
+            Equity => "Equity",
+            Revenue | OtherIncome | InterestCredit => "Revenue",
+            Expense => "Expense",
+        };
+        accounts.push(obj([
+            ("code", V::string(&row.code)),
+            ("name", V::string(&row.name)),
+            (
+                "normal_balance",
+                V::string(match row.normal_balance {
+                    NormalBalance::Debit => "debit",
+                    NormalBalance::Credit => "credit",
+                }),
+            ),
+            ("unit", V::string("USD")),
+            ("type", V::string(ty)),
+        ]));
+    }
+    Ok(obj([("accounts", V::Array(accounts))]))
+}
+
+fn operation(amount: i128, debit: &str, credit: &str, name: &str) -> PostEntry {
+    let leg = |account: &str, side| PostingLine {
+        entity: ENTITY.into(),
+        account: account.into(),
+        side,
+        amount: Money::new(Ccy::Usd, amount),
+        dimensions: BTreeMap::new(),
+        ecfr_citation: Some(format!("18 CFR Part 201 Account {account}")),
+        memo: None,
+    };
+    PostEntry {
+        description: name.into(),
+        source_workflow: None,
+        lines: vec![leg(debit, Side::Debit), leg(credit, Side::Credit)],
+    }
+}
+
+// Exercise the real AFUDC and group depreciation code. Each scenario is
+// a separate synthetic March book with a distinct amount and world.
+fn month(sample: u32, secret: &str) -> Result<Vec<OutboxDocument>> {
+    let x = i128::from(sample);
+    let plant = 1_000_000_000 + x * 100_000;
+    let dep = compute_monthly_depreciation(plant, plant, Rational::new(3, 100)?)?;
+    let af = compute_afudc(&AfudcInput {
+        average_cwip_cents: 10_000_000_000 + x * 100_000,
+        ready_for_service_cents: 0,
+        short_term_debt_cents: 2_000_000_000,
+        short_term_rate: Rational::new(5, 100)?,
+        long_term_debt_cents: 60_000_000_000,
+        long_term_rate: Rational::new(55, 1000)?,
+        common_equity_cents: 40_000_000_000,
+        common_equity_rate: Rational::new(12, 100)?,
+        preferred_stock_cents: 0,
+        preferred_rate: Rational::new(0, 1)?,
+        expansion_state: ExpansionState::Active,
+        months_since_milestone: 1,
+        cessation_window_months: 6,
+    })?;
+    let entries = [
+        (
+            "rev",
+            operation(
+                125_000_000 + x * 123,
+                "131",
+                "489.2",
+                "Transportation receipts",
+            ),
+        ),
+        (
+            "om",
+            operation(
+                37_500_000 + x * 47,
+                "853",
+                "131",
+                "Compressor operating cost",
+            ),
+        ),
+        (
+            "dep",
+            build_depreciation_entry(ENTITY, "403", dep.minor(), "Group depreciation")?,
+        ),
+        (
+            "af",
+            build_afudc_post_entry(ENTITY, "P1", "Construction financing", &af)?
+                .ok_or("empty AFUDC")?,
+        ),
+    ];
+    let mut log = OutboxLog::new(secret)?;
+    for (slot, entry) in entries {
+        let source = format!("fpline.synthetic.march.v1/{sample}/{slot}");
+        let workpaper_digest = format!("blake3:{}", hash(source.as_bytes()).to_hex());
+        let key = OutboxKey::parse(&format!(
+            "fpline1:sim.w7kq2ma.{sample:08x}:fa.{slot}:RC:{ENTITY}.A:PM2026-03:g0"
+        ))?;
+        let doc = OutboxDocument::seal(
+            OutboxBody {
+                key,
+                principal_scope: "operator".into(),
+                preparer: "fixture".into(),
+                effective_date: parse_civil_date_strict("2026-03-31")?,
+                entry_class: EntryClass::Original,
+                evidence_refs: vec![source],
+                entry: Some(entry),
+                workpaper: Some(WorkpaperBinding {
+                    workpaper_digest: workpaper_digest.clone(),
+                    expected_predecessor: "genesis".into(),
+                    compat_version: "1".into(),
+                }),
+            },
+            secret,
+        )?;
+        log.append_bound(doc, &workpaper_digest, "genesis")?;
+    }
+    Ok(log.documents().to_vec())
+}
+
+fn packet(
+    docs: &[OutboxDocument],
+    secret: &str,
+    dest: &Destination,
+    chart: &ChartOfAccounts,
+) -> Result<V> {
+    let period = docs.first().ok_or("empty input")?.body.key.period();
+    let (fold, requests) = compile_month(docs, secret, chart, &period, PeriodStatus::Open, dest)?;
+    let mut rows = Vec::new();
+    for req in requests {
+        let digest = req.dispatch_digest()?;
+        rows.push(obj([
+            ("entry", V::string(req.expected_vid)),
+            ("detail", req.detail),
+            ("intent", req.intent),
+            ("source", V::string(req.outbox_digest)),
+            ("dispatch", V::string(digest)),
+        ]));
+    }
+    let balances = fold
+        .trial_balance
+        .iter()
+        .map(|(k, v)| {
+            obj([
+                ("entity", V::string(&k.entity)),
+                ("code", V::string(&k.account)),
+                ("currency", V::string(&k.currency)),
+                ("debits", V::string(v.debit_minor.to_string())),
+                ("credits", V::string(v.credit_minor.to_string())),
+            ])
+        })
+        .collect();
+    let outbox = docs
+        .iter()
+        .map(|doc| -> Result<V> { Ok(parse_source_json(&doc.encode_json()?)?) })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(obj([
+        ("requests", V::Array(rows)),
+        ("shadow", V::Array(balances)),
+        ("outbox", V::Array(outbox)),
+        ("basis_state", V::string(fold.basis_state().as_str())),
+        ("fold_digest", V::string(fold.fold_digest)),
+        ("chart_digest", V::string(fold.chart_digest)),
+    ]))
+}
+
+fn run(args: &[String]) -> Result<V> {
+    let chart = ChartOfAccounts::from_toml(PART201)?;
+    match args {
+        [op,part] if op=="chart" => match part.as_str(){
+            "201"=>chart_json(&chart),"352"=>chart_json(&ChartOfAccounts::from_toml(PART352)?),_=>Err("unknown chart".into())},
+        [op,book_id,sample] if op=="month" => {
+            let dest=destination(book_id,"RC","operator")?;
+            // This key is deliberately confined to deterministic simulation fixtures.
+            let secret="synthetic-bd196-only";
+            packet(&month(sample.parse()?,secret)?,secret,&dest,&chart)
+        },
+        [op,id,book,operator,files @ ..] if op=="compile" && !files.is_empty() => {
+            let mut secret=String::new();
+            std::io::stdin().take(4097).read_to_string(&mut secret)?;
+            if secret.len()>4096 || secret.trim().is_empty() {return Err("supply the outbox signing secret on stdin".into());}
+            let secret=secret.trim_end_matches(['\r','\n']);
+            let mut log=OutboxLog::new(secret)?;
+            for f in files{
+                let mut buf=Vec::new();
+                fs::File::open(f)?.take(1_048_577).read_to_end(&mut buf)?;
+                if buf.len()>1_048_576 {return Err("oversize outbox".into());}
+                log.append_json_bytes(&buf)?;
+            }
+            packet(log.documents(),secret,&destination(id,book,operator)?,&chart)
+        }
+        _=>Err("expected chart 201|352, month BOOK_ID SAMPLE, or compile BOOK_ID BOOK PRINCIPAL OUTBOX...".into()),
+    }
+}
+fn destination(id: &str, book: &str, principal: &str) -> Result<Destination> {
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected FA book ID".into());
+    }
+    Ok(Destination {
+        book: book.into(),
+        book_id: u128::from_str_radix(id, 16)?.to_be_bytes(),
+        principal_scope: principal.into(),
+        principal_vid: named_principal(principal)?,
+    })
+}
+fn main() -> Result<()> {
+    let result = run(&std::env::args().skip(1).collect::<Vec<_>>())?;
+    std::io::stdout().write_all(&encode_sorted_json(&result)?)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn signed_march_and_fifty_samples() {
+        let mut folds = std::collections::BTreeSet::new();
+        for i in 0..50 {
+            let p = run(&["month".into(), "01".repeat(16), i.to_string()]).unwrap();
+            assert_eq!(
+                p.get("basis_state").unwrap().as_str(),
+                Some("ShadowUncertified")
+            );
+            assert!(folds.insert(p.get("fold_digest").unwrap().as_str().unwrap().to_owned()));
+            let Some(V::Array(rows)) = p.get("requests") else {
+                panic!("missing requests")
+            };
+            assert_eq!(rows.len(), 4);
+        }
+    }
+}
