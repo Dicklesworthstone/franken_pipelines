@@ -9,6 +9,7 @@
 mod policy;
 mod units;
 mod forecast;
+mod wngsr;
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
 
@@ -55,7 +56,7 @@ pub struct FilingDeploymentConfig {
 }
 
 impl FilingDeploymentConfig {
-    /// Parse fpline.filing-deployment/1 through /15. Version 2 additionally requires
+    /// Parse fpline.filing-deployment/1 through /16. Version 2 additionally requires
     /// return_mappings, selecting retained complete annual populations. Version
     /// 3 also requires canonical cross_schedule_inputs owner declarations, and
     /// version 4 requires keystone_inputs for captured monthly reconciliations.
@@ -75,20 +76,23 @@ impl FilingDeploymentConfig {
     /// for original oil revenue/barrel-mile and gas fuel/LAUF observations.
     /// An explicit null observation preserves an existing version-13 COS policy.
     /// Version 15 adds captured, source-owned fuel-capture clause declarations.
+    /// Version 16 adds frozen WNGSR weekly source selectors and their exact
+    /// calendar/disclosure policies; it configures no outcome or release time.
     /// All fields are required, unknown fields and duplicate identities are
     /// rejected, and every nested world must equal the deployment world. Grant
     /// validity is half-open; no field can select the current disclosure time.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let value = json::parse(bytes).map_err(|_| bad("configuration must be bounded valid JSON"))?;
         let schema = text(get(&value, "schema")?)?;
-        let has_census_panels = matches!(schema, "fpline.filing-deployment/6" | "fpline.filing-deployment/7" | "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
-        let has_ceiling_inputs = matches!(schema, "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
-        let has_workpaper_inputs = matches!(schema, "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
-        let has_notice_inputs = matches!(schema, "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
-        let has_index_known_answers = matches!(schema, "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
-        let has_notice_history = matches!(schema, "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
-        let has_forecast_sources = matches!(schema, "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15");
-        let has_fuel_capture = schema == "fpline.filing-deployment/15";
+        let has_census_panels = matches!(schema, "fpline.filing-deployment/6" | "fpline.filing-deployment/7" | "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15" | "fpline.filing-deployment/16");
+        let has_ceiling_inputs = matches!(schema, "fpline.filing-deployment/8" | "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15" | "fpline.filing-deployment/16");
+        let has_workpaper_inputs = matches!(schema, "fpline.filing-deployment/9" | "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15" | "fpline.filing-deployment/16");
+        let has_notice_inputs = matches!(schema, "fpline.filing-deployment/10" | "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15" | "fpline.filing-deployment/16");
+        let has_index_known_answers = matches!(schema, "fpline.filing-deployment/11" | "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15" | "fpline.filing-deployment/16");
+        let has_notice_history = matches!(schema, "fpline.filing-deployment/12" | "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15" | "fpline.filing-deployment/16");
+        let has_forecast_sources = matches!(schema, "fpline.filing-deployment/13" | "fpline.filing-deployment/14" | "fpline.filing-deployment/15" | "fpline.filing-deployment/16");
+        let has_fuel_capture = matches!(schema, "fpline.filing-deployment/15" | "fpline.filing-deployment/16");
+        let has_wngsr_sources = schema == "fpline.filing-deployment/16";
         let (has_return_mappings, has_cross_schedule_inputs, has_keystone_inputs, has_pct_inputs, has_rev_cos_inputs) = match schema {
             "fpline.filing-deployment/1" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings"])?;
@@ -144,6 +148,10 @@ impl FilingDeploymentConfig {
             },
             "fpline.filing-deployment/15" => {
                 keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers", "notice_history_known_answers", "forecast_filing_sources", "fuel_capture_inputs"])?;
+                (true, true, true, true, true)
+            },
+            "fpline.filing-deployment/16" => {
+                keys(&value, &["schema", "world", "registry", "policy", "readers", "page700_mappings", "return_mappings", "cross_schedule_inputs", "keystone_inputs", "pct_inputs", "page520_panels", "rev_cos_inputs", "ceiling_inputs", "workpaper_inputs", "notice_inputs", "index_known_answers", "notice_history_known_answers", "forecast_filing_sources", "fuel_capture_inputs", "forecast_wngsr_sources"])?;
                 (true, true, true, true, true)
             },
             _ => return Err(bad("unsupported filing deployment schema")),
@@ -334,10 +342,13 @@ impl FilingDeploymentConfig {
         }
         let forecast_filing_sources = if has_forecast_sources {
             forecast::load(get(&value, "forecast_filing_sources")?, &readers, &registry.registry,
-                matches!(schema, "fpline.filing-deployment/14" | "fpline.filing-deployment/15"))?
+                matches!(schema, "fpline.filing-deployment/14" | "fpline.filing-deployment/15" | "fpline.filing-deployment/16"))?
         } else {
             Vec::new()
         };
+        let forecast_wngsr_sources = if has_wngsr_sources {
+            wngsr::load(get(&value, "forecast_wngsr_sources")?, &readers)?
+        } else { Vec::new() };
         let policy_epoch = policy.epoch();
         let policy_digest = policy.digest();
         // Bind the full owner authority selection, including which authenticated
@@ -358,6 +369,7 @@ impl FilingDeploymentConfig {
             .chain(has_notice_history.then_some("notice_history_known_answers"))
             .chain(has_forecast_sources.then_some("forecast_filing_sources"))
             .chain(has_fuel_capture.then_some("fuel_capture_inputs"))
+            .chain(has_wngsr_sources.then_some("forecast_wngsr_sources"))
             .map(|key| Ok((key.to_owned(), get(&value, key)?.clone())))
             .collect::<Result<BTreeMap<_, _>>>()?);
         let authorization_digest = hash(&json::encode(&authorization)
@@ -376,7 +388,8 @@ impl FilingDeploymentConfig {
             .with_notice_inputs(notice_inputs).map_err(bad)?
             .with_index_known_answers(index_known_answers).map_err(bad)?
             .with_notice_history_known_answers(notice_history_known_answers).map_err(bad)?
-            .with_forecast_filing_sources(forecast_filing_sources).map_err(bad)?;
+            .with_forecast_filing_sources(forecast_filing_sources).map_err(bad)?
+            .with_forecast_wngsr_sources(forecast_wngsr_sources).map_err(bad)?;
         Ok(Self { world, policy_epoch, policy_digest, authorization_digest,
             bases_epoch: registry.epoch, bases_digest: registry.bases_digest,
             registry_digest: registry.digest, reads })
@@ -407,7 +420,7 @@ impl FilingDeploymentConfig {
     /// This is a local configuration manifest. It opens no source bytes, installs
     /// no authority and supplies neither a timing receipt nor a verified outcome.
     pub fn forecast_filing_manifest(&self) -> JsonValue {
-        let sources = self.reads.forecast_filing_sources().iter().map(|source| {
+        let mut sources: Vec<_> = self.reads.forecast_filing_sources().iter().map(|source| {
             JsonValue::Object(BTreeMap::from([
                 ("question_id".into(), JsonValue::string(&source.question_id)),
                 ("respondent_id".into(), JsonValue::string(source.respondent_id.as_str())),
@@ -421,8 +434,33 @@ impl FilingDeploymentConfig {
                 ("unit".into(), JsonValue::string(source.measure().unit())),
             ]))
         }).collect();
+        let has_wngsr = !self.reads.forecast_wngsr_sources().is_empty();
+        for source in self.reads.forecast_wngsr_sources() {
+            sources.push(JsonValue::Object(BTreeMap::from([
+                ("question_id".into(), JsonValue::string(&source.question_id)),
+                ("respondent_id".into(), JsonValue::string(source.respondent_id())),
+                ("target_start_unix_secs".into(), JsonValue::Number(source.target_start_unix_secs.to_string())),
+                ("target_end_unix_secs".into(), JsonValue::Number(source.target_end_unix_secs.to_string())),
+                ("source_locator".into(), JsonValue::string(&source.source_locator)),
+                ("source_policy".into(), JsonValue::string(source.source_policy_digest().to_hex())),
+                ("first_disclosure_search".into(), JsonValue::string(crate::forecast_wngsr::WNGSR_FORECAST_DISCLOSURE_SEARCH)),
+                ("vintage".into(), JsonValue::string("first_published")),
+                ("quantity".into(), JsonValue::string(crate::forecast_wngsr::WNGSR_FORECAST_QUANTITY)),
+                ("unit".into(), JsonValue::string(crate::forecast_wngsr::WNGSR_FORECAST_UNIT)),
+                ("region".into(), JsonValue::string(crate::forecast_wngsr::wngsr_region_name(source.region))),
+                ("previous_week_ending".into(), JsonValue::string(source.previous_week_ending.to_string())),
+                ("week_ending".into(), JsonValue::string(source.week_ending.to_string())),
+                ("parser".into(), JsonValue::string(source.parser.to_hex())),
+                ("calendar_policy".into(), JsonValue::string(source.calendar_policy.to_hex())),
+                ("disclosure_policy".into(), JsonValue::string(source.disclosure_policy.to_hex())),
+            ])));
+        }
+        // Existing deployments retain their exact manifest shape. A versioned
+        // generic manifest is emitted only when a weekly source is configured.
+        let schema = if has_wngsr { "fpline.forecast-source-policies/1" }
+            else { "fpline.filing-forecast-policies/1" };
         JsonValue::Object(BTreeMap::from([
-            ("schema".into(), JsonValue::string("fpline.filing-forecast-policies/1")),
+            ("schema".into(), JsonValue::string(schema)),
             ("world".into(), JsonValue::string(self.world.to_string())),
             ("authorization_digest".into(), JsonValue::string(self.authorization_digest.to_hex())),
             ("sources".into(), JsonValue::Array(sources)),

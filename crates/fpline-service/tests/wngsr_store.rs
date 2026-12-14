@@ -5,6 +5,7 @@
 #[path = "filing_capture_plan/mod.rs"] mod filing_capture_plan;
 #[path = "../../fpline-harvest/tests/source_common/mod.rs"] mod source_common;
 #[path = "../../fpline-harvest/tests/eia_common/mod.rs"] mod eia_common;
+#[path = "wngsr_store/forecast.rs"] mod forecast;
 
 use std::{collections::BTreeSet, fs, path::{Path, PathBuf},
     sync::{Arc, atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering}},

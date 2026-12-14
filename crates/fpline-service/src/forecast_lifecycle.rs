@@ -758,15 +758,15 @@ impl ServiceNode {
             registration_id: &stored.commitment.registration_id, rule: &rule, source_digest,
         };
         // An embedding can retain its explicitly installed verifier. The shipped
-        // daemon can independently verify owner-configured filing outcomes using
+        // daemon can independently verify owner-configured source outcomes using
         // fresh guarded authority reads and an enrolled witnessed log policy.
-        let filing_owner = if self.forecast_verifier.is_none() {
+        let native_owner = if self.forecast_verifier.is_none() {
             if log.is_none() { return Err(VerificationError::Unavailable); }
-            Some(self.filing_forecast_verifier(&scope)?)
+            Some(self.native_forecast_verifier(&scope)?)
         } else { None };
         let owner: &dyn ForecastReadVerifier = match self.forecast_verifier.as_deref() {
             Some(owner) => owner,
-            None => filing_owner.as_ref().ok_or(VerificationError::Unavailable)?,
+            None => native_owner.as_deref().ok_or(VerificationError::Unavailable)?,
         };
         let access = scope.authorize(owner)?;
         verify_retained(access, registration, &stored.commitment, stored.nonce, &receipt, retained, log)

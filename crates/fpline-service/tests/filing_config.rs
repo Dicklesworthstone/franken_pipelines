@@ -6,6 +6,7 @@
 #[path = "../../fpline-harvest/tests/source_common/mod.rs"] mod source_common;
 mod filing_rpc_common;
 mod filing_config_common;
+#[path = "filing_config/wngsr.rs"] mod wngsr;
 
 use std::collections::{BTreeMap, BTreeSet};
 use fpline_claim::*;

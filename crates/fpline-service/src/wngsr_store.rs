@@ -6,6 +6,8 @@
 //! the CSV's civil Eastern clock nor a service clock proves first disclosure.
 mod codec;
 mod service;
+mod forecast;
+pub(crate) use forecast::forecast_change_at;
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt, io::Read};
 use fpline_claim::{

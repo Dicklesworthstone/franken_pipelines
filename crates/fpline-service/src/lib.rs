@@ -29,6 +29,8 @@ pub mod forecast_verify;
 #[cfg(feature = "m0")]
 pub mod forecast_filing;
 #[cfg(feature = "m0")]
+pub mod forecast_wngsr;
+#[cfg(feature = "m0")]
 pub mod forecast_skill;
 #[cfg(feature = "m0")]
 pub mod forecast_log;
