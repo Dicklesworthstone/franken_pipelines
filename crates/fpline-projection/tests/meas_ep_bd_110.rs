@@ -287,6 +287,31 @@ fn property_rebuild_digest_is_pure_function_of_log_and_cas_across_two_rebuilds()
     assert!(s2.load_verified_snapshot(&snap_bytes, &expected_hwms).unwrap());
     assert_eq!(s2.canonical_digest().unwrap(), r1.projection_digest);
 
+    // The superseded measurement at seq 1 is valid at head 2. No M1
+    // family may contribute rows from a future batch, even if re-encoded.
+    for family in ["measurement", "close", "episode"] {
+        let mut rows = fpline_projection::snapshot::decode_verified_snapshot(
+            &snap_bytes, &scale, &expected_hwms,
+        ).unwrap();
+        match family {
+            "measurement" => rows.meas_vintages[0].1.seq = 3,
+            "close" => rows.period_closes[0].seq = 3,
+            "episode" => rows.episodes[0].1.seq = 2,
+            _ => unreachable!(),
+        }
+        let (invalid, _) = fpline_projection::snapshot::encode_verified_snapshot_full(
+            &scale, &cut, &expected_hwms, &[], &[],
+            &rows.meas_vintages.iter().map(|(k, r)| (*k, r)).collect::<Vec<_>>(),
+            &rows.period_closes.iter().collect::<Vec<_>>(),
+            &rows.episodes.iter().map(|(k, r)| (*k, r)).collect::<Vec<_>>(),
+        );
+        assert!(matches!(
+            s2.try_warm_load_for_cut(&invalid, &expected_hwms, cut.clone()).unwrap(),
+            Err(fpline_projection::SnapshotRejectReason::CutMismatch(_))
+        ), "{family}");
+        assert_eq!(s2.export_verified_snapshot().unwrap(), snap_bytes);
+    }
+
     #[cfg(feature = "fsqlite")]
     {
         let mut f1 = ProjectionStore::open_fsqlite_deterministic(scale.clone(), 7, 1, 1).unwrap();

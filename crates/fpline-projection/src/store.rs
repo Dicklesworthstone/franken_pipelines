@@ -25,6 +25,16 @@ enum EngineImpl {
     Segments(SegmentsEngine),
 }
 
+impl EngineImpl {
+    fn hwm_digests(&self) -> BTreeMap<String, (u64, [u8; 32])> {
+        match self {
+            #[cfg(feature = "fsqlite")]
+            Self::Fsqlite(e) => e.hwm_digests(),
+            Self::Segments(e) => e.hwm_digests(),
+        }
+    }
+}
+
 /// Receipt emitted after a deterministic rebuild from authoritative log + CAS.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RebuildReceipt {
@@ -181,11 +191,7 @@ impl ProjectionStore {
 
     #[must_use]
     pub fn hwm_digests(&self) -> BTreeMap<String, (u64, [u8; 32])> {
-        match &self.engine {
-            #[cfg(feature = "fsqlite")]
-            EngineImpl::Fsqlite(e) => e.hwm_digests(),
-            EngineImpl::Segments(e) => e.hwm_digests(),
-        }
+        self.engine.hwm_digests()
     }
 
     /// Transition into rebuilding state; every read refuses `541 ProjectionRebuilding` (exit 4)
@@ -312,6 +318,15 @@ impl ProjectionStore {
         batches: &[ProjectionBatch],
         target_cut: ProjectionCut,
     ) -> Result<RebuildReceipt, ProjectionError> {
+        self.rebuild_candidate(batches, target_cut, None)
+    }
+
+    fn rebuild_candidate(
+        &mut self,
+        batches: &[ProjectionBatch],
+        target_cut: ProjectionCut,
+        expected_hwms: Option<&BTreeMap<String, (u64, [u8; 32])>>,
+    ) -> Result<RebuildReceipt, ProjectionError> {
         self.begin_rebuild("rebuild from authoritative log and CAS");
         let scale = self.amount_scale().clone();
         let mut candidate = match &self.engine {
@@ -330,6 +345,15 @@ impl ProjectionStore {
                 EngineImpl::Segments(e) => e.apply_batch(batch)?,
             }
             replayed += 1;
+        }
+        // Sealing checks sequence numbers. Recovery also has an independent
+        // batch digest for each context, even if the checkpoint was missing.
+        if let Some(expected) = expected_hwms
+            && !crate::snapshot::hwms_equal(&candidate.hwm_digests(), expected)
+        {
+            return Err(ProjectionError::CutIntegrityViolation {
+                detail: "replayed projection heads disagree with the expected ledger digests".into(),
+            });
         }
         let digest = match &mut candidate {
             #[cfg(feature = "fsqlite")]
@@ -810,7 +834,7 @@ impl ProjectionStore {
             },
         };
 
-        let rebuilt = self.rebuild_from_log(batches, target_cut)?;
+        let rebuilt = self.rebuild_candidate(batches, target_cut, Some(expected_hwms))?;
         Ok(WarmStartReceipt {
             disposition: WarmStartDisposition::RebuiltFromLog {
                 reason: reject_reason,

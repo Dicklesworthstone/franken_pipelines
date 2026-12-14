@@ -422,11 +422,12 @@ pub fn decode_verified_snapshot_bounded(
     for _ in 0..head_count {
         let ctx = cur.read_str()?;
         let seq = cur.read_u64()?;
-        if context_heads.insert(ctx.clone(), seq).is_some() {
+        if context_heads.last_key_value().is_some_and(|(last, _)| last >= &ctx) {
             return Err(SnapshotRejectReason::CorruptFrame(format!(
-                "duplicate context head '{ctx}'"
+                "context heads not in strict canonical wire order at '{ctx}'"
             )));
         }
+        context_heads.insert(ctx, seq);
     }
     let cut = ProjectionCut {
         anchor_id,
@@ -440,11 +441,12 @@ pub fn decode_verified_snapshot_bounded(
         let ctx = cur.read_str()?;
         let seq = cur.read_u64()?;
         let batch_digest = cur.read_array32()?;
-        if hwm.insert(ctx.clone(), (seq, batch_digest)).is_some() {
+        if hwm.last_key_value().is_some_and(|(last, _)| last >= &ctx) {
             return Err(SnapshotRejectReason::CorruptFrame(format!(
-                "duplicate HWM context '{ctx}'"
+                "HWM contexts not in strict canonical wire order at '{ctx}'"
             )));
         }
+        hwm.insert(ctx, (seq, batch_digest));
     }
 
     // Verify sealed cut consistency against HWM and exact equality against authoritative expected_hwms.
@@ -481,8 +483,7 @@ pub fn decode_verified_snapshot_bounded(
         let stored_key = OrderedDecimalKey::from_slice(&stored_key_bytes)
             .map_err(|e| SnapshotRejectReason::CorruptFrame(e.to_string()))?;
         let fact_id = cur.read_str()?;
-        let context = cur.read_str()?;
-        let seq = cur.read_u64()?;
+        let (context, seq) = cur.read_row_position(&cut)?;
         let company_id = cur.read_str()?;
         let form_kind = cur.read_str()?;
         let report_year = cur.read_u32()?;
@@ -544,8 +545,7 @@ pub fn decode_verified_snapshot_bounded(
     let mut prev_tariff_id: Option<String> = None;
     for _ in 0..tariff_count {
         let tariff_id = cur.read_str()?;
-        let context = cur.read_str()?;
-        let seq = cur.read_u64()?;
+        let (context, seq) = cur.read_row_position(&cut)?;
         let pipeline_id = cur.read_str()?;
         let section_id = cur.read_str()?;
         let title = cur.read_str()?;
@@ -589,8 +589,7 @@ pub fn decode_verified_snapshot_bounded(
             let stored_key = OrderedDecimalKey::from_slice(&cur.read_array16()?)
                 .map_err(|e| SnapshotRejectReason::CorruptFrame(e.to_string()))?;
             let claim_id = cur.read_str()?;
-            let context = cur.read_str()?;
-            let seq = cur.read_u64()?;
+            let (context, seq) = cur.read_row_position(&cut)?;
             let point_id = cur.read_str()?;
             let gas_day = cur.read_str()?;
             let vintage = cur.read_u32()?;
@@ -643,8 +642,7 @@ pub fn decode_verified_snapshot_bounded(
         let mut prev_close_id: Option<String> = None;
         for _ in 0..close_count {
             let close_id = cur.read_str()?;
-            let context = cur.read_str()?;
-            let seq = cur.read_u64()?;
+            let (context, seq) = cur.read_row_position(&cut)?;
             let period = cur.read_str()?;
             let close_policy_id = cur.read_str()?;
             let vintage = cur.read_u32()?;
@@ -692,8 +690,7 @@ pub fn decode_verified_snapshot_bounded(
             let stored_key = OrderedDecimalKey::from_slice(&cur.read_array16()?)
                 .map_err(|e| SnapshotRejectReason::CorruptFrame(e.to_string()))?;
             let episode_id = cur.read_str()?;
-            let context = cur.read_str()?;
-            let seq = cur.read_u64()?;
+            let (context, seq) = cur.read_row_position(&cut)?;
             let campaign_id = cur.read_str()?;
             let episode_bundle_root = cur.read_array32()?;
             let campaign_manifest_digest = cur.read_array32()?;
@@ -789,7 +786,7 @@ pub fn decode_verified_snapshot_bounded(
     })
 }
 
-fn hwms_equal(
+pub(crate) fn hwms_equal(
     actual: &BTreeMap<String, (u64, [u8; 32])>,
     expected: &BTreeMap<String, (u64, [u8; 32])>,
 ) -> bool {
@@ -835,6 +832,20 @@ impl<'a> Cursor<'a> {
 
     const fn is_eof(&self) -> bool {
         self.pos == self.bytes.len()
+    }
+
+    // The frame digest covers what the producer wrote. Independently check
+    // that every row is possible at the already verified ledger heads.
+    fn read_row_position(&mut self, cut: &ProjectionCut) -> Result<(String, u64), SnapshotRejectReason> {
+        let context = self.read_str()?;
+        let seq = self.read_u64()?;
+        let head = cut.context_heads.get(&context).copied().unwrap_or(0);
+        if seq == 0 || seq > head {
+            return Err(SnapshotRejectReason::CutMismatch(format!(
+                "row in '{context}' at seq {seq} outside committed range 1..={head}"
+            )));
+        }
+        Ok((context, seq))
     }
 
     fn take(&mut self, n: usize) -> Result<&'a [u8], SnapshotRejectReason> {

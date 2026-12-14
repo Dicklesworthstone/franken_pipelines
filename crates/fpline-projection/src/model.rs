@@ -354,6 +354,32 @@ pub struct ProjectionBatch {
     pub events: Vec<ProjectionEvent>,
 }
 
+impl ProjectionBatch {
+    /// Check the enclosing ledger position before either backend changes its indexes.
+    pub(crate) fn validate_positions(&self, previous: u64) -> Result<(), ProjectionError> {
+        if previous.checked_add(1) != Some(self.seq) {
+            return Err(ProjectionError::CutIntegrityViolation {
+                detail: format!("context '{}' expected a successor of seq {previous}, got {}", self.context, self.seq),
+            });
+        }
+        for event in &self.events {
+            let (context, seq) = match event {
+                ProjectionEvent::UpsertFilingFact(r) => (&r.context, r.seq),
+                ProjectionEvent::UpsertTariffText(r) => (&r.context, r.seq),
+                ProjectionEvent::UpsertMeasVintage(r) => (&r.context, r.seq),
+                ProjectionEvent::UpsertPeriodClose(r) => (&r.context, r.seq),
+                ProjectionEvent::UpsertEpisodeRoot(r) => (&r.context, r.seq),
+            };
+            if context != &self.context || seq != self.seq {
+                return Err(ProjectionError::CutIntegrityViolation {
+                    detail: format!("row at {context} seq {seq} disagrees with batch {} seq {}", self.context, self.seq),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Range query over indexed filing facts using exact 16-byte ordered decimal keys.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FilingQuery {
@@ -499,7 +525,7 @@ pub(crate) fn hash_str(h: &mut Hasher, s: &str) {
 /// Deterministic canonical BLAKE3 digest over the full projected state (M0 + M1 `CELL-MEAS`/`CELL-EP`).
 ///
 /// When `meas_ordered`, `closes_ordered`, and `episodes_ordered` are all empty, produces the
-/// byte-identical digest as M0 `compute_canonical_digest`. Both `fsqlite` and `segments-only`
+/// original M0 digest byte for byte. Both `fsqlite` and `segments-only`
 /// invoke this exact function so two rebuilds across either backend produce identical digests.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_canonical_digest_full(
@@ -548,25 +574,6 @@ pub(crate) fn compute_canonical_digest_full(
         }
     }
     *h.finalize().as_bytes()
-}
-
-pub(crate) fn compute_canonical_digest(
-    amount_scale: &RegisteredScale,
-    cut: &ProjectionCut,
-    hwm_digests: &BTreeMap<String, (u64, [u8; 32])>,
-    facts_ordered: &[(OrderedDecimalKey, &FilingFactRow)],
-    tariffs_ordered: &[&TariffTextRow],
-) -> [u8; 32] {
-    compute_canonical_digest_full(
-        amount_scale,
-        cut,
-        hwm_digests,
-        facts_ordered,
-        tariffs_ordered,
-        &[],
-        &[],
-        &[],
-    )
 }
 
 /// Deterministic ASCII case-folded word tokenizer shared by both backends for

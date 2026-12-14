@@ -1052,16 +1052,7 @@ impl FsqliteEngine {
     /// Apply one authoritative committed batch in strict sequence order inside an `fsqlite` transaction.
     pub fn apply_batch(&mut self, batch: &ProjectionBatch) -> Result<(), ProjectionError> {
         let prev_seq = self.hwm.get(&batch.context).map_or(0, |(s, _)| *s);
-        if batch.seq != prev_seq + 1 {
-            return Err(ProjectionError::CutIntegrityViolation {
-                detail: format!(
-                    "context '{}' expected seq {}, got {}",
-                    batch.context,
-                    prev_seq + 1,
-                    batch.seq
-                ),
-            });
-        }
+        batch.validate_positions(prev_seq)?;
 
         // Pre-validate exact scale on every decimal row before starting SQL mutations.
         let mut validated_facts = Vec::new();

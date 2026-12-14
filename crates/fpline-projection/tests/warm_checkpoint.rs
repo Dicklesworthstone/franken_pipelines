@@ -9,7 +9,7 @@ use fpline_core::hash::hash;
 use fpline_projection::snapshot::{FORMAT_VERSION, KIND_PROJ_SEG, MAGIC, decode_verified_snapshot};
 use fpline_projection::{
     DEFAULT_AMOUNT_SCALE, FilingFactRow, FilingQuery, ProjectionBatch, ProjectionCut,
-    ProjectionEvent, ProjectionStore, RegisteredScale, SnapshotRejectReason, TariffTextRow,
+    ProjectionError, ProjectionEvent, ProjectionStore, RegisteredScale, SnapshotRejectReason, TariffTextRow,
     WarmStartDisposition,
 };
 
@@ -213,6 +213,125 @@ fn warm_checkpoint_rejects_corruption_truncation_scale_hwm_and_cut_drift() {
             reason: SnapshotRejectReason::CutMismatch(_)
         }
     ));
+}
+
+#[test]
+fn inconsistent_row_positions_refuse_the_entire_batch_on_both_backends() {
+    fn check(mut store: ProjectionStore) {
+        let (batches, cut, hwms) = fixture_batches();
+        let original = store.canonical_digest().unwrap();
+        for (ctx, seq) in [("CELL-REG", 1), ("CELL-FIL", 2), ("CELL-FIL", 0)] {
+            let mut wrong = batches[0].clone();
+            let ProjectionEvent::UpsertFilingFact(row) = &mut wrong.events[1] else { panic!("fixture fact") };
+            row.context = ctx.to_owned();
+            row.seq = seq;
+            assert!(matches!(store.apply_batch(&wrong), Err(ProjectionError::CutIntegrityViolation { .. })));
+            assert!(store.hwm_digests().is_empty());
+            assert_eq!(store.canonical_digest().unwrap(), original);
+        }
+        for batch in &batches {
+            store.apply_batch(batch).unwrap();
+        }
+        store.seal_cut(cut).unwrap();
+        assert_eq!(store.hwm_digests(), hwms);
+        assert_eq!(store.query_filing_facts(&FilingQuery::default()).unwrap().value.len(), 2);
+    }
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).unwrap();
+    check(ProjectionStore::open_segments(scale.clone()));
+    #[cfg(feature = "fsqlite")]
+    check(ProjectionStore::open_fsqlite_deterministic(scale, 23, 1, 1).unwrap());
+}
+
+#[test]
+fn recovery_rejects_an_unrelated_log_at_the_same_sequence_before_installing_it() {
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).unwrap();
+    let (batches, cut, hwms) = fixture_batches();
+    let dir = scratch_dir("other_log");
+    let mut store = ProjectionStore::open_segments(scale);
+    let original = store.rebuild_from_log(&batches, cut.clone()).unwrap();
+    let mut unrelated = batches.clone();
+    unrelated[0].batch_digest = *hash(b"another CELL-FIL batch at seq 1").as_bytes();
+    let path = dir.join("snapshot.fproj");
+    for missing in [true, false] {
+        if !missing { fs::write(&path, b"truncated").unwrap(); }
+        let failure = store.restore_or_rebuild_from_log(&path, &hwms, &unrelated, cut.clone());
+        assert!(matches!(failure, Err(ProjectionError::CutIntegrityViolation { .. })));
+        assert_eq!(store.hwm_digests(), hwms);
+        assert_eq!(store.sealed_digest(), None);
+        assert!(matches!(
+            store.query_filing_facts(&FilingQuery::default()),
+            Err(ProjectionError::ProjectionRebuilding { .. })
+        ));
+        let recovered = store.restore_or_rebuild_from_log(&path, &hwms, &batches, cut.clone()).unwrap();
+        assert_eq!(recovered.projection_digest, original.projection_digest);
+        assert_eq!(store.sealed_digest(), Some(original.projection_digest));
+    }
+}
+
+#[test]
+fn fresh_checksums_cannot_put_a_row_outside_the_retained_ledger_cut() {
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).unwrap();
+    let (batches, cut, hwms) = fixture_batches();
+    let dir = scratch_dir("row_cut");
+    let mut store = ProjectionStore::open_segments(scale.clone());
+    let original = store.rebuild_from_log(&batches, cut.clone()).unwrap();
+    let frame = store.export_verified_snapshot().unwrap();
+    let facts = store.query_filing_facts(&FilingQuery::default()).unwrap().value;
+    for (case, context, seq) in [("genesis", "CELL-FIL", 0), ("future", "CELL-FIL", 2),
+        ("unknown", "CELL-UNKNOWN", 1), ("tariff", "CELL-REG", u64::MAX)]
+    {
+        let mut rows = decode_verified_snapshot(&frame, &scale, &hwms).unwrap();
+        if case == "tariff" {
+            rows.tariffs[0].seq = seq;
+        } else {
+            rows.facts[0].1.context = context.into();
+            rows.facts[0].1.seq = seq;
+        }
+        // Use the production encoder to bind the altered rows into all three
+        // digests. A checksum-only test would never exercise the cut check.
+        let (changed, digest) = fpline_projection::snapshot::encode_verified_snapshot(
+            &scale, &cut, &hwms,
+            &rows.facts.iter().map(|(k, r)| (*k, r)).collect::<Vec<_>>(),
+            &rows.tariffs.iter().collect::<Vec<_>>(),
+        );
+        assert_ne!(digest, original.projection_digest);
+        assert!(matches!(
+            store.try_warm_load_for_cut(&changed, &hwms, cut.clone()).unwrap(),
+            Err(SnapshotRejectReason::CutMismatch(_))
+        ), "{case}");
+        assert_eq!(store.sealed_digest(), Some(original.projection_digest));
+        assert_eq!(store.export_verified_snapshot().unwrap(), frame);
+        let path = dir.join(format!("{case}.fproj"));
+        fs::write(&path, changed).unwrap();
+        let mut other = ProjectionStore::open_segments(scale.clone());
+        let restored = other.restore_or_rebuild_from_log(&path, &hwms, &batches, cut.clone()).unwrap();
+        assert!(matches!(restored.disposition, WarmStartDisposition::RebuiltFromLog {
+            reason: SnapshotRejectReason::CutMismatch(_)
+        }));
+        assert_eq!(restored.batches_replayed, batches.len() as u64);
+        assert_eq!(restored.projection_digest, original.projection_digest);
+        assert_eq!(other.query_filing_facts(&FilingQuery::default()).unwrap().value, facts);
+    }
+}
+
+#[test]
+fn metadata_permutations_are_rejected_before_map_insertion_can_hide_them() {
+    let scale = RegisteredScale::new("amount", DEFAULT_AMOUNT_SCALE).unwrap();
+    let (batches, cut, hwms) = fixture_batches();
+    let mut store = ProjectionStore::open_segments(scale.clone());
+    store.rebuild_from_log(&batches, cut).unwrap();
+    let frame = store.export_verified_snapshot().unwrap();
+    let body = &frame[16..frame.len() - 36];
+    let first = body.windows(8).position(|s| s == b"CELL-FIL").unwrap() - 4;
+    let head_len = 4 + 8 + 8;
+    for (start, width) in [(first, head_len), (first + 2 * head_len + 4, head_len + 32)] {
+        let mut swapped = body.to_vec();
+        assert_eq!(&swapped[start + width + 4..start + width + 12], b"CELL-REG");
+        swapped[start..start + 2 * width].rotate_left(width);
+        let mutated = rechecksum_frame(&swapped);
+        assert!(matches!(decode_verified_snapshot(&mutated, &scale, &hwms),
+            Err(SnapshotRejectReason::CorruptFrame(msg)) if msg.contains("canonical wire order")));
+    }
 }
 
 fn rechecksum_frame(body: &[u8]) -> Vec<u8> {

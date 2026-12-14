@@ -106,16 +106,7 @@ impl SegmentsEngine {
     /// Apply one committed authoritative batch in strict sequence order.
     pub fn apply_batch(&mut self, batch: &ProjectionBatch) -> Result<(), ProjectionError> {
         let prev_seq = self.hwm.get(&batch.context).map_or(0, |(s, _)| *s);
-        if prev_seq.checked_add(1) != Some(batch.seq) {
-            return Err(ProjectionError::CutIntegrityViolation {
-                detail: format!(
-                    "context '{}' expected a successor of seq {}, got {}",
-                    batch.context,
-                    prev_seq,
-                    batch.seq
-                ),
-            });
-        }
+        batch.validate_positions(prev_seq)?;
 
         // Validate every event's exact scale before mutating any index (all-or-nothing batch).
         let mut validated_facts = Vec::new();
