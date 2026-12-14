@@ -12,6 +12,42 @@ use fpline_formats::testlog::parse_source_json;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(unix)]
+#[test]
+fn early_process_exit_publishes_failed_start_and_matching_replay_pack() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/e2e/fplined_doctor_repair");
+    let log = std::env::temp_dir().join(format!("fpline_bd046_start_{}.ndjson", std::process::id()));
+    let output = Command::new("bash")
+        .arg(script)
+        .arg(&log)
+        .env("FPLINED_BIN", "/usr/bin/false")
+        .env_remove("FPLINE_BIN")
+        .env_remove("FPLINE_REQUIRE_CLI_BIN")
+        .output()
+        .expect("run startup failure case");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let raw = std::fs::read(&log).expect("published failure log");
+    let records: Vec<_> = raw
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| parse_source_json(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 3);
+    for (record, (step, verdict)) in records.iter().zip([
+        ("run.start", "PASS"),
+        ("daemon.start_daemon", "FAIL"),
+        ("run.end", "FAIL"),
+    ]) {
+        assert_eq!(record.get("step").unwrap().as_str(), Some(step));
+        assert_eq!(record.get("verdict").unwrap().as_str(), Some(verdict));
+    }
+    let end = &records[2];
+    let run = end.get("run_id").unwrap().as_str().unwrap();
+    let pack = std::fs::read(format!("{}.{run}.crash_pack.json", log.display())).unwrap();
+    let digest = format!("blake3:{}", hash(&pack).to_hex());
+    assert_eq!(end.get("crash_pack").unwrap().as_str(), Some(digest.as_str()));
+}
+
 #[test]
 fn e2e_bd_046_fplined_doctor_repair() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))

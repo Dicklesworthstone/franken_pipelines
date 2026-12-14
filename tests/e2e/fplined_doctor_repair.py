@@ -206,10 +206,12 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
         ci_cred = tmp / "ci.cred.json"
         spoof_cred = tmp / "spoof.cred.json"
         proc: subprocess.Popen[bytes] | None = None
+        started = False
 
         try:
             t0 = time.monotonic_ns()
             proc = km._start_daemon(fplined_bin, data_dir, sock_path, op_cred, owner_cred, ci_cred)
+            started = True
             start_ms = (time.monotonic_ns() - t0) / 1_000_000.0
             emit_bool("daemon.start_daemon", proc.poll() is None and sock_path.exists(), "accepted", start_ms)
 
@@ -550,11 +552,22 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 except OSError:
                     conn_refused = True
                 emit_bool("daemon.daemon_down", conn_refused, "refused", stop_ms)
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+            # Process errors may include credentials or arbitrary output. Keep
+            # the failure step reproducible without copying those bytes.
+            step = "process.failure" if started else "daemon.start_daemon"
+            emit_bool(step, False, "refused", (time.monotonic_ns() - t0) / 1_000_000.0,
+                      reason=f"{step} failed ({type(exc).__name__})")
         finally:
             km._stop_daemon(proc)
 
-    summary = writer.finish_and_write(out_log)
-    raw_bytes = Path(out_log).read_bytes()
+    # Keep validated FAIL logs and their replay packs, including early exits.
+    # A writer or validator error must leave any previous published log intact.
+    destination = Path(out_log)
+    with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".bd046_log.", delete=False) as f:
+        staged = Path(f.name)
+    summary = writer.finish_and_write(staged)
+    raw_bytes = staged.read_bytes()
     expected_bins = {"fplined": fplined_dig}
     if fpline_dig is not None:
         expected_bins["fpline"] = fpline_dig
@@ -562,8 +575,14 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
         raw_bytes,
         expected_bead="BD-046",
         expected_bin_digests=expected_bins,
-        log_path=out_log,
+        log_path=staged,
     )
+    if destination.is_symlink() or (destination.exists() and not destination.is_file()):
+        raise RuntimeError("refusing non-regular log destination")
+    end = writer.records[-1]
+    if end["crash_pack"] is not None:
+        tl.crash_pack_path(staged, end["run_id"]).replace(tl.crash_pack_path(destination, end["run_id"]))
+    staged.replace(destination)
     out_summary = {
         "bead": "BD-046",
         "verdict": summary["verdict"],
