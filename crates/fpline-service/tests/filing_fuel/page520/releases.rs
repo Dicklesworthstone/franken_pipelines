@@ -117,6 +117,26 @@ fn two_releases(mapping: Mapping) -> (Panel, [[String; 4]; 2]) {
 }
 
 #[test]
+fn gas_screen_pages_preserve_population_and_original_filing_across_releases() {
+    let (mut panel, ids) = two_releases(Mapping::TwoReleases);
+    let mut args = Args::from([("as_of".into(), text(&panel.anchor)), ("limit".into(), number(1))]);
+    let first = call(&mut panel.rig, "prover.fuel.show", args.clone(), None); ok(&first);
+    let data = first.envelope.data();
+    assert_eq!(data["selected_count"], number(2));
+    assert_eq!(array(&data["annual_population"]).len(), 2);
+    args.insert("row_offset".into(), data["next_offset"].clone());
+    args.insert("snapshot_sha256".into(), data["snapshot_sha256"].clone());
+    let next = call(&mut panel.rig, "prover.fuel.show", args, None); ok(&next);
+    assert_eq!(next.envelope.data()["next_offset"], JsonValue::Null);
+    for (source, page) in ids.iter().zip([data, next.envelope.data()]) {
+        assert_eq!(page["annual_population"], data["annual_population"]);
+        let row = &array(&page["rows"])[0];
+        assert_eq!(row.get("reported").unwrap().get("lauf_32").unwrap().get("fact_id"), Some(&text(&source[2])));
+        assert_eq!(row.get("derived").unwrap().get("actual_dth"), Some(&JsonValue::Null));
+    }
+}
+
+#[test]
 fn release_specific_names_reconstruct_both_original_filings_and_one_canonical_panel() {
     let (mut panel, ids) = two_releases(Mapping::TwoReleases);
     let observed = panel.run(true, false, None); ok(&observed);

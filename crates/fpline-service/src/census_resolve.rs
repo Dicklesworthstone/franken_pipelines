@@ -1,6 +1,8 @@
 //! Reconstruct the frozen annual Page 520 filings from their guarded CELL-FIL
 //! authority, and independently read the governed enumeration and oracle.
 mod raw;
+mod retention;
+pub(crate) use retention::Supplements;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +37,13 @@ fn available(node: &ServiceNode, reference: ContextRef, anchor: &Anchor, at: Ins
 /// inputs. No partial denominator or failed-row identity escapes that boundary.
 pub(crate) fn resolve(node: &ServiceNode, input: &Page520KnownAnswer, anchor: &Anchor,
     registry: &Registry, context: &ViewContext<'_>) -> Option<(CensusResult, CensusComparison)> {
+    resolve_panel(node, input, anchor, registry, context, false)
+        .map(|(result, comparison, _)| (result, comparison))
+}
+
+pub(crate) fn resolve_panel(node: &ServiceNode, input: &Page520KnownAnswer, anchor: &Anchor,
+    registry: &Registry, context: &ViewContext<'_>, include_retention: bool)
+    -> Option<(CensusResult, CensusComparison, Supplements)> {
     let at = anchor.record_time.supported().earliest();
     if at > context.viewer.at() || &input.scope.world != context.viewer.world() { return None; }
     let sources: Vec<_> = input.sources.iter().collect();
@@ -91,13 +100,14 @@ pub(crate) fn resolve(node: &ServiceNode, input: &Page520KnownAnswer, anchor: &A
     }
     let cut = QueryCut::new(RuntimeId::parse(&anchor.anchor_id).ok()?,
         anchor.contexts.get(&ContextId::CellFil)?.seq, documents.panel.cut).ok()?;
-    measure(node, documents, pins, &input.scope, &state, cut, restrictions, context)
+    measure(node, documents, pins, &input.scope, &state, cut, restrictions, context, include_retention)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, scope: &FilingDecisionScope,
     state: &crate::filing_store::FilingConsumerState, cut: QueryCut,
-    restrictions: SourceRestrictions, context: &ViewContext<'_>) -> Option<(CensusResult, CensusComparison)> {
+    restrictions: SourceRestrictions, context: &ViewContext<'_>, include_retention: bool)
+    -> Option<(CensusResult, CensusComparison, Supplements)> {
     let CensusDocuments { roster, panel, concepts, system_axis, members, totals, basis,
         minutes_east_of_utc, extraction, releases } = documents;
     let canonical = Page520Taxonomy { concepts, system_axis, members };
@@ -146,14 +156,20 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
             }
             None => (&canonical, None),
         };
-        let raw_scope = raw::Scope { concepts: names(taxonomy), axis: &taxonomy.system_axis,
+        let retention = release_id.filter(|_| include_retention)
+            .and_then(|id| releases.get(id)).and_then(|release| release.retention.as_ref());
+        let raw_scope = raw::Scope { concepts: names(taxonomy), retention, axis: &taxonomy.system_axis,
             aliases: &taxonomy.members, convention, schema_ref };
         raw::prove(node, source, cid, filing, by_source.get(&source)?, &raw_scope, parser, &rows)?;
     }
     let mut selected = Vec::with_capacity(winners.len());
+    let mut supplements = Supplements::default();
     for row in winners.into_values() {
         let taxonomy = taxonomies.get(&row.source).copied().unwrap_or(&canonical);
         let names = names(taxonomy);
+        let extra = row.release.as_ref().filter(|_| include_retention)
+            .and_then(|id| releases.get(id)).and_then(|release| release.retention.as_ref());
+        let mut supplemental: [Option<FilingSelection>; 3] = [None, None, None];
         let annual = fpline_cos::annual_period(row.key.year, i32::from(minutes_east_of_utc) * 60).ok()?;
         let period = FilingPeriod::Duration(annual);
         let records = by_source.get(&row.source)?;
@@ -175,6 +191,15 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
             if dimensions.len() != 1 || dimensions.get(&taxonomy.system_axis).and_then(|raw| taxonomy.members.get(raw)) != Some(&row.key.system) {
                 continue;
             }
+            if let Some(i) = extra.and_then(|roles| roles.iter().position(|(_, name)| name == element)) {
+                if supplemental[i].is_some() { return None; }
+                let value = select(fact.id(), parser)?;
+                if value.cut() != &cut || value.scope() != scope || value.mode() != FilingReadMode::HistoricalPublic {
+                    return None;
+                }
+                supplemental[i] = Some(value);
+                continue;
+            }
             let Some(index) = names.iter().position(|name| *name == element) else { continue; };
             let address = record.provenance.get("address")?;
             let coordinate = record.provenance.get("coordinate")?;
@@ -189,6 +214,9 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
         }
         if !witness || lines.iter().zip(&row.lines).any(|(line, id)| line.is_some() != id.is_some()) { return None; }
         let [receipts_16, deliveries_30, lauf_32, filed_total_34] = lines;
+        if let Some(roles) = extra && !totals.contains(&row.key.system) {
+            supplements.collect(row, roles, supplemental, lauf_32.as_ref(), state, &basis)?;
+        }
         selected.push(Page520Selections { key: row.key.clone(), filing_id: row.filing_id.clone(),
             source: row.source, published: row.published, receipts_16, deliveries_30, lauf_32, filed_total_34 });
     }
@@ -199,7 +227,7 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
     let sender = Label::new([Restriction::Internal]).ok()?;
     let Projected::Visible(Ok(measured)) = snapshot.project_with_taxonomies(&sender, context, &taxonomies).ok()? else { return None; };
     let comparison = compare_measured_census(&measured, &panel);
-    Some((measured, comparison))
+    Some((measured, comparison, supplements))
 }
 
 fn names(taxonomy: &Page520Taxonomy) -> [&fpline_claim::FilingQName; 4] {

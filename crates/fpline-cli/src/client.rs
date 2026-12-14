@@ -56,6 +56,7 @@ pub fn parse_daemon_command_fast(
 pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
     match words {
         ["filing", "query", ..]
+        | ["prover", "fuel", "show", ..]
         | ["ratebase", "known-answer", ..]
         | ["question", "run", ..]
         | ["forecast", "show", ..] => true,
@@ -109,6 +110,7 @@ fn parse_daemon_command_opt(
         ["tariff", "ceiling", rest @ ..] => ("tariff.ceiling", rest),
         ["ratebase", "pct", rest @ ..] => ("ratebase.pct", rest),
         ["ratebase", "kahn", rest @ ..] => ("ratebase.kahn", rest),
+        ["prover", "fuel", "show", rest @ ..] => ("prover.fuel.show", rest),
         ["ratebase", "screen", "run", rest @ ..] => ("ratebase.screen", rest),
         ["ratebase", "screen", "register" | "record", rest @ ..] => ("ratebase.screen.register", rest),
         ["ratebase", "screen", rest @ ..] => ("ratebase.screen", rest),
@@ -184,7 +186,7 @@ fn parse_daemon_command_opt(
     let mut args = BTreeMap::new();
     let mut closure_forbidden_from_json = false;
     let tariff_source_mode = verb == "tariff.ceiling" && !is_tariff_witness_mode(rest);
-    let normalized = if matches!(verb, "filing.query" | "ratebase.known_answer" | "forecast.show" | "question.run")
+    let normalized = if matches!(verb, "prover.fuel.show" | "filing.query" | "ratebase.known_answer" | "forecast.show" | "question.run")
         || tariff_source_mode
     {
         let Some(cat) = catalog else {
@@ -1888,6 +1890,7 @@ fn catalog_read_arguments(
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
     let route: &[&str] = match verb {
         "question.run" => &["fpline", "question", "run"],
+        "prover.fuel.show" => &["fpline", "prover", "fuel", "show"],
         "filing.query" => &["fpline", "filing", "query"],
         "ratebase.known_answer" => &["fpline", "ratebase", "known-answer", "run"],
         "forecast.show" => &["fpline", "forecast", "show"],
@@ -2378,6 +2381,21 @@ mod tests {
         for operand in ["--versions=[]", "--expected-multiplier=1.014290", "--monthly-values=[]"] {
             assert!(super::parse_daemon_command(&["ratebase", "known-answer", "run", "KA-RB-02",
                 "--stage=historical", operand], &catalog).is_err());
+        }
+    }
+
+    #[test]
+    fn fuel_show_accepts_typed_filters_and_rejects_client_operands() {
+        assert!(super::needs_catalog_for_parse(&["prover", "fuel", "show"]));
+        let request = parse_daemon_command(&["prover", "fuel", "show", "--cid=C001060",
+            "--year", "2025", "--limit=8", "--allow-older-cut"]).unwrap().unwrap();
+        assert_eq!(request.verb, "prover.fuel.show");
+        assert_eq!(request.args["company_id"], JsonValue::string("C001060"));
+        assert_eq!(request.args["year"], JsonValue::unsigned(2025));
+        assert_eq!(request.args["limit"], JsonValue::unsigned(8));
+        assert_eq!(request.args["allow_older_cut"], JsonValue::Bool(true));
+        for bad in ["--retained-fuel=4", "--tariff=tracker", "--company-id=C000118"] {
+            assert!(parse_daemon_command(&["prover", "fuel", "show", "--cid=C001060", bad]).is_err());
         }
     }
 

@@ -370,6 +370,21 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "prover.fuel.show",
+        "prover_fuel_show",
+        "Reconcile reported fuel and signed LAUF against retained gas at one annual Page 520 cut.",
+        vec![
+            str_arg("company_id", "Optional canonical FERC CID. All systems of this filer are included.", false),
+            number_arg("year", "Optional annual reporting year (2021–2025)."),
+            str_arg("as_of", "Retained input anchor ID.", false),
+            bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
+            number_arg("limit", "At most 256 rows per response. Counts cover the full annual population."),
+            number_arg("row_offset", "Resume from next_offset at the same as_of anchor and snapshot SHA-256."),
+            str_arg("snapshot_sha256", "Expected SHA-256 of the frozen Page 520 manifest.", false),
+        ],
+        None,
+    );
+    add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
         "Run a Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|basis_review|basis_coverage|page700|cos_cohort|ror_interval|ror_stability|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay).",

@@ -16,6 +16,7 @@ fn number(value: Option<&JsonValue>) -> Option<usize> {
 
 pub(super) struct Scope<'a> {
     pub concepts: [&'a FilingQName; 4],
+    pub retention: Option<&'a crate::census_inputs::RetentionConcepts>,
     pub axis: &'a FilingQName,
     pub aliases: &'a BTreeMap<FilingDimensionValue, FilingDimensionValue>,
     pub convention: PeriodConvention,
@@ -49,6 +50,15 @@ fn relevant(context: &XbrlContext<'_>, scope: &Scope<'_>,
 
 const LINES: [&str; 4] = ["16", "30", "32", "34"];
 
+impl Scope<'_> {
+    fn names(&self) -> impl Iterator<Item = &FilingQName> {
+        self.concepts.iter().copied().chain(self.retention.into_iter().flatten().map(|(_, name)| name))
+    }
+    fn lines(&self) -> impl Iterator<Item = &str> {
+        LINES.into_iter().chain(self.retention.into_iter().flatten().map(|(line, _)| line.as_str()))
+    }
+}
+
 fn scoped_member<'a>(
     scope: &Scope<'_>, domains: &BTreeMap<FilingPeriod, BTreeSet<FilingDimensionValue>>,
     period: FilingPeriod, dimensions: &'a BTreeMap<FilingQName, FilingDimensionValue>,
@@ -62,11 +72,11 @@ fn scoped_member<'a>(
 /// An erroneous QName entry must not turn an admitted line into an absence.
 fn mapped_line(scope: &Scope<'_>, element: &FilingQName, address: Option<&JsonValue>,
     in_scope: bool) -> Option<Option<usize>> {
-    let mapped = scope.concepts.iter().position(|name| *name == element);
+    let mapped = scope.names().position(|name| name == element);
     if in_scope && let Some(address) = address
         && address.get("page").and_then(JsonValue::as_str) == Some("520")
         && let Some(line) = address.get("line").and_then(JsonValue::as_str)
-        && let Some(physical) = LINES.iter().position(|&value| value == line)
+        && let Some(physical) = scope.lines().position(|value| value == line)
         && (mapped != Some(physical) || address.get("form").and_then(JsonValue::as_str) != Some("2")) {
         return None;
     }
@@ -115,7 +125,7 @@ pub(super) fn prove(node: &ServiceNode, source: SourceSha256, cid: &ScopeId, fil
     if &witnessed != domains { return None; }
     let mut required = BTreeMap::new();
     for (index, element) in xml.nodes().iter().enumerate() {
-        let Some(line) = scope.concepts.iter().position(|name|
+        let Some(line) = scope.names().position(|name|
             name.namespace == element.name.namespace && name.local_name == element.name.local) else { continue; };
         // Unresolved structure or a tuple/embedded document cannot turn a
         // source occurrence into an absent line. Refuse unsupported encodings.
@@ -147,7 +157,7 @@ pub(super) fn prove(node: &ServiceNode, source: SourceSha256, cid: &ScopeId, fil
         if record.source.raw.source_sha256 != source || record.source.raw.cas_root != original.cas_root
             || record.source.raw.content_digest != original.content_digest
             || address.get("form")?.as_str()? != "2" || address.get("page")?.as_str()? != "520"
-            || address.get("line")?.as_str()? != LINES[line]
+            || address.get("line")?.as_str()? != scope.lines().nth(line)?
             || point.get("kind")?.as_str()? != "xbrl" || point.get("context")?.as_str()? != context
             || point.get("document_sha256")?.as_str()? != source.to_hex() { return None; }
         let element = xml.node(index)?;
@@ -171,7 +181,7 @@ mod tests {
         let [receipts, deliveries, lauf, total, axis] = ["Received", "Delivered", "Lauf", "Total", "System"].map(name);
         let wrong = name("DifferentLauf");
         let aliases = BTreeMap::new();
-        let scope = Scope { concepts: [&receipts, &deliveries, &lauf, &total], axis: &axis, aliases: &aliases,
+        let scope = Scope { concepts: [&receipts, &deliveries, &lauf, &total], retention: None, axis: &axis, aliases: &aliases,
             convention: PeriodConvention::RequireTimezone, schema_ref: Some("urn:test:entry") };
         let printed = fpline_envelope::json::parse(br#"{"form":"2","page":"520","line":"32"}"#).unwrap();
         assert_eq!(mapped_line(&scope, &lauf, Some(&printed), true), Some(Some(2)));
@@ -192,7 +202,7 @@ mod tests {
         let annual = period(365);
         let quarter = period(90);
         let domains = BTreeMap::from([(annual, BTreeSet::from([member.clone()]))]);
-        let scope = Scope { axis: &axis, concepts: [&axis; 4], aliases: &aliases,
+        let scope = Scope { axis: &axis, concepts: [&axis; 4], retention: None, aliases: &aliases,
             convention: PeriodConvention::RequireTimezone, schema_ref: None };
         let original = (2, annual, member);
         let check = |period, raw| matched_coordinate(&scope, &domains, 2, period, &dimensions, raw);

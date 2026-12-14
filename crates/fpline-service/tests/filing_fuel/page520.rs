@@ -55,7 +55,16 @@ fn identity(filing: &Filing) -> Args {
 }
 
 #[derive(Clone, Copy)]
-enum Case { Complete, ChangedOracle, MissingLauf, HiddenLauf, RawAbsentLauf, SwappedFacts }
+enum Case {
+    Complete, ChangedOracle, MissingLauf, HiddenLauf, RawAbsentLauf, SwappedFacts,
+    Retention, RetentionAbsent, RetentionConcealed, RetentionSwapped,
+}
+
+const EXTRAS: [(&str, &str, &str); 3] = [
+    ("fuel_used", "25", "FuelUsed"),
+    ("retained_fuel", "2", "RetainedFuel"),
+    ("retained_lauf", "3", "RetainedLauf"),
+];
 
 struct Panel {
     rig: Rig, handles: JsonValue, old_anchor: String, anchor: String, oracle: String,
@@ -64,14 +73,28 @@ struct Panel {
 
 fn setup_panel(case: Case) -> Panel {
     let raw_absent = matches!(case, Case::RawAbsentLauf);
-    let source_rows: Vec<_> = LINES.into_iter().map(|(line,name,amount)| {
+    let mut source_rows: Vec<_> = LINES.into_iter().map(|(line,name,amount)| {
         // An unrelated quarterly occurrence must not make an absent annual line present.
         let (period, amount) = if line == "32" && raw_absent { ("q4", "17") } else { ("annual", amount) };
         (line, name, period, None, "520", amount)
     }).collect();
-    let filing = Filing::from_rows(None, false, &LINES.map(|(_,name,_)| name), &source_rows);
+    let retention = matches!(case, Case::Retention | Case::RetentionAbsent | Case::RetentionConcealed | Case::RetentionSwapped);
+    let cut = if retention { 48 } else { CUT };
+    let mut names = LINES.map(|(_,name,_)| name).to_vec();
+    if retention {
+        for ((_, slot, name), amount) in EXTRAS.into_iter().zip(["20", "21", "2"]) {
+            let period = if slot == "3" && matches!(case, Case::RetentionAbsent) { "q4" } else { "annual" };
+            names.push(name);
+            source_rows.push((slot, name, period, None, "520", amount));
+        }
+    }
+    let filing = Filing::from_rows(None, false, &names, &source_rows);
     let mut rig = Rig::new(std::slice::from_ref(&filing));
-    let absent = matches!(case, Case::MissingLauf | Case::HiddenLauf).then_some("32");
+    let absent = match case {
+        Case::MissingLauf | Case::HiddenLauf => Some("32"),
+        Case::RetentionConcealed => Some("3"),
+        _ => None,
+    };
     let (_, old_anchor) = rig.admit(&filing, 10, absent, None);
     let fact_ids = LINES.map(|(line,_,_)| {
         if line == "32" && raw_absent { None }
@@ -83,15 +106,35 @@ fn setup_panel(case: Case) -> Panel {
     let view = visible(filing.facts["16"].fact().project(&rig.fixture.context()).unwrap()).unwrap();
     let mut row = identity(&filing);
     row.insert("lines".into(), JsonValue::Array(binding.to_vec()));
-    let snapshot = json::encode(&object([
-        ("schema", text("fpline.page520.snapshot/1")), ("cut_unix_secs", number(at(CUT).unix_seconds())),
+    if retention {
+        let mut extra_ids = EXTRAS.map(|(_, slot, _)| text(filing.facts[slot].fact().id().as_str()));
+        if matches!(case, Case::RetentionConcealed | Case::RetentionAbsent) { extra_ids[2] = JsonValue::Null; }
+        if matches!(case, Case::RetentionSwapped) { extra_ids.swap(0, 1); }
+        let [used, fuel, lauf] = extra_ids;
+        row.insert("release".into(), text("annual"));
+        row.insert("retention".into(), object([("fuel_used", used), ("retained_fuel", fuel), ("retained_lauf", lauf)]));
+    }
+    let mut manifest = object([
+        ("schema", text("fpline.page520.snapshot/1")), ("cut_unix_secs", number(at(cut).unix_seconds())),
         ("minutes_east_of_utc", number(0)), ("basis", basis()),
         ("extraction", object([("parser", text(view.extraction().parser.as_str())), ("parser_version", text(view.extraction().parser_version.as_str()))])),
         ("system_axis", q("SystemAxis")), ("members", JsonValue::Array(vec![object([("raw", member()), ("canonical", member())])])),
         ("totals", JsonValue::Array(vec![])), ("concepts", object(LINES.map(|(line,name,_)| (line,q(name))))),
         ("calculation_role", text(ROLE)), ("locators", object(LINES.map(|(line,name,_)| (line,text(href(name)))))),
         ("roster", JsonValue::Array(vec![JsonValue::Object(row)])),
-    ])).unwrap();
+    ]);
+    if retention {
+        let release = object([
+            ("id", text("annual")), ("schema_ref", text(ENTRY)), ("system_axis", q("SystemAxis")),
+            ("members", JsonValue::Array(vec![object([("raw", member()), ("canonical", member())])])),
+            ("concepts", object(LINES.map(|(line,name,_)| (line,q(name))))),
+            ("retention", object(EXTRAS.map(|(role, line, name)|
+                (role, object([("line", text(line)), ("concept", q(name))]))))),
+        ]);
+        owner::map(&mut manifest).insert("schema".into(), text("fpline.page520.snapshot/3"));
+        owner::map(&mut manifest).insert("releases".into(), JsonValue::Array(vec![release]));
+    }
+    let snapshot = json::encode(&manifest).unwrap();
     let links = linkbase().into_bytes();
     // Expected row flags are fixed independently of the computation under test.
     let mut expected = identity(&filing);
@@ -105,7 +148,7 @@ fn setup_panel(case: Case) -> Panel {
     let oracle = json::encode(&object([
         ("schema", text("fpline.page520.oracle/1")), ("snapshot_sha256", text(sha(&snapshot).to_hex())),
         ("linkbase_sha256", text(sha(&links).to_hex())), ("tolerance_sha256", text(sha(TOL).to_hex())),
-        ("cut_unix_secs", number(at(CUT).unix_seconds())), ("rows", JsonValue::Array(vec![JsonValue::Object(expected)])),
+        ("cut_unix_secs", number(at(cut).unix_seconds())), ("rows", JsonValue::Array(vec![JsonValue::Object(expected)])),
     ])).unwrap();
     capture_panel(rig, old_anchor, fact_ids, &snapshot, &links, &oracle, 50)
 }
@@ -175,6 +218,68 @@ fn withheld(reply: &ServiceReply) {
     refused(reply, 270);
     for field in ["rows","filed_arithmetic","complete_receipts","zero_fill_receipts","changed","oracle_sha256"] {
         assert!(reply.envelope.data().get(field).is_none(), "withheld result exposed {field}");
+    }
+}
+
+#[test]
+fn fuel_and_lauf_use_the_same_retained_filing_without_inventing_a_tariff() {
+    let mut panel = setup_panel(Case::Retention).deploy(true);
+    let heads = panel.rig.node.ledger().all_heads();
+    let args = Args::from([("as_of".into(), text(&panel.anchor)), ("company_id".into(), text("C001060")),
+        ("year".into(), number(2025))]);
+    let reply = call(&mut panel.rig, "prover.fuel.show", args.clone(), None);
+    ok(&reply);
+    let data = reply.envelope.data();
+    let row = &array(&data["rows"])[0];
+    assert_eq!(row.get("negative_lauf"), Some(&JsonValue::Bool(true)));
+    assert_eq!(row.get("tariff_basis"), Some(&text("unknown")));
+    assert_eq!(row.get("unknown_cause"), Some(&text("missing_clause")));
+    let derived = row.get("derived").unwrap();
+    for (key, amount) in [("actual_dth", "17"), ("filed_retained_dth", "23"),
+        ("filed_difference_dth", "6"), ("fuel_only_difference_dth", "4")] {
+        assert_eq!(derived.get(key), Some(&object([("numerator", text(amount)), ("denominator", text("1"))])));
+    }
+    assert_eq!(derived.get("tracker_balance_dth"), Some(&JsonValue::Null));
+    let locators = row.get("locators").unwrap();
+    for (key, slot, _) in EXTRAS {
+        let locator = locators.get(key).unwrap();
+        assert_eq!(locator.get("line"), Some(&text(slot)));
+        assert_eq!(locator.get("document_sha256"), row.get("source_sha256"));
+        assert_eq!(locator.get("fact_id"), row.get("reported").unwrap().get(key).unwrap().get("fact_id"));
+    }
+    assert_eq!(array(&data["exceptions_in_page"]).len(), 1);
+    let tally = &array(&data["annual_population"])[0];
+    assert_eq!(tally.get("comparable"), Some(&number(1)));
+    assert_eq!(tally.get("unknown_by_cause").unwrap().get("missing_clause"), Some(&number(1)));
+    let repeated = call(&mut panel.rig, "prover.fuel.show", args.clone(), None);
+    assert_eq!(repeated.envelope.data(), data);
+    assert_eq!(panel.rig.node.ledger().all_heads(), heads);
+    for (key, value) in [("tariff", text("tracker")), ("row_offset", number(1)), ("limit", number(257))] {
+        let mut bad = args.clone(); bad.insert(key.into(), value);
+        refused(&call(&mut panel.rig, "prover.fuel.show", bad, None), 201);
+    }
+    let mut bad_pin = args;
+    bad_pin.insert("snapshot_sha256".into(), text(sha(b"wrong panel").to_hex()));
+    withheld(&call(&mut panel.rig, "prover.fuel.show", bad_pin, None));
+    let census = panel.run(true, false, None); ok(&census);
+    assert_eq!(census.envelope.data()["row_count"], number(1));
+}
+
+#[test]
+fn genuine_absence_preserves_the_screen_but_hidden_or_swapped_operands_refuse() {
+    for case in [Case::Complete, Case::RetentionAbsent, Case::RetentionConcealed, Case::RetentionSwapped] {
+        let mut panel = setup_panel(case).deploy(true);
+        let reply = call(&mut panel.rig, "prover.fuel.show", Args::from([("as_of".into(), text(&panel.anchor))]), None);
+        if matches!(case, Case::RetentionConcealed | Case::RetentionSwapped) {
+            withheld(&reply);
+            continue;
+        }
+        ok(&reply);
+        let row = &array(&reply.envelope.data()["rows"])[0];
+        assert_eq!(row.get("negative_lauf"), Some(&JsonValue::Bool(true)));
+        assert_eq!(row.get("retention_mapped"), Some(&JsonValue::Bool(matches!(case, Case::RetentionAbsent))));
+        assert_eq!(row.get("reported").unwrap().get("retained_lauf"), Some(&JsonValue::Null));
+        assert_eq!(row.get("derived").unwrap().get("filed_difference_dth"), Some(&JsonValue::Null));
     }
 }
 

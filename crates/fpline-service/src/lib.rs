@@ -47,6 +47,8 @@ mod census_wire;
 #[cfg(feature = "m0")]
 mod census_compute;
 #[cfg(feature = "m0")]
+mod prover_fuel;
+#[cfg(feature = "m0")]
 pub mod workpaper_capture;
 #[cfg(feature = "m0")]
 mod workpaper_inputs;

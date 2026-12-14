@@ -881,6 +881,8 @@ impl ServiceNode {
             #[cfg(feature = "m0")]
             "ratebase.kahn" => self.handle_ratebase_kahn(&session, &req.args),
             #[cfg(feature = "m0")]
+            "prover.fuel.show" => self.handle_prover_fuel(&session, &req.args),
+            #[cfg(feature = "m0")]
             "ratebase.screen" | "ratebase.screen.run" => self.handle_ratebase_screen(&session, &req.args),
             #[cfg(feature = "m0")]
             "ratebase.screen.register" => {

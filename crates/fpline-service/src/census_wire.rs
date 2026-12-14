@@ -12,7 +12,7 @@ fn obj<const N: usize>(fields: [(&str, JsonValue); N]) -> JsonValue {
     JsonValue::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-fn key(row: &CensusKey) -> JsonValue {
+pub(crate) fn key(row: &CensusKey) -> JsonValue {
     let system = match &row.system {
         FilingDimensionValue::Typed(value) => obj([("typed", JsonValue::string(value))]),
         FilingDimensionValue::Explicit(name) => obj([("explicit", JsonValue::Array(vec![
@@ -32,12 +32,12 @@ fn tally(value: &CensusTally) -> JsonValue {
         ("denominator", JsonValue::unsigned(value.denominator.len() as u64))])
 }
 
-fn ratio(value: Rational) -> JsonValue {
+pub(crate) fn ratio(value: Rational) -> JsonValue {
     obj([("numerator", JsonValue::string(value.numerator().to_string())),
         ("denominator", JsonValue::string(value.denominator().to_string()))])
 }
 
-fn line(value: FiledDth) -> JsonValue {
+pub(crate) fn line(value: FiledDth) -> JsonValue {
     let (fact, dth) = match value {
         FiledDth::Absent => return JsonValue::Null,
         FiledDth::Nil { fact } => (fact, JsonValue::Null),
