@@ -177,7 +177,11 @@ fn deploy_capture(mut panel: Panel, handle: &JsonValue) -> Panel {
 }
 
 fn clause_panel(tracker: bool, status: LegalStatus, whole_year: bool) -> ClausePanel {
-    let mut panel = setup_panel(Case::Retention).deploy(true);
+    clause_panel_for(Case::Retention, tracker, status, whole_year)
+}
+
+fn clause_panel_for(case: Case, tracker: bool, status: LegalStatus, whole_year: bool) -> ClausePanel {
+    let mut panel = setup_panel(case).deploy(true);
     let args = selection(&panel);
     let original = call(&mut panel.rig, "tariff.capture.show", args, None);
     ok(&original);
@@ -290,13 +294,41 @@ fn original_tariff_percentage_and_selected_legal_clause_determine_capture() {
         assert_eq!(row.get("derived").unwrap().get("tracker_balance_dth"), Some(&JsonValue::Null));
         assert_eq!(row.get("capture_basis").unwrap().get("annual_tracker_delta_dth"),
             Some(&if tracker { rational("8") } else { JsonValue::Null }));
+        assert_eq!(row.get("tariff_basis"), Some(&text(if tracker { "tracker" } else { "fixed_retention" })));
+        assert_eq!(row.get("basis_status"), Some(&text("matched")));
+        assert_eq!(row.get("unknown_cause"), Some(&JsonValue::Null));
+        let fuel = call(&mut fixture.panel.rig, "prover.fuel.show", args.clone(), None);
+        ok(&fuel);
+        let fuel_row = &array(&fuel.envelope.data()["rows"])[0];
+        for field in ["reported", "derived", "tariff_basis", "tariff_evidence", "basis_status",
+            "unknown_cause", "negative_lauf", "exception"] {
+            assert_eq!(fuel_row.get(field), row.get(field), "divergent fuel/capture {field}");
+        }
+        assert_eq!(fuel.envelope.data()["annual_population"], reply.envelope.data()["annual_population"]);
+        assert_eq!(fuel.envelope.data()["capture_source_sha256"], text(fixture.declaration.to_hex()));
+        assert_eq!(fuel.envelope.data()["filing_cut_unix_secs"], number(at(48).unix_seconds()));
+        let tariff = fuel_row.get("tariff_evidence").unwrap();
+        assert_eq!(tariff.get("legal_fact"), Some(&text(fixture.fact)));
+        assert_eq!(tariff.get("decision_unix_secs"), Some(&fuel.envelope.data()["cut_unix_secs"]));
+        assert_eq!(array(tariff.get("zones").unwrap())[0].get("determinant").unwrap().get("dth"), Some(&rational("100")));
+        if tracker {
+            assert_eq!(tariff.get("tracker").unwrap().get("opening"), Some(&JsonValue::Null));
+            assert_eq!(tariff.get("tracker").unwrap().get("true_up_posted"), Some(&JsonValue::Null));
+        }
+        let year = &array(&fuel.envelope.data()["annual_population"])[0];
+        for share in ["captured", "classified"] {
+            assert_eq!(year.get(share).unwrap().get("numerator"), Some(&number(1)));
+            assert_eq!(year.get(share).unwrap().get("denominator"), Some(&number(1)));
+        }
+        assert_eq!(year.get("unknown_by_cause"), Some(&JsonValue::Object(BTreeMap::new())));
         if !tracker {
             assert_eq!(attribution.get("terms").unwrap().get("lauf_dth"), Some(&rational("-3")));
             assert_eq!(attribution.get("measurement_dominated"), Some(&JsonValue::Bool(true)));
         }
         let heads = fixture.panel.rig.node.ledger().all_heads();
         fixture.panel = deploy_capture(fixture.panel, &fixture.handle);
-        assert_eq!(call(&mut fixture.panel.rig, "tariff.capture.show", args, None).envelope.data(), reply.envelope.data());
+        assert_eq!(call(&mut fixture.panel.rig, "tariff.capture.show", args.clone(), None).envelope.data(), reply.envelope.data());
+        assert_eq!(call(&mut fixture.panel.rig, "prover.fuel.show", args, None).envelope.data(), fuel.envelope.data());
         assert_eq!(fixture.panel.rig.node.ledger().all_heads(), heads);
     }
 }
@@ -308,6 +340,10 @@ fn a_nonoperative_or_partial_year_clause_cannot_authorize_the_annual_gap() {
         let mut fixture = clause_panel(false, status, whole_year);
         let args = selection(&fixture.panel);
         let reply = call(&mut fixture.panel.rig, "tariff.capture.show", args, None);
+        refused(&reply, 222);
+        assert!(!reply.envelope.data().contains_key("rows"));
+        let args = selection(&fixture.panel);
+        let reply = call(&mut fixture.panel.rig, "prover.fuel.show", args, None);
         refused(&reply, 222);
         assert!(!reply.envelope.data().contains_key("rows"));
     }
@@ -331,16 +367,55 @@ fn revoked_clause_fields_withhold_capture_before_opening_damaged_source_bytes() 
         fixture.panel = deploy_capture(fixture.panel, &fixture.handle);
         let denied = call(&mut fixture.panel.rig, "tariff.capture.show", args.clone(), None);
         withheld(&denied);
+        let fuel_denied = call(&mut fixture.panel.rig, "prover.fuel.show", args.clone(), None);
+        withheld(&fuel_denied);
         let (manifest, _) = fixture.panel.rig.node.cas().get_verified(fixture.source_root).unwrap();
         let path = fixture.panel.rig.node.cas().chunk_path(manifest.chunks[0].digest);
         let original = fs::read(&path).unwrap();
         let mut damaged = original.clone();
         damaged[0] ^= 1;
         fs::write(&path, &damaged).unwrap();
-        let denied_damaged = call(&mut fixture.panel.rig, "tariff.capture.show", args, None);
+        let denied_damaged = call(&mut fixture.panel.rig, "tariff.capture.show", args.clone(), None);
         withheld(&denied_damaged);
         assert_eq!(denied_damaged.envelope.data(), denied.envelope.data());
+        let fuel_damaged = call(&mut fixture.panel.rig, "prover.fuel.show", args, None);
+        withheld(&fuel_damaged);
+        assert_eq!(fuel_damaged.envelope.data(), fuel_denied.envelope.data());
         fs::write(path, original).unwrap();
+    }
+}
+
+#[test]
+fn missing_fuel_lauf_or_determinant_preserves_classified_rows_without_inventing_value() {
+    for (case, expected_retained, expected_actual, basis_status) in [
+        (Case::Complete, Some("25"), None, "matched"),
+        (Case::RetentionMissingFuel, Some("25"), None, "matched"),
+        (Case::RetentionMissingLauf, Some("25"), None, "matched"),
+        (Case::RetentionMissingDeliveries, None, Some("17"), "missing_basis"),
+    ] {
+        let mut fixture = clause_panel_for(case, false, LegalStatus::Final { judicial_review_pending: false }, true);
+        let args = selection(&fixture.panel);
+        let fuel = call(&mut fixture.panel.rig, "prover.fuel.show", args.clone(), None);
+        let capture = call(&mut fixture.panel.rig, "tariff.capture.show", args, None);
+        ok(&fuel);
+        ok(&capture);
+        let row = &array(&fuel.envelope.data()["rows"])[0];
+        let captured = &array(&capture.envelope.data()["rows"])[0];
+        assert_eq!(row.get("derived"), captured.get("derived"));
+        assert_eq!(row.get("tariff_basis"), Some(&text("fixed_retention")));
+        assert_eq!(row.get("basis_status"), Some(&text(basis_status)));
+        let derived = row.get("derived").unwrap();
+        assert_eq!(derived.get("tariff_retained_dth"), Some(&expected_retained.map_or(JsonValue::Null, rational)));
+        assert_eq!(derived.get("actual_dth"), Some(&expected_actual.map_or(JsonValue::Null, rational)));
+        assert_eq!(derived.get("tariff_difference_dth"), Some(&JsonValue::Null));
+        assert_eq!(derived.get("tracker_balance_dth"), Some(&JsonValue::Null));
+        assert_eq!(captured.get("capture"), Some(&JsonValue::Null));
+        assert_eq!(captured.get("capture_complete"), Some(&JsonValue::Bool(false)));
+        assert_eq!(captured.get("capture_basis").unwrap().get("kind"), Some(&text("source_selected_tariff")));
+        let year = &array(&fuel.envelope.data()["annual_population"])[0];
+        assert_eq!(year.get("members"), Some(&number(1)));
+        assert_eq!(year.get("classified").unwrap().get("numerator"), Some(&number(1)));
+        assert_eq!(year.get("captured").unwrap().get("numerator"), Some(&number(1)));
     }
 }
 

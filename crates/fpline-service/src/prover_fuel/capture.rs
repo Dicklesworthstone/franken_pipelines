@@ -5,7 +5,8 @@ use fpline_claim::{DisclosureForm, FilingDecisionScope, LegalFactId, LegalPayloa
     Projected, ScopeId, ViewContext};
 use fpline_core::{Digest, hash::{hash, sha256_bytes}};
 use fpline_ledger::{Anchor, ContextRef};
-use fpline_ratebase::census::CensusKey;
+use fpline_ratebase::census::{CensusKey, CensusResult, FiledDth, Page520Filing};
+use fpline_ratebase::retention::{ClauseTerms, RetentionInput, TariffBasis, Zone};
 use fpline_tariff::capture::{self, CaptureContext, CaptureRequest, CaptureTerms,
     CaptureUnit, ClauseEvidence};
 use fpline_time::Instant;
@@ -76,6 +77,29 @@ struct RateSelector {
     end: usize,
     percent: bool,
     receipts: bool,
+}
+
+/// Only metadata is admitted here. Declaration bytes are opened after the
+/// complete filing and panel preflight, inside `resolve_ledger`.
+pub(super) struct RetainedDeclarations {
+    source: Option<SourceSha256>,
+    interpretation: Option<Digest>,
+    input: Option<FuelCaptureInput>,
+}
+
+struct ResolvedClause {
+    evidence: ClauseEvidence,
+    mechanism: Mechanism,
+    effective_at: Instant,
+    rate_source: SourceSha256,
+    receipts: bool,
+}
+
+pub(super) struct ResolvedRetention {
+    pub ledger: FuelRetentionLedger,
+    pub source: Option<SourceSha256>,
+    interpretation: Option<Digest>,
+    clauses: BTreeMap<CensusKey, ResolvedClause>,
 }
 
 fn rate_selector(value: &JsonValue) -> Option<RateSelector> {
@@ -211,6 +235,18 @@ fn load(node: &ServiceNode, input: &FuelCaptureInput, anchor: &Anchor,
     declarations(&bytes)
 }
 
+pub(super) fn prepare_for_read(node: &ServiceNode, anchor: &Anchor,
+    reader: &crate::FilingReader, context: &ViewContext<'_>) -> Result<RetainedDeclarations, u16> {
+    let config = node.filing_reads.as_ref().ok_or(270_u16)?;
+    let input = config.fuel_capture_inputs.iter().find(|input| input.scope == reader.scope);
+    if let Some(input) = input { preflight(node, input, anchor, context).ok_or(270_u16)?; }
+    Ok(RetainedDeclarations {
+        source: input.map(|input| input.source.raw.source_sha256),
+        interpretation: input.map(|input| input.source.raw.content_digest),
+        input: input.cloned(),
+    })
+}
+
 /// Bounded decimal tokens only: the source owner specifies whether the
 /// printed number is a fraction or percentage. No float or inferred unit.
 fn fraction(token: &[u8], percent: bool) -> Option<Rational> {
@@ -226,8 +262,8 @@ fn fraction(token: &[u8], percent: bool) -> Option<Rational> {
     (value.numerator() >= 0 && value.checked_sub(Rational::ONE).ok()?.numerator() <= 0).then_some(value)
 }
 
-fn derived_retained(node: &ServiceNode, declaration: &Declaration, selected: &crate::legal_store::StoredLegalSelection,
-    row: &RetentionRow) -> Option<Rational> {
+fn selected_zone(node: &ServiceNode, declaration: &Declaration, selected: &crate::legal_store::StoredLegalSelection,
+    filing: &Page520Filing) -> Option<Zone> {
     let spec = &declaration.rate;
     let view = selected.selection.segments().first()?.view();
     let LegalPayloadView::Clause { text_sha256, .. } = view.payload() else { return None; };
@@ -245,25 +281,29 @@ fn derived_retained(node: &ServiceNode, declaration: &Declaration, selected: &cr
     if spec.start > spec.clause_start && bytes.get(spec.start - 1).is_some_and(fragment)
         || spec.end < spec.clause_end && bytes.get(spec.end).is_some_and(fragment) { return None; }
     let rate = fraction(bytes.get(spec.start..spec.end)?, spec.percent)?;
-    let determinant = if spec.receipts { row.filing.receipts_16.amount()? } else { row.filing.deliveries_30.amount()? };
-    if determinant.numerator() < 0 { return None; }
-    rate.checked_mul(determinant).ok()
+    let determinant = if spec.receipts { filing.receipts_16 } else { filing.deliveries_30 };
+    if determinant.amount().is_some_and(|value| value.numerator() < 0) { return None; }
+    Some(Zone { rate_ref: declaration.fact, rate, determinant })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn attribution(node: &ServiceNode, row: &RetentionRow, evidence: &Supplements,
-    input: Option<&FuelCaptureInput>, declared: &BTreeMap<ScopeId, Declaration>,
+pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence: &Supplements,
+    declared: RetainedDeclarations,
     anchor: &Anchor, registry: &Registry, reader: &crate::FilingReader,
-    context: &ViewContext<'_>) -> Result<Option<(capture::CaptureAttribution, Option<Rational>)>, u16> {
-    let mut total = row.assessment.filed_difference_dth;
-    let mut tariff_retained = None;
-    let id = term(&row.filing.key).ok_or(201_u16)?;
+    context: &ViewContext<'_>) -> Result<ResolvedRetention, u16> {
+    if let Some(error) = evidence.error { return Err(error.refusal_code()); }
     let decided_at = anchor.record_time.supported().earliest();
-    let mut effective_at = decided_at;
-    let terms = if let Some(declaration) = declared.get(&id) {
+    let declarations = match &declared.input {
+        Some(input) => load(node, input, anchor, context).ok_or(270_u16)?,
+        None => BTreeMap::new(),
+    };
+    let mut inputs = evidence.inputs.clone();
+    let mut clauses = BTreeMap::new();
+    for (key, row) in &census.rows {
+        let id = term(key).ok_or(201_u16)?;
+        let Some(declaration) = declarations.get(&id) else { continue; };
         if declaration.filing_source != row.filing.source { return Err(270); }
-        let period = *evidence.periods.get(&row.filing.key).ok_or(270_u16)?;
-        effective_at = period.start();
+        let period = *evidence.periods.get(key).ok_or(270_u16)?;
         let Projected::Visible(selected) = read_legal_selection(&node.ledger, &node.cas,
             &legal_scope(&reader.scope).ok_or(201_u16)?, &declaration.instrument, period,
             registry, context, anchor, decided_at).map_err(|_| 270_u16)? else { return Err(270); };
@@ -273,22 +313,78 @@ fn attribution(node: &ServiceNode, row: &RetentionRow, evidence: &Supplements,
             || selected.selection.segments().iter().any(|segment| segment.view().id() != declaration.fact)
             || !first.time().effective().contains_interval(period) { return Err(222); }
         let clause = ClauseEvidence::from_selected(first, id.clone()).map_err(|e| e.refusal_code().unwrap_or(201))?;
-        let retained = derived_retained(node, declaration, &selected, row).ok_or(270_u16)?;
-        tariff_retained = Some(retained);
-        let fuel = row.filed.fuel_used.amount().ok_or(270_u16)?;
-        let lauf = row.filing.lauf_32.amount().ok_or(270_u16)?;
-        total = Some(retained.checked_sub(fuel).and_then(|v| v.checked_sub(lauf)).map_err(|_| 201_u16)?);
-        match declaration.mechanism {
-            Mechanism::Fixed => CaptureTerms::FixedRetention {
-                clause,
-                retained_dth: retained, fuel_dth: fuel, lauf_dth: lauf,
+        let zone = selected_zone(node, declaration, &selected, &row.filing).ok_or(270_u16)?;
+        let witness = hash(&json::encode(&object([
+            ("schema", text("fpline.retention-tariff-basis/1")),
+            ("term", text(&id)),
+            ("filing_source_sha256", text(row.filing.source.to_hex())),
+            ("interpretation", declared.interpretation.map_or(JsonValue::Null, text)),
+            ("legal_fact", text(clause.fact)),
+            ("status_witness", text(clause.witness)),
+            ("decision_unix_secs", JsonValue::Number(decided_at.unix_seconds().to_string())),
+            ("period_start_unix_secs", JsonValue::Number(period.start().unix_seconds().to_string())),
+            ("period_end_unix_secs", JsonValue::Number(period.end().unix_seconds().to_string())),
+            ("rate", ratio(zone.rate)),
+            ("determinant", line(zone.determinant)),
+        ])).map_err(|_| 201_u16)?);
+        let zones = BTreeMap::from([(ScopeId::parse("annual").map_err(|_| 201_u16)?, zone)]);
+        let terms = match declaration.mechanism {
+            Mechanism::Fixed => ClauseTerms::FixedRetention(zones),
+            Mechanism::Tracker(_) => ClauseTerms::Tracker {
+                zones, opening: FiledDth::Absent, true_up_posted: FiledDth::Absent,
             },
+        };
+        // Older, valid census manifests have no supplemental concept map.
+        // Preserve their clause and determinant while keeping every omitted
+        // fuel/retention observation absent; never infer it from another line.
+        let input = inputs.entry(key.clone()).or_insert_with(|| RetentionInput {
+            filing_id: row.filing.filing_id.clone(), published: row.filing.published,
+            source: row.filing.source, filed: Default::default(), tariff: None,
+        });
+        input.tariff = Some(TariffBasis {
+            key: key.clone(), cut: decided_at,
+            component: ScopeId::parse("fuel-lauf").map_err(|_| 201_u16)?,
+            // Version 1 scopes the annual calculation to one captured
+            // instrument. It does not assert a finer service/path split.
+            service: declaration.instrument.clone(),
+            clause: clause.fact, source: declaration.rate.source, witness, terms,
+        });
+        clauses.insert(key.clone(), ResolvedClause {
+            evidence: clause, mechanism: declaration.mechanism, effective_at: period.start(),
+            rate_source: declaration.rate.source, receipts: declaration.rate.receipts,
+        });
+    }
+    if clauses.len() != declarations.len() { return Err(270); }
+    let ledger = retention::ledger_at_cut(census, &inputs, decided_at)
+        .map_err(|error| error.refusal_code())?;
+    Ok(ResolvedRetention { ledger, source: declared.source, interpretation: declared.interpretation, clauses })
+}
+
+fn attribution(row: &RetentionRow, evidence: &Supplements, resolved: &ResolvedRetention,
+    anchor: &Anchor, reader: &crate::FilingReader) -> Result<Option<capture::CaptureAttribution>, u16> {
+    let id = term(&row.filing.key).ok_or(201_u16)?;
+    let decided_at = anchor.record_time.supported().earliest();
+    let mut effective_at = decided_at;
+    let (total, terms) = if let Some(selected) = resolved.clauses.get(&row.filing.key) {
+        effective_at = selected.effective_at;
+        let Some(total) = row.assessment.difference_dth else { return Ok(None); };
+        let clause = selected.evidence.clone();
+        let terms = match selected.mechanism {
+            Mechanism::Fixed => {
+                let (Some(retained_dth), Some(fuel_dth), Some(lauf_dth)) = (
+                    row.assessment.retained_dth, row.filed.fuel_used.amount(), row.filing.lauf_32.amount(),
+                ) else { return Ok(None); };
+                CaptureTerms::FixedRetention { clause, retained_dth, fuel_dth, lauf_dth }
+            }
             Mechanism::Tracker(settlement_at) => CaptureTerms::Tracker {
                 clause, timing_interest: Rational::ZERO, settlement_at,
             },
-        }
+        };
+        (Some(total), terms)
     } else {
-        CaptureTerms::Unattributed { reason: ScopeId::parse("missing-clause").map_err(|_| 201_u16)? }
+        (row.assessment.filed_difference_dth, CaptureTerms::Unattributed {
+            reason: ScopeId::parse("missing-clause").map_err(|_| 201_u16)?,
+        })
     };
     let Some(total) = total else { return Ok(None); };
     // The identity binds all reported cells and their source locators, plus
@@ -296,14 +392,14 @@ fn attribution(node: &ServiceNode, row: &RetentionRow, evidence: &Supplements,
     // an amended filing or a different system the same cat_ record.
     let binding = object([
         ("row", super::row(row, evidence, false)),
-        ("interpretation", input.map_or(JsonValue::Null, |input| text(input.source.raw.content_digest))),
+        ("interpretation", resolved.interpretation.map_or(JsonValue::Null, text)),
     ]);
     let input_digest = hash(&json::encode(&binding).map_err(|_| 201_u16)?);
     capture::attribute(CaptureRequest {
         term: id.clone(), total, unit: CaptureUnit::Dth, terms,
         context: CaptureContext { world: reader.scope.world.clone(), scope: id, at: effective_at,
             decision_at: decided_at, input_anchor: anchor.digest(), input_digest },
-    }).map(|value| Some((value, tariff_retained))).map_err(|e| e.refusal_code().unwrap_or(201))
+    }).map(Some).map_err(|e| e.refusal_code().unwrap_or(201))
 }
 
 impl ServiceNode {
@@ -338,17 +434,13 @@ impl ServiceNode {
         let Some(anchor) = self.anchor_at(&cut.anchor_id) else { return unavailable(270); };
         let data = self.with_filing_read_context(session, VERB, |registry, reader, context, _, _| {
             let config = self.filing_reads.as_ref().ok_or(270_u16)?;
-            let input = config.fuel_capture_inputs.iter().find(|input| input.scope == reader.scope);
-            if let Some(input) = input { preflight(self, input, anchor, context).ok_or(270_u16)?; }
+            let declared = prepare_for_read(self, anchor, reader, context)?;
             let panel = config.census_panels.iter().find(|input| input.scope == reader.scope).ok_or(270_u16)?;
             if page.snapshot.is_some_and(|pin| pin != panel.sources[0].raw.source_sha256) { return Err(270); }
             let (census, _, evidence) = crate::census_resolve::resolve_panel(self, panel, anchor,
                 registry, context, true).ok_or(270_u16)?;
-            let ledger = evidence.error.map_or_else(|| retention::ledger(&census, &evidence.inputs), Err)
-                .map_err(|error| error.refusal_code())?;
-            let declared = match input { Some(input) => load(self, input, anchor, context).ok_or(270_u16)?,
-                None => BTreeMap::new() };
-            let mut filtered = ledger.clone();
+            let resolved = resolve_ledger(self, &census, &evidence, declared, anchor, registry, reader, context)?;
+            let mut filtered = resolved.ledger.clone();
             if let Some(wanted) = &selected_term {
                 filtered.rows.retain(|key, _| term(key).as_ref() == Some(wanted));
             }
@@ -363,35 +455,27 @@ impl ServiceNode {
                     let JsonValue::Object(fields) = rendered else { return Err(201); };
                     let term_id = term(&source.filing.key).ok_or(201_u16)?;
                     fields.insert("term".into(), text(&term_id));
-                    let value = attribution(self, source, &evidence, input, &declared, anchor, registry, reader, context)?;
+                    let value = attribution(source, &evidence, &resolved, anchor, reader)?;
                     let complete = value.is_some();
-                    let (capture, tariff_retained) = match value {
-                        Some((value, retained)) => (json::parse(&fpline_formats::json::encode_sorted(&value.to_json())
-                            .map_err(|_| 201_u16)?).map_err(|_| 201_u16)?, retained),
-                        None => (JsonValue::Null, None),
+                    let capture = match value {
+                        Some(value) => json::parse(&fpline_formats::json::encode_sorted(&value.to_json())
+                            .map_err(|_| 201_u16)?).map_err(|_| 201_u16)?,
+                        None => JsonValue::Null,
                     };
-                    let tariff_difference = tariff_retained.zip(source.assessment.actual_dth)
-                        .map(|(retained, actual)| retained.checked_sub(actual).map_err(|_| 201_u16)).transpose()?;
-                    let declaration = declared.get(&term_id);
-                    if let Some(retained) = tariff_retained {
-                        let Some(JsonValue::Object(derived)) = fields.get_mut("derived") else { return Err(201); };
-                        derived.insert("tariff_retained_dth".into(), amount(Some(retained)));
-                        derived.insert("tariff_difference_dth".into(), amount(tariff_difference));
-                        fields.insert("tariff_basis".into(), text("source_selected_annual_rate"));
-                        fields.insert("basis_status".into(), text("clause_selected"));
-                        fields.insert("unknown_cause".into(), JsonValue::Null);
-                    }
+                    let tariff_retained = source.assessment.retained_dth;
+                    let tariff_difference = source.assessment.difference_dth;
+                    let selected = resolved.clauses.get(&source.filing.key);
                     fields.insert("capture_basis".into(), object([
-                        ("kind", text(if tariff_retained.is_some() { "source_selected_tariff" } else { "reported_retained" })),
+                        ("kind", text(if selected.is_some() { "source_selected_tariff" } else { "reported_retained" })),
                         ("reported_retained_dth", amount(source.assessment.filed_retained_dth)),
                         ("reported_surplus_dth", amount(source.assessment.filed_difference_dth)),
                         ("tariff_retained_dth", amount(tariff_retained)),
                         ("tariff_surplus_dth", amount(tariff_difference)),
-                        ("annual_tracker_delta_dth", amount(tariff_difference.filter(|_| declaration
+                        ("annual_tracker_delta_dth", amount(tariff_difference.filter(|_| selected
                             .is_some_and(|d| matches!(d.mechanism, Mechanism::Tracker(_)))))),
-                        ("legal_fact", declaration.map_or(JsonValue::Null, |d| text(d.fact))),
-                        ("rate_source_sha256", declaration.map_or(JsonValue::Null, |d| text(d.rate.source.to_hex()))),
-                        ("determinant", declaration.map_or(JsonValue::Null, |d| text(if d.rate.receipts { "receipts_16" } else { "deliveries_30" }))),
+                        ("legal_fact", selected.map_or(JsonValue::Null, |d| text(d.evidence.fact))),
+                        ("rate_source_sha256", selected.map_or(JsonValue::Null, |d| text(d.rate_source.to_hex()))),
+                        ("determinant", selected.map_or(JsonValue::Null, |d| text(if d.receipts { "receipts_16" } else { "deliveries_30" }))),
                     ]));
                     // This qualifier belongs to the reported measurement even
                     // for tracker and unknown classes with no physical kernel operands.
@@ -403,13 +487,13 @@ impl ServiceNode {
                 }
                 data.insert("schema".into(), text("fpline.fuel-capture-screen/1"));
                 data.insert("scope".into(), text("annual_retention_surplus"));
-                data.insert("annual_tally_basis".into(), text("reported_cells_without_capture_declarations"));
-                data.insert("population_row_count".into(), count(ledger.rows.len()));
+                data.insert("annual_tally_basis".into(), text("resolved_filing_and_tariff_evidence"));
+                data.insert("population_row_count".into(), count(resolved.ledger.rows.len()));
                 data.insert("mechanism_qualified".into(), JsonValue::Bool(false));
                 data.insert("tariff_recovery_verified".into(), JsonValue::Bool(false));
                 data.insert("timing_interest_evaluated".into(), JsonValue::Bool(false));
-                data.insert("capture_source_sha256".into(), input.map_or(JsonValue::Null,
-                    |input| text(input.source.raw.source_sha256.to_hex())));
+                data.insert("capture_source_sha256".into(), resolved.source.map_or(JsonValue::Null,
+                    |source| text(source.to_hex())));
                 if json::encode_object(&data).is_ok_and(|bytes| bytes.len() <= MAX_PAGE_BYTES) { break Ok(data); }
                 if bounded.limit == 1 { break Err(270); }
                 bounded.limit = (bounded.limit / 2).max(1);

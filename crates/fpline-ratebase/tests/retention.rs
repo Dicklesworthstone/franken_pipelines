@@ -328,3 +328,65 @@ fn same_determinant_in_two_zones_and_overflow_cannot_emit_partial_numbers() {
         Err(RetentionError::ArithmeticOverflow)
     );
 }
+
+#[test]
+fn a_later_tariff_decision_preserves_the_frozen_filing_cut_and_rejects_lookahead() {
+    let row = filing("east");
+    let census = run_page520(std::slice::from_ref(&row), at(20), pins()).unwrap();
+    let mut selected = input(&row);
+    selected.tariff = Some(TariffBasis {
+        cut: at(30),
+        ..tariff(ClauseTerms::FixedRetention(BTreeMap::from([
+            zone("A", Rational::new(1, 100).unwrap(), 1_000_000),
+        ])))
+    });
+    let inputs = BTreeMap::from([(row.key.clone(), selected.clone())]);
+    assert_eq!(ledger(&census, &inputs), Err(RetentionError::AvailabilityLookahead));
+    let later = ledger_at_cut(&census, &inputs, at(30)).unwrap();
+    assert_eq!(later.cut, at(30));
+    assert_eq!(later.filing_cut, at(20));
+    assert_eq!(later.rows[&row.key].filing, row);
+    assert_eq!(later.rows[&row.key].assessment.retained_dth, Some(q(10_000)));
+    assert_eq!(ledger_at_cut(&census, &inputs, at(19)), Err(RetentionError::AvailabilityLookahead));
+    assert_eq!(ledger_at_cut(&census, &inputs, at(29)), Err(RetentionError::AvailabilityLookahead));
+    assert_eq!(ledger_at_cut(&census, &inputs, at(31)), Err(RetentionError::SourceMismatch));
+    // A later decision cannot smuggle a post-cohort filing into the ledger.
+    selected.published = at(25);
+    assert_eq!(ledger_at_cut(&census, &BTreeMap::from([(row.key, selected)]), at(30)),
+        Err(RetentionError::AvailabilityLookahead));
+}
+
+#[test]
+fn tracker_account_operands_cannot_reuse_any_primary_filing_cell() {
+    let row = filing("east");
+    let census = run_page520(std::slice::from_ref(&row), at(20), pins()).unwrap();
+    let original = input(&row);
+    let primary = [row.receipts_16, row.deliveries_30, row.lauf_32, row.filed_total_34,
+        original.filed.fuel_used, original.filed.retained_fuel, original.filed.retained_lauf];
+    for reused in primary {
+        for reuse_opening in [false, true] {
+            let mut selected = original.clone();
+            selected.tariff = Some(tariff(ClauseTerms::Tracker {
+                zones: BTreeMap::from([(id("annual"), Zone {
+                    rate_ref: clause("annual"), rate: Rational::new(1, 100).unwrap(),
+                    determinant: row.deliveries_30,
+                })]),
+                opening: if reuse_opening { reused } else { fact(10, "opening") },
+                true_up_posted: if reuse_opening { fact(0, "posted") } else { reused },
+            }));
+            assert_eq!(ledger(&census, &BTreeMap::from([(row.key.clone(), selected)])),
+                Err(RetentionError::SourceMismatch));
+        }
+    }
+    let mut valid = original;
+    valid.tariff = Some(tariff(ClauseTerms::Tracker {
+        zones: BTreeMap::from([(id("annual"), Zone {
+            rate_ref: clause("annual"), rate: Rational::new(1, 100).unwrap(),
+            determinant: row.deliveries_30,
+        })]),
+        opening: fact(10, "opening"), true_up_posted: fact(0, "posted"),
+    }));
+    let result = ledger(&census, &BTreeMap::from([(row.key.clone(), valid)])).unwrap();
+    assert_eq!(result.rows[&row.key].assessment.retained_dth, Some(q(10_050)));
+    assert_eq!(result.rows[&row.key].assessment.tracker_balance_dth, Some(q(-1_840)));
+}

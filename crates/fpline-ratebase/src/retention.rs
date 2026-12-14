@@ -429,7 +429,11 @@ pub struct AnnualTally {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FuelRetentionLedger {
+    /// Knowledge cut for the admitted tariff interpretation and this read.
     pub cut: Instant,
+    /// The frozen filing cohort can predate a later legal interpretation.
+    /// Advancing the decision cut never reselects these filing vintages.
+    pub filing_cut: Instant,
     pub pins: CensusPins,
     pub rows: BTreeMap<CensusKey, RetentionRow>,
     pub years: BTreeMap<i32, AnnualTally>,
@@ -445,11 +449,26 @@ pub fn ledger(
     census: &CensusResult,
     inputs: &BTreeMap<CensusKey, RetentionInput>,
 ) -> Result<FuelRetentionLedger, RetentionError> {
+    ledger_at_cut(census, inputs, census.cut)
+}
+
+/// Apply a source-selected tariff at a later knowledge cut while preserving
+/// the original, independently frozen filing cohort. Neither the filing cut
+/// nor a tariff witness may be later than the requested decision cut.
+pub fn ledger_at_cut(
+    census: &CensusResult,
+    inputs: &BTreeMap<CensusKey, RetentionInput>,
+    decision_cut: Instant,
+) -> Result<FuelRetentionLedger, RetentionError> {
+    if census.cut > decision_cut {
+        return Err(RetentionError::AvailabilityLookahead);
+    }
     if inputs.keys().any(|key| !census.rows.contains_key(key)) {
         return Err(RetentionError::SourceMismatch);
     }
     let mut result = FuelRetentionLedger {
-        cut: census.cut,
+        cut: decision_cut,
+        filing_cut: census.cut,
         pins: census.pins,
         rows: BTreeMap::new(),
         years: BTreeMap::new(),
@@ -470,7 +489,7 @@ pub fn ledger(
                 || input
                     .tariff
                     .as_ref()
-                    .is_some_and(|basis| basis.cut > census.cut)
+                    .is_some_and(|basis| basis.cut > decision_cut)
             {
                 return Err(RetentionError::AvailabilityLookahead);
             }
@@ -480,7 +499,7 @@ pub fn ledger(
                 || input
                     .tariff
                     .as_ref()
-                    .is_some_and(|basis| &basis.key != key || basis.cut != census.cut)
+                    .is_some_and(|basis| &basis.key != key || basis.cut != decision_cut)
             {
                 return Err(RetentionError::SourceMismatch);
             }
@@ -501,6 +520,13 @@ pub fn ledger(
             filed.retained_lauf,
         ] {
             check_fact(&mut seen, cell)?;
+        }
+        // Receipt/delivery cells may legitimately be the tariff determinant.
+        // They cannot also be account openings or separately settled credits.
+        // `assess` additionally checks these roles against every tariff zone.
+        if let Some(TariffBasis { terms: ClauseTerms::Tracker { opening, true_up_posted, .. }, .. }) = tariff {
+            check_fact(&mut seen, *opening)?;
+            check_fact(&mut seen, *true_up_posted)?;
         }
         let assessment = assess(filing.lauf_32, &filed, tariff)?;
         let counts = result.years.entry(key.year).or_default();

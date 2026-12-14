@@ -10,6 +10,7 @@ pub(crate) struct Supplements {
     pub inputs: BTreeMap<CensusKey, RetentionInput>,
     pub locators: BTreeMap<CensusKey, BTreeMap<String, JsonValue>>,
     pub periods: BTreeMap<CensusKey, fpline_time::TimeInterval>,
+    pub energy_basis: Option<fpline_units::BasisRow>,
     pub error: Option<RetentionError>,
     pub e104: Vec<fpline_ratebase::retention::e104::Expected>,
 }
@@ -97,11 +98,6 @@ impl Supplements {
             }
         }
         let [fuel_used, retained_fuel, retained_lauf] = amounts;
-        if let Some(value) = lauf
-            && let FilingPeriod::Duration(period) = value.fact().key().cell.period
-        {
-            self.periods.insert(row.key.clone(), period);
-        }
         self.locators.insert(row.key.clone(), sources);
         self.inputs.insert(
             row.key.clone(),

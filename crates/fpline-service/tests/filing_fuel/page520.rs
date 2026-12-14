@@ -60,6 +60,7 @@ fn identity(filing: &Filing) -> Args {
 enum Case {
     Complete, ChangedOracle, MissingLauf, HiddenLauf, RawAbsentLauf, SwappedFacts,
     Retention, RetentionAbsent, RetentionConcealed, RetentionSwapped,
+    RetentionMissingFuel, RetentionMissingLauf, RetentionMissingDeliveries,
     E104(Option<&'static str>),
 }
 
@@ -75,19 +76,24 @@ struct Panel {
 }
 
 fn setup_panel(case: Case) -> Panel {
-    let raw_absent = matches!(case, Case::RawAbsentLauf);
+    let raw_absent = matches!(case, Case::RawAbsentLauf | Case::RetentionMissingLauf);
+    let delivery_absent = matches!(case, Case::RetentionMissingDeliveries);
     let mut source_rows: Vec<_> = LINES.into_iter().map(|(line,name,amount)| {
         // An unrelated quarterly occurrence must not make an absent annual line present.
-        let (period, amount) = if line == "32" && raw_absent { ("q4", "17") } else { ("annual", amount) };
+        let (period, amount) = if (line == "32" && raw_absent) || (line == "30" && delivery_absent) {
+            ("q4", "17")
+        } else { ("annual", amount) };
         (line, name, period, None, "520", amount)
     }).collect();
     let retention = matches!(case, Case::Retention | Case::RetentionAbsent | Case::RetentionConcealed
-        | Case::RetentionSwapped | Case::E104(_));
+        | Case::RetentionSwapped | Case::RetentionMissingFuel | Case::RetentionMissingLauf
+        | Case::RetentionMissingDeliveries | Case::E104(_));
     let cut = if retention { 48 } else { CUT };
     let mut names = LINES.map(|(_,name,_)| name).to_vec();
     if retention {
         for ((_, slot, name), amount) in EXTRAS.into_iter().zip(["20", "21", "2"]) {
-            let period = if slot == "3" && matches!(case, Case::RetentionAbsent) { "q4" } else { "annual" };
+            let period = if (slot == "3" && matches!(case, Case::RetentionAbsent))
+                || (slot == "25" && matches!(case, Case::RetentionMissingFuel)) { "q4" } else { "annual" };
             names.push(name);
             source_rows.push((slot, name, period, None, "520", amount));
         }
@@ -106,7 +112,7 @@ fn setup_panel(case: Case) -> Panel {
     };
     let (_, old_anchor) = rig.admit(&filing, 10, absent, None);
     let fact_ids = LINES.map(|(line,_,_)| {
-        if line == "32" && raw_absent { None }
+        if (line == "32" && raw_absent) || (line == "30" && delivery_absent) { None }
         else { Some(filing.facts[line].fact().id().as_str().to_owned()) }
     });
     let mut binding = fact_ids.clone().map(|id| id.map_or(JsonValue::Null, text));
@@ -120,6 +126,7 @@ fn setup_panel(case: Case) -> Panel {
     if retention {
         let mut extra_ids = EXTRAS.map(|(_, slot, _)| text(filing.facts[slot].fact().id().as_str()));
         if matches!(case, Case::RetentionConcealed | Case::RetentionAbsent) { extra_ids[2] = JsonValue::Null; }
+        if matches!(case, Case::RetentionMissingFuel) { extra_ids[0] = JsonValue::Null; }
         if matches!(case, Case::RetentionSwapped) { extra_ids.swap(0, 1); }
         let [used, fuel, lauf] = extra_ids;
         row.insert("release".into(), text("annual"));
@@ -151,10 +158,10 @@ fn setup_panel(case: Case) -> Panel {
     let mut expected = subject.clone();
     expected.extend([
         ("receipts_state".into(), text("positive")),
-        ("presence".into(), JsonValue::Array([true, !raw_absent, true].map(JsonValue::Bool).to_vec())),
-        ("filed_arithmetic".into(), if raw_absent { JsonValue::Null } else { JsonValue::Bool(true) }),
-        ("complete_receipts".into(), if raw_absent { JsonValue::Null } else { JsonValue::Bool(!matches!(case, Case::ChangedOracle)) }),
-        ("zero_fill_receipts".into(), JsonValue::Bool(!raw_absent)),
+        ("presence".into(), JsonValue::Array([!delivery_absent, !raw_absent, true].map(JsonValue::Bool).to_vec())),
+        ("filed_arithmetic".into(), if raw_absent || delivery_absent { JsonValue::Null } else { JsonValue::Bool(true) }),
+        ("complete_receipts".into(), if raw_absent || delivery_absent { JsonValue::Null } else { JsonValue::Bool(!matches!(case, Case::ChangedOracle)) }),
+        ("zero_fill_receipts".into(), JsonValue::Bool(!raw_absent && !delivery_absent)),
     ]);
     let mut oracle = object([
         ("schema", text("fpline.page520.oracle/1")), ("snapshot_sha256", text(sha(&snapshot).to_hex())),

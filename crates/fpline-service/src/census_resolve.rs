@@ -167,7 +167,7 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
         raw::prove(node, source, cid, filing, by_source.get(&source)?, &raw_scope, parser, &rows)?;
     }
     let mut selected = Vec::with_capacity(winners.len());
-    let mut supplements = Supplements { e104, ..Supplements::default() };
+    let mut supplements = Supplements { e104, energy_basis: Some(basis.clone()), ..Supplements::default() };
     for row in winners.into_values() {
         let taxonomy = taxonomies.get(&row.source).copied().unwrap_or(&canonical);
         let names = names(taxonomy);
@@ -175,6 +175,12 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
             .and_then(|id| releases.get(id)).and_then(|release| release.retention.as_ref());
         let mut supplemental: [Option<FilingSelection>; 3] = [None, None, None];
         let annual = fpline_cos::annual_period(row.key.year, i32::from(minutes_east_of_utc) * 60).ok()?;
+        // The owner-selected reporting period exists even when LAUF and the
+        // other annual observations are genuinely absent. Missing quantities
+        // must not erase the period used to select the governing clause.
+        if include_retention && !totals.contains(&row.key.system) {
+            supplements.periods.insert(row.key.clone(), annual);
+        }
         let period = FilingPeriod::Duration(annual);
         let records = by_source.get(&row.source)?;
         let parser = row.extraction.as_ref().unwrap_or(&extraction);
