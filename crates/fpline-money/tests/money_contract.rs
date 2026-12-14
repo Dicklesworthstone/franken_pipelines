@@ -597,6 +597,7 @@ fn fa_mapping_refuses_wrong_unit_version_with_correct_revision() {
 
 #[test]
 fn fa_fixture_pins_and_mapping_ids_are_verified() {
+    use fpline_money::fa::FaSnapshot;
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     let units = fs::read_to_string(directory.join("fa-units.toml")).unwrap();
     let laws = fs::read_to_string(directory.join("fa-rounding-laws.toml")).unwrap();
@@ -609,6 +610,13 @@ fn fa_fixture_pins_and_mapping_ids_are_verified() {
         Some(FA_COMPARISON_REVISION)
     );
     assert_eq!(provenance["license"].as_str(), Some("FA-LICENSE.txt"));
+    assert_eq!(provenance["historical_revision"].as_str(), Some(FaSnapshot::Historical.revision()));
+    let resources = provenance["resource_units"].as_table().unwrap();
+    assert_eq!(resources["revision"].as_str(), Some(FaSnapshot::ResourceUnits.revision()));
+    let current = include_bytes!("../fixtures/fa-current-units.toml");
+    assert!(current.starts_with(units.as_bytes()));
+    assert_eq!(hash(current).to_hex(), "ae5a84a723b06e6eeb2d2d08ba0befe4f9ede2308e4cb8567458575ce46a5320");
+    assert_eq!(resources["sha256"].as_str(), Some(Digest::from_bytes(sha256_bytes(current)).to_hex().as_str()));
     let pinned = provenance["file"].as_array().unwrap();
     let fixtures = [
         ("fa-units.toml", units.as_bytes()),
@@ -673,6 +681,33 @@ fn fa_fixture_pins_and_mapping_ids_are_verified() {
             .find(|row| row.lines().any(|l| l == format!("name = \"{name}\"")))
             .unwrap();
         assert!(row.lines().any(|l| l == format!("id = {id}")));
+    }
+}
+
+#[test]
+fn fa_amount_preserves_source_and_cannot_cross_snapshot_boundaries() {
+    use fpline_money::fa::FaSnapshot::{Comparison, Historical, ResourceUnits};
+    let pins = [Historical, Comparison, ResourceUnits];
+    for currency in [Ccy::Usd, Ccy::Cad] {
+        for minor in [i128::MIN, -1, 0, 1, i128::MAX] {
+            let money = Money::new(currency, minor);
+            for source in pins {
+                let mapping = money.to_fa_mapping_at(source);
+                assert_eq!(mapping.amount.encode(), money.to_fa_amount().encode());
+                for destination in pins {
+                    let restored = Money::from_fa_mapping_at(mapping.clone(), destination);
+                    if destination == source {
+                        assert_eq!(restored.unwrap().to_parts(), money.to_parts());
+                    } else {
+                        assert_eq!(restored, Err(MoneyError::WrongFaSnapshot));
+                    }
+                }
+            }
+        }
+    }
+    for unit in 13..=20 {
+        assert_eq!(Money::from_fa_amount(FaAmount { unit, mantissa: 1 }),
+                   Err(MoneyError::UnmappedFaUnit(unit)));
     }
 }
 

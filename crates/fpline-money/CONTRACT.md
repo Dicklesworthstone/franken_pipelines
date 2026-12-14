@@ -101,8 +101,10 @@ bytes, with a positive checked u128 total weight. Gregorian dates are 0001–999
 The unchanged FA unit and rounding registries under fixtures are pinned by
 SHA-256 in provenance.toml and by independently computed BLAKE3 constants in
 tests. Unit IDs, scales and all nine law IDs are checked against those bytes.
-Their source is the explicitly named immutable comparison revision
-e60659d632b92307f7bec163d1999747f9ada9c2, with the original license retained.
+Historical revision b91345bc593669140b3b748cac98781b3ece8c92 has identical
+registry and license bytes to e60659d632b92307f7bec163d1999747f9ada9c2.
+Revision ce3876a604f67097462d2507543e6fcb358d7468 appends eight units.
+The adapter requires an exact revision match even for identical amounts.
 
 Expected invoice, FX and split values come from BD-015's stated arithmetic
 examples and independent integer divmod calculations. Tests exercise both i128
@@ -137,9 +139,7 @@ an official source oracle or production qualification by its existence.
 
 ## Known gaps
 
-Partial BD-015. The required historical FA revision b91345bc5 could not be
-retrieved. The retained current comparison snapshot is not substituted silently:
-KA-SUB-08 qualification against the bead-pinned FA table is not claimed.
+Partial BD-015. The recovered registry files alone do not qualify KA-SUB-08.
 Cross-lane evidence, the complete FA tie-oracle qualification, the million-split
 KA-SUB-13 campaign and the full FMT-TESTLOG-1 end-to-end gate script remain
 outstanding. Registry loading/epoch admission, Claim admission, cost of service

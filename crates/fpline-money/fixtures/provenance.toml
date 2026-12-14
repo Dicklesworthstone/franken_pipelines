@@ -1,12 +1,21 @@
-# Observed upstream data; this does not replace the unavailable qualification pin.
+# Verified from the immutable Git objects in the sibling FA repository.
 schema = 1
 repository = "https://github.com/Dicklesworthstone/franken_accounting"
 observed_revision = "e60659d632b92307f7bec163d1999747f9ada9c2"
 bead_requested_revision = "b91345bc5"
-bead_requested_revision_available = false
-qualification = "pending: requested revision returned GitHub 404; these current data are not a KA-SUB-08 witness"
+bead_requested_revision_available = true
+historical_revision = "b91345bc593669140b3b748cac98781b3ece8c92"
+qualification = "Historical units, laws and license are byte-identical to observed_revision. Lane qualification is separate."
 implementation = "independent; no FA Rust source or runtime dependency is included"
 license = "FA-LICENSE.txt"
+
+[resource_units]
+revision = "ce3876a604f67097462d2507543e6fcb358d7468"
+path = "fa-current-units.toml"
+upstream_path = "registries/units.toml"
+sha256 = "281dd87b83c6601bed1c99362e2bf5eb12b2d7a02339b53e2457e23d28762488"
+git_blob = "a39eb1bfea36a9eaec2b5c498218eab51e60f4d5"
+rounding_laws = "fa-rounding-laws.toml"
 
 [[file]]
 path = "fa-units.toml"

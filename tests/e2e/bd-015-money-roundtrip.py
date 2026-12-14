@@ -18,6 +18,8 @@ GATE = "GATE-UNITS-01"
 BIN = "fpline-money-test"
 REPO = Path(__file__).resolve().parents[2]
 FA = REPO / "crates/fpline-money/fixtures"
+HISTORICAL = "b91345bc593669140b3b748cac98781b3ece8c92"
+RESOURCE = "ce3876a604f67097462d2507543e6fcb358d7468"
 GOLDEN = REPO / "fixtures/golden/formats/fmt-qty-1/v1"
 LANE_PATH = REPO / "docs/delivery/lanes.toml"
 EXACT_COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -69,6 +71,7 @@ def pins():
         "lanes": digest(LANE_PATH),
         "driver": digest(Path(__file__)),
         "fa_units": digest(FA / "fa-units.toml"),
+        "fa_resource_units": digest(FA / "fa-current-units.toml"),
         "fa_laws": digest(FA / "fa-rounding-laws.toml"),
         "fa_license": digest(FA / "FA-LICENSE.txt"),
     }
@@ -96,7 +99,8 @@ def wire_expected(values, fa_revision):
     fa = struct.pack("<I", 0 if currency == "USD" else 5) + cents.to_bytes(16, "little", signed=True)
     return dict(currency=currency, minor=cents, wire_mantissa=mantissa, wire_scale=scale,
                 source_scale=source, reporting_scale=reporting, fmt_qty_hex=fmt.hex(),
-                fa_amount_hex=fa.hex(), fa_revision=fa_revision, fa_unit_version=0)
+                fa_amount_hex=fa.hex(), fa_revision=fa_revision, fa_unit_version=0,
+                historical_revision=HISTORICAL, resource_revision=RESOURCE)
 
 
 def invoice_expected(values):
@@ -140,7 +144,8 @@ def write_step(writer, step, inputs, expected, observed, good, *, elapsed=0.0, r
         step=step, gate=GATE, stage="M0", inputs=inputs,
         expected={**tl.capture_typed_value(expected), "src": "spec:BD-015"},
         observed=tl.capture_typed_value(observed), cmp_op="eq", verdict="PASS" if good else "FAIL",
-        decision=decision if good else "missed", reason=None if good else (reason or "unexpected probe exit or value"),
+        decision=decision if good else ("refused" if refusal else "none"),
+        reason=None if good else (reason or "unexpected probe exit or value"),
         refusal=refusal, fault=None, exec_rec=record, elapsed_ms=elapsed,
     )
 
@@ -196,10 +201,13 @@ def fa_pin():
     doc = tomllib.loads((FA / "provenance.toml").read_text(encoding="utf8"))
     observed = doc["observed_revision"]
     requested = doc["bead_requested_revision"]
-    # The owner can later promote this without changing the arithmetic driver.
-    # Today, byte parity with the retained table is explicitly comparison evidence.
-    evidence = "historical" if (doc["bead_requested_revision_available"] and observed.startswith(requested)) else "retained_comparison"
-    expected = {"fa_revision": observed, "witness": evidence, "matched_files": 3, "matched_qty_goldens": 2}
+    resources = doc["resource_units"]
+    if (doc["bead_requested_revision_available"] is not True or requested != HISTORICAL[:9]
+            or doc["historical_revision"] != HISTORICAL or resources["revision"] != RESOURCE
+            or observed != "e60659d632b92307f7bec163d1999747f9ada9c2"):
+        raise ValueError("FA snapshot substitution")
+    expected = {"fa_revision": observed, "historical_revision": HISTORICAL, "resource_revision": RESOURCE,
+                "matched_files": 4, "matched_qty_goldens": 2}
     files = {row["path"]: row["sha256"] for row in doc["file"]}
     names = {"fa-units.toml", "fa-rounding-laws.toml", "FA-LICENSE.txt"}
     if set(files) != names or len(doc["file"]) != len(names) or not EXACT_COMMIT.fullmatch(observed):
@@ -207,6 +215,11 @@ def fa_pin():
     matches = 0
     for name in sorted(names):
         matches += compare_digest(digest(FA / name), f"sha256:{files[name]}")
+    newer = FA / "fa-current-units.toml"
+    matches += compare_digest(digest(newer), "sha256:" + resources["sha256"])
+    before, after = (tomllib.loads(p.read_text(encoding="utf8"))["unit"] for p in (FA / "fa-units.toml", newer))
+    if len(after) != 21 or len(before) != 13 or after[:13] != before:
+        raise ValueError("FA unit registry is not an append-only extension")
     goldens = 0
     for code in ("usd", "cad"):
         expect = wire_expected(WIRE[f"wire_golden_{code}"], observed)["fmt_qty_hex"]

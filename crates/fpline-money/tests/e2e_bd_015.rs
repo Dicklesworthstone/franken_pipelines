@@ -125,6 +125,17 @@ fn wire(case: &str) -> Result<(), MoneyError> {
     mapping.amount = FaAmount::decode(&fa_bytes)?;
     let mapped = Money::from_fa_mapping(mapping.clone())?;
     assert_eq!(original.to_parts(), mapped.to_parts());
+    use fpline_money::fa::FaSnapshot;
+    for (name, snapshot) in [
+        ("historical_revision", FaSnapshot::Historical),
+        ("resource_revision", FaSnapshot::ResourceUnits),
+    ] {
+        let mut other = wire.to_fa_mapping_at(snapshot);
+        assert_eq!(other.amount.encode(), fa_bytes);
+        other.amount = FaAmount::decode(&fa_bytes)?;
+        emit(name, &other.table_revision);
+        assert_eq!(Money::from_fa_mapping_at(other, snapshot)?.encode()?, bytes);
+    }
     let parts = mapped.to_parts();
     emit("currency", mapped.ccy());
     emit("minor", mapped.minor());

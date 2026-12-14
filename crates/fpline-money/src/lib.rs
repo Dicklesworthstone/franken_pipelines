@@ -3,8 +3,7 @@
 //! Currency follows the cited tariff. No amount is an authoritative balance;
 //! accounting authority remains in FA. Prices retain filed precision,
 //! invoice/FX conversion rounds once under a named law, and allocation conserves
-//! signed totals. The old bead-pinned FA revision is unavailable; the retained
-//! current snapshot is an explicit comparison target, not KA-SUB-08 qualification.
+//! signed totals. FA registry pins are explicit and selected by the caller.
 #![forbid(unsafe_code)]
 
 mod amount;

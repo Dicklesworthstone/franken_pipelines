@@ -1,12 +1,28 @@
 //! Checked FA boundary mapping without a production FA dependency.
 //!
-//! The requested b91345bc5 revision could not be retrieved. This module names
-//! the separately captured e60659... snapshot explicitly. It does not claim
-//! KA-SUB-08 qualification against the unavailable historical snapshot.
+//! Preserve the exact registry revision across round trips. The BD-015 and
+//! comparison snapshots share identical bytes. The later registry appends
+//! commodities without changing the two supported currencies.
 use crate::{Ccy, Money, MoneyError, MoneyPrecision};
 use fpline_units::{ClassifiedOutput, OutputClass};
 
 pub const FA_COMPARISON_REVISION: &str = "e60659d632b92307f7bec163d1999747f9ada9c2";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaSnapshot {
+    Historical,
+    Comparison,
+    ResourceUnits,
+}
+
+impl FaSnapshot {
+    pub const fn revision(self) -> &'static str {
+        match self {
+            Self::Historical => "b91345bc593669140b3b748cac98781b3ece8c92",
+            Self::Comparison => FA_COMPARISON_REVISION,
+            Self::ResourceUnits => "ce3876a604f67097462d2507543e6fcb358d7468",
+        }
+    }
+}
 pub const FA_UNIT_VERSION: u32 = 0;
 pub const FA_USD_UNIT: u32 = 0;
 pub const FA_CAD_UNIT: u32 = 5;
@@ -82,15 +98,21 @@ impl Money {
         Ok(Self::new(ccy, value.mantissa))
     }
     pub fn to_fa_mapping(self) -> FaMappedAmount {
+        self.to_fa_mapping_at(FaSnapshot::Comparison)
+    }
+    pub fn to_fa_mapping_at(self, snapshot: FaSnapshot) -> FaMappedAmount {
         FaMappedAmount {
             amount: self.to_fa_amount(),
             precision: self.precision(),
-            table_revision: FA_COMPARISON_REVISION.into(),
+            table_revision: snapshot.revision().into(),
             unit_version: FA_UNIT_VERSION,
         }
     }
     pub fn from_fa_mapping(value: FaMappedAmount) -> Result<Self, MoneyError> {
-        if value.table_revision != FA_COMPARISON_REVISION || value.unit_version != FA_UNIT_VERSION {
+        Self::from_fa_mapping_at(value, FaSnapshot::Comparison)
+    }
+    pub fn from_fa_mapping_at(value: FaMappedAmount, expected: FaSnapshot) -> Result<Self, MoneyError> {
+        if value.table_revision != expected.revision() || value.unit_version != FA_UNIT_VERSION {
             return Err(MoneyError::WrongFaSnapshot);
         }
         let amount = Self::from_fa_amount(value.amount)?;
