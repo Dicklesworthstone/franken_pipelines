@@ -39,6 +39,17 @@ fn sample() -> (OutboxDocument, Destination, ChartOfAccounts) {
     )
 }
 #[test]
+fn native_id_matches_retained_fa_commit() {
+    let id = 0x83c2ec14dcbb7a23bf9bc34093cd1b51u128.to_be_bytes();
+    let principal = named_principal("operator").unwrap();
+    assert_eq!(
+        entry_vid(id, principal, KEY).unwrap(),
+        "07dc24c3209436568bc01b7f8953f1f5"
+    );
+    assert!(entry_vid(id, principal, &"x".repeat(64)).is_ok());
+    assert!(entry_vid(id, principal, &"x".repeat(65)).is_err());
+}
+#[test]
 fn fa_transcript_and_dual_encoding_keep_one_entry() {
     let (doc, dest, chart) = sample();
     let (fold, req) = compile_month(

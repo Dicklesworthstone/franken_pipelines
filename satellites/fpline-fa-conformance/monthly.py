@@ -1,0 +1,473 @@
+"""Post a synthetic pipeline month into isolated FA books. Never accepts an existing book."""
+import argparse
+from collections import Counter
+from fractions import Fraction
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import struct
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests/e2e"))
+sys.path.insert(0, str(ROOT / "crates/fpline-service"))
+import testlog_v1 as tl
+from fa_process import Executable, SandboxBook, encode, persist, require, save, unique
+
+DATE = "2026-03-31"
+PERIOD = "FY2026-P03"
+ENTITY = "ENT-RC1"
+REVIEWER = "synthetic-reviewer"
+REASONS = ("ASC980-NotApplied", "AFUDC-EquityVsCapInt", "CostOfRemovalReclass",
+           "AcqAdjVsPushdown", "LeaseClassification")
+
+
+def vertex(domain, *fields):
+    raw = domain + b"".join(struct.pack("<I", len(v)) + v for v in fields)
+    return bytes.fromhex(tl.blake3_hex(raw)[:32])
+
+
+def principal(name):
+    return vertex(b"fa:vid:principal:v1", name.encode())
+
+
+def entry(book, key):
+    return vertex(b"fa:vid:entry:v1", bytes.fromhex(book),
+                  principal("operator"), key.encode())[::-1].hex()
+
+
+def usd(minor):
+    require(isinstance(minor, int) and minor >= 0, "unsigned cents required")
+    return f"{minor // 100}.{minor % 100:02d} USD"
+
+
+def cents(amount):
+    require(re.fullmatch(r"(0|[1-9][0-9]*)\.[0-9]{2} USD", amount), "unexpected unit or scale")
+    return int(amount[:-4].replace(".", ""))
+
+
+def leg(side, code, amount, project=False):
+    return dict(side=side, account=code, amount=usd(amount), entity=ENTITY,
+                dimensions={"project": "P1"} if project else {})
+
+
+def assumptions(i):
+    # Separate exact calculation, with ties to even on each accrual.
+    excess = 8_000_000_000 + i * 100_000
+    debt = round(Fraction(2_000_000_000 * 50 + excess * 33, 12_000))
+    equity = round(Fraction(excess * 48, 12_000))
+    dep = round(Fraction((1_000_000_000 + i * 100_000) * 3, 1200))
+    def pair(dr, cr, value):
+        return [leg("debit", dr, value), leg("credit", cr, value)]
+    return {"rev": pair("131", "489.2", 125_000_000 + i * 123),
+            "om": pair("853", "131", 37_500_000 + i * 47),
+            "dep": pair("403", "108", dep),
+            "af": [leg("debit", "107", debt + equity, True),
+                   leg("credit", "432", debt, True), leg("credit", "419.1", equity, True)]}
+
+
+def compiler_call(compiler, *args, secret=b""):
+    proc = compiler.run(args, compiler.home, secret)
+    require(proc.returncode == 0, f"compiler exited {proc.returncode}: {proc.stderr[:300]!r}")
+    return json.loads(proc.stdout, object_pairs_hook=unique)
+
+
+def chart(part, compiler):
+    types = {"asset": "Asset", "contra_asset": "Asset", "revenue": "Revenue",
+             "expense": "Expense", "other_income": "Revenue", "interest_credit": "Revenue",
+             "liability": "Liability", "equity": "Equity"}
+    path = ROOT / f"registries/charts/ferc_part_{part}.toml"
+    rows = tomllib.loads(path.read_text(encoding="utf8"))["account"]
+    expected = [dict(code=r["code"], unit="USD", name=r["name"], type=types[r["statement"]],
+                     normal_balance=r["normal_balance"]) for r in rows if r["leaf"]]
+    if compiler:
+        actual = compiler_call(compiler, "chart", part)["accounts"]
+        require(Counter(map(encode, expected)) == Counter(map(encode, actual)), "chart mismatch")
+        return actual
+    return expected
+
+
+def prepare(binary, directory, accounts, *, period=True):
+    book = SandboxBook(binary, directory)
+    for offset in range(0, len(accounts), 16):
+        rows = accounts[offset:offset+16]
+        file = save(directory / f"chart-{offset}.json", {"accounts": rows})
+        installed = book.one("chart", "import", file, event="chart_installed")
+        require(installed["accounts"] == len(rows), "partially installed chart")
+    if period:
+        book.one("dimension", "add", "project", "P1", "--name", "Construction",
+                 event="dimension_value_recorded")
+        book.one("period", "create", "--fiscal-year", "2026", event="periods_created")
+        opened = book.one("period", "open", PERIOD, event="period_transitioned")
+        require(opened["period"] == PERIOD and opened["to"] == "Open", "unexpected period")
+    return book
+
+
+def accumulate(rows):
+    balances = {}
+    for r in rows:
+        require(r["side"] in ("debit", "credit") and r["entity"] == ENTITY, "unexpected leg")
+        code = r["account"]
+        totals = balances.setdefault(code, [0, 0])
+        totals[int(r["side"] == "credit")] += cents(r["amount"])
+    return balances
+
+
+def from_signed_month(directory, book_id, compiler, paths):
+    """Accept a retained *simulation* with different amounts. Require all four flows."""
+    require(len(paths) == 4 and compiler is not None, "four signed files and compiler required")
+    secret = sys.stdin.buffer.read(4097)
+    require(0 < len(secret) <= 4096, "supply outbox secret on stdin")
+    files = []
+    for n, path in enumerate(paths):
+        with path.open("rb") as stream:
+            raw = stream.read(1_048_577)
+        require(len(raw) <= 1_048_576, "oversize outbox")
+        files.append(persist(directory / f"input-{n}.outbox", raw))
+    packet = compiler_call(compiler, "compile", book_id, "RC", "operator", *files, secret=secret)
+    inputs = {}
+    shapes = assumptions(0)
+    slots = set()
+    for doc in packet["outbox"]:
+        body = doc["body"]
+        key = body["idempotency_key"]
+        match = re.fullmatch(r"fpline1:sim\.[a-z0-9]+\.[0-9a-f]{8}:fa\.(rev|om|dep|af):"
+                             r"RC:ENT-RC1\.A:PM2026-03:g0", key)
+        require(match and match[1] not in slots, "expected distinct March simulation slots")
+        slot = match[1]
+        slots.add(slot)
+        rows = body["entry"]["lines"]
+        require(len(rows) == len(shapes[slot]), "unexpected leg count")
+        inputs[key] = []
+        for row, shape in zip(rows, shapes[slot]):
+            actual = {k: row[k] for k in shape}
+            require(actual == dict(shape, amount=row["amount"]) and cents(row["amount"]) > 0,
+                    "unknown account, unit, entity, side or dimension")
+            inputs[key].append(actual)
+    require(slots == shapes.keys(), "missing signed flow")
+    return packet, inputs, secret
+
+
+def scenario(directory, book_id, compiler, i, paths=None):
+    inputs = {f"fpline1:sim.w7kq2ma.{i:08x}:fa.{name}:RC:{ENTITY}.A:PM2026-03:g0": rows
+              for name, rows in assumptions(i).items()}
+    if paths:
+        packet, inputs, secret = from_signed_month(directory, book_id, compiler, paths)
+    elif compiler:
+        secret = secrets.token_hex(32).encode()
+        packet = compiler_call(compiler, "month", book_id, str(i), secret=secret)
+    expected = accumulate([r for rows in inputs.values() for r in rows])
+    if compiler is None:
+        # A separately labelled FA-only run. No simulated shadow fold or Rust receipt.
+        requests = []
+        for key, rows in inputs.items():
+            source = tl.blake3_hex(encode([key, rows]))
+            detail = dict(feed="fpline", batch_key=key, effective_date=DATE,
+                          rows=[dict(r, source_digest=tl.blake3_hex(encode([source, j, r])))
+                                for j, r in enumerate(rows)])
+            requests.append(dict(detail=detail, entry=entry(book_id, key), source=source,
+                                 dispatch=tl.blake3_hex(encode([book_id, detail]))))
+        save(directory / "reference-inputs.json", requests)
+        return requests, expected
+    save(directory / "packet.json", packet)
+    require(packet["basis_state"] == "ShadowUncertified", "incorrect basis")
+    # Take the real serialized outbox path, including signature verification and parsing.
+    files = [save(directory / f"{j}.outbox", doc) for j, doc in enumerate(packet["outbox"])]
+    reloaded = compiler_call(compiler, "compile", book_id, "RC", "operator", *files,
+                             secret=secret)
+    require(reloaded == packet, "retained outbox does not reproduce packet")
+    want = [dict(key=k, entity=ENTITY, account=r["account"], side=r["side"], currency="USD",
+                 minor=str(cents(r["amount"])), dimensions=r["dimensions"])
+            for k, rows in inputs.items() for r in rows]
+    require(Counter(map(encode, want)) == Counter(map(encode, packet["register"])), "register mismatch")
+    trial = [dict(entity=ENTITY, code=k, currency="USD", debits=str(v[0]), credits=str(v[1]))
+             for k, v in expected.items()]
+    require(Counter(map(encode, trial)) == Counter(map(encode, packet["shadow"])), "fold mismatch")
+    requests = reloaded["requests"]
+    sources = {doc["body"]["idempotency_key"]: doc["body_digest"] for doc in packet["outbox"]}
+    require(Counter(r["detail"]["batch_key"] for r in requests) == Counter(inputs.keys()),
+            "different entry set")
+    for r in requests:
+        detail = r["detail"]
+        key = detail["batch_key"]
+        require(sources[key] == r["source"] and r["intent"]["legs"] == inputs[key]
+                and r["intent"]["idempotency_key"] == key
+                and r["intent"]["effective_date"] == DATE, "intent changed")
+        want = [dict(row, source_digest=tl.blake3_hex(
+            b"fpline.fa.source-line.v1\0" + r["source"].encode() + struct.pack("<Q", n)))
+                for n, row in enumerate(inputs[key])]
+        require(detail == dict(feed="fpline", effective_date=DATE, batch_key=key, rows=want)
+                and entry(book_id, key) == r["entry"], "foreign workpaper or destination")
+        dispatch = dict(vid=r["entry"], key=key, source=r["source"], detail=detail, intent=r["intent"])
+        require(tl.blake3_hex(encode(dispatch)) == r["dispatch"], "different dispatch commitment")
+    return requests, expected
+
+
+def native_legs(book, rows):
+    bid = bytes.fromhex(book.id)
+    def dim(n, name, value):
+        vid = vertex(b"fa:vid:dimension-value:v1", bid, name.encode(), value.encode())
+        return dict(dimension=n, value=vid[::-1].hex())
+    legs = []
+    for r in rows:
+        dims = [dim(1, "legal_entity", r["entity"])]
+        if r["dimensions"]:
+            require(r["dimensions"] == {"project": "P1"}, "unexpected dimension")
+            dims.append(dim(4, "project", "P1"))
+        account = vertex(b"fa:vid:account:v1", bid, r["account"].encode())[::-1].hex()
+        legs.append(dict(side=r["side"], amount=r["amount"], account=account, dimension_set=dims))
+    return legs
+
+
+def upload(book, file, mime):
+    doc = book.one("document", "add", file, "--kind", "Workpaper", "--grade", "AgentUpload",
+                   "--mime", mime, event="document")
+    require(doc["grade"] == "AgentUpload" and doc["kind"] == "Workpaper", "unexpected grade")
+    # A second embedded simulation identity, never independent review.
+    review = book.one("attest", "review", doc["oid"], "--as", REVIEWER,
+                      principal=REVIEWER, event="attestation_recorded")
+    require(review["subject"] == doc["oid"] and review["claim"] == "Reviewed", "review mismatch")
+    return doc, review["attestation_vid"]
+
+
+def post(book, request):
+    detail = request["detail"]
+    key = detail["batch_key"]
+    vid = request["entry"]
+    require(len(key.encode()) <= 64 and entry(book.id, key) == vid, "invalid entry identity")
+    path = book.directory / vid
+    file = save(path.with_suffix(".json"), detail)
+    workpaper = path.with_suffix(".bin")
+    d = book.one("subledger", "detail", "--input", file, "--out", workpaper,
+                 event="external_subledger_detail")
+    require(d["batch_key"] == key and d["detail_rows"] == len(detail["rows"])
+            and d["encoded_bytes"] <= 8192
+            and bytes.fromhex(d["bytes"]) == workpaper.read_bytes(), "changed workpaper")
+    doc, review = upload(book, workpaper, "application/vnd.franken.subledger-detail.v1")
+    require(doc["oid"] == d["document_oid"] and doc["doc_commit"] == d["doc_commit"],
+            "evidence substitution")
+    path = path.with_suffix(".plan")
+    plan = book.one("subledger", "feed", "--document", "D:" + doc["oid"], "--date", DATE,
+                    "--key", key, "--dry-run", "--plan-out", path, event="plan")
+    evidence = [dict(doc_commit=doc["doc_commit"], document_oid=doc["oid"], role=1)]
+    require(plan["principal"] == principal("operator")[::-1].hex()
+            and plan["idempotency_key"] == key.encode().hex()
+            and plan["effective_date"] == DATE and plan["period"] == PERIOD
+            and plan["evidence"] == evidence, "wrong plan scope or evidence")
+    legs = native_legs(book, detail["rows"])
+    want = Counter(map(encode, legs))
+    observed = [dict(account=r["account_vid"], side=r["side"], amount=r["amount"],
+                     dimension_set=r["dimensions"]) for r in plan["legs"]]
+    require(Counter(map(encode, observed)) == want, "plan omits or changes a register")
+    expectation = dict(
+        book=book.id, pin=book.binary.pin, entry=vid, principal="operator", key=key,
+        source=request["source"], dispatch=request["dispatch"], period=PERIOD,
+        evidence=evidence, review=review, intent_digest=plan["intent_digest"],
+        proposal_digest=plan["proposal_digest"], plan_digest=plan["plan_digest"],
+        certificate_digest=plan["certificate_digest"])
+    receipt = book.commit_once(path, expectation)
+    stored = book.one("entry", "show", vid, event="entry")
+    require(stored["found"] is True and stored["vid"] == vid and stored["effective_date"] == DATE
+            and stored["proposal_digest"] == plan["proposal_digest"]
+            and stored["entry_digest"] == receipt["entry_digest"]
+            and stored["recorded_at"] == receipt["recorded_at"], "durable entry differs from receipt")
+    verified = book.one("subledger", "verify-feed", vid, event="external_subledger_reconciled")
+    require(verified["entry"] == vid and verified["reconciled"] is True
+            and verified["batch_key"] == key and verified["effective_date"] == DATE
+            and verified["feed"] == "fpline" and verified["detail_rows"] == len(legs)
+            and verified["document_oid"] == doc["oid"] and verified["doc_commit"] == doc["doc_commit"]
+            and verified["review"] == review and verified["reviewer"] == principal(REVIEWER)[::-1].hex()
+            and verified["recorded_at"] == receipt["recorded_at"]
+            and Counter(map(encode, verified["summary_legs"])) == want, "feed reconciliation failed")
+    return vid
+
+
+def certified(book, expected):
+    path = book.directory / "march.cert"
+    trial, cert = book.call("tb", "--period", PERIOD, "--certificate-out", path)
+    original = (book.directory / f"{book.ordinal:04}.ndjson").read_bytes().splitlines(keepends=True)[0]
+    require(trial["event"] == "trial_balance" and cert["event"] == "report_certificate",
+            "wrong report type")
+    replay = book.one("replay", path, event="trial_balance")
+    require(original == (book.directory / f"{book.ordinal:04}.ndjson").read_bytes(),
+            "trial-balance replay changed bytes")
+    require(encode(trial["data"]) == encode(replay) and replay["balanced"] is True
+            and replay["known_at"] == cert["data"]["known_at"], "certificate mismatch")
+    balances = {}
+    for row in replay["rows"]:
+        code = row["code"]
+        require(code not in balances and not cents(row["credits_pending"])
+                and not cents(row["debits_pending"]), "duplicate account or pending balance")
+        balances[code] = [cents(row["debits"]), cents(row["credits"])]
+    require(expected == balances, "native debit/credit totals differ from input")
+    return dict(oid=cert["data"]["oid"], output_digest=cert["data"]["output_digest"],
+                known_at=replay["known_at"], trial=balances)
+
+
+def portable(book, report, verifier, *, check_tamper=False):
+    checkpoint = book.one("checkpoint", "create", "--grant", "witness", event="checkpoint_created")
+    key = checkpoint["public_key"]
+    require(checkpoint["book"] == book.id and checkpoint["through_seq"] >= report["known_at"],
+            "checkpoint does not cover this book and prefix")
+    directory = book.directory
+    bundle, receipt = directory / "march.fab", directory / "production.receipt"
+    export = book.one("bundle", "produce", "--certificate", directory / "march.cert",
+                      "--out", bundle, "--receipt-out", receipt, event="bundle_produced")
+    require(export["scope"] == "report" and export["checkpoint_public_key"] == key
+            and export["byte_len"] == bundle.stat().st_size, "incorrect bundle or trust root")
+    # Never run a command string supplied by the producer. Trust the checkpoint
+    # collected before export and bind the expected certificate explicitly.
+    def verify(file, name):
+        result = verifier.run(["report", file, "--key", key, "--receipt", receipt,
+                               "--expect", report["oid"], "--json"], directory)
+        persist(directory / name, result.stdout)
+        data = json.loads(result.stdout, object_pairs_hook=unique)
+        require(data["v"] == 1 and data["tool"] == "fa-verify" and data["command"] == "report",
+                "bad verifier envelope")
+        return result.returncode, data
+    code, valid = verify(bundle, "verified.json")
+    require(code == 0 and valid["verdict"] == "verified" and valid["checks"]
+            and all(c["result"] == "pass" for c in valid["checks"])
+            and any(c["check"] == "production_receipt" for c in valid["checks"]),
+            "offline verification failed")
+    if check_tamper:
+        changed = bytearray(bundle.read_bytes())
+        changed[len(changed) // 2] ^= 1
+        wrong = persist(directory / "one-byte-change.fab", changed)
+        code, failed = verify(wrong, "tampered.json")
+        require(code == 8 and failed["verdict"] == "failed", "expected exit 8 for altered bundle")
+    return dict(verifier=verifier.pin, digest=export["digest"], checkpoint=checkpoint["oid"],
+                checks=len(valid["checks"]), tamper_checked=check_tamper)
+
+def signed(amount):
+    return -cents(amount[1:]) if amount.startswith("-") else cents(amount)
+
+
+def tax_adjustment(book, accounts, report):
+    # For this scenario, regulated GAAP equals FERC. The separate sensitivity
+    # below never enters this native parent. Assume 25% extra depreciation.
+    layer = prepare(book.binary, book.directory.parent / "tax", accounts)
+    layer.one("recon", "anchor", "--parent-book", book.path, "--grant", "schema_change",
+              event="adjustment_layer_anchored")
+    extra = round(Fraction(report["trial"]["403"][0], 4))
+    require(extra > 0, "additional tax depreciation rounds to zero")
+    reason = "M1-TEMP-DEPRECIATION"
+    intent = dict(effective_date=DATE, idempotency_key="synthetic-tax-march",
+                  description="Synthetic additional tax depreciation",
+                  legs=[leg("debit", "403", extra), leg("credit", "108", extra)])
+    file = save(layer.directory / "adjustment.json", intent)
+    source = save(layer.directory / "assumption.json", dict(
+        reason="TaxBasis", native_reason=reason, parent_certificate=report["oid"],
+        assumption="additional quarter of book depreciation", extra_cents=extra))
+    doc, _ = upload(layer, source, "application/json")
+    layer.one("recon", "post", "--reason-code", reason, "--intent", file, "--evidence", doc["oid"])
+    recon = layer.one("recon", "book-to-book", "--period", PERIOD, "--parent-book", book.path,
+                      event="book_to_book_reconciled")
+    expected = {k: dr - cr for k, (dr, cr) in report["trial"].items()}
+    changes = {"403": extra, "108": -extra}
+    result = {}
+    for r in recon["rows"]:
+        code = r["code"]
+        require(code not in result and signed(r["parent_net"]) == expected.get(code, 0)
+                and signed(r["adjustments_net"]) == changes.get(code, 0)
+                and signed(r["layered_net"]) == expected.get(code, 0) + changes.get(code, 0),
+                f"unexplained book-to-book difference on {code}")
+        if code in changes:
+            explanation, = r["explanations"]
+            require(explanation["reason_code"] == reason and explanation["permanent"] is False,
+                    "reason lost on tax reconciliation")
+        result[code] = signed(r["layered_net"])
+    require(expected.keys() <= result.keys(), "incomplete tax reconciliation")
+    return dict(bridge_digest=recon["bridge_digest"], reason="TaxBasis", native_reason=reason,
+                adjustment_cents=extra, net_cents=result)
+
+
+def analysis(report, tax):
+    net = {k: dr - cr for k, (dr, cr) in report["trial"].items()}
+    revenue, operating, depreciation = -net["489.2"], net["853"], net["403"]
+    debt, equity = -net["432"], -net["419.1"]
+    require(net["107"] == debt + equity and net["131"] == revenue - operating
+            and net["108"] == -depreciation, "regulatory bridge did not tie")
+    income = revenue - operating - depreciation + debt + equity
+    tax_income = -sum(tax["net_cents"][k] for k in ("489.2", "853", "403", "432", "419.1"))
+    require(income - tax_income == tax["adjustment_cents"], "unexplained income residual")
+    return dict(units="USD cents", regulatory=dict(cwip_added=net["107"], afudc_debt=debt,
+                afudc_equity=equity, operating_income=revenue-operating-depreciation),
+                gaap=dict(assumption="regulated, same book basis", pretax_income=income),
+                sensitivity=dict(assumption="remove equity AFUDC only, hold debt constant",
+                                 reason=REASONS[1], pretax_income=income-equity, cwip_added=debt,
+                                 native_reason_qualified=False),
+                tax=dict(illustrative_income=tax_income, extra_depreciation=tax["adjustment_cents"]),
+                investor=dict(transport_revenue=revenue, cash_operating_surplus=revenue-operating,
+                              noncash_financing_credit=debt+equity,
+                              cash_operating_margin_bps=round(Fraction((revenue-operating)*10000, revenue))))
+
+
+def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False, paths=None):
+    gas = chart("201", compiler)
+    oil = chart("352", compiler)
+    summaries = []
+    for i in range(samples):
+        directory = root / f"episode-{i:02}"
+        directory.mkdir(mode=0o700)
+        book = prepare(fa, directory / "regulatory", gas)
+        if i == 0:
+            prepare(fa, root / "oil", oil, period=False)
+        requests, balances = scenario(book.directory, book.id, compiler, i, paths)
+        entries = [post(book, r) for r in requests]
+        report = certified(book, balances)
+        tax = tax_adjustment(book, gas, report)
+        offline = portable(book, report, verifier, check_tamper=check_tamper) if verifier else None
+        output = dict(sample=i, book=book.id, entries=entries, certificate=report, tax=tax,
+                      analysis=analysis(report, tax), offline=offline)
+        save(directory / "month.json", output)
+        summaries.append(output)
+    return dict(mode=("retained-simulation" if paths else "outbox-differential" if compiler else "fa-only"),
+                simulation=True, independent_review=False, admission="NOT-RUN",
+                fa=fa.pin, compiler=compiler.pin if compiler else None,
+                charts={"201": len(gas), "352": len(oil)}, episodes=len(summaries),
+                differential_episodes=len(summaries) if compiler else 0,
+                entries=sum(len(s["entries"]) for s in summaries), first=summaries[0])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fa", type=Path, required=True)
+    parser.add_argument("--fa-blake3", required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--compiler", type=Path)
+    group.add_argument("--reference", action="store_true", help="FA only, no Rust or shadow claims")
+    parser.add_argument("--compiler-blake3")
+    parser.add_argument("--outbox", type=Path, nargs=4,
+                        help="four retained March simulation files, signature secret via stdin")
+    parser.add_argument("--verifier", type=Path)
+    parser.add_argument("--verifier-blake3")
+    parser.add_argument("--samples", type=int, default=1)
+    parser.add_argument("--scratch", type=Path, default=os.environ.get("BIG_SCRATCH"))
+    args = parser.parse_args()
+    require(not args.outbox or (args.compiler and args.samples == 1),
+            "retained simulation requires a compiler and exactly one episode")
+    require(1 <= args.samples <= 50 and args.scratch and args.scratch.is_dir(),
+            "provide a scratch directory and 1..50 samples")
+    root = Path(tempfile.mkdtemp(prefix="fa-month-", dir=args.scratch.resolve()))
+    print(f"Isolated simulation at {root}", file=sys.stderr, flush=True)
+    fa = Executable(root, args.fa, "fa", args.fa_blake3, tl.blake3_file)
+    compiler = (Executable(root, args.compiler, "compiler", args.compiler_blake3, tl.blake3_file)
+                if args.compiler else None)
+    verifier = (Executable(root, args.verifier, "fa-verify", args.verifier_blake3, tl.blake3_file)
+                if args.verifier else None)
+    result = run_months(root, fa, compiler, args.samples, verifier, paths=args.outbox)
+    save(root / "result.json", result)
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as err:
+        sys.exit(f"FA month stopped: {err}")

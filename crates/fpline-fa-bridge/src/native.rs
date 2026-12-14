@@ -40,8 +40,8 @@ pub fn named_principal(name: &str) -> Result<u128, BridgeError> {
 
 /// FA prints opaque book bytes in order and vertex IDs as hexadecimal u128.
 pub fn entry_vid(book: [u8; 16], principal: u128, key: &str) -> Result<String, BridgeError> {
-    if key.is_empty() || book == [0; 16] || principal == 0 {
-        return Err(invalid("missing FA destination"));
+    if key.is_empty() || key.len() > 64 || book == [0; 16] || principal == 0 {
+        return Err(invalid("invalid FA destination or idempotency key"));
     }
     let raw = vertex(
         b"fa:vid:entry:v1",
@@ -86,8 +86,8 @@ fn request(doc: &OutboxDocument, dest: &Destination) -> Result<NativeRequest, Br
     }
     // The feed accepts a 128-byte batch ID but FA PostEntry limits the
     // idempotency key to 64. Never truncate, hash or otherwise change it.
-    if key.len() > 64 || body.workpaper.is_none() || body.evidence_refs.is_empty() {
-        return Err(invalid("expected bounded feed key and workpaper evidence"));
+    if body.workpaper.is_none() || body.evidence_refs.is_empty() {
+        return Err(invalid("expected workpaper evidence"));
     }
     let entry = body
         .entry

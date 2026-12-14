@@ -176,6 +176,29 @@ fn packet(
             ])
         })
         .collect();
+    let register = fold
+        .register
+        .iter()
+        .map(|r| {
+            obj([
+                ("key", V::string(&r.key)),
+                ("entity", V::string(&r.entity)),
+                ("account", V::string(&r.account)),
+                ("side", V::string(r.side.as_str())),
+                ("currency", V::string(&r.currency)),
+                ("minor", V::string(r.minor.to_string())),
+                (
+                    "dimensions",
+                    V::Object(
+                        r.dimensions
+                            .iter()
+                            .map(|(k, v)| (k.clone(), V::string(v)))
+                            .collect(),
+                    ),
+                ),
+            ])
+        })
+        .collect();
     let outbox = docs
         .iter()
         .map(|doc| -> Result<V> { Ok(parse_source_json(&doc.encode_json()?)?) })
@@ -183,6 +206,7 @@ fn packet(
     Ok(obj([
         ("requests", V::Array(rows)),
         ("shadow", V::Array(balances)),
+        ("register", V::Array(register)),
         ("outbox", V::Array(outbox)),
         ("basis_state", V::string(fold.basis_state().as_str())),
         ("fold_digest", V::string(fold.fold_digest)),
@@ -190,32 +214,51 @@ fn packet(
     ]))
 }
 
-fn run(args: &[String]) -> Result<V> {
+fn signing_input(mut input: impl Read) -> Result<String> {
+    let mut secret = String::new();
+    input.by_ref().take(4097).read_to_string(&mut secret)?;
+    if secret.len() > 4096 || secret.trim().is_empty() {
+        return Err("supply the outbox signing secret on stdin".into());
+    }
+    secret.truncate(secret.trim_end_matches(['\r', '\n']).len());
+    Ok(secret)
+}
+
+fn run(args: &[String], input: impl Read) -> Result<V> {
     let chart = ChartOfAccounts::from_toml(PART201)?;
     match args {
-        [op,part] if op=="chart" => match part.as_str(){
-            "201"=>chart_json(&chart),"352"=>chart_json(&ChartOfAccounts::from_toml(PART352)?),_=>Err("unknown chart".into())},
-        [op,book_id,sample] if op=="month" => {
-            let dest=destination(book_id,"RC","operator")?;
-            // This key is deliberately confined to deterministic simulation fixtures.
-            let secret="synthetic-bd196-only";
-            packet(&month(sample.parse()?,secret)?,secret,&dest,&chart)
+        [op, part] if op == "chart" => match part.as_str() {
+            "201" => chart_json(&chart),
+            "352" => chart_json(&ChartOfAccounts::from_toml(PART352)?),
+            _ => Err("unknown chart".into()),
         },
-        [op,id,book,operator,files @ ..] if op=="compile" && !files.is_empty() => {
-            let mut secret=String::new();
-            std::io::stdin().take(4097).read_to_string(&mut secret)?;
-            if secret.len()>4096 || secret.trim().is_empty() {return Err("supply the outbox signing secret on stdin".into());}
-            let secret=secret.trim_end_matches(['\r','\n']);
-            let mut log=OutboxLog::new(secret)?;
-            for f in files{
-                let mut buf=Vec::new();
-                fs::File::open(f)?.take(1_048_577).read_to_end(&mut buf)?;
-                if buf.len()>1_048_576 {return Err("oversize outbox".into());}
+        [op, book_id, sample] if op == "month" => {
+            let dest = destination(book_id, "RC", "operator")?;
+            let secret = signing_input(input)?;
+            packet(&month(sample.parse()?, &secret)?, &secret, &dest, &chart)
+        }
+        [op, id, book, operator, files @ ..] if op == "compile" && !files.is_empty() => {
+            let dest = destination(id, book, operator)?;
+            let secret = signing_input(input)?;
+            let mut log = OutboxLog::new(secret.as_str())?;
+            let mut remaining = fpline_formats::testlog::MAX_RECORD_BYTES;
+            for f in files {
+                let mut buf = Vec::new();
+                fs::File::open(f)?
+                    .take(remaining as u64 + 1)
+                    .read_to_end(&mut buf)?;
+                remaining = remaining
+                    .checked_sub(buf.len())
+                    .ok_or("oversize outbox set")?;
                 log.append_json_bytes(&buf)?;
             }
-            packet(log.documents(),secret,&destination(id,book,operator)?,&chart)
+            packet(log.documents(), &secret, &dest, &chart)
         }
-        _=>Err("expected chart 201|352, month BOOK_ID SAMPLE, or compile BOOK_ID BOOK PRINCIPAL OUTBOX...".into()),
+        _ => Err(concat!(
+            "expected chart 201|352, month BOOK_ID SAMPLE, ",
+            "or compile BOOK_ID BOOK PRINCIPAL OUTBOX..."
+        )
+        .into()),
     }
 }
 fn destination(id: &str, book: &str, principal: &str) -> Result<Destination> {
@@ -230,7 +273,10 @@ fn destination(id: &str, book: &str, principal: &str) -> Result<Destination> {
     })
 }
 fn main() -> Result<()> {
-    let result = run(&std::env::args().skip(1).collect::<Vec<_>>())?;
+    let result = run(
+        &std::env::args().skip(1).collect::<Vec<_>>(),
+        std::io::stdin().lock(),
+    )?;
     std::io::stdout().write_all(&encode_sorted_json(&result)?)?;
     Ok(())
 }
@@ -242,7 +288,11 @@ mod tests {
     fn signed_march_and_fifty_samples() {
         let mut folds = std::collections::BTreeSet::new();
         for i in 0..50 {
-            let p = run(&["month".into(), "01".repeat(16), i.to_string()]).unwrap();
+            let p = run(
+                &["month".into(), "01".repeat(16), i.to_string()],
+                &b"test-only\n"[..],
+            )
+            .unwrap();
             assert_eq!(
                 p.get("basis_state").unwrap().as_str(),
                 Some("ShadowUncertified")
@@ -253,5 +303,12 @@ mod tests {
             };
             assert_eq!(rows.len(), 4);
         }
+    }
+
+    #[test]
+    fn reject_overlong_or_missing_signing_input() {
+        assert!(signing_input(&b" \n"[..]).is_err());
+        assert!(signing_input(&[b'x'; 4097][..]).is_err());
+        assert_eq!(signing_input(&b" a \r\n"[..]).unwrap(), " a ");
     }
 }

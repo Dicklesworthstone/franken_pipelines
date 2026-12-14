@@ -48,8 +48,8 @@ The plan describes a system that keeps the evidence attached, end to end:
   `curve25519-dalek`), `fsqlite-{func,pager,wal}` transitive `rand` dependencies, and `franken-{decision,evidence,kernel}`
   license-file packaging vs `L-4`; external-host harvest runs beyond loopback fixtures and `BD-232` manual terms readings
   remain pending; `BD-008` requires native macOS `mmini` lanes `L3`/`L4`; and the M1–M6 hydraulic simulator, agent gym,
-  and live `franken_accounting` runtime integration (beyond the `D-12` `fpline-fa-bridge` outbox/shadow executor) are
-  not yet built. Each crate's `CONTRACT.md` records its exact working scope and gaps.
+  and production posting to `franken_accounting` remain open. The [FA satellite](#reconcile-a-synthetic-pipeline-month)
+  can post synthetic money movements to isolated FA books. Ratebase has no dependency on it.
 - **The plan has been through nine review rounds**, five on the whole plan and four fed by bead polishing. It
   reassembles cleanly: `plan_lint.py --require-lmeaning --require-reg-parity` passes in TOML mode with 0 errors,
   272 canonical refusal codes, and baseline parity.
@@ -358,6 +358,47 @@ perform acquisition or authorize access.
 The capture integration test uses a local HTTP server and validates its structured testlog. It does not fetch
 production data. The negative Clippy probe checks that direct platform math calls cannot silently bypass `core::det`.
 
+## Reconcile a synthetic pipeline month
+
+[BD-196](satellites/fpline-fa-conformance/) exercises a synthetic gas company's March 2026 transportation
+receipts, compressor costs, group depreciation and construction financing. It imports the Part 201 and
+Part 352 posting accounts into separate books. Only USD flows enter FA. The Python 3.11+ driver creates
+a private directory under `BIG_SCRATCH` and accepts no existing destination book. It retains the exact
+plans, source detail, commit receipts, reconciliations and trial-balance certificates there.
+
+For an FA-only run, supply paths and independently trusted 64-character lowercase BLAKE3 digests.
+
+```bash
+python3 -B satellites/fpline-fa-conformance/monthly.py \
+    --reference --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3" \
+    --verifier "$FPLINE_FA_VERIFY" --verifier-blake3 "$FPLINE_FA_VERIFY_BLAKE3"
+```
+
+The reference calculation uses exact fractions and cents. For the **Rust shadow comparison**, replace
+`--reference` with `--compiler "$FPLINE_FA_COMPILER" --compiler-blake3 "$COMPILER_BLAKE3"`.
+The compiler is the satellite's `fpline-fa-conformance` binary. Use `--samples 50` for 50 varied books.
+The driver generates a fresh ephemeral signing key for each synthetic episode and discards it after use.
+Each episode serializes, authenticates and reloads the signed outbox, compares each account, side, unit,
+entity and project, and checks the retained FA entry and report replay. To replay different amounts in
+the same four simulated slots, pass `--outbox REV OM DEP AF` with four signed files and supply the
+signing secret on stdin. The compiler alone also accepts `compile BOOK_ID BOOK PRINCIPAL OUTBOX...`
+for offline inspection of original entries. It emits requests on stdout without posting.
+
+Read `result.json` and each `episode-*/month.json` in the printed directory. The regulated scenario
+assumes identical FERC and GAAP balances, shows a separate equity AFUDC reversal sensitivity, and uses
+FA's native book-to-book reconciliation for illustrative extra tax depreciation of 25% of the book charge.
+The investor view separates noncash construction credits from operating cash surplus. All amounts are
+synthetic. The embedded reviewer is a simulation identity. An unresolved `.pending` with no matching
+`.receipt` means the outcome is indeterminate. Preserve the files and investigate before any new dispatch.
+
+The standalone Cargo integration test drives [the admission harness](tests/e2e/fa_conformance_harness.py).
+It also needs `FPLINE_FAD`, `FPLINE_FAD_BLAKE3` and the full `FPLINE_FA_REV` from the build manifest.
+The 100,000-entry measurement runs only if `FPLINE_FA_SCALE_RELEASE_BLAKE3` names the same verified
+release binary. Keep it unset for ordinary comparisons and debug builds.
+Absent or mismatched pins yield `NOT-RUN`. The harness records unfinished rows separately and
+`FPLINE_FA_REQUIRE_MATRIX=1` makes any incomplete run fail the integration test. These results have no
+authority to promote a `ShadowUncertified` fold, publish a filing or authorize production posting.
+
 ## Planning tools
 
 The planning tools use Python 3 with no additional dependencies:
@@ -373,8 +414,8 @@ python3 planning/tools/beads_diff.py diff <a> <b>                # change betwee
 
 - **[asupersync](https://github.com/Dicklesworthstone/asupersync)**: the structured-concurrency runtime;
 - **fsqlite ([frankensqlite](https://github.com/Dicklesworthstone/frankensqlite))**: storage;
-- **[franken_accounting](https://github.com/Dicklesworthstone/franken_accounting)**: the ledger. It pins a different
-  asupersync version, so it is reached through a subprocess bridge (§25);
+- [franken_accounting](https://github.com/Dicklesworthstone/franken_accounting) runs in a separate process
+  for accounting experiments. The isolated workspace keeps its runtime pins outside the main build (§25).
 - **[franken_mining](https://github.com/Dicklesworthstone/franken_mining)**: the worked example the plan borrows
   patterns from.
 
