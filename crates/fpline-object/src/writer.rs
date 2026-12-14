@@ -85,19 +85,15 @@ impl CasStore {
                 return Err(error);
             }
         };
-        // All input validations have completed, including exact EOF and SHA.
-        // Preflight reserves room for every child plus this final obligation.
-        let obligation_id = format!("obseal_{:08}", self.next_obligation_seq);
-        self.next_obligation_seq += 1;
-        let live = ObSealRecord {
-            obligation_id: obligation_id.clone(), root: manifest.root,
-            chunks: manifest.chunks.iter().map(|chunk| chunk.digest).collect(), status: ObSealStatus::Live,
-        };
-        self.write_obligation_with_fs(fs, &live)?;
-        self.obligations.insert(obligation_id.clone(), live);
+        let _guard = self.lock_mutation()?;
+        for child in &children {
+            self.live_seal(fs, child)?;
+        }
+        let chunks = manifest.chunks.iter().map(|chunk| chunk.digest).collect();
+        let obligation_id = self.reserve_seal(fs, manifest.root, chunks)?;
         // Linear handoff: the final record protects all chunks before any child
         // loses its live status. A fault leaves the remaining records intact.
-        for child in children { self.abort_seal_with_fs(fs, &child)?; }
+        for child in children { self.abort_locked(fs, &child)?; }
         Ok((manifest, obligation_id))
     }
 

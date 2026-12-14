@@ -548,9 +548,8 @@ fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
     let mut s_max2 = CasStore::open_with_chunk_size(&d_max, 64).expect("reload u64::MAX - 1");
     assert!(s_max2.put_bytes(b"overflow-check").is_err(), "next stage at u64::MAX must fail cleanly via checked_add");
 
-    // Wave-8 D-MED #2 / Wave-9 SD-LOW #7: race appearing between cas.rs:786 and storage.rs:605
-    // (2nd path_present probe) hits publish_durable_with_fs fast-path (preserved_existing=true, 0 internal
-    // dir flushes), proving cas.rs:800-802 itself performs the exact single roots_dir flush!
+    // A peer installs the same root between the CAS and durable publisher probes.
+    // The publisher must sync the preserved name exactly once across both layers.
     struct RacingRootFs {
         files: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
         root_path: std::path::PathBuf,
@@ -680,4 +679,218 @@ fn wave7_cas_rejects_chunk_symlinks_and_spoofed_obseal_filenames() {
         let e_put = cas_swap.put_bytes(b"after-swap").err().expect("swapped chunks dir must fail put_bytes");
         assert!(format!("{e_put:?}").contains("identity changed"), "got {e_put:?}");
     }
+}
+
+#[test]
+fn stale_handles_never_reuse_or_reverse_a_journal_decision() {
+    use fpline_runtime::storage::OsDurableFs;
+    let dir = temp_cas_dir("multi-handle");
+    let mut a = CasStore::open(&dir).unwrap();
+    let mut b = CasStore::open(&dir).unwrap();
+    let mut os = OsDurableFs::new();
+    let (first, id) = a.stage_bytes_with_fs(&mut os, b"first", None).unwrap();
+    let (second, other_id) = b.stage_bytes_with_fs(&mut os, b"second", None).unwrap();
+    assert_ne!(id, other_id);
+    let mut stale = CasStore::open(&dir).unwrap();
+    a.commit_root_with_fs(&mut os, &first, &id).unwrap();
+    b.abort_seal(&other_id).unwrap();
+    assert!(matches!(
+        stale.abort_seal(&id),
+        Err(CasError::ObligationAlreadyResolved {
+            status: ObSealStatus::Committed,
+            ..
+        })
+    ));
+    assert!(matches!(
+        stale.commit_root_with_fs(&mut os, &second, &other_id),
+        Err(CasError::ObligationAlreadyResolved {
+            status: ObSealStatus::Aborted,
+            ..
+        })
+    ));
+    assert!(stale.gc_by_reachability(&[]).is_err());
+    stale.reload_from_disk().unwrap();
+    assert_eq!(stale.get_verified(first.root).unwrap().1, b"first");
+    assert!(!stale.has_root(second.root));
+    assert_eq!(stale.obligations()[&id].status, ObSealStatus::Committed);
+    assert_eq!(stale.obligations()[&other_id].status, ObSealStatus::Aborted);
+    assert_eq!(stale.ob_seal_conservation().reserved, 2);
+}
+
+#[test]
+fn stale_collection_refuses_new_peer_seals_before_touching_a_shared_chunk() {
+    use fpline_runtime::storage::OsDurableFs;
+    let dir = temp_cas_dir("gc-peer");
+    let mut earlier = CasStore::open_with_chunk_size(&dir, 4).unwrap();
+    let (old, _) = earlier.put_bytes(b"sameAAAA").unwrap();
+    let mut later = CasStore::open_with_chunk_size(&dir, 4).unwrap();
+    let mut os = OsDurableFs::new();
+    let (new, seal) = later
+        .stage_bytes_with_fs(&mut os, b"sameBBBB", None)
+        .unwrap();
+    assert_eq!(old.chunks[0].digest, new.chunks[0].digest);
+    assert!(earlier.gc_by_reachability_with_fs(&mut os, &[]).is_err());
+    assert_eq!(earlier.get_verified(old.root).unwrap().1, b"sameAAAA");
+    earlier.reload_from_disk().unwrap();
+    assert_eq!(
+        earlier.verify_collectable(new.root, &[]),
+        Err(CasError::SealProtected {
+            root: new.root,
+            obligation_id: seal.clone()
+        })
+    );
+    let report = earlier.gc_by_reachability(&[]).unwrap();
+    assert!(report.collected_roots.contains(&old.root));
+    assert!(report.retained_chunks.contains(&old.chunks[0].digest));
+    later.commit_root_with_fs(&mut os, &new, &seal).unwrap();
+    let after = CasStore::open_with_chunk_size(&dir, 4).unwrap();
+    assert_eq!(after.get_verified(new.root).unwrap().1, b"sameBBBB");
+}
+
+#[test]
+fn failed_reload_never_exposes_a_partial_inventory_or_permits_a_sweep() {
+    use fpline_runtime::storage::OsDurableFs;
+    let dir = temp_cas_dir("atomic-reload");
+    let mut store = CasStore::open(&dir).unwrap();
+    let (published, _) = store.put_bytes(b"published").unwrap();
+    let (staged, live) = store
+        .stage_bytes_with_fs(&mut OsDurableFs::new(), b"staged", None)
+        .unwrap();
+    let before = store.obligations().clone();
+    let bad = dir.join("journal").join("000_invalid.obseal");
+    fs::write(&bad, b"truncated journal").unwrap();
+    assert!(store.reload_from_disk().is_err());
+    assert_eq!(store.obligations(), &before);
+    assert!(store.has_root(published.root));
+    assert!(store.has_chunk(staged.chunks[0].digest));
+    assert!(store.gc_by_reachability(&[]).is_err());
+    assert_eq!(
+        fs::read(store.chunk_path(staged.chunks[0].digest)).unwrap(),
+        b"staged"
+    );
+    assert_eq!(store.get_verified(published.root).unwrap().1, b"published");
+    fs::rename(bad, dir.join("damaged-journal-evidence")).unwrap();
+    store.reload_from_disk().unwrap();
+    store.abort_seal(&live).unwrap();
+    assert_eq!(store.ob_seal_conservation().aborted, 1);
+}
+
+#[test]
+fn gc_validates_all_anchors_and_payloads_before_any_unlink() {
+    let dir = temp_cas_dir("gc-integrity");
+    let mut store = CasStore::open(&dir).unwrap();
+    let (orphan, _) = store
+        .put_bytes(b"must remain until a complete mark")
+        .unwrap();
+    let missing = hash::hash(b"absent root");
+    let mut anchors = [AnchorRetention {
+        anchor_id: "old-cut".into(),
+        roots: BTreeSet::from([missing]),
+    }];
+    assert_eq!(
+        store.gc_by_reachability(&anchors),
+        Err(CasError::MissingRoot { root: missing })
+    );
+    let (retained, _) = store.put_bytes(b"retained").unwrap();
+    anchors[0].roots = BTreeSet::from([retained.root]);
+    let chunk = store.chunk_path(retained.chunks[0].digest);
+    fs::write(&chunk, b"corrupt!").unwrap();
+    assert!(matches!(
+        store.gc_by_reachability(&anchors),
+        Err(CasError::ChunkDigestMismatch { .. })
+    ));
+    assert_eq!(
+        store.get_verified(orphan.root).unwrap().1,
+        b"must remain until a complete mark"
+    );
+    fs::write(&chunk, b"retained").unwrap();
+    assert!(
+        store
+            .gc_by_reachability(&anchors)
+            .unwrap()
+            .collected_roots
+            .contains(&orphan.root)
+    );
+    assert_eq!(store.get_verified(retained.root).unwrap().1, b"retained");
+}
+
+#[cfg(unix)]
+#[test]
+fn mutation_requires_the_original_uncontended_journal() {
+    use fpline_runtime::storage::OsDurableFs;
+    let dir = temp_cas_dir("mutation-identity");
+    let mut store = CasStore::open(&dir).unwrap();
+    let mut os = OsDurableFs::new();
+    let (manifest, seal) = store.stage_bytes_with_fs(&mut os, b"live", None).unwrap();
+    let journal = dir.join("journal");
+    let lock = fs::File::open(&journal).unwrap();
+    lock.try_lock().unwrap();
+    assert!(store.abort_seal(&seal).is_err());
+    assert!(store.put_bytes(b"blocked").is_err());
+    assert!(store.gc_by_reachability(&[]).is_err());
+    drop(lock);
+    let saved = dir.join("original-journal");
+    fs::rename(&journal, &saved).unwrap();
+    fs::create_dir(&journal).unwrap();
+    assert!(
+        store
+            .commit_root_with_fs(&mut os, &manifest, &seal)
+            .is_err()
+    );
+    assert!(store.abort_seal_with_fs(&mut os, &seal).is_err());
+    assert!(
+        store
+            .stage_bytes_with_fs(&mut os, b"replaced", None)
+            .is_err()
+    );
+    assert!(store.gc_by_reachability_with_fs(&mut os, &[]).is_err());
+    assert_eq!(fs::read_dir(&journal).unwrap().count(), 0);
+    assert!(!store.root_path(manifest.root).exists());
+    fs::rename(&journal, dir.join("replacement-journal")).unwrap();
+    fs::rename(saved, journal).unwrap();
+    store
+        .commit_root_with_fs(&mut os, &manifest, &seal)
+        .unwrap();
+    assert_eq!(store.get_verified(manifest.root).unwrap().1, b"live");
+}
+
+#[test]
+fn stream_handoff_cannot_overwrite_a_peer_reservation_made_during_input() {
+    use fpline_object::StreamWriteOptions;
+    use std::io::{self, Read};
+
+    struct PeerAtEof<'a>(&'a mut CasStore);
+    impl Read for PeerAtEof<'_> {
+        fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
+            self.0.put_bytes(b"peer").map_err(io::Error::other)?;
+            Ok(0)
+        }
+    }
+
+    let dir = temp_cas_dir("stream-interleaving");
+    let mut writer = CasStore::open_with_chunk_size(&dir, 4).unwrap();
+    let mut peer = CasStore::open_with_chunk_size(&dir, 4).unwrap();
+    let bytes = b"data";
+    let mut input = bytes.as_slice().chain(PeerAtEof(&mut peer));
+    let options = StreamWriteOptions {
+        max_bytes: 4,
+        expected_bytes: Some(4),
+        expected_sha256: Some(hash::sha256_bytes(bytes)),
+    };
+    let (manifest, seal) = writer.put_reader(&mut input, options).unwrap();
+    let restarted = CasStore::open_with_chunk_size(&dir, 4).unwrap();
+    let other = build_merkle_layout(b"peer").root;
+    assert_eq!(restarted.obligations()[&seal].root, manifest.root);
+    assert_eq!(restarted.get_verified(manifest.root).unwrap().1, bytes);
+    assert_eq!(restarted.get_verified(other).unwrap().1, b"peer");
+    let counts = restarted.ob_seal_conservation();
+    assert_eq!(
+        (
+            counts.reserved,
+            counts.committed,
+            counts.aborted,
+            counts.live
+        ),
+        (3, 2, 1, 0)
+    );
 }

@@ -371,6 +371,7 @@ pub enum CasError {
     ObligationAlreadyResolved { obligation_id: String, status: ObSealStatus },
     ObligationNotFound { obligation_id: String },
     AnchorProtected { root: Digest, anchor_id: String },
+    SealProtected { root: Digest, obligation_id: String },
     Io { detail: String },
 }
 
@@ -414,6 +415,9 @@ impl fmt::Display for CasError {
             }
             Self::AnchorProtected { root, anchor_id } => {
                 write!(f, "cannot collect CAS root {root}: protected by anchor `{anchor_id}`")
+            }
+            Self::SealProtected { root, obligation_id } => {
+                write!(f, "cannot collect CAS root {root}: protected by live OB-SEAL `{obligation_id}`")
             }
             Self::Io { detail } => write!(f, "CAS I/O error: {detail}"),
         }
@@ -591,13 +595,38 @@ impl CasStore {
         Ok(())
     }
 
+    /// Serialize journal transitions and collection across independently opened
+    /// stores. The directory itself is pinned, so there is no lock file to
+    /// recreate or accidentally replace. Never hold this across a stream read.
+    fn lock_mutation(&self) -> Result<fs::File, CasError> {
+        self.verify_pinned_dirs()?;
+        let journal = fs::File::open(&self.journal_dir).map_err(|e| CasError::Io {
+            detail: format!("cannot open CAS journal directory for locking: {e}"),
+        })?;
+        journal.try_lock().map_err(|e| CasError::Io {
+            detail: format!("cannot lock CAS journal for mutation: {e}"),
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = journal.metadata().map_err(|e| CasError::Io {
+                detail: format!("cannot verify locked CAS journal: {e}"),
+            })?;
+            if (meta.dev(), meta.ino()) != self.pinned_dirs[3] {
+                return Err(CasError::Io { detail: "CAS journal changed while locking".into() });
+            }
+        }
+        self.verify_pinned_dirs()?;
+        Ok(journal)
+    }
+
     /// Scan durable chunks, published roots, and OB-SEAL journal records from disk.
     /// Any incomplete staged temporary files (`.staging.*.tmp`) remain invisible.
     pub fn reload_from_disk(&mut self) -> Result<(), CasError> {
         self.verify_pinned_dirs()?;
-        self.published_chunks.clear();
-        self.published_roots.clear();
-        self.obligations.clear();
+        let mut published_chunks = BTreeSet::new();
+        let mut published_roots = BTreeSet::new();
+        let mut obligations = BTreeMap::new();
         let reader = OsDurableFs::new();
 
         for entry in read_dir_sorted(&self.chunks_dir)? {
@@ -629,7 +658,7 @@ impl CasStore {
                         detail: format!("non-canonical chunk filename `{name}`"),
                     })
                 })?;
-                self.published_chunks.insert(digest);
+                published_chunks.insert(digest);
             }
         }
 
@@ -660,7 +689,7 @@ impl CasStore {
                         observed: manifest.root,
                     });
                 }
-                self.published_roots.insert(digest);
+                published_roots.insert(digest);
             }
         }
 
@@ -699,13 +728,20 @@ impl CasStore {
                 })?;
                 max_seq = max_seq.max(num);
             }
-            self.obligations.insert(rec.obligation_id.clone(), rec);
+            obligations.insert(rec.obligation_id.clone(), rec);
         }
-        self.next_obligation_seq = max_seq.checked_add(1).ok_or_else(|| {
+        let next_obligation_seq = max_seq.checked_add(1).ok_or_else(|| {
             CasError::Persist(PersistFault::VerificationFailed {
                 detail: "obseal sequence counter overflowed u64::MAX".to_owned(),
             })
         })?;
+        // A failed scan must leave the entire previous cut intact, especially
+        // the live reservations that protect staged chunks from collection.
+        self.verify_pinned_dirs()?;
+        self.published_chunks = published_chunks;
+        self.published_roots = published_roots;
+        self.obligations = obligations;
+        self.next_obligation_seq = next_obligation_seq;
         Ok(())
     }
 
@@ -787,6 +823,58 @@ impl CasStore {
         })
     }
 
+    // Caller holds the journal lock. Another handle may have consumed a
+    // sequence since open, including an indeterminate post-rename write.
+    fn reserve_seal<F: DurableFs>(
+        &mut self,
+        fs: &mut F,
+        root: Digest,
+        chunks: Vec<Digest>,
+    ) -> Result<String, CasError> {
+        let obligation_id = loop {
+            let seq = self.next_obligation_seq;
+            self.next_obligation_seq = seq.checked_add(1).ok_or_else(|| {
+                CasError::Persist(PersistFault::VerificationFailed {
+                    detail: "obseal sequence counter overflowed u64::MAX".to_owned(),
+                })
+            })?;
+            let id = format!("obseal_{seq:08}");
+            if !fs.path_present(&self.journal_dir.join(format!("{id}.obseal"))) {
+                break id;
+            }
+        };
+        let live = ObSealRecord {
+            obligation_id: obligation_id.clone(), root, chunks, status: ObSealStatus::Live,
+        };
+        self.write_obligation_with_fs(fs, &live)?;
+        self.obligations.insert(obligation_id.clone(), live);
+        Ok(obligation_id)
+    }
+
+    fn read_seal<F: DurableFs>(&self, fs: &F, id: &str) -> Result<ObSealRecord, CasError> {
+        let path = self.journal_dir.join(format!("{id}.obseal"));
+        ObSealRecord::decode_frame(&fs.read_bytes_bounded(&path, MAX_MANIFEST_FRAME_BYTES)?)
+    }
+
+    // Never use a stale in-memory Live state to overwrite a peer's decision.
+    fn live_seal<F: DurableFs>(&self, fs: &F, id: &str) -> Result<ObSealRecord, CasError> {
+        let expected = self.obligations.get(id).ok_or_else(|| CasError::ObligationNotFound {
+            obligation_id: id.to_owned(),
+        })?;
+        let stored = self.read_seal(fs, id)?;
+        if stored.status != ObSealStatus::Live {
+            return Err(CasError::ObligationAlreadyResolved {
+                obligation_id: id.to_owned(), status: stored.status,
+            });
+        }
+        if &stored != expected {
+            return Err(CasError::Persist(PersistFault::VerificationFailed {
+                detail: format!("OB-SEAL {id} changed since reservation"),
+            }));
+        }
+        Ok(stored)
+    }
+
     /// Stage chunks under a live `OB-SEAL` obligation WITHOUT publishing the root yet.
     /// Useful for crash/abort/mixed-reference testing and explicit two-phase staging.
     pub fn stage_bytes_with_fs<F: DurableFs>(
@@ -796,30 +884,15 @@ impl CasStore {
         provenance: Option<RawProvenance>,
     ) -> Result<(CasManifest, String), CasError> {
         let layout: MerkleLayout = build_merkle_layout_with_chunk_size(bytes, self.chunk_size);
-        let next_seq = self.next_obligation_seq.checked_add(1).ok_or_else(|| {
-            CasError::Persist(PersistFault::VerificationFailed {
-                detail: "obseal sequence counter overflowed u64::MAX".to_owned(),
-            })
-        })?;
-        let obligation_id = format!("obseal_{:08}", self.next_obligation_seq);
-        self.next_obligation_seq = next_seq;
-
-        let chunk_digests: Vec<Digest> = layout.chunks.iter().map(|c| c.digest).collect();
-        let live_rec = ObSealRecord {
-            obligation_id: obligation_id.clone(),
-            root: layout.root,
-            chunks: chunk_digests,
-            status: ObSealStatus::Live,
-        };
-        self.write_obligation_with_fs(fs, &live_rec)?;
-        self.obligations.insert(obligation_id.clone(), live_rec);
+        let _guard = self.lock_mutation()?;
+        let chunk_digests = layout.chunks.iter().map(|c| c.digest).collect();
+        let obligation_id = self.reserve_seal(fs, layout.root, chunk_digests)?;
 
         // Stage and durably publish every chunk (preserving existing identical chunks).
-        let mut any_preserved = false;
         if bytes.is_empty() {
             let chunk = layout.chunks[0];
             let name = format!("{}.chunk", chunk.digest.to_hex());
-            let durable = publish_durable_with_fs(
+            publish_durable_with_fs(
                 fs,
                 &self.chunks_dir,
                 &name,
@@ -828,12 +901,11 @@ impl CasStore {
                 DurabilityClass::Durable,
                 true,
             )?;
-            any_preserved |= durable.preserved_existing;
             self.published_chunks.insert(chunk.digest);
         } else {
             for (chunk, slice) in layout.chunks.iter().zip(bytes.chunks(self.chunk_size)) {
                 let name = format!("{}.chunk", chunk.digest.to_hex());
-                let durable = publish_durable_with_fs(
+                publish_durable_with_fs(
                     fs,
                     &self.chunks_dir,
                     &name,
@@ -842,14 +914,8 @@ impl CasStore {
                     DurabilityClass::Durable,
                     true,
                 )?;
-                any_preserved |= durable.preserved_existing;
                 self.published_chunks.insert(chunk.digest);
             }
-        }
-        if any_preserved {
-            // Ensure pre-existing chunk directory entries (possibly linked by a concurrent writer
-            // that has not yet called flush_dir) are durable before any new root references them.
-            fs.flush_dir(&self.chunks_dir, fs.flush_mode())?;
         }
 
         let manifest = CasManifest {
@@ -874,17 +940,8 @@ impl CasStore {
         manifest: &CasManifest,
         obligation_id: &str,
     ) -> Result<(), CasError> {
-        let Some(existing) = self.obligations.get(obligation_id).cloned() else {
-            return Err(CasError::ObligationNotFound {
-                obligation_id: obligation_id.to_owned(),
-            });
-        };
-        if existing.status != ObSealStatus::Live {
-            return Err(CasError::ObligationAlreadyResolved {
-                obligation_id: obligation_id.to_owned(),
-                status: existing.status,
-            });
-        }
+        let _guard = self.lock_mutation()?;
+        let existing = self.live_seal(fs, obligation_id)?;
         if existing.root != manifest.root {
             return Err(CasError::MerkleRootMismatch {
                 expected: existing.root,
@@ -942,11 +999,12 @@ impl CasStore {
             fs.flush_dir(parent, mode)?;
         }
 
+        self.verify_pinned_dirs()?;
         let frame_digest = hash::hash(&frame);
         let root_name = format!("{}.root", manifest.root.to_hex());
         let root_path = self.roots_dir.join(&root_name);
         let verify_existing_content = |fs: &F| -> Result<(), CasError> {
-            let existing_frame = fs.read_bytes(&root_path)?;
+            let existing_frame = fs.read_bytes_bounded(&root_path, MAX_MANIFEST_FRAME_BYTES)?;
             let existing = CasManifest::decode_frame(&existing_frame)?;
             if existing.root != manifest.root
                 || existing.total_bytes != manifest.total_bytes
@@ -964,6 +1022,7 @@ impl CasStore {
         };
         if fs.path_present(&root_path) {
             verify_existing_content(fs)?;
+            fs.flush_file(&root_path, mode)?;
             fs.flush_dir(&self.roots_dir, fs.flush_mode())?;
         } else {
             match publish_durable_with_fs(
@@ -975,11 +1034,8 @@ impl CasStore {
                 DurabilityClass::Durable,
                 true,
             ) {
-                Ok(durable) => {
-                    if durable.preserved_existing {
-                        fs.flush_dir(&self.roots_dir, fs.flush_mode())?;
-                    }
-                }
+                // The durable publisher also syncs the directory on deduplication.
+                Ok(_) => {}
                 Err(err) => {
                     let is_existing_digest_mismatch = matches!(
                         &err,
@@ -988,6 +1044,7 @@ impl CasStore {
                     );
                     if is_existing_digest_mismatch && fs.path_present(&root_path) {
                         verify_existing_content(fs)?;
+                        fs.flush_file(&root_path, mode)?;
                         fs.flush_dir(&self.roots_dir, fs.flush_mode())?;
                     } else {
                         return Err(err.into());
@@ -1030,17 +1087,12 @@ impl CasStore {
         fs: &mut F,
         obligation_id: &str,
     ) -> Result<(), CasError> {
-        let Some(existing) = self.obligations.get(obligation_id).cloned() else {
-            return Err(CasError::ObligationNotFound {
-                obligation_id: obligation_id.to_owned(),
-            });
-        };
-        if existing.status != ObSealStatus::Live {
-            return Err(CasError::ObligationAlreadyResolved {
-                obligation_id: obligation_id.to_owned(),
-                status: existing.status,
-            });
-        }
+        let _guard = self.lock_mutation()?;
+        self.abort_locked(fs, obligation_id)
+    }
+
+    fn abort_locked<F: DurableFs>(&mut self, fs: &mut F, obligation_id: &str) -> Result<(), CasError> {
+        let existing = self.live_seal(fs, obligation_id)?;
         let aborted = ObSealRecord {
             status: ObSealStatus::Aborted,
             ..existing
@@ -1178,8 +1230,13 @@ impl CasStore {
             return Err(CasError::Codec(CodecError::InvalidField("chunk.byte_len")));
         }
         let chunk_path = Self::chunk_path_in(chunks_dir, chunk.digest);
-        if !fs.exists(&chunk_path) {
+        if !fs.path_present(&chunk_path) {
             return Err(CasError::MissingChunk { root, chunk: chunk.digest });
+        }
+        if !fs.exists(&chunk_path) {
+            return Err(CasError::Persist(PersistFault::VerificationFailed {
+                detail: format!("refusing symlink or non-regular file `{}`", chunk_path.display()),
+            }));
         }
         let bytes = fs.read_bytes_bounded(&chunk_path, chunk.byte_len as usize)?;
         if u32::try_from(bytes.len()) != Ok(chunk.byte_len) {
@@ -1192,7 +1249,8 @@ impl CasStore {
         Ok(bytes)
     }
 
-    /// Explicitly refuse collecting a root referenced by any anchor, naming the anchor.
+    /// Check the caller's anchors and the loaded live seals. Collection also
+    /// validates the inventory against storage under the journal lock.
     pub fn verify_collectable(
         &self,
         root: Digest,
@@ -1204,6 +1262,46 @@ impl CasStore {
                     root,
                     anchor_id: anchor.anchor_id.clone(),
                 });
+            }
+        }
+        if let Some(seal) = self.obligations.values().find(|r| {
+            r.status == ObSealStatus::Live && r.root == root
+        }) {
+            return Err(CasError::SealProtected {
+                root, obligation_id: seal.obligation_id.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    // A new peer root can share a chunk with an old orphan. Never sweep using
+    // a snapshot that missed that root or a newly staged seal. The caller must
+    // refresh both its inventory and its anchor cut before retrying.
+    fn verify_gc_inventory<F: DurableFs>(&self, fs: &F) -> Result<(), CasError> {
+        let stale = || CasError::Persist(PersistFault::VerificationFailed {
+            detail: "CAS inventory changed; reload and refresh anchors before collection".into(),
+        });
+        for (dir, suffix) in [(&self.journal_dir, ".obseal"), (&self.roots_dir, ".root")] {
+            for path in read_dir_sorted(dir)? {
+                let name = path.file_name().and_then(|v| v.to_str()).ok_or_else(stale)?;
+                if name.starts_with('.') {
+                    continue;
+                }
+                if let Some(key) = name.strip_suffix(suffix) {
+                    let known = if suffix == ".obseal" {
+                        self.obligations.contains_key(key)
+                    } else {
+                        Digest::parse_hex(key).is_ok_and(|root| self.published_roots.contains(&root))
+                    };
+                    if !known {
+                        return Err(stale());
+                    }
+                }
+            }
+        }
+        for (id, rec) in &self.obligations {
+            if self.read_seal(fs, id)? != *rec {
+                return Err(stale());
             }
         }
         Ok(())
@@ -1228,16 +1326,14 @@ impl CasStore {
         fs: &mut F,
         anchors: &[AnchorRetention],
     ) -> Result<GcReport, CasError> {
+        let _guard = self.lock_mutation()?;
+        self.verify_gc_inventory(fs)?;
         let mut retained_roots = BTreeSet::new();
         let mut retained_chunks = BTreeSet::new();
 
         // 1. Retain every root named by any anchor (old or current).
         for anchor in anchors {
-            for &root in &anchor.roots {
-                if self.published_roots.contains(&root) {
-                    retained_roots.insert(root);
-                }
-            }
+            retained_roots.extend(anchor.roots.iter().copied());
         }
 
         // 2. Retain every root & chunk belonging to a LIVE OB-SEAL obligation.
@@ -1254,14 +1350,16 @@ impl CasStore {
             }
         }
 
-        // 3. Expand retained roots into their full chunk closures.
+        // 3. Prove the entire retained closure before the first unlink.
+        // Staging may be incomplete, but an anchored root must be readable.
         for &root in &retained_roots {
-            let manifest = self.read_manifest(fs, root)?;
+            let manifest = self.verify_object_with_fs(fs, root)?;
             for chunk in &manifest.chunks {
                 retained_chunks.insert(chunk.digest);
             }
         }
 
+        self.verify_pinned_dirs()?;
         // 4. Collect unreachable roots first, then unreachable chunks, flushing dirs.
         let mut collected_roots = BTreeSet::new();
         let all_roots: Vec<Digest> = self.published_roots.iter().copied().collect();
@@ -1300,6 +1398,7 @@ impl CasStore {
         fs: &mut F,
         rec: &ObSealRecord,
     ) -> Result<(), CasError> {
+        self.verify_pinned_dirs()?;
         let frame = rec.encode_frame()?;
         let digest = hash::hash(&frame);
         let name = format!("{}.obseal", rec.obligation_id);
@@ -1310,7 +1409,7 @@ impl CasStore {
             &frame,
             IntegrityCheck::Blake3(digest),
             DurabilityClass::Durable,
-            false,
+            rec.status == ObSealStatus::Live,
         )?;
         Ok(())
     }

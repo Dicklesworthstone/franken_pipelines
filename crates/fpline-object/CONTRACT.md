@@ -71,6 +71,12 @@ reachability GC preserving every object cited by old or current anchors.
   resolution (`Live -> Committed` or `Live -> Aborted`).
 - Reachability GC is monotone and never collects any root or chunk reachable from any
   anchor or live `OB-SEAL` obligation; every unlink flushes its directory.
+- Local mutations lock the pinned journal directory. Writers reserve unused names
+  and re-read the durable seal before resolving it. Stream reads hold no lock.
+  A contended mutation refuses and a failed reload preserves the previous inventory.
+- Before the first unlink, collection checks for new journal entries or roots,
+  verifies seal states and checks every anchored object through its raw SHA-256.
+  If the inventory has changed, reload it and refresh the anchor set before retrying.
 
 ## Refusals
 
@@ -79,6 +85,7 @@ reachability GC preserving every object cited by old or current anchors.
 - `CasError::MissingChunk` refuses root publication over absent chunks.
 - `CasError::AnchorProtected` refuses collecting an anchor-reachable root, naming
   the protecting anchor.
+- `CasError::SealProtected` names the live seal protecting a staged root.
 - `CasError::ObligationAlreadyResolved` refuses double commit/abort of `OB-SEAL`.
 - `CasError::StreamLimitExceeded` and `StreamLengthMismatch` refuse over-limit,
   truncated or trailing input without publishing a prefix object.
@@ -102,6 +109,12 @@ reachability GC preserving every object cited by old or current anchors.
 
 ## Oracles
 
+- `tests/e2e/bd-024-cas-root-last.sh` runs under the `e2e_bd_024` Cargo test.
+  It compares seven independent vectors from `golden/fmt-cas-1/vectors.json`,
+  interrupts the real OS publisher at twenty boundaries, reopens each store in a
+  fresh process, and checks mixed-reference collection against an independent
+  reachability digest. The filing bytes are synthetic. Process termination does
+  not simulate the loss of a host's volatile disk cache.
 - `crates/fpline-object/tests/cas_contract.rs` verifies empty / 4 MiB / 4 MiB+1 /
   17-chunk fanout-16 boundaries, corrupted staged chunk refusal, missing chunk refusal,
   same-digest inode/mtime preservation, `OB-SEAL` abort & conservation, old-anchor GC
