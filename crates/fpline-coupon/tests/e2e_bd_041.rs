@@ -225,26 +225,6 @@ fn bd041_probe_coupon_ka_runner() {
         }
     }
     let library = b3(planted.as_bytes());
-    let base_inputs = BTreeMap::from([
-        ("mutation_library".into(), library.clone()),
-        ("bin:coupon_ka_runner".into(), self_dig),
-        ("commit".into(), commit),
-        ("fixtures".into(), fixtures),
-        ("registry".into(), registry),
-        ("stack_lock".into(), stack),
-        ("probe_source".into(), source),
-    ]);
-    let runner_manifest = RunnerManifest {
-        operator: runner_field("FPLINE_RUNNER_OPERATOR"),
-        model_family: runner_field("FPLINE_RUNNER_MODEL_FAMILY"),
-        odr: runner_field("FPLINE_RUNNER_ODR"),
-    };
-    let lane = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
-    let mut log = TestLog::start(
-        &ts, &run_id, "BD-041", base_inputs, "local-worker", &lane, "m0",
-        &b3(include_bytes!("../schema/testlog-1.json")), &runner_manifest, Some(0),
-    ).expect("start BD-041 log");
-
     let started = std::time::Instant::now();
     let mut previous = started;
     let mut elapsed_ms = || {
@@ -261,7 +241,7 @@ fn bd041_probe_coupon_ka_runner() {
     let empty_refused = matches!(store.verify_all_active(), Err(OracleError::EmptyStore))
         && matches!(store.verify_manifest(&["OR-BARLOW-192-105"]), Err(OracleError::OracleNotFound { .. }))
         && matches!(store.verify_manifest(&[]), Err(OracleError::IncompleteCapture(_)));
-    log.push_step(StepInput {
+    let empty_step = StepInput {
         ts: ts.clone(), gate: None, stage: None, step: "oracle.refuse_empty_store".into(),
         seed: Seed::None, inputs: BTreeMap::new(),
         expected: Some((TypedValue::Bool(true), "spec:BD-041".into())),
@@ -271,7 +251,7 @@ fn bd041_probe_coupon_ka_runner() {
         decision: if empty_refused { "refused" } else { "accepted" }.into(),
         reason: (!empty_refused).then(|| "empty_oracle_store_accepted".into()),
         refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
-    }).unwrap();
+    };
     vt += 1;
 
     // 2. Provenance & anti-circularity negative controls.
@@ -283,7 +263,7 @@ fn bd041_probe_coupon_ka_runner() {
     let prov_ok = matches!(store.pin_oracle(self_rev, b"1", b"1"), Err(OracleError::SelfReviewed { .. }))
         && matches!(store.pin_oracle(cand_gen, b"1", b"1"), Err(OracleError::CandidateGenerated { .. }))
         && matches!(store.pin_oracle(no_cfr, b"1", b"1"), Err(OracleError::MissingCfrEdition { .. }));
-    log.push_step(StepInput {
+    let provenance_step = StepInput {
         ts: ts.clone(), gate: None, stage: None, step: "oracle.refuse_invalid_provenance".into(),
         seed: Seed::None, inputs: BTreeMap::new(),
         expected: Some((TypedValue::Bool(true), "spec:BD-041".into())),
@@ -293,7 +273,7 @@ fn bd041_probe_coupon_ka_runner() {
         decision: if prov_ok { "refused" } else { "accepted" }.into(),
         reason: (!prov_ok).then(|| "invalid_provenance_accepted".into()),
         refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
-    }).unwrap();
+    };
     vt += 1;
 
     // 3. Pin 4 oracles + v2 erratum tombstoning + exclusive lock + reopen reload + verify_manifest.
@@ -325,14 +305,38 @@ fn bd041_probe_coupon_ka_runner() {
         let pin = store.get_record(id, version).expect("pinned capture").record_digest();
         (id, version, fpline_core::Digest::from_bytes(pin))
     });
+    let index_pin = b3(&std::fs::read(oracle_dir.join("oracles.fpln")).expect("read pinned index"));
     drop(store);
+    let base_inputs = BTreeMap::from([
+        ("oracles".into(), index_pin.clone()),
+        ("mutation_library".into(), library.clone()),
+        ("bin:coupon_ka_runner".into(), self_dig),
+        ("commit".into(), commit),
+        ("fixtures".into(), fixtures),
+        ("registry".into(), registry),
+        ("stack_lock".into(), stack),
+        ("probe_source".into(), source),
+    ]);
+    let runner_manifest = RunnerManifest {
+        operator: runner_field("FPLINE_RUNNER_OPERATOR"),
+        model_family: runner_field("FPLINE_RUNNER_MODEL_FAMILY"),
+        odr: runner_field("FPLINE_RUNNER_ODR"),
+    };
+    let lane = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    let mut log = TestLog::start(
+        &ts, &run_id, "BD-041", base_inputs, "local-worker", &lane, "m0",
+        &b3(include_bytes!("../schema/testlog-1.json")), &runner_manifest, Some(0),
+    ).expect("start BD-041 log");
+
+    log.push_step(empty_step).unwrap();
+    log.push_step(provenance_step).unwrap();
     // Exercise the same read-only inspection used by the production handler.
     for (id, version, expected) in pins {
         let result = fpline_object::capture::inspect_capture(&oracle_dir, id, Some(version), Some(expected));
         let actual = result.as_ref().ok().map(|v| fpline_core::Digest::from_bytes(v.record.record_digest()));
         let ok = actual == Some(expected);
         let label = id.to_ascii_lowercase().replace('-', "_");
-        let mut inputs = BTreeMap::new();
+        let mut inputs = BTreeMap::from([("oracle_record".into(), format!("blake3:{}", expected.to_hex()))]);
         if let Ok(v) = result {
             inputs.insert("oracles".into(), format!("blake3:{}", v.index_digest.to_hex()));
         }
@@ -388,19 +392,29 @@ fn bd041_probe_coupon_ka_runner() {
     let r_nopr = ka.run_exact_scalar_ka("KA-RB-01-NOPR", "OR-RM26-6-NOPR", 1, 156, 196, |raw| parse_ratio_inputs(raw, 156, 196)).unwrap();
     let r_fin = ka.run_exact_scalar_ka("KA-RB-01-FINAL", "OR-RM26-6-FINAL", 1, 155, 195, |raw| parse_ratio_inputs(raw, 155, 195)).unwrap();
     let ka_cases = [
-        ("ka.barlow_v1_historical", "oracle:OR-BARLOW-192-105@1", r_b1.passed, "1560.000000", r_b1.measured_display.as_str()),
-        ("ka.barlow_v2_active", "oracle:OR-BARLOW-192-105@2", r_b2.passed, "1800.000000", r_b2.measured_display.as_str()),
-        ("ka.manufactured_network", "oracle:OR-MFG-NET-01@1", r_net.passed, "0.000000", r_net.measured_display.as_str()),
-        ("ka.rm26_6_nopr", "oracle:OR-RM26-6-NOPR@1", r_nopr.passed, "-1.423294048624", r_nopr.measured_display.as_str()),
-        ("ka.rm26_6_final", "oracle:OR-RM26-6-FINAL@1", r_fin.passed, "-0.547985307557", r_fin.measured_display.as_str()),
+        ("ka.barlow_v1_historical", &r_b1, "1560.000000"),
+        ("ka.barlow_v2_active", &r_b2, "1800.000000"),
+        ("ka.manufactured_network", &r_net, "0.000000"),
+        ("ka.rm26_6_nopr", &r_nopr, "-1.423294048624"),
+        ("ka.rm26_6_final", &r_fin, "-0.547985307557"),
     ];
-    for (st_name, src, passed, exp_disp, obs_disp) in ka_cases {
-        let ok = passed && obs_disp == exp_disp;
+    for (st_name, receipt, exp_disp) in ka_cases {
+        let row = tol.lookup(&receipt.gate_id).unwrap();
+        let pin = fpline_core::Digest::from_bytes(receipt.oracle_record_digest.unwrap());
+        let src = format!("oracle:{}@{}", receipt.oracle_id.as_deref().unwrap(), receipt.oracle_version.unwrap());
+        let quantity = |display: &str| TypedValue::Exact {
+            v: display.replace('.', "").parse::<i128>().unwrap().to_string(),
+            scale: row.scale,
+            kind: row.qoi.clone(),
+            basis: row.ka_id.clone(),
+        };
+        let ok = receipt.passed && receipt.measured_display == exp_disp && receipt.expected_display == exp_disp;
         log.push_step(StepInput {
             ts: ts.clone(), gate: None, stage: None, step: st_name.into(),
-            seed: Seed::Fixture(st_name.into()), inputs: BTreeMap::new(),
-            expected: Some((TypedValue::Str(exp_disp.into()), src.into())),
-            observed: Some(TypedValue::Str(obs_disp.into())),
+            seed: Seed::Fixture(st_name.into()),
+            inputs: BTreeMap::from([("oracle_record".into(), format!("blake3:{}", pin.to_hex()))]),
+            expected: Some((quantity(exp_disp), src)),
+            observed: Some(quantity(&receipt.measured_display)),
             cmp: "eq".into(), tolerance_id: None,
             verdict: if ok { "PASS" } else { "FAIL" }.into(),
             decision: "measured".into(),
@@ -476,9 +490,13 @@ fn bd041_probe_coupon_ka_runner() {
     let stable = delivery == rerender;
     log.push_step(StepInput {
         ts: ts.clone(), gate: None, stage: None, step: "render.delivery".into(),
-        seed: Seed::None, inputs: BTreeMap::new(),
-        expected: Some((TypedValue::Digest(b3(delivery.as_bytes())), "spec:BD-041".into())),
-        observed: Some(TypedValue::Digest(b3(rerender.as_bytes()))),
+        seed: Seed::None,
+        inputs: BTreeMap::from([
+            ("delivery".into(), b3(delivery.as_bytes())),
+            ("rerender".into(), b3(rerender.as_bytes())),
+        ]),
+        expected: Some((TypedValue::Bool(true), "spec:BD-041".into())),
+        observed: Some(TypedValue::Bool(stable)),
         cmp: "eq".into(), tolerance_id: None,
         verdict: if stable { "PASS" } else { "FAIL" }.into(),
         decision: "measured".into(),
@@ -489,22 +507,27 @@ fn bd041_probe_coupon_ka_runner() {
     vt += 1;
 
     // 6. Post-pin CAS chunk tamper detection.
-    let mut tampered = 0usize;
+    let mut originals = Vec::new();
     for entry in std::fs::read_dir(oracle_dir.join("chunks")).expect("read chunks").flatten() {
         let p = entry.path();
         if p.is_file() {
             let mut data = std::fs::read(&p).unwrap();
+            originals.push((p.clone(), data.clone()));
             if let Some(b) = data.first_mut() {
                 *b ^= 0xFF;
             }
             std::fs::write(&p, data).unwrap();
-            tampered += 1;
         }
     }
-    let tamper_caught = tampered > 0
+    let tamper_caught = !originals.is_empty()
         && matches!(store.verify_all_active(), Err(OracleError::TamperedPayload { .. }))
         && matches!(ka.render_verified_delivery_markdown(receipts),
             Err(fpline_coupon::CouponError::Oracle(OracleError::TamperedPayload { .. })));
+    // Preserve usable evidence for the independent read-only verification below.
+    for (path, bytes) in originals {
+        std::fs::write(path, bytes).expect("restore original scratch capture");
+    }
+    drop(store);
     log.push_step(StepInput {
         ts: ts.clone(), gate: None, stage: None, step: "oracle.tamper_rejected".into(),
         seed: Seed::None, inputs: BTreeMap::new(),
@@ -552,13 +575,23 @@ fn bd041_probe_coupon_ka_runner() {
     }).unwrap();
 
     let mut ctx = ValidationContext {
+        expected_inputs: BTreeMap::from([("oracles".into(), index_pin)]),
+        oracle_store: Some(&oracle_dir),
+        tolerances: Some(&tol),
         known_fixture_bins: BTreeSet::from(["coupon_ka_runner".into()]),
         ..ValidationContext::default()
     };
     let (bytes, rcpt) = log
         .finish(&ts, Some(&started.elapsed().as_millis().to_string()), None, "tests/e2e/coupon_ka_runner", &mut log_cas, &ctx)
         .expect("finish BD-041 log");
-    let rep = validate_log_bytes(&bytes, &mut ctx);
+    let restored = rcpt.restore_verified(&log_cas, &ctx).expect("verify complete KA citation");
+    assert_eq!(restored, bytes);
+    let rep = validate_log_bytes(&restored, &mut ctx);
+    let (rc, validation) = fpline_coupon::testlog::cli_dispatch(
+        &["validate".into(), rcpt.log_digest.clone()], Some(&log_cas), &BTreeMap::new(), &ctx,
+    );
+    assert_eq!(rc, 0, "{validation}");
+    assert_eq!(validation, rep.to_ndjson_line());
     let end_verdict = if rcpt.crash_pack.is_some() { "FAIL" } else { "PASS" };
     std::fs::write(&log_path, &bytes).expect("write BD-041 log");
     println!(
@@ -566,6 +599,102 @@ fn bd041_probe_coupon_ka_runner() {
         lane, verified_count, scanned_crates, rep.valid, rcpt.log_digest, rcpt.raw_log_digest, rcpt.trace_digest, end_verdict
     );
     let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn capture_citations_require_the_exact_version_payload_and_quantity() {
+    use fpline_coupon::testlog::{RuleId, TestlogError, cli_dispatch};
+    let work = fresh_scratch("pinned-citations");
+    let root = work.join("oracles");
+    let mut store = OracleStore::open(&root, DEFAULT_FIXTURE_BUDGET_BYTES).unwrap();
+    let pin = |record: OracleCaptureRecord| {
+        format!("blake3:{}", fpline_core::Digest::from_bytes(record.record_digest()).to_hex())
+    };
+    let first = pin(store.pin_oracle(
+        capture("OR-MASS", 1, false, "manufactured:mass-v1", None), b"before", b"100",
+    ).unwrap());
+    let second = pin(store.pin_oracle(
+        capture("OR-MASS", 2, false, "manufactured:mass-v2", None), b"after", b"200",
+    ).unwrap());
+    let index = b3(&std::fs::read(root.join("oracles.fpln")).unwrap());
+    drop(store);
+    let mut tol = ToleranceTable::default();
+    tol.register(KaToleranceRow {
+        ka_id: "KA-MASS".into(), qoi: "mass".into(), max_abs_error_mantissa: 0,
+        scale: 2, source_rule: "exact".into(),
+    }).unwrap();
+    let ctx = ValidationContext {
+        tolerances: Some(&tol), oracle_store: Some(&root),
+        expected_inputs: BTreeMap::from([("oracles".into(), index.clone())]),
+        ..ValidationContext::default()
+    };
+    let mut cas = CasStore::open(work.join("logs")).unwrap();
+    let ts = "2026-12-08T12:00:00.000Z";
+    let quantity = |v: &str, scale| TypedValue::Exact {
+        v: v.into(), scale, kind: "mass".into(), basis: "KA-MASS".into(),
+    };
+    let write = |cas: &mut CasStore, source: &str, record: &str, value: TypedValue| {
+        let mut log = TestLog::start(
+            ts, "BD-041.20261208T120000Z.a1b2c3d4", "BD-041",
+            BTreeMap::from([
+                ("commit".into(), b3(b"commit")), ("registry".into(), b3(b"registry")),
+                ("stack_lock".into(), b3(b"stack")), ("fixtures".into(), b3(b"fixtures")),
+                ("oracles".into(), index.clone()),
+            ]),
+            "local-worker", "x86_64-linux", "m0", &b3(b"harness"),
+            &RunnerManifest { operator: "owner".into(), model_family: "codex".into(), odr: "unknown".into() },
+            None,
+        ).unwrap();
+        log.push_step(StepInput {
+            ts: ts.into(), gate: None, stage: None, step: "ka.mass".into(), seed: Seed::None,
+            inputs: BTreeMap::from([("oracle_record".into(), record.into())]),
+            expected: Some((value.clone(), source.into())), observed: Some(value),
+            cmp: "eq".into(), tolerance_id: None, verdict: "PASS".into(), decision: "measured".into(),
+            reason: None, refusal: None, fault: None, exec: None, vt_ns: None, elapsed_ms: "0".into(),
+        }).unwrap();
+        log.finish(ts, Some("1"), None, "testlog replay", cas, &ctx)
+    };
+    let (bytes, receipt) = write(&mut cas, "oracle:OR-MASS@1", &first, quantity("100", 2)).unwrap();
+    assert_eq!(receipt.restore_verified(&cas, &ctx).unwrap(), bytes);
+    write(&mut cas, "oracle:OR-MASS", &second, quantity("200", 2)).unwrap();
+    write(&mut cas, "oracle:OR-MASS@2", &second, TypedValue::Digest(second.clone())).unwrap();
+    for (src, record, value) in [
+        ("oracle:OR-MASS", &first, quantity("100", 2)),
+        ("oracle:OR-MASS@1", &second, quantity("200", 2)),
+        ("oracle:OR-MASS@3", &second, quantity("200", 2)),
+        ("oracle:OR-MASS@01", &first, quantity("100", 2)),
+        ("oracle:OR-MASS@0", &first, quantity("100", 2)),
+        ("oracle:OR-MASS@1", &first, quantity("200", 2)),
+        ("oracle:OR-MASS@1", &first, quantity("100", 1)),
+        ("oracle:OR-MASS@1", &first, TypedValue::Digest(second.clone())),
+        ("oracle:OR-MASS@1", &index, quantity("100", 2)),
+        ("spec:BD-041", &first, quantity("100", 2)),
+    ] {
+        let err = write(&mut cas, src, record, value).unwrap_err();
+        assert!(matches!(err, TestlogError::ValidationFailed(ref report)
+            if report.failures.len() == 1 && report.failures[0].seq == 1
+                && report.failures[0].rule == RuleId::V19 && report.failures[0].key == "expected.src"),
+            "{src}: {err:?}");
+    }
+
+    let args = ["validate".into(), receipt.log_digest.clone()];
+    let verify = |context: &ValidationContext<'_>| cli_dispatch(&args, Some(&cas), &BTreeMap::new(), context);
+    let missing = work.join("absent");
+    for store in [None, Some(missing.as_path())] {
+        let (status, msg) = verify(&ValidationContext {
+            oracle_store: store, tolerances: Some(&tol), ..ValidationContext::default()
+        });
+        assert_eq!(status, 8);
+        assert!(msg.contains("V-19") && !msg.contains(work.to_string_lossy().as_ref()));
+        assert!(!missing.exists());
+    }
+    let mut update = OracleStore::open(&root, DEFAULT_FIXTURE_BUDGET_BYTES).unwrap();
+    assert_eq!(verify(&ctx).0, 8, "writer holds the exclusive lock");
+    update.pin_oracle(capture("OR-MASS", 3, false, "manufactured:mass-v3", None), b"later", b"300").unwrap();
+    drop(update);
+    let (status, msg) = verify(&ctx);
+    assert_eq!(status, 8);
+    assert!(msg.contains("oracle index does not match"), "{msg}");
 }
 
 #[test]

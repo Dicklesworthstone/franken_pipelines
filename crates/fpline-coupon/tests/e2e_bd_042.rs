@@ -8,7 +8,7 @@ use fpline_core::hash::hash;
 use fpline_coupon::mutation::{ControlId, FaultLibrary, MutationKind};
 use fpline_coupon::testlog::{
     RuleId, RunnerManifest, Seed, StepInput, TestLog, TypedValue, ValidationContext,
-    cli_dispatch, first_divergence, hash_binary_file, run_binary, trace_digest_bytes,
+    TestlogError, append_validated_log, cli_dispatch, first_divergence, hash_binary_file, run_binary, trace_digest_bytes,
     validate_log_bytes,
 };
 use fpline_envelope::{Envelope, Mode, Refusal};
@@ -119,6 +119,32 @@ fn discover_xtask_bin() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Normalize JSON whitespace and order here. V-20 separately enforces the
+/// raw wire bytes, which a JSON Schema cannot observe.
+fn structural_results(root: &Path) -> String {
+    use fpline_formats::testlog::{Record, Value, parse_source_json};
+    let corpus = root.join("data/fixtures/testlog");
+    let mut results = BTreeMap::new();
+    for group in ["early", "invalid", "protocol", "valid"] {
+        for entry in std::fs::read_dir(corpus.join(group)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|s| s.to_str()) != Some("ndjson") {
+                continue;
+            }
+            let name = format!("{group}/{}", path.file_name().unwrap().to_str().unwrap());
+            let bytes = std::fs::read(path).unwrap();
+            let lines = bytes.strip_suffix(b"\n").expect("fixture must end in LF");
+            let shapes = lines.split(|b| *b == b'\n')
+                .map(|line| Value::Bool(parse_source_json(line).and_then(Record::from_value).is_ok()))
+                .collect();
+            results.insert(name, Value::Array(shapes));
+        }
+    }
+    let mut out = String::new();
+    fpline_coupon::testlog::write_value_json(&mut out, &Value::Object(results.into_iter().collect()));
+    out
 }
 
 #[test]
@@ -314,9 +340,14 @@ fn bd042_probe_harness_e2e() {
         for rule in RuleId::ALL {
             let p = root.join(format!("data/fixtures/testlog/invalid/{}.ndjson", rule.as_str()));
             let raw = std::fs::read(&p).expect("read invalid golden");
-            let mut vctx = make_ctx(&flib);
-            let rep = validate_log_bytes(&raw, &mut vctx);
-            let exact = !rep.valid
+            let vctx = make_ctx(&flib);
+            let TestlogError::ValidationFailed(rep) = append_validated_log(&raw, &mut cas, &vctx).unwrap_err() else {
+                panic!("{} should return its validation diagnostic", rule.as_str());
+            };
+            let (rc, diagnostic) = cli_dispatch(
+                &["validate".into(), p.to_string_lossy().into_owned()], Some(&cas), &BTreeMap::new(), &vctx,
+            );
+            let exact = rc == 8 && diagnostic == rep.to_ndjson_line() && !rep.valid
                 && rep.exit_code() == 8
                 && !rep.failures.is_empty()
                 && rep.failures.iter().all(|f| f.rule == rule);
@@ -402,10 +433,15 @@ fn bd042_probe_harness_e2e() {
         let (_, fail_rcpt) = failing_log
             .finish(&ts, Some("1"), None, "testlog replay <cp>", &mut cas, &ctx)
             .expect("finish failing log");
+        let fail_bytes = fail_rcpt.restore_verified(&cas, &ctx).expect("restore failure evidence");
         let cp_dig = fail_rcpt.crash_pack.expect("crash pack on FAIL");
         let bins = BTreeMap::from([("testlog-fixture-bin".into(), fixture_bin)]);
-        let (rep_rc, _) = cli_dispatch(&["replay".into(), cp_dig.clone()], Some(&cas), &bins, &ctx);
-        let replay_ok = rep_rc == 0;
+        let (rep_rc, replay_line) = cli_dispatch(&["replay".into(), cp_dig.clone()], Some(&cas), &bins, &ctx);
+        let replay = fpline_formats::testlog::parse_source_json(replay_line.as_bytes()).unwrap();
+        let replay_ok = rep_rc == 0
+            && replay.get("canonical_only") == Some(&fpline_formats::testlog::Value::Bool(false))
+            && replay.get("step").and_then(fpline_formats::testlog::Value::as_str) == Some("exec.planted_fail")
+            && b3(&fail_bytes) == fail_rcpt.raw_log_digest;
         log.push_step(StepInput {
             ts: ts.clone(),
             gate: None,
@@ -457,16 +493,16 @@ fn bd042_probe_harness_e2e() {
         let (bytes, rcpt) = log
             .finish(&ts, Some("5"), None, "tests/e2e/harness_sample", &mut cas, &ctx)
             .expect("finish sample log");
-        let root_dig = fpline_core::Digest::parse_hex(rcpt.log_digest.strip_prefix("blake3:").unwrap()).unwrap();
-        let (_, restored_log) = cas.get_verified(root_dig).expect("restore log from CAS");
+        let restored_log = rcpt.restore_verified(&cas, &ctx).expect("restore log and validator report from CAS");
         let recomputed_td = format!("blake3:{}", trace_digest_bytes(&restored_log).unwrap().to_hex());
-        let cas_restored_exact = restored_log == bytes && recomputed_td == rcpt.trace_digest;
+        let cas_restored_exact = restored_log == bytes && recomputed_td == rcpt.trace_digest
+            && b3(&restored_log) == rcpt.raw_log_digest;
         let raw_log_dig = rcpt.raw_log_digest.clone();
         let end_verdict = if rcpt.crash_pack.is_some() { "FAIL" } else { "PASS" };
         std::fs::write(&log_path, &bytes).expect("write log_path");
         println!(
-            "FPLINE_BD042_SUMMARY:{{\"log_digest\":\"{}\",\"raw_log_digest\":\"{}\",\"trace_digest\":\"{}\",\"cas_restored_exact\":{},\"mutated_rejected\":{},\"xtask_ran\":{},\"verdict\":\"{}\"}}",
-            rcpt.log_digest, raw_log_dig, rcpt.trace_digest, cas_restored_exact, mutated_rejected, xtask_opt.is_some(), end_verdict
+            "FPLINE_BD042_SUMMARY:{{\"log_digest\":\"{}\",\"raw_log_digest\":\"{}\",\"trace_digest\":\"{}\",\"cas_restored_exact\":{},\"mutated_rejected\":{},\"structural\":{},\"xtask_ran\":{},\"verdict\":\"{}\"}}",
+            rcpt.log_digest, raw_log_dig, rcpt.trace_digest, cas_restored_exact, mutated_rejected, structural_results(&root), xtask_opt.is_some(), end_verdict
         );
     } else if mode == "protocol" {
         let inv_raw = include_bytes!("../../../data/fixtures/testlog/protocol/invalid.ndjson");
@@ -483,16 +519,29 @@ fn bd042_probe_harness_e2e() {
             .get("expected_invalid_reason")
             .and_then(fpline_formats::testlog::Value::as_str)
             .expect("expected_invalid_reason");
-        let mut ictx = make_ctx(&flib);
-        let irep = validate_log_bytes(inv_raw, &mut ictx);
+        let TestlogError::ValidationFailed(irep) = append_validated_log(inv_raw, &mut cas, &ctx).unwrap_err() else {
+            panic!("invalid protocol log must return its validation diagnostic");
+        };
+        assert!(cas.open_verified(fpline_object::build_merkle_layout(inv_raw).root).is_err());
         let invalid_exit = irep.exit_code();
         let invalid_reason = irep.failures[0].rule.log_invalid_reason();
         assert_eq!(invalid_reason, pinned_inv_reason, "protocol invalid reason drifted from replay_inputs.json");
         let mut vctx = make_ctx(&flib);
+        let Some(fpline_formats::testlog::Value::Object(pins)) = rep_in.get("inputs") else {
+            panic!("protocol replay requires pinned inputs")
+        };
+        vctx.expected_inputs = pins.iter().map(|(role, value)| (role.clone(), value.as_str().unwrap().into())).collect();
+        assert!(!vctx.expected_inputs.is_empty());
         let vrep = validate_log_bytes(val_raw, &mut vctx);
+        assert_eq!(Some(vrep.log_digest.as_str()), rep_in.get("valid_log_digest").and_then(fpline_formats::testlog::Value::as_str));
         assert!(vrep.valid, "protocol/valid.ndjson must validate: {:?}", vrep.failures);
-        let (cm, _) = cas.put_bytes(val_raw).expect("cas put valid");
-        let (_, restored) = cas.get_verified(cm.root).expect("cas get valid");
+        let receipt = append_validated_log(val_raw, &mut cas, &vctx).expect("append validated log");
+        let restored = receipt.restore_verified(&cas, &vctx).expect("restore validated citation");
+        assert_eq!(restored, val_raw.as_slice());
+        let citation = receipt.log_digest.clone();
+        let (status, result) = cli_dispatch(&["validate".into(), citation], Some(&cas), &BTreeMap::new(), &vctx);
+        assert_eq!(status, 0, "{result}");
+        assert_eq!(result, vrep.to_ndjson_line());
         let td_val = format!("blake3:{}", trace_digest_bytes(val_raw).unwrap().to_hex());
         let td_rest = format!("blake3:{}", trace_digest_bytes(&restored).unwrap().to_hex());
         let replay_matched = first_divergence(val_raw, &restored).unwrap().is_none()
@@ -539,7 +588,7 @@ fn bd042_probe_harness_e2e() {
             stage: None,
             step: "protocol.append_and_replay".into(),
             seed: Seed::None,
-            inputs: BTreeMap::from([("valid".into(), format!("blake3:{}", cm.root.to_hex()))]),
+            inputs: BTreeMap::from([("valid".into(), receipt.log_digest)]),
             expected: Some((TypedValue::Bool(true), "spec:BD-042".into())),
             observed: Some(TypedValue::Bool(replay_matched)),
             cmp: "eq".into(),

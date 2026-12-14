@@ -15,7 +15,7 @@ use fpline_coupon::mutation::{ControlId, FaultLibrary, MutationKind};
 use fpline_coupon::testlog::{
     CRASH_PACK_KEYS, CrashPack, ExecOutcome, RuleId, RunnerManifest, Seed, StepInput, TestLog,
     TestlogError, TypedValue, ValidationContext, build_record, canonical_f64_parts,
-    classify_exec_output, cli_dispatch, first_divergence, hash_binary_file, inputs_digest,
+    append_validated_log, classify_exec_output, cli_dispatch, first_divergence, hash_binary_file, inputs_digest,
     is_secret_hit, replay_crash_pack, run_binary, testlog_json_schema, trace_digest_bytes,
     trace_digest_records, validate_log_bytes, write_value_json,
 };
@@ -1025,6 +1025,134 @@ fn crash_pack_cas_incomplete_v21_replay_and_cli_dispatch() {
 }
 
 #[test]
+fn cas_receipts_and_replay_reject_swapped_runs_and_changed_pack_members() {
+    let work = fresh_scratch("cross-run");
+    let mut cas = CasStore::open(work.join("cas")).unwrap();
+    let flib = GoldenFaultLib::new();
+    let mut ctx = make_ctx(&flib);
+    ctx.expected_inputs = default_inputs();
+    let make_run = |id: &str, cas: &mut CasStore| {
+        let mut log = TestLog::start(
+            TS0, id, "BD-042", default_inputs(), "h", "x86_64-linux", "m0",
+            &b3(b"h"), &default_runner(), None,
+        ).unwrap();
+        for step in ["check.first", "check.later"] {
+            log.push_step(StepInput {
+                ts: TS1.into(), gate: None, stage: None, step: step.into(), seed: Seed::None,
+                inputs: BTreeMap::new(), expected: Some((TypedValue::Bool(true), "spec:BD-042".into())),
+                observed: Some(TypedValue::Bool(false)), cmp: "eq".into(), tolerance_id: None,
+                verdict: "FAIL".into(), decision: "refused".into(), reason: Some("planted".into()),
+                refusal: None, fault: None, exec: None, vt_ns: None, elapsed_ms: "1".into(),
+            }).unwrap();
+        }
+        log.finish(TS2, Some("2"), None, "testlog replay", cas, &ctx).unwrap()
+    };
+    let (bytes, receipt) = make_run(RUN_ID, &mut cas);
+    let (_, other) = make_run("BD-042.20261208T120000Z.00000002", &mut cas);
+    assert_eq!(receipt.trace_digest, other.trace_digest);
+    assert_ne!(receipt.crash_pack, other.crash_pack);
+    assert_eq!(receipt.restore_verified(&cas, &ctx).unwrap(), bytes);
+    let pack = CrashPack::load_from_cas(&cas, receipt.crash_pack.as_ref().unwrap()).unwrap();
+    assert_eq!(pack.log_prefix.len(), 2);
+    let bins = BTreeMap::new();
+    let replay = replay_crash_pack(&pack, &bins).unwrap();
+    assert!(replay.matched && replay.canonical_only);
+    assert_eq!(replay.step, "check.first");
+
+    // Both runs are genuine CAS objects with identical trace digests. Neither
+    // the log, report nor the pack can be substituted in the other's receipt.
+    for i in 0..5 {
+        let mut forged = receipt.clone();
+        match i {
+            0 => forged.log_digest.clone_from(&other.log_digest),
+            1 => forged.raw_log_digest.clone_from(&other.raw_log_digest),
+            2 => forged.trace_digest.clone_from(&receipt.raw_log_digest),
+            3 => forged.validator_report_digest.clone_from(&other.validator_report_digest),
+            _ => forged.crash_pack.clone_from(&other.crash_pack),
+        }
+        assert!(forged.restore_verified(&cas, &ctx).is_err(), "accepted changed field {i}");
+    }
+    let mut stale = make_ctx(&flib);
+    stale.expected_inputs.insert("registry".into(), b3(b"different registry"));
+    let err = receipt.restore_verified(&cas, &stale).unwrap_err();
+    assert!(matches!(err, TestlogError::ValidationFailed(r)
+        if r.failures.len() == 1 && r.failures[0].rule == RuleId::V18
+            && r.failures[0].seq == 0 && r.failures[0].key == "inputs.registry"));
+
+    let check_citation = |reference: &str, cas: &CasStore| {
+        let mut lines = split_lines(&bytes);
+        let mut end = parse_source_json(lines[3].as_bytes()).unwrap();
+        replace_obj_key(&mut end, "crash_pack", Value::string(reference));
+        lines[3] = encode_value_line(&end);
+        let mut check = make_ctx(&flib);
+        check.cas = Some(cas);
+        let report = validate_log_bytes(format!("{}\n", lines.join("\n")).as_bytes(), &mut check);
+        assert_eq!(report.exit_code(), 8);
+        assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+        let fail = &report.failures[0];
+        assert_eq!((fail.seq, fail.rule, fail.key.as_str()), (3, RuleId::V21, "crash_pack"));
+    };
+    check_citation(other.crash_pack.as_ref().unwrap(), &cas);
+    for i in 0..9 {
+        let mut bad = pack.clone();
+        match i {
+            0 => bad.seeds[1] = r#"{"kind":"lab","value":"7"}"#.into(),
+            1 => bad.fault_recipe = "{}".into(),
+            2 => bad.registry_digest = b3(b"other"),
+            3 => bad.argvs.push(vec!["extra".into()]),
+            4 => { bad.binary_digests.insert("xtask".into(), b3(b"wrong")); }
+            5 => { bad.manifest.insert("fixtures".into(), b3(b"wrong")); }
+            6 => bad.log_prefix.push(split_lines(&bytes)[2].clone()),
+            7 => bad.log_prefix[1] = bad.log_prefix[1].replace(RUN_ID, "BD-042.20261208T120000Z.00000002"),
+            _ => bad.log_prefix[1].push(' '),
+        }
+        let root = bad.store_in_cas(&mut cas).unwrap();
+        check_citation(&root, &cas);
+        assert!(replay_crash_pack(&bad, &bins).is_err(), "accepted replay mutation {i}");
+        let (rc, out) = cli_dispatch(&["replay".into(), root], Some(&cas), &bins, &ctx);
+        assert_eq!(rc, 8, "{out}");
+    }
+    let path = work.join("run.ndjson");
+    std::fs::write(&path, &bytes).unwrap();
+    let args = ["validate".into(), path.to_string_lossy().into_owned()];
+    let (rc, msg) = cli_dispatch(&args, None, &bins, &ctx);
+    assert_eq!(rc, 8);
+    assert!(msg.contains("V-21"));
+    ctx.cas = Some(&cas);
+    assert_eq!(cli_dispatch(&args, None, &bins, &ctx).0, 0);
+    assert_eq!(cli_dispatch(&["validate".into(), receipt.log_digest], None, &bins, &ctx).0, 0);
+}
+
+#[test]
+fn multi_record_crash_pack_can_exceed_a_single_record() {
+    let mut cas = CasStore::open(fresh_scratch("long-pack")).unwrap();
+    let flib = GoldenFaultLib::new();
+    let ctx = make_ctx(&flib);
+    let mut log = TestLog::start(
+        TS0, RUN_ID, "BD-042", default_inputs(), "h", "x86_64-linux", "m0",
+        &b3(b"h"), &default_runner(), None,
+    ).unwrap();
+    for (step, fail) in [("check.first", false), ("check.second", true)] {
+        log.push_step(StepInput {
+            ts: TS1.into(), gate: None, stage: None, step: step.into(), seed: Seed::None,
+            inputs: BTreeMap::new(), expected: None,
+            // Each string respects the 4096-byte scalar limit. Both records fit
+            // individually while their combined prefix exceeds one MiB.
+            observed: Some(TypedValue::List(vec![TypedValue::Str("a".repeat(4096)); 128])),
+            cmp: "none".into(), tolerance_id: None,
+            verdict: if fail { "FAIL" } else { "PASS" }.into(), decision: "measured".into(),
+            reason: fail.then(|| "planted".into()), refusal: None, fault: None,
+            exec: None, vt_ns: None, elapsed_ms: "1".into(),
+        }).unwrap();
+    }
+    let (bytes, receipt) = log.finish(TS2, Some("2"), None, "testlog replay", &mut cas, &ctx).unwrap();
+    let pack = CrashPack::load_from_cas(&cas, receipt.crash_pack.as_ref().unwrap()).unwrap();
+    assert!(pack.to_canonical_bytes().len() > fpline_formats::testlog::MAX_RECORD_BYTES);
+    assert_eq!(receipt.restore_verified(&cas, &ctx).unwrap(), bytes);
+    assert_eq!(replay_crash_pack(&pack, &BTreeMap::new()).unwrap().step, "check.second");
+}
+
+#[test]
 fn first_citation_integration_with_gate_eval_surfaces_log_invalid_v08() {
     let flib = GoldenFaultLib::new();
     let mut ctx = make_ctx(&flib);
@@ -1100,7 +1228,7 @@ fn first_citation_integration_with_gate_eval_surfaces_log_invalid_v08() {
         owner_decision_id: None,
         pre_exclusion: None,
     };
-    let report_bad = evaluate_gates(&cat, &cut, &[bad_cand], &[], &[]).expect("eval bad");
+    let report_bad = evaluate_gates(&cat, &cut, std::slice::from_ref(&bad_cand), &[], &[]).expect("eval bad");
     assert!(!report_bad.all_satisfied);
     let st_bad = &report_bad.stages[&stage_key];
     assert!(!st_bad.satisfied);
@@ -1109,10 +1237,43 @@ fn first_citation_integration_with_gate_eval_surfaces_log_invalid_v08() {
         Some("log_invalid:V-08".to_owned())
     );
 
+    // Exercise every isolated diagnostic at the candidate boundary. No invalid
+    // citation may create a CAS log or qualify the stage.
+    let mut cas = CasStore::open(fresh_scratch("citation-cas")).unwrap();
+    for rule in RuleId::ALL {
+        let file = repo_root().join(format!("data/fixtures/testlog/invalid/{}.ndjson", rule.as_str()));
+        let raw = std::fs::read(&file).unwrap();
+        let TestlogError::ValidationFailed(rep) = append_validated_log(&raw, &mut cas, &ctx).unwrap_err() else {
+            panic!("expected a validator report for {rule:?}");
+        };
+        assert_eq!(rep.exit_code(), 8);
+        assert!(!rep.failures.is_empty() && rep.failures.iter().all(|f| f.rule == rule));
+        assert!(cas.open_verified(fpline_object::build_merkle_layout(&raw).root).is_err());
+        let rejected = WitnessCandidate {
+            log_state: LogValidationState::Invalid {
+                violation_id: rep.failures[0].rule.as_str().to_owned(),
+                detail: rep.failures[0].detail.clone(),
+            },
+            witness_digest: hash(&raw),
+            ..bad_cand.clone()
+        };
+        let eval = evaluate_gates(&cat, &cut, &[rejected], &[], &[]).unwrap();
+        let stage = &eval.stages[&stage_key];
+        assert!(!eval.all_satisfied && !stage.satisfied && stage.selected_record_id.is_none());
+        assert_eq!(stage.missing_reason.as_ref().unwrap().code_token(), rule.log_invalid_reason());
+    }
+
     // Independently validate the valid protocol sample and confirm stage qualifies.
     let val_raw = include_bytes!("../../../data/fixtures/testlog/protocol/valid.ndjson");
     let val_rep = validate_log_bytes(val_raw, &mut ctx);
     assert!(val_rep.valid);
+    let receipt = append_validated_log(val_raw, &mut cas, &ctx).unwrap();
+    let root = fpline_object::build_merkle_layout(val_raw).root;
+    let state = receipt.verify_for_gate(&cas, &ctx).unwrap();
+    assert_eq!(state, LogValidationState::Valid {
+        log_digest: root,
+        trace_digest: trace_digest_bytes(val_raw).unwrap(),
+    });
     let good_cand = WitnessCandidate {
         record_id: "gtr_valid_02".into(),
         seq: 2,
@@ -1130,10 +1291,7 @@ fn first_citation_integration_with_gate_eval_surfaces_log_invalid_v08() {
         claim_kind: ClaimKind::K,
         outcome: WitnessOutcome::Pass,
         measured_denominators: 1,
-        log_state: LogValidationState::Valid {
-            log_digest: hash(val_raw),
-            trace_digest: trace_digest_bytes(val_raw).unwrap(),
-        },
+        log_state: state,
         witness_digest: hash(val_raw),
         prerequisite_witnesses: BTreeMap::new(),
         prerequisite_equivalences: BTreeMap::new(),
@@ -1143,6 +1301,7 @@ fn first_citation_integration_with_gate_eval_surfaces_log_invalid_v08() {
     };
     let report_good = evaluate_gates(&cat, &cut, &[good_cand], &[], &[]).expect("eval good");
     assert!(report_good.all_satisfied);
+    assert!(report_good.stages[&stage_key].witness_digests.contains(&root));
 }
 
 #[test]

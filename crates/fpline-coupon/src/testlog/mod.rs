@@ -23,7 +23,7 @@ use fpline_core::hash::hash;
 use fpline_envelope::{Envelope, Event, ExitCode, JsonValue as EnvJson, validate_ndjson};
 use fpline_formats::testlog::{
     KEYS, MAX_LOG_BYTES, MAX_RECORD_BYTES, Record, SCHEMA, Value, decode, encode,
-    parse_source_json,
+    parse_crash_pack_json, parse_source_json,
 };
 use fpline_formats::unicode::is_nfc;
 use fpline_object::CasStore;
@@ -830,7 +830,156 @@ pub struct CrashPack {
     pub reproduce: String,
 }
 
+/// Apply the same byte limit to verified CAS reads and regular files. The
+/// verified reader checks the manifest and payload without collecting them.
+fn read_cas_bounded(cas: &CasStore, root: Digest) -> Result<Vec<u8>, TestlogError> {
+    let mut reader = cas.open_verified(root).map_err(|e| TestlogError::Cas(e.to_string()))?;
+    let size = reader.remaining_bytes();
+    if size > MAX_LOG_BYTES as u64 {
+        return Err(TestlogError::Cas("testlog object exceeds MAX_LOG_BYTES".into()));
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    reader.read_to_end(&mut bytes).map_err(|e| TestlogError::Cas(e.to_string()))?;
+    if bytes.len() as u64 != size {
+        return Err(TestlogError::Cas("incomplete testlog object".into()));
+    }
+    Ok(bytes)
+}
+
 impl CrashPack {
+    fn from_records(
+        records: &[Record], manifest: &BTreeMap<String, String>, schedule_id: &str, reproduce: &str,
+    ) -> Self {
+        let mut log_prefix = Vec::with_capacity(records.len());
+        let mut seeds = Vec::new();
+        let mut argvs = Vec::new();
+        let mut fault_recipe = "none".to_owned();
+        for r in records {
+            if let Ok(line) = r.encode_line() {
+                let s = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(&line)).into_owned();
+                log_prefix.push(s);
+            }
+            if let Some(sd) = r.get("seed") {
+                let mut ss = String::new();
+                write_value_json(&mut ss, sd);
+                seeds.push(ss);
+            }
+            if let Some(ft) = r.get("fault")
+                && *ft != Value::Null
+            {
+                let mut fs = String::new();
+                write_value_json(&mut fs, ft);
+                fault_recipe = fs;
+            }
+            if let Some(ex) = r.get("exec")
+                && let Some(Value::Array(arr)) = ex.get("argv")
+            {
+                argvs.push(arr.iter().filter_map(|x| x.as_str().map(ToOwned::to_owned)).collect());
+            }
+        }
+        let binary_digests: BTreeMap<String, String> = manifest
+            .iter()
+            .filter_map(|(k, v)| k.strip_prefix("bin:").map(|name| (name.to_owned(), v.clone())))
+            .collect();
+        let registry_digest = manifest
+            .get("registry")
+            .cloned()
+            .unwrap_or_default();
+        CrashPack {
+            manifest: manifest.clone(),
+            log_prefix,
+            seeds,
+            fault_recipe,
+            schedule_id: schedule_id.to_owned(),
+            binary_digests,
+            registry_digest,
+            argvs,
+            reproduce: reproduce.to_owned(),
+        }
+    }
+
+    /// Reject a valid object from another run, a prefix ending after the first
+    /// failure, or metadata that disagrees with the records it purports to replay.
+    fn verified_failure(
+        &self, log: Option<&[&[u8]]>, replay: Option<&ValidationContext<'_>>,
+    ) -> Result<Record, TestlogError> {
+        let invalid = |why: &str| TestlogError::InvalidValue(format!("crash_pack {why}"));
+        let mut oracle_checks = validator::OracleChecks::default();
+        if let Some(ctx) = replay {
+            if ctx.expected_inputs.iter().any(|(role, pin)| self.manifest.get(role) != Some(pin)) {
+                return Err(invalid("manifest differs from verifier pins"));
+            }
+            let value = parse_crash_pack_json(&self.to_canonical_bytes())
+                .map_err(|_| invalid("invalid replay document"))?;
+            let mut failures = Vec::new();
+            validator::check_pack_security(&value, 0, ctx, &mut failures);
+            if !failures.is_empty() {
+                return Err(invalid("failed replay content checks"));
+            }
+        }
+        let n = self.log_prefix.len();
+        if n < 2 || log.is_some_and(|lines| n >= lines.len()) {
+            return Err(invalid("requires run.start through the first failing step"));
+        }
+        let mut records = Vec::new();
+        let mut bytes = 0usize;
+        for (i, line) in self.log_prefix.iter().enumerate() {
+            bytes = bytes.saturating_add(line.len()).saturating_add(1);
+            if bytes > MAX_LOG_BYTES || line.len() >= MAX_RECORD_BYTES {
+                return Err(invalid("prefix exceeds testlog limits"));
+            }
+            if log.is_some_and(|lines| lines.get(i).copied() != Some(line.as_bytes())) {
+                return Err(invalid("prefix differs from the cited log"));
+            }
+            let record = Record::decode_line(format!("{line}\n").as_bytes())
+                .map_err(|_| invalid("contains a noncanonical record"))?;
+            let field = |k| record.get(k).and_then(Value::as_str);
+            let step = field("step");
+            if (i == 0) != (step == Some("run.start")) || step == Some("run.end")
+                || (i == 0 && field("verdict") != Some("PASS"))
+                || (i + 1 == n) != (field("verdict") == Some("FAIL"))
+                || record.get("seq") != Some(&Value::unsigned(i as u64))
+                || record.get("crash_pack") != Some(&Value::Null)
+                || records.first().is_some_and(|start: &Record| {
+                    record.get("bead") != start.get("bead") || record.get("run_id") != start.get("run_id")
+                })
+            {
+                return Err(invalid("prefix is not one run through its first failure"));
+            }
+            let Some(Value::Object(pairs)) = record.get("inputs") else {
+                return Err(invalid("missing inputs"));
+            };
+            let inputs = pairs.iter().map(|(k, v)| {
+                Ok((k.clone(), v.as_str().ok_or_else(|| invalid("invalid input"))?.to_owned()))
+            }).collect::<Result<BTreeMap<_, _>, TestlogError>>()?;
+            if (i == 0 && inputs != self.manifest)
+                || field("inputs_digest") != Some(inputs_digest(&inputs)?.as_str())
+            {
+                return Err(invalid("input pins differ from the recorded inputs"));
+            }
+            if let Some(ctx) = replay && i > 0 && let Some(expected) = record.get("expected") {
+                oracle_checks.verify(ctx, &self.manifest, &inputs, expected, true).map_err(invalid)?;
+            }
+            if let Some(exec) = record.get("exec").filter(|v| **v != Value::Null) {
+                let name = exec.get("bin").and_then(Value::as_str).ok_or_else(|| invalid("missing binary"))?;
+                let pin = self.binary_digests.get(name).ok_or_else(|| invalid("missing binary pin"))?;
+                if exec.get("bin_digest").and_then(Value::as_str) != Some(pin.as_str())
+                    || replay.and_then(|ctx| ctx.expected_bin_digests.get(name)).is_some_and(|p| p != pin)
+                {
+                    return Err(invalid("binary digest differs from the recorded execution"));
+                }
+            }
+            records.push(record);
+        }
+        if self.schedule_id.trim().is_empty() || self.reproduce.trim().is_empty()
+            || self.registry_digest.is_empty()
+            || *self != Self::from_records(&records, &self.manifest, &self.schedule_id, &self.reproduce)
+        {
+            return Err(invalid("metadata differs from its failing prefix"));
+        }
+        records.pop().ok_or_else(|| invalid("empty prefix"))
+    }
+
     /// Encode to deterministic compact UTF-8 JSON bytes with sorted keys.
     #[must_use]
     pub fn to_canonical_bytes(&self) -> Vec<u8> {
@@ -863,7 +1012,7 @@ impl CrashPack {
 
     /// Parse and validate that all 9 required crash-pack members are present and well-typed.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, TestlogError> {
-        let val = parse_source_json(bytes).map_err(|e| TestlogError::Codec(e.to_string()))?;
+        let val = parse_crash_pack_json(bytes).map_err(|e| TestlogError::Codec(e.to_string()))?;
         let Value::Object(ref entries) = val else {
             return Err(TestlogError::InvalidValue("crash_pack must be a JSON object".into()));
         };
@@ -924,6 +1073,11 @@ impl CrashPack {
             let parsed = parse_source_json(line.as_bytes()).map_err(|e| {
                 TestlogError::InvalidValue(format!("crash_pack.log_prefix[{i}] invalid JSON: {e}"))
             })?;
+            if i == 0 && ["bead", "run_id"].iter().any(|key| {
+                val.get(key).is_some_and(|pin| Some(pin) != parsed.get(key))
+            }) {
+                return Err(TestlogError::InvalidValue("crash_pack identity differs from run.start".into()));
+            }
             if !matches!(parsed, Value::Object(_)) {
                 return Err(TestlogError::InvalidValue(format!(
                     "crash_pack.log_prefix[{i}] must be JSON object"
@@ -981,9 +1135,7 @@ impl CrashPack {
             .strip_prefix("blake3:")
             .ok_or_else(|| TestlogError::InvalidValue("crash_pack digest must start with blake3:".into()))?;
         let dig = Digest::parse_hex(hex).map_err(|e| TestlogError::InvalidValue(e.to_string()))?;
-        let (_, bytes) = cas
-            .get_verified(dig)
-            .map_err(|e| TestlogError::Cas(e.to_string()))?;
+        let bytes = read_cas_bounded(cas, dig)?;
         let pack = Self::from_bytes(&bytes)?;
         Ok((pack, bytes))
     }
@@ -1012,11 +1164,16 @@ pub fn replay_crash_pack(
     pack: &CrashPack,
     bin_paths: &BTreeMap<String, std::path::PathBuf>,
 ) -> Result<ReplayResult, TestlogError> {
-    let last_line = pack
-        .log_prefix
-        .last()
-        .ok_or_else(|| TestlogError::Replay("empty log_prefix".into()))?;
-    let rec = parse_source_json(last_line.as_bytes()).map_err(|e| TestlogError::Replay(e.to_string()))?;
+    replay_with_context(pack, bin_paths, &ValidationContext::default())
+}
+
+fn replay_with_context(
+    pack: &CrashPack,
+    bin_paths: &BTreeMap<String, std::path::PathBuf>,
+    ctx: &ValidationContext<'_>,
+) -> Result<ReplayResult, TestlogError> {
+    let failure = pack.verified_failure(None, Some(ctx))?;
+    let rec = failure.as_value();
     let step = rec.get("step").and_then(Value::as_str).unwrap_or("unknown").to_owned();
     let expected_verdict = rec.get("verdict").and_then(Value::as_str).unwrap_or("FAIL").to_owned();
     let orig_ref = rec.get("refusal").and_then(|rv| match rv {
@@ -1125,17 +1282,14 @@ pub fn replay_crash_pack(
         });
     }
     // Non-exec failing record: no binary to re-execute; verify canonical decode & exact bytes stability.
-    let mut with_lf = last_line.as_bytes().to_vec();
-    with_lf.push(b'\n');
-    let decoded = Record::decode_line(&with_lf).map_err(|e| TestlogError::Replay(e.to_string()))?;
-    let reencoded = decoded.encode_line().map_err(|e| TestlogError::Replay(e.to_string()))?;
+    let reencoded = failure.encode_line().map_err(|e| TestlogError::Replay(e.to_string()))?;
     Ok(ReplayResult {
         step,
         expected_verdict,
         reproduced_outcome: "canonical_roundtrip_only".to_owned(),
         reproduced_refusal: orig_ref,
         canonical_only: true,
-        matched: reencoded == with_lf,
+        matched: pack.log_prefix.last().is_some_and(|s| reencoded.strip_suffix(b"\n") == Some(s.as_bytes())),
     })
 }
 
@@ -1149,6 +1303,94 @@ pub struct LogReceipt {
     pub trace_digest: String,
     pub validator_report_digest: String,
     pub crash_pack: Option<String>,
+}
+
+/// Validate an existing NDJSON stream before admitting it to the log CAS.
+/// Failed runs must already have a verifiable crash pack in this store.
+/// Invalid logs return their exact diagnostics without appending either object.
+pub fn append_validated_log(
+    bytes: &[u8], cas: &mut CasStore, ctx: &ValidationContext<'_>,
+) -> Result<LogReceipt, TestlogError> {
+    let report = validator::validate_stream(bytes, &ctx.clone_with_cas(Some(cas)), true);
+    store_validated_log(bytes, cas, report)
+}
+
+fn end_crash_pack(bytes: &[u8]) -> Result<Option<String>, TestlogError> {
+    let end = bytes.split_inclusive(|b| *b == b'\n').next_back()
+        .ok_or_else(|| TestlogError::InvalidValue("missing run.end".into()))?;
+    let record = Record::decode_line(end).map_err(|e| TestlogError::Codec(e.to_string()))?;
+    Ok(record.get("crash_pack").and_then(Value::as_str).map(str::to_owned))
+}
+
+fn store_validated_log(
+    bytes: &[u8], cas: &mut CasStore, report: ValidationReport,
+) -> Result<LogReceipt, TestlogError> {
+    if !report.valid {
+        return Err(TestlogError::ValidationFailed(Box::new(report)));
+    }
+    let trace_digest = report.trace_digest.clone()
+        .ok_or_else(|| TestlogError::Codec("validated log lacks a trace digest".into()))?;
+    let crash_pack = end_crash_pack(bytes)?;
+    let (manifest, _) = cas.put_bytes(bytes).map_err(|e| TestlogError::Cas(e.to_string()))?;
+    let log_digest = format!("blake3:{}", manifest.root.to_hex());
+    if log_digest != report.cas_root {
+        return Err(TestlogError::Cas("stored log root differs from validation".into()));
+    }
+    let (stored_report, _) = cas.put_bytes(report.to_ndjson_line().as_bytes())
+        .map_err(|e| TestlogError::Cas(e.to_string()))?;
+    Ok(LogReceipt {
+        log_digest,
+        raw_log_digest: report.log_digest,
+        trace_digest,
+        validator_report_digest: format!("blake3:{}", stored_report.root.to_hex()),
+        crash_pack,
+    })
+}
+
+impl LogReceipt {
+    /// Revalidate the entire citation before supplying the registry's gate
+    /// evaluator with its CAS root and trace. A valid log can record a FAIL.
+    /// The gate's outcome and denominator are independent checks.
+    pub fn verify_for_gate(
+        &self, cas: &CasStore, ctx: &ValidationContext<'_>,
+    ) -> Result<fpline_registry::gate_eval::LogValidationState, TestlogError> {
+        self.restore_verified(cas, ctx)?;
+        let digest = |pin: &str| pin.strip_prefix("blake3:").and_then(|hex| Digest::parse_hex(hex).ok())
+            .ok_or_else(|| TestlogError::InvalidValue("invalid gate receipt digest".into()));
+        Ok(fpline_registry::gate_eval::LogValidationState::Valid {
+            log_digest: digest(&self.log_digest)?,
+            trace_digest: digest(&self.trace_digest)?,
+        })
+    }
+    /// Restore a cited run from the supplied CAS and revalidate it against
+    /// the caller's independent evidence. No receipt field supplies its own proof.
+    pub fn restore_verified(
+        &self, cas: &CasStore, ctx: &ValidationContext<'_>,
+    ) -> Result<Vec<u8>, TestlogError> {
+        let read = |reference: &str| {
+            let root = reference.strip_prefix("blake3:")
+                .and_then(|hex| Digest::parse_hex(hex).ok())
+                .ok_or_else(|| TestlogError::InvalidValue("invalid receipt CAS reference".into()))?;
+            read_cas_bounded(cas, root)
+        };
+        let bytes = read(&self.log_digest)?;
+        let report = validator::validate_stream(&bytes, &ctx.clone_with_cas(Some(cas)), true);
+        if !report.valid {
+            return Err(TestlogError::ValidationFailed(Box::new(report)));
+        }
+        if report.cas_root != self.log_digest || report.log_digest != self.raw_log_digest
+            || report.trace_digest.as_ref() != Some(&self.trace_digest)
+        {
+            return Err(TestlogError::Cas("receipt log root, raw or trace digest mismatch".into()));
+        }
+        if end_crash_pack(&bytes)? != self.crash_pack {
+            return Err(TestlogError::Cas("receipt crash pack differs from run.end".into()));
+        }
+        if read(&self.validator_report_digest)? != report.to_ndjson_line().as_bytes() {
+            return Err(TestlogError::Cas("stored validator report differs from revalidation".into()));
+        }
+        Ok(bytes)
+    }
 }
 
 /// First deterministic divergence returned by [`first_divergence`].
@@ -1376,54 +1618,8 @@ impl TestLog {
             .iter()
             .position(|r| r.get("verdict").and_then(Value::as_str) == Some("FAIL"))
             .unwrap_or_else(|| self.records.len().saturating_sub(1));
-        let mut log_prefix = Vec::with_capacity(fail_idx + 1);
-        let mut seeds = Vec::new();
-        let mut argvs = Vec::new();
-        let mut fault_recipe = "none".to_owned();
-        for r in &self.records[..=fail_idx] {
-            if let Ok(line) = r.encode_line() {
-                let s = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(&line)).into_owned();
-                log_prefix.push(s);
-            }
-            if let Some(sd) = r.get("seed") {
-                let mut ss = String::new();
-                write_value_json(&mut ss, sd);
-                seeds.push(ss);
-            }
-            if let Some(ft) = r.get("fault")
-                && *ft != Value::Null
-            {
-                let mut fs = String::new();
-                write_value_json(&mut fs, ft);
-                fault_recipe = fs;
-            }
-            if let Some(ex) = r.get("exec")
-                && let Some(Value::Array(arr)) = ex.get("argv")
-            {
-                argvs.push(arr.iter().filter_map(|x| x.as_str().map(ToOwned::to_owned)).collect());
-            }
-        }
-        let binary_digests: BTreeMap<String, String> = self
-            .base_inputs
-            .iter()
-            .filter_map(|(k, v)| k.strip_prefix("bin:").map(|name| (name.to_owned(), v.clone())))
-            .collect();
-        let registry_digest = self
-            .base_inputs
-            .get("registry")
-            .cloned()
-            .unwrap_or_else(|| format!("blake3:{}", hash(b"registry").to_hex()));
-        CrashPack {
-            manifest: self.base_inputs.clone(),
-            log_prefix,
-            seeds,
-            fault_recipe,
-            schedule_id: schedule_id.to_owned(),
-            binary_digests,
-            registry_digest,
-            argvs,
-            reproduce: reproduce.to_owned(),
-        }
+        let prefix = self.records.split_at(fail_idx + 1).0;
+        CrashPack::from_records(prefix, &self.base_inputs, schedule_id, reproduce)
     }
 
     /// Append `run.end`, store a [`CrashPack`] in CAS if any step failed, validate against
@@ -1504,8 +1700,8 @@ impl TestLog {
             return Err(TestlogError::ValidationFailed(Box::new(pre_report)));
         }
         if let Some((pack, pack_bytes, expected_dig)) = pending_pack {
-            let _ = CrashPack::from_bytes(&pack_bytes)?;
-            let pack_val = parse_source_json(&pack_bytes)
+            pack.verified_failure(None, None)?;
+            let pack_val = parse_crash_pack_json(&pack_bytes)
                 .map_err(|e| TestlogError::Codec(e.to_string()))?;
             let mut pack_failures = Vec::new();
             validator::check_pack_security(&pack_val, self.records.len().saturating_sub(1) as u64, &pre_ctx, &mut pack_failures);
@@ -1528,29 +1724,8 @@ impl TestLog {
         }
         let mut check_ctx = ctx.clone_with_cas(Some(cas));
         let report = validate_log_bytes(&bytes, &mut check_ctx);
-        if !report.valid {
-            return Err(TestlogError::ValidationFailed(Box::new(report)));
-        }
-        let (manifest, _) = cas
-            .put_bytes(&bytes)
-            .map_err(|e| TestlogError::Cas(e.to_string()))?;
-        let log_digest = format!("blake3:{}", manifest.root.to_hex());
-        let raw_log_digest = format!("blake3:{}", hash(&bytes).to_hex());
-        let rep_line = report.to_ndjson_line();
-        let (rep_manifest, _) = cas
-            .put_bytes(rep_line.as_bytes())
-            .map_err(|e| TestlogError::Cas(e.to_string()))?;
-        let trace_digest = format!("blake3:{}", trace_digest_records(&self.records).to_hex());
-        Ok((
-            bytes,
-            LogReceipt {
-                log_digest,
-                raw_log_digest,
-                trace_digest,
-                validator_report_digest: format!("blake3:{}", rep_manifest.root.to_hex()),
-                crash_pack,
-            },
-        ))
+        let receipt = store_validated_log(&bytes, cas, report)?;
+        Ok((bytes, receipt))
     }
 }
 
@@ -1635,10 +1810,7 @@ fn load_log_arg(arg: &str, cas: Option<&CasStore>) -> Result<Vec<u8>, TestlogErr
             TestlogError::Cas("CAS store required to resolve blake3: log reference".into())
         })?;
         let dig = Digest::parse_hex(hex).map_err(|e| TestlogError::InvalidValue(e.to_string()))?;
-        return store
-            .get_verified(dig)
-            .map(|(_, b)| b)
-            .map_err(|e| TestlogError::Cas(e.to_string()));
+        return read_cas_bounded(store, dig);
     }
     read_regular_bounded_opt(Path::new(arg), MAX_LOG_BYTES)
         .map_err(|e| TestlogError::Io(e.to_string()))?
@@ -1653,6 +1825,7 @@ pub fn cli_dispatch(
     bin_paths: &BTreeMap<String, std::path::PathBuf>,
     ctx: &ValidationContext<'_>,
 ) -> (u8, String) {
+    let cas = cas.or(ctx.cas);
     let Some(sub) = args.first().map(String::as_str) else {
         return (2, "{\"error\":\"usage: testlog <validate|digest|diff|schema|replay> ...\"}\n".into());
     };
@@ -1660,8 +1833,8 @@ pub fn cli_dispatch(
         "schema" if args.len() == 1 => (0, testlog_json_schema()),
         "validate" if args.len() == 2 => match load_log_arg(&args[1], cas) {
             Ok(bytes) => {
-                let mut vctx = ctx.clone_with_cas(cas);
-                let rep = validate_log_bytes(&bytes, &mut vctx);
+                let vctx = ctx.clone_with_cas(cas);
+                let rep = validator::validate_stream(&bytes, &vctx, true);
                 let rc = rep.exit_code();
                 (rc, rep.to_ndjson_line())
             }
@@ -1736,7 +1909,7 @@ pub fn cli_dispatch(
                     .and_then(|o| o.ok_or_else(|| TestlogError::Io("crash_pack file not found".into())))
                     .and_then(|b| CrashPack::from_bytes(&b))
             };
-            match pack_res.and_then(|p| replay_crash_pack(&p, bin_paths)) {
+            match pack_res.and_then(|p| replay_with_context(&p, bin_paths, ctx)) {
                 Ok(r) => {
                     let (mut ss, mut os) = (String::new(), String::new());
                     push_json_str(&mut ss, &r.step);

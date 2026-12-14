@@ -141,6 +141,10 @@ pub struct ValidationContext<'a> {
     pub known_fixture_bins: BTreeSet<String>,
     pub expected_bin_digests: BTreeMap<String, String>,
     pub cas: Option<&'a CasStore>,
+    /// Trusted run.start pins supplied by the verifier, independent of the log.
+    pub expected_inputs: BTreeMap<String, String>,
+    /// Existing BD-041 store for read-only verification of oracle sources.
+    pub oracle_store: Option<&'a std::path::Path>,
     /// Optional explicit step-level flag names forcing `V-10` or `V-11` when needed.
     pub require_exec_steps: BTreeSet<String>,
     pub require_fault_steps: BTreeSet<String>,
@@ -161,6 +165,8 @@ impl<'a> ValidationContext<'a> {
             known_fixture_bins: self.known_fixture_bins.clone(),
             expected_bin_digests: self.expected_bin_digests.clone(),
             cas: cas.or(self.cas),
+            expected_inputs: self.expected_inputs.clone(),
+            oracle_store: self.oracle_store,
             require_exec_steps: self.require_exec_steps.clone(),
             require_fault_steps: self.require_fault_steps.clone(),
         }
@@ -445,6 +451,93 @@ fn is_valid_expected_src(src: &str) -> bool {
     ["oracle:", "fixture:", "gate_row:", "spec:"]
         .iter()
         .any(|pfx| src.strip_prefix(pfx).is_some_and(|rest| !rest.trim().is_empty()))
+}
+
+/// A BD-041 capture is identified by its record digest. The index digest
+/// pins which versions were active, while the output root binds a scalar
+/// to the exact bytes used by the independent producer.
+#[derive(Default)]
+pub(super) struct OracleChecks {
+    outputs: BTreeMap<String, (Digest, Digest)>,
+}
+
+impl OracleChecks {
+    pub(super) fn verify(
+        &mut self,
+        ctx: &ValidationContext<'_>,
+        manifest: &BTreeMap<String, String>,
+        inputs: &BTreeMap<String, String>,
+        expected: &Value,
+        require_evidence: bool,
+    ) -> Result<(), &'static str> {
+        let source = expected.get("src").and_then(Value::as_str).and_then(|s| s.strip_prefix("oracle:"));
+        let Some(source) = source else {
+            return if inputs.contains_key("oracle_record") {
+                Err("pinned capture requires an oracle source")
+            } else {
+                Ok(())
+            };
+        };
+        // Legacy analytic and file references are shape-only. Never silently
+        // downgrade a versioned or digest-pinned capture to a string check.
+        if !require_evidence && ctx.oracle_store.is_none()
+            && !inputs.contains_key("oracle_record") && !source.contains('@')
+        {
+            return Ok(());
+        }
+        let root = ctx.oracle_store.ok_or("capture verification requires an oracle store")?;
+        let (id, version) = match source.split_once('@') {
+            Some((id, raw)) => {
+                let version = raw.parse::<u32>().ok().filter(|v| *v != 0 && v.to_string() == raw)
+                    .ok_or("invalid capture version")?;
+                (id, Some(version))
+            }
+            None => (source, None),
+        };
+        if id.is_empty() || id.trim() != id {
+            return Err("invalid capture id");
+        }
+        let record_pin = inputs.get("oracle_record").ok_or("missing capture record pin")?;
+        let digest = record_pin.strip_prefix("blake3:").and_then(|s| Digest::parse_hex(s).ok())
+            .ok_or("invalid capture record pin")?;
+        let index = manifest.get("oracles").ok_or("missing oracle index pin")?;
+        if inputs.get("oracles").is_some_and(|pin| pin != index) {
+            return Err("step and run cite different oracle indexes");
+        }
+        let output = if let Some(&(prior, output)) = self.outputs.get(source) {
+            if prior != digest {
+                return Err("conflicting pins for the same capture");
+            }
+            output
+        } else {
+            let capture = fpline_object::capture::inspect_capture(root, id, version, Some(digest))
+                .map_err(|_| "capture unavailable or failed record or payload verification")?;
+            if *index != format!("blake3:{}", capture.index_digest.to_hex()) {
+                return Err("oracle index does not match run.start");
+            }
+            let output = Digest::from_bytes(capture.record.outputs_digest);
+            self.outputs.insert(source.to_owned(), (digest, output));
+            output
+        };
+        let value = expected.get("v").and_then(Value::as_str).ok_or("missing capture expectation")?;
+        match expected.get("t").and_then(Value::as_str) {
+            Some("digest") if value == record_pin => Ok(()),
+            Some("exact") => {
+                let basis = expected.get("basis").and_then(Value::as_str).ok_or("missing KA basis")?;
+                let row = ctx.tolerances.and_then(|t| t.lookup(basis).ok()).ok_or("unregistered KA basis")?;
+                if expected.get("scale") != Some(&Value::unsigned(u64::from(row.scale)))
+                    || expected.get("kind").and_then(Value::as_str) != Some(row.qoi.as_str())
+                {
+                    return Err("quantity does not match the registered KA scale and kind");
+                }
+                if fpline_object::build_merkle_layout(value.as_bytes()).root != output {
+                    return Err("expected mantissa does not match the captured output");
+                }
+                Ok(())
+            }
+            _ => Err("expected value does not identify the pinned capture or exact KA output"),
+        }
+    }
 }
 
 fn is_exact_redacted_obj(entries: &[(String, Value)], path: &str) -> bool {
@@ -913,8 +1006,15 @@ fn check_nfc_recursive(val: &Value) -> bool {
     }
 }
 
-/// Validate raw `fpline.testlog/1` NDJSON bytes against all 22 rules `V-01..V-22`.
+/// Validate raw NDJSON and any supplied evidence. Shape fixtures can omit the
+/// CAS or use legacy unversioned oracle labels. For citation, use
+/// [super::append_validated_log] to require the referenced evidence.
 pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) -> ValidationReport {
+    validate_stream(disk_bytes, ctx, false)
+}
+
+pub(super) fn validate_stream(disk_bytes: &[u8], ctx: &ValidationContext<'_>, require_evidence: bool) -> ValidationReport {
+    let mut oracle_checks = OracleChecks::default();
     let log_digest = format!("blake3:{}", hash(disk_bytes).to_hex());
     let cas_root = format!(
         "blake3:{}",
@@ -1246,6 +1346,14 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                     if idx == 0 && step_name == "run.start" {
                         start_inputs = rec_inputs.clone();
                         start_inputs_ok = inputs_ok;
+                        if inputs_ok {
+                            for (role, pin) in &ctx.expected_inputs {
+                                if start_inputs.get(role) != Some(pin) {
+                                    push_fail(&mut failures, rec_seq, RuleId::V18, &format!("inputs.{role}"),
+                                        "run.start input missing or differs from the verifier pin", None);
+                                }
+                            }
+                        }
                         is_sealed_world = start_inputs.contains_key("world");
                         for req_in in ["commit", "stack_lock", "registry", "fixtures"] {
                             if !start_inputs.contains_key(req_in) {
@@ -1346,6 +1454,12 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                 }
                 None => {}
             }
+        }
+        if is_interior && inputs_ok && start_inputs_ok && failures.len() == line_fail_start
+            && let Some(ev) = parsed.get("expected")
+            && let Err(detail) = oracle_checks.verify(ctx, &start_inputs, &rec_inputs, ev, require_evidence)
+        {
+            push_fail(&mut failures, rec_seq, RuleId::V19, "expected.src", detail, None);
         }
         if !missing_keys.contains("observed") {
             match parsed.get("observed") {
@@ -1561,8 +1675,11 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                 (true, "FAIL", Some(Value::String(cp))) if is_digest_str(cp, true) => {
                     if let Some(cas) = ctx.cas {
                         match CrashPack::load_from_cas_bytes(cas, cp) {
-                            Ok((_, raw_pack)) => {
-                                if let Ok(pack_val) = parse_source_json(&raw_pack) {
+                            Ok((pack, raw_pack)) => {
+                                if let Err(e) = pack.verified_failure(Some(&raw_lines), None) {
+                                    push_fail(&mut failures, rec_seq, RuleId::V21, "crash_pack", e.to_string(), None);
+                                }
+                                if let Ok(pack_val) = fpline_formats::testlog::parse_crash_pack_json(&raw_pack) {
                                     check_pack_security(&pack_val, rec_seq, ctx, &mut failures);
                                 }
                             }
@@ -1570,6 +1687,8 @@ pub fn validate_log_bytes(disk_bytes: &[u8], ctx: &mut ValidationContext<'_>) ->
                                 push_fail(&mut failures, rec_seq, RuleId::V21, "crash_pack", e.to_string(), None);
                             }
                         }
+                    } else if require_evidence {
+                        push_fail(&mut failures, rec_seq, RuleId::V21, "crash_pack", "CAS required to verify the cited crash pack", None);
                     }
                 }
                 (true, "FAIL", _) => {

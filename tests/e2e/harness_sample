@@ -93,6 +93,7 @@ import pathlib
 import sys
 
 import testlog_v1 as tl
+from bd020_schema import FrameSchema, InvalidFrame, load_json
 
 log_path = pathlib.Path(sys.argv[1])
 summary = json.loads(sys.argv[2])
@@ -102,6 +103,32 @@ for k in ("log_digest", "raw_log_digest", "trace_digest", "cas_restored_exact", 
         raise SystemExit(f"harness_sample: missing summary key {k}")
 disk_bytes = log_path.read_bytes()
 lines = tl.ndjson_lines(disk_bytes)
+# Compare parsed JSON structure on every line. Stream ordering, evidence,
+# canonical wire bytes and registry membership belong to the full validator.
+root = pathlib.Path.cwd()
+schema = FrameSchema(load_json((root / "crates/fpline-coupon/schema/testlog-1.json").read_bytes()))
+corpus = root / "data/fixtures/testlog"
+rust_shapes = summary["structural"]
+files = sorted(corpus.glob("*/*.ndjson"))
+if len(files) < 36 or set(rust_shapes) != {p.relative_to(corpus).as_posix() for p in files}:
+    raise SystemExit("harness_sample: incomplete structural fixture coverage")
+structural_errors = {"V-01", "V-02", "V-03", "V-16", "V-17", "V-19"}
+for path in files:
+    name = path.relative_to(corpus).as_posix()
+    shapes = []
+    for raw in tl.ndjson_lines(path.read_bytes()):
+        try:
+            schema.validate(load_json(raw.encode("utf-8")))
+        except InvalidFrame:
+            shapes.append(False)
+        else:
+            shapes.append(True)
+    bad_lines = [i for i, ok in enumerate(shapes) if not ok]
+    expected_bad = [1] if path.parent.name == "invalid" and path.stem in structural_errors else []
+    if not shapes or shapes != rust_shapes[name] or bad_lines != expected_bad:
+        raise SystemExit(f"harness_sample: {name} schema={shapes} rust={rust_shapes[name]} expected failures={expected_bad}")
+for raw in lines:
+    schema.validate(load_json(raw.encode("utf-8")))
 if not summary["cas_restored_exact"] or summary["mutated_rejected"] != 22 or summary["verdict"] != "PASS":
     bad = [
         (r.get("step"), r.get("reason"), (r.get("exec") or {}).get("exit"))

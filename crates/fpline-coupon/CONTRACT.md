@@ -46,6 +46,39 @@ and include the tolerance row and denominator. Composite digests use
 version 3 and bind the oracle ID and version. Previously issued IDs remain
 historical and do not qualify as newly verified scalar receipts.
 
+## Validating a stored test log
+
+Use `testlog::append_validated_log(bytes, &mut cas, &ctx)` for an existing
+NDJSON file. A refusal returns `TestlogError::ValidationFailed` with the
+sequence, rule and key before writing the log or report. Writers get the
+same receipt from `TestLog::finish`. Supply independently known manifest
+digests in `ValidationContext::expected_inputs`. The validator checks every
+supplied role against `run.start.inputs`.
+
+For BD-041 captures set `oracle_store` to the existing store directory,
+release its writer first and pin the index bytes as `inputs.oracles` in
+the run manifest. Each assertion carries the capture record digest as
+`inputs.oracle_record`. The source `oracle:<id>` selects the active version.
+Use `oracle:<id>@<version>` to cite an exact historical capture. Digest
+expectations identify the record. Exact scalar expectations use the
+registered KA id as `basis`, its quantity as `kind`, its scale and the
+canonical integer mantissa stored in the output object. Pass the registered
+`ToleranceTable` as `tolerances`. Verification reads both capture payloads.
+
+`LogReceipt::restore_verified` rechecks the log CAS root, flat byte digest,
+trace, crash pack and exact stored validator report. `verify_for_gate` supplies
+the checked root and trace to the gate evaluator. A valid log can describe
+a failed run. The gate still evaluates the measured outcome separately.
+
+The dev dispatcher’s `validate` command and citation checks require the
+store for oracle sources and the log CAS for failed runs. For structural
+fixtures, `validate_log_bytes` also supports legacy unversioned labels
+without a store and failure logs without a CAS. Replay requires a canonical
+prefix through the first failure. Only pass trusted executable paths and
+reviewed process arguments. For a non-process failure, `canonical_only`
+indicates a byte round trip. Reproducing the observation requires its
+domain runner.
+
 ## Invariants
 
 - **Anti-circularity (`GATE-COUP-01`):** `reviewer != captured_by`; candidate

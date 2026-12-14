@@ -191,6 +191,9 @@ impl Record {
         ] {
             text(field(&value, name), name)?;
         }
+        if !is_valid_ts(text(field(&value, "ts"), "ts")?) {
+            return Err(CodecError::InvalidField("ts"));
+        }
         unsigned(field(&value, "seq"), "seq")?;
         if !["eq", "tol", "le", "lt", "ge", "gt", "in", "set_eq", "none"]
             .contains(&text(field(&value, "cmp"), "cmp")?)
@@ -466,7 +469,14 @@ fn seed(value: &mut Value) -> Result<(), CodecError> {
             }
         }
         "fixture" | "commitment" => {
-            if text(field(value, "value"), "seed.value")?.is_empty() || ranged {
+            let seed = text(field(value, "value"), "seed.value")?;
+            if kind == "commitment" {
+                let hex = seed.strip_prefix("blake3:").or_else(|| seed.strip_prefix("sha256:")).unwrap_or(seed);
+                if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                    return Err(CodecError::InvalidField("seed.value"));
+                }
+            }
+            if seed.is_empty() || ranged {
                 return Err(CodecError::InvalidField("seed.value"));
             }
         }
@@ -715,18 +725,25 @@ fn execution(value: &mut Value) -> Result<(), CodecError> {
 }
 
 fn parse_json(bytes: &[u8]) -> Result<Value, CodecError> {
-    parse_document(bytes, false)
+    parse_document(bytes, false, MAX_RECORD_BYTES)
 }
 
 /// Bounded source-document profile with JSON whitespace between tokens.
 /// It preserves number spellings and rejects duplicate object keys.
 pub fn parse_source_json(bytes: &[u8]) -> Result<Value, CodecError> {
-    parse_document(bytes, true)
+    parse_document(bytes, true, MAX_RECORD_BYTES)
 }
 
-fn parse_document(bytes: &[u8], allow_whitespace: bool) -> Result<Value, CodecError> {
-    if bytes.len() > MAX_RECORD_BYTES {
-        return Err(CodecError::LengthLimit { declared: bytes.len(), maximum: MAX_RECORD_BYTES });
+/// A crash pack embeds a sequence of records. Bound the outer JSON by the
+/// full log budget, keeping single-record decoding and source JSON unchanged.
+/// The caller must still validate the pack's fields and each embedded record.
+pub fn parse_crash_pack_json(bytes: &[u8]) -> Result<Value, CodecError> {
+    parse_document(bytes, true, MAX_LOG_BYTES)
+}
+
+fn parse_document(bytes: &[u8], allow_whitespace: bool, maximum: usize) -> Result<Value, CodecError> {
+    if bytes.len() > maximum {
+        return Err(CodecError::LengthLimit { declared: bytes.len(), maximum });
     }
     let source = std::str::from_utf8(bytes).map_err(|_| CodecError::InvalidUtf8)?;
     let mut parser = Parser { source, pos: 0, allow_whitespace };
@@ -1092,6 +1109,21 @@ impl Writer {
 #[cfg(test)]
 mod scalar_tests {
     use super::{is_valid_run_id, is_valid_ts, is_valid_u64_str};
+
+    #[test]
+    fn crash_pack_budget_does_not_change_record_limits() {
+        use super::{CodecError, MAX_LOG_BYTES, MAX_RECORD_BYTES, parse_crash_pack_json, parse_source_json};
+
+        let mut bytes = br#"{"log_prefix":[]}"#.to_vec();
+        bytes.resize(MAX_RECORD_BYTES + 1, b' ');
+        assert!(parse_crash_pack_json(&bytes).is_ok());
+        assert!(matches!(parse_source_json(&bytes),
+            Err(CodecError::LengthLimit { maximum: MAX_RECORD_BYTES, .. })));
+        assert!(parse_crash_pack_json(br#"{"seeds":[],"seeds":[]}"#).is_err());
+        bytes.resize(MAX_LOG_BYTES + 1, b' ');
+        assert!(matches!(parse_crash_pack_json(&bytes),
+            Err(CodecError::LengthLimit { maximum: MAX_LOG_BYTES, .. })));
+    }
 
     #[test]
     fn review_scalar_boundaries() {

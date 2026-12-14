@@ -1,4 +1,4 @@
-"""Evaluate the Draft 2020-12 vocabulary used by the shipped FMT-ENV-1 schema."""
+"""Evaluate the Draft 2020-12 vocabulary shared by FMT-ENV-1 and FMT-TESTLOG-1."""
 
 from decimal import Decimal
 import json
@@ -50,7 +50,7 @@ TYPE_CHECK = {
 }
 SUPPORTED = {
     "$schema", "$id", "$defs", "$ref", "title", "description",
-    "type", "const", "enum", "pattern", "minLength", "minimum", "maxProperties",
+    "type", "const", "enum", "pattern", "minLength", "maxLength", "minimum", "maximum", "maxProperties",
     "properties", "required", "additionalProperties", "items",
     "allOf", "anyOf", "oneOf", "not", "if", "then", "else",
 }
@@ -66,16 +66,16 @@ def equal(left, right):
     return left == right
 
 
-class EnvelopeSchema:
+class FrameSchema:
     def __init__(self, schema):
         self.schema = schema
         if schema.get("$schema") != "https://json-schema.org/draft/2020-12/schema":
-            raise ValueError("unexpected envelope schema dialect")
+            raise ValueError("unexpected frame schema dialect")
         self.check_vocabulary(schema)
 
     def resolve(self, ref):
-        # The envelope ships one document and uses only simple local definitions.
-        if not re.fullmatch(r"#/\$defs/[a-z_][a-z_0-9]*", ref):
+        # Both schemas use simple local definitions, including camelCase names.
+        if not re.fullmatch(r"#/\$defs/[A-Za-z_][A-Za-z_0-9]*", ref):
             raise ValueError(f"unsupported schema reference: {ref}")
         return self.schema["$defs"][ref.rsplit("/", 1)[1]]
 
@@ -129,10 +129,13 @@ class EnvelopeSchema:
             require(any(equal(value, item) for item in schema["enum"]), "enum")
         if isinstance(value, str):
             require(len(value) >= schema.get("minLength", 0), "minLength")
+            require(len(value) <= schema.get("maxLength", len(value)), "maxLength")
             if "pattern" in schema:
                 require(re.search(schema["pattern"], value, flags=re.ASCII), "pattern")
         if is_number(value) and "minimum" in schema:
             require(value >= schema["minimum"], "minimum")
+        if is_number(value) and "maximum" in schema:
+            require(value <= schema["maximum"], "maximum")
         if isinstance(value, list) and "items" in schema:
             for index, child in enumerate(value):
                 self.visit(child, schema["items"], f"{path}[{index}]")
@@ -154,3 +157,7 @@ class EnvelopeSchema:
         if "if" in schema:
             branch = "then" if self.matches(value, schema["if"], path) else "else"
             self.visit(value, schema.get(branch, True), path)
+
+
+class EnvelopeSchema(FrameSchema):
+    """FMT-ENV-1 entry point used by the envelope probe."""
