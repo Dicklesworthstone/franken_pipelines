@@ -163,6 +163,14 @@ fn doctor_uses_the_open_writer_device_and_refuses_to_identify_a_replacement() {
         let evidence = row.get("evidence").unwrap().as_str().unwrap();
         assert!(evidence.contains(&digest));
         assert_eq!(evidence.contains("device=unverified"), !pinned);
+        let support = checks.iter()
+            .find(|c| c.get("id").and_then(JsonValue::as_str) == Some("CHK-DEPLOYMENT-SUPPORT"))
+            .expect("independent deployment support decision");
+        assert_eq!(support.get("status").and_then(JsonValue::as_str), Some("fail"));
+        let detail = support.get("evidence").unwrap().as_str().unwrap();
+        assert!(detail.contains("support=unsupported"));
+        assert!(detail.contains("reason=m0_rehearsal_cannot_close_m1_gate"));
+        assert!(detail.contains(&digest));
     };
     check(&mut node, true);
     let lock = ledger.join(".ledger.lock");

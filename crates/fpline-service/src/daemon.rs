@@ -1112,7 +1112,7 @@ impl ServiceNode {
             fpline_projection::ProjectionBackendKind::Fsqlite => "m0",
             fpline_projection::ProjectionBackendKind::SegmentsOnly => "m0-kill-fsql",
         };
-        let (durability, backend) = self.doctor_backend();
+        let (support, backend, [durability, deployment]) = self.doctor_backend();
         let probe = self.supervisor.doctor_probe();
         let sup_status = if probe.degraded_contexts.is_empty() { "pass" } else { "degraded" };
         let (mut ledger_ok, mut damage_notes) = (true, Vec::new());
@@ -1134,6 +1134,7 @@ impl ServiceNode {
         let mut checks = vec![
             doctor_row("CHK-PROFILE-01", "pass", &format!("active_profile={profile_str}, projection_backend={backend_str}"), "none"),
             durability,
+            deployment,
             doctor_row("CHK-SUPERVISOR-01", sup_status, &format!("active_writers={} degraded_writers={} projection_gen={}", probe.active_contexts.len(), probe.degraded_contexts.len(), probe.projection_generation), if sup_status == "pass" { "none" } else { "fpline repair prepare --context <ctx>" }),
             doctor_row("CHK-LEDGER-F2", if ledger_ok { "pass" } else { "fail" }, &damage_notes.join("; "), if ledger_ok { "none" } else { "fpline log verify --context <ctx>" }),
             proj_row,
@@ -1150,10 +1151,10 @@ impl ServiceNode {
         data.insert("projections_rebuilt".into(), JsonValue::Bool(rebuild_req));
         data.insert("checks".into(), JsonValue::Array(checks));
         let anchor = self.latest_anchor_id.clone();
-        self.reply_ok("doctor.run", anchor, data, format!("doctor: profile={profile_str} backend={backend_str} ledger_ok={ledger_ok} rebuilt={rebuild_req}"))
+        self.reply_ok("doctor.run", anchor, data, format!("doctor: profile={profile_str} backend={backend_str} deployment_support={support} ledger_ok={ledger_ok} rebuilt={rebuild_req}"))
     }
 
-    fn doctor_backend(&self) -> (JsonValue, JsonValue) {
+    fn doctor_backend(&self) -> (&'static str, JsonValue, [JsonValue; 2]) {
         let manifest = self.ledger.backend_manifest();
         let digest = self.ledger.backend_manifest_digest();
         // The opened ledger supplies candidate evidence only. Neither a caller
@@ -1186,7 +1187,15 @@ impl ServiceNode {
             ("deployment_support".into(), JsonValue::string(support)),
             ("support_reason".into(), JsonValue::string(reason)),
         ]);
-        (doctor_row("CHK-DURABILITY-01", status, &evidence, fix), JsonValue::Object(fields))
+        // §44.6 distinguishes a working candidate from a qualified deployment.
+        let deployment = doctor_row(
+            "CHK-DEPLOYMENT-SUPPORT",
+            if support == "supported" && device.is_some() { "pass" } else { "fail" },
+            &format!("support={support} reason={reason} manifest={}", digest.to_hex()),
+            "Require a matching GATE-TRENCH-LAB-01 qualification and support ADR before deployment.",
+        );
+        let durability = doctor_row("CHK-DURABILITY-01", status, &evidence, fix);
+        (support, JsonValue::Object(fields), [durability, deployment])
     }
 
     /// Non-mutating §39.11 F2 verification; quarantines proven uncommitted F2(a) torn tail

@@ -18,6 +18,7 @@ import testlog_v1 as tl
 
 WORLD = km.WORLD
 BASE_DOCTOR_IDS = [
+    "CHK-DEPLOYMENT-SUPPORT",
     "CHK-DURABILITY-01",
     "CHK-LEDGER-F2",
     "CHK-OBLIGATION-QUIESCENCE",
@@ -268,13 +269,17 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 for c in checks
             )
             obs_ids = sorted(c["id"] for c in checks) if schema_ok else []
-            statuses_ok = schema_ok and all(
-                c["status"] == ("warn" if c["id"] == "CHK-DURABILITY-01" else "pass")
-                for c in checks
-            )
+            expected_status = {"CHK-DURABILITY-01": "warn", "CHK-DEPLOYMENT-SUPPORT": "fail"}
+            statuses_ok = schema_ok and all(c["status"] == expected_status.get(c["id"], "pass") for c in checks)
             expected_backend = _candidate_backend(data_dir)
             observed_backend = (env_doc.get("data") or {}).get("backend_manifest")
-            backend_ok = observed_backend == expected_backend
+            support = next((c["evidence"] for c in checks if c["id"] == "CHK-DEPLOYMENT-SUPPORT"), "") if schema_ok else ""
+            backend_ok = (
+                observed_backend == expected_backend
+                and "support=unsupported" in support
+                and "reason=" + expected_backend["support_reason"] in support
+                and "manifest=" + expected_backend["digest"] in support
+            )
             doc_ok = rc == 0 and schema_ok and obs_ids == expected_doctor_ids and statuses_ok and backend_ok
             writer.emit(
                 step="daemon.doctor",
