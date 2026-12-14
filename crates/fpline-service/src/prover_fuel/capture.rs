@@ -7,6 +7,7 @@ use fpline_core::{Digest, hash::{hash, sha256_bytes}};
 use fpline_ledger::{Anchor, ContextId, ContextRef};
 use fpline_ratebase::census::{CensusKey, CensusResult, FiledDth, Page520Filing};
 use fpline_ratebase::retention::{ClauseTerms, RetentionInput, TariffBasis, Zone};
+use fpline_ratebase::retention::comparison::ComparisonForm;
 use fpline_tariff::capture::{self, CaptureContext, CaptureRequest, CaptureTerms,
     CaptureUnit, ClauseEvidence};
 use fpline_time::Instant;
@@ -24,8 +25,9 @@ const VERB: &str = "tariff.capture.show";
 pub const FUEL_CAPTURE_CLAUSE_FIELD: &str = "fuel_capture.clause";
 
 /// A retained source-owner classification document. Its bounded JSON rows
-/// contain only term, filing-source and legal-fact selectors. No declaration
-/// is accepted as an amount, a source permission or an operative legal status.
+/// pin term, filing-source and legal-fact selectors and explicit interpretations.
+/// No declaration is accepted as an amount, a source permission or an operative
+/// legal status; a missing comparison form never implies a combined clause.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FuelCaptureInput {
     scope: FilingDecisionScope,
@@ -66,6 +68,7 @@ struct Declaration {
     mechanism: Mechanism,
     basis: DeclarationBasis,
     tracker: Option<tracker::TrackerInputs>,
+    comparison_form: Option<ComparisonForm>,
 }
 
 #[derive(Clone, Debug)]
@@ -135,6 +138,19 @@ fn rate_selector(value: &JsonValue) -> Option<RateSelector> {
     Some(rate)
 }
 
+fn declaration_basis(value: &JsonValue) -> Option<DeclarationBasis> {
+    let JsonValue::Object(fields) = value else { return None; };
+    match value.get("kind")?.as_str()? {
+        "annual" if fields.len() == 3 => Some(DeclarationBasis::Annual {
+            fact: LegalFactId::parse(value.get("legal_fact")?.as_str()?).ok()?,
+            rate: rate_selector(value.get("rate")?)?,
+        }),
+        "slices" if fields.len() == 2 =>
+            Some(DeclarationBasis::Slices(slices::SliceSchedule::decode(value.get("slices")?)?)),
+        _ => None,
+    }
+}
+
 fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
     let value = json::parse(bytes).ok()?;
     let JsonValue::Object(fields) = &value else { return None; };
@@ -143,6 +159,7 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
         "fpline.fuel-capture/1" => 1,
         "fpline.fuel-capture/2" => 2,
         "fpline.fuel-capture/3" => 3,
+        "fpline.fuel-capture/4" => 4,
         _ => return None,
     };
     let JsonValue::Array(rows) = value.get("terms")? else { return None; };
@@ -150,7 +167,7 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
     let mut result = BTreeMap::new();
     for row in rows {
         let JsonValue::Object(fields) = row else { return None; };
-        if fields.len() != if version == 2 { 8 } else { 7 } { return None; }
+        if fields.len() != if matches!(version, 2 | 4) { 8 } else { 7 } { return None; }
         let term = ScopeId::parse(row.get("term")?.as_str()?).ok()?;
         let suffix = term.as_str().strip_prefix("fuel-lauf-")?;
         if suffix.len() != 64 || !suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
@@ -173,7 +190,16 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
                 _ => return None,
             }
         } else { None };
-        let basis = if version == 3 {
+        let comparison_form = if version == 4 {
+            match row.get("comparison_form")? {
+                JsonValue::Null => None,
+                JsonValue::String(form) if form == "combined" => Some(ComparisonForm::Combined),
+                _ => return None,
+            }
+        } else { None };
+        let basis = if version == 4 {
+            declaration_basis(row.get("basis")?)?
+        } else if version == 3 {
             DeclarationBasis::Slices(slices::SliceSchedule::decode(row.get("slices")?)?)
         } else {
             DeclarationBasis::Annual {
@@ -184,7 +210,7 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
         let declaration = Declaration {
             filing_source: SourceSha256::parse_hex(row.get("filing_source_sha256")?.as_str()?).ok()?,
             instrument: ScopeId::parse(row.get("instrument")?.as_str()?).ok()?,
-            mechanism, basis, tracker,
+            mechanism, basis, tracker, comparison_form,
         };
         if result.insert(term, declaration).is_some() { return None; }
     }
@@ -382,7 +408,7 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
             Some(tracker::resolve(input, tracker_state.as_ref().ok_or(270_u16)?, key,
                 period, evidence.energy_basis.as_ref().ok_or(270_u16)?, &tracker_cut, context)?)
         } else { None };
-        let witness_body = match &resolved_basis {
+        let mut witness_body = match &resolved_basis {
             ResolvedBasis::Annual { evidence: clause, .. } => {
                 let zone = zones.values().next().ok_or(270_u16)?;
                 object([
@@ -411,6 +437,11 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
                 ("tracker_sources", account.as_ref().map_or(JsonValue::Null, |value| value.evidence.clone())),
             ]),
         };
+        if let Some(form) = declaration.comparison_form {
+            let JsonValue::Object(fields) = &mut witness_body else { return Err(201); };
+            fields.insert("schema".into(), text("fpline.retention-tariff-basis/4"));
+            fields.insert("comparison_form".into(), text(form.as_str()));
+        }
         let witness = hash(&json::encode(&witness_body).map_err(|_| 201_u16)?);
         let terms = match declaration.mechanism {
             Mechanism::Fixed => ClauseTerms::FixedRetention(zones),
@@ -422,6 +453,7 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
         };
         if let Some(account) = account { evidence.tracker_sources.insert(key.clone(), account.evidence); }
         if let Some(slices) = basis_evidence { evidence.tariff_slices.insert(key.clone(), slices); }
+        if let Some(form) = declaration.comparison_form { evidence.comparison_forms.insert(key.clone(), form); }
         // Older, valid census manifests have no supplemental concept map.
         // Preserve their clause and determinant while keeping every omitted
         // fuel/retention observation absent; never infer it from another line.
@@ -543,7 +575,7 @@ impl ServiceNode {
             }
             let mut bounded = page.clone();
             loop {
-                let mut data = bounded.data(&filtered, &evidence).ok_or(270_u16)?;
+                let mut data = bounded.data_from_population(&filtered, &resolved.ledger, &evidence).ok_or(270_u16)?;
                 let JsonValue::Array(rows) = data.get_mut("rows").ok_or(270_u16)? else { return Err(201); };
                 let values = filtered.rows.values().filter(|row|
                     page.cid.is_none_or(|cid| row.filing.key.cid.as_str() == cid)
@@ -621,6 +653,150 @@ impl ServiceNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fields(value: &mut JsonValue) -> &mut Fields {
+        let JsonValue::Object(fields) = value else { panic!("fixture object"); };
+        fields
+    }
+
+    fn row_fields(value: &mut JsonValue) -> &mut Fields {
+        let JsonValue::Array(rows) = fields(value).get_mut("terms").unwrap() else { panic!("fixture terms"); };
+        fields(&mut rows[0])
+    }
+
+    fn annual_basis() -> JsonValue {
+        object([
+            ("kind", text("annual")),
+            ("legal_fact", text(format!("lf_{}", "ef".repeat(32)))),
+            ("rate", object([
+                ("source_sha256", text("ab".repeat(32))),
+                ("clause_start", count(0)), ("clause_end", count(12)),
+                ("start", count(4)), ("end", count(8)),
+                ("unit", text("percent")), ("determinant", text("receipts_16")),
+            ])),
+        ])
+    }
+
+    fn sliced_basis() -> JsonValue {
+        object([
+            ("kind", text("slices")),
+            ("slices", JsonValue::Array(vec![object([
+                ("id", text("annual-slice")), ("zone", JsonValue::Null),
+                ("start_unix_secs", count(100)), ("end_unix_secs", count(200)),
+                ("legal_fact", text(format!("lf_{}", "ef".repeat(32)))),
+                ("rate", object([
+                    ("source_sha256", text("ab".repeat(32))),
+                    ("clause_start", count(0)), ("clause_end", count(12)),
+                    ("start", count(4)), ("end", count(8)), ("unit", text("percent")),
+                ])),
+                ("determinant", JsonValue::Null),
+            ])])),
+        ])
+    }
+
+    fn version_four(basis: JsonValue, comparison_form: JsonValue) -> JsonValue {
+        object([
+            ("schema", text("fpline.fuel-capture/4")),
+            ("terms", JsonValue::Array(vec![object([
+                ("term", text(format!("fuel-lauf-{}", "ab".repeat(32)))),
+                ("filing_source_sha256", text("cd".repeat(32))),
+                ("instrument", text("tariff-fuel")), ("mechanism", text("fixed_retention")),
+                ("settlement_unix_secs", JsonValue::Null), ("tracker", JsonValue::Null),
+                ("comparison_form", comparison_form), ("basis", basis),
+            ])])),
+        ])
+    }
+
+    fn decode(value: &JsonValue) -> Option<Declaration> {
+        declarations(&json::encode(value).unwrap())?.into_values().next()
+    }
+
+    #[test]
+    fn comparison_form_is_explicit_for_both_annual_and_sliced_captured_bases() {
+        for (basis, sliced) in [(annual_basis(), false), (sliced_basis(), true)] {
+            for (form, expected) in [(text("combined"), Some(ComparisonForm::Combined)), (JsonValue::Null, None)] {
+                let mut value = version_four(basis.clone(), form);
+                let selected = decode(&value).unwrap();
+                assert_eq!(selected.comparison_form, expected);
+                assert_eq!(matches!(selected.basis, DeclarationBasis::Slices(_)), sliced);
+                assert!(matches!(selected.mechanism, Mechanism::Fixed));
+                let row = row_fields(&mut value);
+                row.insert("mechanism".into(), text("tracker_with_true_up"));
+                row.insert("settlement_unix_secs".into(), count(300));
+                assert!(matches!(decode(&value).unwrap().mechanism, Mechanism::Tracker(_)));
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_or_omitted_comparison_forms_cannot_enable_a_filed_identity() {
+        for form in [text("fuel"), text("lauf"), text("separate"), text("Combined"), text(""),
+            count(0), JsonValue::Bool(true), JsonValue::Array(vec![])] {
+            assert!(decode(&version_four(annual_basis(), form)).is_none());
+        }
+        let mut missing = version_four(annual_basis(), JsonValue::Null);
+        row_fields(&mut missing).remove("comparison_form");
+        assert!(decode(&missing).is_none());
+        for field in ["owner", "total", "status", "rate", "legal_fact"] {
+            let mut extra = version_four(annual_basis(), text("combined"));
+            row_fields(&mut extra).insert(field.into(), text("not a source selector"));
+            assert!(decode(&extra).is_none(), "unexpected field {field}");
+        }
+    }
+
+    #[test]
+    fn version_four_basis_discriminator_does_not_accept_unknown_or_mixed_shapes() {
+        let valid = [annual_basis(), sliced_basis()];
+        for basis in valid {
+            for mutation in 0..4 {
+                let mut changed = basis.clone();
+                let map = fields(&mut changed);
+                match mutation {
+                    0 => { map.remove("kind"); },
+                    1 => { map.insert("kind".into(), text("caller_total")); },
+                    2 => { map.insert("amount".into(), count(100)); },
+                    3 => {
+                        let other = if map.get("kind") == Some(&text("annual")) { "slices" } else { "annual" };
+                        map.insert("kind".into(), text(other));
+                    },
+                    _ => unreachable!(),
+                }
+                assert!(decode(&version_four(changed, text("combined"))).is_none());
+            }
+        }
+        let mut missing_rate = annual_basis();
+        fields(&mut missing_rate).remove("rate");
+        assert!(decode(&version_four(missing_rate, text("combined"))).is_none());
+        let mut unknown_rate = annual_basis();
+        fields(fields(&mut unknown_rate).get_mut("rate").unwrap()).insert("amount".into(), count(100));
+        assert!(decode(&version_four(unknown_rate, text("combined"))).is_none());
+        let mut empty_slices = sliced_basis();
+        fields(&mut empty_slices).insert("slices".into(), JsonValue::Array(vec![]));
+        assert!(decode(&version_four(empty_slices, text("combined"))).is_none());
+        let mut unknown_slice = sliced_basis();
+        let JsonValue::Array(rows) = fields(&mut unknown_slice).get_mut("slices").unwrap() else { unreachable!() };
+        fields(&mut rows[0]).insert("amount".into(), count(100));
+        assert!(decode(&version_four(unknown_slice, text("combined"))).is_none());
+    }
+
+    #[test]
+    fn legacy_capture_documents_never_imply_a_comparison_form() {
+        for version in 1..=3 {
+            let mut value = version_four(if version == 3 { sliced_basis() } else { annual_basis() }, JsonValue::Null);
+            fields(&mut value).insert("schema".into(), text(format!("fpline.fuel-capture/{version}")));
+            let row = row_fields(&mut value);
+            row.remove("comparison_form");
+            let JsonValue::Object(mut basis) = row.remove("basis").unwrap() else { unreachable!() };
+            basis.remove("kind");
+            row.extend(basis);
+            if version == 1 { row.remove("tracker"); }
+            let selected = decode(&value).unwrap();
+            assert_eq!(selected.comparison_form, None);
+            assert_eq!(matches!(selected.basis, DeclarationBasis::Slices(_)), version == 3);
+            row_fields(&mut value).insert("comparison_form".into(), text("combined"));
+            assert!(decode(&value).is_none(), "legacy version {version} cannot smuggle a form");
+        }
+    }
 
     #[test]
     fn captured_interpretation_accepts_only_bounded_source_selectors() {

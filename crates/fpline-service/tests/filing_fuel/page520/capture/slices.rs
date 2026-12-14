@@ -2,8 +2,8 @@
 //! duration facts. Sources are labelled synthetic regression evidence.
 use super::*;
 
-const FIRST: &[u8] = b"Synthetic tariff, January through September 2025. Retention is 25 percent of direct reported throughput for each declared zone. No annual proration. This is not live tariff authority.";
-const LAST: &[u8] = b"Synthetic tariff, October through December 2025. Retention is 50 percent of direct reported throughput for each declared zone. No annual proration. This is not live tariff authority.";
+const FIRST: &[u8] = b"Synthetic tariff, January through September 2025. Retention is 25 percent of direct reported throughput for each declared zone. The retained-for-fuel element covers combined fuel used and signed LAUF. No annual proration. This is not live tariff authority.";
+const LAST: &[u8] = b"Synthetic tariff, October through December 2025. Retention is 50 percent of direct reported throughput for each declared zone. The retained-for-fuel element covers combined fuel used and signed LAUF. No annual proration. This is not live tariff authority.";
 
 #[derive(Clone, Copy)]
 enum SliceCase {
@@ -161,7 +161,7 @@ fn setup(case: SliceCase) -> SchedulePanel {
     slices.reverse();
     let tracker = matches!(case, SliceCase::Tracker);
     let declaration = json::encode(&object([
-        ("schema", text("fpline.fuel-capture/3")),
+        ("schema", text("fpline.fuel-capture/4")),
         ("terms", JsonValue::Array(vec![object([
             ("term", term), ("filing_source_sha256", filing_source),
             ("instrument", text("synthetic-slice-clause")),
@@ -170,7 +170,8 @@ fn setup(case: SliceCase) -> SchedulePanel {
             ("tracker", if tracker { object([
                 ("opening", selected(&late, "opening")), ("settled_credits", selected(&late, "credits")),
             ]) } else { JsonValue::Null }),
-            ("slices", JsonValue::Array(slices)),
+            ("comparison_form", text("combined")),
+            ("basis", object([("kind", text("slices")), ("slices", JsonValue::Array(slices))])),
         ])])),
     ])).unwrap();
     grant(rig, &[hash(&declaration)]);
@@ -198,6 +199,21 @@ fn direct_midyear_sources_feed_both_annual_ledger_and_composite_capture() {
         let row = &array(&fuel.envelope.data()["rows"])[0];
         let captured_row = &array(&captured.envelope.data()["rows"])[0];
         assert_eq!(row.get("derived"), captured_row.get("derived"));
+        let compared = &array(fuel.envelope.data()["retained_used"].get("cases_in_page").unwrap())[0];
+        assert_eq!(compared.get("tariff_evidence"), row.get("tariff_evidence"));
+        assert_eq!(compared.get("comparison_form"), Some(&text("combined")));
+        // The explicit clause form compares filed retained-for-fuel 21 with
+        // fuel used 20 plus signed LAUF -3, independently of tariff recovery.
+        for (field, value) in [("retained_dth", "21"), ("used_dth", "17"), ("difference_dth", "4")] {
+            assert_eq!(compared.get(field), Some(&rational(value)), "filed comparison {field}");
+        }
+        let consistency = compared.get("tariff_consistency").unwrap();
+        if tracker {
+            assert_eq!(consistency, &object([("status", text("not_evaluated"))]));
+        } else {
+            assert_eq!(consistency.get("tariff_retained_dth"), Some(&rational("40")));
+            assert_eq!(consistency.get("absolute_difference_dth"), Some(&rational("19")));
+        }
         let derived = row.get("derived").unwrap();
         // Direct 40 * 25% + 60 * 50% = 40, rather than any annual time allocation.
         for (field, value) in [("tariff_retained_dth", "40"), ("actual_dth", "17"),

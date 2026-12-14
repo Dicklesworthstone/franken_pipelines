@@ -1051,3 +1051,56 @@ authorization require separate source and effect paths. The pure tariff kernel a
 pass-through classes; these require separate source adapters before use here.
 `mechanism_qualified`, `tariff_recovery_verified` and
 `timing_interest_evaluated` remain false.
+
+## Retained-versus-used candidate (BD-121 / BD-131)
+
+Both `prover.fuel.show` and `tariff.capture.show` expose a separate `retained_used`
+report with schema `fpline.retained-used-candidate/1`. It derives cases from the
+complete admitted filing population, independently of the broad retention sum,
+exception list and sign of receipts. CID, year, exact-term selection and paging
+limit displayed cases without changing the complete or annual denominators.
+
+Comparison form is a separate admitted input. `fpline.fuel-capture/4` terms have
+exactly eight fields: `term`, `filing_source_sha256`, `instrument`, `mechanism`,
+`settlement_unix_secs`, `tracker`, `comparison_form` and `basis`. The form is
+`"combined"` or null; other forms are not currently supported. An annual basis
+has exactly `kind: "annual"`, `legal_fact` and `rate`, using the existing annual
+rate selector. A sliced basis has exactly `kind: "slices"` and `slices`, using
+the version-three schedule. An explicit form enters the retained tariff witness
+and capture identity, and appears in the source evidence. Earlier manifests
+keep their existing capture behavior but do not supply a comparison form.
+
+For an explicitly admitted combined clause, the filed identity is
+`retained_for_fuel - (fuel_used + signed LAUF)`. It never adds the retained-LAUF
+element or substitutes that element for retained-for-fuel. Missing or nil
+required operands withhold the identity. Retention filed under the other element
+has its own unsupported cause and separately labelled reported diagnostic.
+A missing clause or non-in-kind clause has an unresolved component and its
+typed unsupported cause; an absent or unsupported comparison form remains
+unclassified, without a numerical identity.
+
+Exact equality is `accounted{foots}`. A feasible fixed-retention case with a
+missing tariff determinant is `accounted{fixed_retention}` while its separate
+tariff-consistency leg is `unsupported{missing_basis}`. When that leg has its
+operands, it exposes both the signed and absolute difference between filed
+retention and the rate-times-quantity total, without guessing a registered
+tolerance. Nonzero tracker cases await cited true-up period coverage; a posted
+credit or settlement date does not establish that coverage. These feasible
+cases remain covered while their classifications are pending.
+
+Population counts distinguish feasibility from classification:
+`complete = covered + unsupported + unresolved_form`, and on this implemented
+path `covered = accounted + pending_classification`. `unclassified` includes
+both pending classifications and unresolved forms; `filed_comparison_feasible`
+equals covered. Filers are distinct CIDs, while complete counts source-scope
+cases. Source operands, original fact identities, locators and the complete
+tariff evidence remain attached to each displayed case. The original broad
+fuel ledger and E104 calculation keep their separate definitions.
+
+This is the candidate calculation, not the independent BD-792 census or a
+KA-MEAS-05 stage result. `independent_census` is null, `stage_witness` is withheld,
+and `known_answer_qualified` and `physical_attribution` remain false. Separate
+fuel/LAUF percentages, registered tariff-consistency tolerances, cited true-up
+coverage, documentary exception causes and independent census reconciliation
+require their own source-backed inputs. No missing prerequisite is turned into
+a cleaning hazard, issuer discrepancy or qualified pass.

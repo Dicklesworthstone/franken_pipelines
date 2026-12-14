@@ -6,6 +6,8 @@ use super::*;
 mod tracker;
 #[path = "capture/slices.rs"]
 mod slices;
+#[path = "capture/comparison.rs"]
+mod comparison;
 use fpline_service::{FUEL_CAPTURE_CLAUSE_FIELD, FuelCaptureInput, legal_store::LegalWrite};
 use fpline_time::Instant;
 

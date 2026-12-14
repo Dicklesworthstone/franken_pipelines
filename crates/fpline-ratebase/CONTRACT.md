@@ -306,3 +306,34 @@ oracle manifests, both official residuals at 1e-9 pp, qualified KA-RB-01R filing
 Coupon gate records, durable storage and the registered product CLI remain
 incomplete. Existing publication defaults and production qualification
 prerequisites remain binding. No bead is closed by this increment.
+
+## Retained-versus-used candidate (BD-121 / BD-131)
+
+`retention::comparison::candidate` takes the complete retained filing ledger and
+a separately admitted `ComparisonForm` map keyed by the exact census scope.
+Generic `fuel-lauf` component metadata alone cannot establish a combined
+comparison. The caller owns source admission, clause interpretation, units and
+current disclosure; this pure calculation is not an independent oracle.
+
+For an admitted combined form, the exact filed residual is retained-for-fuel
+minus fuel used minus signed LAUF. Retained-LAUF is never added or substituted.
+If only that other element is present, the required identity is withheld while
+its separately labelled reported diagnostic survives. Missing and nil operands
+remain absent. Missing/non-in-kind clauses keep their applicable unsupported
+cause; unresolved forms keep one unclassified case without a numerical identity.
+
+The fixed-retention tariff-consistency leg recomputes the rate-times-quantity
+total from the admitted tariff operands. Its signed and absolute discrepancies
+remain exact rationals. Missing determinants leave the filed comparison feasible;
+registered tolerances and true-up filing coverage are never inferred. Exact
+filed equality is accounted, as is a feasible fixed-retention case whose separate
+tariff leg lacks its required basis. Other feasible cases await those evidence
+prerequisites; the calculation does not invent documentary exception causes.
+
+Counts include every admitted row, even zero-receipt or missing-operand rows,
+and do not depend on the ledger's cached assessments or exception set. Covered
+counts every feasible case; accounted and pending classification are its
+subsets. Complete equals covered plus unsupported plus unresolved form. The
+source owner must compute this report before display selection and pagination.
+An independent BD-792 census, its reviewer and a qualified KA-MEAS-05 witness
+remain separate prerequisites; none is generated from this candidate.

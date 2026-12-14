@@ -13,6 +13,7 @@ pub(crate) struct Supplements {
     pub energy_basis: Option<fpline_units::BasisRow>,
     pub tracker_sources: BTreeMap<CensusKey, JsonValue>,
     pub tariff_slices: BTreeMap<CensusKey, JsonValue>,
+    pub comparison_forms: BTreeMap<CensusKey, fpline_ratebase::retention::comparison::ComparisonForm>,
     pub error: Option<RetentionError>,
     pub e104: Vec<fpline_ratebase::retention::e104::Expected>,
 }

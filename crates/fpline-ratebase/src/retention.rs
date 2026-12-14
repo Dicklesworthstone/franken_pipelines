@@ -6,6 +6,7 @@
 //! or physical loss from the sign of a filing line. No result is a posting,
 //! a billing authorization or a qualification of an independent oracle.
 
+pub mod comparison;
 pub mod e104;
 
 use crate::census::{CensusKey, CensusPins, CensusResult, FiledDth, Page520Filing, source};

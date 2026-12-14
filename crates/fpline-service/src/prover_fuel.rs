@@ -4,6 +4,7 @@ mod e104;
 mod capture;
 mod tracker;
 mod slices;
+mod comparison;
 pub use capture::{FUEL_CAPTURE_CLAUSE_FIELD, FuelCaptureInput};
 
 use crate::census_resolve::Supplements;
@@ -93,18 +94,25 @@ fn tariff_evidence(basis: &TariffBasis) -> JsonValue {
     ])
 }
 
-fn row(value: &RetentionRow, evidence: &Supplements, exception: bool) -> JsonValue {
-    let f = &value.filing;
-    let a = &value.assessment;
-    let locators = evidence.locators.get(&f.key);
+fn row_tariff_evidence(value: &RetentionRow, evidence: &Supplements) -> JsonValue {
     let mut tariff = value.tariff.as_ref().map_or(JsonValue::Null, tariff_evidence);
-    if let (JsonValue::Object(fields), Some(slices)) = (&mut tariff, evidence.tariff_slices.get(&f.key)) {
+    if let (JsonValue::Object(fields), Some(slices)) = (&mut tariff, evidence.tariff_slices.get(&value.filing.key)) {
         // A first citation cannot stand in for a changing or zonal schedule.
         fields.insert("legal_fact".into(), JsonValue::Null);
         fields.insert("source_sha256".into(), JsonValue::Null);
         fields.insert("selection_scope".into(), text("source_selected_slices"));
         fields.insert("slices".into(), slices.clone());
     }
+    if let (JsonValue::Object(fields), Some(form)) = (&mut tariff, evidence.comparison_forms.get(&value.filing.key)) {
+        fields.insert("comparison_form".into(), text(form.as_str()));
+    }
+    tariff
+}
+
+fn row(value: &RetentionRow, evidence: &Supplements, exception: bool) -> JsonValue {
+    let f = &value.filing;
+    let a = &value.assessment;
+    let locators = evidence.locators.get(&f.key);
     object([
         ("key", key(&f.key)),
         ("filing_id", text(f.filing_id.as_str())),
@@ -148,7 +156,7 @@ fn row(value: &RetentionRow, evidence: &Supplements, exception: bool) -> JsonVal
             ]),
         ),
         ("tariff_basis", text(a.tariff_basis.as_str())),
-        ("tariff_evidence", tariff),
+        ("tariff_evidence", row_tariff_evidence(value, evidence)),
         ("tracker_sources", evidence.tracker_sources.get(&f.key).cloned().unwrap_or(JsonValue::Null)),
         ("basis_status", text(a.basis_status.as_str())),
         (
@@ -234,6 +242,13 @@ impl<'a> Page<'a> {
     }
 
     fn data(&self, ledger: &FuelRetentionLedger, evidence: &Supplements) -> Option<Fields> {
+        self.data_from_population(ledger, ledger, evidence)
+    }
+
+    // Term selection narrows displayed rows, never the census denominator.
+    fn data_from_population(&self, ledger: &FuelRetentionLedger,
+        population: &FuelRetentionLedger, evidence: &Supplements) -> Option<Fields> {
+        let comparisons = retention::comparison::candidate(population, &evidence.comparison_forms).ok()?;
         let selected: Vec<_> = ledger
             .rows
             .iter()
@@ -291,6 +306,8 @@ impl<'a> Page<'a> {
                     "tolerance_sha256".into(),
                     text(ledger.pins.tolerance_row.to_hex()),
                 ),
+                ("retained_used".into(), comparison::render(&comparisons, population, evidence,
+                    page.iter().map(|(key, _)| *key))),
                 ("row_count".into(), count(ledger.rows.len())),
                 ("selected_count".into(), count(selected.len())),
                 ("annual_population".into(), yearly.clone()),
