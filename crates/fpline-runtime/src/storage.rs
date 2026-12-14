@@ -547,6 +547,19 @@ pub trait DurableFs {
         Ok(())
     }
     fn flush_file(&mut self, temp_path: &Path, mode: FlushMode) -> Result<(), PersistFault>;
+    /// Re-establish durability for a name won by another publication. OS
+    /// implementations should check and sync the same open file description.
+    fn verify_and_flush_existing(
+        &mut self,
+        path: &Path,
+        bytes: &[u8],
+        check: IntegrityCheck,
+        mode: FlushMode,
+    ) -> Result<(), PersistFault> {
+        let existing = self.read_bytes_bounded(path, bytes.len())?;
+        verify_existing(path, &existing, bytes, check)?;
+        self.flush_file(path, mode)
+    }
     fn rename(&mut self, from: &Path, to: &Path) -> Result<(), PersistFault>;
     /// Atomically publish `from` to `to` only if `to` does not exist (`Ok(false)` on `AlreadyExists`, never overwriting).
     /// Concurrent or OS-backed implementations MUST override this atomically (e.g., `hard_link` + `remove_file`).
@@ -573,6 +586,27 @@ pub struct OsDurableFs {
 /// Canonical prefix on `PersistFault::VerificationFailed` when `preserve_existing`
 /// finds an already-published final file that fails `IntegrityCheck` or digest parity.
 pub const EXISTING_DURABLE_FILE_PREFIX: &str = "existing durable file ";
+
+fn verify_existing(
+    path: &Path,
+    existing: &[u8],
+    bytes: &[u8],
+    check: IntegrityCheck,
+) -> Result<(), PersistFault> {
+    check.verify(existing).map_err(|e| PersistFault::VerificationFailed {
+        detail: format!("{EXISTING_DURABLE_FILE_PREFIX}`{}` failed check: {e}", path.display()),
+    })?;
+    // CRC32C alone is not an identity check. Require the exact candidate bytes.
+    if existing != bytes {
+        return Err(PersistFault::VerificationFailed {
+            detail: format!(
+                "{EXISTING_DURABLE_FILE_PREFIX}`{}` disagrees with candidate digest",
+                path.display()
+            ),
+        });
+    }
+    Ok(())
+}
 
 impl OsDurableFs {
     pub fn new() -> Self {
@@ -613,6 +647,17 @@ impl OsDurableFs {
         max_bytes: Option<usize>,
         allow_missing: bool,
     ) -> Result<Option<Vec<u8>>, PersistFault> {
+        let Some((file, len)) = Self::open_regular(path, allow_missing, false)? else {
+            return Ok(None);
+        };
+        Self::read_open_file(path, &file, len, max_bytes).map(Some)
+    }
+
+    fn open_regular(
+        path: &Path,
+        allow_missing: bool,
+        writable: bool,
+    ) -> Result<Option<(File, u64)>, PersistFault> {
         let raw = path.as_os_str().as_encoded_bytes();
         #[cfg(windows)]
         let bad_win_suffix = raw.ends_with(b"\\") || raw.ends_with(b"\\.");
@@ -647,7 +692,7 @@ impl OsDurableFs {
             });
         }
         let mut opts = OpenOptions::new();
-        opts.read(true);
+        opts.read(true).write(writable);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -656,7 +701,7 @@ impl OsDurableFs {
                 opts.custom_flags(flags);
             }
         }
-        let mut file = match opts.open(path) {
+        let file = match opts.open(path) {
             Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => {
                 #[cfg(not(unix))]
                 if let Ok(after) = fs::symlink_metadata(path) {
@@ -695,9 +740,18 @@ impl OsDurableFs {
                 });
             }
         }
+        Ok(Some((file, fm.len())))
+    }
+
+    fn read_open_file(
+        path: &Path,
+        mut file: &File,
+        len: u64,
+        max_bytes: Option<usize>,
+    ) -> Result<Vec<u8>, PersistFault> {
         let mut buf = Vec::new();
         if let Some(cap) = max_bytes {
-            if fm.len() > cap as u64 {
+            if len > cap as u64 {
                 return Err(PersistFault::VerificationFailed {
                     detail: format!("file `{}` exceeds {cap}-byte cap", path.display()),
                 });
@@ -718,7 +772,48 @@ impl OsDurableFs {
                     detail: format!("failed reading file `{}`: {e}", path.display()),
                 })?;
         }
-        Ok(Some(buf))
+        Ok(buf)
+    }
+
+    fn verify_name(path: &Path, file: &File) -> Result<(), PersistFault> {
+        let changed = || PersistFault::VerificationFailed {
+            detail: format!("file identity changed before publication of `{}`", path.display()),
+        };
+        let entry = fs::symlink_metadata(path).map_err(|_| changed())?;
+        if !entry.is_file() {
+            return Err(changed());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let opened = file.metadata().map_err(|_| changed())?;
+            if (entry.dev(), entry.ino()) != (opened.dev(), opened.ino()) {
+                return Err(changed());
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = file;
+        Ok(())
+    }
+
+    fn open_for_sync(path: &Path) -> Result<(File, u64), PersistFault> {
+        Self::open_regular(path, false, true)?.ok_or_else(|| PersistFault::FileFlushFailed {
+            detail: format!("no file to sync at `{}`", path.display()),
+        })
+    }
+
+    fn sync_named_file(path: &Path, file: &File) -> Result<(), PersistFault> {
+        file.sync_all().map_err(|e| PersistFault::FileFlushFailed {
+            detail: e.to_string(),
+        })?;
+        Self::verify_name(path, file)
+    }
+
+    fn check_staged_name(&self, path: &Path) -> Result<(), PersistFault> {
+        if let Some(file) = self.staged_files.get(path) {
+            Self::verify_name(path, file)?;
+        }
+        Ok(())
     }
 
     fn classify_io(err: io::Error, default_write: bool) -> PersistFault {
@@ -804,32 +899,50 @@ impl DurableFs for OsDurableFs {
         Ok(Some(bytes.len()))
     }
 
-    fn flush_file(&mut self, temp_path: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
-        let file = match self.staged_files.remove(temp_path) {
-            Some(f) => f,
-            None => OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(temp_path)
-                .map_err(|e| PersistFault::FileFlushFailed {
-                    detail: e.to_string(),
-                })?,
-        };
-        file.sync_all().map_err(|e| PersistFault::FileFlushFailed {
-            detail: e.to_string(),
-        })
+    fn flush_file(&mut self, path: &Path, _mode: FlushMode) -> Result<(), PersistFault> {
+        if let Some(file) = self.staged_files.get(path) {
+            return Self::sync_named_file(path, file);
+        }
+        let (file, _) = Self::open_for_sync(path)?;
+        Self::sync_named_file(path, &file)
+    }
+
+    fn verify_and_flush_existing(
+        &mut self,
+        path: &Path,
+        bytes: &[u8],
+        check: IntegrityCheck,
+        _mode: FlushMode,
+    ) -> Result<(), PersistFault> {
+        let (file, len) = Self::open_for_sync(path)?;
+        let existing = Self::read_open_file(path, &file, len, Some(bytes.len()))?;
+        verify_existing(path, &existing, bytes, check)?;
+        Self::sync_named_file(path, &file)
     }
 
     fn rename(&mut self, from: &Path, to: &Path) -> Result<(), PersistFault> {
+        self.check_staged_name(from)?;
         fs::rename(from, to).map_err(|e| PersistFault::RenameFailed {
             detail: e.to_string(),
-        })
+        })?;
+        if let Some(file) = self.staged_files.remove(from) {
+            Self::verify_name(to, &file)?;
+        }
+        Ok(())
     }
 
     fn link_exclusive(&mut self, from: &Path, to: &Path) -> Result<bool, PersistFault> {
-        self.staged_files.remove(from);
+        self.check_staged_name(from)?;
         match fs::hard_link(from, to) {
             Ok(()) => {
+                if let Some(file) = self.staged_files.remove(from) {
+                    // The link already exists. Route a name change through
+                    // the post-link error path so the caller syncs the directory
+                    // and never retries cleanup on a different inode.
+                    Self::verify_name(to, &file)
+                        .and_then(|()| Self::verify_name(from, &file))
+                        .map_err(|e| PersistFault::UnlinkFailed { detail: e.to_string() })?;
+                }
                 if let Err(e) = fs::remove_file(from)
                     && e.kind() != io::ErrorKind::NotFound
                 {
@@ -928,7 +1041,9 @@ impl DurableFs for OsDurableFs {
     }
 
     fn remove_file(&mut self, path: &Path) -> Result<(), PersistFault> {
-        self.staged_files.remove(path);
+        if let Some(file) = self.staged_files.remove(path) {
+            Self::verify_name(path, &file)?;
+        }
         fs::remove_file(path).map_err(|e| PersistFault::UnlinkFailed {
             detail: e.to_string(),
         })
@@ -990,33 +1105,23 @@ pub fn publish_durable_with_fs<F: DurableFs>(
     let expected_blake3 = hash::hash(bytes);
     let flush_mode = fs.flush_mode();
 
-    if preserve_existing && fs.path_present(&final_path) {
-        let existing = fs.read_bytes_bounded(&final_path, bytes.len())?;
-        check.verify(&existing).map_err(|e| PersistFault::VerificationFailed {
-            detail: format!("{EXISTING_DURABLE_FILE_PREFIX}`{}` failed check: {e}", final_path.display()),
-        })?;
-        if hash::hash(&existing) != expected_blake3 {
-            return Err(PersistFault::VerificationFailed {
-                detail: format!(
-                    "{EXISTING_DURABLE_FILE_PREFIX}`{}` disagrees with candidate digest",
-                    final_path.display()
-                ),
-            });
-        }
-        // A matching name can survive a failed publication (in particular, a
-        // rename followed by a failed directory flush). Byte equality alone is
-        // not a persistence receipt. Establish this attempt's file/name ordering
-        // without replacing the existing inode or changing the earlier outcome.
-        fs.flush_file(&final_path, flush_mode)?;
+    // Both an existing name and a peer winning the hard-link race require
+    // their own file + directory sync. Flushing our losing inode proves
+    // nothing about the bytes installed by a peer.
+    let preserve = |fs: &mut F| -> Result<DurableName, PersistFault> {
+        fs.verify_and_flush_existing(&final_path, bytes, check, flush_mode)?;
         fs.flush_dir(dir, flush_mode)?;
-        return Ok(DurableName {
-            path: final_path,
-            bytes_written: existing.len(),
+        Ok(DurableName {
+            path: final_path.clone(),
+            bytes_written: bytes.len(),
             blake3: expected_blake3,
             class,
             flush_mode,
             preserved_existing: true,
-        });
+        })
+    };
+    if preserve_existing && fs.path_present(&final_path) {
+        return preserve(fs);
     }
 
     let suffix = &expected_blake3.to_hex()[..16];
@@ -1089,28 +1194,8 @@ pub fn publish_durable_with_fs<F: DurableFs>(
         match fs.link_exclusive(&temp_path, &final_path) {
             Ok(true) => {}
             Ok(false) => {
-                let _ = fs.remove_file(&temp_path);
-                let existing = fs.read_bytes(&final_path)?;
-                check.verify(&existing).map_err(|e| PersistFault::VerificationFailed {
-                    detail: format!("{EXISTING_DURABLE_FILE_PREFIX}`{}` failed check: {e}", final_path.display()),
-                })?;
-                if hash::hash(&existing) != expected_blake3 {
-                    return Err(PersistFault::VerificationFailed {
-                        detail: format!(
-                            "{EXISTING_DURABLE_FILE_PREFIX}`{}` disagrees with candidate digest",
-                            final_path.display()
-                        ),
-                    });
-                }
-                fs.flush_dir(dir, flush_mode)?;
-                return Ok(DurableName {
-                    path: final_path,
-                    bytes_written: existing.len(),
-                    blake3: expected_blake3,
-                    class,
-                    flush_mode,
-                    preserved_existing: true,
-                });
+                fs.remove_file(&temp_path)?;
+                return preserve(fs);
             }
             Err(PersistFault::UnlinkFailed { detail }) => {
                 // `hard_link` already made `final_path` visible in `dir`; flush `dir` before

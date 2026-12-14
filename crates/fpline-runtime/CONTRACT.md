@@ -50,6 +50,11 @@ budget enforcement and uncertain batch-id reconciliation, and the single shared
 - Reusing an identical existing file verifies its bytes and flushes the file and
   directory again before returning a new receipt, preserving the inode. A matching
   file left by a failed publication does not establish the earlier attempt's outcome.
+  This also applies when a peer wins the exclusive link after staging. The OS
+  backend bounds verification by the candidate size and syncs the same open
+  file it verified. A failure to unlink the losing stage prevents acknowledgement.
+  On Unix it checks the device and inode of staged names before installation
+  and cleanup. These checks assume cooperating writers on the supported host.
 - `EpisodicBuffer` checkpoints early when over 1 ms and never drops a batch.
 
 ## Refusals
@@ -91,6 +96,9 @@ budget enforcement and uncertain batch-id reconciliation, and the single shared
   and all `PersistFault` injections on both a recording shim and the real OS filesystem.
   Preserved-file regressions also cover a visible rename followed by a failed
   directory flush, repeated file/directory flush failures, and byte mismatch.
+  The `competing_publish` tests use an actual competing hard link, including
+  cleanup and sync errors, oversized winners, staged-name replacement, and
+  the supervisor and batch-status response to a failed winner sync.
 
 ## Known gaps
 

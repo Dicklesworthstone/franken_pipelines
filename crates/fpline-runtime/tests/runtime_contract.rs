@@ -25,6 +25,30 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[test]
+fn fd_as_00_matches_the_golden_stack_row_and_registry_checksum() {
+    // A lockfile identity is necessary but cannot certify the isolated
+    // per-process feature closure, which requires an INT-AS-001 witness.
+    let pin = include_str!("../../../golden/runtime/fd-as-00.lock");
+    let stack = include_str!("../../../franken-stack.lock");
+    let cargo = include_str!("../../../Cargo.lock");
+    let mut rows = stack.split_inclusive("\n\n").filter(|row| {
+        row.lines().any(|line| line == "id = \"FD-AS-00\"")
+    });
+    assert_eq!(rows.next().and_then(|row| row.strip_suffix('\n')), Some(pin));
+    assert!(rows.next().is_none(), "duplicate FD-AS-00 stack row");
+    let mut packages = cargo.split("[[package]]\n").filter(|pkg| {
+        pkg.lines().any(|line| line == "name = \"asupersync\"")
+    });
+    let package = packages.next().expect("missing asupersync package");
+    assert!(packages.next().is_none(), "duplicate locked asupersync identity");
+    assert!(package.lines().any(|line| line == "version = \"0.7.0\""));
+    for field in ["source = ", "checksum = "] {
+        let expected = pin.lines().find(|line| line.starts_with(field)).unwrap();
+        assert_eq!(package.lines().find(|line| line.starts_with(field)), Some(expected));
+    }
+}
+
+#[test]
 fn region_caps_enforce_exact_39_9_rows_and_narrowing() {
     // Compile-time monotone narrowing on real asupersync::Cx inside a live asupersync runtime:
     with_root_cx(|root| {
@@ -1141,5 +1165,338 @@ fn os_durable_fs_rejects_dangling_and_live_symlinks() {
         assert!(os_fs.read_bytes_opt(&dang_slash).is_err(), "dangling symlink/ must fail closed");
         assert!(os_fs.read_bytes_opt(&dang_dot).is_err(), "dangling symlink/. must fail closed");
         assert!(os_fs.read_bytes_opt(&real_f.join("child")).is_err(), "ENOTDIR must fail closed");
+    }
+}
+
+// A separate inode wins the real link(2) race after our candidate was flushed.
+// Only the selected failure is injected. All other operations go to the OS.
+mod competing_publish {
+    use super::*;
+    use fpline_runtime::storage::{EXISTING_DURABLE_FILE_PREFIX, OsDurableFs};
+    use std::{cell::Cell, fs, time::SystemTime};
+
+    const PAYLOAD: &[u8] = b"candidate";
+    const NAME: &str = "object.bin";
+
+    fn directory(tag: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("bd022-{tag}-{}-{stamp}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Failure {
+        None,
+        Cleanup,
+        File,
+        Directory,
+    }
+
+    struct Race {
+        os: OsDurableFs,
+        peer: PathBuf,
+        fault: Failure,
+        events: Vec<&'static str>,
+        winner_bound: Cell<Option<usize>>,
+    }
+
+    impl Race {
+        fn new(dir: &Path, competitor: &[u8], fault: Failure) -> Self {
+            let peer = dir.join("peer");
+            fs::write(&peer, competitor).unwrap();
+            Self {
+                os: OsDurableFs::new(),
+                peer,
+                fault,
+                events: vec![],
+                winner_bound: Cell::new(None),
+            }
+        }
+    }
+
+    impl DurableFs for Race {
+        fn flush_mode(&self) -> FlushMode {
+            self.os.flush_mode()
+        }
+        fn exists(&self, path: &Path) -> bool {
+            self.os.exists(path)
+        }
+        fn path_present(&self, path: &Path) -> bool {
+            self.os.path_present(path)
+        }
+        fn check_dir(&self, dir: &Path) -> Result<(), PersistFault> {
+            self.os.check_dir(dir)
+        }
+        fn read_bytes(&self, _: &Path) -> Result<Vec<u8>, PersistFault> {
+            panic!("publication attempted an unbounded read")
+        }
+        fn read_bytes_bounded(&self, path: &Path, limit: usize) -> Result<Vec<u8>, PersistFault> {
+            if path.ends_with(NAME) {
+                assert_eq!(self.winner_bound.replace(Some(limit)), None);
+            }
+            self.os.read_bytes_bounded(path, limit)
+        }
+        fn write_temp(&mut self, p: &Path, b: &[u8]) -> Result<usize, PersistFault> {
+            self.os.write_temp(p, b)
+        }
+        fn write_temp_exclusive(
+            &mut self,
+            p: &Path,
+            b: &[u8],
+        ) -> Result<Option<usize>, PersistFault> {
+            self.os.write_temp_exclusive(p, b)
+        }
+        fn flush_file(&mut self, path: &Path, mode: FlushMode) -> Result<(), PersistFault> {
+            if path.ends_with(NAME) {
+                self.events.push("winner");
+                if self.fault == Failure::File {
+                    return Err(PersistFault::FileFlushFailed {
+                        detail: "winner sync interrupted".into(),
+                    });
+                }
+            } else {
+                self.events.push("staged");
+            }
+            self.os.flush_file(path, mode)
+        }
+        fn rename(&mut self, from: &Path, to: &Path) -> Result<(), PersistFault> {
+            self.os.rename(from, to)
+        }
+        fn link_exclusive(&mut self, from: &Path, to: &Path) -> Result<bool, PersistFault> {
+            assert!(to.ends_with(NAME));
+            fs::hard_link(&self.peer, to).unwrap();
+            self.events.push("peer");
+            let linked = self.os.link_exclusive(from, to)?;
+            assert!(!linked);
+            Ok(linked)
+        }
+        fn remove_file(&mut self, path: &Path) -> Result<(), PersistFault> {
+            assert!(!path.ends_with(NAME));
+            self.events.push("cleanup");
+            if self.fault == Failure::Cleanup {
+                return Err(PersistFault::UnlinkFailed {
+                    detail: "staging unlink refused".into(),
+                });
+            }
+            self.os.remove_file(path)
+        }
+        fn flush_dir(&mut self, dir: &Path, mode: FlushMode) -> Result<(), PersistFault> {
+            self.events.push("directory");
+            if self.fault == Failure::Directory {
+                return Err(PersistFault::DirFlushFailed {
+                    detail: "directory sync interrupted".into(),
+                });
+            }
+            self.os.flush_dir(dir, mode)
+        }
+    }
+
+    #[test]
+    fn every_lost_link_must_verify_and_sync_the_winning_file_before_ack() {
+        for (class, check) in [
+            (
+                DurabilityClass::Durable,
+                IntegrityCheck::Blake3(hash::hash(PAYLOAD)),
+            ),
+            (
+                DurabilityClass::Checkpoint,
+                IntegrityCheck::Crc32c(crc32c_portable(PAYLOAD)),
+            ),
+        ] {
+            for fault in [
+                Failure::None,
+                Failure::Cleanup,
+                Failure::File,
+                Failure::Directory,
+            ] {
+                let dir = directory("race");
+                let mut race = Race::new(&dir, PAYLOAD, fault);
+                let outcome =
+                    publish_durable_with_fs(&mut race, &dir, NAME, PAYLOAD, check, class, true);
+                let mut expected = vec!["staged", "peer", "cleanup"];
+                if fault != Failure::Cleanup {
+                    assert_eq!(race.winner_bound.get(), Some(PAYLOAD.len()));
+                    expected.push("winner");
+                    if fault != Failure::File {
+                        expected.push("directory");
+                    }
+                } else {
+                    assert_eq!(race.winner_bound.get(), None);
+                }
+                assert_eq!(race.events, expected);
+                let path = dir.join(NAME);
+                assert_eq!(fs::read(&path).unwrap(), PAYLOAD);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    assert_eq!(
+                        fs::metadata(&path).unwrap().ino(),
+                        fs::metadata(&race.peer).unwrap().ino()
+                    );
+                }
+                match fault {
+                    Failure::None => {
+                        let receipt = outcome.unwrap();
+                        assert!(receipt.preserved_existing);
+                        assert_eq!(receipt.bytes_written, PAYLOAD.len());
+                        assert_eq!(receipt.path, path);
+                        assert_eq!(receipt.class, class);
+                        assert_eq!(receipt.blake3, hash::hash(PAYLOAD));
+                    }
+                    Failure::Cleanup => {
+                        assert!(matches!(outcome, Err(PersistFault::UnlinkFailed { .. })))
+                    }
+                    Failure::File => {
+                        assert!(matches!(outcome, Err(PersistFault::FileFlushFailed { .. })))
+                    }
+                    Failure::Directory => {
+                        assert!(matches!(outcome, Err(PersistFault::DirFlushFailed { .. })))
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn conflicting_or_oversized_winner_refuses_before_flush_and_survives_retry() {
+        let check = IntegrityCheck::Blake3(hash::hash(PAYLOAD));
+        for peer in [b"different".as_slice(), b"short", b"candidate-with-tail"] {
+            let dir = directory("mismatch");
+            let mut race = Race::new(&dir, peer, Failure::None);
+            let err = publish_durable_with_fs(
+                &mut race,
+                &dir,
+                NAME,
+                PAYLOAD,
+                check,
+                DurabilityClass::Durable,
+                true,
+            )
+            .unwrap_err();
+            assert_eq!(race.winner_bound.get(), Some(PAYLOAD.len()));
+            assert_eq!(race.events, ["staged", "peer", "cleanup"]);
+            assert!(matches!(&err, PersistFault::VerificationFailed { detail }
+                if peer.len() > PAYLOAD.len() || detail.starts_with(EXISTING_DURABLE_FILE_PREFIX)));
+            let retry = publish_durable(&dir, NAME, PAYLOAD, check, DurabilityClass::Durable, true);
+            assert!(matches!(
+                retry,
+                Err(PersistFault::VerificationFailed { .. })
+            ));
+            assert_eq!(fs::read(dir.join(NAME)).unwrap(), peer);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swapped_staging_names_cannot_be_published_or_cleaned_up_as_our_own() {
+        use std::os::unix::fs::symlink;
+        for exclusive in [false, true] {
+            let dir = directory("replaced");
+            let stage = dir.join("stage");
+            let target = dir.join(NAME);
+            let saved = dir.join("saved");
+            let mut os = OsDurableFs::new();
+            let mode = os.flush_mode();
+            os.write_temp(&stage, PAYLOAD).unwrap();
+            os.flush_file(&stage, mode).unwrap();
+            fs::rename(&stage, &saved).unwrap();
+            fs::write(&stage, b"peer").unwrap();
+            if exclusive {
+                assert!(os.link_exclusive(&stage, &target).is_err());
+            } else {
+                assert!(os.rename(&stage, &target).is_err());
+            }
+            assert!(os.remove_file(&stage).is_err());
+            assert!(!target.exists());
+            assert_eq!(fs::read(&stage).unwrap(), b"peer");
+            assert_eq!(fs::read(&saved).unwrap(), PAYLOAD);
+            symlink(&saved, &target).unwrap();
+            assert!(os.flush_file(&target, mode).is_err());
+            assert!(
+                os.verify_and_flush_existing(
+                    &target,
+                    PAYLOAD,
+                    IntegrityCheck::Blake3(hash::hash(PAYLOAD)),
+                    mode
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn winner_flush_failure_keeps_operations_and_same_batch_recovery_available() {
+        let dir = directory("uncertain");
+        let mut race = Race::new(&dir, PAYLOAD, Failure::File);
+        let mut sup = NodeSupervisor::new();
+        let mut ledger = BatchStatusLedger::new();
+        let (context, batch, principal) = ("CELL-FIL", "bat_winner", "origin");
+        sup.register_writer(context, "writer", 12).unwrap();
+        let operations = sup.operations_generation();
+        assert_eq!(
+            ledger.submit(context, batch, principal),
+            Ok(BatchStatus::InFlight)
+        );
+        let check = IntegrityCheck::Blake3(hash::hash(PAYLOAD));
+        let fault = publish_durable_with_fs(
+            &mut race,
+            &dir,
+            NAME,
+            PAYLOAD,
+            check,
+            DurabilityClass::Durable,
+            true,
+        )
+        .unwrap_err();
+        assert!(matches!(fault, PersistFault::FileFlushFailed { .. }));
+        let refusal = sup
+            .report_writer_failure(
+                context,
+                1,
+                ChildFailure::PersistenceFault {
+                    detail: fault.to_string(),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(refusal.code, RuntimeRefusalCode::WriterDegraded);
+        assert_eq!(refusal.exit_code(), 4);
+        assert_eq!(refusal.last_verified_seq, Some(12));
+        let doctor = sup.doctor_probe();
+        assert_eq!(doctor.operations_generation, operations);
+        assert_eq!(doctor.degraded_contexts[context], 12);
+        assert_eq!(sup.writer_restart_count(context), 0);
+        assert_eq!(sup.active_writer_count(context), 0);
+        assert_eq!(
+            sup.check_fresh_read(context, 13).unwrap_err().code,
+            RuntimeRefusalCode::ProjectionRebuilding
+        );
+        let unknown =
+            ledger.evaluate_durable_deadline(context, batch, Duration::from_millis(1), false);
+        assert_eq!(unknown.exit_code(), 9);
+        assert!(
+            matches!(&unknown, CommitOutcome::Indeterminate { batch_id, refusal }
+            if batch_id == batch && refusal.code == RuntimeRefusalCode::Indeterminate)
+        );
+        assert!(matches!(
+            ledger.lookup(context, batch, "other"),
+            Err(BatchLookupError::PrincipalMismatch { .. })
+        ));
+        assert!(matches!(
+            ledger.submit(context, batch, "other"),
+            Err(BatchLookupError::PrincipalMismatch { .. })
+        ));
+        // A successful sync of the same file does not settle the original batch.
+        let retry =
+            publish_durable(&dir, NAME, PAYLOAD, check, DurabilityClass::Durable, true).unwrap();
+        assert!(retry.preserved_existing);
+        assert_eq!(
+            ledger.lookup(context, batch, principal),
+            Ok(BatchStatus::InFlight)
+        );
+        assert!(sup.record_verified_commit(context, 13).is_err());
     }
 }
