@@ -483,6 +483,25 @@ authorizes revenue recognition or removes refund exposure. Authentication of
 the interpretation, source rights, complete interval selection and disclosure
 remain the service owner's responsibility.
 
+`FixedRetentionSlices` and `TrackerSlices` accept an explicit assessment period
+and `ClauseSlice { zone, period, clause }` records for tariffs whose percentages
+change within the period or differ by path. Every represented zone must tile
+the complete assessment period exactly once, without gaps, overlaps or duplicate
+slices. Each clause must be operative, cover the entirety of its slice, match
+the common world and term scope, and be known by the decision cut. A common
+tracker settlement cannot precede the assessment period's end. The caller owns
+the source-backed complete zone roster and matched eligible quantities; the
+kernel does not distribute annual actual fuel or signed LAUF among slices.
+
+Composite capture uses `fpline.capture.attribution.v2`, retaining every clause's
+source, locator, witness, interval and refund conditions in `clause_coverage`.
+The singular `clause` field is null; a first clause never substitutes for the
+whole period. Any conditional slice makes the aggregate explicitly conditional.
+Slices are canonicalized by zone and interval before attribution and supersession
+comparison, so arrival order cannot change identity or create a replacement.
+The bounds are 4,096 slices and 256 zones per attribution. Existing singular
+records retain their exact version-one shape and canonical bytes.
+
 The bounded basis-formula evaluator implements AM-50 on one supplied market
 draw, with exact alpha, threshold, quantity and cap. It checks the matching
 legal proposition, clause, scope, date and expression digest, preserves the

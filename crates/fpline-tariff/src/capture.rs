@@ -82,10 +82,14 @@ impl ClauseEvidence {
     }
 
     fn validate(&self, context: &CaptureContext) -> Result<(), CaptureError> {
+        self.validate_at(context, context.at)
+    }
+
+    fn validate_at(&self, context: &CaptureContext, at: Instant) -> Result<(), CaptureError> {
         if self.world != context.world || self.scope != context.scope {
             return Err(CaptureError::SupportMismatch);
         }
-        if !self.status.operative() || !self.effective.contains(context.at) {
+        if !self.status.operative() || !self.effective.contains(at) {
             return Err(CaptureError::LegalStatusInsufficient);
         }
         if self.status == LegalStatus::EffectiveSubjectToRefund && self.refund_conditions.is_empty() {
@@ -97,6 +101,65 @@ impl ClauseEvidence {
             || self.source.as_bytes().iter().all(|byte| *byte == 0) {
             return Err(CaptureError::Invalid("bounded clause locator and nonzero legal witness required"));
         }
+        Ok(())
+    }
+}
+
+/// One source-owner-selected legal interval on a disjoint tariff path or
+/// zone. `period` is the part of the assessment covered by this clause, not
+/// a claim that the clause starts or ends at the same time.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClauseSlice {
+    pub zone: ScopeId,
+    pub period: TimeInterval,
+    pub clause: ClauseEvidence,
+}
+
+/// Complete legal coverage for a composite attribution. Every represented
+/// zone tiles `period` exactly once. The input owner establishes the complete
+/// zone roster and the eligible filing quantities before this pure handoff;
+/// the kernel never infers omitted zones or imputes quantities to intervals.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClauseCoverage {
+    pub period: TimeInterval,
+    /// Canonical order is zone, then effective slice period.
+    pub slices: Vec<ClauseSlice>,
+}
+
+const MAX_CLAUSE_SLICES: usize = 4096;
+const MAX_CLAUSE_ZONES: usize = 256;
+
+impl ClauseCoverage {
+    fn validate(&self, context: &CaptureContext) -> Result<(), CaptureError> {
+        if self.slices.is_empty() || self.slices.len() > MAX_CLAUSE_SLICES {
+            return Err(CaptureError::Invalid("bounded nonempty clause coverage required"));
+        }
+        if context.at != self.period.start() { return Err(CaptureError::SupportMismatch); }
+        let mut zone = None;
+        let mut cursor = self.period.start();
+        let mut zone_count = 0;
+        for slice in &self.slices {
+            if zone != Some(&slice.zone) {
+                if zone.is_some() && cursor != self.period.end() {
+                    return Err(CaptureError::SupportMismatch);
+                }
+                zone_count += 1;
+                if zone_count > MAX_CLAUSE_ZONES {
+                    return Err(CaptureError::Invalid("too many clause coverage zones"));
+                }
+                zone = Some(&slice.zone);
+                cursor = self.period.start();
+            }
+            if slice.period.start() != cursor || !self.period.contains_interval(slice.period) {
+                return Err(CaptureError::SupportMismatch);
+            }
+            slice.clause.validate_at(context, slice.period.start())?;
+            if !slice.clause.effective.contains_interval(slice.period) {
+                return Err(CaptureError::LegalStatusInsufficient);
+            }
+            cursor = slice.period.end();
+        }
+        if cursor != self.period.end() { return Err(CaptureError::SupportMismatch); }
         Ok(())
     }
 }
@@ -196,6 +259,19 @@ pub enum CaptureTerms {
     Unattributed { reason: ScopeId },
     FixedRetention { clause: ClauseEvidence, retained_dth: Rational, fuel_dth: Rational, lauf_dth: Rational },
     Tracker { clause: ClauseEvidence, timing_interest: Rational, settlement_at: Instant },
+    /// Homogeneous fixed retention over a complete annual/periodic basis.
+    /// Retained and actual inputs are matched aggregate quantities; annual
+    /// fuel and LAUF are not distributed among the legal slices.
+    FixedRetentionSlices {
+        period: TimeInterval, slices: Vec<ClauseSlice>,
+        retained_dth: Rational, fuel_dth: Rational, lauf_dth: Rational,
+    },
+    /// Zero owner principal across every covered path and interval. The
+    /// common settlement may not precede the end of the assessed period.
+    TrackerSlices {
+        period: TimeInterval, slices: Vec<ClauseSlice>,
+        timing_interest: Rational, settlement_at: Instant,
+    },
     CosEmbedded { clause: ClauseEvidence, reset_at: Instant },
     ContractFixed { clause: ClauseEvidence, contract_end: Instant },
     ContractFormula {
@@ -208,10 +284,31 @@ pub enum CaptureTerms {
 impl CaptureTerms {
     fn clause(&self) -> Option<&ClauseEvidence> {
         match self {
-            Self::Unattributed { .. } => None,
+            Self::Unattributed { .. } | Self::FixedRetentionSlices { .. }
+            | Self::TrackerSlices { .. } => None,
             Self::FixedRetention { clause, .. } | Self::Tracker { clause, .. }
             | Self::CosEmbedded { clause, .. } | Self::ContractFixed { clause, .. }
             | Self::ContractFormula { clause, .. } | Self::PassThrough { clause } => Some(clause),
+        }
+    }
+
+    fn normalize_slices(&mut self) -> Result<(), CaptureError> {
+        if let Self::FixedRetentionSlices { slices, .. } | Self::TrackerSlices { slices, .. } = self {
+            if slices.is_empty() || slices.len() > MAX_CLAUSE_SLICES {
+                return Err(CaptureError::Invalid("bounded nonempty clause coverage required"));
+            }
+            slices.sort_by(|a, b| a.zone.cmp(&b.zone).then(a.period.cmp(&b.period)));
+        }
+        Ok(())
+    }
+
+    fn coverage(&self) -> Option<ClauseCoverage> {
+        match self {
+            Self::FixedRetentionSlices { period, slices, .. }
+            | Self::TrackerSlices { period, slices, .. } => Some(ClauseCoverage {
+                period: *period, slices: slices.clone(),
+            }),
+            _ => None,
         }
     }
 }
@@ -234,6 +331,9 @@ pub struct CaptureView {
     pub unit: CaptureUnit,
     pub class: Option<CaptureClass>,
     pub clause: Option<ClauseEvidence>,
+    /// Composite requests keep every citation; no arbitrary first clause is
+    /// presented as authority for the entire aggregate period.
+    pub clause_coverage: Option<ClauseCoverage>,
     pub total: Rational,
     /// Principal attribution only; tracker timing is deliberately separate.
     pub owner: Rational,
@@ -285,7 +385,8 @@ impl CaptureAttribution {
 
     /// New immutable body with a predecessor citation. This does not supersede
     /// any authority record or mutate the supplied prior value.
-    pub fn supersede(previous: &Self, request: CaptureRequest) -> Result<Self, CaptureError> {
+    pub fn supersede(previous: &Self, mut request: CaptureRequest) -> Result<Self, CaptureError> {
+        request.terms.normalize_slices()?;
         if previous.request.term != request.term || previous.request.context.world != request.context.world
             || previous.request.context.scope != request.context.scope || previous.request.unit != request.unit {
             return Err(CaptureError::SupportMismatch);
@@ -398,15 +499,23 @@ pub fn attribute(request: CaptureRequest) -> Result<CaptureAttribution, CaptureE
     build(request, None)
 }
 
-fn build(request: CaptureRequest, predecessor: Option<Digest>) -> Result<CaptureAttribution, CaptureError> {
+fn build(mut request: CaptureRequest, predecessor: Option<Digest>) -> Result<CaptureAttribution, CaptureError> {
     if zero(request.context.input_anchor) || zero(request.context.input_digest) {
         return Err(CaptureError::Invalid("capture requires nonzero input and anchor commitments"));
     }
+    request.terms.normalize_slices()?;
     if let Some(clause) = request.terms.clause() { clause.validate(&request.context)?; }
+    let clause_coverage = request.terms.coverage();
+    if let Some(coverage) = &clause_coverage { coverage.validate(&request.context)?; }
+    if let CaptureTerms::TrackerSlices { period, settlement_at, .. } = &request.terms
+        && *settlement_at < period.end() {
+        return Err(CaptureError::LegalStatusInsufficient);
+    }
     let (class, owner, system, timing, holding, fixture, reason) = match &request.terms {
         CaptureTerms::Unattributed { reason } => (None, Rational::ZERO, request.total,
             Rational::ZERO, HoldingPeriod::Unattributed, false, Some(reason.clone())),
-        CaptureTerms::FixedRetention { retained_dth, fuel_dth, lauf_dth, .. } => {
+        CaptureTerms::FixedRetention { retained_dth, fuel_dth, lauf_dth, .. }
+        | CaptureTerms::FixedRetentionSlices { retained_dth, fuel_dth, lauf_dth, .. } => {
             if request.unit != CaptureUnit::Dth { return Err(CaptureError::UnitMismatch); }
             if retained_dth.numerator() < 0 || fuel_dth.numerator() < 0 {
                 return Err(CaptureError::Invalid("fixed-retention inputs require nonnegative retained and fuel quantities"));
@@ -417,7 +526,8 @@ fn build(request: CaptureRequest, predecessor: Option<Digest>) -> Result<Capture
             (Some(CaptureClass::FixedRetention), gain, Rational::ZERO, Rational::ZERO,
                 HoldingPeriod::UntilNextRateCase, false, None)
         }
-        CaptureTerms::Tracker { timing_interest, settlement_at, .. } => {
+        CaptureTerms::Tracker { timing_interest, settlement_at, .. }
+        | CaptureTerms::TrackerSlices { timing_interest, settlement_at, .. } => {
             future(*settlement_at, request.context.at)?;
             if request.unit == CaptureUnit::Dth && *timing_interest != Rational::ZERO {
                 return Err(CaptureError::UnitMismatch);
@@ -452,13 +562,16 @@ fn build(request: CaptureRequest, predecessor: Option<Digest>) -> Result<Capture
     }
     let clause = request.terms.clause().cloned();
     let conditional = clause.as_ref().is_some_and(|value|
-        !value.status.final_without_review() || !value.refund_conditions.is_empty());
+        !value.status.final_without_review() || !value.refund_conditions.is_empty())
+        || clause_coverage.as_ref().is_some_and(|coverage| coverage.slices.iter().any(|slice|
+            !slice.clause.status.final_without_review() || !slice.clause.refund_conditions.is_empty()));
     let view = CaptureView {
         term: request.term.clone(), context: request.context.clone(), unit: request.unit,
-        class, clause, total: request.total, owner, holder, system, timing_interest: timing,
+        class, clause, clause_coverage, total: request.total, owner, holder, system, timing_interest: timing,
         holding, conditional_legal_status: conditional, unattributed_reason: reason,
         measurement_dominated: matches!(&request.terms,
-            CaptureTerms::FixedRetention { lauf_dth, .. } if lauf_dth.numerator() < 0),
+            CaptureTerms::FixedRetention { lauf_dth, .. }
+            | CaptureTerms::FixedRetentionSlices { lauf_dth, .. } if lauf_dth.numerator() < 0),
         labelled_fixture: fixture,
     };
     let mut value = CaptureAttribution { request, view, predecessor, body: Vec::new(), digest: Digest::from_bytes([0; 32]) };

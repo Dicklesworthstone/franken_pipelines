@@ -46,6 +46,17 @@ fn clause(value: &ClauseEvidence) -> JsonValue {
     ])
 }
 
+fn coverage(value: &ClauseCoverage) -> JsonValue {
+    object([
+        ("period", interval(value.period)),
+        ("slices", JsonValue::Array(value.slices.iter().map(|slice| object([
+            ("zone", text(slice.zone.to_string())),
+            ("period", interval(slice.period)),
+            ("clause", clause(&slice.clause)),
+        ])).collect())),
+    ])
+}
+
 fn context(value: &CaptureContext) -> JsonValue {
     object([
         ("world", text(value.world.to_string())), ("scope", text(value.scope.to_string())),
@@ -96,12 +107,14 @@ fn terms(value: &CaptureTerms) -> JsonValue {
         CaptureTerms::Unattributed { reason } => object([
             ("kind", text("unattributed")), ("reason", text(reason.to_string())),
         ]),
-        CaptureTerms::FixedRetention { retained_dth, fuel_dth, lauf_dth, .. } => object([
+        CaptureTerms::FixedRetention { retained_dth, fuel_dth, lauf_dth, .. }
+        | CaptureTerms::FixedRetentionSlices { retained_dth, fuel_dth, lauf_dth, .. } => object([
             ("kind", text("fixed_retention")), ("retained_dth", rational(*retained_dth)),
             ("fuel_dth", rational(*fuel_dth)), ("lauf_dth", rational(*lauf_dth)),
             ("owner_function", text("retained_minus_fuel_minus_signed_lauf")),
         ]),
-        CaptureTerms::Tracker { timing_interest, settlement_at, .. } => object([
+        CaptureTerms::Tracker { timing_interest, settlement_at, .. }
+        | CaptureTerms::TrackerSlices { timing_interest, settlement_at, .. } => object([
             ("kind", text("tracker_with_true_up")), ("timing_interest", rational(*timing_interest)),
             ("settlement_at", time(*settlement_at)), ("owner_function", text("zero_principal_separate_authorized_timing")),
         ]),
@@ -138,7 +151,9 @@ fn holding(value: HoldingPeriod) -> JsonValue {
 pub(super) fn record(record: &CaptureAttribution, include_identity: bool) -> JsonValue {
     let view = &record.view;
     let mut fields = vec![
-        ("schema".into(), text("fpline.capture.attribution.v1")),
+        ("schema".into(), text(if view.clause_coverage.is_some() {
+            "fpline.capture.attribution.v2"
+        } else { "fpline.capture.attribution.v1" })),
         ("term".into(), text(view.term.to_string())), ("context".into(), context(&view.context)),
         ("unit".into(), text(view.unit.as_str())),
         ("class".into(), view.class.map_or(JsonValue::Null, |value| text(value.as_str()))),
@@ -163,6 +178,11 @@ pub(super) fn record(record: &CaptureAttribution, include_identity: bool) -> Jso
         ("flags".into(), crate::TariffFlags::new().to_json()),
         ("supersedes".into(), record.predecessor.map_or(JsonValue::Null, |id| text(format!("cat_{}", id.to_hex())))),
     ];
+    // Preserve the original single-clause canonical contract byte-for-byte.
+    // Composite records have their own schema and retain every legal input.
+    if let Some(value) = &view.clause_coverage {
+        fields.push(("clause_coverage".into(), coverage(value)));
+    }
     if include_identity {
         fields.push(("id".into(), text(record.id())));
         fields.push(("digest".into(), digest(record.digest)));
