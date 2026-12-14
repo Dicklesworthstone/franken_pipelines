@@ -32,8 +32,32 @@ SPEC_TITLES = {
     "FPLINE-REF-305": "WorldMismatch",
     "FPLINE-REF-306": "RoleNotHeld",
     "FPLINE-REF-309": "MintSurface",
+    "FPLINE-REF-542": "WriterDegraded",
     "FPLINE-REF-561": "StaleAnchor",
 }
+
+
+def _public_exec(record: dict[str, Any] | None) -> dict[str, Any] | None:
+    if record is None:
+        return None
+    argv = record["argv"]
+    return {**record, "argv": [
+        "<redacted>" if i and argv[i - 1] in ("--key", "--idempotency-key", "--token") else word
+        for i, word in enumerate(argv)
+    ]}
+
+
+def _terminal(raw: bytes, env: dict[str, Any], verb: str, event: str) -> bool:
+    flags = env.get("flags")
+    return (
+        raw.endswith(b"\n") and raw.count(b"\n") == 1 and b"\r" not in raw
+        and env.get("v") == 1 and env.get("verb") == verb and env.get("event") == event
+        and isinstance(flags, dict) and set(flags) == {
+            "execution_authorized", "integrity_signoff", "maop_of_record_claim",
+            "regulatory_compliance_claim", "custody_transfer_certified", "filing_claim",
+            "return_to_service", "tariff_effectiveness_claim", "hca_designation", "no_leak_claim",
+        } and all(v is False for v in flags.values())
+    )
 
 
 def _candidate_backend(data_dir: Path) -> dict[str, Any]:
@@ -105,10 +129,6 @@ def _ingest_fact(
 
 
 def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -> int:
-    os.environ.setdefault("FPLINE_RUNNER_OPERATOR", "owner")
-    os.environ.setdefault("FPLINE_RUNNER_MODEL_FAMILY", "gemini")
-    os.environ.setdefault("FPLINE_RUNNER_ODR", "odr_open_001_b_20261202_01")
-
     fplined_dig = tl.blake3_file(fplined_bin)
     fpline_dig = tl.blake3_file(fpline_bin) if fpline_bin else None
     verbs_dig = tl.blake3_file(str(Path(repo_root) / "registries/verbs.toml"))
@@ -162,7 +182,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             reason=None if cond else (reason or f"{step} assertion failed"),
             refusal=refusal,
             fault=None,
-            exec_rec=exec_rec,
+            exec_rec=_public_exec(exec_rec),
             elapsed_ms=elapsed_ms,
         )
 
@@ -193,7 +213,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             reason=None if ok else f"rc={rc} (want {exp_exit}), code={code!r} (want {sorted(exp_codes)}), title={title!r} (want {primary_title!r})",
             refusal=ref,
             fault=None,
-            exec_rec=exec_rec,
+            exec_rec=_public_exec(exec_rec),
             elapsed_ms=elapsed_ms,
         )
 
@@ -504,7 +524,10 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 exp_codes={"FPLINE-REF-306"},
             )
 
-            # 8. Export F1 public snapshot and verify on-disk digest & metadata.
+            # 8. The serving loop must already have exported the new cut.
+            # Compare its bytes to the separate operator receipt at that cut.
+            sn_path = data_dir / "public-snapshot.json"
+            automatic = sn_path.read_bytes() if sn_path.is_file() else None
             rc_sn, e_sn, _, ex_sn, ms_sn = cli.invoke(
                 op_cred,
                 ["snapshot", "export-public"],
@@ -514,16 +537,22 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 anchor_before=anc_stale or anc_post_rep,
             )
             sn_data = e_sn.get("data") or {}
-            sn_path = Path(str(sn_data.get("snapshot_path", "")))
+            cut = e_sn.get("anchor")
             sn_ok = False
-            if rc_sn == 0 and sn_path.is_file():
+            sn_raw = b""
+            sn_json = {}
+            if rc_sn == 0 and sn_path.is_file() and sn_data.get("snapshot_path") == str(sn_path):
                 sn_raw = sn_path.read_bytes()
                 sn_json = json.loads(sn_raw.decode("utf-8"))
                 sn_ok = (
-                    tl.blake3_bytes(sn_raw) == f"blake3:{sn_data.get('snapshot_blake3', '')}"
+                    isinstance(sn_json, dict) and set(sn_json) == {"anchor", "lane", "stale", "projection_backend"}
+                    and isinstance(cut, str) and cut == sn_json["anchor"] == anc_stale
+                    and sn_json["projection_backend"] in ("fsqlite", "segments-only")
+                    and tl.blake3_bytes(sn_raw) == f"blake3:{sn_data.get('snapshot_blake3', '')}"
                     and sn_json.get("lane") == "public"
                     and sn_json.get("stale") is True
                 )
+            emit_bool("daemon.snapshot_auto", sn_ok and automatic == sn_raw, "measured", ms_sn)
             emit_bool("daemon.snapshot_export", sn_ok, "accepted", ms_sn, exec_rec=ex_sn)
 
             # 9. Stop daemon cleanly and confirm §39.11 F1 daemon-down exit 4 (CLI) or connect refusal (socket).
@@ -532,22 +561,38 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             stop_ms = (time.monotonic_ns() - t_stop) / 1_000_000.0
             proc = None
             if fpline_bin:
-                t_dn = time.monotonic_ns()
-                dn = subprocess.run(
-                    [fpline_bin, "doctor", "run", "--socket", str(sock_path), "--credential-file", str(op_cred)],
-                    capture_output=True,
-                    env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TZ": "UTC", "LANG": "C.UTF-8"},
-                    check=False,
-                    timeout=10,
+                snapshot = ["--public-snapshot", str(sn_path)]
+                rc, env, raw, ex, ms = cli.invoke(
+                    op_cred, ["anchor", "show", "--anchor", str(cut)], "anchor.show",
+                    {"anchor": cut}, None, extra_cli=snapshot, anchor_before=cut,
                 )
-                dn_ms = (time.monotonic_ns() - t_dn) / 1_000_000.0
-                emit_bool(
-                    "daemon.daemon_down",
-                    dn.returncode == 4,
-                    "refused",
-                    dn_ms,
-                    reason=f"expected exit 4 when fplined stopped, got {dn.returncode}",
+                offline_ok = (
+                    sn_ok and rc == 0 and _terminal(raw, env, "anchor.show", "result")
+                    and env.get("anchor") == cut and env.get("refusal") is None
+                    and env.get("data") == {
+                        **sn_json, "snapshot_blake3": sn_data["snapshot_blake3"],
+                        "served_offline_f1": True, "access_record_written": False, "untrusted": [],
+                    }
+                    and env["data"]["access_record_written"] is False
+                    and env["data"]["served_offline_f1"] is True and env["data"]["stale"] is True
                 )
+                emit_bool("daemon.daemon_down.public", offline_ok, "accepted", ms, exec_rec=ex)
+                for step, words, verb, key in [
+                    ("daemon.daemon_down", ["doctor", "run"], "doctor.run", None),
+                    ("daemon.daemon_down.other_cut", ["anchor", "show", "--anchor", str(anc)], "anchor.show", None),
+                    ("daemon.daemon_down.latest", ["anchor", "show", "--latest"], "anchor.show", None),
+                    ("daemon.daemon_down.write", ["repair", "prepare", "--context", "CELL-FIL"], "repair.prepare", prep_key),
+                ]:
+                    rc, env, raw, ex, ms = cli.invoke(
+                        op_cred, words, verb, {}, key, extra_cli=snapshot, anchor_before=cut,
+                    )
+                    refused = (
+                        rc == 4 and _terminal(raw, env, verb, "refusal")
+                        and km._refusal_pair(env) == ("FPLINE-REF-542", SPEC_TITLES["FPLINE-REF-542"])
+                        and env.get("anchor") is None and env.get("data") == {"untrusted": []}
+                    )
+                    emit_bool(step, refused, "refused", ms, exec_rec=ex,
+                              refusal={"code": "FPLINE-REF-542", "title": SPEC_TITLES["FPLINE-REF-542"]} if refused else None)
             else:
                 conn_refused = False
                 try:
@@ -557,7 +602,7 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 except OSError:
                     conn_refused = True
                 emit_bool("daemon.daemon_down", conn_refused, "refused", stop_ms)
-        except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
+        except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
             # Process errors may include credentials or arbitrary output. Keep
             # the failure step reproducible without copying those bytes.
             step = "process.failure" if started else "daemon.start_daemon"

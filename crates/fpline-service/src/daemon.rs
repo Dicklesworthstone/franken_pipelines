@@ -2828,15 +2828,48 @@ impl ServiceNode {
     /// Export F1 Public-lane snapshot so `fpline` can serve stale public metadata when `fplined` is down (§39.11 F1).
     fn handle_export_public_snapshot(&self, session: &VerifiedSession) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("snapshot.export_public", &e); }
-        let anchor_id = self.latest_anchor_id.clone().unwrap_or_else(|| "anc_0000000000000000".to_owned());
-        let snap = JsonValue::Object(BTreeMap::from([("anchor".into(), JsonValue::string(&anchor_id)), ("lane".into(), JsonValue::string("public")), ("stale".into(), JsonValue::Bool(true)), ("projection_backend".into(), JsonValue::string(self.projection.backend_kind().as_str()))]));
-        let bytes = json::encode(&snap).unwrap_or_default();
-        let digest = hash(&bytes);
-        let mut osfs = OsDurableFs::default();
-        if let Err(e) = publish_durable_with_fs(&mut osfs, &self.data_dir, "public-snapshot.json", &bytes, IntegrityCheck::Blake3(digest), DurabilityClass::Checkpoint, false) { return self.reply_refusal("snapshot.export_public", 542, "SnapshotWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]); }
-        let path = self.data_dir.join("public-snapshot.json");
+        let (anchor_id, path, digest) = match self.publish_public_snapshot() {
+            Ok(export) => export,
+            Err(why) => return self.reply_refusal("snapshot.export_public", 542, "SnapshotWriteFailed", why, ExitCode::Degraded, vec![]),
+        };
         let data = BTreeMap::from([("snapshot_path".into(), JsonValue::string(path.display().to_string())), ("snapshot_blake3".into(), JsonValue::string(digest.to_hex()))]);
         self.reply_ok("snapshot.export_public", Some(anchor_id), data, format!("exported F1 public snapshot to {}", path.display()))
+    }
+
+    pub(crate) fn publish_public_snapshot(&self) -> Result<(String, PathBuf, Digest), &'static str> {
+        const NAME: &str = "public-snapshot.json";
+        let anchor = self.latest_anchor_id.as_deref().filter(|id| self.anchor_at(id).is_some())
+            .ok_or("No retained public cut is available.")?;
+        let path = self.data_dir.join(NAME);
+        let mut osfs = OsDurableFs::new();
+        let previous = osfs.read_bytes_bounded_opt(&path, 1024)
+            .map_err(|_| "Cannot safely inspect the public snapshot destination.")?;
+        // Only replace canonical public metadata for a known anchor.
+        let encode = |cut: &str, backend: &str| json::encode(&JsonValue::Object(BTreeMap::from([
+            ("anchor".into(), JsonValue::string(cut)),
+            ("lane".into(), JsonValue::string("public")),
+            ("stale".into(), JsonValue::Bool(true)),
+            ("projection_backend".into(), JsonValue::string(backend)),
+        ]))).map_err(|_| "Cannot encode the public snapshot.");
+        if let Some(raw) = &previous {
+            let old = json::parse(raw).map_err(|_| "Unrecognized public snapshot destination.")?;
+            let known = old.get("anchor").and_then(JsonValue::as_str)
+                .filter(|id| self.anchors.contains_key(*id));
+            let backend = old.get("projection_backend").and_then(JsonValue::as_str);
+            let (Some(id), Some(kind @ ("segments-only" | "fsqlite"))) = (known, backend) else {
+                return Err("Unrecognized public snapshot destination.");
+            };
+            if encode(id, kind)? != *raw {
+                return Err("Unrecognized public snapshot destination.");
+            }
+        }
+        let bytes = encode(anchor, self.projection.backend_kind().as_str())?;
+        let digest = hash(&bytes);
+        // Exclusive first publication also protects a racing creator.
+        publish_durable_with_fs(&mut osfs, &self.data_dir, NAME, &bytes, IntegrityCheck::Blake3(digest),
+            DurabilityClass::Checkpoint, previous.is_none() || previous.as_ref() == Some(&bytes))
+            .map_err(|_| "Cannot durably publish the public snapshot.")?;
+        Ok((anchor.to_owned(), path, digest))
     }
 
     pub(crate) fn handle_stack_verify(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {

@@ -17,7 +17,7 @@ use std::time::Duration;
 use fpline_envelope::{Envelope, ExitCode, JsonValue, Mode, Refusal, json};
 use fpline_runtime::unix_peer::blocking_peer_uid;
 
-use crate::daemon::{ServiceNode, ServiceRequest};
+use crate::daemon::{ProcessRole, ServiceNode, ServiceRequest};
 use crate::session::SessionCredential;
 
 /// Default per-peer read/write deadline so a stalled peer cannot wedge the daemon.
@@ -208,10 +208,32 @@ pub fn serve_unix_socket_with_timeout(
     if max_requests == Some(0) {
         return Ok(0);
     }
+    let mut last_cut = None;
+    let mut reported_failure = false;
+    let mut refresh = |node: &ServiceNode| {
+        if node.role() != ProcessRole::Daemon || node.latest_anchor_id == last_cut {
+            return;
+        }
+        last_cut.clone_from(&node.latest_anchor_id);
+        match node.publish_public_snapshot() {
+            Ok(_) => reported_failure = false,
+            Err(why) if !reported_failure => {
+                // A full or closed diagnostics pipe must not turn a cache
+                // failure into a stream of errors on every subsequent write.
+                let _ = writeln!(std::io::stderr(), "fplined: F1 public snapshot refresh failed. {why}");
+                reported_failure = true;
+            }
+            Err(_) => {}
+        }
+    };
+    refresh(node);
     let mut served = 0usize;
     for incoming in listener.incoming() {
         let stream = incoming.map_err(|e| format!("accept unix socket: {e}"))?;
         let _ = handle_connection_with_timeout(node, stream, io_timeout);
+        // Refresh after the stream closes, even if the acknowledgement was
+        // lost. Reads and replays at the same cut require no checkpoint I/O.
+        refresh(node);
         served += 1;
         if let Some(limit) = max_requests
             && served >= limit

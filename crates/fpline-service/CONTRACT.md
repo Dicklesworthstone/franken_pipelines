@@ -28,6 +28,15 @@ F1 Public snapshot export, and (under feature `m0`) wired domain verbs
 `forecast show` / `forecast resolve` (with private `0o600` reveal vault), and
 `crosswalk normalize`.
 
+The daemon publishes `public-snapshot.json` in the data directory when it
+starts serving and after a request advances the published anchor. It closes
+the connection before refreshing this derived file. Refresh failures go to
+stderr and leave the request outcome unchanged. The operator command
+`snapshot export-public` uses the same publisher and returns the file path
+and BLAKE3 digest or refusal 542 on a publication failure. Only a retained
+anchor ID, the Public lane, a stale marker and the projection backend enter
+the export. The publisher refuses to replace an unrecognized file.
+
 ## Inputs
 
 Unix-socket NDJSON requests bearing server-issued `SessionCredential`, peer UID,

@@ -128,6 +128,41 @@ fn wording_toml() -> String {
 }
 
 #[test]
+fn public_export_requires_operator_and_preserves_foreign_files() {
+    let dir = scratch_dir("f1-refuse");
+    let mut node = ServiceNode::open(
+        ProcessRole::Daemon, &dir, shadow_world(), *hash(b"f1-refuse").as_bytes(), Some(&wording_toml()),
+    ).unwrap();
+    let path = dir.join("public-snapshot.json");
+    let export = |node: &mut ServiceNode, cap| {
+        let credential = node.sessions_mut().issue(
+            "export-test", BTreeSet::from([cap]), CallerSurface::InteractiveHuman, "fplined", 501,
+        );
+        node.dispatch(ServiceRequest {
+            credential, peer_uid: 501, audience: "fplined".into(),
+            verb: "snapshot.export_public".into(), args: BTreeMap::new(), idempotency_key: None,
+        })
+    };
+    let denied = export(&mut node, ServiceRoleCap::PublicRead);
+    assert_eq!(denied.exit, ExitCode::Authorization);
+    assert!(!path.exists());
+    let first = export(&mut node, ServiceRoleCap::OperatorRead);
+    assert_eq!(first.exit, ExitCode::Ok);
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(first.envelope.data()["snapshot_blake3"], JsonValue::string(hash(&bytes).to_hex()));
+    let mut unexpected = json::parse(&bytes).unwrap();
+    let JsonValue::Object(fields) = &mut unexpected else { panic!("snapshot must be an object") };
+    fields.insert("rows".into(), JsonValue::string("private-canary"));
+    let foreign = json::encode(&unexpected).unwrap();
+    fs::write(&path, &foreign).unwrap();
+    let failed = export(&mut node, ServiceRoleCap::OperatorRead);
+    assert_eq!(failed.exit, ExitCode::Degraded);
+    assert_eq!(failed.envelope.refusal().unwrap().code(), 542);
+    assert!(!String::from_utf8_lossy(&failed.envelope.encode_line().unwrap()).contains("private-canary"));
+    assert_eq!(fs::read(&path).unwrap(), foreign);
+}
+
+#[test]
 fn doctor_uses_the_open_writer_device_and_refuses_to_identify_a_replacement() {
     use std::os::unix::fs::MetadataExt;
     let dir = scratch_dir("doctor-device");
@@ -3263,6 +3298,8 @@ fn fplined_production_binary_issues_0600_owner_credential_and_resolves_open_item
         None,
     );
     assert_eq!(list_reply.get("exit"), Some(&JsonValue::unsigned(0)));
+    let snapshot = dir.join("public-snapshot.json");
+    let before = fs::read(&snapshot);
 
     // 2. Live open.resolve over Unix socket with production owner credential & canonical key!
     let resolve_reply = send_req(
@@ -3291,4 +3328,18 @@ fn fplined_production_binary_issues_0600_owner_credential_and_resolves_open_item
 
     let status = child.wait().expect("wait fplined exit after max_requests=2");
     assert!(status.success(), "fplined must exit 0 after serving max_requests");
+    // No explicit export request was made. Verify the two serving-loop
+    // checkpoints independently against the actual read and write replies.
+    let before = json::parse(&before.expect("startup public snapshot")).unwrap();
+    let after = json::parse(&fs::read(&snapshot).expect("updated public snapshot")).unwrap();
+    assert_ne!(before.get("anchor"), after.get("anchor"));
+    for (snap, reply) in [(&before, &list_reply), (&after, &resolve_reply)] {
+        let JsonValue::Object(fields) = snap else { panic!("expected public metadata") };
+        assert_eq!(fields.len(), 4);
+        let cut = reply.get("envelope").unwrap().get("anchor").unwrap().as_str().unwrap();
+        assert_eq!(snap.get("anchor"), Some(&JsonValue::string(cut)));
+        assert_eq!(snap.get("lane"), Some(&JsonValue::string("public")));
+        assert_eq!(snap.get("stale"), Some(&JsonValue::Bool(true)));
+        assert!(matches!(snap.get("projection_backend").and_then(JsonValue::as_str), Some("segments-only" | "fsqlite")));
+    }
 }

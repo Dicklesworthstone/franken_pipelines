@@ -8,7 +8,7 @@
 //! and daemon-down exit-4 checks, and verifies the emitted `FMT-TESTLOG-1` NDJSON records.
 
 use fpline_core::hash::hash;
-use fpline_formats::testlog::parse_source_json;
+use fpline_formats::testlog::{Value, parse_source_json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -112,6 +112,38 @@ fn e2e_bd_046_fplined_doctor_repair() {
             stdout.contains("\"client_transport\":\"fpline-cli\""),
             "expected live fpline-cli transport: {stdout}"
         );
+    }
+    let records: Vec<_> = lines.iter().map(|line| parse_source_json(line).unwrap()).collect();
+    let step = |name: &str| {
+        let mut matches = records.iter().filter(|r| r.get("step").and_then(Value::as_str) == Some(name));
+        let record = matches.next().unwrap_or_else(|| panic!("missing {name}"));
+        assert!(matches.next().is_none(), "duplicate {name}");
+        assert_eq!(record.get("verdict").and_then(Value::as_str), Some("PASS"), "{name}");
+        record
+    };
+    step("daemon.snapshot_auto");
+    if stdout.contains("\"client_transport\":\"fpline-cli\"") {
+        let export = step("daemon.snapshot_export").get("exec").unwrap();
+        let cut = export.get("anchor_after").and_then(Value::as_str).expect("warm export cut");
+        for (name, exit) in [
+            ("daemon.daemon_down.public", 0), ("daemon.daemon_down", 4),
+            ("daemon.daemon_down.other_cut", 4), ("daemon.daemon_down.latest", 4),
+            ("daemon.daemon_down.write", 4),
+        ] {
+            let record = step(name);
+            let exec = record.get("exec").unwrap();
+            assert_eq!(exec.get("bin").and_then(Value::as_str), Some("fpline"));
+            assert_eq!(exec.get("exit"), Some(&Value::unsigned(exit)), "{name}");
+            assert_eq!(exec.get("anchor_before").and_then(Value::as_str), Some(cut));
+            if exit == 0 {
+                assert_eq!(exec.get("anchor_after").and_then(Value::as_str), Some(cut));
+                assert_eq!(exec.get("envelope_event").and_then(Value::as_str), Some("result"));
+            } else {
+                assert_eq!(exec.get("envelope_event").and_then(Value::as_str), Some("refusal"));
+                assert_eq!(record.get("refusal").unwrap().get("code").and_then(Value::as_str), Some("FPLINE-REF-542"));
+            }
+        }
+        assert!(!raw.windows(b"fpline1:".len()).any(|w| w == b"fpline1:"), "raw key in testlog");
     }
     let _ = std::fs::remove_file(&out_log);
 }
