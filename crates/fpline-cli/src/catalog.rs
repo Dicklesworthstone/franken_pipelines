@@ -372,10 +372,10 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "ratebase.screen.run",
         "ratebase_screen_run",
-        "Run an M0 Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|basis_review|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay).",
+        "Run a Ratebase screen recipe (ceiling|pct|kahn|keystone|census|rev_cos|basis_review|basis_coverage|page700|cos_cohort|ror_interval|rm26_6|boundary_coverage|ecollection_feed|cross_schedule_fuel|cross-schedule-fuel|multiplier_notice|workpaper_kahn|lineage_kahn|tariff_pct|forecast_score|rm26_report|crosswalk_candidates|crosswalk_em|staff_roe_replay).",
         vec![
-            str_arg("recipe", "Choose census for the full installed Page 520 panel. Read-only basis_review checks retained tariff clauses against owner declarations. Use movement and index_year for ceiling evidence or company_id, year and vintage for revenue/COS.", false),
-            str_arg("company_id", "Canonical FERC CID; required for source-derived screens. Keystone requires C001060.", false),
+            str_arg("recipe", "Choose census for the full installed Page 520 panel. Read-only basis_review checks retained tariff clauses against owner declarations. Use movement and index_year for ceiling evidence or company_id, year and vintage for revenue/COS. Use basis_coverage with year and vintage for all installed carriers.", false),
+            str_arg("company_id", "Canonical FERC CID for carrier-specific screens. Keystone requires C001060. Omit for cohort coverage.", false),
             number_arg("year", "Annual reporting year, or index year for PCT. Keystone requires 2020 through 2025 and retains its complete six-year panel."),
             str_arg("movement", "Ceiling and PCT require the exact owner-declared movement interpretation ID.", false),
             number_arg("index_year", "Ceiling index period beginning July 1; any supplied year must agree."),
@@ -1333,7 +1333,7 @@ mod tests {
         }
 
         for recipe in [
-            "ceiling", "pct", "kahn", "keystone", "census", "rev_cos", "basis_review", "page700", "cos_cohort",
+            "ceiling", "pct", "kahn", "keystone", "census", "rev_cos", "basis_review", "basis_coverage", "page700", "cos_cohort",
             "ror_interval", "rm26_6", "boundary_coverage", "ecollection_feed", "cross_schedule_fuel",
             "multiplier_notice", "workpaper_kahn", "lineage_kahn", "tariff_pct", "forecast_score",
             "rm26_report", "crosswalk_candidates", "crosswalk_em", "staff_roe_replay",

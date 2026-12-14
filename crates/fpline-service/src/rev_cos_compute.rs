@@ -21,6 +21,68 @@ struct PreparedRevCos {
 }
 
 impl ServiceNode {
+    /// One owner-installed population per reader scope and annual period.
+    /// Resolve the full set before opening any classifier results. A missing
+    /// grant cannot silently remove a carrier from the denominator.
+    pub(crate) fn run_basis_coverage(&self, session: &VerifiedSession,
+        args: &BTreeMap<String, JsonValue>, verb: &str) -> ServiceReply {
+        let invalid = || self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
+            201, "InvalidCoverageSelection",
+            "Select a year and latest-at-cut vintage. Page 700 coverage uses every declaration in the installed scope.",
+            ExitCode::Usage, vec![]);
+        if args.keys().any(|k| !matches!(k.as_str(), "recipe" | "year" | "vintage" | "as_of" | "allow_older_cut"))
+        { return invalid(); }
+        let Some(year) = args.get("year").and_then(json_u64).filter(|y| (1900..=9998).contains(y))
+            else { return invalid(); };
+        match args.get("vintage") {
+            None | Some(JsonValue::Null) => return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb,
+                221, "VintageUnspecified", "Select latest-at-cut to bind every revenue fact to one vintage policy.",
+                ExitCode::DomainLaw, vec![]),
+            Some(JsonValue::String(value)) if value == "latest-at-cut" => {},
+            _ => return invalid(),
+        }
+        let older = match args.get("allow_older_cut") {
+            None | Some(JsonValue::Null) => false, Some(JsonValue::Bool(v)) => *v, _ => return invalid(),
+        };
+        let cut = match self.filing_read_cut(session, verb, args, older) {
+            Ok(value) => value, Err(reply) => return *reply,
+        };
+        let unavailable = || self.filing_reply_at_cut(self.rev_cos_unavailable(session, verb), &cut);
+        let Some(anchor) = self.anchor_at(&cut.anchor_id) else { return unavailable(); };
+        let result = self.with_filing_read_context(session, verb, |registry, reader, context, _, _| {
+            let inputs = self.filing_reads.as_ref()?.rev_cos_inputs().iter().filter(|input|
+                input.spec.scope == reader.scope && input.spec.calendar_year == year as i32);
+            let mut rows = Vec::new();
+            for input in inputs {
+                let Projected::Visible(resolved) = resolve_rev_cos(&self.ledger, &self.cas, input,
+                    &reader.scope, anchor, registry, context).ok()? else { return None; };
+                rows.push((input, resolved));
+            }
+            if rows.is_empty() { return None; }
+            crate::rev_cos_wire::basis_coverage_data(rows, context)
+        });
+        let data = match result {
+            Ok(Some(value)) => value, Ok(None) => return unavailable(),
+            Err(reply) => return self.filing_reply_at_cut(*reply, &cut),
+        };
+        if json::encode_object(&data).map_or(true, |bytes| bytes.len() > MAX_REPLY_BYTES) {
+            return self.filing_reply_at_cut(self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb,
+                201, "CoverageViewTooLarge", "The complete coverage report exceeds the bounded response size.",
+                ExitCode::DomainLaw, vec![]), &cut);
+        }
+        if data.get("missing_revenue_count") != Some(&JsonValue::unsigned(0)) {
+            let mut reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270,
+                "FilingIncomplete", "Some Page 700 revenue facts are unavailable. The full denominator is unknown.",
+                ExitCode::DomainLaw, vec![]);
+            let mut fields = reply.envelope.data().clone();
+            fields.extend(data);
+            reply.envelope = rebuild(&reply.envelope, Some(&cut.anchor_id), fields);
+            return reply;
+        }
+        self.reply_ok(verb, Some(cut.anchor_id), data,
+            "Revenue-weighted tariff coverage for the installed carrier-year cohort. Internal diagnostic only.".into())
+    }
+
     pub(crate) fn run_rev_cos_source_screen(
         &self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str,
     ) -> ServiceReply {

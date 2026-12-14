@@ -14,6 +14,7 @@ impl Tariff {
     pub fn new(plan: &Plan) -> Self {
         let text = match plan.name {
             "committed-clause" => "Committed rate.".to_owned(),
+            "indexed-clause" => "Indexed rate.".to_owned(),
             _ => format!("Synthetic {} provision for {}: separately evidenced & scoped service.", plan.name, plan.item),
         };
         let decoded = format!("Preamble α. {text} End of synthetic record.");
