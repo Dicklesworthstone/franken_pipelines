@@ -1,0 +1,21 @@
+registry = "tolerances"
+schema_version = 1
+epoch = 1
+
+[[tolerances]]
+id = "TOL-E104-FILED-DTH"
+qoi = "signed difference from the independently supplied integer Dth residual"
+kind = "abs"
+value = { numerator = "0", denominator = "1" }
+class = "Exact"
+source = { reference = "KA-MEAS-03", locator = "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md#52.3", digest = { algorithm = "sha256", hex = "7715deb20e27dadfd3ecdd4be1200593492c0f30ed90cd30a4a460d8d3fd0385" }, origin = "specification" }
+owner = "14"
+
+[[tolerances]]
+id = "TOL-E104-BOUND-DTH"
+qoi = "absolute observed annual residual in Dth"
+kind = "abs"
+value = { numerator = "650000", denominator = "1" }
+class = "WithinTol"
+source = { reference = "KA-MEAS-03", locator = "COMPREHENSIVE_PLAN_FOR_FRANKEN_PIPELINES.md#52.3", digest = { algorithm = "sha256", hex = "7715deb20e27dadfd3ecdd4be1200593492c0f30ed90cd30a4a460d8d3fd0385" }, origin = "specification" }
+owner = "14"
