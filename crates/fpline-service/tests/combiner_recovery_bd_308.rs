@@ -329,7 +329,22 @@ fn forecast_recovery_checks_the_opening_before_publication_and_before_install() 
     assert_eq!(missing.exit, ExitCode::DomainLaw);
     assert!(missing.human.contains("forecast_blinding_vault"), "{}", missing.human);
     assert!(!target.exists());
-    fs::write(backup.join(vault), &original).unwrap();
+    fpline_runtime::fs_ops::write_atomic_private(&backup.join("ops"), "forecast_vault.json", &original).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = backup.join(vault);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let unsafe_copy = request(id, false);
+        assert_eq!(unsafe_copy.exit, ExitCode::DomainLaw);
+        assert!(unsafe_copy.human.contains("unsafe retained file"));
+        assert!(!unsafe_copy.envelope.data().contains_key("report"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        assert!(!target.exists());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(request(id, false).exit, ExitCode::Ok);
+    }
     let good = request(&with_gap(sealed.bundle.clone()), false);
     assert_eq!(class_status(&good.envelope.data()["report"], "integrity"), "partial");
     assert_eq!(good.envelope.data()["forecast_recovery"], JsonValue::string("verified"));

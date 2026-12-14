@@ -1651,6 +1651,32 @@ fn backup_verification_rechecks_files_after_private_openings_on_copy_and_retry()
     assert_eq!(stable.report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Met);
     assert_eq!(stable.forecast_recovery, ForecastRecovery::NotRequired);
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let keys = backup.join(vault);
+        let original_inode = fs::metadata(&keys).unwrap().ino();
+        let change = |mode| fs::set_permissions(&keys, fs::Permissions::from_mode(mode)).unwrap();
+        let retry = || backup_bundle_to_domain(&primary, &prepared, &backup, "origin", "backup",
+            &BTreeSet::from([1, 2]), &prepared.bundle.registry_epochs);
+        // A mode change leaves every digest unchanged. Refuse the stale
+        // result as well as a retry against the same published directory.
+        assert!(matches!(verify(&|| change(0o644)), Err(RecoveryError::Io(e)) if e.contains("unsafe retained file")));
+        assert!(matches!(retry(), Err(RecoveryError::Io(e)) if e.contains("unsafe retained file")));
+        assert_eq!(fs::metadata(&keys).unwrap().mode() & 0o7777, 0o644);
+        change(0o600);
+        assert_eq!(verify(&|| {}).unwrap().report, stable.report);
+        let alias = base.join("retained-vault-link");
+        assert!(matches!(verify(&|| fs::hard_link(&keys, &alias).unwrap()),
+            Err(RecoveryError::Io(e)) if e.contains("unsafe retained file")));
+        assert!(matches!(retry(), Err(RecoveryError::Io(e)) if e.contains("unsafe retained file")));
+        assert_eq!(fs::metadata(&keys).unwrap().ino(), original_inode);
+        assert_eq!(fs::read(&alias).unwrap(), b"sealed keys");
+        fs::rename(&keys, base.join("retained-vault")).unwrap();
+        fpline_runtime::fs_ops::write_atomic_private(&backup.join("ops"), "forecast_vault.json", b"sealed keys").unwrap();
+        assert_eq!(verify(&|| {}).unwrap().report, stable.report);
+    }
+
     let damaged = verify(&|| {
         fs::rename(&chunk, &saved).unwrap();
         fs::write(&chunk, b"altered evidence!").unwrap();
@@ -2056,6 +2082,43 @@ fn restore_missing_decoder_partial_for_later_batches_and_footers() {
 }
 
 #[test]
+fn vault_limit_matches_service_restart_on_prepare_copy_verify_and_restore() {
+    let base = temp_dir("vault-bound");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let target = base.join("target");
+    let vault = "ops/forecast_vault.json";
+    let limit = fpline_formats::json::MAX_BYTES;
+    let mut bytes = b"{}".to_vec();
+    bytes.resize(limit, b' ');
+    fpline_runtime::fs_ops::write_atomic_private(&primary.join("ops"), "forecast_vault.json", &bytes).unwrap();
+    let prepare = || prepare_recovery_bundle(&primary, make_input("backup", true));
+    let sealed = prepare().unwrap();
+    let versions = BTreeSet::from([1, 2]);
+    let epochs = &sealed.bundle.registry_epochs;
+    let copy = || backup_bundle_to_domain(&primary, &sealed, &backup, "origin", "backup", &versions, epochs);
+    let oversize = |path| fs::OpenOptions::new().write(true).open(path).unwrap().set_len(limit as u64 + 1).unwrap();
+    let capped = |e| matches!(e, RecoveryError::Io(m) if m.contains(&format!("exceeds {limit}-byte cap")));
+    oversize(primary.join(vault));
+    assert!(capped(prepare().unwrap_err()));
+    assert!(capped(copy().unwrap_err()));
+    assert!(!backup.exists());
+    fs::write(primary.join(vault), &bytes).unwrap();
+    let report = copy().unwrap();
+    assert_eq!(fs::read(backup.join(vault)).unwrap(), bytes);
+    oversize(backup.join(vault));
+    assert!(capped(copy().unwrap_err()));
+    assert!(capped(verify_bundle_at_destination(&backup, &sealed.frame_bytes,
+        "origin", "backup", &versions, epochs, false, 0).unwrap_err()));
+    assert!(capped(restore_bundle_to_empty_host(&backup, &sealed.frame_bytes, Some(&sealed.bundle_digest_hex),
+        &target, "origin", "restore", &versions, epochs, |_| Ok(false)).unwrap_err()));
+    assert!(!target.exists());
+    assert_eq!(fs::metadata(backup.join(vault)).unwrap().len(), limit as u64 + 1);
+    fs::write(backup.join(vault), &bytes).unwrap();
+    assert_eq!(copy().unwrap(), report);
+}
+
+#[test]
 fn vault_is_sealed_even_without_forecasts_and_only_authenticated_bytes_are_installed() {
     let base = temp_dir("vault");
     let primary = base.join("primary");
@@ -2113,7 +2176,7 @@ fn vault_is_sealed_even_without_forecasts_and_only_authenticated_bytes_are_insta
 
     // An old frame only claimed inclusion. Even a readable file cannot
     // authenticate itself, and should never be installed as trusted keys.
-    fs::write(backup.join(vault), original).unwrap();
+    fpline_runtime::fs_ops::write_atomic_private(&backup.join("ops"), "forecast_vault.json", original).unwrap();
     let mut legacy = bundle.clone();
     legacy.external_receipts.clear();
     let legacy_report = restore(&legacy, "legacy").unwrap();

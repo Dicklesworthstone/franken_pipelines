@@ -41,6 +41,9 @@ fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, RecoveryError> {
         Some("chunk") => fs.read_bytes_bounded(path, fpline_object::CHUNK_SIZE),
         Some("root" | "obseal") => fs.read_bytes_bounded(path, fpline_object::cas::MAX_MANIFEST_BYTES + OVERHEAD),
         Some("erb") => fs.read_bytes_bounded(path, fpline_formats::erb::MAX_ERB_BODY_BYTES + OVERHEAD),
+        // The service cannot reopen a forecast vault above its JSON limit.
+        // Apply it to retained files on resume as well as fresh transfers.
+        Some("json") => fs.read_bytes_bounded(path, fpline_formats::json::MAX_BYTES),
         Some("toml" | "lock" | "tzif") => fs.read_bytes_bounded(path, MAX_POLICY_FILE_BYTES),
         _ => fs.read_bytes(path),
     }
@@ -1199,16 +1202,20 @@ fn occupied_backup() -> RecoveryError {
     RecoveryError::Io("backup destination is occupied by other data, use a fresh directory for a different cut".into())
 }
 
+#[cfg(unix)]
+fn check_retained_metadata(path: &Path, private: bool) -> Result<(), RecoveryError> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| RecoveryError::Io(format!("inspect retained {}: {e}", path.display())))?;
+    if !meta.is_file() || meta.nlink() != 1 || (private && meta.mode() & 0o7777 != 0o600) {
+        return Err(RecoveryError::Io(format!("unsafe retained file {}", path.display())));
+    }
+    Ok(())
+}
+
 fn check_retained_file(path: &Path, expected: &[u8; 32], private: bool) -> Result<(), RecoveryError> {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let meta = fs::symlink_metadata(path)
-            .map_err(|e| RecoveryError::Io(format!("inspect retained {}: {e}", path.display())))?;
-        if meta.nlink() != 1 || (private && meta.mode() & 0o7777 != 0o600) {
-            return Err(RecoveryError::Io(format!("unsafe retained file {}", path.display())));
-        }
-    }
+    check_retained_metadata(path, private)?;
     let observed = hash(&read_regular_bytes(path)?);
     if observed.as_bytes() != expected {
         return Err(RecoveryError::BundleDigestMismatch { expected: hex32(expected), observed: observed.to_hex() });
@@ -2068,6 +2075,12 @@ fn inspect_destination(
 ) -> Result<DestinationVerification, RecoveryError> {
     let expected_vault = vault_digest(bundle)?;
     let vault = if expected_vault.is_some() { read_vault(dest_dir)? } else { None };
+    // A matching digest says nothing about who else can read or replace the
+    // private openings. Check both before and after the opening callback.
+    #[cfg(unix)]
+    if vault.is_some() {
+        check_retained_metadata(&dest_dir.join("ops/forecast_vault.json"), true)?;
+    }
     let observed_vault = vault.as_deref().map(|bytes| *hash(bytes).as_bytes());
     inv.blinding_vault_present = expected_vault.is_some() && observed_vault == expected_vault;
 
