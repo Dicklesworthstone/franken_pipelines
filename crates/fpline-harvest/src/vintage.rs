@@ -678,6 +678,15 @@ impl HarvestFactRecord {
         Ok(())
     }
 
+    fn eligible_at(&self, mode: &AsOfReadMode) -> bool {
+        match mode {
+            AsOfReadMode::OperationalAsKnownAt { cut_seq, decision_time, .. } =>
+                self.operationally_available(*cut_seq, *decision_time),
+            AsOfReadMode::HistoricalPublicAsOf { public_time } => self.public_availability
+                .is_some_and(|window| window.definitely_available_at(*public_time)),
+        }
+    }
+
     /// Acquisition, admitted-cut membership and recipient delivery are separate
     /// necessary conditions. Publication alone proves none of these conditions.
     fn operationally_available(&self, cut_seq: u64, decision_time: Instant) -> bool {
@@ -863,15 +872,42 @@ pub struct VintageSeriesStore {
     facts: BTreeMap<Digest, HarvestFactRecord>,
     edges: BTreeSet<AmendmentEdge>,
     schemas: BTreeMap<(String, Digest), SchemaFingerprint>,
+    // Keep the first sequence that released a drifted fingerprint. Its
+    // current status cannot authorize a read at an earlier anchor.
+    released_at: BTreeMap<(String, Digest), u64>,
     admitted_active_schema: BTreeMap<String, Digest>,
     freshness_policies: BTreeMap<String, SourceFreshnessPolicy>,
     transport: BTreeMap<String, TransportHealth>,
     coverage: BTreeMap<String, DatasetCoverage>,
+    validated_at: BTreeMap<String, BTreeSet<Instant>>,
     deltas: Vec<SourceDelta>,
     ka_data_04_failed: Option<&'static str>,
 }
 
+fn reachable<'a>(
+    graph: &BTreeMap<&'a str, Vec<&'a str>>,
+    starts: impl IntoIterator<Item = &'a str>,
+) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::new();
+    let mut queue: VecDeque<_> = starts.into_iter().collect();
+    while let Some(id) = queue.pop_front() {
+        if seen.insert(id) && let Some(next) = graph.get(id) {
+            queue.extend(next.iter().copied());
+        }
+    }
+    seen
+}
+
 impl VintageSeriesStore {
+    fn applicable_edges<'a>(&'a self, series: &'a VintageSeriesKey, mode: &'a AsOfReadMode)
+        -> impl Iterator<Item = &'a AmendmentEdge> {
+        self.edges.iter().filter(move |edge| {
+            edge.source_key == series.source_key && edge.respondent_id == series.respondent_id
+                && edge.scope.applies_to_schedule(&series.schedule)
+                && !matches!(mode, AsOfReadMode::OperationalAsKnownAt { cut_seq, .. } if edge.recorded_at_seq > *cut_seq)
+        })
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -898,10 +934,18 @@ impl VintageSeriesStore {
         }
         let sh = structure.structure_hash()?;
         let key = (source_key.to_owned(), sh);
+        if self.schemas.get(&key).is_some_and(|fp| fp.quarantined) {
+            return Err(VintageError::SchemaDrift {
+                source_key: source_key.to_owned(),
+                fingerprint: sh,
+                reason: "a quarantined fingerprint requires a sequenced revalidation",
+            });
+        }
         self.schemas
             .entry(key)
             .and_modify(|fp| {
-                fp.last_seen = seen_at;
+                fp.first_seen = fp.first_seen.min(seen_at);
+                fp.last_seen = fp.last_seen.max(seen_at);
                 fp.quarantined = false;
                 fp.revalidation_golden_digest = Some(golden_digest);
             })
@@ -926,6 +970,9 @@ impl VintageSeriesStore {
         at: Instant,
         seq: u64,
     ) -> Result<(), VintageError> {
+        if seq == 0 {
+            return Err(VintageError::Invalid { field: "seq", reason: "revalidation requires a positive admission sequence" });
+        }
         if !nonzero(golden_pass_digest) {
             return Err(VintageError::Invalid {
                 field: "golden_pass_digest",
@@ -938,8 +985,12 @@ impl VintageSeriesStore {
                 reason: "unknown schema fingerprint for source_key",
             });
         };
+        let key = (source_key.to_owned(), structure_hash);
+        if fp.quarantined || self.released_at.contains_key(&key) {
+            self.released_at.entry(key).and_modify(|first| *first = (*first).min(seq)).or_insert(seq);
+        }
         fp.quarantined = false;
-        fp.last_seen = at;
+        fp.last_seen = fp.last_seen.max(at);
         fp.revalidation_golden_digest = Some(golden_pass_digest);
         self.admitted_active_schema
             .insert(source_key.to_owned(), structure_hash);
@@ -970,7 +1021,7 @@ impl VintageSeriesStore {
     pub fn record_transport_not_modified(&mut self, source_key: &str, at: Instant) -> Result<(), VintageError> {
         check_bounded(source_key, "source_key")?;
         let th = self.transport.entry(source_key.to_owned()).or_default();
-        th.last_http_304_at = Some(at);
+        th.last_http_304_at = Some(th.last_http_304_at.map_or(at, |last| last.max(at)));
         th.unchanged_payload_count = th.unchanged_payload_count.saturating_add(1);
         Ok(())
     }
@@ -983,9 +1034,17 @@ impl VintageSeriesStore {
         missing_windows: BTreeSet<String>,
     ) -> Result<(), VintageError> {
         check_bounded(source_key, "source_key")?;
+        self.validated_at.entry(source_key.to_owned()).or_default().insert(validated_at);
         let th = self.transport.entry(source_key.to_owned()).or_default();
-        th.last_http_200_at = Some(validated_at);
+        th.last_http_200_at = Some(th.last_http_200_at.map_or(validated_at, |last| last.max(validated_at)));
         let cov = self.coverage.entry(source_key.to_owned()).or_default();
+        if let Some(last) = cov.last_complete_validated_at {
+            if last > validated_at { return Ok(()); }
+            if last == validated_at {
+                cov.missing_windows.extend(missing_windows);
+                return Ok(());
+            }
+        }
         cov.last_complete_validated_at = Some(validated_at);
         cov.missing_windows = missing_windows;
         Ok(())
@@ -1005,6 +1064,10 @@ impl VintageSeriesStore {
         check_bounded(&edge.respondent_id, "respondent_id")?;
         check_bounded(&edge.from_vintage_id, "from_vintage_id")?;
         check_bounded(&edge.to_vintage_id, "to_vintage_id")?;
+        if edge.recorded_at_seq == 0 {
+            return Err(VintageError::Invalid { field: "recorded_at_seq", reason: "amendment sequence must be positive" });
+        }
+        if self.edges.contains(&edge) { return Ok(()); }
         if edge.from_vintage_id == edge.to_vintage_id {
             return Err(VintageError::Invalid {
                 field: "amendment_edge",
@@ -1029,7 +1092,7 @@ impl VintageSeriesStore {
             }
             AmendmentScope::FullReplacement => {}
         }
-        if !self.edges.contains(&edge) && self.edges.len() >= MAX_AMENDMENT_EDGES {
+        if self.edges.len() >= MAX_AMENDMENT_EDGES {
             return Err(VintageError::Invalid {
                 field: "edges",
                 reason: "amendment edge capacity exceeded",
@@ -1038,16 +1101,15 @@ impl VintageSeriesStore {
         // Reject cycles on any schedule covered by this edge.
         let creates_cycle = match &edge.scope {
             AmendmentScope::FullReplacement => {
-                // Check all known schedules plus a synthetic wildcard for FullReplacement chains.
-                let mut scheds: BTreeSet<&str> = self
-                    .facts
-                    .values()
-                    .filter(|f| {
-                        f.series.source_key == edge.source_key
-                            && f.series.respondent_id == edge.respondent_id
-                    })
-                    .map(|f| f.series.schedule.as_str())
-                    .collect();
+                // A named edge can predate every fact on that schedule.
+                let mut scheds = BTreeSet::new();
+                for prior in &self.edges {
+                    if prior.source_key == edge.source_key && prior.respondent_id == edge.respondent_id
+                        && let AmendmentScope::NamedSchedules(names) = &prior.scope
+                    {
+                        scheds.extend(names.iter().map(String::as_str));
+                    }
+                }
                 scheds.insert("*");
                 scheds.into_iter().any(|sc| {
                     self.amendment_reaches(
@@ -1102,7 +1164,8 @@ impl VintageSeriesStore {
         let skey = (record.series.source_key.clone(), record.schema_fingerprint);
         let quarantined = match self.schemas.get_mut(&skey) {
             Some(fp) => {
-                fp.last_seen = record.retrieved_at;
+                fp.first_seen = fp.first_seen.min(record.retrieved_at);
+                fp.last_seen = fp.last_seen.max(record.retrieved_at);
                 fp.quarantined
             }
             None => {
@@ -1157,14 +1220,49 @@ impl VintageSeriesStore {
 
     /// Order-invariant canonical digest of the entire vintage fact & amendment graph.
     pub fn canonical_chain_digest(&self) -> Digest {
+        Self::chain_digest(self.facts.keys(), self.edges.iter())
+    }
+
+    /// Commit only to evidence for this series at this cut. A later admission
+    /// or a fact from another series must not change the serialized answer.
+    pub fn as_of_chain_digest(&self, series: &VintageSeriesKey, mode: &AsOfReadMode) -> Digest {
+        let mut ids = BTreeSet::new();
+        let mut facts = Vec::new();
+        for (digest, fact) in &self.facts {
+            if &fact.series == series && fact.eligible_at(mode) {
+                facts.push(digest);
+                ids.insert(fact.vintage_id.as_str());
+            }
+        }
+        // Include edges on paths between eligible vintages, including
+        // intermediate amendments with no fact for this line.
+        let mut parents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut edges = Vec::new();
+        for edge in self.applicable_edges(series, mode) {
+            parents.entry(&edge.to_vintage_id).or_default().push(&edge.from_vintage_id);
+            children.entry(&edge.from_vintage_id).or_default().push(&edge.to_vintage_id);
+            edges.push(edge);
+        }
+        let ancestors = reachable(&parents, ids.iter().copied());
+        let descendants = reachable(&children, ids.iter().copied());
+        edges.retain(|edge| descendants.contains(edge.from_vintage_id.as_str())
+            && ancestors.contains(edge.to_vintage_id.as_str()));
+        Self::chain_digest(facts.into_iter(), edges.into_iter())
+    }
+
+    fn chain_digest<'a>(
+        facts: impl ExactSizeIterator<Item = &'a Digest>,
+        edges: impl ExactSizeIterator<Item = &'a AmendmentEdge>,
+    ) -> Digest {
         let mut h = Hasher::new();
         h.update(b"fpline.harvest.vintage_store.v1\0");
-        h.update(&(self.facts.len() as u64).to_le_bytes());
-        for dig in self.facts.keys() {
+        h.update(&(facts.len() as u64).to_le_bytes());
+        for dig in facts {
             h.update(dig.as_bytes());
         }
-        h.update(&(self.edges.len() as u64).to_le_bytes());
-        for e in &self.edges {
+        h.update(&(edges.len() as u64).to_le_bytes());
+        for e in edges {
             put_str(&mut h, &e.source_key);
             put_str(&mut h, &e.respondent_id);
             put_str(&mut h, &e.from_vintage_id);
@@ -1204,6 +1302,30 @@ impl VintageSeriesStore {
         set.into_iter().map(ToOwned::to_owned).collect()
     }
 
+    /// A diff cannot represent conflicting dispositions at one admission.
+    /// Refuse before a map iteration order could pick one of the two.
+    pub fn checked_diff_vintages(
+        &self, source_key: &str, respondent_id: &str, from: &str, to: &str,
+    ) -> Result<Vec<VintageDiffEntry>, VintageError> {
+        let mut latest = BTreeMap::new();
+        for fact in self.facts.values().filter(|f| f.series.source_key == source_key
+            && f.series.respondent_id == respondent_id && (f.vintage_id == from || f.vintage_id == to))
+        {
+            let seq = fact.admission.admission_seq;
+            let entry = latest.entry((&fact.series, &fact.vintage_id)).or_insert((0, false));
+            if seq > entry.0 { *entry = (seq, false); }
+            else if seq == entry.0 { entry.1 = true; }
+        }
+        for ((series, id), (_, tied)) in latest {
+            if tied {
+                return Err(VintageError::Conflicted {
+                    series_key: series.display_key(), vintages: vec![id.clone()],
+                });
+            }
+        }
+        Ok(self.diff_vintages(source_key, respondent_id, from, to))
+    }
+
     /// `survey vintage diff`: typed differences between `from_vintage` and `to_vintage`
     /// across all schedules for `(source_key, respondent_id)`.
     pub fn diff_vintages(
@@ -1213,6 +1335,7 @@ impl VintageSeriesStore {
         from_vintage: &str,
         to_vintage: &str,
     ) -> Vec<VintageDiffEntry> {
+        if from_vintage == to_vintage { return Vec::new(); }
         let mut from_map: BTreeMap<(&str, &str, &str), &HarvestFactRecord> = BTreeMap::new();
         let mut to_map: BTreeMap<(&str, &str, &str), &HarvestFactRecord> = BTreeMap::new();
         for f in self.facts.values() {
@@ -1302,15 +1425,13 @@ impl VintageSeriesStore {
         diffs
     }
 
-    fn check_freshness(&self, source_key: &str, now: Instant) -> Result<(), VintageError> {
+    fn check_freshness(&self, source_key: &str, now: Instant, known_by: Instant) -> Result<(), VintageError> {
         let Some(&pol) = self.freshness_policies.get(source_key) else {
             return Ok(());
         };
         let allowed = pol.allowed_age_secs()?;
-        let last = self
-            .coverage
-            .get(source_key)
-            .and_then(|c| c.last_complete_validated_at);
+        let last = self.validated_at.get(source_key)
+            .and_then(|times| times.range(..=known_by).next_back().copied());
         let Some(last_complete) = last else {
             return Err(VintageError::StaleSource {
                 source_key: source_key.to_owned(),
@@ -1374,6 +1495,7 @@ impl VintageSeriesStore {
         &self,
         rec: &HarvestFactRecord,
         opts: &AsOfQueryOptions,
+        mode: &AsOfReadMode,
     ) -> Result<(), VintageError> {
         let Some(prov) = &rec.provenance else {
             return Err(VintageError::NoProvenanceChain(
@@ -1392,7 +1514,11 @@ impl VintageSeriesStore {
                 .schemas
                 .get(&(rec.series.source_key.clone(), rec.schema_fingerprint))
             {
-                if fp.quarantined {
+                let outside_cut = matches!(mode,
+                    AsOfReadMode::OperationalAsKnownAt { cut_seq, .. }
+                    if self.released_at.get(&(rec.series.source_key.clone(), rec.schema_fingerprint))
+                        .is_some_and(|release| release > cut_seq));
+                if fp.quarantined || outside_cut {
                     return Err(VintageError::SchemaDrift {
                         source_key: rec.series.source_key.clone(),
                         fingerprint: rec.schema_fingerprint,
@@ -1418,8 +1544,18 @@ impl VintageSeriesStore {
 
         // §47.10 freshness gate applies to decision-facing reads unless pinned to an explicit historical vintage.
         if opts.decision_facing && opts.explicit_historical_vintage.is_none() {
-            if let Some(now) = opts.check_freshness_at {
-                self.check_freshness(&series.source_key, now)?;
+            match mode {
+                AsOfReadMode::OperationalAsKnownAt { decision_time, .. } => {
+                    // An explicit later check can age the evidence but cannot
+                    // borrow coverage validated after the decision.
+                    let now = opts.check_freshness_at.unwrap_or(*decision_time).max(*decision_time);
+                    self.check_freshness(&series.source_key, now, *decision_time)?;
+                }
+                AsOfReadMode::HistoricalPublicAsOf { .. } => {
+                    if let Some(now) = opts.check_freshness_at {
+                        self.check_freshness(&series.source_key, now, now)?;
+                    }
+                }
             }
         }
 
@@ -1427,12 +1563,6 @@ impl VintageSeriesStore {
             AsOfReadMode::OperationalAsKnownAt { .. } => ReadLabel::OperationalAsKnownAt,
             AsOfReadMode::HistoricalPublicAsOf { .. } => ReadLabel::HistoricalPublicReconstruction,
         };
-
-        let all_series_facts: Vec<&HarvestFactRecord> = self
-            .facts
-            .values()
-            .filter(|f| &f.series == series)
-            .collect();
 
         let forced = match mode {
             AsOfReadMode::OperationalAsKnownAt { force_vintage, .. } => force_vintage.as_deref(),
@@ -1447,71 +1577,43 @@ impl VintageSeriesStore {
             });
         }
 
-        // Explicit selection bypasses only freshness, never time eligibility.
-        // Choose the latest eligible parser admission, so a later re-extraction
-        // of the same source vintage cannot hide the parse inside an older cut.
-        if let Some(target_v) = forced.or(opts.explicit_historical_vintage.as_deref()) {
-            let matching: Vec<_> = all_series_facts.iter().copied()
-                .filter(|fact| fact.vintage_id == target_v).collect();
-            let eligible = matching.iter().copied().filter(|fact| match mode {
-                AsOfReadMode::OperationalAsKnownAt { cut_seq, decision_time, .. } =>
-                    fact.operationally_available(*cut_seq, *decision_time),
-                AsOfReadMode::HistoricalPublicAsOf { public_time } => fact.public_availability
-                    .is_some_and(|window| window.definitely_available_at(*public_time)),
-            }).max_by_key(|fact| fact.admission.admission_seq);
-            if let Some(fact) = eligible {
-                self.enforce_record_guards(fact, opts)?;
-                return Ok(AsOfReadResponse {
-                    label,
-                    resolution: AsOfResolution::Resolved(fact.clone()),
-                });
-            }
-            if !matching.is_empty() {
-                return Err(VintageError::AvailabilityLookahead {
-                    vintage_id: target_v.to_owned(),
-                    reason: match mode {
-                        AsOfReadMode::OperationalAsKnownAt { .. } =>
-                            "selected vintage is not acquired, admitted and evidenced as available to the decider at the operational cut",
-                        AsOfReadMode::HistoricalPublicAsOf { .. } =>
-                            "selected vintage is not evidenced as public by the requested time",
-                    },
-                });
-            }
-            return Ok(AsOfReadResponse { label, resolution: AsOfResolution::Empty });
-        }
-
-        // Filter facts eligible under the selected read mode, keeping latest parser admission per vintage_id.
+        // Select eligible admissions once for all policies, including forced
+        // reads. A digest is an identity, never a parser revision tiebreaker.
+        let target = forced.or(opts.explicit_historical_vintage.as_deref());
         let mut unknown_only = false;
+        let mut matched = false;
         let mut by_vintage: BTreeMap<&str, &HarvestFactRecord> = BTreeMap::new();
-        let cut_seq_opt = match mode {
-            AsOfReadMode::OperationalAsKnownAt { cut_seq, .. } => Some(*cut_seq),
-            AsOfReadMode::HistoricalPublicAsOf { .. } => None,
-        };
-        for f in &all_series_facts {
-            let eligible = match mode {
-                AsOfReadMode::OperationalAsKnownAt { cut_seq, decision_time, .. } => {
-                    f.operationally_available(*cut_seq, *decision_time)
-                }
-                AsOfReadMode::HistoricalPublicAsOf { public_time } => match f.public_availability {
-                    None => {
-                        unknown_only = true;
-                        false
-                    }
-                    Some(w) => w.definitely_available_at(*public_time),
-                },
-            };
-            if !eligible {
+        let mut tied = BTreeSet::new();
+        for fact in self.facts.values().filter(|f| &f.series == series
+            && target.is_none_or(|id| id == f.vintage_id)) {
+            matched = true;
+            if !fact.eligible_at(mode) {
+                unknown_only |= matches!(mode, AsOfReadMode::HistoricalPublicAsOf { .. })
+                    && fact.public_availability.is_none();
                 continue;
             }
-            // Same source vintage re-extracted by a newer parser keeps the latest admission within the cut.
-            match by_vintage.get(f.vintage_id.as_str()) {
-                Some(cur) if cur.admission.admission_seq >= f.admission.admission_seq => {}
+            let id = fact.vintage_id.as_str();
+            let seq = fact.admission.admission_seq;
+            match by_vintage.get(id) {
+                Some(cur) if cur.admission.admission_seq > seq => {}
+                Some(cur) if cur.admission.admission_seq == seq => { tied.insert(id); }
                 _ => {
-                    by_vintage.insert(f.vintage_id.as_str(), f);
+                    tied.remove(id);
+                    by_vintage.insert(id, fact);
                 }
             }
         }
-
+        if let Some(id) = target && matched && by_vintage.is_empty() {
+            return Err(VintageError::AvailabilityLookahead {
+                vintage_id: id.to_owned(),
+                reason: match mode {
+                    AsOfReadMode::OperationalAsKnownAt { .. } =>
+                        "selected vintage is not acquired, admitted and evidenced as available to the decider at the operational cut",
+                    AsOfReadMode::HistoricalPublicAsOf { .. } =>
+                        "selected vintage is not evidenced as public by the requested time",
+                },
+            });
+        }
         if by_vintage.is_empty() {
             return Ok(AsOfReadResponse {
                 label,
@@ -1536,73 +1638,16 @@ impl VintageSeriesStore {
             .as_ref()
             .unwrap_or(&HarvestVintagePolicy::LatestAsKnownAt);
 
-        let selected: Option<&HarvestFactRecord> = match policy {
-            HarvestVintagePolicy::AsOriginallyFiled => {
-                let originals: Vec<&HarvestFactRecord> =
-                    by_vintage.values().copied().filter(|f| f.is_original).collect();
-                if originals.len() > 1 {
-                    let mut vs: Vec<String> =
-                        originals.iter().map(|f| f.vintage_id.clone()).collect();
-                    vs.sort();
-                    return Ok(AsOfReadResponse {
-                        label,
-                        resolution: AsOfResolution::Conflicted {
-                            series_key: series.display_key(),
-                            vintages: vs,
-                        },
-                    });
-                }
-                originals.first().copied()
-            }
-            HarvestVintagePolicy::AsUsedByOrder(order_id) => {
-                let ordered: Vec<&HarvestFactRecord> = by_vintage
-                    .values()
-                    .copied()
-                    .filter(|f| f.order_refs.contains(order_id))
-                    .collect();
-                if ordered.len() > 1 {
-                    let mut vs: Vec<String> =
-                        ordered.iter().map(|f| f.vintage_id.clone()).collect();
-                    vs.sort();
-                    return Ok(AsOfReadResponse {
-                        label,
-                        resolution: AsOfResolution::Conflicted {
-                            series_key: series.display_key(),
-                            vintages: vs,
-                        },
-                    });
-                }
-                ordered.first().copied()
-            }
-            HarvestVintagePolicy::LatestAsKnownAt => {
-                if by_vintage.len() == 1 {
-                    by_vintage.values().next().copied()
-                } else {
-                    // Find maximal vintages under the explicit applicable amendment graph (never by retrieval/parser time).
-                    let candidates: Vec<&str> = by_vintage.keys().copied().collect();
-                    let maximals: Vec<&str> = candidates
-                        .iter()
-                        .copied()
-                        .filter(|&v| {
-                            !candidates.iter().any(|&other| {
-                                other != v
-                                    && self.amendment_reaches(
-                                        &series.source_key,
-                                        &series.respondent_id,
-                                        &series.schedule,
-                                        v,
-                                        other,
-                                        cut_seq_opt,
-                                    )
-                            })
-                        })
-                        .collect();
-                    if maximals.len() == 1 {
-                        by_vintage.get(maximals[0]).copied()
-                    } else {
-                        let source = if maximals.is_empty() { candidates } else { maximals };
+        let selected: Option<&HarvestFactRecord> = if let Some(id) = target {
+            by_vintage.get(id).copied()
+        } else {
+            match policy {
+                HarvestVintagePolicy::AsOriginallyFiled => {
+                    let originals: Vec<&HarvestFactRecord> =
+                        by_vintage.values().copied().filter(|f| f.is_original).collect();
+                    if originals.len() > 1 {
                         let mut vs: Vec<String> =
-                            source.into_iter().map(ToOwned::to_owned).collect();
+                            originals.iter().map(|f| f.vintage_id.clone()).collect();
                         vs.sort();
                         return Ok(AsOfReadResponse {
                             label,
@@ -1612,6 +1657,59 @@ impl VintageSeriesStore {
                             },
                         });
                     }
+                    originals.first().copied()
+                }
+                HarvestVintagePolicy::AsUsedByOrder(order_id) => {
+                    let ordered: Vec<&HarvestFactRecord> = by_vintage
+                        .values()
+                        .copied()
+                        .filter(|f| f.order_refs.contains(order_id))
+                        .collect();
+                    if ordered.len() > 1 {
+                        let mut vs: Vec<String> =
+                            ordered.iter().map(|f| f.vintage_id.clone()).collect();
+                        vs.sort();
+                        return Ok(AsOfReadResponse {
+                            label,
+                            resolution: AsOfResolution::Conflicted {
+                                series_key: series.display_key(),
+                                vintages: vs,
+                            },
+                        });
+                    }
+                    ordered.first().copied()
+                }
+                HarvestVintagePolicy::LatestAsKnownAt => {
+                    if by_vintage.len() == 1 {
+                        by_vintage.values().next().copied()
+                    } else {
+                        // Traverse the applicable edges once in reverse from the
+                        // candidates. Every proper ancestor has been superseded.
+                        let mut parents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+                        for edge in self.applicable_edges(series, mode) {
+                            parents.entry(&edge.to_vintage_id).or_default().push(&edge.from_vintage_id);
+                        }
+                        let candidates: Vec<&str> = by_vintage.keys().copied().collect();
+                        let superseded = reachable(&parents, candidates.iter()
+                            .flat_map(|id| parents.get(id).into_iter().flatten().copied()));
+                        let maximals: Vec<_> = candidates.iter().copied()
+                            .filter(|v| !superseded.contains(v)).collect();
+                        if maximals.len() == 1 {
+                            by_vintage.get(maximals[0]).copied()
+                        } else {
+                            let source = if maximals.is_empty() { candidates } else { maximals };
+                            let mut vs: Vec<String> =
+                                source.into_iter().map(ToOwned::to_owned).collect();
+                            vs.sort();
+                            return Ok(AsOfReadResponse {
+                                label,
+                                resolution: AsOfResolution::Conflicted {
+                                    series_key: series.display_key(),
+                                    vintages: vs,
+                                },
+                            });
+                        }
+                    }
                 }
             }
         };
@@ -1619,7 +1717,16 @@ impl VintageSeriesStore {
         let Some(rec) = selected else {
             return Ok(AsOfReadResponse { label, resolution: AsOfResolution::Empty });
         };
-        self.enforce_record_guards(rec, opts)?;
+        if tied.contains(rec.vintage_id.as_str()) {
+            return Ok(AsOfReadResponse {
+                label,
+                resolution: AsOfResolution::Conflicted {
+                    series_key: series.display_key(),
+                    vintages: vec![rec.vintage_id.clone()],
+                },
+            });
+        }
+        self.enforce_record_guards(rec, opts, mode)?;
         Ok(AsOfReadResponse {
             label,
             resolution: AsOfResolution::Resolved(rec.clone()),

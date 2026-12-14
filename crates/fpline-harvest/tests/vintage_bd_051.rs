@@ -728,6 +728,120 @@ fn later_reparse_cannot_replace_an_eligible_parse_at_an_older_delivery_cut() {
         Err(VintageError::Invalid { field: "vintage", .. })));
 }
 
+fn operational_cut(seq: u64, at: i64) -> AsOfReadMode {
+    AsOfReadMode::OperationalAsKnownAt {
+        cut_seq: seq, decision_time: Instant::from_unix_seconds(at), force_vintage: None,
+    }
+}
+
+#[test]
+fn a_later_coverage_check_cannot_make_an_old_stale_decision_fresh() {
+    let (mut store, key, fp) = availability_fixture();
+    store.ingest_fact(make_fact(key.clone(), "v1", true,
+        Some(AvailabilityWindow::exact(100)), 100, 1, fp, "10")).unwrap();
+    store.set_freshness_policy(&key.source_key, SourceFreshnessPolicy::new(10, 2).unwrap()).unwrap();
+    let opts = AsOfQueryOptions::default();
+    let stale = operational_cut(1, 113);
+    for at in [200, 100] {
+        store.record_complete_coverage(&key.source_key, Instant::from_unix_seconds(at), BTreeSet::new()).unwrap();
+        assert_eq!(store.query_as_of(&key, &stale, &opts).unwrap_err().refusal_code(), Some(241));
+    }
+    assert!(store.query_as_of(&key, &operational_cut(1, 112), &opts).unwrap().require_resolved().is_ok());
+    store.record_transport_not_modified(&key.source_key, Instant::from_unix_seconds(113)).unwrap();
+    let coverage = store.dataset_coverage(&key.source_key).unwrap();
+    assert_eq!(coverage.last_complete_validated_at, Some(Instant::from_unix_seconds(200)));
+    for check in [100, 200] {
+        let explicit = AsOfQueryOptions {
+            check_freshness_at: Some(Instant::from_unix_seconds(check)), ..Default::default()
+        };
+        assert_eq!(store.query_as_of(&key, &stale, &explicit).unwrap_err().refusal_code(), Some(241));
+    }
+    assert!(store.query_as_of(&key, &operational_cut(2, 200), &opts).unwrap().require_resolved().is_ok());
+}
+
+#[test]
+fn schema_release_is_pinned_to_its_admission_and_cannot_be_backdated_by_registration() {
+    let (mut store, key, _) = availability_fixture();
+    let changed = SchemaStructure::JsonKeySet { keys: BTreeSet::from(["renamed".into()]) };
+    let fp = changed.structure_hash().unwrap();
+    let at = Instant::from_unix_seconds(200);
+    let fact = make_fact(key.clone(), "v1", true, Some(AvailabilityWindow::exact(100)), 100, 2, fp, "10");
+    assert!(store.ingest_fact(fact).unwrap().1);
+    assert_eq!(store.register_admitted_schema(&key.source_key, &changed, at, hash(b"other"))
+        .unwrap_err().refusal_code(), Some(242));
+    let opts = AsOfQueryOptions::default();
+    for seq in [4, 6] {
+        store.revalidate_schema(&key.source_key, fp, hash(b"verified"), at, seq).unwrap();
+        assert_eq!(store.query_as_of(&key, &operational_cut(3, 250), &opts)
+            .unwrap_err().refusal_code(), Some(242));
+        assert!(store.query_as_of(&key, &operational_cut(4, 250), &opts).unwrap().require_resolved().is_ok());
+    }
+}
+
+#[test]
+fn projected_chain_and_parser_ties_are_order_invariant() {
+    let (base, key, fp) = availability_fixture();
+    let row = |id: &str, seq, token: &str| make_fact(key.clone(), id, true,
+        Some(AvailabilityWindow::exact(100)), 100, seq, fp, token);
+    let old = operational_cut(1, 150);
+    let mut expected = None;
+    for (first, second) in [("11", "12"), ("12", "11")] {
+        let mut store = base.clone();
+        store.ingest_fact(row("a", 1, "10")).unwrap();
+        let pinned = store.as_of_chain_digest(&key, &old);
+        let mut other = row("a", 1, "7");
+        other.series.period_key = "unrelated".into();
+        store.ingest_fact(other).unwrap();
+        store.ingest_fact(row("a", 2, first)).unwrap();
+        store.ingest_fact(row("a", 2, second)).unwrap();
+        assert_eq!(store.as_of_chain_digest(&key, &old), pinned);
+        let current = operational_cut(2, 150);
+        let digest = store.as_of_chain_digest(&key, &current);
+        assert_eq!(*expected.get_or_insert(digest), digest);
+        assert_ne!(digest, pinned);
+        for force_vintage in [None, Some("a".to_owned())] {
+            let query = AsOfReadMode::OperationalAsKnownAt {
+                cut_seq: 2, decision_time: Instant::from_unix_seconds(150), force_vintage,
+            };
+            let answer = store.query_as_of(&key, &query, &AsOfQueryOptions::default()).unwrap();
+            assert_eq!(answer.require_resolved().unwrap_err().refusal_code(), Some(207));
+        }
+        assert_eq!(store.checked_diff_vintages(&key.source_key, &key.respondent_id, "a", "b")
+            .unwrap_err().refusal_code(), Some(207));
+        store.ingest_fact(row("a", 3, "13")).unwrap();
+        assert!(store.checked_diff_vintages(&key.source_key, &key.respondent_id, "a", "a").unwrap().is_empty());
+        let next = store.query_as_of(&key, &operational_cut(3, 150), &AsOfQueryOptions::default()).unwrap();
+        assert_eq!(next.require_resolved().unwrap().admission.admission_seq, 3);
+    }
+}
+
+#[test]
+fn named_schedule_cycles_refuse_even_before_facts_and_transitive_order_respects_the_cut() {
+    let (mut store, key, fp) = availability_fixture();
+    let edge = |from: &str, to: &str, scope, seq| AmendmentEdge {
+        source_key: key.source_key.clone(), respondent_id: key.respondent_id.clone(),
+        from_vintage_id: from.into(), to_vintage_id: to.into(), scope, recorded_at_seq: seq,
+    };
+    let named = AmendmentScope::NamedSchedules(BTreeSet::from([key.schedule.clone()]));
+    store.record_amendment(edge("a", "b", named.clone(), 2)).unwrap();
+    store.record_amendment(edge("a", "b", named, 2)).unwrap();
+    assert_eq!(store.deltas().len(), 1);
+    assert!(store.record_amendment(edge("b", "a", AmendmentScope::FullReplacement, 3)).is_err());
+    for (id, seq) in [("a", 1), ("c", 3)] {
+        store.ingest_fact(make_fact(key.clone(), id, id == "a",
+            Some(AvailabilityWindow::exact(100)), 100, seq, fp, id)).unwrap();
+    }
+    let old = operational_cut(3, 150);
+    let pinned = store.as_of_chain_digest(&key, &old);
+    store.record_amendment(edge("b", "c", AmendmentScope::FullReplacement, 4)).unwrap();
+    let opts = AsOfQueryOptions::default();
+    assert_eq!(store.as_of_chain_digest(&key, &old), pinned);
+    assert_eq!(store.query_as_of(&key, &old, &opts).unwrap().require_resolved().unwrap_err().refusal_code(), Some(207));
+    let current = operational_cut(4, 150);
+    assert_ne!(store.as_of_chain_digest(&key, &current), pinned);
+    assert_eq!(store.query_as_of(&key, &current, &opts).unwrap().require_resolved().unwrap().vintage_id, "c");
+}
+
 #[test]
 fn supported_recipient_interval_is_validated_and_binds_fact_identity() {
     let (mut store, key, fingerprint) = availability_fixture();
