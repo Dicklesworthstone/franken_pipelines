@@ -157,6 +157,8 @@ pub struct Draft {
     pub assurance: AssuranceGuard,
     pub flags: DraftFlags,
     pub draft_digest: Digest,
+    /// Source-bound exact Form 2 values and snapshot pins. Absent on Page 700.
+    pub form2: Option<crate::form2::Form2DraftEvidence>,
 }
 
 impl ClassifiedOutput for Draft {
@@ -167,7 +169,7 @@ impl Draft {
     /// Deterministic canonical byte encoding of the rendered draft (`INV-FILE-02`).
     #[must_use]
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        encode_draft_body(
+        let mut bytes = encode_draft_body(
             &self.form,
             self.form_year,
             &self.respondent_cid,
@@ -192,7 +194,9 @@ impl Draft {
             self.ceiling_comparison,
             &self.assurance,
             &self.flags,
-        )
+        );
+        if let Some(evidence) = &self.form2 { evidence.encode(&mut bytes); }
+        bytes
     }
 }
 
@@ -336,6 +340,9 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
         return Err(StampError::MissingRuleCitation("missing FilingSpec (fsp_*) for Form 6 Page 700"));
     };
     spec.validate()?;
+    if spec.form != "6" {
+        return Err(StampError::TaxonomyUnmapped("Page 700 renderer requires a Form 6 FilingSpec"));
+    }
     let rspec = req.rules.spec();
     if spec.form_year != rspec.calendar_year {
         return Err(StampError::TaxonomyUnmapped("FilingSpec form_year disagrees with Page700Rules calendar_year"));
@@ -957,6 +964,7 @@ pub fn render_form6_p700(req: &RenderRequest<'_>) -> Result<Draft, StampError> {
         assurance: evaluated_assurance,
         flags,
         draft_digest,
+        form2: None,
     })
 }
 

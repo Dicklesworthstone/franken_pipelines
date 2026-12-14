@@ -79,6 +79,22 @@ pub struct ConceptEntry {
     pub scale: u8,
     pub caption: String,
     pub authority: String,
+    /// Complete source dimension selectors, shared with Survey's map schema.
+    pub dimensions: Vec<ConceptDimension>,
+    pub transform: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConceptDimension {
+    pub container: String,
+    pub axis: ConceptQName,
+    pub member: ConceptMember,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConceptMember {
+    Explicit(ConceptQName),
+    Typed { domain: ConceptQName, text: Option<String>, excluded_texts: BTreeSet<String> },
 }
 
 /// Validated immutable concept map pinned to exact raw SHA-256 bytes (`INV-FILE-04`).
@@ -92,6 +108,7 @@ pub struct ConceptMap {
     effective_from: CivilDate,
     effective_to: CivilDate,
     entries_by_line: BTreeMap<String, ConceptEntry>,
+    entries_by_id: BTreeMap<String, ConceptEntry>,
 }
 
 fn is_valid_sha256_pin(s: &str) -> bool {
@@ -161,6 +178,7 @@ impl ConceptMap {
             return Err(StampError::TaxonomyUnmapped("concept map contains zero entries"));
         }
         let mut entries_by_line = BTreeMap::new();
+        let mut entries_by_id = BTreeMap::new();
         let mut seen_ids = BTreeSet::new();
         let mut seen_concepts = BTreeSet::new();
         for item in rows {
@@ -189,6 +207,8 @@ impl ConceptMap {
             let period = req_str(t, "period")?;
             let authority = req_str(t, "authority")?;
             let concept = ConceptQName::parse(&req_str(t, "concept")?)?;
+            let dimensions = parse_dimensions(t)?;
+            let transform = req_str(t, "transform")?;
             let has_dims = match t.get("dimensions") {
                 None => false,
                 Some(Value::Array(d)) => !d.is_empty(),
@@ -203,7 +223,9 @@ impl ConceptMap {
             let unit_output = req_str(unit_tbl, "output")?;
             let currency = opt_str_strict(unit_tbl, "currency")?;
             let basis = opt_str_strict(unit_tbl, "basis")?;
-            if currency.is_some() == basis.is_some() {
+            let unbased_duration = transform == "duration_hours" && currency.is_none()
+                && basis.is_none() && unit_output == "h";
+            if currency.is_some() == basis.is_some() && !unbased_duration {
                 return Err(StampError::TaxonomyUnmapped(
                     "concept unit table must specify exactly one of currency or basis",
                 ));
@@ -240,33 +262,37 @@ impl ConceptMap {
                 }
                 Some(_) => return Err(StampError::TaxonomyUnmapped("concept attributes must be a table")),
             };
-            if form == "6" && page == "700" {
+            let is_page700 = form == "6" && page == "700";
+            if is_page700 {
                 let is_core_cos = matches!(line.as_str(), "1" | "2" | "3" | "4" | "7c" | "8" | "9");
                 if is_core_cos && sign != "+" {
                     return Err(StampError::TaxonomyUnmapped(
                         "Page 700 core COS lines consume signed facts and require sign = '+'",
                     ));
                 }
-                let entry = ConceptEntry {
-                    id: entry_id,
-                    form,
-                    page,
-                    line: line.clone(),
-                    column,
-                    period,
-                    required,
-                    concept,
-                    unit_output,
-                    currency,
-                    basis,
-                    sign,
-                    scale,
-                    caption,
-                    authority,
-                };
-                if entries_by_line.insert(line, entry).is_some() {
-                    return Err(StampError::TaxonomyUnmapped("duplicate Page 700 line in concept map"));
-                }
+            }
+            let entry = ConceptEntry {
+                id: entry_id,
+                form,
+                page,
+                line: line.clone(),
+                column,
+                period,
+                required,
+                concept,
+                unit_output,
+                currency,
+                basis,
+                sign,
+                scale,
+                caption,
+                authority,
+                dimensions,
+                transform,
+            };
+            entries_by_id.insert(entry.id.clone(), entry.clone());
+            if is_page700 && entries_by_line.insert(line, entry).is_some() {
+                return Err(StampError::TaxonomyUnmapped("duplicate Page 700 line in concept map"));
             }
         }
         Ok(Self {
@@ -278,6 +304,7 @@ impl ConceptMap {
             effective_from,
             effective_to,
             entries_by_line,
+            entries_by_id,
         })
     }
 
@@ -300,6 +327,11 @@ impl ConceptMap {
     #[must_use]
     pub fn entries(&self) -> &BTreeMap<String, ConceptEntry> { &self.entries_by_line }
 
+    /// Every collected schedule entry. Page 700's existing line API is unchanged.
+    pub fn schedule_entries(&self) -> &BTreeMap<String, ConceptEntry> { &self.entries_by_id }
+
+    pub fn entry_by_id(&self, id: &str) -> Option<&ConceptEntry> { self.entries_by_id.get(id) }
+
     /// Ensure the entire annual reporting calendar year `[YYYY-01-01, YYYY-12-31]` falls
     /// strictly within `[effective_from, effective_to)` (`FPLINE-REF-797`).
     pub fn require_covers_year(&self, form_year: i32) -> Result<(), StampError> {
@@ -313,6 +345,60 @@ impl ConceptMap {
             Err(StampError::TaxonomyUnmapped("form year is outside concept map effective window"))
         }
     }
+}
+
+fn parse_dimensions(t: &Table) -> Result<Vec<ConceptDimension>, StampError> {
+    let Some(value) = t.get("dimensions") else { return Ok(Vec::new()); };
+    let Value::Array(rows) = value else {
+        return Err(StampError::TaxonomyUnmapped("concept dimensions must be an array"));
+    };
+    if rows.len() > 32 { return Err(StampError::TaxonomyUnmapped("too many concept dimensions")); }
+    let mut dimensions = Vec::new();
+    let mut seen = BTreeSet::new();
+    for row in rows {
+        let Value::Table(row) = row else { return Err(StampError::TaxonomyUnmapped("dimension must be a table")); };
+        if row.keys().any(|k| !matches!(k.as_str(), "container" | "axis" | "member" | "domain" | "text" | "exclude_texts")) {
+            return Err(StampError::TaxonomyUnmapped("unknown dimension field"));
+        }
+        let container = req_str(row, "container")?;
+        if !matches!(container.as_str(), "segment" | "scenario") {
+            return Err(StampError::TaxonomyUnmapped("invalid dimension container"));
+        }
+        let axis = ConceptQName::parse(&req_str(row, "axis")?)?;
+        if !seen.insert(axis.clone()) {
+            return Err(StampError::TaxonomyUnmapped("duplicate dimension axis"));
+        }
+        let member = if row.contains_key("member") {
+            if ["domain", "text", "exclude_texts"].iter().any(|k| row.contains_key(*k)) {
+                return Err(StampError::TaxonomyUnmapped("explicit dimension also has typed fields"));
+            }
+            ConceptMember::Explicit(ConceptQName::parse(&req_str(row, "member")?)?)
+        } else {
+            let domain = ConceptQName::parse(&req_str(row, "domain")?)?;
+            let text = match row.get("text") {
+                None => None,
+                Some(Value::Str(value)) => Some(value.clone()),
+                _ => return Err(StampError::TaxonomyUnmapped("typed-member text must be a string")),
+            };
+            let mut excluded_texts = BTreeSet::new();
+            if let Some(value) = row.get("exclude_texts") {
+                let Value::Array(values) = value else { return Err(StampError::TaxonomyUnmapped("invalid typed exclusions")); };
+                for value in values {
+                    let Value::Str(value) = value else { return Err(StampError::TaxonomyUnmapped("invalid typed exclusion")); };
+                    if !excluded_texts.insert(value.clone()) {
+                        return Err(StampError::TaxonomyUnmapped("duplicate typed exclusion"));
+                    }
+                }
+            }
+            if text.as_ref().is_some_and(|v| excluded_texts.contains(v)) {
+                return Err(StampError::TaxonomyUnmapped("typed selector excludes its own value"));
+            }
+            ConceptMember::Typed { domain, text, excluded_texts }
+        };
+        dimensions.push(ConceptDimension { container, axis, member });
+    }
+    dimensions.sort_by(|a, b| (&a.container, &a.axis).cmp(&(&b.container, &b.axis)));
+    Ok(dimensions)
 }
 
 fn req_str(t: &Table, k: &str) -> Result<String, StampError> {

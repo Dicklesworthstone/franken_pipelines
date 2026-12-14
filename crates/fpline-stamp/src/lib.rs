@@ -1,4 +1,5 @@
-//! Pure FERC Form 6 Page 700 re-renderer, shared concept map v0, `FilingSpec` (`fsp_*`),
+//! Pure FERC Form 6 Page 700 and source-bound Form 2 gas/station renderers,
+//! shared concept maps, `FilingSpec` (`fsp_*`),
 //! `EditCheck` (`edc_*`), `§28.10` three-prerequisite `screen-only` guard, separate PCT
 //! screen, unified wording lint integration, and zero-setter hard-false flags (`BD-091`).
 //!
@@ -9,11 +10,18 @@
 
 pub mod concept_map;
 pub mod guard;
+pub mod form2;
 pub mod pct;
 pub mod render;
 pub mod spec;
 
-pub use concept_map::{CONCEPT_MAP_SCHEMA_VERSION, ConceptEntry, ConceptMap, ConceptQName};
+pub use concept_map::{CONCEPT_MAP_SCHEMA_VERSION, ConceptDimension, ConceptEntry, ConceptMap, ConceptMember, ConceptQName};
+pub use form2::{
+    Form2Calculation, Form2DraftEvidence, Form2LineEvidence, Form2Observation, Form2RenderRequest,
+    Form2Rules, Form2Snapshot, Form2SnapshotInput, Form2Source, Form2Value, StationDimension,
+    StationIdentity, StationMember, SubtotalEvidence, parse_operating_duration,
+    render_form2_p508, render_form2_p520,
+};
 pub use guard::{
     AssuranceDisposition, AssuranceGuard, DraftFlags, GateRecordCitation, GateRecordState,
     HardFalse, hard_false_flag_names,
