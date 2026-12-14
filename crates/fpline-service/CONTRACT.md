@@ -103,6 +103,13 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   A batch cannot supply two revisions of the same fact. An allowed older-cut
   fallback pins values, vintages, refusals, and retry actions to the actually
   served cut; damage outside an earlier selected cut does not contaminate it.
+- **Paged operator logs (BD-045/046)** use the retained publication named by
+  the first `log.show` envelope. A continuation binds the reader, role set,
+  caller surface, world, policy epoch, context, cut and next visible position.
+  Only page size can change. The context can be repeated or omitted. The daemon
+  keeps 256 log positions independently of anchor diffs. After restart, eviction,
+  scope mismatch or a retired cut, an operator receives 305 and a fresh
+  `log.show` action without any information from the rejected cursor.
 - **Paged filing evidence (BD-020/026/092):** `filing.query` returns at most
   100 rows (default 100) and limits the encoded row array to 768 KiB per page.
   Each row cites its CELL-FIL sequence and source CAS digest. Supply the same

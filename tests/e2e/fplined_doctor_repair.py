@@ -44,7 +44,7 @@ def _public_exec(record: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     argv = record["argv"]
     return {**record, "argv": [
-        "<redacted>" if i and argv[i - 1] in ("--key", "--idempotency-key", "--token") else word
+        "<redacted>" if i and argv[i - 1] in ("--key", "--idempotency-key", "--token", "--cursor") else word
         for i, word in enumerate(argv)
     ]}
 
@@ -339,11 +339,12 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             pin1 = d_pg1.get("pinned_max_seq")
             emit_bool(
                 "daemon.page1",
-                rc_pg1 == 0 and isinstance(cursor, str) and cursor.startswith("cur_") and pin1 == 2,
+                rc_pg1 == 0 and isinstance(cursor, str) and cursor.startswith("cur_fpline-page1.")
+                and pin1 == 2 and e_pg1.get("anchor") == seed_anc,
                 "measured",
                 ms_pg1,
                 exec_rec=ex_pg1,
-                reason=f"rc={rc_pg1} cursor={cursor!r} pin1={pin1!r}",
+                reason=f"rc={rc_pg1} page token present={bool(cursor)} pin1={pin1!r}",
             )
 
             rc_f3, e_f3, _, ex_f3, ms_f3 = _ingest_fact(cli, op_cred, "ff_bd046_03", "300", seed_anc)
@@ -366,6 +367,13 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 anchor_before=post_append_anc,
             )
             check_refusal("daemon.page_other_principal", rc_cp, e_cp, ex_cp, ms_cp, exp_exit=7, exp_codes={"FPLINE-REF-305"})
+            actions = e_cp.get("next_actions") or []
+            emit_bool("daemon.page_restart", (
+                len(actions) == 1 and actions == (e_cp.get("refusal") or {}).get("fix")
+                and actions[0].get("verb_id") == "log.show" and actions[0].get("args") == {}
+                and actions[0].get("anchor") == post_append_anc and "cursor" not in actions[0]
+                and str(cursor) not in json.dumps(e_cp)
+            ), "measured", ms_cp)
 
             # Page 2 for the original principal remains pinned to seq 2 (does not emit seq 3).
             rc_pg2, e_pg2, _, ex_pg2, ms_pg2 = cli.invoke(
@@ -380,7 +388,8 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
             seqs2 = [b.get("seq") for b in (d_pg2.get("batches") or [])]
             emit_bool(
                 "daemon.page2",
-                rc_pg2 == 0 and d_pg2.get("pinned_max_seq") == pin1 and seqs2 == [2] and d_pg2.get("next_cursor") is None,
+                rc_pg2 == 0 and e_pg2.get("anchor") == seed_anc and d_pg2.get("pinned_max_seq") == pin1
+                and seqs2 == [2] and d_pg2.get("next_cursor") is None,
                 "measured",
                 ms_pg2,
                 exec_rec=ex_pg2,

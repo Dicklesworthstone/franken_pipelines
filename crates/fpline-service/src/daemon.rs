@@ -186,6 +186,20 @@ struct Continuations<T> {
     order: VecDeque<String>,
 }
 
+#[test]
+fn continuation_retention_is_bounded_and_duplicate_reads_do_not_evict() {
+    let mut cache = Continuations::new();
+    for index in 0..256 { cache.retain(index.to_string(), index); }
+    cache.retain("0".to_owned(), 0);
+    assert_eq!(cache.order.len(), 256);
+    assert_eq!(cache.pages.get("0"), Some(&0));
+    cache.retain("256".to_owned(), 256);
+    assert_eq!(cache.pages.len(), 256);
+    assert!(!cache.pages.contains_key("0"));
+    assert_eq!(cache.pages.get("1"), Some(&1));
+    assert_eq!(cache.pages.get("256"), Some(&256));
+}
+
 impl<T> Continuations<T> {
     fn new() -> Self {
         Self { pages: BTreeMap::new(), order: VecDeque::new() }

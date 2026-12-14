@@ -1,7 +1,7 @@
 //! Authorized log suffix pages. Positions stay server-side because even a MACed
 //! plaintext sequence number would disclose records excluded by lane policy.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use fpline_core::{
     Digest,
@@ -20,7 +20,6 @@ use crate::session::{CallerSurface, ServiceRoleCap, VerifiedSession};
 const MAX_ROWS: u64 = 100;
 const MAX_ROWS_BYTES: usize = 512 * 1024;
 const MAX_COUNTS_BYTES: usize = 64 * 1024;
-const MAX_CONTINUATIONS: usize = 256;
 const MAX_FILTER_BYTES: usize = 4096;
 const EPOCH_FIELDS: [&str; 3] = ["registry_epoch", "schema_epoch", "policy_epoch"];
 
@@ -31,35 +30,12 @@ enum Position {
 }
 
 #[derive(Clone, Debug)]
-struct Continuation {
+pub(super) struct Continuation {
     from_digest: Digest,
     to_digest: Digest,
     position: Position,
     counts: BTreeMap<String, u64>,
     seen: u64,
-}
-
-/// Bounded, non-consuming continuation retention. Restart and eviction require
-/// restarting the query; neither silently resolves a different target cut.
-#[derive(Default)]
-pub(super) struct DiffPages {
-    pages: BTreeMap<String, Continuation>,
-    order: VecDeque<String>,
-}
-
-impl DiffPages {
-    fn retain(&mut self, id: String, page: Continuation) {
-        if self.pages.contains_key(&id) {
-            return;
-        }
-        while self.pages.len() >= MAX_CONTINUATIONS {
-            if let Some(oldest) = self.order.pop_front() {
-                self.pages.remove(&oldest);
-            }
-        }
-        self.order.push_back(id.clone());
-        self.pages.insert(id, page);
-    }
 }
 
 struct Selection<'a> {

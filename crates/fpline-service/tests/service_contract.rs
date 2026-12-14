@@ -500,8 +500,9 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
     assert!(!String::from_utf8_lossy(&rejected).contains(&cursor));
 
     let mut damaged = cursor.clone();
-    let last = damaged.pop().unwrap();
-    damaged.push(if last == '0' { '1' } else { '0' });
+    // Flip exactly one MAC bit while keeping the token syntactically valid.
+    let nibble = damaged.pop().unwrap().to_digit(16).unwrap();
+    damaged.push(char::from_digit(nibble ^ 1, 16).unwrap());
     for args in [
         BTreeMap::from([("cursor".into(), JsonValue::string(damaged))]),
         BTreeMap::from([("cursor".into(), JsonValue::string(&cursor)), ("context".into(), JsonValue::string("CELL-DEC"))]),
