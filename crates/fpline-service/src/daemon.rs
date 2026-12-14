@@ -178,6 +178,8 @@ pub struct ServiceNode {
     pub(crate) forecast_logs: crate::forecast_log::ForecastLogPolicies,
     #[cfg(feature = "m0")]
     pub(crate) filing_reads: Option<crate::filing_access::FilingReadConfig>,
+    #[cfg(feature = "m0")]
+    pub(crate) prover_reads: Option<crate::prover_posterior::ProverReadConfig>,
     pub(crate) batches_projected: Vec<ProjectionBatch>,
     pub(crate) projection_warm_status: String,
     pub(crate) anchor_counter: u64,
@@ -338,6 +340,8 @@ impl ServiceNode {
             forecast_logs: Default::default(),
             #[cfg(feature = "m0")]
             filing_reads: None,
+            #[cfg(feature = "m0")]
+            prover_reads: None,
             batches_projected: Vec::new(),
             projection_warm_status: "uninitialized".to_owned(),
             anchor_counter: persisted_anchor_counter,
@@ -884,6 +888,8 @@ impl ServiceNode {
             "ratebase.kahn" => self.handle_ratebase_kahn(&session, &req.args),
             #[cfg(feature = "m0")]
             "prover.fuel.show" => self.handle_prover_fuel(&session, &req.args),
+            #[cfg(feature = "m0")]
+            "prover.lauf-posterior.run" | "prover.lauf_posterior.run" => self.handle_prover_posterior(&session, &req.args),
             #[cfg(feature = "m0")]
             "tariff.capture.show" => self.handle_tariff_capture(&session, &req.args),
             #[cfg(feature = "m0")]

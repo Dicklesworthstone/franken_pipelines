@@ -58,6 +58,7 @@ pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
         ["filing", "query", ..]
         | ["legal", "show", ..]
         | ["prover", "fuel", "show", ..]
+        | ["prover", "lauf-posterior", "run", ..]
         | ["tariff", "capture", "show", ..]
         | ["ratebase", "known-answer", ..]
         | ["question", "run", ..]
@@ -114,6 +115,7 @@ fn parse_daemon_command_opt(
         ["ratebase", "pct", rest @ ..] => ("ratebase.pct", rest),
         ["ratebase", "kahn", rest @ ..] => ("ratebase.kahn", rest),
         ["prover", "fuel", "show", rest @ ..] => ("prover.fuel.show", rest),
+        ["prover", "lauf-posterior", "run", rest @ ..] => ("prover.lauf-posterior.run", rest),
         ["tariff", "capture", "show", rest @ ..] => ("tariff.capture.show", rest),
         ["ratebase", "screen", "run", rest @ ..] => ("ratebase.screen", rest),
         ["ratebase", "screen", "register" | "record", rest @ ..] => ("ratebase.screen.register", rest),
@@ -190,7 +192,7 @@ fn parse_daemon_command_opt(
     let mut args = BTreeMap::new();
     let mut closure_forbidden_from_json = false;
     let tariff_source_mode = verb == "tariff.ceiling" && !is_tariff_witness_mode(rest);
-    let normalized = if matches!(verb, "prover.fuel.show" | "tariff.capture.show" | "legal.show" | "filing.query" | "ratebase.known_answer" | "forecast.show" | "question.run")
+    let normalized = if matches!(verb, "prover.fuel.show" | "prover.lauf-posterior.run" | "tariff.capture.show" | "legal.show" | "filing.query" | "ratebase.known_answer" | "forecast.show" | "question.run")
         || tariff_source_mode
     {
         let Some(cat) = catalog else {
@@ -1896,6 +1898,7 @@ fn catalog_read_arguments(
         "question.run" => &["fpline", "question", "run"],
         "legal.show" => &["fpline", "legal", "show"],
         "prover.fuel.show" => &["fpline", "prover", "fuel", "show"],
+        "prover.lauf-posterior.run" => &["fpline", "prover", "lauf-posterior", "run"],
         "tariff.capture.show" => &["fpline", "tariff", "capture", "show"],
         "filing.query" => &["fpline", "filing", "query"],
         "ratebase.known_answer" => &["fpline", "ratebase", "known-answer", "run"],
@@ -2506,6 +2509,47 @@ mod tests {
         for bad in ["--retained-fuel=4", "--tariff=tracker", "--company-id=C000118"] {
             assert!(parse_daemon_command(&["prover", "fuel", "show", "--cid=C001060", bad]).is_err());
         }
+    }
+
+    #[test]
+    fn prover_posterior_round_trips_catalog_selectors_without_client_measurements() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let words = ["prover", "lauf-posterior", "run", "--system=system.synthetic",
+            "--period", "2025-01", "--level=E1", "--vintage=2", "--as-of=anc_0000000000000042",
+            "--allow-older-cut"];
+        assert!(super::needs_catalog_for_parse(&words));
+        assert!(super::parse_daemon_command_fast(&words).unwrap().is_none());
+        let argv = std::iter::once("fpline").chain(words).map(str::to_owned).collect::<Vec<_>>();
+        let command = catalog.parse_cli(&argv).unwrap();
+        let rendered = catalog.render_argv(&command).unwrap();
+        let call = super::parse_daemon_command(
+            &rendered.iter().skip(1).map(String::as_str).collect::<Vec<_>>(), &catalog,
+        ).unwrap().unwrap();
+        assert_eq!(call.verb, "prover.lauf-posterior.run");
+        assert_eq!(call.args, command.into_arguments());
+        assert_eq!(call.args["system"], JsonValue::string("system.synthetic"));
+        assert_eq!(call.args["vintage"], JsonValue::string("2"));
+        assert_eq!(call.args["level"], JsonValue::string("E1"));
+        assert!(call.idempotency_key.is_none());
+    }
+
+    #[test]
+    fn prover_posterior_rejects_missing_support_duplicates_and_client_operands() {
+        let base = ["prover", "lauf-posterior", "run", "--system=system.synthetic",
+            "--period=2025-01", "--level=E0"];
+        for extra in ["--receipts=10000000", "--sigma=50000", "--source-sha256=ab",
+            "--principal=owner", "--system=other", "--period=2025-02", "--level=E1"] {
+            let mut words = base.to_vec(); words.push(extra);
+            assert!(parse_daemon_command(&words).is_err(), "{extra}");
+        }
+        assert!(parse_daemon_command(&["prover", "lauf-posterior", "run",
+            "--system=system.synthetic", "--period=2025-01"]).is_err());
+        assert!(parse_daemon_command(&["prover", "lauf-posterior", "run",
+            "--system=system.synthetic", "--level=E0"]).is_err());
+        assert!(parse_daemon_command(&["prover", "lauf-posterior", "run",
+            "--period=2025-01", "--level=E0"]).is_err());
+        let mut invalid = base.to_vec(); invalid[5] = "--level=E9";
+        assert!(parse_daemon_command(&invalid).is_err());
     }
 
     #[test]

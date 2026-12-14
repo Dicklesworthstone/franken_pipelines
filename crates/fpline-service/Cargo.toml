@@ -16,6 +16,7 @@ m0 = [
     "dep:fpline-claim",
     "dep:fpline-authz",
     "dep:fpline-forecast",
+    "dep:fpline-prover",
     "dep:fpline-cos",
     "dep:fpline-regscreen",
     "dep:fpline-ratebase",
@@ -46,6 +47,7 @@ fpline-projection = { path = "../fpline-projection" }
 fpline-claim = { path = "../fpline-claim", optional = true }
 fpline-authz = { path = "../fpline-authz", optional = true }
 fpline-forecast = { path = "../fpline-forecast", optional = true }
+fpline-prover = { path = "../fpline-prover", optional = true }
 fpline-cos = { path = "../fpline-cos", optional = true }
 fpline-regscreen = { path = "../fpline-regscreen", optional = true }
 fpline-ratebase = { path = "../fpline-ratebase", optional = true }

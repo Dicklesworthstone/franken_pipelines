@@ -1,0 +1,390 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fpline:prover.lauf-posterior.run:output:1",
+  "title": "Retained synthetic period balance and exact nonbinding E1 reconciliation",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "fpline.prover-period-reconciliation/1"
+    },
+    "world": {
+      "type": "string"
+    },
+    "system": {
+      "type": "string"
+    },
+    "period": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+    },
+    "period_start_unix_secs": {
+      "type": "integer"
+    },
+    "period_end_unix_secs": {
+      "type": "integer"
+    },
+    "vintage": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "level": {
+      "enum": [
+        "E0",
+        "E1"
+      ]
+    },
+    "unit": {
+      "const": "Dth"
+    },
+    "origin": {
+      "const": "synthetic_scenario"
+    },
+    "screen_only": {
+      "const": true
+    },
+    "source_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "input_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "result_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "anchor_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "measurement_sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "measurement_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "cut_sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "cut_unix_secs": {
+      "type": "integer"
+    },
+    "disclosure_policy_epoch": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "disclosure_policy_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "tolerance": {
+      "const": "TOL-PROVER-BALANCE-EXACT"
+    },
+    "tolerance_registry_digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "observations": {
+      "type": "array",
+      "minItems": 7,
+      "maxItems": 7,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "role": {
+            "enum": [
+              "receipts",
+              "deliveries",
+              "fuel",
+              "flare_vent",
+              "shrink",
+              "linepack_change",
+              "storage_change"
+            ]
+          },
+          "claim_id": {
+            "type": "string"
+          },
+          "source_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "quantity_dth": {
+            "$ref": "#/$defs/exact"
+          },
+          "basis": {
+            "type": "string"
+          },
+          "sigma_dth": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "mantissa": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  },
+                  "scale": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 255
+                  },
+                  "source_digest": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                },
+                "required": [
+                  "mantissa",
+                  "scale",
+                  "source_digest"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "role",
+          "claim_id",
+          "source_digest",
+          "quantity_dth",
+          "basis",
+          "sigma_dth"
+        ]
+      }
+    },
+    "residual_dth": {
+      "$ref": "#/$defs/ratio"
+    },
+    "variance_dth_squared": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ratio"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "assessment": {
+      "enum": [
+        "exact_parity",
+        "uncertainty_unavailable",
+        "measurement_dominated",
+        "unexplained_positive",
+        "negative_measurement_dominated"
+      ]
+    },
+    "measurement_reconciliation_required": {
+      "type": "boolean"
+    },
+    "posterior": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "flows": {
+              "type": "array",
+              "minItems": 7,
+              "maxItems": 7,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "role": {
+                    "enum": [
+                      "receipts",
+                      "deliveries",
+                      "fuel",
+                      "flare_vent",
+                      "shrink",
+                      "linepack_change",
+                      "storage_change"
+                    ]
+                  },
+                  "observed_dth": {
+                    "$ref": "#/$defs/ratio"
+                  },
+                  "adjustment_dth": {
+                    "$ref": "#/$defs/ratio"
+                  },
+                  "estimate_dth": {
+                    "$ref": "#/$defs/ratio"
+                  },
+                  "binding": {
+                    "const": false
+                  }
+                },
+                "required": [
+                  "role",
+                  "observed_dth",
+                  "adjustment_dth",
+                  "estimate_dth",
+                  "binding"
+                ]
+              }
+            },
+            "covariance_role_order": {
+              "const": [
+                "receipts",
+                "deliveries",
+                "fuel",
+                "flare_vent",
+                "shrink",
+                "linepack_change",
+                "storage_change"
+              ]
+            },
+            "covariance_dth_squared": {
+              "type": "array",
+              "minItems": 7,
+              "maxItems": 7,
+              "items": {
+                "type": "array",
+                "minItems": 7,
+                "maxItems": 7,
+                "items": {
+                  "$ref": "#/$defs/ratio"
+                }
+              }
+            },
+            "chi_squared": {
+              "$ref": "#/$defs/ratio"
+            }
+          },
+          "required": [
+            "flows",
+            "covariance_role_order",
+            "covariance_dth_squared",
+            "chi_squared"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cause_attribution_refusal": {
+      "const": 104
+    },
+    "allocation_binding_refusal": {
+      "const": 144
+    },
+    "unsupported_directions": {
+      "const": [
+        "physical_loss",
+        "receipt_meter_bias",
+        "delivery_meter_bias"
+      ]
+    },
+    "standard_uncertainty_dth": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "output_class": {
+              "const": "deterministic_per_isa"
+            }
+          },
+          "required": [
+            "value",
+            "output_class"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "world",
+    "system",
+    "period",
+    "period_start_unix_secs",
+    "period_end_unix_secs",
+    "vintage",
+    "level",
+    "unit",
+    "origin",
+    "screen_only",
+    "source_sha256",
+    "input_digest",
+    "result_digest",
+    "anchor_digest",
+    "measurement_sequence",
+    "measurement_digest",
+    "cut_sequence",
+    "cut_unix_secs",
+    "disclosure_policy_epoch",
+    "disclosure_policy_digest",
+    "tolerance",
+    "tolerance_registry_digest",
+    "observations",
+    "residual_dth",
+    "variance_dth_squared",
+    "assessment",
+    "measurement_reconciliation_required",
+    "posterior",
+    "cause_attribution_refusal",
+    "allocation_binding_refusal",
+    "unsupported_directions",
+    "standard_uncertainty_dth"
+  ],
+  "$defs": {
+    "ratio": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "numerator": {
+          "type": "string",
+          "pattern": "^-?(0|[1-9][0-9]*)$"
+        },
+        "denominator": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        }
+      },
+      "required": [
+        "numerator",
+        "denominator"
+      ]
+    },
+    "exact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mantissa": {
+          "type": "string",
+          "pattern": "^-?(0|[1-9][0-9]*)$"
+        },
+        "scale": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        }
+      },
+      "required": [
+        "mantissa",
+        "scale"
+      ]
+    }
+  }
+}

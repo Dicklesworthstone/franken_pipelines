@@ -924,6 +924,7 @@ dependencies = [
  "fpline-money",
  "fpline-object",
  "fpline-projection",
+ "fpline-prover",
  "fpline-ratebase",
  "fpline-registry",
  "fpline-regscreen",

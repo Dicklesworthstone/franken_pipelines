@@ -167,6 +167,22 @@ mcp_cluster = "legal"
 tui_view = "ratebase"
 
 [[verbs]]
+id = "prover.lauf-posterior.run"
+class = "compute"
+effect = "none"
+modes = ["G"]
+input_schema = "urn:fpline:prover.lauf-posterior.run:input:1"
+output_schema = "urn:fpline:prover.lauf-posterior.run:output:1"
+refusals = [101, 102, 103, 104, 144, 146, 180, 181, 184, 187, 201, 208, 270, 301, 305, 306, 350, 542, 561, 650]
+idempotency = "none"
+examples = [
+  { description = "Read the signed whole-period E0 physical balance from admitted synthetic observations.", argv = ["fpline", "prover", "lauf-posterior", "run", "--system", "system.synthetic", "--period", "2025-01", "--level", "E0"] },
+  { description = "Replay the exact E1 reconciliation at a retained anchor and explicit period revision.", argv = ["fpline", "prover", "lauf-posterior", "run", "--system", "system.synthetic", "--period", "2025-01", "--level", "E1", "--vintage", "1", "--as-of", "anc_0000000000000042", "--allow-older-cut"] },
+]
+mcp_cluster = "prover"
+tui_view = "prover"
+
+[[verbs]]
 id = "prover.fuel.show"
 class = "read"
 effect = "none"

@@ -240,7 +240,7 @@ impl ServiceNode {
         if self.role != ProcessRole::Daemon {
             return Err(fence_error("filing read configuration is only installed by the daemon role"));
         }
-        if self.filing_reads.is_some() || self.sessions.has_issued_sessions() {
+        if self.filing_reads.is_some() || self.prover_reads.is_some() || self.sessions.has_issued_sessions() {
             return Err(fence_error("filing deployment configuration must be installed before serving sessions"));
         }
         if config.world() != self.sessions.active_world() {
@@ -292,8 +292,10 @@ impl ServiceNode {
         File::open(&directory).and_then(|file| file.sync_all())
             .map_err(|_| fence_error("could not flush the filing configuration fence directory"))?;
         self.sessions.initialize_policy_epoch(config.policy_epoch()).map_err(fence_error)?;
-        self.configure_filing_reads(config.into_read_config())
-            .map_err(fence_error)
+        let (filing, prover) = config.into_read_configs();
+        self.configure_filing_reads(filing).map_err(fence_error)?;
+        if let Some(prover) = prover { self.configure_prover_reads(prover).map_err(fence_error)?; }
+        Ok(())
     }
 
     /// A previously configured deployment must be restarted with its explicit

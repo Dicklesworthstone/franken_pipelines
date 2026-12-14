@@ -53,6 +53,10 @@ mod census_compute;
 #[cfg(feature = "m0")]
 mod prover_fuel;
 #[cfg(feature = "m0")]
+pub mod prover_measurement;
+#[cfg(feature = "m0")]
+mod prover_posterior;
+#[cfg(feature = "m0")]
 pub mod workpaper_capture;
 #[cfg(feature = "m0")]
 mod workpaper_inputs;
@@ -157,6 +161,8 @@ pub use forecast_filing::{FilingForecastMeasure, FilingForecastObservation, Fili
 pub use workpaper_capture::WorkpaperKnownAnswer;
 #[cfg(feature = "m0")]
 pub use prover_fuel::{FUEL_CAPTURE_CLAUSE_FIELD, FuelCaptureInput};
+#[cfg(feature = "m0")]
+pub use prover_posterior::ProverReadConfig;
 #[cfg(feature = "m0")]
 pub use index_capture::IndexKnownAnswer;
 #[cfg(feature = "m0")]

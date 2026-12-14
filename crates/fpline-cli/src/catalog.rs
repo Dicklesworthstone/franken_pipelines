@@ -404,6 +404,21 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "prover.lauf-posterior.run",
+        "prover_lauf_posterior_run",
+        "Compute signed E0 balance or exact E1 reconciliation from retained synthetic monthly measurement and uncertainty sources.",
+        vec![
+            str_arg("system", "Exact admitted synthetic system ID.", true),
+            str_arg("period", "Complete UTC calendar month, YYYY-MM. Daily measurements cannot be substituted.", true),
+            Argument { required: true, ..choice_arg("level", "E0 parity or E1 independent-error estimate; E2/E3 require later qualification.", &["E0", "E1", "E2", "E3"]) },
+            str_arg("vintage", "latest-at-cut (default) or a positive immutable period revision.", false),
+            choice_arg("purpose", "Default balance-estimate. Causal attribution and fixing LAUF return typed refusals.", &["balance-estimate", "attribute-cause", "fix-lauf"]),
+            str_arg("as_of", "Retained whole anchor, including CELL-MEAS and all original source dependencies.", false),
+            bool_arg("allow_older_cut", "Permit the explicitly retained input cut."),
+        ],
+        None,
+    );
+    add_daemon(
         "prover.fuel.show",
         "prover_fuel_show",
         "Reconcile reported fuel and signed LAUF against retained gas at one annual Page 520 cut.",
@@ -1332,6 +1347,8 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     for output in &mut outputs {
         if output.id == "urn:fpline:explain.id:output:1" {
             output.document = json::parse(include_bytes!("../catalog/explain.schema.json"))?;
+        } else if output.id == "urn:fpline:prover.lauf-posterior.run:output:1" {
+            output.document = json::parse(include_bytes!("../catalog/prover-posterior.schema.json"))?;
         } else if output.id == "urn:fpline:forecast.show:output:1" {
             output.document = json::parse(FORECAST_SHOW_SCHEMA)?;
         } else if output.id == "urn:fpline:filing.query:output:1" {

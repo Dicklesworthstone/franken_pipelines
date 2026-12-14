@@ -7,6 +7,7 @@
 mod filing_rpc_common;
 mod filing_config_common;
 #[path = "filing_config/wngsr.rs"] mod wngsr;
+#[path = "filing_config/prover.rs"] mod prover;
 
 use std::collections::{BTreeMap, BTreeSet};
 use fpline_claim::*;
