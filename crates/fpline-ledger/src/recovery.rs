@@ -1110,6 +1110,20 @@ fn lock_destination(dir: &Path) -> Result<fs::File, RecoveryError> {
     Ok(file)
 }
 
+fn lock_existing_backup(
+    dir: &Path, sync: impl FnOnce(&Path) -> Result<(), RecoveryError>,
+) -> Result<fs::File, RecoveryError> {
+    let lock = lock_destination(dir)?;
+    // A previous mkdir can remain visible after its parent sync failed.
+    // Persist the name before resuming or acknowledging this copy. Do not
+    // recreate a destination that disappeared while acquiring the lock.
+    if let Some(parent) = canonical_best_effort(dir)?.parent() {
+        sync(parent)?;
+    }
+    check_locked_directory(dir, &lock)?;
+    Ok(lock)
+}
+
 // The lock follows the open directory across a rename. Path-based I/O
 // must still refer to that directory when we install or publish evidence.
 fn check_locked_directory(dir: &Path, lock: &fs::File) -> Result<(), RecoveryError> {
@@ -1415,7 +1429,7 @@ pub fn backup_bundle_with_openings(
     // A retry must observe the original copy, even if the primary has moved
     // on or the destination is damaged. Never repair by overwriting evidence.
     let existing = if is_real_dir_present(&norm_backup)? {
-        let lock = lock_destination(&norm_backup)?;
+        let lock = lock_existing_backup(&norm_backup, flush_directory)?;
         if existing_backup(&norm_backup, prepared)? {
             return verify(&lock);
         }
@@ -2785,6 +2799,46 @@ mod tests {
     }
 
     #[test]
+    fn backup_retry_reconfirms_the_visible_root_under_lock() {
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().join(format!("bd308-retry-{}-{started}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let base = fs::canonicalize(base).unwrap();
+        let dst = base.join("backup");
+        let fault = || RecoveryError::Io("backup parent sync failed".into());
+        let first = super::ensure_real_dir_with(&dst, |parent| {
+            if parent == base { Err(fault()) } else { super::flush_directory(parent) }
+        });
+        assert_eq!(first, Err(fault()));
+        assert!(dst.is_dir());
+        let retry = super::lock_existing_backup(&dst, |parent| {
+            assert_eq!(parent, base);
+            assert!(super::lock_destination(&dst).is_err());
+            Err(fault())
+        });
+        assert_eq!(retry.unwrap_err(), fault());
+        assert_eq!(fs::read_dir(&dst).unwrap().count(), 0);
+        let guard = super::lock_existing_backup(&dst, super::flush_directory).unwrap();
+        super::check_locked_directory(&dst, &guard).unwrap();
+        drop(guard);
+
+        #[cfg(unix)]
+        {
+            let moved = base.join("moved");
+            let displaced = super::lock_existing_backup(&dst, |parent| {
+                fs::rename(&dst, &moved).unwrap();
+                fs::create_dir(&dst).unwrap();
+                super::flush_directory(parent)
+            });
+            assert!(matches!(displaced, Err(RecoveryError::Io(e)) if e.contains("locked recovery directory changed")));
+            for path in [&dst, &moved] {
+                assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+                super::lock_destination(path).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn interrupted_backup_resumes_the_unpublished_frame_after_source_recovery() {
         use super::{
             BTreeMap, BTreeSet, PENDING_ERB, PrepareBundleInput, ReplayClass, SealedTransfer,
@@ -2848,9 +2902,20 @@ mod tests {
         let report = copy().unwrap();
         assert_eq!(report.class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
         assert!(!dst.join(PENDING_ERB).exists());
-        assert_eq!(fs::read(dst.join("erb").join(frame)).unwrap(), prepared.frame_bytes);
+        let published = dst.join("erb").join(frame);
+        assert_eq!(fs::read(&published).unwrap(), prepared.frame_bytes);
         assert_eq!(fs::read(dst.join(&seal)).unwrap(), fs::read(src.join(&seal)).unwrap());
+        // The existing-copy fast path must also require confirmation when
+        // the only available evidence is the published destination itself.
+        fs::rename(&src, base.join("offline")).unwrap();
+        let failed = super::lock_existing_backup(&dst, |parent| {
+            assert_eq!(parent, fs::canonicalize(&base).unwrap());
+            Err(RecoveryError::Io("failed published parent sync".into()))
+        });
+        assert!(matches!(failed, Err(RecoveryError::Io(m)) if m == "failed published parent sync"));
+        assert_eq!(fs::read(&published).unwrap(), prepared.frame_bytes);
         assert_eq!(copy().unwrap(), report);
+        assert_eq!(fs::read(&published).unwrap(), prepared.frame_bytes);
         assert_eq!(restore().unwrap().class_statuses[&ReplayClass::Integrity], ReplayClassStatus::Met);
         obj.verify_payload_in(&target.join("cas/chunks")).unwrap();
     }
