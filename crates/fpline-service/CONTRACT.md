@@ -955,7 +955,7 @@ amounts. All interpretation and legal material rights must allow the explicit
 `fuel_capture.clause` field, TypedValue and FreeText. Grants for unrelated
 sources are not widened to FreeText.
 
-The selected operative Clause must cover the complete reporting year, match
+For version-one and version-two documents, the selected operative Clause must cover the complete reporting year, match
 its original source digest and clause text digest, and be known by the retained
 cut. The resolver extracts an exact bounded decimal rate from that source and
 multiplies it by the actual Page 520 determinant. It separately exposes the
@@ -1003,11 +1003,50 @@ negative percentage in an operative tracker clause represents an in-kind
 credit; fixed-retention declarations cannot use it. No percentage is inferred
 from an observed account balance.
 
-The service currently resolves whole-system annual `fixed_retention` and
-`tracker_with_true_up` declarations. A tracker needs a declared settlement time;
+`fpline.fuel-capture/3` resolves rate changes and explicitly declared tariff
+zones from original source-selected quantities. Each term has exactly `term`,
+`filing_source_sha256`, `instrument`, `mechanism`, `settlement_unix_secs`,
+`tracker` and `slices`. The account selector keeps the version-two shape. A
+nonempty `slices` array contains at most 1,024 entries across at most 256 zones;
+each entry has exactly `id`, `start_unix_secs`, `end_unix_secs`, `legal_fact`,
+`rate`, `determinant` and `zone`. Its rate selector keeps the original source
+hash, clause and numeric byte ranges and unit, without the annual determinant
+name. Its determinant is null or a selector with `fact_id`, `source_sha256`
+and `system_axis`. Its zone is null for the whole system, or an object with
+`axis` and `member` expanded QNames (`[namespace, local_name]`).
+
+The retained declaration supplies the complete disjoint zone roster represented
+by the annual sum; `coverage_basis = source_owner_declared_scope` makes this
+boundary explicit. Whole-system and zonal quantities cannot be mixed, and
+zonal entries must share one axis distinct from the system axis. Every declared
+zone must cover the annual period exactly once, with no gaps or overlaps. Each
+slice must lie inside one selected operative legal segment, pin that segment's
+fact and original clause bytes, and match a directly filed duration quantity
+for the exact CID, system and optional zone. Both public and operational
+histories must select the pinned fact at the retained decision cut. A fact
+cannot be consumed by multiple slices. A null determinant remains absent;
+a selected nil keeps its provenance and absent amount. Annual throughput is
+never prorated or substituted for an unavailable slice quantity.
+
+Both fuel endpoints sum exact rate-times-quantity values across these slices.
+Annual fuel and signed LAUF remain aggregate observed operands. The result's
+`tariff_evidence.slices` records every original rate span, quantity coordinate,
+parser, energy basis, source hash, admission witness and selection digest,
+including the declared zone roster. Singular `legal_fact` and `source_sha256`
+fields are null for this composite evidence. The full schedule and tracker
+operands enter the version-three tariff witness and capture identity. Composite
+capture uses `fpline.capture.attribution.v2`, retaining all clause citations in
+`clause_coverage`; it does not present a first clause as annual authority.
+Incomplete quantities preserve the classified clause and reported comparison
+but withhold tariff totals and capture attribution.
+
+The service resolves homogeneous `fixed_retention` and `tracker_with_true_up`
+declarations, including source-selected time slices and zones. Mixed mechanisms
+require separate source attribution. A tracker needs a declared settlement time;
+for a composite schedule it cannot precede the end of the annual period;
 its principal is allocated to holders, while monetary timing interest is not
-evaluated by this Dth endpoint. Zonal schedules, midyear changes, next-period
-forecasts, filed true-up preparation, physical savings attribution and billing
+evaluated by this Dth endpoint. Next-period forecasts, filed true-up preparation,
+physical savings attribution and billing
 authorization require separate source and effect paths. The pure tariff kernel also supports COS, contract and
 pass-through classes; these require separate source adapters before use here.
 `mechanism_qualified`, `tariff_recovery_verified` and

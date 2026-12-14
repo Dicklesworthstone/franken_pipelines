@@ -3,6 +3,7 @@
 mod e104;
 mod capture;
 mod tracker;
+mod slices;
 pub use capture::{FUEL_CAPTURE_CLAUSE_FIELD, FuelCaptureInput};
 
 use crate::census_resolve::Supplements;
@@ -96,6 +97,14 @@ fn row(value: &RetentionRow, evidence: &Supplements, exception: bool) -> JsonVal
     let f = &value.filing;
     let a = &value.assessment;
     let locators = evidence.locators.get(&f.key);
+    let mut tariff = value.tariff.as_ref().map_or(JsonValue::Null, tariff_evidence);
+    if let (JsonValue::Object(fields), Some(slices)) = (&mut tariff, evidence.tariff_slices.get(&f.key)) {
+        // A first citation cannot stand in for a changing or zonal schedule.
+        fields.insert("legal_fact".into(), JsonValue::Null);
+        fields.insert("source_sha256".into(), JsonValue::Null);
+        fields.insert("selection_scope".into(), text("source_selected_slices"));
+        fields.insert("slices".into(), slices.clone());
+    }
     object([
         ("key", key(&f.key)),
         ("filing_id", text(f.filing_id.as_str())),
@@ -139,7 +148,7 @@ fn row(value: &RetentionRow, evidence: &Supplements, exception: bool) -> JsonVal
             ]),
         ),
         ("tariff_basis", text(a.tariff_basis.as_str())),
-        ("tariff_evidence", value.tariff.as_ref().map_or(JsonValue::Null, tariff_evidence)),
+        ("tariff_evidence", tariff),
         ("tracker_sources", evidence.tracker_sources.get(&f.key).cloned().unwrap_or(JsonValue::Null)),
         ("basis_status", text(a.basis_status.as_str())),
         (

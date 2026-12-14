@@ -63,10 +63,15 @@ enum Mechanism { Fixed, Tracker(Instant) }
 struct Declaration {
     filing_source: SourceSha256,
     instrument: ScopeId,
-    fact: LegalFactId,
     mechanism: Mechanism,
-    rate: RateSelector,
+    basis: DeclarationBasis,
     tracker: Option<tracker::TrackerInputs>,
+}
+
+#[derive(Clone, Debug)]
+enum DeclarationBasis {
+    Annual { fact: LegalFactId, rate: RateSelector },
+    Slices(slices::SliceSchedule),
 }
 
 #[derive(Clone, Debug)]
@@ -88,12 +93,15 @@ pub(super) struct RetainedDeclarations {
     input: Option<FuelCaptureInput>,
 }
 
+enum ResolvedBasis {
+    Annual { evidence: ClauseEvidence, rate_source: SourceSha256, receipts: bool },
+    Slices { period: fpline_time::TimeInterval, clauses: Vec<capture::ClauseSlice> },
+}
+
 struct ResolvedClause {
-    evidence: ClauseEvidence,
+    basis: ResolvedBasis,
     mechanism: Mechanism,
     effective_at: Instant,
-    rate_source: SourceSha256,
-    receipts: bool,
 }
 
 pub(super) struct ResolvedRetention {
@@ -131,9 +139,10 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
     let value = json::parse(bytes).ok()?;
     let JsonValue::Object(fields) = &value else { return None; };
     if fields.len() != 2 { return None; }
-    let version_two = match value.get("schema")?.as_str()? {
-        "fpline.fuel-capture/1" => false,
-        "fpline.fuel-capture/2" => true,
+    let version = match value.get("schema")?.as_str()? {
+        "fpline.fuel-capture/1" => 1,
+        "fpline.fuel-capture/2" => 2,
+        "fpline.fuel-capture/3" => 3,
         _ => return None,
     };
     let JsonValue::Array(rows) = value.get("terms")? else { return None; };
@@ -141,7 +150,7 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
     let mut result = BTreeMap::new();
     for row in rows {
         let JsonValue::Object(fields) = row else { return None; };
-        if fields.len() != if version_two { 8 } else { 7 } { return None; }
+        if fields.len() != if version == 2 { 8 } else { 7 } { return None; }
         let term = ScopeId::parse(row.get("term")?.as_str()?).ok()?;
         let suffix = term.as_str().strip_prefix("fuel-lauf-")?;
         if suffix.len() != 64 || !suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
@@ -157,20 +166,25 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
             }
             _ => return None,
         };
-        let tracker = if version_two {
+        let tracker = if version >= 2 {
             match (mechanism, row.get("tracker")?) {
                 (_, JsonValue::Null) => None,
                 (Mechanism::Tracker(_), value) => Some(tracker::TrackerInputs::decode(value)?),
                 _ => return None,
             }
         } else { None };
+        let basis = if version == 3 {
+            DeclarationBasis::Slices(slices::SliceSchedule::decode(row.get("slices")?)?)
+        } else {
+            DeclarationBasis::Annual {
+                fact: LegalFactId::parse(row.get("legal_fact")?.as_str()?).ok()?,
+                rate: rate_selector(row.get("rate")?)?,
+            }
+        };
         let declaration = Declaration {
             filing_source: SourceSha256::parse_hex(row.get("filing_source_sha256")?.as_str()?).ok()?,
             instrument: ScopeId::parse(row.get("instrument")?.as_str()?).ok()?,
-            fact: LegalFactId::parse(row.get("legal_fact")?.as_str()?).ok()?,
-            mechanism,
-            rate: rate_selector(row.get("rate")?)?,
-            tracker,
+            mechanism, basis, tracker,
         };
         if result.insert(term, declaration).is_some() { return None; }
     }
@@ -263,7 +277,7 @@ pub(super) fn prepare_for_read(node: &ServiceNode, anchor: &Anchor,
 
 /// Bounded decimal tokens only: the source owner specifies whether the
 /// printed number is a fraction or percentage. No float or inferred unit.
-fn fraction(token: &[u8], percent: bool) -> Option<Rational> {
+pub(super) fn fraction(token: &[u8], percent: bool) -> Option<Rational> {
     let raw = std::str::from_utf8(token).ok()?;
     let negative = raw.starts_with('-');
     let raw = raw.strip_prefix('-').unwrap_or(raw);
@@ -279,9 +293,9 @@ fn fraction(token: &[u8], percent: bool) -> Option<Rational> {
         && value.checked_add(Rational::ONE).ok()?.numerator() >= 0).then_some(value)
 }
 
-fn selected_zone(node: &ServiceNode, declaration: &Declaration, selected: &crate::legal_store::StoredLegalSelection,
-    filing: &Page520Filing) -> Option<Zone> {
-    let spec = &declaration.rate;
+fn selected_zone(node: &ServiceNode, fact: LegalFactId, spec: &RateSelector,
+    selected: &crate::legal_store::StoredLegalSelection, filing: &Page520Filing,
+    allow_negative: bool) -> Option<Zone> {
     let view = selected.selection.segments().first()?.view();
     let LegalPayloadView::Clause { text_sha256, .. } = view.payload() else { return None; };
     let material = selected.material.get(&view.id())?;
@@ -300,10 +314,10 @@ fn selected_zone(node: &ServiceNode, declaration: &Declaration, selected: &crate
     let rate = fraction(bytes.get(spec.start..spec.end)?, spec.percent)?;
     // A negative filed tracker percentage returns an in-kind credit. It is
     // not a fixed-retention percentage and is never inferred from a balance.
-    if rate.numerator() < 0 && !matches!(declaration.mechanism, Mechanism::Tracker(_)) { return None; }
+    if rate.numerator() < 0 && !allow_negative { return None; }
     let determinant = if spec.receipts { filing.receipts_16 } else { filing.deliveries_30 };
     if determinant.amount().is_some_and(|value| value.numerator() < 0) { return None; }
-    Some(Zone { rate_ref: declaration.fact, rate, determinant })
+    Some(Zone { rate_ref: fact, rate, determinant })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -321,7 +335,8 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
     // operand is then selected through its actual history at the decision
     // cut, while the Page 520 population keeps its frozen earlier cut.
     let needs_tracker = declarations.values().any(|declaration| declaration.tracker.as_ref()
-        .is_some_and(tracker::TrackerInputs::has_operands));
+        .is_some_and(tracker::TrackerInputs::has_operands)
+        || matches!(&declaration.basis, DeclarationBasis::Slices(schedule) if schedule.has_operands()));
     let tracker_state = if needs_tracker {
         let Projected::Visible(state) = crate::filing_store::filing_consumer_state(
             &node.ledger, &node.cas, &reader.scope, registry, context, anchor, decided_at)
@@ -341,31 +356,62 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
             &legal_scope(&reader.scope).ok_or(201_u16)?, &declaration.instrument, period,
             registry, context, anchor, decided_at).map_err(|_| 270_u16)? else { return Err(270); };
         let selected = selected.map_err(|_| 222_u16)?;
-        let first = selected.selection.segments().first().ok_or(222_u16)?.view();
-        if first.id() != declaration.fact || !matches!(first.payload(), LegalPayloadView::Clause { .. })
-            || selected.selection.segments().iter().any(|segment| segment.view().id() != declaration.fact)
-            || !first.time().effective().contains_interval(period) { return Err(222); }
-        let clause = ClauseEvidence::from_selected(first, id.clone()).map_err(|e| e.refusal_code().unwrap_or(201))?;
-        let zone = selected_zone(node, declaration, &selected, &row.filing).ok_or(270_u16)?;
+        let (zones, resolved_basis, primary_fact, primary_source, basis_evidence) = match &declaration.basis {
+            DeclarationBasis::Annual { fact, rate } => {
+                let first = selected.selection.segments().first().ok_or(222_u16)?.view();
+                if first.id() != *fact || !matches!(first.payload(), LegalPayloadView::Clause { .. })
+                    || selected.selection.segments().iter().any(|segment| segment.view().id() != *fact)
+                    || !first.time().effective().contains_interval(period) { return Err(222); }
+                let clause = ClauseEvidence::from_selected(first, id.clone())
+                    .map_err(|error| error.refusal_code().unwrap_or(201))?;
+                let zone = selected_zone(node, *fact, rate, &selected, &row.filing,
+                    matches!(declaration.mechanism, Mechanism::Tracker(_))).ok_or(270_u16)?;
+                let zones = BTreeMap::from([(ScopeId::parse("annual").map_err(|_| 201_u16)?, zone)]);
+                (zones, ResolvedBasis::Annual { evidence: clause, rate_source: rate.source,
+                    receipts: rate.receipts }, *fact, rate.source, None)
+            }
+            DeclarationBasis::Slices(schedule) => {
+                let result = slices::resolve(node, schedule, key, period, &selected,
+                    tracker_state.as_ref(), evidence.energy_basis.as_ref(), &tracker_cut, context,
+                    &id, matches!(declaration.mechanism, Mechanism::Tracker(_)))?;
+                (result.zones, ResolvedBasis::Slices { period, clauses: result.clauses },
+                    result.primary_fact, result.primary_source, Some(result.evidence))
+            }
+        };
         let account = if let Some(input) = declaration.tracker.as_ref().filter(|input| input.has_operands()) {
             Some(tracker::resolve(input, tracker_state.as_ref().ok_or(270_u16)?, key,
                 period, evidence.energy_basis.as_ref().ok_or(270_u16)?, &tracker_cut, context)?)
         } else { None };
-        let witness = hash(&json::encode(&object([
-            ("schema", text("fpline.retention-tariff-basis/2")),
-            ("term", text(&id)),
-            ("filing_source_sha256", text(row.filing.source.to_hex())),
-            ("interpretation", declared.interpretation.map_or(JsonValue::Null, text)),
-            ("legal_fact", text(clause.fact)),
-            ("status_witness", text(clause.witness)),
-            ("decision_unix_secs", JsonValue::Number(decided_at.unix_seconds().to_string())),
-            ("period_start_unix_secs", JsonValue::Number(period.start().unix_seconds().to_string())),
-            ("period_end_unix_secs", JsonValue::Number(period.end().unix_seconds().to_string())),
-            ("rate", ratio(zone.rate)),
-            ("determinant", line(zone.determinant)),
-            ("tracker_sources", account.as_ref().map_or(JsonValue::Null, |value| value.evidence.clone())),
-        ])).map_err(|_| 201_u16)?);
-        let zones = BTreeMap::from([(ScopeId::parse("annual").map_err(|_| 201_u16)?, zone)]);
+        let witness_body = match &resolved_basis {
+            ResolvedBasis::Annual { evidence: clause, .. } => {
+                let zone = zones.values().next().ok_or(270_u16)?;
+                object([
+                    ("schema", text("fpline.retention-tariff-basis/2")),
+                    ("term", text(&id)),
+                    ("filing_source_sha256", text(row.filing.source.to_hex())),
+                    ("interpretation", declared.interpretation.map_or(JsonValue::Null, text)),
+                    ("legal_fact", text(clause.fact)),
+                    ("status_witness", text(clause.witness)),
+                    ("decision_unix_secs", JsonValue::Number(decided_at.unix_seconds().to_string())),
+                    ("period_start_unix_secs", JsonValue::Number(period.start().unix_seconds().to_string())),
+                    ("period_end_unix_secs", JsonValue::Number(period.end().unix_seconds().to_string())),
+                    ("rate", ratio(zone.rate)),
+                    ("determinant", line(zone.determinant)),
+                    ("tracker_sources", account.as_ref().map_or(JsonValue::Null, |value| value.evidence.clone())),
+                ])
+            }
+            ResolvedBasis::Slices { .. } => object([
+                ("schema", text("fpline.retention-tariff-basis/3")),
+                ("term", text(&id)),
+                ("filing_source_sha256", text(row.filing.source.to_hex())),
+                ("interpretation", declared.interpretation.map_or(JsonValue::Null, text)),
+                ("decision_unix_secs", JsonValue::Number(decided_at.unix_seconds().to_string())),
+                ("legal_selection", text(selected.selection.fingerprint())),
+                ("slices", basis_evidence.clone().ok_or(270_u16)?),
+                ("tracker_sources", account.as_ref().map_or(JsonValue::Null, |value| value.evidence.clone())),
+            ]),
+        };
+        let witness = hash(&json::encode(&witness_body).map_err(|_| 201_u16)?);
         let terms = match declaration.mechanism {
             Mechanism::Fixed => ClauseTerms::FixedRetention(zones),
             Mechanism::Tracker(_) => ClauseTerms::Tracker {
@@ -375,6 +421,7 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
             },
         };
         if let Some(account) = account { evidence.tracker_sources.insert(key.clone(), account.evidence); }
+        if let Some(slices) = basis_evidence { evidence.tariff_slices.insert(key.clone(), slices); }
         // Older, valid census manifests have no supplemental concept map.
         // Preserve their clause and determinant while keeping every omitted
         // fuel/retention observation absent; never infer it from another line.
@@ -385,14 +432,14 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
         input.tariff = Some(TariffBasis {
             key: key.clone(), cut: decided_at,
             component: ScopeId::parse("fuel-lauf").map_err(|_| 201_u16)?,
-            // Version 1 scopes the annual calculation to one captured
-            // instrument. It does not assert a finer service/path split.
+            // One retained instrument supplies the selected schedule. Every
+            // effective clause remains cited by its zone and slice; the
+            // primary reference below is not a substitute for that coverage.
             service: declaration.instrument.clone(),
-            clause: clause.fact, source: declaration.rate.source, witness, terms,
+            clause: primary_fact, source: primary_source, witness, terms,
         });
         clauses.insert(key.clone(), ResolvedClause {
-            evidence: clause, mechanism: declaration.mechanism, effective_at: period.start(),
-            rate_source: declaration.rate.source, receipts: declaration.rate.receipts,
+            basis: resolved_basis, mechanism: declaration.mechanism, effective_at: period.start(),
         });
     }
     if clauses.len() != declarations.len() { return Err(270); }
@@ -409,16 +456,25 @@ fn attribution(row: &RetentionRow, evidence: &Supplements, resolved: &ResolvedRe
     let (total, terms) = if let Some(selected) = resolved.clauses.get(&row.filing.key) {
         effective_at = selected.effective_at;
         let Some(total) = row.assessment.difference_dth else { return Ok(None); };
-        let clause = selected.evidence.clone();
         let terms = match selected.mechanism {
             Mechanism::Fixed => {
                 let (Some(retained_dth), Some(fuel_dth), Some(lauf_dth)) = (
                     row.assessment.retained_dth, row.filed.fuel_used.amount(), row.filing.lauf_32.amount(),
                 ) else { return Ok(None); };
-                CaptureTerms::FixedRetention { clause, retained_dth, fuel_dth, lauf_dth }
+                match &selected.basis {
+                    ResolvedBasis::Annual { evidence: clause, .. } =>
+                        CaptureTerms::FixedRetention { clause: clause.clone(), retained_dth, fuel_dth, lauf_dth },
+                    ResolvedBasis::Slices { period, clauses } =>
+                        CaptureTerms::FixedRetentionSlices { period: *period, slices: clauses.clone(),
+                            retained_dth, fuel_dth, lauf_dth },
+                }
             }
-            Mechanism::Tracker(settlement_at) => CaptureTerms::Tracker {
-                clause, timing_interest: Rational::ZERO, settlement_at,
+            Mechanism::Tracker(settlement_at) => match &selected.basis {
+                ResolvedBasis::Annual { evidence: clause, .. } =>
+                    CaptureTerms::Tracker { clause: clause.clone(), timing_interest: Rational::ZERO, settlement_at },
+                ResolvedBasis::Slices { period, clauses } =>
+                    CaptureTerms::TrackerSlices { period: *period, slices: clauses.clone(),
+                        timing_interest: Rational::ZERO, settlement_at },
             },
         };
         (Some(total), terms)
@@ -506,6 +562,10 @@ impl ServiceNode {
                     let tariff_retained = source.assessment.retained_dth;
                     let tariff_difference = source.assessment.difference_dth;
                     let selected = resolved.clauses.get(&source.filing.key);
+                    let annual = selected.and_then(|selected| match &selected.basis {
+                        ResolvedBasis::Annual { evidence, rate_source, receipts } => Some((evidence, rate_source, receipts)),
+                        ResolvedBasis::Slices { .. } => None,
+                    });
                     fields.insert("capture_basis".into(), object([
                         ("kind", text(if selected.is_some() { "source_selected_tariff" } else { "reported_retained" })),
                         ("reported_retained_dth", amount(source.assessment.filed_retained_dth)),
@@ -514,9 +574,12 @@ impl ServiceNode {
                         ("tariff_surplus_dth", amount(tariff_difference)),
                         ("annual_tracker_delta_dth", amount(tariff_difference.filter(|_| selected
                             .is_some_and(|d| matches!(d.mechanism, Mechanism::Tracker(_)))))),
-                        ("legal_fact", selected.map_or(JsonValue::Null, |d| text(d.evidence.fact))),
-                        ("rate_source_sha256", selected.map_or(JsonValue::Null, |d| text(d.rate_source.to_hex()))),
-                        ("determinant", selected.map_or(JsonValue::Null, |d| text(if d.receipts { "receipts_16" } else { "deliveries_30" }))),
+                        ("legal_fact", annual.map_or(JsonValue::Null, |(evidence, _, _)| text(evidence.fact))),
+                        ("rate_source_sha256", annual.map_or(JsonValue::Null, |(_, source, _)| text(source.to_hex()))),
+                        ("determinant", annual.map_or_else(|| if selected.is_some() {
+                            text("source_selected_slices")
+                        } else { JsonValue::Null }, |(_, _, receipts)|
+                            text(if *receipts { "receipts_16" } else { "deliveries_30" }))),
                     ]));
                     // This qualifier belongs to the reported measurement even
                     // for tracker and unknown classes with no physical kernel operands.

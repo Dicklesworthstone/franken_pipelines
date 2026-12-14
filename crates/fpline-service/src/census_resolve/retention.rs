@@ -12,6 +12,7 @@ pub(crate) struct Supplements {
     pub periods: BTreeMap<CensusKey, fpline_time::TimeInterval>,
     pub energy_basis: Option<fpline_units::BasisRow>,
     pub tracker_sources: BTreeMap<CensusKey, JsonValue>,
+    pub tariff_slices: BTreeMap<CensusKey, JsonValue>,
     pub error: Option<RetentionError>,
     pub e104: Vec<fpline_ratebase::retention::e104::Expected>,
 }
