@@ -46,6 +46,8 @@ fn authority_changes_between_enqueue_and_dispatch() {
         "stage.override",
         "dispatch.allow2",
         "dispatch.probe",
+        "worker.exclusion",
+        "dispatch.response",
         "dispatch.redirect",
         "dispatch.retry",
         "dispatch.cooldown",
@@ -72,6 +74,45 @@ fn authority_changes_between_enqueue_and_dispatch() {
             1,
             "{step}"
         );
+    }
+    // Decode the actual governor state independently of stdout and the attempt files.
+    use fpline_harvest::governor::{Governor, GovernorConfig, HostClass, HostConfig};
+    let cfg = GovernorConfig::new(
+        vec![HostConfig {
+            host: "127.0.0.1".into(),
+            class: HostClass::FederalBulk,
+            initial_backoff_seconds: 2,
+            maximum_backoff_seconds: 60,
+        }],
+        hash(b"fpline.harvester.governor.seed.v1"),
+    )
+    .unwrap();
+    let checkpoint = fs::read(data.join("harvester/governor.chk")).unwrap();
+    let governor = Governor::restore(cfg, &checkpoint).unwrap();
+    for (rid, sent) in [
+        ("allow1", 2),
+        ("target", 2),
+        ("revoked", 0),
+        ("allow2", 2),
+        ("probe", 1),
+        ("response", 2),
+        ("redirect", 2),
+        ("retry", 2),
+        ("cooldown", 0),
+        ("backoff", 0),
+        ("challenge", 2),
+        ("robots", 0),
+        ("missing_key", 0),
+        ("restricted", 0),
+        ("cease", 0),
+        ("world", 0),
+        ("expired", 0),
+    ] {
+        for (index, kind) in ["robots", "req"].iter().enumerate() {
+            let id = hash(format!("fpline.harvest.{kind}.v1:{rid}").as_bytes());
+            assert_eq!(governor.completed(id), index < sent, "{rid} {kind}");
+            assert!(governor.pending(id).is_none(), "unsettled {rid} {kind}");
+        }
     }
     let cas = CasStore::open(data.join("cas")).unwrap();
     let mut admitted = BTreeSet::new();

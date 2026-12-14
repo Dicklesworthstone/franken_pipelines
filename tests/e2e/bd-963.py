@@ -282,6 +282,10 @@ def main():
             run("probe", now + 50, [PROBE], code=340, reason="revoked", pause=PROBE,
                 mutate=revoke_while_probe_in_flight)
             install()
+            stage("response")
+            run("response", now + 55, [PROBE, "/data"], code=340, reason="revoked",
+                pause="/data", mutate=lambda: install("revoked"))
+            install()
             stage("redirect", "/redirect")
             install(destination="revoked")
             run("redirect", now + 60, [PROBE, "/redirect"], code=340, reason="redirect refused")
@@ -318,7 +322,7 @@ def main():
             start = time.monotonic()
             rc, env, rec = invoke({})
             rows = env.get("data", {}).get("receipts", [])
-            check("allow.revoke.allow", [0, ["allow1", "allow2", "target"], True, 0, 16],
+            check("allow.revoke.allow", [0, ["allow1", "allow2", "target"], True, 0, 17],
                   [rc, sorted(row["request_id"] for row in rows),
                    all(row["loopback_fixture"] and row["raw_sha256"] == hashlib.sha256(BODY).hexdigest() for row in rows),
                    len(list(pending.glob("*.json"))), len(list((h / "processed_plans").glob("*.json")))], start, rec)
