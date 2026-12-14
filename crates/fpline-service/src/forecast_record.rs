@@ -61,6 +61,9 @@ pub(super) fn registration_data(registration: &ForecastRegistration) -> BTreeMap
         ("is_nowcast_at_issue".into(), JsonValue::Bool(registration.is_nowcast_at_issue)),
     ]);
     data.extend(scoring_fields(&registration.law));
+    if let Some(seal) = registration.comparator_digest() {
+        data.insert("comparator_digest".into(), JsonValue::string(seal.to_hex()));
+    }
     if let Some(policy) = super::forecast_policy::reviewer_view(registration) {
         data.insert("resolution_policy".into(), policy);
     }
@@ -381,9 +384,8 @@ pub(super) fn replay_attached_receipt(
     }
     let receipt = retained_time_receipt(record, commitment)?;
     receipt.validate_for(commitment).map_err(|error| error.to_string())?;
-    let rule = fpline_forecast::resolved_score::ForecastResolutionRule::from_registration_binding(
-        &registration.disclosure_search_rule).map_err(|error| error.to_string())?;
-    rule.validate(registration).map_err(|error| error.to_string())?;
+    let rule = fpline_forecast::resolved_score::ForecastResolutionRule::for_registration(registration)
+        .map_err(|error| error.to_string())?;
     if receipt.trust_anchor_digest != rule.time_policy || !matches!(receipt.kind, TimeReceiptKind::TransparencyLog { .. }) {
         return Err("recorded forecast receipt differs from the registered log policy".into());
     }

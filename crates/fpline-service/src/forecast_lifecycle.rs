@@ -88,6 +88,7 @@ struct ForecastHistory {
     commit_root: Digest,
     commit_record: JsonValue,
     commit_earliest_unix_secs: i64,
+    commit_latest_unix_secs: i64,
     receipt: Option<RecordedReceipt>,
     original: Option<ForecastResolution>,
     original_record: Option<JsonValue>,
@@ -243,6 +244,7 @@ impl ServiceNode {
         stored: &StoredForecast,
         verb: &str,
     ) -> Result<(), Box<ServiceReply>> {
+        if let Some(cmp) = &stored.comparison { cmp.verify_series(self, session, verb)?; }
         if stored.registration.source_digests.is_empty() {
             return Ok(());
         }
@@ -365,6 +367,7 @@ impl ServiceNode {
                         history = Some(ForecastHistory {
                             commit_root: root, commit_record: record,
                             commit_seq: batch.seq, commit_earliest_unix_secs: batch.record_time.supported().earliest().unix_seconds(),
+                            commit_latest_unix_secs: batch.record_time.supported().latest().unix_seconds(),
                             receipt: None, original: None, original_record: None,
                             original_seq: None, original_root: None, corrections: Vec::new(),
                             legacy_correction_digest: None, legacy_disposition: None, legacy_correction_count: 0,
@@ -695,6 +698,11 @@ impl ServiceNode {
                 data.insert("recorded_receipt".into(), JsonValue::Object(fields));
             }
             data.insert("registration".into(), JsonValue::Object(forecast_record::registration_data(&stored.registration)));
+            if let Some(cmp) = &stored.comparison {
+                data.insert("comparator_bundle".into(), cmp.view(None));
+                data.insert("commit_earliest_unix_secs".into(), JsonValue::Number(history.commit_earliest_unix_secs.to_string()));
+                data.insert("commit_latest_unix_secs".into(), JsonValue::Number(history.commit_latest_unix_secs.to_string()));
+            }
             data.insert("opening".into(), JsonValue::Object(BTreeMap::from([
                 ("canonical_record_hex".into(), JsonValue::string(hex_bytes(&stored.registration.canonical_record_bytes()))),
                 ("nonce_hex".into(), JsonValue::string(hex_bytes(stored.nonce.as_bytes()))),
@@ -926,9 +934,14 @@ impl ServiceNode {
 
     fn frozen_verification_rule(&self, registration: &fpline_forecast::ForecastRegistration)
         -> Result<ForecastResolutionRule, VerificationError> {
-        let rule = ForecastResolutionRule::from_registration_binding(&registration.disclosure_search_rule)
-            .map_err(|_| VerificationError::Unavailable)?;
-        rule.validate(registration).map_err(|_| VerificationError::Failed)?;
+        let rule = if registration.comparator_digest().is_some() {
+            ForecastResolutionRule::for_registration(registration).map_err(|_| VerificationError::Failed)?
+        } else {
+            let rule = ForecastResolutionRule::from_registration_binding(&registration.disclosure_search_rule)
+                .map_err(|_| VerificationError::Unavailable)?;
+            rule.validate(registration).map_err(|_| VerificationError::Failed)?;
+            rule
+        };
         let inputs = self.anchor_at(&registration.anchor_id).ok_or(VerificationError::Unavailable)?;
         if inputs.record_time.supported().latest().unix_seconds() > rule.information_cutoff_unix_secs {
             return Err(VerificationError::Failed);

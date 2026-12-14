@@ -17,7 +17,7 @@ fn invalid(message: &'static str) -> LedgerForecastError {
 
 pub(super) fn read(
     input: &JsonValue, world: &WorldId, question: &str, respondent: &str,
-    target_start: i64, estimand: ForecastEstimand,
+    target_start: i64, estimand: ForecastEstimand, t1_nowcast: bool,
 ) -> Result<ForecastResolutionRule, LedgerForecastError> {
     if estimand != ForecastEstimand::Observable {
         return Err(LedgerForecastError::EstimandEvidenceRequired);
@@ -55,15 +55,14 @@ pub(super) fn read(
         information_cutoff_unix_secs: seconds("information_cutoff_unix_secs")?,
         source_policy: pin("source_policy")?, time_policy: pin("time_policy")?,
     };
-    rule.validate_fields()?;
+    if t1_nowcast { rule.validate_t1_fields()?; } else { rule.validate_fields()?; }
     Ok(rule)
 }
 
 /// Reconstruct from the same private bytes used to verify the blinded opening.
 /// Legacy free-form descriptions remain visible in their existing text field.
 pub(super) fn reviewer_view(registration: &ForecastRegistration) -> Option<JsonValue> {
-    let rule = ForecastResolutionRule::from_registration_binding(&registration.disclosure_search_rule).ok()?;
-    rule.validate(registration).ok()?;
+    let rule = ForecastResolutionRule::for_registration(registration).ok()?;
     Some(resolution_view(&rule))
 }
 

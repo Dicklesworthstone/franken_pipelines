@@ -84,7 +84,7 @@ fn precision(value: &AnnualPrecision) -> JsonValue {
     }
 }
 
-fn benchmark(resolved: &ResolvedNotice) -> (bool, JsonValue) {
+pub(crate) fn benchmark(resolved: &ResolvedNotice) -> (bool, JsonValue) {
     if resolved.view.index_year != 2026 {
         return (true, object([("profile", text("captured_notice_basis")), ("conforms", JsonValue::Bool(true))]));
     }

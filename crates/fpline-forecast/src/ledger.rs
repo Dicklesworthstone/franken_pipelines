@@ -296,6 +296,8 @@ pub struct ForecastRegistration {
     pub law: RegisteredLaw,
     pub source_digests: Vec<Digest>,
     pub is_nowcast_at_issue: bool,
+    // Kept distinct from filing roots, which have their own disclosure checks.
+    comparator_digest: Option<Digest>,
 }
 
 impl ForecastRegistration {
@@ -335,12 +337,35 @@ impl ForecastRegistration {
                 source_digests
             },
             is_nowcast_at_issue,
+            comparator_digest: None,
         };
         reg.validate()?;
         Ok(reg)
     }
 
-    /// Re-validate every `ForecastRegistration` invariant (guards direct struct-literal construction).
+    pub const fn comparator_digest(&self) -> Option<Digest> { self.comparator_digest }
+
+    /// Bind the prepared reference arms before generating the single nonce.
+    pub fn with_t1_comparators(mut self, prepared: &crate::real_lane::comparators::Prepared)
+        -> Result<Self, LedgerForecastError> {
+        let card = prepared.card();
+        if self.comparator_digest.is_some() || !self.is_nowcast_at_issue || self.estimand != ForecastEstimand::Observable
+            || self.question_id != card.card_key || self.respondent_id != card.internal_cid
+            || self.anchor_id != card.anchor_id || self.target_start_unix_secs != prepared.target_start()
+            || self.law.quantity_space().is_none_or(|space|
+                space.unit() != card.unit || space.quantity() != card.kind.quantity()) {
+            return Err(LedgerForecastError::InvalidRegistration("T-1 comparator does not match this nowcast"));
+        }
+        self.comparator_digest = Some(prepared.digest());
+        let rule = crate::resolved_score::ForecastResolutionRule::for_registration(&self)?;
+        if rule.information_cutoff_unix_secs != card.cutoff_unix_secs || card.resolution_policy != "first_published" {
+            return Err(LedgerForecastError::InvalidRegistration("T-1 comparator and resolution cuts differ"));
+        }
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Re-validate the original registration and any bound nowcast.
     pub fn validate(&self) -> Result<(), LedgerForecastError> {
         let ok_tok = |s: &str| !s.trim().is_empty() && s == s.trim();
         if !ok_tok(&self.question_id)
@@ -350,20 +375,28 @@ impl ForecastRegistration {
             || !ok_tok(&self.author_principal)
             || self.disclosure_search_rule.trim().is_empty()
             || self.target_start_unix_secs <= 0
+            || self.comparator_digest.is_some_and(|d| !self.is_nowcast_at_issue || d.as_bytes() == &[0; 32])
             || !self.source_digests.windows(2).all(|w| w[0] < w[1])
         {
             return Err(LedgerForecastError::InvalidRegistration(
                 "trimmed question_id, respondent_id, anc_-prefixed anchor_id, author_principal, positive target_start_unix_secs, disclosure_search_rule, and strictly sorted unique source_digests are required",
             ));
         }
-        self.law.validate()
+        self.law.validate()?;
+        if self.comparator_digest.is_some()
+            && self.law.score_contract(ForecastScoreChannel::Primary)?.rule() != crate::ScoreRule::Crps {
+            return Err(LedgerForecastError::OutcomeLawMismatch("T-1 arms require a CRPS forecast law"));
+        }
+        Ok(())
     }
 
     /// Canonical byte serialization hashed inside `BLAKE3("fpline.fc.v1" || nonce || canonical_record_bytes)`.
     #[must_use]
     pub fn canonical_record_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        out.extend_from_slice(b"fpline.forecast.registration.v2\0");
+        out.extend_from_slice(if self.comparator_digest.is_some() {
+            b"fpline.forecast.registration.v3\0"
+        } else { b"fpline.forecast.registration.v2\0" });
         push_lp_vec(&mut out, &self.world.to_string());
         push_lp_vec(&mut out, &self.question_id);
         push_lp_vec(&mut out, &self.respondent_id);
@@ -377,6 +410,7 @@ impl ForecastRegistration {
         for d in &self.source_digests {
             out.extend_from_slice(d.as_bytes());
         }
+        if let Some(digest) = &self.comparator_digest { out.extend_from_slice(digest.as_bytes()); }
         out.push(u8::from(self.is_nowcast_at_issue));
         out
     }

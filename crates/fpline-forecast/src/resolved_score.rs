@@ -94,6 +94,18 @@ impl ForecastResolutionRule {
     /// Read only strict, bounded v1 strings. Legacy free-form search descriptions
     /// remain valid in their original forecast entries.
     pub fn from_registration_binding(binding: &str) -> Result<Self, LedgerForecastError> {
+        let rule = Self::decode(binding)?;
+        rule.validate_fields()?;
+        Ok(rule)
+    }
+
+    pub fn for_registration(registration: &ForecastRegistration) -> Result<Self, LedgerForecastError> {
+        let rule = Self::decode(&registration.disclosure_search_rule)?;
+        rule.validate(registration)?;
+        Ok(rule)
+    }
+
+    fn decode(binding: &str) -> Result<Self, LedgerForecastError> {
         let hex = binding.strip_prefix(RESOLUTION_RULE_PREFIX).ok_or_else(bad_policy)?;
         if hex.len() > MAX_POLICY_BYTES * 2 || hex.len() % 2 != 0 {
             return Err(bad_policy());
@@ -121,7 +133,6 @@ impl ForecastResolutionRule {
             source_policy: Digest::from_bytes(reader.field()?),
             time_policy: Digest::from_bytes(reader.field()?),
         };
-        rule.validate_fields()?;
         if !reader.0.is_empty() || rule.canonical_bytes() != bytes {
             return Err(bad_policy());
         }
@@ -130,12 +141,33 @@ impl ForecastResolutionRule {
 
     /// Validate an owner's proposed rule before serializing or committing it.
     pub fn validate_fields(&self) -> Result<(), LedgerForecastError> {
+        self.validate_common()?;
+        if self.information_cutoff_unix_secs >= self.target.target_start { return Err(bad_policy()); }
+        Ok(())
+    }
+
+    /// T-1 conditions on the already disclosed first nine months of 2026.
+    /// Only an explicitly uncounted, comparator-bound opening may use this cut.
+    pub fn validate_t1_fields(&self) -> Result<(), LedgerForecastError> {
+        use crate::real_lane::comparators::{FY_START, FY_END, Q4_START};
+        self.validate_common()?;
+        if !matches!(self.target.target_start, FY_START | Q4_START)
+            || self.target.target_end_exclusive != FY_END
+            || self.target.vintage != ResolutionVintage::FirstPublished
+            || !(Q4_START..crate::m0_register::M0_END_CUTOFF_2027_02_26_UTC)
+                .contains(&self.information_cutoff_unix_secs) {
+            return Err(bad_policy());
+        }
+        Ok(())
+    }
+
+    fn validate_common(&self) -> Result<(), LedgerForecastError> {
         let valid = |s: &str| !s.trim().is_empty() && s.len() <= MAX_TEXT;
         let t = &self.target;
         if !valid(&t.question) || !valid(&t.respondent) || !valid(&t.source_locator)
             || !valid(&self.first_disclosure_search) || t.target_start <= 0 || t.target_end_exclusive <= t.target_start
             || matches!(&t.vintage, ResolutionVintage::Named(name) if !valid(name))
-            || self.information_cutoff_unix_secs <= 0 || self.information_cutoff_unix_secs >= t.target_start
+            || self.information_cutoff_unix_secs <= 0
             || missing(self.source_policy) || missing(self.time_policy)
         {
             return Err(bad_policy());
@@ -144,7 +176,12 @@ impl ForecastResolutionRule {
     }
 
     pub fn validate(&self, registration: &ForecastRegistration) -> Result<(), LedgerForecastError> {
-        self.validate_fields()?;
+        if registration.comparator_digest().is_some() {
+            if !registration.is_nowcast_at_issue { return Err(bad_policy()); }
+            self.validate_t1_fields()?;
+        } else {
+            self.validate_fields()?;
+        }
         if registration.estimand != ForecastEstimand::Observable {
             return Err(LedgerForecastError::EstimandEvidenceRequired);
         }

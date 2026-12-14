@@ -169,6 +169,12 @@ pub(super) fn attach_receipt(rig: &mut Rig, registration: &Registered, proof: &[
 }
 
 pub(super) fn attach_receipt_at(rig: &mut Rig, registration: &Registered, proof: &[u8], seconds: i64) -> ServiceReply {
+    let anchor = rig.commit.anchor.clone();
+    attach_at_head(rig, registration, proof, seconds, &anchor)
+}
+
+pub(super) fn attach_at_head(rig: &mut Rig, registration: &Registered, proof: &[u8], seconds: i64,
+    expected: &str) -> ServiceReply {
     rig.set_time(seconds);
     rig.node.dispatch(ServiceRequest {
         credential: rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
@@ -177,7 +183,7 @@ pub(super) fn attach_receipt_at(rig: &mut Rig, registration: &Registered, proof:
         args: BTreeMap::from([
             ("registration_id".into(), JsonValue::string(&registration.id)),
             ("log_proof_hex".into(), JsonValue::string(hex(proof))),
-            ("expect_anchor".into(), JsonValue::string(&rig.commit.anchor)),
+            ("expect_anchor".into(), JsonValue::string(expected)),
         ]),
     })
 }

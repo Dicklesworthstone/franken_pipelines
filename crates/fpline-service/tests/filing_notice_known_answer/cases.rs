@@ -207,3 +207,89 @@ fn stage_selector_preserves_default_notice_results_and_rejects_unrelated_routes(
         assert!(reply.human.contains("stage is supported only for KA-RB-02."));
     }
 }
+
+fn forecast_call(setup: &mut Setup, verb: &str, args: Args) -> ServiceReply {
+    setup.rig.node.dispatch(ServiceRequest {
+        credential: setup.rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: verb.into(), args, idempotency_key: None,
+    })
+}
+
+fn comparator_request(setup: &Setup, revenue: bool, factor: u64, digest: Digest) -> Args {
+    let (kind, index) = if revenue { ("oil.page700.revenue", "captured:oil_index_multiplier") }
+        else { ("oil.page700.cos", "captured:ppi_fg_ratio:WPUFD49207:2025/2024") };
+    let card = object([
+        ("card_key", JsonValue::string("synthetic-notice")), ("kind", JsonValue::string(kind)), ("unit", JsonValue::string("USD")), ("year", JsonValue::unsigned(2026)),
+        ("internal_respondent_name", JsonValue::string("Synthetic")), ("internal_cid", JsonValue::string("C001060")),
+        ("is_t1_nowcast", JsonValue::Bool(true)), ("horizon_kind", JsonValue::string("annual_unconditioned")),
+        ("is_annual_labelled", JsonValue::Bool(true)), ("ytd_vintage_present", JsonValue::Bool(false)),
+        ("anchor_id", JsonValue::string(&setup.anchor)), ("cutoff_unix_secs", JsonValue::unsigned(at(220).unix_seconds() as u64)),
+        ("resolution_policy", JsonValue::string("first_published")),
+    ]);
+    let prior = object([
+        ("year", JsonValue::unsigned(2025)), ("support", JsonValue::string("annual")), ("unit", JsonValue::string("USD")), ("kind", JsonValue::string(kind)),
+        ("respondent_id", JsonValue::string("C001060")), ("fact_id", JsonValue::string("ff_prior")), ("fact_digest", JsonValue::string(hash(kind.as_bytes()).to_hex())),
+        ("vintage", JsonValue::string("as_of_cutoff")), ("published_at_unix_secs", JsonValue::unsigned(at(-100).unix_seconds() as u64)),
+        ("value_minor", JsonValue::string("100000000")),
+    ]);
+    let recipe = object([
+        ("schema", JsonValue::string("fpline.t1-comparators/1")), ("card_key", JsonValue::string("synthetic-notice")),
+        ("index_ref", JsonValue::string(index)), ("index_multiplier_millionths", JsonValue::unsigned(factor)), ("recipe_id", JsonValue::string("notice")),
+        ("persistence_rule", JsonValue::string("annual")), ("climatology_window_years", JsonValue::unsigned(5)), ("min_clim_history_years", JsonValue::unsigned(3)),
+        ("history", JsonValue::Array(vec![prior])), ("manifest_digest", JsonValue::string(hash(b"synthetic manifest").to_hex())),
+        ("series_digest", JsonValue::string(digest.to_hex())), ("registry_epoch", JsonValue::unsigned(1)), ("minor_scale", JsonValue::unsigned(2)),
+        ("series_available_at", JsonValue::unsigned(setup.inputs[0].spec.cut.at().unix_seconds() as u64)), ("ytd_available_at", JsonValue::Null),
+    ]);
+    BTreeMap::from([("cards".into(), JsonValue::Array(vec![card])), ("baseline".into(), recipe)])
+}
+
+#[test]
+fn t1_pinned_notice_and_unadjusted_ppi_follow_the_same_guarded_source() {
+    let setup = Setup::new(&[Case::benchmark("comparator2026")]);
+    let inputs = setup.inputs.clone();
+    let pin = inputs[0].fingerprint().unwrap();
+    let mut setup = setup.deploy(&inputs);
+    let evaluate = "forecast.real_lane.evaluate";
+    // The two annual values are 262.8 and 257.7. Only revenue uses the signed adjustment.
+    for (revenue, multiplier, expected) in [(true, 1_014_290, "101429000"), (false, 1_019_790, "101979000")] {
+        let args = comparator_request(&setup, revenue, multiplier, pin);
+        let preview = forecast_call(&mut setup, evaluate, args);
+        ok(&preview);
+        let bundle = &preview.envelope.data()["baseline_bundle"];
+        assert_eq!(bundle.get("series_provenance"), Some(&JsonValue::string("captured_notice")));
+        assert!(bundle.get("series_digest").is_none());
+        assert_eq!(bundle.get("arms").unwrap().get("persistence_x_index").unwrap().get("value_minor"), Some(&JsonValue::string(expected)));
+        for (factor, declaration) in [(multiplier + 1, pin), (multiplier, hash(b"wrong notice"))] {
+            let bad = comparator_request(&setup, revenue, factor, declaration);
+            let reply = forecast_call(&mut setup, evaluate, bad);
+            refused(&reply, 270);
+            assert!(!reply.envelope.data().contains_key("baseline_bundle"));
+        }
+    }
+    let mut register = comparator_request(&setup, false, 1_019_790, pin);
+    let policy = object([
+        ("source_locator", JsonValue::string("fixture:page700")), ("target_end_unix_secs", JsonValue::unsigned(1_798_761_600)),
+        ("vintage", JsonValue::string("first_published")), ("first_disclosure_search", JsonValue::string("synthetic first filing")),
+        ("information_cutoff_unix_secs", JsonValue::unsigned(at(220).unix_seconds() as u64)),
+        ("source_policy", JsonValue::string(hash(b"fixture source").to_hex())), ("time_policy", JsonValue::string(hash(b"fixture time").to_hex())),
+    ]);
+    register.extend(Args::from([
+        ("question_id".into(), JsonValue::string("synthetic-notice")), ("respondent_id".into(), JsonValue::string("C001060")),
+        ("nowcast".into(), JsonValue::Bool(true)), ("target_start_unix_secs".into(), JsonValue::unsigned(1_767_225_600)),
+        ("quantity".into(), JsonValue::string("page700_cos")), ("unit".into(), JsonValue::string("USD")), ("as_of".into(), JsonValue::string(&setup.anchor)),
+        ("mean".into(), JsonValue::string("1000000")), ("std_dev".into(), JsonValue::string("10")), ("resolution_policy".into(), policy),
+    ]));
+    let reply = forecast_call(&mut setup, "forecast.register", register);
+    ok(&reply);
+    let args = Args::from([("registration_id".into(), reply.envelope.data()["registration_id"].clone())]);
+    let mut setup = setup.deploy(&inputs);
+    let restored = forecast_call(&mut setup, "forecast.show", args.clone());
+    ok(&restored);
+    assert_eq!(restored.envelope.data()["comparator_bundle"].get("series_digest"), Some(&JsonValue::string(pin.to_hex())));
+    let mut setup = setup.deploy(&[]);
+    let unavailable = forecast_call(&mut setup, "forecast.show", args);
+    refused(&unavailable, 270);
+    for key in ["registration", "opening", "comparator_bundle"] {
+        assert!(!unavailable.envelope.data().contains_key(key));
+    }
+}

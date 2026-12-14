@@ -168,6 +168,70 @@ receipt strictly before both target start and first disclosure. Check the
 other applicable release channels, including eLibrary and public mirrors,
 before claiming precedence. An annual forecast can remain pending until 2028.
 
+## Compare a 2026 T-1 nowcast
+
+Preview one card without submitting a forecast. The preview is read-only.
+
+```sh
+fpline forecast real-lane evaluate --cards-file cards.json --baseline-file baseline.json
+```
+
+To commit the same comparison, add both file options and `--nowcast` to
+`fpline forecast register`. Supply the same `--as-of` anchor, question,
+respondent, unit and quantity as the card and a full forecast law scored
+by CRPS (Gaussian, discrete or Gaussian mixture). Use the first-published
+resolution policy with the same information cutoff and a target ending
+at 2027-01-01 UTC. The period starts on 2026-01-01 for annual targets or
+2026-10-01 for Q4. T-1 remains ineligible for prospective credit even
+with a verified receipt. Scheduled prospective questions retain their
+pre-period cutoff requirement.
+
+The cards file is an array containing one real-lane card. Include
+`card_key`, `kind`, `internal_cid`, `internal_respondent_name`, `unit`,
+`year` (2026), `anchor_id`, `cutoff_unix_secs`, `resolution_policy`
+(`first_published`), `is_t1_nowcast` (true), `is_annual_labelled`,
+`ytd_vintage_present` and `horizon_kind`. The last two flags and any
+additional fields depend on the horizon.
+
+| Horizon | Prior support and current operands |
+|---|---|
+| `annual_unconditioned` | Use `annual` history and no YTD vintage. COS and barrel-miles require this shape and an explicit annual label. |
+| `q4_exact` | Pin the current YTD vintage with `ytd_q3_fact_id` and `ytd_q3_digest`. Use `q4` history or a matched `annual` and `jan_sep` pair per year. |
+| `ytd_conditioned` | Use the same Q4 history and pin `ytd_quarter` (3), `ytd_fact_id`, `ytd_digest` and `ytd_value_minor`. Only the historical remainder is indexed. |
+
+The baseline file is one object with the following fields. Use integer
+Unix seconds and lowercase 64-hex digests. Encode amounts in minor units
+as signed decimal strings. Keep the files private.
+
+| Fields | Values |
+|---|---|
+| `schema`, `card_key`, `recipe_id` | `fpline.t1-comparators/1`, the card key and a fixed recipe identifier |
+| `persistence_rule`, `climatology_window_years`, `min_clim_history_years` | `annual` or `q4` according to prior support, 5 and 3 |
+| `manifest_digest`, `series_digest`, `registry_epoch`, `minor_scale` | Pinned inputs, positive registry epoch and number of decimal places |
+| `series_available_at`, `ytd_available_at` | Availability by the cutoff. Use null for YTD on annual unconditioned cards. |
+| `index_ref`, `index_multiplier_millionths` | One of the references below and a positive integer. A null factor records a missing declared index. |
+| `history` | Array of 2021–2025 rows with `year`, `support`, `respondent_id`, `kind`, `unit`, `value_minor`, `fact_id`, `fact_digest`, `published_at_unix_secs` and `vintage` (`as_of_cutoff`). Provide the latest eligible vintage per support. |
+
+Page 700 revenue uses `oil_index_multiplier`. COS uses
+`ppi_fg_ratio:WPUFD49207:2025/2024`. For either USD series, prefix the
+reference with `captured:` to require the installed 2026 KA-RB-02
+declaration. Use its `declaration_digest` for `series_digest` and the
+retained anchor's latest supported second for `series_available_at`.
+The service reconstructs the selected notice under the reader's current
+rights and checks the supplied factor. COS uses the published annual
+figures without the oil adjustment, rounded half-even to six places.
+Missing or inaccessible evidence blocks the captured comparison, including
+replay. Physical quantities (Dth and bbl-mi) use
+`identity:physical_quantity` and 1000000.
+
+The private `forecast show` opening includes `comparator_bundle` and the
+commit time bounds. Its v3 registration commits the bundle digest before
+the nowcast flag. Other registrations retain v2. The bundle distinguishes
+captured series from declared ones. Historical observations, the manifest
+and YTD operands are caller declarations. Their digests bind what was
+supplied. Independent filing verification and review of the full card
+population are separate steps.
+
 ## Resolve and independently verify
 
 Start the daemon with both owner configurations:

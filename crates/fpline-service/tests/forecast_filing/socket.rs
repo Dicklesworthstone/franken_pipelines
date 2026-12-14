@@ -27,10 +27,18 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
     // CLI uses the real socket handler, including kernel peer authentication.
     assert_eq!(registration.source.question_id, signed::QUESTION);
     assert_ne!(registration.before_source, rig.commit.anchor);
-    assert_eq!(registration.receipt, signed::signed_receipt(&registration.policy, registration.commitment));
-    let recorded = match later_cut {
-        Some(seconds) => signed::attach_receipt_at(&mut rig, &registration, &registration.receipt, seconds),
-        None => signed::attach_receipt(&mut rig, &registration, &registration.receipt),
+    let recorded = if number == 94 {
+        let at = cos_rpc_common::at(35).unix_seconds();
+        assert_eq!(registration.receipt, signed::signed_receipt_at(
+            &registration.policy, registration.commitment, at, at - 1, at + 1));
+        signed::attach_at_head(&mut rig, &registration, &registration.receipt,
+            later_cut.unwrap(), &registration.before_source)
+    } else {
+        assert_eq!(registration.receipt, signed::signed_receipt(&registration.policy, registration.commitment));
+        match later_cut {
+            Some(seconds) => signed::attach_receipt_at(&mut rig, &registration, &registration.receipt, seconds),
+            None => signed::attach_receipt(&mut rig, &registration, &registration.receipt),
+        }
     };
     assert_eq!(recorded.exit, ExitCode::Ok, "{}", recorded.human);
     rig.set_time(later_cut.unwrap_or(20) + 10);
@@ -54,7 +62,9 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
     }
     let listener = UnixListener::bind(&socket)?;
     listener.set_nonblocking(true)?;
-    let mut child = Command::new("bash").arg(root.join(format!("tests/e2e/bd-{number}.sh")))
+    let script = if number == 94 { "tests/e2e/bd094_comparators".to_owned() }
+        else { format!("tests/e2e/bd-{number}.sh") };
+    let mut child = Command::new("bash").arg(root.join(script))
         .env("FPLINED_BIN", daemon)
         .env("FPLINE_BIN", cli.canonicalize()?)
         .env("FPLINE_TESTLOG_OUT", &log)

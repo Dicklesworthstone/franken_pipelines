@@ -54,6 +54,9 @@ mod screen_diagnostics;
 #[path = "forecast_mixture.rs"]
 mod forecast_mixture;
 #[cfg(feature = "m0")]
+#[path = "forecast_comparators.rs"]
+mod forecast_comparators;
+#[cfg(feature = "m0")]
 #[path = "forecast_policy.rs"]
 pub(crate) mod forecast_policy;
 #[cfg(feature = "m0")]
@@ -70,6 +73,7 @@ fn is_cid(id: &str) -> bool {
 #[cfg(feature = "m0")]
 pub(crate) struct StoredForecast {
     pub registration: fpline_forecast::ForecastRegistration,
+    comparison: Option<forecast_comparators::Comparison>,
     pub registrar_principal: String,
     pub nonce: fpline_forecast::BlindingNonce,
     pub commitment: fpline_forecast::BlindedCommitment,
@@ -1701,6 +1705,29 @@ impl ServiceNode {
             return self.forecast_population(session, args, verb);
         }
         let bad = |m: &str| self.reply_refusal(verb, 201, "InvalidArg", m, ExitCode::Usage, vec![]);
+        if args.get("baseline").is_some_and(|row|
+            ["schema", "manifest_digest", "series_digest", "series_available_at", "ytd_available_at"]
+                .iter().any(|k| row.get(k).is_some())) {
+            if args.len() != 2 || !args.contains_key("cards") {
+                return bad("A T-1 preview requires only cards and baseline.");
+            }
+            let cmp = match forecast_comparators::Comparison::read(args) {
+                Ok(value) => value, Err(error) => return self.comparator_refusal(verb, error),
+            };
+            let card = cmp.prepared.card();
+            if !self.anchor_at(&card.anchor_id).is_some_and(|anchor|
+                anchor.record_time.supported().available_by(Instant::from_unix_seconds(card.cutoff_unix_secs)))
+                || !self.observe_record_time().is_ok_and(|now|
+                    card.cutoff_unix_secs <= now.supported().earliest().unix_seconds()) {
+                return self.comparator_refusal(verb, comparators::ComparatorError::Lookahead);
+            }
+            if let Err(reply) = cmp.verify_series(self, session, verb) { return *reply; }
+            return self.reply_ok(verb, Some(card.anchor_id.clone()), BTreeMap::from([
+                ("baseline_bundle".into(), cmp.view(Some(&self.lane_secret))),
+                ("evaluation_scope".into(), JsonValue::string("t1_comparator_preview")),
+                ("counted_eligible".into(), JsonValue::Bool(false)),
+            ]), "three T-1 comparator arms at the requested cut".into());
+        }
         let rl_err = |e: RealLaneError| {
             let c = e.refusal_code();
             let ex = match c { 505 => ExitCode::Indeterminate, _ => ExitCode::DomainLaw };
@@ -1720,14 +1747,10 @@ impl ServiceNode {
         let mut reg = CohortRegistry::new();
         let mut frozen_by_key: BTreeMap<String, RealLaneQuestion> = BTreeMap::new();
         for c in parsed.cards {
-            let kind = match c.kind.as_str() { "oil.page700.cos" => CardKind::OilPage700Cos, "oil.page700.revenue" => CardKind::OilPage700Revenue, "oil.page700.barrel_miles" => CardKind::OilPage700BarrelMiles, "gas.page520.fuel" => CardKind::GasPage520Fuel, _ => CardKind::GasPage520FiledLauf };
-            let horizon = match c.horizon {
-                fpline_filing::vault_codec::ParsedRlHorizon::AnnualUnconditioned { year } => EstimandHorizon::AnnualUnconditioned { year },
-                fpline_filing::vault_codec::ParsedRlHorizon::Q4Exact { year, ytd_q3_fact_id, ytd_q3_digest } => EstimandHorizon::Q4Exact { year, ytd_q3_fact_id, ytd_q3_digest },
-                fpline_filing::vault_codec::ParsedRlHorizon::YtdConditioned { year, ytd_quarter, ytd_value_minor, ytd_fact_id, ytd_digest } => EstimandHorizon::YtdConditioned { year, ytd_quarter, ytd_value_minor, ytd_fact_id, ytd_digest },
-            };
-            let card = RealLaneQuestion { card_id: String::new(), card_key: c.card_key.clone(), kind, internal_respondent_name: c.internal_respondent_name, internal_cid: c.internal_cid, horizon, ytd_vintage_present: c.ytd_vintage_present, is_annual_labelled: c.is_annual_labelled, is_t1_nowcast: c.is_t1_nowcast, unit: c.unit, anchor_id: c.anchor_id, cutoff_unix_secs: c.cutoff_unix_secs, resolution_policy: c.resolution_policy, digest: Digest::from_bytes([0u8; 32]) };
-            match reg.admit(card) { Ok(fr) => { frozen_by_key.insert(c.card_key, fr); } Err(e) => return rl_err(e) }
+            match forecast_comparators::card(c).and_then(|card| reg.admit(card)) {
+                Ok(fr) => { frozen_by_key.insert(fr.card_key.clone(), fr); }
+                Err(e) => return rl_err(e),
+            }
         }
         for ex in parsed.exclusions {
             let sec = if ex.sector == "oil" { RealLaneSector::Oil } else { RealLaneSector::Gas };
@@ -2239,13 +2262,32 @@ impl ServiceNode {
                     "The information cutoff must precede the filing period.", ExitCode::DomainLaw, vec![]);
             }
         }
+        if ["comparator_digest", "comparator_bundle", "comparator_inputs"].iter().any(|k| args.contains_key(*k)) {
+            return self.reply_refusal("forecast.register", 201, "InvalidComparator",
+                "Submit cards and baseline so the service can recompute the comparison.", ExitCode::Usage, vec![]);
+        }
+        let comparison = if args.contains_key("cards") || args.contains_key("baseline") {
+            use fpline_forecast::real_lane::comparators::ComparatorError;
+            let refuse = |error| self.comparator_refusal("forecast.register", error);
+            if args.get("nowcast") != Some(&JsonValue::Bool(true)) {
+                return refuse(ComparatorError::NowcastRequired);
+            }
+            if args.get("resolution_policy").and_then(|v| v.get("vintage")).and_then(JsonValue::as_str)
+                != Some("first_published") {
+                return refuse(ComparatorError::VintageUnspecified);
+            }
+            if args.contains_key("source_digests") { return refuse(ComparatorError::Lookahead); }
+            match forecast_comparators::Comparison::read(args) {
+                Ok(value) => Some(value), Err(error) => return refuse(error),
+            }
+        } else { None };
         let policy = if let Some(input) = args.get("resolution_policy") {
             if args.contains_key("disclosure_search_rule") {
                 return self.reply_refusal("forecast.register", 201, "AmbiguousDisclosureRule",
                     "Supply resolution_policy or disclosure_search_rule, not both.", ExitCode::Usage, vec![]);
             }
             match forecast_policy::read(input, self.sessions.active_world(), question_id,
-                respondent_id, target_start_unix_secs, estimand)
+                respondent_id, target_start_unix_secs, estimand, comparison.is_some())
             {
                 Ok(rule) => Some(rule),
                 Err(error) => return self.reply_refusal("forecast.register", error.refusal_code(),
@@ -2438,7 +2480,7 @@ impl ServiceNode {
             }
             let cutoff = Instant::from_unix_seconds(policy.information_cutoff_unix_secs);
             if !self.anchor_at(&anchor_id).is_some_and(|anchor| anchor.record_time.supported().available_by(cutoff)) {
-                if scheduled {
+                if scheduled || comparison.is_some() {
                     return self.reply_refusal("forecast.register", 208, "AvailabilityLookahead",
                         "The input anchor must be available at the scheduled cutoff.", ExitCode::DomainLaw, vec![]);
                 }
@@ -2464,10 +2506,21 @@ impl ServiceNode {
             Err(e) => return self.reply_refusal("forecast.register", e.refusal_code(), "ForecastRegistrationRefused", &e.to_string(), ExitCode::try_from(e.exit_code()).unwrap_or(ExitCode::DomainLaw), vec![]),
         };
 
+        let reg = if let Some(cmp) = &comparison {
+            if let Err(reply) = cmp.verify_series(self, session, "forecast.register") { return *reply; }
+            match cmp.bind(reg) {
+                Ok(bound) => bound,
+                Err(error) => return self.comparator_refusal("forecast.register", error),
+            }
+        } else { reg };
         let evidence = match self.record_time_for_write(session, ContextId::CellFcst, "forecast.register") {
             Ok(evidence) => evidence,
             Err(reply) => return *reply,
         };
+        if comparison.as_ref().is_some_and(|cmp|
+            cmp.prepared.card().cutoff_unix_secs > evidence.supported().earliest().unix_seconds()) {
+            return self.comparator_refusal("forecast.register", fpline_forecast::real_lane::comparators::ComparatorError::Lookahead);
+        }
         let mut nonce_bytes = [0u8; 32];
         if let Err(e) = File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut nonce_bytes)) { return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "EntropyUnavailable", &format!("failed reading 256-bit blinding nonce from /dev/urandom: {e}"), ExitCode::Degraded, vec![]); }
         let Ok(nonce) = fpline_forecast::BlindingNonce::from_bytes(nonce_bytes) else { return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "WeakNonce", "entropy check failed.", ExitCode::Degraded, vec![]); };
@@ -2482,6 +2535,7 @@ impl ServiceNode {
             reg_id.clone(),
             StoredForecast {
                 registration: reg,
+                comparison,
                 registrar_principal: session.principal_id.clone(),
                 nonce,
                 commitment: commitment.clone(),
@@ -3380,6 +3434,9 @@ impl ServiceNode {
                 ),
                 ("resolved".into(), JsonValue::Bool(stored.resolved)),
             ]);
+            if let Some(cmp) = &stored.comparison {
+                obj.insert("comparator_inputs".into(), cmp.inputs.clone());
+            }
             if let Some(rd) = stored.resolution_digest {
                 obj.insert("resolution_digest".into(), JsonValue::string(rd.to_hex()));
             }
@@ -3594,6 +3651,16 @@ impl ServiceNode {
                 is_nowcast,
             )
             .map_err(|e| format!("vault registration: {e}"))?;
+            let (reg, comparison) = match item.get("comparator_inputs") {
+                None => (reg, None),
+                Some(JsonValue::Object(inputs)) if inputs.len() == 2 => {
+                    let cmp = forecast_comparators::Comparison::read(inputs)
+                        .map_err(|_| "invalid private comparator inputs")?;
+                    let reg = cmp.bind(reg).map_err(|_| "private comparator does not match forecast")?;
+                    (reg, Some(cmp))
+                }
+                _ => return Err("malformed private comparator inputs".into()),
+            };
             let nonce_hex = item.get("nonce_hex").and_then(JsonValue::as_str).ok_or("vault entry missing nonce_hex")?;
             let nonce_digest = fpline_core::Digest::parse_hex(nonce_hex).map_err(|e| format!("vault nonce_hex: {e}"))?;
             let nonce = fpline_forecast::BlindingNonce::from_bytes(*nonce_digest.as_bytes()).map_err(|e| format!("vault nonce: {e}"))?;
@@ -3636,6 +3703,7 @@ impl ServiceNode {
                 reg_id,
                 StoredForecast {
                     registration: reg,
+                    comparison,
                     registrar_principal,
                     nonce,
                     commitment,

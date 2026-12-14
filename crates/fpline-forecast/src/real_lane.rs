@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use fpline_core::Digest;
 use fpline_core::hash::{Hasher, keyed_hash};
 
+pub mod comparators;
+
 /// Minimum distinct oil filers (`BD-093` AC #1).
 pub const BD093_MIN_OIL_FILERS: usize = 50;
 /// Minimum distinct gas filers (`BD-093` AC #1).
@@ -66,6 +68,17 @@ pub enum CardKind {
 }
 
 impl CardKind {
+    #[must_use]
+    pub const fn quantity(self) -> &'static str {
+        match self {
+            Self::OilPage700Cos => "page700_cos",
+            Self::OilPage700Revenue => "page700_revenue",
+            Self::OilPage700BarrelMiles => "page700_barrel_miles",
+            Self::GasPage520Fuel => "page520_fuel",
+            Self::GasPage520FiledLauf => "page520_filed_lauf",
+        }
+    }
+
     #[must_use]
     pub const fn sector(self) -> RealLaneSector {
         match self {
