@@ -358,7 +358,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "legal.exposure.show",
         "legal_exposure_show",
-        "Inspect the anchored refund-exposure Claim (rfd_) for a RateCase LegalFact (BD-127, §8.8).",
+        "Inspect an admitted rate’s status and refund conditions by legal fact ID, or a calendar exposure by rate-case ID.",
         vec![
             Argument {
                 position: Some(0),
@@ -848,10 +848,11 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             Argument { position: Some(0), ..str_arg("question_id", "Question card ID (e.g. Q-RATES-02).", true) },
             str_arg("company_id", "Exact company CID.", false),
+            str_arg("legal_fact_id", "Canonical lf_ identifier of an admitted rate for Q-RATES-04.", false),
             str_arg("movement", "Installed movement declaration identifier.", false),
             number_arg("index_year", "Index period beginning in July of this year."),
             number_arg("report_year", "Annual Page 520 reporting year."),
-            number_arg("year", "Return screen reporting year."),
+            number_arg("year", "Annual reporting year for the return or gas retention screen."),
             str_arg("registration_id", "Forecast commitment identifier.", false),
             str_arg("ka_id", "Ratebase known-answer identifier.", false),
             str_arg("oracle", "Workpaper edition or source comparison selector.", false),

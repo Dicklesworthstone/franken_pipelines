@@ -119,6 +119,20 @@ fixture = "FIX-PUB-1"
 status = "active"
 
 [[question]]
+id = "Q-RATES-04"
+reader = "RATES"
+question = "Which refund conditions and exposure evidence apply to rate {legal_fact_id} across its effective interval?"
+slots = [{ name = "legal_fact_id", kind = "legal_fact_id", required = true }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "legal.exposure.show", class = "read", args = { legal_fact_id = "{legal_fact_id}" }, page_limit = 1 }]
+answer_fields = ["legal_fact_id", "segments", "amount_status", "claim_id", "exposure_low_cents", "exposure_high_cents", "sources", "selection_digest"]
+expected_refusals = [222, 708]
+owner = "§8.4, §19.6, BD-033"
+milestone = "M1"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
 id = "Q-RATES-05"
 reader = "RATES"
 question = "Which Page 520 census rows and missing lines belong to {company_id} in {report_year}?"
@@ -171,6 +185,20 @@ answer_fields = ["registration_id", "commitment_digest", "receipt_authentication
 expected_refusals = []
 owner = "§10.4, BD-096"
 milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
+[[question]]
+id = "Q-RATES-09"
+reader = "RATES"
+question = "What did {company_id} retain and use in {year}, and which systems reported negative LAUF?"
+slots = [{ name = "company_id", kind = "company_id", required = true }, { name = "year", kind = "year", required = true }]
+modes = ["G", "S", "L"]
+recipe = [{ verb = "prover.fuel.show", class = "read", args = { company_id = "{company_id}", year = "{year}", limit = "128" }, page_limit = 128 }]
+answer_fields = ["selected_count", "rows", "exceptions_in_page", "annual_population", "snapshot_sha256", "next_offset"]
+expected_refusals = [270]
+owner = "§14.10, BD-121"
+milestone = "M1"
 fixture = "FIX-PUB-1"
 status = "active"
 

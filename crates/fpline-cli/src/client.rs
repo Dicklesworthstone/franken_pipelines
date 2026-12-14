@@ -2401,6 +2401,9 @@ mod tests {
 
     #[test]
     fn questions_accept_typed_source_selectors_and_reject_duplicate_subjects() {
+        let fact = format!("lf_{}", "ab".repeat(32));
+        let exposure = parse_daemon_command(&["question", "run", "Q-RATES-04", "--legal-fact-id", &fact]).unwrap().unwrap();
+        assert_eq!(exposure.args["legal_fact_id"], JsonValue::string(&fact));
         let request = parse_daemon_command(&["question", "run", "Q-RATES-02",
             "--cid=C001060", "--movement", "item-12", "--index-year", "2026"]).unwrap().unwrap();
         assert_eq!(request.args["company_id"], JsonValue::string("C001060"));

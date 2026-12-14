@@ -194,7 +194,46 @@ pub(crate) fn read_legal_selection(
     let cap = anchor.contexts.get(&ContextId::CellReg).map_or(0, |head| head.seq);
     let Projected::Visible(state) = recover(ledger, cas, scope, registry, context, cap, Some(anchor), Some(at))?
         else { return Ok(Projected::NotFound); };
-    let mut histories = histories(&state)?;
+    select_interval(&state, scope, instrument, effective, context, anchor, at)
+}
+
+/// Resolve the requested rate only after guarding every material source.
+/// Ancestors retained solely to authenticate a successor are not independent
+/// evidence of an available rate at this cut.
+pub(crate) fn read_rate_history(
+    ledger: &LedgerStore, cas: &CasStore, scope: &FilingDecisionScope, id: LegalFactId,
+    registry: &Registry, context: &ViewContext<'_>, anchor: &Anchor,
+) -> Result<Projected<Result<StoredLegalSelection, RecordError>>, LegalStoreError> {
+    let at = anchor.record_time.observed_at();
+    if at > context.viewer.at() { return Ok(Projected::NotFound); }
+    let cap = anchor.contexts.get(&ContextId::CellReg).map_or(0, |head| head.seq);
+    let Projected::Visible(state) = recover(ledger, cas, scope, registry, context, cap, Some(anchor), Some(at))?
+        else { return Ok(Projected::NotFound); };
+    let Some(rate) = state.facts.get(&id) else { return Ok(Projected::NotFound); };
+    if !rate.event.available_to_decider.available_by(at) || !rate.event.act_time.available_by(at) {
+        return Ok(Projected::NotFound);
+    }
+    let Some(view) = shown(rate.fact.project(context)?)? else { return Ok(Projected::NotFound); };
+    if !matches!(view.payload(), fpline_claim::LegalPayloadView::Rate { .. })
+        || !view.time().publication_time().available_by(at) {
+        return Ok(Projected::NotFound);
+    }
+    let result = select_interval(&state, scope, &view.instrument().identity,
+        view.time().effective(), context, anchor, at)?;
+    if let Projected::Visible(Ok(stored)) = &result
+        && !stored.selection.segments().iter().any(|segment|
+            segment.view().id() == id || segment.view().history().contains(&id)) {
+        return Ok(Projected::NotFound);
+    }
+    Ok(result)
+}
+
+fn select_interval(
+    state: &State, scope: &FilingDecisionScope, instrument: &ScopeId, effective: TimeInterval,
+    context: &ViewContext<'_>, anchor: &Anchor, at: Instant,
+) -> Result<Projected<Result<StoredLegalSelection, RecordError>>, LegalStoreError> {
+    let cap = anchor.contexts.get(&ContextId::CellReg).map_or(0, |head| head.seq);
+    let mut histories = histories(state)?;
     let Some(history) = histories.remove(instrument) else { return Ok(Projected::NotFound); };
     let cut = QueryCut::new(RuntimeId::parse(&anchor.anchor_id)
         .map_err(|_| LegalStoreError::Integrity("legal anchor identity is invalid"))?, cap, at)?;

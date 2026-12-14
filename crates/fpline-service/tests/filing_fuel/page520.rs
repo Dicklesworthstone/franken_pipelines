@@ -251,6 +251,12 @@ fn fuel_and_lauf_use_the_same_retained_filing_without_inventing_a_tariff() {
     let tally = &array(&data["annual_population"])[0];
     assert_eq!(tally.get("comparable"), Some(&number(1)));
     assert_eq!(tally.get("unknown_by_cause").unwrap().get("missing_clause"), Some(&number(1)));
+    let mut question = args.clone();
+    question.insert("question_id".into(), text("Q-RATES-09"));
+    let answer = call(&mut panel.rig, "question.run", question, None);
+    ok(&answer);
+    let step = &array(&answer.envelope.data()["steps"])[0];
+    assert_eq!(step.get("envelope").unwrap().get("data").unwrap().get("rows"), Some(&data["rows"]));
     let repeated = call(&mut panel.rig, "prover.fuel.show", args.clone(), None);
     assert_eq!(repeated.envelope.data(), data);
     assert_eq!(panel.rig.node.ledger().all_heads(), heads);

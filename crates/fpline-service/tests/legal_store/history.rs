@@ -1,6 +1,81 @@
 use super::*;
 
 #[test]
+fn rate_question_uses_only_the_pinned_history_and_current_disclosure() {
+    use fpline_service::{FilingReadConfig, FilingReader, ServiceRequest};
+    use fpline_envelope::{ExitCode, JsonValue};
+    let mut rig = Rig::new(&[SOURCE_A, EVIDENCE_A, SOURCE_B, EVIDENCE_B]);
+    let inputs = rig.inputs(&[SOURCE_A, EVIDENCE_A, SOURCE_B, EVIDENCE_B]);
+    let a = rate(&[&inputs[0]], &inputs[1], 1, 4300, span(1000, 1300), LegalStatus::EffectiveSubjectToRefund);
+    let sources = [&inputs[0], &inputs[1], &inputs[2]];
+    let b = LegalFact::supersede(&a, rate_spec(&sources, &inputs[3], 2, 4300, span(1100, 1300),
+        LegalStatus::Final { judicial_review_pending: true }),
+        LegalChange::StatusTransition, BTreeSet::new(), &Label::public()).unwrap();
+    let first = rig.admit(&a, vec![&inputs[0]], &inputs[1], "subject-to-refund", 100);
+    let second = rig.admit(&b, sources.to_vec(), &inputs[3], "review-pending", 200);
+    let configure = |rig: &mut Rig| {
+        let reader = FilingReader {
+            scope: FilingDecisionScope { context: id("CELL-FIL"), ..rig.scope.clone() },
+            purpose: id("analysis"), usage: rig.fixture.usage.clone(),
+        };
+        rig.node.configure_filing_reads(FilingReadConfig::new(registry(),
+            rig.fixture.disclosure.clone(), BTreeMap::from([(id("reader"), reader)])).unwrap()).unwrap();
+    };
+    configure(&mut rig);
+    let heads = rig.node.ledger().all_heads();
+    let roots = rig.node.cas().published_roots().clone();
+    let ask = |rig: &mut Rig, anchor: &str, fact: LegalFactId| {
+        let reply = rig.node.dispatch(ServiceRequest {
+            credential: rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
+            verb: "question.run".into(), idempotency_key: None, args: BTreeMap::from([
+                ("question_id".into(), JsonValue::string("Q-RATES-04")),
+                ("legal_fact_id".into(), JsonValue::string(fact.to_string())),
+                ("as_of".into(), JsonValue::string(anchor)),
+            ]),
+        });
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        let data = reply.envelope.data();
+        assert_eq!(data["authority_unchanged"], JsonValue::Bool(true));
+        assert_eq!(data["pinned_anchor"], JsonValue::string(anchor));
+        let JsonValue::Array(steps) = &data["steps"] else { panic!("steps required") };
+        assert_eq!(steps.len(), 1);
+        steps[0].get("envelope").unwrap().clone()
+    };
+    let initial = ask(&mut rig, &first.anchor, a.id());
+    let data = initial.get("data").unwrap();
+    for field in ["claim_id", "exposure_low_cents", "exposure_high_cents"] {
+        assert_eq!(data.get(field), Some(&JsonValue::Null));
+    }
+    let JsonValue::Array(segments) = data.get("segments").unwrap() else { panic!("missing history") };
+    assert_eq!(segments.len(), 1);
+    assert_eq!(segments[0].get("rate").unwrap().get("mantissa"), Some(&JsonValue::string("4300")));
+    let direct = rig.node.dispatch(ServiceRequest {
+        credential: rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: "legal.exposure.show".into(), idempotency_key: None, args: BTreeMap::from([
+            ("legal_fact_id".into(), JsonValue::string(a.id().to_string())),
+            ("as_of".into(), JsonValue::string(&first.anchor)),
+        ]),
+    });
+    assert_eq!(direct.exit, ExitCode::Ok, "{}", direct.human);
+    assert_eq!(direct.envelope.data().get("segments"), data.get("segments"));
+    assert_eq!(segments[0].get("effective_subject_to_refund"), Some(&JsonValue::Bool(true)));
+    assert_eq!(segments[0].get("legal_status_sufficient_without_exposure"), Some(&JsonValue::Bool(false)));
+    assert_eq!(segments[0].get("refund_conditions"), Some(&JsonValue::Array(vec![JsonValue::string("refund-condition")])));
+    let updated = ask(&mut rig, &second.anchor, a.id());
+    let JsonValue::Array(segments) = updated.get("data").unwrap().get("segments").unwrap() else { panic!("missing history") };
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments[1].get("legal_fact_id"), Some(&JsonValue::string(b.id().to_string())));
+    let future = ask(&mut rig, &first.anchor, b.id());
+    assert!(future.get("data").unwrap().get("segments").is_none());
+    rig.fixture.current_rights.clear();
+    rig.fixture.refresh_disclosure(rig.fixture.disclosure.epoch() + 1);
+    configure(&mut rig);
+    assert_eq!(ask(&mut rig, &first.anchor, a.id()), future);
+    assert_eq!(rig.node.ledger().all_heads(), heads);
+    assert_eq!(rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
 fn native_legal_commit_replays_exact_rate_and_causal_sources_after_restart() {
     let mut rig = Rig::new(&[SOURCE_A, EVIDENCE_A]);
     let inputs = rig.inputs(&[SOURCE_A, EVIDENCE_A]);

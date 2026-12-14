@@ -9,7 +9,8 @@ mod codec;
 mod read;
 mod service;
 
-pub(crate) use read::{guard_legal_consumer_scope, legal_consumer_restrictions, read_legal_selection};
+pub(crate) use read::{guard_legal_consumer_scope, legal_consumer_restrictions, read_legal_selection,
+    read_rate_history};
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
 use fpline_claim::{
