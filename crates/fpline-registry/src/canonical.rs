@@ -1061,6 +1061,14 @@ fn default_stage_spec(
         AcceptanceClass::Kill { .. } => { permitted_outcomes.insert(OutcomeKind::KillTriggered); }
         _ => {}
     }
+    // The gate's cadence covers many milestones. The declared admission
+    // stage itself carries its exact milestone and per-build scope.
+    let (milestone, scope) = if gate_id == "INT-AS-001" {
+        stage.split_once('/').filter(|(_, scope)| scope.starts_with("profile:"))
+            .unwrap_or((milestone, "m0"))
+    } else {
+        (milestone, "m0")
+    };
     GateStageSpec {
         gate_id: gate_id.to_owned(),
         stage: stage.to_owned(),
@@ -1072,7 +1080,7 @@ fn default_stage_spec(
         permitted_not_run_reasons,
         not_run_preserves_prior_pass: false,
         required_subject: format!("subject:{gate_id}/{stage}"),
-        required_scope: "m0".into(),
+        required_scope: scope.to_owned(),
         forbidden_scopes: BTreeSet::new(),
         prerequisites: Vec::new(),
         allow_earlier_commit_equivalence: true,

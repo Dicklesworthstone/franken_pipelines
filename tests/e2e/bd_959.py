@@ -21,7 +21,7 @@ SUBJECT = f"subject:{GATE}/M0"
 KEY = f"fpline1:{km.WORLD}:gate:{GATE}:M0:PAIR:g1"
 
 
-def write_reviews(path, cut, candidate, lock, registry, nopr, final, observed, *, final_first=True):
+def write_reviews(path, cut, candidate, lock, registry, nopr, final, observed, *, final_first=True, compare=False):
     # Use a separately calculated witness digest as the expectation and
     # gate.show's returned digest as the observation. Exercise both wire orders.
     pins = {"commit": candidate, "anchor_id": cut, "stage": "M0", "scope": "m0", "subject": SUBJECT}
@@ -35,9 +35,15 @@ def write_reviews(path, cut, candidate, lock, registry, nopr, final, observed, *
     for review, witness in reversed(reviews) if final_first else reviews:
         if observed[review] != witness:
             raise RuntimeError("witness digest mismatch")
-        writer.emit(step=review, gate=GATE, inputs={"witness": "blake3:" + witness},
-                    expected={"t": "digest", "v": "blake3:" + witness, "src": "spec:BD-076"},
-                    observed={"t": "digest", "v": "blake3:" + observed[review]},
+        inputs = {"witness": "blake3:" + witness}
+        if compare:
+            inputs["replay"] = "blake3:" + observed[review]
+            expected = {"t": "bool", "v": True, "src": "spec:BD-076"}
+            actual = {"t": "bool", "v": observed[review] == witness}
+        else:
+            expected = {"t": "digest", "v": "blake3:" + witness, "src": "spec:BD-076"}
+            actual = {"t": "digest", "v": "blake3:" + observed[review]}
+        writer.emit(step=review, gate=GATE, inputs=inputs, expected=expected, observed=actual,
                     cmp_op="eq", verdict="PASS", decision="accepted", reason=None,
                     refusal=None, fault=None, exec_rec=None, elapsed_ms=0.0)
     receipt = writer.finish_and_write(str(path))
@@ -48,20 +54,29 @@ def write_reviews(path, cut, candidate, lock, registry, nopr, final, observed, *
 def check_review_pair(raw, nopr, final):
     """Check the stored measurements against independently calculated child digests."""
     tl.validate_log_bytes(raw, expected_bead="BD-076", expected_bin_digests={})
+    if not {"commit", "stack_lock", "registry", "fixtures"} <= json.loads(raw.splitlines()[0])["inputs"].keys():
+        raise ValueError("missing run.start role")
     expected = {"nopr": "blake3:" + nopr, "final": "blake3:" + final}
     for line in raw.splitlines()[1:-1]:
         row = json.loads(line)
         witness = expected.pop(row["step"], None)
+        if "replay" in row["inputs"]:
+            if row["inputs"]["replay"] != witness:
+                raise ValueError("replayed another witness")
+            actual = {"t": "bool", "v": row["inputs"]["witness"] == row["inputs"]["replay"]}
+        else:
+            actual = {"t": "digest", "v": witness}
         if (not witness or row["gate"] != GATE or row["cmp"] != "eq"
                 or row["verdict"] != "PASS" or row["inputs"].get("witness") != witness
-                or row["observed"] != {"t": "digest", "v": witness}
-                or row["expected"] != {"t": "digest", "v": witness, "src": "spec:BD-076"}):
+                or row["refusal"] is not None or row["exec"] is not None
+                or row["observed"] != actual
+                or row["expected"] != {**actual, "src": "spec:BD-076"}):
             raise ValueError("stored review does not match its child witness")
     if expected or nopr == final:
         raise ValueError("two distinct reviews required")
 
 
-def invalid_reviews(raw):
+def invalid_reviews(raw, refusal_step):
     """Keep the whole-log controls and isolate each scalar substitution to one row."""
     lines = raw.splitlines(keepends=True)
     yield "truncated", "".join(lines[:-1]), "V-05"
@@ -69,8 +84,42 @@ def invalid_reviews(raw):
     copied = json.loads(lines[1])["observed"]["v"]
     replaced = json.loads(lines[2])["observed"]["v"]
     yield "copied.witness", raw.replace(replaced, copied), "V-18"
+
+    def encode(rows):
+        for row in rows:
+            row["inputs"] = dict(sorted(row["inputs"].items()))
+            row["inputs_digest"] = tl.blake3_bytes(tl.canonical_json(row["inputs"]).encode())
+        return "".join(tl.canonical_json(row) + "\n" for row in rows)
+
+    for role in ("commit", "stack_lock", "registry", "fixtures"):
+        rows = list(map(json.loads, lines))
+        del rows[0]["inputs"][role]
+        yield "manifest." + role, encode(rows), "V-02"
+    rows = list(map(json.loads, lines))
+    del rows[1]["expected"]["src"]
+    yield "missing.source", encode(rows), "V-19"
+    # Keep the actual binary pin and envelope digest from a rejected request.
+    # Only the claimed exit conflicts with that registered refusal.
+    rows = list(map(json.loads, lines))
+    execution = refusal_step["exec"]
+    if execution["exit"] != 8 or execution["envelope_event"] != "refusal":
+        raise RuntimeError("expected the original refusal envelope")
+    rows[0]["inputs"]["bin:fpline"] = execution["bin_digest"]
+    rows[1]["refusal"] = refusal_step["refusal"]
+    rows[1]["exec"] = {**execution, "exit": 7}
+    yield "refusal.exit", encode(rows), "V-13"
+    rows[1]["exec"] = execution
+    rows[1]["refusal"] = {**refusal_step["refusal"], "title": "WrongTitle"}
+    yield "refusal.title", encode(rows), "V-09"
+    rows = list(map(json.loads, lines))
+    rows[1]["expected"] = {"t": "bool", "v": True, "src": "spec:BD-076"}
+    rows[1]["observed"] = {"t": "bool", "v": True}
+    yield "missing.replay", encode(rows), "V-18"
+    rows[1]["inputs"]["replay"] = replaced
+    yield "swapped.replay", encode(rows), "V-18"
     for case, index, field, value, rule in [
         ("producer", 1, "bead", "BD-077", "V-06"),
+        ("candidate.source", 1, "expected.src", "candidate:output", "V-19"),
         ("counts", 3, "observed.pass", "1", "V-22"),
         ("observation", 2, "observed.v", copied, "V-18"),
         ("timestamp", 1, "ts", "not-a-date", "V-02"),
@@ -193,7 +242,17 @@ def main():
     receipt_pins = {}
 
     def record(step, ok, ms, execution=None, refusal=None, fault=None):
-        log.emit(step=step, gate="GATE-RB-01" if step.startswith("source.") else GATE,
+        gate = "GATE-RB-01" if step.startswith("source.") else GATE
+        stage = None
+        if step.startswith("profile."):
+            # Matrix reads span both stages. Single registrations cite the
+            # exact declared stage, including rejected substitutions.
+            if step in ("profile.partial", "profile.pair", "profile.swapped"):
+                gate = None
+            else:
+                gate = "INT-AS-001"
+                stage = "M0/profile:m0" if step.endswith(".0") else "M0/profile:m0-kill-fsql"
+        log.emit(step=step, gate=gate, stage=stage,
                  inputs={"fixtures": fixture, "commit": revision, **captured, **receipt_pins},
                  expected={"t": "bool", "v": True, "src": "spec:BD-959"},
                  observed={"t": "bool", "v": bool(ok)}, cmp_op="eq", verdict="PASS" if ok else "FAIL",
@@ -281,13 +340,16 @@ def main():
                 for stage, rid in [("nopr", nopr_id), ("final", final_id)]:
                     row = invoke("show." + stage, ["gate", "show", rid], lambda r:
                                  r["data"]["record_id"] == rid and r["data"]["stage"] == stage)
+                    if row["log_evidence"] != "unverified_digests":
+                        raise RuntimeError("child incorrectly credited with validated evidence")
                     observed[stage] = row["witness_digest"]
                 expected = tl.blake3_hex(b"fpline.ka-rb-01.reviews/1\0" + bytes.fromhex(nopr + final))
                 evidence = scratch / "reviews.ndjson"
                 receipt_log = write_reviews(evidence, cut, candidate, lock, registry, nopr, final, observed)
                 raw = evidence.read_text(encoding="utf-8")
                 before_faults = anchor
-                for fault, text, rule in invalid_reviews(raw):
+                refused_input = next(row for row in log.records if row["step"] == "no.inputs")
+                for fault, text, rule in invalid_reviews(raw, refused_input):
                     try:
                         check_review_pair(text.encode(), nopr, final)
                     except (AssertionError, ValueError):
@@ -317,7 +379,8 @@ def main():
                                "--log-digest", receipt_log["log_digest"].split(":")[1],
                                "--trace-digest", receipt_log["trace_digest"].split(":")[1]]
                 receipt = invoke("registered", body, lambda r:
-                    r["data"]["cell_gate_seq"] == 3 and r["data"]["verdict_digest"] == expected,
+                    r["data"]["cell_gate_seq"] == 3 and r["data"]["verdict_digest"] == expected
+                    and r["data"]["log_evidence"] == "review_testlog",
                     key=KEY)
                 record_id = receipt["record_id"]
                 registered = anchor
@@ -333,12 +396,14 @@ def main():
                 original = invoke("original", ["gate", "show", record_id], lambda r:
                        r["data"]["cas_root"] == receipt["cas_root"] and r["data"]["seq"] == 3
                        and r["data"]["input_digests"] == [nopr, final]
+                       and r["data"]["log_evidence"] == "review_testlog" and r["data"]["log_error"] is None
                        and r["data"]["log_digest"] == receipt_log["log_digest"].split(":")[1]
                        and r["data"]["trace_digest"] == receipt_log["trace_digest"].split(":")[1]
                        and r["data"]["verdict_digest"] == expected
                        and r["data"]["measured_denominators"] == 2 and r["data"]["anchor_id"] == cut)
                 invoke("unavailable", ["gate", "run", "--from-record", final_id], lambda r:
                        r["data"]["cas_payload_verified"] and r["data"]["witness_decoded"]
+                       and r["data"]["log_evidence"] == "unverified_digests"
                        and not r["data"]["reproduced"] and r["data"]["execution_status"] == "unavailable")
                 child("final", "FAIL", 4)
                 current = anchor
@@ -355,6 +420,7 @@ def main():
                            refused, error=(7, 614), fault="ReplayMismatch")
                 invoke("historical", run + ["--expected-digest", expected], lambda r:
                        r["data"]["reproduced"] and r["data"]["verdict_digest"] == expected
+                       and r["data"]["log_evidence"] == "review_testlog" and r["data"]["verification_mode"] == "review_pair"
                        and r["data"]["cell_gate_unchanged"] and r["data"]["anchor_id"] == cut)
                 invoke("old.cut", ["gate", "show", GATE, "--as-of", registered],
                        lambda r: len(r["data"]["records"]) == 3 and r["anchor"] == registered)
@@ -380,7 +446,7 @@ def main():
                 for index in range(2):
                     path = scratch / f"order-{index}.ndjson"
                     report = write_reviews(path, cut, candidate, lock, registry, nopr, fresh,
-                                           observed, final_first=bool(index))
+                                           observed, final_first=bool(index), compare=True)
                     pin = report["log_digest"].split(":")[1]
                     contenders.append((pin, request + ["--testlog-file", str(path),
                                                        "--log-digest", pin, "--expected-digest", digest]))
@@ -497,6 +563,40 @@ def main():
                                            "--expected-digest", digest], lambda r:
                        r["data"]["reproduced"] and r["data"]["verdict_digest"] == digest
                        and r["data"]["cell_gate_unchanged"])
+                # Exercise the selector against the production registry in the
+                # isolated test deployment. The BD-304 inputs are regression
+                # pins only. No installed profile is qualified by this test.
+                sample = ROOT / "tests/fixtures/gate_gate_01/int_as_001_both_profiles_pass/records.ndjson"
+                receipt_pins["profile_cases"] = tl.blake3_file(str(sample))
+                pairs = [json.loads(line) for line in sample.read_bytes().splitlines()]
+                matrix = ["gate", "check", "--gate-id", "INT-AS-001", "--commit", candidate]
+                wanted = {}
+                for i, profile in enumerate(("m0", "m0-kill-fsql")):
+                    stage = "M0/profile:" + profile
+                    key = f"fpline1:{km.WORLD}:gate:INT-AS-001:M0:PROFILE:g{i + 1}"
+                    request = ["gate", "register", "--gate-id", "INT-AS-001", "--commit", candidate,
+                               "--stage", stage, "--outcome", "PASS", "--profile", profile]
+                    invoke("profile.no.pins." + str(i), request, refused, key=key, error=(8, 515))
+                    pins_in = pairs[i]
+                    result = invoke("profile.register." + str(i), request + [
+                        "--log-digest", pins_in["log_digest"], "--trace-digest", pins_in["trace_digest"],
+                        "--measured-denominators", str(pins_in["measured_denominators"])],
+                        lambda r: r["data"]["stage"] == stage and r["data"]["log_evidence"] == "unverified_digests",
+                        key=key)
+                    wanted[stage] = result["record_id"]
+                    if i == 0:
+                        partial_cut = anchor
+                invoke("profile.pair", matrix, lambda r:
+                       r["data"]["satisfied_stages"] == 2 and
+                       {s["stage"]: s["selected_record_id"] for s in r["data"]["stages"]} == wanted)
+                invoke("profile.swapped", matrix + ["--profile", "other"], lambda r:
+                       r["data"]["satisfied_stages"] == 0 and r["data"]["total_stages"] == 2
+                       and all(s["missing_reason"] == "subject_selector_mismatch"
+                               for s in r["data"]["stages"]))
+                invoke("profile.partial", matrix + ["--as-of", partial_cut], lambda r:
+                       r["anchor"] == partial_cut and r["data"]["satisfied_stages"] == 1 and
+                       {s["stage"]: s["missing_reason"] for s in r["data"]["stages"]} ==
+                       {"M0/profile:m0": None, "M0/profile:m0-kill-fsql": "incomplete{missing_profile}"})
             km._stop_daemon(proc, abrupt=epoch < 3)
             proc = None
             if epoch == 1:

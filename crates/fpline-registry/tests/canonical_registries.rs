@@ -95,6 +95,79 @@ fn embedded_verbs_ids_flags_gates_and_stage_catalogue_validate() {
         .collect();
     assert!(!int_as_stages.is_empty(), "INT-AS-001 must have registered M0 stages");
     assert!(!int_as_stages.contains(&"M0"), "INT-AS-001 must not get a phantom duplicate M0 stage");
+    for profile in ["m0", "m0-kill-fsql"] {
+        let stage = format!("M0/profile:{profile}");
+        let spec = m0_cat.show_stage("INT-AS-001", &stage).unwrap();
+        assert_eq!(spec.admission_profile(), Some(profile));
+        assert_eq!(spec.required_scope, format!("profile:{profile}"));
+        assert_eq!(spec.required_subject, format!("subject:INT-AS-001/{stage}"));
+        assert_eq!(spec.claim_kind.as_str(), "P");
+        assert_eq!(spec, gates.build_stage_catalogue(None).unwrap().show_stage("INT-AS-001", &stage).unwrap());
+    }
+}
+
+#[test]
+fn admission_matrix_needs_each_registered_profile_at_the_requested_cut() {
+    use fpline_registry::gate_eval::{
+        CandidateCut, LogValidationState, StageKey, WitnessCandidate, WitnessOutcome, evaluate_gates,
+    };
+    use fpline_registry::hash;
+
+    let cat = CanonicalGates::embedded().build_stage_catalogue(Some("M0")).unwrap();
+    let key = |id: &str| StageKey::new("INT-AS-001", format!("M0/profile:{id}"));
+    let fallback = key("m0-kill-fsql");
+    let mut cut = CandidateCut {
+        commit: "admission".into(), build_profile: "m0".into(), subject: "*".into(),
+        anchor_id: "anc_0000000000000001".into(), anchor_digest: hash(b"cut"),
+        registry_digest: cat.registry_digest(), cut_seq: 2, cut_unix_secs: 20,
+        required_stages: [key("m0"), fallback.clone()].into_iter().collect(),
+        requested_scopes: Default::default(), target_record_id: None,
+    };
+    let candidate = |id: &str, seq: u64| {
+        let stage = format!("M0/profile:{id}");
+        let spec = cat.show_stage("INT-AS-001", &stage).unwrap();
+        WitnessCandidate {
+            record_id: format!("gtr_{seq:016x}"), seq, recorded_at_unix_secs: 10,
+            gate_id: spec.gate_id.clone(), stage, commit: cut.commit.clone(), build_profile: id.into(),
+            subject: spec.required_subject.clone(), scope: spec.required_scope.clone(),
+            registry_digest: cut.registry_digest, anchor_id: cut.anchor_id.clone(),
+            anchor_digest: cut.anchor_digest, witness_anchor_seq: seq, claim_kind: spec.claim_kind,
+            outcome: WitnessOutcome::Pass, measured_denominators: 2,
+            log_state: LogValidationState::Valid {
+                log_digest: hash(format!("log/{id}").as_bytes()),
+                trace_digest: hash(format!("trace/{id}").as_bytes()),
+            },
+            witness_digest: hash(id.as_bytes()), prerequisite_witnesses: Default::default(),
+            prerequisite_equivalences: Default::default(), equivalence_proof: None,
+            owner_decision_id: None, pre_exclusion: None,
+        }
+    };
+    let normal = candidate("m0", 1);
+    let other = candidate("m0-kill-fsql", 2);
+    let check = |cut: &CandidateCut, rows: &[WitnessCandidate]| evaluate_gates(&cat, cut, rows, &[], &[]).unwrap();
+    let partial = check(&cut, std::slice::from_ref(&normal));
+    assert!(partial.stages[&key("m0")].satisfied);
+    assert_eq!(partial.stages[&fallback].missing_reason.as_ref().unwrap().code_token(), "incomplete{missing_profile}");
+    for field in ["profile", "scope", "subject"] {
+        let mut bad = other.clone();
+        match field {
+            "profile" => bad.build_profile.clone_from(&normal.build_profile),
+            "scope" => bad.scope.clone_from(&normal.scope),
+            _ => bad.subject.clone_from(&normal.subject),
+        }
+        let denied = check(&cut, &[normal.clone(), bad]);
+        assert!(!denied.all_satisfied);
+        assert_eq!(denied.stages[&fallback].missing_reason.as_ref().unwrap().code_token(), "subject_selector_mismatch");
+    }
+    let both = [other, normal];
+    let passed = check(&cut, &both);
+    assert!(passed.all_satisfied);
+    assert_eq!(passed.stages[&fallback].selected_record_id.as_ref(), Some(&both[0].record_id));
+    cut.cut_seq = 1;
+    assert!(!check(&cut, &both).all_satisfied);
+    cut.cut_seq = 2;
+    cut.build_profile = "unregistered".into();
+    assert!(!check(&cut, &both).all_satisfied);
 }
 
 #[test]

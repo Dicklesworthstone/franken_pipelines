@@ -117,6 +117,17 @@ pub struct GateStageSpec {
     pub allow_earlier_commit_equivalence: bool,
 }
 
+impl GateStageSpec {
+    /// A named BD-238 stage measures one process graph, including when the
+    /// milestone requests a matrix of normal and fallback builds.
+    #[must_use]
+    pub fn admission_profile(&self) -> Option<&str> {
+        if self.gate_id != "INT-AS-001" { return None; }
+        let (_, name) = self.stage.split_once("/profile:")?;
+        (!name.is_empty() && self.required_scope.strip_prefix("profile:") == Some(name)).then_some(name)
+    }
+}
+
 /// Immutable pinned production gate catalogue with canonical alias index and DAG check.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GateCatalogue {
@@ -431,7 +442,7 @@ pub fn hash_witness_snapshot(candidates: &[WitnessCandidate]) -> Digest {
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum ExclusionReason {
     OutsideCut, SelfWitness, UpstreamExcluded(String), RegistryDigestMismatch, BuildProfileMismatch,
-    AnchorMismatch, ForbiddenScope(String), IncompatibleSubject, IncompatibleScope,
+    AnchorMismatch, ForbiddenScope(String), IncompatibleSubject, IncompatibleScope, SubjectSelectorMismatch,
     EarlierCommitWithoutEquivalence, ClaimKindMismatch, ZeroDigest, LogInvalid(String), LogMissing,
     OutcomeNotPermitted, MissingMeasuredDenominators, MissingNotRunReason, UnregisteredNotRunReason(String),
     StalePrerequisite { prereq: String, detail: String },
@@ -454,6 +465,7 @@ impl ExclusionReason {
             Self::AnchorMismatch => "anchor_mismatch".into(),
             Self::ForbiddenScope(_) => "forbidden_scope".into(),
             Self::IncompatibleSubject => "unrelated_subject".into(),
+            Self::SubjectSelectorMismatch => "subject_selector_mismatch".into(),
             Self::IncompatibleScope => "incompatible_scope".into(),
             Self::EarlierCommitWithoutEquivalence => "earlier_commit_unverified".into(),
             Self::ClaimKindMismatch => "claim_kind_mismatch".into(),
@@ -520,6 +532,7 @@ pub enum MissingReason {
     AnchorMismatch, UnrelatedSubject, IncompatibleScope, EarlierCommitWithoutEquivalence,
     ClaimKindMismatch, OutcomeNotPermitted, MissingMeasuredDenominators,
     MissingNotRunReason, UnregisteredNotRunReason, LogMissing, NoEligibleWitness,
+    MissingProfile, SubjectSelectorMismatch,
 }
 
 impl MissingReason {
@@ -549,6 +562,8 @@ impl MissingReason {
             Self::UnregisteredNotRunReason => "unregistered_not_run_reason".into(),
             Self::LogMissing => "log_missing".into(),
             Self::NoEligibleWitness => "no_eligible_witness".into(),
+            Self::MissingProfile => "incomplete{missing_profile}".into(),
+            Self::SubjectSelectorMismatch => "subject_selector_mismatch".into(),
         }
     }
 }
@@ -974,6 +989,14 @@ fn evaluate_one_stage(
         log_digest: Digest,
         trace_digest: Digest,
     }
+    // A matrix is only meaningful for a candidate belonging to that very
+    // matrix. Other gates retain the normal exact build-profile check.
+    let admission = spec.admission_profile();
+    let member = admission.is_some() && spec.stage.split_once("/profile:").is_some_and(|(milestone, _)| {
+        let stage = format!("{milestone}/profile:{}", cut.build_profile);
+        catalogue.show_stage(&spec.gate_id, &stage).and_then(GateStageSpec::admission_profile)
+            == Some(cut.build_profile.as_str())
+    });
     let mut eligible_lineage: Vec<EligibleEntry<'_>> = Vec::new();
     for w in &stage_candidates {
         if w.seq > cut.cut_seq || w.witness_anchor_seq > cut.cut_seq {
@@ -996,7 +1019,14 @@ fn evaluate_one_stage(
             push_ex(&mut exclusions, &w.record_id, ExclusionReason::RegistryDigestMismatch);
             continue;
         }
-        if w.build_profile != cut.build_profile {
+        if let Some(profile) = admission {
+            if !member || w.build_profile != profile || w.scope != spec.required_scope
+                || w.subject != spec.required_subject
+            {
+                push_ex(&mut exclusions, &w.record_id, ExclusionReason::SubjectSelectorMismatch);
+                continue;
+            }
+        } else if w.build_profile != cut.build_profile {
             push_ex(&mut exclusions, &w.record_id, ExclusionReason::BuildProfileMismatch);
             continue;
         }
@@ -1249,7 +1279,13 @@ fn evaluate_one_stage(
             witness_digests, missing_reason: None, exclusions,
         }
     } else {
-        let missing_reason = override_missing.unwrap_or_else(|| derive_missing_reason(&exclusions));
+        let missing_reason = override_missing.unwrap_or_else(|| {
+            if admission.is_some() && stage_candidates.is_empty() {
+                MissingReason::MissingProfile
+            } else {
+                derive_missing_reason(&exclusions)
+            }
+        });
         StageEvaluation::unsatisfied(spec.gate_id.clone(), spec.stage.clone(), requirement, missing_reason, exclusions)
     }
 }
@@ -1316,6 +1352,7 @@ fn derive_missing_reason(exclusions: &[ExcludedWitness]) -> MissingReason {
             ExclusionReason::SupersededByWithdrawal { by_record_id } => Some((7, MissingReason::SupersededByWithdrawal { by_record_id: by_record_id.clone(), reason: "explicitly withdrawn".into() })),
             ExclusionReason::AnchorMismatch => Some((8, MissingReason::AnchorMismatch)),
             ExclusionReason::EarlierCommitWithoutEquivalence => Some((9, MissingReason::EarlierCommitWithoutEquivalence)),
+            ExclusionReason::SubjectSelectorMismatch => Some((10, MissingReason::SubjectSelectorMismatch)),
             ExclusionReason::IncompatibleSubject => Some((10, MissingReason::UnrelatedSubject)),
             ExclusionReason::IncompatibleScope => Some((11, MissingReason::IncompatibleScope)),
             ExclusionReason::ClaimKindMismatch => Some((12, MissingReason::ClaimKindMismatch)),

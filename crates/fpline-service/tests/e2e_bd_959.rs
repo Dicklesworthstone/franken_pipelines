@@ -33,6 +33,9 @@ fn gate_measurement_replay_across_restart() {
         "unauthorized", "foreign.world", "short", "no.inputs", "no.append", "missing.nopr",
         "truncated", "wrong.producer", "copied.witness", "producer", "counts", "observation", "timestamp", "calendar",
         "overflow", "negative", "padded", "numeric", "decision", "caught", "missed",
+        "manifest.commit", "manifest.stack_lock", "manifest.registry", "manifest.fixtures",
+        "missing.source", "candidate.source", "refusal.exit", "refusal.title",
+        "missing.replay", "swapped.replay",
         "mismatch", "empty.count", "copied.trace", "wrong.log", "wrong.input",
         "rejected.unchanged", "registered", "filtered", "milestone", "retry", "conflict",
         "original", "unavailable", "failed.child", "changed", "substitution", "substitution.cas_root",
@@ -45,6 +48,8 @@ fn gate_measurement_replay_across_restart() {
         "source.forged", "source.disabled", "source.retained", "source.selected",
         "source.lost", "source.pin.lost", "source.restored",
         "lost.client", "lost.conflict", "lost.retry", "lost.history",
+        "profile.swapped", "profile.no.pins.0", "profile.no.pins.1", "profile.register.0",
+        "profile.register.1", "profile.pair", "profile.partial",
         "restart.conflict", "restart.retry", "restart.earlier", "restart.history", "restart.replay",
     ] {
         assert!(rows.iter().any(|r| r.get("step").and_then(|v| v.as_str()) == Some(step)

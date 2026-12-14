@@ -45,6 +45,7 @@ pub(crate) struct CommittedGateRecord {
     pub verdict_digest: Option<Digest>,
     /// Computed for the requested evaluation cut, never written to the ledger.
     measurement_error: Option<&'static str>,
+    log_error: Option<&'static str>,
     pub log_valid: bool,
     pub recorded_at_unix: i64,
     pub anchor_id: String,
@@ -227,18 +228,24 @@ impl ServiceNode {
                 let mut req_str = |k: &str| match map.get(k) { Some(JsonValue::String(s)) => s.clone(), _ => { digests_ok = false; String::new() } };
                 let (record_id, gate_id, stage, commit, build_profile, subject, scope, outcome_str, reason, anchor_id) = (req_str("record_id"), req_str("gate_id"), req_str("stage"), req_str("commit"), req_str("build_profile"), req_str("subject"), req_str("scope"), req_str("outcome"), req_str("reason"), req_str("anchor_id"));
                 let composite = gate_id == "GATE-RB-01" && outcome_str == "PASS" && claim_kind == ClaimKind::K;
-                let log_valid = log_opt.is_some() && trace_opt.is_some() && digests_ok
-                    && (!composite || (verdict_digest == trace_opt
-                        && measured_denominators > 0 && input_digests.len() as u64 >= measured_denominators))
-                    && (!requires_review_pair(&gate_id, &stage, &outcome_str)
-                        || (measured_denominators == 2 && input_digests.len() == 2
-                            && verdict_digest == Some(review_log::verdict(input_digests[0], input_digests[1]))
-                            && map.get("testlog").and_then(JsonValue::as_str)
-                                .and_then(|raw| review_log::verify(raw, &map, &input_digests, self.stack_lock_digest).ok())
-                                == log_opt.zip(trace_opt)));
+                let log_error = if requires_review_pair(&gate_id, &stage, &outcome_str) {
+                    review_log::verify_retained(&map, &input_digests, self.stack_lock_digest,
+                        measured_denominators, verdict_digest, log_opt.zip(trace_opt)).err()
+                } else if map.contains_key("testlog") {
+                    Some("log_invalid:V-07 unexpected test log for this producer")
+                } else if composite && (verdict_digest != trace_opt || measured_denominators == 0
+                    || (input_digests.len() as u64) < measured_denominators
+                    || log_opt != Some(selection_digest(&input_digests)))
+                {
+                    Some("log_invalid:V-18 composite pins differ from the selected witnesses")
+                } else {
+                    None
+                };
+                let log_valid = log_opt.is_some() && trace_opt.is_some() && digests_ok && log_error.is_none();
                 out.push(CommittedGateRecord {
                     verdict_digest,
                     measurement_error: None,
+                    log_error,
                     record_id, seq: batch.seq, gate_id, stage, commit, build_profile, subject, scope, claim_kind, outcome_str, reason, measured_denominators, log_digest: log_opt.unwrap_or(Digest::from_bytes([0u8; 32])), trace_digest: trace_opt.unwrap_or(Digest::from_bytes([0u8; 32])), log_valid, recorded_at_unix, anchor_id, anchor_digest, cas_root: delta.cas_root.map(|d| d.to_hex()).unwrap_or_default(), cited_prerequisites, catalogue_plan_digest, input_digests, filing_cohort_digest, registry_digest,
                 });
             }
@@ -590,8 +597,9 @@ impl ServiceNode {
                     }
                 } else {
                     LogValidationState::Invalid {
-                        violation_id: "corrupt_or_zero_log_digest".into(),
-                        detail: "committed gate witness missing non-zero log_digest/trace_digest".into(),
+                        violation_id: r.log_error.and_then(|s| s.strip_prefix("log_invalid:"))
+                            .and_then(|s| s.split_whitespace().next()).unwrap_or("corrupt_or_zero_log_digest").into(),
+                        detail: r.log_error.unwrap_or("committed gate witness has invalid digests or fields").into(),
                     }
                 };
                 let wd = gate_witness_digest(&r);
@@ -799,7 +807,9 @@ impl ServiceNode {
             ("anchor_digest".into(), JsonValue::string(rec.anchor_digest.to_hex())),
             ("cell_gate_seq".into(), JsonValue::unsigned(rec.seq)),
             ("verdict_digest".into(), cas_map.get("verdict_digest").cloned().unwrap_or(JsonValue::Null)),
-            ("verification_mode".into(), JsonValue::string(if reproduced { "ratebase_composite" } else { "cas_witness_integrity" })),
+            ("log_evidence".into(), JsonValue::string(rec.log_evidence())),
+            ("verification_mode".into(), JsonValue::string(if !reproduced { "cas_witness_integrity" }
+                else if rec.gate_id == "KA-RB-01" { "review_pair" } else { "ratebase_composite" })),
             ("execution_status".into(), JsonValue::string(if reproduced { "matched" } else { "unavailable" })),
             ("reproduced".into(), JsonValue::Bool(reproduced)),
             ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == head_after)),
@@ -814,7 +824,7 @@ impl ServiceNode {
         -> Result<BTreeMap<String, JsonValue>, &'static str>
     {
         if !record.log_valid {
-            return Err("Invalid witness digest, prerequisite or measurement fields.");
+            return Err(record.log_error.unwrap_or("Invalid witness digest, prerequisite or measurement fields."));
         }
         let root = Digest::parse_hex(&record.cas_root).map_err(|_| "Invalid pinned CAS root.")?;
         let (_, bytes) = self.cas.get_verified(root).map_err(|_| "Missing or corrupt pinned CAS payload.")?;
@@ -870,9 +880,12 @@ impl ServiceNode {
                     let group = by_cut.get(&binding).ok_or("Missing original input cut.")?;
                     self.select_gate_inputs(&fields, group.iter().copied(), reruns)
                 });
-                let (inputs, _, count) = selection.as_ref().map_err(|reason| *reason)?;
+                let (inputs, verdict, count) = selection.as_ref().map_err(|reason| *reason)?;
                 if inputs != &record.input_digests || *count as u64 != record.measured_denominators {
                     return Err("Selected witnesses changed. Rerun the producer and register the new result.");
+                }
+                if record.verdict_digest != Some(*verdict) {
+                    return Err("Selected verdict changed. Rerun the producer and register the new result.");
                 }
                 Ok(())
             });
@@ -975,10 +988,7 @@ impl ServiceNode {
                 .ok_or("log_invalid:V-05 supply --testlog-file with the two BD-076 observations")?;
             review_log::verify(raw, fields, &selected, self.stack_lock_digest)?
         } else {
-            let mut log = Hasher::new();
-            log.update(b"fpline.gate.selected-witnesses/1\0");
-            for d in &selected { log.update(d.as_bytes()); }
-            (log.finalize(), digest)
+            (selection_digest(&selected), digest)
         };
         Ok(BTreeMap::from([
             ("verdict_digest".into(), JsonValue::string(digest.to_hex())),
@@ -1330,20 +1340,44 @@ impl ServiceNode {
                 "Supply the measured --outcome or record NOT-RUN with a reason.", ExitCode::Usage, vec![]);
         };
         if !matches!(outcome.as_str(), "PASS" | "FAIL" | "NOT-RUN" | "KILL-TRIGGERED") { return self.reply_refusal("gate.register", 201, "InvalidOutcome", "outcome must be PASS|FAIL|NOT-RUN|KILL-TRIGGERED.", ExitCode::Usage, vec![]); }
-        let claim_kind = match crate::daemon::optional_str_arg(args, "claim_kind", "K") { Ok(s) => s, Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
+        // The profile is a stage selector, never a free-form subject.
+        // Resolve it using the same registry the milestone evaluator reads.
+        let admission = if canon_gate == "INT-AS-001" {
+            let Ok(catalogue) = gates.build_stage_catalogue(None) else {
+                return self.reply_refusal("gate.register", 500, "CatalogueError",
+                    "Cannot resolve the profile admission catalogue.", ExitCode::FoundationIo, vec![]);
+            };
+            let Some(spec) = catalogue.show_stage(canon_gate, stage).filter(|s| s.admission_profile().is_some()) else {
+                return self.reply_refusal("gate.register", 201, "InvalidStage",
+                    "subject_selector_mismatch: use a registered INT-AS-001 profile stage from gate show.",
+                    ExitCode::Usage, vec![]);
+            };
+            Some(spec.clone())
+        } else { None };
+        let default_kind = admission.as_ref().map_or("K", |s| s.claim_kind.as_str());
+        let claim_kind = match crate::daemon::optional_str_arg(args, "claim_kind", default_kind) { Ok(s) => s, Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
         if ClaimKind::parse(claim_kind).filter(|ck| ck.as_str() == claim_kind).is_none() { return self.reply_refusal("gate.register", 201, "InvalidClaimKind", "claim_kind must be exact canonical K|R|D|P|F (no surrounding whitespace).", ExitCode::Usage, vec![]); }
         let commit = match crate::daemon::optional_str_arg(args, "commit", "HEAD") { Ok(s) if !s.is_empty() && s == s.trim() => s, Ok(_) => return self.reply_refusal("gate.register", 201, "InvalidCommit", "commit must be non-empty without surrounding whitespace.", ExitCode::Usage, vec![]), Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
         let build_profile = match crate::daemon::optional_str_arg(args, "profile", "m0") { Ok(s) if !s.is_empty() && s == s.trim() => s, Ok(_) => return self.reply_refusal("gate.register", 201, "InvalidProfile", "profile must be non-empty without surrounding whitespace.", ExitCode::Usage, vec![]), Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
         let subject = match crate::daemon::optional_opt_str_arg(args, "subject") { Ok(Some(s)) => s, Ok(None) => format!("subject:{canon_gate}/{stage}"), Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
-        let scope = match crate::daemon::optional_str_arg(args, "scope", "m0") { Ok(s) => s, Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
+        let default_scope = admission.as_ref().map_or("m0", |s| s.required_scope.as_str());
+        let scope = match crate::daemon::optional_str_arg(args, "scope", default_scope) { Ok(s) => s, Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
+        if let Some(spec) = &admission
+            && (spec.admission_profile() != Some(build_profile) || spec.required_subject != subject
+                || spec.required_scope != scope || spec.claim_kind.as_str() != claim_kind)
+        {
+            return self.reply_refusal("gate.register", 201, "InvalidProfile",
+                &format!("subject_selector_mismatch: {stage} requires --profile {}, subject {}, scope {} and claim {}.",
+                    spec.admission_profile().unwrap_or_default(), spec.required_subject, spec.required_scope, default_kind),
+                ExitCode::Usage, vec![]);
+        }
         let reason = match crate::daemon::optional_str_arg(args, "reason", "") { Ok(s) => s, Err(m) => return self.reply_refusal("gate.register", 201, "InvalidArgument", m, ExitCode::Usage, vec![]) };
         if outcome == "NOT-RUN" && reason.trim().is_empty() {
             return self.reply_refusal("gate.register", 201, "InvalidArgument",
                 "Record why the measurement did not run with --reason.", ExitCode::Usage, vec![]);
         }
         let log_digest = match parse_opt_nonzero_digest_arg(args, "log_digest") {
-            Ok(Some(d)) => d,
-            Ok(None) => hash(format!("fpline.testlog.v1:{canon_gate}:{stage}:{commit}:{outcome}").as_bytes()),
+            Ok(d) => d,
             Err(_) => return self.reply_refusal("gate.register", 201, "InvalidLogDigest", "log_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
         };
         let measured_denominators = match args.get("measured_denominators") {
@@ -1355,10 +1389,18 @@ impl ServiceNode {
             Some(_) => return self.reply_refusal("gate.register", 201, "InvalidMeasuredDenominators", "measured_denominators must be a non-negative integer.", ExitCode::Usage, vec![]),
         };
         let trace_digest = match parse_opt_nonzero_digest_arg(args, "trace_digest") {
-            Ok(Some(d)) => d,
-            Ok(None) => hash(format!("fpline.trace.v1:{canon_gate}:{stage}:{log_digest}").as_bytes()),
+            Ok(d) => d,
             Err(_) => return self.reply_refusal("gate.register", 201, "InvalidTraceDigest", "trace_digest must be a non-zero 64-hex BLAKE3 digest.", ExitCode::Usage, vec![]),
         };
+        if admission.is_some() && (log_digest.is_none() || trace_digest.is_none()
+            || (outcome == "PASS" && (measured_denominators == 0
+                || matches!(args.get("measured_denominators"), None | Some(JsonValue::Null)))))
+        {
+            return self.reply_refusal_for(Some(session), Some("CELL-GATE"), "gate.register",
+                515, "GeneratedOnlyEvidence",
+                "Supply the profile run's --log-digest and --trace-digest and a positive --measured-denominators for PASS.",
+                ExitCode::Verification, vec![]);
+        }
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
         let anchor_opt = match crate::daemon::optional_opt_str_arg(args, "anchor") { Ok(Some(s)) if s.trim().is_empty() => return self.reply_refusal("gate.register", 201, "InvalidAnchor", "anchor must be non-empty.", ExitCode::Usage, vec![]), Ok(o) => o, Err(m) => return self.reply_refusal("gate.register", 201, "InvalidAnchor", m, ExitCode::Usage, vec![]) };
         let (anchor_id, anchor_digest) = if let Some(explicit) = anchor_opt.as_deref().map(str::trim) {
@@ -1426,8 +1468,6 @@ impl ServiceNode {
             ("outcome".into(), JsonValue::string(&outcome)),
             ("reason".into(), JsonValue::string(reason)),
             ("measured_denominators".into(), JsonValue::unsigned(measured_denominators)),
-            ("log_digest".into(), JsonValue::string(log_digest.to_hex())),
-            ("trace_digest".into(), JsonValue::string(trace_digest.to_hex())),
             ("recorded_at_unix".into(), JsonValue::Number(now_unix.to_string())),
             ("anchor_id".into(), JsonValue::string(&anchor_id)),
             ("anchor_digest".into(), JsonValue::string(anchor_digest.to_hex())),
@@ -1493,8 +1533,18 @@ impl ServiceNode {
                 }
                 payload_map.insert(key, value);
             }
+        } else {
+            // Older CI receipts carry opaque pins. Keep their wire format,
+            // but never present those pins as a validated producer log.
+            let log = log_digest.unwrap_or_else(|| hash(format!(
+                "fpline.testlog.v1:{canon_gate}:{stage}:{commit}:{outcome}").as_bytes()));
+            let trace = trace_digest.unwrap_or_else(|| hash(format!(
+                "fpline.trace.v1:{canon_gate}:{stage}:{log}").as_bytes()));
+            payload_map.insert("log_digest".into(), JsonValue::string(log.to_hex()));
+            payload_map.insert("trace_digest".into(), JsonValue::string(trace.to_hex()));
         }
         let measured = payload_map.get("verdict_digest").cloned();
+        let evidence = log_evidence(canon_gate, measured.is_some());
         let outcome_summary = json::encode(&JsonValue::Object(BTreeMap::from([("record_id".into(), JsonValue::string(&record_id)), ("gate_id".into(), JsonValue::string(canon_gate)), ("stage".into(), JsonValue::string(stage)), ("outcome".into(), JsonValue::string(&outcome))])))
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
@@ -1513,6 +1563,7 @@ impl ServiceNode {
         data.insert("outcome".into(), JsonValue::string(&outcome));
         data.insert("cell_gate_seq".into(), JsonValue::unsigned(cell_seq));
         data.insert("cas_root".into(), JsonValue::string(cas_root.to_hex()));
+        data.insert("log_evidence".into(), JsonValue::string(evidence));
         if let Some(digest) = measured { data.insert("verdict_digest".into(), digest); }
         data.insert("ob_m0_stop_open".into(), JsonValue::Bool(stop_state.open));
         data.insert("delivery_stopped".into(), JsonValue::Bool(stop_state.delivery_stopped));
@@ -1864,6 +1915,28 @@ fn requires_review_pair(gate: &str, stage: &str, outcome: &str) -> bool {
     gate == "KA-RB-01" && matches!(stage, "M0" | "m0" | "default") && outcome == "PASS"
 }
 
+fn selection_digest(selected: &[Digest]) -> Digest {
+    let mut log = Hasher::new();
+    log.update(b"fpline.gate.selected-witnesses/1\0");
+    for d in selected { log.update(d.as_bytes()); }
+    log.finalize()
+}
+
+fn log_evidence(gate: &str, measured: bool) -> &'static str {
+    match (gate, measured) {
+        ("KA-RB-01", true) => "review_testlog",
+        ("GATE-RB-01", true) => "selected_witnesses",
+        _ => "unverified_digests",
+    }
+}
+
+impl CommittedGateRecord {
+    fn log_evidence(&self) -> &'static str {
+        if !self.log_valid { return "invalid"; }
+        log_evidence(&self.gate_id, self.verdict_digest.is_some())
+    }
+}
+
 fn gate_witness_digest(r: &CommittedGateRecord) -> Digest {
     hash(format!("gtr:{}:{}:{}", r.record_id, r.seq, r.cas_root).as_bytes())
 }
@@ -1939,6 +2012,7 @@ fn is_permitted_record_non_pass(r: &CommittedGateRecord, spec: Option<&fpline_re
 fn spec_admits_record(r: &CommittedGateRecord, spec: Option<&fpline_registry::gate_eval::GateStageSpec>) -> bool {
     spec.is_none_or(|s| {
         r.claim_kind == s.claim_kind
+            && s.admission_profile().is_none_or(|profile| profile == r.build_profile && r.scope == s.required_scope)
             && (r.subject == s.required_subject || (s.stage == "default" && r.subject == format!("subject:{}/{}", s.gate_id, r.stage)))
             && !s.forbidden_scopes.contains(&r.scope)
     })
@@ -2170,6 +2244,10 @@ fn parse_opt_nonzero_digest_arg(args: &BTreeMap<String, JsonValue>, key: &str) -
 
 fn gate_record_fields(r: CommittedGateRecord) -> BTreeMap<String, JsonValue> {
     BTreeMap::from([
+        ("log_evidence".into(), JsonValue::string(r.log_evidence())),
+        ("log_error".into(), r.log_error.map_or(JsonValue::Null, JsonValue::string)),
+        ("subject".into(), JsonValue::string(&r.subject)),
+        ("scope".into(), JsonValue::string(&r.scope)),
         ("verdict_digest".into(), r.verdict_digest.map_or(JsonValue::Null, |d| JsonValue::string(d.to_hex()))),
         ("witness_digest".into(), JsonValue::string(gate_witness_digest(&r).to_hex())),
         ("trace_digest".into(), JsonValue::string(r.trace_digest.to_hex())),

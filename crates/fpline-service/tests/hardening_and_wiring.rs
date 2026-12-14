@@ -107,6 +107,8 @@ fn register_reviews(node: &mut ServiceNode, cred: &SessionCredential, commit: &s
             ("anchor".into(), cut.clone()),
         ]), Some(&key));
         assert_eq!(exit, ExitCode::Ok, "{receipt:?}");
+        assert_eq!(receipt.get("data").unwrap().get("log_evidence").and_then(JsonValue::as_str),
+            Some("unverified_digests"));
         let root = receipt.get("data").unwrap().get("cas_root").unwrap().as_str().unwrap();
         let (_, bytes) = node.cas().get_verified(fpline_core::Digest::parse_hex(root).unwrap()).unwrap();
         assert_eq!(json::parse(&bytes).unwrap().get("stage").unwrap().as_str(), Some(review));
@@ -2280,6 +2282,86 @@ fn wave9_repair_restart_replay_unkeyed_durability_and_gate_register_strict_args(
     assert_eq!(node4.ledger().active_segment_name(fpline_ledger::ContextId::CellGate), "gen-000002.seg");
 }
 
+#[test]
+fn profile_admission_is_scoped_keyed_and_cut_sensitive() {
+    let dir = temp_dir("bd097_profiles");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x54; 32], None).unwrap();
+    let mut roles = all_roles();
+    roles.insert(ServiceRoleCap::CiGateRunner);
+    let ci = node.sessions_mut().issue("profile-ci", roles, CallerSurface::InteractiveHuman, "fplined", 1000);
+    let check = |node: &mut ServiceNode, prior: Option<&JsonValue>| {
+        let mut args = BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("INT-AS-001")),
+            ("commit".into(), JsonValue::string("profile-cut")),
+        ]);
+        if let Some(anchor) = prior { args.insert("as_of".into(), anchor.clone()); }
+        let (exit, report) = call(node, &ci, "gate.check", args, None);
+        assert_eq!(exit, ExitCode::Ok, "{report:?}");
+        let data = report.get("data").unwrap();
+        let Some(JsonValue::Array(stages)) = data.get("stages") else { panic!("missing profile stages") };
+        assert_eq!(stages.len(), 2);
+        stages.iter().map(|stage| (
+            stage.get("stage").unwrap().as_str().unwrap().to_owned(), stage.clone()
+        )).collect::<BTreeMap<_, _>>()
+    };
+    let normal = "M0/profile:m0";
+    let fallback = "M0/profile:m0-kill-fsql";
+    let missing = JsonValue::string("incomplete{missing_profile}");
+    assert_eq!(check(&mut node, None)[normal].get("missing_reason"), Some(&missing));
+    // Only the two opaque CI pin pairs are taken from BD-304. This exercises
+    // registration and selection, never qualification of an actual build.
+    let inputs = include_str!("../../../tests/fixtures/gate_gate_01/int_as_001_both_profiles_pass/records.ndjson");
+    let mut ids = Vec::new();
+    let mut prior = None;
+    for (i, (profile, line)) in ["m0", "m0-kill-fsql"].into_iter().zip(inputs.lines()).enumerate() {
+        let fixture = json::parse(line.as_bytes()).unwrap();
+        let key = format!("fpline1:sho.deplocal.1:gate:INT-AS-001:M0:PROFILE:g{}", i + 1);
+        let head = node.ledger().head(ContextId::CellGate);
+        let mut args = BTreeMap::from([
+            ("gate_id".into(), JsonValue::string("INT-AS-001")),
+            ("stage".into(), JsonValue::string(format!("M0/profile:{profile}"))),
+            ("profile".into(), JsonValue::string(profile)),
+            ("commit".into(), JsonValue::string("profile-cut")),
+            ("outcome".into(), JsonValue::string("PASS")),
+        ]);
+        for (arg, value) in [
+            ("profile", if i == 0 { "m0-kill-fsql" } else { "m0" }),
+            ("scope", "profile:other"),
+            ("subject", "subject:INT-AS-001/M0/profile:other"),
+            ("stage", "M0/profile:unknown"),
+            ("claim_kind", "K"),
+        ] {
+            let mut bad = args.clone();
+            bad.insert(arg.into(), JsonValue::string(value));
+            let (exit, reply) = call(&mut node, &ci, "gate.register", bad, Some(&key));
+            assert_eq!(exit, ExitCode::Usage, "{reply:?}");
+            assert!(reply.get("refusal").unwrap().get("why").unwrap().as_str().unwrap().contains("subject_selector_mismatch"));
+            assert_eq!(node.ledger().head(ContextId::CellGate), head);
+        }
+        for pin in ["log_digest", "trace_digest", "measured_denominators"] {
+            let (exit, reply) = call(&mut node, &ci, "gate.register", args.clone(), Some(&key));
+            assert_eq!(exit, ExitCode::Verification, "{reply:?}");
+            assert_eq!(reply.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-515"));
+            assert_eq!(node.ledger().head(ContextId::CellGate), head);
+            args.insert(pin.into(), fixture.get(pin).unwrap().clone());
+        }
+        let (exit, reply) = call(&mut node, &ci, "gate.register", args, Some(&key));
+        assert_eq!(exit, ExitCode::Ok, "{reply:?}");
+        assert_eq!(node.ledger().head(ContextId::CellGate).seq, head.seq + 1);
+        ids.push(reply.get("data").unwrap().get("record_id").unwrap().clone());
+        if i == 0 { prior = reply.get("anchor").cloned(); }
+    }
+    assert_eq!(ids.len(), 2);
+    let before = node.ledger().head(ContextId::CellGate);
+    let both = check(&mut node, None);
+    assert_eq!(both[normal].get("selected_record_id"), Some(&ids[0]));
+    assert_eq!(both[fallback].get("selected_record_id"), Some(&ids[1]));
+    let old = check(&mut node, Some(prior.as_ref().expect("first registration anchor")));
+    assert_eq!(old[normal].get("selected_record_id"), Some(&ids[0]));
+    assert_eq!(old[fallback].get("missing_reason"), Some(&missing));
+    assert_eq!(node.ledger().head(ContextId::CellGate), before);
+}
+
 #[cfg(feature = "m0")]
 #[test]
 fn review_rejections_preserve_the_key_and_replay_requires_the_measured_result() {
@@ -2311,6 +2393,11 @@ fn review_rejections_preserve_the_key_and_replay_requires_the_measured_result() 
         (r#""decision":"none""#, r#""decision":"bad decision""#, "V-02"),
         (r#""decision":"none""#, r#""decision":"missed""#, "V-10"),
         (r#""decision":"none""#, r#""decision":"caught""#, "V-10"),
+        (r#","src":"spec:BD-076""#, "", "V-19"),
+        (r#""src":"spec:BD-076""#, r#""src":"candidate:output""#, "V-19"),
+        (r#""src":"spec:BD-076""#, r#""src":null"#, "V-19"),
+        (r#""refusal":null"#, r#""refusal":{"code":"FPLINE-REF-515","title":"WrongTitle"}"#, "V-09"),
+        (r#""tolerance_id":null"#, r#""tolerance_id":"1e-3""#, "V-08"),
     ] {
         let changed = raw.replacen(from, to, 1);
         assert_ne!(changed, raw, "{from}");
@@ -2324,22 +2411,89 @@ fn review_rejections_preserve_the_key_and_replay_requires_the_measured_result() 
         assert!(why.contains(&format!("log_invalid:{rule}")), "{why}");
         assert_eq!(node.ledger().head(ContextId::CellGate), head);
     }
-    let (exit, receipt) = call(&mut node, &ci, "gate.register", args, Some(key));
+    use fpline_formats::testlog::{self, Record, Value, encode_sorted_json};
+    let rows = testlog::decode(raw.as_bytes()).unwrap();
+    let mutate = |index: usize, fields: BTreeMap<String, Value>| {
+        let mut updated = rows.clone();
+        let mut fields = fields;
+        let inputs = encode_sorted_json(&fields["inputs"]).unwrap();
+        fields.insert("inputs_digest".into(), Value::string(format!("blake3:{}", fpline_core::hash::hash(&inputs).to_hex())));
+        updated[index] = Record::from_fields(fields).unwrap();
+        let mut request = args.clone();
+        request.insert("testlog".into(), JsonValue::string(String::from_utf8(testlog::encode(&updated).unwrap()).unwrap()));
+        request
+    };
+    let fields = |index: usize| -> BTreeMap<String, Value> {
+        testlog::KEYS.into_iter().map(|key| (key.into(), rows[index].get(key).unwrap().clone())).collect()
+    };
+    let mut cases = Vec::new();
+    for role in ["commit", "stack_lock", "registry", "fixtures"] {
+        let mut start = fields(0);
+        let Some(Value::Object(inputs)) = start.get_mut("inputs") else { panic!("missing manifest") };
+        inputs.retain(|(k, _)| k != role);
+        cases.push((mutate(0, start), "V-02"));
+    }
+    let mut comparison = fields(1);
+    let witness = comparison["inputs"].get("witness").unwrap().clone();
+    let replay = comparison["observed"].get("v").unwrap().clone();
+    comparison.insert("expected".into(), Value::Object(vec![
+        ("t".into(), Value::string("bool")), ("v".into(), Value::Bool(true)),
+        ("src".into(), Value::string("spec:BD-076")),
+    ]));
+    comparison.insert("observed".into(), Value::Object(vec![
+        ("t".into(), Value::string("bool")), ("v".into(), Value::Bool(witness == replay)),
+    ]));
+    cases.push((mutate(1, comparison.clone()), "V-18"));
+    let mut swapped = comparison.clone();
+    swapped.insert("inputs".into(), Value::Object(vec![
+        ("replay".into(), fields(2)["observed"].get("v").unwrap().clone()),
+        ("witness".into(), witness.clone()),
+    ]));
+    cases.push((mutate(1, swapped), "V-18"));
+    comparison.insert("inputs".into(), Value::Object(vec![
+        ("replay".into(), replay), ("witness".into(), witness),
+    ]));
+    for key in ["observed", "expected"] {
+        let mut wrong = comparison.clone();
+        let Some(Value::Object(obj)) = wrong.get_mut(key) else { panic!("missing comparison") };
+        obj.iter_mut().find(|(name, _)| name == "v").unwrap().1 = Value::Bool(false);
+        cases.push((mutate(1, wrong), "V-18"));
+    }
+    for (bad, rule) in cases {
+        let (exit, response) = call(&mut node, &ci, "gate.register", bad, Some(key));
+        assert_eq!(exit, ExitCode::Verification, "{response:?}");
+        let refusal = response.get("refusal").unwrap();
+        assert_eq!(refusal.get("code").unwrap().as_str(), Some("FPLINE-REF-504"));
+        let why = refusal.get("why").unwrap().as_str().unwrap();
+        assert!(why.contains(&format!("log_invalid:{rule}")), "{why}");
+        assert_eq!(node.ledger().head(ContextId::CellGate), head);
+    }
+    let positive = mutate(1, comparison);
+    let (exit, receipt) = call(&mut node, &ci, "gate.register", positive.clone(), Some(key));
     assert_eq!(exit, ExitCode::Ok, "{receipt:?}");
     let data = receipt.get("data").unwrap();
+    assert_eq!(data.get("log_evidence").and_then(JsonValue::as_str), Some("review_testlog"));
     let id = data.get("record_id").unwrap();
     let registered = node.ledger().head(ContextId::CellGate);
     assert_eq!(registered.seq, head.seq + 1);
     let (exit, shown) = call(&mut node, &ci, "gate.show", BTreeMap::from([("gate_id".into(), id.clone())]), None);
     assert_eq!(exit, ExitCode::Ok);
+    let details = shown.get("data").unwrap();
+    assert_eq!(details.get("log_evidence"), data.get("log_evidence"));
+    assert_eq!(details.get("log_error"), Some(&JsonValue::Null));
+    let raw = positive["testlog"].as_str().unwrap();
+    assert_eq!(details.get("log_digest"), Some(&JsonValue::string(fpline_core::hash::hash(raw.as_bytes()).to_hex())));
     for field in ["cas_root", "witness_digest", "verdict_digest"] {
-        let pin = shown.get("data").unwrap().get(field).unwrap();
+        let pin = details.get(field).unwrap();
         let (exit, reply) = call(&mut node, &ci, "gate.run", BTreeMap::from([
             ("from_record".into(), id.clone()), ("expected_digest".into(), pin.clone()),
         ]), None);
         if field == "verdict_digest" {
             assert_eq!(exit, ExitCode::Ok, "{reply:?}");
-            assert_eq!(reply.get("data").unwrap().get("reproduced"), Some(&JsonValue::Bool(true)));
+            let replay = reply.get("data").unwrap();
+            assert_eq!(replay.get("reproduced"), Some(&JsonValue::Bool(true)));
+            assert_eq!(replay.get("verification_mode").and_then(JsonValue::as_str), Some("review_pair"));
+            assert_eq!(replay.get("log_evidence"), data.get("log_evidence"));
         } else {
             assert_eq!(exit, ExitCode::Authorization, "{reply:?}");
             assert_eq!(reply.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-614"));
