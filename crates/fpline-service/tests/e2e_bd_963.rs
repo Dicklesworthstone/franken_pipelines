@@ -63,6 +63,10 @@ fn authority_changes_between_enqueue_and_dispatch() {
         "stage.unresolved",
         "stage.extra",
         "dispatch.expired",
+        "dispatch.absent",
+        "dispatch.wait",
+        "dispatch.early",
+        "dispatch.gone",
         "allow.revoke.allow",
         "run.end",
     ] {
@@ -107,6 +111,10 @@ fn authority_changes_between_enqueue_and_dispatch() {
         ("cease", 0),
         ("world", 0),
         ("expired", 0),
+        ("absent", 2),
+        ("wait", 1),
+        ("early", 0),
+        ("gone", 2),
     ] {
         for (index, kind) in ["robots", "req"].iter().enumerate() {
             let id = hash(format!("fpline.harvest.{kind}.v1:{rid}").as_bytes());
@@ -143,6 +151,8 @@ fn authority_changes_between_enqueue_and_dispatch() {
         BTreeSet::from([
             "allow1".to_owned(),
             "allow2".to_owned(),
+            "absent".to_owned(),
+            "gone".to_owned(),
             "target".to_owned()
         ])
     );

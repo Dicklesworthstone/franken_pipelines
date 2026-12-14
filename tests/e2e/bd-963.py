@@ -41,6 +41,8 @@ class Origin(ThreadingHTTPServer):
         self.arrived = threading.Event()
         self.resume = threading.Event()
         self.redirect = None
+        self.robots_status = 200
+        self.robots_wait = None
 
     def get_request(self):
         accepted = super().get_request()
@@ -63,12 +65,16 @@ class Handler(BaseHTTPRequestHandler):
             if not s.resume.wait(4):
                 return
         status = {"/redirect": 302, "/retry": 429, "/challenge": 401}.get(self.path, 200)
+        if self.path == PROBE:
+            status = s.robots_status
         data = b"User-agent: *\nAllow: /\n" if self.path == PROBE else BODY
         self.send_response(status)
         if status == 302:
             self.send_header("Location", s.redirect)
         if status == 429:
             self.send_header("Retry-After", "120")
+        if self.path == PROBE and s.robots_wait is not None:
+            self.send_header("Retry-After", str(s.robots_wait))
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -234,7 +240,8 @@ def main():
                                                + ".v1:" + rid).encode()) for p in paths)
         name, exit_code = names[code] if code else (None, 4 if status == "http_error" else 0)
         expected = [exit_code, "refused" if code else status, code, name, True, rid, want,
-                    bool(paths), expected_debits, not paths, True, True, True, True, True]
+                    bool(paths), expected_debits, not paths, True, True, True, True, True,
+                    [(b if target else a).robots_status] if PROBE in paths else []]
         actual = [child.returncode, item["status"], item.get("refusal_code"), item.get("title"),
                   reason is None or reason in item.get("detail", ""), item["request_id"], observed,
                   item["network_attempted"], sorted(e["event"]["debit"] for e in sends), before == checkpoint,
@@ -242,7 +249,8 @@ def main():
                   outcome.get("event") == item, outcome.get("policy_version") == tl.blake3_hex(policy.read_bytes()),
                   outcome.get("governor_checkpoint_digest") == report["governor_checkpoint_digest"] == tl.blake3_hex(checkpoint),
                   item.get("raw_sha256") == hashlib.sha256(BODY).hexdigest() if not code and status == "stored"
-                  else report["stored_count"] == 0]
+                  else report["stored_count"] == 0,
+                  [e["event"]["status"] for e in sends if e["kind"] == "robots"]]
         refusal = {"code": "FPLINE-REF-" + str(item["refusal_code"]), "title": item["title"]} if "refusal_code" in item else None
         check("dispatch." + rid, expected, actual, start, rec, refusal,
               "worker.authority" if code else None)
@@ -319,10 +327,23 @@ def main():
             stage("expired")
             install(review=now - 90 * 86400)
             run("expired", now + 230, [], code=340, reason="expired")
+            install()
+            a.robots_status = 404
+            stage("absent")
+            run("absent", now + 240, [PROBE, "/data"])
+            a.robots_status = 410
+            a.robots_wait = 30
+            stage("wait")
+            run("wait", now + 250, [PROBE], code=345, reason="HostBudgetExceeded")
+            a.robots_wait = None
+            stage("early")
+            run("early", now + 279, [], code=345, reason="HostBudgetExceeded")
+            stage("gone")
+            run("gone", now + 280, [PROBE, "/data"])
             start = time.monotonic()
             rc, env, rec = invoke({})
             rows = env.get("data", {}).get("receipts", [])
-            check("allow.revoke.allow", [0, ["allow1", "allow2", "target"], True, 0, 17],
+            check("allow.revoke.allow", [0, ["absent", "allow1", "allow2", "gone", "target"], True, 0, 21],
                   [rc, sorted(row["request_id"] for row in rows),
                    all(row["loopback_fixture"] and row["raw_sha256"] == hashlib.sha256(BODY).hexdigest() for row in rows),
                    len(list(pending.glob("*.json"))), len(list((h / "processed_plans").glob("*.json")))], start, rec)
