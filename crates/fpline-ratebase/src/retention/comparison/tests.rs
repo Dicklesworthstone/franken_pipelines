@@ -105,7 +105,7 @@ fn admitted_candidate(ledger: &FuelRetentionLedger) -> Result<Report, RetentionE
         .keys()
         .map(|key| (key.clone(), ComparisonForm::Combined))
         .collect();
-    super::candidate(ledger, &forms)
+    super::candidate(ledger, &forms, &BTreeMap::new())
 }
 
 #[test]
@@ -472,7 +472,7 @@ fn no_rounding_or_saturation_in_a_filed_comparison() {
 #[test]
 fn generic_component_never_supplies_the_missing_comparison_form() {
     let ledger = build(vec![inputs("C000626", 2023, "main")]);
-    let report = super::candidate(&ledger, &BTreeMap::new()).unwrap();
+    let report = super::candidate(&ledger, &BTreeMap::new(), &BTreeMap::new()).unwrap();
     assert_eq!(first(&report).component, Component::Unresolved);
     assert_eq!(first(&report).difference_dth, None);
     assert_eq!(
@@ -492,7 +492,7 @@ fn generic_component_never_supplies_the_missing_comparison_form() {
     let mut key = ledger.rows.keys().next().unwrap().clone();
     key.year = 2022;
     assert_eq!(
-        super::candidate(&ledger, &BTreeMap::from([(key, ComparisonForm::Combined)])),
+        super::candidate(&ledger, &BTreeMap::from([(key, ComparisonForm::Combined)]), &BTreeMap::new()),
         Err(RetentionError::SourceMismatch)
     );
 }
@@ -512,4 +512,149 @@ fn absolute_tariff_difference_is_checked_without_saturation() {
         admitted_candidate(&ledger),
         Err(RetentionError::ArithmeticOverflow)
     );
+}
+
+fn tracker_ledger() -> FuelRetentionLedger {
+    let (filing, mut input) = inputs("C000626", 2023, "main");
+    let basis = input.tariff.as_mut().unwrap();
+    let ClauseTerms::FixedRetention(zones) = &basis.terms else { unreachable!() };
+    basis.terms = ClauseTerms::Tracker {
+        zones: zones.clone(),
+        opening: value(10, "tracker opening"),
+        true_up_posted: value(3, "tracker settled credits"),
+    };
+    build(vec![(filing, input)])
+}
+
+/// Hand-specified private proof only for the pure arithmetic regression. Live
+/// callers construct this type from a selected original LegalView; native
+/// service tests exercise that separate authority/source admission.
+fn coverage_fixture(ledger: &FuelRetentionLedger) -> TrueUpCoverage {
+    let row = ledger.rows.values().next().unwrap();
+    let year = row.filing.key.year;
+    let boundary = |year| Instant::from_utc(fpline_time::CivilDate::new(year, 1, 1).unwrap(), 0, 0, 0).unwrap();
+    TrueUpCoverage {
+        key: row.filing.key.clone(),
+        service: row.tariff.as_ref().unwrap().service.clone(),
+        covered: TimeInterval::new(boundary(year), boundary(year + 1)).unwrap(),
+        period: ScopeId::parse("synthetic-covered-period").unwrap(),
+        cut: QueryCut::new(fpline_units::RuntimeId::parse(
+            &format!("anc_{}", hash(b"synthetic coverage anchor"))).unwrap(), 1, ledger.cut).unwrap(),
+        fact: LegalFactId::parse(&format!("lf_{}", hash(b"synthetic true-up filing"))).unwrap(),
+        source: source("synthetic true-up original clause"),
+        witness: hash(b"synthetic true-up status witness"),
+    }
+}
+
+#[test]
+fn a_cited_true_up_covers_the_filed_comparison_without_changing_the_account() {
+    let ledger = tracker_ledger();
+    let proof = coverage_fixture(&ledger);
+    let forms = BTreeMap::from([(proof.key.clone(), ComparisonForm::Combined)]);
+    let uncovered = candidate(&ledger, &forms, &BTreeMap::new()).unwrap();
+    assert_eq!(first(&uncovered).disposition,
+        Disposition::Unclassified(UnclassifiedCause::TrueUpCoverageRequired));
+    let covered = candidate(&ledger, &forms,
+        &BTreeMap::from([(proof.key.clone(), proof)])).unwrap();
+    assert_eq!(first(&covered).disposition, Disposition::Accounted(AccountedCause::TrackerItem));
+    assert_eq!(first(&covered).difference_dth, first(&uncovered).difference_dth);
+    assert_eq!(first(&covered).used_dth, first(&uncovered).used_dth);
+    assert_eq!(first(&covered).retained_dth, first(&uncovered).retained_dth);
+    assert_eq!((covered.total.complete, covered.total.covered, covered.total.accounted,
+        covered.total.pending_classification, covered.total.unclassified), (1, 1, 1, 0, 0));
+    assert_eq!(first(&covered).tariff_consistency, TariffConsistency::NotEvaluated);
+    let ClauseTerms::Tracker { opening, true_up_posted, .. } = &ledger.rows.values().next().unwrap().tariff.as_ref().unwrap().terms
+        else { unreachable!() };
+    assert_eq!(opening.amount(), Some(Rational::from_integer(10)));
+    assert_eq!(true_up_posted.amount(), Some(Rational::from_integer(3)));
+}
+
+#[test]
+fn true_up_evidence_cannot_supply_a_missing_form_or_filed_operand() {
+    let mut ledger = tracker_ledger();
+    let proof = coverage_fixture(&ledger);
+    let forms = BTreeMap::from([(proof.key.clone(), ComparisonForm::Combined)]);
+    let proofs = BTreeMap::from([(proof.key.clone(), proof)]);
+    let report = candidate(&ledger, &BTreeMap::new(), &proofs).unwrap();
+    assert_eq!(first(&report).disposition,
+        Disposition::Unclassified(UnclassifiedCause::ComparisonFormUnresolved));
+    assert_eq!(first(&report).difference_dth, None);
+    ledger.rows.values_mut().next().unwrap().filed.retained_fuel = FiledDth::Absent;
+    let report = candidate(&ledger, &forms, &proofs).unwrap();
+    assert_eq!(first(&report).disposition,
+        Disposition::Unsupported(UnsupportedCause::RetentionFiledUnderOtherElement));
+    assert_eq!(first(&report).difference_dth, None);
+}
+
+#[test]
+fn exact_footing_remains_the_primary_disposition_with_a_cited_true_up() {
+    let mut ledger = tracker_ledger();
+    ledger.rows.values_mut().next().unwrap().filed.retained_fuel = value(480_000, "exact tracker retention");
+    let proof = coverage_fixture(&ledger);
+    let forms = BTreeMap::from([(proof.key.clone(), ComparisonForm::Combined)]);
+    let report = candidate(&ledger, &forms, &BTreeMap::from([(proof.key.clone(), proof)])).unwrap();
+    assert_eq!(first(&report).disposition, Disposition::Accounted(AccountedCause::Foots));
+    assert_eq!(first(&report).difference_dth, Some(Rational::ZERO));
+}
+
+#[test]
+fn a_true_up_handoff_cannot_cross_scope_service_cut_or_mechanism() {
+    let ledger = tracker_ledger();
+    let original = coverage_fixture(&ledger);
+    let key = original.key.clone();
+    let forms = BTreeMap::from([(key.clone(), ComparisonForm::Combined)]);
+    let run = |proof| candidate(&ledger, &forms, &BTreeMap::from([(key.clone(), proof)]));
+    let mut proof = original.clone();
+    proof.key.year -= 1;
+    assert_eq!(run(proof), Err(RetentionError::SourceMismatch));
+    let mut proof = original.clone();
+    proof.service = ScopeId::parse("another-service").unwrap();
+    assert_eq!(run(proof), Err(RetentionError::SourceMismatch));
+    let mut proof = original.clone();
+    proof.cut = QueryCut::new(proof.cut.anchor().clone(), proof.cut.sequence(), Instant::from_unix_seconds(101)).unwrap();
+    assert_eq!(run(proof), Err(RetentionError::AvailabilityLookahead));
+    let mut proof = original.clone();
+    proof.cut = QueryCut::new(proof.cut.anchor().clone(), proof.cut.sequence(), Instant::from_unix_seconds(99)).unwrap();
+    assert_eq!(run(proof), Err(RetentionError::SourceMismatch));
+    let mut proof = original.clone();
+    proof.witness = Digest::from_bytes([0; 32]);
+    assert_eq!(run(proof), Err(RetentionError::SourceMismatch));
+    let mut other_key = key.clone();
+    other_key.year -= 1;
+    assert_eq!(candidate(&ledger, &forms, &BTreeMap::from([(other_key, original.clone())])),
+        Err(RetentionError::SourceMismatch));
+    let fixed = build(vec![inputs("C000626", 2023, "main")]);
+    assert_eq!(candidate(&fixed, &forms, &BTreeMap::from([(key, original)])),
+        Err(RetentionError::SourceMismatch));
+}
+
+#[test]
+fn true_up_coverage_requires_the_complete_matching_source_calendar_year() {
+    let ledger = tracker_ledger();
+    let original = coverage_fixture(&ledger);
+    let key = original.key.clone();
+    let forms = BTreeMap::from([(key.clone(), ComparisonForm::Combined)]);
+    let date = |year, month, day| Instant::from_utc(
+        fpline_time::CivilDate::new(year, month, day).unwrap(), 0, 0, 0).unwrap();
+    let run = |proof| candidate(&ledger, &forms, &BTreeMap::from([(key.clone(), proof)]));
+    for covered in [
+        TimeInterval::new(date(2022, 1, 1), date(2023, 1, 1)).unwrap(),
+        TimeInterval::new(date(2023, 1, 1), date(2023, 7, 1)).unwrap(),
+        TimeInterval::new(date(2023, 1, 2), date(2024, 1, 2)).unwrap(),
+        TimeInterval::new(date(2023, 1, 1).checked_add_seconds(1).unwrap(),
+            date(2024, 1, 1).checked_add_seconds(1).unwrap()).unwrap(),
+        TimeInterval::new(date(2023, 1, 1), date(2024, 1, 1).checked_add_seconds(60).unwrap()).unwrap(),
+        TimeInterval::new(date(2023, 1, 1).checked_add_seconds(15 * 3600).unwrap(),
+            date(2024, 1, 1).checked_add_seconds(15 * 3600).unwrap()).unwrap(),
+    ] {
+        let mut proof = original.clone();
+        proof.covered = covered;
+        assert_eq!(run(proof), Err(RetentionError::SourceMismatch));
+    }
+    // Preserve the source owner's admitted civil offset instead of substituting UTC.
+    let mut proof = original;
+    proof.covered = TimeInterval::new(date(2023, 1, 1).checked_add_seconds(5 * 3600).unwrap(),
+        date(2024, 1, 1).checked_add_seconds(5 * 3600).unwrap()).unwrap();
+    assert_eq!(first(&run(proof).unwrap()).disposition,
+        Disposition::Accounted(AccountedCause::TrackerItem));
 }

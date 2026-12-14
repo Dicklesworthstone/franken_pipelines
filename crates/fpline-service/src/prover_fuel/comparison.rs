@@ -10,7 +10,7 @@ fn tally(value: &Tally) -> JsonValue {
         ("complete", count(value.complete)),
         ("covered", count(value.covered)),
         ("accounted", count(value.accounted)),
-        // No documentary classification evidence is admitted on this path.
+        // These causes still require independent documentary adjudication.
         ("cleaning_hazards", count(0)),
         ("issuer_discrepancies", count(0)),
         ("unsupported", count(value.unsupported)),

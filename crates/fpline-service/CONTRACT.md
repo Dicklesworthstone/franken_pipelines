@@ -1084,9 +1084,10 @@ missing tariff determinant is `accounted{fixed_retention}` while its separate
 tariff-consistency leg is `unsupported{missing_basis}`. When that leg has its
 operands, it exposes both the signed and absolute difference between filed
 retention and the rate-times-quantity total, without guessing a registered
-tolerance. Nonzero tracker cases await cited true-up period coverage; a posted
-credit or settlement date does not establish that coverage. These feasible
-cases remain covered while their classifications are pending.
+tolerance. A nonzero tracker case is `accounted{tracker_item}` only with the
+original filed true-up coverage described below. A posted credit or settlement
+date does not establish that coverage. Cases lacking it remain feasible and
+covered while classification is pending.
 
 Population counts distinguish feasibility from classification:
 `complete = covered + unsupported + unresolved_form`, and on this implemented
@@ -1100,7 +1101,89 @@ fuel ledger and E104 calculation keep their separate definitions.
 This is the candidate calculation, not the independent BD-792 census or a
 KA-MEAS-05 stage result. `independent_census` is null, `stage_witness` is withheld,
 and `known_answer_qualified` and `physical_attribution` remain false. Separate
-fuel/LAUF percentages, registered tariff-consistency tolerances, cited true-up
-coverage, documentary exception causes and independent census reconciliation
+fuel/LAUF percentages, registered tariff-consistency tolerances,
+documentary exception causes and independent census reconciliation
 require their own source-backed inputs. No missing prerequisite is turned into
 a cleaning hazard, issuer discrepancy or qualified pass.
+
+## Source-backed tracker projections and filed true-up coverage
+
+`fpline.fuel-capture/5` extends the version-four term with exactly two mandatory
+nullable fields: `tracker_projection` and `true_up_coverage` (ten fields total).
+Both nonnull extensions require `tracker_with_true_up`. They are independent:
+a forecast projection does not establish an original filing, and a filed true-up
+does not settle a balance or supply a forecast. Versions one through four retain
+their existing shapes and interpretation. New output fields appear only when
+their corresponding source input is present.
+
+A `tracker_projection` has exactly eight fields: `start_unix_secs`,
+`end_unix_secs`, `forecast_cost`, `forecast_determinant`, `policy`, `clause`,
+`floor` and `cap`. The supported policy is
+`"full_liquidation_without_interest"`: the complete prior closing balance is
+liquidated in the immediately following annual period, without lag, smoothing,
+interest or separately forecast settlement credits. The retained source owner
+must explicitly interpret that rule from the original clause.
+
+Each forecast is null or the existing three-field original FilingFact selector
+(`fact_id`, `source_sha256`, `system_axis`). Both historical-public and
+operational histories must select that pinned original at the actual decision
+cut, with the exact CID, system, next-period support and admitted Dth basis.
+Original publication must be no later than the projected period's start.
+The next annual period preserves the original census's whole-minute civil offset
+within its supported ±14-hour range; an implicit UTC calendar never replaces it.
+A later reconstruction is labelled `prospective_at_decision: false`.
+
+The projection `clause` has exactly `instrument`, `legal_fact`,
+`source_sha256`, `clause_start` and `clause_end`. Its selected operative legal
+record must cover the entire projected period. Original clause bytes must hash
+to the admitted legal payload. A floor or cap is null or exactly `start`,
+`end` and `unit` (`"fraction"` or `"percent"`) within those same original
+bytes. Whole-token exact decimal parsing preserves signed values and source
+precision. Bounds have no implicit ±100% limit; fixed-retention percentages
+retain their separate existing fraction validation. Unknown policy variants,
+supplied amounts and malformed or mismatched selectors refuse.
+
+The resolver authenticates forecast and policy evidence before constructing
+the annual ledger. The tariff witness commits those original selections.
+After the ledger computes `tracker_balance_dth`, the service passes that
+assessed closing balance once as the next opening to `fpline_tariff::tracker`.
+The returned `tracker_projection` retains raw/applied rates, projected recovery,
+residual carry, complete source selections and an immutable input-sensitive
+digest. Missing opening or absent/nil forecast facts remain typed incomplete.
+Rendering reads no further source material and introduces no digest cycle.
+This calculation creates no filed percentage, issued true-up or billing effect.
+
+A `true_up_coverage` has exactly eleven fields: `legal_fact`, `instrument`,
+`service`, `period`, `covered_start_unix_secs`, `covered_end_unix_secs`,
+`effective_start_unix_secs`, `effective_end_unix_secs`, `source_sha256`,
+`clause_start` and `clause_end`. The service must match the current tariff
+instrument, and the covered account interval must equal the complete admitted
+annual census period. The separate legal-effective interval selects the original
+true-up instrument; it never substitutes for the account dates. The declared
+period token must match the legal record's actual `Retroactivity::TrueUp`.
+
+The original true-up must be a `FilingAct` or `TariffRecord` issued by the case's
+transporter, with a clause payload and a cut-bound status witness. `Filed` is
+sufficient documentary filing evidence. Operative statuses, including remand
+without vacatur, retain all review and refund conditions; vacated, suspended,
+rejected, withdrawn, superseded or expired records do not establish coverage.
+Original retained source bytes and the exact clause range must agree with both
+the source digest and legal payload hash. Source-owner interpretation explicitly
+owns the service relationship and covered dates.
+
+Both read endpoints expose this evidence at
+`tariff_evidence.true_up_coverage`, identically on ledger and candidate rows.
+A valid proof changes a feasible nonzero combined tracker case to
+`accounted{tracker_item}`. Exact equality remains `accounted{foots}`; missing
+form or filed operands keep their existing dispositions. Coverage does not
+change any reported amount, tracker balance, owner/holder attribution or
+settlement state. Complete-population counts still precede all display filters.
+
+All new sources remain inside the existing aggregate filing/legal disclosure
+preflight. Current rights are rechecked before CAS access, including after
+restart and when the request uses an older retained snapshot. The source-backed
+regressions exercise original selections, malformed scope and timing, caps and
+floors, missing evidence, refusal, repeatability and source-right revocation.
+They require the prescribed Rust runner; their presence is not a runtime PASS,
+independent census qualification or completion of the real prepare/effect,
+BillingIssuer or TrackerFiler lifecycle.

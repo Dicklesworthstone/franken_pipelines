@@ -69,6 +69,8 @@ struct Declaration {
     basis: DeclarationBasis,
     tracker: Option<tracker::TrackerInputs>,
     comparison_form: Option<ComparisonForm>,
+    tracker_projection: Option<projection::ProjectionInputs>,
+    true_up_coverage: Option<coverage::CoverageInputs>,
 }
 
 #[derive(Clone, Debug)]
@@ -160,6 +162,7 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
         "fpline.fuel-capture/2" => 2,
         "fpline.fuel-capture/3" => 3,
         "fpline.fuel-capture/4" => 4,
+        "fpline.fuel-capture/5" => 5,
         _ => return None,
     };
     let JsonValue::Array(rows) = value.get("terms")? else { return None; };
@@ -167,7 +170,8 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
     let mut result = BTreeMap::new();
     for row in rows {
         let JsonValue::Object(fields) = row else { return None; };
-        if fields.len() != if matches!(version, 2 | 4) { 8 } else { 7 } { return None; }
+        let field_count = match version { 5 => 10, 2 | 4 => 8, _ => 7 };
+        if fields.len() != field_count { return None; }
         let term = ScopeId::parse(row.get("term")?.as_str()?).ok()?;
         let suffix = term.as_str().strip_prefix("fuel-lauf-")?;
         if suffix.len() != 64 || !suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
@@ -190,14 +194,14 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
                 _ => return None,
             }
         } else { None };
-        let comparison_form = if version == 4 {
+        let comparison_form = if version >= 4 {
             match row.get("comparison_form")? {
                 JsonValue::Null => None,
                 JsonValue::String(form) if form == "combined" => Some(ComparisonForm::Combined),
                 _ => return None,
             }
         } else { None };
-        let basis = if version == 4 {
+        let basis = if version >= 4 {
             declaration_basis(row.get("basis")?)?
         } else if version == 3 {
             DeclarationBasis::Slices(slices::SliceSchedule::decode(row.get("slices")?)?)
@@ -207,17 +211,31 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
                 rate: rate_selector(row.get("rate")?)?,
             }
         };
+        let tracker_projection = if version == 5 {
+            match (mechanism, row.get("tracker_projection")?) {
+                (_, JsonValue::Null) => None,
+                (Mechanism::Tracker(_), value) => Some(projection::ProjectionInputs::decode(value)?),
+                _ => return None,
+            }
+        } else { None };
+        let true_up_coverage = if version == 5 {
+            match (mechanism, row.get("true_up_coverage")?) {
+                (_, JsonValue::Null) => None,
+                (Mechanism::Tracker(_), value) => Some(coverage::CoverageInputs::decode(value)?),
+                _ => return None,
+            }
+        } else { None };
         let declaration = Declaration {
             filing_source: SourceSha256::parse_hex(row.get("filing_source_sha256")?.as_str()?).ok()?,
             instrument: ScopeId::parse(row.get("instrument")?.as_str()?).ok()?,
-            mechanism, basis, tracker, comparison_form,
+            mechanism, basis, tracker, comparison_form, tracker_projection, true_up_coverage,
         };
         if result.insert(term, declaration).is_some() { return None; }
     }
     Some(result)
 }
 
-fn term(key: &CensusKey) -> Option<ScopeId> {
+pub(super) fn term(key: &CensusKey) -> Option<ScopeId> {
     let digest = hash(&json::encode(&super::key(key)).ok()?);
     ScopeId::parse(&format!("fuel-lauf-{digest}")).ok()
 }
@@ -303,7 +321,7 @@ pub(super) fn prepare_for_read(node: &ServiceNode, anchor: &Anchor,
 
 /// Bounded decimal tokens only: the source owner specifies whether the
 /// printed number is a fraction or percentage. No float or inferred unit.
-pub(super) fn fraction(token: &[u8], percent: bool) -> Option<Rational> {
+pub(super) fn exact_decimal(token: &[u8], percent: bool) -> Option<Rational> {
     let raw = std::str::from_utf8(token).ok()?;
     let negative = raw.starts_with('-');
     let raw = raw.strip_prefix('-').unwrap_or(raw);
@@ -314,7 +332,13 @@ pub(super) fn fraction(token: &[u8], percent: bool) -> Option<Rational> {
     let mantissa = whole.bytes().chain(fractional.bytes()).try_fold(0_i128,
         |n, b| n.checked_mul(10)?.checked_add(i128::from(b - b'0')))?;
     let scale = u8::try_from(fractional.len()).ok()?.checked_add(if percent { 2 } else { 0 })?;
-    let value = Rational::from_decimal(if negative { mantissa.checked_neg()? } else { mantissa }, scale).ok()?;
+    Rational::from_decimal(if negative { mantissa.checked_neg()? } else { mantissa }, scale).ok()
+}
+
+/// Annual retention percentages retain their physical fraction bound. Tracker
+/// policy bounds use the same exact parser without inventing an implicit cap.
+pub(super) fn fraction(token: &[u8], percent: bool) -> Option<Rational> {
+    let value = exact_decimal(token, percent)?;
     (value.checked_sub(Rational::ONE).ok()?.numerator() <= 0
         && value.checked_add(Rational::ONE).ok()?.numerator() >= 0).then_some(value)
 }
@@ -362,6 +386,7 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
     // cut, while the Page 520 population keeps its frozen earlier cut.
     let needs_tracker = declarations.values().any(|declaration| declaration.tracker.as_ref()
         .is_some_and(tracker::TrackerInputs::has_operands)
+        || declaration.tracker_projection.as_ref().is_some_and(projection::ProjectionInputs::has_operands)
         || matches!(&declaration.basis, DeclarationBasis::Slices(schedule) if schedule.has_operands()));
     let tracker_state = if needs_tracker {
         let Projected::Visible(state) = crate::filing_store::filing_consumer_state(
@@ -373,6 +398,7 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
         anchor.contexts.get(&ContextId::CellFil).ok_or(270_u16)?.seq, decided_at).map_err(|_| 201_u16)?;
     let mut inputs = evidence.inputs.clone();
     let mut clauses = BTreeMap::new();
+    let mut projections = BTreeMap::new();
     for (key, row) in &census.rows {
         let id = term(key).ok_or(201_u16)?;
         let Some(declaration) = declarations.get(&id) else { continue; };
@@ -408,6 +434,14 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
             Some(tracker::resolve(input, tracker_state.as_ref().ok_or(270_u16)?, key,
                 period, evidence.energy_basis.as_ref().ok_or(270_u16)?, &tracker_cut, context)?)
         } else { None };
+        let projection = declaration.tracker_projection.as_ref().map(|input|
+            projection::resolve(node, input, key, period, tracker_state.as_ref(),
+                evidence.energy_basis.as_ref(), &tracker_cut, context, anchor, registry, reader)
+        ).transpose()?;
+        let coverage = declaration.true_up_coverage.as_ref().map(|input|
+            coverage::resolve(node, input, key, period, &declaration.instrument,
+                &legal_scope(&reader.scope).ok_or(201_u16)?, registry, context, anchor, decided_at)
+        ).transpose()?;
         let mut witness_body = match &resolved_basis {
             ResolvedBasis::Annual { evidence: clause, .. } => {
                 let zone = zones.values().next().ok_or(270_u16)?;
@@ -442,6 +476,14 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
             fields.insert("schema".into(), text("fpline.retention-tariff-basis/4"));
             fields.insert("comparison_form".into(), text(form.as_str()));
         }
+        if projection.is_some() || coverage.is_some() {
+            let JsonValue::Object(fields) = &mut witness_body else { return Err(201); };
+            fields.insert("schema".into(), text("fpline.retention-tariff-basis/5"));
+            fields.insert("tracker_projection_sources".into(),
+                projection.as_ref().map_or(JsonValue::Null, |value| value.evidence.clone()));
+            fields.insert("true_up_coverage".into(),
+                coverage.as_ref().map_or(JsonValue::Null, |value| value.evidence.clone()));
+        }
         let witness = hash(&json::encode(&witness_body).map_err(|_| 201_u16)?);
         let terms = match declaration.mechanism {
             Mechanism::Fixed => ClauseTerms::FixedRetention(zones),
@@ -451,6 +493,11 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
                 true_up_posted: account.as_ref().map_or(FiledDth::Absent, |value| value.true_up_posted),
             },
         };
+        if let Some(projection) = projection { projections.insert(key.clone(), projection); }
+        if let Some(coverage) = coverage {
+            evidence.true_up_coverage.insert(key.clone(), coverage.coverage);
+            evidence.true_up_sources.insert(key.clone(), coverage.evidence);
+        }
         if let Some(account) = account { evidence.tracker_sources.insert(key.clone(), account.evidence); }
         if let Some(slices) = basis_evidence { evidence.tariff_slices.insert(key.clone(), slices); }
         if let Some(form) = declaration.comparison_form { evidence.comparison_forms.insert(key.clone(), form); }
@@ -477,6 +524,10 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
     if clauses.len() != declarations.len() { return Err(270); }
     let ledger = retention::ledger_at_cut(census, &inputs, decided_at)
         .map_err(|error| error.refusal_code())?;
+    for (key, projection) in projections {
+        let row = ledger.rows.get(&key).ok_or(270_u16)?;
+        evidence.tracker_projections.insert(key, projection.render(row)?);
+    }
     Ok(ResolvedRetention { ledger, source: declared.source, interpretation: declared.interpretation, clauses })
 }
 
@@ -844,5 +895,115 @@ mod tests {
         }
         assert_eq!(fraction(b"100.001", true), None);
         assert_eq!(fraction(b"1.0001", false), None);
+    }
+
+    fn version_five(tracker: bool) -> JsonValue {
+        let mut value = version_four(annual_basis(), text("combined"));
+        fields(&mut value).insert("schema".into(), text("fpline.fuel-capture/5"));
+        let row = row_fields(&mut value);
+        if tracker {
+            row.insert("mechanism".into(), text("tracker_with_true_up"));
+            row.insert("settlement_unix_secs".into(), count(300));
+        }
+        row.insert("tracker_projection".into(), JsonValue::Null);
+        row.insert("true_up_coverage".into(), JsonValue::Null);
+        value
+    }
+
+    fn projection_selector() -> JsonValue {
+        object([
+            ("start_unix_secs", count(200)), ("end_unix_secs", count(300)),
+            ("forecast_cost", JsonValue::Null), ("forecast_determinant", JsonValue::Null),
+            ("policy", text("full_liquidation_without_interest")),
+            ("clause", object([
+                ("instrument", text("next-period-tracker")),
+                ("legal_fact", text(format!("lf_{}", "ef".repeat(32)))),
+                ("source_sha256", text("ab".repeat(32))),
+                ("clause_start", count(0)), ("clause_end", count(12)),
+            ])),
+            ("floor", JsonValue::Null), ("cap", JsonValue::Null),
+        ])
+    }
+
+    fn coverage_selector() -> JsonValue {
+        object([
+            ("legal_fact", text(format!("lf_{}", "ef".repeat(32)))),
+            ("instrument", text("true-up-filing")), ("service", text("tariff-fuel")),
+            ("period", text("tracker-2025")),
+            ("covered_start_unix_secs", count(100)), ("covered_end_unix_secs", count(200)),
+            ("effective_start_unix_secs", count(200)), ("effective_end_unix_secs", count(300)),
+            ("source_sha256", text("ab".repeat(32))),
+            ("clause_start", count(0)), ("clause_end", count(12)),
+        ])
+    }
+
+    #[test]
+    fn version_five_admits_independent_projection_and_filed_coverage_selectors() {
+        for projection in [false, true] {
+            for coverage in [false, true] {
+                let mut value = version_five(true);
+                let row = row_fields(&mut value);
+                if projection { row.insert("tracker_projection".into(), projection_selector()); }
+                if coverage { row.insert("true_up_coverage".into(), coverage_selector()); }
+                let declaration = decode(&value).unwrap();
+                assert_eq!(declaration.tracker_projection.is_some(), projection);
+                assert_eq!(declaration.true_up_coverage.is_some(), coverage);
+                assert_eq!(declaration.comparison_form, Some(ComparisonForm::Combined));
+                assert!(declaration.tracker.is_none());
+            }
+        }
+        assert!(decode(&version_five(false)).is_some());
+    }
+
+    #[test]
+    fn version_five_rejects_missing_extra_and_nontracker_source_extensions() {
+        for name in ["tracker_projection", "true_up_coverage"] {
+            let mut missing = version_five(true);
+            row_fields(&mut missing).remove(name);
+            assert!(decode(&missing).is_none());
+        }
+        for (name, selector) in [
+            ("tracker_projection", projection_selector()),
+            ("true_up_coverage", coverage_selector()),
+        ] {
+            let mut fixed = version_five(false);
+            row_fields(&mut fixed).insert(name.into(), selector.clone());
+            assert!(decode(&fixed).is_none(), "fixed retention cannot acquire {name}");
+            let mut legacy = version_four(annual_basis(), text("combined"));
+            row_fields(&mut legacy).insert(name.into(), selector);
+            assert!(decode(&legacy).is_none());
+            let mut malformed = version_five(true);
+            row_fields(&mut malformed).insert(name.into(), count(1));
+            assert!(decode(&malformed).is_none());
+        }
+        for name in ["opening", "projected_rate", "settled", "classified"] {
+            let mut injected = version_five(true);
+            row_fields(&mut injected).insert(name.into(), count(1));
+            assert!(decode(&injected).is_none());
+        }
+    }
+
+    #[test]
+    fn version_five_preserves_explicit_comparison_form_and_existing_basis_shapes() {
+        for basis in [annual_basis(), sliced_basis()] {
+            let mut value = version_five(true);
+            let row = row_fields(&mut value);
+            row.insert("basis".into(), basis);
+            row.insert("comparison_form".into(), JsonValue::Null);
+            row.insert("true_up_coverage".into(), coverage_selector());
+            let declaration = decode(&value).unwrap();
+            assert_eq!(declaration.comparison_form, None);
+            assert!(declaration.true_up_coverage.is_some());
+        }
+        let mut unsupported = version_five(true);
+        let mut projection = projection_selector();
+        fields(&mut projection).insert("policy".into(), text("lagged_with_interest"));
+        row_fields(&mut unsupported).insert("tracker_projection".into(), projection);
+        assert!(decode(&unsupported).is_none());
+        let mut injected = version_five(true);
+        let mut coverage = coverage_selector();
+        fields(&mut coverage).insert("settled_amount".into(), count(100));
+        row_fields(&mut injected).insert("true_up_coverage".into(), coverage);
+        assert!(decode(&injected).is_none());
     }
 }

@@ -5,6 +5,8 @@ mod capture;
 mod tracker;
 mod slices;
 mod comparison;
+mod projection;
+mod coverage;
 pub use capture::{FUEL_CAPTURE_CLAUSE_FIELD, FuelCaptureInput};
 
 use crate::census_resolve::Supplements;
@@ -106,6 +108,9 @@ fn row_tariff_evidence(value: &RetentionRow, evidence: &Supplements) -> JsonValu
     if let (JsonValue::Object(fields), Some(form)) = (&mut tariff, evidence.comparison_forms.get(&value.filing.key)) {
         fields.insert("comparison_form".into(), text(form.as_str()));
     }
+    if let (JsonValue::Object(fields), Some(coverage)) = (&mut tariff, evidence.true_up_sources.get(&value.filing.key)) {
+        fields.insert("true_up_coverage".into(), coverage.clone());
+    }
     tariff
 }
 
@@ -113,7 +118,7 @@ fn row(value: &RetentionRow, evidence: &Supplements, exception: bool) -> JsonVal
     let f = &value.filing;
     let a = &value.assessment;
     let locators = evidence.locators.get(&f.key);
-    object([
+    let mut result = object([
         ("key", key(&f.key)),
         ("filing_id", text(f.filing_id.as_str())),
         (
@@ -165,7 +170,11 @@ fn row(value: &RetentionRow, evidence: &Supplements, exception: bool) -> JsonVal
                 .map_or(JsonValue::Null, |cause| text(cause.as_str())),
         ),
         ("exception", JsonValue::Bool(exception)),
-    ])
+    ]);
+    if let (JsonValue::Object(fields), Some(projection)) = (&mut result, evidence.tracker_projections.get(&f.key)) {
+        fields.insert("tracker_projection".into(), projection.clone());
+    }
+    result
 }
 
 #[derive(Clone)]
@@ -248,7 +257,7 @@ impl<'a> Page<'a> {
     // Term selection narrows displayed rows, never the census denominator.
     fn data_from_population(&self, ledger: &FuelRetentionLedger,
         population: &FuelRetentionLedger, evidence: &Supplements) -> Option<Fields> {
-        let comparisons = retention::comparison::candidate(population, &evidence.comparison_forms).ok()?;
+        let comparisons = retention::comparison::candidate(population, &evidence.comparison_forms, &evidence.true_up_coverage).ok()?;
         let selected: Vec<_> = ledger
             .rows
             .iter()

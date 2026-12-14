@@ -9,6 +9,12 @@
 use super::{
     CensusKey, ClauseTerms, FuelRetentionLedger, Rational, RetentionError, RetentionRow, ScopeId,
 };
+use fpline_claim::{
+    Issuer, LegalFactId, LegalKind, LegalPayloadView, LegalStatus, LegalView, QueryCut,
+    Retroactivity, SourceSha256,
+};
+use fpline_core::Digest;
+use fpline_time::{CivilDate, Instant, TimeInterval};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Source-owner-admitted interpretation of the filed retention element.
@@ -24,6 +30,97 @@ impl ComparisonForm {
             Self::Combined => "combined",
         }
     }
+}
+
+/// A cited, selected true-up filing for one source-owner-declared annual scope.
+///
+/// The source owner authenticates the original clause bytes and interprets its
+/// covered dates, service and report scope before this handoff. Legal effective
+/// time is deliberately not used as the account period. This evidence supports
+/// only the retained-versus-used classification: it never establishes an
+/// operative new rate, a settlement, an issued bill or an independent oracle.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrueUpCoverage {
+    key: CensusKey,
+    service: ScopeId,
+    covered: TimeInterval,
+    period: ScopeId,
+    cut: QueryCut,
+    fact: LegalFactId,
+    source: SourceSha256,
+    witness: Digest,
+}
+
+/// The Page 520 source owner admits one civil offset for the entire calendar
+/// year. Recheck that shape here without replacing it with a UTC default.
+fn annual_coverage(key: &CensusKey, covered: TimeInterval) -> bool {
+    let Some(next) = key.year.checked_add(1) else { return false; };
+    let boundary = |year| CivilDate::new(year, 1, 1).ok()
+        .and_then(|date| Instant::from_utc(date, 0, 0, 0).ok());
+    let (Some(start), Some(end)) = (boundary(key.year), boundary(next)) else { return false; };
+    let Some(offset) = covered.start().unix_seconds().checked_sub(start.unix_seconds()) else { return false; };
+    (-840 * 60..=840 * 60).contains(&offset) && offset % 60 == 0
+        && end.checked_add_seconds(offset).ok() == Some(covered.end())
+}
+
+impl TrueUpCoverage {
+    /// Consume an already selected, source-owner-admitted filing. Construction
+    /// validates the handoff's type and scope; native authority/source admission
+    /// and the source interpretation of covered dates remain upstream.
+    pub fn from_selected(
+        key: CensusKey,
+        service: ScopeId,
+        covered: TimeInterval,
+        period: &ScopeId,
+        source: SourceSha256,
+        view: &LegalView,
+    ) -> Result<Self, RetentionError> {
+        if !annual_coverage(&key, covered)
+            || !matches!(view.kind(), LegalKind::FilingAct | LegalKind::TariffRecord)
+            || !matches!(view.payload(), LegalPayloadView::Clause { .. })
+            || !matches!(view.issuer(), Issuer::Transporter(cid) if cid == &key.cid)
+            || !matches!(view.retroactivity(), Retroactivity::TrueUp { period: actual } if actual == period)
+            || !view.provenance().sources.contains(&source)
+        {
+            return Err(RetentionError::SourceMismatch);
+        }
+        // A filed true-up is documentary coverage, not an operative percentage.
+        // An operative remand without vacatur remains eligible on its actual
+        // status; refund and judicial-review conditions are not erased.
+        if !(view.status() == LegalStatus::Filed || view.status().operative())
+            || view.status() == LegalStatus::EffectiveSubjectToRefund
+                && view.refund_conditions().is_empty()
+        {
+            return Err(RetentionError::InvalidTariff);
+        }
+        let witness = view.status_witness().map_err(|_| RetentionError::MissingEvidence)?;
+        if witness.receipt.as_bytes() == &[0; 32]
+            || witness.source != view.id().digest()
+            || view.query_cut() != Some(&witness.cut)
+            || view.effective_at().is_none()
+        {
+            return Err(RetentionError::MissingEvidence);
+        }
+        Ok(Self {
+            key,
+            service,
+            covered,
+            period: period.clone(),
+            cut: witness.cut,
+            fact: view.id(),
+            source,
+            witness: witness.receipt,
+        })
+    }
+
+    pub fn key(&self) -> &CensusKey { &self.key }
+    pub fn service(&self) -> &ScopeId { &self.service }
+    pub const fn covered(&self) -> TimeInterval { self.covered }
+    pub fn period(&self) -> &ScopeId { &self.period }
+    pub fn cut(&self) -> &QueryCut { &self.cut }
+    pub const fn fact(&self) -> LegalFactId { self.fact }
+    pub const fn source(&self) -> SourceSha256 { self.source }
+    pub const fn witness(&self) -> Digest { self.witness }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -45,6 +142,7 @@ impl Component {
 pub enum AccountedCause {
     Foots,
     FixedRetention,
+    TrackerItem,
 }
 
 impl AccountedCause {
@@ -52,6 +150,7 @@ impl AccountedCause {
         match self {
             Self::Foots => "foots",
             Self::FixedRetention => "fixed_retention",
+            Self::TrackerItem => "tracker_item",
         }
     }
 }
@@ -211,7 +310,7 @@ fn unresolved(disposition: Disposition) -> Case {
     }
 }
 
-fn evaluate(row: &RetentionRow, form: Option<ComparisonForm>) -> Result<Case, RetentionError> {
+fn evaluate(row: &RetentionRow, form: Option<ComparisonForm>, coverage: Option<&TrueUpCoverage>) -> Result<Case, RetentionError> {
     let Some(basis) = &row.tariff else {
         return Ok(unresolved(Disposition::Unsupported(
             UnsupportedCause::NoCapturedClause,
@@ -314,6 +413,8 @@ fn evaluate(row: &RetentionRow, form: Option<ComparisonForm>) -> Result<Case, Re
         // BD-131 explicitly keeps a feasible filed comparison covered when a
         // distinct tariff rate × determinant identity lacks the correct basis.
         Disposition::Accounted(AccountedCause::FixedRetention)
+    } else if !fixed && coverage.is_some() {
+        Disposition::Accounted(AccountedCause::TrackerItem)
     } else {
         Disposition::Unclassified(if fixed {
             UnclassifiedCause::RegisteredToleranceRequired
@@ -333,11 +434,12 @@ fn evaluate(row: &RetentionRow, form: Option<ComparisonForm>) -> Result<Case, Re
 pub fn candidate(
     ledger: &FuelRetentionLedger,
     forms: &BTreeMap<CensusKey, ComparisonForm>,
+    coverage: &BTreeMap<CensusKey, TrueUpCoverage>,
 ) -> Result<Report, RetentionError> {
     if ledger.filing_cut > ledger.cut {
         return Err(RetentionError::AvailabilityLookahead);
     }
-    if forms.keys().any(|key| !ledger.rows.contains_key(key)) {
+    if forms.keys().chain(coverage.keys()).any(|key| !ledger.rows.contains_key(key)) {
         return Err(RetentionError::SourceMismatch);
     }
     let mut report = Report::default();
@@ -367,6 +469,19 @@ pub fn candidate(
         }) {
             return Err(RetentionError::InvalidTariff);
         }
+        if let Some(proof) = coverage.get(key) {
+            if proof.cut.at() > ledger.cut {
+                return Err(RetentionError::AvailabilityLookahead);
+            }
+            let Some(basis) = &row.tariff else { return Err(RetentionError::SourceMismatch); };
+            if proof.key != *key || proof.cut.at() != ledger.cut || proof.service != basis.service
+                || !annual_coverage(key, proof.covered) || proof.source.as_bytes() == &[0; 32]
+                || !matches!(&basis.terms, ClauseTerms::Tracker { .. })
+                || proof.fact.digest().as_bytes() == &[0; 32] || proof.witness.as_bytes() == &[0; 32]
+            {
+                return Err(RetentionError::SourceMismatch);
+            }
+        }
         let mut seen = BTreeSet::new();
         for cell in [
             filing.receipts_16,
@@ -379,7 +494,7 @@ pub fn candidate(
         ] {
             super::check_fact(&mut seen, cell)?;
         }
-        let case = evaluate(row, forms.get(key).copied())?;
+        let case = evaluate(row, forms.get(key).copied(), coverage.get(key))?;
         let year = report.years.entry(key.year).or_default();
         year.record(&case);
         year.filers += usize::from(yearly_filers.insert((key.year, key.cid.clone())));

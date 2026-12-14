@@ -8,6 +8,10 @@ mod tracker;
 mod slices;
 #[path = "capture/comparison.rs"]
 mod comparison;
+#[path = "capture/projection.rs"]
+mod projection;
+#[path = "capture/coverage.rs"]
+mod coverage;
 use fpline_service::{FUEL_CAPTURE_CLAUSE_FIELD, FuelCaptureInput, legal_store::LegalWrite};
 use fpline_time::Instant;
 

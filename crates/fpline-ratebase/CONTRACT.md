@@ -310,7 +310,8 @@ prerequisites remain binding. No bead is closed by this increment.
 ## Retained-versus-used candidate (BD-121 / BD-131)
 
 `retention::comparison::candidate` takes the complete retained filing ledger and
-a separately admitted `ComparisonForm` map keyed by the exact census scope.
+a separately admitted `ComparisonForm` map and a `TrueUpCoverage` map, both keyed
+by the exact census scope.
 Generic `fuel-lauf` component metadata alone cannot establish a combined
 comparison. The caller owns source admission, clause interpretation, units and
 current disclosure; this pure calculation is not an independent oracle.
@@ -327,8 +328,10 @@ total from the admitted tariff operands. Its signed and absolute discrepancies
 remain exact rationals. Missing determinants leave the filed comparison feasible;
 registered tolerances and true-up filing coverage are never inferred. Exact
 filed equality is accounted, as is a feasible fixed-retention case whose separate
-tariff leg lacks its required basis. Other feasible cases await those evidence
-prerequisites; the calculation does not invent documentary exception causes.
+tariff leg lacks its required basis. A feasible nonzero tracker case with a
+valid cited true-up proof is `accounted{tracker_item}`; absent coverage leaves
+it pending. Other feasible cases await the applicable evidence prerequisites;
+the calculation does not invent documentary exception causes.
 
 Counts include every admitted row, even zero-receipt or missing-operand rows,
 and do not depend on the ledger's cached assessments or exception set. Covered
@@ -337,3 +340,29 @@ subsets. Complete equals covered plus unsupported plus unresolved form. The
 source owner must compute this report before display selection and pagination.
 An independent BD-792 census, its reviewer and a qualified KA-MEAS-05 witness
 remain separate prerequisites; none is generated from this candidate.
+
+### Cited tracker true-up coverage
+
+`TrueUpCoverage::from_selected` consumes a source-owner-admitted original
+`LegalView`. Its private fields retain the exact census key, tariff service,
+covered account interval, legal true-up period token, source SHA, selected fact,
+query cut and status witness. The constructor requires a transporter matching
+the CID, a `FilingAct` or `TariffRecord` with a clause payload, original source
+provenance and matching `Retroactivity::TrueUp`. A filed record is documentary
+coverage; an operative record retains its review/remand/refund semantics.
+Effective-subject-to-refund requires refund conditions, and actual vacatur or
+a nonoperative terminal/suspended status refuses.
+
+Coverage must span the key's complete calendar year, preserving the same
+source-supported whole-minute civil offset at both annual boundaries. The
+service owner authenticates the clause bytes and interprets the service, period
+and scope; the legal effective interval is a separate source selector, not an
+account-year surrogate. The candidate rechecks annual shape, scope, service,
+decision time, tracker mechanism and nonzero evidence against the full ledger,
+and rejects out-of-population proofs.
+
+A proof can classify a feasible nonzero combined tracker residual; it cannot
+supply a missing comparison form or filed operand. Exact zero retains its
+`foots` disposition. Accounting/capture values and population membership are
+unchanged. Source admission, current permissions, real settlement, billing,
+effect preparation and independent qualification remain separate boundaries.
