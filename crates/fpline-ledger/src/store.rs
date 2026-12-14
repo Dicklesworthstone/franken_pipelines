@@ -417,6 +417,41 @@ fn ensure_ledger_child(path: &Path) -> Result<(), LedgerError> {
         .map_err(|e| LedgerError::Io { detail: e.to_string() })
 }
 
+// A successful flush can refer to a directory that has since been moved.
+// Keep the original inode live until every dependent name is published.
+struct PublicationDir<'a> {
+    path: &'a Path,
+    held: fs::File,
+}
+
+impl<'a> PublicationDir<'a> {
+    fn pin(path: &'a Path) -> Result<Self, LedgerError> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(fpline_runtime::storage::unix_nofollow_nonblock_flags());
+        }
+        let held = options.open(path).map_err(|e| LedgerError::Io {
+            detail: format!("pin ledger directory {}: {e}", path.display()),
+        })?;
+        let dir = Self { path, held };
+        dir.check_name()?;
+        Ok(dir)
+    }
+
+    fn check_name(&self) -> Result<(), LedgerError> {
+        crate::recovery::check_directory_identity(self.path, &self.held, "ledger")
+            .map_err(|e| LedgerError::Io { detail: e.to_string() })
+    }
+
+    fn confirm(&self, store: &LedgerStore) -> Result<(), PersistFault> {
+        store.verify_pinned_root_dir().and_then(|()| self.check_name())
+            .map_err(|e| PersistFault::InvalidPath { detail: e.to_string() })
+    }
+}
+
 impl LedgerStore {
     fn flush_writer_directories(&self, fs: &mut impl DurableFs) -> Result<(), PersistFault> {
         let mode = fs.flush_mode();
@@ -530,14 +565,20 @@ impl LedgerStore {
         let mut confirm = |dir: &Path| sync(dir).map_err(|cause| LedgerError::Io {
             detail: format!("sync recovered ledger directory `{}`: {cause}", dir.display()),
         });
-        for &ctx in store.generations.keys() {
-            confirm(&store.context_dir(ctx))?;
-        }
+        let mut dirs: Vec<_> = store.generations.keys().map(|&ctx| store.context_dir(ctx)).collect();
         if !store.committed_combiner.is_empty() {
-            confirm(&store.combiner_dir())?;
+            dirs.push(store.combiner_dir());
         }
-        if !store.generations.is_empty() || !store.committed_combiner.is_empty() {
+        // A context synced first can move while the journal or root syncs.
+        let pins = dirs.iter().map(|dir| PublicationDir::pin(dir)).collect::<Result<Vec<_>, _>>()?;
+        for pin in &pins {
+            confirm(pin.path)?;
+        }
+        if !pins.is_empty() {
             confirm(&store.root_dir)?;
+        }
+        for pin in pins {
+            pin.check_name()?;
         }
         store.verify_pinned_root_dir()?;
         Ok(store)
@@ -945,6 +986,7 @@ impl LedgerStore {
         self.verify_pinned_root_dir()?;
         self.check_append_sources(fs, std::slice::from_ref(&batch))?;
         ensure_ledger_child(&dir)?;
+        let publication_dir = PublicationDir::pin(&dir)?;
         self.verify_pinned_root_dir()?;
         // Re-encoding a legacy frame is a migration, even if its canonical
         // digest is unchanged. Keep the source just as we keep a snapshot.
@@ -963,6 +1005,7 @@ impl LedgerStore {
             // An existing directory may have survived an earlier failed flush.
             // Re-confirm its name before acknowledging any referenced segment.
             self.flush_writer_directories(fs)?;
+            publication_dir.confirm(self)?;
             if let Some(old) = active.filter(|pin| pin.origin == SegmentOrigin::Legacy) {
                 // Journal the source before publishing the new generation.
                 // An interrupted migration can resume only from the same
@@ -975,6 +1018,7 @@ impl LedgerStore {
                     fs, &dir, &format!("gen-{generation:06}.migration"), intent.as_bytes(),
                     IntegrityCheck::Blake3(hash::hash(intent.as_bytes())), DurabilityClass::Durable, true,
                 )?;
+                publication_dir.confirm(self)?;
             }
             publish_durable_with_fs(
                 fs,
@@ -984,7 +1028,8 @@ impl LedgerStore {
                 IntegrityCheck::Blake3(seg_digest),
                 durability,
                 new_file,
-            )
+            )?;
+            publication_dir.confirm(self)
         })();
         if let Err(fault) = publication {
             let degraded_refusal = RuntimeRefusal::writer_degraded(
@@ -1468,6 +1513,10 @@ impl LedgerStore {
         self.verify_pinned_root_dir()?;
         let ctx_dir = self.context_dir(ctx);
         ensure_ledger_child(&ctx_dir)?;
+        let publication_dir = PublicationDir::pin(&ctx_dir)?;
+        let confirm = || publication_dir.confirm(self).map_err(|cause| LedgerError::Io {
+            detail: format!("repair publication lost its directory or lock: {cause}"),
+        });
         // A prior attempt may have published the exact reviewed generation
         // before a directory sync failed. Never bless different bytes with
         // the retirement record or write behind a newer generation.
@@ -1483,6 +1532,7 @@ impl LedgerStore {
         self.flush_writer_directories(&mut os_fs).map_err(|cause| LedgerError::Io {
             detail: format!("repair directory publication failed: {cause}"),
         })?;
+        confirm()?;
         // This commitment has no effect until its exact generation becomes
         // active. Persist it first so a crash after publication cannot turn
         // an approved retirement into an unexplained rollback on reopen.
@@ -1500,6 +1550,7 @@ impl LedgerStore {
             ).map_err(|cause| LedgerError::Io {
                 detail: format!("repair retirement publication failed: {cause}"),
             })?;
+            confirm()?;
         }
         publish_durable_with_fs(
             &mut os_fs,
@@ -1513,6 +1564,7 @@ impl LedgerStore {
         .map_err(|cause| LedgerError::Io {
             detail: format!("repair publish failed: {cause}"),
         })?;
+        confirm()?;
 
         self.snapshots.remove(&ctx);
         self.generations.insert(ctx, (new_gen, SegmentPin {
@@ -2328,6 +2380,23 @@ mod tests {
             });
             assert!(matches!(result, Err(LedgerError::Io { detail }) if detail.contains("injected recovery fault")));
             assert_eq!(seen, expected[..=fail_at]);
+            assert_eq!(fs::read(&ordinary).unwrap(), original);
+            assert_eq!(fs::read(&checkpoint).unwrap(), saved);
+        }
+        #[cfg(unix)]
+        for child in &expected[..2] {
+            let moved = child.with_extension("moved");
+            let result = LedgerStore::open_with_recovery_sync(&root, "local_testfs", |dir| {
+                os.flush_dir(dir, mode)?;
+                if dir == root {
+                    fs::rename(child, &moved).unwrap();
+                    fs::create_dir(child).unwrap();
+                }
+                Ok(())
+            });
+            assert!(matches!(result, Err(LedgerError::Io { detail }) if detail.contains("ledger directory changed")));
+            fs::rename(child, child.with_extension("replacement")).unwrap();
+            fs::rename(&moved, child).unwrap();
             assert_eq!(fs::read(&ordinary).unwrap(), original);
             assert_eq!(fs::read(&checkpoint).unwrap(), saved);
         }

@@ -1148,7 +1148,7 @@ fn lock_existing_backup(
 // The lock follows the open directory across a rename. Path-based I/O
 // must still refer to that directory when we install or publish evidence.
 fn check_locked_directory(dir: &Path, lock: &fs::File) -> Result<(), RecoveryError> {
-    check_directory_identity(dir, lock, "locked")
+    check_directory_identity(dir, lock, "locked recovery")
 }
 
 // Readers must not contend with the publisher or create files on a backup.
@@ -1164,7 +1164,7 @@ fn pin_published_directory(dir: &Path) -> Result<fs::File, RecoveryError> {
 }
 
 fn check_published_directory(dir: &Path, held: &fs::File) -> Result<(), RecoveryError> {
-    check_directory_identity(dir, held, "selected")?;
+    check_directory_identity(dir, held, "selected recovery")?;
     if is_real_dir_present(&dir.join(PENDING_ERB))? {
         return Err(RecoveryError::Io("unpublished recovery requires a locked source and full digest".into()));
     }
@@ -1190,8 +1190,8 @@ fn check_published_frame(dir: &Path, id: &str, expected: &[u8]) -> Result<(), Re
     Ok(())
 }
 
-fn check_directory_identity(dir: &Path, file: &fs::File, kind: &str) -> Result<(), RecoveryError> {
-    let changed = || RecoveryError::Io(format!("{kind} recovery directory changed: {}", dir.display()));
+pub(crate) fn check_directory_identity(dir: &Path, file: &fs::File, kind: &str) -> Result<(), RecoveryError> {
+    let changed = || RecoveryError::Io(format!("{kind} directory changed: {}", dir.display()));
     let current = fs::symlink_metadata(dir).map_err(|_| changed())?;
     let held = file.metadata().map_err(|_| changed())?;
     if !current.is_dir() || !held.is_dir() {

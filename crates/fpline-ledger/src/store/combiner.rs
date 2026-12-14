@@ -320,20 +320,25 @@ impl LedgerStore {
                 // A marker may have landed before a directory flush or the
                 // checkpoint completed. Re-establish both names before
                 // returning the original receipts after a restart.
-                let bytes = self.combiner_checkpoint.encode()?;
+                let journal = self.combiner_dir();
+                let publication_dir = PublicationDir::pin(&journal)?;
+                let mut checkpoint = self.combiner_checkpoint.clone();
+                let bytes = checkpoint.encode()?;
                 let mode = fs.flush_mode();
-                let result = fs.flush_dir(&self.combiner_dir(), mode).and_then(|()| {
-                    if self.combiner_checkpoint.persisted == Some(hash::hash(&bytes)) {
+                let result = fs.flush_dir(&journal, mode).and_then(|()| {
+                    publication_dir.confirm(self)?;
+                    if checkpoint.persisted == Some(hash::hash(&bytes)) {
                         fs.flush_dir(&self.root_dir, mode)?;
-                        self.combiner_checkpoint.confirmed = true;
-                        Ok(())
+                        checkpoint.confirmed = true;
                     } else {
-                        self.combiner_checkpoint.persist(fs, &self.root_dir, &bytes)
+                        checkpoint.persist(fs, &self.root_dir, &bytes)?;
                     }
+                    publication_dir.confirm(self)
                 });
                 if let Err(cause) = result {
                     return Err(self.combiner_fault(tx_id, receipts.iter().map(|r| r.context), cause));
                 }
+                self.combiner_checkpoint = checkpoint;
             }
             return Ok(receipts);
         }
@@ -381,11 +386,13 @@ impl LedgerStore {
         } else {
             Self::check_real_context_dir(&journal, false)?;
         }
+        let publication_dir = PublicationDir::pin(&journal)?;
         self.verify_pinned_root_dir()?;
         let publication = (|| -> Result<(), PersistFault> {
             // The journal directory's own name must survive before it can hold
             // any referenced durable member or the final commit record.
             self.flush_writer_directories(fs)?;
+            publication_dir.confirm(self)?;
             for (member, (_, bytes)) in record.members.iter().zip(&snapshots) {
                 publish_durable_with_fs(
                     fs,
@@ -396,6 +403,7 @@ impl LedgerStore {
                     DurabilityClass::Durable,
                     true,
                 )?;
+                publication_dir.confirm(self)?;
             }
             // This is the sole cross-context publication point. No context's
             // active segment or in-memory head has changed before it.
@@ -409,7 +417,9 @@ impl LedgerStore {
                 true,
             )?;
             // Acknowledgement requires a surviving record outside the journal.
-            checkpoint.persist(fs, &self.root_dir, &checkpoint_bytes)
+            publication_dir.confirm(self)?;
+            checkpoint.persist(fs, &self.root_dir, &checkpoint_bytes)?;
+            publication_dir.confirm(self)
         })();
         if let Err(cause) = publication {
             return Err(self.combiner_fault(tx_id, staged.iter().map(|b| b.context), cause));

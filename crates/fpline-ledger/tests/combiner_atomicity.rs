@@ -87,6 +87,8 @@ struct BoundaryFs {
     calls: Cell<usize>,
     operations: RefCell<Vec<&'static str>>,
     flushed_dirs: Vec<PathBuf>,
+    #[cfg(unix)]
+    displace: Option<(PathBuf, usize, PathBuf)>,
 }
 
 impl BoundaryFs {
@@ -94,7 +96,16 @@ impl BoundaryFs {
         Self {
             os: OsDurableFs::new(), fail_at, calls: Cell::new(0),
             operations: RefCell::new(Vec::new()), flushed_dirs: Vec::new(),
+            #[cfg(unix)]
+            displace: None,
         }
+    }
+
+    #[cfg(unix)]
+    fn displacing(flushed: &Path, occurrence: usize, victim: &Path) -> Self {
+        let mut fs = Self::new(None);
+        fs.displace = Some((flushed.to_owned(), occurrence, victim.to_owned()));
+        fs
     }
 
     fn boundary(&self, operation: &'static str) -> Result<(), PersistFault> {
@@ -138,7 +149,23 @@ impl DurableFs for BoundaryFs {
     fn flush_dir(&mut self, path: &Path, mode: FlushMode) -> Result<(), PersistFault> {
         self.flushed_dirs.push(path.to_owned());
         self.boundary("directory-flush")?;
-        self.os.flush_dir(path, mode)
+        self.os.flush_dir(path, mode)?;
+        // The real sync succeeds. Replace a name before control returns to
+        // the publisher, keeping the displaced bytes available for recovery.
+        #[cfg(unix)]
+        if let Some((trigger, occurrence, victim)) = &self.displace
+            && path == trigger
+            && self.flushed_dirs.iter().filter(|p| *p == trigger).count() == *occurrence
+        {
+            let directory = victim.is_dir();
+            fs::rename(victim, victim.with_extension("displaced")).unwrap();
+            if directory {
+                fs::create_dir(victim).unwrap();
+            } else {
+                fs::File::create_new(victim).unwrap();
+            }
+        }
+        Ok(())
     }
     fn remove_file(&mut self, path: &Path) -> Result<(), PersistFault> {
         // Failed publication may discard its own temporary file; these cleanups
@@ -436,6 +463,38 @@ fn legacy_journal_reconciliation_never_returns_a_receipt_on_a_checkpoint_failure
     assert_eq!(commit_paths(&dir).len(), 1);
 }
 
+#[cfg(unix)]
+#[test]
+fn retry_rechecks_the_journal_after_flushing_an_existing_or_rebuilt_checkpoint() {
+    for rebuild in [false, true] {
+        let dir = directory("retry-displaced");
+        let mut store = baseline(&dir);
+        stage(&mut store, "retry", entries()).unwrap();
+        let receipts = store.commit_staged_transaction("retry").unwrap();
+        drop(store);
+        let journal = dir.join("combiner");
+        let checkpoint = dir.join("combiner.heads");
+        let bytes = fs::read(&checkpoint).unwrap();
+        if rebuild {
+            fs::rename(&checkpoint, dir.join("original.heads")).unwrap();
+        }
+        let mut recovered = LedgerStore::open(&dir, "local_testfs").unwrap();
+        let mut fault = BoundaryFs::displacing(&dir, 1, &journal);
+        let error = recovered.commit_staged_transaction_with_fs(&mut fault, "retry").unwrap_err();
+        assert_eq!(error.exit_code(), 9, "{error}");
+        for receipt in &receipts {
+            assert!(recovered.is_degraded(receipt.context).is_some());
+        }
+        assert_eq!(fs::read(&checkpoint).unwrap(), bytes);
+        drop(recovered);
+        fs::rename(&journal, dir.join("replacement")).unwrap();
+        fs::rename(journal.with_extension("displaced"), &journal).unwrap();
+        let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(reopened.commit_staged_transaction("retry").unwrap(), receipts);
+        assert_eq!(commit_paths(&dir).len(), 1);
+    }
+}
+
 #[test]
 fn a_changed_checkpoint_blocks_live_retries_and_publication_without_erasing_evidence() {
     let dir = directory("checkpoint-change");
@@ -678,6 +737,83 @@ fn displaced_journal_cannot_publish_or_silently_lose_committed_members() {
     assert_eq!(heads(&recovered), committed);
     assert_eq!(recovered.commit_staged_transaction("first").unwrap(), receipts);
     assert_eq!(commit_paths(&dir).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn successful_sync_of_a_displaced_directory_or_lock_cannot_acknowledge_an_append() {
+    let ctx = ContextId::CellSrc;
+    for (early, swap_lock) in [(true, false), (true, true), (false, false), (false, true)] {
+        let dir = directory("moved-on-sync");
+        let mut store = LedgerStore::open(&dir, "local_testfs").unwrap();
+        let context = store.context_dir(ctx);
+        let victim = if swap_lock { dir.join(".ledger.lock") } else { context.clone() };
+        let mut fault = BoundaryFs::displacing(if early { &dir } else { &context }, 1, &victim);
+        let try_append = |store: &mut LedgerStore, fs: &mut BoundaryFs| store.append_batch_with_fs(
+            fs, ctx, "moving", "source-writer", "test-rev", hash::hash(b"stack"),
+            DurabilityClass::Durable, vec![delta("new", b"new")], vec![], Some(time()), None,
+        );
+        let error = try_append(&mut store, &mut fault).unwrap_err();
+        assert_eq!(error.exit_code(), 9, "{error}");
+        assert_eq!(store.head(ctx), ContextHead::GENESIS);
+        assert!(store.writer_owner(ctx).is_none());
+        assert!(store.is_degraded(ctx).is_some());
+        assert_eq!(try_append(&mut store, &mut fault).unwrap_err().exit_code(), 4);
+        assert_eq!(fault.operations.borrow().contains(&"write"), !early);
+        drop(store);
+        fs::rename(&victim, victim.with_extension("replacement")).unwrap();
+        fs::rename(victim.with_extension("displaced"), &victim).unwrap();
+        let mut recovered = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(recovered.verified_batch_matches(ctx, "moving").unwrap().count(), usize::from(!early));
+        if early {
+            append(&mut recovered, ctx, "moving", "source-writer");
+        }
+        assert_eq!(recovered.head(ctx).seq, 1);
+        assert_eq!(recovered.verified_batch_matches(ctx, "moving").unwrap().count(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn journal_displacement_stops_before_the_next_name_and_reconciles_the_original_transaction() {
+    // Displace the journal after a member, the decision, or the checkpoint.
+    for (member_flushes, decided, checkpointed) in [(1, false, false), (2, false, false),
+        (3, true, false), (3, true, true)]
+    {
+        let dir = directory("moved-journal");
+        let mut store = baseline(&dir);
+        let before = heads(&store);
+        let journal = dir.join("combiner");
+        let mut fault = if checkpointed {
+            BoundaryFs::displacing(&dir, 2, &journal)
+        } else {
+            BoundaryFs::displacing(&journal, member_flushes, &journal)
+        };
+        stage(&mut store, "displaced", entries()).unwrap();
+        let error = store.commit_staged_transaction_with_fs(&mut fault, "displaced").unwrap_err();
+        assert_eq!(error.exit_code(), 9, "{error}");
+        assert_eq!(heads(&store), before);
+        for ctx in [ContextId::CellSrc, ContextId::CellFil] {
+            assert!(store.is_degraded(ctx).is_some());
+        }
+        assert_eq!(store.commit_staged_transaction("displaced").unwrap_err().exit_code(), 4);
+        assert_eq!(fs::read_dir(&journal).unwrap().count(), 0);
+        assert_eq!(dir.join("combiner.heads").exists(), checkpointed);
+        drop(store);
+        fs::rename(&journal, dir.join("replacement")).unwrap();
+        fs::rename(journal.with_extension("displaced"), &journal).unwrap();
+        assert_eq!(commit_paths(&dir).len(), usize::from(decided));
+        let mut reopened = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(heads(&reopened).map(|h| h.seq), if decided { [2, 2] } else { [1, 1] });
+        if !decided {
+            stage(&mut reopened, "displaced", entries()).unwrap();
+        }
+        let receipts = reopened.commit_staged_transaction("displaced").unwrap();
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(heads(&reopened).map(|h| h.seq), [2, 2]);
+        assert_eq!(commit_paths(&dir).len(), 1);
+        assert_eq!(reopened.commit_staged_transaction("displaced").unwrap(), receipts);
+    }
 }
 
 #[cfg(unix)]
@@ -1414,6 +1550,26 @@ fn every_migration_boundary_retains_the_source_and_reconciles_a_single_append() 
             vec![], Some(time()), None)
     };
     let (mut control, _, _) = setup(&directory("migration-control"));
+    #[cfg(unix)]
+    {
+        let dir = directory("migration-displacement");
+        let (mut writer, path, legacy) = setup(&dir);
+        let context = writer.context_dir(ctx);
+        let mut fault = BoundaryFs::displacing(&context, 1, &context);
+        assert_eq!(migrate(&mut writer, &mut fault).unwrap_err().exit_code(), 9);
+        assert!(writer.is_degraded(ctx).is_some());
+        assert_eq!(fs::read_dir(&context).unwrap().count(), 0);
+        drop(writer);
+        fs::rename(&context, dir.join("replacement")).unwrap();
+        fs::rename(context.with_extension("displaced"), &context).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), legacy);
+        assert!(context.join("gen-000002.migration").is_file());
+        assert!(!context.join("gen-000002.seg").exists());
+        let mut recovered = LedgerStore::open(&dir, "local_testfs").unwrap();
+        assert_eq!(recovered.head(ctx).seq, 1);
+        assert_eq!(migrate(&mut recovered, &mut BoundaryFs::new(None)).unwrap().seq, 2);
+        assert_eq!(fs::read(path).unwrap(), legacy);
+    }
     let mut fs_log = BoundaryFs::new(None);
     let receipt = migrate(&mut control, &mut fs_log).unwrap();
     assert_eq!(receipt.segment_file, "gen-000002.seg");
