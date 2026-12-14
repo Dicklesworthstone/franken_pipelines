@@ -16,6 +16,20 @@ Expose Faceplate commands through the `fpline` binary (`Layer::U`):
    snapshot when explicitly provided for `anchor show`, and refuses every other
    read and write with exit `4` and a schema-valid `FMT-ENV-1` refusal envelope.
 
+## Verify an installed capture (BD-041)
+
+With an operator credential, run `fpline oracle verify OR-BARLOW-192-105`
+to check the active capture. Use `--oracle-version 1` to select a specific
+version, including one superseded by an erratum. Supply `--expected-digest`
+with the 64 lowercase hex digits of a record digest obtained independently
+to check the identity of that capture.
+
+Without an independent pin the command checks local consistency only.
+`--json` includes the version, any successor, reviewer, both CAS roots,
+byte counts, record digest and index digest. A new version changes the
+index digest while retaining the old record digest. Verification needs an
+existing store on the daemon host. It never runs the capture command.
+
 ## Inspect an eCollection RSS capture (BD-052)
 
 Use a running Unix m0 daemon and its operator credential. Set `FPLINE_SOCKET` and

@@ -38,6 +38,14 @@ frozen BLS captures + `NoticeBasis`.
 denominators, `CompositeGateReceipt`, rendered measured-only Markdown for
 `docs/delivery/`, and `MultiplierReconstruction` (under `m0-ratebase`).
 
+For scalar delivery, call `KaRunner::render_verified_delivery_markdown`.
+It checks the composite digest and replays each stored measurement against
+the exact capture version and registered tolerance. The generic renderer
+can check structural consistency alone. Scalar child IDs use version 2
+and include the tolerance row and denominator. Composite digests use
+version 3 and bind the oracle ID and version. Previously issued IDs remain
+historical and do not qualify as newly verified scalar receipts.
+
 ## Invariants
 
 - **Anti-circularity (`GATE-COUP-01`):** `reviewer != captured_by`; candidate
@@ -46,7 +54,7 @@ denominators, `CompositeGateReceipt`, rendered measured-only Markdown for
 - **Immutability & tombstoning (`INV-COUP-02`):** new versions tombstone older
   versions while retaining original CAS chunks and capture records.
 - **CFR edition binding (`INV-COUP-07`):** regulation-derived oracles require
-  non-empty `cfr_edition`.
+  a valid `YYYY-MM-DD` edition date in `cfr_edition`.
 - **Tolerance discipline (`INV-COUP-05`):** unregistered KA IDs refuse
   `FPLINE-REF-187`; tolerances cannot be loosened in place.
 - **Composite honesty (`A-10`):** a passing `F` child never masks a failing `K`

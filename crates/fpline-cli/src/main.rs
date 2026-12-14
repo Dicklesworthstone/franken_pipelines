@@ -180,7 +180,7 @@ fn invoke(
         ["--help"] => {
             let help = catalog.help(VERB)?;
             let human = format!(
-                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, stack verify, log show|verify, anchor show|diff, repair prepare|run, replay verify --anchor <id>, replay bundle prepare|show|verify, replay restore run, filing get|ingest|query, tariff search|cos run|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, stamp draft prepare, gate list|show|check|run|register|decision register, obligation list|register, question list|show|run, world show|explain, principal show, survey raw register|get, survey slot register, survey source check|list|show|harvest, survey terms show, survey provenance show, survey vintage list|diff|get, reg show|diff|list, open list|show|resolve, forecast register|show|receipt record|resolve|real-lane evaluate, position event register|list, crosswalk normalize, alignment xwalk get|explain, packet prepare, time gasday show, units basis list|conversion run, lane show <id> [--venue V], explain <id>, cert show, snapshot export-public"
+                "fpline robot-docs [--verb ID | --noun NAME | --cluster NAME]\n{help}\nDaemon verbs (Unix socket via --socket, --credential-file, or FPLINE_SOCKET): doctor, stack verify, log show|verify, anchor show|diff, repair prepare|run, replay verify --anchor <id>, replay bundle prepare|show|verify, replay restore run, filing get|ingest|query, tariff search|cos run|ceiling [run], ratebase screen [run|register]|known-answer [run]|pct|kahn, stamp draft prepare, oracle verify <oracle_id> [--oracle-version N] [--expected-digest HEX], gate list|show|check|run|register|decision register, obligation list|register, question list|show|run, world show|explain, principal show, survey raw register|get, survey slot register, survey source check|list|show|harvest, survey terms show, survey provenance show, survey vintage list|diff|get, reg show|diff|list, open list|show|resolve, forecast register|show|receipt record|resolve|real-lane evaluate, position event register|list, crosswalk normalize, alignment xwalk get|explain, packet prepare, time gasday show, units basis list|conversion run, lane show <id> [--venue V], explain <id>, cert show, snapshot export-public"
             );
             let human = format!("{human}\n\nFERC eCollection (m0)\n  fpline filing ingest --record-kind ecollection_rss --retrieved-at-unix-secs SECONDS (--raw-rss-file FILE | --staged-rss-sha256 HEX --key KEY)\n  fpline ratebase screen --recipe ecollection_feed [--cid C000633] [--form-filter 6q] [--only-eligible-downloads] [--limit 1..100] [--cursor TOKEN]");
             data.insert("help".into(), JsonValue::string(&human));
@@ -339,5 +339,11 @@ mod tests {
         let snapshot = Snapshot::embedded().expect("embedded stack snapshot");
         let cat = catalog::build(&snapshot).expect("embedded command catalog must validate cleanly");
         assert!(cat.robot_docs(DocsFilter::All).is_ok());
+        let help = invoke(&[], &["oracle", "verify", "--help"], &cat, &snapshot).unwrap();
+        assert!(help.human.contains("--oracle-version") && help.human.contains("--expected-digest"));
+        let schema = invoke(&[], &["oracle", "verify", "--schema"], &cat, &snapshot).unwrap();
+        assert!(schema.human.contains("urn:fpline:oracle.verify:output:1"));
+        let docs = cat.robot_docs(DocsFilter::Verb("oracle.verify")).unwrap();
+        assert!(String::from_utf8(docs).unwrap().contains("oracle_id"));
     }
 }

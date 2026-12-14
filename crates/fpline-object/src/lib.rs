@@ -6,6 +6,7 @@
 //! provenance for `RawObject`s, and performs reachability GC preserving all old and current anchors.
 #![forbid(unsafe_code)]
 
+pub mod capture;
 pub mod cas;
 pub mod merkle;
 mod reader;

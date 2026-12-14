@@ -728,6 +728,18 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         None,
     );
     add_daemon(
+        "oracle.verify",
+        "oracle_verify",
+        "Verify both CAS objects of an installed capture. Defaults to the active version. Requires operator read access.",
+        vec![
+            Argument { position: Some(0), ..str_arg("oracle_id", "Installed capture identifier.", true) },
+            number_arg("oracle_version", "Exact positive version, including superseded versions."),
+            str_arg("expected_digest", "Independently pinned record digest in lowercase hexadecimal.", false),
+        ],
+        None,
+    );
+
+    add_daemon(
         "gate.check",
         "gate_check",
         "Evaluate milestone gate readiness using the BD-397 gate evaluator over CELL-GATE and CELL-DEC.",

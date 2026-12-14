@@ -1007,6 +1007,57 @@ fn shortest_path(adj: &BTreeMap<String, BTreeSet<String>>, start: &str, goal: &s
     None
 }
 
+/// GATE-COUP-01 applies to normal and build paths even in a CI invocation
+/// that also enables dev edges. Check resolved package identities, since
+/// Cargo's dependency name may be an alias.
+fn check_coupon_boundary(
+    meta: &CargoMetadata,
+    profile: &BuildProfile,
+    invocation: &str,
+    layers: &BTreeMap<String, Layer>,
+    diagnostics: &mut Vec<LayerDiagnostic>,
+) {
+    let forbidden = |name: &str| {
+        let name = name.to_ascii_lowercase().replace('_', "-");
+        name.starts_with("fpline-coupon") || name.starts_with("fpline-lab")
+            || (name.starts_with("fpline-") && (name.contains("oracle") || name.contains("fixture")))
+    };
+    // The gate evaluator and xtask are also consumed independently of the
+    // daemon/CLI process pair. Inspect them when present in this invocation.
+    let roots = meta.packages.iter().filter_map(|(id, p)| {
+        let process_root = !profile.is_lab_only()
+            && (profile.process.values().any(|spec| spec.package == p.name)
+                || p.bin_targets.iter().any(|b| profile.binaries.contains(b)));
+        let gate_root = matches!(p.name.as_str(),
+            "fpline-service" | "fpline-cli" | "fpline-registry" | "xtask");
+        (gate_root || process_root).then(|| id.clone())
+    }).collect();
+    let mut production = profile.clone();
+    production.edge_classes_allowed = vec!["normal".into(), "build".into()];
+    for id in reachable_resolved_ids(meta, &roots, &production) {
+        let Some(pkg) = meta.packages.get(&id) else { continue };
+        let mut leaks = BTreeSet::new();
+        for edge in meta.resolve_nodes.get(&id).into_iter().flat_map(|n| &n.deps) {
+            if !edge.kinds.iter().any(|k| edge_kind_in_profile(k, &production)) { continue; }
+            let name = meta.packages.get(&edge.pkg_id).map_or(&edge.name, |p| &p.name);
+            if forbidden(name) { leaks.insert(name.as_str()); }
+        }
+        for dep in &pkg.dependencies {
+            if !dep.optional && edge_kind_in_profile(&dep.kind, &production) && forbidden(&dep.name) {
+                leaks.insert(&dep.name);
+            }
+        }
+        for target in leaks {
+            diagnostics.push(LayerDiagnostic::new(
+                &profile.id, invocation, "GATE-COUP-01", "check-layers::oracle_in_product_closure",
+                &pkg.name, layers.get(&pkg.name).map_or("external", |l| l.as_str()),
+                Some((target, "T")), None, "§52.3 / INV-COUP-01",
+                format!("production dependency from `{}` to `{target}` links test or oracle code", pkg.name),
+            ));
+        }
+    }
+}
+
 pub fn evaluate_profile_layers(meta: &CargoMetadata, opts: &LayerEvalOptions<'_>) -> ProfileLayerReport {
     let mut diags: Vec<LayerDiagnostic> = Vec::new();
     let profile = opts.profile;
@@ -1016,6 +1067,7 @@ pub fn evaluate_profile_layers(meta: &CargoMetadata, opts: &LayerEvalOptions<'_>
 
     let row_by_name: BTreeMap<String, &BudgetRow> = opts.registry.crates.iter().map(|r| (r.crate_name.clone(), r)).collect();
     let layer_by_name = crate_layer_map(opts.registry);
+    check_coupon_boundary(meta, profile, inv, &layer_by_name, &mut diags);
     let adr_documents = match read_adr_markdown(opts.adr_dir) {
         Ok(documents) => documents,
         Err(error) => {
@@ -2105,6 +2157,57 @@ mod tests {
         let (r1, r2) = (eval(&meta, &p, &reg), eval(&meta_rev, &p, &reg_rev));
         assert_eq!(r1.verdict, r2.verdict);
         assert_eq!(r1.diagnostics, r2.diagnostics);
+    }
+
+    #[test]
+    fn coupon_boundary_rejects_aliased_production_links_even_in_mixed_ci() {
+        let reg = load_repo_budgets();
+        let mut profile = clean_m0_profile();
+        profile.edge_classes_allowed.push("dev".into());
+        for root in ["fpline-service", "fpline-registry", "fpline-cli", "xtask"] {
+            for target in ["fpline-coupon", "fpline-lab", "fpline-oracle-tools", "fpline-ka-fixtures"] {
+                let mut meta = clean_m0_metadata();
+                add_ws_pkg(&mut meta, "xtask", &[], &[], &[]);
+                add_ws_pkg(&mut meta, target, &[], &[], &[]);
+                let source = ws_id(root);
+                let leak = |meta: &CargoMetadata| eval(meta, &profile, &reg).diagnostics.iter().any(|d|
+                    d.check == "check-layers::oracle_in_product_closure"
+                        && d.from_crate == root && d.to_crate.as_deref() == Some(target));
+                meta.resolve_nodes.get_mut(&source).unwrap().deps.push(ResolveEdge {
+                    pkg_id: ws_id(target), name: "renamed".into(), kinds: vec![Some("dev".into())],
+                });
+                assert!(!leak(&meta), "dev-only {root} -> {target}");
+                for kind in [None, Some("build".into())] {
+                    let edge = meta.resolve_nodes.get_mut(&source).unwrap().deps.last_mut().unwrap();
+                    edge.kinds = vec![Some("dev".into()), kind];
+                    assert!(leak(&meta), "production {root} -> {target}");
+                }
+                meta.resolve_nodes.get_mut(&source).unwrap().deps.pop();
+                meta.packages.get_mut(&source).unwrap().dependencies.push(DirectDep {
+                    name: target.into(), kind: None, optional: false,
+                });
+                assert!(leak(&meta), "missing resolved edge for declared {root} -> {target}");
+            }
+        }
+    }
+
+    #[test]
+    fn coupon_boundary_follows_build_paths_but_stops_at_a_dev_only_parent() {
+        let mut meta = clean_m0_metadata();
+        let reg = load_repo_budgets();
+        let mut profile = clean_m0_profile();
+        profile.edge_classes_allowed.push("dev".into());
+        add_ws_pkg(&mut meta, "fpline-coupon", &[], &[], &[]);
+        add_ws_pkg(&mut meta, "fpline-lab", &[("fpline-coupon", &ws_id("fpline-coupon"))], &[], &[]);
+        let svc = ws_id("fpline-service");
+        meta.resolve_nodes.get_mut(&svc).unwrap().deps.push(ResolveEdge {
+            pkg_id: ws_id("fpline-lab"), name: "lab".into(), kinds: vec![Some("dev".into())],
+        });
+        let leaks = |m: &CargoMetadata| eval(m, &profile, &reg).diagnostics.iter()
+            .filter(|d| d.check == "check-layers::oracle_in_product_closure").count();
+        assert_eq!(leaks(&meta), 0);
+        meta.resolve_nodes.get_mut(&svc).unwrap().deps.last_mut().unwrap().kinds = vec![Some("build".into())];
+        assert_eq!(leaks(&meta), 2);
     }
 
     #[test]

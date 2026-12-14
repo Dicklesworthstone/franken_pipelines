@@ -373,6 +373,75 @@ impl ServiceNode {
         self.reply_ok("gate.list", anchor, data, format!("gate list: {} gates (milestone={})", listed.len(), milestone.unwrap_or("ALL")),)
     }
 
+    /// Inspect installed evidence only. Never execute the capture command or
+    /// use caller input as a filesystem path.
+    pub(crate) fn handle_oracle_verify(
+        &self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>,
+    ) -> ServiceReply {
+        use fpline_object::capture::{OracleError, inspect_capture};
+        const VERB: &str = "oracle.verify";
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+            return self.reply_auth_err(VERB, &e);
+        }
+        let usage = || self.reply_refusal(VERB, 201, "InvalidArgument",
+            "Supply one oracle_id, an optional positive oracle_version and an optional lowercase 64-digit expected_digest.",
+            ExitCode::Usage, vec![]);
+        if args.keys().any(|k| !matches!(k.as_str(), "oracle_id" | "oracle_version" | "expected_digest")) {
+            return usage();
+        }
+        let Some(id) = args.get("oracle_id").and_then(JsonValue::as_str)
+            .filter(|s| !s.is_empty() && s.trim() == *s && !s.chars().any(char::is_control))
+        else { return usage() };
+        let version = if args.contains_key("oracle_version") {
+            let Some(v) = strict_json_u64(args, "oracle_version")
+                .and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0)
+            else { return usage() };
+            Some(v)
+        } else { None };
+        let expected = match args.get("expected_digest") {
+            None => None,
+            Some(v) => match v.as_str().and_then(|s| Digest::parse_hex(s).ok()) {
+                Some(d) => Some(d),
+                None => return usage(),
+            },
+        };
+        let verified = match inspect_capture(&self.data_dir.join("oracles"), id, version, expected) {
+            Ok(v) => v,
+            Err(OracleError::StoreLocked { .. }) => return self.reply_refusal(VERB, 561,
+                "OracleStoreBusy", "Retry after the capture writer releases the store.", ExitCode::Conflict, vec![]),
+            Err(OracleError::OracleNotFound { .. }) => return self.reply_refusal(VERB, 201,
+                "OracleNotFound", "No installed capture matches this ID and version.", ExitCode::DomainLaw, vec![]),
+            Err(_) => return self.reply_refusal(VERB, 614, "ReplayMismatch",
+                "Cannot verify the installed capture. Check its index, both CAS objects and the expected record digest.",
+                ExitCode::Authorization, vec![]),
+        };
+        let r = verified.record;
+        let digest = Digest::from_bytes(r.record_digest()).to_hex();
+        let status = if r.tombstoned_by_version.is_none() { "active" } else { "tombstoned" };
+        let basis = if expected.is_some() { "expected digest matched" } else { "local integrity only" };
+        let human = format!("Oracle {id} version {} ({status}) verified, {basis}. Record digest {digest}", r.version);
+        let data = BTreeMap::from([
+            ("oracle_id".into(), JsonValue::string(id)),
+            ("oracle_version".into(), JsonValue::unsigned(u64::from(r.version))),
+            ("status".into(), JsonValue::string(status)),
+            ("tombstoned_by_version".into(), r.tombstoned_by_version.map_or(JsonValue::Null, |v| JsonValue::unsigned(u64::from(v)))),
+            ("record_digest".into(), JsonValue::string(digest)),
+            ("expected_digest_matched".into(), JsonValue::Bool(expected.is_some())),
+            ("index_digest".into(), JsonValue::string(verified.index_digest.to_hex())),
+            ("inputs_digest".into(), JsonValue::string(Digest::from_bytes(r.inputs_digest).to_hex())),
+            ("outputs_digest".into(), JsonValue::string(Digest::from_bytes(r.outputs_digest).to_hex())),
+            ("input_bytes".into(), JsonValue::unsigned(verified.input_bytes)),
+            ("output_bytes".into(), JsonValue::unsigned(verified.output_bytes)),
+            ("captured_by".into(), JsonValue::string(r.captured_by)),
+            ("reviewer".into(), JsonValue::string(r.reviewer)),
+            ("publisher_version".into(), JsonValue::string(r.publisher_version)),
+            ("retrieved_at".into(), JsonValue::string(r.retrieved_at)),
+            ("licence".into(), JsonValue::string(r.licence)),
+            ("cfr_edition".into(), r.cfr_edition.map_or(JsonValue::Null, JsonValue::string)),
+        ]);
+        self.reply_ok(VERB, None, data, human)
+    }
+
     /// `fpline gate show <GATE-id>`
     pub(crate) fn handle_gate_show(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("gate.show", &e); }

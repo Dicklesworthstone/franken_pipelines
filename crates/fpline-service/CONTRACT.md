@@ -37,6 +37,18 @@ and BLAKE3 digest or refusal 542 on a publication failure. Only a retained
 anchor ID, the Public lane, a stale marker and the projection backend enter
 the export. The publisher refuses to replace an unrecognized file.
 
+## Installed capture verification (BD-041)
+
+`oracle.verify` requires `OperatorRead` and reads only the existing
+`oracles/` store under the service data directory. The operator installs a
+complete, closed Coupon store there, including its `.oracle.lock`, CAS
+directories and `oracles.fpln`. The request accepts `oracle_id`, an optional
+positive `oracle_version` and an optional `expected_digest` of the capture
+record. Verification checks both payloads under a shared lock and returns
+metadata only. A missing version is a domain refusal, a busy writer returns
+a conflict and an unverifiable store or pin returns `ReplayMismatch`.
+This read has no ledger anchor and creates no gate witness.
+
 ## eCollection inventory (BD-052)
 
 `filing.ingest` with `record_kind=ecollection_rss` takes one XML input and

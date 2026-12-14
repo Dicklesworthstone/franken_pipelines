@@ -58,6 +58,120 @@ fn base_capture(oracle_id: &str, version: u32, regulation_derived: bool) -> Orac
 }
 
 #[test]
+fn a_rewritten_index_cannot_be_ignored_or_overwritten_by_a_cached_writer() {
+    let dir = scratch_dir("stale-capture");
+    let mut store = OracleStore::open(&dir, DEFAULT_FIXTURE_BUDGET_BYTES).unwrap();
+    let mut draft = base_capture("OR-A", 1, false);
+    draft.reviewer = "  ANALYST-ALICE ".into();
+    assert!(matches!(draft.validate(), Err(OracleError::SelfReviewed { .. })));
+    draft.reviewer = "reviewer".into();
+    draft.command = "python3 -m fpline_xbrl".into();
+    assert!(matches!(draft.validate(), Err(OracleError::CandidateGenerated { .. })));
+    draft.command = "independent --sum".into();
+    draft.cohort_ids.push("M0-KA".into());
+    assert!(matches!(draft.validate(), Err(OracleError::IncompleteCapture(_))));
+    draft.cohort_ids.pop();
+    let first = store.pin_oracle(draft, b"123", b"6").unwrap();
+    let path = dir.join("oracles.fpln");
+    let first_index = fs::read(&path).unwrap();
+    store.pin_oracle(base_capture("OR-A", 2, false), b"124", b"7").unwrap();
+    assert_eq!(store.get_record("OR-A", 1).unwrap().record_digest(), first.record_digest());
+    let second_index = fs::read(&path).unwrap();
+    fs::write(&path, &first_index).unwrap();
+    assert!(store.verify_all_active().is_err());
+    assert!(store.verify_and_read("OR-A", 1).is_err());
+    assert!(store.pin_oracle(base_capture("OR-A", 3, false), b"125", b"8").is_err());
+    assert_eq!(fs::read(&path).unwrap(), first_index);
+    fs::write(&path, &second_index).unwrap();
+    let mut tolerances = ToleranceTable::default();
+    tolerances.register(KaToleranceRow {
+        ka_id: "KA-A".into(), qoi: "sum".into(), max_abs_error_mantissa: 0, scale: 0,
+        source_rule: "exact".into(),
+    }).unwrap();
+    let ka = KaRunner::new(&store, &tolerances);
+    let result = ka.run_exact_scalar_ka("KA-A", "OR-A", 1, 1, 1, |input| {
+        let mut changed = second_index.clone();
+        changed[0] ^= 1;
+        fs::write(&path, changed).unwrap();
+        Ok(input.iter().map(|b| i128::from(*b - b'0')).sum())
+    });
+    assert!(matches!(result, Err(CouponError::Oracle(OracleError::Cas(_)))));
+    drop(store);
+    fs::write(&path, second_index).unwrap();
+    assert!(matches!(OracleStore::open(&dir, 7),
+        Err(OracleError::FixtureBudgetExceeded { used_bytes: 8, budget_bytes: 7 })));
+}
+
+#[test]
+fn scalar_receipt_replay_binds_denominators_rules_and_versions() {
+    let dir = scratch_dir("receipt-replay");
+    let mut store = OracleStore::open(&dir, DEFAULT_FIXTURE_BUDGET_BYTES).unwrap();
+    for version in 1..=2 {
+        store.pin_oracle(base_capture("OR-R", version, false), b"123", b"6").unwrap();
+    }
+    let table = |rule: &str| {
+        let mut t = ToleranceTable::default();
+        t.register(KaToleranceRow {
+            ka_id: "KA-R".into(), qoi: "sum".into(), max_abs_error_mantissa: 0,
+            scale: 2, source_rule: rule.into(),
+        }).unwrap();
+        t
+    };
+    let original = table("exact");
+    let changed = table("different rule");
+    let runner = KaRunner::new(&store, &original);
+    let eval = |input: &[u8]| Ok(input.iter().map(|b| i128::from(*b - b'0')).sum());
+    let k = runner.run_exact_scalar_ka("KA-R", "OR-R", 1, 1, 1, eval).unwrap();
+    let other = runner.run_exact_scalar_ka("KA-R", "OR-R", 1, 1, 2, eval).unwrap();
+    assert_ne!(k.gtr_id, other.gtr_id);
+    let f = GateChildReceipt {
+        gtr_id: "gtr_timing".into(), gate_id: "F".into(), claim_kind: ClaimKind::Performance,
+        oracle_id: None, oracle_version: None, oracle_record_digest: None, passed: true,
+        measured_display: "2ms".into(), expected_display: "<3ms".into(), max_error_display: "0".into(),
+        denominator_passed: 1, denominator_total: 1, is_target_placeholder: false,
+    };
+    let compose = |child| CompositeGateReceipt::compose("GATE-R", vec![child, f.clone()]);
+    let good = compose(k.clone()).unwrap();
+    let render = |receipt| runner.render_verified_delivery_markdown(&[receipt]);
+    assert!(render(good.clone()).unwrap().contains("0.06"));
+    assert!(KaRunner::new(&store, &changed).render_verified_delivery_markdown(&[good.clone()]).is_err());
+    for bad in [
+        GateChildReceipt { oracle_version: None, ..k.clone() },
+        GateChildReceipt { oracle_version: Some(0), ..k.clone() },
+        GateChildReceipt { oracle_record_digest: Some([0; 32]), ..k.clone() },
+        GateChildReceipt { gtr_id: f.gtr_id.clone(), ..k.clone() },
+        GateChildReceipt { measured_display: "1 | PASS".into(), ..k.clone() },
+    ] {
+        assert!(compose(bad).is_err());
+    }
+    for bad in [
+        GateChildReceipt { oracle_version: Some(2), ..k.clone() },
+        GateChildReceipt { oracle_id: Some("OR-MISSING".into()), ..k.clone() },
+        GateChildReceipt { measured_display: "0.07".into(), ..k.clone() },
+        GateChildReceipt { expected_display: "0.05".into(), ..k.clone() },
+        GateChildReceipt { denominator_total: 2, ..k.clone() },
+    ] {
+        let rebound = compose(bad).unwrap();
+        assert_ne!(good.receipt_digest, rebound.receipt_digest);
+        assert!(render(rebound).is_err());
+    }
+    let mut forged = good.clone();
+    forged.children[0].passed = false;
+    assert!(render_delivery_markdown(&[forged]).is_err());
+    let mut forged = good.clone();
+    forged.passed = false;
+    assert!(render_delivery_markdown(&[forged]).is_err());
+    let mut forged = good;
+    forged.receipt_digest[0] ^= 1;
+    assert!(render_delivery_markdown(&[forged]).is_err());
+    let d = GateChildReceipt {
+        gtr_id: "gtr_census".into(), gate_id: "D".into(), claim_kind: ClaimKind::Descriptive, ..f.clone()
+    };
+    let census = CompositeGateReceipt::compose("GATE-R", vec![k, f, d]).unwrap();
+    assert!(render(census).unwrap().contains("**DESCRIPTIVE**"));
+}
+
+#[test]
 fn oracle_store_enforces_provenance_tombstoning_and_tamper_rejection() {
     let dir = scratch_dir("oracle");
     let mut store = OracleStore::open(&dir, DEFAULT_FIXTURE_BUDGET_BYTES).expect("open store");
@@ -97,6 +211,13 @@ fn oracle_store_enforces_provenance_tombstoning_and_tamper_rejection() {
 
     // 3. Regulation-derived oracle without cfr_edition MUST be rejected (INV-COUP-07).
     let mut no_cfr = base_capture("OR-REG", 1, true);
+    for undated in ["current", "49 CFR 192.105", "49 CFR 192.105 (2026-02-29)"] {
+        no_cfr.cfr_edition = Some(undated.to_owned());
+        assert!(matches!(no_cfr.validate(), Err(OracleError::MissingCfrEdition { .. })));
+    }
+    no_cfr.cfr_edition = Some("49 CFR 192.105 (2024-02-29)".into());
+    no_cfr.validate().expect("valid leap day");
+
     no_cfr.cfr_edition = None;
     assert!(matches!(
         store.pin_oracle(no_cfr, b"in", b"100"),

@@ -461,6 +461,19 @@ mcp_cluster = "gate"
 tui_view = "gate"
 
 [[verbs]]
+id = "oracle.verify"
+class = "compute"
+effect = "none"
+modes = ["G", "S", "L"]
+input_schema = "urn:fpline:oracle.verify:input:1"
+output_schema = "urn:fpline:oracle.verify:output:1"
+refusals = [201, 306, 561, 614]
+idempotency = "none"
+examples = [{ description = "Verify both CAS objects of the active Barlow capture", argv = ["fpline", "oracle", "verify", "OR-BARLOW"] }, { description = "Check a historical version against an independent record digest", argv = ["fpline", "oracle", "verify", "OR-BARLOW", "--oracle-version", "1", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
+mcp_cluster = "gate"
+tui_view = "gate"
+
+[[verbs]]
 id = "gate.check"
 class = "compute"
 effect = "none"

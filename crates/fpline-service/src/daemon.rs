@@ -1153,6 +1153,7 @@ impl ServiceNode {
             "snapshot.export_public" => self.handle_export_public_snapshot(&session),
             "gate.list" => self.handle_gate_list(&session, &req.args),
             "gate.show" => self.handle_gate_show(&session, &req.args),
+            "oracle.verify" => self.handle_oracle_verify(&session, &req.args),
             "gate.check" => self.handle_gate_check(&session, &req.args),
             "gate.run" => self.handle_gate_run(&session, &req.args),
             "gate.register" => {

@@ -137,63 +137,58 @@ fn parse_ratio_inputs(raw: &[u8], exp_inc: u64, exp_tot: u64) -> Result<i128, St
     }
 }
 
-fn production_crates_coupon_free(root: &Path) -> (bool, usize) {
-    let crates_dir = root.join("crates");
-    let Ok(rd) = std::fs::read_dir(&crates_dir) else {
-        return (false, 0);
+// Fast manifest check for the probe. xtask check-layers separately walks
+// the resolved graph, including renamed and transitive dependencies.
+fn manifest_excludes_oracles(text: &str) -> bool {
+    let forbidden = |name: &str| {
+        let name = name.replace('_', "-");
+        name.starts_with("fpline-coupon") || name.starts_with("fpline-lab")
+            || (name.starts_with("fpline-") && (name.contains("fixture") || name.contains("oracle")))
     };
-    let mut scanned = 0usize;
-    let mut clean = true;
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
+    let mut production = false;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            production = line.split(['[', ']', '.']).any(|s| matches!(s.trim(), "dependencies" | "build-dependencies"))
+                && !line.contains("dev-dependencies");
         }
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if matches!(name, "fpline-coupon" | "fpline-lab") {
-            continue;
-        }
-        let manifest = path.join("Cargo.toml");
-        if !manifest.is_file() {
-            continue;
-        }
-        scanned += 1;
-        let Ok(txt) = std::fs::read_to_string(&manifest) else {
-            return (false, scanned);
-        };
-        let mut in_prod_deps = false;
-        for raw in txt.lines() {
-            let line = raw.split('#').next().unwrap_or("").trim();
-            if line.starts_with('[') && line.ends_with(']') {
-                let inner = line[1..line.len() - 1].trim();
-                let is_dev = inner == "dev-dependencies"
-                    || inner.starts_with("dev-dependencies.")
-                    || inner.contains(".dev-dependencies");
-                if !is_dev && (inner == "dependencies.fpline-coupon" || inner == "build-dependencies.fpline-coupon" || inner.ends_with(".dependencies.fpline-coupon") || inner.ends_with(".build-dependencies.fpline-coupon")) {
-                    clean = false;
-                }
-                in_prod_deps = !is_dev
-                    && (inner == "dependencies"
-                        || inner == "build-dependencies"
-                        || inner.starts_with("dependencies.")
-                        || inner.starts_with("build-dependencies.")
-                        || (inner.starts_with("target.") && (inner.contains(".dependencies") || inner.contains(".build-dependencies"))));
-                continue;
-            }
-            if in_prod_deps
-                && (line
-                    .strip_prefix("fpline-coupon")
-                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '=' || c == '.'))
-                    || line.contains("\"fpline-coupon\"")
-                    || line.contains("'fpline-coupon'"))
-            {
-                clean = false;
-            }
+        if production && line.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .any(forbidden)
+        {
+            return false;
         }
     }
-    (clean && scanned >= 25, scanned)
+    true
 }
 
+fn production_crates_coupon_free(root: &Path) -> (bool, usize) {
+    let mut paths = vec![root.join("xtask/Cargo.toml")];
+    for entry in std::fs::read_dir(root.join("crates")).expect("read production crates") {
+        let dir = entry.expect("read crate entry").path();
+        if !matches!(dir.file_name().and_then(|n| n.to_str()), Some("fpline-coupon" | "fpline-lab"))
+            && dir.join("Cargo.toml").is_file()
+        {
+            paths.push(dir.join("Cargo.toml"));
+        }
+    }
+    let mut clean = true;
+    for path in &paths {
+        clean &= manifest_excludes_oracles(&std::fs::read_to_string(path).expect("read manifest"));
+    }
+    (clean && paths.len() > 25, paths.len() - 1)
+}
+
+fn runner_field(key: &str) -> String {
+    let value = std::env::var(key).unwrap_or_default();
+    let value = value.trim();
+    if value.is_empty() || value == "unknown" {
+        assert_ne!(std::env::var("FPLINE_REQUIRE_RUNNER_IDENTITY").as_deref(), Ok("1"),
+            "runner identity required, missing {key}");
+        "unknown".into()
+    } else {
+        value.into()
+    }
+}
 #[test]
 #[ignore = "probe invoked by tests/e2e/coupon_ka_runner"]
 fn bd041_probe_coupon_ka_runner() {
@@ -207,17 +202,42 @@ fn bd041_probe_coupon_ka_runner() {
     let self_exe = std::env::current_exe().expect("current_exe");
     let self_dig = hash_binary_file(&self_exe).expect("hash probe binary");
     let tols_bytes = include_bytes!("../../../fixtures/golden/registry/tolerances/canonical.toml");
+    let source = b3(include_bytes!("e2e_bd_041.rs"));
+    let stack = b3(include_bytes!("../../../franken-stack.lock"));
+    let registry = b3(include_bytes!("../../../registries/refusals.toml"));
+    let fixtures = b3(tols_bytes);
+    let head = Command::new("git").current_dir(&root).args(["rev-parse", "HEAD"]).output().ok()
+        .filter(|o| o.status.success()).and_then(|o| String::from_utf8(o.stdout).ok())
+        .filter(|s| matches!(s.trim().len(), 40 | 64) && s.trim().bytes().all(|b| b.is_ascii_hexdigit()));
+    let commit = head.as_deref().map_or_else(
+        || b3(format!("{self_dig}|{source}|{stack}|{registry}|{fixtures}").as_bytes()),
+        |h| b3(h.trim().as_bytes()),
+    );
+    let mut planted = String::new();
+    let mut declarations = Vec::new();
+    for package in ["crates/fpline-service", "crates/fpline-cli", "crates/fpline-registry", "xtask"] {
+        let original = std::fs::read_to_string(root.join(package).join("Cargo.toml")).unwrap();
+        for target in ["fpline-coupon", "fpline-lab", "fpline-oracle-tools", "fpline-ka-fixtures"] {
+            let edge = format!("\n[target.'cfg(unix)'.build-dependencies]\nrenamed = {{ package = \"{target}\", version = \"0.0.1\" }}\n");
+            planted.push_str(package);
+            planted.push_str(&edge);
+            declarations.push((original.clone(), edge));
+        }
+    }
+    let library = b3(planted.as_bytes());
     let base_inputs = BTreeMap::from([
+        ("mutation_library".into(), library.clone()),
         ("bin:coupon_ka_runner".into(), self_dig),
-        ("commit".into(), b3(b"bd041.coupon_ka_runner.commit")),
-        ("fixtures".into(), b3(tols_bytes)),
-        ("registry".into(), b3(include_bytes!("../../../registries/refusals.toml"))),
-        ("stack_lock".into(), b3(include_bytes!("../../../franken-stack.lock"))),
+        ("commit".into(), commit),
+        ("fixtures".into(), fixtures),
+        ("registry".into(), registry),
+        ("stack_lock".into(), stack),
+        ("probe_source".into(), source),
     ]);
     let runner_manifest = RunnerManifest {
-        operator: "owner".into(),
-        model_family: "gemini".into(),
-        odr: "odr_open_001_b_20261202_01".into(),
+        operator: runner_field("FPLINE_RUNNER_OPERATOR"),
+        model_family: runner_field("FPLINE_RUNNER_MODEL_FAMILY"),
+        odr: runner_field("FPLINE_RUNNER_ODR"),
     };
     let lane = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
     let mut log = TestLog::start(
@@ -225,6 +245,14 @@ fn bd041_probe_coupon_ka_runner() {
         &b3(include_bytes!("../schema/testlog-1.json")), &runner_manifest, Some(0),
     ).expect("start BD-041 log");
 
+    let started = std::time::Instant::now();
+    let mut previous = started;
+    let mut elapsed_ms = || {
+        let now = std::time::Instant::now();
+        let duration = now.duration_since(previous);
+        previous = now;
+        duration.as_millis().to_string()
+    };
     let mut vt = 1u64;
     let oracle_dir = work.join("oracle_store");
     let mut store = OracleStore::open(&oracle_dir, DEFAULT_FIXTURE_BUDGET_BYTES).expect("open oracle store");
@@ -242,7 +270,7 @@ fn bd041_probe_coupon_ka_runner() {
         verdict: if empty_refused { "PASS" } else { "FAIL" }.into(),
         decision: if empty_refused { "refused" } else { "accepted" }.into(),
         reason: (!empty_refused).then(|| "empty_oracle_store_accepted".into()),
-        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: "0.1".into(),
+        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
     }).unwrap();
     vt += 1;
 
@@ -264,7 +292,7 @@ fn bd041_probe_coupon_ka_runner() {
         verdict: if prov_ok { "PASS" } else { "FAIL" }.into(),
         decision: if prov_ok { "refused" } else { "accepted" }.into(),
         reason: (!prov_ok).then(|| "invalid_provenance_accepted".into()),
-        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: "0.1".into(),
+        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
     }).unwrap();
     vt += 1;
 
@@ -290,7 +318,38 @@ fn bd041_probe_coupon_ka_runner() {
         b"num=-84937722671335;den=155;total=195;included=155", b"-547985307557",
     ).expect("pin final");
     let lock_fenced = matches!(OracleStore::open(&oracle_dir, DEFAULT_FIXTURE_BUDGET_BYTES), Err(OracleError::StoreLocked { .. }));
+    let pins = [
+        ("OR-BARLOW-192-105", 1), ("OR-BARLOW-192-105", 2), ("OR-MFG-NET-01", 1),
+        ("OR-RM26-6-NOPR", 1), ("OR-RM26-6-FINAL", 1),
+    ].map(|(id, version)| {
+        let pin = store.get_record(id, version).expect("pinned capture").record_digest();
+        (id, version, fpline_core::Digest::from_bytes(pin))
+    });
     drop(store);
+    // Exercise the same read-only inspection used by the production handler.
+    for (id, version, expected) in pins {
+        let result = fpline_object::capture::inspect_capture(&oracle_dir, id, Some(version), Some(expected));
+        let actual = result.as_ref().ok().map(|v| fpline_core::Digest::from_bytes(v.record.record_digest()));
+        let ok = actual == Some(expected);
+        let label = id.to_ascii_lowercase().replace('-', "_");
+        let mut inputs = BTreeMap::new();
+        if let Ok(v) = result {
+            inputs.insert("oracles".into(), format!("blake3:{}", v.index_digest.to_hex()));
+        }
+        log.push_step(StepInput {
+            ts: ts.clone(), gate: None, stage: None, step: format!("oracle.verify.{label}.v{version}"),
+            seed: Seed::Fixture(label), inputs,
+            expected: Some((TypedValue::Digest(format!("blake3:{}", expected.to_hex())), format!("oracle:{id}@{version}"))),
+            observed: Some(actual.map_or_else(|| TypedValue::Str("unverifiable".into()),
+                |d| TypedValue::Digest(format!("blake3:{}", d.to_hex())))),
+            cmp: "eq".into(), tolerance_id: None,
+            verdict: if ok { "PASS" } else { "FAIL" }.into(),
+            decision: if ok { "accepted" } else { "refused" }.into(),
+            reason: (!ok).then(|| "reopened_capture_mismatch".into()),
+            refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
+        }).unwrap();
+        vt += 1;
+    }
     let store = OracleStore::open(&oracle_dir, DEFAULT_FIXTURE_BUDGET_BYTES).expect("reopen oracle store");
     let req_manifest = ["OR-BARLOW-192-105", "OR-MFG-NET-01", "OR-RM26-6-NOPR", "OR-RM26-6-FINAL"];
     let verified_count = store.verify_manifest(&req_manifest).unwrap_or(0);
@@ -312,7 +371,7 @@ fn bd041_probe_coupon_ka_runner() {
         verdict: if pin_ok { "PASS" } else { "FAIL" }.into(),
         decision: "measured".into(),
         reason: (!pin_ok).then(|| "oracle_manifest_verification_failed".into()),
-        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: "0.5".into(),
+        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
     }).unwrap();
     vt += 1;
 
@@ -346,7 +405,7 @@ fn bd041_probe_coupon_ka_runner() {
             verdict: if ok { "PASS" } else { "FAIL" }.into(),
             decision: "measured".into(),
             reason: (!ok).then(|| "ka_runner_mismatch".into()),
-            refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: "0.1".into(),
+            refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
         }).unwrap();
         vt += 1;
     }
@@ -369,7 +428,7 @@ fn bd041_probe_coupon_ka_runner() {
         decision: if ok187 { "refused" } else { "accepted" }.into(),
         reason: (!ok187).then(|| "expected_187".into()),
         refusal: ok187.then(|| ("FPLINE-REF-187".into(), "ToleranceUnregistered".into())),
-        fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: "0.1".into(),
+        fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
     }).unwrap();
     vt += 1;
 
@@ -405,8 +464,28 @@ fn bd041_probe_coupon_ka_runner() {
         verdict: if comp_ok { "PASS" } else { "FAIL" }.into(),
         decision: "measured".into(),
         reason: (!comp_ok).then(|| "composite_conjunction_mismatch".into()),
-        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: "0.1".into(),
+        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
     }).unwrap();
+    vt += 1;
+
+    let receipts = std::slice::from_ref(&comp);
+    let delivery = ka.render_verified_delivery_markdown(receipts).expect("verify delivery");
+    let rerender = ka.render_verified_delivery_markdown(receipts).expect("repeat delivery");
+    assert!(delivery.contains("1800.000000") && delivery.contains("OR-BARLOW-192-105@v2"));
+    assert!(delivery.contains("**PASS**") && delivery.contains("**FAIL**"));
+    let stable = delivery == rerender;
+    log.push_step(StepInput {
+        ts: ts.clone(), gate: None, stage: None, step: "render.delivery".into(),
+        seed: Seed::None, inputs: BTreeMap::new(),
+        expected: Some((TypedValue::Digest(b3(delivery.as_bytes())), "spec:BD-041".into())),
+        observed: Some(TypedValue::Digest(b3(rerender.as_bytes()))),
+        cmp: "eq".into(), tolerance_id: None,
+        verdict: if stable { "PASS" } else { "FAIL" }.into(),
+        decision: "measured".into(),
+        reason: (!stable).then(|| "delivery_render_changed".into()),
+        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
+    }).unwrap();
+    assert!(stable);
     vt += 1;
 
     // 6. Post-pin CAS chunk tamper detection.
@@ -422,7 +501,10 @@ fn bd041_probe_coupon_ka_runner() {
             tampered += 1;
         }
     }
-    let tamper_caught = tampered > 0 && matches!(store.verify_all_active(), Err(OracleError::TamperedPayload { .. }));
+    let tamper_caught = tampered > 0
+        && matches!(store.verify_all_active(), Err(OracleError::TamperedPayload { .. }))
+        && matches!(ka.render_verified_delivery_markdown(receipts),
+            Err(fpline_coupon::CouponError::Oracle(OracleError::TamperedPayload { .. })));
     log.push_step(StepInput {
         ts: ts.clone(), gate: None, stage: None, step: "oracle.tamper_rejected".into(),
         seed: Seed::None, inputs: BTreeMap::new(),
@@ -432,7 +514,7 @@ fn bd041_probe_coupon_ka_runner() {
         verdict: if tamper_caught { "PASS" } else { "FAIL" }.into(),
         decision: if tamper_caught { "refused" } else { "accepted" }.into(),
         reason: (!tamper_caught).then(|| "tampered_oracle_not_caught".into()),
-        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: "0.2".into(),
+        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
     }).unwrap();
     vt += 1;
 
@@ -447,7 +529,26 @@ fn bd041_probe_coupon_ka_runner() {
         verdict: if link_clean { "PASS" } else { "FAIL" }.into(),
         decision: "measured".into(),
         reason: (!link_clean).then(|| "production_crate_depends_on_fpline_coupon".into()),
-        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: "0.3".into(),
+        refusal: None, fault: None, exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
+    }).unwrap();
+
+    vt += 1;
+    let mut caught = true;
+    for (original, edge) in &declarations {
+        caught &= manifest_excludes_oracles(original);
+        caught &= !manifest_excludes_oracles(&format!("{original}{edge}"));
+    }
+    log.push_step(StepInput {
+        ts: ts.clone(), gate: None, stage: None, step: "closure.leak_planted".into(),
+        seed: Seed::Fixture("bd041_production_edges".into()), inputs: BTreeMap::new(),
+        expected: Some((TypedValue::Bool(true), "gate_row:GATE-COUP-01".into())),
+        observed: Some(TypedValue::Bool(caught)), cmp: "eq".into(), tolerance_id: None,
+        verdict: if caught { "PASS" } else { "FAIL" }.into(),
+        decision: if caught { "caught" } else { "missed" }.into(),
+        reason: (!caught).then(|| "production_leak_missed".into()),
+        refusal: None, fault: Some(("production_link".into(), library, 0,
+            if caught { "GATE-COUP-01" } else { "missed" }.into())),
+        exec: None, vt_ns: Some(vt), elapsed_ms: elapsed_ms(),
     }).unwrap();
 
     let mut ctx = ValidationContext {
@@ -455,7 +556,7 @@ fn bd041_probe_coupon_ka_runner() {
         ..ValidationContext::default()
     };
     let (bytes, rcpt) = log
-        .finish(&ts, Some("3"), None, "tests/e2e/coupon_ka_runner", &mut log_cas, &ctx)
+        .finish(&ts, Some(&started.elapsed().as_millis().to_string()), None, "tests/e2e/coupon_ka_runner", &mut log_cas, &ctx)
         .expect("finish BD-041 log");
     let rep = validate_log_bytes(&bytes, &mut ctx);
     let end_verdict = if rcpt.crash_pack.is_some() { "FAIL" } else { "PASS" };

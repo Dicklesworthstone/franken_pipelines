@@ -6,7 +6,7 @@ use std::fmt;
 
 use fpline_core::hash::Hasher;
 
-use crate::oracle::{OracleError, OracleStore};
+use crate::oracle::{OracleCaptureRecord, OracleError, OracleStore};
 
 /// Four epistemic claim kinds + descriptive census (§51.2, §0.7 rule 4 — never conflated).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -50,6 +50,9 @@ pub struct ToleranceTable {
 
 impl ToleranceTable {
     pub fn register(&mut self, row: KaToleranceRow) -> Result<(), CouponError> {
+        if [&row.ka_id, &row.qoi, &row.source_rule].iter().any(|s| s.trim().is_empty()) {
+            return Err(CouponError::InvalidTolerance("KA, quantity and source rule are required".into()));
+        }
         if row.max_abs_error_mantissa < 0 {
             return Err(CouponError::InvalidTolerance(format!(
                 "tolerance for '{}' cannot be negative",
@@ -103,6 +106,15 @@ pub struct CompositeGateReceipt {
     pub receipt_digest: [u8; 32],
 }
 
+fn push_lp(h: &mut Hasher, s: &str) {
+    h.update(&(s.len() as u64).to_le_bytes());
+    h.update(s.as_bytes());
+}
+
+fn valid_cell(text: &str) -> bool {
+    !text.trim().is_empty() && !text.chars().any(|c| c.is_control() || matches!(c, '|' | '`'))
+}
+
 impl CompositeGateReceipt {
     pub fn compose(
         umbrella_gate_id: impl Into<String>,
@@ -112,7 +124,11 @@ impl CompositeGateReceipt {
         if children.is_empty() {
             return Err(CouponError::EmptyComposite(umbrella_gate_id));
         }
+        if !valid_cell(&umbrella_gate_id) {
+            return Err(CouponError::InvalidReceipt(umbrella_gate_id));
+        }
         let mut seen_legs = std::collections::BTreeSet::new();
+        let mut seen_ids = std::collections::BTreeSet::new();
         let mut has_k = false;
         let mut has_non_k = false;
         for child in &children {
@@ -134,12 +150,26 @@ impl CompositeGateReceipt {
                     gate_id: child.gate_id.clone(),
                 });
             }
-            if child.claim_kind == ClaimKind::KnownAnswer {
-                if child.oracle_id.is_none() || child.oracle_record_digest.is_none() {
+            if !seen_ids.insert(&child.gtr_id)
+                || !child.gtr_id.strip_prefix("gtr_").is_some_and(valid_cell)
+                || [&child.gate_id, &child.measured_display, &child.expected_display, &child.max_error_display]
+                    .iter().any(|s| !valid_cell(s))
+            {
+                return Err(CouponError::InvalidReceipt(child.gate_id.clone()));
+            }
+            let has_pin = child.oracle_id.is_some() || child.oracle_version.is_some()
+                || child.oracle_record_digest.is_some();
+            if child.claim_kind == ClaimKind::KnownAnswer || has_pin {
+                if !child.oracle_id.as_deref().is_some_and(valid_cell)
+                    || child.oracle_version.is_none_or(|v| v == 0)
+                    || child.oracle_record_digest.is_none_or(|d| d == [0; 32])
+                {
                     return Err(CouponError::UnverifiedKnownAnswer {
                         gate_id: child.gate_id.clone(),
                     });
                 }
+            }
+            if child.claim_kind == ClaimKind::KnownAnswer {
                 has_k = true;
             } else if child.claim_kind != ClaimKind::Descriptive {
                 has_non_k = true;
@@ -164,12 +194,8 @@ impl CompositeGateReceipt {
             .filter(|c| c.claim_kind != ClaimKind::Descriptive)
             .all(|c| c.passed);
 
-        fn push_lp(h: &mut Hasher, s: &str) {
-            h.update(&(s.len() as u32).to_le_bytes());
-            h.update(s.as_bytes());
-        }
         let mut h = Hasher::new();
-        h.update(b"fpline.coupon.composite_gate.v2\0");
+        h.update(b"fpline.coupon.composite_gate.v3\0");
         push_lp(&mut h, &umbrella_gate_id);
         h.update(&(children.len() as u32).to_le_bytes());
         for c in &children {
@@ -182,6 +208,8 @@ impl CompositeGateReceipt {
             push_lp(&mut h, &c.max_error_display);
             h.update(&c.denominator_passed.to_le_bytes());
             h.update(&c.denominator_total.to_le_bytes());
+            push_lp(&mut h, c.oracle_id.as_deref().unwrap_or_default());
+            h.update(&c.oracle_version.unwrap_or_default().to_le_bytes());
             match c.oracle_record_digest {
                 Some(d) => {
                     h.update(&[1]);
@@ -223,6 +251,7 @@ pub enum CouponError {
         gate_id: String,
     },
     EmptyComposite(String),
+    InvalidReceipt(String),
     InvalidExpectedEncoding(String),
 }
 
@@ -240,6 +269,7 @@ impl fmt::Display for CouponError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Oracle(e) => write!(f, "{e}"),
+            Self::InvalidReceipt(id) => write!(f, "inconsistent gate receipt for '{id}'"),
             Self::ToleranceUnregistered { ka_id } => write!(
                 f,
                 "FPLINE-REF-187 ToleranceUnregistered: no registered tolerance row for '{ka_id}'"
@@ -328,17 +358,54 @@ impl<'a> KaRunner<'a> {
         }
         let tol = self.tolerances.lookup(ka_id)?;
         let verified = self.store.verify_and_read(oracle_id, oracle_version)?;
-        let expected_str = std::str::from_utf8(&verified.outputs)
-            .map_err(|e| CouponError::InvalidExpectedEncoding(e.to_string()))?
-            .trim();
-        let expected_mantissa: i128 = expected_str.parse().map_err(|e| {
-            CouponError::InvalidExpectedEncoding(format!(
-                "oracle '{oracle_id}' v{oracle_version} outputs '{expected_str}': {e}"
-            ))
-        })?;
+        let expected = expected_value(&verified.outputs)?;
+        let measured = candidate_eval(&verified.inputs).map_err(CouponError::InvalidExpectedEncoding)?;
+        // The evaluator may run arbitrary candidate code. Do not issue a
+        // receipt if it changed either CAS object or the index.
+        drop(verified);
+        let checked = self.store.verify_and_read(oracle_id, oracle_version)?;
+        Self::scalar_receipt(tol, &checked.record, expected, measured, denominator_passed, denominator_total)
+    }
 
-        let measured_mantissa = candidate_eval(&verified.inputs)
-            .map_err(CouponError::InvalidExpectedEncoding)?;
+    /// Recompute each scalar K comparison from its measured value, the pinned
+    /// capture and the registered tolerance. This checks recorded evidence,
+    /// without claiming a new execution of the candidate.
+    pub fn render_verified_delivery_markdown(
+        &self, receipts: &[CompositeGateReceipt],
+    ) -> Result<String, CouponError> {
+        let markdown = render_delivery_markdown(receipts)?;
+        for child in receipts.iter().flat_map(|r| &r.children)
+            .filter(|c| c.claim_kind == ClaimKind::KnownAnswer)
+        {
+            let invalid = || CouponError::InvalidReceipt(child.gate_id.clone());
+            let id = child.oracle_id.as_deref().ok_or_else(invalid)?;
+            let version = child.oracle_version.ok_or_else(invalid)?;
+            let verified = self.store.verify_and_read(id, version)?;
+            let tol = self.tolerances.lookup(&child.gate_id)?;
+            let display = &child.measured_display;
+            let measured = if tol.scale > 38 {
+                display.strip_suffix(&format!("e-{}", tol.scale)).ok_or_else(invalid)?.parse()
+            } else {
+                display.replace('.', "").parse()
+            }.map_err(|_| invalid())?;
+            let replay = Self::scalar_receipt(tol, &verified.record, expected_value(&verified.outputs)?,
+                measured, child.denominator_passed, child.denominator_total)?;
+            if &replay != child {
+                return Err(invalid());
+            }
+        }
+        Ok(markdown)
+    }
+
+    fn scalar_receipt(
+        tol: &KaToleranceRow,
+        record: &OracleCaptureRecord,
+        expected_mantissa: i128,
+        measured_mantissa: i128,
+        denominator_passed: u64,
+        denominator_total: u64,
+    ) -> Result<GateChildReceipt, CouponError> {
+        let ka_id = tol.ka_id.as_str();
         let abs_diff = measured_mantissa.abs_diff(expected_mantissa);
         let tol_u128 = u128::try_from(tol.max_abs_error_mantissa).unwrap_or(0);
         let passed = abs_diff <= tol_u128;
@@ -355,10 +422,16 @@ impl<'a> KaRunner<'a> {
             });
         };
 
-        let rec_digest = verified.record.record_digest();
+        let rec_digest = record.record_digest();
         let mut h = Hasher::new();
-        h.update(b"fpline.coupon.gtr.v1");
-        h.update(ka_id.as_bytes());
+        h.update(b"fpline.coupon.gtr.v2\0");
+        push_lp(&mut h, ka_id);
+        push_lp(&mut h, &tol.qoi);
+        push_lp(&mut h, &tol.source_rule);
+        h.update(&[tol.scale]);
+        h.update(&tol.max_abs_error_mantissa.to_le_bytes());
+        h.update(&recorded_passed.to_le_bytes());
+        h.update(&denominator_total.to_le_bytes());
         h.update(&rec_digest);
         h.update(&measured_mantissa.to_le_bytes());
         h.update(&[u8::from(passed)]);
@@ -368,8 +441,8 @@ impl<'a> KaRunner<'a> {
             gtr_id: format!("gtr_{gtr_hex}"),
             gate_id: ka_id.to_owned(),
             claim_kind: ClaimKind::KnownAnswer,
-            oracle_id: Some(oracle_id.to_owned()),
-            oracle_version: Some(oracle_version),
+            oracle_id: Some(record.oracle_id.clone()),
+            oracle_version: Some(record.version),
             oracle_record_digest: Some(rec_digest),
             passed,
             measured_display: format_scaled(measured_mantissa, tol.scale),
@@ -382,20 +455,29 @@ impl<'a> KaRunner<'a> {
     }
 }
 
-/// Render `docs/delivery/` gate summary markdown strictly from verified `CompositeGateReceipt`s.
-/// Refuses if any receipt attempts to pass a target placeholder as a measurement.
+fn expected_value(bytes: &[u8]) -> Result<i128, CouponError> {
+    std::str::from_utf8(bytes)
+        .map_err(|e| CouponError::InvalidExpectedEncoding(e.to_string()))?
+        .trim()
+        .parse::<i128>()
+        .map_err(|e| CouponError::InvalidExpectedEncoding(e.to_string()))
+}
+
+/// Render structurally consistent composites. For scalar KA delivery, use
+/// [KaRunner::render_verified_delivery_markdown] to also verify external pins.
 pub fn render_delivery_markdown(receipts: &[CompositeGateReceipt]) -> Result<String, CouponError> {
     let mut md = String::from("# Delivery Gate Evidence (Measured Only)\n\n");
     md.push_str("| Umbrella Gate | Child `gtr_` | Claim | Verdict | Measured | Expected | Max Error | Denominator | Oracle |\n");
     md.push_str("|---|---|---|---|---|---|---|---|---|\n");
     for comp in receipts {
+        let rebuilt = CompositeGateReceipt::compose(&comp.umbrella_gate_id, comp.children.clone())?;
+        if &rebuilt != comp {
+            return Err(CouponError::InvalidReceipt(comp.umbrella_gate_id.clone()));
+        }
         for c in &comp.children {
-            if c.is_target_placeholder {
-                return Err(CouponError::TargetUsedAsMeasurement {
-                    gate_id: c.gate_id.clone(),
-                });
-            }
-            let verdict = if c.passed { "PASS" } else { "FAIL" };
+            let verdict = if c.claim_kind == ClaimKind::Descriptive {
+                "DESCRIPTIVE"
+            } else if c.passed { "PASS" } else { "FAIL" };
             let oracle = match (&c.oracle_id, c.oracle_version) {
                 (Some(id), Some(v)) => format!("{id}@v{v}"),
                 _ => "n/a".to_owned(),

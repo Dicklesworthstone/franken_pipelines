@@ -6,205 +6,20 @@
 //! versions without deleting or overwriting historical evidence.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fpline_core::Digest;
-use fpline_core::hash::Hasher;
-use fpline_formats::frame::{self, VersionPolicy};
-use fpline_object::{CasError, CasStore};
-
-const FMT_ORACLE_INDEX_KIND: u16 = 0x0AC1;
-const ORACLE_INDEX_VERSION: VersionPolicy = VersionPolicy::initial();
-const MAX_ORACLE_INDEX_BYTES: usize = 16 * 1024 * 1024;
+use fpline_core::hash::hash;
+use fpline_formats::frame;
+use fpline_object::CasStore;
+pub use fpline_object::capture::{DEFAULT_FIXTURE_BUDGET_BYTES, OracleCaptureRecord, OracleError};
+use fpline_object::capture::{
+    FMT_ORACLE_INDEX_KIND, MAX_ORACLE_INDEX_BYTES, ORACLE_INDEX_VERSION, decode_index,
+};
 static ORACLE_STAGE_NONCE: AtomicU64 = AtomicU64::new(1);
-
-/// Default M0 fixture-bytes budget (64 MiB).
-pub const DEFAULT_FIXTURE_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
-
-/// Candidate binary/crate names prohibited in oracle generation commands (anti-circularity).
-const FORBIDDEN_CANDIDATE_TOKENS: &[&str] = &[
-    "fpline",
-    "fplined",
-    "fpline-ratebase",
-    "fpline-regscreen",
-    "fpline-cos",
-    "fpline-tariff",
-    "fpline-hydro",
-    "fpline-liquids",
-    "cargo run",
-];
-
-/// `FMT-ORACLE-1` capture provenance record stored alongside CAS oracle bytes.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OracleCaptureRecord {
-    pub oracle_id: String,
-    pub version: u32,
-    pub source: String,
-    pub retrieved_at: String,
-    pub publisher_version: String,
-    pub licence: String,
-    pub inputs_digest: [u8; 32],
-    pub outputs_digest: [u8; 32],
-    pub command: String,
-    pub captured_by: String,
-    pub reviewer: String,
-    pub cohort_ids: Vec<String>,
-    pub cfr_edition: Option<String>,
-    pub regulation_derived: bool,
-    pub bead_ref: Option<String>,
-    pub erratum_reason: Option<String>,
-    pub tombstoned_by_version: Option<u32>,
-    pub payload_bytes: u64,
-}
-
-impl OracleCaptureRecord {
-    /// Validate every `FMT-ORACLE-1` provenance invariant before pinning or verification.
-    pub fn validate(&self) -> Result<(), OracleError> {
-        if self.oracle_id.trim().is_empty() {
-            return Err(OracleError::IncompleteCapture("oracle_id is empty".into()));
-        }
-        if self.version == 0 {
-            return Err(OracleError::IncompleteCapture("version must be >= 1".into()));
-        }
-        if self.source.trim().is_empty() {
-            return Err(OracleError::IncompleteCapture("source is empty".into()));
-        }
-        if self.retrieved_at.trim().is_empty() {
-            return Err(OracleError::IncompleteCapture("retrieved_at is empty".into()));
-        }
-        if self.publisher_version.trim().is_empty() {
-            return Err(OracleError::IncompleteCapture("publisher_version is empty".into()));
-        }
-        if self.licence.trim().is_empty() {
-            return Err(OracleError::IncompleteCapture("licence is empty".into()));
-        }
-        if self.command.trim().is_empty() {
-            return Err(OracleError::IncompleteCapture("command is empty".into()));
-        }
-        if self.captured_by.trim().is_empty() {
-            return Err(OracleError::IncompleteCapture("captured_by is empty".into()));
-        }
-        if self.reviewer.trim().is_empty() {
-            return Err(OracleError::IncompleteCapture("reviewer is empty".into()));
-        }
-        if self.cohort_ids.len() > 4096 {
-            return Err(OracleError::IncompleteCapture(
-                "cohort_ids count exceeds 4096 bound".into(),
-            ));
-        }
-        if self.captured_by.trim() == self.reviewer.trim() {
-            return Err(OracleError::SelfReviewed {
-                oracle_id: self.oracle_id.clone(),
-                actor: self.captured_by.clone(),
-            });
-        }
-        let lower_cmd = self.command.to_ascii_lowercase();
-        let tokens: Vec<&str> = lower_cmd
-            .split(|c: char| c.is_whitespace() || matches!(c, '|' | ';' | '&' | '(' | ')' | '\'' | '"'))
-            .filter(|t| !t.is_empty())
-            .collect();
-        for forbidden in FORBIDDEN_CANDIDATE_TOKENS {
-            let matched = if forbidden.contains(' ') {
-                lower_cmd.contains(forbidden)
-            } else {
-                tokens.iter().any(|t| {
-                    let base = t.rsplit('/').next().unwrap_or(t);
-                    base == *forbidden
-                        || base.strip_suffix(".exe") == Some(*forbidden)
-                        || base.starts_with(&format!("{forbidden}_"))
-                }) || lower_cmd.contains(&format!("{forbidden}-"))
-            };
-            if matched {
-                return Err(OracleError::CandidateGenerated {
-                    oracle_id: self.oracle_id.clone(),
-                    command: self.command.clone(),
-                });
-            }
-        }
-        if self.regulation_derived
-            && self
-                .cfr_edition
-                .as_deref()
-                .is_none_or(|e| e.trim().is_empty())
-        {
-            return Err(OracleError::MissingCfrEdition {
-                oracle_id: self.oracle_id.clone(),
-            });
-        }
-        if self.version > 1
-            && (self.bead_ref.as_deref().is_none_or(|b| b.trim().is_empty())
-                || self
-                    .erratum_reason
-                    .as_deref()
-                    .is_none_or(|r| r.trim().is_empty()))
-        {
-            return Err(OracleError::ErratumMetadataMissing {
-                oracle_id: self.oracle_id.clone(),
-                version: self.version,
-            });
-        }
-        Ok(())
-    }
-
-    /// Deterministic collision-free BLAKE3 digest of this capture record metadata.
-    #[must_use]
-    pub fn record_digest(&self) -> [u8; 32] {
-        fn push_lp(h: &mut Hasher, s: &str) {
-            h.update(&(s.len() as u32).to_le_bytes());
-            h.update(s.as_bytes());
-        }
-        let mut h = Hasher::new();
-        h.update(b"fpline.oracle.capture.v2\0");
-        push_lp(&mut h, &self.oracle_id);
-        h.update(&self.version.to_le_bytes());
-        push_lp(&mut h, &self.source);
-        push_lp(&mut h, &self.retrieved_at);
-        push_lp(&mut h, &self.publisher_version);
-        push_lp(&mut h, &self.licence);
-        h.update(&self.inputs_digest);
-        h.update(&self.outputs_digest);
-        push_lp(&mut h, &self.command);
-        push_lp(&mut h, &self.captured_by);
-        push_lp(&mut h, &self.reviewer);
-        h.update(&(self.cohort_ids.len() as u32).to_le_bytes());
-        for cohort in &self.cohort_ids {
-            push_lp(&mut h, cohort);
-        }
-        h.update(&[u8::from(self.regulation_derived)]);
-        match &self.cfr_edition {
-            Some(cfr) => {
-                h.update(&[1]);
-                push_lp(&mut h, cfr);
-            }
-            None => {
-                h.update(&[0]);
-            }
-        }
-        match &self.bead_ref {
-            Some(b) => {
-                h.update(&[1]);
-                push_lp(&mut h, b);
-            }
-            None => {
-                h.update(&[0]);
-            }
-        }
-        match &self.erratum_reason {
-            Some(r) => {
-                h.update(&[1]);
-                push_lp(&mut h, r);
-            }
-            None => {
-                h.update(&[0]);
-            }
-        }
-        *h.finalize().as_bytes()
-    }
-}
 
 /// Verified oracle payload + capture record returned by `OracleStore::verify_and_read`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -212,79 +27,6 @@ pub struct VerifiedOracle {
     pub record: OracleCaptureRecord,
     pub inputs: Vec<u8>,
     pub outputs: Vec<u8>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum OracleError {
-    IncompleteCapture(String),
-    SelfReviewed { oracle_id: String, actor: String },
-    CandidateGenerated { oracle_id: String, command: String },
-    MissingCfrEdition { oracle_id: String },
-    ErratumMetadataMissing { oracle_id: String, version: u32 },
-    VersionAlreadyExists { oracle_id: String, version: u32 },
-    OracleNotFound { oracle_id: String, version: u32 },
-    TamperedPayload { oracle_id: String, version: u32, detail: String },
-    FixtureBudgetExceeded { used_bytes: u64, budget_bytes: u64 },
-    StoreLocked { path: String },
-    EmptyStore,
-    Cas(String),
-}
-
-impl fmt::Display for OracleError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::IncompleteCapture(m) => write!(f, "incomplete FMT-ORACLE-1 capture: {m}"),
-            Self::SelfReviewed { oracle_id, actor } => {
-                write!(f, "oracle '{oracle_id}' violates reviewer != captured_by (actor '{actor}')")
-            }
-            Self::CandidateGenerated { oracle_id, command } => {
-                write!(f, "oracle '{oracle_id}' appears candidate-generated (command: '{command}')")
-            }
-            Self::MissingCfrEdition { oracle_id } => {
-                write!(f, "regulation-derived oracle '{oracle_id}' requires cfr_edition (INV-COUP-07)")
-            }
-            Self::ErratumMetadataMissing { oracle_id, version } => write!(
-                f,
-                "oracle '{oracle_id}' v{version} erratum requires bead_ref and erratum_reason"
-            ),
-            Self::VersionAlreadyExists { oracle_id, version } => write!(
-                f,
-                "oracle '{oracle_id}' v{version} already pinned; never overwrite in place (INV-COUP-02)"
-            ),
-            Self::OracleNotFound { oracle_id, version } => {
-                write!(f, "oracle '{oracle_id}' v{version} not found")
-            }
-            Self::TamperedPayload {
-                oracle_id,
-                version,
-                detail,
-            } => write!(f, "oracle '{oracle_id}' v{version} failed integrity verification: {detail}"),
-            Self::FixtureBudgetExceeded {
-                used_bytes,
-                budget_bytes,
-            } => write!(
-                f,
-                "fixture budget exceeded: {used_bytes} bytes > {budget_bytes} bytes"
-            ),
-            Self::StoreLocked { path } => write!(
-                f,
-                "oracle store '{path}' is already locked by another active handle"
-            ),
-            Self::EmptyStore => write!(
-                f,
-                "oracle store has zero active pinned oracles (GATE-COUP-01 forbids vacuous pass)"
-            ),
-            Self::Cas(m) => write!(f, "CAS storage error: {m}"),
-        }
-    }
-}
-
-impl std::error::Error for OracleError {}
-
-impl From<CasError> for OracleError {
-    fn from(value: CasError) -> Self {
-        Self::Cas(value.to_string())
-    }
 }
 
 /// Content-addressed oracle repository backed by `fpline-object::CasStore`.
@@ -296,6 +38,7 @@ pub struct OracleStore {
     #[cfg(unix)]
     pinned_lock_id: (u64, u64),
     cas: CasStore,
+    index_digest: Option<Digest>,
     records: BTreeMap<(String, u32), OracleCaptureRecord>,
     active_version: BTreeMap<String, u32>,
     fixture_budget_bytes: u64,
@@ -426,6 +169,7 @@ impl OracleStore {
             #[cfg(unix)]
             pinned_lock_id,
             cas,
+            index_digest: None,
             records: BTreeMap::new(),
             active_version: BTreeMap::new(),
             fixture_budget_bytes,
@@ -500,36 +244,31 @@ impl OracleStore {
         let Some(raw) = read_regular_bounded_opt(&path, MAX_ORACLE_INDEX_BYTES.saturating_add(4096))? else {
             return Ok(());
         };
-        let decoded = frame::decode(
-            &raw,
-            FMT_ORACLE_INDEX_KIND,
-            ORACLE_INDEX_VERSION,
-            MAX_ORACLE_INDEX_BYTES,
-        )
-        .map_err(|e| OracleError::Cas(format!("decode oracle index: {e}")))?;
-        let records = decode_oracle_records(decoded.body)
-            .map_err(|e| OracleError::Cas(format!("parse oracle records: {e}")))?;
+        let records = decode_index(&raw, self.fixture_budget_bytes)?;
+        self.index_digest = Some(hash(&raw));
         self.records.clear();
         self.active_version.clear();
         self.fixture_used_bytes = 0;
         for rec in records {
-            rec.validate()?;
-            self.fixture_used_bytes = self.fixture_used_bytes.saturating_add(rec.payload_bytes);
+            self.fixture_used_bytes += rec.payload_bytes;
             if rec.tombstoned_by_version.is_none() {
-                let entry = self
-                    .active_version
-                    .entry(rec.oracle_id.clone())
-                    .or_insert(rec.version);
-                if rec.version > *entry {
-                    *entry = rec.version;
-                }
+                self.active_version.insert(rec.oracle_id.clone(), rec.version);
             }
             self.records.insert((rec.oracle_id.clone(), rec.version), rec);
         }
         Ok(())
     }
 
-    fn persist_records(&self, records: &[&OracleCaptureRecord]) -> Result<(), OracleError> {
+    fn verify_index(&self) -> Result<(), OracleError> {
+        self.verify_pinned_root()?;
+        let current = read_regular_bounded_opt(&self.index_path(), MAX_ORACLE_INDEX_BYTES + 4096)?;
+        if current.as_deref().map(hash) != self.index_digest {
+            return Err(OracleError::Cas("oracle index changed since open".into()));
+        }
+        Ok(())
+    }
+
+    fn persist_records(&self, records: &[&OracleCaptureRecord]) -> Result<Digest, OracleError> {
         let body = encode_oracle_records(records)?;
         let framed = frame::encode(
             FMT_ORACLE_INDEX_KIND,
@@ -538,7 +277,7 @@ impl OracleStore {
             MAX_ORACLE_INDEX_BYTES,
         )
         .map_err(|e| OracleError::Cas(format!("encode oracle index: {e}")))?;
-        self.verify_pinned_root()?;
+        self.verify_index()?;
         let mut staged = None;
         for _ in 0..64 {
             let nonce = ORACLE_STAGE_NONCE.fetch_add(1, Ordering::Relaxed);
@@ -574,7 +313,7 @@ impl OracleStore {
             return Err(OracleError::Cas(format!("write oracle index staging: {e}")));
         }
         drop(f);
-        if let Err(e) = self.verify_pinned_root() {
+        if let Err(e) = self.verify_index() {
             if self.root_dir_still_pinned() {
                 let _ = fs::remove_file(&tmp);
             }
@@ -617,7 +356,7 @@ impl OracleStore {
         }
         dir.sync_all()
             .map_err(|e| OracleError::Cas(format!("sync oracle dir: {e}")))?;
-        Ok(())
+        Ok(hash(&framed))
     }
 
     #[must_use]
@@ -646,7 +385,7 @@ impl OracleStore {
         inputs: &[u8],
         outputs: &[u8],
     ) -> Result<OracleCaptureRecord, OracleError> {
-        self.verify_pinned_root()?;
+        self.verify_index()?;
         let key = (record.oracle_id.clone(), record.version);
         if self.records.contains_key(&key) {
             return Err(OracleError::VersionAlreadyExists {
@@ -711,7 +450,7 @@ impl OracleStore {
         }
         next_records.insert(key, record.clone());
         let refs: Vec<&OracleCaptureRecord> = next_records.values().collect();
-        self.persist_records(&refs)?;
+        self.index_digest = Some(self.persist_records(&refs)?);
 
         self.fixture_used_bytes = projected_used;
         self.active_version
@@ -740,7 +479,13 @@ impl OracleStore {
         oracle_id: &str,
         version: u32,
     ) -> Result<VerifiedOracle, OracleError> {
-        self.verify_pinned_root()?;
+        self.verify_index()?;
+        let capture = self.read_record(oracle_id, version)?;
+        self.verify_index()?;
+        Ok(capture)
+    }
+
+    fn read_record(&self, oracle_id: &str, version: u32) -> Result<VerifiedOracle, OracleError> {
         let Some(record) = self.records.get(&(oracle_id.to_owned(), version)) else {
             return Err(OracleError::OracleNotFound {
                 oracle_id: oracle_id.to_owned(),
@@ -749,22 +494,22 @@ impl OracleStore {
         };
         record.validate()?;
 
-        let (_, inputs) = self
-            .cas
-            .get_verified(Digest::from_bytes(record.inputs_digest))
-            .map_err(|e| OracleError::TamperedPayload {
-                oracle_id: oracle_id.to_owned(),
-                version,
-                detail: format!("inputs CAS verification failed: {e}"),
-            })?;
-        let (_, outputs) = self
-            .cas
-            .get_verified(Digest::from_bytes(record.outputs_digest))
-            .map_err(|e| OracleError::TamperedPayload {
-                oracle_id: oracle_id.to_owned(),
-                version,
-                detail: format!("outputs CAS verification failed: {e}"),
-            })?;
+        let tampered = |detail: String| OracleError::TamperedPayload {
+            oracle_id: oracle_id.into(), version, detail,
+        };
+        let open = |digest| self.cas.open_verified(Digest::from_bytes(digest))
+            .map_err(|e| tampered(e.to_string()));
+        let mut input = open(record.inputs_digest)?;
+        let mut output = open(record.outputs_digest)?;
+        // A correctly framed index can still understate a CAS payload's size.
+        // Compare both verified lengths before allocating either buffer.
+        if input.remaining_bytes().checked_add(output.remaining_bytes()) != Some(record.payload_bytes) {
+            return Err(tampered("verified payload length disagrees with the capture record".into()));
+        }
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        input.read_to_end(&mut inputs).map_err(|e| tampered(e.to_string()))?;
+        output.read_to_end(&mut outputs).map_err(|e| tampered(e.to_string()))?;
         Ok(VerifiedOracle {
             record: record.clone(),
             inputs,
@@ -775,15 +520,16 @@ impl OracleStore {
     /// Verify 100% of active pinned oracles (`GATE-COUP-01` fixture coverage check).
     /// Refuses `OracleError::EmptyStore` when zero active oracles are pinned (no vacuous `Ok(0)`).
     pub fn verify_all_active(&self) -> Result<usize, OracleError> {
-        self.verify_pinned_root()?;
+        self.verify_index()?;
         if self.active_version.is_empty() {
             return Err(OracleError::EmptyStore);
         }
         let mut verified = 0usize;
         for (id, &ver) in &self.active_version {
-            let _ = self.verify_and_read(id, ver)?;
+            self.read_record(id, ver)?;
             verified += 1;
         }
+        self.verify_index()?;
         Ok(verified)
     }
 
@@ -872,120 +618,71 @@ fn encode_oracle_records(records: &[&OracleCaptureRecord]) -> Result<Vec<u8>, Or
     Ok(out)
 }
 
-fn read_bytes<'a>(buf: &'a [u8], cur: &mut usize, n: usize) -> Result<&'a [u8], String> {
-    let end = cur.saturating_add(n);
-    if end > buf.len() {
-        return Err(format!("truncated oracle index at offset {cur}"));
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    fn frame_rows(rows: &[&OracleCaptureRecord]) -> Vec<u8> {
+        frame::encode(
+            FMT_ORACLE_INDEX_KIND, ORACLE_INDEX_VERSION.current(),
+            &encode_oracle_records(rows).unwrap(), MAX_ORACLE_INDEX_BYTES,
+        ).unwrap()
     }
-    let slice = &buf[*cur..end];
-    *cur = end;
-    Ok(slice)
-}
 
-fn read_u8(buf: &[u8], cur: &mut usize) -> Result<u8, String> {
-    Ok(read_bytes(buf, cur, 1)?[0])
-}
-
-fn read_u32(buf: &[u8], cur: &mut usize) -> Result<u32, String> {
-    let b: [u8; 4] = read_bytes(buf, cur, 4)?
-        .try_into()
-        .map_err(|_| "u32 slice".to_owned())?;
-    Ok(u32::from_le_bytes(b))
-}
-
-fn read_u64(buf: &[u8], cur: &mut usize) -> Result<u64, String> {
-    let b: [u8; 8] = read_bytes(buf, cur, 8)?
-        .try_into()
-        .map_err(|_| "u64 slice".to_owned())?;
-    Ok(u64::from_le_bytes(b))
-}
-
-fn read_str(buf: &[u8], cur: &mut usize) -> Result<String, String> {
-    let len = read_u32(buf, cur)? as usize;
-    let raw = read_bytes(buf, cur, len)?;
-    std::str::from_utf8(raw)
-        .map(ToOwned::to_owned)
-        .map_err(|_| "invalid UTF-8 in oracle index".to_owned())
-}
-
-fn read_opt_str(buf: &[u8], cur: &mut usize) -> Result<Option<String>, String> {
-    match read_u8(buf, cur)? {
-        0 => Ok(None),
-        1 => Ok(Some(read_str(buf, cur)?)),
-        _ => Err("invalid option tag in oracle index".to_owned()),
-    }
-}
-
-fn decode_oracle_records(buf: &[u8]) -> Result<Vec<OracleCaptureRecord>, String> {
-    let mut cur = 0usize;
-    let count = read_u32(buf, &mut cur)? as usize;
-    if count > 100_000 {
-        return Err("oracle index record count exceeds bound".to_owned());
-    }
-    let mut out = Vec::with_capacity(count.min(256));
-    for _ in 0..count {
-        let oracle_id = read_str(buf, &mut cur)?;
-        let version = read_u32(buf, &mut cur)?;
-        let source = read_str(buf, &mut cur)?;
-        let retrieved_at = read_str(buf, &mut cur)?;
-        let publisher_version = read_str(buf, &mut cur)?;
-        let licence = read_str(buf, &mut cur)?;
-        let inputs_digest: [u8; 32] = read_bytes(buf, &mut cur, 32)?
-            .try_into()
-            .map_err(|_| "inputs_digest".to_owned())?;
-        let outputs_digest: [u8; 32] = read_bytes(buf, &mut cur, 32)?
-            .try_into()
-            .map_err(|_| "outputs_digest".to_owned())?;
-        let command = read_str(buf, &mut cur)?;
-        let captured_by = read_str(buf, &mut cur)?;
-        let reviewer = read_str(buf, &mut cur)?;
-        let cohort_count = read_u32(buf, &mut cur)? as usize;
-        if cohort_count > 4096 {
-            return Err("cohort count exceeds bound".to_owned());
-        }
-        let mut cohort_ids = Vec::with_capacity(cohort_count.min(64));
-        for _ in 0..cohort_count {
-            cohort_ids.push(read_str(buf, &mut cur)?);
-        }
-        let regulation_derived = match read_u8(buf, &mut cur)? {
-            0 => false,
-            1 => true,
-            _ => return Err("invalid bool tag in oracle index".to_owned()),
+    #[test]
+    fn valid_frame_cannot_hide_rewritten_history_or_unpinned_roots() {
+        let mut first = OracleCaptureRecord {
+            oracle_id: "OR-A".into(), version: 1, source: "manufactured".into(),
+            retrieved_at: "2026-12-01T00:00:00Z".into(), publisher_version: "1".into(),
+            licence: "test".into(), command: "independent-sum".into(),
+            captured_by: "author".into(), reviewer: "reviewer".into(),
+            inputs_digest: [1; 32], outputs_digest: [2; 32], cohort_ids: vec![],
+            cfr_edition: None, regulation_derived: false, payload_bytes: 4,
+            bead_ref: None, erratum_reason: None, tombstoned_by_version: Some(2),
         };
-        let cfr_edition = read_opt_str(buf, &mut cur)?;
-        let bead_ref = read_opt_str(buf, &mut cur)?;
-        let erratum_reason = read_opt_str(buf, &mut cur)?;
-        let tombstoned_by_version = match read_u8(buf, &mut cur)? {
-            0 => None,
-            1 => Some(read_u32(buf, &mut cur)?),
-            _ => return Err("invalid tombstone tag in oracle index".to_owned()),
+        let second = OracleCaptureRecord {
+            version: 2, bead_ref: Some("BD-041".into()), erratum_reason: Some("new input".into()),
+            tombstoned_by_version: None, ..first.clone()
         };
-        let payload_bytes = read_u64(buf, &mut cur)?;
-        out.push(OracleCaptureRecord {
-            oracle_id,
-            version,
-            source,
-            retrieved_at,
-            publisher_version,
-            licence,
-            inputs_digest,
-            outputs_digest,
-            command,
-            captured_by,
-            reviewer,
-            cohort_ids,
-            cfr_edition,
-            regulation_derived,
-            bead_ref,
-            erratum_reason,
-            tombstoned_by_version,
-            payload_bytes,
-        });
+        let decode = |rows: &[&OracleCaptureRecord]| decode_index(&frame_rows(rows), 8);
+        assert_eq!(decode(&[&first, &second]).unwrap(), vec![first.clone(), second.clone()]);
+        assert!(decode(&[&first]).is_err());
+        assert!(decode(&[&second, &first]).is_err());
+        assert!(decode(&[&second, &second]).is_err());
+        first.tombstoned_by_version = Some(3);
+        assert!(decode(&[&first, &second]).is_err());
+        first.tombstoned_by_version = None;
+        assert!(decode(&[&first, &second]).is_err());
+        first.outputs_digest = [0; 32];
+        assert!(decode(&[&first]).is_err());
+        first.outputs_digest = [2; 32];
+        first.reviewer.clear();
+        assert!(decode(&[&first]).is_err());
     }
-    if cur != buf.len() {
-        return Err("trailing bytes in oracle index".to_owned());
+
+    #[test]
+    fn correctly_framed_underreported_cas_bytes_fail_both_readers() {
+        let started_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("fpl-oracle-index-{}-{started_at}", std::process::id()));
+        fs::create_dir(&root).expect("fresh test directory");
+        let mut store = OracleStore::open(&root, 4).unwrap();
+        let mut record = store.pin_oracle(OracleCaptureRecord {
+            oracle_id: "OR-A".into(), version: 1, source: "manufactured".into(),
+            retrieved_at: "2026-12-01T00:00:00Z".into(), publisher_version: "1".into(),
+            licence: "test".into(), command: "independent-sum".into(),
+            captured_by: "author".into(), reviewer: "reviewer".into(),
+            inputs_digest: [0; 32], outputs_digest: [0; 32], cohort_ids: vec![],
+            cfr_edition: None, regulation_derived: false, payload_bytes: 0,
+            bead_ref: None, erratum_reason: None, tombstoned_by_version: None,
+        }, b"123", b"6").unwrap();
+        drop(store);
+        record.payload_bytes = 1;
+        fs::write(root.join("oracles.fpln"), frame_rows(&[&record])).unwrap();
+        assert!(matches!(fpline_object::capture::inspect_capture(&root, "OR-A", None, None),
+            Err(OracleError::TamperedPayload { .. })));
+        let reopened = OracleStore::open(&root, 1).unwrap();
+        assert!(matches!(reopened.verify_all_active(), Err(OracleError::TamperedPayload { .. })));
     }
-    Ok(out)
 }
 
 pub(crate) fn read_regular_bounded_opt(path: &Path, max_bytes: usize) -> Result<Option<Vec<u8>>, OracleError> {

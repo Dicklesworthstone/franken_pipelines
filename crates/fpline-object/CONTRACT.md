@@ -16,6 +16,14 @@ snapshots, oracle packs, and test logs. Guarantees root-last durability through
 lifecycle, records dual BLAKE3 (CAS) and SHA-256 (`RawObject`) digests, and runs
 reachability GC preserving every object cited by old or current anchors.
 
+## Read-only capture inspection (BD-041)
+
+`capture::inspect_capture` checks the FMT-ORACLE-1 version chain and the
+64 MiB fixture budget, then verifies both CAS roots for the selected
+capture. A caller may pin its immutable record digest across errata.
+The separate index digest covers the complete version history. The reader
+never creates the store or lock and refuses a concurrent writer.
+
 ## Inputs
 
 - Canonical object byte slices or `Read` streams and optional `RawProvenance` metadata.

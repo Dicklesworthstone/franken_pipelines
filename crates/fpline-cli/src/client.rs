@@ -56,6 +56,7 @@ pub fn parse_daemon_command_fast(
 pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
     match words {
         ["filing", "query", ..]
+        | ["oracle", "verify", ..]
         | ["question", "list" | "show" | "run", ..]
         | ["ratebase", "known-answer", ..]
         | ["forecast", "show", ..] => true,
@@ -139,6 +140,7 @@ fn parse_daemon_command_opt(
         ["snapshot", "export-public", rest @ ..] => ("snapshot.export_public", rest),
         ["gate", "list", rest @ ..] => ("gate.list", rest),
         ["gate", "show", rest @ ..] => ("gate.show", rest),
+        ["oracle", "verify", rest @ ..] => ("oracle.verify", rest),
         ["gate", "check", rest @ ..] => ("gate.check", rest),
         ["gate", "run", rest @ ..] => ("gate.run", rest),
         ["gate", "register", rest @ ..] => ("gate.register", rest),
@@ -185,7 +187,7 @@ fn parse_daemon_command_opt(
     let mut closure_forbidden_from_json = false;
     let recovery = verb.starts_with("replay.bundle.") || verb == "replay.restore.run";
     let tariff_source_mode = verb == "tariff.ceiling" && !is_tariff_witness_mode(rest);
-    let normalized = if matches!(verb, "filing.query" | "ratebase.known_answer" | "forecast.show"
+    let normalized = if matches!(verb, "oracle.verify" | "filing.query" | "ratebase.known_answer" | "forecast.show"
         | "question.list" | "question.show" | "question.run")
         || tariff_source_mode
     {
@@ -193,6 +195,19 @@ fn parse_daemon_command_opt(
             return Ok(None);
         };
         let (domain, transport) = catalog_read_arguments(verb, rest, cat)?;
+        if verb == "oracle.verify" {
+            if !domain.get("oracle_id").and_then(JsonValue::as_str)
+                .is_some_and(|s| !s.is_empty() && s.trim() == s && !s.chars().any(char::is_control))
+            {
+                return Err("oracle verify requires one capture identifier");
+            }
+            if domain.get("oracle_version").is_some_and(|v| oracle_version(v).is_none()) {
+                return Err("--oracle-version must be a positive 32-bit integer");
+            }
+            if domain.get("expected_digest").is_some_and(|v| !v.as_str().is_some_and(oracle_digest)) {
+                return Err("--expected-digest requires 64 lowercase hexadecimal digits");
+            }
+        }
         if tariff_source_mode {
             if !domain.contains_key("movement") || !domain.contains_key("index_year") {
                 return Err("tariff ceiling requires --movement and --index-year");
@@ -2087,6 +2102,7 @@ fn catalog_read_arguments(
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
     let route: &[&str] = match verb {
         "filing.query" => &["fpline", "filing", "query"],
+        "oracle.verify" => &["fpline", "oracle", "verify"],
         "question.list" => &["fpline", "question", "list"],
         "question.show" => &["fpline", "question", "show"],
         "question.run" => &["fpline", "question", "run"],
@@ -2380,6 +2396,16 @@ fn offline_public_snapshot(inv: &DaemonInvocation) -> Option<DaemonOutcome> {
     Some(DaemonOutcome { envelope_line: env.encode_line().ok()?, exit: ExitCode::Ok, human })
 }
 
+fn oracle_version(value: &JsonValue) -> Option<u32> {
+    let JsonValue::Number(token) = value else { return None };
+    let n = token.parse::<u32>().ok()?;
+    (n != 0 && n.to_string() == *token).then_some(n)
+}
+
+fn oracle_digest(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 // Each fplined connection carries exactly one request and one LF-terminated
 // reply. Check EOF, including when a second frame arrives in another read.
 fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<DaemonOutcome> {
@@ -2422,6 +2448,26 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     if exit == ExitCode::Ok {
         let data = envelope.data();
         match inv.verb {
+            "oracle.verify" => {
+                let version = oracle_version(data.get("oracle_version")?)?;
+                let expected = requested("expected_digest");
+                let pinned_version = inv.args.get("oracle_version");
+                if envelope.anchor().is_some()
+                    || data.get("oracle_id")?.as_str()? != requested("oracle_id")?
+                    || pinned_version.is_some_and(|v| oracle_version(v) != Some(version))
+                    || expected.is_some_and(|d| data.get("record_digest").and_then(JsonValue::as_str) != Some(d))
+                    || data.get("expected_digest_matched")? != &JsonValue::Bool(expected.is_some())
+                    || ["index_digest", "record_digest", "inputs_digest", "outputs_digest"].iter()
+                        .any(|k| !data.get(*k).and_then(JsonValue::as_str).is_some_and(oracle_digest))
+                {
+                    return None;
+                }
+                match (data.get("status")?.as_str()?, data.get("tombstoned_by_version")?) {
+                    ("active", JsonValue::Null) => {}
+                    ("tombstoned", next) if pinned_version.is_some() && oracle_version(next)? > version => {}
+                    _ => return None,
+                }
+            }
             "survey.vintage.get" => {
                 let operational = match requested("read_mode").map(str::trim) {
                     None | Some("" | "operational" | "operational_as_known_at") => true,
@@ -2550,6 +2596,56 @@ mod tests {
             ("envelope".into(), env.to_value().unwrap()),
             ("human".into(), JsonValue::string("message")),
         ]));
+        let pin = "a".repeat(64);
+        let cmd = ["oracle", "verify", "OR-A", "--oracle-version=1", "--expected-digest", &pin];
+        assert!(needs_catalog_for_parse(&cmd));
+        let check = parse_daemon_command(&cmd).unwrap().unwrap();
+        assert_eq!(check.verb, "oracle.verify");
+        assert_eq!(check.args["oracle_version"], JsonValue::unsigned(1));
+        let current = parse_daemon_command(&["oracle", "verify", "OR-A"]).unwrap().unwrap();
+        let historical = BTreeMap::from([
+            ("oracle_id".to_owned(), JsonValue::string("OR-A")),
+            ("oracle_version".into(), JsonValue::unsigned(1)),
+            ("record_digest".into(), JsonValue::string(&pin)),
+            ("inputs_digest".into(), JsonValue::string("b".repeat(64))),
+            ("outputs_digest".into(), JsonValue::string("c".repeat(64))),
+            ("index_digest".into(), JsonValue::string("d".repeat(64))),
+            ("expected_digest_matched".into(), JsonValue::Bool(true)),
+            ("status".into(), JsonValue::string("tombstoned")),
+            ("tombstoned_by_version".into(), JsonValue::unsigned(2)),
+        ]);
+        let verified = |data| wire(&Envelope::result("oracle.verify", None, Mode::Shadow, data).unwrap(), 0);
+        assert!(exchange(&check, verified(historical.clone())).is_some());
+        for (k, v) in [
+            ("oracle_id", JsonValue::string("OR-B")),
+            ("oracle_version", JsonValue::unsigned(2)),
+            ("record_digest", JsonValue::string("e".repeat(64))),
+            ("outputs_digest", JsonValue::string("bad")),
+            ("expected_digest_matched", JsonValue::Bool(false)),
+            ("tombstoned_by_version", JsonValue::unsigned(1)),
+        ] {
+            let mut wrong = historical.clone();
+            wrong.insert(k.into(), v);
+            assert!(exchange(&check, verified(wrong)).is_none(), "{k}");
+        }
+        let mut latest = historical;
+        latest.insert("expected_digest_matched".into(), JsonValue::Bool(false));
+        assert!(exchange(&current, verified(latest.clone())).is_none());
+        latest.insert("status".into(), JsonValue::string("active"));
+        latest.insert("tombstoned_by_version".into(), JsonValue::Null);
+        assert!(exchange(&current, verified(latest)).is_some());
+        for suffix in [
+            vec![], vec!["OR-A", "OR-B"], vec!["OR-A", "--path", "/tmp"],
+            vec!["OR-A", "--oracle-version", "0"], vec!["OR-A", "--oracle-version", "4294967296"],
+            vec!["OR-A", "--oracle-version", "1", "--oracle-version=2"],
+            vec!["OR-A", "--expected-digest", "abc"],
+            vec!["OR-A", "--expected-digest", &pin, "--expected-digest", &pin],
+        ] {
+            let mut bad = vec!["oracle", "verify"];
+            bad.extend(suffix);
+            assert!(parse_daemon_command(&bad).is_err(), "{bad:?}");
+        }
+
         let anchor = "anc_0000000000000007";
         let other = "anc_0000000000000008";
         let result = |verb, id: &str| Envelope::result(verb, Some(id.into()), Mode::Shadow, BTreeMap::new()).unwrap();
