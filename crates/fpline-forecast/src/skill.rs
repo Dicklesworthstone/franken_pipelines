@@ -319,10 +319,10 @@ fn evaluate_slot(
     {
         return Ok(SlotResult::SourceVoid);
     }
-    if !matches!(reference.effective_disposition(), ResolutionDisposition::Counted) {
+    if !reference.prospective() {
         return Ok(SlotResult::Withheld(WithholdReason::IneligibleReference));
     }
-    if !matches!(fallback.effective_disposition(), ResolutionDisposition::Counted) {
+    if !fallback.prospective() {
         return Ok(SlotResult::Withheld(WithholdReason::IneligibleFallback));
     }
     let baseline = selected_score(reference, channel)
@@ -337,7 +337,7 @@ fn evaluate_slot(
             // disclosure or score contract failure cannot be counted as a primary.
             let accepted = selected_score(report, channel).filter(|score|
                 slot.eligible_binding(report, &slot.fallback.author_principal, &inputs.census.information_anchor)
-                    && matches!(report.effective_disposition(), ResolutionDisposition::Counted)
+                    && report.prospective()
                     && score.ensure_compatible_with(baseline).is_ok());
             match accepted {
                 Some(score) => (SelectedForecast::Primary, score),

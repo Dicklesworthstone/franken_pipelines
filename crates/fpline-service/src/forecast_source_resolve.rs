@@ -111,8 +111,8 @@ impl ServiceNode {
         // witnessed interval is trustworthy. Leave an overlapping case unresolved
         // rather than changing the frozen proof or inventing a sharper instant.
         if !stored.registration.is_nowcast_at_issue
-            && window.earliest_unix_secs < stored.registration.target_start_unix_secs
-            && window.latest_unix_secs >= stored.registration.target_start_unix_secs {
+            && window.target_timing(stored.registration.target_start_unix_secs)
+                == fpline_forecast::population::TargetTiming::Overlaps {
             return Err(refused(VerificationError::Failed));
         }
         // Only after the receipt's independent signature/window checks do we

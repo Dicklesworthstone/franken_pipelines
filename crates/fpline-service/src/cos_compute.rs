@@ -8,8 +8,10 @@ use fpline_claim::{
     ScopeId, ViewContext, project_filing_calculation,
 };
 use fpline_core::Digest;
-use fpline_cos::{CosError, CostOfServiceView, MissingReason, Page700Line, Page700Rules};
-use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue};
+use fpline_cos::{CosError, CostOfServiceView, MissingReason, Page700Line};
+pub use fpline_cos::selector::Page700InputSet;
+use fpline_cos::selector::MAX_INPUT_SETS;
+use fpline_envelope::{ExitCode, JsonValue};
 use fpline_ledger::{Anchor, ContextId, ContextRef};
 use fpline_money::Money;
 use fpline_units::Registry;
@@ -21,20 +23,7 @@ use crate::filing_store::{StoredFilingView, read_fact};
 use crate::session::{ServiceRoleCap, VerifiedSession};
 
 const VERB: &str = "tariff.cos";
-const MAX_INPUT_SETS: usize = 1024;
 const MAX_REPLY_BYTES: usize = 768 * 1024;
-
-/// An admitted owner mapping and its exact source selectors for a single cut.
-/// The rules always bind all seven slots. An omitted observed identity stays
-/// missing; a supplied identity must resolve to its actual operational selection.
-/// Installing this handoff neither authenticates official mapping evidence nor
-/// grants disclosure rights. Reinstall it with current policy after reopening.
-#[derive(Clone, Debug)]
-pub struct Page700InputSet {
-    pub rules: Page700Rules,
-    pub fact_ids: Vec<FilingFactId>,
-    pub sender_taint: Label,
-}
 
 /// An owner-selected mapping already admitted from captured ConceptMap bytes.
 /// The company and year are routing coordinates, verified against the actual
@@ -69,11 +58,7 @@ pub(crate) fn validate_mapping_selectors(
         }
         if mappings[..index].iter().any(|previous| previous.scope == mapping.scope
             && previous.company_id == mapping.company_id && previous.calendar_year == mapping.calendar_year)
-            || inputs.iter().any(|input| {
-                let spec = input.rules.spec();
-                spec.scope == mapping.scope && spec.calendar_year == mapping.calendar_year
-                    && spec.respondent == FilingRespondent::Cid(mapping.company_id.clone())
-            })
+            || inputs.iter().any(|input| input.covers(&mapping.scope, mapping.company_id.as_str(), mapping.calendar_year))
         {
             return Err("ambiguous Page 700 mapping for one scope, respondent and year");
         }
@@ -84,32 +69,8 @@ pub(crate) fn validate_mapping_selectors(
 pub(crate) fn validate_input_sets(
     inputs: &[Page700InputSet], readers: &BTreeMap<ScopeId, FilingReader>,
 ) -> Result<(), &'static str> {
-    if inputs.len() > MAX_INPUT_SETS {
-        return Err("Page 700 configuration exceeds its row bound");
-    }
-    for (index, input) in inputs.iter().enumerate() {
-        let spec = input.rules.spec();
-        if input.fact_ids.len() > Page700Line::ALL.len()
-            || input.fact_ids.iter().collect::<BTreeSet<_>>().len() != input.fact_ids.len()
-        {
-            return Err("Page 700 source selectors must contain at most seven distinct fact identities");
-        }
-        if !readers.values().any(|reader| reader.scope == spec.scope)
-            || spec.scope.context.as_str() != ContextId::CellFil.as_str()
-            || spec.vintage_policy != FilingVintagePolicy::LatestAsKnownAt(spec.cut.at())
-        {
-            return Err("Page 700 rules require a configured reader scope and latest-at-cut operational policy");
-        }
-        if inputs[..index].iter().any(|previous| {
-            let old = previous.rules.spec();
-            old.scope == spec.scope && old.respondent == spec.respondent
-                && old.calendar_year == spec.calendar_year && old.rules_version == spec.rules_version
-                && old.cut.anchor() == spec.cut.anchor()
-        }) {
-            return Err("duplicate Page 700 mapping for one scope, respondent, year, rules and anchor");
-        }
-    }
-    Ok(())
+    fpline_cos::selector::validate_input_sets(inputs, |scope|
+        readers.values().any(|reader| &reader.scope == scope))
 }
 
 impl ServiceNode {
@@ -126,10 +87,8 @@ impl ServiceNode {
         {
             return usage("Page 700 computation accepts only company_id, year, rules, as_of, vintage and allow_older_cut.");
         }
-        let Some(cid) = args.get("company_id").and_then(JsonValue::as_str).filter(|cid| {
-            let bytes = cid.as_bytes();
-            bytes.len() == 7 && bytes[0] == b'C' && bytes[1..].iter().all(u8::is_ascii_digit)
-        }) else { return usage("company_id must be a canonical six-digit FERC CID."); };
+        let Some(cid) = args.get("company_id").and_then(JsonValue::as_str).filter(|cid| crate::domain_verbs::is_cid(cid))
+            else { return usage("company_id must be a canonical six-digit FERC CID."); };
         let Some(year) = args.get("year").and_then(json_u64).filter(|year| (1..=9998).contains(year))
             else { return usage("year must be a calendar year from 1 through 9998."); };
         let rules = match args.get("rules") {
@@ -165,19 +124,14 @@ impl ServiceNode {
             }) {
                 return self.compute_mapped_page700(session, anchor, registry, reader, context, mapping);
             }
-            let input = inputs.iter().find(|input| {
-                let spec = input.rules.spec();
-                spec.scope == reader.scope && spec.calendar_year == year as i32
-                    && spec.rules_version.as_str() == rules
-                    && spec.cut.anchor().as_str() == anchor.anchor_id
-                    && matches!(&spec.respondent, FilingRespondent::Cid(value) if value.as_str() == cid)
-            });
+            let input = inputs.iter().find(|input|
+                input.matches_cut(&reader.scope, cid, year as i32, rules, &anchor.anchor_id));
             match input {
                 Some(input) => self.compute_page700(session, anchor, registry, reader, context, input),
                 None => self.cos_unavailable(session),
             }
         });
-        pin_reply(match reply { Ok(reply) => reply, Err(reply) => *reply }, &cut.anchor_id)
+        match reply { Ok(reply) => reply, Err(reply) => *reply }.at_screen_cut(&cut.anchor_id)
     }
 
     fn compute_mapped_page700(
@@ -319,7 +273,7 @@ impl ServiceNode {
         let mut reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), VERB, code, title,
             &error.to_string(), ExitCode::try_from(error.exit_code()).unwrap_or(ExitCode::DomainLaw), vec![]);
         if let CosError::Incomplete { missing } = error {
-            let mut data = reply.envelope.data().clone();
+            let mut data = BTreeMap::new();
             data.insert("status".into(), JsonValue::string("screen-only"));
             data.insert("complete".into(), JsonValue::Bool(false));
             data.insert("assured".into(), JsonValue::Bool(false));
@@ -332,7 +286,7 @@ impl ServiceNode {
                 object([("line", JsonValue::string(missing.line.printed_line())),
                     ("reason", JsonValue::string(reason)), ("nil_reason", nil_reason)])
             }).collect()));
-            reply.envelope = rebuild(&reply.envelope, reply.envelope.anchor(), data);
+            reply = reply.map_screen(|spec| spec.data.extend(data));
         }
         reply
     }
@@ -404,16 +358,4 @@ fn calculation_data(
         ("disclosure_policy_epoch".into(), JsonValue::unsigned(context.policy.epoch())),
         ("disclosure_policy_digest".into(), JsonValue::string(context.policy.digest().to_hex())),
     ]))
-}
-
-fn rebuild(envelope: &Envelope, anchor: Option<&str>, data: BTreeMap<String, JsonValue>) -> Envelope {
-    Envelope::new(EnvelopeSpec {
-        event: envelope.event(), verb: envelope.verb().to_owned(), anchor: anchor.map(str::to_owned),
-        mode: envelope.mode(), data, certificate: None, warnings: vec![],
-        refusal: envelope.refusal().cloned(), next_actions: envelope.next_actions().to_vec(),
-    }).expect("bounded COS reply retains its existing envelope status")
-}
-fn pin_reply(mut reply: ServiceReply, anchor: &str) -> ServiceReply {
-    reply.envelope = rebuild(&reply.envelope, Some(anchor), reply.envelope.data().clone());
-    reply
 }

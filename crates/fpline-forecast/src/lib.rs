@@ -21,6 +21,7 @@ pub mod m0_register;
 mod mixture;
 mod numeric;
 mod point;
+pub mod population;
 mod quantiles;
 pub mod real_lane;
 pub mod receipt_verify;

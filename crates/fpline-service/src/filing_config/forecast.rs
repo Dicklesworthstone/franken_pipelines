@@ -5,7 +5,7 @@ use fpline_core::BasisId;
 use fpline_filing::mapping::MemberRole;
 use fpline_units::Registry;
 use crate::forecast_filing::{FilingForecastMeasure, FilingForecastObservation, FilingForecastSource,
-    FilingForecastLaw, FilingForecastTarget, FilingSupport, score_name};
+    FilingForecastLaw, FilingForecastTarget, FilingSupport};
 
 pub(super) fn load(value: &JsonValue, readers: &BTreeMap<ScopeId, FilingReader>,
     registry: &Registry, version: u8)
@@ -69,7 +69,7 @@ fn target(value: &JsonValue) -> Result<FilingForecastTarget> {
         "interval" => FilingForecastLaw::Interval,
         _ => return Err(bad("unsupported filing forecast law")),
     };
-    if text(get(value, "score_rule")?)? != score_name(law.score_rule()) {
+    if text(get(value, "score_rule")?)? != law.score_rule().as_str() {
         return Err(bad("the filing forecast scoring rule must match the report law"));
     }
     let proof = get(value, "q1_equivalence_sha256")?;
@@ -145,7 +145,7 @@ fn target_view(source: &FilingForecastSource, target: &FilingForecastTarget,
         ("elicited_object".into(), JsonValue::string(if target.law == FilingForecastLaw::Interval {
             "central_interval"
         } else { "full_distribution" })),
-        ("score_rule".into(), JsonValue::string(score_name(target.law.score_rule()))),
+        ("score_rule".into(), JsonValue::string(target.law.score_rule().as_str())),
     ])))
 }
 

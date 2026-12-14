@@ -121,9 +121,8 @@ impl ForecastVerification for ReplayOwner<'_, '_> {
 
 pub(crate) fn check_window(window: VerifiedReceiptWindow, receipt: &IndependentTimeReceipt,
     information_cutoff: i64, read_cut: i64) -> Result<(), VerificationError> {
-    if window.earliest_unix_secs <= information_cutoff
-        || receipt.receipt_unix_secs < window.earliest_unix_secs
-        || receipt.receipt_unix_secs > window.latest_unix_secs || window.latest_unix_secs >= read_cut {
+    if !window.supports_after(receipt.receipt_unix_secs, information_cutoff)
+        || window.latest_unix_secs >= read_cut {
         return Err(VerificationError::Failed);
     }
     Ok(())

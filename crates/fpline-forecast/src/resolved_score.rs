@@ -347,11 +347,7 @@ pub fn verify_forecast_score(
     }
     receipt.validate_for(commitment)?;
     let window = owner.verify_receipt(commitment, receipt)?;
-    if window.earliest_unix_secs > window.latest_unix_secs
-        || window.earliest_unix_secs <= rule.information_cutoff_unix_secs
-        || receipt.receipt_unix_secs < window.earliest_unix_secs
-        || receipt.receipt_unix_secs > window.latest_unix_secs
-    {
+    if !window.supports_after(receipt.receipt_unix_secs, rule.information_cutoff_unix_secs) {
         return Err(LedgerForecastError::InvalidReceipt("receipt time or information-cut precedence is unproved"));
     }
 
@@ -382,8 +378,8 @@ pub fn verify_forecast_score(
     // A time interval overlapping target start cannot prove prospective precedence.
     // Preserve the historical original digest and apply the conservative effective disposition.
     let initial = if matches!(resolution.disposition, ResolutionDisposition::Counted | ResolutionDisposition::Nowcast)
-        && !registration.is_nowcast_at_issue && window.earliest_unix_secs < rule.target.target_start
-        && window.latest_unix_secs >= rule.target.target_start {
+        && !registration.is_nowcast_at_issue
+        && window.target_timing(rule.target.target_start) == crate::population::TargetTiming::Overlaps {
         ResolutionDisposition::Withheld { reason: "receipt bounds overlap target start".into() }
     } else { resolution.disposition.clone() };
     let history = owner.retained_history(history_anchor, commitment)?;

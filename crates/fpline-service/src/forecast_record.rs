@@ -26,7 +26,7 @@ pub(super) const MAX_CORRECTION_TEXT_BYTES: usize = 4_096;
 /// idempotency outcome and archived registration bytes stable.
 pub(super) fn scoring_fields(law: &RegisteredLaw) -> BTreeMap<String, JsonValue> {
     use fpline_forecast::{ElicitedObject, ForecastScoreChannel};
-    let representation = crate::forecast_filing::representation(law);
+    let representation = law.representation();
     let Ok(contract) = law.score_contract(ForecastScoreChannel::Primary) else { return BTreeMap::new(); };
     let object = match contract.elicited_object() {
         ElicitedObject::FullDistribution => "full_distribution",
@@ -38,7 +38,7 @@ pub(super) fn scoring_fields(law: &RegisteredLaw) -> BTreeMap<String, JsonValue>
     BTreeMap::from([
         ("representation".into(), JsonValue::string(representation.schema_name())),
         ("elicited_object".into(), JsonValue::string(object)),
-        ("score_rule".into(), JsonValue::string(crate::forecast_filing::score_name(contract.rule()))),
+        ("score_rule".into(), JsonValue::string(contract.rule().as_str())),
     ])
 }
 

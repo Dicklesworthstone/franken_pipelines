@@ -3,6 +3,7 @@
 mod verified;
 
 use fpline_core::hash::{Digest, hash};
+use fpline_forecast::population::State;
 use fpline_forecast::resolved_score::{
     ForecastResolutionRule, RESOLUTION_RULE_PREFIX, ResolutionVintage,
     verify_forecast_score,
@@ -25,6 +26,11 @@ fn replay_scores_the_original_law_and_original_capture() {
     assert_eq!(a.resolved_vintage(), "2027-release-1");
     assert_eq!(a.disclosure_proof(), hash(b"first publication search"));
     assert_eq!(a.effective_disposition(), &ResolutionDisposition::Counted);
+    assert!(a.prospective());
+    assert_eq!(a.eligibility().state(), State::Counted);
+    assert_eq!(a.eligibility().reason(), None);
+    assert_eq!(a.eligibility().authentication(), "independently_verified");
+    assert!(a.eligibility().admissible());
     assert_eq!(a.history_tip(), a.resolution().resolution_digest);
     assert_ne!(a.resolution().resolution_digest, b.resolution().resolution_digest);
     let different = Case::binary("event-A", "candidate", 0.75, false).verify().unwrap();
@@ -131,9 +137,15 @@ fn only_independently_supported_strict_precedence_is_counted() {
     example.owner.receipt_late = example.rule.target.target_start;
     let uncertain = example.verify().unwrap();
     assert!(matches!(uncertain.effective_disposition(), ResolutionDisposition::Withheld { .. }));
+    assert!(!uncertain.prospective());
+    assert_eq!(uncertain.eligibility().state(), State::Excluded);
+    assert!(!uncertain.eligibility().admissible());
     assert_eq!(uncertain.receipt_latest_unix_secs(), example.rule.target.target_start);
     let nowcast = Case::binary("event-A", "candidate", 0.75, true).at_receipt(2000).verify().unwrap();
     assert_eq!(nowcast.effective_disposition(), &ResolutionDisposition::Nowcast);
+    assert_eq!(nowcast.eligibility().state(), State::Nowcast);
+    assert!(nowcast.eligibility().admissible());
+    assert!(!nowcast.prospective());
     assert!(nowcast.resolution().primary_score.is_some());
 
     // The legacy imprint check alone cannot admit a valid-looking timestamp.
@@ -150,6 +162,9 @@ fn historical_exclusions_are_replayed_against_the_authoritative_tip() {
     assert_eq!(verified.resolution().disposition, ResolutionDisposition::Counted);
     assert!(verified.resolution().primary_score.is_some());
     assert_eq!(verified.effective_disposition(), &ResolutionDisposition::Uncounted { reason: "timing audit".into() });
+    assert!(!verified.prospective());
+    assert_eq!(verified.eligibility().state(), State::Excluded);
+    assert_eq!(verified.eligibility().refusal_code(), None);
     assert_eq!(verified.history_anchor(), hash(b"comparison cut"));
     assert_eq!(verified.history_tip(), case.owner.history.effective_tip);
     case.owner.history.corrections.pop();

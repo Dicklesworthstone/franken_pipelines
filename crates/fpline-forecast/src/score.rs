@@ -8,6 +8,19 @@ use fpline_core::{CanonicalF64, pairwise_sum};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScoreRule { Crps, Winkler, FiniteQuantile, Brier, Log }
 
+impl ScoreRule {
+    /// Stable spelling used in canonical schedules and wire replies.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Crps => "crps",
+            Self::Winkler => "winkler",
+            Self::FiniteQuantile => "finite_quantile",
+            Self::Brier => "brier",
+            Self::Log => "log",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ElicitedObject {
     FullDistribution,

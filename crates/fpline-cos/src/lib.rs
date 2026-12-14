@@ -15,6 +15,7 @@ mod canonical;
 mod cohort;
 mod error;
 mod model;
+pub mod selector;
 
 pub use cohort::*;
 pub use error::*;

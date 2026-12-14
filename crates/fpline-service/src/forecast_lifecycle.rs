@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use fpline_core::{Digest, WorldId};
 use fpline_envelope::{Envelope, ExitCode, IdempotencyKey, JsonValue, json};
 use fpline_forecast::{ForecastCorrection, ForecastResolution, ResolutionDisposition, correct_resolution};
-use fpline_forecast::resolved_score::{ForecastResolutionRule, RetainedForecastHistory, VerifiedForecastScore};
+use fpline_forecast::population::{Eligibility, PopulationCounts, ReceiptStatus, State, TargetTiming};
+use fpline_forecast::resolved_score::{ForecastResolutionRule, RetainedForecastHistory, VerifiedForecastScore, VerifiedReceiptWindow};
 use fpline_ledger::{ContextHead, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError};
 use fpline_runtime::storage::DurabilityClass;
 
@@ -41,47 +42,43 @@ struct RecordedCorrection {
     root: Digest,
 }
 
-// Only the independent verifier can construct this type. Neither the submitted
-// schedule nor the structurally replayed resolution is sufficient.
-fn prospective(score: &VerifiedForecastScore) -> bool {
-    matches!(score.effective_disposition(), ResolutionDisposition::Counted)
-        && !score.registration().is_nowcast_at_issue
-        && score.receipt_latest_unix_secs() < score.registration().target_start_unix_secs
+fn population_fields(counts: &PopulationCounts) -> BTreeMap<String, JsonValue> {
+    BTreeMap::from([
+        ("counted".into(), JsonValue::unsigned(counts.counted)),
+        ("pending".into(), JsonValue::unsigned(counts.pending)),
+        ("excluded".into(), JsonValue::unsigned(counts.excluded)),
+        ("nowcast".into(), JsonValue::unsigned(counts.nowcast)),
+        ("authenticated".into(), JsonValue::unsigned(counts.authenticated)),
+        ("admissible".into(), JsonValue::unsigned(counts.admissible)),
+        ("first_exclusion".into(), counts.first_exclusion.map_or(JsonValue::Null, JsonValue::string)),
+    ])
 }
 
-#[derive(Default)]
-struct PopulationCounts {
-    counted: u64,
-    pending: u64,
-    excluded: u64,
-    nowcast: u64,
-    authenticated: u64,
-    admissible: u64,
-    first_exclusion: Option<&'static str>,
+struct LogEvidence {
+    origin: &'static str,
+    policy: Digest,
+    proof: Digest,
+    checkpoint_index: u64,
+    window: VerifiedReceiptWindow,
+    timing: TargetTiming,
 }
 
-impl PopulationCounts {
-    fn record(&mut self, state: &str, authenticated: bool, admissible: bool, reason: Option<&'static str>) {
-        self.authenticated += u64::from(authenticated);
-        self.admissible += u64::from(admissible);
-        self.first_exclusion = self.first_exclusion.or(reason);
-        match state {
-            "counted" => self.counted += 1,
-            "pending" => self.pending += 1,
-            "nowcast" => self.nowcast += 1,
-            _ => self.excluded += 1,
-        }
-    }
-
+impl LogEvidence {
     fn fields(&self) -> BTreeMap<String, JsonValue> {
         BTreeMap::from([
-            ("counted".into(), JsonValue::unsigned(self.counted)),
-            ("pending".into(), JsonValue::unsigned(self.pending)),
-            ("excluded".into(), JsonValue::unsigned(self.excluded)),
-            ("nowcast".into(), JsonValue::unsigned(self.nowcast)),
-            ("authenticated".into(), JsonValue::unsigned(self.authenticated)),
-            ("admissible".into(), JsonValue::unsigned(self.admissible)),
-            ("first_exclusion".into(), self.first_exclusion.map_or(JsonValue::Null, JsonValue::string)),
+            ("receipt_authentication".into(), JsonValue::string("timing_verified")),
+            ("receipt_source".into(), JsonValue::string(self.origin)),
+            ("receipt_policy_digest".into(), JsonValue::string(self.policy.to_hex())),
+            ("receipt_proof_digest".into(), JsonValue::string(self.proof.to_hex())),
+            ("receipt_checkpoint_size".into(), JsonValue::unsigned(self.checkpoint_index)),
+            ("receipt_earliest_unix_secs".into(), JsonValue::Number(self.window.earliest_unix_secs.to_string())),
+            ("receipt_latest_unix_secs".into(), JsonValue::Number(self.window.latest_unix_secs.to_string())),
+            // Authentication covers the whole uncertainty window. A valid
+            // receipt can still overlap the target or belong to a nowcast.
+            ("receipt_before_target_start".into(),
+                JsonValue::Bool(self.timing == TargetTiming::Before)),
+            ("receipt_in_period".into(),
+                JsonValue::Bool(self.timing == TargetTiming::InPeriod)),
         ])
     }
 }
@@ -576,7 +573,7 @@ impl ServiceNode {
             if let Some(record) = &history.receipt {
                 let cut = self.observe_record_time()?.supported().earliest().unix_seconds();
                 data.extend(self.verify_log_receipt_at(stored, &history, None, cut)
-                    .map_err(|_| "the original T-1 receipt cannot be authenticated")?);
+                    .map_err(|_| "the original T-1 receipt cannot be authenticated")?.fields());
                 data.insert("receipt_cell_fcst_seq".into(), JsonValue::unsigned(record.seq));
                 data.insert("receipt_cas_blake3".into(), JsonValue::string(record.root.to_hex()));
             }
@@ -708,7 +705,7 @@ impl ServiceNode {
             let verified = self.verify_log_receipt_at(stored, &history, supplied_proof,
                 anchor.record_time.supported().earliest().unix_seconds());
             match verified {
-                Ok(fields) => data.extend(fields),
+                Ok(evidence) => data.extend(evidence.fields()),
                 Err(error) => return self.forecast_reply_at_cut(self.verification_refusal(verb, error), &anchor.anchor_id),
             }
         }
@@ -722,7 +719,7 @@ impl ServiceNode {
             data.extend([
                 ("disposition".into(), JsonValue::string(&disposition)),
                 ("effective_disposition".into(), JsonValue::string(&disposition)),
-                ("counted_eligible".into(), JsonValue::Bool(prospective(&score))),
+                ("counted_eligible".into(), JsonValue::Bool(score.prospective())),
                 ("receipt_authentication".into(), JsonValue::string("independently_verified")),
                 ("receipt_latest_unix_secs".into(), JsonValue::Number(score.receipt_latest_unix_secs().to_string())),
                 // Only the independently replayed first publication can supply
@@ -848,78 +845,51 @@ impl ServiceNode {
             };
             if self.verify_forecast_source_access(session, stored, verb).is_err() { return denied(); }
             let issued_nowcast = stored.registration.is_nowcast_at_issue;
-            let mut auth = "not_verified";
-            let mut effective = None;
-            let mut admissible = false;
-            let mut refusal = None;
-            let (state, reason) = if history.original.is_none() {
-                let mut in_period = false;
-                let mut overlaps = false;
-                if history.receipt.is_some() {
+            let entry = if history.original.is_none() {
+                let receipt = if history.receipt.is_none() {
+                    ReceiptStatus::Missing
+                } else {
                     match self.verify_log_receipt_at(stored, &history, None, time) {
-                        Ok(fields) => {
-                            auth = "timing_verified";
-                            in_period = fields.get("receipt_in_period") == Some(&JsonValue::Bool(true));
-                            overlaps = fields.get("receipt_before_target_start") != Some(&JsonValue::Bool(true));
-                        }
+                        Ok(proof) => ReceiptStatus::Verified(proof.timing),
                         Err(VerificationError::Denied) => return denied(),
-                        Err(_) => refusal = Some(608),
+                        Err(_) => ReceiptStatus::Unverified,
                     }
-                }
-                if issued_nowcast { ("nowcast", Some("nowcast_at_issue")) }
-                else if in_period { ("nowcast", Some("in_period_receipt")) }
-                else if overlaps { ("excluded", Some("receipt_not_before_target")) }
-                else if refusal.is_some() { ("excluded", Some("receipt_unverified")) }
-                else { ("pending", Some(if history.receipt.is_some() { "awaiting_outcome" } else { "missing_receipt" })) }
+                };
+                Eligibility::unresolved(issued_nowcast, receipt)
             } else {
                 match self.verify_forecast_history(session, stored, &history, &anchor.anchor_id, digest, time) {
-                    Ok(score) => {
-                        auth = "independently_verified";
-                        let disposition = score.effective_disposition().as_str();
-                        effective = Some(disposition);
-                        admissible = matches!(score.effective_disposition(),
-                            ResolutionDisposition::Counted | ResolutionDisposition::Nowcast);
-                        if prospective(&score) {
-                            eligible.push(JsonValue::string(id));
-                            ("counted", None)
-                        } else if issued_nowcast || disposition == "nowcast" { ("nowcast", Some("nowcast")) }
-                        else { ("excluded", Some(disposition)) }
-                    }
+                    Ok(score) => score.eligibility(),
                     Err(VerificationError::Denied) => return denied(),
-                    Err(error) => {
-                        refusal = Some(608);
-                        // An outcome or source mismatch cannot erase a separately
-                        // verifiable commitment. Keep its weaker timing claim.
-                        if self.verify_log_receipt_at(stored, &history, None, time).is_ok() {
-                            auth = "timing_verified";
-                        }
-                        if issued_nowcast { ("nowcast", Some("nowcast_at_issue")) }
-                        else if matches!(error, VerificationError::Unavailable) { ("excluded", Some("verification_unavailable")) }
-                        else { ("excluded", Some("verification_failed")) }
-                    }
+                    // A failed outcome may still have a verifiable commitment.
+                    Err(error) => Eligibility::unverifiable(
+                        issued_nowcast,
+                        self.verify_log_receipt_at(stored, &history, None, time).is_ok(),
+                        matches!(error, VerificationError::Unavailable),
+                    ),
                 }
             };
-            // Group by the frozen question within this authorized private read.
+            let counted = entry.state() == State::Counted;
+            if counted { eligible.push(JsonValue::string(id)); }
             let route = &stored.registration.question_id;
-            totals.record(state, auth != "not_verified", admissible, reason);
-            routes.entry(route.clone()).or_default().record(state, auth != "not_verified", admissible, reason);
+            totals.record(entry);
+            routes.entry(route.clone()).or_default().record(entry);
             let mut row = BTreeMap::from([
                 ("registration_id".into(), JsonValue::string(id)),
                 ("route".into(), JsonValue::string(route)),
-                ("state".into(), JsonValue::string(state)),
+                ("state".into(), JsonValue::string(entry.state().as_str())),
                 ("protocol_disposition".into(), JsonValue::string(history.disposition())),
-                ("effective_disposition".into(), effective.map_or(JsonValue::Null, JsonValue::string)),
-                ("receipt_authentication".into(), JsonValue::string(auth)),
-                ("admissible".into(), JsonValue::Bool(admissible)),
-                ("counted_eligible".into(), JsonValue::Bool(state == "counted")),
-                ("exclusion_reason".into(), reason.map_or(JsonValue::Null, JsonValue::string)),
-                ("refusal_code".into(), refusal.map_or(JsonValue::Null, JsonValue::unsigned)),
+                ("effective_disposition".into(), entry.effective().map_or(JsonValue::Null, JsonValue::string)),
+                ("receipt_authentication".into(), JsonValue::string(entry.authentication())),
+                ("admissible".into(), JsonValue::Bool(entry.admissible())),
+                ("counted_eligible".into(), JsonValue::Bool(counted)),
+                ("exclusion_reason".into(), entry.reason().map_or(JsonValue::Null, JsonValue::string)),
+                ("refusal_code".into(), entry.refusal_code().map_or(JsonValue::Null, JsonValue::unsigned)),
             ]);
             row.extend(forecast_record::scoring_fields(&stored.registration.law));
             rows.push(JsonValue::Object(row));
         }
         let scope = if matches!(session.world, WorldId::Live { .. }) { "live" } else { "shadow" };
-        let mut data = totals.fields();
+        let mut data = population_fields(&totals);
         data.extend([
             ("evaluation_scope".into(), JsonValue::string("retained_registrations")),
             ("world_scope".into(), JsonValue::string(scope)),
@@ -929,7 +899,7 @@ impl ServiceNode {
             ("eligible_registration_ids".into(), JsonValue::Array(eligible)),
             ("registrations".into(), JsonValue::Array(rows)),
             ("routes".into(), JsonValue::Object(routes.into_iter()
-                .map(|(k, counts)| (k, JsonValue::Object(counts.fields()))).collect())),
+                .map(|(k, counts)| (k, JsonValue::Object(population_fields(&counts)))).collect())),
         ]);
         self.reply_ok(verb, Some(anchor.anchor_id.clone()), data,
             format!("{scope} forecast population ({} counted, {} pending, {} nowcast, {} excluded)",
@@ -940,7 +910,7 @@ impl ServiceNode {
     /// A retained resolution fixes the proof identity. This read cannot change an outcome or eligibility.
     fn verify_log_receipt_at(
         &self, stored: &StoredForecast, history: &ForecastHistory, supplied_hex: Option<&str>, cut: i64,
-    ) -> Result<BTreeMap<String, JsonValue>, VerificationError> {
+    ) -> Result<LogEvidence, VerificationError> {
         use fpline_forecast::TimeReceiptKind;
         let registration = &stored.registration;
         let rule = self.frozen_verification_rule(registration)?;
@@ -970,28 +940,16 @@ impl ServiceNode {
             }
         };
         crate::forecast_verify::check_window(window, &receipt, rule.information_cutoff_unix_secs, cut)?;
-        if stored.comparison.is_some() && !t1::valid_window(history.commit_latest_unix_secs,
-            window.earliest_unix_secs, window.latest_unix_secs) {
+        if stored.comparison.is_some() && !window.within_t1_period(history.commit_latest_unix_secs) {
             return Err(VerificationError::Failed);
         }
         let TimeReceiptKind::TransparencyLog { checkpoint_index, inclusion_proof_digest, .. } = receipt.kind else {
             return Err(VerificationError::Failed);
         };
-        Ok(BTreeMap::from([
-            ("receipt_authentication".into(), JsonValue::string("timing_verified")),
-            ("receipt_source".into(), JsonValue::string(origin)),
-            ("receipt_policy_digest".into(), JsonValue::string(rule.time_policy.to_hex())),
-            ("receipt_proof_digest".into(), JsonValue::string(inclusion_proof_digest.to_hex())),
-            ("receipt_checkpoint_size".into(), JsonValue::unsigned(checkpoint_index)),
-            ("receipt_earliest_unix_secs".into(), JsonValue::Number(window.earliest_unix_secs.to_string())),
-            ("receipt_latest_unix_secs".into(), JsonValue::Number(window.latest_unix_secs.to_string())),
-            // Authentication covers the whole uncertainty window. A valid
-            // receipt can still overlap the target or belong to a nowcast.
-            ("receipt_before_target_start".into(),
-                JsonValue::Bool(window.latest_unix_secs < registration.target_start_unix_secs)),
-            ("receipt_in_period".into(),
-                JsonValue::Bool(window.earliest_unix_secs >= registration.target_start_unix_secs)),
-        ]))
+        Ok(LogEvidence {
+            origin, policy: rule.time_policy, proof: inclusion_proof_digest, checkpoint_index,
+            window, timing: window.target_timing(registration.target_start_unix_secs),
+        })
     }
 
     fn frozen_verification_rule(&self, registration: &fpline_forecast::ForecastRegistration)

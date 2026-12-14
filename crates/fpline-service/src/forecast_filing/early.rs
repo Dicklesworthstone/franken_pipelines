@@ -3,51 +3,7 @@
 //! comparator and fallback manifest. No filing date is a receipt.
 use super::*;
 use fpline_claim::filing_quarters::{filing_quarter_period, filing_ytd_period};
-use fpline_forecast::{ForecastScoreChannel, RegisteredLaw, Representation, ScoreRule};
-
-/// Pin the CLI report family too. A mixture and a single Gaussian both
-/// elicit a full distribution but have different canonical openings.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FilingForecastLaw {
-    Gaussian,
-    Mixture,
-    Discrete,
-    Interval,
-}
-
-impl FilingForecastLaw {
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Gaussian => "gaussian", Self::Mixture => "mixture",
-            Self::Discrete => "discrete", Self::Interval => "interval",
-        }
-    }
-
-    pub(crate) const fn representation(self) -> Representation {
-        match self {
-            Self::Gaussian => Representation::Gaussian, Self::Mixture => Representation::GaussianMixture,
-            Self::Discrete => Representation::FiniteDiscrete, Self::Interval => Representation::Interval,
-        }
-    }
-
-    pub const fn score_rule(self) -> ScoreRule {
-        match self {
-            Self::Interval => ScoreRule::Winkler,
-            Self::Gaussian | Self::Mixture | Self::Discrete => ScoreRule::Crps,
-        }
-    }
-}
-
-pub(crate) fn representation(law: &RegisteredLaw) -> Representation {
-    match law {
-        RegisteredLaw::Gaussian { .. } => Representation::Gaussian,
-        RegisteredLaw::GaussianMixture(_) => Representation::GaussianMixture,
-        RegisteredLaw::FiniteDiscrete(_) => Representation::FiniteDiscrete,
-        RegisteredLaw::CentralInterval { .. } => Representation::Interval,
-        RegisteredLaw::Quantiles(_) => Representation::Quantiles,
-        RegisteredLaw::Bernoulli { .. } => Representation::Probability,
-    }
-}
+use fpline_forecast::RegisteredLaw;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FilingSupport {
@@ -145,27 +101,14 @@ impl FilingForecastTarget {
         out.extend_from_slice(&self.information_cutoff_unix_secs.to_le_bytes());
         out.extend_from_slice(self.time_policy.as_bytes());
         put_text(out, self.law.name());
-        put_text(out, score_name(self.law.score_rule()));
-    }
-}
-
-pub(crate) fn score_name(rule: ScoreRule) -> &'static str {
-    match rule {
-        ScoreRule::Crps => "crps",
-        ScoreRule::Winkler => "winkler",
-        ScoreRule::FiniteQuantile => "finite_quantile",
-        ScoreRule::Brier => "brier",
-        ScoreRule::Log => "log",
+        put_text(out, self.law.score_rule().as_str());
     }
 }
 
 impl FilingForecastSource {
     pub(crate) fn accepts_law(&self, law: &RegisteredLaw) -> bool {
         self.target.as_ref().is_none_or(|target| {
-            representation(law) == target.law.representation()
-                && law.score_contract(ForecastScoreChannel::Primary).is_ok_and(|c| c.rule() == target.law.score_rule())
-                && law.quantity_space().is_some_and(|space|
-                    space.quantity() == self.measure().quantity() && space.unit() == self.measure().unit())
+            target.law.accepts(law, self.measure().quantity(), self.measure().unit())
         })
     }
 }

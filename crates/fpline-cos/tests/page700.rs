@@ -7,6 +7,36 @@ use fpline_time::{AvailabilityTime, CivilDate, SupportedTime};
 use std::collections::BTreeMap;
 
 #[test]
+fn page700_selectors_bind_scope_year_rules_and_cut_independently_of_order() {
+    use fpline_cos::selector::{Page700InputSet, validate_input_sets};
+    let f = fixture();
+    let mut spec = f.rules.spec().clone();
+    spec.scope.context = scope("CELL-FIL");
+    let anchor = spec.cut.anchor().as_str().to_owned();
+    let owner = spec.scope.clone();
+    let mut input = Page700InputSet {
+        rules: Page700Rules::from_admitted(spec).unwrap(),
+        fact_ids: f.versions.iter().map(|v| v.fact.id().clone()).collect(),
+        sender_taint: Label::new([Restriction::Internal]).unwrap(),
+    };
+    let check = |inputs: &[Page700InputSet]| validate_input_sets(inputs, |s| s == &owner);
+    assert!(input.matches_cut(&owner, "C000001", 2025, "p700-v1", &anchor));
+    assert!(!input.matches_cut(&owner, "C000001", 2025, "p700-v2", &anchor));
+    assert!(!input.matches_cut(&owner, "C000001", 2025, "p700-v1", "different"));
+    assert!(!input.covers(&decision_scope(), "C000001", 2025));
+    assert!(!input.covers(&owner, "C000002", 2025));
+    assert!(!input.covers(&owner, "C000001", 2024));
+    assert!(validate_input_sets(std::slice::from_ref(&input), |_| false).is_err());
+    check(std::slice::from_ref(&input)).unwrap();
+    let original = input.clone();
+    input.fact_ids.reverse();
+    check(std::slice::from_ref(&input)).unwrap();
+    assert_eq!(check(&[input.clone(), original]), Err("duplicate Page 700 mapping for one scope, respondent, year, rules and anchor"));
+    input.fact_ids[0] = input.fact_ids[1].clone();
+    assert_eq!(check(&[input]), Err("Page 700 source selectors must contain at most seven distinct fact identities"));
+}
+
+#[test]
 fn signed_p700_residual_retains_every_original_component() {
     let f = fixture();
     let calculation = calculate_fixture(&f).unwrap();

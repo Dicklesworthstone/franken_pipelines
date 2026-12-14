@@ -20,10 +20,6 @@ fn coordinates(cmp: &Comparison) -> Option<(String, &'static str)> {
     Some((format!("p{page}.line{line}"), period))
 }
 
-pub(super) fn valid_window(commit_latest: i64, earliest: i64, latest: i64) -> bool {
-    commit_latest <= earliest && latest < DEADLINE
-}
-
 impl ServiceNode {
     /// Independent, read-only review. The submitted packet supplies no
     /// authority, trust anchor, inclusion proof, clock or eligibility decision.
@@ -114,8 +110,8 @@ impl ServiceNode {
             ("cut_anchor_id".into(), JsonValue::string(&cut.anchor_id)),
             ("commitment_digest".into(), JsonValue::string(stored.commitment.commitment_digest.to_hex())),
             ("receipt_cas_blake3".into(), JsonValue::string(receipt.root.to_hex())),
-            ("receipt_policy_digest".into(), verified.get("receipt_policy_digest")?.clone()),
-            ("receipt_proof_digest".into(), verified.get("receipt_proof_digest")?.clone()),
+            ("receipt_policy_digest".into(), JsonValue::string(verified.policy.to_hex())),
+            ("receipt_proof_digest".into(), JsonValue::string(verified.proof.to_hex())),
         ])))
     }
 

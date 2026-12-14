@@ -15,7 +15,8 @@ use fpline_core::{CanonicalF64, WorldId};
 use crate::{
     Bernoulli, CentralInterval, CoverageDiagnostic, DiscreteDistribution, DominatingMeasure,
     EventSpace, Gaussian, GaussianMixture, MixtureComponent, Probability, QuantileForecast,
-    QuantitySpace, Score, ScoreContract, ScoreError, TargetScale, TargetValue, score::ContractKind,
+    QuantitySpace, Representation, Score, ScoreContract, ScoreError, ScoreRule, TargetScale, TargetValue,
+    score::ContractKind,
 };
 
 /// Domain-separation prefix mandated by BD-038 for blinded forecast commitments:
@@ -113,7 +114,58 @@ pub enum ForecastScoreChannel {
     Log,
 }
 
+/// Pin the CLI report family too. A mixture and a single Gaussian both
+/// elicit a full distribution but have different canonical openings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FilingForecastLaw {
+    Gaussian,
+    Mixture,
+    Discrete,
+    Interval,
+}
+
+impl FilingForecastLaw {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Gaussian => "gaussian", Self::Mixture => "mixture",
+            Self::Discrete => "discrete", Self::Interval => "interval",
+        }
+    }
+
+    pub const fn representation(self) -> Representation {
+        match self {
+            Self::Gaussian => Representation::Gaussian, Self::Mixture => Representation::GaussianMixture,
+            Self::Discrete => Representation::FiniteDiscrete, Self::Interval => Representation::Interval,
+        }
+    }
+
+    pub const fn score_rule(self) -> ScoreRule {
+        match self {
+            Self::Interval => ScoreRule::Winkler,
+            Self::Gaussian | Self::Mixture | Self::Discrete => ScoreRule::Crps,
+        }
+    }
+
+    /// Match the complete filing contract, including the frozen measurement scale.
+    pub fn accepts(self, law: &RegisteredLaw, quantity: &str, unit: &str) -> bool {
+        law.representation() == self.representation()
+            && law.score_contract(ForecastScoreChannel::Primary).is_ok_and(|c| c.rule() == self.score_rule())
+            && law.quantity_space().is_some_and(|space| space.quantity() == quantity && space.unit() == unit)
+    }
+}
+
 impl RegisteredLaw {
+    pub const fn representation(&self) -> Representation {
+        match self {
+            Self::Gaussian { .. } => Representation::Gaussian,
+            Self::GaussianMixture(_) => Representation::GaussianMixture,
+            Self::FiniteDiscrete(_) => Representation::FiniteDiscrete,
+            Self::CentralInterval { .. } => Representation::Interval,
+            Self::Quantiles(_) => Representation::Quantiles,
+            Self::Bernoulli { .. } => Representation::Probability,
+        }
+    }
+
     /// Validate that the registered law constructs a valid BD-039 scoring object.
     pub fn validate(&self) -> Result<(), LedgerForecastError> {
         match self {
