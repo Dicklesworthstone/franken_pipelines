@@ -1143,6 +1143,11 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("date", "Civil gas day date in YYYY-MM-DD format.", true),
             str_arg("zone", "IANA zone name (defaults to pinned America/Chicago).", false),
+            str_arg("calendar", "Reference calendar ID CAL-NAESB-CCT. An uninstalled ID refuses.", false),
+            str_arg("cycle", "Show reference nomination, confirmation, scheduled and flow instants for TIM, EVE, ID1, ID2 or ID3.", false),
+            bool_arg("include_nonotice", "Include the separate no-notice estimate and monthly revision deadlines."),
+            str_arg("nonotice_published_unix", "No-notice publication time in Unix seconds.", false),
+            str_arg("nonotice_available_unix", "No-notice availability in Unix seconds. Requires publication time.", false),
         ],
         None,
     );
@@ -1356,6 +1361,7 @@ mod tests {
         }
 
         let cases: &[(&str, &[&str], &[&str])] = &[
+            ("time.gasday.show", &["time", "gasday", "show", "--date", "2027-07-01", "--calendar", "CAL-NAESB-CCT", "--cycle", "TIM", "--include-nonotice", "--peer-uid", "1000"], &["date", "calendar", "cycle", "include_nonotice"]),
             ("units.basis.list", &["units", "basis", "list", "--registered", "--tariff", "TRF-SYNTHETIC-US", "--basis", "BASE-US", "--peer-uid", "1000"], &["registered", "tariff", "basis"]),
             ("units.conversion.run", &["units", "conversion", "run", "--from", "Mcf", "--to", "10^3m3", "--value", "1000.00", "--from-basis", "BASE-US", "--to-basis", "BASE-CA", "--ideal", "--peer-uid", "1000"], &["from_basis", "to_basis", "ideal"]),
             ("doctor.run", &["doctor", "run", "--rebuild-projections", "--peer-uid", "1000"], &["rebuild_projections"]),

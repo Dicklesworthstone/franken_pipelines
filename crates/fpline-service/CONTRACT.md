@@ -395,6 +395,22 @@ private archive diagnostics and transitive clock uncertainty. Source policies
 and issuer acts are synthetic fixtures; the tests require execution through
 the repository's prescribed Rust runner.
 
+### Reference gas days and cycles
+
+`fpline time gasday show 2027-07-01 --calendar CAL-NAESB-CCT --cycle TIM`
+uses the pinned America/Chicago clock. The reference day starts at 09:00
+local time. The calendar and zone are optional. An uninstalled calendar
+or zone refuses with 184. The built-in schedule remains a synthetic
+reference pending independent tariff review.
+
+Select TIM, EVE, ID1, ID2 or ID3 to see nomination, confirmation, scheduling
+and flow-start instants in UTC. JSON `cycle_schedule` contains Unix seconds,
+elapsed hours to flow start, the bumping rule and the digest of the local
+cycle table. The timezone snapshot has its own digest. A nonintegral elapsed
+hour count is null. The per-cycle `oac_schedule` has no D + 3 cutoff.
+`--include-nonotice` adds that separate clock, including a typed unavailable
+monthly revision when a governing business calendar is missing.
+
 ### Exact unit inspection
 
 `units basis list` and `units conversion run` require PublicRead. The public

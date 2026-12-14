@@ -231,6 +231,31 @@ fn declared_start_controls_boundaries_and_cannot_hide_gaps_or_folds() {
 }
 
 #[test]
+fn reference_cycle_evidence_identifies_the_local_table_across_offset_changes() {
+    let zones = zones();
+    let calendar = calendar(&zones);
+    let registry = CycleRegistry::naesb_reference(&calendar).unwrap();
+    assert_eq!(registry.evidence().origin(), &CalendarOrigin::Synthetic);
+    // Local table regression pin. Independent tariff review belongs to BD-041/265.
+    assert_eq!(registry.evidence().source_digest(),
+        digest("e61a47129ab8daaf28394a211871932604744839e499aac6a13916b26954fb6f"));
+    assert_ne!(registry.evidence().source_digest(), zones.snapshot().digest());
+    for (start, prior, nomination_hour, flow_hour) in [
+        ("2027-03-14", "2027-03-13", 19, 14),
+        ("2027-11-07", "2027-11-06", 18, 15),
+    ] {
+        let day = calendar.day(date(start), &zones).unwrap();
+        let schedule = registry.schedule(&day, Cycle::Timely, &zones).unwrap();
+        assert_eq!(schedule.nominations(), utc(prior, nomination_hour));
+        assert_eq!(schedule.flow_start(), utc(start, flow_hour));
+        assert_eq!(schedule.evidence(), registry.evidence());
+    }
+    let earlier = GasDayCalendar::new(calendar.id().clone(), ZONE, LocalTime::new(8, 0, 0).unwrap(),
+        zones.snapshot(), evidence()).unwrap();
+    assert!(matches!(CycleRegistry::naesb_reference(&earlier), Err(TimeError::SupportMismatch)));
+}
+
+#[test]
 fn all_cycle_deadlines_and_epsq_coordinates_match_stipulated_table() {
     let zones = zones();
     let calendar = calendar(&zones);

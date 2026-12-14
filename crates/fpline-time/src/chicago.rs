@@ -9,6 +9,7 @@ pub const CHICAGO_TZIF_BYTES: &[u8] =
     include_bytes!("../fixtures/iana-2026c/America_Chicago.tzif");
 pub const CHICAGO_TZIF_BLAKE3: &str =
     "c297c8c60400f9a5c0051faad0b44086318366dfd490d09753c7712627929f05";
+pub const REFERENCE_CALENDAR: &str = "CAL-NAESB-CCT";
 
 pub fn pinned_chicago_zones() -> Result<ZoneDatabase, String> {
     let pin = Digest::parse_hex(CHICAGO_TZIF_BLAKE3).map_err(|_| "invalid TZif pin".to_owned())?;
@@ -39,7 +40,7 @@ pub fn resolve_chicago_gas_day(
 ) -> Result<(ZoneDatabase, GasDay), GasDayResolveErr> {
     let zones = pinned_chicago_zones().map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
     let cal_id =
-        CalendarId::parse("CAL-NAESB-CCT").map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
+        CalendarId::parse(REFERENCE_CALENDAR).map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
     let start = LocalTime::new(9, 0, 0).map_err(|_| GasDayResolveErr::CalendarUnavailable)?;
     let ev = CalendarEvidence::synthetic(
         "NAESB WGQ 1.3.1 09:00 Central reference",

@@ -1387,6 +1387,14 @@ fn parse_daemon_command_opt(
                 args.insert("candidate_commit".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            flag @ ("--date" | "--zone" | "--calendar" | "--cycle") if verb == "time.gasday.show" => {
+                let value = rest.get(i + 1).filter(|w| !w.trim().is_empty() && !w.starts_with("--"))
+                    .ok_or("missing gas-day selector")?;
+                if args.insert(flag.trim_start_matches("--").into(), JsonValue::string(*value)).is_some() {
+                    return Err("supply each gas-day selector once");
+                }
+                i += 2;
+            }
             "--date" if i + 1 < rest.len() => {
                 args.insert("date".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -3527,6 +3535,17 @@ mod tests {
         // Wave-6 final 3 M0 verbs parse cleanly (positional & flagged forms).
         let gd = parse_daemon_command(&["time", "gasday", "show", "2026-03-07", "--zone", "America/Chicago"]).unwrap().unwrap();
         assert_eq!(gd.verb, "time.gasday.show");
+        let selected = parse_daemon_command(&["time", "gasday", "show", "2027-07-01",
+            "--calendar", "CAL-NAESB-CCT", "--cycle", "ID2", "--include-nonotice"]).unwrap().unwrap();
+        assert_eq!(selected.args["calendar"], JsonValue::string("CAL-NAESB-CCT"));
+        assert_eq!(selected.args["cycle"], JsonValue::string("ID2"));
+        assert_eq!(selected.args["include_nonotice"], JsonValue::Bool(true));
+        for bad in [&["--date", "2027-03-14"][..], &["--cycle", "TIM", "--cycle", "EVE"],
+            &["--calendar", "--zone", "America/Chicago"], &["--calendar", "CAL-A", "--calendar", "CAL-B"]] {
+            let mut words = vec!["time", "gasday", "show", "2027-03-13"];
+            words.extend_from_slice(bad);
+            assert!(parse_daemon_command(&words).is_err(), "{bad:?}");
+        }
         assert_eq!(gd.args.get("date"), Some(&JsonValue::string("2026-03-07")));
         assert_eq!(gd.args.get("zone"), Some(&JsonValue::string("America/Chicago")));
 

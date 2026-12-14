@@ -1392,6 +1392,88 @@ fn wave5_sig_verifier_downgrade_closed_pure_fcst_cas_harvester_bindings_and_sys_
 }
 
 #[test]
+fn gasday_reference_cycles_retain_civil_deadlines_and_separate_obligation_clocks() {
+    let dir = temp_dir("bd016_clock");
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [0x66; 32], None).unwrap();
+    let cred = node.sessions_mut().issue("clock-reader", BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::InteractiveHuman, "fplined", 1000);
+    let before = node.ledger().all_heads();
+    let request = |date: &str, cycle: &str| BTreeMap::from([
+        ("date".into(), JsonValue::string(date)),
+        ("calendar".into(), JsonValue::string("CAL-NAESB-CCT")),
+        ("cycle".into(), JsonValue::string(cycle)),
+    ]);
+    // Independently transcribed UTC seconds for the stipulated July reference table.
+    for (cycle, seconds, elapsed, bump) in [
+        ("TIM", [1814378400, 1814391000, 1814392800, 1814450400], 0, "none"),
+        ("EVE", [1814396400, 1814405400, 1814407200, 1814450400], 0, "allowed"),
+        ("ID1", [1814454000, 1814463000, 1814464800, 1814468400], 5, "with_epsq"),
+        ("ID2", [1814470200, 1814479200, 1814481000, 1814482800], 9, "with_epsq"),
+        ("ID3", [1814486400, 1814495400, 1814497200, 1814497200], 13, "forbidden"),
+    ] {
+        let reply = node.dispatch(ServiceRequest {
+            credential: cred.clone(), peer_uid: 1000, audience: "fplined".into(),
+            verb: "time.gasday.show".into(), args: request("2027-07-01", cycle), idempotency_key: None,
+        });
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        if cycle == "TIM" {
+            assert!(reply.human.contains("2027-06-30T18:00:00Z"));
+            assert!(reply.human.contains("2027-07-01T14:00:00Z"));
+        }
+        let data = reply.envelope.data();
+        assert_eq!(data["qualified_tariff"], JsonValue::Bool(false));
+        assert_eq!(data["calendar_id"], JsonValue::string("CAL-NAESB-CCT"));
+        assert_eq!(data["oac_schedule"].get("vintage_key"), Some(&JsonValue::string(format!("oac:2027-07-01:{cycle}"))));
+        assert!(!data.contains_key("nonotice_deadlines"));
+        let schedule = &data["cycle_schedule"];
+        assert_eq!(schedule.get("cycle"), Some(&JsonValue::string(cycle)));
+        assert_eq!(schedule.get("elapsed_hours"), Some(&JsonValue::unsigned(elapsed)));
+        assert_eq!(schedule.get("bumping"), Some(&JsonValue::string(bump)));
+        assert_eq!(schedule.get("table_digest"), Some(&JsonValue::string(
+            "e61a47129ab8daaf28394a211871932604744839e499aac6a13916b26954fb6f")));
+        for (key, moment) in ["nominations_unix_secs", "confirmations_unix_secs",
+            "scheduled_unix_secs", "flow_start_unix_secs"].into_iter().zip(seconds) {
+            assert_eq!(schedule.get(key), Some(&JsonValue::unsigned(moment)), "{cycle} {key}");
+        }
+    }
+    for (date, hours, start, end, cutoff) in [
+        ("2027-03-13", 23, 1804950000, 1805032800, 1805214600),
+        ("2027-11-06", 25, 1825509600, 1825599600, 1825781400),
+    ] {
+        let mut args = request(date, "intraday2");
+        args.insert("include_nonotice".into(), JsonValue::Bool(true));
+        let (exit, env) = call(&mut node, &cred, "time.gasday.show", args, None);
+        assert_eq!(exit, ExitCode::Ok, "{env:?}");
+        let data = env.get("data").unwrap();
+        assert_eq!(data.get("hours"), Some(&JsonValue::unsigned(hours)));
+        assert_eq!(data.get("start_unix_secs"), Some(&JsonValue::unsigned(start)));
+        assert_eq!(data.get("end_unix_secs"), Some(&JsonValue::unsigned(end)));
+        assert_eq!(data.get("cycle_schedule").unwrap().get("elapsed_hours"), Some(&JsonValue::unsigned(9)));
+        assert_eq!(data.get("nonotice_deadlines").unwrap().get("estimate_cutoff_exclusive_unix"),
+            Some(&JsonValue::unsigned(cutoff)));
+    }
+    let (exit, env) = call(&mut node, &cred, "time.gasday.show", request("1883-11-18", "ID2"), None);
+    assert_eq!(exit, ExitCode::Ok, "{env:?}");
+    let data = env.get("data").unwrap();
+    assert_eq!(data.get("hours"), Some(&JsonValue::Null));
+    assert_eq!(data.get("cycle_schedule").unwrap().get("elapsed_hours"), Some(&JsonValue::Null));
+    for (key, value, code) in [
+        ("calendar", JsonValue::string("CAL-MISSING"), "FPLINE-REF-184"),
+        ("calendar", JsonValue::Bool(true), "FPLINE-REF-201"),
+        ("cycle", JsonValue::string("ID4"), "FPLINE-REF-201"),
+        ("attach_d_plus_3", JsonValue::Bool(true), "FPLINE-REF-201"),
+        ("calendar_json", JsonValue::string("{}"), "FPLINE-REF-201"),
+    ] {
+        let mut args = request("2027-07-01", "TIM");
+        args.insert(key.into(), value);
+        let (exit, env) = call(&mut node, &cred, "time.gasday.show", args, None);
+        assert_ne!(exit, ExitCode::Ok, "{key}");
+        assert_eq!(env.get("refusal").and_then(|r| r.get("code")), Some(&JsonValue::string(code)));
+    }
+    assert_eq!(node.ledger().all_heads(), before);
+}
+
+#[test]
 fn wave6_time_units_verbs_real_tzif_and_archive_dest() {
     use fpline_core::hash::hash;
     use fpline_service::daemon::unique_archive_dest;

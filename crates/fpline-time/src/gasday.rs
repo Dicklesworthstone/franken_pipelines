@@ -229,6 +229,16 @@ pub enum Bumping {
     WithEpsq,
     Forbidden,
 }
+impl Bumping {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Allowed => "allowed",
+            Self::WithEpsq => "with_epsq",
+            Self::Forbidden => "forbidden",
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct CycleMoment {
     day_offset: i8,
@@ -336,6 +346,31 @@ impl CycleRegistry {
     /// BD-016's stipulated table. This does not claim that its source orders or
     /// tariff captures have passed independent qualification.
     pub fn naesb(calendar: &GasDayCalendar, evidence: CalendarEvidence) -> Result<Self, TimeError> {
+        Self::new(calendar, Self::naesb_rows(calendar)?, evidence)
+    }
+
+    /// The source digest identifies the stipulated local clock table only.
+    /// Neither the timezone file nor a reviewed tariff supplies these rules.
+    pub fn naesb_reference(calendar: &GasDayCalendar) -> Result<Self, TimeError> {
+        let rows = Self::naesb_rows(calendar)?;
+        let mut bytes = b"fpline.naesb-reference/1\0".to_vec();
+        for row in &rows {
+            bytes.extend_from_slice(row.cycle.code().as_bytes());
+            for moment in [row.nominations, row.confirmations, row.scheduled, row.flow_start] {
+                bytes.extend_from_slice(&moment.day_offset().to_le_bytes());
+                bytes.extend_from_slice(&moment.local_time().seconds_since_midnight().to_le_bytes());
+            }
+            bytes.extend_from_slice(row.bumping.code().as_bytes());
+            bytes.push(0);
+        }
+        let evidence = CalendarEvidence::synthetic(
+            "BD-016 stipulated five-cycle CCT reference",
+            fpline_core::hash::hash(&bytes),
+        )?;
+        Self::new(calendar, rows, evidence)
+    }
+
+    fn naesb_rows(calendar: &GasDayCalendar) -> Result<Vec<CycleRule>, TimeError> {
         if calendar.zone() != "America/Chicago"
             || calendar.local_start() != LocalTime::new(9, 0, 0)?
         {
@@ -344,7 +379,7 @@ impl CycleRegistry {
         fn at(day: i8, hour: u8, minute: u8) -> Result<CycleMoment, TimeError> {
             CycleMoment::new(day, LocalTime::new(hour, minute, 0)?)
         }
-        let rows = vec![
+        Ok(vec![
             CycleRule::new(
                 Cycle::Timely,
                 at(-1, 13, 0)?,
@@ -385,8 +420,7 @@ impl CycleRegistry {
                 at(0, 22, 0)?,
                 Bumping::Forbidden,
             )?,
-        ];
-        Self::new(calendar, rows, evidence)
+        ])
     }
     pub fn evidence(&self) -> &CalendarEvidence {
         &self.evidence

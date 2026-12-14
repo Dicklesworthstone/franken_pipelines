@@ -2893,21 +2893,80 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("time.gasday.show", &e); }
         let Some(date_str) = args.get("date").and_then(JsonValue::as_str) else { return self.reply_refusal("time.gasday.show", 201, "InvalidDate", "date (YYYY-MM-DD) is required.", ExitCode::Usage, vec![]); };
         let Ok(date) = date_str.trim().parse::<fpline_time::CivilDate>() else { return self.reply_refusal("time.gasday.show", 201, "InvalidDate", "date must be a valid YYYY-MM-DD civil date.", ExitCode::Usage, vec![]); };
-        let zone = match args.get("zone") { None | Some(JsonValue::Null) => "America/Chicago", Some(JsonValue::String(s)) => s.trim(), Some(_) => return self.reply_refusal("time.gasday.show", 201, "UnknownZone", "zone must be a string.", ExitCode::Usage, vec![]) };
-        let Ok(zones) = pinned_chicago_zones() else { return self.reply_refusal("time.gasday.show", 542, "WriterDegraded", "pinned IANA 2026c America/Chicago TZif unavailable.", ExitCode::Degraded, vec![]); };
-        let (Ok(cal_id), Ok(start)) = (fpline_core::CalendarId::parse("CAL-NAESB-CCT"), fpline_time::LocalTime::new(9, 0, 0)) else { return self.reply_refusal("time.gasday.show", 542, "WriterDegraded", "calendar definition failed.", ExitCode::Degraded, vec![]); };
-        let Ok(ev) = fpline_time::CalendarEvidence::synthetic("NAESB WGQ 1.3.1 09:00 Central reference (unqualified pending reviewed tariff admission)", hash(CHICAGO_TZIF_BYTES)) else { return self.reply_refusal("time.gasday.show", 542, "WriterDegraded", "calendar evidence failed.", ExitCode::Degraded, vec![]); };
-        let Ok(cal) = fpline_time::GasDayCalendar::new(cal_id, zone, start, zones.snapshot(), ev) else { return self.reply_refusal("time.gasday.show", 184, "UndeclaredUnit", "zone is not present in the pinned IANA 2026c snapshot (supported: America/Chicago).", ExitCode::DomainLaw, vec![]); };
-        let Ok(day) = cal.day(date, &zones) else { return self.reply_refusal("time.gasday.show", 201, "InvalidDate", "gas day could not be resolved for the requested date.", ExitCode::Usage, vec![]); };
+        if args.keys().any(|k| !matches!(k.as_str(), "date" | "calendar" | "zone" | "cycle" |
+            "attach_d_plus_3" | "include_nonotice" | "nonotice_published_unix" |
+            "nonotice_available_unix" | "business_calendar")) {
+            return self.reply_refusal("time.gasday.show", 201, "InvalidArg",
+                "Use a calendar ID and declared gas-day options.", ExitCode::Usage, vec![]);
+        }
+        for (key, expected) in [("calendar", fpline_time::chicago::REFERENCE_CALENDAR), ("zone", "America/Chicago")] {
+            match args.get(key) {
+                None | Some(JsonValue::Null) => {}
+                Some(JsonValue::String(value)) if value.trim() == expected => {}
+                Some(JsonValue::String(_)) => return self.reply_refusal("time.gasday.show", 184,
+                    "UndeclaredUnit", "Only CAL-NAESB-CCT in America/Chicago is installed for this reference read.",
+                    ExitCode::DomainLaw, vec![]),
+                _ => return self.reply_refusal("time.gasday.show", 201, "InvalidArg",
+                    "Calendar and zone must be strings.", ExitCode::Usage, vec![]),
+            }
+        }
+        let (zones, day) = match resolve_chicago_gas_day(date) {
+            Ok(resolved) => resolved,
+            Err(GasDayResolveErr::CalendarUnavailable) => return self.reply_refusal("time.gasday.show",
+                542, "WriterDegraded", "Pinned Chicago reference calendar unavailable.", ExitCode::Degraded, vec![]),
+            Err(GasDayResolveErr::InvalidDate) => return self.reply_refusal("time.gasday.show", 201,
+                "InvalidDate", "Gas day cannot be resolved on this calendar.", ExitCode::Usage, vec![]),
+        };
+        let zone = day.calendar().zone();
         let dur = day.duration_seconds();
         let whole_hours = day.hours().ok();
         let is_dst_tr = zones.is_dst_at(zone, day.span().start()).ok().zip(zones.is_dst_at(zone, day.span().end()).ok()).is_some_and(|(a, b)| a != b);
-        let mut data = BTreeMap::from([("date".into(), JsonValue::string(date_str.trim())), ("zone".into(), JsonValue::string(zone)), ("calendar_id".into(), JsonValue::string("CAL-NAESB-CCT")), ("local_start".into(), JsonValue::string("09:00:00")), ("tz_version".into(), JsonValue::string("2026c")), ("tz_snapshot_digest".into(), JsonValue::string(zones.snapshot().digest().to_hex())), ("start_unix_secs".into(), JsonValue::Number(day.span().start().unix_seconds().to_string())), ("end_unix_secs".into(), JsonValue::Number(day.span().end().unix_seconds().to_string())), ("duration_seconds".into(), JsonValue::Number(dur.to_string())), ("hours".into(), whole_hours.map_or(JsonValue::Null, |h| JsonValue::unsigned(u64::from(h)))), ("is_offset_transition".into(), JsonValue::Bool(dur != 86_400)), ("is_dst_transition".into(), JsonValue::Bool(is_dst_tr)), ("qualified_tariff".into(), JsonValue::Bool(false)), ("evidence_origin".into(), JsonValue::string("synthetic_reference_not_tariff_admitted"))]);
+        let mut data = BTreeMap::from([
+            ("date".into(), JsonValue::string(day.date().to_string())),
+            ("zone".into(), JsonValue::string(zone)),
+            ("calendar_id".into(), JsonValue::string(day.calendar().id().as_str())),
+            ("local_start".into(), JsonValue::string(day.calendar().local_start().to_string())),
+            ("tz_version".into(), JsonValue::string(day.snapshot().release())),
+            ("tz_snapshot_digest".into(), JsonValue::string(day.snapshot().digest().to_hex())),
+            ("start_unix_secs".into(), JsonValue::Number(day.span().start().unix_seconds().to_string())),
+            ("end_unix_secs".into(), JsonValue::Number(day.span().end().unix_seconds().to_string())),
+            ("duration_seconds".into(), JsonValue::Number(dur.to_string())),
+            ("hours".into(), whole_hours.map_or(JsonValue::Null, |h| JsonValue::unsigned(u64::from(h)))),
+            ("is_offset_transition".into(), JsonValue::Bool(dur != 86_400)),
+            ("is_dst_transition".into(), JsonValue::Bool(is_dst_tr)),
+            ("qualified_tariff".into(), JsonValue::Bool(false)),
+            ("evidence_origin".into(), JsonValue::string("synthetic_reference_not_tariff_admitted")),
+        ]);
+        let mut cycle_summary = String::new();
         let attach_d3 = match optional_bool_arg(args, "attach_d_plus_3", false) { Ok(b) => b, Err(m) => return self.reply_refusal("time.gasday.show", 201, "InvalidArg", m, ExitCode::Usage, vec![]) };
         if let Some(cv) = args.get("cycle").filter(|v| !matches!(v, JsonValue::Null)) {
             let Some(cyc) = cv.as_str().and_then(parse_naesb_cycle) else { return self.reply_refusal("time.gasday.show", 201, "InvalidCycle", "cycle must be timely|evening|intraday1|intraday2|intraday3.", ExitCode::Usage, vec![]); };
             let sched = fpline_automata::clocks::schedule_oac_obligation(&day, cyc);
             if attach_d3 && let Err(e) = sched.attach_d_plus_3_deadline(day.span().end()) { return self.reply_refusal("time.gasday.show", 201, "DPlus3ForbiddenForOac", &e.to_string(), ExitCode::DomainLaw, vec![]); }
+            let Ok(clock) = fpline_time::CycleRegistry::naesb_reference(day.calendar())
+                .and_then(|table| table.schedule(&day, cyc, &zones)) else {
+                return self.reply_refusal("time.gasday.show", 103, "SupportMismatch",
+                    "The cycle cannot be resolved on this gas day.", ExitCode::DomainLaw, vec![]);
+            };
+            let instant = |at: fpline_time::Instant| JsonValue::Number(at.unix_seconds().to_string());
+            data.insert("cycle_schedule".into(), JsonValue::Object(BTreeMap::from([
+                ("cycle".into(), JsonValue::string(clock.cycle().code())),
+                ("nominations_unix_secs".into(), instant(clock.nominations())),
+                ("confirmations_unix_secs".into(), instant(clock.confirmations())),
+                ("scheduled_unix_secs".into(), instant(clock.scheduled())),
+                ("flow_start_unix_secs".into(), instant(clock.flow_start())),
+                ("elapsed_hours".into(), clock.elapsed_hours().map_or(JsonValue::Null, |h| JsonValue::unsigned(h.into()))),
+                ("bumping".into(), JsonValue::string(clock.bumping().code())),
+                ("source".into(), JsonValue::string(clock.evidence().reference())),
+                ("table_digest".into(), JsonValue::string(clock.evidence().source_digest().to_hex())),
+            ])));
+            let utc = |at: fpline_time::Instant| match at.to_utc() {
+                Ok(t) => format!("{}T{}Z", t.date(), t.time()),
+                Err(_) => format!("Unix {}", at.unix_seconds()),
+            };
+            cycle_summary = format!("\n{} reference  nominations {}  confirmations {}  scheduled {}  flow start {}",
+                clock.cycle().code(), utc(clock.nominations()), utc(clock.confirmations()),
+                utc(clock.scheduled()), utc(clock.flow_start()));
             data.insert("oac_schedule".into(), JsonValue::Object(BTreeMap::from([
                 ("vintage_key".into(), JsonValue::string(&sched.vintage_key)),
                 ("calendar_id".into(), JsonValue::string(&sched.calendar_id)),
@@ -2960,7 +3019,7 @@ impl ServiceNode {
             }
         }
         let human = match whole_hours { Some(h) => format!("gas day {} ({zone}): {h}h ({dur}s)", date_str.trim()), None => format!("gas day {} ({zone}): {dur}s (non-integral offset transition)", date_str.trim()) };
-        self.reply_ok("time.gasday.show", self.latest_anchor_id.clone(), data, human)
+        self.reply_ok_latest("time.gasday.show", data, human + &cycle_summary)
     }
 
     pub(crate) fn handle_units_basis_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
@@ -3520,7 +3579,7 @@ pub(crate) use fpline_formats::http_endpoint::{
 pub use fpline_runtime::fs_ops::{ensure_harvester_dir, unique_archive_dest};
 use fpline_runtime::fs_ops::load_or_create_lane_secret;
 pub(crate) use fpline_time::chicago::{
-    CHICAGO_TZIF_BYTES, GasDayResolveErr, parse_naesb_cycle, pinned_chicago_zones,
+    GasDayResolveErr, parse_naesb_cycle, pinned_chicago_zones,
     resolve_chicago_gas_day,
 };
 
