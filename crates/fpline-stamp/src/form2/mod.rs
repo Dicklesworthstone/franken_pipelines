@@ -10,7 +10,9 @@ mod codec;
 mod duration;
 mod model;
 mod render;
+mod xbrl;
 
 pub use duration::{format_operating_duration, parse_operating_duration};
 pub use model::*;
 pub use render::{render_form2_p508, render_form2_p520};
+pub use xbrl::{Form2XbrlFactBinding, Form2XbrlInstance, GYM_XBRL_MARKER, serialize_form2_gym_xbrl};

@@ -215,7 +215,7 @@ fn entry<'a>(request: &'a Form2RenderRequest<'_>, id: &str) -> Result<&'a Concep
         .ok_or(StampError::TaxonomyUnmapped("Form 2 concept-map entry is absent"))
 }
 
-fn matches_station(entry: &ConceptEntry, station: Option<&StationIdentity>) -> bool {
+pub(super) fn matches_station(entry: &ConceptEntry, station: Option<&StationIdentity>) -> bool {
     let Some(station) = station else { return entry.dimensions.is_empty(); };
     entry.dimensions.len() == station.dimensions().len() && entry.dimensions.iter().all(|rule|
         station.dimensions().iter().any(|value| {

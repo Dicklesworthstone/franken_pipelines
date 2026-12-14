@@ -4,6 +4,8 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+#[cfg(feature = "m0")]
+pub mod stamp_xbrl;
 mod check_twins;
 #[cfg(feature = "m0")]
 pub mod cos_store;

@@ -24,6 +24,13 @@ account and compressor-station pages 508–509 from a sealed neutral snapshot. T
 preserve exact source operands, complete typed station contexts and vintages,
 calculate source-pinned edit checks, and retain every failed check and missing field.
 
+`serialize_form2_gym_xbrl` exports those draft lines as deterministic XBRL 2.1
+instance bytes. It permits only internal Gym worlds and embeds draft, simulation,
+source, gap, edit-check and hard-false flag disclosures in standard footnotes.
+The caller-layer `fpline_service::stamp_xbrl::export_form2_gym_xbrl` verifies the
+actual pinned local taxonomy and runs `fpline-xbrl` over the generated instance;
+Stamp retains no dependency on the Layer V decoder.
+
 ## Inputs
 
 - Shared concept map bytes from `registries/ferc_xbrl_concepts/<taxonomy_version>.toml` pinned
@@ -44,6 +51,10 @@ calculate source-pinned edit checks, and retain every failed check and missing f
   calculation relationships, and identifies the fuel and operating-hour bindings.
   The renderer validates these bindings; admission and authenticating the original
   source commitments remain the caller's responsibility.
+- Gym XBRL export: the unchanged Form 2 `Draft` and its exact shared `ConceptMap`.
+  The map retains declared types, numerator/denominator unit measures, canonical
+  taxonomy-manifest and entrypoint SHA-256 pins. The service adapter additionally
+  requires a real `TaxonomySet` loaded from pinned local resource bytes.
 
 ## Outputs
 
@@ -60,6 +71,12 @@ calculate source-pinned edit checks, and retain every failed check and missing f
   `NotObservable`, generate gaps and suppress incomplete station totals. Shadow-fold
   input adds `uncertified books` to every page watermark. Form 2 evidence is appended
   under a versioned canonical extension; existing Form 6 canonical bytes are unchanged.
+- `Form2XbrlInstance` retains immutable XML bytes, their SHA-256, the originating
+  draft digest, emitted-fact/line bindings and every original gap. Quantities use
+  the rounded printed value with `decimals=scale`; exact operands remain in source
+  footnotes. Operating durations use their exact ISO-8601 value without numeric
+  unit or accuracy attributes. Missing values produce no fact, including no
+  invented nil. Each present fact links to both the draft notice and its source.
 
 ## Invariants
 
@@ -90,6 +107,18 @@ calculate source-pinned edit checks, and retain every failed check and missing f
 - ISO-8601 operating durations use exact day/hour/minute/second arithmetic. Calendar
   months/years, negative durations, duplicate components and non-final fractions
   refuse. The parser preserves minute/second fractions without numeric-string coercion.
+- Gym XBRL export verifies the original draft digest, all watermarks, printed-line
+  census, source coordinates and exact-value/rounding relationship. Full station
+  typed text, including CR/LF/tab and XML punctuation, survives escaping. Segment
+  and scenario are distinct. Explicit dateTime boundaries preserve the original
+  half-open annual period and reporting UTC offset. Exports are bounded to 4,096
+  lines and 32 MiB; namespace and parser resource limits fail closed.
+- The service adapter verifies the map against the loaded package, actual concept
+  datatypes, duration periods and typed-domain references, then checks the decoded
+  fact/context/unit census and source-footnote relationships. Custom datatypes
+  require a separate schema validator. Successful local decoding is not complete
+  XML Schema, dimensional, calculation-linkbase or official FERC validation, and
+  cannot qualify `GATE-FILE-01` or supply submission/disclosure evidence.
 
 ## Refusals
 
@@ -136,6 +165,10 @@ dimensions, units, transformations and missing calculation-source pins fail clos
   known answers, missing-data, foreign-world/year/period/vintage, shared-map mutation,
   rounding, permutation and refusal regressions. Its end-to-end fixture emits
   `fpline.testlog/1` bytes when `FPLINE_TESTLOG_OUT` is set; it does not mint a gate receipt.
+- `crates/fpline-service/tests/stamp_xbrl.rs`: an independently declared synthetic
+  taxonomy, expected emitted-fact census, exact typed-context/period/unit/duration
+  decoding, missing facts, signed rounding, wrong package/type/domain pins,
+  actual decoder integer-range refusals, disclosure guards and deterministic bytes.
 
 ## Known gaps
 
@@ -146,10 +179,10 @@ dimensions, units, transformations and missing calculation-source pins fail clos
   and report `BD-264` full-corpus qualification as pending.
 - `registries/ferc_xbrl_concepts/2025-v0.toml` carries synthetic placeholder taxonomy package/entrypoint
   SHA-256 hashes until official captured FERC taxonomy zip artifacts are pinned by `BD-265`/`BD-118`.
-- The BD-327 neutral Form 2 renderer implementation has not been compiled or run in
+- The BD-327 neutral Form 2 renderer and gym XBRL export have not been compiled or run in
   the current environment: neither the pinned Rust toolchain nor `rch` is available.
   Its regression tests still require the authorized remote verification workflow.
 - Official annual Form 2 taxonomy/calculation packages, the BD-162 Prover handoff,
-  daemon/CLI integration, a gym-only XBRL instance serializer, CAS log admission and
+  daemon/CLI command integration, CAS log admission and
   independent BD-144 qualification remain outstanding. Tests use explicitly synthetic
   maps and source references and do not alter production taxonomy pins or close BD-327.

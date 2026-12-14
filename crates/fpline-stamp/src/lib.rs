@@ -21,6 +21,7 @@ pub use form2::{
     Form2Rules, Form2Snapshot, Form2SnapshotInput, Form2Source, Form2Value, StationDimension,
     StationIdentity, StationMember, SubtotalEvidence, parse_operating_duration,
     render_form2_p508, render_form2_p520,
+    Form2XbrlFactBinding, Form2XbrlInstance, GYM_XBRL_MARKER, serialize_form2_gym_xbrl,
 };
 pub use guard::{
     AssuranceDisposition, AssuranceGuard, DraftFlags, GateRecordCitation, GateRecordState,
