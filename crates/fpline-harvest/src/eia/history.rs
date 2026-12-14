@@ -4,7 +4,7 @@
 //! series. Selection is per region and week; rolling out of the displayed
 //! report never withdraws an older observation. These pure handoffs neither
 //! authenticate publication evidence nor acknowledge a durable authority write.
-use super::{EiaError, WngsrMeasure, WngsrRegion, WngsrReport, WngsrRole};
+use super::{EiaError, EiaParserVersion, WngsrMeasure, WngsrRegion, WngsrReport, WngsrRole};
 use fpline_claim::{
     ClaimError, DisclosureForm, Existence, FilingAdmission, FilingDecisionScope,
     GuardedOutput, Label, Projected, QueryCut, RecordError, RefusalCode,
@@ -28,6 +28,9 @@ pub const WNGSR_SERIES_FIELD: &str = "eia.wngsr.series";
 pub fn history_fingerprint() -> Digest {
     let mut out = b"fpline.wngsr-history-implementation/1\0".to_vec();
     out.extend_from_slice(super::parser_fingerprint().as_bytes());
+    // Selection/normalization code may evolve, while a replayed capture keeps
+    // the original source parser and snapshot identity it actually committed.
+    out.extend_from_slice(hash(include_str!("versioned.rs").as_bytes()).as_bytes());
     out.extend_from_slice(hash(include_str!("history.rs").as_bytes()).as_bytes());
     out.extend_from_slice(hash(include_str!("history/changes.rs").as_bytes()).as_bytes());
     hash(&out)
@@ -64,7 +67,15 @@ impl fmt::Debug for WngsrSnapshot {
 }
 impl WngsrSnapshot {
     pub fn parse(bytes: &[u8], capture: WngsrCapture) -> Result<Self, WngsrHistoryError> {
-        let report = WngsrReport::parse(bytes, capture.source_sha256)?;
+        Self::parse_with_parser(bytes, capture, EiaParserVersion::CURRENT)
+    }
+    /// Preserve the parser and snapshot identities actually recorded by an
+    /// older owner. The selected implementation still verifies and parses the
+    /// exact source bytes; the capture's provenance and authority are unchanged.
+    pub fn parse_with_parser(
+        bytes: &[u8], capture: WngsrCapture, parser: EiaParserVersion,
+    ) -> Result<Self, WngsrHistoryError> {
+        let report = WngsrReport::parse_with_parser(bytes, capture.source_sha256, parser)?;
         let admission = capture.admission.fingerprint()?;
         if capture.revision == 0
             || capture.scope.observation_policy.as_bytes().iter().all(|byte| *byte == 0) {

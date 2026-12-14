@@ -13,6 +13,19 @@ impl ServiceNode {
         &mut self, credential: &SessionCredential, peer_uid: u32,
         scope: &FilingDecisionScope, write: &WngsrWrite<'_>, context: &ViewContext<'_>,
     ) -> Result<Projected<WngsrCommit>, WngsrStoreError> {
+        self.admit_wngsr_with_parser(credential, peer_uid, scope, write,
+            EiaParserVersion::CURRENT, context)
+    }
+
+    /// Admit using an explicitly supported compiled parser implementation.
+    /// This supports parser-pinned source-owner imports without accepting an
+    /// arbitrary identity or backdating a fresh authority record. Retrying an
+    /// existing key always preserves its originally committed parser and intent.
+    pub fn admit_wngsr_with_parser(
+        &mut self, credential: &SessionCredential, peer_uid: u32,
+        scope: &FilingDecisionScope, write: &WngsrWrite<'_>,
+        parser: EiaParserVersion, context: &ViewContext<'_>,
+    ) -> Result<Projected<WngsrCommit>, WngsrStoreError> {
         let session = self.sessions.authenticate(credential, peer_uid, "fplined")?.clone();
         self.sessions.require_role(&session, ServiceRoleCap::Harvester)?;
         self.sessions.require_role(&session, ServiceRoleCap::FilingWrite)?;
@@ -29,7 +42,7 @@ impl ServiceNode {
         if self.ledger.is_degraded(ContextId::CellFil).is_some() || self.ledger.is_degraded(ContextId::CellSrc).is_some() {
             return Err(WngsrStoreError::Integrity("WNGSR source or observation authority is degraded"));
         }
-        let Projected::Visible(prepared) = prepare(&self.ledger, &self.cas, scope, write, context)?
+        let Projected::Visible(prepared) = prepare(&self.ledger, &self.cas, scope, write, parser, context)?
             else { return Ok(Projected::NotFound); };
         let (receipt, already_prepared) = match prepared {
             Prepared::Replay(receipt) => (receipt, true),

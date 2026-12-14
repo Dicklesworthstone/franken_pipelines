@@ -14,7 +14,7 @@ use fpline_core::{Digest, hash::hash};
 use fpline_harvest::{
     AcquisitionAction, ConditionalGet, HarvestCadence, HarvestPlanSpec,
     PolicyDocuments, SourceOperation,
-    eia::{EiaError, WngsrChangeSeriesView, WngsrHistoryError, WngsrRegion, WngsrSeriesView,
+    eia::{EiaError, EiaParserVersion, WngsrChangeSeriesView, WngsrHistoryError, WngsrRegion, WngsrSeriesView,
         WngsrVintagePolicy, WNGSR_SERIES_FIELD},
     governor::{GovernorConfig, HostClass, HostConfig},
     response::ReceivedResponse,
@@ -603,6 +603,144 @@ fn change_reads_enforce_authenticated_scope_cut_and_current_material_rights() {
     rig.fixture.refresh_disclosure(4);
     assert!(matches!(rig.read_changes(&admitted.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap(), Projected::NotFound));
     assert!(matches!(retained.project(&Label::public(), &rig.fixture.context()).unwrap(), Projected::NotFound));
+}
+
+#[test]
+fn original_parser_prefix_reopens_replays_exactly_and_accepts_current_parser_captures() {
+    let first = original();
+    let mut rows = eia_common::report(); rows[7][1] = "1,111.25".into(); rows[7][7] = "-12.50".into();
+    let second = Report::new(eia_common::csv(&rows), "new-parser-correction");
+    let mut rig = Rig::new(&[&first, &second]);
+    let a = rig.inputs(&first, 0, 0);
+    let write = a.write("old-parser", 1, AvailabilityTime::at(at(-20)), AvailabilityTime::at(at(250)));
+    rig.set_time(300); rig.clock.seconds.store(300, Ordering::SeqCst);
+    let old = visible(rig.node.admit_wngsr_with_parser(&rig.credential, 501, &rig.scope,
+        &write, EiaParserVersion::V1, &rig.fixture.context()).unwrap());
+    let old_batch = rig.node.ledger().batches_for(ContextId::CellFil)[0].clone();
+    assert!(String::from_utf8(old_batch.deltas[0].payload.clone()).unwrap()
+        .contains(&EiaParserVersion::V1.fingerprint().to_hex()));
+    let before = visible(rig.read(&old.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap();
+    let old_changes = visible(rig.read_changes(&old.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap();
+    assert_eq!(before.last_available().unwrap().snapshot_fingerprint(), old.receipt.snapshot);
+    assert_eq!(old_changes.last_available().unwrap().snapshot_fingerprint(), old.receipt.snapshot);
+    rig = rig.reopen();
+    assert_eq!(before, visible(rig.read(&old.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap());
+    assert_eq!(old_changes, visible(rig.read_changes(&old.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap());
+    // A new binary/default does not reinterpret the old idempotency key, and
+    // replay still succeeds without observing another service clock.
+    rig.clock.fail.store(true, Ordering::SeqCst);
+    let files = cas_files(rig.node.cas().root_dir());
+    let replay = visible(rig.node.admit_wngsr(&rig.credential, 501, &rig.scope, &write,
+        &rig.fixture.context()).unwrap());
+    assert!(replay.already_prepared);
+    assert_eq!(replay.receipt, old.receipt);
+    assert_eq!(rig.node.ledger().head(ContextId::CellFil).seq, 1);
+    assert_eq!(cas_files(rig.node.cas().root_dir()), files);
+    assert!(matches!(rig.node.admit_wngsr(&rig.credential, 501, &rig.scope,
+        &a.write("old-parser", 2, AvailabilityTime::at(at(-20)), AvailabilityTime::at(at(250))),
+        &rig.fixture.context()), Err(WngsrStoreError::Conflict(_))));
+    rig.clock.fail.store(false, Ordering::SeqCst);
+    let b = rig.inputs(&second, 600, 0);
+    let new = rig.admit(&b, "current-parser", 2, 900,
+        AvailabilityTime::at(at(590)), AvailabilityTime::at(at(850)));
+    assert_eq!(new.receipt.committed.seq, 2);
+    let batches = rig.node.ledger().batches_for(ContextId::CellFil);
+    assert_eq!(batches[0], old_batch);
+    assert!(String::from_utf8(batches[1].deltas[0].payload.clone()).unwrap()
+        .contains(&EiaParserVersion::CURRENT.fingerprint().to_hex()));
+    let latest = visible(rig.read(&new.anchor, 900, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap();
+    assert_eq!(last(&latest), Some(Rational::new(4445, 4).unwrap()));
+    assert_eq!(latest.last_available().unwrap().first_retained_publication().snapshot, old.receipt.snapshot);
+    let changes = visible(rig.read_changes(&new.anchor, 900, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap();
+    assert_eq!(changes.last_available().unwrap().net_change().unannotated_value().unwrap(), Some(Rational::new(-25, 2).unwrap()));
+    assert_eq!(changes.last_available().unwrap().first_retained_publication().snapshot, old.receipt.snapshot);
+    let early = visible(rig.read_changes(&new.anchor, 899, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap();
+    assert_eq!(early.last_available(), old_changes.last_available());
+    let rig = rig.reopen();
+    assert_eq!(latest, visible(rig.read(&new.anchor, 900, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap());
+    assert_eq!(changes, visible(rig.read_changes(&new.anchor, 900, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap());
+    assert_eq!(before, visible(rig.read(&old.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap());
+    assert_eq!(old_changes, visible(rig.read_changes(&old.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap());
+}
+
+#[test]
+fn explicit_old_parser_admission_and_replay_keep_current_authorization_and_rights() {
+    let report = original(); let mut rig = Rig::new(&[&report]);
+    let inputs = rig.inputs(&report, 0, 0);
+    rig.set_time(300); rig.clock.seconds.store(300, Ordering::SeqCst);
+    let write = inputs.write("old-parser-rights", 1, AvailabilityTime::at(at(-20)), AvailabilityTime::at(at(250)));
+    assert!(matches!(rig.node.admit_wngsr_with_parser(&rig.credential, 502, &rig.scope,
+        &write, EiaParserVersion::V1, &rig.fixture.context()), Err(WngsrStoreError::Authorization(_))));
+    let old = visible(rig.node.admit_wngsr_with_parser(&rig.credential, 501, &rig.scope,
+        &write, EiaParserVersion::V1, &rig.fixture.context()).unwrap());
+    for grant in &mut rig.fixture.current_rights { grant.forms.remove(&DisclosureForm::FreeText); }
+    rig.fixture.refresh_disclosure(3);
+    rig.clock.fail.store(true, Ordering::SeqCst);
+    let files = cas_files(rig.node.cas().root_dir());
+    assert!(matches!(rig.node.admit_wngsr(&rig.credential, 501, &rig.scope, &write,
+        &rig.fixture.context()).unwrap(), Projected::NotFound));
+    assert!(matches!(rig.read(&old.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap(), Projected::NotFound));
+    assert_eq!(cas_files(rig.node.cas().root_dir()), files);
+    assert_eq!(rig.node.ledger().head(ContextId::CellFil).seq, 1);
+}
+
+#[test]
+fn supported_replay_still_rejects_unknown_parsers_and_changed_snapshot_pins() {
+    use fpline_envelope::{JsonValue, json};
+    use fpline_ledger::HeadWitness;
+    use fpline_object::CasStore;
+    use fpline_runtime::storage::DurabilityClass;
+
+    for unknown_parser in [true, false] {
+        let report = original(); let mut rig = Rig::new(&[&report]);
+        let inputs = rig.inputs(&report, 0, 0);
+        rig.set_time(300); rig.clock.seconds.store(300, Ordering::SeqCst);
+        let write = inputs.write("legacy", 1, AvailabilityTime::at(at(-20)), AvailabilityTime::at(at(250)));
+        visible(rig.node.admit_wngsr_with_parser(&rig.credential, 501, &rig.scope,
+            &write, EiaParserVersion::V1, &rig.fixture.context()).unwrap());
+        // Append a deliberately invalid but canonically encoded synthetic
+        // authority event using the real CAS and ledger. All source references,
+        // permissions and authority framing remain valid, so refusal must come
+        // from parser availability or exact snapshot reparse, not a broken mock.
+        let mut delta = rig.node.ledger().batches_for(ContextId::CellFil)[0].deltas[0].clone();
+        let JsonValue::Object(mut fields) = json::parse(&delta.payload).unwrap() else { panic!("object event"); };
+        fields.insert("key".into(), JsonValue::string("invalid-retained-event"));
+        if unknown_parser {
+            fields.insert("parser".into(), JsonValue::string(Digest::from_bytes([97; 32]).to_hex()));
+        } else {
+            fields.insert("snapshot".into(), JsonValue::string(Digest::from_bytes([43; 32]).to_hex()));
+        }
+        delta.payload = json::encode(&JsonValue::Object(fields.clone())).unwrap();
+        fields.remove("snapshot");
+        delta.subject = hash(&json::encode(&JsonValue::Object(fields)).unwrap()).to_hex();
+        let mut cas = CasStore::open(rig.node.cas().root_dir()).unwrap();
+        delta.cas_root = Some(cas.put_bytes(&delta.payload).unwrap().0.root);
+        drop(cas);
+        let head = rig.node.ledger().head(ContextId::CellFil);
+        let witness = HeadWitness { context: ContextId::CellFil, subject: "*".into(),
+            expected_seq: head.seq, expected_digest: head.digest };
+        let producer = rig.node.ledger().writer_owner(ContextId::CellFil).unwrap().to_owned();
+        rig.node.ledger_mut().append_batch(ContextId::CellFil, "invalid-wngsr-replay-event", producer,
+            "m0-dev", hash(include_bytes!("../../../franken-stack.lock")), DurabilityClass::Durable,
+            vec![delta], vec![witness], Some(time(350, 0))).unwrap();
+        rig.set_time(400); rig.clock.fail.store(true, Ordering::SeqCst);
+        let files = cas_files(rig.node.cas().root_dir());
+        let error = match rig.node.admit_wngsr(&rig.credential, 501, &rig.scope, &write, &rig.fixture.context()) {
+            Err(error) => error,
+            _ => panic!("an unrecognized implementation or changed snapshot must refuse replay"),
+        };
+        if unknown_parser {
+            assert!(matches!(error, WngsrStoreError::ParserUnavailable));
+        } else {
+            assert!(matches!(error, WngsrStoreError::Integrity(message) if message.starts_with("247 ReparseMismatch")));
+        }
+        assert_eq!(rig.node.ledger().head(ContextId::CellFil).seq, 2);
+        assert_eq!(cas_files(rig.node.cas().root_dir()), files);
+        for grant in &mut rig.fixture.current_rights { grant.forms.remove(&DisclosureForm::FreeText); }
+        rig.fixture.refresh_disclosure(3);
+        assert!(matches!(rig.node.admit_wngsr(&rig.credential, 501, &rig.scope, &write,
+            &rig.fixture.context()).unwrap(), Projected::NotFound));
+    }
 }
 
 
