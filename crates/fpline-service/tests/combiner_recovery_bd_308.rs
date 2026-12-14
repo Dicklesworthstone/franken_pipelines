@@ -395,6 +395,117 @@ fn forecast_recovery_checks_the_opening_before_publication_and_before_install() 
 }
 
 #[test]
+fn prepare_checks_the_saved_manifest_and_backup_report_without_poisoning_retries() {
+    use fpline_envelope::json;
+    use fpline_ledger::recovery::{backup_bundle_to_domain, load_bundle_by_id_or_digest};
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let root = std::env::temp_dir().join(format!("bd308-prepare-{}-{nanos}", std::process::id()));
+    let primary = root.join("primary");
+    let backup = root.join("backup");
+    let table = primary.join("idempotency/idempotency.json");
+    let world = WorldId::ShadowOperator {
+        deployment: DeploymentId::new("deplocal").unwrap(), opid: Opid::new(1).unwrap(),
+    };
+    let open = || {
+        let mut node = ServiceNode::open(ProcessRole::Daemon, &primary, world.clone(), [0x49; 32], None).unwrap();
+        let credential = node.sessions_mut().issue("operator", BTreeSet::from([
+            ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite,
+        ]), CallerSurface::InteractiveHuman, "fplined", 1000);
+        move |verb: &str, args, key: Option<&str>| node.dispatch(ServiceRequest {
+            credential: credential.clone(), peer_uid: 1000, audience: "fplined".into(),
+            verb: verb.into(), args, idempotency_key: key.map(str::to_owned),
+        })
+    };
+    let mut call = open();
+    let filing = call("filing.ingest", BTreeMap::from([
+        ("fact_id".into(), JsonValue::string("ff_prepare")),
+        ("company_id".into(), JsonValue::string("C999001")),
+        ("amount_mantissa".into(), JsonValue::string("25")),
+    ]), None);
+    assert_eq!(filing.exit, ExitCode::Ok, "{}", filing.human);
+    let args = |domain: &str, copy: bool| {
+        let mut fields = BTreeMap::from([
+            ("anchor".into(), JsonValue::string(filing.envelope.anchor().unwrap())),
+            ("class".into(), JsonValue::string("decode")),
+            ("destination_domain".into(), JsonValue::string(domain)),
+        ]);
+        if copy {
+            fields.insert("destination".into(), JsonValue::string(backup.to_string_lossy()));
+        }
+        fields
+    };
+    let verb = "replay.bundle.prepare";
+    let key = |i| format!("fpline1:sho.deplocal.1:erb:m0:fill{i}:FY2025:g0");
+    // Each quote occupies four bytes inside the escaped durable outcome.
+    // Measure the remaining fixed cost using two equal-length real records.
+    let fill = "\"".repeat(56_000);
+    let mut sizes = Vec::new();
+    for i in 0..4 {
+        let saved = call(verb, args(&fill, false), Some(&key(i)));
+        assert_eq!(saved.exit, ExitCode::Ok, "{}", saved.human);
+        assert_eq!(saved.envelope.data()["already_prepared"], JsonValue::Bool(false));
+        sizes.push(fs::read(&table).unwrap().len());
+    }
+    let fixed = sizes[3] - sizes[2] - 4 * fill.len();
+    // Leave room for two more identical manifests and 64..71 spare bytes.
+    let boundary = "\"".repeat((json::MAX_BYTES - sizes[3] - 2 * fixed - 64) / 8);
+    let last = call(verb, args(&boundary, false), Some(&key(4)));
+    assert_eq!(last.exit, ExitCode::Ok, "{}", last.human);
+    let id = last.envelope.data()["erb_id"].as_str().unwrap();
+    let path = primary.join(format!("erb/{id}.erb"));
+    let original = fs::read(&path).unwrap();
+    let before = fs::read(&table).unwrap();
+    assert!((64..72).contains(&(json::MAX_BYTES - before.len() - fixed - 4 * boundary.len())));
+    let next = key(5);
+    for (domain, title) in [
+        (format!("{boundary}{}", "x".repeat(80)), "ErbPrepareFailed"),
+        (boundary.clone(), "BackupVerificationFailed"),
+    ] {
+        let rejected = call(verb, args(&domain, true), Some(&next));
+        assert_eq!(rejected.exit, ExitCode::DomainLaw, "{}", rejected.human);
+        assert_eq!(rejected.envelope.refusal().unwrap().title(), title);
+        assert!(rejected.human.contains("encode idempotency table"), "{}", rejected.human);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&table).unwrap(), before);
+        assert!(!backup.exists());
+        let older = call(verb, args(&fill, false), Some(&key(0)));
+        assert_eq!(older.exit, ExitCode::Ok, "{}", older.human);
+        assert_eq!(older.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    }
+    // A previously installed copy skips the transfer preview. The actual
+    // verification result must still fit before touching the in-memory table.
+    let sealed = load_bundle_by_id_or_digest(&primary, id).unwrap();
+    let installed = backup_bundle_to_domain(&primary, &sealed, &backup, "primary-host", &boundary,
+        &BTreeSet::from([1, 2]), &sealed.bundle.registry_epochs).unwrap();
+    assert_eq!(installed.erb_id, id);
+    let existing = call(verb, args(&boundary, true), Some(&key(6)));
+    assert_eq!(existing.exit, ExitCode::Indeterminate, "{}", existing.human);
+    assert_eq!(existing.envelope.refusal().unwrap().code(), 505);
+    assert!(existing.human.contains("encode idempotency table"), "{}", existing.human);
+    assert_eq!(fs::read(&table).unwrap(), before);
+    assert_eq!(load_bundle_by_id_or_digest(&backup, id).unwrap().frame_bytes, original);
+    let older = call(verb, args(&boundary, false), Some(&key(4)));
+    assert_eq!(older.exit, ExitCode::Ok, "{}", older.human);
+    assert_eq!(older.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    fs::rename(&backup, root.join("prior-copy")).unwrap();
+
+    let success = call(verb, args("backup-host", true), Some(&next));
+    assert_eq!(success.exit, ExitCode::Ok, "{}", success.human);
+    assert_eq!(success.envelope.data()["already_prepared"], JsonValue::Bool(false));
+    assert_eq!(success.envelope.data()["backup_verified"], JsonValue::Bool(true));
+    assert_eq!(success.envelope.data()["backup_complete"], JsonValue::Bool(false));
+    assert_eq!(success.envelope.data()["forecast_recovery"], JsonValue::string("not_required"));
+    drop(call);
+    fs::rename(&backup, root.join("offline")).unwrap();
+    let replay = open()(verb, args("backup-host", true), Some(&next));
+    assert_eq!(replay.exit, ExitCode::Ok, "{}", replay.human);
+    assert_eq!(replay.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    let saved = replay.envelope.data()["outcome_json"].as_str().unwrap();
+    assert_eq!(json::parse(saved.as_bytes()).unwrap(), JsonValue::Object(success.envelope.data().clone()));
+    assert!(!backup.exists());
+}
+
+#[test]
 fn restore_rejects_unreportable_outcomes_before_consuming_the_target_or_key() {
     use fpline_envelope::json;
     use fpline_formats::erb::BundleAbsenceEntry;

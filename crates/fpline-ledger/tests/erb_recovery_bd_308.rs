@@ -1529,6 +1529,58 @@ fn historical_recovery_roots_match_the_published_v1_bytes_at_each_prefix() {
 }
 
 #[test]
+fn refused_outcomes_leave_policy_manifest_and_backup_available_for_retry() {
+    use fpline_ledger::recovery::{
+        TransferReportCheck, backup_bundle_with_report_check, prepare_recovery_bundle_with_admission,
+    };
+    let base = temp_dir("admission");
+    let primary = base.join("primary");
+    let backup = base.join("backup");
+    let mut writer = LedgerStore::open(primary.join("ledger"), "local-posix-fs").unwrap();
+    commit_pair(&mut writer, "admission");
+    let prepare = |domain: &str, allow: bool| prepare_recovery_bundle_with_admission(
+        &primary, make_input(domain, false), None, None, &BTreeMap::new(), Some(b"Cargo.lock:bd308"),
+        |id, digest, bundle| {
+            assert_eq!(bundle.failure_domain_id, domain);
+            assert_eq!(id, bundle.erb_id().unwrap());
+            assert_eq!(digest, hex32(&bundle.bundle_digest().unwrap()));
+            if allow { Ok(id.to_owned()) } else { Err("manifest refused".into()) }
+        },
+    );
+    assert!(matches!(prepare("one", false), Err(RecoveryError::Io(m)) if m == "manifest refused"));
+    assert!(!primary.join("ops").exists());
+    assert!(!primary.join("erb").exists());
+    let (prepared, id) = prepare("one", true).unwrap();
+    assert_eq!(id, prepared.erb_id);
+    assert!(matches!(prepare("two", false), Err(RecoveryError::Io(m)) if m == "manifest refused"));
+    assert_eq!(fs::read(&prepared.bundle_path).unwrap(), prepared.frame_bytes);
+
+    let replay_digest = rebuild_filings(&primary, &prepared.bundle).unwrap();
+    let copy = |allow: bool| backup_bundle_with_report_check(
+        &primary, &prepared, &backup, "source", "one", &BTreeSet::from([1, 2]),
+        &prepared.bundle.registry_epochs, None, None, Some(TransferReportCheck {
+            replay_digest,
+            check: &|preview| {
+                assert_eq!(preview.erb_id, id);
+                assert!(preview.projections_rebuilt_from_genesis);
+                assert!(matches!(preview.class_statuses[&ReplayClass::Decode], ReplayClassStatus::Partial { .. }));
+                if allow { Ok(()) } else { Err("report refused".into()) }
+            },
+        }),
+    );
+    assert!(matches!(copy(false), Err(RecoveryError::Io(m)) if m == "report refused"));
+    assert!(!backup.exists());
+    fs::create_dir(&backup).unwrap();
+    assert!(matches!(copy(false), Err(RecoveryError::Io(m)) if m == "report refused"));
+    assert_eq!(fs::read_dir(&backup).unwrap().count(), 0);
+    // The source replay only sized the report. No destination projector ran.
+    let (checked, _) = copy(true).unwrap();
+    assert!(!checked.report.projections_rebuilt_from_genesis);
+    assert!(matches!(checked.report.class_statuses[&ReplayClass::Decode], ReplayClassStatus::NotMet { .. }));
+    assert_eq!(load_bundle_by_id_or_digest(&backup, &id).unwrap().frame_bytes, prepared.frame_bytes);
+}
+
+#[test]
 fn preparing_again_preserves_the_manifest_and_only_rebinds_a_verified_domain() {
     let base = temp_dir("sealed-retry");
     let primary = base.join("primary");

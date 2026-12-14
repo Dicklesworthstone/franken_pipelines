@@ -2220,6 +2220,18 @@ impl ServiceNode {
         })
     }
 
+    // A valid reply can still be too large when escaped for a retry or
+    // stored alongside older outcomes. Check before commit dirties the table.
+    fn checked_erb_outcome(
+        &self, verb: &str, ref_field: &str, result: ServiceReply, record: StoredIdempotencyRecord,
+    ) -> Result<(ServiceReply, StoredIdempotencyRecord), String> {
+        check_recovery_reply(&result)?;
+        let replay = self.keyed_replay_reply(verb, self.latest_anchor_id.clone(), ref_field, &record);
+        check_recovery_reply(&replay)?;
+        self.idempotency.check_capacity(record.clone())?;
+        Ok((result, record))
+    }
+
     fn erb_write_indeterminate(&self, session: &VerifiedSession, verb: &str, id: &str, error: &str) -> ServiceReply {
         self.reply_refusal_for(Some(session), None, verb, 505, "Indeterminate",
             &format!("{verb} wrote {id} but could not save the outcome. Check the destination and retry only with the same key. {error}"),
@@ -2275,7 +2287,12 @@ impl ServiceNode {
                 Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
             },
         };
-        let prepared = match fpline_ledger::recovery::prepare_recovery_bundle_with_policy(
+        let outcome = |id: &str, mut data, summary| {
+            let record = Self::erb_record(session, scoped_key.clone(), req_digest.clone(), id, &mut data)?;
+            let result = self.reply_ok(verb, Some(anchor.anchor_id.clone()), data, summary);
+            self.checked_erb_outcome(verb, "erb_id", result, record)
+        };
+        let (prepared, manifest) = match fpline_ledger::recovery::prepare_recovery_bundle_with_admission(
             &self.data_dir,
             fpline_ledger::recovery::PrepareBundleInput {
                 anchor_id: anchor.anchor_id.clone(),
@@ -2293,19 +2310,45 @@ impl ServiceNode {
             Some(&|batches, vault| self.check_forecast_openings(batches, vault, &self.cas, None)),
             registries,
             Some(STACK_LOCK_BYTES),
+            |id, digest, bundle| {
+                let mut data = erb_manifest_json(id, digest, bundle)?;
+                data.insert("already_prepared".into(), JsonValue::Bool(false));
+                outcome(id, data, format!("prepared {id} ({})", requested_class.as_str()))
+            },
         ) {
             Ok(p) => p,
             Err(e) => return self.reply_refusal(verb, 201, "ErbPrepareFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
         };
-        let mut data = match erb_manifest_json(&prepared.erb_id, &prepared.bundle_digest_hex, &prepared.bundle) {
-            Ok(data) => data,
-            Err(e) => return self.erb_write_indeterminate(session, verb, &prepared.erb_id, &e),
-        };
-        data.insert("already_prepared".into(), JsonValue::Bool(false));
-        let mut summary = format!("prepared {} ({})", prepared.erb_id, requested_class.as_str());
-        if let Some(dest_dir) = destination {
+        let (result, record) = if let Some(dest_dir) = destination {
+            use fpline_formats::erb::{RecoveryVerificationReport, ReplayClass, ReplayClassStatus};
+            use fpline_ledger::recovery::{BackupPlacement, ForecastRecovery, TransferReportCheck};
+            let (base, _) = manifest;
+            let with_backup = |rep: &RecoveryVerificationReport, placement: BackupPlacement, recovery| {
+                let mut data = base.envelope.data().clone();
+                // Omitting a vault is harmless only when the sealed history
+                // can actually be reopened without any private openings.
+                let openings_ok = matches!(recovery, ForecastRecovery::Verified | ForecastRecovery::NotRequired);
+                let verified = rep.separate_failure_domain && openings_ok && match rep.class_statuses.get(&ReplayClass::Integrity) {
+                    Some(ReplayClassStatus::Met) => true,
+                    Some(ReplayClassStatus::Partial { missing }) => {
+                        !include_vault && !prepared.bundle.blinding_vault_included
+                            && matches!(missing.as_slice(), [item] if item == "forecast_blinding_vault(OPEN-SUB-14)")
+                    }
+                    _ => false,
+                };
+                let complete = verified && placement == BackupPlacement::RemoteMount
+                    && matches!(rep.class_statuses.get(&requested_class), Some(ReplayClassStatus::Met));
+                data.insert("backup_verified".into(), JsonValue::Bool(verified));
+                data.insert("backup_placement".into(), JsonValue::string(placement.as_str()));
+                data.insert("backup_complete".into(), JsonValue::Bool(complete));
+                data.insert("backup_report".into(), erb_report_json(rep)?);
+                let state = if complete { "complete" } else { "incomplete" };
+                let mut summary = format!("{}, backup {state} ({})", base.human, placement.description());
+                summary.push_str(record_forecast_recovery(&mut data, recovery));
+                outcome(&prepared.erb_id, data, summary)
+            };
             let live_vers = live_segment_versions();
-            match fpline_ledger::recovery::backup_bundle_with_openings(
+            let (checked, placement) = match fpline_ledger::recovery::backup_bundle_with_report_check(
                 &self.data_dir,
                 &prepared,
                 dest_dir,
@@ -2315,47 +2358,34 @@ impl ServiceNode {
                 &epochs,
                 Some(&|dir, bundle| self.verify_disposable_projection_rebuild(dir, bundle)),
                 Some(&|batches, vault| self.check_backup_forecasts(dest_dir, &prepared.bundle, batches, vault)),
+                Some(TransferReportCheck {
+                    replay_digest: projection_digest,
+                    // Size the complete report with the longest possible placement
+                    // and opening labels. Discard this estimate before installation.
+                    check: &|preview| {
+                        let placement = if dest_domain.trim() == prepared.bundle.failure_domain_id {
+                            BackupPlacement::RemoteMount
+                        } else {
+                            BackupPlacement::DomainMismatch
+                        };
+                        with_backup(preview, placement, ForecastRecovery::MissingVault).map(|_| ())
+                    },
+                }),
             ) {
-                Ok((checked, placement)) => {
-                    use fpline_formats::erb::{ReplayClass, ReplayClassStatus};
-                    use fpline_ledger::recovery::ForecastRecovery;
-                    let rep = checked.report;
-                    // Omitting a vault is harmless only when the sealed history
-                    // can actually be reopened without any private openings.
-                    let openings_ok = matches!(checked.forecast_recovery,
-                        ForecastRecovery::Verified | ForecastRecovery::NotRequired);
-                    let verified = rep.separate_failure_domain && openings_ok && match rep.class_statuses.get(&ReplayClass::Integrity) {
-                        Some(ReplayClassStatus::Met) => true,
-                        Some(ReplayClassStatus::Partial { missing }) => {
-                            !include_vault && !prepared.bundle.blinding_vault_included
-                                && matches!(missing.as_slice(), [item] if item == "forecast_blinding_vault(OPEN-SUB-14)")
-                        }
-                        _ => false,
-                    };
-                    data.insert("backup_verified".into(), JsonValue::Bool(verified));
-                    let complete = verified
-                        && placement == fpline_ledger::recovery::BackupPlacement::RemoteMount
-                        && matches!(rep.class_statuses.get(&requested_class), Some(ReplayClassStatus::Met));
-                    data.insert("backup_placement".into(), JsonValue::string(placement.as_str()));
-                    data.insert("backup_complete".into(), JsonValue::Bool(complete));
-                    let report = match erb_report_json(&rep) {
-                        Ok(value) => value,
-                        Err(e) => return self.erb_write_indeterminate(session, verb, &prepared.erb_id, &e),
-                    };
-                    data.insert("backup_report".into(), report);
-                    let state = if complete { "complete" } else { "incomplete" };
-                    summary.push_str(&format!(", backup {state} ({})", placement.description()));
-                    summary.push_str(record_forecast_recovery(&mut data, checked.forecast_recovery));
-                }
+                Ok(pair) => pair,
                 Err(e) => return self.reply_refusal(verb, 201, "BackupVerificationFailed", &e.to_string(), ExitCode::DomainLaw, vec![]),
+            };
+            match with_backup(&checked.report, placement, checked.forecast_recovery) {
+                Ok(pair) => pair,
+                Err(e) => return self.erb_write_indeterminate(session, verb, &prepared.erb_id, &e),
             }
-        }
-        if let Err(e) = Self::erb_record(session, scoped_key, req_digest, &prepared.erb_id, &mut data)
-            .and_then(|record| self.idempotency.commit(record))
-        {
+        } else {
+            manifest
+        };
+        if let Err(e) = self.idempotency.commit(record) {
             return self.erb_write_indeterminate(session, verb, &prepared.erb_id, &e);
         }
-        self.reply_ok(verb, Some(anchor.anchor_id), data, summary)
+        result
     }
 
     // Both positional operands and named arguments can carry either form.
@@ -2678,10 +2708,7 @@ impl ServiceNode {
             let provenance = if source.is_unpublished() { " from an unpublished transfer" } else { "" };
             let result = self.reply_ok(verb, Some(loaded.bundle.anchor_id.clone()), data,
                 format!("{} recovery for {} at {target} is {status}{provenance}", class.as_str(), loaded.erb_id));
-            check_recovery_reply(&result)?;
-            let replay = self.keyed_replay_reply(verb, self.latest_anchor_id.clone(), "status_ref", &record);
-            check_recovery_reply(&replay)?;
-            Ok((result, record))
+            self.checked_erb_outcome(verb, "status_ref", result, record)
         };
         match source.restore_with_report_check(
             Path::new(target),
@@ -2692,10 +2719,7 @@ impl ServiceNode {
             Some(&|batches, vault| self.check_backup_forecasts(&source_dir, &loaded.bundle, batches, vault)),
             Some(fpline_ledger::recovery::RestoreReportCheck {
                 replay_digest: replayed,
-                check: &|preview| {
-                    let (_, record) = outcome(preview)?;
-                    self.idempotency.check_capacity(record)
-                },
+                check: &|preview| outcome(preview).map(|_| ()),
             }),
             |restored_dir| {
                 let mut rebuilt = ServiceNode::open(ProcessRole::Daemon, restored_dir, world, secret, None)?;

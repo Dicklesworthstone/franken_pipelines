@@ -795,6 +795,23 @@ pub fn prepare_recovery_bundle_with_policy(
     registries: &BTreeMap<String, String>,
     stack_lock: Option<&[u8]>,
 ) -> Result<PreparedErbArtifact, RecoveryError> {
+    prepare_recovery_bundle_with_admission(
+        data_dir, input, projection_digest, check_vault, registries, stack_lock, |_, _, _| Ok(()),
+    ).map(|(artifact, ())| artifact)
+}
+
+/// Check the caller's representation of the canonical cut before publishing
+/// policy files or changing a manifest's destination label. Return the checked
+/// value only after the manifest has been published durably.
+pub fn prepare_recovery_bundle_with_admission<T>(
+    data_dir: &Path,
+    input: PrepareBundleInput,
+    projection_digest: Option<[u8; 32]>,
+    check_vault: Option<&VaultCheck<'_>>,
+    registries: &BTreeMap<String, String>,
+    stack_lock: Option<&[u8]>,
+    admit: impl FnOnce(&str, &str, &EvidenceRecoveryBundle) -> Result<T, String>,
+) -> Result<(PreparedErbArtifact, T), RecoveryError> {
     if let Some(bytes) = stack_lock {
         if bytes.is_empty() || bytes.len() > MAX_POLICY_FILE_BYTES {
             return Err(RecoveryError::Io("empty or oversized recovery stack lock".into()));
@@ -974,6 +991,7 @@ pub fn prepare_recovery_bundle_with_policy(
     let dig = bundle.bundle_digest()?;
     let bundle_digest_hex = hex32(&dig);
     let erb_id = bundle.erb_id()?;
+    let admitted = admit(&erb_id, &bundle_digest_hex, &bundle).map_err(RecoveryError::Io)?;
     let filename = format!("{erb_id}.erb");
     // Filenames use a short id. Never overwrite a damaged frame or a
     // different full digest. Reuse a matching N-1 frame. Only the destination
@@ -1012,13 +1030,13 @@ pub fn prepare_recovery_bundle_with_policy(
     flush_directory(data_dir)?;
     write_atomic(&bundle_path, &frame_bytes, preserve)?;
 
-    Ok(PreparedErbArtifact {
+    Ok((PreparedErbArtifact {
         erb_id,
         bundle_digest_hex,
         bundle,
         frame_bytes,
         bundle_path,
-    })
+    }, admitted))
 }
 
 /// Load a sealed `FMT-ERB-1` bundle from `<root_dir>/erb/` by `erb_` ID or full 64-hex `bundle_digest`.
@@ -1390,6 +1408,27 @@ pub fn backup_bundle_with_openings(
     rebuild: Option<&ProjectionRebuild<'_>>,
     check_vault: Option<&VaultCheck<'_>>,
 ) -> Result<(DestinationVerification, BackupPlacement), RecoveryError> {
+    backup_bundle_with_report_check(
+        source_data_dir, prepared, backup_dir, source_domain_id, dest_domain_id,
+        live_segment_versions, available_registry_epochs, rebuild, check_vault, None,
+    )
+}
+
+/// Check the expected report before installing any backup files. A published
+/// copy is always verified in place, even if the primary has since changed.
+#[allow(clippy::too_many_arguments)]
+pub fn backup_bundle_with_report_check(
+    source_data_dir: &Path,
+    prepared: &PreparedErbArtifact,
+    backup_dir: &Path,
+    source_domain_id: &str,
+    dest_domain_id: &str,
+    live_segment_versions: &BTreeSet<u16>,
+    available_registry_epochs: &BTreeMap<String, u64>,
+    rebuild: Option<&ProjectionRebuild<'_>>,
+    check_vault: Option<&VaultCheck<'_>>,
+    report_check: Option<TransferReportCheck<'_>>,
+) -> Result<(DestinationVerification, BackupPlacement), RecoveryError> {
     check_backup_destination(source_data_dir, backup_dir, source_domain_id, dest_domain_id)?;
     let norm_src = norm_dir_path(source_data_dir)?;
     let norm_backup = norm_dir_path(backup_dir)?;
@@ -1445,6 +1484,8 @@ pub fn backup_bundle_with_openings(
         None
     };
     let transfer = SealedTransfer::read(&norm_src, &decoded, LedgerSource::Primary)?;
+    transfer.check_report(report_check, source_domain_id, dest_domain_id,
+        live_segment_versions, available_registry_epochs, 0)?;
     let guard = match existing {
         Some(lock) => lock,
         None => {
@@ -1740,6 +1781,17 @@ impl<'a> SealedTransfer<'a> {
             }
         }
         Ok(Self { src, bundle, source, ledger, archive, vault, sections, cas })
+    }
+
+    fn check_report(
+        &self, admission: Option<TransferReportCheck<'_>>, source: &str, destination: &str,
+        versions: &BTreeSet<u16>, epochs: &BTreeMap<String, u64>, ignored: usize,
+    ) -> Result<(), RecoveryError> {
+        let Some(admission) = admission else { return Ok(()) };
+        let preview = self.preview_report(replay_inventory(
+            source, destination, versions, epochs, ProjectionReplay::Rebuilt(admission.replay_digest), ignored,
+        ))?;
+        (admission.check)(&preview).map_err(RecoveryError::Io)
     }
 
     // Forecast inputs, the anchor and the ledger have already passed exact
@@ -2179,12 +2231,14 @@ pub struct RestoreSource {
     unpublished: bool,
 }
 
-/// Admission for consumers that must represent a full restore outcome. The
-/// digest comes from the caller's disposable replay of the selected backup.
-pub struct RestoreReportCheck<'a> {
+/// Admission for consumers that must represent a transfer outcome. The
+/// digest describes the source cut. Destination replay is still independent.
+pub struct TransferReportCheck<'a> {
     pub replay_digest: [u8; 32],
     pub check: &'a dyn Fn(&RecoveryVerificationReport) -> Result<(), String>,
 }
+
+pub type RestoreReportCheck<'a> = TransferReportCheck<'a>;
 
 impl RestoreSource {
     pub fn open(dir: &Path, id_or_digest: &str) -> Result<Self, RecoveryError> {
@@ -2408,13 +2462,8 @@ where
         Some(pdir) => count_files_recursive(&pdir)?,
         None => 0,
     };
-    if let Some(admission) = report_check {
-        let preview = transfer.preview_report(replay_inventory(
-            source_domain_id, dest_domain_id, live_segment_versions, available_registry_epochs,
-            ProjectionReplay::Rebuilt(admission.replay_digest), copied_projections_ignored,
-        ))?;
-        (admission.check)(&preview).map_err(RecoveryError::Io)?;
-    }
+    transfer.check_report(report_check, source_domain_id, dest_domain_id,
+        live_segment_versions, available_registry_epochs, copied_projections_ignored)?;
     check_source()?;
     if let Some(selected) = pending
         && let Some(path) = check_unpublished_backup(&norm_backup, selected.artifact())?
