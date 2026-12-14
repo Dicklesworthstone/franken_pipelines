@@ -89,15 +89,19 @@ pub(super) fn prepare(publication: bool) -> (Rig, Registered) {
 }
 
 pub(super) fn prepare_with_issue_mode(publication: bool, nowcast: bool) -> (Rig, Registered) {
+    prepare_period(publication, nowcast, 2025, 1_735_689_600, 1_767_225_600)
+}
+
+pub(super) fn prepare_period(publication: bool, nowcast: bool, year: u16, start: i64, end: i64) -> (Rig, Registered) {
     let mut registered = None;
     let rig = Rig::with_forecast_setup(false, 0, ISSUE,
         publication.then_some(SupportedTime::at(at(-15))),
         |node, credential, fixture, scope, fact, mapping| {
             let source = FilingForecastSource {
                 scope: scope.clone(), question_id: QUESTION.into(),
-                source_locator: "ferc:ecollection:C001060:form6:page700:line9:2025".into(),
-                respondent_id: id("C001060"), target_start_unix_secs: 1_735_689_600,
-                target_end_unix_secs: 1_767_225_600, parser: fact.extraction().clone(),
+                source_locator: format!("ferc:ecollection:C001060:form6:page700:line9:{year}"),
+                respondent_id: id("C001060"), target_start_unix_secs: start,
+                target_end_unix_secs: end, parser: fact.extraction().clone(),
                 mapping_sha256: SourceSha256::parse_hex(&mapping.to_hex()).unwrap(),
                 column: "current".into(), member_role: MemberRole::Reported,
                 observation: None,
@@ -142,7 +146,11 @@ pub(super) fn prepare_with_issue_mode(publication: bool, nowcast: bool) -> (Rig,
 }
 
 pub(super) fn attach_receipt(rig: &mut Rig, registration: &Registered, proof: &[u8]) -> ServiceReply {
-    rig.set_time(20);
+    attach_receipt_at(rig, registration, proof, 20)
+}
+
+pub(super) fn attach_receipt_at(rig: &mut Rig, registration: &Registered, proof: &[u8], seconds: i64) -> ServiceReply {
+    rig.set_time(seconds);
     rig.node.dispatch(ServiceRequest {
         credential: rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
         verb: "forecast.receipt.record".into(),

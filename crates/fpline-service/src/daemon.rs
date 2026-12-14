@@ -1635,6 +1635,12 @@ impl ServiceNode {
         let mut data = BTreeMap::new();
         data.insert("anchor_id".into(), JsonValue::string(&served.anchor_id));
         data.insert("lane".into(), JsonValue::string(&served.lane));
+        // An operator can date a missing forecast even when no registration
+        // exists at this cut. Never substitute the local wall clock.
+        if session.roles.contains(&ServiceRoleCap::OperatorRead) {
+            data.insert("cut_earliest_unix_secs".into(),
+                JsonValue::Number(anchor.record_time.supported().earliest().unix_seconds().to_string()));
+        }
         data.insert("clear_heads".into(), JsonValue::Object(clear_heads));
         data.insert("opaque_commitments".into(), JsonValue::Object(opaque_commitments));
         self.reply_ok("anchor.show", Some(served.anchor_id.clone()), data, format!("anchor {}", served.anchor_id))

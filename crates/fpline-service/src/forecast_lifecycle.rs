@@ -666,6 +666,10 @@ impl ServiceNode {
                 ("counted_eligible".into(), JsonValue::Bool(prospective(&score))),
                 ("receipt_authentication".into(), JsonValue::string("independently_verified")),
                 ("receipt_latest_unix_secs".into(), JsonValue::Number(score.receipt_latest_unix_secs().to_string())),
+                // Only the independently replayed first publication can supply
+                // this bound. A retained protocol claim alone cannot.
+                ("earliest_public_disclosure_unix_secs".into(), JsonValue::Number(
+                    score.disclosure().earliest_public_disclosure_unix_secs.to_string())),
                 ("source_observation_digest".into(), JsonValue::string(score.observation_digest().to_hex())),
                 ("observation_source_digest".into(), JsonValue::string(score.outcome_source().to_hex())),
                 ("disclosure_proof_digest".into(), JsonValue::string(score.disclosure_proof().to_hex())),
