@@ -370,6 +370,43 @@ fn calendar_coordinates_and_applicability_survive_loading() {
     );
 }
 #[test]
+fn gas_day_selection_requires_exact_scope_jurisdiction_and_edition() {
+    let input = fixture("gas_day_calendars").canonical;
+    let (_, original) = input.split_once("\n[[calendars]]\n").unwrap();
+    let next = original
+        .replace("CAL-SYNTHETIC-NAESB", "CAL-ADJACENT-NAESB")
+        .replace("to = \"2031-01-01\"", "to = \"2032-01-01\"")
+        .replace("2026-01-01", "2031-01-01");
+    let source = format!("{input}\n[[calendars]]\n{next}");
+    let registry = Registry::load("calendars", &source).unwrap();
+    let scope = "PIPE-SYNTHETIC-1";
+    for (day, id) in [
+        ("2026-01-01", "CAL-SYNTHETIC-NAESB"),
+        ("2030-12-31", "CAL-SYNTHETIC-NAESB"),
+        ("2031-01-01", "CAL-ADJACENT-NAESB"),
+    ] {
+        let row = registry.gas_day_calendar(scope, "US", day).unwrap();
+        assert_eq!(row.id, id);
+        assert_eq!(row.qualification, CalendarQualification::Synthetic);
+        assert_eq!(row.source.reference, "TRF-SYNTHETIC-NAESB");
+    }
+    for (authority, jurisdiction, day) in [
+        (scope, "US", "2027-02-29"),
+        (scope, "US", "2032-01-01"),
+        (scope, "CA", "2027-10-01"),
+        ("FERC-FILING", "US", "2027-10-01"),
+    ] {
+        assert!(
+            registry
+                .gas_day_calendar(authority, jurisdiction, day)
+                .is_none()
+        );
+    }
+    let overlap = source.replace("from = \"2031-01-01\"", "from = \"2030-12-31\"");
+    invalid("calendars", &overlap, "effective");
+}
+
+#[test]
 fn calendar_editions_are_half_open_and_may_not_overlap() {
     let f = fixture("gas_day_calendars");
     let block = f.canonical.split("\n[[business_days]]\n").nth(1).unwrap();
@@ -819,6 +856,64 @@ fn registry_check_cli_accepts_non_utf8_path_on_unix() {
             .unwrap()
             .contains("--tolerance needs a UTF-8 value")
     );
+}
+
+#[test]
+fn canonical_cli_header_counts_towards_the_replay_bound() {
+    use std::io::Write;
+    let canonical = fixture("tolerances").canonical;
+    let (header, body) = canonical.split_once("\n[[tolerances]]\n").unwrap();
+    let first = body.split_once("\n[[tolerances]]\n").unwrap().0;
+    let row =
+        format!("\n[[tolerances]]\n{first}").replace("TOL-ALLOCATION-IDENTITY", "TOL-BOUND-000");
+    let digest_header = format!("# canonical_blake3 = \"{}\"\n", digest("tolerances"));
+    // Spread padding over 256 distinct records to stay below the 16 KiB string limit.
+    let padding = MAX_REGISTRY_BYTES - digest_header.len() - header.len() - 256 * row.len();
+    let mut input = header.to_owned();
+    for n in 0..256 {
+        let count = padding / 256 + usize::from(n < padding % 256);
+        input.push_str(&row.replace("BOUND-000", &format!("BOUND-{n:03}")).replace(
+            "fixture:source.txt",
+            &format!("{}fixture:source.txt", "x".repeat(count)),
+        ));
+    }
+    for extra in [0, 1] {
+        let path = std::env::temp_dir().join(format!(
+            "registry-bound-{}-{extra}-{}.toml",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::File::create_new(&path)
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_cli(&[path.into_os_string()], &mut out, &mut err);
+        if extra == 0 {
+            assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+            assert_eq!(out.len(), MAX_REGISTRY_BYTES);
+            let replay = Registry::load("replay", std::str::from_utf8(&out).unwrap()).unwrap();
+            assert_eq!(replay.canonical_toml(), input);
+            input.insert(input.find("fixture:source.txt").unwrap(), 'x');
+        } else {
+            assert_eq!(code, 2);
+            assert!(out.is_empty());
+            assert!(String::from_utf8_lossy(&err).contains("digest header"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn buffered_output_failure_is_a_registry_check_failure() {
+    let read_only = std::fs::File::open("/dev/null").unwrap();
+    let mut buffered = std::io::BufWriter::new(read_only);
+    let mut err = Vec::new();
+    assert_eq!(run_cli(&["--help".into()], &mut buffered, &mut err), 2);
+    assert!(String::from_utf8_lossy(&err).contains("output:"));
 }
 
 #[test]

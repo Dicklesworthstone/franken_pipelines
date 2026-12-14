@@ -1,6 +1,13 @@
 #![forbid(unsafe_code)]
 
-use fpline_registry::{Digest, Registry, Rows, hash, run_cli};
+use fpline_registry::{
+    Citation, Digest, EvidenceOrigin, HashAlgorithm, Registry, RollConvention, Weekday, hash,
+    run_cli,
+};
+use fpline_time::business::{
+    BusinessCalendarRegistry, BusinessCalendarSpec, BusinessDayCalendar, CalendarRequest,
+    CalendarScope, CalendarSource, DateRange, HolidayObservance, RollConvention as TimeRoll,
+};
 use fpline_time::{CalendarEvidence, CivilDate, GasDayCalendar, LocalTime, ZoneDatabase, ZoneFile};
 use std::{
     env,
@@ -11,23 +18,47 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-fn gas_day_handoff(args: &[&str]) -> Result<String, Box<dyn Error>> {
-    let [path, registry_pin, snapshot_pin] = args else {
-        return Err(io::Error::other(
-            "gas-day handoff requires a file, registry digest and snapshot digest",
-        )
-        .into());
-    };
+fn pinned_calendars(path: &str, registry_pin: &str) -> Result<Registry, Box<dyn Error>> {
     let registry = Registry::load("gas_day_calendars", &std::fs::read_to_string(path)?)?;
     if registry.digest() != registry_pin.parse::<Digest>()? || registry.epoch() != 1 {
         return Err(io::Error::other("gas-day registry digest or epoch mismatch").into());
     }
-    let Rows::GasDayCalendars { calendars, .. } = registry.rows() else {
+    let fpline_registry::Rows::GasDayCalendars {
+        calendars,
+        business_days,
+    } = registry.rows()
+    else {
         return Err(io::Error::other("expected a gas-day calendar registry").into());
     };
-    let [row] = calendars.as_slice() else {
-        return Err(io::Error::other("expected one pinned gas-day calendar").into());
+    if calendars.len() != 1 || business_days.len() != 2 {
+        return Err(io::Error::other("expected one gas-day and two business-day fixtures").into());
+    }
+    Ok(registry)
+}
+
+fn fixture_digest(citation: &Citation, sha256: &str) -> Result<Digest, io::Error> {
+    if citation.origin != EvidenceOrigin::Synthetic
+        || citation.locator != "fixture:source.txt"
+        || citation.digest.algorithm != HashAlgorithm::Sha256
+        || citation.digest.hex != sha256
+    {
+        return Err(io::Error::other("calendar source citation mismatch"));
+    }
+    Ok(hash(include_bytes!("../fixtures/source.txt")))
+}
+
+fn gas_day_handoff(args: &[&str]) -> Result<String, Box<dyn Error>> {
+    let [path, registry_pin, sha256, snapshot_pin] = args else {
+        return Err(
+            io::Error::other("expected registry file, registry, source and snapshot pins").into(),
+        );
     };
+    let registry = pinned_calendars(path, registry_pin)?;
+    let edition = |date| registry.gas_day_calendar("PIPE-SYNTHETIC-1", "US", date);
+    let row = edition("2027-03-13").ok_or_else(|| io::Error::other("missing spring edition"))?;
+    if edition("2027-11-06") != Some(row) {
+        return Err(io::Error::other("fall date requires another calendar edition").into());
+    }
     let file = ZoneFile::new(
         &row.zone,
         include_bytes!("../../fpline-time/fixtures/iana-2026c/America_Chicago.tzif"),
@@ -39,10 +70,7 @@ fn gas_day_handoff(args: &[&str]) -> Result<String, Box<dyn Error>> {
         &row.zone,
         LocalTime::new(row.start.hour, row.start.minute, 0)?,
         zones.snapshot(),
-        CalendarEvidence::synthetic(
-            &row.source.reference,
-            hash(include_bytes!("../fixtures/source.txt")),
-        )?,
+        CalendarEvidence::synthetic(&row.source.reference, fixture_digest(&row.source, sha256)?)?,
     )?;
     let spring = calendar.day("2027-03-13".parse::<CivilDate>()?, &zones)?;
     let fall = calendar.day("2027-11-06".parse::<CivilDate>()?, &zones)?;
@@ -66,6 +94,90 @@ fn gas_day_handoff(args: &[&str]) -> Result<String, Box<dyn Error>> {
     ))
 }
 
+fn business_day_handoff(args: &[&str]) -> Result<String, Box<dyn Error>> {
+    let [path, pin, sha256, scope, jurisdiction, date] = args else {
+        return Err(
+            io::Error::other("expected calendar pins, scope, jurisdiction and date").into(),
+        );
+    };
+    let registry = pinned_calendars(path, pin)?;
+    let row = registry.business_day_calendar(scope, jurisdiction, date)?;
+    let request = CalendarRequest::new(
+        row.id.parse()?,
+        CalendarScope::new(&row.jurisdiction, &row.scope, &row.governing_rule)?,
+        &row.zone,
+    )?;
+    let mut sources = Vec::new();
+    for citation in std::iter::once(&row.source).chain(row.holidays.iter().map(|h| &h.source)) {
+        sources.push(CalendarSource::new(
+            &citation.reference,
+            fixture_digest(citation, sha256)?,
+        )?);
+    }
+    let calendar = BusinessDayCalendar::new(BusinessCalendarSpec {
+        request: request.clone(),
+        epoch: registry.epoch(),
+        effective: DateRange::new(
+            row.effective.from.as_str().parse()?,
+            row.effective.to.as_str().parse()?,
+        )?,
+        weekend: row
+            .weekend
+            .iter()
+            .map(|day| match day {
+                Weekday::Monday => 1,
+                Weekday::Tuesday => 2,
+                Weekday::Wednesday => 3,
+                Weekday::Thursday => 4,
+                Weekday::Friday => 5,
+                Weekday::Saturday => 6,
+                Weekday::Sunday => 7,
+            })
+            .collect(),
+        // The registry already supplies observed closures. Applying a second
+        // weekend adjustment would change the authority's explicit dates.
+        holidays: row
+            .holidays
+            .iter()
+            .map(|h| h.observed.as_str().parse())
+            .collect::<Result<_, _>>()?,
+        observance: HolidayObservance::ListedDates,
+        roll: match row.roll {
+            RollConvention::Following => TimeRoll::Following,
+            RollConvention::Preceding => TimeRoll::Preceding,
+            RollConvention::Unadjusted => TimeRoll::Unadjusted,
+        },
+        sources,
+    })?;
+    let digest = calendar.digest();
+    let calendars = BusinessCalendarRegistry::new(vec![calendar])?;
+    let rolled = calendars.roll(&request, date.parse()?)?;
+    let [receipt] = rolled.calendars() else {
+        return Err(io::Error::other("expected one business calendar receipt").into());
+    };
+    if receipt.digest() != digest || receipt.request() != &request {
+        return Err(io::Error::other("business calendar receipt mismatch").into());
+    }
+    let scope = receipt.request().scope();
+    let source = receipt
+        .sources()
+        .iter()
+        .find(|src| src.reference() == row.source.reference)
+        .ok_or_else(|| io::Error::other("missing governing calendar source"))?;
+    Ok(format!(
+        "id={}\nscope={}\njurisdiction={}\nrule={}\nfrom={}\nto={}\nepoch={}\nsource={}\nrolled={}\n",
+        receipt.request().id(),
+        scope.authority(),
+        scope.jurisdiction(),
+        scope.rule(),
+        receipt.effective().from(),
+        receipt.effective().to(),
+        receipt.epoch(),
+        source.digest(),
+        rolled.date(),
+    ))
+}
+
 #[test]
 #[ignore = "invoked by the BD-017 shell driver through this Cargo test executable"]
 fn bd017_library_probe() {
@@ -79,16 +191,23 @@ fn bd017_library_probe() {
             &mut out,
             &mut err,
         ),
-        "gas-day-handoff" => match gas_day_handoff(&args) {
-            Ok(report) => {
-                out = report.into_bytes();
-                0
+        "gas-day-handoff" | "business-day-handoff" => {
+            let probe = if operation == "gas-day-handoff" {
+                gas_day_handoff
+            } else {
+                business_day_handoff
+            };
+            match probe(&args) {
+                Ok(report) => {
+                    out = report.into_bytes();
+                    0
+                }
+                Err(error) => {
+                    writeln!(&mut err, "{error}").expect("handoff error");
+                    2
+                }
             }
-            Err(error) => {
-                writeln!(&mut err, "{error}").expect("handoff error");
-                2
-            }
-        },
+        }
         _ => panic!("unregistered BD-017 probe operation"),
     };
     let mut stream = io::stdout().lock();

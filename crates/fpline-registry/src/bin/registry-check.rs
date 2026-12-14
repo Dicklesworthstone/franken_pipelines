@@ -128,19 +128,20 @@ fn run(args: &[OsString], out: &mut dyn Write) -> Result<(), Failure> {
     if digest_only {
         output(out, &format!("{}\n", registry.digest()))
     } else {
-        output(
-            out,
-            &format!(
-                "# canonical_blake3 = \"{}\"\n{}",
-                registry.digest(),
-                registry.canonical_toml()
-            ),
-        )
+        let header = format!("# canonical_blake3 = \"{}\"\n", registry.digest());
+        let canonical = registry.canonical_toml();
+        if header.len() + canonical.len() > MAX_REGISTRY_BYTES {
+            return Err(Failure::usage("canonical output with digest header exceeds the 4 MiB replay bound"));
+        }
+        out.write_all(header.as_bytes())
+            .map_err(|e| Failure::usage(format!("output: {e}")))?;
+        output(out, canonical)
     }
 }
 
 fn output(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
     out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
         .map_err(|e| Failure::usage(format!("output: {e}")))
 }
 

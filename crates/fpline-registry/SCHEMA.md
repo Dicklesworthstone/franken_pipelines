@@ -84,6 +84,9 @@ verified snapshot to `GasDayCalendar::new`. The 2026c Chicago fixture pins raw
 TZif `c297c8c60400f9a5c0051faad0b44086318366dfd490d09753c7712627929f05`
 and uses snapshot `484a148e6f79f6a40aaba0029ae622447b3ac9dfce8820db66a766714c2abe50`.
 NAESB rows start at 09:00 America/Chicago.
+`Registry::gas_day_calendar` selects by exact scope, jurisdiction and civil
+date in the half-open effective interval. An invalid date or missing edition
+returns `None`. Selection preserves the row's qualification and source.
 
 The cycles array contains exactly the five distinct IDs TIM/EVE/ID1/ID2/ID3,
 including on non-NAESB rows in this schema version. A tariff with another cycle
@@ -216,7 +219,9 @@ registry-check registry.toml --digest --expect-digest <blake3>
 Default output is canonical TOML with a nonhashed digest comment. --digest
 prints only the digest. Loading this default output yields the same canonical
 bytes and digest because comments are not semantic data. Input and canonical
-output each have the same 4 MiB bound.
+output each have the same 4 MiB bound. The output bound includes the digest
+comment. If the comment would exceed the bound, canonical output refuses
+before writing any bytes. Digest-only inspection remains available.
 
 Raw `Registry::tolerance` lookup inspects loaded data. The comparison entry
 point requires a trusted canonical registry digest and epoch. A resolved rule

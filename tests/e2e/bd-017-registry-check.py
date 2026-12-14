@@ -1,5 +1,6 @@
 """Verify the seven reviewed registries and stage a validated BD-017 receipt."""
 
+import hashlib
 import os
 from fractions import Fraction
 from pathlib import Path
@@ -92,11 +93,21 @@ def run_probe(binary, pin, operation, args):
 def evidence(writer, step, inputs, expected, observed, good, *, probe=None, cutoff=None,
              refusal=None, seed=None, fault=None):
     record, elapsed = (None, 0) if probe is None else probe[-2:]
+    if fault:
+        decision = "caught" if good else "missed"
+    elif probe is None:
+        decision = "measured"
+    elif probe[0] == 0:
+        decision = "accepted"
+    elif refusal or probe[0] in (2, 3):
+        decision = "refused"
+    else:
+        decision = "indeterminate"
     writer.emit(step=step, stage="M0" if cutoff else None, gate="GATE-UNITS-01" if cutoff else None, inputs=inputs,
                 expected=tl.capture_typed_value(expected) | {"src": f"spec:{BEAD}"},
                 observed=tl.capture_typed_value(observed), cmp_op="tol" if cutoff else "eq",
                 tolerance_id=cutoff, verdict="PASS" if good else "FAIL", seed=seed,
-                decision=("caught" if fault else "refused" if refusal else "accepted") if good else "missed",
+                decision=decision,
                 reason=None if good else "BD-017 observation disagrees with the pinned specification",
                 refusal=refusal, fault=fault, exec_rec=record, elapsed_ms=elapsed)
 
@@ -214,13 +225,14 @@ def main():
     mutant = work / "same-tolerance-id.toml"
     mutant.write_text(changed)
     changed_pin = hash_text(changed)
-    for index, (case, args, expected) in enumerate([
+    tolerance_faults = [
         ("unbound", tolerance_args, "--tolerance requires --expect-digest and --expect-epoch"),
         ("wrong_epoch", ["--expect-digest", digest_pins["tolerances"], "--expect-epoch", "2", *tolerance_args],
          "registry epoch mismatch"),
         ("wrong_registry", [*epoch_args(digest_pins["tolerances"]), *tolerance_args], "canonical digest mismatch"),
         ("wrong_rule", [*epoch_args(changed_pin.removeprefix("blake3:")), *tolerance_args], "canonical row digest mismatch"),
-    ], start=len(INVALID)):
+    ]
+    for index, (case, args, expected) in enumerate(tolerance_faults, start=len(INVALID)):
         path = tolerance_path if case == "wrong_epoch" else mutant
         probe = cli(path, *args)
         code, out, err, *_ = probe
@@ -234,19 +246,54 @@ def main():
                          "from": "2026-01-01", "to": "2031-01-01", "zone": "America/Chicago", "release": "2026c",
                          "source": "TRF-SYNTHETIC-NAESB", "tzif": pins["chicago_tzif"].removeprefix("blake3:"),
                          "snapshot": SNAPSHOT, "spring_hours": "23", "fall_hours": "25"}
-    calendar_args = [GOLDEN / "gas_day_calendars/input.toml", digest_pins["gas_day_calendars"]]
-    inputs = pins | {"snapshot": f"blake3:{SNAPSHOT}", "calendars": f"blake3:{digest_pins['gas_day_calendars']}"}
+    source_bytes = (ROOT / "crates/fpline-registry/fixtures/source.txt").read_bytes()
+    source_sha = hashlib.sha256(source_bytes).hexdigest()
+    calendar_args = [GOLDEN / "gas_day_calendars/input.toml", digest_pins["gas_day_calendars"], source_sha]
+    inputs = pins | {"snapshot": f"blake3:{SNAPSHOT}", "calendars": f"blake3:{digest_pins['gas_day_calendars']}",
+                     "calendar_source": tl.blake3_bytes(source_bytes)}
     probe = run_probe(binary, bin_pin, "gas-day-handoff", [*calendar_args, SNAPSHOT])
     code, out, err, *_ = probe
     observed = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
     evidence(writer, "calendar.gas_day_handoff", inputs, expected_calendar,
              observed | {"exit": code, "diagnostic": err.strip()}, code == 0 and not err and observed == expected_calendar,
              probe=probe)
-    probe = run_probe(binary, bin_pin, "gas-day-handoff", [*calendar_args, expected_calendar["tzif"]])
-    code, out, err, *_ = probe
-    expected = "timezone bytes do not match the pinned digest"
-    evidence(writer, "calendar.raw_digest_is_not_snapshot", inputs, {"exit": 2, "diagnostic": expected},
-             {"exit": code, "diagnostic": err.strip()}, code == 2 and not out and err.strip() == expected, probe=probe)
+    def rejected_calendar(case, operation, args, diagnostic, trial):
+        probe = run_probe(binary, bin_pin, operation, args)
+        code, out, err, *_ = probe
+        good = code == 2 and not out and err.strip() == diagnostic
+        evidence(writer, f"calendar.{case}", inputs, {"exit": 2, "diagnostic": diagnostic},
+                 {"exit": code, "diagnostic": err.strip()}, good, probe=probe,
+                 seed={"kind": "fixture", "value": case},
+                 fault={"class": case, "library": pins["mutation_library"], "trial": trial,
+                        "control": operation if good else "missed"})
+
+    first_calendar_trial = len(INVALID) + len(tolerance_faults)
+    rejected_calendar("raw_digest_is_not_snapshot", "gas-day-handoff", [*calendar_args, expected_calendar["tzif"]],
+                      "timezone bytes do not match the pinned digest", first_calendar_trial)
+    rejected_calendar("wrong_source", "gas-day-handoff", [*calendar_args[:2], "0" * 64, SNAPSHOT],
+                      "calendar source citation mismatch", first_calendar_trial + 1)
+
+    for case, scope, date, rolled in (
+        ("weekend_and_holiday", "FERC-FILING", "2027-05-30", "2027-06-01"),
+        ("observed_holiday", "OB-NONOTICE", "2027-12-24", "2027-12-27"),
+        ("open_day", "FERC-FILING", "2027-12-23", "2027-12-23"),
+    ):
+        probe = run_probe(binary, bin_pin, "business-day-handoff", [*calendar_args, scope, "US", date])
+        code, out, err, *_ = probe
+        observed = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+        expected = {"id": f"CAL-{scope}-SYNTHETIC", "scope": scope, "jurisdiction": "US",
+                    "rule": f"RULE-{scope}-FIXTURE", "from": "2026-01-01", "to": "2031-01-01",
+                    "epoch": "1", "source": inputs["calendar_source"].removeprefix("blake3:"), "rolled": rolled}
+        evidence(writer, f"calendar.{case}", inputs, expected,
+                 observed | {"exit": code, "diagnostic": err.strip()},
+                 code == 0 and not err and observed == expected, probe=probe)
+    for trial, (case, scope, country, date) in enumerate((
+        ("wrong_scope", "PIPE-SYNTHETIC-1", "US", "2027-05-30"),
+        ("wrong_jurisdiction", "FERC-FILING", "CA", "2027-05-30"),
+        ("expired", "FERC-FILING", "US", "2031-01-01"),
+    ), start=first_calendar_trial + 2):
+        expected = f"unavailable{{missing_business_day_calendar}}: scope {scope}, jurisdiction {country}, date {date}"
+        rejected_calendar(case, "business-day-handoff", [*calendar_args, scope, country, date], expected, trial)
 
     expected_epochs = {family: {"schema_version": 1, "epoch": 1, "digest": f"blake3:{pin}"}
                        for family, pin in digest_pins.items()}

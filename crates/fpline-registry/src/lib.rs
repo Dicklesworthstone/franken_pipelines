@@ -210,6 +210,28 @@ impl Registry {
         }
         Err(ToleranceUnavailable { id: id.into() })
     }
+    /// Select the applicable gas-day edition without treating its qualification
+    /// as a permission to use it. Never fall back to the first loaded row.
+    pub fn gas_day_calendar(
+        &self,
+        scope: &str,
+        jurisdiction: &str,
+        date: &str,
+    ) -> Option<&GasDayCalendarRow> {
+        let Rows::GasDayCalendars { calendars, .. } = &self.rows else {
+            return None;
+        };
+        if !schema::valid_date(date) {
+            return None;
+        }
+        calendars.iter().find(|row| {
+            row.scope == scope
+                && row.jurisdiction == jurisdiction
+                && row.effective.from.as_str() <= date
+                && date < row.effective.to.as_str()
+        })
+    }
+
     /// Select by the caller's exact scope and jurisdiction. No shared holiday
     /// default, expired-edition fallback or derived deadline is supplied.
     pub fn business_day_calendar(
