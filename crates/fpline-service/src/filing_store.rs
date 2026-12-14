@@ -14,6 +14,8 @@ mod service;
 mod batch;
 mod read;
 mod query;
+mod provenance_audit;
+pub(crate) use provenance_audit::trace_filing;
 
 pub use batch::{FilingBatchCommit, FilingCellCoverage, XbrlBatchWrite};
 pub use material::FilingMaterial;

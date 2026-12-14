@@ -511,6 +511,8 @@ fn survey_provenance_show_verifies_raw_and_filing_and_enforces_246_without_oracl
     assert_eq!(prov_fil.exit, ExitCode::Ok, "filing provenance failed: {}", prov_fil.human);
     assert_eq!(prov_fil.envelope.data().get("kind"), Some(&JsonValue::string("filing_fact")));
     assert_eq!(prov_fil.envelope.data().get("provenance_verified"), Some(&JsonValue::Bool(true)));
+    assert_eq!(prov_fil.envelope.data()["verification_mode"].as_str(), Some("stored_row_only"));
+    assert_eq!(prov_fil.envelope.data()["source_trace_verified"], JsonValue::Bool(false));
 
     // Public reader probing private CELL-FIL fact gets identical 246 refusal as missing ID (zero existence oracle).
     let pub_probe_real = dispatch(

@@ -230,3 +230,212 @@ fn refusals_246_247_242_344_downstream_catch_miss_and_cross_gate_rejection() {
         Err(ProvenanceGateError::CrossGateEvidenceRejected(_))
     ));
 }
+
+#[test]
+fn derived_rows_need_every_leaf_even_across_cycles_or_denials() {
+    let mut cut = baseline_input();
+    let mut second = cut.cut_facts[1].clone();
+    second.fact_id = "ff_derived_again".into();
+    second.origin = FactOrigin::DerivedFromCut {
+        evidence_refs: vec!["ff_xwalk_001".into(), "oracle_app_01".into()],
+        rederived_digest: second.canonical_fact_digest,
+    };
+    cut.cut_facts.push(second);
+    let good = evaluate_gate_data_02(&cut).unwrap();
+    assert!(good.passed);
+    assert_eq!(good.derived_matched, 2);
+    cut.cut_facts.reverse();
+    assert_eq!(evaluate_gate_data_02(&cut).unwrap(), good);
+
+    let mut cycle = cut.clone();
+    if let FactOrigin::DerivedFromCut { evidence_refs, .. } = &mut cycle.cut_facts[2].origin {
+        evidence_refs.push("ff_derived_again".into());
+    }
+    let report = evaluate_gate_data_02(&cycle).unwrap();
+    assert!(!report.passed);
+    assert_eq!((report.derived_matched, report.derived_denominator), (0, 2));
+    assert_eq!(report.mismatches.iter().filter(|m| m.reason == "derived_unrooted_evidence").count(), 2);
+    assert!(report.handoff.verify_for_cut(&cut.anchor_id, cut.candidate_digest, cut.filing_cut_digest).is_err());
+
+    for i in 0..cut.cut_facts.len() {
+        let mut denied = cut.clone();
+        denied.cut_facts[i].transitive_grants_valid = false;
+        let report = evaluate_gate_data_02(&denied).unwrap();
+        assert!(!report.passed);
+        assert_eq!((report.reparsed_denominator, report.derived_denominator, report.transcribed_denominator), (1, 2, 1));
+        assert_eq!(report.derived_matched, u64::from(i <= 1));
+        assert!(report.mismatches.iter().any(|m| m.refusal_code == 344));
+    }
+    cut.reparsed_facts.clear();
+    let missing = evaluate_gate_data_02(&cut).unwrap();
+    assert_eq!((missing.reparsed_matched, missing.derived_matched), (0, 0));
+}
+
+#[test]
+fn raw_census_cannot_silently_omit_an_object_or_override_its_parser() {
+    let mut cut = baseline_input();
+    let good = evaluate_gate_data_02(&cut).unwrap();
+    let mut raw = cut.raw_objects[0].clone();
+    cut.raw_objects.push(raw.clone());
+    assert_eq!(evaluate_gate_data_02(&cut).unwrap(), good);
+    cut.raw_objects[2].schema_quarantined = true;
+    assert!(evaluate_gate_data_02(&cut).is_err());
+    cut.raw_objects.reverse();
+    assert!(evaluate_gate_data_02(&cut).is_err());
+
+    raw.raw_sha256 = hash(b"another-object");
+    raw.cas_blake3 = hash(b"another-root");
+    cut.raw_objects[0] = raw;
+    let report = evaluate_gate_data_02(&cut).unwrap();
+    assert_eq!(report.raw_object_count, 3);
+    assert!(!report.passed);
+    assert!(report.mismatches.iter().any(|m| m.reason == "raw_object_without_source_fact"));
+
+    for i in [0, 2] {
+        let mut cut = baseline_input();
+        cut.cut_facts[i].locator_end_offset = 0;
+        assert!(!evaluate_gate_data_02(&cut).unwrap().passed);
+    }
+}
+
+#[test]
+fn receipts_commit_to_inventory_and_trial_results_even_when_counts_match() {
+    let cut = baseline_input();
+    let good = evaluate_gate_data_02(&cut).unwrap();
+    good.handoff.verify_for_input(&cut).unwrap();
+    for change in 0..7 {
+        let mut other = cut.clone();
+        let replacement = hash(b"substitution");
+        match change {
+            0 => {
+                other.raw_objects[0].raw_sha256 = replacement;
+                other.cut_facts[0].raw_sha256 = replacement;
+                other.reparsed_facts[0].raw_sha256 = replacement;
+            }
+            1 => {
+                other.cut_facts[0].canonical_fact_digest = replacement;
+                other.reparsed_facts[0].canonical_fact_digest = replacement;
+            }
+            2 => other.raw_objects[0].harvest_receipt_digest = replacement,
+            3 => other.direct_control_trials[0].trial_id.push_str("-retry"),
+            4 => other.cut_facts[2].origin = FactOrigin::TranscribedOracle { capture_record_digest: replacement },
+            5 => other.cut_facts[0].family = ProvenanceFamily::Form2,
+            _ => other.ingest_manifest_digest = replacement,
+        }
+        let report = evaluate_gate_data_02(&other).unwrap();
+        assert!(report.passed);
+        assert_ne!(report.report_digest, good.report_digest);
+        assert_ne!(report.handoff.handoff_digest, good.handoff.handoff_digest);
+        assert!(good.handoff.verify_for_input(&other).is_err());
+    }
+    let mut tampered = good.handoff;
+    tampered.testlog_cas_digest = hash(b"other log");
+    assert!(tampered.verify_for_cut(&cut.anchor_id, cut.candidate_digest, cut.filing_cut_digest).is_err());
+}
+
+#[test]
+fn trials_have_unique_ids_named_controls_and_individual_failure_evidence() {
+    let mut cut = baseline_input();
+    cut.direct_control_trials.push(cut.direct_control_trials[0].clone());
+    assert!(evaluate_gate_data_02(&cut).is_err());
+    let mut cut = baseline_input();
+    cut.direct_control_trials[0].expected_direct_control.clear();
+    cut.direct_control_trials[0].caught_by_control = Some(String::new());
+    assert!(evaluate_gate_data_02(&cut).is_err());
+    let mut failures = BTreeSet::new();
+    let base = baseline_input();
+    for i in 0..base.direct_control_trials.len() {
+        let mut cut = base.clone();
+        cut.direct_control_trials[i].caught_by_control = None;
+        let report = evaluate_gate_data_02(&cut).unwrap();
+        assert!(!report.passed);
+        assert!(failures.insert(report.report_digest));
+    }
+    assert_eq!(failures.len(), 22);
+}
+
+#[test]
+fn bd043_registered_census_is_source_bound_and_credits_only_the_designated_control() {
+    use fpline_coupon::mutation::{TrialOutcome, derive_trial_seed};
+    use fpline_coupon::provenance_gate::controls::{SurveyControls, SurveyFixtures};
+    use fpline_object::CasStore;
+
+    // Exercise attribution on controlled observations. This is a test of the
+    // registration boundary, not a claim about any production parser's catches.
+    let dir = std::env::temp_dir().join(format!("bd099-controls-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let mut cas = CasStore::open(&dir).unwrap();
+    let mut cut = baseline_input();
+    cut.direct_control_trials.clear();
+    let mut fixtures = SurveyFixtures::new();
+    fixtures.insert(ProvenanceFamily::Form6, cut.raw_objects[0].raw_sha256);
+    for family in [ProvenanceFamily::Form2, ProvenanceFamily::Tariff, ProvenanceFamily::BlsPpiFg] {
+        let mut raw = cut.raw_objects[0].clone();
+        let mut fact = cut.cut_facts[0].clone();
+        let mut reparsed = cut.reparsed_facts[0].clone();
+        raw.raw_sha256 = hash(format!("source-{family:?}").as_bytes());
+        raw.cas_blake3 = hash(format!("root-{family:?}").as_bytes());
+        raw.harvest_receipt_digest = hash(format!("receipt-{family:?}").as_bytes());
+        fact.raw_sha256 = raw.raw_sha256;
+        fact.cas_blake3 = raw.cas_blake3;
+        fact.family = family;
+        fact.fact_id = format!("ff_{family:?}");
+        reparsed.raw_sha256 = raw.raw_sha256;
+        reparsed.fact_id = fact.fact_id.clone();
+        fixtures.insert(family, raw.raw_sha256);
+        cut.raw_objects.push(raw);
+        cut.cut_facts.push(fact);
+        cut.reparsed_facts.push(reparsed);
+    }
+    let controls = SurveyControls::register(&mut cas, &cut, hash(b"registry"), &fixtures).unwrap();
+    let registered = controls.registration();
+    assert_eq!(registered.entry_count, 22);
+    assert_eq!(cas.get_verified(registered.cas_root).unwrap().1, registered.library.canonical_bytes());
+    cut.fault_library_digest = registered.library_digest;
+    let mut trials: Vec<_> = registered.library.entries().map(|e| {
+        assert_eq!(e.owner_bead, "BD-099");
+        assert!(!e.in_gate_rb04_denominator);
+        TrialOutcome {
+            class_id: e.class_id.clone(), trial_idx: 0,
+            seed: derive_trial_seed(registered.library_digest, &e.class_id, 0),
+            original_digest: e.fixture_digest,
+            mutated_digest: hash(e.class_id.as_bytes()), applicable: true,
+            affected_filers: vec!["fixture".into()], affected_fields: vec![e.class_id.clone()],
+            before_value: "original".into(), after_value: "changed".into(),
+            control_outcomes: [(e.controls[0].as_str().to_owned(), true)].into_iter().collect(),
+            headline_unchanged: true, output_summary: "control attribution fixture".into(),
+        }
+    }).collect();
+    let (good, audit) = controls.evaluate(cut.clone(), trials.clone()).unwrap();
+    assert!(good.passed && audit.passed);
+    assert_eq!(audit.binding_detected_total, 22);
+    trials.reverse();
+    assert_eq!(controls.evaluate(cut.clone(), trials.clone()).unwrap().0, good);
+    let mut miss = trials.clone();
+    miss[0].control_outcomes = [("downstream".to_owned(), true)].into_iter().collect();
+    let (gate, audit) = controls.evaluate(cut.clone(), miss).unwrap();
+    assert!(!gate.passed && !audit.passed);
+    assert_eq!(audit.binding_missed_total, 1);
+    assert!(!controls.evaluate(cut.clone(), trials[1..].to_vec()).unwrap().0.passed);
+    for change in 0..5 {
+        let mut other = trials.clone();
+        match change {
+            0 => other[0].seed ^= 1,
+            1 => other[0].original_digest = hash(b"sibling"),
+            2 => other[0].mutated_digest = other[0].original_digest,
+            3 => other[0].class_id = "rb04.f2.identity_swap".into(),
+            _ => other.push(other[0].clone()),
+        }
+        assert!(controls.evaluate(cut.clone(), other).is_err());
+    }
+    let mut sibling = cut.clone();
+    sibling.candidate_digest = hash(b"sibling");
+    assert!(controls.evaluate(sibling, trials.clone()).is_err());
+    let mut sibling = cut.clone();
+    sibling.ingest_manifest_digest = hash(b"sibling manifest");
+    let other = SurveyControls::register(&mut cas, &sibling, hash(b"registry"), &fixtures).unwrap();
+    assert_ne!(registered.library_digest, other.registration().library_digest);
+    assert!(controls.evaluate(sibling, trials.clone()).is_err());
+    cut.cut_facts.retain(|f| f.family != ProvenanceFamily::Tariff);
+    assert!(controls.evaluate(cut, trials).is_err());
+}

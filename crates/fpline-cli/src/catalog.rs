@@ -754,11 +754,12 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "gate.run",
         "gate_run",
-        "Verify a pinned CELL-GATE record or run a gate evaluator offline. Check reproduced for execution and cas_payload_verified for integrity.",
+        "Verify a pinned CELL-GATE record or run an evaluator offline. Check reproduced for execution and cas_payload_verified for integrity. GATE-DATA-02 checks source tokens and locators for authorized filing history. A complete trace alone leaves the gate NOT-RUN.",
         vec![
-            str_arg("gate_id", "Optional canonical gate ID for evaluator runs (GATE-RB-01|GATE-RB-05|GATE-SYS-01|GATE-CORE-12).", false),
+            str_arg("gate_id", "Optional canonical gate ID for evaluator runs (GATE-RB-01|GATE-RB-05|GATE-SYS-01|GATE-CORE-12|GATE-DATA-02).", false),
             str_arg("from_record", "Pinned CELL-GATE record ID (gtr_...) when replaying a witness record.", false),
-            str_arg("expected_digest", "Expected 64-hex witness, CAS or measured verdict digest.", false),
+            str_arg("anchor", "Retained input anchor (--cut). Defaults to the latest retained anchor for GATE-DATA-02.", false),
+            str_arg("expected_digest", "Expected 64-hex witness, CAS, measured verdict or GATE-DATA-02 trace_digest.", false),
             str_arg("commit", "Optional pinned commit SHA assertion.", false),
             str_arg("candidate_commit", "Optional candidate commit SHA (alias for commit).", false),
             str_arg("profile", "Optional pinned BuildProfile assertion.", false),
@@ -945,7 +946,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "survey.provenance.show",
         "survey_provenance_show",
-        "Verify and display full raw/CAS provenance chain for a committed CELL-SRC raw_ object or CELL-FIL filing fact (refuses 246 NoProvenanceChain if missing/broken, 247 ReparseMismatch on digest disagreement; BD-050/BD-051/BD-099).",
+        "Verify CELL-SRC raw bytes or a CELL-FIL filing fact. For extracted facts, inspect extraction.coordinate and source_trace_verified. Older operator rows verify stored bytes only. Refusals include 242 SchemaDrift, 246 NoProvenanceChain and 247 ReparseMismatch.",
         vec![
             Argument { position: Some(0), ..str_arg("fact_id", "Fact identifier, raw_ identifier, or source SHA-256.", true) },
             str_arg("as_of", "Optional retained anchor ID cut.", false),
@@ -1403,6 +1404,7 @@ mod tests {
             ("reg.show", &["reg", "show", "18 CFR 342.3", "--as-of", "2025-07-01", "--reject-quarantined", "--peer-uid", "1000"], &["cite", "as_of", "reject_quarantined"]),
             ("reg.diff", &["reg", "diff", "--kind", "etariff", "--before-xml", "<a/>", "--after-xml", "<b/>", "--peer-uid", "1000"], &["kind", "before_xml", "after_xml"]),
             ("survey.source.check", &["survey", "source", "check", "ferc.ecollection", "--param", "month=11", "--param", "year=2026", "--link-check", "--peer-uid", "1000"], &["source_key", "params", "link_check"]),
+            ("gate.run", &["gate", "run", "GATE-DATA-02", "--cut", "anc_0000000000000001", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "--peer-uid", "1000"], &["gate_id", "anchor", "expected_digest"]),
             ("survey.provenance.show", &["survey", "provenance", "show", "raw_0123456789abcdef", "--as-of", "anc_0000000000000001", "--expected-sha256", "0000000000000000000000000000000000000000000000000000000000000000", "--peer-uid", "1000"], &["fact_id", "as_of", "expected_sha256"]),
             ("survey.raw.get", &["survey", "raw", "get", "raw_0123456789abcdef", "--as-of", "anc_0000000000000001", "--peer-uid", "1000"], &["raw_id", "as_of"]),
             ("survey.raw.get", &["survey", "raw", "get", "aaaabbbbccccddddaaaabbbbccccddddaaaabbbbccccddddaaaabbbbccccdddd", "--as-of", "anc_0000000000000001", "--byte-offset", "4096", "--limit", "4096", "--peer-uid", "1000"], &["raw_id", "as_of", "byte_offset", "limit"]),

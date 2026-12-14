@@ -55,6 +55,7 @@ def _start_daemon(
     ci_cred: Path,
     *,
     ratebase_issues: tuple[tuple[str, Path], ...] = (),
+    filing_config: Path | None = None,
 ) -> subprocess.Popen[bytes]:
     for p in (sock_path, op_cred, owner_cred, ci_cred):
         if p.exists():
@@ -81,6 +82,7 @@ def _start_daemon(
             str(ci_cred),
             "--max-requests",
             "100",
+            *(["--filing-config", str(filing_config)] if filing_config else []),
             *(arg for commit, path in ratebase_issues
               for arg in ("--ratebase-issues", commit, str(path))),
         ],

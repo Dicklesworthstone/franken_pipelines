@@ -493,9 +493,9 @@ effect = "none"
 modes = ["G", "S"]
 input_schema = "urn:fpline:gate.run:input:1"
 output_schema = "urn:fpline:gate.run:output:1"
-refusals = [201, 208, 255, 305, 306, 505, 542, 560, 561, 608, 614]
+refusals = [201, 208, 246, 247, 255, 270, 305, 306, 505, 542, 560, 561, 608, 614]
 idempotency = "none"
-examples = [{ description = "Deterministically replay a committed gate witness from its pinned inputs (offline)", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef"] }, { description = "Replay a committed gate witness and assert its pinned witness digest", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
+examples = [{ description = "Trace every admitted filing observation at a retained cut without registering a gate verdict", argv = ["fpline", "gate", "run", "GATE-DATA-02", "--cut", "anc_0000000000000001"] }, { description = "Deterministically replay a committed gate witness from its pinned inputs (offline)", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef"] }, { description = "Replay a committed gate witness and assert its pinned witness digest", argv = ["fpline", "gate", "run", "--from-record", "gtr_0123456789abcdef", "--expected-digest", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
 mcp_cluster = "gate"
 tui_view = "gate"
 
@@ -725,7 +725,7 @@ effect = "none"
 modes = ["G", "S", "L"]
 input_schema = "urn:fpline:survey.provenance.show:input:1"
 output_schema = "urn:fpline:survey.provenance.show:output:1"
-refusals = [201, 246, 247, 306, 542, 561]
+refusals = [201, 242, 246, 247, 306, 542, 561]
 idempotency = "none"
 examples = [{ description = "Verify and display CAS and SHA-256 provenance for a committed CELL-SRC RawObject", argv = ["fpline", "survey", "provenance", "show", "raw_0123456789abcdef"] }, { description = "Verify a filing fact provenance chain at a pinned anchor with expected SHA-256 check", argv = ["fpline", "survey", "provenance", "show", "ff_0123456789abcdef", "--as-of", "anc_0000000000000001", "--expected-sha256", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] }]
 mcp_cluster = "survey"

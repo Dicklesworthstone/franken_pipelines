@@ -76,12 +76,30 @@ pub fn filing_with_period(token: &str, vintage: FilingVintage, published: i64, m
             start.lexical, end.lexical), "duration"),
         XbrlPeriod::Forever => panic!("fixture requires a finite period"),
     };
-    let schema = std::str::from_utf8(SCHEMA).unwrap().replace("periodType=\"duration\"", &format!("periodType=\"{kind}\""));
-    let schema = schema.as_bytes();
     let xml = format!(r#"<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:t="urn:synthetic:durable-filing">
 <link:schemaRef xlink:type="simple" xlink:href="{ENTRY}"/>
 <xbrli:context id="c"><xbrli:entity><xbrli:identifier scheme="urn:synthetic:cid">{company}</xbrli:identifier></xbrli:entity><xbrli:period>{period_xml}</xbrli:period></xbrli:context>
 <xbrli:unit id="u"><xbrli:measure>t:Dth</xbrli:measure></xbrli:unit><t:Energy contextRef="c" unitRef="u" decimals="INF">{token}</t:Energy></xbrli:xbrl>"#);
+    from_original(xml, vintage, published, mapping_note, previous, label, company, period, convention, kind)
+}
+
+/// Re-extract the fixture from retained bytes, using the same independent
+/// taxonomy, reporting interval, act inputs and mapping as admission.
+#[allow(dead_code)]
+pub fn reparse_retained(xml: String, vintage: FilingVintage, published: i64, mapping_note: &str) -> Filing {
+    let date = |s: &str| PeriodDate { lexical:s.into(),kind:PeriodDateKind::Date };
+    let period = XbrlPeriod::Duration { start: date("2025-01-01"), end: date("2025-12-31") };
+    let convention = PeriodConvention::FixedOffset { minutes_east_of_utc:0,authority:sha(b"synthetic reporting offset") };
+    from_original(xml, vintage, published, mapping_note, None, Label::public(), "C001060", period, convention, "duration")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn from_original(xml: String, vintage: FilingVintage, published: i64, mapping_note: &str,
+    previous: Option<&Filing>, label: Label, company: &str, period: XbrlPeriod, convention: PeriodConvention,
+    kind: &str,
+) -> Filing {
+    let schema = std::str::from_utf8(SCHEMA).unwrap().replace("periodType=\"duration\"", &format!("periodType=\"{kind}\""));
+    let schema = schema.as_bytes();
     let resources = [PinnedResource { uri:ENTRY,bytes:schema,sha256:sha256_bytes(schema) }];
     let mut package = PinnedTaxonomyPackage { package_id:"synthetic",version:"1",entrypoint:ENTRY,resources:&resources,package_sha256:[0;32] };
     package.package_sha256 = package_manifest_sha256(&package).unwrap();

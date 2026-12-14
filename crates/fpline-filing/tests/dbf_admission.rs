@@ -579,3 +579,27 @@ fn dbf_reextraction_retains_previous_rights_and_rechecks_current_authorization()
         assert_eq!(records_common::visible(previous.fact().project(&allowed.context()).unwrap()).unwrap(), before);
     }
 }
+
+#[test]
+fn source_trace_resolves_the_physical_dbf_field_and_precision() {
+    use fpline_filing::admission::source_trace::{SourceTrace, TraceError};
+    let bytes = table(&[(286, 2020, 110, "-00123.4500", "98.1200", false)]);
+    let rows = batch(&bytes);
+    for column in ["current", "prior"] {
+        let admitted = admit(&rows, column).unwrap();
+        let shown = view(&admitted);
+        let p = admitted.provenance_for_storage();
+        let trace = SourceTrace::open(&bytes, p).unwrap();
+        trace.verify(&shown, p).unwrap();
+        let mut wrong = p.clone();
+        if let ExtractionCoordinate::Dbf { declared_decimal_count, .. } = &mut wrong.coordinate {
+            *declared_decimal_count += 1;
+        }
+        assert_eq!(trace.verify(&shown, &wrong), Err(TraceError::ReparseMismatch));
+        let mut wrong = p.clone();
+        if let ExtractionCoordinate::Dbf { record_index, .. } = &mut wrong.coordinate {
+            *record_index += 1;
+        }
+        assert_eq!(trace.verify(&shown, &wrong), Err(TraceError::NoProvenanceChain));
+    }
+}

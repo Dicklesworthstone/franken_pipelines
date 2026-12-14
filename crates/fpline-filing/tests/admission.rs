@@ -779,3 +779,41 @@ fn reporting_year_refuses_noncalendar_durations_in_the_source_timezone() {
         assert!(matches!(xbrl_reporting_year(&origin, issued, convention), Err(AdmissionError::UnsupportedPeriod)));
     }
 }
+
+#[test]
+fn source_trace_resolves_the_exact_xbrl_node_token_and_profile() {
+    use source_trace::{SourceTrace, TraceError};
+    for xml in [
+        source(&energy("-00123.4500")), source(&energy(" ")), source(&energy("0.00")),
+        source(r#"<t:Energy contextRef="c" unitRef="u" xsi:nil="true"/>"#),
+    ] {
+        let observation = observed(&batch(&xml, false, "")).unwrap();
+        let fact = view(&observation);
+        let pin = observation.provenance_for_storage();
+        let trace = SourceTrace::open(xml.as_bytes(), pin).unwrap();
+        trace.verify(&fact, pin).unwrap();
+        assert!(matches!(SourceTrace::open(&xml.as_bytes()[1..], pin), Err(TraceError::NoProvenanceChain)));
+        let mut wrong = pin.clone();
+        wrong.mapping_sha256[0] ^= 1;
+        assert_eq!(trace.verify(&fact, &wrong), Err(TraceError::SchemaDrift));
+        let mut wrong = pin.clone();
+        if let ExtractionCoordinate::Xbrl { locator, .. } = &mut wrong.coordinate {
+            locator.byte_range.end += 1;
+        }
+        assert_eq!(trace.verify(&fact, &wrong), Err(TraceError::NoProvenanceChain));
+        let mut wrong = pin.clone();
+        if let ExtractionCoordinate::Xbrl { context, .. } = &mut wrong.coordinate {
+            context.push_str("-other");
+        }
+        assert_eq!(trace.verify(&fact, &wrong), Err(TraceError::ReparseMismatch));
+    }
+    let text = source(r#"<t:StationName contextRef="c" xml:lang="fr"> </t:StationName>"#);
+    let date = peak_date_source(" ");
+    for (source, row) in [
+        (&text, observed(&station_text_batch(&text)).unwrap()),
+        (&date, observed(&peak_date_batch(&date)).unwrap()),
+    ] {
+        let p = row.provenance_for_storage();
+        SourceTrace::open(source.as_bytes(), p).unwrap().verify(&view(&row), p).unwrap();
+    }
+}

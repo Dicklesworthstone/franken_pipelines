@@ -3963,19 +3963,21 @@ impl ServiceNode {
             let Some(ref aid) = served_anchor else { return no_chain(); };
             return match self.read_extracted_filing_at(session, fact_id, aid, None, None, "survey.provenance.show") {
                 Ok(fpline_claim::Projected::Visible(view)) => {
-                    let Ok(raw) = self.cas.verify_object(view.raw_cas_root) else {
-                        return no_chain();
-                    };
-                    if self.cas.verify_object(view.fact_cas_root).is_err() {
-                        return no_chain();
+                    if self.cas.verify_object(view.fact_cas_root).is_err() { return no_chain(); }
+                    if let Err(error) = crate::filing_store::trace_filing(&self.cas, &view) {
+                        let (code, title) = error.refusal();
+                        return self.reply_refusal("survey.provenance.show", code, title,
+                            "Retained source bytes, physical locator or parser binding could not be reproduced.",
+                            ExitCode::DomainLaw, vec![]);
                     }
-                    let src_sha = view.fact.source_sha256().to_hex();
-                    if raw.raw_sha256_hex() != src_sha {
-                        return no_chain();
-                    }
-                    if let Some(r) = check_reparse(&src_sha) { return r; }
+                    if let Some(r) = check_reparse(&view.fact.source_sha256().to_hex()) { return r; }
                     let data = BTreeMap::from([
                         ("provenance_verified".into(), JsonValue::Bool(true)),
+                        ("verification_mode".into(), JsonValue::string("source_token_and_locator")),
+                        ("source_trace_verified".into(), JsonValue::Bool(true)),
+                        ("extraction".into(), crate::filing_wire::extraction(&view.provenance)),
+                        ("issuer_vintage".into(), crate::filing_wire::vintage(view.fact.key().vintage)),
+                        ("fact_digest".into(), JsonValue::string(view.fact.digest().to_hex())),
                         ("kind".into(), JsonValue::string("extracted_filing_fact")),
                         ("fact_id".into(), JsonValue::string(fact_id)),
                         ("owning_context".into(), JsonValue::string("CELL-FIL")),
@@ -4010,6 +4012,8 @@ impl ServiceNode {
                 let mut data = BTreeMap::from([
                     ("provenance_verified".into(), JsonValue::Bool(true)),
                     ("kind".into(), JsonValue::string("filing_fact")),
+                    ("verification_mode".into(), JsonValue::string("stored_row_only")),
+                    ("source_trace_verified".into(), JsonValue::Bool(false)),
                     ("fact_id".into(), JsonValue::string(fact_id)),
                     ("owning_context".into(), JsonValue::string("CELL-FIL")),
                     ("cell_fil_seq".into(), JsonValue::unsigned(batch.seq)),
@@ -4021,7 +4025,7 @@ impl ServiceNode {
                 for k in ["company_id", "form_kind", "report_year", "schedule", "line_code", "amount_unit"] {
                     if let Some(v) = map.get(k) { data.insert(k.to_owned(), v.clone()); }
                 }
-                return self.reply_ok("survey.provenance.show", served_anchor, data, format!("provenance verified for {fact_id} (CELL-FIL seq {})", batch.seq));
+                return self.reply_ok("survey.provenance.show", served_anchor, data, format!("Stored row verified for {fact_id} (CELL-FIL seq {}). Original source trace unavailable.", batch.seq));
             }
         }
         no_chain()

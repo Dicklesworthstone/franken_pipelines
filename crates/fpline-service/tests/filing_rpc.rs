@@ -339,3 +339,65 @@ fn explain_source_filing_returns_verified_lineage_and_obeys_cut_and_current_gran
     assert_eq!(revoked.envelope.refusal().unwrap().title(), "RecordNotFound");
     assert_eq!(revoked.envelope, lookup(&mut rig.node, &absent, &admitted.anchor).envelope);
 }
+
+#[test]
+fn provenance_census_checks_the_entire_authorized_history_at_each_anchor() {
+    use fpline_service::{CallerSurface, ServiceRoleCap};
+    let original = filing("0012.500", FilingVintage::OriginallyFiled, -20, "v1", None);
+    let revised = filing("12.500", FilingVintage::Amended(1), 150, "v1", None);
+    let mut rig = Rig::new(&[&original, &revised]);
+    let (raw, proof) = rig.input(&original, 0);
+    let first = rig.admit(&original, &raw, &proof, "trace-original", 100, AvailabilityTime::at(at(20)), None);
+    let (raw2, proof2) = rig.input(&revised, 200);
+    let second = rig.admit(&revised, &raw2, &proof2, "trace-revised", 300,
+        AvailabilityTime::at(at(250)), Some(original.extracted.fact().id().clone()));
+    configure(&mut rig);
+    rig.credential = rig.node.sessions_mut().issue("reader",
+        [ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead].into_iter().collect(),
+        CallerSurface::Service, "fplined", 501);
+    let args = |cut: &str| BTreeMap::from([
+        ("gate_id".into(), JsonValue::string("GATE-DATA-02")),
+        ("anchor".into(), JsonValue::string(cut)),
+    ]);
+    let before = rig.node.ledger().head(ContextId::CellGate);
+    let old = call(&mut rig, "gate.run", args(&first.anchor), None);
+    assert_ok(&old);
+    assert_eq!(old.envelope.data()["facts"], JsonValue::unsigned(1));
+    let all = call(&mut rig, "gate.run", args(&second.anchor), None);
+    assert_ok(&all);
+    for key in ["facts", "traced", "raw_objects", "decoded_objects"] {
+        assert_eq!(all.envelope.data()[key], JsonValue::unsigned(2));
+    }
+    assert_eq!(text(&all, "outcome"), "NOT-RUN");
+    assert_eq!(all.envelope.data()["registration_eligible"], JsonValue::Bool(false));
+    assert_eq!(all.envelope.data()["trace_complete"], JsonValue::Bool(true));
+    assert_ne!(text(&old, "trace_digest"), text(&all, "trace_digest"));
+    let mut pins = args(&second.anchor);
+    pins.insert("expected_digest".into(), old.envelope.data()["trace_digest"].clone());
+    let mismatch = call(&mut rig, "gate.run", pins, None);
+    assert_eq!(mismatch.envelope.refusal().unwrap().title(), "ReparseMismatch");
+    let mut unsupported = args(&first.anchor);
+    unsupported.insert("subject".into(), JsonValue::string("other"));
+    assert_denied(&call(&mut rig, "gate.run", unsupported, None));
+    let show = get_args(&original, &first.anchor, None);
+    let proof = call(&mut rig, "survey.provenance.show", show.clone(), None);
+    assert_ok(&proof);
+    let read = call(&mut rig, "filing.get", show.clone(), None);
+    assert_ok(&read);
+    assert_eq!(proof.envelope.data()["extraction"], read.envelope.data()["extraction"]);
+    assert!(!proof.envelope.data().contains_key("raw_token"));
+    rig.fixture.current_rights.clear();
+    rig.fixture.refresh_disclosure(2);
+    configure(&mut rig);
+    for denied in [
+        call(&mut rig, "gate.run", args(&first.anchor), None),
+        call(&mut rig, "gate.run", args(&second.anchor), None),
+        call(&mut rig, "survey.provenance.show", show, None),
+    ] {
+        assert_denied(&denied);
+        for key in ["facts", "fact_ids", "extraction", "trace_digest", "mismatches"] {
+            assert!(!denied.envelope.data().contains_key(key));
+        }
+    }
+    assert_eq!(rig.node.ledger().head(ContextId::CellGate), before);
+}

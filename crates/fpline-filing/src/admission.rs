@@ -4,6 +4,9 @@
 //! It does not authenticate an issuer, verify external acquisition grants or
 //! qualify a mapping against independent goldens. It copies no caller-supplied
 //! number: values, keys, units and raw tokens come from an immutable extraction.
+#[path = "source_trace.rs"]
+pub mod source_trace;
+
 use crate::{
     dbf::{DbfExtractionBatch, DbfExtractionError, DBF_SCHEDULE_PARSER_ID, DBF_SCHEDULE_PARSER_VERSION},
     extract::{ExtractionBatch, ExtractionUseError, MappedValue, FILING_PARSER_ID, FILING_PARSER_VERSION},

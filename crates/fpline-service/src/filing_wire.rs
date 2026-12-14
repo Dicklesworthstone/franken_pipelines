@@ -162,29 +162,6 @@ pub(crate) fn filing_view(view: &StoredFilingView, policy_epoch: u64, policy_dig
             ("end_unix_seconds", integer(interval.end().unix_seconds())), ("end_exclusive", JsonValue::Bool(true)),
         ]),
     };
-    let coordinate = match &provenance.coordinate {
-        ExtractionCoordinate::Xbrl { locator, context, unit_ref, decimals, precision } => object([
-            ("kind", JsonValue::string("xbrl")), ("element_path", JsonValue::string(&locator.element_path)),
-            ("byte_range", range(&locator.byte_range)), ("node_index", JsonValue::unsigned(locator.node_index as u64)),
-            ("context", JsonValue::string(context)), ("unit_ref", optional(unit_ref.as_deref())),
-            ("decimals", optional(decimals.as_deref())), ("precision", optional(precision.as_deref())),
-        ]),
-        ExtractionCoordinate::Dbf { table, record_index, record_byte_range, field_index,
-            field_name, byte_range, declared_decimal_count, memo_sha256 } => object([
-            ("kind", JsonValue::string("dbf")), ("table", JsonValue::string(table)),
-            ("record_index", JsonValue::unsigned(*record_index as u64)), ("record_byte_range", range(record_byte_range)),
-            ("field_index", JsonValue::unsigned(*field_index as u64)), ("field_name", JsonValue::string(field_name)),
-            ("byte_range", range(byte_range)), ("declared_decimal_count", JsonValue::unsigned(u64::from(*declared_decimal_count))),
-            ("memo_sha256", memo_sha256.as_ref().map_or(JsonValue::Null, bytes)),
-        ]),
-    };
-    let convention = match provenance.period_convention {
-        PeriodConvention::RequireTimezone => object([("kind", JsonValue::string("require_timezone"))]),
-        PeriodConvention::FixedOffset { minutes_east_of_utc, authority } => object([
-            ("kind", JsonValue::string("fixed_offset")), ("minutes_east_of_utc", integer(i64::from(minutes_east_of_utc))),
-            ("authority_sha256", bytes(authority.as_bytes())),
-        ]),
-    };
     BTreeMap::from([
         ("visibility".into(), JsonValue::string("visible")),
         ("record_kind".into(), JsonValue::string("source_extracted_filing")),
@@ -218,24 +195,51 @@ pub(crate) fn filing_view(view: &StoredFilingView, policy_epoch: u64, policy_dig
         ("served_from".into(), JsonValue::string("verified_extraction_archive")),
         ("disclosure_policy_epoch".into(), JsonValue::unsigned(policy_epoch)),
         ("disclosure_policy_digest".into(), JsonValue::string(policy_digest.to_hex())),
-        ("extraction".into(), object([
-            ("parser", JsonValue::string(provenance.parser.parser.as_str())),
-            ("parser_version", JsonValue::string(provenance.parser.parser_version.as_str())),
-            ("mapping_sha256", bytes(&provenance.mapping_sha256)),
-            ("mapping_authority", JsonValue::string(&provenance.mapping_authority)),
-            ("mapping_effective_on", provenance.mapping_effective_on.map_or(JsonValue::Null, |date| JsonValue::string(date.to_string()))),
-            ("rule_id", JsonValue::string(&provenance.rule_id)),
-            ("schedule", object([
-                ("form", form(&provenance.address.form)), ("page", JsonValue::string(&provenance.address.page)),
-                ("line", JsonValue::string(&provenance.address.line)), ("column", JsonValue::string(&provenance.address.column)),
-            ])),
-            ("member_role", JsonValue::string(match provenance.member_role {
-                MemberRole::Reported => "reported", MemberRole::Member => "member", MemberRole::Total => "total",
-            })),
-            ("coordinate", coordinate), ("period_convention", convention),
-            ("respondent_authority_sha256", provenance.respondent_authority.map_or(JsonValue::Null, |sha| bytes(sha.as_bytes()))),
-            ("attributes", JsonValue::Object(provenance.attributes.iter().map(|(key, value)| (key.clone(), JsonValue::string(value))).collect())),
+        ("extraction".into(), extraction(provenance)),
+    ])
+}
+
+pub(crate) fn extraction(provenance: &fpline_filing::admission::ExtractionProvenance) -> JsonValue {
+    let coordinate = match &provenance.coordinate {
+        ExtractionCoordinate::Xbrl { locator, context, unit_ref, decimals, precision } => object([
+            ("kind", JsonValue::string("xbrl")), ("element_path", JsonValue::string(&locator.element_path)),
+            ("byte_range", range(&locator.byte_range)), ("node_index", JsonValue::unsigned(locator.node_index as u64)),
+            ("context", JsonValue::string(context)), ("unit_ref", optional(unit_ref.as_deref())),
+            ("decimals", optional(decimals.as_deref())), ("precision", optional(precision.as_deref())),
+        ]),
+        ExtractionCoordinate::Dbf { table, record_index, record_byte_range, field_index,
+            field_name, byte_range, declared_decimal_count, memo_sha256 } => object([
+            ("kind", JsonValue::string("dbf")), ("table", JsonValue::string(table)),
+            ("record_index", JsonValue::unsigned(*record_index as u64)), ("record_byte_range", range(record_byte_range)),
+            ("field_index", JsonValue::unsigned(*field_index as u64)), ("field_name", JsonValue::string(field_name)),
+            ("byte_range", range(byte_range)), ("declared_decimal_count", JsonValue::unsigned(u64::from(*declared_decimal_count))),
+            ("memo_sha256", memo_sha256.as_ref().map_or(JsonValue::Null, bytes)),
+        ]),
+    };
+    let convention = match provenance.period_convention {
+        PeriodConvention::RequireTimezone => object([("kind", JsonValue::string("require_timezone"))]),
+        PeriodConvention::FixedOffset { minutes_east_of_utc, authority } => object([
+            ("kind", JsonValue::string("fixed_offset")), ("minutes_east_of_utc", integer(i64::from(minutes_east_of_utc))),
+            ("authority_sha256", bytes(authority.as_bytes())),
+        ]),
+    };
+    object([
+        ("parser", JsonValue::string(provenance.parser.parser.as_str())),
+        ("parser_version", JsonValue::string(provenance.parser.parser_version.as_str())),
+        ("mapping_sha256", bytes(&provenance.mapping_sha256)),
+        ("mapping_authority", JsonValue::string(&provenance.mapping_authority)),
+        ("mapping_effective_on", provenance.mapping_effective_on.map_or(JsonValue::Null, |date| JsonValue::string(date.to_string()))),
+        ("rule_id", JsonValue::string(&provenance.rule_id)),
+        ("schedule", object([
+            ("form", form(&provenance.address.form)), ("page", JsonValue::string(&provenance.address.page)),
+            ("line", JsonValue::string(&provenance.address.line)), ("column", JsonValue::string(&provenance.address.column)),
         ])),
+        ("member_role", JsonValue::string(match provenance.member_role {
+            MemberRole::Reported => "reported", MemberRole::Member => "member", MemberRole::Total => "total",
+        })),
+        ("coordinate", coordinate), ("period_convention", convention),
+        ("respondent_authority_sha256", provenance.respondent_authority.map_or(JsonValue::Null, |sha| bytes(sha.as_bytes()))),
+        ("attributes", JsonValue::Object(provenance.attributes.iter().map(|(key, value)| (key.clone(), JsonValue::string(value))).collect())),
     ])
 }
 
