@@ -962,14 +962,53 @@ multiplies it by the actual Page 520 determinant. It separately exposes the
 reported surplus and tariff-derived surplus in `capture_basis`. The inherited
 `derived` tariff fields describe that same calculation; an annual tracker
 delta is not asserted to be an account balance without opening and posted
-true-up evidence. Annual population tallies retain their reported-cell scope.
+true-up evidence. Both fuel views compute one shared retention ledger, including
+its captured/classified annual population counts. `filing_cut_unix_secs` pins
+the original filing cohort; `cut_unix_secs` is the later decision cut at which
+the clause and any tracker account were available. The later decision never
+reselects the frozen Page 520 cohort.
+
+`fpline.fuel-capture/2` keeps those seven term fields and adds `tracker` to each
+row. It is null for fixed retention and may be null for a tracker without
+account evidence. An account object has exactly `opening` and `settled_credits`.
+Each is either null or a selector with `fact_id`, `source_sha256` and
+`system_axis` (the two-element `[namespace, local_name]` QName). Selectors carry
+no amounts. They refer to original, independently admitted FilingFacts in the
+same reader's governed filing scope. The deployment schema and API handle do
+not change, and version-one interpretation documents remain readable.
+
+The opening fact must be an instant exactly at the selected annual period's
+start; the aggregate separately settled credit must cover exactly that annual
+duration. Each must match the CID, the single canonical system member, the
+declared system axis, original source hash and complete energy BasisRow.
+Station, service, zone and partial-year scopes do not stand in for the annual
+account. An XBRL date-only opening instant such as `2024-12-31` normalizes to
+`2025-01-01` under the retained filing's period convention. No account operand
+may reuse another Page 520 or retention operand.
+
+Each operand must win both the historical-public and operational FilingHistory
+queries at the retained decision cut, with its exact parser and fact identity.
+A public document which was unavailable to the original decider is insufficient.
+`tracker_sources` retains the original fact, filing, source, issuer vintage,
+period, byte coordinate, basis, parser, both selection digests and admission
+witness. This evidence enters the tariff witness and capture identity.
+
+The shared ledger computes `B_close = B_open + retained - actual - credits`,
+where a positive balance is over-recovery owed to shippers. Signed opening
+balances and settlement reversals are preserved. An absent selector stays
+absent; a selected nil fact keeps its source evidence with an absent amount;
+an independently filed zero remains zero. Either missing amount withholds the
+closing balance without discarding the current-period comparison. An explicitly
+negative percentage in an operative tracker clause represents an in-kind
+credit; fixed-retention declarations cannot use it. No percentage is inferred
+from an observed account balance.
 
 The service currently resolves whole-system annual `fixed_retention` and
 `tracker_with_true_up` declarations. A tracker needs a declared settlement time;
 its principal is allocated to holders, while monetary timing interest is not
-evaluated by this Dth endpoint. Zonal schedules, midyear changes, actual tracker
-account balances, physical savings attribution and billing authorization are
-not inferred. The pure tariff kernel also supports COS, contract and
+evaluated by this Dth endpoint. Zonal schedules, midyear changes, next-period
+forecasts, filed true-up preparation, physical savings attribution and billing
+authorization require separate source and effect paths. The pure tariff kernel also supports COS, contract and
 pass-through classes; these require separate source adapters before use here.
 `mechanism_qualified`, `tariff_recovery_verified` and
 `timing_interest_evaluated` remain false.

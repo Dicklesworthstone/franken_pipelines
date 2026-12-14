@@ -148,7 +148,10 @@ impl Filing {
             format!(r#"<xs:element name="{name}" type="xbrli:stringItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>"#)
         ).collect::<String>();
         let schema = format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xbrli="http://www.xbrl.org/2003/instance" targetNamespace="{ns}">{}{extra_schema}</xs:schema>"#,
-            concepts.iter().map(|name| format!(r#"<xs:element name="{name}" type="xbrli:decimalItemType" substitutionGroup="xbrli:item" xbrli:periodType="duration" nillable="true"/>"#)).collect::<String>());
+            concepts.iter().map(|name| {
+                let period_type = if rows.iter().any(|(_, concept, period, ..)| concept == name && *period == "opening") { "instant" } else { "duration" };
+                format!(r#"<xs:element name="{name}" type="xbrli:decimalItemType" substitutionGroup="xbrli:item" xbrli:periodType="{period_type}" nillable="true"/>"#)
+            }).collect::<String>());
         let resources = [PinnedResource { uri: entry, bytes: schema.as_bytes(), sha256: sha256_bytes(schema.as_bytes()) }];
         let mut package = PinnedTaxonomyPackage { package_id: "synthetic-fuel", version: "1", entrypoint: entry,
             resources: &resources, package_sha256: [0; 32] };
@@ -196,8 +199,13 @@ authority = "synthetic:owner-fuel-map"
             };
             let station_member = station.map_or(String::new(), |member|
                 format!(r#"<xbrldi:explicitMember dimension="t:StationAxis">t:{member}</xbrldi:explicitMember>"#));
-            contexts.insert(context.clone(), format!(r#"<xbrli:context id="{context}"><xbrli:entity><xbrli:identifier scheme="urn:synthetic:cid">{cid}</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="t:SystemAxis">t:Main</xbrldi:explicitMember>{station_member}</xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>{year}-{start}</xbrli:startDate><xbrli:endDate>{year}-{end}</xbrli:endDate></xbrli:period></xbrli:context>"#));
-            if quarter.is_none() && *slot == "fuel" && nil_annual_fuel {
+            let time = if *period == "opening" {
+                format!("<xbrli:instant>{}-12-31</xbrli:instant>", year - 1)
+            } else {
+                format!("<xbrli:startDate>{year}-{start}</xbrli:startDate><xbrli:endDate>{year}-{end}</xbrli:endDate>")
+            };
+            contexts.insert(context.clone(), format!(r#"<xbrli:context id="{context}"><xbrli:entity><xbrli:identifier scheme="urn:synthetic:cid">{cid}</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="t:SystemAxis">t:Main</xbrldi:explicitMember>{station_member}</xbrldi:segment></xbrli:entity><xbrli:period>{time}</xbrli:period></xbrli:context>"#));
+            if quarter.is_none() && *slot == "fuel" && nil_annual_fuel || *amount == "nil" {
                 values.push_str(&format!(r#"<t:{concept} contextRef="{context}" unitRef="u" xsi:nil="true"/>"#));
             } else {
                 values.push_str(&format!(r#"<t:{concept} contextRef="{context}" unitRef="u" decimals="INF">{amount}</t:{concept}>"#));
@@ -208,7 +216,8 @@ authority = "synthetic:owner-fuel-map"
         let date = |text: &str| PeriodDate { lexical: format!("{year}-{text}"), kind: PeriodDateKind::Date };
         let duration = |start, end| XbrlPeriod::Duration { start: date(start), end: date(end) };
         let periods = match quarter {
-            None => BTreeMap::from([("annual".into(), duration("01-01", "12-31")), ("q4".into(), duration("10-01", "12-31"))]),
+            None => BTreeMap::from([("annual".into(), duration("01-01", "12-31")), ("q4".into(), duration("10-01", "12-31")),
+                ("opening".into(), XbrlPeriod::Instant(PeriodDate { lexical: format!("{}-12-31", year - 1), kind: PeriodDateKind::Date }))]),
             Some(value) => BTreeMap::from([("current".into(), duration("01-01", match value { 1 => "03-31", 2 => "06-30", _ => "09-30" }))]),
         };
         let request = ExtractionRequest { form: if quarter.is_some() { FilingForm::Form3Q } else { FilingForm::Form2 },

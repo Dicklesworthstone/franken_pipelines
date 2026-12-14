@@ -2,6 +2,8 @@
 //! All issuer text and classifications are labelled synthetic regressions;
 //! admission here does not establish a live tariff or qualify a known answer.
 use super::*;
+#[path = "capture/tracker.rs"]
+mod tracker;
 use fpline_service::{FUEL_CAPTURE_CLAUSE_FIELD, FuelCaptureInput, legal_store::LegalWrite};
 use fpline_time::Instant;
 
@@ -181,6 +183,11 @@ fn clause_panel(tracker: bool, status: LegalStatus, whole_year: bool) -> ClauseP
 }
 
 fn clause_panel_for(case: Case, tracker: bool, status: LegalStatus, whole_year: bool) -> ClausePanel {
+    clause_panel_with_text(case, tracker, status, whole_year, if tracker { TRACKER } else { FIXED }, "25")
+}
+
+fn clause_panel_with_text(case: Case, tracker: bool, status: LegalStatus, whole_year: bool,
+    bytes: &[u8], rate_token: &str) -> ClausePanel {
     let mut panel = setup_panel(case).deploy(true);
     let args = selection(&panel);
     let original = call(&mut panel.rig, "tariff.capture.show", args, None);
@@ -190,7 +197,6 @@ fn clause_panel_for(case: Case, tracker: bool, status: LegalStatus, whole_year: 
     let filing_source = row.get("source_sha256").unwrap().clone();
     panel.rig = panel.rig.reopen();
     let rig = &mut panel.rig;
-    let bytes = if tracker { TRACKER } else { FIXED };
     grant(rig, &[hash(bytes), hash(WITNESS)]);
     let source_receipt = rig.capture(bytes, 100);
     let witness_receipt = rig.capture(WITNESS, 110);
@@ -233,7 +239,7 @@ fn clause_panel_for(case: Case, tracker: bool, status: LegalStatus, whole_year: 
         key: "synthetic-fuel-clause", fact: &fact, sources: vec![source], evidence: witness,
         available_to_decider: AvailabilityTime::at(at(130)),
     }, &registry(), &rig.fixture.context()).unwrap());
-    let rate_start = std::str::from_utf8(bytes).unwrap().find("25 percent").unwrap();
+    let rate_start = std::str::from_utf8(bytes).unwrap().find(&format!("{rate_token} percent")).unwrap();
     let declaration = json::encode(&object([
         ("schema", text("fpline.fuel-capture/1")),
         ("terms", JsonValue::Array(vec![object([
@@ -244,7 +250,7 @@ fn clause_panel_for(case: Case, tracker: bool, status: LegalStatus, whole_year: 
             ("rate", object([
                 ("source_sha256", text(sha(bytes).to_hex())),
                 ("clause_start", number(0)), ("clause_end", number(bytes.len() as i64)),
-                ("start", number(rate_start as i64)), ("end", number((rate_start + 2) as i64)),
+                ("start", number(rate_start as i64)), ("end", number((rate_start + rate_token.len()) as i64)),
                 ("unit", text("percent")), ("determinant", text("deliveries_30")),
             ])),
         ])])),

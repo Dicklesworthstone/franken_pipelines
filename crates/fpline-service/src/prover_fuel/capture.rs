@@ -2,15 +2,15 @@
 //! choose a subject, never a mechanism, amount, legal status or owner share.
 use super::*;
 use fpline_claim::{DisclosureForm, FilingDecisionScope, LegalFactId, LegalPayloadView,
-    Projected, ScopeId, ViewContext};
+    Projected, QueryCut, ScopeId, ViewContext};
 use fpline_core::{Digest, hash::{hash, sha256_bytes}};
-use fpline_ledger::{Anchor, ContextRef};
+use fpline_ledger::{Anchor, ContextId, ContextRef};
 use fpline_ratebase::census::{CensusKey, CensusResult, FiledDth, Page520Filing};
 use fpline_ratebase::retention::{ClauseTerms, RetentionInput, TariffBasis, Zone};
 use fpline_tariff::capture::{self, CaptureContext, CaptureRequest, CaptureTerms,
     CaptureUnit, ClauseEvidence};
 use fpline_time::Instant;
-use fpline_units::Registry;
+use fpline_units::{Registry, RuntimeId};
 use crate::harvest_store::{CaptureError, CapturedBytes, RetainedSourceInput,
     decode_source_input, encode_source_input, guard_source_inputs,
     material_binding_reference, project_source_inputs, retain_source_input,
@@ -66,6 +66,7 @@ struct Declaration {
     fact: LegalFactId,
     mechanism: Mechanism,
     rate: RateSelector,
+    tracker: Option<tracker::TrackerInputs>,
 }
 
 #[derive(Clone, Debug)]
@@ -129,13 +130,18 @@ fn rate_selector(value: &JsonValue) -> Option<RateSelector> {
 fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
     let value = json::parse(bytes).ok()?;
     let JsonValue::Object(fields) = &value else { return None; };
-    if fields.len() != 2 || value.get("schema")?.as_str()? != "fpline.fuel-capture/1" { return None; }
+    if fields.len() != 2 { return None; }
+    let version_two = match value.get("schema")?.as_str()? {
+        "fpline.fuel-capture/1" => false,
+        "fpline.fuel-capture/2" => true,
+        _ => return None,
+    };
     let JsonValue::Array(rows) = value.get("terms")? else { return None; };
     if rows.len() > 4096 { return None; }
     let mut result = BTreeMap::new();
     for row in rows {
         let JsonValue::Object(fields) = row else { return None; };
-        if fields.len() != 7 { return None; }
+        if fields.len() != if version_two { 8 } else { 7 } { return None; }
         let term = ScopeId::parse(row.get("term")?.as_str()?).ok()?;
         let suffix = term.as_str().strip_prefix("fuel-lauf-")?;
         if suffix.len() != 64 || !suffix.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
@@ -151,12 +157,20 @@ fn declarations(bytes: &[u8]) -> Option<BTreeMap<ScopeId, Declaration>> {
             }
             _ => return None,
         };
+        let tracker = if version_two {
+            match (mechanism, row.get("tracker")?) {
+                (_, JsonValue::Null) => None,
+                (Mechanism::Tracker(_), value) => Some(tracker::TrackerInputs::decode(value)?),
+                _ => return None,
+            }
+        } else { None };
         let declaration = Declaration {
             filing_source: SourceSha256::parse_hex(row.get("filing_source_sha256")?.as_str()?).ok()?,
             instrument: ScopeId::parse(row.get("instrument")?.as_str()?).ok()?,
             fact: LegalFactId::parse(row.get("legal_fact")?.as_str()?).ok()?,
             mechanism,
             rate: rate_selector(row.get("rate")?)?,
+            tracker,
         };
         if result.insert(term, declaration).is_some() { return None; }
     }
@@ -251,6 +265,8 @@ pub(super) fn prepare_for_read(node: &ServiceNode, anchor: &Anchor,
 /// printed number is a fraction or percentage. No float or inferred unit.
 fn fraction(token: &[u8], percent: bool) -> Option<Rational> {
     let raw = std::str::from_utf8(token).ok()?;
+    let negative = raw.starts_with('-');
+    let raw = raw.strip_prefix('-').unwrap_or(raw);
     let (whole, fractional) = raw.split_once('.').unwrap_or((raw, ""));
     if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit())
         || !fractional.bytes().all(|b| b.is_ascii_digit())
@@ -258,8 +274,9 @@ fn fraction(token: &[u8], percent: bool) -> Option<Rational> {
     let mantissa = whole.bytes().chain(fractional.bytes()).try_fold(0_i128,
         |n, b| n.checked_mul(10)?.checked_add(i128::from(b - b'0')))?;
     let scale = u8::try_from(fractional.len()).ok()?.checked_add(if percent { 2 } else { 0 })?;
-    let value = Rational::from_decimal(mantissa, scale).ok()?;
-    (value.numerator() >= 0 && value.checked_sub(Rational::ONE).ok()?.numerator() <= 0).then_some(value)
+    let value = Rational::from_decimal(if negative { mantissa.checked_neg()? } else { mantissa }, scale).ok()?;
+    (value.checked_sub(Rational::ONE).ok()?.numerator() <= 0
+        && value.checked_add(Rational::ONE).ok()?.numerator() >= 0).then_some(value)
 }
 
 fn selected_zone(node: &ServiceNode, declaration: &Declaration, selected: &crate::legal_store::StoredLegalSelection,
@@ -281,13 +298,16 @@ fn selected_zone(node: &ServiceNode, declaration: &Declaration, selected: &crate
     if spec.start > spec.clause_start && bytes.get(spec.start - 1).is_some_and(fragment)
         || spec.end < spec.clause_end && bytes.get(spec.end).is_some_and(fragment) { return None; }
     let rate = fraction(bytes.get(spec.start..spec.end)?, spec.percent)?;
+    // A negative filed tracker percentage returns an in-kind credit. It is
+    // not a fixed-retention percentage and is never inferred from a balance.
+    if rate.numerator() < 0 && !matches!(declaration.mechanism, Mechanism::Tracker(_)) { return None; }
     let determinant = if spec.receipts { filing.receipts_16 } else { filing.deliveries_30 };
     if determinant.amount().is_some_and(|value| value.numerator() < 0) { return None; }
     Some(Zone { rate_ref: declaration.fact, rate, determinant })
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence: &Supplements,
+pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence: &mut Supplements,
     declared: RetainedDeclarations,
     anchor: &Anchor, registry: &Registry, reader: &crate::FilingReader,
     context: &ViewContext<'_>) -> Result<ResolvedRetention, u16> {
@@ -297,6 +317,19 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
         Some(input) => load(node, input, anchor, context).ok_or(270_u16)?,
         None => BTreeMap::new(),
     };
+    // Reconstruct the whole authorized filing scope once. Every tracker
+    // operand is then selected through its actual history at the decision
+    // cut, while the Page 520 population keeps its frozen earlier cut.
+    let needs_tracker = declarations.values().any(|declaration| declaration.tracker.as_ref()
+        .is_some_and(tracker::TrackerInputs::has_operands));
+    let tracker_state = if needs_tracker {
+        let Projected::Visible(state) = crate::filing_store::filing_consumer_state(
+            &node.ledger, &node.cas, &reader.scope, registry, context, anchor, decided_at)
+            .map_err(|_| 270_u16)? else { return Err(270); };
+        Some(state)
+    } else { None };
+    let tracker_cut = QueryCut::new(RuntimeId::parse(&anchor.anchor_id).map_err(|_| 201_u16)?,
+        anchor.contexts.get(&ContextId::CellFil).ok_or(270_u16)?.seq, decided_at).map_err(|_| 201_u16)?;
     let mut inputs = evidence.inputs.clone();
     let mut clauses = BTreeMap::new();
     for (key, row) in &census.rows {
@@ -314,8 +347,12 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
             || !first.time().effective().contains_interval(period) { return Err(222); }
         let clause = ClauseEvidence::from_selected(first, id.clone()).map_err(|e| e.refusal_code().unwrap_or(201))?;
         let zone = selected_zone(node, declaration, &selected, &row.filing).ok_or(270_u16)?;
+        let account = if let Some(input) = declaration.tracker.as_ref().filter(|input| input.has_operands()) {
+            Some(tracker::resolve(input, tracker_state.as_ref().ok_or(270_u16)?, key,
+                period, evidence.energy_basis.as_ref().ok_or(270_u16)?, &tracker_cut, context)?)
+        } else { None };
         let witness = hash(&json::encode(&object([
-            ("schema", text("fpline.retention-tariff-basis/1")),
+            ("schema", text("fpline.retention-tariff-basis/2")),
             ("term", text(&id)),
             ("filing_source_sha256", text(row.filing.source.to_hex())),
             ("interpretation", declared.interpretation.map_or(JsonValue::Null, text)),
@@ -326,14 +363,18 @@ pub(super) fn resolve_ledger(node: &ServiceNode, census: &CensusResult, evidence
             ("period_end_unix_secs", JsonValue::Number(period.end().unix_seconds().to_string())),
             ("rate", ratio(zone.rate)),
             ("determinant", line(zone.determinant)),
+            ("tracker_sources", account.as_ref().map_or(JsonValue::Null, |value| value.evidence.clone())),
         ])).map_err(|_| 201_u16)?);
         let zones = BTreeMap::from([(ScopeId::parse("annual").map_err(|_| 201_u16)?, zone)]);
         let terms = match declaration.mechanism {
             Mechanism::Fixed => ClauseTerms::FixedRetention(zones),
             Mechanism::Tracker(_) => ClauseTerms::Tracker {
-                zones, opening: FiledDth::Absent, true_up_posted: FiledDth::Absent,
+                zones,
+                opening: account.as_ref().map_or(FiledDth::Absent, |value| value.opening),
+                true_up_posted: account.as_ref().map_or(FiledDth::Absent, |value| value.true_up_posted),
             },
         };
+        if let Some(account) = account { evidence.tracker_sources.insert(key.clone(), account.evidence); }
         // Older, valid census manifests have no supplemental concept map.
         // Preserve their clause and determinant while keeping every omitted
         // fuel/retention observation absent; never infer it from another line.
@@ -437,9 +478,9 @@ impl ServiceNode {
             let declared = prepare_for_read(self, anchor, reader, context)?;
             let panel = config.census_panels.iter().find(|input| input.scope == reader.scope).ok_or(270_u16)?;
             if page.snapshot.is_some_and(|pin| pin != panel.sources[0].raw.source_sha256) { return Err(270); }
-            let (census, _, evidence) = crate::census_resolve::resolve_panel(self, panel, anchor,
+            let (census, _, mut evidence) = crate::census_resolve::resolve_panel(self, panel, anchor,
                 registry, context, true).ok_or(270_u16)?;
-            let resolved = resolve_ledger(self, &census, &evidence, declared, anchor, registry, reader, context)?;
+            let resolved = resolve_ledger(self, &census, &mut evidence, declared, anchor, registry, reader, context)?;
             let mut filtered = resolved.ledger.clone();
             if let Some(wanted) = &selected_term {
                 filtered.rows.retain(|key, _| term(key).as_ref() == Some(wanted));
@@ -557,7 +598,9 @@ mod tests {
     fn rates_are_exact_declared_fractions_without_numeric_coercion() {
         assert_eq!(fraction(b"1.25", true), Some(Rational::new(1, 80).unwrap()));
         assert_eq!(fraction(b"0.0125", false), Some(Rational::new(1, 80).unwrap()));
-        for token in [b"1.25%".as_slice(), b"-1", b"NaN", b"1e-2", b".2", b"1.", b"1,000"] {
+        assert_eq!(fraction(b"-1.25", true), Some(Rational::new(-1, 80).unwrap()));
+        assert_eq!(fraction(b"-100.001", true), None);
+        for token in [b"1.25%".as_slice(), b"--1", b"+1", b"NaN", b"1e-2", b".2", b"1.", b"1,000"] {
             assert_eq!(fraction(token, true), None);
         }
         assert_eq!(fraction(b"100.001", true), None);

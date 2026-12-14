@@ -2,6 +2,7 @@
 //! None of the operands or tariff dispositions are supplied by a reader.
 mod e104;
 mod capture;
+mod tracker;
 pub use capture::{FUEL_CAPTURE_CLAUSE_FIELD, FuelCaptureInput};
 
 use crate::census_resolve::Supplements;
@@ -139,6 +140,7 @@ fn row(value: &RetentionRow, evidence: &Supplements, exception: bool) -> JsonVal
         ),
         ("tariff_basis", text(a.tariff_basis.as_str())),
         ("tariff_evidence", value.tariff.as_ref().map_or(JsonValue::Null, tariff_evidence)),
+        ("tracker_sources", evidence.tracker_sources.get(&f.key).cloned().unwrap_or(JsonValue::Null)),
         ("basis_status", text(a.basis_status.as_str())),
         (
             "unknown_cause",
@@ -396,10 +398,10 @@ impl ServiceNode {
                 let declared = if reproduction { None } else {
                     Some(capture::prepare_for_read(self, anchor, reader, context)?)
                 };
-                let (census, comparison, evidence) = crate::census_resolve::resolve_panel(
+                let (census, comparison, mut evidence) = crate::census_resolve::resolve_panel(
                     self, input, anchor, registry, context, true).ok_or(270_u16)?;
                 let (ledger, source) = if let Some(declared) = declared {
-                    let resolved = capture::resolve_ledger(self, &census, &evidence, declared,
+                    let resolved = capture::resolve_ledger(self, &census, &mut evidence, declared,
                         anchor, registry, reader, context)?;
                     (resolved.ledger, resolved.source)
                 } else {
