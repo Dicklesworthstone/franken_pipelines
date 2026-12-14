@@ -399,6 +399,38 @@ Absent or mismatched pins yield `NOT-RUN`. The harness records unfinished rows s
 `FPLINE_FA_REQUIRE_MATRIX=1` makes any incomplete run fail the integration test. These results have no
 authority to promote a `ShadowUncertified` fold, publish a filing or authorize production posting.
 
+### Trace a Page 700 workpaper through statement issuance
+
+The [liquids example](satellites/fpline-fa-conformance/page700.py) uses the repository's **synthetic**
+2021–2025 Form 6 fixtures. It places each year's totals in a separate December summary book.
+The 2025 example has $543 million in revenue and $239 million in operating expenses including
+depreciation. That produces $304 million in operating income. The regulatory schedule adds
+$256 million for AFUDC depreciation, signed deferred earnings, return and tax allowance to reach
+$495 million in cost of service. Revenue exceeds that total by $48 million. These two measures
+answer different questions.
+
+```bash
+python3 -B satellites/fpline-fa-conformance/page700.py \
+    --reference --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3" \
+    --verifier "$FPLINE_FA_VERIFY" --verifier-blake3 "$FPLINE_FA_VERIFY_BLAKE3" \
+    --late-cost-cents 10000
+```
+
+Use `--year 2025` to run one year. The command above attaches an independently calculated reference
+workpaper. To attach the exact Stamp draft, replace `--reference` with
+`--compiler "$FPLINE_FA_COMPILER" --compiler-blake3 "$COMPILER_BLAKE3"`. The satellite runs the
+claim, cost-of-service and Stamp code, checks the draft against the pinned source and concept map,
+and reloads its signed outbox before dispatch. Only the simulation chart adds `SIM-CASH`, an alias
+for [Part 352 account 10, Cash](https://www.law.cornell.edu/cfr/text/18/part-352).
+Only operating costs, depreciation and revenue become journal movements. Volumes and regulatory
+adjustments stay in the workpaper.
+
+Each `fyYYYY/result.json` links the workpaper, entries, certified trial balance, income statement,
+issuance record and offline verification. The optional late expense changes the current view.
+The original certificate must replay byte-for-byte, the historical statement must still agree,
+and reading the attached document from FA must return the exact source bytes. All reviewer and
+controller roles are simulated. The local issuance records no external delivery, approval or filing.
+
 ## Planning tools
 
 The planning tools use Python 3 with no additional dependencies:

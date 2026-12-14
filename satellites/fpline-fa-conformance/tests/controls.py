@@ -7,10 +7,28 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests/e2e"))
 from fa_conformance_harness import ROWS, admission, fit_trigger, probe, scale_trigger
-from fa_process import persist
+from fa_process import Refusal, persist
+import page700
 
 
 class Controls(unittest.TestCase):
+    def test_page_700_residual_and_signed_components(self):
+        annual = page700.source(2025)
+        summary = page700.reconcile(annual)
+        self.assertEqual(summary["operating_income"], 30_400_000_000)
+        self.assertEqual(summary["total_cost_of_service"], 49_500_000_000)
+        self.assertEqual(summary["revenue_less_cos"], 4_800_000_000)
+        self.assertEqual(summary["regulatory_adjustments"]["4"], -90_000_000)
+        for field in ("l9_total_cos", "p600_barrels", "p601_barrel_miles"):
+            with self.subTest(field=field), self.assertRaises(Refusal):
+                page700.reconcile({**annual, field: annual[field] + 1})
+        with self.assertRaises(Refusal):
+            page700.reconcile(dict(annual, l4_def_earn=abs(annual["l4_def_earn"])))
+        with self.assertRaises(Refusal):
+            page700.reconcile(dict(annual, cer_barrels=0))
+        with self.assertRaises(Refusal):
+            page700.source(2026)
+
     def test_probe_unreachable_reports_not_run(self):
         self.assertEqual(probe({"fa": "a", "fad": None}, {"fa": "a", "fad": "b"}), "fa_unreachable")
 

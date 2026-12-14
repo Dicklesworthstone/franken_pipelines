@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SAT = ROOT / "satellites/fpline-fa-conformance"
 sys.path.insert(0, str(SAT))
 import monthly as m
+import page700
 from fa_process import ChartRefused, Executable, Refusal, encode, require, save, unique
 
 GATE = "INT-FA-PL-001"
@@ -187,6 +188,9 @@ def main():
     pins = {"registry": tl.blake3_file(str(ROOT / "registries/gates.toml")),
             "stack_lock": tl.blake3_file(str(ROOT / "franken-stack.lock")),
             "fixtures": tl.blake3_file(str(SAT / "monthly.py")),
+            "page700": tl.blake3_file(str(SAT / "page700.py")),
+            "filing_fixture": tl.blake3_file(str(page700.SOURCE)),
+            "ferc_concepts": tl.blake3_file(str(page700.MAP)),
             "service": tl.blake3_file(str(ROOT / "crates/fpline-service/fa_process.py")),
             "satellite_lock": tl.blake3_file(str(SAT / "Cargo.lock")),
             "fa_expected": tl.blake3_bytes(encode([revision, expected])),
@@ -234,6 +238,7 @@ def main():
     failed = False
     comp = None
     if "bin:compiler" in pins:
+        phase = "outbox.preflight"
         try:
             comp = Executable(work, compiler, "compiler", pins["bin:compiler"][7:], tl.blake3_file)
             # This comparison is useful even on a worker with no native FA binaries.
@@ -247,11 +252,20 @@ def main():
                 directory.mkdir(mode=0o700)
                 m.scenario(directory, book_id, comp, sample)
             emit("outbox.preflight", "PASS")
+            phase = "page700.preflight"
+            for year in range(2021, 2026):
+                directory = work / f"preflight-{year}"
+                directory.mkdir(mode=0o700)
+                page700.preflight(directory, book_id, comp, year)
+            emit("page700.preflight", "PASS")
         except ERRORS as exc:
-            emit("outbox.preflight", "FAIL", (str(exc) or type(exc).__name__)[:120])
+            emit(phase, "FAIL", (str(exc) or type(exc).__name__)[:120])
+            if phase == "outbox.preflight":
+                emit("page700.preflight", "NOT-RUN", "prerequisite_failed")
             failed = True
     else:
         emit("outbox.preflight", "NOT-RUN", "compiler_unreachable")
+        emit("page700.preflight", "NOT-RUN", "compiler_unreachable")
     if not reason and not failed:
         phase = "snapshot"
         try:
@@ -268,6 +282,13 @@ def main():
             emit("KILL-FA-FIT", "PASS")
             m.prepare(fa, work / "chart352", m.chart("352", comp), period=False)
             done(14)
+            phase = "page700"
+            reports = [page700.run_year(work, fa, comp, binaries["fa-verify"], year, late_cost=1)
+                       for year in range(2021, 2026)]
+            require(all(r["mode"] == "stamp-outbox" for r in reports)
+                    and len({r["workpaper_blake3"] for r in reports}) == 5, "incomplete Page 700 years")
+            pins["issued_workpapers"] = tl.blake3_bytes(encode(reports))
+            done(16)
             phase = "writer"
             exercise_daemon(book, binaries["fad"], done)
             closed_original(book)
@@ -292,7 +313,7 @@ def main():
                5: "generated_trunk_control_required", 6: "approved_adjustment_required",
                9: "release_100000_required", 10: "physical_units_deferred_F1",
                12: "lab_runtime_1000_seeds_required", 15: "pipeline_reason_codes_required",
-               16: "issued_page_700_required", 18: "release_1000_10000_100000_required",
+               18: "release_1000_10000_100000_required",
                19: "concurrent_and_late_commit_proof_required"}
     for i, row in enumerate(ROWS, 1):
         if row not in states:

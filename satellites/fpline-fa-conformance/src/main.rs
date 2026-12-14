@@ -1,5 +1,6 @@
 //! BD-196 lab compiler. Always writes to stdout, never to a real operator book.
 #![forbid(unsafe_code)]
+mod page700;
 use fpline_core::hash::hash;
 use fpline_fa_bridge::{native::*, *};
 use fpline_formats::testlog::{Value as V, encode_sorted_json, parse_source_json};
@@ -227,6 +228,10 @@ fn signing_input(mut input: impl Read) -> Result<String> {
 fn run(args: &[String], input: impl Read) -> Result<V> {
     let chart = ChartOfAccounts::from_toml(PART201)?;
     match args {
+        [op, book_id, year] if op == "page700" => {
+            let dest = destination(book_id, "RC", "operator")?;
+            page700::compile(&dest, year.parse()?, &signing_input(input)?)
+        }
         [op, part] if op == "chart" => match part.as_str() {
             "201" => chart_json(&chart),
             "352" => chart_json(&ChartOfAccounts::from_toml(PART352)?),
@@ -237,7 +242,14 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
             let secret = signing_input(input)?;
             packet(&month(sample.parse()?, &secret)?, &secret, &dest, &chart)
         }
-        [op, id, book, operator, files @ ..] if op == "compile" && !files.is_empty() => {
+        [op, id, book, operator, files @ ..]
+            if matches!(op.as_str(), "compile" | "compile-oil") && !files.is_empty() =>
+        {
+            let chart = if op == "compile-oil" {
+                page700::chart()?
+            } else {
+                chart
+            };
             let dest = destination(id, book, operator)?;
             let secret = signing_input(input)?;
             let mut log = OutboxLog::new(secret.as_str())?;
@@ -255,8 +267,8 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
             packet(log.documents(), &secret, &dest, &chart)
         }
         _ => Err(concat!(
-            "expected chart 201|352, month BOOK_ID SAMPLE, ",
-            "or compile BOOK_ID BOOK PRINCIPAL OUTBOX..."
+            "expected chart 201|352, month BOOK_ID SAMPLE, page700 BOOK_ID YEAR, ",
+            "or compile|compile-oil BOOK_ID BOOK PRINCIPAL OUTBOX..."
         )
         .into()),
     }

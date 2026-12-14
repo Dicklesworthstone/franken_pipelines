@@ -154,6 +154,7 @@ def from_signed_month(directory, book_id, compiler, paths):
 
 
 def scenario(directory, book_id, compiler, i, paths=None):
+    packet = secret = None
     inputs = {f"fpline1:sim.w7kq2ma.{i:08x}:fa.{name}:RC:{ENTITY}.A:PM2026-03:g0": rows
               for name, rows in assumptions(i).items()}
     if paths:
@@ -161,13 +162,19 @@ def scenario(directory, book_id, compiler, i, paths=None):
     elif compiler:
         secret = secrets.token_hex(32).encode()
         packet = compiler_call(compiler, "month", book_id, str(i), secret=secret)
+    return preflight(directory, book_id, compiler, inputs, packet, secret, DATE)
+
+
+def preflight(directory, book_id, compiler, inputs, packet, secret, date, *,
+              command="compile", source_binding=None):
     expected = accumulate([r for rows in inputs.values() for r in rows])
     if compiler is None:
         # A separately labelled FA-only run. No simulated shadow fold or Rust receipt.
         requests = []
         for key, rows in inputs.items():
-            source = tl.blake3_hex(encode([key, rows]))
-            detail = dict(feed="fpline", batch_key=key, effective_date=DATE,
+            basis = [key, rows] if source_binding is None else [key, rows, source_binding]
+            source = tl.blake3_hex(encode(basis))
+            detail = dict(feed="fpline", batch_key=key, effective_date=date,
                           rows=[dict(r, source_digest=tl.blake3_hex(encode([source, j, r])))
                                 for j, r in enumerate(rows)])
             requests.append(dict(detail=detail, entry=entry(book_id, key), source=source,
@@ -178,7 +185,7 @@ def scenario(directory, book_id, compiler, i, paths=None):
     require(packet["basis_state"] == "ShadowUncertified", "incorrect basis")
     # Take the real serialized outbox path, including signature verification and parsing.
     files = [save(directory / f"{j}.outbox", doc) for j, doc in enumerate(packet["outbox"])]
-    reloaded = compiler_call(compiler, "compile", book_id, "RC", "operator", *files,
+    reloaded = compiler_call(compiler, command, book_id, "RC", "operator", *files,
                              secret=secret)
     require(reloaded == packet, "retained outbox does not reproduce packet")
     want = [dict(key=k, entity=ENTITY, account=r["account"], side=r["side"], currency="USD",
@@ -197,11 +204,11 @@ def scenario(directory, book_id, compiler, i, paths=None):
         key = detail["batch_key"]
         require(sources[key] == r["source"] and r["intent"]["legs"] == inputs[key]
                 and r["intent"]["idempotency_key"] == key
-                and r["intent"]["effective_date"] == DATE, "intent changed")
+                and r["intent"]["effective_date"] == date, "intent changed")
         want = [dict(row, source_digest=tl.blake3_hex(
             b"fpline.fa.source-line.v1\0" + r["source"].encode() + struct.pack("<Q", n)))
                 for n, row in enumerate(inputs[key])]
-        require(detail == dict(feed="fpline", effective_date=DATE, batch_key=key, rows=want)
+        require(detail == dict(feed="fpline", effective_date=date, batch_key=key, rows=want)
                 and entry(book_id, key) == r["entry"], "foreign workpaper or destination")
         dispatch = dict(vid=r["entry"], key=key, source=r["source"], detail=detail, intent=r["intent"])
         require(tl.blake3_hex(encode(dispatch)) == r["dispatch"], "different dispatch commitment")
@@ -235,9 +242,10 @@ def upload(book, file, mime):
     return doc, review["attestation_vid"]
 
 
-def post(book, request):
+def post(book, request, *, date=DATE, period=PERIOD):
     detail = request["detail"]
     key = detail["batch_key"]
+    require(detail["effective_date"] == date, "outbox date differs from booked date")
     vid = request["entry"]
     require(len(key.encode()) <= 64 and entry(book.id, key) == vid, "invalid entry identity")
     path = book.directory / vid
@@ -252,12 +260,12 @@ def post(book, request):
     require(doc["oid"] == d["document_oid"] and doc["doc_commit"] == d["doc_commit"],
             "evidence substitution")
     path = path.with_suffix(".plan")
-    plan = book.one("subledger", "feed", "--document", "D:" + doc["oid"], "--date", DATE,
+    plan = book.one("subledger", "feed", "--document", "D:" + doc["oid"], "--date", date,
                     "--key", key, "--dry-run", "--plan-out", path, event="plan")
     evidence = [dict(doc_commit=doc["doc_commit"], document_oid=doc["oid"], role=1)]
     require(plan["principal"] == principal("operator")[::-1].hex()
             and plan["idempotency_key"] == key.encode().hex()
-            and plan["effective_date"] == DATE and plan["period"] == PERIOD
+            and plan["effective_date"] == date and plan["period"] == period
             and plan["evidence"] == evidence, "wrong plan scope or evidence")
     legs = native_legs(book, detail["rows"])
     want = Counter(map(encode, legs))
@@ -266,19 +274,19 @@ def post(book, request):
     require(Counter(map(encode, observed)) == want, "plan omits or changes a register")
     expectation = dict(
         book=book.id, pin=book.binary.pin, entry=vid, principal="operator", key=key,
-        source=request["source"], dispatch=request["dispatch"], period=PERIOD,
+        source=request["source"], dispatch=request["dispatch"], period=period,
         evidence=evidence, review=review, intent_digest=plan["intent_digest"],
         proposal_digest=plan["proposal_digest"], plan_digest=plan["plan_digest"],
         certificate_digest=plan["certificate_digest"])
     receipt = book.commit_once(path, expectation)
     stored = book.one("entry", "show", vid, event="entry")
-    require(stored["found"] is True and stored["vid"] == vid and stored["effective_date"] == DATE
+    require(stored["found"] is True and stored["vid"] == vid and stored["effective_date"] == date
             and stored["proposal_digest"] == plan["proposal_digest"]
             and stored["entry_digest"] == receipt["entry_digest"]
             and stored["recorded_at"] == receipt["recorded_at"], "durable entry differs from receipt")
     verified = book.one("subledger", "verify-feed", vid, event="external_subledger_reconciled")
     require(verified["entry"] == vid and verified["reconciled"] is True
-            and verified["batch_key"] == key and verified["effective_date"] == DATE
+            and verified["batch_key"] == key and verified["effective_date"] == date
             and verified["feed"] == "fpline" and verified["detail_rows"] == len(legs)
             and verified["document_oid"] == doc["oid"] and verified["doc_commit"] == doc["doc_commit"]
             and verified["review"] == review and verified["reviewer"] == principal(REVIEWER)[::-1].hex()
@@ -287,9 +295,9 @@ def post(book, request):
     return vid
 
 
-def certified(book, expected):
-    path = book.directory / "march.cert"
-    trial, cert = book.call("tb", "--period", PERIOD, "--certificate-out", path)
+def certified(book, expected, *, period=PERIOD, name="march"):
+    path = book.directory / f"{name}.cert"
+    trial, cert = book.call("tb", "--period", period, "--certificate-out", path)
     original = (book.directory / f"{book.ordinal:04}.ndjson").read_bytes().splitlines(keepends=True)[0]
     require(trial["event"] == "trial_balance" and cert["event"] == "report_certificate",
             "wrong report type")
@@ -309,14 +317,14 @@ def certified(book, expected):
                 known_at=replay["known_at"], trial=balances)
 
 
-def portable(book, report, verifier, *, check_tamper=False):
+def portable(book, report, verifier, *, check_tamper=False, name="march"):
     checkpoint = book.one("checkpoint", "create", "--grant", "witness", event="checkpoint_created")
     key = checkpoint["public_key"]
     require(checkpoint["book"] == book.id and checkpoint["through_seq"] >= report["known_at"],
             "checkpoint does not cover this book and prefix")
     directory = book.directory
-    bundle, receipt = directory / "march.fab", directory / "production.receipt"
-    export = book.one("bundle", "produce", "--certificate", directory / "march.cert",
+    bundle, receipt = directory / f"{name}.fab", directory / "production.receipt"
+    export = book.one("bundle", "produce", "--certificate", directory / f"{name}.cert",
                       "--out", bundle, "--receipt-out", receipt, event="bundle_produced")
     require(export["scope"] == "report" and export["checkpoint_public_key"] == key
             and export["byte_len"] == bundle.stat().st_size, "incorrect bundle or trust root")

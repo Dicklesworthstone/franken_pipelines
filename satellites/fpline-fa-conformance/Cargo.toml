@@ -10,8 +10,13 @@ license-file = "../../LICENSE"
 resolver = "3"
 
 [dependencies]
+fpline-claim = { path = "../../crates/fpline-claim" }
 fpline-core = { path = "../../crates/fpline-core" }
+fpline-cos = { path = "../../crates/fpline-cos" }
 fpline-fa-bridge = { path = "../../crates/fpline-fa-bridge" }
 fpline-formats = { path = "../../crates/fpline-formats" }
 fpline-money = { path = "../../crates/fpline-money" }
+fpline-registry = { path = "../../crates/fpline-registry" }
+fpline-stamp = { path = "../../crates/fpline-stamp" }
+fpline-time = { path = "../../crates/fpline-time" }
 fpline-units = { path = "../../crates/fpline-units" }

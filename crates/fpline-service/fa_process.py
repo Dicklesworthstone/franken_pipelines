@@ -167,15 +167,18 @@ class SandboxBook:
                 f"wanted {event}, received {record['event']}")
         return record["data"]
 
-    def commit_once(self, path, expectation):
+    def commit_once(self, path, expectation, *, external_feed=True):
         slot = expectation["entry"]
         require(re.fullmatch(r"[0-9a-f]{32}", slot), "bad destination vertex")
         require(expectation["book"] == self.id and expectation["pin"] == self.binary.pin
                 and expectation["principal"] == "operator", "dispatch scope mismatch")
         # Persist before sending. No retry, alternate principal or replan on ambiguity.
-        save(self.directory / (slot + ".pending"), expectation)
+        # A feed reads retained source detail. An ordinary post only needs
+        # posting authority. FA binds the effective capability into the plan.
+        grants = ("--grant", "read") if external_feed else ()
+        save(self.directory / (slot + ".pending"), dict(expectation, external_feed=external_feed))
         try:
-            result = self.one("commit", "--plan", path, "--grant", "read", event="plan_committed")
+            result = self.one("commit", "--plan", path, *grants, event="plan_committed")
             require(result["vid"] == slot and result["already_recorded"] is False
                     and result["period"] == expectation["period"]
                     and all(result[k] == expectation[k] for k in ("plan_digest", "certificate_digest")),

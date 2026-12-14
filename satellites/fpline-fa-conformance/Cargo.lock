@@ -56,11 +56,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e44f110d1777dc6559a51e7d45083945ded4f1bf3305494350f693b6d20b9c8"
 
 [[package]]
+name = "fpline-claim"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+ "fpline-money",
+ "fpline-time",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-core"
 version = "0.0.1"
 dependencies = [
  "blake3",
  "libm",
+]
+
+[[package]]
+name = "fpline-cos"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-money",
 ]
 
 [[package]]
@@ -78,10 +96,15 @@ dependencies = [
 name = "fpline-fa-conformance"
 version = "0.0.1"
 dependencies = [
+ "fpline-claim",
  "fpline-core",
+ "fpline-cos",
  "fpline-fa-bridge",
  "fpline-formats",
  "fpline-money",
+ "fpline-registry",
+ "fpline-stamp",
+ "fpline-time",
  "fpline-units",
 ]
 
@@ -97,6 +120,27 @@ name = "fpline-money"
 version = "0.0.1"
 dependencies = [
  "fpline-formats",
+ "fpline-units",
+]
+
+[[package]]
+name = "fpline-registry"
+version = "0.0.1"
+dependencies = [
+ "fpline-core",
+ "fpline-formats",
+]
+
+[[package]]
+name = "fpline-stamp"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-cos",
+ "fpline-money",
+ "fpline-registry",
+ "fpline-time",
  "fpline-units",
 ]
 
