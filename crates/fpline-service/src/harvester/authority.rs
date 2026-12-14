@@ -30,6 +30,51 @@ pub(crate) fn resolve(
     now: i64,
     loopback: bool,
 ) -> Result<Grant, Denied> {
+    check_route(root, (&item.source_key, &item.feed, &item.endpoint), world, now, loopback, Some(item))
+}
+
+/// Legacy harvest.run is readable only for the local fixture lane, under the
+/// exact policy bytes in force at collection. This never grants live replay.
+pub(crate) fn permits_replay(
+    root: &Path, world: &str, receipt: &BTreeMap<String, JsonValue>,
+) -> bool {
+    let field = |key: &str| receipt.get(key).and_then(JsonValue::as_str).filter(|v| !v.is_empty());
+    let (Some(source), Some(feed), Some(endpoint), Some(pin)) =
+        (field("source_key"), field("feed"), field("endpoint"), field("policy_version"))
+    else { return false; };
+    let Ok(now) = crate::daemon::wall_clock_seconds() else { return false; };
+    receipt.get("loopback_fixture") == Some(&JsonValue::Bool(true))
+        && receipt.get("http_status").and_then(crate::daemon::json_u64) == Some(200)
+        && check_route(root, (source, feed, endpoint), world, now, true, None)
+            .is_ok_and(|grant| grant.version.to_hex() == pin)
+}
+
+/// Replay needs independent evidence of which acquisition produced this
+/// payload. The CAS manifest alone can describe a different acquisition
+/// when identical bytes were fetched from several routes.
+pub(crate) fn capture_matches(
+    root: &Path, receipt: &BTreeMap<String, JsonValue>, payload: &[u8],
+) -> bool {
+    let field = |key: &str| receipt.get(key).and_then(JsonValue::as_str).filter(|v| !v.is_empty());
+    let (Some(id), Some(source), Some(feed), Some(endpoint)) =
+        (field("request_id"), field("source_key"), field("feed"), field("endpoint"))
+    else { return false; };
+    let Ok(Some(dir)) = crate::daemon::ensure_harvester_dir(root, Some("bindings"), false) else {
+        return false;
+    };
+    let request = hash(format!("fpline.harvest.req.v1:{id}").as_bytes());
+    let path = dir.join(format!("{}.json", request.to_hex()));
+    let Ok(expected) = fpline_harvest::plan_codec::encode_capture_binding(
+        id, source, feed, endpoint, Some(hash(payload)),
+    ) else { return false; };
+    crate::daemon::read_bounded_regular_file(&path, json::MAX_BYTES)
+        .is_ok_and(|actual| actual == expected)
+}
+
+fn check_route(
+    root: &Path, (source, feed, endpoint): (&str, &str, &str), world: &str,
+    now: i64, loopback: bool, dispatch: Option<&HarvestWorkItem>,
+) -> Result<Grant, Denied> {
     use Code::*;
     // Only the embedded bytes are immutable. Never cache an operator decision.
     static CATALOG: std::sync::OnceLock<Option<SourceCatalog>> = std::sync::OnceLock::new();
@@ -46,14 +91,14 @@ pub(crate) fn resolve(
         code,
         reason,
     };
-    let key = item.source_key.to_ascii_lowercase();
-    if item.host_class == HostClass::Ebb || key == "ebb" || key.starts_with("ebb.") {
+    let key = source.to_ascii_lowercase();
+    if dispatch.is_some_and(|item| item.host_class == HostClass::Ebb) || key == "ebb" || key.starts_with("ebb.") {
         return Err(denied(
             TermsUnresolved,
             "OPEN-EBB-HARVEST prohibits EBB probes and collection",
         ));
     }
-    if item.requires_api_key
+    if dispatch.is_some_and(|item| item.requires_api_key)
         || catalog
             .terms(&key)
             .is_some_and(|t| t.key_requirement.as_str() == "required")
@@ -63,7 +108,7 @@ pub(crate) fn resolve(
             "OPEN-DATA-KEY prohibits keyed probes and collection",
         ));
     }
-    let (scheme, host, port, path) = parse_endpoint_parts(&item.endpoint).map_err(|_| {
+    let (scheme, host, port, path) = parse_endpoint_parts(endpoint).map_err(|_| {
         denied(
             NoSourceCard,
             "malformed endpoint has no admitted source route",
@@ -125,14 +170,7 @@ pub(crate) fn resolve(
         }
         let route = (field("source_key")?, field("feed")?, field("endpoint")?);
         let value = field("decision")?;
-        if route
-            == (
-                item.source_key.as_str(),
-                item.feed.as_str(),
-                endpoint.as_str(),
-            )
-            && decision.replace(value).is_some()
-        {
+        if route == (source, feed, endpoint.as_str()) && decision.replace(value).is_some() {
             return Err(invalid());
         }
     }
@@ -156,19 +194,19 @@ pub(crate) fn resolve(
         Some("allow") => {}
         _ => return Err(invalid()),
     }
-    if item.host_class != HostClass::FederalBulk {
+    if dispatch.is_some_and(|item| item.host_class != HostClass::FederalBulk) {
         return Err(deny(
             GrantConditionsExceeded,
             "loopback grant requires federal_bulk budget",
         ));
     }
-    if !item.terms_resolved || !fresh(reviewed, now) || !fresh(item.terms_reviewed_at_unix, now) {
+    if !fresh(reviewed, now) || dispatch.is_some_and(|item| !item.terms_resolved || !fresh(item.terms_reviewed_at_unix, now)) {
         return Err(deny(
             TermsUnresolved,
             "unresolved, future or expired terms review",
         ));
     }
-    if item.robots_disallowed
+    if dispatch.is_some_and(|item| item.robots_disallowed)
         || fpline_harvest::robots::RobotsRules::catalog_disallows(catalog, &key, &path, "fpline")
     {
         return Err(deny(RobotsDisallowed, "robots policy denies path"));

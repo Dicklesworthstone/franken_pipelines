@@ -880,6 +880,19 @@ impl ServiceNode {
         if let Some(e) = scan_err { return other(e); }
         let mut did_commit = false;
         if !already {
+            // A valid outbox checksum only protects the receipt. Verify the
+            // separate object before advancing CELL-SRC. Older metadata-only
+            // receipts (body_sha256/byte_len) are ineligible for raw reads.
+            if pmap.contains_key("loopback_fixture") || pmap.contains_key("raw_sha256") {
+                let Ok(manifest) = self.cas.verify_object(cas_digest) else {
+                    return other(format!("unverified raw object in outbox {}", path.display()));
+                };
+                if pmap.get("raw_sha256").and_then(JsonValue::as_str) != Some(manifest.raw_sha256_hex().as_str())
+                    || pmap.get("bytes").and_then(json_u64) != Some(manifest.total_bytes)
+                {
+                    return other(format!("raw object disagrees with outbox {}", path.display()));
+                }
+            }
             let head = self.ledger.head(ContextId::CellSrc);
             let delta = DeltaRecord { kind: "harvest.run".into(), lane: "harvester".into(), subject: source_key, cas_root: Some(cas_digest), refs: Vec::new(), payload: payload_str.into_bytes() };
             let witness = HeadWitness { context: ContextId::CellSrc, subject: "*".into(), expected_seq: head.seq, expected_digest: head.digest };

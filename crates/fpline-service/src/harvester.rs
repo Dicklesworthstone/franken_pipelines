@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use fpline_core::Digest;
 use fpline_formats::http_endpoint::parse_http_endpoint_parts as parse_endpoint_parts;
-use fpline_core::hash::{hash, sha256_bytes};
+use fpline_core::hash::hash;
 use fpline_envelope::{JsonValue, json};
 use fpline_harvest::TERMS_REVIEW_SECONDS;
 use fpline_harvest::governor::{
@@ -668,14 +668,14 @@ impl HarvesterEngine {
             let tag = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "etag");
             let modified = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "last-modified");
             let root = Digest::parse_hex(&cached.cas_root).map_err(|_| "invalid cached root")?;
-            let (_, body) = self.cas.get_verified(root).map_err(|e| format!("verify cached object: {e}"))?;
+            let manifest = self.cas.verify_object(root).map_err(|e| format!("verify cached object: {e}"))?;
             let supplied = |name: &str| resp.headers.iter().filter(|(k,_)| k.eq_ignore_ascii_case(name)).count();
             if cond_hdrs.is_empty() || !resp.body.is_empty()
                 || supplied("etag") != usize::from(tag.is_some())
                 || supplied("last-modified") != usize::from(modified.is_some())
                 || tag.is_some_and(|t| Some(t) != cached.etag.as_deref())
                 || (cached.etag.is_none() && modified.is_some_and(|m| Some(m) != cached.last_modified.as_deref()))
-                || body.len() as u64 != cached.bytes || crate::daemon::hex_bytes(&sha256_bytes(&body)) != cached.raw_sha256 {
+                || manifest.total_bytes != cached.bytes || manifest.raw_sha256_hex() != cached.raw_sha256 {
                 return Err("304 did not match the verified representation".into());
             }
             if let Some(lm) = modified { cached.last_modified = Some(lm.to_owned()); }
@@ -698,13 +698,14 @@ impl HarvesterEngine {
         }
 
         // Settle the observed debit before CAS, ledger, outbox or validator writes can fail.
-        let (cas_receipt, sha256_hex, cell_src_seq, receipt_digest) = {
+        let (cas_receipt, sha256_hex, cell_src_seq, receipt_digest, capture) = {
             let provenance = RawProvenance { source_key: item.source_key.clone(), parser_id: "fplined-harvester".into(), parser_version: "0.1.0".into(), locator: canon_ep.clone(), retrieved_at_utc: format!("unix:{now_secs}") };
             let cas_receipt = self.cas.put_raw_object(&resp.body, provenance).map_err(|e| format!("cas put_raw_object: {e}"))?;
             self.locked_directory()?;
-            let sha256_hex = crate::daemon::hex_bytes(&sha256_bytes(&resp.body));
+            let sha256_hex = cas_receipt.raw_sha256_hex();
             let payload_obj = JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&canon_ep)), ("expected_format".into(), JsonValue::string(&item.expected_format)), ("http_status".into(), JsonValue::unsigned(200)), ("loopback_fixture".into(), JsonValue::Bool(true)), ("policy_version".into(), JsonValue::string(attempt.version.to_hex())), ("cas_root".into(), JsonValue::string(cas_receipt.root.to_hex())), ("raw_sha256".into(), JsonValue::string(&sha256_hex)), ("bytes".into(), JsonValue::unsigned(cas_receipt.total_bytes)), ("retrieved_at_unix".into(), JsonValue::Number(now_secs.to_string()))]));
             let payload = json::encode(&payload_obj).map_err(|e| format!("encode harvest payload: {e}"))?;
+            let capture = hash(&payload);
             let (cell_src_seq, receipt_digest) = if let Some(ref mut ledger) = self.ledger {
                 let head = ledger.head(ContextId::CellSrc);
                 let delta = DeltaRecord { kind: "harvest.run".into(), lane: "harvester".into(), subject: item.source_key.clone(), cas_root: Some(cas_receipt.root), refs: Vec::new(), payload };
@@ -715,7 +716,7 @@ impl HarvesterEngine {
                 (r.seq, r.digest.to_hex())
             } else {
                 let p_str = String::from_utf8(payload).map_err(|e| format!("utf8 harvest payload: {e}"))?;
-                let p_dig = hash(p_str.as_bytes()).to_hex();
+                let p_dig = capture.to_hex();
                 let out_env = JsonValue::Object(BTreeMap::from([("payload_blake3".into(), JsonValue::string(&p_dig)), ("payload_json".into(), JsonValue::string(&p_str))]));
                 let out_bytes = json::encode(&out_env).map_err(|e| format!("encode outbox receipt: {e}"))?;
                 let safe_name: String = item.request_id.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).take(64).collect();
@@ -728,7 +729,7 @@ impl HarvesterEngine {
                 if dur.preserved_existing { fs_impl.flush_dir(&out_dir, fs_impl.flush_mode()).map_err(|e| format!("flush outbox dir: {e}"))?; }
                 (0, p_dig)
             };
-            (cas_receipt, sha256_hex, cell_src_seq, receipt_digest)
+            (cas_receipt, sha256_hex, cell_src_seq, receipt_digest, capture)
         };
 
         // Retain the request binding across direct/outbox switches.
@@ -736,7 +737,7 @@ impl HarvesterEngine {
             self.locked_directory()?;
             let b_dir = crate::daemon::ensure_harvester_dir(&self.config.data_dir, Some("bindings"), true)?
                 .ok_or_else(|| "missing harvester bindings".to_owned())?;
-            let benv = fpline_harvest::plan_codec::encode_harvest_binding_envelope(&item.request_id, &item.source_key, &item.feed, &canon_ep)?;
+            let benv = fpline_harvest::plan_codec::encode_capture_binding(&item.request_id, &item.source_key, &item.feed, &canon_ep, Some(capture))?;
             let mut fs_idx = OsDurableFs::default();
             let dur = publish_durable_with_fs(&mut fs_idx, &b_dir, &format!("{}.json", req_digest.to_hex()), &benv, IntegrityCheck::Blake3(hash(&benv)), DurabilityClass::Durable, true).map_err(|e| format!("publish harvester binding: {e}"))?;
             if dur.preserved_existing { fs_idx.flush_dir(&b_dir, fs_idx.flush_mode()).map_err(|e| format!("flush harvester bindings dir: {e}"))?; }

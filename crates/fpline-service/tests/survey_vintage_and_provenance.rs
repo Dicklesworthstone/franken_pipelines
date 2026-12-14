@@ -163,6 +163,131 @@ fn make_fact_json(
 }
 
 #[test]
+fn raw_hash_lookup_and_paged_reads_share_the_retained_receipt() {
+    let (mut node, op, reader) = setup();
+    let before = dispatch(&mut node, &op, 501, "anchor.show", BTreeMap::new(), None)
+        .envelope.data()["anchor_id"].clone();
+    let input = "00c3a9ff7f0102";
+    // Independently computed over seven binary bytes, including an invalid UTF-8 byte.
+    let sha = "192dad5c12e03621e0dcb3e295372a920e60a99a3428cddc6b5bb0ecc07e4485";
+    let reg = dispatch(&mut node, &op, 501, "survey.raw.register", BTreeMap::from([
+        ("source_key".into(), JsonValue::string("ferc.ecollection")),
+        ("locator".into(), JsonValue::string("https://example.invalid/raw/binary")),
+        ("terms_resolved".into(), JsonValue::Bool(true)),
+        ("raw_hex".into(), JsonValue::string(input)),
+    ]), Some("fpline1:sho.svint.1:raw:ferc:bin:202601:g0"));
+    assert_eq!(reg.exit, ExitCode::Ok, "{}", reg.human);
+    let receipt = reg.envelope.data();
+    assert_eq!(receipt["raw_sha256"], JsonValue::string(sha));
+    let anchor = JsonValue::string(reg.envelope.anchor().unwrap());
+    let select = || BTreeMap::from([("raw_id".to_owned(), JsonValue::string(sha))]);
+    let read = |node: &mut ServiceNode, args| dispatch(node, &reader, 502, "survey.raw.get", args, None);
+    let full = read(&mut node, select());
+    assert_eq!(full.exit, ExitCode::Ok, "{}", full.human);
+    let data = full.envelope.data();
+    assert_eq!(data["raw_id"], receipt["raw_id"]);
+    assert_eq!(data["raw_hex"], JsonValue::string(input));
+    assert_eq!(data["raw_utf8"], JsonValue::Null);
+    assert_eq!(data["bytes"], JsonValue::unsigned(7));
+    let prov = dispatch(&mut node, &reader, 502, "survey.provenance.show", BTreeMap::from([
+        ("fact_id".into(), JsonValue::string(format!("sha256:{}", sha.to_ascii_uppercase()))),
+    ]), None);
+    assert_eq!(prov.exit, ExitCode::Ok);
+    assert_eq!(prov.envelope.data()["batch_digest"], data["batch_digest"]);
+    assert_eq!(prov.envelope.data()["cas_blake3"], receipt["cas_root"]);
+    assert!(!prov.envelope.data().contains_key("raw_hex"));
+    let mut collected = String::new();
+    for (offset, count, next) in [(0, 3, 3), (3, 3, 6), (6, 1, 0)] {
+        let mut args = select();
+        args.insert("as_of".into(), anchor.clone());
+        args.insert("byte_offset".into(), JsonValue::unsigned(offset));
+        args.insert("limit".into(), JsonValue::unsigned(3));
+        if offset == 3 {
+            args.insert("raw_id".into(), receipt["raw_id"].clone());
+            args.insert("expected_sha256".into(), JsonValue::string(sha));
+        }
+        let page = read(&mut node, args);
+        assert_eq!(page.exit, ExitCode::Ok, "{}", page.human);
+        let p = page.envelope.data();
+        assert_eq!(page.envelope.anchor(), reg.envelope.anchor());
+        assert_eq!(p["bytes"], JsonValue::unsigned(7));
+        assert_eq!(p["raw_sha256"], JsonValue::string(sha));
+        assert_eq!(p["page_bytes"], JsonValue::unsigned(count));
+        assert_eq!(p["byte_offset"], JsonValue::unsigned(offset));
+        assert_eq!(p["next_offset"], if next == 0 { JsonValue::Null } else { JsonValue::unsigned(next) });
+        collected.push_str(p["raw_hex"].as_str().unwrap());
+    }
+    assert_eq!(collected, input);
+    for (field, value, code) in [
+        ("as_of", before, 246),
+        ("raw_id", receipt["cas_root"].clone(), 246),
+        ("expected_sha256", JsonValue::string("0".repeat(64)), 247),
+        ("limit", JsonValue::unsigned(0), 201),
+        ("limit", JsonValue::unsigned(262145), 201),
+        ("limit", JsonValue::string("3"), 201),
+        ("byte_offset", JsonValue::unsigned(1), 201),
+    ] {
+        let mut args = select();
+        args.insert(field.into(), value);
+        let refused = read(&mut node, args);
+        assert_eq!(refused.envelope.refusal().unwrap().code(), code);
+        assert!(!refused.envelope.data().contains_key("raw_hex"));
+    }
+    let mut args = select();
+    args.insert("limit".into(), JsonValue::unsigned(2));
+    args.insert("byte_offset".into(), JsonValue::unsigned(1));
+    assert_eq!(read(&mut node, args.clone()).envelope.refusal().unwrap().code(), 201);
+    args.insert("as_of".into(), anchor);
+    args.insert("raw_id".into(), receipt["raw_id"].clone());
+    assert_eq!(read(&mut node, args.clone()).envelope.refusal().unwrap().code(), 201);
+    args.insert("raw_id".into(), JsonValue::string(sha));
+    args.insert("byte_offset".into(), JsonValue::unsigned(u64::MAX));
+    assert_eq!(read(&mut node, args).envelope.refusal().unwrap().code(), 201);
+
+    // Corrupt the suffix outside the requested range. Verification must still
+    // fail before releasing even a single byte from the unchanged prefix.
+    let root = fpline_core::Digest::parse_hex(receipt["cas_root"].as_str().unwrap()).unwrap();
+    let manifest = node.cas().verify_object(root).unwrap();
+    let path = node.cas().chunk_path(manifest.chunks[0].digest);
+    std::fs::write(path, [0, 0xc3, 0xa9, 0xff, 0x7f, 1, 9]).unwrap();
+    let mut args = select();
+    args.insert("limit".into(), JsonValue::unsigned(1));
+    let corrupt = read(&mut node, args);
+    assert_eq!(corrupt.envelope.refusal().unwrap().code(), 246);
+    assert!(!corrupt.envelope.data().contains_key("raw_hex"));
+}
+
+#[test]
+fn raw_reply_larger_than_the_wire_limit_can_be_reassembled_in_hex_pages() {
+    let (mut node, op, reader) = setup();
+    let sha = "b692b8d778735956ed87134d17f638ad62ce327f5e50941f02299ce7ef6d0ddc";
+    let reg = dispatch(&mut node, &op, 501, "survey.raw.register", BTreeMap::from([
+        ("source_key".into(), JsonValue::string("ferc.ecollection")),
+        ("locator".into(), JsonValue::string("https://example.invalid/raw/large")),
+        ("terms_resolved".into(), JsonValue::Bool(true)),
+        ("raw_text".into(), JsonValue::string("a".repeat(530_000))),
+    ]), Some("fpline1:sho.svint.1:raw:ferc:large:202601:g0"));
+    assert_eq!(reg.exit, ExitCode::Ok, "{}", reg.human);
+    assert_eq!(reg.envelope.data()["raw_sha256"], JsonValue::string(sha));
+    let mut args = BTreeMap::from([("raw_id".to_owned(), JsonValue::string(sha))]);
+    let whole = dispatch(&mut node, &reader, 502, "survey.raw.get", args.clone(), None);
+    assert_eq!(whole.envelope.refusal().unwrap().code(), 201);
+    args.insert("as_of".into(), JsonValue::string(reg.envelope.anchor().unwrap()));
+    args.insert("limit".into(), JsonValue::unsigned(262144));
+    let mut result = String::new();
+    for offset in [0, 262144, 524288] {
+        args.insert("byte_offset".into(), JsonValue::unsigned(offset));
+        let reply = dispatch(&mut node, &reader, 502, "survey.raw.get", args.clone(), None);
+        assert_eq!(reply.exit, ExitCode::Ok, "{}", reply.human);
+        assert!(reply.envelope.encode_line().unwrap().len() <= fpline_envelope::json::MAX_BYTES);
+        let data = reply.envelope.data();
+        result.push_str(data["raw_hex"].as_str().unwrap());
+        assert_eq!(data["next_offset"], if offset == 524288 { JsonValue::Null } else { JsonValue::unsigned(offset + 262144) });
+    }
+    assert_eq!(result, "61".repeat(530_000));
+}
+
+#[test]
 fn survey_provenance_show_verifies_raw_and_filing_and_enforces_246_without_oracle() {
     let (mut node, op, pub_r) = setup();
     let initial_anchor = dispatch(&mut node, &op, 501, "anchor.show", BTreeMap::new(), None)

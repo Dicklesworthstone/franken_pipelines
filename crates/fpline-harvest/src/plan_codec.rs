@@ -182,12 +182,29 @@ pub fn encode_harvest_binding_envelope(
     feed: &str,
     canon_endpoint: &str,
 ) -> Result<Vec<u8>, String> {
-    let payload_val = JsonValue::Object(vec![
+    encode_capture_binding(request_id, source_key, feed, canon_endpoint, None)
+}
+
+/// Bind a completed request to the exact CELL-SRC payload (identical for
+/// direct and outbox delivery). Older route-only bindings remain suitable
+/// for duplicate suppression but cannot establish which bytes were fetched.
+pub fn encode_capture_binding(
+    request_id: &str,
+    source_key: &str,
+    feed: &str,
+    canon_endpoint: &str,
+    capture: Option<fpline_core::Digest>,
+) -> Result<Vec<u8>, String> {
+    let mut fields = vec![
         ("request_id".into(), JsonValue::string(request_id)),
         ("source_key".into(), JsonValue::string(source_key)),
         ("feed".into(), JsonValue::string(feed)),
         ("endpoint".into(), JsonValue::string(canon_endpoint)),
-    ]);
+    ];
+    if let Some(digest) = capture {
+        fields.push(("capture_blake3".into(), JsonValue::string(digest.to_hex())));
+    }
+    let payload_val = JsonValue::Object(fields);
     let bp_bytes = json::encode_sorted(&payload_val).map_err(|e| format!("encode binding payload: {e}"))?;
     let bp_str = String::from_utf8(bp_bytes).map_err(|e| format!("utf8 binding: {e}"))?;
     let env_val = JsonValue::Object(vec![

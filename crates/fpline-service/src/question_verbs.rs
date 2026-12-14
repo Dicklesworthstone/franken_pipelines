@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use fpline_automata::{
     AutomatonTable, ObligationCatalog, ObligationKind, ObligationLedger, ObligationTransition,
 };
-use fpline_core::hash::{hash, sha256_bytes};
+use fpline_core::hash::hash;
 use fpline_core::{Digest, WorldId};
 use fpline_envelope::wire_args::{expand_slot_template, question_card_full, question_card_summary};
 use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, Mode, json};
@@ -20,7 +20,7 @@ use fpline_runtime::storage::{
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
 use crate::daemon::{
-    ServiceNode, ServiceReply, hex_bytes, optional_bool_arg, optional_opt_str_arg,
+    ServiceNode, ServiceReply, optional_bool_arg, optional_opt_str_arg,
     wall_clock_seconds,
 };
 use crate::idempotency::StoredIdempotencyRecord;
@@ -969,7 +969,7 @@ impl ServiceNode {
         let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
         let prov = RawProvenance { source_key: source_key.to_owned(), parser_id: "manual.intake".into(), parser_version: "0.1.0".into(), locator: locator.to_owned(), retrieved_at_utc: format!("unix:{now_unix}") };
         let cas_r = match self.cas.put_raw_object(&raw_bytes, prov) { Ok(v) => v, Err(e) => return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
-        let sha_hex = hex_bytes(&sha256_bytes(&raw_bytes));
+        let sha_hex = cas_r.raw_sha256_hex();
         let raw_id = format!("raw_{}", &cas_r.root.to_hex()[..16]);
         let head = self.ledger.head(ContextId::CellSrc);
         let data = BTreeMap::from([("already_prepared".into(), JsonValue::Bool(false)), ("raw_id".into(), JsonValue::string(&raw_id)), ("source_key".into(), JsonValue::string(source_key)), ("locator".into(), JsonValue::string(locator)), ("cas_root".into(), JsonValue::string(cas_r.root.to_hex())), ("raw_sha256".into(), JsonValue::string(&sha_hex)), ("bytes".into(), JsonValue::unsigned(cas_r.total_bytes)), ("cell_src_seq".into(), JsonValue::unsigned(head.seq + 1))]);

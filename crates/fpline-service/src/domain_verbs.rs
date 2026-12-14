@@ -3770,6 +3770,9 @@ impl ServiceNode {
         let Some(fact_id) = fact_id else {
             return self.reply_refusal("survey.provenance.show", 201, "MissingFactId", "survey provenance show requires <fact_id>.", ExitCode::Usage, vec![]);
         };
+        if fact_id.starts_with("raw_") || fact_id.starts_with("sha256:") || (fact_id.len() == 64 && fact_id.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return self.survey_raw_at(session, args, "survey.provenance.show", fact_id);
+        }
         let requested_anchor = match optional_opt_str_arg(args, "as_of") { Ok(v) => v, Err(m) => return self.reply_refusal("survey.provenance.show", 201, "InvalidAsOf", m, ExitCode::Usage, vec![]) };
         let expected_sha = match optional_opt_str_arg(args, "expected_sha256") {
             Ok(Some(s)) => {
@@ -3797,41 +3800,8 @@ impl ServiceNode {
             self.latest_anchor_id.as_deref().and_then(|aid| self.anchor_at(aid))
         };
         let served_anchor = anchor_obj.map(|a| a.anchor_id.clone());
-        let src_cap = anchor_obj.and_then(|a| a.contexts.get(&ContextId::CellSrc)).map_or_else(|| self.ledger.head(ContextId::CellSrc).seq, |h| h.seq);
         let fil_cap = anchor_obj.and_then(|a| a.contexts.get(&ContextId::CellFil)).map_or_else(|| self.ledger.head(ContextId::CellFil).seq, |h| h.seq);
         let no_chain = || self.reply_refusal("survey.provenance.show", 246, "NoProvenanceChain", "No verified provenance chain available for requested fact at this cut.", ExitCode::DomainLaw, vec![]);
-
-        if fact_id.starts_with("raw_") {
-            for batch in self.ledger.batches_for(ContextId::CellSrc).iter().rev() {
-                if batch.seq > src_cap { continue; }
-                for delta in batch.deltas.iter().rev() {
-                    if delta.kind != "raw.register" { continue; }
-                    let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) else { continue; };
-                    if map.get("raw_id").and_then(JsonValue::as_str) != Some(fact_id) { continue; }
-                    let Some(root) = delta.cas_root else { return no_chain(); };
-                    let Ok((_, stored)) = self.cas.get_verified(root) else { return no_chain(); };
-                    let actual_sha = hex_bytes(&sha256_bytes(&stored));
-                    if map.get("raw_sha256").and_then(JsonValue::as_str) != Some(actual_sha.as_str()) { return no_chain(); }
-                    if let Some(r) = check_reparse(&actual_sha) { return r; }
-                    let mut data = BTreeMap::from([
-                        ("provenance_verified".into(), JsonValue::Bool(true)),
-                        ("kind".into(), JsonValue::string("raw_object")),
-                        ("fact_id".into(), JsonValue::string(fact_id)),
-                        ("owning_context".into(), JsonValue::string("CELL-SRC")),
-                        ("cell_src_seq".into(), JsonValue::unsigned(batch.seq)),
-                        ("batch_digest".into(), JsonValue::string(batch.digest().to_hex())),
-                        ("cas_blake3".into(), JsonValue::string(root.to_hex())),
-                        ("raw_sha256".into(), JsonValue::string(&actual_sha)),
-                        ("bytes".into(), JsonValue::unsigned(stored.len() as u64)),
-                    ]);
-                    for k in ["source_key", "locator", "host_class", "recorded_at_unix"] {
-                        if let Some(v) = map.get(k) { data.insert(k.to_owned(), v.clone()); }
-                    }
-                    return self.reply_ok("survey.provenance.show", served_anchor, data, format!("provenance verified for {fact_id} (CELL-SRC seq {})", batch.seq));
-                }
-            }
-            return no_chain();
-        }
 
         if !session.roles.contains(&ServiceRoleCap::OperatorRead) {
             return no_chain();
@@ -3842,14 +3812,14 @@ impl ServiceNode {
             let Some(ref aid) = served_anchor else { return no_chain(); };
             return match self.read_extracted_filing_at(session, fact_id, aid, None, None, "survey.provenance.show") {
                 Ok(fpline_claim::Projected::Visible(view)) => {
-                    let Ok((_, raw_bytes)) = self.cas.get_verified(view.raw_cas_root) else {
+                    let Ok(raw) = self.cas.verify_object(view.raw_cas_root) else {
                         return no_chain();
                     };
-                    if self.cas.get_verified(view.fact_cas_root).is_err() {
+                    if self.cas.verify_object(view.fact_cas_root).is_err() {
                         return no_chain();
                     }
                     let src_sha = view.fact.source_sha256().to_hex();
-                    if hex_bytes(&sha256_bytes(&raw_bytes)) != src_sha {
+                    if raw.raw_sha256_hex() != src_sha {
                         return no_chain();
                     }
                     if let Some(r) = check_reparse(&src_sha) { return r; }
@@ -3906,67 +3876,132 @@ impl ServiceNode {
         no_chain()
     }
 
-    /// `fpline survey raw get <raw_id>` (`BD-050`, §47, read GSL): returns CAS-verified raw bytes
-    /// and SHA-256 provenance for a committed `CELL-SRC` `RawObject` at an anchor cut.
+    /// Look up the receipt at the requested cut before opening any bytes. The
+    /// short identifier names the Merkle root, whereas the full hash names the
+    /// exact transferred bytes. Neither is authority to open an arbitrary root.
     pub(crate) fn handle_survey_raw_get(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
-        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.raw.get", &e); }
-        let raw_id = args.get("raw_id").or_else(|| args.get("id")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty());
-        let Some(raw_id) = raw_id else {
-            return self.reply_refusal("survey.raw.get", 201, "MissingRawId", "survey raw get requires <raw_id>.", ExitCode::Usage, vec![]);
+        let verb = "survey.raw.get";
+        if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err(verb, &e); }
+        let Some(key) = args.get("raw_id").or_else(|| args.get("id")).and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            return self.reply_refusal(verb, 201, "MissingRawId", "Supply the source SHA-256 or raw identifier.", ExitCode::Usage, vec![]);
         };
-        let requested_anchor = match optional_opt_str_arg(args, "as_of") { Ok(v) => v, Err(m) => return self.reply_refusal("survey.raw.get", 201, "InvalidAsOf", m, ExitCode::Usage, vec![]) };
-        let expected_sha = match optional_opt_str_arg(args, "expected_sha256") {
-            Ok(Some(s)) => {
-                let norm = s.trim().to_ascii_lowercase();
-                if norm.len() != 64 || !norm.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-                    return self.reply_refusal("survey.raw.get", 201, "InvalidExpectedSha256", "expected_sha256 must be 64 hex characters.", ExitCode::Usage, vec![]);
-                }
-                Some(norm)
-            }
-            Ok(None) => None,
-            Err(m) => return self.reply_refusal("survey.raw.get", 201, "InvalidExpectedSha256", m, ExitCode::Usage, vec![]),
-        };
-        let anchor_obj = if let Some(ref aid) = requested_anchor {
-            let Some(a) = self.anchor_at(aid) else {
-                return self.reply_refusal("survey.raw.get", 561, "UnknownAnchor", &format!("Requested anchor '{aid}' does not exist."), ExitCode::Conflict, vec![]);
-            };
-            Some(a)
-        } else {
-            self.latest_anchor_id.as_deref().and_then(|aid| self.anchor_at(aid))
-        };
-        let served_anchor = anchor_obj.map(|a| a.anchor_id.clone());
-        let src_cap = anchor_obj.and_then(|a| a.contexts.get(&ContextId::CellSrc)).map_or_else(|| self.ledger.head(ContextId::CellSrc).seq, |h| h.seq);
-        let no_chain = || self.reply_refusal("survey.raw.get", 246, "NoProvenanceChain", "No verified RawObject available for requested raw_id at this cut.", ExitCode::DomainLaw, vec![]);
+        self.survey_raw_at(session, args, verb, key)
+    }
 
+    fn survey_raw_at(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str, key: &str) -> ServiceReply {
+        use std::io::Read;
+        let bytes_requested = verb == "survey.raw.get";
+        let invalid = |title: &str, why: &str| self.reply_refusal(verb, 201, title, why, ExitCode::Usage, vec![]);
+        let no_chain = || self.reply_refusal(verb, 246, "NoProvenanceChain", "No verified RawObject available at this cut.", ExitCode::DomainLaw, vec![]);
+        let as_of = match optional_opt_str_arg(args, "as_of") { Ok(v) => v, Err(m) => return invalid("InvalidAsOf", m) };
+        let expected = match optional_opt_str_arg(args, "expected_sha256") {
+            Ok(Some(s)) if s.trim().len() == 64 && s.trim().bytes().all(|b| b.is_ascii_hexdigit()) => Some(s.trim().to_ascii_lowercase()),
+            Ok(None) => None,
+            _ => return invalid("InvalidExpectedSha256", "expected_sha256 must be 64 hex characters."),
+        };
+        let hash_key = key.strip_prefix("sha256:").unwrap_or(key);
+        let by_hash = hash_key.len() == 64 && hash_key.bytes().all(|b| b.is_ascii_hexdigit());
+        let page_error = || invalid("InvalidByteRange", "Use --limit 1 through 262144. For continuation supply --byte-offset, --as-of and the full source SHA-256.");
+        let limit = match args.get("limit") {
+            Some(v) => match json_u64(v).filter(|n| (1..=262144).contains(n)) { Some(n) if bytes_requested => Some(n), _ => return page_error() },
+            None => None,
+        };
+        let offset = match args.get("byte_offset") {
+            Some(v) => match json_u64(v) { Some(n) if limit.is_some() => n, _ => return page_error() },
+            None => 0,
+        };
+        if offset > 0 && (as_of.is_none() || (!by_hash && expected.is_none())) { return page_error(); }
+        let Some(id) = as_of.as_deref().or(self.latest_anchor_id.as_deref()) else { return no_chain(); };
+        let Some(anchor) = self.anchor_at(id) else {
+            return self.reply_refusal(verb, 561, "UnknownAnchor", "The requested anchor is unavailable.", ExitCode::Conflict, vec![]);
+        };
+        let Some(head) = anchor.contexts.get(&ContextId::CellSrc) else { return no_chain(); };
+        let mut denied = false;
         for batch in self.ledger.batches_for(ContextId::CellSrc).iter().rev() {
-            if batch.seq > src_cap { continue; }
+            if batch.seq > head.seq { continue; }
             for delta in batch.deltas.iter().rev() {
-                if delta.kind != "raw.register" { continue; }
+                let harvested = delta.kind == "harvest.run";
+                if !harvested && delta.kind != "raw.register" { continue; }
+                let Some(root) = delta.cas_root else { continue; };
+                let root_hex = root.to_hex();
+                let raw_id = format!("raw_{}", &root_hex[..16]);
+                if !by_hash && key != raw_id { continue; }
                 let Ok(JsonValue::Object(map)) = json::parse(&delta.payload) else { continue; };
-                if map.get("raw_id").and_then(JsonValue::as_str) != Some(raw_id) { continue; }
-                let Some(root) = delta.cas_root else { return no_chain(); };
-                let Ok((_, stored)) = self.cas.get_verified(root) else { return no_chain(); };
-                let actual_sha = hex_bytes(&sha256_bytes(&stored));
-                if map.get("raw_sha256").and_then(JsonValue::as_str) != Some(actual_sha.as_str()) { return no_chain(); }
-                if let Some(ref exp) = expected_sha && exp != &actual_sha {
-                    return self.reply_refusal("survey.raw.get", 247, "ReparseMismatch", &format!("Verified raw SHA-256 {actual_sha} disagrees with expected {exp}."), ExitCode::DomainLaw, vec![]);
+                let field = |k: &str| map.get(k).and_then(JsonValue::as_str);
+                let Some(sha) = field("raw_sha256") else { continue; };
+                if by_hash && !sha.eq_ignore_ascii_case(hash_key) { continue; }
+                // The original grant is audit evidence only. Recheck both the
+                // session and the current policy even on historical reads.
+                let permitted = || {
+                    #[cfg(feature = "m0")]
+                    { crate::harvester::authority::permits_replay(&self.data_dir, &session.world.to_string(), &map) }
+                    #[cfg(not(feature = "m0"))]
+                    { false }
+                };
+                if harvested {
+                    if !session.roles.contains(&ServiceRoleCap::OperatorRead) && !session.roles.contains(&ServiceRoleCap::Harvester) { continue; }
+                    if !permitted() { denied = true; continue; }
+                    #[cfg(feature = "m0")]
+                    if !crate::harvester::authority::capture_matches(&self.data_dir, &map, &delta.payload) { return no_chain(); }
+                } else if field("raw_id") != Some(raw_id.as_str()) { return no_chain(); }
+                if delta.lane != "harvester" || field("source_key") != Some(delta.subject.as_str())
+                    || field("cas_root") != Some(root_hex.as_str()) { return no_chain(); }
+                let Ok(mut reader) = self.cas.open_verified(root) else { return no_chain(); };
+                let total = reader.manifest().total_bytes;
+                if map.get("bytes").and_then(json_u64) != Some(total) || sha != reader.manifest().raw_sha256_hex() { return no_chain(); }
+                if expected.as_deref().is_some_and(|exp| exp != sha) {
+                    return self.reply_refusal(verb, 247, "ReparseMismatch", "The verified source SHA-256 differs from the expected digest.", ExitCode::DomainLaw, vec![]);
                 }
-                let raw_utf8 = std::str::from_utf8(&stored).ok().map(JsonValue::string).unwrap_or(JsonValue::Null);
                 let mut data = BTreeMap::from([
-                    ("raw_id".into(), JsonValue::string(raw_id)),
+                    ("raw_id".into(), JsonValue::string(&raw_id)),
                     ("cell_src_seq".into(), JsonValue::unsigned(batch.seq)),
                     ("batch_digest".into(), JsonValue::string(batch.digest().to_hex())),
-                    ("cas_blake3".into(), JsonValue::string(root.to_hex())),
-                    ("raw_sha256".into(), JsonValue::string(&actual_sha)),
-                    ("bytes".into(), JsonValue::unsigned(stored.len() as u64)),
-                    ("raw_hex".into(), JsonValue::string(hex_bytes(&stored))),
-                    ("raw_utf8".into(), raw_utf8),
+                    ("cas_blake3".into(), JsonValue::string(root_hex)),
+                    ("raw_sha256".into(), JsonValue::string(sha)),
+                    ("bytes".into(), JsonValue::unsigned(total)),
                 ]);
                 for k in ["source_key", "locator", "host_class", "recorded_at_unix"] {
                     if let Some(v) = map.get(k) { data.insert(k.to_owned(), v.clone()); }
                 }
-                return self.reply_ok("survey.raw.get", served_anchor, data, format!("retrieved verified RawObject {raw_id} ({} bytes)", stored.len()));
+                if harvested {
+                    let Some(endpoint) = field("endpoint") else { return no_chain(); };
+                    data.insert("locator".into(), JsonValue::string(endpoint));
+                    for k in ["request_id", "feed", "retrieved_at_unix", "loopback_fixture", "policy_version"] {
+                        if let Some(v) = map.get(k) { data.insert(k.to_owned(), v.clone()); }
+                    }
+                }
+                let summary = if bytes_requested {
+                    if offset >= total && offset != 0 { return page_error(); }
+                    let count = limit.unwrap_or(total).min(total - offset);
+                    if count > (json::MAX_BYTES / 2) as u64 { return page_error(); }
+                    if offset > 0 && std::io::copy(&mut reader.by_ref().take(offset), &mut std::io::sink()).ok() != Some(offset) { return no_chain(); }
+                    let mut bytes = vec![0; count as usize];
+                    if reader.read_exact(&mut bytes).is_err() { return no_chain(); }
+                    if limit.is_some() {
+                        let end = offset + count;
+                        data.insert("byte_offset".into(), JsonValue::unsigned(offset));
+                        data.insert("page_bytes".into(), JsonValue::unsigned(count));
+                        data.insert("next_offset".into(), if end < total { JsonValue::unsigned(end) } else { JsonValue::Null });
+                    } else {
+                        data.insert("raw_utf8".into(), std::str::from_utf8(&bytes).ok().map(JsonValue::string).unwrap_or(JsonValue::Null));
+                    }
+                    data.insert("raw_hex".into(), JsonValue::string(hex_bytes(&bytes)));
+                    format!("retrieved {count} verified bytes of {raw_id} at offset {offset}")
+                } else {
+                    data.insert("provenance_verified".into(), JsonValue::Bool(true));
+                    data.insert("kind".into(), JsonValue::string("raw_object"));
+                    data.insert("fact_id".into(), JsonValue::string(key));
+                    data.insert("owning_context".into(), JsonValue::string("CELL-SRC"));
+                    format!("provenance verified for {raw_id} (CELL-SRC seq {})", batch.seq)
+                };
+                if harvested && !permitted() { denied = true; continue; }
+                let reply = self.reply_ok(verb, Some(anchor.anchor_id.clone()), data, summary);
+                if reply.envelope.encode_line().is_err() { return page_error(); }
+                return reply;
             }
+        }
+        if denied {
+            return self.reply_refusal(verb, 344, "GrantConditionsExceeded", "The current grant does not authorize this raw read.", ExitCode::Authorization, vec![]);
         }
         no_chain()
     }

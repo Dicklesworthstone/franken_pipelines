@@ -42,6 +42,10 @@ fn directory(tag: &str) -> PathBuf {
 }
 
 fn open(root: &Path, robots: bool) -> Result<HarvesterEngine, String> {
+    open_at(root, robots, START)
+}
+
+fn open_at(root: &Path, robots: bool, at: i64) -> Result<HarvesterEngine, String> {
     let mut config = HarvesterConfig::new(root.to_owned());
     config.allow_loopback = true;
     config.outbox_mode = true;
@@ -54,7 +58,7 @@ fn open(root: &Path, robots: bool) -> Result<HarvesterEngine, String> {
             initial_backoff_seconds: 2,
             maximum_backoff_seconds: 60,
         }],
-        START,
+        at,
     )
 }
 
@@ -163,6 +167,123 @@ impl Drop for Server {
         self.stop.store(true, Ordering::Relaxed);
         self.worker.take().unwrap().join().unwrap();
     }
+}
+
+#[test]
+fn raw_hash_read_follows_the_committed_outbox_and_current_grant() {
+    use fpline_core::{DeploymentId, Opid, WorldId};
+    use fpline_envelope::ExitCode;
+    use fpline_service::{
+        CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap, SessionCredential,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let server = Server::start();
+    let dir = directory("raw-read");
+    let world = WorldId::ShadowOperator {
+        deployment: DeploymentId::new("deplocal").unwrap(),
+        opid: Opid::new(1).unwrap(),
+    };
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, world.clone(), [37; 32], None).unwrap();
+    let issue = |node: &mut ServiceNode, operator: bool| {
+        let mut roles = BTreeSet::from([ServiceRoleCap::PublicRead]);
+        if operator { roles.insert(ServiceRoleCap::OperatorRead); }
+        node.sessions_mut().issue(
+            if operator { "operator" } else { "public" }, roles, CallerSurface::InteractiveHuman,
+            "fplined", 501,
+        )
+    };
+    let operator = issue(&mut node, true);
+    let public = issue(&mut node, false);
+    let sha = "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df";
+    let call = |node: &mut ServiceNode, session: &SessionCredential, verb: &str, args| {
+        node.dispatch(ServiceRequest {
+            credential: session.clone(), peer_uid: 501, audience: "fplined".into(),
+            verb: verb.into(), args, idempotency_key: None,
+        })
+    };
+    let prior = call(&mut node, &operator, "anchor.show", BTreeMap::new());
+    let before = prior.envelope.data()["anchor_id"].clone();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let endpoint = server.endpoint.as_str();
+    let routes = [("fixture", "test", endpoint)];
+    loopback_policy::install(&dir, now, &routes);
+    let mut engine = open_at(&dir, false, now).unwrap();
+    let mut item = work("lookup", endpoint);
+    item.terms_reviewed_at_unix = now;
+    let HarvestItemOutcome::Stored { cas_root, raw_sha256, cell_src_seq, .. } =
+        fetch(&mut engine, item, now).unwrap() else { panic!("missing real capture") };
+    assert_eq!(raw_sha256, sha);
+    assert_eq!(cell_src_seq, 0, "the outbox is not an authority commit");
+    drop(engine);
+    let root = fpline_core::Digest::parse_hex(&cas_root).unwrap();
+    let manifest = node.cas().verify_object(root).unwrap();
+    let chunk = node.cas().chunk_path(manifest.chunks[0].digest);
+    let head = node.ledger().head(fpline_ledger::ContextId::CellSrc).seq;
+    fs::write(&chunk, b"ox").unwrap();
+    assert!(node.drain_harvester_outbox().unwrap_err().contains("unverified raw object"));
+    assert_eq!(node.ledger().head(fpline_ledger::ContextId::CellSrc).seq, head);
+    assert_eq!(fs::read_dir(dir.join("harvester/outbox")).unwrap().count(), 1);
+    fs::write(&chunk, b"ok").unwrap();
+    assert_eq!(node.drain_harvester_outbox().unwrap(), 1);
+    let read = |node: &mut ServiceNode, cred: &SessionCredential, cut: Option<JsonValue>| {
+        let mut args = BTreeMap::from([("raw_id".to_owned(), JsonValue::string(sha))]);
+        if let Some(anchor) = cut { args.insert("as_of".into(), anchor); }
+        call(node, cred, "survey.raw.get", args)
+    };
+    let past = read(&mut node, &operator, Some(before));
+    assert_eq!(past.envelope.refusal().unwrap().code(), 246);
+    let hidden = read(&mut node, &public, None);
+    assert_eq!(hidden.envelope.refusal().unwrap().code(), 246);
+    assert!(!hidden.envelope.data().contains_key("raw_hex"));
+    let fetched = read(&mut node, &operator, None);
+    assert_eq!(fetched.exit, ExitCode::Ok, "{}", fetched.human);
+    let data = fetched.envelope.data();
+    assert_eq!(data["cas_blake3"], JsonValue::string(&cas_root));
+    assert_eq!(data["raw_id"], JsonValue::string(format!("raw_{}", &cas_root[..16])));
+    assert_eq!(data["raw_hex"], JsonValue::string("6f6b"));
+    assert_eq!(data["locator"], JsonValue::string(endpoint));
+    assert_eq!(data["request_id"], JsonValue::string("lookup"));
+    assert_eq!(data["loopback_fixture"], JsonValue::Bool(true));
+    let cut = JsonValue::string(fetched.envelope.anchor().unwrap());
+    let provenance = call(&mut node, &operator, "survey.provenance.show",
+        BTreeMap::from([("fact_id".into(), data["raw_id"].clone())]));
+    assert_eq!(provenance.exit, ExitCode::Ok);
+    assert_eq!(provenance.envelope.data()["batch_digest"], data["batch_digest"]);
+    assert!(!provenance.envelope.data().contains_key("raw_hex"));
+    drop(node);
+    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, world, [37; 32], None).unwrap();
+    let operator = issue(&mut node, true);
+    assert_eq!(read(&mut node, &operator, Some(cut.clone())).exit, ExitCode::Ok);
+    // A checksummed binding to the same route but another acquisition
+    // cannot prove that this request produced the committed object.
+    let req = fpline_core::hash::hash(b"fpline.harvest.req.v1:lookup");
+    let binding = dir.join("harvester/bindings").join(format!("{}.json", req.to_hex()));
+    let original = fs::read(&binding).unwrap();
+    for digest in [None, Some(fpline_core::hash::hash(b"other payload"))] {
+        let unbound = fpline_harvest::plan_codec::encode_capture_binding(
+            "lookup", "fixture", "test", endpoint, digest,
+        ).unwrap();
+        assert!(fpline_harvest::plan_codec::verify_harvest_binding_envelope(
+            &unbound, "test", "lookup", "fixture", "test", endpoint,
+        ).unwrap());
+        fs::write(&binding, unbound).unwrap();
+        let refused = read(&mut node, &operator, Some(cut.clone()));
+        assert_eq!(refused.envelope.refusal().unwrap().code(), 246);
+        assert!(!refused.envelope.data().contains_key("raw_hex"));
+    }
+    fs::write(&binding, original).unwrap();
+    assert_eq!(read(&mut node, &operator, Some(cut.clone())).exit, ExitCode::Ok);
+    // Changing the policy invalidates the old receipt, even when the same
+    // route remains present. A historical anchor cannot restore a grant.
+    for routes in [&routes[..], &[][..]] {
+        loopback_policy::install(&dir, now - 1, routes);
+        let refused = read(&mut node, &operator, Some(cut.clone()));
+        assert_eq!(refused.envelope.refusal().unwrap().code(), 344);
+        assert!(!refused.envelope.data().contains_key("raw_hex"));
+        assert!(!refused.envelope.data().contains_key("locator"));
+    }
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
 }
 
 #[test]

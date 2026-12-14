@@ -915,7 +915,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "survey_provenance_show",
         "Verify and display full raw/CAS provenance chain for a committed CELL-SRC raw_ object or CELL-FIL filing fact (refuses 246 NoProvenanceChain if missing/broken, 247 ReparseMismatch on digest disagreement; BD-050/BD-051/BD-099).",
         vec![
-            Argument { position: Some(0), ..str_arg("fact_id", "Fact or RawObject identifier (raw_..., ff_..., or scalar fact_id).", true) },
+            Argument { position: Some(0), ..str_arg("fact_id", "Fact identifier, raw_ identifier, or source SHA-256.", true) },
             str_arg("as_of", "Optional retained anchor ID cut.", false),
             str_arg("expected_sha256", "Optional 64-hex expected raw SHA-256 (disagreement refuses 247 ReparseMismatch).", false),
         ],
@@ -924,9 +924,11 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "survey.raw.get",
         "survey_raw_get",
-        "Retrieve CAS-verified raw bytes and SHA-256 provenance for a committed CELL-SRC RawObject at an anchor cut (refuses 246 NoProvenanceChain or 247 ReparseMismatch; BD-050).",
+        "Retrieve verified source bytes at a retained anchor. Large objects support hex pages with --limit and --byte-offset.",
         vec![
-            Argument { position: Some(0), ..str_arg("raw_id", "RawObject identifier (raw_...).", true) },
+            Argument { position: Some(0), ..str_arg("raw_id", "Source SHA-256 (64 hex digits, optionally prefixed with sha256:) or raw_ identifier.", true) },
+            number_arg("limit", "Return up to 262144 bytes in raw_hex. A null next_offset marks the last page."),
+            number_arg("byte_offset", "Start at next_offset. Continuations need --limit, --as-of and the source SHA-256 as identifier or --expected-sha256."),
             str_arg("as_of", "Optional retained anchor ID cut.", false),
             str_arg("expected_sha256", "Optional 64-hex expected raw SHA-256 (disagreement refuses 247 ReparseMismatch).", false),
         ],
@@ -1355,6 +1357,7 @@ mod tests {
             ("survey.source.check", &["survey", "source", "check", "ferc.ecollection", "--param", "month=11", "--param", "year=2026", "--link-check", "--peer-uid", "1000"], &["source_key", "params", "link_check"]),
             ("survey.provenance.show", &["survey", "provenance", "show", "raw_0123456789abcdef", "--as-of", "anc_0000000000000001", "--expected-sha256", "0000000000000000000000000000000000000000000000000000000000000000", "--peer-uid", "1000"], &["fact_id", "as_of", "expected_sha256"]),
             ("survey.raw.get", &["survey", "raw", "get", "raw_0123456789abcdef", "--as-of", "anc_0000000000000001", "--peer-uid", "1000"], &["raw_id", "as_of"]),
+            ("survey.raw.get", &["survey", "raw", "get", "aaaabbbbccccddddaaaabbbbccccddddaaaabbbbccccddddaaaabbbbccccdddd", "--as-of", "anc_0000000000000001", "--byte-offset", "4096", "--limit", "4096", "--peer-uid", "1000"], &["raw_id", "as_of", "byte_offset", "limit"]),
             ("survey.vintage.list", &["survey", "vintage", "list", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--peer-uid", "1000"], &["source_key", "respondent_id", "schedule", "concept_or_line", "period_key"]),
             ("survey.vintage.diff", &["survey", "vintage", "diff", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--from-vintage", "v1", "--to-vintage", "v2", "--peer-uid", "1000"], &["source_key", "respondent_id", "from_vintage", "to_vintage"]),
             ("survey.vintage.get", &["survey", "vintage", "get", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--as-of", "2026-08-19", "--read-mode", "operational", "--policy", "latest_as_known_at", "--require-resolved", "--peer-uid", "1000"], &["source_key", "respondent_id", "schedule", "concept_or_line", "period_key", "as_of", "read_mode", "policy", "require_resolved"]),

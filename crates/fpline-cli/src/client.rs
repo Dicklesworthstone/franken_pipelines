@@ -338,8 +338,18 @@ fn parse_daemon_command_opt(
                 }
                 i += 2;
             }
+            "--byte-offset" if verb == "survey.raw.get" && i + 1 < rest.len() => {
+                let offset: u64 = rest[i + 1].parse().map_err(|_| "invalid --byte-offset")?;
+                if args.insert("byte_offset".into(), JsonValue::unsigned(offset)).is_some() {
+                    return Err("supply --byte-offset once");
+                }
+                i += 2;
+            }
             "--limit" if i + 1 < rest.len() => {
                 let n: u64 = rest[i + 1].parse().map_err(|_| "invalid --limit")?;
+                if verb == "survey.raw.get" && (!(1..=262144).contains(&n) || args.contains_key("limit")) {
+                    return Err("supply one --limit between 1 and 262144 bytes");
+                }
                 args.insert("limit".into(), JsonValue::unsigned(n));
                 i += 2;
             }
@@ -3893,6 +3903,15 @@ mod wave20_route_tests {
         let rget = parse_daemon_command(&["survey", "raw", "get", "raw_0123456789abcdef", "--as-of", "anc_0000000000000001", "--peer-uid", "1000"]).unwrap().unwrap();
         assert_eq!(rget.verb, "survey.raw.get");
         assert_eq!(rget.args.get("raw_id"), Some(&JsonValue::string("raw_0123456789abcdef")));
+        let sha = "a".repeat(64);
+        let page = parse_daemon_command(&["survey", "raw", "get", &sha, "--limit", "5", "--byte-offset", "10",
+            "--as-of", "anc_0000000000000001", "--peer-uid", "1000"]).unwrap().unwrap();
+        assert_eq!(page.args.get("raw_id"), Some(&JsonValue::string(&sha)));
+        assert_eq!(page.args.get("byte_offset"), Some(&JsonValue::unsigned(10)));
+        assert_eq!(page.args.get("limit"), Some(&JsonValue::unsigned(5)));
+        for flags in [["--limit", "0"], ["--limit", "262145"], ["--byte-offset", "-1"]] {
+            assert!(parse_daemon_command(&["survey", "raw", "get", &sha, flags[0], flags[1], "--peer-uid", "1000"]).is_err());
+        }
 
         let vlist = parse_daemon_command(&["survey", "vintage", "list", "--source-key", "ferc.form2", "--respondent-id", "C000640", "--schedule", "p.521", "--concept-or-line", "l1", "--period-key", "FY2025", "--bundle-json", r#"{"facts":[]}"#, "--peer-uid", "1000"]).unwrap().unwrap();
         assert_eq!(vlist.verb, "survey.vintage.list");

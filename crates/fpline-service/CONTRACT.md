@@ -223,6 +223,30 @@ not establish that property.
 
 ## Durable governed capture (partial BD-050)
 
+`survey raw get <sha256>` and `survey provenance show <sha256>` accept the
+64 hexadecimal digits of the source SHA-256, a `sha256:` prefix, or the
+existing `raw_<16 hex digits>` identifier. Both verify the entire object
+against its receipt at the retained `CELL-SRC` cut. Provenance omits body
+bytes. Missing or broken chains refuse 246 and a conflicting
+`--expected-sha256` refuses 247.
+
+For large objects, start with `survey raw get <sha256> --limit 262144`.
+Append the decoded `raw_hex` of each page in order. Repeat with the same
+digest and limit, `--as-of <first reply anchor>` and
+`--byte-offset <next_offset>` until `next_offset` is null. Each page reports
+`page_bytes` and the full object's `bytes`. A short ID also needs
+`--expected-sha256` for continuation. An unpaged result that exceeds the
+wire limit refuses 201 without truncation.
+
+Manual registrations retain their public read behavior. Under `m0`, reading a
+local loopback capture also requires operator or harvester access and a
+current, identical grant in the local shadow world, even at an earlier cut.
+Changing the grant refuses 344. The daemon verifies the raw object before
+committing a new capture from the outbox. Replay checks the per-request
+binding against the entire committed payload. Older route-only bindings
+still suppress repeat requests and do not authorize reads. Live governed
+captures retain the separate source and disclosure checks described below.
+
 Under `m0`, `harvest_store::GovernedCaptureStore` composes actual admitted
 `HarvestPlan` requests, the shared host governor, CAS and `CELL-SRC`. It borrows
 the authority owner's existing ledger and CAS rather than opening a second
