@@ -1955,6 +1955,9 @@ impl ServiceNode {
         if ka_id == "KA-RB-03" && self.filing_reads.is_some() {
             return self.run_keystone_known_answer(session, args, verb);
         }
+        if ka_id == "KA-MEAS-03" {
+            return self.run_fuel_reproduction(session, args);
+        }
         if ka_id == "KA-MEAS-02"
             || (ka_id == "KA-RB-04" && (self.filing_reads.is_some()
                 || args.contains_key("company_id") || args.contains_key("report_year")))

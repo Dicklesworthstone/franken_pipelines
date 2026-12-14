@@ -58,6 +58,7 @@ fn identity(filing: &Filing) -> Args {
 enum Case {
     Complete, ChangedOracle, MissingLauf, HiddenLauf, RawAbsentLauf, SwappedFacts,
     Retention, RetentionAbsent, RetentionConcealed, RetentionSwapped,
+    E104(Option<&'static str>),
 }
 
 const EXTRAS: [(&str, &str, &str); 3] = [
@@ -78,7 +79,8 @@ fn setup_panel(case: Case) -> Panel {
         let (period, amount) = if line == "32" && raw_absent { ("q4", "17") } else { ("annual", amount) };
         (line, name, period, None, "520", amount)
     }).collect();
-    let retention = matches!(case, Case::Retention | Case::RetentionAbsent | Case::RetentionConcealed | Case::RetentionSwapped);
+    let retention = matches!(case, Case::Retention | Case::RetentionAbsent | Case::RetentionConcealed
+        | Case::RetentionSwapped | Case::E104(_));
     let cut = if retention { 48 } else { CUT };
     let mut names = LINES.map(|(_,name,_)| name).to_vec();
     if retention {
@@ -88,7 +90,12 @@ fn setup_panel(case: Case) -> Panel {
             source_rows.push((slot, name, period, None, "520", amount));
         }
     }
-    let filing = Filing::from_rows(None, false, &names, &source_rows);
+    let filing = if matches!(case, Case::E104(_)) {
+        let release = FilingRelease { ns: NS, entry: ENTRY, year: 2025, filing_id: id("synthetic-fuel-4"), published: 5 };
+        Filing::from_release_for_cid("C000626", release, None, false, &names, &source_rows)
+    } else {
+        Filing::from_rows(None, false, &names, &source_rows)
+    };
     let mut rig = Rig::new(std::slice::from_ref(&filing));
     let absent = match case {
         Case::MissingLauf | Case::HiddenLauf => Some("32"),
@@ -104,7 +111,9 @@ fn setup_panel(case: Case) -> Panel {
     if matches!(case, Case::HiddenLauf) { binding[2] = JsonValue::Null; }
     if matches!(case, Case::SwappedFacts) { binding.swap(0, 1); }
     let view = visible(filing.facts["16"].fact().project(&rig.fixture.context()).unwrap()).unwrap();
-    let mut row = identity(&filing);
+    let mut subject = identity(&filing);
+    if matches!(case, Case::E104(_)) { subject.insert("cid".into(), text("C000626")); }
+    let mut row = subject.clone();
     row.insert("lines".into(), JsonValue::Array(binding.to_vec()));
     if retention {
         let mut extra_ids = EXTRAS.map(|(_, slot, _)| text(filing.facts[slot].fact().id().as_str()));
@@ -137,7 +146,7 @@ fn setup_panel(case: Case) -> Panel {
     let snapshot = json::encode(&manifest).unwrap();
     let links = linkbase().into_bytes();
     // Expected row flags are fixed independently of the computation under test.
-    let mut expected = identity(&filing);
+    let mut expected = subject.clone();
     expected.extend([
         ("receipts_state".into(), text("positive")),
         ("presence".into(), JsonValue::Array([true, !raw_absent, true].map(JsonValue::Bool).to_vec())),
@@ -145,11 +154,22 @@ fn setup_panel(case: Case) -> Panel {
         ("complete_receipts".into(), if raw_absent { JsonValue::Null } else { JsonValue::Bool(!matches!(case, Case::ChangedOracle)) }),
         ("zero_fill_receipts".into(), JsonValue::Bool(!raw_absent)),
     ]);
-    let oracle = json::encode(&object([
+    let mut oracle = object([
         ("schema", text("fpline.page520.oracle/1")), ("snapshot_sha256", text(sha(&snapshot).to_hex())),
         ("linkbase_sha256", text(sha(&links).to_hex())), ("tolerance_sha256", text(sha(TOL).to_hex())),
         ("cut_unix_secs", number(at(cut).unix_seconds())), ("rows", JsonValue::Array(vec![JsonValue::Object(expected)])),
-    ])).unwrap();
+    ]);
+    if let Case::E104(Some(residual)) = case {
+        for (name, line) in [("fuel_used", "25"), ("lauf_32", "32"), ("retained_fuel", "2")] {
+            subject.insert(name.into(), text(filing.facts[line].fact().id().as_str()));
+        }
+        subject.insert("expected_dth".into(), text(residual));
+        owner::map(&mut oracle).insert("schema".into(), text("fpline.page520.oracle/2"));
+        owner::map(&mut oracle).insert("e104".into(), object([
+            ("unit", text("Dth")), ("cases", JsonValue::Array(vec![JsonValue::Object(subject)])),
+        ]));
+    }
+    let oracle = json::encode(&oracle).unwrap();
     capture_panel(rig, old_anchor, fact_ids, &snapshot, &links, &oracle, 50)
 }
 
@@ -218,6 +238,49 @@ fn withheld(reply: &ServiceReply) {
     refused(reply, 270);
     for field in ["rows","filed_arithmetic","complete_receipts","zero_fill_receipts","changed","oracle_sha256"] {
         assert!(reply.envelope.data().get(field).is_none(), "withheld result exposed {field}");
+    }
+}
+
+#[test]
+fn e104_compares_the_pinned_filed_element_and_preserves_all_missing_slots() {
+    // Filed retained fuel alone gives 21 - (20 + -3) = 4. The additional
+    // retained LAUF of 2 belongs only to the broader gas ledger.
+    for (expected, matched, missing, mismatched, arithmetic) in [
+        (Some("4"), 1, 13, 0, "incomplete"),
+        (Some("5"), 0, 13, 1, "mismatch"),
+        (None, 0, 14, 0, "incomplete"),
+    ] {
+        let mut panel = setup_panel(Case::E104(expected)).deploy(true);
+        let heads = panel.rig.node.ledger().all_heads();
+        let mut args = Args::from([
+            ("ka_id".into(), text("KA-MEAS-03")), ("as_of".into(), text(&panel.anchor)),
+            ("oracle".into(), text(&panel.oracle)), ("allow_older_cut".into(), JsonValue::Bool(true)),
+        ]);
+        let answer = call(&mut panel.rig, "ratebase.known_answer", args.clone(), None);
+        refused(&answer, 270);
+        let data = answer.envelope.data();
+        assert_eq!(data["verdict"], text("unqualified"));
+        assert_eq!(data["arithmetic"], text(arithmetic));
+        assert_eq!(data["oracle_sha256"], text(&panel.oracle));
+        assert_eq!(data["matched"], number(matched));
+        assert_eq!(data["missing"], number(missing));
+        assert_eq!(data["mismatched"], number(mismatched));
+        let cases = array(&data["cases"]);
+        assert_eq!(cases.len(), 14);
+        let row = cases.iter().find(|row| row.get("cid") == Some(&text("C000626"))
+            && row.get("year") == Some(&number(2025))).unwrap();
+        assert_eq!(row.get("observed_dth"), Some(&text("4")));
+        assert_eq!(row.get("expected_dth"), Some(&expected.map_or(JsonValue::Null, text)));
+        assert_eq!(row.get("within_bound"), Some(&JsonValue::Bool(true)));
+        assert_eq!(data["excluded"].get("year"), Some(&number(2021)));
+        assert_eq!(data["excluded"].get("retained_element"), Some(&text("retained_lauf")));
+        args.insert("oracle".into(), text(sha(b"another E104 capture").to_hex()));
+        let wrong = call(&mut panel.rig, "ratebase.known_answer", args, None);
+        withheld(&wrong);
+        for field in ["cases", "excluded", "matched", "missing", "mismatched"] {
+            assert!(!wrong.envelope.data().contains_key(field));
+        }
+        assert_eq!(panel.rig.node.ledger().all_heads(), heads);
     }
 }
 

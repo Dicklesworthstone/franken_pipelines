@@ -10,6 +10,7 @@ pub(crate) struct Supplements {
     pub inputs: BTreeMap<CensusKey, RetentionInput>,
     pub locators: BTreeMap<CensusKey, BTreeMap<String, JsonValue>>,
     pub error: Option<RetentionError>,
+    pub e104: Vec<fpline_ratebase::retention::e104::Expected>,
 }
 
 impl Supplements {

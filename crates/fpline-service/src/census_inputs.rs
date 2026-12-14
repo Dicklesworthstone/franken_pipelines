@@ -39,6 +39,7 @@ pub(crate) struct CensusDocuments {
     pub(crate) releases: BTreeMap<String, CensusRelease>,
     pub(crate) roster: Vec<CensusFiling>,
     pub(crate) panel: FrozenCensusPanel,
+    pub(crate) e104: Vec<fpline_ratebase::retention::e104::Expected>,
     pub(crate) concepts: Page520Concepts,
     pub(crate) system_axis: FilingQName,
     pub(crate) members: BTreeMap<FilingDimensionValue, FilingDimensionValue>,
@@ -135,9 +136,53 @@ fn boolean(value: &JsonValue) -> Parsed<bool> {
     match value { JsonValue::Bool(value) => Ok(*value), _ => Err(invalid()) }
 }
 
+/// Only the separately captured comparison document may name expected
+/// residuals. The snapshot, selected ledger and request have no such field.
+fn read_e104(value: &JsonValue) -> Parsed<Vec<fpline_ratebase::retention::e104::Expected>> {
+    use fpline_core::Digest;
+    use fpline_ratebase::retention::e104::Expected;
+    fields(value, &["unit", "cases"])?;
+    if field(value, "unit")? != "Dth" { return Err(invalid()); }
+    let mut seen = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    let mut pins = Vec::new();
+    for row in array(get(value, "cases")?, 15)? {
+        let key = read_key(row)?;
+        if !matches!(key.cid.as_str(), "C000626" | "C000516" | "C000118")
+            || !seen.insert((key.cid.clone(), key.year)) { return Err(invalid()); }
+        let retained = if key.cid.as_str() == "C000118" && key.year == 2021 {
+            "retained_lauf"
+        } else { "retained_fuel" };
+        fields(row, &["cid", "year", "system", "filing_id", "published_unix_secs", "source_sha256",
+            "fuel_used", "lauf_32", retained, "expected_dth"])?;
+        let mut operand = |role: &str| {
+            let token = field(row, role)?;
+            let hash = Digest::parse_hex(token.strip_prefix("ff_").ok_or_else(invalid)?)
+                .map_err(|_| invalid())?;
+            if token != format!("ff_{hash}") || !ids.insert(hash) { return Err(invalid()); }
+            Ok(hash)
+        };
+        let expected = field(row, "expected_dth")?;
+        let expected_dth = expected.parse::<i128>().map_err(|_| invalid())?;
+        if expected_dth.to_string() != expected { return Err(invalid()); }
+        pins.push(Expected {
+            key, filing_id: id(get(row, "filing_id")?)?, source: source(get(row, "source_sha256")?)?,
+            published: instant(row, "published_unix_secs")?,
+            fuel_used: operand("fuel_used")?, lauf_32: operand("lauf_32")?, retained: operand(retained)?,
+            expected_dth,
+        });
+    }
+    Ok(pins)
+}
+
 fn read_panel(value: &JsonValue, manifest: SourceSha256) -> Parsed<FrozenCensusPanel> {
-    fields(value, &["schema", "snapshot_sha256", "linkbase_sha256", "tolerance_sha256", "cut_unix_secs", "rows"])?;
-    if field(value, "schema")? != "fpline.page520.oracle/1" { return Err(invalid()); }
+    let mut keys = vec!["schema", "snapshot_sha256", "linkbase_sha256", "tolerance_sha256", "cut_unix_secs", "rows"];
+    match field(value, "schema")? {
+        "fpline.page520.oracle/1" => (),
+        "fpline.page520.oracle/2" => keys.push("e104"),
+        _ => return Err(invalid()),
+    }
+    fields(value, &keys)?;
     let pins = CensusPins {
         snapshot: source(get(value, "snapshot_sha256")?)?, linkbase: source(get(value, "linkbase_sha256")?)?,
         tolerance_row: source(get(value, "tolerance_sha256")?)?,
@@ -240,7 +285,8 @@ fn read_releases(value: &JsonValue, known: &BTreeSet<FilingDimensionValue>, with
     Ok(releases)
 }
 
-fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -> Parsed<CensusDocuments> {
+fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel,
+    e104: Vec<fpline_ratebase::retention::e104::Expected>) -> Parsed<CensusDocuments> {
     let mut keys = vec!["schema", "cut_unix_secs", "minutes_east_of_utc", "basis", "extraction", "system_axis",
         "members", "totals", "concepts", "calculation_role", "locators", "roster"];
     let schema = field(value, "schema")?;
@@ -272,7 +318,7 @@ fn read_snapshot(value: &JsonValue, linkbase: &[u8], panel: FrozenCensusPanel) -
     let extraction = read_extraction(get(value, "extraction")?)?;
     let releases = value.get("releases").map(|rows| read_releases(rows, &known, schema == "fpline.page520.snapshot/3")).transpose()?.unwrap_or_default();
     let roster = read_roster(get(value, "roster")?, &known, &extraction, &releases)?;
-    Ok(CensusDocuments { releases, roster, panel, concepts, system_axis, members, totals, basis, minutes_east_of_utc, extraction })
+    Ok(CensusDocuments { releases, roster, panel, e104, concepts, system_axis, members, totals, basis, minutes_east_of_utc, extraction })
 }
 
 pub(crate) fn decode(snapshot: &[u8], linkbase: &[u8], tolerance_row: &[u8], oracle: &[u8],
@@ -286,9 +332,12 @@ pub(crate) fn decode(snapshot: &[u8], linkbase: &[u8], tolerance_row: &[u8], ora
     }
     let document = |bytes: &[u8]| json::parse(bytes).map_err(|_| "malformed Page 520 capture");
     tolerance(&document(tolerance_row)?).map_err(|_| "invalid Page 520 tolerance")?;
-    let panel = read_panel(&document(oracle)?, manifest).map_err(|_| "invalid Page 520 oracle member manifest")?;
+    let comparison = document(oracle)?;
+    let e104 = comparison.get("e104").map(read_e104).transpose()
+        .map_err(|_| "invalid E104 comparison pins")?.unwrap_or_default();
+    let panel = read_panel(&comparison, manifest).map_err(|_| "invalid Page 520 oracle member manifest")?;
     if panel.pins != pins { return Err("Page 520 oracle references different source inputs"); }
-    read_snapshot(&document(snapshot)?, linkbase, panel).map_err(|_| "invalid Page 520 filing roster or taxonomy mapping")
+    read_snapshot(&document(snapshot)?, linkbase, panel, e104).map_err(|_| "invalid Page 520 filing roster or taxonomy mapping")
 }
 
 #[cfg(test)]

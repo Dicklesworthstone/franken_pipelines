@@ -129,6 +129,12 @@ impl Filing {
         release: FilingRelease<'_>, quarter: Option<u8>, nil_annual_fuel: bool,
         concepts: &[&str], rows: &[FilingRow<'_>],
     ) -> Self {
+        Self::from_release_for_cid("C001060", release, quarter, nil_annual_fuel, concepts, rows)
+    }
+    fn from_release_for_cid(
+        cid: &str, release: FilingRelease<'_>, quarter: Option<u8>, nil_annual_fuel: bool,
+        concepts: &[&str], rows: &[FilingRow<'_>],
+    ) -> Self {
         let FilingRelease { ns, entry, year, filing_id, published } = release;
         let next_year = year + 1;
         let mut extra_elements = BTreeSet::from(["SystemAxis", "Main"]);
@@ -190,7 +196,7 @@ authority = "synthetic:owner-fuel-map"
             };
             let station_member = station.map_or(String::new(), |member|
                 format!(r#"<xbrldi:explicitMember dimension="t:StationAxis">t:{member}</xbrldi:explicitMember>"#));
-            contexts.insert(context.clone(), format!(r#"<xbrli:context id="{context}"><xbrli:entity><xbrli:identifier scheme="urn:synthetic:cid">C001060</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="t:SystemAxis">t:Main</xbrldi:explicitMember>{station_member}</xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>{year}-{start}</xbrli:startDate><xbrli:endDate>{year}-{end}</xbrli:endDate></xbrli:period></xbrli:context>"#));
+            contexts.insert(context.clone(), format!(r#"<xbrli:context id="{context}"><xbrli:entity><xbrli:identifier scheme="urn:synthetic:cid">{cid}</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="t:SystemAxis">t:Main</xbrldi:explicitMember>{station_member}</xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>{year}-{start}</xbrli:startDate><xbrli:endDate>{year}-{end}</xbrli:endDate></xbrli:period></xbrli:context>"#));
             if quarter.is_none() && *slot == "fuel" && nil_annual_fuel {
                 values.push_str(&format!(r#"<t:{concept} contextRef="{context}" unitRef="u" xsi:nil="true"/>"#));
             } else {
@@ -206,12 +212,12 @@ authority = "synthetic:owner-fuel-map"
             Some(value) => BTreeMap::from([("current".into(), duration("01-01", match value { 1 => "03-31", 2 => "06-30", _ => "09-30" }))]),
         };
         let request = ExtractionRequest { form: if quarter.is_some() { FilingForm::Form3Q } else { FilingForm::Form2 },
-            entity_scheme: "urn:synthetic:cid".into(), entity_identifier: "C001060".into(), effective_on: CivilDate::new(year, 7, 1).unwrap(), periods };
+            entity_scheme: "urn:synthetic:cid".into(), entity_identifier: cid.into(), effective_on: CivilDate::new(year, 7, 1).unwrap(), periods };
         let mapping = ConceptMap::load(&map, sha256_bytes(map.as_bytes())).unwrap();
         let extracted = extract_xbrl(xml.as_bytes(), sha256_bytes(xml.as_bytes()), &taxonomy, &mapping, &request).unwrap();
         let restrictions = SourceRestrictions { label: Label::public(), rights: RightsManifest::new([]).unwrap() };
         let mut act_spec = records_common::legal_spec(&world(), at(published - 1).unix_seconds(), LegalStatus::Filed);
-        act_spec.kind = LegalKind::FilingAct; act_spec.issuer = Issuer::Transporter(id("C001060"));
+        act_spec.kind = LegalKind::FilingAct; act_spec.issuer = Issuer::Transporter(id(cid));
         act_spec.instrument = LegalInstrument { identity: filing_id.clone(), version: id("v1"), locator: "synthetic issuer filing".into() };
         act_spec.payload = LegalPayload::clause("synthetic gas filing".into(), sha(xml.as_bytes())).unwrap();
         act_spec.time = LegalTime::new(SupportedTime::at(at(published - 1)), TimeInterval::new(at(-86_400), at(86_400)).unwrap(), AvailabilityTime::at(at(published)), evidence(published));
@@ -221,8 +227,8 @@ authority = "synthetic:owner-fuel-map"
         let act = LegalFact::from_admitted_act(act_spec, &Label::public()).unwrap();
         let admission = FilingAdmissionContext { world: world(), filing_id, vintage: FilingVintage::OriginallyFiled,
             publication_time: AvailabilityTime::at(at(published)), confidentiality: Label::public(), rights: RightsManifest::new([]).unwrap(), existence: Existence::ContentOnly };
-        let respondent = XbrlRespondentBinding { scheme: "urn:synthetic:cid".into(), identifier: "C001060".into(),
-            respondent: FilingRespondent::Cid(id("C001060")), authority: sha(b"synthetic respondent authority") };
+        let respondent = XbrlRespondentBinding { scheme: "urn:synthetic:cid".into(), identifier: cid.into(),
+            respondent: FilingRespondent::Cid(id(cid)), authority: sha(b"synthetic respondent authority") };
         let facts = rows.iter().map(|(slot, ..)| ((*slot).into(), admit_xbrl(&extracted, slot, 0, &respondent, &admission,
             PeriodConvention::FixedOffset { minutes_east_of_utc: 0, authority: sha(b"synthetic reporting offset") },
             &registry(), &act, &restrictions, &Label::public()).unwrap())).collect();

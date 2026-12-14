@@ -91,6 +91,31 @@ fn signed_but_inconsistent_inputs_and_ambiguous_rosters_refuse() {
 }
 
 #[test]
+fn e104_oracle_pins_are_versioned_and_cannot_relabel_the_excluded_retention_element() {
+    let (pins, legacy) = captures(SNAPSHOT, LINKBASE, TOLERANCE, ROW);
+    let case = format!(r#"{{"cid":"C000118","year":2021,"system":{{"typed":"north"}},
+        "filing_id":"filing-1","published_unix_secs":1740000000,"source_sha256":"{}",
+        "fuel_used":"ff_{}","lauf_32":"ff_{}","retained_lauf":"ff_{}","expected_dth":"-730000"}}"#,
+        "01".repeat(32), "02".repeat(32), "03".repeat(32), "04".repeat(32));
+    let oracle = legacy.replace("oracle/1", "oracle/2")
+        .replace(r#""rows":"#, &format!(r#""e104":{{"unit":"Dth","cases":[{case}]}},"rows":"#));
+    let read = |bytes: &str| decode(SNAPSHOT.as_bytes(), LINKBASE.as_bytes(), TOLERANCE.as_bytes(),
+        bytes.as_bytes(), pins, pin(bytes));
+    assert!(read(&legacy).unwrap().e104.is_empty());
+    let decoded = read(&oracle).unwrap();
+    assert_eq!(decoded.e104.len(), 1);
+    assert_eq!(decoded.e104[0].expected_dth, -730_000);
+    for bad in [
+        oracle.replace("oracle/2", "oracle/1"),
+        oracle.replace("retained_lauf", "retained_fuel"),
+        oracle.replace("-730000", "-730000.0"),
+        oracle.replace("Dth", "Mcf"),
+        oracle.replace(&"04".repeat(32), &"03".repeat(32)),
+        oracle.replace(&case, &format!("{case},{case}")),
+    ] { assert!(read(&bad).is_err()); }
+}
+
+#[test]
 fn each_digest_and_the_independent_oracle_cut_must_match() {
     let (pins, oracle) = captures(SNAPSHOT, LINKBASE, TOLERANCE, ROW);
     let manifest = pin(&oracle);

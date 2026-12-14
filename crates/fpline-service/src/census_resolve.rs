@@ -108,7 +108,7 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
     state: &crate::filing_store::FilingConsumerState, cut: QueryCut,
     restrictions: SourceRestrictions, context: &ViewContext<'_>, include_retention: bool)
     -> Option<(CensusResult, CensusComparison, Supplements)> {
-    let CensusDocuments { roster, panel, concepts, system_axis, members, totals, basis,
+    let CensusDocuments { roster, panel, e104, concepts, system_axis, members, totals, basis,
         minutes_east_of_utc, extraction, releases } = documents;
     let canonical = Page520Taxonomy { concepts, system_axis, members };
     let mut winners = BTreeMap::new();
@@ -163,7 +163,7 @@ fn measure(node: &ServiceNode, documents: CensusDocuments, pins: CensusPins, sco
         raw::prove(node, source, cid, filing, by_source.get(&source)?, &raw_scope, parser, &rows)?;
     }
     let mut selected = Vec::with_capacity(winners.len());
-    let mut supplements = Supplements::default();
+    let mut supplements = Supplements { e104, ..Supplements::default() };
     for row in winners.into_values() {
         let taxonomy = taxonomies.get(&row.source).copied().unwrap_or(&canonical);
         let names = names(taxonomy);

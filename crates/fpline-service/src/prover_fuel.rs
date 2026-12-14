@@ -1,5 +1,7 @@
 //! BD-121. Read the complete, authorized annual gas census before slicing it.
 //! None of the operands or tariff dispositions are supplied by a reader.
+mod e104;
+
 use crate::census_resolve::Supplements;
 use crate::census_wire::{key, line, ratio};
 use crate::{ServiceNode, ServiceReply, VerifiedSession};
@@ -278,16 +280,39 @@ impl ServiceNode {
         session: &VerifiedSession,
         args: &Fields,
     ) -> ServiceReply {
-        let verb = "prover.fuel.show";
+        self.fuel_read(session, args, "prover.fuel.show", false)
+    }
+
+    pub(crate) fn run_fuel_reproduction(
+        &self,
+        session: &VerifiedSession,
+        args: &Fields,
+    ) -> ServiceReply {
+        self.fuel_read(session, args, "ratebase.known_answer", true)
+    }
+
+    fn fuel_read(
+        &self,
+        session: &VerifiedSession,
+        args: &Fields,
+        verb: &str,
+        reproduction: bool,
+    ) -> ServiceReply {
         if let Err(error) = self
             .sessions
             .require_role(session, crate::session::ServiceRoleCap::OperatorRead)
         {
             return self.reply_auth_err(verb, &error);
         }
-        let Some(page) = Page::parse(args) else {
+        let selection = if reproduction {
+            e104::selection(args)
+        } else {
+            Page::parse(args).map(|page| (page, None))
+        };
+        let Some((page, oracle)) = selection else {
             return self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 201, "InvalidFuelSelection",
-                "Select an optional CID and year. Continue with the previous anchor and snapshot SHA-256.",
+                if reproduction { "KA-MEAS-03 uses the full frozen cohort. Supply only the anchor and optional oracle SHA-256." }
+                else { "Select an optional CID and year. Continue with the previous anchor and snapshot SHA-256." },
                 ExitCode::Usage, vec![]);
         };
         let cut = match self.filing_read_cut(session, verb, args, page.older) {
@@ -309,7 +334,9 @@ impl ServiceNode {
                 &cut,
             )
         };
-        if page.offset != 0 && args.get("as_of").and_then(JsonValue::as_str) != Some(cut.anchor_id.as_str()) {
+        if (page.offset != 0 || (reproduction && args.contains_key("as_of")))
+            && args.get("as_of").and_then(JsonValue::as_str) != Some(cut.anchor_id.as_str())
+        {
             return unavailable();
         }
         let Some(anchor) = self.anchor_at(&cut.anchor_id) else {
@@ -329,9 +356,12 @@ impl ServiceNode {
                 {
                     return None;
                 }
+                if oracle.is_some_and(|pin| pin != input.sources[3].raw.source_sha256) {
+                    return None;
+                }
                 crate::census_resolve::resolve_panel(self, input, anchor, registry, context, true)
             });
-        let (census, _, evidence) = match projected {
+        let (census, comparison, evidence) = match projected {
             Ok(Some(value)) => value,
             Ok(None) => return unavailable(),
             Err(reply) => return self.filing_reply_at_cut(*reply, &cut),
@@ -342,6 +372,15 @@ impl ServiceNode {
                 verb, error.refusal_code(), "RetentionUnavailable", "Verify the energy basis, vintage and distinct operands of the retained annual filing.",
                 ExitCode::DomainLaw, vec![]), &cut),
         };
+        if reproduction {
+            return self.fuel_reproduction_reply(
+                session,
+                &cut,
+                &ledger,
+                &evidence,
+                comparison.manifest,
+            );
+        }
         let Some(data) = page.data(&ledger, &evidence) else {
             return unavailable();
         };
