@@ -155,6 +155,7 @@ impl HarvesterEngine {
         }
         // Fsync may have paused us across a revocation. Only an unsent debit can be undone.
         let guard = (attempt.clock)().and_then(|at| {
+            self.locked_directory()?;
             if at < start {
                 return Err("clock reversed before dispatch".into());
             }
@@ -232,10 +233,11 @@ impl HarvesterEngine {
             }
             _ => TransportOutcome::Failure,
         };
-        let completion = self
-            .governor
-            .complete(&reservation, outcome, retry, at)
-            .map_err(|e| format!("governor complete: {e}"))?;
+        let completion = if probe {
+            self.governor.complete_robots_probe(&reservation, outcome, retry, at)
+        } else {
+            self.governor.complete(&reservation, outcome, retry, at)
+        }.map_err(|e| format!("governor complete: {e}"))?;
         let checkpoint = self.persist_governor_checkpoint()?;
         attempt.record(
             &self.config.data_dir,
@@ -264,6 +266,7 @@ impl HarvesterEngine {
         if let Err(r) = attempt.recheck(&self.config, (attempt.clock)()?) {
             return Ok(Err(r));
         }
+        self.locked_directory()?;
         match result {
             Ok(r) if matches!(r.status, 401 | 403) => Ok(Err(attempt.refuse(
                 342,

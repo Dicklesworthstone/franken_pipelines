@@ -173,10 +173,9 @@ impl HarvestItemOutcome {
             Self::TransportError { request_id, source_key, detail, consecutive_failures, paused } => W::TransportError { request_id, source_key, detail, consecutive_failures: *consecutive_failures, paused: *paused },
         }
     }
-    #[must_use]
-    pub fn to_json(&self) -> JsonValue {
-        fpline_harvest::plan_codec::encode_harvest_outcome_json(&self.as_wire())
-            .ok().and_then(|b| json::parse(&b).ok()).unwrap_or(JsonValue::Null)
+    pub fn to_json(&self) -> Result<JsonValue, String> {
+        let bytes = fpline_harvest::plan_codec::encode_harvest_outcome_json(&self.as_wire())?;
+        json::parse(&bytes).map_err(|e| format!("invalid harvest outcome: {e}"))
     }
 }
 
@@ -193,11 +192,13 @@ pub struct HarvestRunReport {
 }
 
 impl HarvestRunReport {
-    #[must_use]
-    pub fn to_json(&self) -> JsonValue {
+    pub fn encode_json(&self) -> Result<Vec<u8>, String> {
         let ws: Vec<_> = self.items.iter().map(HarvestItemOutcome::as_wire).collect();
         fpline_harvest::plan_codec::encode_harvest_report_json(&ws, self.stored_count, self.not_modified_count, self.refused_count, self.error_count, self.already_completed_count, &self.governor_checkpoint_digest)
-            .ok().and_then(|b| json::parse(&b).ok()).unwrap_or(JsonValue::Null)
+    }
+
+    pub fn to_json(&self) -> Result<JsonValue, String> {
+        json::parse(&self.encode_json()?).map_err(|e| format!("invalid harvest report: {e}"))
     }
 }
 
@@ -347,7 +348,7 @@ pub struct HarvesterEngine {
     cas: CasStore,
     ledger: Option<LedgerStore>,
     governor: Governor,
-    _worker_lock: fs::File,
+    worker_lock: fs::File,
     stack_lock_digest: Digest,
     validators: BTreeMap<String, fpline_harvest::plan_codec::CachedHttpValidator>,
     robots_cache: BTreeMap<String, (Digest, i64, fpline_harvest::robots::RobotsRules)>,
@@ -369,19 +370,7 @@ impl HarvesterEngine {
             Some(LedgerStore::open(config.data_dir.join("ledger"), "local-posix-fs")
                 .map_err(|e| format!("open ledger: {e}"))?)
         };
-        let mut hosts = hosts;
-        for h in &mut hosts {
-            if matches!(h.host.as_str(), "localhost" | "127.0.0.1") {
-                // The fixture authority fixes the budget class. Resolve EBB/keyed rejections
-                // per item before reservation, even when the plan infers a different class.
-                h.host = "127.0.0.1".into();
-                h.class = HostClass::FederalBulk;
-            }
-        }
-        hosts.sort_by(|a,b| a.host.cmp(&b.host));
-        hosts.dedup();
-        let gov_cfg = GovernorConfig::new(hosts, hash(b"fpline.harvester.governor.seed.v1"))
-            .map_err(|e| format!("governor config: {e}"))?;
+        let gov_cfg = Self::budget_config(hosts)?;
         let chk_path = harv_dir.join("governor.chk");
         let governor = if !matches!(fs::symlink_metadata(&chk_path), Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) {
             let bytes = fpline_runtime::storage::DurableFs::read_bytes(&OsDurableFs::new(), &chk_path)
@@ -400,13 +389,52 @@ impl HarvesterEngine {
             cas,
             ledger,
             governor,
-            _worker_lock: worker_lock,
+            worker_lock,
             stack_lock_digest: hash(include_bytes!("../../../franken-stack.lock")),
             validators,
             robots_cache: BTreeMap::new(),
         };
         engine.persist_governor_checkpoint()?;
         Ok(engine)
+    }
+
+    fn budget_config(mut hosts: Vec<HostConfig>) -> Result<GovernorConfig, String> {
+        for h in &mut hosts {
+            if matches!(h.host.as_str(), "localhost" | "127.0.0.1") {
+                // Both fixture spellings share one budget, regardless of caller labels.
+                h.host = "127.0.0.1".into();
+                h.class = HostClass::FederalBulk;
+            }
+        }
+        hosts.sort_by(|a,b| a.host.cmp(&b.host));
+        hosts.dedup();
+        GovernorConfig::new(hosts, hash(b"fpline.harvester.governor.seed.v1"))
+            .map_err(|e| format!("governor config: {e}"))
+    }
+
+    /// Reuse the lock across queued plans without accepting a different checkpoint policy.
+    pub fn check_plan_hosts(&self, hosts: Vec<HostConfig>) -> Result<(), String> {
+        if self.governor.config() != &Self::budget_config(hosts)? {
+            return Err("governor configuration changed between pending plans".into());
+        }
+        Ok(())
+    }
+
+    /// A rename leaves the lock on the old inode. Never recreate a missing
+    /// directory or publish the old worker's state into a replacement.
+    pub fn locked_directory(&self) -> Result<PathBuf, String> {
+        let path = crate::daemon::ensure_harvester_dir(&self.config.data_dir, None, false)?
+            .ok_or("missing locked harvester directory")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let held = self.worker_lock.metadata().map_err(|e| e.to_string())?;
+            let current = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if !current.is_dir() || (current.dev(), current.ino()) != (held.dev(), held.ino()) {
+                return Err("locked harvester directory changed".into());
+            }
+        }
+        Ok(path)
     }
 
     #[must_use]
@@ -430,9 +458,8 @@ impl HarvesterEngine {
             .checkpoint()
             .map_err(|e| fpline_runtime::storage::PersistFault::VerificationFailed { detail: format!("encode governor checkpoint: {e}") })?;
         let digest = hash(&bytes);
-        let harv_dir = crate::daemon::ensure_harvester_dir(&self.config.data_dir, None, true)
-            .map_err(|detail| fpline_runtime::storage::PersistFault::VerificationFailed { detail })?
-            .ok_or_else(|| fpline_runtime::storage::PersistFault::VerificationFailed { detail: "missing harvester dir".into() })?;
+        let harv_dir = self.locked_directory()
+            .map_err(|detail| fpline_runtime::storage::PersistFault::VerificationFailed { detail })?;
         let mut fs_impl = OsDurableFs::default();
         publish_durable_with_fs(&mut fs_impl, &harv_dir, "governor.chk", &bytes, IntegrityCheck::Blake3(digest), DurabilityClass::Checkpoint, false)?;
         Ok(digest)
@@ -454,6 +481,7 @@ impl HarvesterEngine {
         let (mut stored_count, mut not_modified_count, mut refused_count, mut error_count, mut already_completed_count) = (0usize, 0usize, 0usize, 0usize, 0usize);
 
         for item in items {
+            self.locked_directory()?;
             let (version, denial) = match authority::resolve(&self.config.data_dir, item, authority::WORLD, clock()?, self.config.allow_loopback) {
                 Ok(grant) => (grant.version, None),
                 Err(d) => (d.version, Some(d)),
@@ -462,9 +490,8 @@ impl HarvesterEngine {
             let outcome = self.execute_item(&mut attempt, transport, denial)?;
             if !matches!(outcome, HarvestItemOutcome::AlreadyCompleted { .. }) {
                 let checkpoint = hash(&self.governor.checkpoint().map_err(|e| e.to_string())?);
-                let event = outcome.to_json();
-                if event == JsonValue::Null { return Err("invalid harvest outcome".into()) }
-                attempt.record(&self.config.data_dir, "outcome", checkpoint, event)?;
+                self.locked_directory()?;
+                attempt.record(&self.config.data_dir, "outcome", checkpoint, outcome.to_json()?)?;
             }
             match &outcome {
                 HarvestItemOutcome::Stored { .. } => stored_count += 1,
@@ -674,6 +701,7 @@ impl HarvesterEngine {
         let (cas_receipt, sha256_hex, cell_src_seq, receipt_digest) = {
             let provenance = RawProvenance { source_key: item.source_key.clone(), parser_id: "fplined-harvester".into(), parser_version: "0.1.0".into(), locator: canon_ep.clone(), retrieved_at_utc: format!("unix:{now_secs}") };
             let cas_receipt = self.cas.put_raw_object(&resp.body, provenance).map_err(|e| format!("cas put_raw_object: {e}"))?;
+            self.locked_directory()?;
             let sha256_hex = crate::daemon::hex_bytes(&sha256_bytes(&resp.body));
             let payload_obj = JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&canon_ep)), ("expected_format".into(), JsonValue::string(&item.expected_format)), ("http_status".into(), JsonValue::unsigned(200)), ("loopback_fixture".into(), JsonValue::Bool(true)), ("policy_version".into(), JsonValue::string(attempt.version.to_hex())), ("cas_root".into(), JsonValue::string(cas_receipt.root.to_hex())), ("raw_sha256".into(), JsonValue::string(&sha256_hex)), ("bytes".into(), JsonValue::unsigned(cas_receipt.total_bytes)), ("retrieved_at_unix".into(), JsonValue::Number(now_secs.to_string()))]));
             let payload = json::encode(&payload_obj).map_err(|e| format!("encode harvest payload: {e}"))?;
@@ -705,6 +733,7 @@ impl HarvesterEngine {
 
         // Retain the request binding across direct/outbox switches.
         {
+            self.locked_directory()?;
             let b_dir = crate::daemon::ensure_harvester_dir(&self.config.data_dir, Some("bindings"), true)?
                 .ok_or_else(|| "missing harvester bindings".to_owned())?;
             let benv = fpline_harvest::plan_codec::encode_harvest_binding_envelope(&item.request_id, &item.source_key, &item.feed, &canon_ep)?;
@@ -737,8 +766,7 @@ impl HarvesterEngine {
     }
 
     fn persist_validators(&self) -> Result<(), String> {
-        let hdir = crate::daemon::ensure_harvester_dir(&self.config.data_dir, None, true)?
-            .ok_or_else(|| "missing harvester dir for validators.json".to_owned())?;
+        let hdir = self.locked_directory()?;
         let vb = fpline_harvest::plan_codec::encode_validator_cache_json(&self.validators)?;
         fpline_runtime::fs_ops::write_atomic_private(&hdir, "validators.json", &vb).map_err(|e| format!("persist validators.json: {e}"))?;
         Ok(())

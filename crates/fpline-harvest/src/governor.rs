@@ -288,6 +288,22 @@ impl Governor {
     pub fn complete(&mut self, reservation: &BudgetReservation, outcome: TransportOutcome,
         retry_after: Option<&str>, now: Instant) -> Result<Completion, GovernorError>
     {
+        self.settle(reservation, outcome, retry_after, now, false)
+    }
+
+    /// A missing robots file is a completed policy lookup. Preserve its HTTP
+    /// status, spent credit and Retry-After without blocking the data request.
+    pub fn complete_robots_probe(&mut self, reservation: &BudgetReservation, outcome: TransportOutcome,
+        retry_after: Option<&str>, now: Instant) -> Result<Completion, GovernorError>
+    {
+        let url = crate::url::Url::parse(reservation.endpoint()).map_err(|_| GovernorError::InvalidEndpoint)?;
+        if url.path_query != "/robots.txt" { return Err(GovernorError::InvalidEndpoint); }
+        self.settle(reservation, outcome, retry_after, now, true)
+    }
+
+    fn settle(&mut self, reservation: &BudgetReservation, outcome: TransportOutcome,
+        retry_after: Option<&str>, now: Instant, robots_probe: bool) -> Result<Completion, GovernorError>
+    {
         if now < self.at || now < reservation.started_at { return Err(GovernorError::ClockReversed); }
         if self.pending.get(&reservation.request_id()) != Some(reservation) {
             return Err(GovernorError::UnknownReservation);
@@ -298,7 +314,11 @@ impl Governor {
         let config = self.config.hosts.get(&reservation.host).ok_or(GovernorError::UnknownHost)?;
         let mut state = self.hosts.get(&reservation.host).ok_or(GovernorError::UnknownHost)?.clone();
         refill(&mut state, config.class, now)?;
-        let failed = matches!(outcome, TransportOutcome::Failure | TransportOutcome::Http(400..=599));
+        let failed = match outcome {
+            TransportOutcome::Http(404 | 410) if robots_probe => false,
+            TransportOutcome::Failure | TransportOutcome::Http(400..=599) => true,
+            _ => false,
+        };
         let mut pause_alert = false;
         if failed {
             state.consecutive_failures = state.consecutive_failures.checked_add(1).ok_or(GovernorError::Overflow)?;
@@ -441,10 +461,47 @@ fn backoff(config: &HostConfig, seed: Digest, request_id: Digest, failures: u32)
 
 #[cfg(test)]
 mod tests {
-    use super::{Governor, GovernorConfig, HostClass, HostConfig};
+    use super::{BudgetRequest, Governor, GovernorConfig, GovernorError, HostClass, HostConfig, TransportOutcome};
     use fpline_claim::Projected;
     use fpline_core::hash::hash;
     use fpline_time::Instant;
+
+    #[test]
+    fn only_a_missing_robots_probe_avoids_failure_backoff() {
+        let now = Instant::from_unix_seconds(100);
+        for status in [404, 410, 429, 503] {
+            for (path, probe) in [("/data", false), ("/robots.txt", false), ("/robots.txt", true)] {
+                let config = GovernorConfig::new(vec![HostConfig {
+                    host: "example.invalid".into(), class: HostClass::FederalBulk,
+                    initial_backoff_seconds: 2, maximum_backoff_seconds: 60,
+                }], hash(b"probe seed")).unwrap();
+                let mut governor = Governor::new(config, now);
+                let reservation = governor.reserve(BudgetRequest {
+                    request_id: hash(b"probe"), binding: hash(b"grant"),
+                    endpoint: format!("https://example.invalid{path}"),
+                    feed: "test".into(), pipeline_day: None,
+                }, now).unwrap();
+                let http = TransportOutcome::Http(status);
+                if path == "/data" {
+                    let before = governor.checkpoint().unwrap();
+                    assert_eq!(governor.complete_robots_probe(&reservation, http, None, now),
+                        Err(GovernorError::InvalidEndpoint));
+                    assert_eq!(governor.checkpoint().unwrap(), before);
+                }
+                let done = if probe {
+                    governor.complete_robots_probe(&reservation, http, None, now)
+                } else {
+                    governor.complete(&reservation, http, None, now)
+                }.unwrap();
+                let failed = !probe || !matches!(status, 404 | 410);
+                assert_eq!(done.outcome, http);
+                assert_eq!(done.consecutive_failures, u32::from(failed));
+                assert_eq!(done.cooldown_until.is_some(), failed);
+                assert!(governor.completed(reservation.request_id()));
+                assert_eq!(governor.host_state("example.invalid").unwrap().credits, 2);
+            }
+        }
+    }
 
     #[test]
     fn dispatch_refuses_redactions_as_not_found_without_spending_budget() {

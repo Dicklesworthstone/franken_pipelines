@@ -449,6 +449,14 @@ fn attach_receipt_trust_anchors(_node: &mut ServiceNode, _path: &Path) -> Result
 }
 
 #[cfg(feature = "m0")]
+fn emit_harvest_result(value: &JsonValue) -> Result<(), String> {
+    let mut bytes = json::encode(value).map_err(|e| format!("encode harvester result: {e}"))?;
+    bytes.push(b'\n');
+    let mut out = std::io::stdout().lock();
+    out.write_all(&bytes).and_then(|()| out.flush()).map_err(|e| format!("write harvester result: {e}"))
+}
+
+#[cfg(feature = "m0")]
 #[allow(clippy::too_many_arguments)]
 fn run_harvester_role(
     data_dir: &std::path::Path,
@@ -515,9 +523,9 @@ fn run_harvester_role(
             ("plans_processed".into(), JsonValue::unsigned(0)),
             ("data_dir".into(), JsonValue::string(data_dir.display().to_string())),
         ]));
-        if let Ok(bytes) = json::encode(&idle) {
-            let _ = std::io::stdout().write_all(&bytes);
-            let _ = std::io::stdout().write_all(b"\n");
+        if let Err(e) = emit_harvest_result(&idle) {
+            eprintln!("fplined harvester error: {e}");
+            return process::ExitCode::from(5);
         }
         return process::ExitCode::from(0);
     }
@@ -526,10 +534,14 @@ fn run_harvester_role(
         allow_loopback: cfg.allow_loopback,
         curl_bin: cfg.curl_bin.clone(),
     };
+    let mut worker: Option<HarvesterEngine> = None;
     let mut reports = Vec::new();
+    let mut report_bytes = 0usize;
+    let mut pending = Vec::new();
     let mut total_refused = 0usize;
     let mut total_errors = 0usize;
     let mut refusal_exit: u8 = 0;
+    if once { plan_files.truncate(1); }
     for pf in &plan_files {
         let plan_bytes = match fpline_service::daemon::read_bounded_regular_file(pf, json::MAX_BYTES) {
             Ok(b) => b,
@@ -546,11 +558,19 @@ fn run_harvester_role(
             Ok(now) => now,
             Err(e) => { eprintln!("fplined harvester clock: {e}"); return process::ExitCode::from(5); }
         };
-        let mut engine = match HarvesterEngine::open(cfg.clone(), hosts, now_secs) {
-            Ok(e) => e,
-            Err(e) => {
+        let engine = if let Some(engine) = &mut worker {
+            if let Err(e) = engine.check_plan_hosts(hosts) {
                 eprintln!("fplined harvester init error: {e}");
                 return process::ExitCode::from(5);
+            }
+            engine
+        } else {
+            match HarvesterEngine::open(cfg.clone(), hosts, now_secs) {
+                Ok(engine) => worker.insert(engine),
+                Err(e) => {
+                    eprintln!("fplined harvester init error: {e}");
+                    return process::ExitCode::from(5);
+                }
             }
         };
         if plan_path.is_none() && !fpline_service::daemon::read_bounded_regular_file(pf, json::MAX_BYTES).is_ok_and(|b| b == plan_bytes) {
@@ -574,11 +594,37 @@ fn run_harvester_role(
                 refusal_exit = refusal_exit.max(mapped);
             }
         }
-        reports.push(report.to_json());
-        // Archive processed pending_plans files via rename (never delete) so --once advances across queued plans.
-        if plan_path.is_none()
-            && let Some(fname) = pf.file_name()
-        {
+        let row = report.encode_json().and_then(|bytes| {
+            report_bytes += bytes.len();
+            if report_bytes > json::MAX_BYTES {
+                return Err("combined reports exceed the output limit, drain with --once".into());
+            }
+            json::parse(&bytes).map_err(|e| e.to_string())
+        });
+        match row {
+            Ok(row) => reports.push(row),
+            Err(e) => {
+                eprintln!("fplined harvester report error: {e}");
+                return process::ExitCode::from(5);
+            }
+        }
+        if plan_path.is_none() {
+            pending.push((pf, fpline_core::hash::hash(&plan_bytes)));
+        }
+    }
+    // Keep the worker lock until the bounded result is flushed and each
+    // exact queued plan is archived. On failure, durable receipts guard replay.
+    let out = JsonValue::Object(BTreeMap::from([("role".into(), JsonValue::string("harvester")), ("plans_processed".into(), JsonValue::unsigned(reports.len() as u64)), ("reports".into(), JsonValue::Array(reports)),]));
+    if let Err(e) = emit_harvest_result(&out) {
+        eprintln!("fplined harvester error: {e}");
+        return process::ExitCode::from(5);
+    }
+    for (pf, plan_digest) in pending {
+        if let Err(e) = worker.as_ref().ok_or("missing worker".to_owned()).and_then(HarvesterEngine::locked_directory) {
+            eprintln!("fplined harvester archive error: {e}");
+            return process::ExitCode::from(5);
+        }
+        if let Some(fname) = pf.file_name() {
             let archived_dir = match fpline_service::daemon::ensure_harvester_dir(data_dir, Some("processed_plans"), true) {
                 Ok(Some(d)) => d,
                 Ok(None) => { eprintln!("fplined harvester missing processed_plans"); return process::ExitCode::from(5); }
@@ -586,7 +632,7 @@ fn run_harvester_role(
             };
             let dst = match fpline_service::daemon::read_bounded_regular_file(pf, json::MAX_BYTES)
                 .and_then(|raw| {
-                    if raw != plan_bytes { return Err("pending plan changed during dispatch".into()) }
+                    if fpline_core::hash::hash(&raw) != plan_digest { return Err("pending plan changed during dispatch".into()) }
                     fpline_service::daemon::unique_archive_dest(&archived_dir, fname, &raw).map_err(|e| e.to_string())
                 })
             {
@@ -605,15 +651,6 @@ fn run_harvester_role(
                 }
             }
         }
-        if once {
-            break;
-        }
-    }
-
-    let out = JsonValue::Object(BTreeMap::from([("role".into(), JsonValue::string("harvester")), ("plans_processed".into(), JsonValue::unsigned(reports.len() as u64)), ("reports".into(), JsonValue::Array(reports)),]));
-    if let Ok(bytes) = json::encode(&out) {
-        let _ = std::io::stdout().write_all(&bytes);
-        let _ = std::io::stdout().write_all(b"\n");
     }
     let err_exit: u8 = if total_errors > 0 { 4 } else { 0 };
     let ref_exit: u8 = if total_refused > 0 { if refusal_exit == 0 { 3 } else { refusal_exit } } else { 0 };
