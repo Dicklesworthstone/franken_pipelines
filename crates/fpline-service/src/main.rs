@@ -9,7 +9,9 @@ mod credential_file;
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
+#[cfg(feature = "m0")]
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -460,15 +462,16 @@ fn run_harvester_role(
     now_unix: Option<i64>,
 ) -> process::ExitCode {
     use fpline_service::harvester::{
-        DefaultHarvesterTransport, HarvesterConfig, HarvesterEngine, load_plan_file,
+        DefaultHarvesterTransport, HarvesterConfig, HarvesterEngine, parse_plan,
     };
 
-    let now_secs = now_unix.unwrap_or_else(|| {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(1_751_328_000)
-    });
+    let clock = || -> Result<i64, String> {
+        if let Some(now) = now_unix {
+            return if allow_loopback { Ok(now) } else { Err("--now-unix requires isolated loopback mode".into()) };
+        }
+        let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?;
+        i64::try_from(elapsed.as_secs()).map_err(|e| e.to_string())
+    };
     let mut cfg = HarvesterConfig::new(data_dir.to_path_buf());
     cfg.allow_loopback = allow_loopback;
     cfg.outbox_mode = outbox_mode;
@@ -528,12 +531,20 @@ fn run_harvester_role(
     let mut total_errors = 0usize;
     let mut refusal_exit: u8 = 0;
     for pf in &plan_files {
-        let (hosts, items) = match load_plan_file(pf) {
+        let plan_bytes = match fpline_service::daemon::read_bounded_regular_file(pf, json::MAX_BYTES) {
+            Ok(b) => b,
+            Err(e) => { eprintln!("fplined harvester read plan: {e}"); return process::ExitCode::from(5); }
+        };
+        let (hosts, items) = match parse_plan(&plan_bytes) {
             Ok(parsed) => parsed,
             Err(e) => {
                 eprintln!("fplined harvester plan error ({}): {e}", pf.display());
-                return process::ExitCode::from(2);
+                return process::ExitCode::from(if e.starts_with("FPLINE-REF-305 ") { 7 } else { 2 });
             }
+        };
+        let now_secs = match clock() {
+            Ok(now) => now,
+            Err(e) => { eprintln!("fplined harvester clock: {e}"); return process::ExitCode::from(5); }
         };
         let mut engine = match HarvesterEngine::open(cfg.clone(), hosts, now_secs) {
             Ok(e) => e,
@@ -542,7 +553,11 @@ fn run_harvester_role(
                 return process::ExitCode::from(5);
             }
         };
-        let report = match engine.execute_batch(&items, &transport, now_secs) {
+        if plan_path.is_none() && !fpline_service::daemon::read_bounded_regular_file(pf, json::MAX_BYTES).is_ok_and(|b| b == plan_bytes) {
+            eprintln!("fplined harvester pending plan changed before dispatch");
+            return process::ExitCode::from(6);
+        }
+        let report = match engine.execute_with_clock(&items, &transport, &clock) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("fplined harvester execution error: {e}");
@@ -570,7 +585,10 @@ fn run_harvester_role(
                 Err(e) => { eprintln!("fplined harvester processed_plans error: {e}"); return process::ExitCode::from(5); }
             };
             let dst = match fpline_service::daemon::read_bounded_regular_file(pf, json::MAX_BYTES)
-                .and_then(|raw| fpline_service::daemon::unique_archive_dest(&archived_dir, fname, &raw).map_err(|e| e.to_string()))
+                .and_then(|raw| {
+                    if raw != plan_bytes { return Err("pending plan changed during dispatch".into()) }
+                    fpline_service::daemon::unique_archive_dest(&archived_dir, fname, &raw).map_err(|e| e.to_string())
+                })
             {
                 Ok(p) => p,
                 Err(e) => { eprintln!("fplined harvester archive dest error ({}): {e}", pf.display()); return process::ExitCode::from(5); }
@@ -580,9 +598,11 @@ fn run_harvester_role(
                 return process::ExitCode::from(5);
             }
             let mut osfs = fpline_runtime::storage::OsDurableFs::new();
-            let _ = fpline_runtime::storage::DurableFs::flush_dir(&mut osfs, &archived_dir, fpline_runtime::storage::FlushMode::for_current_target());
-            if let Some(par) = pf.parent() {
-                let _ = fpline_runtime::storage::DurableFs::flush_dir(&mut osfs, par, fpline_runtime::storage::FlushMode::for_current_target());
+            for dir in [Some(archived_dir.as_path()), pf.parent()].into_iter().flatten() {
+                if let Err(e) = fpline_runtime::storage::DurableFs::flush_dir(&mut osfs, dir, fpline_runtime::storage::FlushMode::for_current_target()) {
+                    eprintln!("fplined harvester archive flush: {e}");
+                    return process::ExitCode::from(5);
+                }
             }
         }
         if once {

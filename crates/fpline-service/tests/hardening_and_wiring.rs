@@ -7,6 +7,8 @@
 //! - `gate.run GATE-RB-05` enforcing explicit `closure_passed` / `closure_forbidden`
 //! - Concurrent `HarvesterEngine` with `outbox_mode = true` alongside open `ServiceNode` + drain
 
+#[cfg(feature = "m0")]
+mod loopback_policy;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
@@ -452,6 +454,7 @@ fn concurrent_outbox_harvester_stages_and_daemon_drains_into_cell_src() {
         robots_disallowed: false,
         expected_format: "text/csv".into(),
     };
+    loopback_policy::install(&dir, 1_751_328_000, &[("cer.outbox_test", "cer", "http://127.0.0.1:18080/data.csv")]);
     let report = harv.execute_batch(&[item.clone()], &StaticTransport, 1_751_328_000).expect("execute batch");
     assert_eq!(report.stored_count, 1);
 
@@ -1164,6 +1167,7 @@ fn wave5_sig_verifier_downgrade_closed_pure_fcst_cas_harvester_bindings_and_sys_
         robots_disallowed: false,
         expected_format: "csv".into(),
     };
+    loopback_policy::install(&hdir, 1_751_327_000, &[("cer.w5", "cer", "http://127.0.0.1:18081/w5.csv")]);
     let r1 = h1.execute_batch(&[mk_item("req_w5_1")], &BadRetryTransport, 1_751_328_000).expect("batch 1");
     assert!(matches!(r1.items[0], HarvestItemOutcome::Stored { .. }), "r1={r1:?}");
     let r2 = h1.execute_batch(&[mk_item("req_w5_2")], &BadRetryTransport, 1_751_328_005).expect("batch 2 not wedged");
@@ -1680,6 +1684,7 @@ fn wave6_harvester_bindings_and_retry_after_hardening() {
         expected_format: "csv".into(),
     };
     let tr = CountingMultiRetryTransport { calls: AtomicUsize::new(0) };
+    loopback_policy::install(&hdir, 1_751_327_000, &[("cer.w6", "cer", "http://127.0.0.1:18082/a.csv"), ("cer.w6", "cer", "http://127.0.0.1:18082/b.csv")]);
     let mut eng = HarvesterEngine::open(cfg.clone(), vec![host.clone()], 1_751_328_000).expect("open harvester");
     let r1 = eng.execute_batch(&[mk_item("req_w6_1", "a.csv")], &tr, 1_751_328_000).expect("batch 1");
     assert!(matches!(r1.items[0], HarvestItemOutcome::Stored { .. }), "{r1:?}");
@@ -1729,6 +1734,7 @@ fn wave6_harvester_bindings_and_retry_after_hardening() {
     let mut cfg_obs = HarvesterConfig::new(hdir_obs.clone());
     cfg_obs.allow_loopback = true;
     cfg_obs.outbox_mode = true;
+    loopback_policy::install(&hdir_obs, 1_751_327_000, &[("cer.w6", "cer", "http://127.0.0.1:18082/x.csv"), ("cer.w6", "cer", "http://127.0.0.1:18082/y.csv")]);
     let mut eng_obs = HarvesterEngine::open(cfg_obs, vec![host.clone()], 1_751_328_000).expect("open obs");
     let obstacle = hdir_obs.join("harvester").join("bindings");
     let r_fail = eng_obs.execute_batch(&[mk_item("req_obs_1", "x.csv")], &PlantingTransport { obstacle: obstacle.clone() }, 1_751_328_000);
@@ -1778,6 +1784,7 @@ fn wave6_harvester_bindings_and_retry_after_hardening() {
     let mut cfg_rb = HarvesterConfig::new(hdir_rb.clone());
     cfg_rb.allow_loopback = true;
     cfg_rb.outbox_mode = true;
+    loopback_policy::install(&hdir_rb, 1_751_327_000, &[("cer.w6", "cer", "http://127.0.0.1:18082/ok.csv")]);
     let mut eng_rb = HarvesterEngine::open(cfg_rb, vec![host], 1_751_328_000).expect("open rb");
     let chk_dir = hdir_rb.join("harvester").join("governor.chk");
     let chk_orig = hdir_rb.join("harvester").join("governor.chk.orig");
@@ -4190,13 +4197,21 @@ fn wave13_audit_fixes_and_m0_capabilities() {
         assert_eq!(call(&mut node, &cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string(ctrl_id))]), None).0, ExitCode::Authorization, "{ctrl_id} must refuse 408");
     }
     assert_eq!(call(&mut node, &cred, "lane.show", BTreeMap::from([("id".into(), JsonValue::string("restricted:virtu"))]), None).0, ExitCode::Ok, "benign virtu must not trigger 408");
+    let review = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    loopback_policy::install(&dir, review, &[("ferc.test", "public.feed", "http://127.0.0.1:18083/a/z")]);
+    let (live_e, _) = call(&mut node, &cred, "survey.source.harvest", BTreeMap::from([
+        ("stage_plan".into(), JsonValue::Bool(true)), ("terms_resolved".into(), JsonValue::Bool(true)),
+        ("source_key".into(), JsonValue::string("ferc.test")), ("endpoint".into(), JsonValue::string("https://example.gov/a/%7a")),
+    ]), None);
+    assert_eq!(live_e, ExitCode::DomainLaw);
     let (sh_e, sh_env) = call(&mut node, &cred, "survey.source.harvest", BTreeMap::from([
         ("stage_plan".into(), JsonValue::Bool(true)),
-        ("source_key".into(), JsonValue::string("ferc.test")), ("endpoint".into(), JsonValue::string("https://example.gov/a/%7a")),
+        ("terms_resolved".into(), JsonValue::Bool(true)),
+        ("source_key".into(), JsonValue::string("ferc.test")), ("endpoint".into(), JsonValue::string("http://127.0.0.1:18083/a/%7a")),
     ]), None);
     assert_eq!(sh_e, ExitCode::Ok, "{sh_env:?}");
     let staged_plan = sh_env.get("data").unwrap().get("plan_file").unwrap().as_str().unwrap();
-    assert!(std::fs::read_to_string(staged_plan).unwrap().contains("https://example.gov/a/z"), "staged harvest endpoint must normalize %7a -> z");
+    assert!(std::fs::read_to_string(staged_plan).unwrap().contains("http://127.0.0.1:18083/a/z"), "staged harvest endpoint must normalize %7a -> z");
     // Corrupt vault resolution_digest to stale pre-correction digest before drop -> restart MUST recover cor2_dig from CELL-FCST (W13-SV-7)!
     drop(node);
     let vp = dir.join("ops").join("forecast_vault.json");

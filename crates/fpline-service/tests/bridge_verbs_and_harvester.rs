@@ -1,6 +1,8 @@
 //! End-to-end service tests for BD-955 (warm checkpoints), BD-097/BD-310 (CELL-GATE & OB-M0-STOP),
 //! BD-048/BD-096 (question runner & NS-10 orient), and BD-953 (governed loopback harvester).
 
+#[cfg(feature = "m0")]
+mod loopback_policy;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 #[cfg(feature = "m0")]
@@ -474,6 +476,12 @@ fn governed_harvester_enforces_walls_and_persists_cas_and_cell_src_over_loopback
             expected_format: "text/csv".into(),
         },
     ];
+    loopback_policy::install(&dir, now, &[
+        ("cer.throughput", "cer.bulk", &format!("http://{addr}/ok")),
+        ("cer.redir", "cer.redir", &format!("http://{addr}/redirect")),
+        ("cer.unreviewed", "cer", &format!("http://{addr}/unreviewed")),
+        ("cer.robots", "cer", &format!("http://{addr}/robots")),
+    ]);
     let rep_blocked = engine
         .execute_batch(&blocked, &LoopbackHttpTransport, now)
         .expect("execute blocked");
@@ -514,7 +522,7 @@ fn governed_harvester_enforces_walls_and_persists_cas_and_cell_src_over_loopback
     assert_eq!(rep_live.refused_count, 1);
     assert_eq!(hits.load(Ordering::SeqCst), 2);
     assert!(matches!(rep_live.items[0], HarvestItemOutcome::Stored { cell_src_seq: 1, .. }));
-    assert!(matches!(rep_live.items[1], HarvestItemOutcome::Refused { code: 342, .. }));
+    assert!(matches!(rep_live.items[1], HarvestItemOutcome::Refused { code: 344, ref title, network_attempted: true, .. } if title == "GrantConditionsExceeded"));
     drop(engine);
     let _ = srv.join();
 
@@ -1104,7 +1112,7 @@ fn harvester_security_chunked_100_continue_and_multihost_plan_inference() {
     assert!(host_names.contains("host-a.example"));
     assert!(host_names.contains("host-b.example"));
 
-    // 3. CRLF endpoint rejected with 342 (zero bytes sent), AND real `100 Continue` + chunked body succeeds!
+    // 3. CRLF endpoint rejected with 240 (zero bytes sent), AND real `100 Continue` + chunked body succeeds!
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
     let srv = thread::spawn(move || {
@@ -1131,6 +1139,7 @@ fn harvester_security_chunked_100_continue_and_multihost_plan_inference() {
         initial_backoff_seconds: 1,
         maximum_backoff_seconds: 10,
     }];
+    loopback_policy::install(&dir.join("harv_data"), now, &[("cer.chunked", "cer", &format!("http://{addr}/chunked"))]);
     let mut cfg = HarvesterConfig::new(dir.join("harv_data"));
     cfg.allow_loopback = true;
     let mut engine = HarvesterEngine::open(cfg, host_cfg, now).expect("open harvester");
@@ -1166,7 +1175,7 @@ fn harvester_security_chunked_100_continue_and_multihost_plan_inference() {
     let _ = srv.join();
     assert_eq!(rep.refused_count, 1);
     assert_eq!(rep.stored_count, 1);
-    assert!(matches!(rep.items[0], HarvestItemOutcome::Refused { code: 342, .. }));
+    assert!(matches!(rep.items[0], HarvestItemOutcome::Refused { code: 240, ref title, network_attempted: false, .. } if title == "NoSourceCard"));
     match &rep.items[1] {
         HarvestItemOutcome::Stored { bytes, .. } => assert_eq!(*bytes, 11, "hello world == 11 bytes"),
         other => panic!("expected Stored for chunked 100-continue response, got {other:?}"),
@@ -1600,6 +1609,8 @@ fn real_multiprocess_daemon_and_harvester_over_unix_socket() {
     );
     assert!(jpath(&r6, &["envelope", "data", "odr_id"]).as_str().is_some());
 
+    let review = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+    loopback_policy::install(&dir, review, &[("cer.mp", "public.feed", &format!("http://{addr}/mp.csv"))]);
     // Req 7: operator stages a real harvest plan via survey.source.harvest --stage-plan (zero outbound network in daemon!).
     let r7 = send(
         &op_cred_path,
@@ -1847,6 +1858,7 @@ fn pass_a_hardening_anchor_lookup_obligation_family_ineligible_lift_and_harveste
             initial_backoff_seconds: 1,
             maximum_backoff_seconds: 10,
         }];
+        loopback_policy::install(&hdir, now, &[("cer.one", "cer", &format!("http://{addr}/one"))]);
         let mut cfg = HarvesterConfig::new(hdir);
         cfg.allow_loopback = true;
         let mut eng = HarvesterEngine::open(cfg, hosts, now).expect("open harvester");

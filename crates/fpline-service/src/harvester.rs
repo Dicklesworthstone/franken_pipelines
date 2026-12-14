@@ -6,6 +6,9 @@
 //! no-redirect / `Accept-Encoding: identity` / byte-cap transport rules, CAS `RawObject` storage,
 //! and immutable `HarvestRun` receipts in `ContextId::CellSrc`.
 
+pub(crate) mod authority;
+mod dispatch;
+use dispatch::Attempt;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
@@ -344,9 +347,10 @@ pub struct HarvesterEngine {
     cas: CasStore,
     ledger: Option<LedgerStore>,
     governor: Governor,
+    _worker_lock: fs::File,
     stack_lock_digest: Digest,
     validators: BTreeMap<String, fpline_harvest::plan_codec::CachedHttpValidator>,
-    robots_cache: BTreeMap<String, Result<fpline_harvest::robots::RobotsRules, String>>,
+    robots_cache: BTreeMap<String, (Digest, i64, fpline_harvest::robots::RobotsRules)>,
 }
 
 impl HarvesterEngine {
@@ -354,6 +358,9 @@ impl HarvesterEngine {
     pub fn open(config: HarvesterConfig, hosts: Vec<HostConfig>, now_unix: i64) -> Result<Self, String> {
         let harv_dir = crate::daemon::ensure_harvester_dir(&config.data_dir, None, true)?
             .ok_or_else(|| "missing harvester dir".to_owned())?;
+        // Outbox mode shares the daemon's directory, but never another worker's checkpoint.
+        let worker_lock = fs::File::open(&harv_dir).map_err(|e| format!("open worker directory: {e}"))?;
+        worker_lock.try_lock().map_err(|e| format!("harvester governor already in use: {e}"))?;
         let cas = CasStore::open(config.data_dir.join("cas")).map_err(|e| format!("open cas: {e}"))?;
         let ledger = if config.outbox_mode {
             let _ = crate::daemon::ensure_harvester_dir(&config.data_dir, Some("outbox"), true)?;
@@ -362,6 +369,17 @@ impl HarvesterEngine {
             Some(LedgerStore::open(config.data_dir.join("ledger"), "local-posix-fs")
                 .map_err(|e| format!("open ledger: {e}"))?)
         };
+        let mut hosts = hosts;
+        for h in &mut hosts {
+            if matches!(h.host.as_str(), "localhost" | "127.0.0.1") {
+                // The fixture authority fixes the budget class. Resolve EBB/keyed rejections
+                // per item before reservation, even when the plan infers a different class.
+                h.host = "127.0.0.1".into();
+                h.class = HostClass::FederalBulk;
+            }
+        }
+        hosts.sort_by(|a,b| a.host.cmp(&b.host));
+        hosts.dedup();
         let gov_cfg = GovernorConfig::new(hosts, hash(b"fpline.harvester.governor.seed.v1"))
             .map_err(|e| format!("governor config: {e}"))?;
         let chk_path = harv_dir.join("governor.chk");
@@ -382,6 +400,7 @@ impl HarvesterEngine {
             cas,
             ledger,
             governor,
+            _worker_lock: worker_lock,
             stack_lock_digest: hash(include_bytes!("../../../franken-stack.lock")),
             validators,
             robots_cache: BTreeMap::new(),
@@ -425,12 +444,28 @@ impl HarvesterEngine {
 
     /// Execute one batch of planned work items strictly under admission, terms, robots, and governor walls.
     pub fn execute_batch<T: HarvestTransport>(&mut self, items: &[HarvestWorkItem], transport: &T, now_unix: i64) -> Result<HarvestRunReport, String> {
-        let now = Instant::from_unix_seconds(now_unix);
+        self.execute_with_clock(items, transport, &|| Ok(now_unix))
+    }
+
+    /// Production resamples the clock across disk and network waits. Fixed times are for fixtures.
+    pub fn execute_with_clock<T: HarvestTransport>(&mut self, items: &[HarvestWorkItem], transport: &T,
+        clock: &dyn Fn() -> Result<i64, String>) -> Result<HarvestRunReport, String> {
         let mut outcomes = Vec::with_capacity(items.len());
         let (mut stored_count, mut not_modified_count, mut refused_count, mut error_count, mut already_completed_count) = (0usize, 0usize, 0usize, 0usize, 0usize);
 
         for item in items {
-            let outcome = self.execute_item(item, transport, now)?;
+            let (version, denial) = match authority::resolve(&self.config.data_dir, item, authority::WORLD, clock()?, self.config.allow_loopback) {
+                Ok(grant) => (grant.version, None),
+                Err(d) => (d.version, Some(d)),
+            };
+            let mut attempt = Attempt { item, clock, version, attempted: false };
+            let outcome = self.execute_item(&mut attempt, transport, denial)?;
+            if !matches!(outcome, HarvestItemOutcome::AlreadyCompleted { .. }) {
+                let checkpoint = hash(&self.governor.checkpoint().map_err(|e| e.to_string())?);
+                let event = outcome.to_json();
+                if event == JsonValue::Null { return Err("invalid harvest outcome".into()) }
+                attempt.record(&self.config.data_dir, "outcome", checkpoint, event)?;
+            }
             match &outcome {
                 HarvestItemOutcome::Stored { .. } => stored_count += 1,
                 HarvestItemOutcome::NotModified { .. } => not_modified_count += 1,
@@ -453,45 +488,14 @@ impl HarvesterEngine {
         })
     }
 
-    fn execute_item<T: HarvestTransport>(&mut self, item: &HarvestWorkItem, transport: &T, now: Instant) -> Result<HarvestItemOutcome, String> {
+    fn execute_item<T: HarvestTransport>(&mut self, attempt: &mut Attempt<'_>, transport: &T, denial: Option<authority::Denied>) -> Result<HarvestItemOutcome, String> {
+        let item = attempt.item;
         let valid_tok = |s: &str| !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f);
         if !valid_tok(&item.request_id) || !valid_tok(&item.source_key) || !valid_tok(&item.feed) { return Err("harvest work item requires trimmed, control-free, non-empty request_id, source_key, and feed".into()); }
-        let refuse = |code: u16, title: &str, detail: String, network_attempted: bool| {
-            Ok(HarvestItemOutcome::Refused {
-                request_id: item.request_id.clone(),
-                source_key: item.source_key.clone(),
-                code,
-                title: title.into(),
-                detail,
-                network_attempted,
-            })
-        };
-        // 1. OPEN-EBB-HARVEST default wall (zero network bytes, zero budget spent).
-        if item.host_class == HostClass::Ebb && !self.config.allow_ebb {
-            return refuse(340, "TermsUnresolved", "OPEN-EBB-HARVEST default forbids EBB collection or probing".into(), false);
-        }
-        // 2. OPEN-DATA-KEY default wall (zero network bytes, zero budget spent).
-        if item.requires_api_key && !self.config.allow_keyed {
-            return refuse(340, "TermsUnresolved", "OPEN-DATA-KEY default permits keyless public sources only".into(), false);
-        }
-        // 3. Terms resolution + 90-day review freshness check.
-        let now_secs = now.unix_seconds();
-        if !item.terms_resolved || item.terms_reviewed_at_unix > now_secs || now_secs.saturating_sub(item.terms_reviewed_at_unix) > TERMS_REVIEW_SECONDS {
-            return refuse(340, "TermsUnresolved", "source terms are unresolved or older than 90 days".into(), false);
-        }
-        // 4. Robots disallow check.
-        if item.robots_disallowed {
-            return refuse(341, "RobotsDisallowed", "robots.txt disallows automated harvest for this path".into(), false);
-        }
-        // 5. Endpoint scheme & loopback gate.
-        let (scheme, host, port, path_query) = match parse_endpoint_parts(&item.endpoint) {
-            Ok(parts) => parts,
-            Err(msg) => return refuse(342, "InvalidEndpoint", msg, false),
+        let Ok((scheme, host, port, path_query)) = parse_endpoint_parts(&item.endpoint) else {
+            return Ok(attempt.refuse(240, "NoSourceCard", "malformed endpoint has no admitted source route"));
         };
         let canon_ep = crate::daemon::format_http_endpoint(&scheme, &host, port, &path_query);
-        if scheme == "http" && (!self.config.allow_loopback || (host != "127.0.0.1" && host != "localhost")) {
-            return refuse(342, "InsecureEndpoint", "http:// endpoints are forbidden outside explicit loopback test mode".into(), false);
-        }
 
         // 6. Unified idempotent completion guard across governor, CELL-SRC, outbox/, processed_outbox/,
         //    and per-request bindings/ (runs BEFORE any live /robots.txt or GET network I/O!).
@@ -561,148 +565,96 @@ impl HarvesterEngine {
             return Ok(HarvestItemOutcome::Refused { request_id: item.request_id.clone(), source_key: item.source_key.clone(), code: 560, title: "KeyConflict".into(), detail: "request_id already consumed governor budget without a durable receipt; allocate a fresh request_id to retry".into(), network_attempted: false });
         }
 
-        // 6b. Live `/robots.txt` fetch + `fpline_harvest::robots::RobotsRules` enforcement (after local idempotency).
+        if let Some(d) = denial {
+            return Ok(attempt.refuse(d.code.number(), d.code.title(), d.reason));
+        }
+        let mut identity = fpline_core::hash::Hasher::new();
+        identity.update(b"fpline.harvest.bind.v2").update(attempt.version.as_bytes());
+        for field in [&item.source_key, &item.feed, &canon_ep] {
+            identity.update(&(field.len() as u64).to_le_bytes()).update(field.as_bytes());
+        }
+        let binding = identity.finalize();
+        let request = BudgetRequest { request_id: req_digest, binding, endpoint: canon_ep.clone(),
+            feed: item.feed.clone(), pipeline_day: None };
         if self.config.check_robots {
-            let origin = format!("{scheme}://{host}{}", port.map(|p| format!(":{p}")).unwrap_or_default());
-            if !self.robots_cache.contains_key(&origin) {
-                let raw_tok = self.config.user_agent.split('/').next().unwrap_or("fpline").trim();
-                let client = if !raw_tok.is_empty() && raw_tok.len() <= 128 && raw_tok.bytes().all(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'-')) { raw_tok } else { "fpline" };
-                let parsed = match transport.get(&format!("{origin}/robots.txt"), &self.config.user_agent, fpline_harvest::MAX_ROBOTS_BYTES) {
-                    Ok(r) if r.status == 200 && r.transfer_complete => fpline_harvest::robots::RobotsRules::parse(&r.body, client).map_err(|e| format!("malformed robots.txt: {e}")),
-                    Ok(r) if matches!(r.status, 404 | 410) => Ok(fpline_harvest::robots::RobotsRules { client: client.to_ascii_lowercase(), rules: Vec::new() }),
-                    Ok(r) => Err(format!("robots.txt returned HTTP {} (fail closed)", r.status)),
-                    Err(e) => Err(format!("robots.txt fetch failed (fail closed): {e}")),
+            let origin = crate::daemon::format_http_endpoint(&scheme, &host, port, "");
+            let now = (attempt.clock)()?;
+            let warm = self.robots_cache.get(&origin).is_some_and(|(version, fetched, _)|
+                *version == attempt.version && (0..60).contains(&now.saturating_sub(*fetched)));
+            if !warm {
+                let mut probe = request.clone();
+                probe.request_id = hash(format!("fpline.harvest.robots.v1:{}", item.request_id).as_bytes());
+                probe.endpoint = format!("{origin}/robots.txt");
+                let received = match self.send(attempt, transport, probe, true, &[])? {
+                    Ok(r) => r,
+                    Err(r) => return Ok(r),
                 };
-                self.robots_cache.insert(origin.clone(), parsed);
-            }
-            match self.robots_cache.get(&origin) {
-                Some(Ok(rules)) if rules.allows(&path_query) => {}
-                Some(Ok(_)) => return refuse(341, "RobotsDisallowed", format!("live robots.txt at {origin}/robots.txt disallows {path_query}"), true),
-                Some(Err(msg)) => return refuse(341, "RobotsDisallowed", msg.clone(), true),
-                None => return refuse(341, "RobotsDisallowed", "robots.txt evaluation unavailable".into(), true),
-            }
-        }
-
-        // 7. Spend governor budget AND checkpoint write-ahead BEFORE sending any network bytes.
-        let binding = hash(
-            format!(
-                "fpline.harvest.bind.v1:{}:{}:{}",
-                item.source_key, item.feed, canon_ep
-            )
-            .as_bytes(),
-        );
-        let budget_req = BudgetRequest {
-            request_id: req_digest,
-            binding,
-            endpoint: canon_ep.clone(),
-            feed: item.feed.clone(),
-            pipeline_day: None,
-        };
-        let prev_governor = self.governor.clone();
-        let reservation = match self.governor.reserve(budget_req, now) {
-            Ok(r) => r,
-            Err(err) => {
-                let code = err.refusal_code().unwrap_or(345);
-                return Ok(HarvestItemOutcome::Refused {
-                    request_id: item.request_id.clone(),
-                    source_key: item.source_key.clone(),
-                    code,
-                    title: match err {
-                        GovernorError::HostBudgetExceeded { .. }
-                        | GovernorError::PipelineBudgetExceeded { .. }
-                        | GovernorError::FeedBusy => "HostBudgetExceeded".into(),
-                        _ => "GovernorRefused".into(),
+                let token = self.config.user_agent.split('/').next().unwrap_or("fpline").trim();
+                let client = if !token.is_empty() && token.len() <= 128 && token.bytes().all(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'-')) { token } else { "fpline" };
+                let rules = match received.response.status {
+                    200 => match fpline_harvest::robots::RobotsRules::parse(&received.response.body, client) {
+                        Ok(r) => r,
+                        Err(_) => return Ok(attempt.refuse(341, "RobotsDisallowed", "malformed robots.txt")),
                     },
-                    detail: err.to_string(),
-                    network_attempted: false,
-                });
+                    404 | 410 => fpline_harvest::robots::RobotsRules { client: client.to_ascii_lowercase(), rules: Vec::new() },
+                    status => return Ok(attempt.refuse(341, "RobotsDisallowed", format!("robots.txt returned HTTP {status}"))),
+                };
+                self.robots_cache.insert(origin.clone(), (attempt.version, received.completion.completed_at.unix_seconds(), rules));
             }
-        };
-        if let Err(fault) = self.persist_governor_checkpoint_raw() {
-            if matches!(fault, fpline_runtime::storage::PersistFault::DirFlushFailed { .. } | fpline_runtime::storage::PersistFault::UnlinkFailed { .. }) {
-                let _ = self.governor.complete(&reservation, TransportOutcome::Failure, None, now);
-                let _ = self.persist_governor_checkpoint();
-            } else {
-                // Pre-rename failure: zero network I/O occurred and governor.chk was untouched; roll back cleanly.
-                self.governor = prev_governor;
+            if !self.robots_cache.get(&origin).is_some_and(|(_, _, rules)| rules.allows(&path_query)) {
+                return Ok(attempt.refuse(341, "RobotsDisallowed", "live robots.txt disallows path"));
             }
-            return Err(format!("persist governor checkpoint: {fault}"));
         }
 
-        // 8. Dispatch bounded, non-redirecting HTTP GET (attaching conditional ETag / Last-Modified validators).
-        let cached_val = self.validators.get(&canon_ep).cloned();
-        let mut cond_hdrs: Vec<(&str, &str)> = Vec::new();
+        let validator_key = binding.to_hex();
+        let cached_val = self.validators.get(&validator_key).cloned();
+        let mut cond_hdrs = Vec::new();
         if let Some(ref cv) = cached_val {
             if let Some(ref et) = cv.etag { cond_hdrs.push(("If-None-Match", et.as_str())); }
             if let Some(ref lm) = cv.last_modified { cond_hdrs.push(("If-Modified-Since", lm.as_str())); }
         }
-        let resp = match transport.get_with_headers(&canon_ep, &self.config.user_agent, self.config.max_bytes, &cond_hdrs) {
+        let received = match self.send(attempt, transport, request, false, &cond_hdrs)? {
             Ok(r) => r,
-            Err(detail) => {
-                let comp = self
-                    .governor
-                    .complete(&reservation, TransportOutcome::Failure, None, now)
-                    .map_err(|e| format!("governor complete failure: {e}"))?;
-                self.persist_governor_checkpoint()?;
-                return Ok(HarvestItemOutcome::TransportError {
-                    request_id: item.request_id.clone(),
-                    source_key: item.source_key.clone(),
-                    detail,
-                    consecutive_failures: comp.consecutive_failures,
-                    paused: comp.paused_until.is_some(),
-                });
-            }
+            Err(r) => return Ok(r),
         };
-
-        let retry_after = resp
-            .headers
-            .iter()
-            .filter(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-            .filter_map(|(_, v)| fpline_harvest::governor::retry_after_deadline(v, now).ok().map(|d| (v.as_str(), d)))
-            .max_by_key(|(_, d)| *d)
-            .map(|(v, _)| v);
-
-        // 9. Redirects are NEVER auto-followed; account them in governor and refuse cleanly.
+        let resp = received.response;
+        let comp = received.completion;
+        let now = comp.completed_at;
+        let now_secs = now.unix_seconds();
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
-            let _ = self
-                .governor
-                .complete(&reservation, TransportOutcome::Http(resp.status), retry_after, now)
-                .map_err(|e| format!("governor complete redirect: {e}"))?;
-            self.persist_governor_checkpoint()?;
-            return Ok(HarvestItemOutcome::Refused {
-                request_id: item.request_id.clone(),
-                source_key: item.source_key.clone(),
-                code: 342,
-                title: "RedirectNotFollowed".into(),
-                detail: format!("HTTP {} redirect refused without auto-following", resp.status),
-                network_attempted: true,
-            });
+            // Resolve the destination independently. Even a second admitted route requires
+            // its own fresh request and governor debit, never transport auto-follow.
+            if let Some(location) = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "location") {
+                let mut target = item.clone();
+                target.endpoint = if location.starts_with('/') && !location.starts_with("//") {
+                    crate::daemon::format_http_endpoint(&scheme, &host, port, location)
+                } else { location.to_owned() };
+                if let Err(d) = authority::resolve(&self.config.data_dir, &target, authority::WORLD, (attempt.clock)()?, self.config.allow_loopback) {
+                    attempt.version = d.version;
+                    return Ok(attempt.refuse(d.code.number(), d.code.title(), format!("HTTP {} redirect refused: {}", resp.status, d.reason)));
+                }
+            }
+            return Ok(attempt.refuse(344, "GrantConditionsExceeded", "redirect requires independent dispatch"));
         }
 
-        if !resp.transfer_complete || resp.body.len() > self.config.max_bytes {
-            let comp = self
-                .governor
-                .complete(&reservation, TransportOutcome::Failure, retry_after, now)
-                .map_err(|e| format!("governor complete incomplete: {e}"))?;
-            self.persist_governor_checkpoint()?;
-            return Ok(HarvestItemOutcome::TransportError {
-                request_id: item.request_id.clone(),
-                source_key: item.source_key.clone(),
-                detail: "response transfer incomplete or exceeded max_bytes".into(),
-                consecutive_failures: comp.consecutive_failures,
-                paused: comp.paused_until.is_some(),
-            });
-        }
-
-        if resp.status == 304 && let Some(mut cached) = cached_val {
-            if let Some(et) = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "etag") { cached.etag = Some(et.to_owned()); }
-            if let Some(lm) = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "last-modified") { cached.last_modified = Some(lm.to_owned()); }
+        if resp.status == 304 && let Some(mut cached) = cached_val.clone() {
+            let tag = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "etag");
+            let modified = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "last-modified");
+            let root = Digest::parse_hex(&cached.cas_root).map_err(|_| "invalid cached root")?;
+            let (_, body) = self.cas.get_verified(root).map_err(|e| format!("verify cached object: {e}"))?;
+            let supplied = |name: &str| resp.headers.iter().filter(|(k,_)| k.eq_ignore_ascii_case(name)).count();
+            if cond_hdrs.is_empty() || !resp.body.is_empty()
+                || supplied("etag") != usize::from(tag.is_some())
+                || supplied("last-modified") != usize::from(modified.is_some())
+                || tag.is_some_and(|t| Some(t) != cached.etag.as_deref())
+                || (cached.etag.is_none() && modified.is_some_and(|m| Some(m) != cached.last_modified.as_deref()))
+                || body.len() as u64 != cached.bytes || crate::daemon::hex_bytes(&sha256_bytes(&body)) != cached.raw_sha256 {
+                return Err("304 did not match the verified representation".into());
+            }
+            if let Some(lm) = modified { cached.last_modified = Some(lm.to_owned()); }
             cached.retrieved_at_unix = now_secs;
-            self.validators.insert(canon_ep.clone(), cached.clone());
+            self.validators.insert(validator_key, cached.clone());
             self.persist_validators()?;
-            let _ = self.governor.complete(&reservation, TransportOutcome::Http(304), retry_after, now)
-                .map_err(|e| format!("governor complete 304: {e}"))?;
-            self.persist_governor_checkpoint()?;
             return Ok(HarvestItemOutcome::NotModified {
                 request_id: item.request_id.clone(), source_key: item.source_key.clone(), endpoint: canon_ep,
                 cached_cas_root: cached.cas_root, cached_raw_sha256: cached.raw_sha256,
@@ -711,27 +663,19 @@ impl HarvesterEngine {
         }
 
         if resp.status != 200 {
-            let comp = self
-                .governor
-                .complete(&reservation, TransportOutcome::Http(resp.status), retry_after, now)
-                .map_err(|e| format!("governor complete http error: {e}"))?;
-            self.persist_governor_checkpoint()?;
             return Ok(HarvestItemOutcome::HttpError {
-                request_id: item.request_id.clone(),
-                source_key: item.source_key.clone(),
-                status: resp.status,
-                consecutive_failures: comp.consecutive_failures,
+                request_id: item.request_id.clone(), source_key: item.source_key.clone(),
+                status: resp.status, consecutive_failures: comp.consecutive_failures,
                 paused: comp.paused_until.is_some(),
             });
         }
 
-        // 10–11. Persist RawObject into CAS + CELL-SRC/outbox atomically; settle pending reservation
-        //        preserving server Retry-After on EVERY error path so the feed never wedges (345).
-        let persist_res = (|| -> Result<(fpline_object::cas::RawObjectReceipt, String, u64, String), String> {
+        // Settle the observed debit before CAS, ledger, outbox or validator writes can fail.
+        let (cas_receipt, sha256_hex, cell_src_seq, receipt_digest) = {
             let provenance = RawProvenance { source_key: item.source_key.clone(), parser_id: "fplined-harvester".into(), parser_version: "0.1.0".into(), locator: canon_ep.clone(), retrieved_at_utc: format!("unix:{now_secs}") };
             let cas_receipt = self.cas.put_raw_object(&resp.body, provenance).map_err(|e| format!("cas put_raw_object: {e}"))?;
             let sha256_hex = crate::daemon::hex_bytes(&sha256_bytes(&resp.body));
-            let payload_obj = JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&canon_ep)), ("expected_format".into(), JsonValue::string(&item.expected_format)), ("http_status".into(), JsonValue::unsigned(200)), ("cas_root".into(), JsonValue::string(cas_receipt.root.to_hex())), ("raw_sha256".into(), JsonValue::string(&sha256_hex)), ("bytes".into(), JsonValue::unsigned(cas_receipt.total_bytes)), ("retrieved_at_unix".into(), JsonValue::Number(now_secs.to_string()))]));
+            let payload_obj = JsonValue::Object(BTreeMap::from([("request_id".into(), JsonValue::string(&item.request_id)), ("source_key".into(), JsonValue::string(&item.source_key)), ("feed".into(), JsonValue::string(&item.feed)), ("endpoint".into(), JsonValue::string(&canon_ep)), ("expected_format".into(), JsonValue::string(&item.expected_format)), ("http_status".into(), JsonValue::unsigned(200)), ("loopback_fixture".into(), JsonValue::Bool(true)), ("policy_version".into(), JsonValue::string(attempt.version.to_hex())), ("cas_root".into(), JsonValue::string(cas_receipt.root.to_hex())), ("raw_sha256".into(), JsonValue::string(&sha256_hex)), ("bytes".into(), JsonValue::unsigned(cas_receipt.total_bytes)), ("retrieved_at_unix".into(), JsonValue::Number(now_secs.to_string()))]));
             let payload = json::encode(&payload_obj).map_err(|e| format!("encode harvest payload: {e}"))?;
             let (cell_src_seq, receipt_digest) = if let Some(ref mut ledger) = self.ledger {
                 let head = ledger.head(ContextId::CellSrc);
@@ -756,45 +700,28 @@ impl HarvesterEngine {
                 if dur.preserved_existing { fs_impl.flush_dir(&out_dir, fs_impl.flush_mode()).map_err(|e| format!("flush outbox dir: {e}"))?; }
                 (0, p_dig)
             };
-            Ok((cas_receipt, sha256_hex, cell_src_seq, receipt_digest))
-        })();
-        let (cas_receipt, sha256_hex, cell_src_seq, receipt_digest) = match persist_res {
-            Ok(v) => v,
-            Err(e) => {
-                let _ = self.governor.complete(&reservation, TransportOutcome::Failure, retry_after, now);
-                let _ = self.persist_governor_checkpoint();
-                return Err(e);
-            }
+            (cas_receipt, sha256_hex, cell_src_seq, receipt_digest)
         };
 
-        // Write immutable per-request checksummed binding (O(1), lockless) for direct <-> outbox switches;
-        // always settle the pending governor reservation first if binding publish fails so the feed never wedges (345).
-        let bind_res = (|| -> Result<(), String> {
+        // Retain the request binding across direct/outbox switches.
+        {
             let b_dir = crate::daemon::ensure_harvester_dir(&self.config.data_dir, Some("bindings"), true)?
                 .ok_or_else(|| "missing harvester bindings".to_owned())?;
             let benv = fpline_harvest::plan_codec::encode_harvest_binding_envelope(&item.request_id, &item.source_key, &item.feed, &canon_ep)?;
             let mut fs_idx = OsDurableFs::default();
             let dur = publish_durable_with_fs(&mut fs_idx, &b_dir, &format!("{}.json", req_digest.to_hex()), &benv, IntegrityCheck::Blake3(hash(&benv)), DurabilityClass::Durable, true).map_err(|e| format!("publish harvester binding: {e}"))?;
             if dur.preserved_existing { fs_idx.flush_dir(&b_dir, fs_idx.flush_mode()).map_err(|e| format!("flush harvester bindings dir: {e}"))?; }
-            Ok(())
-        })();
-        let gov_res = self.governor.complete(&reservation, TransportOutcome::Http(200), retry_after, now)
-            .map_err(|e| format!("governor complete 200: {e}"))
-            .and_then(|_| self.persist_governor_checkpoint());
-        match (bind_res, gov_res) {
-            (Ok(()), Ok(_)) => {}
-            (Err(be), Ok(_)) => return Err(be),
-            (Ok(()), Err(ge)) => return Err(ge),
-            (Err(be), Err(ge)) => return Err(format!("{be}; additionally {ge}")),
         }
 
         let etag = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "etag").map(ToOwned::to_owned);
         let last_modified = fpline_harvest::plan_codec::header_value_ci(&resp.headers, "last-modified").map(ToOwned::to_owned);
         if etag.is_some() || last_modified.is_some() {
-            self.validators.insert(canon_ep.clone(), fpline_harvest::plan_codec::CachedHttpValidator {
+            self.validators.insert(validator_key, fpline_harvest::plan_codec::CachedHttpValidator {
                 etag, last_modified, cas_root: cas_receipt.root.to_hex(), raw_sha256: sha256_hex.clone(),
                 bytes: cas_receipt.total_bytes, retrieved_at_unix: now_secs,
             });
+            self.persist_validators()?;
+        } else if self.validators.remove(&validator_key).is_some() {
             self.persist_validators()?;
         }
         Ok(HarvestItemOutcome::Stored {
@@ -829,7 +756,33 @@ impl HarvesterEngine {
 /// Parse a JSON harvest plan file (`{ "hosts": [...], "items": [...] }`).
 pub fn load_plan_file(path: &Path) -> Result<(Vec<HostConfig>, Vec<HarvestWorkItem>), String> {
     let bytes = crate::daemon::read_bounded_regular_file(path, json::MAX_BYTES)?;
-    let (hosts, raw_items) = fpline_harvest::plan_codec::parse_harvest_plan_json(&bytes)?;
+    parse_plan(&bytes)
+}
+
+pub fn parse_plan(bytes: &[u8]) -> Result<(Vec<HostConfig>, Vec<HarvestWorkItem>), String> {
+    let (hosts, raw_items) = fpline_harvest::plan_codec::parse_harvest_plan_json(bytes)?;
+    let doc = json::parse(bytes).map_err(|e| format!("invalid harvest plan: {e}"))?;
+    if doc.get("world").is_some_and(|w| w.as_str() != Some(authority::WORLD)) {
+        return Err("FPLINE-REF-305 WorldMismatch: expected local shadow world".into());
+    }
+    let fields = |val: &JsonValue, names: &[&str]| -> Result<(), String> {
+        if let JsonValue::Object(map) = val && map.keys().any(|k| !names.contains(&k.as_str())) {
+            return Err("unsupported harvest plan field".into());
+        }
+        Ok(())
+    };
+    fields(&doc, &["items", "hosts", "world"])?;
+    if let Some(JsonValue::Array(rows)) = doc.get("items") {
+        for row in rows {
+            fields(row, &["request_id","source_key","feed","endpoint","host_class","terms_resolved",
+                "terms_reviewed_at_unix","requires_api_key","robots_disallowed","expected_format"])?;
+        }
+    }
+    if let Some(JsonValue::Array(rows)) = doc.get("hosts") {
+        for row in rows {
+            fields(row, &["host","class","initial_backoff_seconds","maximum_backoff_seconds"])?;
+        }
+    }
     let items = raw_items
         .into_iter()
         .map(|i| HarvestWorkItem {

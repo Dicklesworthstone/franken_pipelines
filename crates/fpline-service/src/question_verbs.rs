@@ -804,6 +804,10 @@ impl ServiceNode {
                 return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.source.harvest", 305, "WorldMismatch", "staging harvest plans is refused in Gym mode (S, L; G->305).", ExitCode::Authorization, vec![]);
             }
             if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Harvester) { return self.reply_auth_err("survey.source.harvest", &e); }
+            if args.keys().any(|k| !matches!(k.as_str(), "stage_plan" | "stage" | "source_key" | "endpoint"
+                | "host_class" | "feed" | "request_id" | "terms_resolved" | "requires_api_key" | "robots_disallowed")) {
+                return self.reply_refusal("survey.source.harvest", 344, "GrantConditionsExceeded", "unsupported harvest argument", ExitCode::Authorization, vec![]);
+            }
             if let Some(raw_k) = idem_key.map(str::trim).filter(|s| !s.is_empty())
                 && let Some(refusal) = self.check_optional_idem_key_world(session, "survey.source.harvest", raw_k)
             {
@@ -826,7 +830,10 @@ impl ServiceNode {
             let requires_api_key = match optional_bool_arg(args, "requires_api_key", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidApiKeyFlag", m, ExitCode::Usage, vec![]) };
             if requires_api_key { return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-DATA-KEY default forbids staging keyed sources.", ExitCode::Authorization, vec![]); }
             let terms_resolved = match optional_bool_arg(args, "terms_resolved", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidTermsFlag", m, ExitCode::Usage, vec![]) };
-            let now_unix = wall_clock_seconds().unwrap_or(1_751_328_000);
+            let now_unix = match wall_clock_seconds() {
+                Ok(now) => now,
+                Err(e) => return self.reply_refusal("survey.source.harvest", 500, "ClockUnavailable", &e, ExitCode::FoundationIo, vec![]),
+            };
             let req_id = match args.get("request_id") {
                 None | Some(JsonValue::Null) => {
                     format!("hrq_{}", &hash(format!("{source_key}:{endpoint}:{now_unix}").as_bytes()).to_hex()[..16])
@@ -837,19 +844,40 @@ impl ServiceNode {
                 }
             };
             let caller_robots = match optional_bool_arg(args, "robots_disallowed", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidRobotsFlag", m, ExitCode::Usage, vec![]) };
+            if let Err(e) = crate::daemon::ensure_harvester_dir(&self.data_dir, None, false) {
+                return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", &e, ExitCode::FoundationIo, vec![]);
+            }
             #[cfg(feature = "m0")]
-            let catalog_robots = fpline_harvest::SourceCatalog::embedded()
-                .map(|cat| fpline_harvest::robots::RobotsRules::catalog_disallows(&cat, source_key, &ep_pq, "fpline"))
-                .unwrap_or(false);
+            let review = {
+                use crate::harvester::{HarvestWorkItem, authority, parse_host_class};
+                let Ok(class) = parse_host_class(host_class) else {
+                    return self.reply_refusal("survey.source.harvest", 201, "InvalidHostClass", "unknown host class", ExitCode::Usage, vec![]);
+                };
+                let item = HarvestWorkItem {
+                    request_id: req_id.clone(), source_key: source_key.to_owned(), feed: feed.to_owned(),
+                    endpoint: endpoint.clone(), host_class: class, requires_api_key, terms_resolved,
+                    terms_reviewed_at_unix: now_unix, robots_disallowed: caller_robots,
+                    expected_format: "application/octet-stream".into(),
+                };
+                authority::resolve(&self.data_dir, &item, &session.world.to_string(), now_unix, true)
+                    .map(|grant| grant.reviewed)
+                    .map_err(|d| (d.code.number(), d.code.title(), format!("{} (policy {})", d.reason, d.version.to_hex())))
+            };
             #[cfg(not(feature = "m0"))]
-            let catalog_robots = false;
-            let robots_disallowed = caller_robots || catalog_robots;
-            let plan = JsonValue::Object(BTreeMap::from([("items".into(), JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
+            let review: Result<i64, (u16, &str, String)> = Err((340, "TermsUnresolved", "harvest authority unavailable without m0".into()));
+            let reviewed = match review {
+                Ok(at) => at,
+                Err((code, title, reason)) => {
+                    let exit = ExitCode::for_refusal(code, fpline_envelope::FreshnessPolicy::RequiredByGate).unwrap_or(ExitCode::Authorization);
+                    return self.reply_refusal("survey.source.harvest", code, title, &reason, exit, vec![]);
+                }
+            };
+            let plan = JsonValue::Object(BTreeMap::from([("world".into(), JsonValue::string(session.world.to_string())), ("items".into(), JsonValue::Array(vec![JsonValue::Object(BTreeMap::from([
                 ("request_id".into(), JsonValue::string(&req_id)), ("source_key".into(), JsonValue::string(source_key)),
                 ("feed".into(), JsonValue::string(feed)), ("endpoint".into(), JsonValue::string(&endpoint)),
                 ("host_class".into(), JsonValue::string(host_class)), ("requires_api_key".into(), JsonValue::Bool(false)),
-                ("terms_resolved".into(), JsonValue::Bool(terms_resolved)), ("terms_reviewed_at_unix".into(), JsonValue::Number(now_unix.to_string())),
-                ("robots_disallowed".into(), JsonValue::Bool(robots_disallowed)),
+                ("terms_resolved".into(), JsonValue::Bool(terms_resolved)), ("terms_reviewed_at_unix".into(), JsonValue::Number(reviewed.to_string())),
+                ("robots_disallowed".into(), JsonValue::Bool(caller_robots)),
             ]))]))]));
             let bytes = match json::encode(&plan) { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.harvest", 500, "EncodeFailed", &e.to_string(), ExitCode::FoundationIo, vec![]) };
             let pending_dir = match crate::daemon::ensure_harvester_dir(&self.data_dir, Some("pending_plans"), true) {
@@ -858,7 +886,12 @@ impl ServiceNode {
                 Err(e) => return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", &e, ExitCode::FoundationIo, vec![]),
             };
             let filename = format!("{req_id}.json");
-            if let Err(e) = publish_durable_with_fs(&mut OsDurableFs::default(), &pending_dir, &filename, &bytes, IntegrityCheck::Blake3(hash(&bytes)), DurabilityClass::Durable, false) {
+            let expected = IntegrityCheck::Blake3(hash(&bytes));
+            if let Err(e) = publish_durable_with_fs(&mut OsDurableFs::default(), &pending_dir, &filename, &bytes, expected, DurabilityClass::Durable, true) {
+                if crate::daemon::read_bounded_regular_file(&pending_dir.join(&filename), json::MAX_BYTES)
+                    .is_ok_and(|prior| expected.verify(&prior).is_err()) {
+                    return self.reply_refusal("survey.source.harvest", 560, "KeyConflict", "pending request_id is bound to another plan", ExitCode::Conflict, vec![]);
+                }
                 return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]);
             }
             let data = BTreeMap::from([("staged".into(), JsonValue::Bool(true)), ("daemon_outbound_network".into(), JsonValue::Bool(false)), ("request_id".into(), JsonValue::string(&req_id)), ("plan_file".into(), JsonValue::string(pending_dir.join(&filename).display().to_string()))]);

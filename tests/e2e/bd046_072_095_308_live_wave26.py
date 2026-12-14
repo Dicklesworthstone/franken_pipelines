@@ -1412,6 +1412,12 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                         },
                     ],
                 }
+                (harv_dir / "harvester").mkdir()
+                (harv_dir / "harvester" / "loopback-authority.json").write_text(json.dumps({
+                    "world": "sho.deplocal.1", "reviewed_at_unix": 1751328000,
+                    "routes": [{"source_key": row["source_key"], "feed": "public.feed",
+                                "endpoint": row["endpoint"], "decision": "allow"} for row in plan1["items"]],
+                }), encoding="utf-8")
                 plan1_f = wfile("harv_plan1", plan1)
                 h1 = subprocess.run(
                     [fplined_bin, "--role", "harvester", "--data-dir", str(harv_dir), "--plan", str(plan1_f), "--loopback-allow", "--check-robots", "--once", "--now-unix", "1751329000"],
