@@ -580,6 +580,116 @@ fn unavailable_data(value: &ConstructionUnavailable) -> JsonValue {
         ("refusal_code", value.refusal_code().map_or(JsonValue::Null, |code| JsonValue::unsigned(u64::from(code))))])
 }
 
+pub(crate) const RETURN_PACKET_SCHEMA: &str = "fpline.packet.ror/1";
+
+/// The packet keeps the independently usable total-capital calculation while
+/// withholding comparisons which this source screen does not qualify. A
+/// computed interval is not a finding about the carrier's rates. In particular,
+/// an owner-admitted population is not a T-4 or staff-rebuild gate witness.
+///
+/// Only immutable fields from a reprojected source screen enter this payload.
+/// Preparation and retained-packet reads use the same projection, so an archive
+/// cannot introduce a point rank, a staff return or a changed calculation.
+pub(crate) fn return_packet_fields(screen: &BTreeMap<String, JsonValue>)
+    -> Option<BTreeMap<String, JsonValue>> {
+    if screen.get("recipe")?.as_str()? != "ror_interval"
+        || screen.get("source_evidence_schema")?.as_str()? != SOURCE_SCHEMA
+        || screen.get("metric")?.as_str()? != "return_on_rate_base"
+    { return None; }
+    let JsonValue::Array(constructions) = screen.get("constructions")? else { return None; };
+    let mut missing = Vec::new();
+    for card in constructions {
+        match card.get("state")?.as_str()? {
+            "computed" => {},
+            "unavailable" => missing.push(object([
+                ("construction", card.get("id")?.clone()),
+                ("cause", card.get("unavailable")?.clone()),
+            ])),
+            _ => return None,
+        }
+    }
+    let eligibility = screen.get("eligibility")?.as_str()?;
+    let (state, cause) = match eligibility {
+        "refused_incomplete" => ("refused", object([
+            ("reason", JsonValue::string("filing_incomplete")),
+            ("refusal_code", JsonValue::unsigned(270)),
+            ("missing_constructions", JsonValue::Array(missing)),
+        ])),
+        "excluded_c1_at_or_below_floor" | "undecidable_constructions_below_three" =>
+            ("undecidable", object([("reason", JsonValue::string(eligibility))])),
+        "eligible" => ("undecidable", object([
+            ("reason", JsonValue::string("rank_and_staff_comparability_unqualified")),
+            ("source_rank_refusal", screen.get("rank_refusal")?.clone()),
+        ])),
+        _ => return None,
+    };
+    let rank_refusal = match screen.get("rank_refusal")? {
+        JsonValue::Null => object([
+            ("code", JsonValue::unsigned(271)),
+            ("detail", object([("reason", JsonValue::string("T-4:unqualified"))])),
+        ]),
+        value => value.clone(),
+    };
+    let deciles = match screen.get("rank")? {
+        JsonValue::Null => JsonValue::Null,
+        JsonValue::Object(ranks) => {
+            let mut rows = BTreeMap::new();
+            for (construction, rank) in ranks {
+                // Preserve the source's tie range and denominator, never its
+                // unqualified ordinal position or an invented point decile.
+                rows.insert(construction.clone(), object([
+                    ("best_decile", rank.get("best_decile")?.clone()),
+                    ("worst_decile", rank.get("worst_decile")?.clone()),
+                    ("population", rank.get("population")?.clone()),
+                ]));
+            }
+            JsonValue::Object(rows)
+        },
+        _ => return None,
+    };
+    let mut fields = BTreeMap::from([
+        ("result_schema".into(), JsonValue::string(RETURN_PACKET_SCHEMA)),
+        ("recipe".into(), JsonValue::string("ror_interval")),
+        ("state".into(), JsonValue::string(state)),
+        ("cause".into(), cause),
+        ("screen_only".into(), JsonValue::Bool(true)),
+        ("assured".into(), JsonValue::Bool(false)),
+        ("reporting".into(), JsonValue::string("deciles_only")),
+        ("rank".into(), JsonValue::Null),
+        ("rank_refusal".into(), rank_refusal),
+        ("deciles_by_construction".into(), deciles),
+        ("rank_qualification".into(), object([
+            ("stage", JsonValue::string("GATE-RB-07/M1/t4")),
+            ("status", JsonValue::string("not-evaluated")),
+            ("qualified", JsonValue::Bool(false)),
+            ("procedure_review", JsonValue::string("OPEN-GYM-STAT-2")),
+        ])),
+        ("staff_comparability".into(), object([
+            ("metric", JsonValue::string("earned_equity_return")),
+            ("state", JsonValue::string("undecidable")),
+            ("gate", JsonValue::string("KA-RB-GAS")),
+            ("stage", JsonValue::string("rebuild")),
+            ("status", JsonValue::string("not-evaluated")),
+            ("qualified", JsonValue::Bool(false)),
+        ])),
+    ]);
+    for name in ["metric", "label", "engine", "population_id", "recipe_digest",
+        "mapping_digest", "calculation_digest", "decision_unix_seconds", "vintage",
+        "period", "eligibility", "c1_floor_usd_minor", "constructions", "interval",
+        "median_by_construction", "population_n", "declared_population",
+        "excluded_population", "unavailable_population", "evidence_refs", "evidence_digests",
+        "mapping_authority", "concept_gate", "staff_comparability_gate"] {
+        fields.insert(name.into(), screen.get(name)?.clone());
+    }
+    for name in ["min_return_exact", "max_return_exact", "c1_return_exact", "c2_return_exact",
+        "c3_return_exact", "c4_return_exact", "c5_return_exact", "mapping_admission",
+        "population_declaration_digest", "population_archive_digest", "population_admission_input_digest",
+        "population_declaration_cut", "population_declaration_cards", "population_sender_taint"] {
+        if let Some(value) = screen.get(name) { fields.insert(name.into(), value.clone()); }
+    }
+    Some(fields)
+}
+
 fn return_data(view: &ReturnPopulationView, inputs: &[ReturnMemberInputs], state: &FilingConsumerState,
     cid: &str, context: &ViewContext<'_>,
 ) -> Option<BTreeMap<String, JsonValue>> {

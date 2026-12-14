@@ -68,6 +68,19 @@ impl ServiceNode {
             let Some(ids) = ids else { return missing(); };
             data.insert("filing_fact_ids".into(), JsonValue::Array(ids.into_iter().map(JsonValue::string).collect()));
         }
+        #[cfg(feature = "m0")]
+        if kind == "evidence_packet"
+            && body.get("result_schema").and_then(JsonValue::as_str)
+                == Some(crate::ror_compute::RETURN_PACKET_SCHEMA)
+        {
+            // The archive reader has checked both the current source scope and
+            // the separate grant for these complete packet bytes. Expose the
+            // immutable reviewer payload through the existing read verb.
+            for key in ["state", "cause", "metric", "screen_only", "reporting"] {
+                if let Some(value) = body.get(key) { data.insert(key.into(), value.clone()); }
+            }
+            data.insert("packet".into(), JsonValue::Object(body));
+        }
         self.reply_ok(VERB, Some(anchor.anchor_id.clone()), data, format!("Evidence for {id}"))
     }
 
@@ -105,6 +118,33 @@ impl ServiceNode {
             || body.get("anchor")? != screen.get("cut_anchor_id")?
             || body.get("cut_anchor_digest")? != screen.get("cut_anchor_digest")?
         { return None; }
+
+        if body.contains_key("result_schema") {
+            let result = crate::ror_compute::return_packet_fields(&screen)?;
+            if result.iter().any(|(key, expected)| body.get(key) != Some(expected))
+                || body.get("schema")?.as_str()? != "fpline.packet.ratebase/1"
+                || body.get("status")?.as_str()? != "screen-only-internal-draft"
+                || body.get("source_evidence_schema")? != screen.get("source_evidence_schema")?
+                || body.get("company_id")? != screen.get("company_id")?
+                || body.get("report_year")? != screen.get("report_year")?
+                || body.get("cell_fil_seq")? != screen.get("cell_fil_seq")?
+                || body.get("fact_scope")?.as_str()? != "declared_return_population"
+                || body.get("facts")? != screen.get("filing_inputs")?
+            { return None; }
+            let JsonValue::Array(facts) = body.get("facts")? else { return None; };
+            if json_u64(body.get("fact_count")?)? != facts.len() as u64 { return None; }
+            // Older packets retain their original bytes and metadata-only
+            // rendering. This version's full render accepts no extra claim or
+            // rank field outside the exact source-derived contract.
+            if body.keys().any(|key| !result.contains_key(key) && !matches!(key.as_str(),
+                "schema" | "status" | "anchor" | "cut_anchor_digest" | "cell_fil_seq"
+                | "company_id" | "report_year" | "prepared_by" | "summary_note"
+                | "fact_count" | "facts" | "fact_scope" | "source_evidence_schema"
+                | "title" | "screen_ref" | "screen_cell_scr_seq" | "screen_cas_blake3"
+                | "write_key_digest" | "decision_header_id" | "decision_header_digest"
+                | "decision_header"))
+            { return None; }
+        }
 
         let is_originator = body.get("prepared_by").and_then(JsonValue::as_str)
             == Some(session.principal_id.as_str());

@@ -1134,6 +1134,13 @@ impl ServiceNode {
                 }
                 map.insert("recipe".into(), JsonValue::string("keystone"));
             }
+            #[cfg(feature = "m0")]
+            if !fuel && !keystone {
+                let Some(result) = crate::ror_compute::return_packet_fields(&screen) else {
+                    return cut_error();
+                };
+                map.extend(result);
+            }
             (map, count)
         };
         if let Some(ref title) = title_opt {
@@ -1185,6 +1192,11 @@ impl ServiceNode {
             ("screen_ref".into(), JsonValue::string(sref)), ("screen_cell_scr_seq".into(), JsonValue::unsigned(screen_commit.seq)),
             ("cut_anchor_id".into(), JsonValue::string(cut_id)), ("cut_anchor_digest".into(), JsonValue::string(&cut_digest)), ("cell_fil_seq".into(), JsonValue::unsigned(cut_seq)),
         ]);
+        if packet_map.contains_key("result_schema") {
+            for name in ["result_schema", "state", "cause", "metric", "screen_only", "reporting"] {
+                if let Some(value) = packet_map.get(name) { data.insert(name.into(), value.clone()); }
+            }
+        }
         if let Some((ref hid, ref hdig, _)) = decision_hdr_meta {
             data.extend([("decision_header_id".into(), JsonValue::string(hid)), ("decision_header_digest".into(), JsonValue::string(hdig))]);
         }
@@ -1460,7 +1472,19 @@ impl ServiceNode {
             return self.reply_refusal(verb, 201, "UnknownAnchor", "Screen requires a committed cut.", ExitCode::DomainLaw, vec![]);
         }
         let reply = self.handle_ratebase_screen(session, args);
-        if reply.exit != ExitCode::Ok {
+        // A fully source-bound incomplete return calculation is itself useful
+        // packet evidence. Retain its missing constructions so packet.prepare
+        // can produce the required refused disposition. An explicit rank
+        // request, hidden population or unverified input still writes nothing.
+        let retained_incomplete_return = recipe == "ror_interval"
+            && reply.exit == ExitCode::DomainLaw
+            && reply.envelope.refusal().is_some_and(|refusal| refusal.code() == 270)
+            && reply.envelope.data().get("source_evidence_schema").and_then(JsonValue::as_str)
+                == Some("fpline.ror-source/1")
+            && reply.envelope.data().get("eligibility").and_then(JsonValue::as_str)
+                == Some("refused_incomplete")
+            && !matches!(args.get("rank"), Some(JsonValue::Bool(true)));
+        if reply.exit != ExitCode::Ok && !retained_incomplete_return {
             return Self::screen_refusal_with_data(verb, reply, BTreeMap::new());
         }
         let is_source_screen = reply.envelope.data().contains_key("source_evidence_schema");
