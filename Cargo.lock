@@ -854,6 +854,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fpline-prover"
+version = "0.0.1"
+dependencies = [
+ "fpline-claim",
+ "fpline-core",
+ "fpline-formats",
+ "fpline-registry",
+ "fpline-time",
+ "fpline-units",
+]
+
+[[package]]
 name = "fpline-ratebase"
 version = "0.0.1"
 dependencies = [

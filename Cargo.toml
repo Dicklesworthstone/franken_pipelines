@@ -13,6 +13,7 @@ members = [
     "crates/fpline-object",
     "crates/fpline-ledger",
     "crates/fpline-projection",
+    "crates/fpline-prover",
     "crates/fpline-claim",
     "crates/fpline-authz",
     "crates/fpline-automata",

@@ -331,7 +331,8 @@ main_deps = ["claim", "eos"]
 kloc_target = 14.0
 first_ship = "M1"
 first_ship_slices = ["M1"]
-status = "planned"
+status = "active"
+contract = "crates/fpline-prover/CONTRACT.md"
 
 [[crate]]
 crate = "fpline-hub"
