@@ -146,6 +146,7 @@ fn register_all_five_slots_demotions_and_candidate_with_unnamed_public_render() 
                 digest: zero_digest(),
             })
             .expect(key);
+        assert_eq!(table.filing_slot(cid).unwrap(), Some(code));
     }
 
     // Demoted systems (GTN, NBPL) allowed in Demoted state even with sub-80% windows.
@@ -177,7 +178,9 @@ fn register_all_five_slots_demotions_and_candidate_with_unnamed_public_render() 
                 digest: zero_digest(),
             })
             .expect(key);
+        assert_eq!(table.filing_slot(cid).unwrap(), None);
     }
+    assert_eq!(table.filing_slot("C999999").unwrap(), None);
 
     // Non-slot candidate (Marketlink).
     table

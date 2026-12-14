@@ -22,6 +22,9 @@ use super::{StoredForecast, decode_hex_bytes, forecast_record, hex_bytes};
 #[path = "forecast_attest.rs"]
 mod attest;
 
+#[path = "forecast_t1.rs"]
+mod t1;
+
 #[path = "forecast_source_resolve.rs"]
 mod source_resolve;
 
@@ -444,14 +447,50 @@ impl ServiceNode {
 
     /// An audit may supply evidence for a bare commitment, but cannot replace
     /// evidence already fixed by a receipt or a resolution.
-    pub(crate) fn matches_forecast_audit_receipt(
-        &self, stored: &StoredForecast, receipt: &fpline_forecast::IndependentTimeReceipt,
-    ) -> bool {
-        let Ok(Some(history)) = self.forecast_history_at(stored, self.ledger.head(ContextId::CellFcst))
-            else { return false; };
-        history.receipt.iter().map(|r| &r.value).chain(history.original_record.iter())
-            .all(|record| forecast_record::retained_time_receipt(record, &stored.commitment)
-                .is_ok_and(|retained| retained == *receipt))
+    pub(crate) fn forecast_audit_disclosure(
+        &self, session: &VerifiedSession, stored: &StoredForecast,
+        submission: &fpline_forecast::m0_register::M0Submission<'_>,
+        policy: &fpline_forecast::m0_register::FamilyReceiptPolicy, receipt_earliest: i64,
+    ) -> Result<Option<fpline_forecast::DisclosureEvidence>, String> {
+        use fpline_forecast::m0_register::M0TargetFamily;
+        self.verify_forecast_source_access(session, stored, "gate.run").map_err(|_| "source access denied")?;
+        let history = self.forecast_history_at(stored, self.ledger.head(ContextId::CellFcst))?
+            .ok_or("missing forecast opening")?;
+        if matches!(submission.family, M0TargetFamily::July2027Multiplier | M0TargetFamily::SysLiq2July2027Ceiling) {
+            let reg = &stored.registration;
+            let rule = self.frozen_verification_rule(reg).map_err(|_| "missing July policy binding")?;
+            let scoped = scoped_idem_key(&reg.world, &reg.author_principal, submission.target_key);
+            if !reg.is_nowcast_at_issue || policy.family != submission.family
+                || policy.pinned_at_unix_secs >= history.commit_earliest_unix_secs
+                || history.commit_latest_unix_secs > receipt_earliest
+                || rule.time_policy != policy.policy_digest
+                || rule.information_cutoff_unix_secs != submission.information_cutoff_unix_secs
+                || history.commit_record.get("_idem_key").and_then(JsonValue::as_str) != Some(&scoped) {
+                return Err("July opening and receipt policy disagree".into());
+            }
+            if submission.family == M0TargetFamily::SysLiq2July2027Ceiling {
+                let key = IdempotencyKey::parse(submission.target_key).map_err(|_| "invalid ceiling key")?;
+                let input = self.anchor_at(&reg.anchor_id).ok_or("missing ceiling input")?;
+                let head = input.contexts.get(&ContextId::CellDec).copied().unwrap_or(ContextHead::GENESIS);
+                let slot = self.replay_sys_slots_at(head)?.filing_slot(&reg.respondent_id)
+                    .map_err(|_| "ambiguous ceiling respondent")?;
+                if slot != Some(fpline_ratebase::sys_slot::SlotCode::SysLiq2)
+                    || reg.target_start_unix_secs != 1_814_400_000 // 2027-07-01 UTC
+                    || key.world() != &reg.world || key.family() != "fc" || key.scope() != "SYS-LIQ-2"
+                    || !matches!(key.time_coordinate(), "PM2027-07" | "Q2027Q3" | "FY2027") {
+                    return Err("ceiling evidence does not cover this scope and period".into());
+                }
+            }
+        }
+        if history.proof_digest().is_some() && history.disposition() != "nowcast" {
+            return Err("resolution does not support a current M0 nowcast".into());
+        }
+        for record in history.receipt.iter().map(|r| &r.value).chain(history.original_record.iter()) {
+            if forecast_record::retained_time_receipt(record, &stored.commitment)? != *submission.receipt {
+                return Err("receipt differs from retained evidence".into());
+            }
+        }
+        history.original_record.as_ref().map(forecast_record::retained_disclosure).transpose()
     }
 
     /// Fill optional resolution arguments from the immutable pre-outcome receipt.
@@ -462,6 +501,12 @@ impl ServiceNode {
         let history = self.forecast_history_at(stored, self.ledger.head(ContextId::CellFcst))
             .map_err(|error| Box::new(self.reply_refusal("forecast.resolve", 542,
                 "ForecastEvidenceUnavailable", &error, ExitCode::Degraded, vec![])))?;
+        if stored.comparison.is_some() {
+            let failed = || Box::new(self.verification_refusal("forecast.resolve", VerificationError::Failed));
+            let retained = history.as_ref().filter(|h| h.receipt.is_some()).ok_or_else(failed)?;
+            let cut = self.observe_record_time().map_err(|_| failed())?.supported().earliest().unix_seconds();
+            self.verify_log_receipt_at(stored, retained, None, cut).map_err(|_| failed())?;
+        }
         let Some(early) = history.and_then(|history| history.receipt) else { return Ok(None); };
         let receipt = forecast_record::retained_time_receipt(&early.value, &stored.commitment)
             .map_err(|error| Box::new(self.reply_refusal("forecast.resolve", 542,
@@ -526,6 +571,16 @@ impl ServiceNode {
         data.insert("already_prepared".into(), JsonValue::Bool(true));
         data.extend(forecast_record::scoring_fields(&stored.registration.law));
         data.insert("status_ref".into(), JsonValue::string(id));
+        if stored.comparison.is_some() {
+            data.insert("request_digest".into(), JsonValue::string(request_digest));
+            if let Some(record) = &history.receipt {
+                let cut = self.observe_record_time()?.supported().earliest().unix_seconds();
+                data.extend(self.verify_log_receipt_at(stored, &history, None, cut)
+                    .map_err(|_| "the original T-1 receipt cannot be authenticated")?);
+                data.insert("receipt_cell_fcst_seq".into(), JsonValue::unsigned(record.seq));
+                data.insert("receipt_cas_blake3".into(), JsonValue::string(record.root.to_hex()));
+            }
+        }
         Ok(data)
     }
 
@@ -699,6 +754,9 @@ impl ServiceNode {
             }
             data.insert("registration".into(), JsonValue::Object(forecast_record::registration_data(&stored.registration)));
             if let Some(cmp) = &stored.comparison {
+                if let Some(digest) = history.commit_record.get("_idem_req_digest") {
+                    data.insert("request_digest".into(), digest.clone());
+                }
                 data.insert("comparator_bundle".into(), cmp.view(None));
                 data.insert("commit_earliest_unix_secs".into(), JsonValue::Number(history.commit_earliest_unix_secs.to_string()));
                 data.insert("commit_latest_unix_secs".into(), JsonValue::Number(history.commit_latest_unix_secs.to_string()));
@@ -912,6 +970,10 @@ impl ServiceNode {
             }
         };
         crate::forecast_verify::check_window(window, &receipt, rule.information_cutoff_unix_secs, cut)?;
+        if stored.comparison.is_some() && !t1::valid_window(history.commit_latest_unix_secs,
+            window.earliest_unix_secs, window.latest_unix_secs) {
+            return Err(VerificationError::Failed);
+        }
         let TimeReceiptKind::TransparencyLog { checkpoint_index, inclusion_proof_digest, .. } = receipt.kind else {
             return Err(VerificationError::Failed);
         };
@@ -1012,6 +1074,9 @@ impl ServiceNode {
         let record = history.original_record.as_ref().ok_or(VerificationError::Unavailable)?;
         let original = history.original.as_ref().ok_or(VerificationError::Unavailable)?;
         let source_digest = forecast_record::retained_observation_source(record).map_err(|_| VerificationError::Failed)?;
+        if stored.comparison.is_some() {
+            self.verify_log_receipt_at(stored, history, None, cut_earliest_unix_secs)?;
+        }
         let disclosure = forecast_record::retained_disclosure_time(record).map_err(|_| VerificationError::Failed)?;
         if disclosure > cut_earliest_unix_secs {
             return Err(VerificationError::Failed);

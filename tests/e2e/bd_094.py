@@ -232,10 +232,9 @@ def main():
         interval = ["--law-kind", "interval", "--lower", "2", "--upper", "10", "--alpha", "0.1"]
 
         def register(step, recipe, check=None):
-            key = "annual" if check else step
             law = interval if step == "wrong_score" else gaussian
             words = prefix + law + ([] if step == "counted" else ["--nowcast"]) + options(card, recipe)
-            return invoke(step, words, "forecast.register", check, f"fpline1:shp.fixture:fc:C001060:bd094:{key}:g0")
+            return invoke(step, words, "forecast.register", check, "fpline1:shp.fixture:fc:C001060:p700.line9:FY2026:g0")
 
         register("post_cutoff_vintage", dict(baseline, history=[dict(rows[0], published_at_unix_secs=BASE+16), *rows[1:]]))
         register("wrong_scope_quarter", dict(baseline, history=[dict(rows[0], support="q4"), *rows[1:]]))

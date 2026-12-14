@@ -27,7 +27,7 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
     // CLI uses the real socket handler, including kernel peer authentication.
     assert_eq!(registration.source.question_id, signed::QUESTION);
     assert_ne!(registration.before_source, rig.commit.anchor);
-    let recorded = if number == 94 {
+    let recorded = if matches!(number, 94 | 95) {
         let at = cos_rpc_common::at(35).unix_seconds();
         assert_eq!(registration.receipt, signed::signed_receipt_at(
             &registration.policy, registration.commitment, at, at - 1, at + 1));
@@ -41,19 +41,38 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
         }
     };
     assert_eq!(recorded.exit, ExitCode::Ok, "{}", recorded.human);
+    if number == 95 {
+        rig = rig.reopen();
+        signed::log(&mut rig.node);
+    }
     rig.set_time(later_cut.unwrap_or(20) + 10);
     let uid = fpline_runtime::unix_peer::current_process_uid()?;
     let mut roles = BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite]);
     if later_cut.is_some() { roles.insert(ServiceRoleCap::PublicRead); }
-    let credential = rig.node.sessions_mut().issue("reader", roles, CallerSurface::Service, "fplined", uid);
     let private = dir.join("reader");
-    let fields = JsonValue::Object(BTreeMap::from([
-        ("credential_id".into(), JsonValue::string(credential.credential_id)),
-        ("token".into(), JsonValue::string(credential.token)),
-        ("peer_uid".into(), JsonValue::unsigned(uid.into())),
-    ]));
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&private)?
-        .write_all(&json::encode(&fields).unwrap())?;
+    let reviewer = dir.join("reviewer");
+    let mut issue = |name: &str, caps, path: &Path| -> std::io::Result<()> {
+        let credential = rig.node.sessions_mut().issue(name, caps, CallerSurface::Service, "fplined", uid);
+        let fields = JsonValue::Object(BTreeMap::from([
+            ("credential_id".into(), JsonValue::string(credential.credential_id)),
+            ("token".into(), JsonValue::string(credential.token)),
+            ("peer_uid".into(), JsonValue::unsigned(uid.into())),
+        ]));
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?
+            .write_all(&json::encode(&fields).unwrap())
+    };
+    if number == 94 {
+        // The second independently blinded forecast has its own author.
+        // Cross-author comparison also requires authority to see both openings.
+        roles.insert(ServiceRoleCap::RepairAdmin);
+        issue("second-forecaster", roles, &private)?;
+    } else {
+        issue("reader", roles, &private)?;
+    }
+    if number == 95 {
+        issue("independent-reviewer", BTreeSet::from([ServiceRoleCap::PublicRead,
+            ServiceRoleCap::OperatorRead, ServiceRoleCap::RepairAdmin]), &reviewer)?;
+    }
     let socket = dir.join("signed.sock");
     let card = dir.join("calendar-card.json");
     if let Some(target) = registration.source.calendar_card() {
@@ -63,6 +82,7 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
     let listener = UnixListener::bind(&socket)?;
     listener.set_nonblocking(true)?;
     let script = if number == 94 { "tests/e2e/bd094_comparators".to_owned() }
+        else if number == 95 { "tests/e2e/bd095_t1_register".to_owned() }
         else { format!("tests/e2e/bd-{number}.sh") };
     let mut child = Command::new("bash").arg(root.join(script))
         .env("FPLINED_BIN", daemon)
@@ -70,6 +90,7 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
         .env("FPLINE_TESTLOG_OUT", &log)
         .env(format!("BD{number}_SIGNED_SOCKET"), socket)
         .env(format!("BD{number}_SIGNED_READER"), private)
+        .env(format!("BD{number}_SIGNED_REVIEWER"), reviewer)
         .env(format!("BD{number}_SIGNED_CARD"), card)
         .env(format!("BD{number}_SIGNED_ID"), &registration.id)
         .env(format!("BD{number}_SIGNED_CUT"), recorded.envelope.anchor().unwrap())

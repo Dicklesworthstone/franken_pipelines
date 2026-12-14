@@ -211,7 +211,8 @@ fn stage_selector_preserves_default_notice_results_and_rejects_unrelated_routes(
 fn forecast_call(setup: &mut Setup, verb: &str, args: Args) -> ServiceReply {
     setup.rig.node.dispatch(ServiceRequest {
         credential: setup.rig.credential.clone(), peer_uid: 501, audience: "fplined".into(),
-        verb: verb.into(), args, idempotency_key: None,
+        verb: verb.into(), args, idempotency_key: (verb == "forecast.register")
+            .then(|| format!("fpline1:{}:fc:C001060:p700.line9:FY2026:g0", world())),
     })
 }
 
@@ -248,7 +249,26 @@ fn t1_pinned_notice_and_unadjusted_ppi_follow_the_same_guarded_source() {
     let setup = Setup::new(&[Case::benchmark("comparator2026")]);
     let inputs = setup.inputs.clone();
     let pin = inputs[0].fingerprint().unwrap();
-    let mut setup = setup.deploy(&inputs);
+    let owner = FilingDeploymentConfig::parse(&json::encode(&setup.deployment(&inputs)).unwrap()).unwrap();
+    let log = fpline_forecast::ed25519_pubkey_from_seed(&[31; 32]);
+    let witness = fpline_forecast::ed25519_pubkey_from_seed(&[47; 32]);
+    let root = sha256_bytes(b"");
+    let pinned = at(-100).unix_seconds();
+    let policy = fpline_forecast::transparency::PinnedLog::new("notice-log", log, witness, 0, root, pinned).unwrap();
+    let hex = |d| JsonValue::string(Digest::from_bytes(d).to_hex());
+    let config = object([
+        ("schema", JsonValue::string("fpline.forecast-log-policies/1")),
+        ("logs", JsonValue::Array(vec![object([
+            ("question_id", JsonValue::string("synthetic-notice")), ("log_id", JsonValue::string("notice-log")),
+            ("log_key", hex(log)), ("witness_key", hex(witness)), ("pinned_root", hex(root)),
+            ("pinned_size", JsonValue::unsigned(0)), ("pinned_at_unix_secs", JsonValue::Number(pinned.to_string())),
+        ])])),
+    ]);
+    let mut setup = setup.open_daemon(|node| {
+        node.install_filing_deployment(owner).unwrap();
+        node.install_forecast_log_policies(fpline_service::forecast_log::ForecastLogPolicies::parse(
+            &json::encode(&config).unwrap()).unwrap()).unwrap();
+    });
     let evaluate = "forecast.real_lane.evaluate";
     // The two annual values are 262.8 and 257.7. Only revenue uses the signed adjustment.
     for (revenue, multiplier, expected) in [(true, 1_014_290, "101429000"), (false, 1_019_790, "101979000")] {
@@ -271,7 +291,7 @@ fn t1_pinned_notice_and_unadjusted_ppi_follow_the_same_guarded_source() {
         ("source_locator", JsonValue::string("fixture:page700")), ("target_end_unix_secs", JsonValue::unsigned(1_798_761_600)),
         ("vintage", JsonValue::string("first_published")), ("first_disclosure_search", JsonValue::string("synthetic first filing")),
         ("information_cutoff_unix_secs", JsonValue::unsigned(at(220).unix_seconds() as u64)),
-        ("source_policy", JsonValue::string(hash(b"fixture source").to_hex())), ("time_policy", JsonValue::string(hash(b"fixture time").to_hex())),
+        ("source_policy", JsonValue::string(hash(b"fixture source").to_hex())), ("time_policy", JsonValue::string(policy.policy_digest().to_hex())),
     ]);
     register.extend(Args::from([
         ("question_id".into(), JsonValue::string("synthetic-notice")), ("respondent_id".into(), JsonValue::string("C001060")),

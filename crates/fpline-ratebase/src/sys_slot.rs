@@ -449,6 +449,22 @@ impl SysSlotTable {
         self.history.get(key).and_then(|v| v.last())
     }
 
+    /// Resolve a respondent against the latest decision in each chain at
+    /// this table's cut. An ambiguous assignment cannot fall back to CID.
+    pub fn filing_slot(&self, cid: &str) -> Result<Option<SlotCode>, SysSlotError> {
+        let mut result = None;
+        for row in self.history.values().filter_map(|chain| chain.last()) {
+            if matches!(row.state, SlotState::Active | SlotState::Provisional | SlotState::Designated)
+                && row.internal_cids.iter().any(|member| member == cid) {
+                if result.is_some() {
+                    return Err(SysSlotError::InvalidRecord("ambiguous filing respondent slot"));
+                }
+                result = row.slot;
+            }
+        }
+        Ok(result)
+    }
+
     #[must_use]
     pub fn history_of(&self, key: &str) -> &[SysSlotRecord] {
         self.history.get(key).map(Vec::as_slice).unwrap_or(&[])

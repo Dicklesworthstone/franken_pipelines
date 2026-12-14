@@ -90,7 +90,7 @@ impl FilingForecastMeasure {
             Self::Page520Fuel | Self::Page520FiledLauf => FilingForm::Form2,
         }
     }
-    const fn fixed_line(self) -> Option<(&'static str, &'static str)> {
+    pub(crate) const fn fixed_line(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::OperatingRevenue => None,
             Self::Page700Cos => Some(("700", "9")),

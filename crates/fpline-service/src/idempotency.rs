@@ -69,6 +69,11 @@ impl IdempotencyTable {
         }
     }
 
+    #[cfg(feature = "m0")]
+    pub(crate) fn status_ref(&self, scoped_key: &str) -> Option<&str> {
+        self.records.get(scoped_key).map(|record| record.status_ref.as_str())
+    }
+
     /// Insert an idempotency record recovered from the authoritative ledger on startup
     /// (closes crash window between ledger commit and idempotency-file persistence).
     pub fn insert_recovered(&mut self, record: StoredIdempotencyRecord) {

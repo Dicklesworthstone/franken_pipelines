@@ -131,6 +131,9 @@ fn bd095_rm26_6_multiplier_and_ceiling_rounding_exact_to_hundredth_cent() {
     );
     // Epping 139.06c * 1.019976 = 141.83786256c -> 141.84c (18 CFR 342.3 exact to $0.0001).
     assert_eq!(compute_ceiling_hundredths_cent(13_906, 1_019_976).unwrap(), 14_184);
+    let chained = compute_ceiling_hundredths_cent(14_184, 1_014_290).unwrap();
+    assert_eq!(chained, 14_387);
+    assert_eq!(compute_ceiling_hundredths_cent(chained, 1_050_000).unwrap(), 15_106);
     // SFPP 2026 multiplier example: 100.00c * 1.014290 = 101.43c (101.429 -> 101.43).
     assert_eq!(compute_ceiling_hundredths_cent(10_000, 1_014_290).unwrap(), 10_143);
     // RM26-6 hypothesis check: 278.1 / 262.8 - 0.0055 = 1.058219 - 0.0055 = 1.052719!
@@ -265,6 +268,34 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
     assert_eq!(batch.register_verified(&derived_sub, &verifier).unwrap_err().refusal_code(), 201);
 
     // Use the same signed log leaf against each possible binding M0 deadline.
+    for family in [M0TargetFamily::July2027Multiplier, M0TargetFamily::SysLiq2July2027Ceiling] {
+        let mut cohort = M0RegistrationBatch::new();
+        cohort.pin_policy(FamilyReceiptPolicy::pin("july", family, rcpt_ts - 7_200, pol.authority.clone()).unwrap()).unwrap();
+        let mut item = M0Submission { family, ..sub.clone() };
+        assert_eq!(cohort.register_july_verified(&item, rcpt_ts + 5, &verifier).unwrap_err().refusal_code(), 608);
+        item.extra_cutoff_unix_secs = Some(rcpt_ts + 10);
+        let mut missed = cohort.clone();
+        assert_eq!(missed.register_july_verified(&item, rcpt_ts, &verifier).unwrap_err().refusal_code(), 608);
+        assert_eq!(missed.exclusions().len(), 1);
+        assert_eq!(missed.ceiling_nowcasts().count(), 0);
+        let mut later_order = cohort.clone();
+        let accepted = cohort.register_july_verified(&item, rcpt_ts + 20, &verifier).unwrap();
+        assert_eq!(accepted.effective_cutoff_unix_secs, rcpt_ts + 10);
+        assert_eq!(cohort.register_july_verified(&item, rcpt_ts + 21, &verifier).unwrap_err().refusal_code(), 560);
+        later_order.register_july_verified(&item, rcpt_ts + 21, &verifier).unwrap();
+        assert_ne!(cohort.manifest_digest(), later_order.manifest_digest());
+        let records: Vec<_> = cohort.ceiling_nowcasts().collect();
+        if family == M0TargetFamily::SysLiq2July2027Ceiling {
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].entry, &accepted);
+            assert_eq!(records[0].bls_release_unix_secs, rcpt_ts + 10);
+            assert_eq!(records[0].index_order_unix_secs, rcpt_ts + 20);
+            assert_eq!(records[0].disclosure_unix_secs, sub.earliest_verifiable_disclosure_unix_secs);
+        } else {
+            assert!(records.is_empty());
+        }
+    }
+
     // These are relative test instants, never predictions of a release date.
     for (family, first, extra, deadline) in [
         (M0TargetFamily::T1Page520, rcpt_ts + 1, None, rcpt_ts + 1),
@@ -377,6 +408,40 @@ fn bd095_policy_pinning_holdouts_missed_cutoff_608_and_distinct_reviewer_audit()
             .refusal_code(),
         201
     );
+    // A later discovery can only tighten the bound. Use the publication
+    // instant, not the time a mirror was crawled or a snapshot was restarted.
+    let original_manifest = batch.manifest_digest();
+    let posting = fpline_forecast::DisclosureEvidence {
+        question_id: reg.question_id.clone(), respondent_id: reg.respondent_id.clone(),
+        earliest_public_disclosure_unix_secs: rcpt_ts + 60,
+        disclosure_locator: "fixture:ecollection".into(), observation_source_digest: hash(b"posting"),
+    };
+    let mirror = fpline_forecast::DisclosureEvidence {
+        earliest_public_disclosure_unix_secs: rcpt_ts, disclosure_locator: "fixture:public-mirror".into(),
+        observation_source_digest: hash(b"mirror"), ..posting.clone()
+    };
+    let mut wrong = mirror.clone();
+    wrong.respondent_id = "C000702".into();
+    assert_eq!(batch.at_disclosures([(&pkt, &wrong)]).unwrap_err().refusal_code(), 608);
+    let mut earlier = batch.at_disclosures([(&pkt, &posting)]).unwrap();
+    assert_eq!(earlier.register_verified(&sub, &verifier).unwrap().effective_cutoff_unix_secs, rcpt_ts + 60);
+    let mut corrected = earlier.at_disclosures([(&pkt, &mirror), (&pkt, &posting)]).unwrap();
+    let reversed = batch.at_disclosures([(&pkt, &posting), (&pkt, &mirror)]).unwrap();
+    assert_eq!(corrected.manifest_digest(), reversed.manifest_digest());
+    assert_ne!(corrected.manifest_digest(), original_manifest);
+    assert_eq!(corrected.exclusions().len(), 2);
+    let excluded = corrected.exclusions().into_iter().find(|x| x.target_key == sub.target_key).unwrap();
+    assert_eq!(excluded.refusal_code, Some(608));
+    assert_eq!(excluded.evidence_digest, mirror.observation_source_digest);
+    assert!(corrected.public_manifest().is_empty());
+    assert_eq!(corrected.register_verified(&sub, &verifier).unwrap_err().refusal_code(), 608);
+    let alias = M0Submission { target_key: "retry-via-new-key", ..sub.clone() };
+    assert_eq!(corrected.register_verified(&alias, &verifier).unwrap_err().refusal_code(), 560);
+    let invalidated = corrected.audit_gate_core_12_m0_internal("reviewer-bob", &[], &verifier).unwrap();
+    assert!(!invalidated.passed);
+    assert_eq!(invalidated.counted_prospective_count, 0);
+    assert_eq!(invalidated.excluded_missed_cutoff_count, 2);
+    assert_eq!(batch.manifest_digest(), original_manifest);
     let audit = batch
         .audit_gate_core_12_m0_internal("reviewer-bob", &[pkt], &verifier)
         .expect("distinct reviewer audit");

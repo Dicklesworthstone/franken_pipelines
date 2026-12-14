@@ -186,6 +186,27 @@ at 2027-01-01 UTC. The period starts on 2026-01-01 for annual targets or
 with a verified receipt. Scheduled prospective questions retain their
 pre-period cutoff requirement.
 
+Enroll the question's witnessed log before its first registration. The
+time policy in the resolution rule must identify that log. Use a filing
+key for the card, for example
+`--key fpline1:shp.fixture:fc:C001060:p700.line9:FY2026:g0` for an
+unslotted annual cost-of-service question in the synthetic Shadow world.
+Use the canonical SYS slot instead of the CID when the retained slot
+decisions assign one. Always supply the original CID in the card and
+`--respondent-id`. The filing line follows the measure (Page 700 lines
+9, 10 or 12 and Page 520 lines 28 or 32). Exact fourth-quarter targets
+use `Q2026Q4`. Annual targets, including YTD-conditioned totals, use
+`FY2026`.
+
+Keep the entire request, including its input anchor, for retries.
+Within the issuing principal's namespace a retry returns the same
+`registration_id`, commitment, request digest and commit sequence. If a
+receipt was recorded, the service authenticates it again and returns
+the original proof digest, time bounds and CAS reference. Identity
+changes refuse 201, other changes at the same key refuse 560, and a
+stale head witness on a fresh write refuses 561. Use `--expect-anchor`
+for the forecast head and `--as-of` for the frozen input view.
+
 The cards file is an array containing one real-lane card. Include
 `card_key`, `kind`, `internal_cid`, `internal_respondent_name`, `unit`,
 `year` (2026), `anchor_id`, `cutoff_unix_secs`, `resolution_policy`
@@ -231,6 +252,57 @@ captured series from declared ones. Historical observations, the manifest
 and YTD operands are caller declarations. Their digests bind what was
 supplied. Independent filing verification and review of the full card
 population are separate steps.
+
+### Review the retained T-1 receipts
+
+An independent reviewer with public read, operator read, repair admin
+and the necessary filing access can inspect a retained Shadow cut.
+Keep the opening packet private.
+
+```sh
+fpline gate run GATE-CORE-12/M0/internal --cut-anchor-id "$cut" --items-file openings.json
+```
+
+Use one JSON array entry per comparator registration visible at that
+cut. Include `registration_id`, `registration_key`, `request_digest`,
+`input_anchor`, `cut_anchor_id`, `commitment_digest`, `receipt_cas_blake3`,
+`receipt_policy_digest` and `receipt_proof_digest`. The input anchor is
+the registration's original anchor. Obtain the receipt CAS digest from
+`recorded_receipt.cas_blake3` in the private `forecast show` response
+with `--verify-receipt --as-of "$cut"`.
+
+The reviewer checks every opening, the retained roster, enrollment,
+receipt and time window. A receipt window must start at or after the
+latest supported commit time and end before 2027-02-26 00:00 UTC.
+The read returns the manifest digest and verified count with zero skill
+credit and `qualification=withheld`. Full M0 qualification also requires
+independent first-disclosure evidence and coverage of the other families.
+A public mirror can move a filing deadline earlier. A later fetch cannot
+extend it.
+
+### July 2027 evidence
+
+For the batch `gate run GATE-CORE-12` path with `--policies-file` and
+`--items-file`, supply the pinned policy, original keyed opening and
+verified external receipt for each July target. Use the following item
+fields in addition to the receipt and model inputs.
+
+| Field | Meaning |
+| --- | --- |
+| `extra_cutoff_unix_secs` | Earliest supported BLS release of December 2026 PPI-FG |
+| `index_order_unix_secs` | Earliest supported Commission order time |
+| `earliest_verifiable_disclosure_unix_secs` | Earliest matching public disclosure |
+| `cut_anchor_id` | Current retained review anchor |
+| `stage` | `GATE-CORE-12/M0/internal` for the multiplier or `KA-RB-02/M0/ceiling-nowcast` for the ceilings |
+
+The receipt must precede all three bounds and the M0 deadline. These
+inputs require independently sourced clocks. The daemon checks their
+ordering and the retained opening. It does not fetch release calendars.
+An admitted ceiling also requires the original SYS-LIQ-2 key and
+membership at the input cut. A successful audit with such rows returns
+a separate `ceiling_nowcast` record with its own digest, review cut,
+commitments, receipt digests and clock bounds. This record covers
+mechanics and reproduction accuracy only. It carries zero skill credit.
 
 ## Resolve and independently verify
 

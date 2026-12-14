@@ -217,36 +217,29 @@ impl KeyFamilies {
     }
     pub fn parse(&self, text: &str) -> Result<Key, VerbError> {
         let wire = IdempotencyKey::parse(text).map_err(|_| VerbError::InvalidKey)?;
-        let parts: Vec<_> = text.split(':').collect();
-        let [_, _, family, scope, subject, time, generation] = parts.as_slice() else {
-            return Err(VerbError::InvalidKey);
-        };
-        let time = TimeCoordinate::parse(time)?;
-        let generation = generation.strip_prefix('g').and_then(|v| v.parse::<u64>().ok())
-            .ok_or(VerbError::InvalidKey)?;
-        let row = self.0.get(*family).ok_or(VerbError::UnregisteredFamily)?;
-        if !row.accepts(scope, subject, &time) { return Err(VerbError::InvalidFamily); }
-        Ok(Key { wire, scope: (*scope).into(), subject: (*subject).into(), time, generation })
+        let time = TimeCoordinate::parse(wire.time_coordinate())?;
+        let row = self.0.get(wire.family()).ok_or(VerbError::UnregisteredFamily)?;
+        if !row.accepts(wire.scope(), wire.subject(), &time) { return Err(VerbError::InvalidFamily); }
+        Ok(Key { wire, time })
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Key {
-    wire: IdempotencyKey, scope: String, subject: String,
-    time: TimeCoordinate, generation: u64,
+    wire: IdempotencyKey, time: TimeCoordinate,
 }
 impl Key {
     pub fn world(&self) -> &WorldId { self.wire.world() }
     pub fn family(&self) -> &str { self.wire.family() }
-    pub fn scope(&self) -> &str { &self.scope }
-    pub fn subject(&self) -> &str { &self.subject }
+    pub fn scope(&self) -> &str { self.wire.scope() }
+    pub fn subject(&self) -> &str { self.wire.subject() }
     pub fn time(&self) -> &TimeCoordinate { &self.time }
-    pub fn generation(&self) -> u64 { self.generation }
+    pub fn generation(&self) -> u64 { self.wire.generation() }
     pub fn wire(&self) -> &IdempotencyKey { &self.wire }
     pub(crate) fn succeeds(&self, previous: &Self) -> bool {
         self.world() == previous.world() && self.family() == previous.family()
-            && self.scope == previous.scope && self.subject == previous.subject
+            && self.scope() == previous.scope() && self.subject() == previous.subject()
             && self.time == previous.time
-            && previous.generation.checked_add(1) == Some(self.generation)
+            && previous.generation().checked_add(1) == Some(self.generation())
     }
 }
 impl fmt::Display for Key {
@@ -283,7 +276,7 @@ impl FilingRoster {
         if key.world() != &self.world { return Err(VerbError::WorldMismatch); }
         if !matches!(key.family(), "fc" | "pkt") { return Err(VerbError::InvalidFamily); }
         let slot = self.rows.get(respondent).ok_or(VerbError::NoClaimInDomain)?;
-        if key.scope() != slot.as_deref().unwrap_or(respondent.id()) {
+        if !key.wire().matches_filing_scope(respondent.id(), slot.as_deref()) {
             return Err(VerbError::NoClaimInDomain);
         }
         Ok(())

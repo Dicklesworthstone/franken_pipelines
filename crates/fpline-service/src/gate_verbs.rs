@@ -1530,8 +1530,20 @@ impl ServiceNode {
 
     #[cfg(feature = "m0")]
     fn replay_sys_slots(&self) -> Result<fpline_ratebase::sys_slot::SysSlotTable, String> {
+        self.replay_sys_slots_at(self.ledger.head(ContextId::CellDec))
+    }
+
+    #[cfg(feature = "m0")]
+    pub(crate) fn replay_sys_slots_at(&self, cut: fpline_ledger::ContextHead)
+        -> Result<fpline_ratebase::sys_slot::SysSlotTable, String> {
         let mut table = fpline_ratebase::sys_slot::SysSlotTable::new();
-        for batch in self.ledger.batches_for(ContextId::CellDec) {
+        let mut seen = fpline_ledger::ContextHead::GENESIS;
+        for batch in self.ledger.batches_for(ContextId::CellDec).iter().take_while(|b| b.seq <= cut.seq) {
+            if batch.context != ContextId::CellDec || batch.prev_hash != seen.digest
+                || seen.seq.checked_add(1) != Some(batch.seq) {
+                return Err("noncontiguous SYS slot history".into());
+            }
+            seen = fpline_ledger::ContextHead { seq: batch.seq, digest: batch.digest() };
             for delta in &batch.deltas {
                 if delta.kind != "sys.slot" { continue; }
                 let JsonValue::Object(map) = json::parse(&delta.payload).map_err(|_| format!("corrupt sys.slot JSON at CELL-DEC seq {}", batch.seq))? else {
@@ -1546,6 +1558,7 @@ impl ServiceNode {
                 }
             }
         }
+        if seen != cut { return Err("unavailable SYS slot cut".into()); }
         Ok(table)
     }
 
@@ -1609,6 +1622,9 @@ impl ServiceNode {
         use fpline_forecast::m0_register::{FamilyReceiptPolicy, InternalOpeningPacket, M0RegistrationBatch, M0Submission, M0TargetFamily, PinnedReceiptAuthority};
         use fpline_forecast::{IndependentTimeReceipt, TimeReceiptKind};
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("gate.run", &e); }
+        if args.contains_key("cut_anchor_id") {
+            return self.audit_retained_t1(session, args);
+        }
         let Some(ref verifier) = self.receipt_sig_verifier else { return self.reply_refusal("gate.run", 608, "UnverifiedReceipt", "GATE-CORE-12/M0/internal requires an installed ReceiptSignatureVerifier.", ExitCode::Authorization, vec![]); };
         let bad = |m: &str| self.reply_refusal("gate.run", 201, "InvalidArg", m, ExitCode::Usage, vec![]);
         let parse_fam = |s: &str| match s { "t1.page700" => Some(M0TargetFamily::T1Page700), "t1.page520" => Some(M0TargetFamily::T1Page520), "july2027.multiplier" => Some(M0TargetFamily::July2027Multiplier), "july2027.sys_liq_2.ceiling" => Some(M0TargetFamily::SysLiq2July2027Ceiling), _ => None };
@@ -1618,6 +1634,7 @@ impl ServiceNode {
             return bad("GATE-CORE-12 requires 'policies' and 'items' JSON arrays.");
         };
         let mut batch = M0RegistrationBatch::new();
+        let mut policies = BTreeMap::new();
         for rp in raw_pols {
             let JsonValue::Object(pm) = rp else { return bad("policy entry must be a JSON object."); };
             let (Some(pid), Some(fam), Some(pat), Some(kind)) = (pm.get("policy_id").and_then(JsonValue::as_str), pm.get("family").and_then(JsonValue::as_str).and_then(parse_fam), req_i64(pm, "pinned_at_unix_secs"), pm.get("kind").and_then(JsonValue::as_str)) else { return bad("policy requires policy_id, family, pinned_at_unix_secs, and kind."); };
@@ -1636,6 +1653,7 @@ impl ServiceNode {
                 _ => return bad("policy kind must be rfc3161_tsa or transparency_log."),
             };
             let pol = match FamilyReceiptPolicy::pin(pid, fam, pat, auth) { Ok(p) => p, Err(e) => return self.reply_refusal("gate.run", e.refusal_code(), "InvalidPolicy", &format!("{e:?}"), ExitCode::DomainLaw, vec![]) };
+            policies.insert(fam, pol.clone());
             if let Err(e) = batch.pin_policy(pol) { return self.reply_refusal("gate.run", e.refusal_code(), "PolicyPinError", &format!("{e:?}"), if e.refusal_code() == 560 { ExitCode::Conflict } else { ExitCode::DomainLaw }, vec![]); }
         }
         // Validate every item's syntax, hex bounds, and target_key uniqueness BEFORE looking up `self.forecasts` (INV-SUB-32).
@@ -1656,29 +1674,121 @@ impl ServiceNode {
             };
             let extra_cutoff = match im.get("extra_cutoff_unix_secs") { None | Some(JsonValue::Null) => None, _ => match req_i64(im, "extra_cutoff_unix_secs") { Some(v) => Some(v), None => return bad("invalid extra_cutoff_unix_secs.") } };
             let is_hindcast = match optional_bool_arg(im, "is_hindcast", false) { Ok(b) => b, Err(m) => return bad(m) };
-            parsed_items.push((tkey, rid, fam, ico, evd, msd, rts, ta, proof_bytes, rkind, extra_cutoff, is_hindcast));
+            let order = if matches!(fam, M0TargetFamily::July2027Multiplier | M0TargetFamily::SysLiq2July2027Ceiling) {
+                let expected_stage = if fam == M0TargetFamily::SysLiq2July2027Ceiling {
+                    fpline_forecast::m0_register::CEILING_NOWCAST_STAGE
+                } else { "GATE-CORE-12/M0/internal" };
+                let cut = im.get("cut_anchor_id").and_then(JsonValue::as_str);
+                let order = req_i64(im, "index_order_unix_secs");
+                if cut.is_none() || cut != self.latest_anchor_id.as_deref()
+                    || cut.and_then(|id| self.anchor_at(id)).is_none_or(|anchor|
+                        anchor.contexts.get(&ContextId::CellFcst).copied().unwrap_or(fpline_ledger::ContextHead::GENESIS)
+                            != self.ledger.head(ContextId::CellFcst))
+                    || im.get("stage").and_then(JsonValue::as_str) != Some(expected_stage)
+                    || order.is_none_or(|t| t <= 0) || extra_cutoff.is_none_or(|t| t <= 0) {
+                    return self.reply_refusal("gate.run", 608, "UnverifiedReceipt",
+                        "July evidence requires its registered stage, current cut, BLS and Commission order bounds.",
+                        ExitCode::Authorization, vec![]);
+                }
+                order
+            } else {
+                if im.contains_key("index_order_unix_secs") || im.contains_key("stage") || im.contains_key("cut_anchor_id") {
+                    return bad("Use the retained T-1 opening route for staged evidence.");
+                }
+                None
+            };
+            parsed_items.push((tkey, rid, fam, ico, evd, msd, rts, ta, proof_bytes, rkind, extra_cutoff, is_hindcast, order));
         }
         let unverified = || self.reply_refusal("gate.run", 608, "UnverifiedReceipt", "Forecast registration absent or external receipt verification failed.", ExitCode::Authorization, vec![]);
         let mut owned: Vec<(String, &crate::domain_verbs::StoredForecast, IndependentTimeReceipt)> = Vec::new();
-        for (tkey, rid, fam, ico, evd, msd, rts, ta, proof_bytes, rkind, extra_cutoff, is_hindcast) in parsed_items {
+        let mut disclosures = BTreeMap::new();
+        for (tkey, rid, fam, ico, evd, msd, rts, ta, proof_bytes, rkind, extra_cutoff, is_hindcast, order) in parsed_items {
             let Some(sf) = self.forecasts.get(rid).filter(|sf| sf.committed && sf.registration.world == session.world)
                 else { return unverified(); };
+            // Comparator-bearing registrations have their own enrolled log.
+            // A caller-supplied policy or family cannot stand in for it.
+            if sf.registration.comparator_digest().is_some() { return unverified(); }
             let receipt = IndependentTimeReceipt { commitment_digest: sf.commitment.commitment_digest, receipt_unix_secs: rts, trust_anchor_digest: ta, proof_bytes, kind: rkind };
-            if receipt.verify_strict(&sf.commitment, verifier.as_ref()).is_err()
-                || !self.matches_forecast_audit_receipt(sf, &receipt) { return unverified(); }
+            let Ok(attestation) = receipt.verify_strict(&sf.commitment, verifier.as_ref()) else { return unverified(); };
+            if order.is_some() && self.latest_anchor_id.as_ref().and_then(|id| self.anchor_at(id)).is_none_or(|cut|
+                attestation.latest_defensible_unix_secs >= cut.record_time.supported().earliest().unix_seconds()) {
+                return unverified();
+            }
             let sub = M0Submission { target_key: tkey, family: fam, commitment: &sf.commitment, receipt: &receipt, information_cutoff_unix_secs: ico, earliest_verifiable_disclosure_unix_secs: evd, extra_cutoff_unix_secs: extra_cutoff, is_hindcast, model_spec_digest: msd };
-            match batch.register_verified(&sub, verifier.as_ref()) {
+            let Some(policy) = policies.get(&fam) else { return unverified(); };
+            match self.forecast_audit_disclosure(session, sf, &sub, policy, attestation.earliest_defensible_unix_secs) {
+                Ok(Some(disclosure)) => { disclosures.insert(tkey, disclosure); }
+                Ok(None) => {}
+                Err(_) => return unverified(),
+            }
+            let result = match order {
+                Some(bound) => batch.register_july_verified(&sub, bound, verifier.as_ref()),
+                None => batch.register_verified(&sub, verifier.as_ref()),
+            };
+            match result {
                 Ok(_) => owned.push((tkey.into(), sf, receipt)),
                 Err(e) if e.refusal_code() == 608 && batch.exclusions().iter().any(|x| x.target_key == tkey) => {}
                 Err(e) => return self.reply_refusal("gate.run", e.refusal_code(), "GateCore12Error", &format!("{e:?}"), match e.refusal_code() { 560 => ExitCode::Conflict, 608 => ExitCode::Authorization, 505 => ExitCode::Indeterminate, _ => ExitCode::DomainLaw }, vec![]),
             }
         }
-        let openings: Vec<InternalOpeningPacket<'_>> = owned.iter().map(|(tk, sf, rcpt)| InternalOpeningPacket { target_key: tk, registrar_principal: &sf.registrar_principal, registration: &sf.registration, commitment: &sf.commitment, nonce: sf.nonce, receipt: rcpt }).collect();
+        let mut openings: Vec<InternalOpeningPacket<'_>> = owned.iter().map(|(tk, sf, rcpt)| InternalOpeningPacket { target_key: tk, registrar_principal: &sf.registrar_principal, registration: &sf.registration, commitment: &sf.commitment, nonce: sf.nonce, receipt: rcpt }).collect();
+        if !disclosures.is_empty() {
+            let observed = openings.iter().filter_map(|p| disclosures.get(p.target_key).map(|d| (p, d)));
+            batch = match batch.at_disclosures(observed) { Ok(view) => view, Err(_) => return unverified() };
+            let excluded: BTreeSet<_> = batch.exclusions().into_iter().map(|e| e.target_key.as_str()).collect();
+            openings.retain(|p| !excluded.contains(p.target_key));
+        }
         let head_before = self.ledger.head(ContextId::CellGate);
         let audit = match batch.audit_gate_core_12_m0_internal(&session.principal_id, &openings, verifier.as_ref()) { Ok(v) => v, Err(e) => return self.reply_refusal("gate.run", e.refusal_code(), "GateCore12AuditError", &format!("{e:?}"), ExitCode::DomainLaw, vec![]) };
-        let data = BTreeMap::from([("stage".into(), JsonValue::string(audit.stage)), ("reviewer_principal".into(), JsonValue::string(&audit.reviewer_principal)), ("total_registered".into(), JsonValue::unsigned(audit.total_registered as u64)), ("verified_external_receipts".into(), JsonValue::unsigned(audit.verified_external_receipts as u64)), ("nowcast_count".into(), JsonValue::unsigned(audit.nowcast_count as u64)), ("counted_prospective_count".into(), JsonValue::unsigned(audit.counted_prospective_count as u64)), ("holdout_count".into(), JsonValue::unsigned(audit.holdout_count as u64)), ("excluded_missed_cutoff_count".into(), JsonValue::unsigned(audit.excluded_missed_cutoff_count as u64)), ("passed".into(), JsonValue::Bool(audit.passed)), ("manifest_digest".into(), JsonValue::string(audit.manifest_digest.to_hex())), ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == self.ledger.head(ContextId::CellGate)))]);
+        let mut data = BTreeMap::from([("stage".into(), JsonValue::string(audit.stage)), ("reviewer_principal".into(), JsonValue::string(&audit.reviewer_principal)), ("total_registered".into(), JsonValue::unsigned(audit.total_registered as u64)), ("verified_external_receipts".into(), JsonValue::unsigned(audit.verified_external_receipts as u64)), ("nowcast_count".into(), JsonValue::unsigned(audit.nowcast_count as u64)), ("counted_prospective_count".into(), JsonValue::unsigned(audit.counted_prospective_count as u64)), ("holdout_count".into(), JsonValue::unsigned(audit.holdout_count as u64)), ("excluded_missed_cutoff_count".into(), JsonValue::unsigned(audit.excluded_missed_cutoff_count as u64)), ("passed".into(), JsonValue::Bool(audit.passed)), ("manifest_digest".into(), JsonValue::string(audit.manifest_digest.to_hex())), ("cell_gate_unchanged".into(), JsonValue::Bool(head_before == self.ledger.head(ContextId::CellGate)))]);
+        if audit.passed && batch.ceiling_nowcasts().next().is_some() {
+            let Some(cut) = self.latest_anchor_id.as_ref().and_then(|id| self.anchor_at(id)) else {
+                return unverified();
+            };
+            let Some(report) = ceiling_nowcast_report(&batch, cut) else { return unverified(); };
+            data.insert("ceiling_nowcast".into(), report);
+        }
         self.reply_ok("gate.run", self.latest_anchor_id.clone(), data, format!("gate run {} -> passed={} verified={}/{}", audit.stage, audit.passed, audit.verified_external_receipts, audit.total_registered))
     }
+}
+
+/// Distinct §55.3 record. Hash the actual review cut and verified timings,
+/// without exposing target keys, principals, source locators or nonce bytes.
+#[cfg(feature = "m0")]
+fn ceiling_nowcast_report(batch: &fpline_forecast::m0_register::M0RegistrationBatch,
+    cut: &fpline_ledger::Anchor) -> Option<JsonValue> {
+    use fpline_forecast::m0_register::CEILING_NOWCAST_STAGE;
+    let registry = CanonicalGates::embedded();
+    let stage = registry.stages().iter().find(|s| s.stage == CEILING_NOWCAST_STAGE
+        && s.acceptance_class == "record" && s.producer == "BD-095")?;
+    let time = |v: i64| JsonValue::Number(v.to_string());
+    let mut rows = BTreeMap::new();
+    for record in batch.ceiling_nowcasts() {
+        let e = record.entry;
+        rows.insert(e.commitment_digest, JsonValue::Object(BTreeMap::from([
+            ("cmt".into(), JsonValue::string(e.commitment_digest.to_hex())),
+            ("receipt_digest".into(), JsonValue::string(e.receipt_digest.to_hex())),
+            ("policy_digest".into(), JsonValue::string(e.policy_digest.to_hex())),
+            ("latest_receipt_unix_secs".into(), time(e.latest_defensible_receipt_unix_secs)),
+            ("bls_release_unix_secs".into(), time(record.bls_release_unix_secs)),
+            ("index_order_unix_secs".into(), time(record.index_order_unix_secs)),
+            ("disclosure_unix_secs".into(), time(record.disclosure_unix_secs)),
+            ("effective_cutoff_unix_secs".into(), time(e.effective_cutoff_unix_secs)),
+        ])));
+    }
+    let mut report = BTreeMap::from([
+        ("stage".into(), JsonValue::string(&stage.stage)),
+        ("acceptance_class".into(), JsonValue::string(&stage.acceptance_class)),
+        ("registry_digest".into(), JsonValue::string(registry.digest().to_hex())),
+        ("cut_digest".into(), JsonValue::string(cut.digest().to_hex())),
+        ("manifest_digest".into(), JsonValue::string(batch.manifest_digest().to_hex())),
+        ("purpose".into(), JsonValue::string("mechanics_and_reproduction_accuracy")),
+        ("counted_prospective_count".into(), JsonValue::unsigned(0)),
+        ("commitments".into(), JsonValue::Array(rows.into_values().collect())),
+    ]);
+    let digest = hash(&json::encode(&JsonValue::Object(report.clone())).ok()?);
+    report.insert("report_digest".into(), JsonValue::string(digest.to_hex()));
+    Some(JsonValue::Object(report))
 }
 
 fn requires_review_pair(gate: &str, stage: &str, outcome: &str) -> bool {

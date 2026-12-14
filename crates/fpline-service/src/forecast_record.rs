@@ -451,13 +451,7 @@ pub(super) fn replay_resolution(
         return Err("forecast resolution does not bind its committed registration".into());
     }
     let receipt = retained_time_receipt(record, commitment)?;
-    let disclosure = DisclosureEvidence {
-        question_id: text(record, "question_id")?.to_owned(),
-        respondent_id: text(record, "respondent_id")?.to_owned(),
-        earliest_public_disclosure_unix_secs: retained_disclosure_time(record)?,
-        disclosure_locator: text(record, "disclosure_locator")?.to_owned(),
-        observation_source_digest: retained_observation_source(record)?,
-    };
+    let disclosure = retained_disclosure(record)?;
     let outcome = match record.get("outcome") {
         Some(JsonValue::Null) => None,
         Some(value @ JsonValue::Object(_)) => match text(value, "kind")? {
@@ -531,6 +525,16 @@ pub(super) fn retained_time_receipt(
 
 pub(super) fn retained_observation_source(record: &JsonValue) -> Result<Digest, String> {
     digest(record, "observation_source_digest")
+}
+
+pub(super) fn retained_disclosure(record: &JsonValue) -> Result<DisclosureEvidence, String> {
+    Ok(DisclosureEvidence {
+        question_id: text(record, "question_id")?.to_owned(),
+        respondent_id: text(record, "respondent_id")?.to_owned(),
+        earliest_public_disclosure_unix_secs: retained_disclosure_time(record)?,
+        disclosure_locator: text(record, "disclosure_locator")?.to_owned(),
+        observation_source_digest: retained_observation_source(record)?,
+    })
 }
 
 pub(super) fn retained_disclosure_time(record: &JsonValue) -> Result<i64, String> {

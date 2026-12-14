@@ -131,6 +131,19 @@ impl IdempotencyKey {
     }
     pub fn world(&self)->&WorldId { &self.world }
     pub fn family(&self)->&str { &self.spec.family }
+    pub fn scope(&self) -> &str { &self.spec.scope }
+    pub fn subject(&self) -> &str { &self.spec.subject }
+    pub fn time_coordinate(&self) -> &str { &self.spec.tcoord }
+    pub fn generation(&self) -> u64 { self.spec.generation }
+
+    /// §44.4. The identity owner supplies the slot at the applicable cut.
+    /// A slot and the underlying respondent are never interchangeable keys.
+    pub fn matches_filing_scope(&self, respondent: &str, slot: Option<&str>) -> bool {
+        matches!(self.family(), "fc" | "pkt") && segment(respondent).is_ok()
+            && !respondent.starts_with("SYS-")
+            && slot.is_none_or(|s| s.starts_with("SYS-") && s.len() > 4)
+            && self.scope() == slot.unwrap_or(respondent)
+    }
 }
 impl fmt::Display for IdempotencyKey {
     fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{

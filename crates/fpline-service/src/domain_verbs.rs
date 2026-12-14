@@ -2150,6 +2150,7 @@ impl ServiceNode {
         }
         let scoped_key =
             idem_key.map(|k| scoped_idem_key(self.sessions.active_world(), &session.principal_id, k));
+        if let Err(reply) = self.check_t1_identity(session, args, scoped_key.as_deref()) { return *reply; }
         let req_digest = match request_fingerprint(&session.principal_id, "forecast.register", args) {
             Ok(d) => d,
             Err(e) => {
@@ -2185,7 +2186,7 @@ impl ServiceNode {
                         "forecast.register",
                         anchor,
                         data,
-                        format!("already prepared {} (receipt unverified, unscored)", rec.status_ref),
+                        format!("already prepared {} (unscored)", rec.status_ref),
                     );
                 }
                 IdempotencyDecision::Conflict { .. } => {
@@ -2278,7 +2279,11 @@ impl ServiceNode {
             }
             if args.contains_key("source_digests") { return refuse(ComparatorError::Lookahead); }
             match forecast_comparators::Comparison::read(args) {
-                Ok(value) => Some(value), Err(error) => return refuse(error),
+                Ok(value) => {
+                    if let Err(reply) = self.check_new_t1(session, args, idem_key, &value) { return *reply; }
+                    Some(value)
+                }
+                Err(error) => return refuse(error),
             }
         } else { None };
         let policy = if let Some(input) = args.get("resolution_policy") {
@@ -2506,6 +2511,7 @@ impl ServiceNode {
             Err(e) => return self.reply_refusal("forecast.register", e.refusal_code(), "ForecastRegistrationRefused", &e.to_string(), ExitCode::try_from(e.exit_code()).unwrap_or(ExitCode::DomainLaw), vec![]),
         };
 
+        let t1 = comparison.is_some();
         let reg = if let Some(cmp) = &comparison {
             if let Err(reply) = cmp.verify_series(self, session, "forecast.register") { return *reply; }
             match cmp.bind(reg) {
@@ -2520,6 +2526,10 @@ impl ServiceNode {
         if comparison.as_ref().is_some_and(|cmp|
             cmp.prepared.card().cutoff_unix_secs > evidence.supported().earliest().unix_seconds()) {
             return self.comparator_refusal("forecast.register", fpline_forecast::real_lane::comparators::ComparatorError::Lookahead);
+        }
+        if t1 && let Some(rule) = &policy && let Err(reply) = self.check_t1_policy(question_id,
+            rule.time_policy, evidence.supported().earliest().unix_seconds(), evidence.supported().latest().unix_seconds()) {
+            return *reply;
         }
         let mut nonce_bytes = [0u8; 32];
         if let Err(e) = File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut nonce_bytes)) { return self.reply_refusal_for(Some(session), Some("CELL-FCST"), "forecast.register", 542, "EntropyUnavailable", &format!("failed reading 256-bit blinding nonce from /dev/urandom: {e}"), ExitCode::Degraded, vec![]); }
@@ -2635,7 +2645,7 @@ impl ServiceNode {
         if let Some(key) = scoped_key {
             self.idempotency.record_committed_in_memory(StoredIdempotencyRecord {
                 key,
-                request_digest: req_digest,
+                request_digest: req_digest.clone(),
                 origin_principal: session.principal_id.clone(),
                 status_ref: reg_id.clone(),
                 outcome_json: outcome_str,
@@ -2659,6 +2669,9 @@ impl ServiceNode {
             );
         }
         let mut data = data;
+        if t1 {
+            data.insert("request_digest".into(), JsonValue::string(req_digest));
+        }
         data.extend(scoring);
         self.reply_ok("forecast.register", Some(new_anchor), data,
             format!("registered blinded forecast {reg_id} (commitment={}, receipt unverified, unscored)", &commit_hex[..12]))

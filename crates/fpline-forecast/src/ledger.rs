@@ -945,7 +945,7 @@ impl fmt::Display for LedgerForecastError {
 
 impl std::error::Error for LedgerForecastError {}
 
-fn validate_disclosure_binding(
+pub(crate) fn validate_disclosure_binding(
     registration: &ForecastRegistration,
     disclosure: &DisclosureEvidence,
 ) -> Result<(), LedgerForecastError> {

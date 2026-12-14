@@ -88,6 +88,10 @@ impl ServiceNode {
         };
         if let Err(error) = crate::forecast_verify::check_window(window, &receipt, rule.information_cutoff_unix_secs,
             time.supported().earliest().unix_seconds()) { return self.verification_refusal(VERB, error); }
+        if stored.comparison.is_some() && !super::t1::valid_window(history.commit_latest_unix_secs,
+            window.earliest_unix_secs, window.latest_unix_secs) {
+            return self.verification_refusal(VERB, VerificationError::Failed);
+        }
 
         let TimeReceiptKind::TransparencyLog { checkpoint_index, inclusion_proof_digest, .. } = &receipt.kind
             else { return self.verification_refusal(VERB, VerificationError::Failed); };

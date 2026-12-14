@@ -21,6 +21,7 @@ use crate::receipt_verify::{
 
 /// UTC Unix seconds for `2027-02-26T00:00:00Z` (M0 end cutoff under P-14 00:00 UTC rule).
 pub const M0_END_CUTOFF_2027_02_26_UTC: i64 = 1_803_600_000;
+pub const CEILING_NOWCAST_STAGE: &str = "KA-RB-02/M0/ceiling-nowcast";
 /// `RM26-6` (195 FERC ¶61,062) oil-index adder `-0.0055` expressed in millionths (`-5_500`).
 pub const RM26_6_ADDER_MILLIONTHS: i128 = -5_500;
 /// Canonical docket for the `BDF-070` / `MOR C087` GTN XPress holdout items.
@@ -447,6 +448,16 @@ pub struct BatchExclusion {
     pub evidence_digest: Digest,
 }
 
+/// Internal report operands for §55.3. Only fully clocked, still admitted
+/// ceiling entries can supply the record. The service binds the review cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CeilingNowcastRecord<'a> {
+    pub entry: &'a BatchRegistrationEntry,
+    pub bls_release_unix_secs: i64,
+    pub index_order_unix_secs: i64,
+    pub disclosure_unix_secs: i64,
+}
+
 /// Unnamed public commitment proof entry (`OPEN-NAMING-PUBLIC`: `cmt` and non-identifying proof only).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublicCommitmentRow {
@@ -556,6 +567,7 @@ struct SubmissionFingerprint {
     receipt_unix_secs: i64,
     earliest_verifiable_disclosure_unix_secs: i64,
     extra_cutoff_unix_secs: Option<i64>,
+    index_order_unix_secs: Option<i64>,
     effective_cutoff_unix_secs: i64,
     information_cutoff_unix_secs: i64,
     model_spec_digest: Digest,
@@ -672,6 +684,26 @@ impl M0RegistrationBatch {
         sub: &M0Submission<'_>,
         sig_verifier: &dyn ReceiptSignatureVerifier,
     ) -> Result<BatchRegistrationEntry, M0RegisterError> {
+        self.register_at_clocks(sub, None, sig_verifier)
+    }
+
+    /// The submitted extra cutoff is the earliest supported BLS release
+    /// instant. Bind the Commission order separately, even if it is later.
+    pub fn register_july_verified(
+        &mut self, sub: &M0Submission<'_>, index_order_unix_secs: i64,
+        sig_verifier: &dyn ReceiptSignatureVerifier,
+    ) -> Result<BatchRegistrationEntry, M0RegisterError> {
+        if !matches!(sub.family, M0TargetFamily::July2027Multiplier | M0TargetFamily::SysLiq2July2027Ceiling)
+            || index_order_unix_secs <= 0 || sub.extra_cutoff_unix_secs.is_none_or(|t| t <= 0) {
+            return Err(M0RegisterError::ReceiptRejected("July targets need both BLS and Commission order bounds"));
+        }
+        self.register_at_clocks(sub, Some(index_order_unix_secs), sig_verifier)
+    }
+
+    fn register_at_clocks(
+        &mut self, sub: &M0Submission<'_>, index_order_unix_secs: Option<i64>,
+        sig_verifier: &dyn ReceiptSignatureVerifier,
+    ) -> Result<BatchRegistrationEntry, M0RegisterError> {
         if sub.target_key.trim().is_empty()
             || sub.target_key != sub.target_key.trim()
             || sub.information_cutoff_unix_secs <= 0
@@ -694,6 +726,9 @@ impl M0RegistrationBatch {
         if let Some(extra) = sub.extra_cutoff_unix_secs {
             effective_cutoff = effective_cutoff.min(extra);
         }
+        if let Some(order) = index_order_unix_secs {
+            effective_cutoff = effective_cutoff.min(order);
+        }
         let raw_proof_digest = hash(&sub.receipt.proof_bytes);
         let cur_fp = SubmissionFingerprint {
             family: sub.family,
@@ -705,6 +740,7 @@ impl M0RegistrationBatch {
             receipt_unix_secs: sub.receipt.receipt_unix_secs,
             earliest_verifiable_disclosure_unix_secs: sub.earliest_verifiable_disclosure_unix_secs,
             extra_cutoff_unix_secs: sub.extra_cutoff_unix_secs,
+            index_order_unix_secs,
             effective_cutoff_unix_secs: effective_cutoff,
             information_cutoff_unix_secs: sub.information_cutoff_unix_secs,
             model_spec_digest: sub.model_spec_digest,
@@ -787,7 +823,7 @@ impl M0RegistrationBatch {
                 "FPLINE-REF-608: receipt latest defensible time missed per-target cutoff; recorded in exclusion manifest",
             ));
         }
-        let entry = BatchRegistrationEntry {
+        let mut entry = BatchRegistrationEntry {
             target_key: sub.target_key.to_owned(),
             registration_id: sub.commitment.registration_id.clone(),
             family: sub.family,
@@ -801,6 +837,9 @@ impl M0RegistrationBatch {
             is_nowcast: true,
         };
         if let Some(prev) = self.registrations.get(sub.target_key) {
+            // The original request fingerprint was already checked. A replay
+            // cannot undo an earlier disclosure established at a later cut.
+            entry.effective_cutoff_unix_secs = entry.effective_cutoff_unix_secs.min(prev.effective_cutoff_unix_secs);
             if prev == &entry {
                 return Ok(prev.clone());
             }
@@ -816,6 +855,53 @@ impl M0RegistrationBatch {
         Ok(entry)
     }
 
+    /// Derive the view at a later evidence cut without rewriting the issued
+    /// batch. The source owner authenticates observations (including mirrors)
+    /// under the frozen search rule. Only the earliest publication can bind.
+    /// Neither the observation fetch time nor a later snapshot resets a clock.
+    pub fn at_disclosures<'a>(
+        &self,
+        observations: impl IntoIterator<Item = (&'a InternalOpeningPacket<'a>, &'a crate::DisclosureEvidence)>,
+    ) -> Result<Self, M0RegisterError> {
+        let mut earliest = BTreeMap::new();
+        for (packet, evidence) in observations {
+            let invalid = || M0RegisterError::ReceiptRejected("disclosure does not open the registered target");
+            let entry = self.registrations.get(packet.target_key).ok_or_else(invalid)?;
+            let time = evidence.earliest_public_disclosure_unix_secs;
+            if time <= 0 || packet.commitment.commitment_digest != entry.commitment_digest
+                || packet.commitment.registration_id != entry.registration_id
+                || packet.commitment.verify_reveal(packet.registration, packet.nonce).is_err()
+                || crate::ledger::validate_disclosure_binding(packet.registration, evidence).is_err() {
+                return Err(invalid());
+            }
+            // Stable tie-break for distinct channels publishing at the same instant.
+            let candidate = (time, evidence.observation_source_digest, evidence.disclosure_locator.as_str());
+            earliest.entry(packet.target_key)
+                .and_modify(|prior| *prior = std::cmp::min(*prior, candidate)).or_insert(candidate);
+        }
+        let mut view = self.clone();
+        for (key, (time, source, _)) in earliest {
+            let Some(entry) = view.registrations.get_mut(key) else {
+                return Err(M0RegisterError::InvalidInput("unknown disclosure target"));
+            };
+            entry.effective_cutoff_unix_secs = entry.effective_cutoff_unix_secs.min(time);
+            if entry.latest_defensible_receipt_unix_secs < entry.effective_cutoff_unix_secs { continue; }
+            let exclusion = BatchExclusion {
+                target_key: key.to_owned(), family: entry.family, refusal_code: Some(608),
+                reason: format!("latest defensible receipt {} >= earlier matching disclosure {}",
+                    entry.latest_defensible_receipt_unix_secs, time),
+                evidence_digest: source,
+            };
+            let fingerprint = view.registration_fingerprints.remove(key)
+                .ok_or(M0RegisterError::InvalidInput("missing issued fingerprint"))?;
+            view.registrations.remove(key);
+            view.exclusions.insert(key.to_owned(), exclusion);
+            view.exclusion_fingerprints.insert(key.to_owned(), fingerprint);
+            // Keep used_commitments intact to prevent re-entry under another key.
+        }
+        Ok(view)
+    }
+
     #[must_use]
     pub fn holdouts(&self) -> &[GtnXpressHoldout; 3] {
         &self.holdouts
@@ -824,6 +910,22 @@ impl M0RegistrationBatch {
     #[must_use]
     pub fn exclusions(&self) -> Vec<&BatchExclusion> {
         self.exclusions.values().collect()
+    }
+
+    /// A separate record of mechanics, never a contribution to skill.
+    pub fn ceiling_nowcasts(&self) -> impl Iterator<Item = CeilingNowcastRecord<'_>> {
+        self.registrations.iter().filter_map(|(key, entry)| {
+            if entry.family != M0TargetFamily::SysLiq2July2027Ceiling { return None; }
+            let issued = self.registration_fingerprints.get(key)?;
+            Some(CeilingNowcastRecord {
+                entry,
+                bls_release_unix_secs: issued.extra_cutoff_unix_secs?,
+                index_order_unix_secs: issued.index_order_unix_secs?,
+                disclosure_unix_secs: if entry.effective_cutoff_unix_secs < issued.effective_cutoff_unix_secs {
+                    entry.effective_cutoff_unix_secs
+                } else { issued.earliest_verifiable_disclosure_unix_secs },
+            })
+        })
     }
 
     /// Unnamed public manifest sorted by opaque `registration_id` (`OPEN-NAMING-PUBLIC`).
@@ -887,6 +989,17 @@ impl M0RegistrationBatch {
             hash_opt_i64(&mut h, ho.form2_2025_p508_hp.map(i64::from));
             hash_str(&mut h, ho.status);
             hash_str(&mut h, &ho.reason);
+        }
+        // Preserve v2 bytes for old batches. The tagged suffix commits every
+        // July bound, including non-binding clocks and missed targets.
+        for (key, fp) in self.registration_fingerprints.iter().chain(&self.exclusion_fingerprints) {
+            if let Some(order) = fp.index_order_unix_secs {
+                h.update(b"fpline.bd095.july.clocks.v1\0");
+                hash_str(&mut h, key);
+                hash_opt_i64(&mut h, fp.extra_cutoff_unix_secs);
+                h.update(&order.to_le_bytes());
+                h.update(&fp.earliest_verifiable_disclosure_unix_secs.to_le_bytes());
+            }
         }
         h.finalize()
     }

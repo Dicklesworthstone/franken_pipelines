@@ -3278,6 +3278,35 @@ fn wave11_audit_fixes_witness_integrity_and_gate_core12() {
     assert_eq!(c12d.get("counted_prospective_count"), Some(&JsonValue::unsigned(0)));
     assert_eq!(c12d.get("holdout_count"), Some(&JsonValue::unsigned(3)));
     assert_eq!(c12d.get("cell_gate_unchanged"), Some(&JsonValue::Bool(true)));
+    assert!(c12d.get("ceiling_nowcast").is_none());
+
+    // Keep the valid signed checkpoint. A different stage, a different cut,
+    // or a different issuer scope cannot turn this registration into July evidence.
+    let cut = fenv.get("anchor").and_then(JsonValue::as_str).unwrap();
+    let ceiling = fpline_forecast::m0_register::CEILING_NOWCAST_STAGE;
+    for (stage, candidate, scope) in [
+        ("GATE-CORE-12/M0/internal", cut, "SYS-LIQ-2"),
+        (ceiling, "anc_0000000000000000", "SYS-LIQ-2"),
+        (ceiling, cut, "SYS-LIQ-1"),
+    ] {
+        let mut args = c12_args.clone();
+        for name in ["policies", "items"] {
+            let Some(JsonValue::Array(rows)) = args.get_mut(name) else { panic!("missing {name}") };
+            let JsonValue::Object(fields) = &mut rows[0] else { panic!("missing row") };
+            fields.insert("family".into(), JsonValue::string("july2027.sys_liq_2.ceiling"));
+            if name == "items" {
+                fields.insert("stage".into(), JsonValue::string(stage));
+                fields.insert("cut_anchor_id".into(), JsonValue::string(candidate));
+                fields.insert("target_key".into(), JsonValue::string(format!("fpline1:sho.deplocal.1:fc:{scope}:ceiling:PM2027-07:g0")));
+                fields.insert("extra_cutoff_unix_secs".into(), JsonValue::unsigned((rcpt_ts + 86_400) as u64));
+                fields.insert("index_order_unix_secs".into(), JsonValue::unsigned((rcpt_ts + 172_800) as u64));
+            }
+        }
+        let (exit, reply) = call(&mut node, &rev_cred, "gate.run", args, None);
+        assert_eq!(exit, ExitCode::Authorization, "{reply:?}");
+        assert_eq!(reply.get("refusal").and_then(|v| v.get("code")), Some(&JsonValue::string("FPLINE-REF-608")));
+        assert!(reply.get("data").and_then(|v| v.get("ceiling_nowcast")).is_none());
+    }
 
     // A well-formed transport token, even with its matching digest, is not a
     // signed checkpoint. Keep the valid policy and commitment fixed.
