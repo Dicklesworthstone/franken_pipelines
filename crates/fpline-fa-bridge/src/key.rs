@@ -192,7 +192,9 @@ impl OutboxKey {
         )
     }
 
-    /// Deterministic FA entry identity `H(book || principal_scope || idempotency_key)` using
+    /// Legacy FMT-OUTBOX-1 commitment. It cannot identify a posted FA vertex.
+    /// Use [crate::native::entry_vid] with the physical book ID for that.
+    /// The local commitment hashes (book, principal_scope, idempotency_key) using
     /// length-prefixed BLAKE3 domain separation (`§25.5.1`).
     pub fn fa_entry_identity(&self, principal_scope: &str) -> Result<String, BridgeError> {
         if principal_scope.trim().is_empty() {
