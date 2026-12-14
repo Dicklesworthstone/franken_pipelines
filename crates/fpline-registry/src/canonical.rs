@@ -390,8 +390,75 @@ pub struct CanonicalStageRow {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CanonicalCompositeChild {
+    pub slot: String,
+    pub gate_id: String,
+    pub stage: String,
+    pub producer: String,
+    pub acceptance_class: String,
+    pub threshold_row: String,
+    pub permitted_outcomes: Vec<String>,
+    pub threshold_row_digest: Digest,
+}
+
+// Resolve after indexing the gates. Some children are defined after their parent.
+// Keep these references out of the milestone catalogue and alias namespace.
+fn ratebase_children(
+    parent: &Table,
+    gates: &[CanonicalGateRow],
+    index: &BTreeMap<String, usize>,
+) -> Result<Vec<CanonicalCompositeChild>, RegistryError> {
+    const ID: &str = "GATE-RB-01";
+    let invalid = |why| cerr("gates", ID, "child_stages", ErrorKind::InvalidValue, why);
+    let mut slots = BTreeSet::new();
+    let mut witnesses = BTreeSet::new();
+    let mut children = Vec::new();
+    let mut blockers = 0;
+    for row in inline_tables("gates", ID, parent, "child_stages", true)? {
+        let field = |key| req_str("gates", ID, row, key);
+        let slot = field("slot")?;
+        let gate_id = field("gate_id")?;
+        let stage = field("stage")?;
+        let producer = field("producer")?;
+        let acceptance_class = field("acceptance_class")?;
+        let threshold_row = field("threshold_row")?;
+        let permitted_outcomes = opt_str_vec(row, "permitted_outcomes")?;
+        if !slots.insert(slot.clone()) || !witnesses.insert((gate_id.clone(), stage.clone())) {
+            return Err(invalid("duplicate Ratebase slot or child witness"));
+        }
+        let Some(child) = index.get(&gate_id).map(|i| &gates[*i]) else {
+            return Err(invalid("unknown Ratebase child gate"));
+        };
+        if matches!(gate_id.as_str(), ID | "GATE-RB-05" | "GATE-DLV-00")
+            || child.pass_rule.trim().is_empty() || threshold_row != format!("gate_row:{gate_id}")
+        {
+            return Err(invalid("cyclic or unresolved child threshold"));
+        }
+        match acceptance_class.as_str() {
+            "pass" if permitted_outcomes == ["PASS"] => blockers += 1,
+            "record" if permitted_outcomes == ["PASS", "FAIL"] => {}
+            _ => return Err(invalid("invalid Ratebase class or permitted outcomes")),
+        }
+        // Commit to the slot as well as the child oracle. The two KA-RB-02
+        // witnesses reference one gate row but measure distinct thresholds.
+        let mut binding = row.clone();
+        binding.insert("oracle".into(), Value::Str(child.oracle.clone()));
+        binding.insert("pass_rule".into(), Value::Str(child.pass_rule.clone()));
+        children.push(CanonicalCompositeChild {
+            slot, gate_id, stage, producer, acceptance_class, threshold_row, permitted_outcomes,
+            threshold_row_digest: hash(toml::canonical(&binding).as_bytes()),
+        });
+    }
+    if blockers != 9 || children.len() != 11 {
+        return Err(invalid("Ratebase requires nine blockers and two reports"));
+    }
+    Ok(children)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CanonicalGates {
     digest: Digest,
+    ratebase_children: Vec<CanonicalCompositeChild>,
     gates: Vec<CanonicalGateRow>,
     admissions: Vec<CanonicalAdmissionRow>,
     stages: Vec<CanonicalStageRow>,
@@ -407,8 +474,12 @@ impl CanonicalGates {
         let mut gate_index = BTreeMap::new();
         let mut alias_to_gate = BTreeMap::new();
         let mut registered_ids = BTreeSet::new();
+        let mut ratebase = None;
         for t in table_rows("gates", &doc, "gate", true)? {
             let id = req_str("gates", "<gate>", t, "id")?;
+            if id == "GATE-RB-01" {
+                ratebase = Some(t);
+            }
             let aliases = opt_str_vec(t, "aliases")?;
             let stages = opt_str_vec(t, "stages")?;
             if gate_index.insert(id.clone(), gates.len()).is_some() {
@@ -473,6 +544,10 @@ impl CanonicalGates {
         }
         Ok(Self {
             digest: hash(toml::canonical(&doc).as_bytes()),
+            ratebase_children: match ratebase {
+                Some(parent) => ratebase_children(parent, &gates, &gate_index)?,
+                None => Vec::new(),
+            },
             gates,
             admissions,
             stages,
@@ -489,6 +564,7 @@ impl CanonicalGates {
 
     #[must_use] pub const fn digest(&self) -> Digest { self.digest }
     #[must_use] pub fn gates(&self) -> &[CanonicalGateRow] { &self.gates }
+    #[must_use] pub fn ratebase_children(&self) -> &[CanonicalCompositeChild] { &self.ratebase_children }
     #[must_use] pub fn admissions(&self) -> &[CanonicalAdmissionRow] { &self.admissions }
     #[must_use] pub fn stages(&self) -> &[CanonicalStageRow] { &self.stages }
 

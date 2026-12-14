@@ -1523,6 +1523,20 @@ oracle = "The M0 Trench filing spine’s spine.provenance (GATE-DATA-02/BD-099, 
 pass_rule = "All pass. KA-RB-01R and KA-RB-GAS are registered and reported separately, and each blocks only its own claims"
 milestone = "M0, class pass (BD-236)"
 stages = []
+# Inputs to one verdict. Only the parent is a milestone obligation.
+child_stages = [
+  { slot = "GATE-RB-01/spine.provenance", gate_id = "GATE-DATA-02", stage = "M0", producer = "BD-099", acceptance_class = "pass", threshold_row = "gate_row:GATE-DATA-02", permitted_outcomes = ["PASS"] },
+  { slot = "GATE-RB-01/spine.replay", gate_id = "GATE-STORE-01", stage = "k", producer = "BD-100", acceptance_class = "pass", threshold_row = "gate_row:GATE-STORE-01", permitted_outcomes = ["PASS"] },
+  { slot = "KA-RB-01/nopr", gate_id = "KA-RB-01", stage = "nopr", producer = "BD-076", acceptance_class = "pass", threshold_row = "gate_row:KA-RB-01", permitted_outcomes = ["PASS"] },
+  { slot = "KA-RB-01/final", gate_id = "KA-RB-01", stage = "final", producer = "BD-076", acceptance_class = "pass", threshold_row = "gate_row:KA-RB-01", permitted_outcomes = ["PASS"] },
+  { slot = "KA-RB-02/M0/multiplier", gate_id = "KA-RB-02", stage = "M0/multiplier", producer = "BD-078", acceptance_class = "pass", threshold_row = "gate_row:KA-RB-02", permitted_outcomes = ["PASS"] },
+  { slot = "KA-RB-02/M0/movement", gate_id = "KA-RB-02", stage = "M0/movement", producer = "BD-079", acceptance_class = "pass", threshold_row = "gate_row:KA-RB-02", permitted_outcomes = ["PASS"] },
+  { slot = "KA-RB-03", gate_id = "KA-RB-03", stage = "M0", producer = "BD-080", acceptance_class = "pass", threshold_row = "gate_row:KA-RB-03", permitted_outcomes = ["PASS"] },
+  { slot = "KA-RB-04", gate_id = "KA-RB-04", stage = "M0", producer = "BD-083", acceptance_class = "pass", threshold_row = "gate_row:KA-RB-04", permitted_outcomes = ["PASS"] },
+  { slot = "GATE-RB-04", gate_id = "GATE-RB-04", stage = "M0", producer = "BD-082", acceptance_class = "pass", threshold_row = "gate_row:GATE-RB-04", permitted_outcomes = ["PASS"] },
+  { slot = "KA-RB-01R", gate_id = "KA-RB-01R", stage = "M0", producer = "BD-077", acceptance_class = "record", threshold_row = "gate_row:KA-RB-01R", permitted_outcomes = ["PASS", "FAIL"] },
+  { slot = "KA-RB-GAS/replay", gate_id = "KA-RB-GAS", stage = "replay", producer = "BD-086", acceptance_class = "record", threshold_row = "gate_row:KA-RB-GAS", permitted_outcomes = ["PASS", "FAIL"] },
+]
 fallback = "✖ The first eligible FAIL immediately records the stop and stops M0 feature work. While M0 is open, the lead records the later B5 T-0 diagnosis and remediation decision through gate decision register --decision resume --cite <gtr_>… --reason <text> (BD-310; P5 §44.3); BD-108 keeps only the final continue review after BD-107 and cites those records. Only an eligible new PASS lets BD-107 close M0."
 
 [[gate]]

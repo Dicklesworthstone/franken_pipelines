@@ -7,6 +7,28 @@ use fpline_registry::canonical::{
 use fpline_registry::{ErrorKind, Registry, Rows};
 
 #[test]
+fn ratebase_children_resolve_distinct_thresholds_without_adding_milestone_stages() {
+    let gates = CanonicalGates::embedded();
+    let rows = gates.ratebase_children();
+    assert_eq!(rows.len(), 11);
+    assert!(gates.stages_for_gate("GATE-RB-KA").is_empty());
+    assert_eq!(rows.iter().filter(|r| r.acceptance_class == "pass").count(), 9);
+    assert_eq!(rows[4].producer, "BD-078");
+    assert_eq!(rows[5].producer, "BD-079");
+    assert_ne!(rows[4].threshold_row_digest, rows[5].threshold_row_digest);
+    let input = include_str!("../../../registries/gates.toml");
+    for (from, to) in [
+        ("slot = \"KA-RB-02/M0/movement\"", "slot = \"KA-RB-02/M0/multiplier\""),
+        ("stage = \"M0/movement\"", "stage = \"M0/multiplier\""),
+        ("threshold_row = \"gate_row:GATE-STORE-01\"", "threshold_row = \"gate_row:GATE-DATA-02\""),
+        ("permitted_outcomes = [\"PASS\", \"FAIL\"]", "permitted_outcomes = [\"PASS\"]"),
+        ("child_stages = [", "unbound = ["),
+    ] {
+        assert!(CanonicalGates::load(&input.replacen(from, to, 1)).is_err(), "{from}");
+    }
+}
+
+#[test]
 fn embedded_canonical_refusals_has_272_codes_tombstone_381_and_runtime_bridge() {
     let refs = CanonicalRefusals::embedded();
     assert_eq!(refs.rows().len(), 272);
