@@ -12,8 +12,8 @@ mod wngsr;
 
 pub use history::{
     MAX_WNGSR_CAPTURES, MAX_WNGSR_HISTORY_BYTES, WNGSR_SERIES_FIELD,
-    WngsrCapture, WngsrHistory, WngsrHistoryError, WngsrPublication,
-    WngsrSelectedObservation, WngsrSeriesView, WngsrSnapshot, WngsrVintagePolicy,
+    WngsrCapture, WngsrChangeSeriesView, WngsrHistory, WngsrHistoryError, WngsrPublication,
+    WngsrSelectedChange, WngsrSelectedObservation, WngsrSeriesView, WngsrSnapshot, WngsrVintagePolicy,
     history_fingerprint,
 };
 pub use manifest::{

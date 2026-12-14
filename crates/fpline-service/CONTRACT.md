@@ -488,11 +488,22 @@ publication and original-decider delivery evidence. A newer anchor cannot
 backdate a later admission. Retrieval, the CSV's civil release display and
 service clocks never supply missing publication or delivery evidence.
 
+`read_wngsr_changes_at` uses the same authenticated retained-anchor recovery
+to return the publisher's explicit current-week net changes as a separate
+guarded quantity. It preserves corrections to the original report, both
+printed week boundaries, source locators, admission and first-retained evidence.
+Rolling previous-week stocks and implied flow cannot substitute for a reported
+change. Missing and annotated latest changes remain visible as such. The read
+rechecks current material and text rights, retains every original causal bound,
+and replays from the same durable captures after restart. It supplies the source
+handoff for BD-324, not a prospective forecast or authenticated disclosure proof.
+
 The existing 1 MiB source, 64 MiB history and 4,096-capture bounds apply before
 admission. Recovery checks exact parser/snapshot identities and bounded event
-CAS size. Eleven synthetic integration regressions exercise the real parser,
+CAS size. Fourteen synthetic integration regressions exercise the real parser,
 source admission, CAS, ledger, restart, revisions, frozen cuts, clock uncertainty,
-material permission revocation, schema drift and authentication. They are
+material permission revocation, schema drift, authentication and the separate
+weekly-change handoff. They are
 written but have not been executed in this environment. Source-owner evidence
 qualification, automatic collection and freshness gates remain separate work.
 

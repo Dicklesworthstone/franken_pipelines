@@ -14,7 +14,8 @@ use fpline_core::{Digest, hash::hash};
 use fpline_harvest::{
     AcquisitionAction, ConditionalGet, HarvestCadence, HarvestPlanSpec,
     PolicyDocuments, SourceOperation,
-    eia::{WngsrHistoryError, WngsrRegion, WngsrSeriesView, WngsrVintagePolicy, WNGSR_SERIES_FIELD},
+    eia::{EiaError, WngsrChangeSeriesView, WngsrHistoryError, WngsrRegion, WngsrSeriesView,
+        WngsrVintagePolicy, WNGSR_SERIES_FIELD},
     governor::{GovernorConfig, HostClass, HostConfig},
     response::ReceivedResponse,
 };
@@ -218,6 +219,12 @@ impl Rig {
     fn read(&self, anchor: &str, at_decision: i64, policy: WngsrVintagePolicy)
         -> Result<Projected<Result<WngsrSeriesView, WngsrHistoryError>>, WngsrStoreError> {
         self.node.read_wngsr_at(&self.credential, 501, &self.scope, &WngsrRead {
+            anchor: anchor.into(), decided_at: at(at_decision), region: WngsrRegion::East, policy,
+        }, &self.fixture.context())
+    }
+    fn read_changes(&self, anchor: &str, at_decision: i64, policy: WngsrVintagePolicy)
+        -> Result<Projected<Result<WngsrChangeSeriesView, WngsrHistoryError>>, WngsrStoreError> {
+        self.node.read_wngsr_changes_at(&self.credential, 501, &self.scope, &WngsrRead {
             anchor: anchor.into(), decided_at: at(at_decision), region: WngsrRegion::East, policy,
         }, &self.fixture.context())
     }
@@ -487,6 +494,115 @@ fn authenticated_service_owner_is_required_before_source_diagnostics_or_writes()
         Err(WngsrStoreError::Invalid(_))));
     assert_eq!(rig.node.ledger().head(ContextId::CellFil).seq, 0);
     assert_eq!(cas_files(rig.node.cas().root_dir()), files);
+}
+
+#[test]
+fn published_net_change_survives_corrections_rolling_reports_and_durable_replay() {
+    let first = original();
+    let mut rows = eia_common::report(); rows[7][7] = "-12.50".into();
+    let corrected = Report::new(eia_common::csv(&rows), "corrected-change");
+    let mut rows = eia_common::history::next_report(); rows[7][7] = "42.75".into();
+    let next = Report::new(eia_common::csv(&rows), "next-change");
+    let mut rig = Rig::new(&[&first, &corrected, &next]);
+    let a = rig.inputs(&first, 0, 0);
+    let old = rig.admit(&a, "change-original", 1, 300,
+        AvailabilityTime::at(at(-20)), AvailabilityTime::at(at(250)));
+    let before = visible(rig.read_changes(&old.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap();
+    assert_eq!(before.observations().len(), 1);
+    assert_eq!(before.last_available().unwrap().net_change().unannotated_value().unwrap(), Some(Rational::new(137, 4).unwrap()));
+    assert_eq!(before.material_sequence(), old.receipt.committed.seq);
+    assert_eq!(before.material_availability(), AvailabilityTime::at(at(300)));
+    assert_eq!(before.last_available().unwrap().snapshot_fingerprint(), old.receipt.snapshot);
+    let b = rig.inputs(&corrected, 600, 0);
+    let correction = rig.admit(&b, "change-correction", 2, 900,
+        AvailabilityTime::at(at(590)), AvailabilityTime::at(at(850)));
+    let early = visible(rig.read_changes(&correction.anchor, 899, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap();
+    assert_eq!(early.last_available(), before.last_available());
+    let c = rig.inputs(&next, 7 * 86_400, 0);
+    let now = 7 * 86_400 + 300;
+    let admitted = rig.admit(&c, "change-next", 3, now,
+        AvailabilityTime::at(at(7 * 86_400 - 20)), AvailabilityTime::at(at(7 * 86_400 + 250)));
+    let latest = visible(rig.read_changes(&admitted.anchor, now, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap();
+    assert_eq!(latest.observations().len(), 2);
+    assert!(latest.observation(CivilDate::new(2026, 11, 20).unwrap()).is_none());
+    let original_week = latest.observation(CivilDate::new(2026, 11, 27).unwrap()).unwrap();
+    assert_eq!(original_week.net_change().unannotated_value().unwrap(), Some(Rational::new(-25, 2).unwrap()));
+    assert_eq!(original_week.capture().source_sha256, b.source.metadata().source_sha256);
+    assert_eq!(original_week.snapshot_fingerprint(), correction.receipt.snapshot);
+    assert_eq!(original_week.first_retained_publication().snapshot, old.receipt.snapshot);
+    assert_eq!(latest.last_available().unwrap().net_change().unannotated_value().unwrap(), Some(Rational::new(171, 4).unwrap()));
+    assert_eq!(latest.material_witnesses().len(), 3);
+    for input in [&a.publication, &b.revision, &c.source] {
+        assert!(latest.material_sources().contains(&input.metadata().source_sha256));
+    }
+    let stocks = visible(rig.read(&admitted.anchor, now, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap();
+    assert_eq!(stocks.observation(CivilDate::new(2026, 11, 27).unwrap()).unwrap()
+        .working_gas().unannotated_value().unwrap(), Some(Rational::new(1250, 1).unwrap()));
+    assert_ne!(stocks.fingerprint(), latest.fingerprint());
+    let earliest = visible(rig.read_changes(&admitted.anchor, now, WngsrVintagePolicy::FirstRetained).unwrap()).unwrap();
+    assert_eq!(earliest.observation(CivilDate::new(2026, 11, 27).unwrap()).unwrap()
+        .net_change().unannotated_value().unwrap(), Some(Rational::new(137, 4).unwrap()));
+    assert_eq!(before, visible(rig.read_changes(&old.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap());
+    let rig = rig.reopen();
+    assert_eq!(latest, visible(rig.read_changes(&admitted.anchor, now, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap());
+    assert_eq!(before, visible(rig.read_changes(&old.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap());
+}
+
+#[test]
+fn durable_change_reads_preserve_missing_and_annotated_latest_releases() {
+    for annotated in [false, true] {
+        let first = original();
+        let mut rows = eia_common::history::next_report();
+        rows[7][7] = if annotated { "-4" } else { "NA" }.into();
+        if annotated { rows[7][8] = "r".into(); }
+        let next = Report::new(eia_common::csv(&rows), "missing-or-annotated-change");
+        let mut rig = Rig::new(&[&first, &next]);
+        let a = rig.inputs(&first, 0, 0);
+        rig.admit(&a, "change-a", 1, 300, AvailabilityTime::at(at(-20)), AvailabilityTime::at(at(250)));
+        let b = rig.inputs(&next, 600, 0);
+        let admitted = rig.admit(&b, "change-b", 2, 900, AvailabilityTime::at(at(590)), AvailabilityTime::at(at(850)));
+        let rig = rig.reopen();
+        let changes = visible(rig.read_changes(&admitted.anchor, 900, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap();
+        assert_eq!(changes.observations().len(), 2);
+        let last = changes.last_available().unwrap();
+        assert_eq!(last.week_ending(), CivilDate::new(2026, 12, 4).unwrap());
+        assert_eq!(last.capture().revision, 2);
+        assert_eq!(last.net_change().unannotated_value(), if annotated { Err(EiaError::AnnotatedValue) } else { Ok(None) });
+    }
+}
+
+#[test]
+fn change_reads_enforce_authenticated_scope_cut_and_current_material_rights() {
+    let report = original(); let mut rig = Rig::new(&[&report]);
+    let inputs = rig.inputs(&report, 0, 0);
+    let admitted = rig.admit(&inputs, "change-rights", 1, 300,
+        AvailabilityTime::at(at(-20)), AvailabilityTime::at(at(250)));
+    let read = WngsrRead { anchor: admitted.anchor.clone(), decided_at: at(300),
+        region: WngsrRegion::East, policy: WngsrVintagePolicy::LatestAsKnownAt };
+    assert!(matches!(rig.node.read_wngsr_changes_at(&rig.credential, 502, &rig.scope, &read,
+        &rig.fixture.context()), Err(WngsrStoreError::Authorization(_))));
+    let denied = rig.node.sessions_mut().issue("reader", BTreeSet::from([ServiceRoleCap::Harvester]),
+        CallerSurface::Service, "fplined", 501);
+    assert!(matches!(rig.node.read_wngsr_changes_at(&denied, 501, &rig.scope, &read,
+        &rig.fixture.context()), Err(WngsrStoreError::Authorization(_))));
+    let mut other = rig.scope.clone(); other.world = fpline_core::WorldId::parse("shp.other").unwrap();
+    assert!(matches!(rig.node.read_wngsr_changes_at(&rig.credential, 501, &other, &read,
+        &rig.fixture.context()), Err(WngsrStoreError::Invalid(_))));
+    assert!(matches!(rig.read_changes(&admitted.anchor, 301, WngsrVintagePolicy::LatestAsKnownAt),
+        Err(WngsrStoreError::History(WngsrHistoryError::AvailabilityLookahead))));
+    assert!(matches!(rig.read_changes(&admitted.anchor, 299, WngsrVintagePolicy::LatestAsKnownAt).unwrap(), Projected::NotFound));
+    let retained = visible(rig.read_changes(&admitted.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap()).unwrap();
+    let grants = rig.fixture.current_rights.clone();
+    for grant in &mut rig.fixture.current_rights { grant.forms.remove(&DisclosureForm::FreeText); }
+    rig.fixture.refresh_disclosure(3);
+    assert!(matches!(rig.read_changes(&admitted.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap(), Projected::NotFound));
+    assert!(matches!(retained.project(&Label::public(), &rig.fixture.context()).unwrap(), Projected::NotFound));
+    rig.fixture.current_rights = grants;
+    let denied = inputs.publication.metadata().source_sha256;
+    rig.fixture.current_rights.retain(|grant| grant.source.source.as_bytes() != denied.as_bytes());
+    rig.fixture.refresh_disclosure(4);
+    assert!(matches!(rig.read_changes(&admitted.anchor, 300, WngsrVintagePolicy::LatestAsKnownAt).unwrap(), Projected::NotFound));
+    assert!(matches!(retained.project(&Label::public(), &rig.fixture.context()).unwrap(), Projected::NotFound));
 }
 
 

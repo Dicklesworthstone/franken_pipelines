@@ -64,6 +64,29 @@ impl ServiceNode {
         &self, credential: &SessionCredential, peer_uid: u32,
         scope: &FilingDecisionScope, read: &WngsrRead, context: &ViewContext<'_>,
     ) -> Result<Projected<Result<WngsrSeriesView, WngsrHistoryError>>, WngsrStoreError> {
+        let Projected::Visible((history, cut)) = self.wngsr_history_at(
+            credential, peer_uid, scope, read, context,
+        )? else { return Ok(Projected::NotFound); };
+        history.project_region(read.region, read.policy, &cut, &Label::public(), context).map_err(Into::into)
+    }
+
+    /// Read the publisher's explicit weekly net changes from the same durable
+    /// captures and causal cut as stock reads. A later previous-week stock does
+    /// not replace a retained change, and no difference or implied flow is used.
+    pub fn read_wngsr_changes_at(
+        &self, credential: &SessionCredential, peer_uid: u32,
+        scope: &FilingDecisionScope, read: &WngsrRead, context: &ViewContext<'_>,
+    ) -> Result<Projected<Result<WngsrChangeSeriesView, WngsrHistoryError>>, WngsrStoreError> {
+        let Projected::Visible((history, cut)) = self.wngsr_history_at(
+            credential, peer_uid, scope, read, context,
+        )? else { return Ok(Projected::NotFound); };
+        history.project_region_changes(read.region, read.policy, &cut, &Label::public(), context).map_err(Into::into)
+    }
+
+    fn wngsr_history_at(
+        &self, credential: &SessionCredential, peer_uid: u32,
+        scope: &FilingDecisionScope, read: &WngsrRead, context: &ViewContext<'_>,
+    ) -> Result<Projected<(WngsrHistory, QueryCut)>, WngsrStoreError> {
         let session = self.sessions.authenticate(credential, peer_uid, "fplined")?;
         self.sessions.require_role(session, ServiceRoleCap::OperatorRead)?;
         self.wngsr_context(session, scope, context)?;
@@ -79,7 +102,7 @@ impl ServiceNode {
         let history = WngsrHistory::new(state.snapshots)?;
         let cut = QueryCut::new(RuntimeId::parse(&read.anchor)
             .map_err(|_| WngsrStoreError::Invalid("invalid retained WNGSR anchor identity"))?, cap, read.decided_at)?;
-        history.project_region(read.region, read.policy, &cut, &Label::public(), context).map_err(Into::into)
+        Ok(Projected::Visible((history, cut)))
     }
 
     fn wngsr_context(

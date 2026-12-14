@@ -15,7 +15,7 @@ use fpline_claim::{
 use fpline_core::{Digest, hash::hash};
 use fpline_harvest::eia::{
     self, MAX_EIA_BYTES, MAX_WNGSR_CAPTURES, MAX_WNGSR_HISTORY_BYTES,
-    WngsrCapture, WngsrHistory, WngsrHistoryError, WngsrRegion, WngsrReport,
+    WngsrCapture, WngsrChangeSeriesView, WngsrHistory, WngsrHistoryError, WngsrRegion, WngsrReport,
     WngsrSeriesView, WngsrSnapshot, WngsrVintagePolicy,
 };
 use fpline_ledger::{Anchor, ContextId, ContextRef, DeltaRecord, HeadWitness, LedgerError, LedgerStore};
