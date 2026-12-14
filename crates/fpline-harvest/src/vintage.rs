@@ -870,6 +870,7 @@ pub struct VintageDiffEntry {
 #[derive(Clone, Debug, Default)]
 pub struct VintageSeriesStore {
     facts: BTreeMap<Digest, HarvestFactRecord>,
+    by_series: BTreeMap<VintageSeriesKey, BTreeMap<String, Vec<Digest>>>,
     edges: BTreeSet<AmendmentEdge>,
     schemas: BTreeMap<(String, Digest), SchemaFingerprint>,
     // Keep the first sequence that released a drifted fingerprint. Its
@@ -879,7 +880,8 @@ pub struct VintageSeriesStore {
     freshness_policies: BTreeMap<String, SourceFreshnessPolicy>,
     transport: BTreeMap<String, TransportHealth>,
     coverage: BTreeMap<String, DatasetCoverage>,
-    validated_at: BTreeMap<String, BTreeSet<Instant>>,
+    // Missing period keys belong to the validation that reported them.
+    validated_at: BTreeMap<String, BTreeMap<Instant, BTreeSet<String>>>,
     deltas: Vec<SourceDelta>,
     ka_data_04_failed: Option<&'static str>,
 }
@@ -899,13 +901,31 @@ fn reachable<'a>(
 }
 
 impl VintageSeriesStore {
-    fn applicable_edges<'a>(&'a self, series: &'a VintageSeriesKey, mode: &'a AsOfReadMode)
-        -> impl Iterator<Item = &'a AmendmentEdge> {
+    // Issuer order is independent of scope. A revision can relay an
+    // unchanged schedule to its next replacement.
+    fn issuer_edges<'a>(&'a self, series: &'a VintageSeriesKey, mode: &'a AsOfReadMode)
+        -> impl Iterator<Item = &'a AmendmentEdge>
+    {
         self.edges.iter().filter(move |edge| {
             edge.source_key == series.source_key && edge.respondent_id == series.respondent_id
-                && edge.scope.applies_to_schedule(&series.schedule)
                 && !matches!(mode, AsOfReadMode::OperationalAsKnownAt { cut_seq, .. } if edge.recorded_at_seq > *cut_seq)
         })
+    }
+
+    fn series_records<'a>(&'a self, series: &'a VintageSeriesKey, mode: &'a AsOfReadMode)
+        -> impl Iterator<Item = (&'a Digest, &'a HarvestFactRecord)>
+    {
+        // A complete resubmission file may repeat schedules outside the
+        // amendment. Keep those bytes for audit without relabelling facts.
+        let mut replaces = BTreeMap::new();
+        for edge in self.issuer_edges(series, mode) {
+            *replaces.entry(edge.to_vintage_id.as_str()).or_insert(false) |=
+                edge.scope.applies_to_schedule(&series.schedule);
+        }
+        self.by_series.get(series).into_iter().flatten()
+            .filter(move |(id, _)| replaces.get(id.as_str()) != Some(&false))
+            .flat_map(|(_, digests)| digests.iter())
+            .filter_map(|digest| self.facts.get_key_value(digest))
     }
 
     pub fn new() -> Self {
@@ -1034,19 +1054,16 @@ impl VintageSeriesStore {
         missing_windows: BTreeSet<String>,
     ) -> Result<(), VintageError> {
         check_bounded(source_key, "source_key")?;
-        self.validated_at.entry(source_key.to_owned()).or_default().insert(validated_at);
+        let missing = self.validated_at.entry(source_key.to_owned()).or_default()
+            .entry(validated_at).or_default();
+        missing.extend(missing_windows);
         let th = self.transport.entry(source_key.to_owned()).or_default();
         th.last_http_200_at = Some(th.last_http_200_at.map_or(validated_at, |last| last.max(validated_at)));
         let cov = self.coverage.entry(source_key.to_owned()).or_default();
-        if let Some(last) = cov.last_complete_validated_at {
-            if last > validated_at { return Ok(()); }
-            if last == validated_at {
-                cov.missing_windows.extend(missing_windows);
-                return Ok(());
-            }
+        if cov.last_complete_validated_at.is_none_or(|last| last <= validated_at) {
+            cov.last_complete_validated_at = Some(validated_at);
+            cov.missing_windows.clone_from(missing);
         }
-        cov.last_complete_validated_at = Some(validated_at);
-        cov.missing_windows = missing_windows;
         Ok(())
     }
 
@@ -1098,47 +1115,33 @@ impl VintageSeriesStore {
                 reason: "amendment edge capacity exceeded",
             });
         }
-        // Reject cycles on any schedule covered by this edge.
-        let creates_cycle = match &edge.scope {
-            AmendmentScope::FullReplacement => {
-                // A named edge can predate every fact on that schedule.
-                let mut scheds = BTreeSet::new();
-                for prior in &self.edges {
-                    if prior.source_key == edge.source_key && prior.respondent_id == edge.respondent_id
-                        && let AmendmentScope::NamedSchedules(names) = &prior.scope
-                    {
-                        scheds.extend(names.iter().map(String::as_str));
-                    }
-                }
-                scheds.insert("*");
-                scheds.into_iter().any(|sc| {
-                    self.amendment_reaches(
-                        &edge.source_key,
-                        &edge.respondent_id,
-                        sc,
-                        &edge.to_vintage_id,
-                        &edge.from_vintage_id,
-                        None,
-                    )
-                })
+        // Issuer order is acyclic even if consecutive revisions affect
+        // disjoint schedules. Scope determines which facts are inherited.
+        let mut queue = VecDeque::from([edge.to_vintage_id.as_str()]);
+        let mut visited = BTreeSet::new();
+        while let Some(current) = queue.pop_front() {
+            if current == edge.from_vintage_id {
+                return Err(VintageError::Invalid {
+                    field: "amendment_edge",
+                    reason: "amendment edge would create a revision cycle",
+                });
             }
-            AmendmentScope::NamedSchedules(set) => set.iter().any(|sc| {
-                self.amendment_reaches(
-                    &edge.source_key,
-                    &edge.respondent_id,
-                    sc,
-                    &edge.to_vintage_id,
-                    &edge.from_vintage_id,
-                    None,
-                )
-            }),
-            AmendmentScope::Ambiguous => false,
-        };
-        if creates_cycle {
-            return Err(VintageError::Invalid {
-                field: "amendment_edge",
-                reason: "amendment edge would create a revision cycle",
-            });
+            if !visited.insert(current) { continue; }
+            // Edges are ordered by source, respondent, then parent. Seek
+            // directly instead of rescanning all filings at every hop.
+            let start = AmendmentEdge {
+                source_key: edge.source_key.clone(),
+                respondent_id: edge.respondent_id.clone(),
+                from_vintage_id: current.to_owned(),
+                to_vintage_id: String::new(),
+                scope: AmendmentScope::FullReplacement,
+                recorded_at_seq: 0,
+            };
+            for next in self.edges.range(start..) {
+                if next.source_key != edge.source_key || next.respondent_id != edge.respondent_id
+                    || next.from_vintage_id != current { break; }
+                queue.push_back(next.to_vintage_id.as_str());
+            }
         }
         self.deltas.push(SourceDelta::AmendmentRecorded {
             seq: edge.recorded_at_seq,
@@ -1193,11 +1196,12 @@ impl VintageSeriesStore {
             }
         };
 
-        let same_vintage_exists = self.facts.values().any(|f| {
-            f.series == record.series && f.vintage_id == record.vintage_id
-        });
         if !self.facts.contains_key(&digest) {
-            if same_vintage_exists {
+            let parses = self.by_series.entry(record.series.clone()).or_default()
+                .entry(record.vintage_id.clone()).or_default();
+            let reextraction = !parses.is_empty();
+            parses.push(digest);
+            if reextraction {
                 self.deltas.push(SourceDelta::ParserReextraction {
                     seq: record.admission.admission_seq,
                     source_key: record.series.source_key.clone(),
@@ -1228,18 +1232,19 @@ impl VintageSeriesStore {
     pub fn as_of_chain_digest(&self, series: &VintageSeriesKey, mode: &AsOfReadMode) -> Digest {
         let mut ids = BTreeSet::new();
         let mut facts = Vec::new();
-        for (digest, fact) in &self.facts {
-            if &fact.series == series && fact.eligible_at(mode) {
+        for (digest, fact) in self.series_records(series, mode) {
+            if fact.eligible_at(mode) {
                 facts.push(digest);
                 ids.insert(fact.vintage_id.as_str());
             }
         }
+        facts.sort_unstable();
         // Include edges on paths between eligible vintages, including
         // intermediate amendments with no fact for this line.
         let mut parents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut edges = Vec::new();
-        for edge in self.applicable_edges(series, mode) {
+        for edge in self.issuer_edges(series, mode) {
             parents.entry(&edge.to_vintage_id).or_default().push(&edge.from_vintage_id);
             children.entry(&edge.from_vintage_id).or_default().push(&edge.to_vintage_id);
             edges.push(edge);
@@ -1293,145 +1298,110 @@ impl VintageSeriesStore {
 
     /// `survey vintage list`: ordered distinct vintages present for a series.
     pub fn list_vintages(&self, series: &VintageSeriesKey) -> Vec<String> {
-        let set: BTreeSet<&str> = self
-            .facts
-            .values()
-            .filter(|f| &f.series == series)
-            .map(|f| f.vintage_id.as_str())
-            .collect();
-        set.into_iter().map(ToOwned::to_owned).collect()
+        self.by_series.get(series).into_iter()
+            .flat_map(|versions| versions.keys().cloned()).collect()
     }
 
-    /// A diff cannot represent conflicting dispositions at one admission.
-    /// Refuse before a map iteration order could pick one of the two.
+    /// Strict diff for public reads. A tied parse or two incompatible
+    /// carry-forward paths have no single disposition to report.
     pub fn checked_diff_vintages(
         &self, source_key: &str, respondent_id: &str, from: &str, to: &str,
     ) -> Result<Vec<VintageDiffEntry>, VintageError> {
-        let mut latest = BTreeMap::new();
-        for fact in self.facts.values().filter(|f| f.series.source_key == source_key
-            && f.series.respondent_id == respondent_id && (f.vintage_id == from || f.vintage_id == to))
-        {
-            let seq = fact.admission.admission_seq;
-            let entry = latest.entry((&fact.series, &fact.vintage_id)).or_insert((0, false));
-            if seq > entry.0 { *entry = (seq, false); }
-            else if seq == entry.0 { entry.1 = true; }
-        }
-        for ((series, id), (_, tied)) in latest {
-            if tied {
-                return Err(VintageError::Conflicted {
-                    series_key: series.display_key(), vintages: vec![id.clone()],
-                });
-            }
-        }
-        Ok(self.diff_vintages(source_key, respondent_id, from, to))
+        self.diff_rows(source_key, respondent_id, from, to).into_iter().collect()
     }
 
-    /// `survey vintage diff`: typed differences between `from_vintage` and `to_vintage`
-    /// across all schedules for `(source_key, respondent_id)`.
+    /// Comparable differences only. Call `checked_diff_vintages` to require
+    /// a complete comparison and surface conflicts to the caller.
     pub fn diff_vintages(
-        &self,
-        source_key: &str,
-        respondent_id: &str,
-        from_vintage: &str,
-        to_vintage: &str,
+        &self, source_key: &str, respondent_id: &str, from: &str, to: &str,
     ) -> Vec<VintageDiffEntry> {
-        if from_vintage == to_vintage { return Vec::new(); }
-        let mut from_map: BTreeMap<(&str, &str, &str), &HarvestFactRecord> = BTreeMap::new();
-        let mut to_map: BTreeMap<(&str, &str, &str), &HarvestFactRecord> = BTreeMap::new();
-        for f in self.facts.values() {
-            if f.series.source_key != source_key || f.series.respondent_id != respondent_id {
-                continue;
-            }
-            let k = (
-                f.series.schedule.as_str(),
-                f.series.concept_or_line.as_str(),
-                f.series.period_key.as_str(),
-            );
-            if f.vintage_id == from_vintage {
-                match from_map.get(&k) {
-                    Some(cur) if cur.admission.admission_seq >= f.admission.admission_seq => {}
-                    _ => {
-                        from_map.insert(k, f);
-                    }
-                }
-            } else if f.vintage_id == to_vintage {
-                match to_map.get(&k) {
-                    Some(cur) if cur.admission.admission_seq >= f.admission.admission_seq => {}
-                    _ => {
-                        to_map.insert(k, f);
-                    }
-                }
+        self.diff_rows(source_key, respondent_id, from, to).into_iter().flatten().collect()
+    }
+
+    fn diff_rows(
+        &self, source_key: &str, respondent_id: &str, from: &str, to: &str,
+    ) -> Vec<Result<VintageDiffEntry, VintageError>> {
+        let mut parents: BTreeMap<&str, Vec<&AmendmentEdge>> = BTreeMap::new();
+        for edge in &self.edges {
+            if edge.source_key == source_key && edge.respondent_id == respondent_id {
+                parents.entry(&edge.to_vintage_id).or_default().push(edge);
             }
         }
-        // If from_vintage -> to_vintage is linked only by NamedSchedules partial amendment(s),
-        // unaffected schedules carry forward from `from_vintage` and are not reported as deleted.
-        let direct_edges: Vec<&AmendmentEdge> = self
-            .edges
-            .iter()
-            .filter(|e| {
-                e.source_key == source_key
-                    && e.respondent_id == respondent_id
-                    && e.from_vintage_id == from_vintage
-                    && e.to_vintage_id == to_vintage
-            })
-            .collect();
-        let has_full = direct_edges
-            .iter()
-            .any(|e| matches!(e.scope, AmendmentScope::FullReplacement));
-        let partial_scheds: Option<BTreeSet<&str>> = if !direct_edges.is_empty() && !has_full {
-            let mut s = BTreeSet::new();
-            for e in &direct_edges {
-                if let AmendmentScope::NamedSchedules(ns) = &e.scope {
-                    for sched in ns {
-                        s.insert(sched.as_str());
+        // Resolve the actual publisher of each schedule, independently for
+        // both endpoints. A replacement ends inheritance even for absent lines.
+        let origins = |target, schedule: &str| {
+            let mut seen = BTreeSet::new();
+            let mut pending = vec![target];
+            let mut sources = BTreeSet::new();
+            while let Some(id) = pending.pop() {
+                if !seen.insert(id) { continue; }
+                match parents.get(id) {
+                    Some(edges) if !edges.iter().any(|e| e.scope.applies_to_schedule(schedule)) => {
+                        pending.extend(edges.iter().map(|e| e.from_vintage_id.as_str()));
                     }
+                    _ => { sources.insert(id); }
                 }
             }
-            Some(s)
-        } else {
-            None
+            sources
         };
 
-        let mut keys: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
-        keys.extend(from_map.keys().copied());
-        keys.extend(to_map.keys().copied());
+        let mut rows = BTreeMap::<&VintageSeriesKey, BTreeMap<&str, (&HarvestFactRecord, bool)>>::new();
+        for fact in self.facts.values() {
+            if fact.series.source_key != source_key || fact.series.respondent_id != respondent_id {
+                continue;
+            }
+            let versions = rows.entry(&fact.series).or_default();
+            let id = fact.vintage_id.as_str();
+            let seq = fact.admission.admission_seq;
+            match versions.get_mut(id) {
+                Some((prior, _)) if prior.admission.admission_seq > seq => {}
+                Some((prior, tied)) if prior.admission.admission_seq == seq => *tied = true,
+                _ => { versions.insert(id, (fact, false)); }
+            }
+        }
         let mut diffs = Vec::new();
-        for k in keys {
-            let a = from_map.get(&k).map(|f| &f.disposition);
-            let b = match to_map.get(&k).map(|f| &f.disposition) {
-                Some(disp) => Some(disp),
-                None => {
-                    if let Some(ref amended) = partial_scheds {
-                        if !amended.contains(k.0) {
-                            a
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
+        let mut by_schedule = BTreeMap::new();
+        for (series, versions) in rows {
+            let (left, right) = by_schedule.entry(series.schedule.as_str())
+                .or_insert_with(|| (origins(from, &series.schedule), origins(to, &series.schedule)));
+            let resolve = |ids: &BTreeSet<&str>| {
+                let conflict = || VintageError::Conflicted {
+                    series_key: series.display_key(),
+                    vintages: ids.iter().map(|id| (*id).to_owned()).collect(),
+                };
+                if ids.len() != 1 { return Err(conflict()); }
+                match ids.first().and_then(|id| versions.get(id)) {
+                    Some((_, true)) => Err(conflict()),
+                    Some((fact, false)) => Ok(Some(&fact.disposition)),
+                    None => Ok(None),
                 }
             };
-            if a != b {
-                diffs.push(VintageDiffEntry {
-                    schedule: k.0.to_owned(),
-                    concept_or_line: k.1.to_owned(),
-                    period_key: k.2.to_owned(),
+            match (resolve(left), resolve(right)) {
+                (Err(e), _) | (_, Err(e)) => diffs.push(Err(e)),
+                (Ok(a), Ok(b)) if a != b => diffs.push(Ok(VintageDiffEntry {
+                    schedule: series.schedule.clone(),
+                    concept_or_line: series.concept_or_line.clone(),
+                    period_key: series.period_key.clone(),
                     from_disposition: a.cloned(),
                     to_disposition: b.cloned(),
-                });
+                })),
+                _ => {}
             }
         }
         diffs
     }
 
-    fn check_freshness(&self, source_key: &str, now: Instant, known_by: Instant) -> Result<(), VintageError> {
+    fn check_freshness(&self, series: &VintageSeriesKey, now: Instant, known_by: Instant) -> Result<(), VintageError> {
+        let source_key = series.source_key.as_str();
         let Some(&pol) = self.freshness_policies.get(source_key) else {
             return Ok(());
         };
         let allowed = pol.allowed_age_secs()?;
-        let last = self.validated_at.get(source_key)
-            .and_then(|times| times.range(..=known_by).next_back().copied());
+        let last = self.validated_at.get(source_key).and_then(|times| {
+            times.range(..=known_by).rev().find_map(|(at, missing)| {
+                (!missing.contains(&series.period_key)).then_some(*at)
+            })
+        });
         let Some(last_complete) = last else {
             return Err(VintageError::StaleSource {
                 source_key: source_key.to_owned(),
@@ -1448,47 +1418,6 @@ impl VintageSeriesStore {
             });
         }
         Ok(())
-    }
-
-    /// True iff `from_v` reaches `to_v` via applicable amendment edges for `(source_key, respondent_id, schedule)`
-    /// within the optional operational `cut_seq` bound.
-    fn amendment_reaches(
-        &self,
-        source_key: &str,
-        respondent_id: &str,
-        schedule: &str,
-        from_v: &str,
-        to_v: &str,
-        cut_seq: Option<u64>,
-    ) -> bool {
-        if from_v == to_v {
-            return false;
-        }
-        let mut visited: BTreeSet<&str> = BTreeSet::from([from_v]);
-        let mut q: VecDeque<&str> = VecDeque::from([from_v]);
-        while let Some(cur) = q.pop_front() {
-            for edge in &self.edges {
-                if edge.source_key != source_key
-                    || edge.respondent_id != respondent_id
-                    || edge.from_vintage_id != cur
-                    || !edge.scope.applies_to_schedule(schedule)
-                {
-                    continue;
-                }
-                if let Some(limit) = cut_seq {
-                    if edge.recorded_at_seq > limit {
-                        continue;
-                    }
-                }
-                if edge.to_vintage_id == to_v {
-                    return true;
-                }
-                if visited.insert(edge.to_vintage_id.as_str()) {
-                    q.push_back(edge.to_vintage_id.as_str());
-                }
-            }
-        }
-        false
     }
 
     fn enforce_record_guards(
@@ -1549,11 +1478,11 @@ impl VintageSeriesStore {
                     // An explicit later check can age the evidence but cannot
                     // borrow coverage validated after the decision.
                     let now = opts.check_freshness_at.unwrap_or(*decision_time).max(*decision_time);
-                    self.check_freshness(&series.source_key, now, *decision_time)?;
+                    self.check_freshness(series, now, *decision_time)?;
                 }
                 AsOfReadMode::HistoricalPublicAsOf { .. } => {
                     if let Some(now) = opts.check_freshness_at {
-                        self.check_freshness(&series.source_key, now, now)?;
+                        self.check_freshness(series, now, now)?;
                     }
                 }
             }
@@ -1582,26 +1511,23 @@ impl VintageSeriesStore {
         let target = forced.or(opts.explicit_historical_vintage.as_deref());
         let mut unknown_only = false;
         let mut matched = false;
-        let mut by_vintage: BTreeMap<&str, &HarvestFactRecord> = BTreeMap::new();
-        let mut tied = BTreeSet::new();
-        for fact in self.facts.values().filter(|f| &f.series == series
-            && target.is_none_or(|id| id == f.vintage_id)) {
+        let mut by_vintage: BTreeMap<&str, Vec<&HarvestFactRecord>> = BTreeMap::new();
+        for (_, fact) in self.series_records(series, mode)
+            .filter(|(_, f)| target.is_none_or(|id| id == f.vintage_id))
+        {
             matched = true;
             if !fact.eligible_at(mode) {
                 unknown_only |= matches!(mode, AsOfReadMode::HistoricalPublicAsOf { .. })
                     && fact.public_availability.is_none();
                 continue;
             }
-            let id = fact.vintage_id.as_str();
-            let seq = fact.admission.admission_seq;
-            match by_vintage.get(id) {
-                Some(cur) if cur.admission.admission_seq > seq => {}
-                Some(cur) if cur.admission.admission_seq == seq => { tied.insert(id); }
-                _ => {
-                    tied.remove(id);
-                    by_vintage.insert(id, fact);
-                }
+            let candidates = by_vintage.entry(&fact.vintage_id).or_default();
+            if let Some(previous) = candidates.first() {
+                let prior = previous.admission.admission_seq;
+                if prior > fact.admission.admission_seq { continue; }
+                if prior < fact.admission.admission_seq { candidates.clear(); }
             }
+            candidates.push(fact);
         }
         if let Some(id) = target && matched && by_vintage.is_empty() {
             return Err(VintageError::AvailabilityLookahead {
@@ -1638,91 +1564,39 @@ impl VintageSeriesStore {
             .as_ref()
             .unwrap_or(&HarvestVintagePolicy::LatestAsKnownAt);
 
-        let selected: Option<&HarvestFactRecord> = if let Some(id) = target {
-            by_vintage.get(id).copied()
-        } else {
+        if target.is_none() {
             match policy {
                 HarvestVintagePolicy::AsOriginallyFiled => {
-                    let originals: Vec<&HarvestFactRecord> =
-                        by_vintage.values().copied().filter(|f| f.is_original).collect();
-                    if originals.len() > 1 {
-                        let mut vs: Vec<String> =
-                            originals.iter().map(|f| f.vintage_id.clone()).collect();
-                        vs.sort();
-                        return Ok(AsOfReadResponse {
-                            label,
-                            resolution: AsOfResolution::Conflicted {
-                                series_key: series.display_key(),
-                                vintages: vs,
-                            },
-                        });
-                    }
-                    originals.first().copied()
+                    by_vintage.retain(|_, parses| parses.iter().any(|f| f.is_original));
                 }
                 HarvestVintagePolicy::AsUsedByOrder(order_id) => {
-                    let ordered: Vec<&HarvestFactRecord> = by_vintage
-                        .values()
-                        .copied()
-                        .filter(|f| f.order_refs.contains(order_id))
-                        .collect();
-                    if ordered.len() > 1 {
-                        let mut vs: Vec<String> =
-                            ordered.iter().map(|f| f.vintage_id.clone()).collect();
-                        vs.sort();
-                        return Ok(AsOfReadResponse {
-                            label,
-                            resolution: AsOfResolution::Conflicted {
-                                series_key: series.display_key(),
-                                vintages: vs,
-                            },
-                        });
-                    }
-                    ordered.first().copied()
+                    by_vintage.retain(|_, parses| parses.iter().any(|f| f.order_refs.contains(order_id)));
                 }
-                HarvestVintagePolicy::LatestAsKnownAt => {
-                    if by_vintage.len() == 1 {
-                        by_vintage.values().next().copied()
-                    } else {
-                        // Traverse the applicable edges once in reverse from the
-                        // candidates. Every proper ancestor has been superseded.
-                        let mut parents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-                        for edge in self.applicable_edges(series, mode) {
-                            parents.entry(&edge.to_vintage_id).or_default().push(&edge.from_vintage_id);
-                        }
-                        let candidates: Vec<&str> = by_vintage.keys().copied().collect();
-                        let superseded = reachable(&parents, candidates.iter()
-                            .flat_map(|id| parents.get(id).into_iter().flatten().copied()));
-                        let maximals: Vec<_> = candidates.iter().copied()
-                            .filter(|v| !superseded.contains(v)).collect();
-                        if maximals.len() == 1 {
-                            by_vintage.get(maximals[0]).copied()
-                        } else {
-                            let source = if maximals.is_empty() { candidates } else { maximals };
-                            let mut vs: Vec<String> =
-                                source.into_iter().map(ToOwned::to_owned).collect();
-                            vs.sort();
-                            return Ok(AsOfReadResponse {
-                                label,
-                                resolution: AsOfResolution::Conflicted {
-                                    series_key: series.display_key(),
-                                    vintages: vs,
-                                },
-                            });
-                        }
+                HarvestVintagePolicy::LatestAsKnownAt if by_vintage.len() > 1 => {
+                    // Every proper ancestor of an eligible candidate has
+                    // been superseded, including across partial amendments.
+                    let mut parents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+                    for edge in self.issuer_edges(series, mode) {
+                        parents.entry(&edge.to_vintage_id).or_default().push(&edge.from_vintage_id);
                     }
+                    let superseded = reachable(&parents, by_vintage.keys()
+                        .flat_map(|id| parents.get(id).into_iter().flatten().copied()));
+                    by_vintage.retain(|id, _| !superseded.contains(id));
                 }
+                HarvestVintagePolicy::LatestAsKnownAt => {}
             }
-        };
+        }
 
-        let Some(rec) = selected else {
+        let mut selected = by_vintage.values().flatten().copied();
+        let Some(rec) = selected.next() else {
             return Ok(AsOfReadResponse { label, resolution: AsOfResolution::Empty });
         };
-        if tied.contains(rec.vintage_id.as_str()) {
+        if selected.next().is_some() {
             return Ok(AsOfReadResponse {
                 label,
                 resolution: AsOfResolution::Conflicted {
                     series_key: series.display_key(),
-                    vintages: vec![rec.vintage_id.clone()],
+                    vintages: by_vintage.keys().copied().map(ToOwned::to_owned).collect(),
                 },
             });
         }

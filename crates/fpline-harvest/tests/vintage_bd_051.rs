@@ -760,6 +760,27 @@ fn a_later_coverage_check_cannot_make_an_old_stale_decision_fresh() {
 }
 
 #[test]
+fn a_new_validation_cannot_refresh_a_period_it_lists_as_missing() {
+    let (mut store, key, fp) = availability_fixture();
+    let mut next = key.clone();
+    next.period_key = "next-period".into();
+    for series in [&key, &next] {
+        store.ingest_fact(make_fact(series.clone(), "v1", true,
+            Some(AvailabilityWindow::exact(100)), 100, 1, fp, "10")).unwrap();
+    }
+    store.set_freshness_policy(&key.source_key, SourceFreshnessPolicy::new(10, 0).unwrap()).unwrap();
+    for (at, missing) in [(130, BTreeSet::new()), (120, BTreeSet::from([key.period_key.clone()])),
+                          (120, BTreeSet::new()), (100, BTreeSet::new())] {
+        store.record_complete_coverage(&key.source_key, Instant::from_unix_seconds(at), missing).unwrap();
+    }
+    let opts = AsOfQueryOptions::default();
+    let read = |series, at| store.query_as_of(series, &operational_cut(1, at), &opts);
+    assert_eq!(read(&key, 120).unwrap_err().refusal_code(), Some(241));
+    assert!(read(&next, 120).unwrap().require_resolved().is_ok());
+    assert!(read(&key, 130).unwrap().require_resolved().is_ok());
+}
+
+#[test]
 fn schema_release_is_pinned_to_its_admission_and_cannot_be_backdated_by_registration() {
     let (mut store, key, _) = availability_fixture();
     let changed = SchemaStructure::JsonKeySet { keys: BTreeSet::from(["renamed".into()]) };
@@ -792,13 +813,24 @@ fn projected_chain_and_parser_ties_are_order_invariant() {
         let mut other = row("a", 1, "7");
         other.series.period_key = "unrelated".into();
         store.ingest_fact(other).unwrap();
-        store.ingest_fact(row("a", 2, first)).unwrap();
-        store.ingest_fact(row("a", 2, second)).unwrap();
+        for token in [first, second] {
+            let mut parse = row("a", 2, token);
+            parse.is_original = token == "11";
+            if token == "12" { parse.order_refs.insert("order-1".into()); }
+            store.ingest_fact(parse).unwrap();
+        }
         assert_eq!(store.as_of_chain_digest(&key, &old), pinned);
         let current = operational_cut(2, 150);
         let digest = store.as_of_chain_digest(&key, &current);
         assert_eq!(*expected.get_or_insert(digest), digest);
         assert_ne!(digest, pinned);
+        // No single tied row can settle original/order membership.
+        for policy in [HarvestVintagePolicy::AsOriginallyFiled,
+            HarvestVintagePolicy::AsUsedByOrder("order-1".into())] {
+            let opts = AsOfQueryOptions { policy: Some(policy), ..Default::default() };
+            let response = store.query_as_of(&key, &current, &opts).unwrap();
+            assert_eq!(response.require_resolved().unwrap_err().refusal_code(), Some(207));
+        }
         for force_vintage in [None, Some("a".to_owned())] {
             let query = AsOfReadMode::OperationalAsKnownAt {
                 cut_seq: 2, decision_time: Instant::from_unix_seconds(150), force_vintage,
@@ -840,6 +872,44 @@ fn named_schedule_cycles_refuse_even_before_facts_and_transitive_order_respects_
     let current = operational_cut(4, 150);
     assert_ne!(store.as_of_chain_digest(&key, &current), pinned);
     assert_eq!(store.query_as_of(&key, &current, &opts).unwrap().require_resolved().unwrap().vintage_id, "c");
+}
+
+#[test]
+fn successive_partial_revisions_carry_untouched_schedules_in_both_diff_directions() {
+    let (mut store, mut key, fp) = availability_fixture();
+    for (schedule, id, seq, value) in [
+        ("p.520", "a", 1, "5"), ("p.521", "a", 1, "10"), ("p.331", "a", 1, "20"),
+        // The full resubmission repeats p.520 outside the amendment.
+        ("p.520", "b", 2, "5"),
+        ("p.521", "b", 2, "11"), ("p.331", "c", 3, "21"),
+    ] {
+        key.schedule = schedule.into();
+        store.ingest_fact(make_fact(key.clone(), id, id == "a",
+            Some(AvailabilityWindow::exact(100)), 100, seq, fp, value)).unwrap();
+    }
+    for (from, to, schedule, seq) in [("a", "b", "p.521", 2), ("b", "c", "p.331", 3)] {
+        store.record_amendment(AmendmentEdge {
+            source_key: key.source_key.clone(), respondent_id: key.respondent_id.clone(),
+            from_vintage_id: from.into(), to_vintage_id: to.into(),
+            scope: AmendmentScope::NamedSchedules(BTreeSet::from([schedule.into()])),
+            recorded_at_seq: seq,
+        }).unwrap();
+    }
+    for (schedule, expected) in [("p.520", "a"), ("p.521", "b"), ("p.331", "c")] {
+        key.schedule = schedule.into();
+        let result = store.query_as_of(&key, &operational_cut(3, 150), &AsOfQueryOptions::default()).unwrap();
+        assert_eq!(result.require_resolved().unwrap().vintage_id, expected);
+    }
+    let diff = |from, to| store.checked_diff_vintages(&key.source_key, &key.respondent_id, from, to).unwrap();
+    for (a, b) in [("b", "c"), ("c", "b")] {
+        let changes = diff(a, b);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].schedule, "p.331");
+        assert!(changes[0].from_disposition.is_some() && changes[0].to_disposition.is_some());
+    }
+    let changes = diff("a", "c");
+    assert_eq!(changes.iter().map(|e| e.schedule.as_str()).collect::<BTreeSet<_>>(),
+        BTreeSet::from(["p.521", "p.331"]));
 }
 
 #[test]

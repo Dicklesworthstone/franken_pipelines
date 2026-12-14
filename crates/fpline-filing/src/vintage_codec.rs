@@ -415,16 +415,21 @@ fn bundle_root<'a>(root: &'a Value) -> &'a Value {
         .unwrap_or(root)
 }
 
-fn build_store(root: &Value) -> Result<(VintageSeriesStore, usize, usize), VintageError> {
+fn build_store(root: &Value, cut: Option<u64>) -> Result<(VintageSeriesStore, usize, usize), VintageError> {
+    if !matches!(root.get("bundle"), None | Some(Value::Object(_))) {
+        return Err(inv("bundle", "expected object"));
+    }
     let src = bundle_root(root);
     let mut store = VintageSeriesStore::new();
-    match src.get("ka_data_04_failed").or_else(|| root.get("ka_data_04_failed")) {
-        Some(Value::Bool(true)) => store.set_ka_data_04_failure(Some("KA-DATA-04 failed")),
-        Some(Value::String(s)) if !s.trim().is_empty() => {
-            store.set_ka_data_04_failure(Some("KA-DATA-04 failed"));
+    for flag in [root.get("ka_data_04_failed"), src.get("ka_data_04_failed")] {
+        match flag {
+            Some(Value::Bool(true)) => store.set_ka_data_04_failure(Some("KA-DATA-04 failed")),
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                store.set_ka_data_04_failure(Some("KA-DATA-04 failed"));
+            }
+            None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+            Some(_) => return Err(inv("ka_data_04_failed", "expected bool or string")),
         }
-        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
-        Some(_) => return Err(inv("ka_data_04_failed", "expected bool or string")),
     }
     if let Some(schemas) = src.get("admitted_schemas").or_else(|| root.get("admitted_schemas")).filter(|v| !matches!(v, Value::Null)) {
         let Value::Array(arr) = schemas else {
@@ -470,6 +475,9 @@ fn build_store(root: &Value) -> Result<(VintageSeriesStore, usize, usize), Vinta
             return Err(inv("transport_events", "must be array"));
         };
         for item in arr {
+            if let Some(seq) = opt_u64(item, "seq")? && cut.is_some_and(|limit| seq > limit) {
+                continue;
+            }
             let source_key = req_str(item, "source_key")?;
             let at = match item.get("at_unix_secs").or_else(|| item.get("at")) {
                 Some(v) => parse_timestamp_value(v, "at_unix_secs")?,
@@ -514,7 +522,10 @@ fn build_store(root: &Value) -> Result<(VintageSeriesStore, usize, usize), Vinta
             return Err(inv("amendments", "amendments must be array"));
         };
         for item in arr {
-            store.record_amendment(parse_amendment(item)?)?;
+            let edge = parse_amendment(item)?;
+            if cut.is_none_or(|limit| edge.recorded_at_seq <= limit) {
+                store.record_amendment(edge)?;
+            }
         }
     }
     if let Some(revals) = src.get("revalidations").or_else(|| root.get("revalidations")).filter(|v| !matches!(v, Value::Null)) {
@@ -534,7 +545,9 @@ fn build_store(root: &Value) -> Result<(VintageSeriesStore, usize, usize), Vinta
                 None => Instant::from_unix_seconds(1_700_000_000),
             };
             let seq = req_u64(item, "seq")?;
-            store.revalidate_schema(source_key, sh, golden_pass_digest, at, seq)?;
+            if cut.is_none_or(|limit| seq <= limit) {
+                store.revalidate_schema(source_key, sh, golden_pass_digest, at, seq)?;
+            }
         }
     }
     Ok((store, fact_count, quarantined_count))
@@ -649,7 +662,7 @@ fn encode_diff_entry(d: &VintageDiffEntry) -> Value {
 pub fn run_vintage_list_json(raw_args: &[u8]) -> Result<Vec<u8>, VintageError> {
     let root = parse(raw_args).map_err(|_| inv("args", "invalid JSON"))?;
     let series = parse_series_key(&root)?;
-    let (store, ingested_facts, quarantined_facts) = build_store(&root)?;
+    let (store, ingested_facts, quarantined_facts) = build_store(&root, None)?;
     let vintages = store.list_vintages(&series);
     let mut fields = vec![
         ("series_key".into(), Value::string(series.display_key())),
@@ -715,8 +728,8 @@ pub fn run_vintage_diff_json(raw_args: &[u8]) -> Result<Vec<u8>, VintageError> {
     let to_vintage = opt_str(&root, "to_vintage")?
         .or(opt_str(&root, "to")?)
         .ok_or_else(|| inv("to_vintage", "missing to_vintage (or to)"))?;
-    let (store, _, _) = build_store(&root)?;
-    let diffs = store.diff_vintages(source_key, respondent_id, from_vintage, to_vintage);
+    let (store, _, _) = build_store(&root, None)?;
+    let diffs = store.checked_diff_vintages(source_key, respondent_id, from_vintage, to_vintage)?;
     let out = Value::Object(vec![
         ("source_key".into(), Value::string(source_key)),
         ("respondent_id".into(), Value::string(respondent_id)),
@@ -741,10 +754,22 @@ pub fn run_vintage_get_json(raw_args: &[u8], default_cut_seq: u64) -> Result<Vec
         .or_else(|| root.get("as_of_unix_secs"))
         .ok_or_else(|| inv("as_of", "survey vintage get requires --as-of <unix_secs|ISO-8601>"))?;
     let as_of = parse_timestamp_value(as_of_val, "as_of")?;
+    if let Some(alias) = root.get("as_of_unix_secs")
+        && parse_timestamp_value(alias, "as_of_unix_secs")? != as_of
+    {
+        return Err(inv("as_of", "as_of and as_of_unix_secs disagree"));
+    }
     let read_mode = opt_str(&root, "read_mode")?.unwrap_or("operational");
     let force_vintage = opt_str(&root, "force_vintage")?.map(ToOwned::to_owned);
-    let cut_seq = opt_u64(&root, "cut_seq")?.unwrap_or(default_cut_seq);
+    let requested_cut = opt_u64(&root, "cut_seq")?;
+    let cut_seq = requested_cut.unwrap_or(default_cut_seq);
     let mode = match read_mode {
+        "operational" | "operational_as_known_at" if cut_seq > default_cut_seq => {
+            return Err(VintageError::AvailabilityLookahead {
+                vintage_id: force_vintage.unwrap_or_else(|| "cut_seq".to_owned()),
+                reason: "cut_seq exceeds the selected CELL-SRC anchor",
+            });
+        }
         "operational" | "operational_as_known_at" => AsOfReadMode::OperationalAsKnownAt {
             cut_seq,
             decision_time: as_of,
@@ -762,7 +787,11 @@ pub fn run_vintage_get_json(raw_args: &[u8], default_cut_seq: u64) -> Result<Vec
         _ => return Err(inv("read_mode", "read_mode must be operational|historical")),
     };
 
-    let (store, _, _) = build_store(&root)?;
+    let cut = match &mode {
+        AsOfReadMode::OperationalAsKnownAt { cut_seq, .. } => Some(*cut_seq),
+        AsOfReadMode::HistoricalPublicAsOf { .. } => None,
+    };
+    let (store, _, _) = build_store(&root, cut)?;
     let policy = parse_policy(&root)?;
     let decision_facing = opt_bool(&root, "decision_facing", true)?;
     let explicit_historical_vintage = opt_str(&root, "explicit_historical_vintage")?.map(ToOwned::to_owned);
@@ -792,7 +821,8 @@ pub fn run_vintage_get_json(raw_args: &[u8], default_cut_seq: u64) -> Result<Vec
     };
 
     let resp = store.query_as_of(&series, &mode, &opts)?;
-    if require_resolved {
+    let expected = opt_str(&root, "expected_reparse_digest")?;
+    if require_resolved || expected.is_some() {
         let _ = resp.require_resolved()?;
     }
 
@@ -805,15 +835,19 @@ pub fn run_vintage_get_json(raw_args: &[u8], default_cut_seq: u64) -> Result<Vec
         ("series_key".into(), Value::string(series.display_key())),
         ("as_of_unix_secs".into(), Value::Number(as_of.unix_seconds().to_string())),
         ("read_label".into(), Value::string(label_str)),
+        ("cut_seq".into(), match cut {
+            Some(seq) if requested_cut.is_some() || seq != u64::MAX => Value::Number(seq.to_string()),
+            _ => Value::Null,
+        }),
         (
             "canonical_chain_digest".into(),
-            Value::string(store.canonical_chain_digest().to_hex()),
+            Value::string(store.as_of_chain_digest(&series, &mode).to_hex()),
         ),
     ];
 
     match &resp.resolution {
         AsOfResolution::Resolved(rec) => {
-            if let Some(exp_hex) = opt_str(&root, "expected_reparse_digest")? {
+            if let Some(exp_hex) = expected {
                 let exp = Digest::parse_hex(exp_hex)
                     .map_err(|_| inv("expected_reparse_digest", "expected 64-hex BLAKE3 digest"))?;
                 rec.verify_reparse(exp)?;
