@@ -238,7 +238,23 @@ digest and limit, `--as-of <first reply anchor>` and
 `--expected-sha256` for continuation. An unpaged result that exceeds the
 wire limit refuses 201 without truncation.
 
-Manual registrations retain their public read behavior. Under `m0`, reading a
+Manual intake requires a human harvester, a canonical HTTP(S) locator and
+resolved terms. A caller's keyless declaration cannot override a keyed,
+walled or private source card. At a registered host the named source must
+match that host and have valid terms. These checks also apply when reading
+earlier manual registrations. Independent manual comparisons at other
+hosts remain manual evidence and do not count as governed coverage.
+
+Staging with `survey source harvest --key` binds the canonical `harvest`
+key to the principal, world and request. An identical retry returns
+`already_prepared` and the original staging data without creating another
+plan. A changed request refuses 560. A staging receipt proves queueing only.
+The worker evaluates current authority at dispatch. Direct socket clients
+retrying a request ID also check the pending and archived plan bytes.
+Both staging and status can change durable state, so both refuse Gym (305)
+and MCP or agent callers (309).
+
+Eligible manual registrations retain public read access. Under `m0`, reading a
 local loopback capture also requires operator or harvester access and a
 current, identical grant in the local shadow world, even at an earlier cut.
 Changing the grant refuses 344. The daemon verifies the raw object before

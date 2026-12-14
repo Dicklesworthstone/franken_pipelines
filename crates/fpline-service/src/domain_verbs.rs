@@ -3943,7 +3943,14 @@ impl ServiceNode {
                     if !permitted() { denied = true; continue; }
                     #[cfg(feature = "m0")]
                     if !crate::harvester::authority::capture_matches(&self.data_dir, &map, &delta.payload) { return no_chain(); }
-                } else if field("raw_id") != Some(raw_id.as_str()) { return no_chain(); }
+                } else {
+                    if field("raw_id") != Some(raw_id.as_str()) { return no_chain(); }
+                    let Some(locator) = field("locator") else { return no_chain(); };
+                    if !crate::question_verbs::manual_source_allowed(&delta.subject, locator) {
+                        denied = true;
+                        continue;
+                    }
+                }
                 if delta.lane != "harvester" || field("source_key") != Some(delta.subject.as_str())
                     || field("cas_root") != Some(root_hex.as_str()) { return no_chain(); }
                 let Ok(mut reader) = self.cas.open_verified(root) else { return no_chain(); };
@@ -3996,7 +4003,7 @@ impl ServiceNode {
                 };
                 if harvested && !permitted() { denied = true; continue; }
                 let reply = self.reply_ok(verb, Some(anchor.anchor_id.clone()), data, summary);
-                if reply.envelope.encode_line().is_err() { return page_error(); }
+                if reply.exit == ExitCode::Ok && crate::daemon::check_success_wire_reply(&reply).is_err() { return page_error(); }
                 return reply;
             }
         }

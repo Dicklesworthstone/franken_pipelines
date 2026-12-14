@@ -2,6 +2,7 @@
 //! NS-10 bare `fpline` orientation, and daemon-side `survey.source.harvest` (`BD-953`).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use fpline_automata::{
@@ -15,7 +16,7 @@ use fpline_ledger::{ContextId, DeltaRecord, HeadWitness};
 use fpline_object::RawProvenance;
 use fpline_registry::canonical::CanonicalQuestions;
 use fpline_runtime::storage::{
-    DurabilityClass, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
+    DurabilityClass, DurableFs, IntegrityCheck, OsDurableFs, publish_durable_with_fs,
 };
 use fpline_time::{Instant, TimeEvidence, TimeSource};
 
@@ -24,7 +25,7 @@ use crate::daemon::{
     wall_clock_seconds,
 };
 use crate::idempotency::StoredIdempotencyRecord;
-use crate::session::{ServiceRoleCap, VerifiedSession};
+use crate::session::{CallerSurface, ServiceRoleCap, VerifiedSession};
 
 const EMBED_OBLIGATIONS_TOML: &str = include_str!("../../../registries/obligations.toml");
 const EMBED_AUTOMATA_TOMLS: [(&str, &str); 6] = [
@@ -74,6 +75,65 @@ fn is_safe_request_id(s: &str) -> bool {
         && !s.contains("..")
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// Manual declarations can narrow access, never override registry denials.
+/// Check both the asserted source and the actual URL. In particular, changing
+/// the source key must not turn a keyed or walled endpoint into public data.
+pub(crate) fn manual_source_allowed(source: &str, locator: &str) -> bool {
+    use fpline_registry::{KeyRequirement, Registry, Rows, SourceAccess};
+    static CATALOG: OnceLock<Option<Registry>> = OnceLock::new();
+    let Some(registry) = CATALOG.get_or_init(|| {
+        Registry::load("sources", include_str!("../../../registries/sources.toml")).ok()
+    }) else { return false; };
+    let Rows::SourceSchema { sources, access_terms } = registry.rows() else { return false; };
+    let Ok((_, host, _, _)) = crate::daemon::parse_http_endpoint_parts(locator) else { return false; };
+    let mut known_host = false;
+    let mut admitted_host = false;
+    for card in sources {
+        let same_host = card.url_template.split_once("://")
+            .and_then(|(_, rest)| rest.split(['/', '?', ':']).next()) == Some(host.as_str());
+        known_host |= same_host;
+        if !card.source_key.eq_ignore_ascii_case(source) { continue; }
+        let Some(terms) = access_terms.iter().find(|row| row.id == card.access_terms) else { return false; };
+        if card.access != SourceAccess::PublicKeyless || terms.key_requirement == KeyRequirement::Required {
+            return false;
+        }
+        // A shared host can carry independent cards. Only the named card
+        // can supply its terms, never an unrelated public card on that host.
+        admitted_host = same_host && terms.valid;
+    }
+    !known_host || admitted_host
+}
+
+enum PlanStage { Published, Replay, Conflict }
+
+/// A worker moves a plan from pending to processed. Look in that order
+/// so a concurrent move cannot make both checks report a missing file.
+/// If the name disappears during verification, fail without recreating it.
+fn stage_plan_once(root: &Path, pending: &Path, name: &str, bytes: &[u8]) -> Result<PlanStage, String> {
+    let mut fs = OsDurableFs::new();
+    let check = IntegrityCheck::Blake3(hash(bytes));
+    for child in ["pending_plans", "processed_plans"] {
+        let Some(dir) = crate::daemon::ensure_harvester_dir(root, Some(child), false)? else { continue; };
+        let path = dir.join(name);
+        if let Some(prior) = fs.read_bytes_bounded_opt(&path, json::MAX_BYTES).map_err(|e| e.to_string())? {
+            if prior != bytes { return Ok(PlanStage::Conflict); }
+            let mode = fs.flush_mode();
+            fs.verify_and_flush_existing(&path, bytes, check, mode).map_err(|e| e.to_string())?;
+            fs.flush_dir(&dir, mode).map_err(|e| e.to_string())?;
+            return Ok(PlanStage::Replay);
+        }
+    }
+    match publish_durable_with_fs(&mut fs, pending, name, bytes, check, DurabilityClass::Durable, true) {
+        Ok(receipt) if receipt.preserved_existing => Ok(PlanStage::Replay),
+        Ok(_) => Ok(PlanStage::Published),
+        Err(e) => {
+            if crate::daemon::read_bounded_regular_file(&pending.join(name), json::MAX_BYTES)
+                .is_ok_and(|prior| prior != bytes) { return Ok(PlanStage::Conflict); }
+            Err(e.to_string())
+        }
+    }
 }
 
 impl ServiceNode {
@@ -793,6 +853,14 @@ impl ServiceNode {
     /// Inspects committed `CELL-SRC` `HarvestRun` receipts (`OperatorRead`) or stages a validated harvest plan
     /// for `fplined --role harvester` (`Harvester` role).
     pub(crate) fn handle_survey_source_harvest(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
+        // Even the status form drains the outbox into CELL-SRC. Enforce the
+        // mint boundary here, including calls that bypass the CLI catalog.
+        if matches!(session.surface, CallerSurface::Mcp | CallerSurface::Agent) {
+            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.source.harvest", 309, "MintSurface", "This caller surface cannot stage or commit harvest receipts.", ExitCode::Authorization, vec![]);
+        }
+        if matches!(session.world, WorldId::Sim { .. }) || self.mode == Mode::Gym {
+            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.source.harvest", 305, "WorldMismatch", "Harvest plans and receipt commits are unavailable in Gym.", ExitCode::Authorization, vec![]);
+        }
         let stage_flag = match optional_bool_arg(args, "stage_plan", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidStageFlag", m, ExitCode::Usage, vec![]) };
         let legacy_stage_flag = match optional_bool_arg(args, "stage", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.harvest", 201, "InvalidStageFlag", m, ExitCode::Usage, vec![]) };
         let stage_mode = stage_flag
@@ -800,19 +868,33 @@ impl ServiceNode {
             || args.get("endpoint").is_some_and(|v| !matches!(v, JsonValue::Null));
 
         if stage_mode {
-            if matches!(session.world, WorldId::Sim { .. }) || self.mode == fpline_envelope::Mode::Gym {
-                return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.source.harvest", 305, "WorldMismatch", "staging harvest plans is refused in Gym mode (S, L; G->305).", ExitCode::Authorization, vec![]);
-            }
             if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::Harvester) { return self.reply_auth_err("survey.source.harvest", &e); }
             if args.keys().any(|k| !matches!(k.as_str(), "stage_plan" | "stage" | "source_key" | "endpoint"
                 | "host_class" | "feed" | "request_id" | "terms_resolved" | "requires_api_key" | "robots_disallowed")) {
                 return self.reply_refusal("survey.source.harvest", 344, "GrantConditionsExceeded", "unsupported harvest argument", ExitCode::Authorization, vec![]);
             }
-            if let Some(raw_k) = idem_key.map(str::trim).filter(|s| !s.is_empty())
-                && let Some(refusal) = self.check_optional_idem_key_world(session, "survey.source.harvest", raw_k)
-            {
-                return refusal;
-            }
+            let verb = "survey.source.harvest";
+            // Existing direct socket clients can supply only a request_id.
+            // A CLI harvest key is scoped to the authenticated principal and
+            // world. A replay returns the original outcome without restaging.
+            let keyed = if idem_key.is_some() {
+                match self.check_required_keyed(session, None, verb, "harvest", args, idem_key,
+                    "Harvest key already bound to a different staging request.") {
+                    Ok(Ok((_, key, digest))) => Some((key, digest)),
+                    Ok(Err((_, record))) => {
+                        let anchor = match self.flush_replay_durability(session, None, verb) {
+                            Ok(anchor) => anchor, Err(reply) => return reply,
+                        };
+                        let Ok(JsonValue::Object(mut data)) = json::parse(record.outcome_json.as_bytes()) else {
+                            return self.reply_refusal(verb, 542, "InvalidHarvestOutcome", "Stored harvest outcome is unreadable.", ExitCode::Degraded, vec![]);
+                        };
+                        data.insert("already_prepared".into(), JsonValue::Bool(true));
+                        data.insert("outcome_json".into(), JsonValue::string(record.outcome_json));
+                        return self.reply_ok(verb, anchor, data, format!("harvest plan {} already prepared", record.status_ref));
+                    }
+                    Err(reply) => return reply,
+                }
+            } else { None };
             let valid_tok = |s: &str| !s.is_empty() && s == s.trim() && !s.bytes().any(|b| b < 0x20 || b == 0x7f);
             let Some(source_key) = args.get("source_key").and_then(JsonValue::as_str).filter(|s| valid_tok(s)) else { return self.reply_refusal("survey.source.harvest", 201, "MissingSourceKey", "staging requires trimmed, control-free --source-key.", ExitCode::Usage, vec![]); };
             if source_key.eq_ignore_ascii_case("ebb") || source_key.to_ascii_lowercase().starts_with("ebb.") { return self.reply_refusal("survey.source.harvest", 340, "TermsUnresolved", "OPEN-EBB-HARVEST default forbids staging EBB harvest plans.", ExitCode::Authorization, vec![]); }
@@ -836,7 +918,11 @@ impl ServiceNode {
             };
             let req_id = match args.get("request_id") {
                 None | Some(JsonValue::Null) => {
-                    format!("hrq_{}", &hash(format!("{source_key}:{endpoint}:{now_unix}").as_bytes()).to_hex()[..16])
+                    if let Some((key, _)) = &keyed {
+                        format!("hrq_{}", hash(key.as_bytes()).to_hex())
+                    } else {
+                        format!("hrq_{}", &hash(format!("{source_key}:{endpoint}:{now_unix}").as_bytes()).to_hex()[..16])
+                    }
                 }
                 Some(JsonValue::String(s)) if is_safe_request_id(s) => s.clone(),
                 _ => {
@@ -886,16 +972,39 @@ impl ServiceNode {
                 Err(e) => return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", &e, ExitCode::FoundationIo, vec![]),
             };
             let filename = format!("{req_id}.json");
-            let expected = IntegrityCheck::Blake3(hash(&bytes));
-            if let Err(e) = publish_durable_with_fs(&mut OsDurableFs::default(), &pending_dir, &filename, &bytes, expected, DurabilityClass::Durable, true) {
-                if crate::daemon::read_bounded_regular_file(&pending_dir.join(&filename), json::MAX_BYTES)
-                    .is_ok_and(|prior| expected.verify(&prior).is_err()) {
-                    return self.reply_refusal("survey.source.harvest", 560, "KeyConflict", "pending request_id is bound to another plan", ExitCode::Conflict, vec![]);
+            let data = BTreeMap::from([
+                ("already_prepared".into(), JsonValue::Bool(false)), ("staged".into(), JsonValue::Bool(true)),
+                ("daemon_outbound_network".into(), JsonValue::Bool(false)), ("request_id".into(), JsonValue::string(&req_id)),
+                ("plan_file".into(), JsonValue::string(pending_dir.join(&filename).display().to_string())),
+            ]);
+            let prepared = self.reply_ok_latest(verb, data, format!("staged harvest plan {req_id} for fplined --role harvester (zero daemon outbound network)"));
+            if prepared.exit != ExitCode::Ok { return prepared; }
+            let record = if let Some((key, request_digest)) = keyed {
+                let outcome_json = match json::encode_object(prepared.envelope.data()).ok().and_then(|v| String::from_utf8(v).ok()) {
+                    Some(s) => s,
+                    None => return self.reply_refusal(verb, 500, "EncodeFailed", "Cannot encode the staging outcome.", ExitCode::FoundationIo, vec![]),
+                };
+                let record = StoredIdempotencyRecord { key, request_digest, origin_principal: session.principal_id.clone(), status_ref: req_id.clone(), outcome_json };
+                if let Err(e) = self.idempotency.check_capacity(record.clone()) {
+                    return self.reply_refusal(verb, 500, "StageWriteFailed", &e, ExitCode::FoundationIo, vec![]);
                 }
-                return self.reply_refusal("survey.source.harvest", 500, "StageWriteFailed", &e.to_string(), ExitCode::FoundationIo, vec![]);
+                Some(record)
+            } else { None };
+            let replay = match stage_plan_once(&self.data_dir, &pending_dir, &filename, &bytes) {
+                Ok(PlanStage::Replay) => true,
+                Ok(PlanStage::Published) => false,
+                Ok(PlanStage::Conflict) => return self.reply_refusal(verb, 560, "KeyConflict", "Harvest request_id is bound to another plan.", ExitCode::Conflict, vec![]),
+                Err(e) => return self.reply_refusal(verb, 500, "StageWriteFailed", &e, ExitCode::FoundationIo, vec![]),
+            };
+            if let Some(record) = record && let Err(e) = self.idempotency.commit(record) {
+                return self.reply_refusal(verb, 505, "Indeterminate", &format!("Plan published but staging outcome persistence failed: {e}"), ExitCode::Indeterminate, vec![]);
             }
-            let data = BTreeMap::from([("staged".into(), JsonValue::Bool(true)), ("daemon_outbound_network".into(), JsonValue::Bool(false)), ("request_id".into(), JsonValue::string(&req_id)), ("plan_file".into(), JsonValue::string(pending_dir.join(&filename).display().to_string()))]);
-            return self.reply_ok("survey.source.harvest", self.latest_anchor_id.clone(), data, format!("staged harvest plan {req_id} for fplined --role harvester (zero daemon outbound network)"));
+            if replay {
+                let mut data = prepared.envelope.data().clone();
+                data.insert("already_prepared".into(), JsonValue::Bool(true));
+                return self.reply_ok_latest(verb, data, format!("harvest plan {req_id} already prepared"));
+            }
+            return prepared;
         }
 
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err("survey.source.harvest", &e); }
@@ -928,6 +1037,9 @@ impl ServiceNode {
 
     /// `fpline survey raw register` (`BD-049`/`BD-050`, §47.3 manual intake: `S, L; G->305`).
     pub(crate) fn handle_survey_raw_register(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
+        if !matches!(session.surface, CallerSurface::InteractiveHuman | CallerSurface::NoninteractiveHuman) {
+            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 309, "MintSurface", "Manual raw intake requires a human caller.", ExitCode::Authorization, vec![]);
+        }
         if matches!(session.world, WorldId::Sim { .. }) || self.mode == Mode::Gym {
             return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 305, "WorldMismatch", "survey raw register is refused in Gym mode (§47.3 S, L; G->305).", ExitCode::Authorization, vec![]);
         }
@@ -948,7 +1060,9 @@ impl ServiceNode {
         let terms_resolved = match optional_bool_arg(args, "terms_resolved", false) { Ok(b) => b, Err(m) => return self.reply_refusal("survey.raw.register", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let robots_disallowed = match optional_bool_arg(args, "robots_disallowed", false) { Ok(b) => b, Err(m) => return self.reply_refusal("survey.raw.register", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let is_ebb = host_class == "ebb" || source_key.eq_ignore_ascii_case("ebb") || source_key.to_ascii_lowercase().starts_with("ebb.");
-        if is_ebb || requires_api_key || !terms_resolved { return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 340, "TermsUnresolved", "§47.3 admission requires non-EBB, keyless (unless approved), and terms_resolved=true.", ExitCode::Authorization, vec![]); }
+        if is_ebb || requires_api_key || !terms_resolved || !manual_source_allowed(source_key, locator) {
+            return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 340, "TermsUnresolved", "Manual intake requires a valid URL, resolved terms and a keyless source allowed by the registry.", ExitCode::Authorization, vec![]);
+        }
         if robots_disallowed { return self.reply_refusal_for(Some(session), Some("CELL-SRC"), "survey.raw.register", 341, "RobotsDisallowed", "§47.3 admission refused because robots_disallowed=true.", ExitCode::Authorization, vec![]); }
         let raw_bytes = match (args.get("raw_hex"), args.get("raw_text")) {
             (Some(JsonValue::String(hx)), None | Some(JsonValue::Null)) => {

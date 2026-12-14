@@ -163,6 +163,43 @@ fn make_fact_json(
 }
 
 #[test]
+fn manual_source_declarations_cannot_override_key_or_origin_restrictions() {
+    let (mut node, op, reader) = setup();
+    let before = node.ledger().head(fpline_ledger::ContextId::CellSrc).seq;
+    let key = "fpline1:sho.svint.1:raw:manual:origin:202601:g0";
+    let register = |node: &mut ServiceNode, source: &str, locator: &str| {
+        dispatch(node, &op, 501, "survey.raw.register", BTreeMap::from([
+            ("source_key".into(), JsonValue::string(source)),
+            ("locator".into(), JsonValue::string(locator)),
+            ("host_class".into(), JsonValue::string("federal_bulk")),
+            ("requires_api_key".into(), JsonValue::Bool(false)),
+            ("terms_resolved".into(), JsonValue::Bool(true)),
+            ("raw_text".into(), JsonValue::string("manual comparison bytes")),
+        ]), Some(key))
+    };
+    for (source, locator) in [
+        ("EIA.API_V2", "https://example.invalid/transfer"),
+        ("ferc.data_api", "https://example.invalid/archive"),
+        ("eia.bulk", "https://api.eia.gov/v2/gas"),
+        ("ferc.ecollection", "https://api.data.ferc.gov/v1/dataset/45/details"),
+        ("alias", "https://ebb.tceconnects.com/infopost/archive"),
+        ("alias", "https://tcplus.com/GTN/OAC"),
+        ("alias", "https://api.eia.gov@example.invalid/data"),
+    ] {
+        let refusal = register(&mut node, source, locator);
+        assert_eq!(refusal.envelope.refusal().unwrap().code(), 340, "{source} {locator}");
+        assert_eq!(node.ledger().head(fpline_ledger::ContextId::CellSrc).seq, before);
+    }
+    // An independent keyless manual source can still use the same key.
+    let good = register(&mut node, "eia.bulk", "https://example.invalid/bulk/archive.zip");
+    assert_eq!(good.exit, ExitCode::Ok, "{}", good.human);
+    let read = dispatch(&mut node, &reader, 502, "survey.raw.get", BTreeMap::from([
+        ("raw_id".into(), good.envelope.data()["raw_sha256"].clone()),
+    ]), None);
+    assert_eq!(read.envelope.data()["raw_utf8"], JsonValue::string("manual comparison bytes"));
+}
+
+#[test]
 fn raw_hash_lookup_and_paged_reads_share_the_retained_receipt() {
     let (mut node, op, reader) = setup();
     let before = dispatch(&mut node, &op, 501, "anchor.show", BTreeMap::new(), None)
@@ -255,6 +292,46 @@ fn raw_hash_lookup_and_paged_reads_share_the_retained_receipt() {
     let corrupt = read(&mut node, args);
     assert_eq!(corrupt.envelope.refusal().unwrap().code(), 246);
     assert!(!corrupt.envelope.data().contains_key("raw_hex"));
+}
+
+#[test]
+fn raw_get_accounts_for_the_socket_wrapper_at_the_size_boundary() {
+    let (mut node, op, reader) = setup();
+    let register = |node: &mut ServiceNode, n: usize, key: &str| {
+        let reg = dispatch(node, &op, 501, "survey.raw.register", BTreeMap::from([
+            ("source_key".into(), JsonValue::string("ferc.ecollection")),
+            ("locator".into(), JsonValue::string("https://example.invalid/raw/edge")),
+            ("terms_resolved".into(), JsonValue::Bool(true)),
+            ("raw_text".into(), JsonValue::string("x".repeat(n))),
+        ]), Some(key));
+        assert_eq!(reg.exit, ExitCode::Ok, "{}", reg.human);
+        BTreeMap::from([("raw_id".into(), reg.envelope.data()["raw_id"].clone())])
+    };
+    let args = register(&mut node, 1, "fpline1:sho.svint.1:raw:ferc:edge:202601:g0");
+    let sample = dispatch(&mut node, &reader, 502, "survey.raw.get", args, None);
+    assert_eq!(sample.exit, ExitCode::Ok);
+    // Each ASCII byte adds two hex characters and one text character.
+    // Leave room for the length field but less than the wrapper alone.
+    let n = (fpline_envelope::json::MAX_BYTES - sample.envelope.encode_line().unwrap().len() - 16) / 3;
+    let mut args = register(&mut node, n, "fpline1:sho.svint.1:raw:ferc:edge:202601:g1");
+    let whole = dispatch(&mut node, &reader, 502, "survey.raw.get", args.clone(), None);
+    assert_eq!(whole.envelope.refusal().unwrap().code(), 201);
+    args.insert("limit".into(), JsonValue::unsigned(1));
+    let page = dispatch(&mut node, &reader, 502, "survey.raw.get", args, None);
+    assert_eq!(page.exit, ExitCode::Ok);
+    assert_eq!(page.envelope.data()["raw_hex"], JsonValue::string("78"));
+    let mut data = page.envelope.data().clone();
+    for key in ["byte_offset", "page_bytes", "next_offset"] { data.remove(key); }
+    data.insert("raw_hex".into(), JsonValue::string("78".repeat(n)));
+    data.insert("raw_utf8".into(), JsonValue::string("x".repeat(n)));
+    let env = fpline_envelope::Envelope::result("survey.raw.get", page.envelope.anchor().map(str::to_owned), page.envelope.mode(), data).unwrap();
+    assert!(env.encode_line().is_ok(), "envelope alone would have fit");
+    let wire = JsonValue::Object(BTreeMap::from([
+        ("envelope".into(), env.to_value().unwrap()),
+        ("exit".into(), JsonValue::unsigned(0)),
+        ("human".into(), JsonValue::string("")),
+    ]));
+    assert!(fpline_envelope::json::encode(&wire).is_err());
 }
 
 #[test]

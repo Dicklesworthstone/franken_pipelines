@@ -3,7 +3,11 @@
 #![forbid(unsafe_code)]
 mod loopback_policy;
 
-use fpline_envelope::{JsonValue, json};
+use fpline_core::{DeploymentId, Opid, WorldId};
+use fpline_envelope::{ExitCode, JsonValue, json};
+use fpline_service::{
+    CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap, SessionCredential,
+};
 use fpline_harvest::{
     TERMS_REVIEW_SECONDS,
     governor::{HostClass, HostConfig},
@@ -13,6 +17,7 @@ use fpline_service::harvester::{
     parse_plan,
 };
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
@@ -169,22 +174,19 @@ impl Drop for Server {
     }
 }
 
-#[test]
-fn raw_hash_read_follows_the_committed_outbox_and_current_grant() {
-    use fpline_core::{DeploymentId, Opid, WorldId};
-    use fpline_envelope::ExitCode;
-    use fpline_service::{
-        CallerSurface, ProcessRole, ServiceNode, ServiceRequest, ServiceRoleCap, SessionCredential,
-    };
-    use std::collections::{BTreeMap, BTreeSet};
-
-    let server = Server::start();
-    let dir = directory("raw-read");
+fn daemon_at(dir: &Path) -> ServiceNode {
     let world = WorldId::ShadowOperator {
         deployment: DeploymentId::new("deplocal").unwrap(),
         opid: Opid::new(1).unwrap(),
     };
-    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, world.clone(), [37; 32], None).unwrap();
+    ServiceNode::open(ProcessRole::Daemon, dir, world, [37; 32], None).unwrap()
+}
+
+#[test]
+fn raw_hash_read_follows_the_committed_outbox_and_current_grant() {
+    let server = Server::start();
+    let dir = directory("raw-read");
+    let mut node = daemon_at(&dir);
     let issue = |node: &mut ServiceNode, operator: bool| {
         let mut roles = BTreeSet::from([ServiceRoleCap::PublicRead]);
         if operator { roles.insert(ServiceRoleCap::OperatorRead); }
@@ -252,7 +254,7 @@ fn raw_hash_read_follows_the_committed_outbox_and_current_grant() {
     assert_eq!(provenance.envelope.data()["batch_digest"], data["batch_digest"]);
     assert!(!provenance.envelope.data().contains_key("raw_hex"));
     drop(node);
-    let mut node = ServiceNode::open(ProcessRole::Daemon, &dir, world, [37; 32], None).unwrap();
+    let mut node = daemon_at(&dir);
     let operator = issue(&mut node, true);
     assert_eq!(read(&mut node, &operator, Some(cut.clone())).exit, ExitCode::Ok);
     // A checksummed binding to the same route but another acquisition
@@ -513,6 +515,10 @@ fn replacement_during_dispatch_cannot_receive_the_previous_workers_checkpoint() 
 }
 
 fn worker(root: &Path) -> Command {
+    worker_at(root, START)
+}
+
+fn worker_at(root: &Path, now: i64) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fplined"));
     cmd.args(["--role", "harvester", "--data-dir"])
         .arg(root)
@@ -520,9 +526,111 @@ fn worker(root: &Path) -> Command {
             "--outbox",
             "--loopback-allow",
             "--now-unix",
-            &START.to_string(),
+            &now.to_string(),
         ]);
     cmd
+}
+
+#[test]
+fn keyed_harvest_replays_the_original_plan_after_worker_archive_and_restart() {
+    let dir = directory("stage-replay");
+    let server = Server::start();
+    let ep = server.endpoint.as_str();
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let mut node = daemon_at(&dir);
+    loopback_policy::install(&dir, now, &[("fixture", "test", ep)]);
+    let issue = |node: &mut ServiceNode, surface| node.sessions_mut().issue(
+        "harvest", BTreeSet::from([ServiceRoleCap::Harvester, ServiceRoleCap::OperatorRead]),
+        surface, "fplined", 501,
+    );
+    let key = "fpline1:sho.deplocal.1:harvest:fixture:test:202601:g0";
+    let stage = |cred: &SessionCredential| ServiceRequest {
+        credential: cred.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: "survey.source.harvest".into(), idempotency_key: Some(key.into()),
+        args: BTreeMap::from([
+            ("source_key".into(), JsonValue::string("fixture")),
+            ("feed".into(), JsonValue::string("test")),
+            ("endpoint".into(), JsonValue::string(ep)),
+            ("terms_resolved".into(), JsonValue::Bool(true)),
+        ]),
+    };
+    let pending = dir.join("harvester/pending_plans");
+    let gym_dir = directory("gym-harvest");
+    let gym = WorldId::Sim { alias: fpline_core::EpisodeAlias::new("w7kq2ma", [0, 15, 127, 255]).unwrap() };
+    let mut gym_node = ServiceNode::open(ProcessRole::Daemon, &gym_dir, gym, [17; 32], None).unwrap();
+    let gym_service = issue(&mut gym_node, CallerSurface::Service);
+    let mut request = stage(&gym_service);
+    request.idempotency_key = None;
+    assert_eq!(gym_node.dispatch(request).envelope.refusal().unwrap().code(), 305);
+    let mut status = stage(&gym_service);
+    status.idempotency_key = None;
+    status.args.clear();
+    assert_eq!(gym_node.dispatch(status).envelope.refusal().unwrap().code(), 305);
+    assert!(!gym_dir.join("harvester/pending_plans").exists());
+    for surface in [CallerSurface::Mcp, CallerSurface::Agent] {
+        let caller = issue(&mut node, surface);
+        let mut request = stage(&caller);
+        assert_eq!(node.dispatch(stage(&caller)).envelope.refusal().unwrap().code(), 309);
+        request.args.clear();
+        assert_eq!(node.dispatch(request).envelope.refusal().unwrap().code(), 309);
+        let mut manual = stage(&caller);
+        manual.verb = "survey.raw.register".into();
+        assert_eq!(node.dispatch(manual).envelope.refusal().unwrap().code(), 309);
+    }
+    let service = issue(&mut node, CallerSurface::Service);
+    for (bad, code) in [(key.replace(":harvest:", ":raw:"), 201), (key.replace("deplocal", "other"), 305)] {
+        let mut request = stage(&service);
+        request.idempotency_key = Some(bad);
+        assert_eq!(node.dispatch(request).envelope.refusal().unwrap().code(), code);
+    }
+    assert!(!pending.exists());
+    let original = node.dispatch(stage(&service));
+    assert_eq!(original.exit, ExitCode::Ok, "{}", original.human);
+    let data = original.envelope.data();
+    assert_eq!(data["already_prepared"], JsonValue::Bool(false));
+    let id = data["request_id"].as_str().unwrap();
+    let plan = pending.join(format!("{id}.json"));
+    let bytes = fs::read(&plan).unwrap();
+    let check_replay = |node: &mut ServiceNode, caller: &SessionCredential| {
+        let replay = node.dispatch(stage(caller));
+        assert_eq!(replay.exit, ExitCode::Ok, "{}", replay.human);
+        let prior = replay.envelope.data();
+        assert_eq!(prior["already_prepared"], JsonValue::Bool(true));
+        assert_eq!(prior["request_id"], data["request_id"]);
+        assert_eq!(prior["plan_file"], data["plan_file"]);
+        assert_eq!(json::parse(prior["outcome_json"].as_str().unwrap().as_bytes()).unwrap(),
+            JsonValue::Object(data.clone()));
+        let mut conflict = stage(caller);
+        conflict.args.insert("feed".into(), JsonValue::string("different"));
+        assert_eq!(node.dispatch(conflict).envelope.refusal().unwrap().code(), 560);
+    };
+    check_replay(&mut node, &service);
+    assert_eq!(fs::read_dir(&pending).unwrap().count(), 1);
+    assert!(server.requests.lock().unwrap().is_empty());
+    let result = worker_at(&dir, now).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(!plan.exists());
+    assert_eq!(fs::read(dir.join(format!("harvester/processed_plans/{id}.json"))).unwrap(), bytes);
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.iter().filter(|(path, _)| path == "/data").count(), 1);
+    drop(node);
+    let mut node = daemon_at(&dir);
+    let service = issue(&mut node, CallerSurface::Service);
+    // A socket client retrying by request id alone also sees the archive.
+    let mut unkeyed = stage(&service);
+    unkeyed.idempotency_key = None;
+    unkeyed.args.insert("request_id".into(), JsonValue::string(id));
+    let archived = node.dispatch(unkeyed);
+    assert_eq!(archived.envelope.data()["already_prepared"], JsonValue::Bool(true));
+    loopback_policy::install(&dir, now, &[]);
+    check_replay(&mut node, &service);
+    let mcp = issue(&mut node, CallerSurface::Mcp);
+    assert_eq!(node.dispatch(stage(&mcp)).envelope.refusal().unwrap().code(), 309);
+    let mut fresh = stage(&service);
+    fresh.idempotency_key = Some(key.replace(":g0", ":g1"));
+    assert_eq!(node.dispatch(fresh).envelope.refusal().unwrap().code(), 344);
+    assert_eq!(fs::read_dir(&pending).unwrap().count(), 0);
+    assert_eq!(*server.requests.lock().unwrap(), requests);
 }
 
 #[test]

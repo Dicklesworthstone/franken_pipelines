@@ -2284,9 +2284,9 @@ impl ServiceNode {
     fn checked_erb_outcome(
         &self, verb: &str, ref_field: &str, result: ServiceReply, record: StoredIdempotencyRecord,
     ) -> Result<(ServiceReply, StoredIdempotencyRecord), String> {
-        check_recovery_reply(&result)?;
+        check_success_wire_reply(&result)?;
         let replay = self.keyed_replay_reply(verb, self.latest_anchor_id.clone(), ref_field, &record);
-        check_recovery_reply(&replay)?;
+        check_success_wire_reply(&replay)?;
         self.idempotency.check_capacity(record.clone())?;
         Ok((result, record))
     }
@@ -2509,7 +2509,7 @@ impl ServiceNode {
 
     fn recovery_read_reply(&self, verb: &str, title: &str, reply: ServiceReply) -> ServiceReply {
         // A bounded report can still overflow once wrapped for the client.
-        if reply.exit == ExitCode::Ok && let Err(error) = check_recovery_reply(&reply) {
+        if reply.exit == ExitCode::Ok && let Err(error) = check_success_wire_reply(&reply) {
             return self.reply_refusal(verb, 201, title, &error, ExitCode::DomainLaw, vec![]);
         }
         reply
@@ -4086,7 +4086,8 @@ fn erb_manifest_json(
     Ok(data)
 }
 
-fn check_recovery_reply(reply: &ServiceReply) -> Result<(), String> {
+/// Include the socket's human and exit fields in the JSON size limit.
+pub(crate) fn check_success_wire_reply(reply: &ServiceReply) -> Result<(), String> {
     if reply.exit != ExitCode::Ok {
         return Err(reply.human.clone());
     }
