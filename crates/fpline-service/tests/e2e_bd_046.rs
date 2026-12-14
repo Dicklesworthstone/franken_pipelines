@@ -123,12 +123,17 @@ fn e2e_bd_046_fplined_doctor_repair() {
     };
     step("daemon.snapshot_auto");
     step("daemon.page_restart");
+    let question = step("daemon.question_cut");
     if stdout.contains("\"client_transport\":\"fpline-cli\"") {
         let first = step("daemon.page1").get("exec").unwrap();
         let second = step("daemon.page2").get("exec").unwrap();
         let page_cut = first.get("anchor_after").and_then(Value::as_str).unwrap();
         assert_ne!(second.get("anchor_before").and_then(Value::as_str).unwrap(), page_cut);
         assert_eq!(second.get("anchor_after").and_then(Value::as_str), Some(page_cut));
+        let execution = question.get("exec").unwrap();
+        assert_eq!(execution.get("exit"), Some(&Value::unsigned(0)));
+        assert_eq!(execution.get("anchor_before"), second.get("anchor_before"));
+        assert_eq!(execution.get("anchor_after").and_then(Value::as_str), Some(page_cut));
         assert!(!raw.windows(b"cur_fpline-page1.".len()).any(|w| w == b"cur_fpline-page1."));
         step("daemon.fix_revision");
         let refused = step("daemon.fix_refusal");

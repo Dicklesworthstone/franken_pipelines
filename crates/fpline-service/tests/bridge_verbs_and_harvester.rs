@@ -307,6 +307,42 @@ fn gate_authority_cell_gate_and_bd310_hard_stop_dispatch() {
 }
 
 #[test]
+fn question_coverage_is_cumulative_and_declarations_never_execute() {
+    let mut node = open_node(&temp_dir("qst_coverage"));
+    let reader = node.sessions_mut().issue("reader", BTreeSet::from([ServiceRoleCap::PublicRead]),
+        CallerSurface::Agent, "fplined", 1000);
+    let heads = node.ledger().all_heads();
+    for (through, expected) in [("M0", 0), ("M1", 2), ("M2", 5)] {
+        let (exit, listing) = call(&mut node, &reader, "question.list", BTreeMap::from([
+            ("milestone".into(), JsonValue::string(through)), ("coverage".into(), JsonValue::Bool(true)),
+        ]), None);
+        assert_eq!(exit, ExitCode::Ok);
+        let JsonValue::Array(rows) = jpath(&listing, &["data", "questions"]) else { panic!() };
+        assert_eq!(jpath(&listing, &["data", "coverage_through"]).as_str(), Some(through));
+        assert!(rows.iter().any(|r| r.get("id").unwrap().as_str() == Some("Q-AGENT-03")));
+        assert!(rows.iter().all(|r| !r.get("owner").unwrap().as_str().unwrap().is_empty()));
+        assert_eq!(rows.iter().filter(|r| r.get("id").unwrap().as_str().unwrap().starts_with("Q-DEC-")).count(), expected);
+    }
+    let (bad, _) = call(&mut node, &reader, "question.list", BTreeMap::from([
+        ("milestone".into(), JsonValue::string("M11")), ("coverage".into(), JsonValue::Bool(true)),
+    ]), None);
+    assert_eq!(bad, ExitCode::Usage);
+    for id in ["Q-DEC-01", "Q-DEC-02", "Q-DEC-03", "Q-DEC-04", "Q-DEC-05"] {
+        let args = BTreeMap::from([("question_id".into(), JsonValue::string(id))]);
+        let (exit, show) = call(&mut node, &reader, "question.show", args.clone(), None);
+        assert_eq!(exit, ExitCode::Ok);
+        let card = jpath(&show, &["data", "card"]);
+        assert_eq!(card.get("status").unwrap().as_str(), Some("declared"));
+        assert!(card.get("access").unwrap().as_str().is_some());
+        assert!(matches!(card.get("sources"), Some(JsonValue::Array(items)) if !items.is_empty()));
+        let (exit, run) = call(&mut node, &reader, "question.run", args, None);
+        assert_eq!(exit, if id == "Q-DEC-05" { ExitCode::Authorization } else { ExitCode::DomainLaw });
+        assert!(run.get("data").unwrap().get("steps").is_none());
+    }
+    assert_eq!(node.ledger().all_heads(), heads);
+}
+
+#[test]
 fn question_runner_stops_at_first_write_and_orient_returns_three_questions() {
     let dir = temp_dir("qst");
     let mut node = open_node(&dir);
@@ -319,6 +355,20 @@ fn question_runner_stops_at_first_write_and_orient_returns_three_questions() {
     );
 
     // 1. Q-RATES-07 has record-before-prepare: must stop at ratebase.screen.register with zero authority writes.
+    let heads = node.ledger().all_heads();
+    for (key, bad) in [
+        ("year", JsonValue::Bool(true)), ("year", JsonValue::Null),
+        ("year", JsonValue::Array(vec![])), ("year", JsonValue::unsigned(4_294_969_320)),
+        ("year", JsonValue::string("02024")), ("yeer", JsonValue::unsigned(2024)),
+        ("company_id", JsonValue::string("C118")), ("company_id", JsonValue::unsigned(118)),
+    ] {
+        let (exit, refusal) = call(&mut node, &cred, "question.run", BTreeMap::from([
+            ("question_id".into(), JsonValue::string("Q-RATES-07")), (key.into(), bad),
+        ]), None);
+        assert_eq!(exit, ExitCode::Usage);
+        assert_eq!(jpath(&refusal, &["refusal", "code"]).as_str(), Some("FPLINE-REF-201"));
+        assert!(refusal.get("data").unwrap().get("steps").is_none());
+    }
     let (ex7, env7) = call(
         &mut node,
         &cred,
@@ -328,6 +378,11 @@ fn question_runner_stops_at_first_write_and_orient_returns_three_questions() {
     );
     assert_eq!(ex7, ExitCode::Ok);
     let d7 = env7.get("data").expect("data");
+    assert_eq!(env7.get("next_actions"), Some(&JsonValue::Array(vec![])));
+    let stop = d7.get("next_action").unwrap();
+    assert_eq!(stop.get("disposition").unwrap().as_str(), Some("await_outcome"));
+    assert!(stop.get("key_spec").is_none());
+    assert_eq!(node.ledger().all_heads(), heads);
     assert_eq!(d7.get("authority_unchanged"), Some(&JsonValue::Bool(true)));
     assert_eq!(
         d7.get("next_action").and_then(|n| n.get("verb")).and_then(JsonValue::as_str),
@@ -363,13 +418,26 @@ fn question_runner_stops_at_first_write_and_orient_returns_three_questions() {
         let JsonValue::Array(actions) = jpath(&orientation, &["data", "next_actions"]) else { panic!() };
         assert_eq!(actions.len(), 3);
         let mut ids = BTreeSet::new();
-        for action in actions {
+        let JsonValue::Array(typed) = orientation.get("next_actions").unwrap() else { panic!() };
+        assert_eq!(typed.len(), actions.len());
+        let (again_exit, again) = call(&mut node, reader, "world.show", BTreeMap::new(), None);
+        assert_eq!(again_exit, ExitCode::Ok);
+        assert_eq!(again.get("next_actions"), orientation.get("next_actions"));
+        for (action, wire) in actions.iter().zip(typed) {
+            assert_eq!(wire.get("verb_id").unwrap().as_str(), Some("question.run"));
+            assert_eq!(wire.get("class").unwrap().as_str(), Some("compute"));
+            assert_eq!(wire.get("disposition").unwrap().as_str(), Some("read_or_compute"));
+            assert_eq!(wire.get("mcp_cluster").unwrap().as_str(), Some("question"));
+            assert_eq!(wire.get("mcp_tool").unwrap().as_str(), Some("question_run"));
+            assert_eq!(wire.get("anchor"), orientation.get("anchor"));
+            assert_eq!(wire.get("args"), action.get("args"));
             let JsonValue::Object(args) = action.get("args").unwrap() else { panic!() };
             let id = args["question_id"].as_str().unwrap();
             assert!(ids.insert(id));
             assert_eq!(action.get("cli"), Some(&JsonValue::string(format!("fpline question run {id}"))));
             let (exit, answer) = call(&mut node, reader, "question.run", args.clone(), None);
             assert_eq!(exit, ExitCode::Ok, "{id}: {:?}", answer.get("refusal"));
+            assert_eq!(answer.get("anchor"), wire.get("anchor"));
             assert_eq!(jpath(&answer, &["data", "authority_unchanged"]), &JsonValue::Bool(true));
         }
     }

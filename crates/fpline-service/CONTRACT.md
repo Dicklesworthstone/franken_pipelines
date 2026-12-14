@@ -103,10 +103,22 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   A batch cannot supply two revisions of the same fact. An allowed older-cut
   fallback pins values, vintages, refusals, and retry actions to the actually
   served cut; damage outside an earlier selected cut does not contaminate it.
-- **Paged operator logs (BD-045/046)** use the retained publication named by
-  the first `log.show` envelope. A continuation binds the reader, role set,
+- **Reader questions (BD-048)** validate every supplied slot before dispatch.
+  The executor rejects a successful step served at a different anchor with
+  561. At the first write it stops. Only registered, role-eligible actions
+  appear in the envelope. Unavailable writes remain in `data.next_action`
+  with their unmet precondition. No question reserves a key or appends data.
+  The three suggestions in `world.show` bind the question ID and visible
+  anchor for replay through `question.run`.
+  Coverage includes pending declarations through the selected milestone.
+  An active card leaves this list only when `gate.check` selects passing
+  GATE-QST-01 evidence for its ID with the current questions registry digest
+  among its inputs. A suite-wide result alone cannot establish card coverage.
+- **Paged operator logs (BD-045/046)** read the retained publication selected
+  by `as_of` or the current anchor if omitted. Unknown or retired selections
+  refuse with 561. A continuation binds the reader, role set,
   caller surface, world, policy epoch, context, cut and next visible position.
-  Only page size can change. The context can be repeated or omitted. The daemon
+  Only page size can change. The context and anchor can be repeated or omitted. The daemon
   keeps 256 log positions independently of anchor diffs. After restart, eviction,
   scope mismatch or a retired cut, an operator receives 305 and a fresh
   `log.show` action without any information from the rejected cursor.

@@ -45,14 +45,14 @@ fn log_discovery_and_daemon_route_expose_the_same_page_options() {
         validate_ndjson(&out.stdout).unwrap()
     };
     let help = invoke(&["log", "show", "--help"], 0);
-    for option in ["--limit", "--cursor", "--context", "--batch"] {
+    for option in ["--limit", "--cursor", "--context", "--batch", "--as-of"] {
         assert!(help.data()["help"].as_str().unwrap().contains(option), "{option}");
     }
     let docs = invoke(&["robot-docs", "--verb", "log.show"], 0);
     let Some(JsonValue::Array(rows)) = docs.data()["catalog"].get("verbs") else { panic!("missing verbs") };
     assert_eq!(rows.len(), 1);
     let input = rows[0].get("input_schema").unwrap().get("properties").unwrap();
-    for (option, kind) in [("limit", "number"), ("cursor", "string")] {
+    for (option, kind) in [("limit", "number"), ("cursor", "string"), ("as_of", "string")] {
         assert_eq!(input.get(option).unwrap().get("type").and_then(JsonValue::as_str), Some(kind));
     }
     let schema = invoke(&["log", "show", "--schema"], 0);
@@ -63,6 +63,8 @@ fn log_discovery_and_daemon_route_expose_the_same_page_options() {
     assert_eq!(fields.get("batches").unwrap().get("maxItems"), Some(&JsonValue::unsigned(100)));
     let page = invoke(&["log", "show", "--cursor=cur_opaque", "--limit=7"], 4);
     assert_eq!(page.verb(), "log.show");
+    invoke(&["log", "show", "--as-of=anc_0000000000000001"], 4);
+    invoke(&["log", "show", "--as-of=anc_1"], 2);
     invoke(&["log", "show", "--cursor=cur_a", "--cursor", "cur_b"], 2);
 }
 

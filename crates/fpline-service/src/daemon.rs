@@ -1478,10 +1478,20 @@ impl ServiceNode {
             },
         };
 
-        if args.keys().any(|name| !matches!(name.as_str(), "context" | "cursor" | "limit")) {
+        if args.keys().any(|name| !matches!(name.as_str(), "context" | "cursor" | "limit" | "as_of")) {
             return self.reply_refusal_for(Some(session), None, "log.show", 201, "InvalidArgument",
                 "Unknown log page argument.", ExitCode::Usage, vec![]);
         }
+        let as_of = match args.get("as_of") {
+            None | Some(JsonValue::Null) => None,
+            Some(value) => {
+                let Some(id) = value.as_str().filter(|s| fpline_ledger::anchor::anchor_number(s).is_some()) else {
+                    return self.reply_refusal_for(Some(session), None, "log.show", 201, "InvalidAnchor",
+                        "Use a canonical anchor ID for --as-of.", ExitCode::Usage, vec![]);
+                };
+                Some(id)
+            }
+        };
         let codec = PageTokenCodec::new(self.lane_secret);
         let reader = keyed_hash(&self.lane_secret,
             format!("fpline.log.reader/1\0{}", session.principal_id).as_bytes()).to_hex();
@@ -1500,6 +1510,7 @@ impl ServiceNode {
                 return self.invalid_log_cursor(session);
             };
             if position.anchor_digest != anchor.digest()
+                || as_of.is_some_and(|id| id != anchor.anchor_id)
                 || args.get("context").is_some_and(|v| v.as_str() != Some(position.context.as_str())) {
                 return self.invalid_log_cursor(session);
             }
@@ -1507,7 +1518,11 @@ impl ServiceNode {
         } else {
             let ctx_str = match optional_str_arg(args, "context", "CELL-FIL") { Ok(v) => v, Err(msg) => return self.reply_refusal("log.show", 201, "InvalidContext", msg, ExitCode::Usage, vec![]) };
             let Some(ctx) = ContextId::parse(ctx_str) else { return self.reply_refusal("log.show", 201, "InvalidContext", "Unknown ledger context identifier.", ExitCode::Usage, vec![]); };
-            let Some(anchor) = self.latest_anchor_id.as_deref().and_then(|id| self.anchor_at(id)) else {
+            let Some(anchor) = as_of.or(self.latest_anchor_id.as_deref()).and_then(|id| self.anchor_at(id)) else {
+                if as_of.is_some() {
+                    return self.reply_refusal_for(Some(session), None, "log.show", 561, "StaleAnchor",
+                        "The requested log anchor is unknown or retired.", ExitCode::Conflict, vec![]);
+                }
                 return self.reply_refusal_for(Some(session), None, "log.show", 542, "WriterDegraded",
                     "No verified published cut is available for this log read.", ExitCode::Degraded, vec![]);
             };

@@ -91,11 +91,16 @@ fn bare_fpline_orientation_and_unified_272_refusal_robot_docs() {
         panic!("missing next_actions in bare fpline orientation");
     };
     assert_eq!(next_actions.len(), 3);
+    assert_eq!(next_actions.iter().map(|a| a.get("question_id").unwrap().as_str().unwrap())
+        .collect::<Vec<_>>(), ["Q-AGENT-01", "Q-AGENT-06", "Q-CTRL-02"]);
 
     let (gate_schema, _) = call(&["gate", "list", "--schema"], 0);
     assert_eq!(gate_schema.verb(), "faceplate.schema");
     let (q_help, _) = call(&["question", "run", "--help"], 0);
     assert_eq!(q_help.verb(), "faceplate.help");
+    for option in ["--year", "--company-id", "--report-year", "--as-of", "--milestone"] {
+        assert!(q_help.data()["help"].as_str().unwrap().contains(option), "{option}");
+    }
     let (ob_schema, _) = call(&["obligation", "register", "--schema"], 0);
     assert_eq!(ob_schema.verb(), "faceplate.schema");
     let (exp_schema, _) = call(&["explain", "--schema"], 0);

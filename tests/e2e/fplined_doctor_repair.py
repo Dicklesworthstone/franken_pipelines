@@ -396,6 +396,34 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 reason=f"rc={rc_pg2} pin2={d_pg2.get('pinned_max_seq')!r} seqs2={seqs2!r}",
             )
 
+            # The nested log must read the previous publication even after
+            # the third ingest. Inspect the record boundary without submitting it.
+            rc, question, raw, ex, ms = cli.invoke(
+                op_cred, ["question", "run", "Q-RATES-07", "--as-of", str(seed_anc), "--year", "2024"],
+                "question.run", {"question_id": "Q-RATES-07", "as_of": seed_anc, "year": 2024},
+                None, anchor_before=post_append_anc,
+            )
+            answer = question.get("data") or {}
+            steps = answer.get("steps") or []
+            log = steps[0].get("envelope") or {} if len(steps) == 1 else {}
+            stop = answer.get("next_action") or {}
+            actions = question.get("next_actions") or []
+            bound = (
+                len(actions) == 1 and actions[0].get("verb_id") == "ratebase.screen.register"
+                and actions[0].get("disposition") == "caller_submit" and actions[0].get("anchor") == seed_anc
+                and actions[0].get("args") == stop.get("args")
+                and (actions[0].get("key_spec") or {}).get("tcoord") == "FY2024"
+            ) if expect_m0 else not actions and stop.get("disposition") == "await_outcome"
+            emit_bool("daemon.question_cut", (
+                rc == 0 and _terminal(raw, question, "question.run", "result")
+                and question.get("anchor") == answer.get("pinned_anchor") == seed_anc != post_append_anc
+                and log.get("verb") == "log.show" and log.get("anchor") == seed_anc
+                and (log.get("data") or {}).get("context") == "CELL-SCR"
+                and stop.get("verb") == "ratebase.screen.register" and stop.get("step_index") == 1
+                and (stop.get("args") or {}).get("year") == 2024 and bound
+                and answer.get("authority_unchanged") is True and cli.current_anchor(op_cred) == post_append_anc
+            ), "measured", ms, exec_rec=ex, src="spec:BD-048")
+
             if fpline_bin:
                 # BD-045. A second revision makes a bare read ambiguous. Compare
                 # human and machine stdout byte for byte before advancing again.

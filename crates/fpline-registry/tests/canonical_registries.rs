@@ -153,6 +153,52 @@ status = "active"
 "#;
     let err2 = CanonicalQuestions::load(unbounded_card).expect_err("page_limit=0 must fail compile");
     assert_eq!(err2.kind, ErrorKind::InvalidValue);
+    let valid = unbounded_card.replace("page_limit = 0", "page_limit = 1");
+    CanonicalQuestions::load(&valid).unwrap();
+    for invalid in [
+        valid.replace("log.show", "missing.read"),
+        valid.replace("log.show", "repair.run"),
+        valid.replace("log.show", "ratebase.screen.register"),
+        valid.replace("M0", "M2"),
+        valid.replace("args = {}", r#"args = { context = "{typo}" }"#),
+        valid.replace("args = {}", r#"args = { limit = "2" }"#),
+        valid.replace("log.show", "packet.prepare").replace("\"read\"", "\"prepare\"")
+            .replace("[\"S\"]", "[\"G\"]"),
+    ] {
+        assert_eq!(CanonicalQuestions::load(&invalid).unwrap_err().kind, ErrorKind::InvalidValue);
+    }
+}
+
+#[test]
+fn decision_questions_name_their_actual_readers_steps_and_release_boundaries() {
+    let qs = CanonicalQuestions::embedded();
+    for (id, audience, stage, slot, verbs) in [
+        ("Q-DEC-01", "Agent", "M2", "pev_", "manifold.record.run manifold.record.show manifold.null.diff"),
+        ("Q-DEC-02", "Board", "M2", "dec_", "manifold.record.show manifold.flip.show manifold.wcm.show"),
+        ("Q-DEC-03", "Rates staff", "M2", "dec_", "manifold.record.show legal.show"),
+        ("Q-DEC-04", "Auditor", "M1", "dec_", "manifold.retro.run forecast.show"),
+        ("Q-DEC-05", "Agent developer", "M1", "ep_", "gym.debrief.show"),
+    ] {
+        let card = qs.get(id).unwrap();
+        assert_eq!(card.status, "declared");
+        assert_eq!(card.audience, audience);
+        assert_eq!(card.milestone, stage);
+        assert!(card.slots.iter().any(|s| s.name == slot && s.required));
+        assert_eq!(card.recipe.iter().map(|s| s.verb.as_str()).collect::<Vec<_>>().join(" "), verbs);
+        assert!(!card.sources.is_empty());
+    }
+    let debrief = qs.get("Q-DEC-05").unwrap();
+    assert_eq!(debrief.modes, ["G"]);
+    assert!(debrief.access.as_ref().unwrap().contains("replay authorization"));
+    assert!(debrief.expected_refusals.contains(&601));
+    let text = include_str!("../../../registries/questions.toml");
+    for bad in [
+        text.replace("manifold.wcm.show", "manifold.unknown.show"),
+        text.replace("milestone = \"M2\"", "milestone = \"M1\""),
+        text.replace("modes = [\"G\"]", "modes = [\"G\", \"L\"]"),
+    ] {
+        assert!(CanonicalQuestions::load(&bad).is_err());
+    }
 }
 
 #[test]

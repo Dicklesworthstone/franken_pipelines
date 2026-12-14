@@ -33,8 +33,16 @@ from the exporter to verify the file against a trusted copy.
 
 ## Outputs
 
-`log show` exposes both `--limit` and `--cursor` through help and robot docs.
-The next page uses the first page's published anchor. On refusal 305 start
+`question list --coverage --milestone M1` includes outstanding M0 and M1
+questions and their owners. Ordinary milestone filtering remains exact.
+`question run <id>` accepts the slots shown by `question show <id>`.
+Both the named and positional ID spellings bind once. A typed
+`caller_submit` action requires an explicit, separate invocation.
+An `await_outcome` stop describes a missing precondition and supplies no key.
+
+`log show` exposes `--limit`, `--as-of` and `--cursor` through help and robot docs.
+The next page uses the first page's published anchor. Omit `--as-of` or
+repeat that exact anchor on subsequent pages. On refusal 305 start
 a fresh authorized read. An exact `--context` and `--batch` lookup excludes
 paging and returns `batch_status`. A `no_visible_match` result leaves the
 outcome uncertain. Repeating the write may duplicate it.

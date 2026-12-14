@@ -595,6 +595,9 @@ pub struct QuestionStep {
 pub struct QuestionCard {
     pub id: String,
     pub reader: String,
+    pub audience: String,
+    pub sources: Vec<String>,
+    pub access: Option<String>,
     pub question: String,
     pub slots: Vec<QuestionSlot>,
     pub modes: Vec<String>,
@@ -619,6 +622,26 @@ const VALID_READERS: &[&str] = &[
 ];
 
 impl CanonicalQuestions {
+    /// Question execution and its returned actions must use the same class,
+    /// mode, route and key family as the installed command surface.
+    pub fn registered_verb(id: &str) -> Result<&'static crate::VerbRow, RegistryError> {
+        static CATALOG: OnceLock<Result<crate::Registry, RegistryError>> = OnceLock::new();
+        let registry = CATALOG.get_or_init(|| crate::Registry::load(
+            "question-verbs", include_str!("../../fpline-cli/catalog/verbs.toml"),
+        )).as_ref().map_err(Clone::clone)?;
+        let unavailable = || cerr("questions", id, "recipe", ErrorKind::InvalidValue,
+            format!("unavailable question verb '{id}'"));
+        let crate::Rows::Verbs(rows) = registry.rows() else { return Err(unavailable()); };
+        // The service uses these short names for the corresponding CLI paths.
+        let route = match id {
+            "tariff.ceiling" => "tariff.ceiling.run",
+            "ratebase.screen" => "ratebase.screen.run",
+            "ratebase.known_answer" => "ratebase.known-answer.run",
+            _ => id,
+        };
+        rows.iter().find(|row| row.id == route).ok_or_else(unavailable)
+    }
+
     /// Load and compile-validate `registries/questions.toml` (`BD-048`, `BD-096`, `GATE-QST-01`).
     /// Rejects any card containing an `admin` step, unbounded read (`page_limit == 0`), unknown reader,
     /// duplicate ID, or duplicate slot.
@@ -687,6 +710,9 @@ impl CanonicalQuestions {
             };
             let card = QuestionCard {
                 id: id.clone(),
+                audience: opt_str(t, "audience").unwrap_or_else(|| reader.clone()),
+                sources: opt_str_vec(t, "sources")?,
+                access: opt_str(t, "access"),
                 reader,
                 question: req_str("questions", &id, t, "question")?,
                 slots,
@@ -699,6 +725,87 @@ impl CanonicalQuestions {
                 fixture: req_str("questions", &id, t, "fixture")?,
                 status: opt_str(t, "status").unwrap_or_else(|| "active".into()),
             };
+            if card.status == "active" {
+                let invalid = |message: &str| cerr("questions", &id, "recipe", ErrorKind::InvalidValue, message);
+                if card.milestone != "M0" || card.recipe.is_empty() || card.modes.is_empty()
+                    || card.modes.iter().any(|m| crate::Mode::parse(m).is_none())
+                {
+                    return Err(invalid("active recipe needs a shipped milestone, modes and steps"));
+                }
+                for step in &card.recipe {
+                    let row = Self::registered_verb(&step.verb)?;
+                    // Only the reviewed M0 question handlers are routable here.
+                    // A catalog entry alone does not authorize a new dispatcher.
+                    if !matches!(step.verb.as_str(), "anchor.show" | "anchor.diff" | "doctor.run"
+                        | "gate.list" | "gate.show" | "gate.check" | "open.list" | "obligation.list"
+                        | "log.show" | "filing.query" | "filing.get" | "tariff.ceiling"
+                        | "ratebase.screen" | "ratebase.known_answer" | "ratebase.screen.register"
+                        | "packet.prepare")
+                        || step.class != row.class.as_str()
+                    {
+                        return Err(invalid("unavailable M0 recipe handler or incorrect verb class"));
+                    }
+                    // A GSL reader may encounter an SL write boundary. It must
+                    // never receive an executable write action in Gym.
+                    let supported = |mode: &String| row.modes.iter().any(|m| m.as_str() == mode);
+                    if !card.modes.iter().any(supported)
+                        || (matches!(step.class.as_str(), "read" | "compute") && !card.modes.iter().all(supported))
+                    {
+                        return Err(invalid("recipe verb unavailable in requested mode"));
+                    }
+                    for template in step.args.values() {
+                        let mut rest = template.as_str();
+                        while let Some((before, after)) = rest.split_once('{') {
+                            let Some((slot, tail)) = after.split_once('}') else {
+                                return Err(invalid("unclosed recipe slot"));
+                            };
+                            if before.contains('}') || !slot_names.contains(slot) {
+                                return Err(invalid("unknown or malformed recipe slot"));
+                            }
+                            rest = tail;
+                        }
+                        if rest.contains('}') {
+                            return Err(invalid("unmatched recipe slot delimiter"));
+                        }
+                    }
+                    if step.args.get("limit").is_some_and(|v| v.parse::<u32>()
+                        .map_or(true, |n| !(1..=step.page_limit).contains(&n)))
+                    {
+                        return Err(invalid("recipe limit exceeds declared page bound"));
+                    }
+                }
+            } else if card.status == "declared" {
+                // These verbs have plan rows but are not installed M0 actions.
+                // A declaration is discoverable only at its stated boundary.
+                let invalid = |message: &str| cerr("questions", &id, "recipe", ErrorKind::InvalidValue, message);
+                if card.recipe.is_empty() || card.modes.is_empty() || card.sources.is_empty()
+                    || card.access.as_ref().is_none_or(|v| v.trim().is_empty())
+                    || !matches!(card.milestone.as_str(), "M1" | "M2")
+                {
+                    return Err(invalid("incomplete question declaration"));
+                }
+                for step in &card.recipe {
+                    let canonical = format!("fpline {}", step.verb.replace('.', " "));
+                    let row = CanonicalVerbs::embedded().lookup(&canonical)
+                        .ok_or_else(|| invalid("unknown declared verb"))?;
+                    let modes = row.modes.split(';').next().unwrap_or_default();
+                    // The older Manifold verb rows predate the milestone column.
+                    let earliest = match step.verb.as_str() {
+                        "manifold.record.run" | "manifold.record.show" | "manifold.flip.show"
+                        | "manifold.wcm.show" | "manifold.null.diff" => "M2",
+                        "manifold.retro.run" => "M1",
+                        _ => row.milestone.as_str(),
+                    };
+                    if row.class != step.class || !matches!(step.class.as_str(), "read" | "compute")
+                        || earliest > card.milestone.as_str()
+                        || card.modes.iter().any(|m| crate::Mode::parse(m).is_none() || !modes.contains(m))
+                    {
+                        return Err(invalid("declared verb unavailable at this class, milestone or mode"));
+                    }
+                }
+            } else {
+                return Err(cerr("questions", &id, "status", ErrorKind::InvalidValue, "unknown question status"));
+            }
             by_id.insert(id, cards.len());
             cards.push(card);
         }

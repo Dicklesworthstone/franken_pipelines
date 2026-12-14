@@ -56,6 +56,7 @@ pub fn parse_daemon_command_fast(
 pub fn needs_catalog_for_parse(words: &[&str]) -> bool {
     match words {
         ["filing", "query", ..]
+        | ["question", "list" | "show" | "run", ..]
         | ["ratebase", "known-answer", ..]
         | ["forecast", "show", ..] => true,
         ["tariff", "ceiling", rest @ ..] => {
@@ -184,7 +185,8 @@ fn parse_daemon_command_opt(
     let mut closure_forbidden_from_json = false;
     let recovery = verb.starts_with("replay.bundle.") || verb == "replay.restore.run";
     let tariff_source_mode = verb == "tariff.ceiling" && !is_tariff_witness_mode(rest);
-    let normalized = if matches!(verb, "filing.query" | "ratebase.known_answer" | "forecast.show")
+    let normalized = if matches!(verb, "filing.query" | "ratebase.known_answer" | "forecast.show"
+        | "question.list" | "question.show" | "question.run")
         || tariff_source_mode
     {
         let Some(cat) = catalog else {
@@ -335,7 +337,7 @@ fn parse_daemon_command_opt(
                 i += 1;
             }
             flag if verb == "log.show" && matches!(flag.split_once('=').map_or(flag, |p| p.0),
-                "--context" | "--batch" | "--cursor" | "--limit") => {
+                "--context" | "--batch" | "--cursor" | "--limit" | "--as-of") => {
                 let (name, value) = match flag.split_once('=') {
                     Some(pair) => pair,
                     None => {
@@ -345,15 +347,17 @@ fn parse_daemon_command_opt(
                         (flag, value)
                     }
                 };
-                if value.trim().is_empty() || value.chars().any(char::is_control) || args.contains_key(&name[2..]) {
+                let key = name[2..].replace('-', "_");
+                if value.trim().is_empty() || value.chars().any(char::is_control) || args.contains_key(&key) {
                     return Err("log show requires a single nonempty value per option");
                 }
                 let parsed = match name {
                     "--limit" => JsonValue::unsigned(value.parse().map_err(|_| "invalid --limit")?),
                     "--cursor" if value.len() > 16 * 1024 => return Err("log show cursor exceeds its size limit"),
+                    "--as-of" if !canonical_anchor_id(value) => return Err("--as-of requires a canonical anchor ID"),
                     _ => JsonValue::string(value),
                 };
-                args.insert(name[2..].to_owned(), parsed);
+                args.insert(key, parsed);
                 i += 1;
             }
             "--context" if i + 1 < rest.len() => {
@@ -1793,13 +1797,6 @@ fn parse_daemon_command_opt(
                 args.insert("gate_id".into(), JsonValue::string(tok));
                 i += 1;
             }
-            tok if matches!(verb, "question.show" | "question.run")
-                && !tok.starts_with('-')
-                && !args.contains_key("question_id") =>
-            {
-                args.insert("question_id".into(), JsonValue::string(tok));
-                i += 1;
-            }
             tok if matches!(verb, "open.show" | "open.resolve")
                 && !tok.starts_with('-')
                 && !args.contains_key("open_id") =>
@@ -2022,6 +2019,9 @@ fn catalog_read_arguments(
 ) -> Result<(BTreeMap<String, JsonValue>, Vec<String>), &'static str> {
     let route: &[&str] = match verb {
         "filing.query" => &["fpline", "filing", "query"],
+        "question.list" => &["fpline", "question", "list"],
+        "question.show" => &["fpline", "question", "show"],
+        "question.run" => &["fpline", "question", "run"],
         "ratebase.known_answer" => &["fpline", "ratebase", "known-answer", "run"],
         "forecast.show" => &["fpline", "forecast", "show"],
         "tariff.ceiling" => &["fpline", "tariff", "ceiling", "run"],
@@ -2043,13 +2043,14 @@ fn catalog_read_arguments(
         }
         let (name, inline) = word.split_once('=').map_or((word, None), |(key, value)| (key, Some(value)));
         let name = match name { "--cid" => "--company-id", "--key" => "--idempotency-key", name => name };
-        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt" | "--require-rules") && inline.is_none() {
+        if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt" | "--require-rules" | "--coverage") && inline.is_none() {
             domain.push(name.into());
             continue;
         }
         let value = inline.or_else(|| tokens.next().filter(|next| !next.starts_with("--")))
             .ok_or("missing read option value")?;
         if (verb == "ratebase.known_answer" && matches!(name, "--id" | "--ka-id"))
+            || (matches!(verb, "question.show" | "question.run") && name == "--question-id")
             || (verb == "forecast.show" && name == "--registration-id")
         {
             positions.push(value);
@@ -2975,21 +2976,53 @@ mod tests {
     }
 
     #[test]
+    fn question_selectors_have_one_catalog_and_one_binding_per_slot() {
+        let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
+        let words = ["question", "run", "Q-RATES-07", "--as-of=anc_0000000000000002",
+            "--year=2024", "--company-id", "C000118"];
+        assert!(needs_catalog_for_parse(&words));
+        let parsed = parse_daemon_command(&words).unwrap().unwrap();
+        let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
+        assert_eq!(parsed.args, catalog.parse_cli(&argv).unwrap().into_arguments());
+        assert_eq!(parsed.args["year"], JsonValue::unsigned(2024));
+        let alias = parse_daemon_command(&["question", "run", "--question-id=Q-RATES-07", "--cid", "C000118",
+            "--as-of", "anc_0000000000000002", "--year", "2024", "--peer-uid", "501"]).unwrap().unwrap();
+        assert_eq!(alias.args, parsed.args);
+        let coverage = parse_daemon_command(&["question", "list", "--milestone=M1", "--coverage"]).unwrap().unwrap();
+        assert_eq!(coverage.args["coverage"], JsonValue::Bool(true));
+        assert_eq!(coverage.args["milestone"], JsonValue::string("M1"));
+        for bad in [
+            vec!["question", "run", "Q-RATES-07", "--question-id", "Q-RATES-02"],
+            vec!["question", "run", "Q-RATES-07", "--year=2024", "--year", "2025"],
+            vec!["question", "run", "Q-RATES-07", "--cid=C000118", "--company-id=C000119"],
+            vec!["question", "run", "Q-RATES-07", "--year=wrong"],
+            vec!["question", "run", "Q-RATES-07", "--yeer=2024"],
+            vec!["question", "show", "Q-RATES-07", "--year=2024"],
+        ] {
+            assert!(parse_daemon_command(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn log_page_options_agree_with_the_catalog_and_cannot_be_overwritten() {
         let snapshot = fpline_verbs::StackSnapshot::embedded().unwrap();
         let catalog = crate::catalog::build(&snapshot).unwrap();
         for words in [
-            vec!["log", "show", "--context", "CELL-DEC", "--cursor", "cur_opaque", "--limit", "7"],
-            vec!["log", "show", "--context=CELL-DEC", "--cursor=cur_opaque", "--limit=7"],
+            vec!["log", "show", "--context", "CELL-DEC", "--cursor", "cur_opaque", "--limit", "7", "--as-of", "anc_0000000000000001"],
+            vec!["log", "show", "--context=CELL-DEC", "--cursor=cur_opaque", "--limit=7", "--as-of=anc_0000000000000001"],
         ] {
             let invocation = parse_daemon_command(&words).unwrap().unwrap();
             let argv: Vec<_> = std::iter::once("fpline").chain(words).map(str::to_owned).collect();
             assert_eq!(invocation.args["cursor"], JsonValue::string("cur_opaque"));
+            assert_eq!(invocation.args["as_of"], JsonValue::string("anc_0000000000000001"));
             assert_eq!(invocation.args["limit"], JsonValue::unsigned(7));
             assert_eq!(catalog.parse_cli(&argv).unwrap().into_arguments(), invocation.args);
         }
         for words in [
             vec!["log", "show", "--cursor", "one", "--cursor=two"],
+            vec!["log", "show", "--as-of", "anc_1"],
+            vec!["log", "show", "--as-of=anc_0000000000000001", "--as-of", "anc_0000000000000002"],
+            vec!["log", "show", "--context=CELL-FIL", "--batch=one", "--as-of=anc_0000000000000001"],
             vec!["log", "show", "--limit=1", "--limit", "2"],
             vec!["log", "show", "--cursor="],
             vec!["log", "show", "--cursor", "bad\nline"],

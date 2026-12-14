@@ -446,6 +446,8 @@ pub fn question_card_summary(c: &QuestionCard) -> JsonValue {
     JsonValue::Object(BTreeMap::from([
         ("id".into(), JsonValue::string(&c.id)),
         ("reader".into(), JsonValue::string(&c.reader)),
+        ("audience".into(), JsonValue::string(&c.audience)),
+        ("owner".into(), JsonValue::string(&c.owner)),
         ("question".into(), JsonValue::string(&c.question)),
         ("milestone".into(), JsonValue::string(&c.milestone)),
         ("status".into(), JsonValue::string(&c.status)),
@@ -488,6 +490,9 @@ pub fn question_card_full(c: &QuestionCard) -> JsonValue {
     JsonValue::Object(BTreeMap::from([
         ("id".into(), JsonValue::string(&c.id)),
         ("reader".into(), JsonValue::string(&c.reader)),
+        ("audience".into(), JsonValue::string(&c.audience)),
+        ("sources".into(), JsonValue::Array(c.sources.iter().map(JsonValue::string).collect())),
+        ("access".into(), c.access.as_ref().map_or(JsonValue::Null, JsonValue::string)),
         ("question".into(), JsonValue::string(&c.question)),
         ("slots".into(), JsonValue::Array(slots)),
         (

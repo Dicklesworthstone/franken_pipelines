@@ -121,6 +121,7 @@ fn invoke(
             .cards()
             .iter()
             .filter(|c| c.status == "active" && c.milestone == "M0")
+            .filter(|c| c.slots.iter().all(|slot| !slot.required || slot.default.is_some()))
             .take(3)
             .map(|c| {
                 JsonValue::Object(BTreeMap::from([

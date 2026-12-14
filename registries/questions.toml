@@ -12,7 +12,7 @@ reader = "AGENT"
 question = "Where am I, as which principal, and what may I do next?"
 slots = [{ name = "context", kind = "string", required = false, default = "CELL-FIL" }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "anchor.show", class = "read", args = {}, page_limit = 1 }, { verb = "doctor.run", class = "read", args = {}, page_limit = 1 }]
+recipe = [{ verb = "anchor.show", class = "read", args = {}, page_limit = 1 }, { verb = "doctor.run", class = "compute", args = {}, page_limit = 1 }]
 answer_fields = ["anchor_id", "world", "health", "mode"]
 expected_refusals = []
 owner = "§6, §44"
@@ -54,7 +54,7 @@ reader = "CTRL"
 question = "Can any output of this system reach my console?"
 slots = []
 modes = ["G", "S", "L"]
-recipe = [{ verb = "doctor.run", class = "read", args = {}, page_limit = 1 }]
+recipe = [{ verb = "doctor.run", class = "compute", args = {}, page_limit = 1 }]
 answer_fields = ["health", "execution_authorized", "role"]
 expected_refusals = [408]
 owner = "§23, §45"
@@ -82,7 +82,7 @@ reader = "RATES"
 question = "Do the captured RM26-6 {oracle} workpaper cells agree with the independent comparison?"
 slots = [{ name = "oracle", kind = "string", required = false, default = "final" }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "ratebase.known_answer", class = "compute", args = { ka_id = "KA-RB-01", oracle = "{oracle}" }, page_limit = 64 }]
+recipe = [{ verb = "ratebase.known_answer", class = "read", args = { ka_id = "KA-RB-01", oracle = "{oracle}" }, page_limit = 64 }]
 answer_fields = ["ka_id", "oracle", "conforms", "independent_comparison_conforms", "known_answer_qualified", "physical_workbook_verified", "qualification_boundary"]
 expected_refusals = []
 owner = "§19.8.6"
@@ -96,7 +96,7 @@ reader = "RATES"
 question = "What is {company_id}'s 1 July ceiling for {prior_units} at {multiplier_millionths}, and does its filed increase pass the PCT screen?"
 slots = [{ name = "company_id", kind = "company_id", required = false, default = "C000118" }, { name = "prior_units", kind = "integer_string", required = false, default = "13906" }, { name = "multiplier_millionths", kind = "integer_string", required = false, default = "1014290" }, { name = "prior_rate_units", kind = "integer_string", required = false, default = "10000" }, { name = "proposed_rate_units", kind = "integer_string", required = false, default = "11500" }, { name = "earlier_cos_cents", kind = "integer_string", required = false, default = "1000000" }, { name = "later_cos_cents", kind = "integer_string", required = false, default = "1020000" }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "tariff.ceiling", class = "compute", args = { prior_units = "{prior_units}", multiplier_millionths = "{multiplier_millionths}" }, page_limit = 1 }, { verb = "ratebase.screen", class = "compute", args = { recipe = "pct", prior_rate_units = "{prior_rate_units}", proposed_rate_units = "{proposed_rate_units}", earlier_cos_cents = "{earlier_cos_cents}", later_cos_cents = "{later_cos_cents}" }, page_limit = 1 }, { verb = "packet.prepare", class = "prepare", args = { kind = "ratebase", company_id = "{company_id}" }, page_limit = 1 }]
+recipe = [{ verb = "tariff.ceiling", class = "read", args = { prior_units = "{prior_units}", multiplier_millionths = "{multiplier_millionths}" }, page_limit = 1 }, { verb = "ratebase.screen", class = "compute", args = { recipe = "pct", prior_rate_units = "{prior_rate_units}", proposed_rate_units = "{proposed_rate_units}", earlier_cos_cents = "{earlier_cos_cents}", later_cos_cents = "{later_cos_cents}" }, page_limit = 1 }, { verb = "packet.prepare", class = "prepare", args = { kind = "ratebase", company_id = "{company_id}" }, page_limit = 1 }]
 answer_fields = ["ceiling_units", "pct_gap", "next_action"]
 expected_refusals = [706, 707]
 owner = "§19.6, §19.8.5"
@@ -110,7 +110,7 @@ reader = "RATES"
 question = "What is the census and filing status of {company_id} for {report_year}?"
 slots = [{ name = "company_id", kind = "company_id", required = false, default = "C000118" }, { name = "report_year", kind = "year", required = false, default = "2025" }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "filing.query", class = "read", args = { company_id = "{company_id}", report_year_min = "{report_year}", report_year_max = "{report_year}" }, page_limit = 64 }, { verb = "ratebase.known_answer", class = "compute", args = { ka_id = "KA-RB-04" }, page_limit = 16 }]
+recipe = [{ verb = "filing.query", class = "read", args = { company_id = "{company_id}", report_year_min = "{report_year}", report_year_max = "{report_year}" }, page_limit = 64 }, { verb = "ratebase.known_answer", class = "read", args = { ka_id = "KA-RB-04" }, page_limit = 16 }]
 answer_fields = ["rows", "ka_id", "passed"]
 expected_refusals = [221, 270]
 owner = "§19.8, BD-096"
@@ -163,69 +163,84 @@ status = "active"
 [[question]]
 id = "Q-DEC-01"
 reader = "AGENT"
+audience = "Agent"
 question = "For {pev_}, which alternatives are lawful, and how does each compare with the null manager?"
-slots = [{ name = "pev_", kind = "event_id", required = true }]
+slots = [{ name = "pev_", kind = "event_id", required = true }, { name = "family", kind = "effect_family", required = true }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "manifold.record.run", class = "compute", args = { event = "{pev_}" }, page_limit = 32 }, { verb = "manifold.record.show", class = "read", args = { event = "{pev_}" }, page_limit = 32 }, { verb = "manifold.null.diff", class = "compute", args = { event = "{pev_}" }, page_limit = 32 }]
-answer_fields = ["alternatives", "null_diff"]
+recipe = [{ verb = "manifold.record.run", class = "compute", args = { event = "{pev_}", family = "{family}" }, page_limit = 32 }, { verb = "manifold.record.show", class = "read", args = { event = "{pev_}" }, page_limit = 32 }, { verb = "manifold.null.diff", class = "compute", args = { event = "{pev_}" }, page_limit = 32 }]
+sources = ["PositionEvent", "decision record", "null manager"]
+access = "Use the caller's visible event and decision inputs only."
+answer_fields = ["alternatives", "legality", "null_diff"]
 expected_refusals = [283, 402]
-owner = "§26"
+owner = "§26.1, §26.13"
 milestone = "M2"
 fixture = "FIX-SIM-1"
 status = "declared"
 
 [[question]]
 id = "Q-DEC-02"
-reader = "AGENT"
-question = "Which assumption or threshold would flip the top-ranked alternative for {pev_}?"
-slots = [{ name = "pev_", kind = "event_id", required = true }]
+reader = "EXEC"
+audience = "Board"
+question = "What is {dec_} worth, what would change it, and which inputs is it weakest on?"
+slots = [{ name = "dec_", kind = "decision_id", required = true }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "manifold.flip.show", class = "read", args = { event = "{pev_}" }, page_limit = 32 }]
-answer_fields = ["flip_thresholds"]
+recipe = [{ verb = "manifold.record.show", class = "read", args = { decision = "{dec_}" }, page_limit = 32 }, { verb = "manifold.flip.show", class = "read", args = { decision = "{dec_}" }, page_limit = 32 }, { verb = "manifold.wcm.show", class = "read", args = { decision = "{dec_}" }, page_limit = 32 }]
+sources = ["decision record", "flip margins", "weakest inputs"]
+access = "Show only the decision and inputs visible to the authorized board reader."
+answer_fields = ["value", "flip_thresholds", "weakest_inputs"]
 expected_refusals = [281]
-owner = "§26"
+owner = "§26.1, §26.13"
 milestone = "M2"
 fixture = "FIX-SIM-1"
 status = "declared"
 
 [[question]]
 id = "Q-DEC-03"
-reader = "AGENT"
-question = "What is the expected value of information for resolving {uncertainty} before acting on {pev_}?"
-slots = [{ name = "pev_", kind = "event_id", required = true }, { name = "uncertainty", kind = "string", required = true }]
+reader = "RATES"
+audience = "Rates staff"
+question = "Which tariff clause lets the owner keep each value term of {dec_}?"
+slots = [{ name = "dec_", kind = "decision_id", required = true }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "manifold.voi.run", class = "compute", args = { event = "{pev_}", uncertainty = "{uncertainty}" }, page_limit = 16 }]
-answer_fields = ["voi", "evidence_class"]
-expected_refusals = [281]
-owner = "§26"
+recipe = [{ verb = "manifold.record.show", class = "read", args = { decision = "{dec_}" }, page_limit = 32 }, { verb = "legal.show", class = "read", args = { fact = "{terms.cat_.clause.lf_}" }, page_limit = 32 }]
+sources = ["decision record", "cat_ per value term", "cited clause lf_"]
+access = "Resolve each cited clause under the caller's legal and source permissions."
+answer_fields = ["value_terms", "cat_", "clause", "locator"]
+expected_refusals = [222, 281]
+owner = "§26.1, §8.4"
 milestone = "M2"
 fixture = "FIX-SIM-1"
 status = "declared"
 
 [[question]]
 id = "Q-DEC-04"
-reader = "AGENT"
-question = "Which mandatory floor obligations constrain {pev_} and cannot be traded off?"
-slots = [{ name = "pev_", kind = "event_id", required = true }]
+reader = "CTRL"
+audience = "Auditor"
+question = "Was {dec_} built as known at its anchor, and did its forecasts resolve?"
+slots = [{ name = "dec_", kind = "decision_id", required = true }, { name = "anchor", kind = "anchor_id", required = true }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "obligation.list", class = "read", args = { live = "true" }, page_limit = 64 }]
-answer_fields = ["obligations"]
-expected_refusals = [402]
-owner = "§22, §26"
-milestone = "M2"
+recipe = [{ verb = "manifold.retro.run", class = "compute", args = { decision = "{dec_}", as_of = "{anchor}" }, page_limit = 32 }, { verb = "forecast.show", class = "read", args = { registration_id = "{retro.forecasts.fc_}", as_of = "{anchor}" }, page_limit = 32 }]
+sources = ["decision input anchor", "retrospective", "forecast registrations"]
+access = "Read each linked forecast at the decision anchor subject to current reviewer permissions."
+answer_fields = ["as_known", "input_anchor", "registrations", "resolutions"]
+expected_refusals = [301, 561]
+owner = "§26.9, §10"
+milestone = "M1"
 fixture = "FIX-SIM-1"
 status = "declared"
 
 [[question]]
 id = "Q-DEC-05"
 reader = "AGENT"
-question = "Which alternatives remain robust under adverse calibration drift for {pev_}?"
-slots = [{ name = "pev_", kind = "event_id", required = true }]
-modes = ["G", "S", "L"]
-recipe = [{ verb = "manifold.record.show", class = "read", args = { event = "{pev_}" }, page_limit = 32 }, { verb = "manifold.flip.show", class = "read", args = { event = "{pev_}" }, page_limit = 32 }]
-answer_fields = ["robust_alternatives", "flip_thresholds"]
-expected_refusals = [281, 283]
-owner = "§26"
-milestone = "M2"
+audience = "Agent developer"
+question = "Why did episode {ep_} score as it did?"
+slots = [{ name = "ep_", kind = "episode_id", required = true }]
+modes = ["G"]
+recipe = [{ verb = "gym.debrief.show", class = "read", args = { episode = "{ep_}" }, page_limit = 32 }]
+sources = ["episode timeline", "null choices", "score decomposition"]
+access = "Discovery lane only, or a retired confirmation release with replay authorization."
+answer_fields = ["decision_timeline", "null_choices", "delta_k", "interaction_residual", "approval_burden", "flip_inputs", "forecast_pit", "probe_outcomes"]
+expected_refusals = [305, 601]
+owner = "§26.9, §35.10"
+milestone = "M1"
 fixture = "FIX-SIM-1"
 status = "declared"

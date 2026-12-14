@@ -526,6 +526,7 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         vec![
             str_arg("context", "Context cell ID (e.g. CELL-FIL, CELL-DEC).", false),
             str_arg("batch", "Exact batch or transaction ID for recovery. Requires a context and excludes paging.", false),
+            str_arg("as_of", "Published anchor for the first page. Omit it or repeat the same anchor on continuation. Excludes batch lookup.", false),
             number_arg("limit", "Visible batches per page. Defaults to 10 and is clamped to 1 through 100. May change between pages."),
             str_arg("cursor", "Opaque next_cursor from log show. Continue at the same cut with the same permissions. Omit the context or repeat it exactly.", false),
         ],
@@ -817,9 +818,10 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
     add_daemon(
         "question.list",
         "question_list",
-        "List executable reader question cards from registries/questions.toml.",
+        "List active and declared reader question cards from registries/questions.toml.",
         vec![
-            str_arg("reader", "Filter by reader code (AGENT|RATES|REGR|OWNER|CTRL).", false),
+            str_arg("reader", "Filter by reader code, such as AGENT, RATES, EXEC or CTRL.", false),
+            bool_arg("coverage", "List questions through the requested milestone without an eligible recipe pass. Defaults to M0."),
             str_arg("milestone", "Filter by milestone (e.g. M0).", false),
             str_arg("match", "Substring filter on question ID or prose.", false),
         ],
@@ -829,24 +831,35 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "question.show",
         "question_show",
         "Show typed slots, modes, recipe, and expected refusals for one question card.",
-        vec![str_arg("question_id", "Question card ID (e.g. Q-RATES-02).", true)],
+        vec![Argument { position: Some(0), ..str_arg("question_id", "Question card ID (e.g. Q-RATES-02).", true) }],
         None,
     );
+    let mut question_args = vec![
+        Argument { position: Some(0), ..str_arg("question_id", "Question card ID (e.g. Q-RATES-02).", true) },
+        str_arg("as_of", "Optional pinned anchor ID.", false),
+        str_arg("from", "Q-AGENT-03 starting anchor.", false),
+        str_arg("to", "Q-AGENT-03 ending anchor for both the diff and obligations.", false),
+        choice_arg("oracle", "Q-RATES-01 compares captured cells from the final RM26-6 workpaper by default. Select nopr for the proposal.", &["nopr", "final"]),
+        bool_arg("allow_older_cut", "Permit a retained workpaper anchor. Current disclosure rights still apply."),
+        str_arg("ka_id", "Q-RATES-06 gate ID (default KA-RB-02).", false),
+        str_arg("commit", "Q-RATES-06 candidate revision (default HEAD).", false),
+        str_arg("profile", "Q-RATES-06 build profile (default m0).", false),
+    ];
+    for card in fpline_verbs::CanonicalQuestions::embedded().cards().iter().filter(|c| c.status == "active") {
+        for slot in &card.slots {
+            if question_args.iter().any(|a| a.name == slot.name) { continue; }
+            let help = format!("{} selector. See question show for each card's defaults.", slot.kind);
+            question_args.push(match slot.kind.as_str() {
+                "year" => number_arg(&slot.name, &help),
+                _ => str_arg(&slot.name, &help, false),
+            });
+        }
+    }
     add_daemon(
         "question.run",
         "question_run",
         "Run read/compute steps of a question card at one pinned anchor, stopping at the first write.",
-        vec![
-            str_arg("question_id", "Question card ID (e.g. Q-RATES-02).", true),
-            str_arg("as_of", "Optional pinned anchor ID.", false),
-            str_arg("from", "Q-AGENT-03 starting anchor.", false),
-            str_arg("to", "Q-AGENT-03 ending anchor for both the diff and obligations.", false),
-            choice_arg("oracle", "Q-RATES-01 compares captured cells from the final RM26-6 workpaper by default. Select nopr for the proposal.", &["nopr", "final"]),
-            bool_arg("allow_older_cut", "Permit a retained workpaper anchor. Current disclosure rights still apply."),
-            str_arg("ka_id", "Q-RATES-06 gate ID (default KA-RB-02).", false),
-            str_arg("commit", "Q-RATES-06 candidate revision (default HEAD).", false),
-            str_arg("profile", "Q-RATES-06 build profile (default m0).", false),
-        ],
+        question_args,
         None,
     );
     add_daemon(

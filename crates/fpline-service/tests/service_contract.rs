@@ -500,8 +500,73 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
     });
     assert_eq!(third.exit, ExitCode::Ok);
 
-    // Bob trying to reuse Alice's cursor refuses 305!
     assert_ne!(third.envelope.anchor(), Some(page_cut));
+    let replay = node.dispatch(ServiceRequest {
+        credential: alice_admin.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: "log.show".into(), idempotency_key: None,
+        args: BTreeMap::from([
+            ("as_of".into(), JsonValue::string(page_cut)),
+            ("context".into(), JsonValue::string("CELL-FIL")),
+            ("limit".into(), JsonValue::unsigned(1)),
+        ]),
+    });
+    assert_eq!(replay.envelope.encode_line().unwrap(), p1.envelope.encode_line().unwrap());
+    let heads = node.ledger().all_heads();
+    let question = |id| ServiceRequest {
+        credential: alice_admin.clone(), peer_uid: 501, audience: "fplined".into(),
+        verb: "question.run".into(), idempotency_key: None,
+        args: BTreeMap::from([
+            ("question_id".into(), JsonValue::string(id)),
+            ("as_of".into(), JsonValue::string(page_cut)),
+        ]),
+    };
+    let mut record = question("Q-RATES-07");
+    record.args.insert("year".into(), JsonValue::unsigned(2024));
+    let answer = node.dispatch(record);
+    assert_eq!(answer.exit, ExitCode::Ok, "{}", answer.human);
+    assert_eq!(answer.envelope.anchor(), Some(page_cut));
+    let JsonValue::Array(steps) = &answer.envelope.data()["steps"] else { panic!() };
+    assert_eq!(steps.len(), 1);
+    let log = steps[0].get("envelope").unwrap();
+    assert_eq!(log.get("anchor").and_then(JsonValue::as_str), Some(page_cut));
+    assert_eq!(log.get("data").unwrap().get("context"), Some(&JsonValue::string("CELL-SCR")));
+    let stop = &answer.envelope.data()["next_action"];
+    assert_eq!(stop.get("verb").unwrap().as_str(), Some("ratebase.screen.register"));
+    if cfg!(feature = "m0") {
+        let [action] = answer.envelope.next_actions() else { panic!("one record action required") };
+        assert_eq!(action.anchor(), Some(page_cut));
+        assert_eq!(action.args()["expect_anchor"], JsonValue::string(page_cut));
+        assert_eq!(action.args()["as_of"], JsonValue::string(page_cut));
+        assert_eq!(action.args()["year"], JsonValue::unsigned(2024));
+        assert_eq!(action.disposition(), fpline_envelope::Disposition::CallerSubmit);
+        assert_eq!(action.verb_id(), Some("ratebase.screen.register"));
+        let fpline_envelope::ActionKey::Spec(key) = action.key() else { panic!("expected unclaimed key spec") };
+        assert!(key.bind(&shadow_world()).unwrap().to_string().ends_with(":rsc:C000118:ror_interval:FY2024:g0"));
+        let JsonValue::Object(typed) = action.to_value() else { panic!() };
+        for (k, v) in typed { assert_eq!(stop.get(&k), Some(&v), "{k}"); }
+    } else {
+        assert!(answer.envelope.next_actions().is_empty());
+        assert_eq!(stop.get("disposition").unwrap().as_str(), Some("await_outcome"));
+    }
+    // Doctor reports current health only. Never present it as historical health.
+    let mixed = node.dispatch(question("Q-AGENT-01"));
+    assert_eq!(mixed.envelope.refusal().unwrap().code(), 561);
+    assert!(!mixed.envelope.data().contains_key("steps"));
+    assert_eq!(node.ledger().all_heads(), heads);
+    for (value, code) in [
+        (JsonValue::unsigned(3), 201),
+        (JsonValue::string("anc_1"), 201),
+        (JsonValue::string("anc_9999999999999999"), 561),
+    ] {
+        let refused = node.dispatch(ServiceRequest {
+            credential: alice_admin.clone(), peer_uid: 501, audience: "fplined".into(),
+            verb: "log.show".into(), idempotency_key: None,
+            args: BTreeMap::from([("as_of".into(), value)]),
+        });
+        assert_eq!(refused.envelope.refusal().unwrap().code(), code);
+    }
+
+    // Bob trying to reuse Alice's cursor refuses 305!
     let stolen_cur = node.dispatch(ServiceRequest {
         credential: bob_reader.clone(),
         peer_uid: 501,
@@ -527,6 +592,7 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
     damaged.push(char::from_digit(nibble ^ 1, 16).unwrap());
     for args in [
         BTreeMap::from([("cursor".into(), JsonValue::string(damaged))]),
+        BTreeMap::from([("cursor".into(), JsonValue::string(&cursor)), ("as_of".into(), JsonValue::string(third.envelope.anchor().unwrap()))]),
         BTreeMap::from([("cursor".into(), JsonValue::string(&cursor)), ("context".into(), JsonValue::string("CELL-DEC"))]),
         BTreeMap::from([("cursor".into(), JsonValue::unsigned(1))]),
         BTreeMap::from([("cursor".into(), JsonValue::string("cur_000000000001"))]),
@@ -557,6 +623,7 @@ fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
         verb: "log.show".into(), idempotency_key: None,
         args: BTreeMap::from([
             ("cursor".into(), JsonValue::string(&cursor)), ("context".into(), JsonValue::string("CELL-FIL")),
+            ("as_of".into(), JsonValue::string(page_cut)),
             ("limit".into(), JsonValue::unsigned(100)),
         ]),
     });
