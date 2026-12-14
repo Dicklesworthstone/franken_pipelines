@@ -2042,7 +2042,12 @@ fn catalog_read_arguments(
             continue;
         }
         let (name, inline) = word.split_once('=').map_or((word, None), |(key, value)| (key, Some(value)));
-        let name = match name { "--cid" => "--company-id", "--key" => "--idempotency-key", name => name };
+        let name = match name {
+            "--cid" => "--company-id",
+            "--key" => "--idempotency-key",
+            "--screen" if verb == "question.run" => "--screen-ref",
+            name => name,
+        };
         if matches!(name, "--aggregate" | "--allow-older-cut" | "--verify" | "--verify-receipt" | "--require-rules" | "--coverage") && inline.is_none() {
             domain.push(name.into());
             continue;
@@ -2988,6 +2993,25 @@ mod tests {
         let alias = parse_daemon_command(&["question", "run", "--question-id=Q-RATES-07", "--cid", "C000118",
             "--as-of", "anc_0000000000000002", "--year", "2024", "--peer-uid", "501"]).unwrap().unwrap();
         assert_eq!(alias.args, parsed.args);
+        for words in [
+            vec!["question", "run", "Q-RATES-02", "--company-id=C001060", "--movement=synthetic-pct-movement",
+                "--index-year=2026", "--screen-ref=rsc_0123456789abcdef"],
+            vec!["question", "run", "Q-RATES-05", "--company-id=C001060", "--report-year=2025"],
+            vec!["ratebase", "known-answer", "run", "KA-RB-04", "--company-id=C001060", "--report-year=2025"],
+            vec!["question", "run", "Q-RATES-08", "--registration-id=fc_0123456789abcdef"],
+        ] {
+            let parsed = parse_daemon_command(&words).unwrap().unwrap();
+            let argv: Vec<_> = std::iter::once("fpline").chain(words.iter().copied()).map(str::to_owned).collect();
+            assert_eq!(parsed.args, catalog.parse_cli(&argv).unwrap().into_arguments());
+            if parsed.args.contains_key("report_year") {
+                assert_eq!(parsed.args["report_year"], JsonValue::unsigned(2025));
+            }
+            if parsed.args.contains_key("screen_ref") {
+                let short = parse_daemon_command(&["question", "run", "Q-RATES-02", "--cid=C001060",
+                    "--movement=synthetic-pct-movement", "--index-year=2026", "--screen=rsc_0123456789abcdef"]).unwrap().unwrap();
+                assert_eq!(short.args, parsed.args);
+            }
+        }
         let coverage = parse_daemon_command(&["question", "list", "--milestone=M1", "--coverage"]).unwrap().unwrap();
         assert_eq!(coverage.args["coverage"], JsonValue::Bool(true));
         assert_eq!(coverage.args["milestone"], JsonValue::string("M1"));

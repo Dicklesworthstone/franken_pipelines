@@ -85,6 +85,36 @@ fn rpc_completeness_preserves_exact_tie_in_the_refusal_payload() {
     let mut request = args(&setup.anchor);
     let computed = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&computed);
     assert_eq!(computed.envelope.data()["disposition"], JsonValue::string("undecidable"));
+    let heads = setup.rig.node.ledger().all_heads();
+    let roots = setup.rig.node.cas().published_roots().clone();
+    let JsonValue::Array(inputs) = &computed.envelope.data()["filing_inputs"] else { panic!("missing filing inputs") };
+    let fact = inputs[0].get("fact_id").unwrap();
+    let mut question = Args::from([
+        ("question_id".into(), JsonValue::string("Q-REGR-01")), ("fact_id".into(), fact.clone()),
+        ("company_id".into(), request["company_id"].clone()), ("movement".into(), request["movement"].clone()),
+        ("index_year".into(), request["year"].clone()), ("as_of".into(), request["as_of"].clone()),
+    ]);
+    let answer = call(&mut setup, "question.run", question.clone(), None); ok(&answer);
+    let JsonValue::Array(steps) = &answer.envelope.data()["steps"] else { panic!("missing question trace") };
+    assert_eq!(steps.len(), 3);
+    for (step, verb) in steps.iter().zip(["ratebase.screen", "filing.get", "survey.provenance.show"]) {
+        assert_eq!(step.get("verb"), Some(&JsonValue::string(verb)));
+        assert_eq!(step.get("envelope").unwrap().get("anchor"), Some(&request["as_of"]));
+    }
+    let evidence = |i: usize| steps[i].get("envelope").unwrap().get("data").unwrap();
+    assert_eq!(evidence(0).get("gap_pp_exact"), Some(&JsonValue::string("10/1")));
+    assert_eq!(evidence(0).get("disposition"), Some(&JsonValue::string("undecidable")));
+    for field in ["fact_id", "source_sha256", "locator", "filing_id"] {
+        assert_eq!(evidence(1).get(field), Some(inputs[0].get(field).unwrap()));
+    }
+    assert_eq!(evidence(2).get("raw_sha256"), Some(inputs[0].get("source_sha256").unwrap()));
+    assert_eq!(evidence(2).get("fact_id"), Some(fact));
+    assert_eq!(evidence(2).get("provenance_verified"), Some(&JsonValue::Bool(true)));
+    question.insert("fact_id".into(), JsonValue::string(format!("ff_{}", "0".repeat(64))));
+    let unrelated = call(&mut setup, "question.run", question, None); refused(&unrelated, 201);
+    assert!(!unrelated.envelope.data().contains_key("steps"));
+    assert_eq!(setup.rig.node.ledger().all_heads(), heads);
+    assert_eq!(setup.rig.node.cas().published_roots(), &roots);
     request.insert("require_complete".into(), JsonValue::Bool(true));
     let refused_reply = call(&mut setup, "ratebase.screen", request, None); refused(&refused_reply, 270);
     assert_eq!(refused_reply.envelope.data()["gap_pp_exact"], JsonValue::string("10/1"));

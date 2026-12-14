@@ -578,7 +578,7 @@ input_schema = "urn:fpline:question.run:input:1"
 output_schema = "urn:fpline:question.run:output:1"
 refusals = [201, 305, 306, 500, 561]
 idempotency = "none"
-examples = [{ description = "Run Q-RATES-02 stopping at packet.prepare with zero writes", argv = ["fpline", "question", "run", "Q-RATES-02"] }, { description = "Run Q-AGENT-06 evaluating M0 gates at a pinned anchor", argv = ["fpline", "question", "run", "Q-AGENT-06"] }]
+examples = [{ description = "Select an installed movement for a ceiling and PCT screen. Replace MOVEMENT_ID with its declared identifier.", argv = ["fpline", "question", "run", "Q-RATES-02", "--company-id", "C001060", "--movement", "MOVEMENT_ID", "--index-year", "2025"] }, { description = "Run Q-AGENT-06 evaluating M0 gates at a pinned anchor", argv = ["fpline", "question", "run", "Q-AGENT-06"] }]
 mcp_cluster = "question"
 tui_view = "question"
 

@@ -106,6 +106,18 @@ fn canonical_questions_validates_embedded_and_rejects_admin_and_unbounded_cards(
     assert!(qs.get("Q-RATES-05").is_some());
     assert!(qs.get("Q-RATES-06").is_some());
     assert!(qs.get("Q-RATES-07").is_some());
+    let receipt = qs.get("Q-RATES-08").unwrap();
+    assert_eq!(receipt.recipe[0].verb, "forecast.show");
+    assert_eq!(receipt.recipe[0].args["verify_receipt"], "true");
+    assert_eq!(receipt.modes, ["S", "L"]);
+    let text = include_str!("../../../registries/questions.toml");
+    for bad in [
+        text.replace("kind = \"movement\"", "kind = \"integer_string\""),
+        text.replace("kind = \"forecast_id\"", "kind = \"string\""),
+        text.replace("company_id = \"{company_id}\"", "company_id = \"{index_year}\""),
+    ] {
+        assert_eq!(CanonicalQuestions::load(&bad).unwrap_err().kind, ErrorKind::InvalidValue);
+    }
     assert!(qs.get("Q-DEC-01").is_some());
     assert!(qs.get("Q-DEC-05").is_some());
 

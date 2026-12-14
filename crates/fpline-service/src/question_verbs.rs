@@ -65,15 +65,21 @@ pub(crate) fn verify_embedded_automata() -> Result<&'static VerifiedAutomataBund
 
 fn valid_question_slot(name: &str, kind: &str, value: &str) -> bool {
     if value.trim().is_empty() || value.chars().any(char::is_control) { return false; }
+    let digest_id = |prefix: &str, len| value.strip_prefix(prefix).is_some_and(|s|
+        s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     match kind {
         "anchor_id" => (name == "to" && value == "latest")
             || fpline_ledger::anchor::anchor_number(value).is_some(),
         "company_id" => value.strip_prefix('C').is_some_and(|digits|
             digits.len() == 6 && digits.bytes().all(|b| b.is_ascii_digit())),
-        "year" => value.len() == 4 && value.parse::<u16>().is_ok_and(|n| (1900..=9999).contains(&n)),
-        "integer_string" => value.parse::<i128>().is_ok_and(|n| n.to_string() == value),
+        "year" => value.len() == 4 && value.parse::<u16>().is_ok_and(|n|
+            (1900..=9999).contains(&n) && (name != "index_year" || n < 9999)),
+        "movement" => value.len() <= 4096 && value == value.trim(),
+        "forecast_id" => digest_id("fc_", 16),
+        "screen_id" => digest_id("rsc_", 16),
+        "fact_id" => digest_id("ff_", 64),
         "milestone" => matches!(value.as_bytes(), [b'M', b'0'..=b'6']),
-        "fact_id" | "gate_id" | "string" => true,
+        "gate_id" | "string" => true,
         _ => false,
     }
 }
@@ -592,7 +598,8 @@ impl ServiceNode {
         // Never silently answer for the default scope after ignoring a supplied selector.
         for (key, value) in args {
             if matches!(key.as_str(), "question_id" | "as_of")
-                || (key == "allow_older_cut" && card.id == "Q-RATES-01" && matches!(value, JsonValue::Bool(_)))
+                || (key == "allow_older_cut" && matches!(card.id.as_str(), "Q-RATES-01" | "Q-RATES-05")
+                    && matches!(value, JsonValue::Bool(_)))
                 || card.slots.iter().any(|slot| &slot.name == key)
             {
                 continue;
@@ -615,7 +622,7 @@ impl ServiceNode {
                     &format!("Question {} requires {} ({}).", card.id, slot.name, slot.kind), ExitCode::Usage, vec![]),
                 None => slot.default.as_deref(),
                 Some(JsonValue::String(s)) => Some(s.as_str()),
-                Some(JsonValue::Number(n)) if matches!(slot.kind.as_str(), "year" | "integer_string") => Some(n.as_str()),
+                Some(JsonValue::Number(n)) if slot.kind == "year" => Some(n.as_str()),
                 Some(_) => None,
             };
             let Some(value) = value.filter(|s| valid_question_slot(&slot.name, &slot.kind, s)) else {
@@ -663,7 +670,7 @@ impl ServiceNode {
                     step_args.insert(k.clone(), JsonValue::Bool(true));
                 } else if template == "false" {
                     step_args.insert(k.clone(), JsonValue::Bool(false));
-                } else if matches!(k.as_str(), "limit" | "report_year_min" | "report_year_max" | "year" | "index_year")
+                } else if matches!(k.as_str(), "limit" | "report_year" | "report_year_min" | "report_year_max" | "year" | "index_year")
                     && let Ok(n) = val.parse::<u64>()
                 {
                     step_args.insert(k.clone(), JsonValue::unsigned(n));
@@ -682,7 +689,7 @@ impl ServiceNode {
                 };
                 step_args.insert(key.into(), JsonValue::string(anc));
             }
-            if step.verb == "ratebase.known_answer"
+            if matches!(step.verb.as_str(), "ratebase.known_answer" | "filing.query")
                 && let Some(allow) = args.get("allow_older_cut")
             {
                 step_args.insert("allow_older_cut".into(), allow.clone());
@@ -690,7 +697,10 @@ impl ServiceNode {
 
             // STOP at the VERY FIRST prepare or record step (ZERO authority writes!).
             if matches!(step.class.as_str(), "prepare" | "record") {
-                let mut stop = match self.question_write_action(session, &step.verb, &step_args, pinned_anchor.as_deref()) {
+                let previous = step_results.last().and_then(|step: &JsonValue| step.get("envelope"))
+                    .and_then(|env| env.get("data"));
+                let mut stop = match self.question_write_action(session, &step.verb, &step_args,
+                    pinned_anchor.as_deref(), previous) {
                     Ok(action) => {
                         let JsonValue::Object(fields) = action.to_value() else {
                             return self.reply_refusal("question.run", 542, "EnvelopeEncodeFailed",
@@ -716,18 +726,43 @@ impl ServiceNode {
 
             let step_reply = self.dispatch_read_or_compute_step(session, &step.verb, &step_args);
             let step_ok = step_reply.exit == ExitCode::Ok;
-            if step_ok && step_reply.envelope.anchor() != pinned_anchor.as_deref() {
+            let expected_refusal_answer = !step_ok && step_reply.envelope.refusal()
+                .is_some_and(|refusal| card.expected_refusals.contains(&refusal.code()));
+            // Refusals such as a tariff breach or a census mismatch can carry
+            // measured evidence. They must obey the same cut as a success.
+            if (step_ok || expected_refusal_answer) && step_reply.envelope.anchor() != pinned_anchor.as_deref() {
                 return self.reply_refusal_for(Some(session), None, "question.run",
                     561, "StaleAnchor", "A recipe step was served at a different anchor. Retry at a common cut.",
                     ExitCode::Conflict, vec![]);
+            }
+            if step_ok && step.verb == "ratebase.screen" && step_args.get("recipe").and_then(JsonValue::as_str) == Some("pct") {
+                let evidence = step_reply.envelope.data();
+                // Do not attach another filing's bytes or a different movement
+                // to a valid calculation, even when both are individually visible.
+                if card.id == "Q-REGR-01" {
+                    let Some(JsonValue::Array(inputs)) = evidence.get("filing_inputs") else {
+                        return self.reply_refusal("question.run", 270, "FilingIncomplete",
+                            "The screen did not return filing inputs.", ExitCode::DomainLaw, vec![]);
+                    };
+                    if !inputs.iter().any(|input| input.get("fact_id") == args.get("fact_id")) {
+                        return self.reply_refusal("question.run", 201, "UnrelatedFilingFact",
+                            "Select a fact from this screen's filing inputs.", ExitCode::Usage, vec![]);
+                    }
+                } else if card.id == "Q-RATES-02" {
+                    let ceiling = step_results.first().and_then(|row: &JsonValue| row.get("envelope"))
+                        .and_then(|env| env.get("data"));
+                    if evidence.get("movement").is_none()
+                        || ceiling.and_then(|d| d.get("movement")) != evidence.get("movement")
+                    {
+                        return self.reply_refusal("question.run", 201, "MovementMismatch",
+                            "Ceiling and PCT evidence must cover the same movement.", ExitCode::DomainLaw, vec![]);
+                    }
+                }
             }
             let Ok(step_env_json) = step_reply.envelope.to_value() else {
                 return self.reply_refusal("question.run", 542, "EnvelopeEncodeFailed",
                     "Cannot encode the answer step.", ExitCode::Degraded, vec![]);
             };
-            let refusal_code_opt = step_reply.envelope.refusal().map(|r| r.code());
-            let expected_refusal_answer = !step_ok
-                && refusal_code_opt.is_some_and(|code| card.expected_refusals.contains(&code));
             if expected_refusal_answer {
                 answered_by_expected_refusal = true;
                 actions.extend_from_slice(step_reply.envelope.next_actions());
@@ -801,6 +836,7 @@ impl ServiceNode {
 
     fn question_write_action(
         &self, session: &VerifiedSession, verb: &str, args: &BTreeMap<String, JsonValue>, anchor: Option<&str>,
+        previous: Option<&JsonValue>,
     ) -> Result<Action, &'static str> {
         let cut = anchor.ok_or("A published anchor is required.")?;
         if self.mode == Mode::Gym || !session.roles.contains(&ServiceRoleCap::FilingWrite) {
@@ -822,13 +858,26 @@ impl ServiceNode {
                 // The packet route accepts a write witness and an immutable
                 // screen reference. It has no independent as_of selector.
                 bound.remove("as_of");
+                let unavailable = "Select a visible screen for this company at the pinned cut.";
+                let evidence = previous.ok_or(unavailable)?;
+                if evidence.get("disposition").and_then(JsonValue::as_str) == Some("undecidable") {
+                    return Err("The PCT screen was undecidable. Review its reasons before preparing a packet.");
+                }
+                if !Self::supports_ratebase_packet(evidence.get("recipe").and_then(JsonValue::as_str)) {
+                    return Err("FPLINE-REF-272. This screen lacks an admitted RateBasis join for packet preparation.");
+                }
                 let screen = args.get("screen_ref").and_then(JsonValue::as_str)
                     .ok_or("Select a committed screen before preparing a packet.")?;
-                let unavailable = "Select a visible screen for this company at the pinned cut.";
-                let (reference, _, body) = self.find_committed_screen(session, screen).ok_or(unavailable)?;
                 let at = self.anchor_at(cut).ok_or(unavailable)?;
-                if reference.seq > at.contexts.get(&ContextId::CellScr).map_or(0, |head| head.seq)
-                    || body.get("company_id").and_then(JsonValue::as_str) != Some(cid)
+                let cap = at.contexts.get(&ContextId::CellScr).map_or(0, |head| head.seq);
+                let (_, _, body) = self.find_committed_screen_at(session, screen, cap).ok_or(unavailable)?;
+                // Registering the screen advances the anchor. Compare the
+                // immutable inputs and outcome, not a digest that includes that cut.
+                if body.get("company_id").and_then(JsonValue::as_str) != Some(cid)
+                    || body.get("report_year") != evidence.get("year")
+                    || !["recipe", "source_evidence_schema", "movement_id", "movement", "declaration_digest",
+                        "function_digest", "gap_pp_exact", "disposition", "rate_tokens", "filing_inputs"].iter().all(|&k|
+                        evidence.get(k).is_some_and(|v| body.get(k) == Some(v)))
                 {
                     return Err(unavailable);
                 }
@@ -924,6 +973,8 @@ impl ServiceNode {
             "survey.vintage.get" => self.handle_survey_vintage_get(session, args),
             #[cfg(feature = "m0")]
             "position.event.list" => self.handle_position_event_list(session, args),
+            #[cfg(feature = "m0")]
+            "forecast.show" => self.handle_forecast_show(session, args),
             #[cfg(feature = "m0")]
             "forecast.real_lane.evaluate" => self.handle_forecast_real_lane_evaluate(session, args),
             other => self.reply_refusal("question.run", 201, "StepUnavailable", &format!("Read/compute step '{other}' is not installed in this M0 service."), ExitCode::DomainLaw, vec![],),

@@ -259,6 +259,56 @@ fn an_absent_original_filing_line_retains_the_correct_three_denominators() {
     }
     let row = &array(&data["rows"])[0];
     assert_eq!(row.get("lines").unwrap().get("32"), Some(&JsonValue::Null));
+
+    let heads = panel.rig.node.ledger().all_heads();
+    let roots = panel.rig.node.cas().published_roots().clone();
+    let mut args = Args::from([
+        ("question_id".into(), text("Q-RATES-05")), ("company_id".into(), text("C001060")),
+        ("report_year".into(), number(2025)), ("as_of".into(), text(&panel.anchor)),
+        ("allow_older_cut".into(), JsonValue::Bool(true)),
+    ]);
+    let mut direct = args.clone();
+    direct.remove("question_id");
+    direct.insert("ka_id".into(), text("KA-RB-04"));
+    for missing in ["company_id", "report_year"] {
+        let mut incomplete = direct.clone();
+        incomplete.remove(missing);
+        refused(&call(&mut panel.rig, "ratebase.known_answer", incomplete, None), 201);
+    }
+    direct.insert("ka_id".into(), text("KA-RB-02"));
+    refused(&call(&mut panel.rig, "ratebase.known_answer", direct, None), 201);
+    for (company, count) in [("C001060", 1), ("C000118", 0)] {
+        args.insert("company_id".into(), text(company));
+        let mut request = args.clone();
+        request.remove("question_id");
+        request.insert("ka_id".into(), text("KA-RB-04"));
+        let comparison = call(&mut panel.rig, "ratebase.known_answer", request, None);
+        // The one-row panel cannot meet the frozen population denominators.
+        // Preserve its measured evidence and stop at the expected refusal.
+        refused(&comparison, 270);
+        let answer = call(&mut panel.rig, "question.run", args.clone(), None); ok(&answer);
+        assert_eq!(answer.envelope.data()["answered_by_expected_refusal"], JsonValue::Bool(true));
+        let steps = array(&answer.envelope.data()["steps"]);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].get("envelope"), Some(&comparison.envelope.to_value().unwrap()));
+        let selected = steps[0].get("envelope").unwrap().get("data").unwrap();
+        assert_eq!(selected.get("conforms"), Some(&JsonValue::Bool(false)));
+        assert_eq!(selected.get("matching_keys"), Some(&number(count)));
+        assert_eq!(selected.get("company_id"), Some(&text(company)));
+        for name in ["filed_arithmetic", "complete_receipts", "zero_fill_receipts"] {
+            assert_eq!(selected.get(name), Some(&data[name]));
+        }
+        let rows = array(selected.get("rows").unwrap());
+        let missing = array(selected.get("missing_line_32").unwrap());
+        assert_eq!(rows.len(), count as usize);
+        assert_eq!(missing.len(), rows.len());
+        if count == 1 {
+            assert_eq!(&rows[0], row);
+            assert_eq!(missing[0].get("cid"), Some(&text(company)));
+        }
+    }
+    assert_eq!(panel.rig.node.ledger().all_heads(), heads);
+    assert_eq!(panel.rig.node.cas().published_roots(), &roots);
 }
 
 #[test]

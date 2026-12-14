@@ -104,7 +104,7 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   fallback pins values, vintages, refusals, and retry actions to the actually
   served cut; damage outside an earlier selected cut does not contaminate it.
 - **Reader questions (BD-048)** validate every supplied slot before dispatch.
-  The executor rejects a successful step served at a different anchor with
+  The executor rejects a result or expected refusal served at a different anchor with
   561. At the first write it stops. Only registered, role-eligible actions
   appear in the envelope. Unavailable writes remain in `data.next_action`
   with their unmet precondition. No question reserves a key or appends data.
@@ -114,6 +114,15 @@ rows including active BuildProfile (`m0` vs `m0-kill-fsql`), projection backend
   An active card leaves this list only when `gate.check` selects passing
   GATE-QST-01 evidence for its ID with the current questions registry digest
   among its inputs. A suite-wide result alone cannot establish card coverage.
+- **Ratebase questions (BD-096)** run the strict tariff check before the
+  PCT calculation. A breach or missed decrease preserves the original
+  refusal evidence. An undecidable screen or missing RateBasis join stops
+  packet preparation. The provenance question follows only a fact used by
+  the selected calculation. A Page 520 company and year restrict the returned
+  evidence keys while the comparison and all denominators cover the entire
+  frozen panel. Forecast receipt verification uses the retained log proof
+  and the forecast reader's visibility rules. Timing verification alone
+  does not establish a counted forecast outcome.
 - **Paged operator logs (BD-045/046)** read the retained publication selected
   by `as_of` or the current anchor if omitted. Unknown or retired selections
   refuse with 561. A continuation binds the reader, role set,

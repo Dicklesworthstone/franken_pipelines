@@ -296,6 +296,60 @@ fn latest_anchor(rig: &mut Rig) -> (String, Digest) {
 }
 
 #[test]
+fn receipt_question_verifies_at_the_selected_cut_and_keeps_openings_private() {
+    let (mut rig, registration) = prepare(true);
+    let attached = attach_receipt(&mut rig, &registration, &registration.receipt);
+    assert_eq!(attached.exit, ExitCode::Ok, "{}", attached.human);
+    let cut = attached.envelope.anchor().unwrap();
+    let heads = rig.node.ledger().all_heads();
+    let roots = rig.node.cas().published_roots().clone();
+    let roles = BTreeSet::from([ServiceRoleCap::PublicRead, ServiceRoleCap::OperatorRead]);
+    let reader = rig.node.sessions_mut().issue("reader", roles.clone(), CallerSurface::Service, "fplined", 501);
+    let outsider = rig.node.sessions_mut().issue("outsider", roles, CallerSurface::Service, "fplined", 501);
+    let request = |anchor: &str| BTreeMap::from([
+        ("question_id".into(), JsonValue::string("Q-RATES-08")),
+        ("registration_id".into(), JsonValue::string(&registration.id)),
+        ("as_of".into(), JsonValue::string(anchor)),
+    ]);
+    let early = call(&mut rig.node, &reader, "question.run", request(&registration.before_source));
+    assert_eq!(early.envelope.refusal().unwrap().code(), 608);
+    let answer = call(&mut rig.node, &reader, "question.run", request(cut));
+    assert_eq!(answer.exit, ExitCode::Ok, "{}", answer.human);
+    let JsonValue::Array(steps) = &answer.envelope.data()["steps"] else { panic!("missing receipt steps") };
+    assert_eq!(steps.len(), 2);
+    for (step, verb) in steps.iter().zip(["forecast.show", "explain.id"]) {
+        assert_eq!(step.get("verb"), Some(&JsonValue::string(verb)));
+        assert_eq!(step.get("envelope").unwrap().get("anchor"), Some(&JsonValue::string(cut)));
+    }
+    let receipt = steps[0].get("envelope").unwrap().get("data").unwrap();
+    assert_eq!(receipt.get("receipt_authentication"), Some(&JsonValue::string("timing_verified")));
+    assert_eq!(receipt.get("receipt_source"), Some(&JsonValue::string("retained_commitment")));
+    assert_eq!(receipt.get("commitment_digest"), Some(&JsonValue::string(registration.commitment.to_hex())));
+    let details = receipt.get("registration").unwrap();
+    assert_eq!(details.get("is_nowcast_at_issue"), Some(&JsonValue::Bool(false)));
+    let policy = details.get("resolution_policy").unwrap();
+    let seconds = |value: &JsonValue| match value {
+        JsonValue::Number(s) => s.parse::<i64>().unwrap(),
+        _ => panic!("timestamp must be numeric"),
+    };
+    assert!(seconds(receipt.get("receipt_earliest_unix_secs").unwrap())
+        > seconds(policy.get("information_cutoff_unix_secs").unwrap()));
+    assert!(seconds(receipt.get("receipt_latest_unix_secs").unwrap()) < registration.source.target_start_unix_secs);
+    assert_eq!(receipt.get("receipt_before_target_start"), Some(&JsonValue::Bool(true)));
+    assert!(receipt.get("opening").is_some());
+    assert!(steps[1].get("envelope").unwrap().get("data").unwrap().get("opening").is_none());
+    let hidden = call(&mut rig.node, &outsider, "question.run", request(cut));
+    assert_eq!(hidden.envelope.refusal().unwrap().code(), 201);
+    for reply in [early, hidden] {
+        let wire = String::from_utf8(reply.envelope.encode_line().unwrap()).unwrap();
+        assert!(!wire.contains(&registration.commitment.to_hex()));
+        assert!(!wire.contains("\"opening\""));
+    }
+    assert_eq!(rig.node.ledger().all_heads(), heads);
+    assert_eq!(rig.node.cas().published_roots(), &roots);
+}
+
+#[test]
 fn source_resolution_derives_the_outcome_and_retains_its_cut_across_replay_and_reopen() {
     let (mut rig, registration) = prepare(true);
     let attached = attach_receipt(&mut rig, &registration, &registration.receipt);
@@ -416,6 +470,14 @@ fn source_resolution_refuses_unproven_publication_and_a_receipt_window_crossing_
     assert_eq!(attached.exit, ExitCode::Ok, "{}", attached.human);
     let cut = attached.envelope.anchor().unwrap();
     let head = rig.node.ledger().head(ContextId::CellFcst);
+    let timing = call(&mut rig.node, &rig.credential, "forecast.show", BTreeMap::from([
+        ("registration_id".into(), JsonValue::string(&registration.id)),
+        ("as_of".into(), JsonValue::string(cut)), ("verify_receipt".into(), JsonValue::Bool(true)),
+    ]));
+    assert_eq!(timing.exit, ExitCode::Ok, "{}", timing.human);
+    assert_eq!(timing.envelope.data()["receipt_authentication"], JsonValue::string("timing_verified"));
+    assert_eq!(timing.envelope.data()["receipt_before_target_start"], JsonValue::Bool(false));
+    assert_eq!(timing.envelope.data()["counted_eligible"], JsonValue::Bool(false));
     let rejected = resolve_source(&mut rig, &registration, source_request(&registration, cut));
     refused(&rejected);
     assert_eq!(rejected.envelope.refusal().unwrap().code(), 608);

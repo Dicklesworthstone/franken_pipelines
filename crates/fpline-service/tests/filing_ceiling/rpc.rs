@@ -164,6 +164,28 @@ fn strict_tariff_defaults_and_optional_screen_rules_preserve_breach_and_missed_d
         let screen = call(&mut setup, "ratebase.screen", request.clone(), None); ok(&screen);
         assert_eq!(screen.envelope.data()["comparison"], JsonValue::string(state));
         let tariff = call(&mut setup, "tariff.ceiling", tariff_request.clone(), None); refused(&tariff, code);
+        let mut question = tariff_request.clone();
+        question.remove("vintage");
+        question.insert("question_id".into(), JsonValue::string("Q-RATES-02"));
+        let answer = call(&mut setup, "question.run", question.clone(), None); ok(&answer);
+        assert_eq!(answer.envelope.anchor(), Some(setup.anchor.as_str()));
+        let data = answer.envelope.data();
+        assert_eq!(data["answered_by_expected_refusal"], JsonValue::Bool(true));
+        assert_eq!(data["authority_unchanged"], JsonValue::Bool(true));
+        assert_eq!(data["next_action"], JsonValue::Null);
+        let JsonValue::Array(steps) = &data["steps"] else { panic!("missing tariff trace") };
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].get("verb"), Some(&JsonValue::string("tariff.ceiling")));
+        assert_eq!(steps[0].get("envelope").unwrap().get("anchor"), Some(&JsonValue::string(&setup.anchor)));
+        assert_eq!(steps[0].get("envelope").unwrap().get("refusal"), tariff.envelope.to_value().unwrap().get("refusal"));
+        let evidence = steps[0].get("envelope").unwrap().get("data").unwrap();
+        for field in ["ceiling", "rule_check", "rate_tokens", "calculation_digest", "untrusted"] {
+            assert_eq!(evidence.get(field), Some(&tariff.envelope.data()[field]));
+        }
+        let repeat = call(&mut setup, "question.run", question.clone(), None);
+        assert_eq!(answer.envelope.encode_line().unwrap(), repeat.envelope.encode_line().unwrap());
+        question.insert("prior_units".into(), JsonValue::unsigned(1));
+        refused(&call(&mut setup, "question.run", question, None), 201);
         let mut strict = request; strict.insert("require_rules".into(), JsonValue::Bool(true));
         let screen_refusal = call(&mut setup, "ratebase.screen", strict, None); refused(&screen_refusal, code);
         let mut diagnostic = tariff_request; diagnostic.insert("require_rules".into(), JsonValue::Bool(false));

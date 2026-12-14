@@ -369,6 +369,28 @@ fn question_runner_stops_at_first_write_and_orient_returns_three_questions() {
         assert_eq!(jpath(&refusal, &["refusal", "code"]).as_str(), Some("FPLINE-REF-201"));
         assert!(refusal.get("data").unwrap().get("steps").is_none());
     }
+    for (qid, field, invalid) in [
+        ("Q-RATES-02", "screen_ref", "rsc_0123456789ABCDE0"),
+        ("Q-RATES-02", "movement", " leading-space"),
+        ("Q-REGR-01", "fact_id", "ff_0123456789abcdef"),
+        ("Q-RATES-08", "registration_id", "rsc_0123456789abcdef"),
+        ("Q-RATES-08", "registration_id", "fc_0123456789abcdef0"),
+    ] {
+        let mut args = BTreeMap::from([
+            ("question_id".into(), JsonValue::string(qid)), (field.into(), JsonValue::string(invalid)),
+        ]);
+        if qid != "Q-RATES-08" {
+            args.insert("company_id".into(), JsonValue::string("C001060"));
+            args.insert("index_year".into(), JsonValue::unsigned(2025));
+            if field != "movement" {
+                args.insert("movement".into(), JsonValue::string("declared-movement"));
+            }
+        }
+        let (exit, refusal) = call(&mut node, &cred, "question.run", args, None);
+        assert_eq!(exit, ExitCode::Usage);
+        assert_eq!(jpath(&refusal, &["refusal", "code"]).as_str(), Some("FPLINE-REF-201"));
+        assert!(refusal.get("data").unwrap().get("steps").is_none());
+    }
     let (ex7, env7) = call(
         &mut node,
         &cred,

@@ -20,6 +20,7 @@ impl ServiceNode {
         if (known_answer && !matches!(id.map(str::trim), Some("KA-RB-04" | "KA-MEAS-02")))
             || (args.contains_key("ka_id") && args.contains_key("id")) || args.keys().any(|key| match key.as_str() {
             "as_of" | "allow_older_cut" | "limit" | "row_offset" | "oracle" => false,
+            "company_id" | "report_year" => !known_answer,
             "ka_id" | "id" => !known_answer,
             "recipe" => known_answer,
             _ => true,
@@ -46,6 +47,20 @@ impl ServiceNode {
             }
         };
         let Some(offset) = integer("row_offset", 0) else { return invalid(); };
+        // A member lookup is a view of the independently measured panel.
+        // Never filter the inputs used for comparison or denominator checks.
+        let member = match (args.get("company_id"), args.get("report_year")) {
+            (None, None) => None,
+            (Some(JsonValue::String(cid)), Some(JsonValue::Number(year)))
+                if cid.strip_prefix('C').is_some_and(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_digit())) =>
+            {
+                let Some(year) = year.parse::<i32>().ok().filter(|y| (1900..=9999).contains(y)) else {
+                    return invalid();
+                };
+                Some((cid.as_str(), year))
+            }
+            _ => return invalid(),
+        };
         let Some(mut limit) = integer("limit", DEFAULT_PAGE_ROWS).filter(|n| *n > 0) else { return invalid(); };
         if offset > 0 && (expected.is_none() || args.get("as_of").and_then(JsonValue::as_str).is_none()) {
             return invalid();
@@ -67,7 +82,7 @@ impl ServiceNode {
         // The underlying calculation and all source authorization checks are complete.
         limit = limit.min(result.rows.len().saturating_add(comparison.missing.len()).max(1));
         let data = loop {
-            let Some(page) = crate::census_wire::data(&result, &comparison, offset, limit) else {
+            let Some(page) = crate::census_wire::data(&result, &comparison, offset, limit, member) else {
                 return self.filing_reply_at_cut(invalid(), &cut);
             };
             if json::encode_object(&page).is_ok_and(|bytes| bytes.len() <= MAX_RESPONSE) { break page; }

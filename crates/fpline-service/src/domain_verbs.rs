@@ -819,7 +819,7 @@ impl ServiceNode {
         self.find_committed_screen_at(session, screen_id, self.ledger.head(ContextId::CellScr).seq)
     }
 
-    fn find_committed_screen_at(
+    pub(crate) fn find_committed_screen_at(
         &self,
         session: &VerifiedSession,
         screen_id: &str,
@@ -932,6 +932,11 @@ impl ServiceNode {
         Some(self.reply_refusal(verb, first.refusal_code, title, &first.replacement, ExitCode::Authorization, vec![first.rule_id.clone()]))
     }
 
+    /// A caller action must obey the same RateBasis restriction as submission.
+    pub(crate) fn supports_ratebase_packet(recipe: Option<&str>) -> bool {
+        matches!(recipe, Some("ror_interval" | "cross_schedule_fuel" | "keystone"))
+    }
+
     /// Assemble a wording-checked internal draft from a committed screen and its filing cut.
     pub(crate) fn handle_packet_prepare(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         let verb = "packet.prepare";
@@ -1015,7 +1020,7 @@ impl ServiceNode {
         {
             return cut_error();
         }
-        if !matches!(screen.get("recipe").and_then(JsonValue::as_str), Some("ror_interval" | "cross_schedule_fuel" | "keystone")) {
+        if !Self::supports_ratebase_packet(screen.get("recipe").and_then(JsonValue::as_str)) {
             return self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 272, "RateBasisJoinMissing",
                 "This packet needs an admitted RateBasis join at the screen cut or BD-081's frozen Keystone known-basis fixture.", ExitCode::DomainLaw, vec![]);
         }
@@ -1907,6 +1912,12 @@ impl ServiceNode {
             .map(str::trim)
             .unwrap_or("");
         let verb = "ratebase.known_answer";
+        if (args.contains_key("company_id") || args.contains_key("report_year"))
+            && !matches!(ka_id, "KA-RB-04" | "KA-MEAS-02")
+        {
+            return self.reply_refusal(verb, 201, "InvalidKnownAnswerMember",
+                "Only a Page 520 census accepts a company and reporting year.", ExitCode::Usage, vec![]);
+        }
         let oracle = match optional_opt_str_arg(args, "oracle") { Ok(v) => v, Err(message) => return self.reply_refusal(verb, 201, "InvalidOracle", message, ExitCode::Usage, vec![]) };
         let index_year = match args.get("index_year") {
             None | Some(JsonValue::Null) => None,

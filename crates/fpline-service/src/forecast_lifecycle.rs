@@ -659,6 +659,10 @@ impl ServiceNode {
             ("receipt_checkpoint_size".into(), JsonValue::unsigned(checkpoint_index)),
             ("receipt_earliest_unix_secs".into(), JsonValue::Number(window.earliest_unix_secs.to_string())),
             ("receipt_latest_unix_secs".into(), JsonValue::Number(window.latest_unix_secs.to_string())),
+            // Authentication covers the whole uncertainty window. A valid
+            // receipt can still overlap the target or belong to a nowcast.
+            ("receipt_before_target_start".into(),
+                JsonValue::Bool(window.latest_unix_secs < registration.target_start_unix_secs)),
         ]))
     }
 

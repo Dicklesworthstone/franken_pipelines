@@ -93,12 +93,12 @@ status = "active"
 [[question]]
 id = "Q-RATES-02"
 reader = "RATES"
-question = "What is {company_id}'s 1 July ceiling for {prior_units} at {multiplier_millionths}, and does its filed increase pass the PCT screen?"
-slots = [{ name = "company_id", kind = "company_id", required = false, default = "C000118" }, { name = "prior_units", kind = "integer_string", required = false, default = "13906" }, { name = "multiplier_millionths", kind = "integer_string", required = false, default = "1014290" }, { name = "prior_rate_units", kind = "integer_string", required = false, default = "10000" }, { name = "proposed_rate_units", kind = "integer_string", required = false, default = "11500" }, { name = "earlier_cos_cents", kind = "integer_string", required = false, default = "1000000" }, { name = "later_cos_cents", kind = "integer_string", required = false, default = "1020000" }]
+question = "What is the 1 July ceiling for {company_id} on {movement} in {index_year}, and what is the PCT screen result?"
+slots = [{ name = "company_id", kind = "company_id", required = true }, { name = "movement", kind = "movement", required = true }, { name = "index_year", kind = "year", required = true }, { name = "screen_ref", kind = "screen_id", required = false }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "tariff.ceiling", class = "read", args = { prior_units = "{prior_units}", multiplier_millionths = "{multiplier_millionths}" }, page_limit = 1 }, { verb = "ratebase.screen", class = "compute", args = { recipe = "pct", prior_rate_units = "{prior_rate_units}", proposed_rate_units = "{proposed_rate_units}", earlier_cos_cents = "{earlier_cos_cents}", later_cos_cents = "{later_cos_cents}" }, page_limit = 1 }, { verb = "packet.prepare", class = "prepare", args = { kind = "ratebase", company_id = "{company_id}" }, page_limit = 1 }]
-answer_fields = ["ceiling_units", "pct_gap", "next_action"]
-expected_refusals = [706, 707]
+recipe = [{ verb = "tariff.ceiling", class = "read", args = { company_id = "{company_id}", movement = "{movement}", index_year = "{index_year}", require_rules = "true" }, page_limit = 1 }, { verb = "ratebase.screen", class = "compute", args = { recipe = "pct", company_id = "{company_id}", movement = "{movement}", year = "{index_year}", vintage = "latest-at-cut" }, page_limit = 1 }, { verb = "packet.prepare", class = "prepare", args = { kind = "ratebase", company_id = "{company_id}", screen_ref = "{screen_ref}" }, page_limit = 1 }]
+answer_fields = ["ceiling", "comparison", "rule_check", "gap_pp_exact", "disposition", "next_action"]
+expected_refusals = [221, 706, 707]
 owner = "§19.6, §19.8.5"
 milestone = "M0"
 fixture = "FIX-PUB-1"
@@ -110,8 +110,8 @@ reader = "RATES"
 question = "What is the census and filing status of {company_id} for {report_year}?"
 slots = [{ name = "company_id", kind = "company_id", required = false, default = "C000118" }, { name = "report_year", kind = "year", required = false, default = "2025" }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "filing.query", class = "read", args = { company_id = "{company_id}", report_year_min = "{report_year}", report_year_max = "{report_year}" }, page_limit = 64 }, { verb = "ratebase.known_answer", class = "read", args = { ka_id = "KA-RB-04" }, page_limit = 16 }]
-answer_fields = ["rows", "ka_id", "passed"]
+recipe = [{ verb = "ratebase.known_answer", class = "read", args = { ka_id = "KA-RB-04", company_id = "{company_id}", report_year = "{report_year}", limit = "16" }, page_limit = 16 }, { verb = "filing.query", class = "read", args = { company_id = "{company_id}", report_year_min = "{report_year}", report_year_max = "{report_year}" }, page_limit = 64 }]
+answer_fields = ["rows", "filed_arithmetic", "complete_receipts", "zero_fill_receipts", "missing_line_30", "missing_line_32", "next_offset"]
 expected_refusals = [221, 270]
 owner = "§19.8, BD-096"
 milestone = "M0"
@@ -146,14 +146,30 @@ milestone = "M0"
 fixture = "FIX-PUB-1"
 status = "active"
 
+# Q-RATES-07 already identifies the screen registration handoff.
+[[question]]
+id = "Q-RATES-08"
+reader = "RATES"
+question = "Does forecast {registration_id} have a verified receipt before target start, and was it issued as a nowcast?"
+slots = [{ name = "registration_id", kind = "forecast_id", required = true }]
+modes = ["S", "L"]
+recipe = [{ verb = "forecast.show", class = "read", args = { registration_id = "{registration_id}", verify_receipt = "true" }, page_limit = 1 }, { verb = "explain.id", class = "read", args = { id = "{registration_id}" }, page_limit = 1 }]
+answer_fields = ["commitment_digest", "receipt_authentication", "receipt_source", "receipt_proof_digest", "receipt_earliest_unix_secs", "receipt_latest_unix_secs", "receipt_before_target_start", "registration.is_nowcast_at_issue", "registration.resolution_policy.information_cutoff_unix_secs", "disposition"]
+expected_refusals = [301]
+access = "The forecast reader rechecks author or repair administrator access and source permissions at the requested anchor."
+owner = "§10.4, BD-096"
+milestone = "M0"
+fixture = "FIX-PUB-1"
+status = "active"
+
 [[question]]
 id = "Q-REGR-01"
 reader = "REGR"
-question = "Which filers' indexed increases fail the PCT screen, with the evidence chain to {fact_id}?"
-slots = [{ name = "fact_id", kind = "fact_id", required = false, default = "ff_rb_001" }, { name = "prior_rate_units", kind = "integer_string", required = false, default = "10000" }, { name = "proposed_rate_units", kind = "integer_string", required = false, default = "11500" }, { name = "earlier_cos_cents", kind = "integer_string", required = false, default = "1000000" }, { name = "later_cos_cents", kind = "integer_string", required = false, default = "1020000" }]
+question = "What is the PCT screen for {company_id} on {movement} in {index_year}, and which captured bytes support {fact_id}?"
+slots = [{ name = "company_id", kind = "company_id", required = true }, { name = "movement", kind = "movement", required = true }, { name = "index_year", kind = "year", required = true }, { name = "fact_id", kind = "fact_id", required = true }]
 modes = ["G", "S", "L"]
-recipe = [{ verb = "ratebase.screen", class = "compute", args = { recipe = "pct", prior_rate_units = "{prior_rate_units}", proposed_rate_units = "{proposed_rate_units}", earlier_cos_cents = "{earlier_cos_cents}", later_cos_cents = "{later_cos_cents}" }, page_limit = 1 }, { verb = "filing.get", class = "read", args = { fact_id = "{fact_id}" }, page_limit = 1 }]
-answer_fields = ["pct_gap", "fact_id", "amount_mantissa"]
+recipe = [{ verb = "ratebase.screen", class = "compute", args = { recipe = "pct", company_id = "{company_id}", movement = "{movement}", year = "{index_year}", vintage = "latest-at-cut" }, page_limit = 1 }, { verb = "filing.get", class = "read", args = { fact_id = "{fact_id}" }, page_limit = 1 }, { verb = "survey.provenance.show", class = "read", args = { fact_id = "{fact_id}" }, page_limit = 1 }]
+answer_fields = ["gap_pp_exact", "disposition", "filing_inputs", "fact_id", "source_sha256", "locator", "provenance_verified"]
 expected_refusals = [221, 706]
 owner = "§19.8, §47"
 milestone = "M0"

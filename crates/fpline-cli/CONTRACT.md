@@ -40,6 +40,13 @@ Both the named and positional ID spellings bind once. A typed
 `caller_submit` action requires an explicit, separate invocation.
 An `await_outcome` stop describes a missing precondition and supplies no key.
 
+For `Q-RATES-02`, supply `--company-id`, `--movement` and `--index-year`
+from the installed movement declaration. `Q-REGR-01` also requires
+`--fact-id` from the screen's filing inputs. `Q-RATES-05` selects a
+Page 520 member by `--company-id` and `--report-year`. `Q-RATES-07`
+remains the screen registration preview. In Shadow and Live,
+`Q-RATES-08 --registration-id fc_…` verifies a retained forecast receipt.
+
 `log show` exposes `--limit`, `--as-of` and `--cursor` through help and robot docs.
 The next page uses the first page's published anchor. Omit `--as-of` or
 repeat that exact anchor on subsequent pages. On refusal 305 start

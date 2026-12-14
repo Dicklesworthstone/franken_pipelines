@@ -48,13 +48,17 @@ fn line(value: FiledDth) -> JsonValue {
 
 /// The aggregate and conformance decision always cover the full population.
 /// Page both observed and oracle-only keys so every discrepancy is addressable.
-pub(super) fn data(result: &CensusResult, comparison: &CensusComparison, offset: usize, limit: usize)
+pub(super) fn data(result: &CensusResult, comparison: &CensusComparison, offset: usize, limit: usize, member: Option<(&str, i32)>)
     -> Option<BTreeMap<String, JsonValue>>
 {
-    let all_keys: BTreeSet<_> = result.rows.keys().chain(&comparison.missing).collect();
-    let total_keys = all_keys.len();
-    if offset > total_keys { return None; }
-    let page: BTreeSet<_> = all_keys.into_iter().skip(offset).take(limit).collect();
+    let mut keys: BTreeSet<_> = result.rows.keys().chain(&comparison.missing).collect();
+    let total_keys = keys.len();
+    if let Some((cid, year)) = member {
+        keys.retain(|k| k.cid.as_str() == cid && k.year == year);
+    }
+    let matching_keys = keys.len();
+    if offset > matching_keys { return None; }
+    let page: BTreeSet<_> = keys.into_iter().skip(offset).take(limit).collect();
     let end = offset + page.len();
     let decision = |v: Option<bool>| v.map_or(JsonValue::Null, JsonValue::Bool);
     let rows = page.iter().filter_map(|&id| result.rows.get(id).map(|row| (id, row))).map(|(id, row)| {
@@ -77,7 +81,7 @@ pub(super) fn data(result: &CensusResult, comparison: &CensusComparison, offset:
         ("count", JsonValue::unsigned(members.len() as u64)),
     ])).collect();
     let count = |n: usize| JsonValue::unsigned(n as u64);
-    Some(BTreeMap::from([
+    let mut data = BTreeMap::from([
         ("ka_id".into(), JsonValue::string("KA-RB-04")), ("known_answer_qualified".into(), JsonValue::Bool(false)), ("recipe".into(), JsonValue::string("census")),
         ("conforms".into(), JsonValue::Bool(comparison.agrees())), ("same_inputs".into(), JsonValue::Bool(comparison.same_inputs)),
         ("cut_unix_secs".into(), JsonValue::Number(result.cut.unix_seconds().to_string())),
@@ -90,7 +94,7 @@ pub(super) fn data(result: &CensusResult, comparison: &CensusComparison, offset:
         ("presence".into(), JsonValue::Array(presence)),
         ("row_count".into(), count(result.rows.len())), ("total_keys".into(), count(total_keys)),
         ("row_offset".into(), count(offset)), ("page_key_count".into(), count(page.len())),
-        ("next_offset".into(), if end < total_keys { count(end) } else { JsonValue::Null }),
+        ("next_offset".into(), if end < matching_keys { count(end) } else { JsonValue::Null }),
         ("missing_line_30".into(), keys_in_page(&result.missing_line_30, &page)),
         ("missing_line_32".into(), keys_in_page(&result.missing_line_32, &page)),
         ("missing_line_30_count".into(), count(result.missing_line_30.len())),
@@ -103,7 +107,13 @@ pub(super) fn data(result: &CensusResult, comparison: &CensusComparison, offset:
         ("unexpected_count".into(), count(comparison.unexpected.len())),
         ("changed_count".into(), count(comparison.changed.len())),
         ("outside_period_count".into(), count(comparison.outside_period.len())),
-    ]))
+    ]);
+    if let Some((cid, year)) = member {
+        data.insert("company_id".into(), JsonValue::string(cid));
+        data.insert("report_year".into(), JsonValue::Number(year.to_string()));
+        data.insert("matching_keys".into(), count(matching_keys));
+    }
+    Some(data)
 }
 
 #[cfg(test)]
@@ -139,8 +149,20 @@ mod tests {
             rows: BTreeMap::from([(oracle_key.clone(), expected)]) };
         let measured = run_page520(std::slice::from_ref(&filing), cut, pins).unwrap();
         let comparison = compare_measured_census(&measured, &oracle);
-        let first = data(&measured, &comparison, 0, 1).unwrap();
-        let second = data(&measured, &comparison, 1, 1).unwrap();
+        let first = data(&measured, &comparison, 0, 1, None).unwrap();
+        let second = data(&measured, &comparison, 1, 1, None).unwrap();
+        let selected = data(&measured, &comparison, 1, 1, Some(("C000118", 2024))).unwrap();
+        assert_eq!(selected["matching_keys"], JsonValue::unsigned(2));
+        assert_eq!(selected["rows"], second["rows"]);
+        for scope in [("C000117", 2024), ("C000118", 2025)] {
+            let absent = data(&measured, &comparison, 0, 1, Some(scope)).unwrap();
+            assert_eq!(absent["rows"], JsonValue::Array(vec![]));
+            assert_eq!(absent["missing"], JsonValue::Array(vec![]));
+            assert_eq!(absent["matching_keys"], JsonValue::unsigned(0));
+            assert_eq!(absent["total_keys"], JsonValue::unsigned(2));
+            assert_eq!(absent["next_offset"], JsonValue::Null);
+            assert_eq!(absent["zero_fill_receipts"], second["zero_fill_receipts"]);
+        }
         assert_eq!(first["rows"], JsonValue::Array(vec![]));
         assert_eq!(first["missing"], JsonValue::Array(vec![key(&oracle_key)]));
         assert_eq!(first["next_offset"], JsonValue::unsigned(1));

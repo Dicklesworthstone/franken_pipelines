@@ -740,7 +740,7 @@ impl CanonicalQuestions {
                         | "gate.list" | "gate.show" | "gate.check" | "open.list" | "obligation.list"
                         | "log.show" | "filing.query" | "filing.get" | "tariff.ceiling"
                         | "ratebase.screen" | "ratebase.known_answer" | "ratebase.screen.register"
-                        | "packet.prepare")
+                        | "packet.prepare" | "forecast.show" | "explain.id" | "survey.provenance.show")
                         || step.class != row.class.as_str()
                     {
                         return Err(invalid("unavailable M0 recipe handler or incorrect verb class"));
@@ -753,7 +753,7 @@ impl CanonicalQuestions {
                     {
                         return Err(invalid("recipe verb unavailable in requested mode"));
                     }
-                    for template in step.args.values() {
+                    for (argument, template) in &step.args {
                         let mut rest = template.as_str();
                         while let Some((before, after)) = rest.split_once('{') {
                             let Some((slot, tail)) = after.split_once('}') else {
@@ -761,6 +761,23 @@ impl CanonicalQuestions {
                             };
                             if before.contains('}') || !slot_names.contains(slot) {
                                 return Err(invalid("unknown or malformed recipe slot"));
+                            }
+                            let expected = match argument.as_str() {
+                                "company_id" => Some("company_id"),
+                                "index_year" | "year" | "report_year" | "report_year_min" | "report_year_max" => Some("year"),
+                                "movement" => Some("movement"),
+                                "screen_ref" => Some("screen_id"),
+                                "fact_id" => Some("fact_id"),
+                                "registration_id" => Some("forecast_id"),
+                                "gate_id" => Some("gate_id"),
+                                "from" | "to" => Some("anchor_id"),
+                                _ => None,
+                            };
+                            if let Some(kind) = expected
+                                && (!before.is_empty() || !tail.is_empty()
+                                    || !card.slots.iter().any(|s| s.name == slot && s.kind == kind))
+                            {
+                                return Err(invalid("recipe argument requires one matching typed slot"));
                             }
                             rest = tail;
                         }

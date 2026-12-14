@@ -154,9 +154,23 @@ def main() -> int:
                        action["verb"] == r["verb"] and action["cli"] == "fpline question run " + qid
                        and r["data"]["authority_unchanged"] and r["data"]["question_id"] == qid)
             invoke("list.rates", ["question", "list", "--reader", "RATES"], "question.list",
-                   lambda r: {"Q-RATES-01", "Q-RATES-06"} <= {q["id"] for q in r["data"]["questions"]})
+                   lambda r: {"Q-RATES-01", "Q-RATES-02", "Q-RATES-05", "Q-RATES-06", "Q-RATES-07",
+                              "Q-RATES-08"} <= {q["id"] for q in r["data"]["questions"]})
             invoke("show.rates", ["question", "show", "Q-RATES-01"], "question.show",
                    lambda r: r["data"]["card"]["slots"][0]["default"] == "final")
+            invoke("show.receipt", ["question", "show", "Q-RATES-08"], "question.show",
+                   lambda r: r["data"]["card"]["modes"] == ["S", "L"]
+                   and r["data"]["card"]["slots"][0]["kind"] == "forecast_id"
+                   and "receipt_before_target_start" in r["data"]["card"]["answer_fields"]
+                   and [s["verb"] for s in r["data"]["card"]["recipe"]] == ["forecast.show", "explain.id"])
+            member = ["--company-id", "C001060", "--report-year", "2025"]
+            census = invoke("direct.census", ["ratebase", "known-answer", "run", "KA-RB-04", *member],
+                            "ratebase.known_answer", lambda r: "rows" not in r["data"], missing=True)
+            invoke("question.census", ["question", "run", "Q-RATES-05", *member], "question.run",
+                   lambda r: r["data"]["answered_by_expected_refusal"] and r["data"]["authority_unchanged"]
+                   and r["data"]["next_action"] is None and len(r["data"]["steps"]) == 1
+                   and r["data"]["steps"][0]["verb"] == "ratebase.known_answer"
+                   and r["data"]["steps"][0]["envelope"]["refusal"] == census["refusal"])
             for selector in ["default", "final", "nopr"]:
                 flags = [] if selector == "default" else ["--oracle", selector]
                 direct = invoke("direct." + selector, ["ratebase", "known-answer", "run", "KA-RB-01",
