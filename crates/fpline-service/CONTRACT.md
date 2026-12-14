@@ -472,6 +472,23 @@ validation and idempotency lookup. Exact retries reuse the retained receipt
 and can succeed with an unavailable new clock. Projection and anchor
 reconciliation use actual committed evidence.
 
+For `survey.vintage.get`, `input_basis = supplied_bundle` identifies a
+caller-supplied series. Unanchored results have no served ledger anchor.
+When a fact resolves at an explicit anchor the daemon returns
+`verified_raw_source` after checking current access, the CAS manifest, the
+source key and the exact CELL-SRC batch. The `kind` distinguishes manual
+`raw.register` from governed `harvest.run`. Operational reads also check
+the supported times of admission, raw registration and their causal
+predecessors. A `complete_coverage` event can list excluded `period_key`
+values in `missing_windows`. Those periods keep their prior validation
+time. The digest covers the eligible series and its amendment paths.
+Use the typed admission API below for a retained filing selection.
+
+A measured class K failure of KA-DATA-04 blocks both read modes with 614,
+including older anchors. A subsequent measured pass must match the stage,
+subject, scope and build profile. Request flags can add a refusal and cannot
+clear a committed failure. Listing and comparing vintages remain available.
+
 `ServiceNode::read_admitted_filing` resolves a retained anchor itself and
 reconstructs the typed `FilingHistory` from verified authority and CAS evidence.
 Operational eligibility requires the entire supported record-time interval

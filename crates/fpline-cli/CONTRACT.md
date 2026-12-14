@@ -58,6 +58,35 @@ and their counts before relying on the results. See the
 [service contract](../fpline-service/CONTRACT.md#ecollection-inventory-bd-052)
 for timestamp and completeness limits.
 
+## Replay one harvested series (BD-051)
+
+Choose the anchor for the ledger cut and use `--as-of` for the decision time.
+For example, with a retained source and its extracted facts in `series.json`,
+run the following commands using the SHA-256, admission anchor and decision
+anchor from the capture and admission receipts.
+
+```sh
+fpline survey provenance show "$RAW_SHA256" --as-of "$ADMISSION_ANCHOR" --json
+fpline survey vintage get --bundle-file series.json --anchor "$DECISION_ANCHOR" \
+  --source-key ferc.form2 --respondent-id C000640 --period-key FY2025 \
+  --schedule p.521 --concept-or-line line_1 --as-of 2026-08-19T23:59:59Z \
+  --read-mode operational --policy latest_as_known_at --require-resolved --json
+```
+
+Put the source receipt's `raw_sha256`, `cas_blake3` and `batch_digest` in
+each fact's provenance as `raw_sha256`, `cas_blake3` and
+`harvest_receipt_digest`. The fact's `admission.anchor_id` must identify the
+retained parser admission cut and `admission_seq` its CELL-SRC sequence.
+Supply independent evidence in `admission.available_to_decider`. An optional
+`--cut-seq` may narrow the operational anchor. Widening it refuses 208.
+
+For public reconstruction use `--read-mode historical`. A late acquisition can
+qualify when the fact's evidenced `public_availability` interval ends by
+`--as-of`. The selected raw receipt still has to exist at an explicit anchor.
+Without `--anchor` the daemon evaluates only the supplied bundle. In either
+mode, `verified_raw_source` covers the retained bytes and receipt alone.
+Parser output, timing assertions and amendment edges come from the bundle.
+
 ## Inputs
 
 CLI arguments plus `--json` / `--human`, optional `--socket` (`FPLINE_SOCKET`),

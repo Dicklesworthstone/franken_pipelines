@@ -4040,6 +4040,13 @@ impl ServiceNode {
     }
 
     fn survey_raw_at(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str, key: &str) -> ServiceReply {
+        self.survey_raw_at_receipt(session, args, verb, key, None)
+    }
+
+    fn survey_raw_at_receipt(
+        &self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>,
+        verb: &str, key: &str, receipt: Option<&str>,
+    ) -> ServiceReply {
         use std::io::Read;
         let bytes_requested = verb == "survey.raw.get";
         let invalid = |title: &str, why: &str| self.reply_refusal(verb, 201, title, why, ExitCode::Usage, vec![]);
@@ -4081,6 +4088,7 @@ impl ServiceNode {
                 let field = |k: &str| map.get(k).and_then(JsonValue::as_str);
                 let Some(sha) = field("raw_sha256") else { continue; };
                 if by_hash && !sha.eq_ignore_ascii_case(hash_key) { continue; }
+                if receipt.is_some_and(|digest| batch.digest().to_hex() != digest) { continue; }
                 // The original grant is audit evidence only. Recheck both the
                 // session and the current policy even on historical reads.
                 let permitted = || {
@@ -4205,10 +4213,117 @@ impl ServiceNode {
         self.reply_ok_latest("survey.vintage.diff", data, format!("survey vintage diff: {n} difference(s)"))
     }
 
+    /// Current gate failures apply even when the requested data cut predates
+    /// them. Only a measured rerun for the same target can clear a failure.
+    #[cfg(feature = "m0")]
+    fn survey_vintage_gate_failed(&self) -> bool {
+        use fpline_registry::gate_eval::ClaimKind;
+        let mut failed = BTreeSet::new();
+        for record in self.replay_gate_records(None) {
+            if record.gate_id != "KA-DATA-04" || record.claim_kind != ClaimKind::K
+                || !record.log_valid || record.measured_denominators == 0
+            {
+                continue;
+            }
+            let target = (record.stage, record.subject, record.scope, record.build_profile);
+            match record.outcome_str.as_str() {
+                "FAIL" | "KILL-TRIGGERED" => { failed.insert(target); }
+                "PASS" => { failed.remove(&target); }
+                _ => {}
+            }
+        }
+        !failed.is_empty()
+    }
+
+    /// The caller supplies the extraction. Bind its raw input to a retained
+    /// CELL-SRC receipt without certifying the parser, token or publication.
+    #[cfg(feature = "m0")]
+    fn survey_vintage_source(
+        &self, session: &VerifiedSession, anchor: &str, fact: &JsonValue,
+        decision: Option<Instant>,
+    ) -> Result<JsonValue, ServiceReply> {
+        const VERB: &str = "survey.vintage.get";
+        let missing = || self.reply_refusal(VERB, 246, "NoProvenanceChain",
+            "The selected fact does not match a retained source receipt at this anchor.",
+            ExitCode::DomainLaw, vec![]);
+        let admission = fact.get("admission").ok_or_else(missing)?;
+        let provenance = fact.get("provenance").ok_or_else(missing)?;
+        let sha = provenance.get("raw_sha256").and_then(JsonValue::as_str).ok_or_else(missing)?;
+        let receipt = provenance.get("harvest_receipt_digest").and_then(JsonValue::as_str).ok_or_else(missing)?;
+        let admitted_id = admission.get("anchor_id").and_then(JsonValue::as_str).ok_or_else(missing)?;
+        let admitted = self.anchor_at(admitted_id).ok_or_else(missing)?;
+        let cut = self.anchor_at(anchor).ok_or_else(missing)?;
+        let src = admitted.contexts.get(&ContextId::CellSrc).ok_or_else(missing)?;
+        let number = |id| fpline_ledger::anchor::anchor_number(id).ok_or_else(missing);
+        if number(admitted_id)? > number(anchor)? || admitted.contexts.iter().any(|(ctx, head)|
+            head.seq > cut.contexts.get(ctx).map_or(0, |h| h.seq))
+            || admission.get("admission_seq").and_then(json_u64) != Some(src.seq)
+            || admission.get("parser_id") != provenance.get("parser_id")
+            || admission.get("parser_version") != provenance.get("parser_version")
+        {
+            return Err(missing());
+        }
+
+        // Look up the specific registration, even if identical bytes were
+        // acquired again. Recheck current grants and the physical CAS object.
+        let args = BTreeMap::from([("as_of".into(), JsonValue::string(admitted_id))]);
+        let raw = self.survey_raw_at_receipt(session, &args, VERB, sha, Some(receipt));
+        if raw.exit != ExitCode::Ok { return Err(raw); }
+        let data = raw.envelope.data();
+        if data.get("source_key") != fact.get("source_key")
+            || data.get("cas_blake3") != provenance.get("cas_blake3")
+            || data.get("raw_sha256") != Some(&JsonValue::string(sha))
+            || data.get("batch_digest") != Some(&JsonValue::string(receipt))
+        {
+            return Err(missing());
+        }
+        let raw_seq = data.get("cell_src_seq").and_then(json_u64).ok_or_else(missing)?;
+        let raw_digest = Digest::parse_hex(receipt).map_err(|_| missing())?;
+        let kind = if let Some(retrieved) = data.get("retrieved_at_unix") {
+            if Some(retrieved) != fact.get("retrieved_at_unix_secs") { return Err(missing()); }
+            "harvest.run"
+        } else if data.contains_key("recorded_at_unix") {
+            "raw.register"
+        } else {
+            return Err(missing());
+        };
+        if let Some(at) = decision {
+            let mut ready = BTreeMap::new();
+            let references = [
+                ContextRef { context: ContextId::CellSrc, seq: raw_seq, digest: raw_digest },
+                ContextRef { context: ContextId::CellSrc, seq: src.seq, digest: src.digest },
+            ];
+            if admitted.record_time.supported().latest() > at || references.into_iter().any(|reference|
+                !crate::filing_store::operationally_available(&self.ledger, reference, at, &mut ready))
+            {
+                return Err(self.reply_refusal(VERB, 208, "AvailabilityLookahead",
+                    "The retained source or its admission was not available by the decision.",
+                    ExitCode::DomainLaw, vec![]));
+            }
+        }
+        let mut binding = BTreeMap::from([
+            ("kind".into(), JsonValue::string(kind)),
+            ("cell_src_seq".into(), JsonValue::unsigned(raw_seq)),
+            ("batch_digest".into(), JsonValue::string(receipt)),
+            ("raw_id".into(), data.get("raw_id").cloned().ok_or_else(missing)?),
+            ("bytes".into(), data.get("bytes").cloned().ok_or_else(missing)?),
+        ]);
+        for name in ["loopback_fixture", "retrieved_at_unix", "recorded_at_unix"] {
+            if let Some(value) = data.get(name) {
+                binding.insert(name.into(), value.clone());
+            }
+        }
+        Ok(JsonValue::Object(binding))
+    }
+
     /// `fpline survey vintage get --as-of <t>` (`BD-051`, §47.7/§47.11): labelled operational vs. historical as-of query.
     #[cfg(feature = "m0")]
     pub(crate) fn handle_survey_vintage_get(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.vintage.get", &e); }
+        if self.survey_vintage_gate_failed() {
+            return self.reply_vintage_error("survey.vintage.get",
+                fpline_harvest::vintage::VintageError::KaData04Failed("KA-DATA-04 failed"));
+        }
         let (default_cut_seq, served_anchor) = match optional_opt_str_arg(args, "anchor") {
             Ok(Some(aid)) => {
                 let Some(a) = self.anchor_at(&aid) else {
@@ -4216,12 +4331,31 @@ impl ServiceNode {
                 };
                 (a.contexts.get(&ContextId::CellSrc).map_or(0, |h| h.seq), Some(a.anchor_id.clone()))
             }
-            Ok(None) => (u64::MAX, self.latest_anchor_id.clone()),
+            Ok(None) => (u64::MAX, None),
             Err(m) => return self.reply_refusal("survey.vintage.get", 201, "InvalidAnchor", m, ExitCode::Usage, vec![]),
         };
         let Ok(raw) = json::encode(&JsonValue::Object(args.clone())) else { return self.reply_refusal("survey.vintage.get", 542, "EncodeFailed", "failed encoding vintage get args.", ExitCode::Degraded, vec![]); };
         let bytes = match fpline_filing::vintage_codec::run_vintage_get_json(&raw, default_cut_seq) { Ok(b) => b, Err(e) => return self.reply_vintage_error("survey.vintage.get", e) };
-        let Ok(JsonValue::Object(data)) = json::parse(&bytes) else { return self.reply_refusal("survey.vintage.get", 542, "EncodeFailed", "failed decoding vintage get response.", ExitCode::Degraded, vec![]); };
+        let Ok(JsonValue::Object(mut data)) = json::parse(&bytes) else { return self.reply_refusal("survey.vintage.get", 542, "EncodeFailed", "failed decoding vintage get response.", ExitCode::Degraded, vec![]); };
+        data.insert("input_basis".into(), JsonValue::string("supplied_bundle"));
+        if let (Some(anchor), Some(fact)) = (served_anchor.as_deref(), data.get("fact")) {
+            let decision = match data.get("read_label").and_then(JsonValue::as_str) {
+                Some("historical_public_reconstruction") => None,
+                _ => match data.get("as_of_unix_secs").and_then(|value| match value {
+                    JsonValue::Number(s) => s.parse::<i64>().ok(),
+                    _ => None,
+                }) {
+                    Some(at) => Some(Instant::from_unix_seconds(at)),
+                    _ => return self.reply_refusal("survey.vintage.get", 542, "EncodeFailed",
+                        "Missing decision time in vintage result.", ExitCode::Degraded, vec![]),
+                },
+            };
+            let source = match self.survey_vintage_source(session, anchor, fact, decision) {
+                Ok(source) => source,
+                Err(reply) => return reply,
+            };
+            data.insert("verified_raw_source".into(), source);
+        }
         let lbl = data.get("read_label").and_then(JsonValue::as_str).unwrap_or("operational");
         let res = data.get("resolution").and_then(JsonValue::as_str).unwrap_or("unknown");
         let summary = format!("survey vintage get ({lbl}): {res}");

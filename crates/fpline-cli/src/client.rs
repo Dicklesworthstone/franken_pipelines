@@ -248,6 +248,16 @@ fn parse_daemon_command_opt(
 
     let mut i = 0;
     while i < rest.len() {
+        if verb == "survey.vintage.get" && let Some(flag) = rest[i].strip_prefix("--") {
+            let name = flag.split_once('=').map_or(flag, |(name, _)| name);
+            let name = if name == "cut" { "anchor" } else { name };
+            if args.contains_key(&name.replace('-', "_")) {
+                return Err("supply each vintage option once, including aliases");
+            }
+            if name == "anchor" && !rest.get(i + 1).is_some_and(|s| canonical_anchor_id(s)) {
+                return Err("vintage --anchor requires a canonical anchor ID");
+            }
+        }
         // A positional ID and a later flag write the same key. Do not let
         // the latter silently redirect a verified restore or backup.
         if recovery && let Some(flag) = rest[i].strip_prefix("--") {
@@ -2404,7 +2414,7 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     };
     let requested = |key: &str| inv.args.get(key).and_then(JsonValue::as_str);
     let result_anchor = match inv.verb {
-        "anchor.show" => requested("anchor"),
+        "anchor.show" | "survey.vintage.get" => requested("anchor"),
         "anchor.diff" => requested("to").filter(|id| *id != "latest"),
         _ => None,
     };
@@ -2412,6 +2422,30 @@ fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<
     if exit == ExitCode::Ok {
         let data = envelope.data();
         match inv.verb {
+            "survey.vintage.get" => {
+                let operational = match requested("read_mode").map(str::trim) {
+                    None | Some("" | "operational" | "operational_as_known_at") => true,
+                    Some("historical" | "historical_public_as_of" | "historical_public_reconstruction") => false,
+                    _ => return None,
+                };
+                let label = if operational { "operational_as_known_at" } else { "historical_public_reconstruction" };
+                let anchored = requested("anchor").is_some();
+                let resolved = match data.get("resolution")?.as_str()? {
+                    "resolved" => true,
+                    "empty" | "conflicted" | "unknown_availability" => false,
+                    _ => return None,
+                };
+                if data.get("read_label")?.as_str()? != label
+                    || data.get("input_basis")?.as_str()? != "supplied_bundle"
+                    || envelope.anchor().is_some() != anchored
+                    || resolved != matches!(data.get("fact"), Some(JsonValue::Object(_)))
+                    || (anchored && resolved) != matches!(data.get("verified_raw_source"), Some(JsonValue::Object(_)))
+                    || (operational && inv.args.get("cut_seq").is_some_and(|cut| data.get("cut_seq") != Some(cut)))
+                    || (!operational && data.get("cut_seq") != Some(&JsonValue::Null))
+                {
+                    return None;
+                }
+            }
             "anchor.show" if data.get("anchor_id").is_some_and(|id|
                 id.as_str().is_none() || id.as_str() != envelope.anchor()) => return None,
             "anchor.diff" if envelope.anchor().is_none()
@@ -2553,6 +2587,28 @@ mod tests {
         assert!(exchange(&inv, wire(&diff(anchor, anchor), 0)).is_none());
         inv.args.insert("to".into(), JsonValue::string("latest"));
         assert!(exchange(&inv, wire(&diff(anchor, other), 0)).is_some());
+
+        inv.verb = "survey.vintage.get";
+        inv.args = BTreeMap::from([("anchor".into(), JsonValue::string(anchor)),
+            ("cut_seq".into(), JsonValue::unsigned(7))]);
+        let vintage = |id: &str, label: &str, seq: JsonValue| {
+            let fields = BTreeMap::from([
+                ("input_basis".into(), JsonValue::string("supplied_bundle")),
+                ("read_label".into(), JsonValue::string(label)),
+                ("resolution".into(), JsonValue::string("empty")),
+                ("cut_seq".into(), seq),
+            ]);
+            wire(&Envelope::result("survey.vintage.get", Some(id.into()), Mode::Shadow, fields).unwrap(), 0)
+        };
+        let op = "operational_as_known_at";
+        let historical = "historical_public_reconstruction";
+        assert!(exchange(&inv, vintage(anchor, op, JsonValue::unsigned(7))).is_some());
+        assert!(exchange(&inv, vintage(other, op, JsonValue::unsigned(7))).is_none());
+        assert!(exchange(&inv, vintage(anchor, op, JsonValue::unsigned(8))).is_none());
+        assert!(exchange(&inv, vintage(anchor, historical, JsonValue::Null)).is_none());
+        inv.args.insert("read_mode".into(), JsonValue::string("historical"));
+        assert!(exchange(&inv, vintage(anchor, historical, JsonValue::Null)).is_some());
+        assert!(exchange(&inv, vintage(anchor, op, JsonValue::unsigned(7))).is_none());
     }
 
     #[test]
@@ -4317,6 +4373,17 @@ mod wave20_route_tests {
         assert_eq!(vget.args.get("cut_seq"), Some(&JsonValue::unsigned(42)));
         assert_eq!(vget.args.get("require_resolved"), Some(&JsonValue::Bool(true)));
         assert_eq!(vget.args.get("decision_facing"), Some(&JsonValue::Bool(false)));
+        let pinned = ["survey", "vintage", "get", "--anchor", "anc_0000000000000001",
+            "--as-of", "2026-08-20", "--cut-seq", "0", "--policy", "latest_as_known_at",
+            "--read-mode", "operational", "--force-vintage", "original", "--peer-uid", "1000"];
+        let cmd = parse_daemon_command(&pinned).unwrap().unwrap();
+        assert_eq!(cmd.args.get("anchor"), Some(&JsonValue::string(pinned[4])));
+        assert_eq!(cmd.args.get("cut_seq"), Some(&JsonValue::unsigned(0)));
+        for extra in [["--anchor", pinned[4]], ["--cut", pinned[4]], ["--as-of", "2027-01-01"],
+            ["--cut-seq", "9"], ["--read-mode", "historical"], ["--policy", "as_originally_filed"],
+            ["--force-vintage", "new"]] {
+            assert!(parse_daemon_command(&[&pinned[..], &extra].concat()).is_err(), "{extra:?}");
+        }
 
         let sroe = parse_daemon_command(&["ratebase", "screen", "--recipe", "staff_roe_replay", "--request-json", r#"{"oracle_id":"ka-gas"}"#, "--peer-uid", "1000"]).unwrap().unwrap();
         assert_eq!(sroe.verb, "ratebase.screen");
