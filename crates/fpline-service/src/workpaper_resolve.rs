@@ -9,8 +9,7 @@ use fpline_ratebase::oracle::{KahnOracle, compare_workpaper};
 use fpline_time::Instant;
 
 use crate::ServiceNode;
-use crate::filing_store::operationally_available;
-use crate::harvest_store::{guard_source_inputs, material_binding_reference,
+use crate::harvest_store::{guard_source_inputs, material_binding_reference, reference_at_cut,
     project_source_inputs, source_input_checked_at, verify_capture_evidence};
 use crate::workpaper_capture::WorkpaperKnownAnswer;
 
@@ -23,9 +22,8 @@ pub(crate) struct WorkpaperResolved {
 
 fn available(node: &ServiceNode, reference: ContextRef, original: &Anchor, requested: &Anchor,
     at: Instant, ready: &mut BTreeMap<ContextRef, bool>) -> bool {
-    [original, requested].iter().all(|anchor|
-        reference.seq <= anchor.contexts.get(&reference.context).map_or(0, |head| head.seq))
-        && operationally_available(&node.ledger, reference, at, ready)
+    reference.seq <= original.contexts.get(&reference.context).map_or(0, |head| head.seq)
+        && reference_at_cut(&node.ledger, reference, requested, at, ready)
 }
 
 /// No diagnostic is returned until all five original/material grants have

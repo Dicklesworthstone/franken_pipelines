@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use fpline_claim::ScopeId;
-use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, json};
+use fpline_envelope::{ExitCode, JsonValue, json};
 
 use crate::{ServiceNode, ServiceReply, VerifiedSession};
 
@@ -81,19 +81,12 @@ impl ServiceNode {
             ), &cut);
         }
         if !result.conforms {
-            let mut reply = self.reply_refusal_for(
+            let reply = self.reply_refusal_for(
                 Some(session), Some("CELL-FIL"), verb, 270, "NoticeComparisonMismatch",
                 "At least one selected notice reconstruction is incomplete or differs from its published multiplier or fixed benchmark controls.",
                 ExitCode::DomainLaw, vec![],
             );
-            let mut data = reply.envelope.data().clone();
-            data.extend(result.data);
-            reply.envelope = Envelope::new(EnvelopeSpec {
-                event: reply.envelope.event(), verb: verb.to_owned(), anchor: Some(cut.anchor_id.clone()),
-                mode: reply.envelope.mode(), data, certificate: None, warnings: vec![],
-                refusal: reply.envelope.refusal().cloned(), next_actions: reply.envelope.next_actions().to_vec(),
-            }).expect("preserve bounded notice comparison refusal");
-            return reply;
+            return reply.with_comparison(cut.anchor_id, result.data);
         }
         self.reply_ok(verb, Some(cut.anchor_id), result.data,
             format!("Selected {index_year} captured notice multipliers agree. Historical-panel and movement-stage qualification remain separate."))

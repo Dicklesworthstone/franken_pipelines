@@ -175,6 +175,34 @@ fn current_entitlements_are_rechecked_on_replay() {
     assert_eq!(guard(Some(output(&w,&private,&existence,&rights)),&ViewContext{viewer:&expired,policy:&old,usage:&usage},||panic!("expired grant")).unwrap(),Projected::<()>::NotFound);
 }
 
+#[test]
+fn joined_sources_preserve_all_compartments_and_terms_regardless_of_order() {
+    let source = digest("same captured document");
+    let terms = |name: &str| SourceRights { source, terms: digest(name) };
+    let left = SourceRestrictions {
+        label: shipper("a"), rights: RightsManifest::new([terms("original")]).unwrap(),
+    };
+    let right = SourceRestrictions {
+        label: shipper("b"), rights: RightsManifest::new([terms("amended")]).unwrap(),
+    };
+    let combined = left.join(&right).unwrap();
+    assert_eq!(right.join(&left).unwrap(), combined);
+    assert_eq!(combined.join(&left).unwrap(), combined);
+    assert_eq!(combined.label, label([Restriction::ShipperConfidential(id("a")),
+        Restriction::ShipperConfidential(id("b"))]));
+    assert_eq!(combined.rights.sources(), &BTreeSet::from([terms("original"), terms("amended")]));
+
+    let mut full = SourceRestrictions {
+        label: Label::public(),
+        rights: RightsManifest::new((0..MAX_RIGHTS_SOURCES).map(|n| terms(&format!("v{n}")))).unwrap(),
+    };
+    assert_eq!(full.join(&full).unwrap(), full);
+    assert!(left.join(&full).is_err());
+    full.rights = RightsManifest::default();
+    full.label = label((0..MAX_LABEL_RESTRICTIONS).map(|i| Restriction::Restricted(id(&format!("a{i}")))));
+    assert!(full.join(&left).is_err());
+}
+
 fn rights_fixture() -> (SourceRights,RightsManifest,DisclosureUse,RightsGrant) {
     let source=SourceRights{source:digest("synthetic source bytes"),terms:digest("terms vintage 1")};
     let manifest=RightsManifest::new([source]).unwrap();

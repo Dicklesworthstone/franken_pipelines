@@ -1,8 +1,9 @@
 //! Resolve distinct movement price roles from actual retained legal histories.
 use super::*;
+use crate::filing_access::{permitted, withheld};
 use fpline_claim::{
     Existence, GuardedOutput, Issuer, LegalKind, LegalStatus, Restriction, RightsManifest,
-    guard, project_filing_calculation,
+    guard,
 };
 use fpline_core::{hash::hash, ids::ReceiptId, rate_basis::{
     RateBasisAuthority, RateBasisAuthorityStatus, RateBasisEvidence, RateBasisKnowledgeCut,
@@ -17,9 +18,8 @@ use fpline_tariff::{
 };
 use fpline_time::{AvailabilityTime, TimeInterval};
 use fpline_units::RuntimeId;
-use crate::filing_store::operationally_available;
 use crate::harvest_store::{
-    guard_source_inputs, material_binding_reference, project_source_inputs, source_input_checked_at,
+    guard_source_inputs, project_source_inputs, reference_at_cut, source_at_cut,
 };
 use crate::legal_store::{
     guard_legal_consumer_scope, legal_consumer_restrictions, read_legal_selection,
@@ -27,17 +27,6 @@ use crate::legal_store::{
 use crate::notice_inputs::{guard_notice_input, resolve_notice_from_stores};
 
 const MAX_REFS: usize = 32_768;
-
-fn join(left: &SourceRestrictions, right: &SourceRestrictions) -> Result<SourceRestrictions, CeilingInputError> {
-    Ok(SourceRestrictions { label: left.label.join(&right.label)?, rights: left.rights.join(&right.rights)? })
-}
-fn permitted(scope: &FilingDecisionScope, restrictions: &SourceRestrictions, context: &ViewContext<'_>) -> bool {
-    matches!(project_filing_calculation(&scope.world, &[], &[restrictions], &Label::public(), context,
-        || Ok::<(), RecordError>(())), Ok(Projected::Visible(Ok(()))))
-}
-fn withheld<T, E>(result: &Result<Projected<T>, E>) -> bool {
-    matches!(result, Ok(Projected::NotFound | Projected::Redacted { .. }))
-}
 
 /// Complete every family of metadata guards before any source, archive, notice
 /// or material audit body opens. A revoked notice cannot turn damaged tariff
@@ -54,8 +43,8 @@ pub(crate) fn preflight(
         return Ok(Projected::NotFound);
     };
     let initial = SourceRestrictions { label, rights: RightsManifest::new([])? };
-    let Ok(mut declared) = join(&initial, &input.spec.admission.restrictions)
-        .and_then(|value| join(&value, &input.mapping.restrictions))
+    let Ok(mut declared) = initial.join(&input.spec.admission.restrictions)
+        .and_then(|value| value.join(&input.mapping.restrictions))
         else { return Ok(Projected::NotFound); };
     let covered = |source: &SourceSha256| declared.rights.sources().iter()
         .any(|right| right.source.as_bytes() == source.as_bytes());
@@ -72,10 +61,10 @@ pub(crate) fn preflight(
     let Projected::Visible(legal) = legal? else { return Ok(Projected::NotFound); };
     if let Some(notice) = notice {
         let Projected::Visible(notice) = notice? else { return Ok(Projected::NotFound); };
-        let Ok(joined) = join(&declared, &notice) else { return Ok(Projected::NotFound); };
+        let Ok(joined) = declared.join(&notice) else { return Ok(Projected::NotFound); };
         declared = joined;
     }
-    let Ok(declared) = join(&declared, &legal) else { return Ok(Projected::NotFound); };
+    let Ok(declared) = declared.join(&legal) else { return Ok(Projected::NotFound); };
     let Ok(source_rights) = input.mapping.restrictions.rights.join(&legal.rights)
         else { return Ok(Projected::NotFound); };
     let mut usage = context.usage.clone();
@@ -101,25 +90,6 @@ pub(crate) fn preflight(
     Ok(Projected::Visible(declared))
 }
 
-fn reference_at_cut(
-    ledger: &LedgerStore, reference: ContextRef, anchor: &Anchor, at: Instant,
-    ready: &mut BTreeMap<ContextRef, bool>,
-) -> bool {
-    reference.seq <= anchor.contexts.get(&reference.context).map_or(0, |head| head.seq)
-        && operationally_available(ledger, reference, at, ready)
-}
-fn source_at_cut(
-    ledger: &LedgerStore, source: &RetainedSourceInput, anchor: &Anchor, at: Instant,
-    ready: &mut BTreeMap<ContextRef, bool>,
-) -> Result<bool, CeilingInputError> {
-    if !reference_at_cut(ledger, source.committed, anchor, at, ready) { return Ok(false); }
-    if let Some(audit) = &source.material {
-        if !reference_at_cut(ledger, material_binding_reference(audit)?, anchor, at, ready)
-            || source_input_checked_at(source)?.is_some_and(|checked_at| checked_at > at)
-        { return Ok(false); }
-    }
-    Ok(true)
-}
 fn interval(movement: &RateBasisMovement) -> Result<TimeInterval, CeilingInputError> {
     TimeInterval::new(Instant::from_unix_seconds(movement.effective.start_unix_seconds()),
         Instant::from_unix_seconds(movement.effective.end_unix_seconds()))
@@ -241,7 +211,7 @@ pub(crate) fn resolve_ceiling(
     // notice sources below are selected at the independently served cut; never
     // reuse a memoized eligibility result across these different times.
     ready.clear();
-    restrictions = join(&restrictions, &mapping.restrictions)?;
+    restrictions = restrictions.join(&mapping.restrictions)?;
     let mut refs: BTreeSet<_> = mapping.refs.into_iter().collect();
     let mut selected_bases = BTreeMap::new();
     for basis in input.basis_specs() {
@@ -253,7 +223,7 @@ pub(crate) fn resolve_ceiling(
                     if stored.selection.cut() != &legal_cut {
                         return Err(CeilingInputError::Invalid("ceiling basis legal authority cut"));
                     }
-                    restrictions = join(&restrictions, &stored.restrictions)?;
+                    restrictions = restrictions.join(&stored.restrictions)?;
                     refs.extend(stored.evidence_refs.iter().copied());
                     selected.insert(instrument.clone(), stored);
                 },
@@ -272,7 +242,7 @@ pub(crate) fn resolve_ceiling(
                 if stored.selection.cut() != &legal_cut {
                     return Err(CeilingInputError::Invalid("ceiling price legal authority cut"));
                 }
-                restrictions = join(&restrictions, &stored.restrictions)?;
+                restrictions = restrictions.join(&stored.restrictions)?;
                 refs.extend(stored.evidence_refs.iter().copied());
                 legal.insert(role, stored);
             },
@@ -287,7 +257,7 @@ pub(crate) fn resolve_ceiling(
                 if resolved.cut != cut || resolved.legal_cut != legal_cut || resolved.source_cut != source_cut
                     || resolved.selection.cut() != &legal_cut
                 { return Err(CeilingInputError::Invalid("ceiling notice must retain the same native authority cuts")); }
-                restrictions = join(&restrictions, &resolved.restrictions)?;
+                restrictions = restrictions.join(&resolved.restrictions)?;
                 refs.extend(resolved.evidence_refs.iter().copied());
                 Some(resolved)
             },

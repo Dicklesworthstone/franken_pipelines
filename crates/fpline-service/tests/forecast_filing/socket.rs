@@ -27,7 +27,7 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
     // CLI uses the real socket handler, including kernel peer authentication.
     assert_eq!(registration.source.question_id, signed::QUESTION);
     assert_ne!(registration.before_source, rig.commit.anchor);
-    let recorded = if matches!(number, 94 | 95) {
+    let recorded = if matches!(number, 94 | 95 | 966) {
         let at = cos_rpc_common::at(35).unix_seconds();
         assert_eq!(registration.receipt, signed::signed_receipt_at(
             &registration.policy, registration.commitment, at, at - 1, at + 1));
@@ -41,10 +41,11 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
         }
     };
     assert_eq!(recorded.exit, ExitCode::Ok, "{}", recorded.human);
-    if number == 95 {
+    if matches!(number, 95 | 966) {
         rig = rig.reopen();
         signed::log(&mut rig.node);
     }
+    if number == 966 { rig.configure(); }
     rig.set_time(later_cut.unwrap_or(20) + 10);
     let uid = fpline_runtime::unix_peer::current_process_uid()?;
     let mut roles = BTreeSet::from([ServiceRoleCap::OperatorRead, ServiceRoleCap::FilingWrite]);
@@ -69,7 +70,7 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
     } else {
         issue("reader", roles, &private)?;
     }
-    if number == 95 {
+    if matches!(number, 95 | 966) {
         issue("independent-reviewer", BTreeSet::from([ServiceRoleCap::PublicRead,
             ServiceRoleCap::OperatorRead, ServiceRoleCap::RepairAdmin]), &reviewer)?;
     }
@@ -84,7 +85,19 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
     let script = if number == 94 { "tests/e2e/bd094_comparators".to_owned() }
         else if number == 95 { "tests/e2e/bd095_t1_register".to_owned() }
         else { format!("tests/e2e/bd-{number}.sh") };
-    let mut child = Command::new("bash").arg(root.join(script))
+    let mut command = Command::new("bash");
+    let heads = rig.node.ledger().all_heads();
+    let roots = rig.node.cas().published_roots().clone();
+    if number == 966 {
+        let xtask = std::env::var_os("XTASK_BIN").map(PathBuf::from)
+            .unwrap_or_else(|| daemon.with_file_name("xtask"));
+        command.env("XTASK_BIN", xtask.canonicalize()?)
+            .env("BD966_FILING_CUT", &rig.commit.anchor)
+            .env("BD966_PROFILE", if cfg!(feature = "projection-segments") { "m0-kill-fsql" }
+                else if cfg!(feature = "projection-fsqlite") { "m0" }
+                else { "m0-service-only" });
+    }
+    let mut child = command.current_dir(root).arg(root.join(script))
         .env("FPLINED_BIN", daemon)
         .env("FPLINE_BIN", cli.canonicalize()?)
         .env("FPLINE_TESTLOG_OUT", &log)
@@ -127,6 +140,10 @@ pub(super) fn run(number: u16, daemon: &Path, later_cut: Option<i64>,
     let run = child.wait_with_output()?;
     let bytes = std::fs::read(&log)?;
     let records = fpline_formats::testlog::decode(&bytes).expect("valid FMT-TESTLOG-1");
+    if number == 966 {
+        assert_eq!(heads, rig.node.ledger().all_heads(), "read altered ledger");
+        assert_eq!(roots, *rig.node.cas().published_roots(), "read altered CAS roots");
+    }
     assert!(run.status.success(), "BD-{number} {:?}, log {log:?}: {} {}",
         run.status.code(), String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     Ok(records)

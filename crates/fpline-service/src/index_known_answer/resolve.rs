@@ -5,45 +5,31 @@ use fpline_claim::{DisclosureForm, DisclosureVenue, FilingDecisionScope, Label,
     Projected, RecordError, Restriction, ScopeId, SourceRestrictions, ViewContext,
     project_filing_calculation};
 use fpline_envelope::json;
-use fpline_ledger::{Anchor, ContextId, ContextRef};
-use fpline_time::Instant;
+use fpline_ledger::{Anchor, ContextId};
 use fpline_units::Registry;
 
 use crate::ServiceNode;
 use crate::ceiling_inputs::{CeilingInput, CeilingSeedSpec, guard_ceiling_input, resolve_ceiling};
-use crate::filing_store::operationally_available;
-use crate::harvest_store::{VerifiedSourceInput, guard_source_inputs, material_binding_reference,
-    project_source_inputs, source_input_checked_at, verify_capture_evidence};
+use crate::harvest_store::{VerifiedSourceInput, guard_source_inputs, project_source_inputs,
+    reference_at_cut, source_at_cut, verify_capture_evidence};
 use crate::index_capture::IndexKnownAnswer;
 use crate::pct_inputs::{PctInput, guard_pct_input, resolve_pct};
 
 use super::{Comparison, oracle::{MAX_BYTES, MAX_ROWS, Oracle}, wire};
-
-fn join(left: &SourceRestrictions, right: &SourceRestrictions) -> Option<SourceRestrictions> {
-    Some(SourceRestrictions { label: left.label.join(&right.label).ok()?,
-        rights: left.rights.join(&right.rights).ok()? })
-}
-
-fn available(node: &ServiceNode, reference: ContextRef, anchor: &Anchor, at: Instant,
-    ready: &mut BTreeMap<ContextRef, bool>) -> bool {
-    reference.seq <= anchor.contexts.get(&reference.context).map_or(0, |head| head.seq)
-        && operationally_available(&node.ledger, reference, at, ready)
-}
 
 fn oracle(node: &ServiceNode, input: &IndexKnownAnswer, anchor: &Anchor,
     context: &ViewContext<'_>) -> Option<(Oracle, VerifiedSourceInput)> {
     let source = &input.oracle;
     let at = anchor.record_time.observed_at();
     let mut ready = BTreeMap::new();
-    if at > context.viewer.at() || !available(node, source.committed, anchor, at, &mut ready)
-        || source_input_checked_at(source).ok()?.is_some_and(|checked| checked > at) { return None; }
-    if let Some(audit) = &source.material
-        && !available(node, material_binding_reference(audit).ok()?, anchor, at, &mut ready) { return None; }
+    if at > context.viewer.at() || !source_at_cut(&node.ledger, source, anchor, at, &mut ready).ok()? {
+        return None;
+    }
     let Projected::Visible(mut verified) = project_source_inputs(
         &node.ledger, &node.cas, &[source], context).ok()? else { return None; };
     let verified = verified.pop()?;
     if verified.metadata.size > MAX_BYTES || verified.metadata.retrieved_at > at
-        || verified.refs.iter().any(|reference| !available(node, *reference, anchor, at, &mut ready)) { return None; }
+        || verified.refs.iter().any(|reference| !reference_at_cut(&node.ledger, *reference, anchor, at, &mut ready)) { return None; }
     let evidence = verify_capture_evidence(&node.ledger, &node.cas, &source.raw).ok()?;
     if evidence.scope().world != input.scope.world || evidence.admission().sequence != source.committed.seq
         || evidence.admission().witness != source.committed.digest
@@ -105,8 +91,8 @@ pub(super) fn resolve(node: &ServiceNode, input: &IndexKnownAnswer,
         // owner mapping, legal source, or notice/BLS evidence.
         if restrictions.rights.sources().iter().any(|right|
             right.source.as_bytes() == input.oracle.raw.source_sha256.as_bytes()) { visible = false; }
-        match join(&declared, &restrictions) {
-            Some(joined) => declared = joined, None => visible = false,
+        match declared.join(&restrictions) {
+            Ok(joined) => declared = joined, Err(_) => visible = false,
         }
     };
     for declaration in ceilings {
@@ -134,13 +120,13 @@ pub(super) fn resolve(node: &ServiceNode, input: &IndexKnownAnswer,
     for declaration in ceilings {
         let Projected::Visible(resolved) = resolve_ceiling(&node.ledger, &node.cas, declaration,
             &input.scope, anchor, registry, context).ok()? else { return None; };
-        restrictions = join(&restrictions, &resolved.restrictions)?;
+        restrictions = restrictions.join(&resolved.restrictions).ok()?;
         resolved_ceilings.push((*declaration, resolved));
     }
     for declaration in pcts {
         let Projected::Visible(resolved) = resolve_pct(&node.ledger, &node.cas, declaration,
             &input.scope, anchor, registry, context).ok()? else { return None; };
-        restrictions = join(&restrictions, &resolved.restrictions)?;
+        restrictions = restrictions.join(&resolved.restrictions).ok()?;
         resolved_pcts.push((*declaration, resolved));
     }
     usage.sources.retain(|source, _| restrictions.rights.sources().contains(source));

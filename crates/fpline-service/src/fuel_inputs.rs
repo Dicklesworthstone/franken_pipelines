@@ -13,11 +13,12 @@ pub use codec::{decode_cross_schedule_input, encode_cross_schedule_input, MAX_CR
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt};
 
+use crate::filing_access::permitted;
 use fpline_claim::{
     ClaimError, DisclosureForm, DisclosureVenue, FilingDecisionScope, FilingFactId,
     FilingFactView, FilingQuery, FilingQueryError, FilingReadMode, FilingVintagePolicy,
     Label, Projected, QueryCut, Recipient, RecordError, Restriction, ScopeId,
-    SourceRestrictions, ViewContext, project_filing_calculation,
+    SourceRestrictions, ViewContext,
     filing_quarters::{FilingQuarterInputs, FilingQuarterSource},
 };
 use fpline_core::Digest;
@@ -372,7 +373,7 @@ pub(crate) fn resolve_cross_schedule(
     let mut ready = BTreeMap::new();
     for evidence in captured {
         material_sources.insert(evidence.metadata.source_sha256);
-        restrictions = join(&restrictions, &evidence.restrictions)?;
+        restrictions = restrictions.join(&evidence.restrictions)?;
         for reference in evidence.refs {
             if reference.seq > anchor.contexts.get(&reference.context).map_or(0, |head| head.seq)
                 || !operationally_available(ledger, reference, at, &mut ready)
@@ -383,7 +384,7 @@ pub(crate) fn resolve_cross_schedule(
     if !permitted(scope, &restrictions, context) { return Ok(Projected::NotFound); }
     let Projected::Visible(state) = filing_consumer_state(ledger, cas, scope, registry, context, anchor, at)?
         else { return Ok(Projected::NotFound); };
-    restrictions = join(&restrictions, &state.restrictions)?;
+    restrictions = restrictions.join(&state.restrictions)?;
     refs.extend(state.refs.iter().copied());
     if refs.len() > MAX_REFS { return Err(FuelInputError::Invalid("cross-schedule evidence exceeds its reference bound")); }
     if !permitted(scope, &restrictions, context) { return Ok(Projected::NotFound); }
@@ -444,7 +445,7 @@ pub(crate) fn resolve_cross_schedule(
         let Projected::Visible(resolved) = resolve_cer_input(ledger, cas, cer, &snapshot, case,
             &state, &material_sources, anchor, &input.sender_taint, context)?
             else { return Ok(Projected::NotFound); };
-        restrictions = join(&restrictions, &resolved.restrictions)?;
+        restrictions = restrictions.join(&resolved.restrictions)?;
         refs.extend(resolved.evidence_refs);
         sources.extend(resolved.filing_sources);
         comparisons.insert(key.clone(), resolved.comparison);
@@ -490,23 +491,23 @@ fn declared_restrictions(input: &CrossScheduleInput) -> Option<SourceRestriction
     let mut restrictions = snapshot.admission.restrictions.clone();
     restrictions.label = restrictions.label.join(&input.sender_taint).ok()?
         .join(&Label::new([Restriction::Internal]).ok()?).ok()?;
-    restrictions = join(&restrictions, &input.mapping.restrictions).ok()?;
-    restrictions = join(&restrictions, &input.tolerance.restrictions).ok()?;
-    for evidence in &input.evidence { restrictions = join(&restrictions, &evidence.restrictions).ok()?; }
+    restrictions = restrictions.join(&input.mapping.restrictions).ok()?;
+    restrictions = restrictions.join(&input.tolerance.restrictions).ok()?;
+    for evidence in &input.evidence { restrictions = restrictions.join(&evidence.restrictions).ok()?; }
     for explanation in input.explanations.values() {
-        restrictions = join(&restrictions, &explanation.admission.restrictions).ok()?;
+        restrictions = restrictions.join(&explanation.admission.restrictions).ok()?;
     }
     for case in &snapshot.cases {
         for line in &case.annual_quarters {
             for quarter in &line.quarters {
-                restrictions = join(&restrictions, &quarter.contract.admission.restrictions).ok()?;
+                restrictions = restrictions.join(&quarter.contract.admission.restrictions).ok()?;
             }
         }
     }
     for cer in input.cer.values() {
-        restrictions = join(&restrictions, &cer.restrictions(&input.sender_taint).ok()?).ok()?;
+        restrictions = restrictions.join(&cer.restrictions(&input.sender_taint).ok()?).ok()?;
         for quarter in cer.spec.quarterly_receipts.values() {
-            restrictions = join(&restrictions, &quarter.contract.admission.restrictions).ok()?;
+            restrictions = restrictions.join(&quarter.contract.admission.restrictions).ok()?;
         }
     }
     let covered = |sha: &fpline_claim::SourceSha256| sha.as_bytes() != &[0; 32]
@@ -529,13 +530,6 @@ fn declared_restrictions(input: &CrossScheduleInput) -> Option<SourceRestriction
     Some(restrictions)
 }
 
-fn join(left: &SourceRestrictions, right: &SourceRestrictions) -> Result<SourceRestrictions, FuelInputError> {
-    Ok(SourceRestrictions { label: left.label.join(&right.label)?, rights: left.rights.join(&right.rights)? })
-}
-fn permitted(scope: &FilingDecisionScope, restrictions: &SourceRestrictions, context: &ViewContext<'_>) -> bool {
-    matches!(project_filing_calculation(&scope.world, &[], &[restrictions], &Label::public(), context,
-        || Ok::<(), RecordError>(())), Ok(Projected::Visible(Ok(()))))
-}
 fn case_sources(case: &fpline_regscreen::cross_schedule_fuel::CrossScheduleCase) -> Vec<&FilingQuarterSource> {
     let mut result = Vec::new();
     if let Some(stations) = &case.station_fuel {

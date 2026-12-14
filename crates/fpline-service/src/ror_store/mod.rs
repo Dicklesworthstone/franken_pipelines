@@ -172,9 +172,6 @@ fn check_key(key: &str) -> Result<(), RorStoreError> {
     }
     Ok(())
 }
-fn join(left: &SourceRestrictions, right: &SourceRestrictions) -> Result<SourceRestrictions, RorStoreError> {
-    Ok(SourceRestrictions { label: left.label.join(&right.label)?, rights: left.rights.join(&right.rights)? })
-}
 fn internal(source: &SourceRestrictions, sender: &Label) -> Result<SourceRestrictions, RorStoreError> {
     Ok(SourceRestrictions { label: source.label.join(sender)?.join(&Label::new([Restriction::Internal])?)?,
         rights: source.rights.clone() })
@@ -234,13 +231,13 @@ fn project_inputs(ledger: &LedgerStore, cas: &CasStore, inputs: &[&RetainedSourc
 }
 fn declared_restrictions(input: &ReturnPopulationInput) -> Result<SourceRestrictions, RorStoreError> {
     let mut restrictions = input.mapping.spec().admission.restrictions.clone();
-    for card in &input.mapping.spec().cards { restrictions = join(&restrictions, &card.admission.restrictions)?; }
+    for card in &input.mapping.spec().cards { restrictions = restrictions.join(&card.admission.restrictions)?; }
     internal(&restrictions, &input.sender_taint)
 }
 fn combined_restrictions(input: &ReturnPopulationInput, captures: &[&RetainedSourceInput])
     -> Result<SourceRestrictions, RorStoreError> {
     let mut restrictions = declared_restrictions(input)?;
-    for capture in captures { restrictions = join(&restrictions, &capture.restrictions)?; }
+    for capture in captures { restrictions = restrictions.join(&capture.restrictions)?; }
     Ok(restrictions)
 }
 fn verify_pins(input: &ReturnPopulationInput, captures: &[&RetainedSourceInput]) -> Result<(), RorStoreError> {
@@ -297,7 +294,7 @@ fn bind_admission(original: &FilingAdmission, event: &PopulationEvent, committed
     let available = later_availability(original.available_to_decider, event.available_to_decider)?;
     Ok(FilingAdmission { sequence: committed.seq, ordinal: 0,
         available_to_decider: later_availability(available, AvailabilityTime::Supported(record_time.supported()))?,
-        witness: committed.digest, restrictions: join(&original.restrictions, &event.restrictions)? })
+        witness: committed.digest, restrictions: original.restrictions.join(&event.restrictions)? })
 }
 fn deltas(event: &PopulationEvent, root: Digest, bytes: Vec<u8>) -> Result<Vec<DeltaRecord>, RorStoreError> {
     Ok(vec![DeltaRecord { subject: event.digest()?.to_hex(), kind: POPULATION_KIND.into(), lane: "operator".into(),

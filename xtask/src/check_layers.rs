@@ -1933,6 +1933,21 @@ mod tests {
     }
 
     #[test]
+    fn bd966_a_conversion_kernel_cannot_depend_on_its_service_adapter() {
+        let mut meta = clean_m0_metadata();
+        let profile = clean_m0_profile();
+        let budgets = load_repo_budgets();
+        assert_eq!(eval(&meta, &profile, &budgets).verdict, "PASS");
+        meta.resolve_nodes.get_mut(&ws_id("fpline-units")).unwrap().deps.push(ResolveEdge {
+            pkg_id: ws_id("fpline-service"), name: "fpline_service".into(), kinds: vec![None],
+        });
+        let report = eval(&meta, &profile, &budgets);
+        assert_eq!(report.verdict, "FAIL");
+        assert!(report.diagnostics.iter().any(|d| d.check == "check-layers::upward_edge"
+            && d.from_crate == "fpline-units" && d.to_crate.as_deref() == Some("fpline-service")));
+    }
+
+    #[test]
     fn upward_edge() {
         let mut meta = clean_m0_metadata();
         meta.resolve_nodes.get_mut(&ws_id("fpline-claim")).unwrap().deps.push(ResolveEdge {

@@ -3,6 +3,7 @@
 //! current recipient's disclosure grant or qualifies a publication witness.
 use super::*;
 use fpline_claim::{Restriction, SourceRestrictions};
+use fpline_ledger::Anchor;
 
 const MAX_MATERIAL_AUDIT_BYTES: usize = 1024 * 1024;
 const MAX_INPUT_RIGHTS: usize = 4096;
@@ -52,6 +53,32 @@ pub(crate) fn retain_source_input(capture: &CapturedBytes) -> Result<RetainedSou
 pub(crate) fn source_input_checked_at(input: &RetainedSourceInput) -> Result<Option<Instant>, CaptureError> {
     input.material.as_ref().map(|bytes| codec::decode_material(bytes)
         .map(|(_, _, checked_at, _)| checked_at)).transpose()
+}
+
+/// A reference must be both in the selected prefix and operationally available.
+/// The caller owns a fresh availability cache for this ledger and time.
+pub(crate) fn reference_at_cut(
+    ledger: &LedgerStore, reference: ContextRef, anchor: &Anchor, at: Instant,
+    ready: &mut BTreeMap<ContextRef, bool>,
+) -> bool {
+    reference.seq <= anchor.contexts.get(&reference.context).map_or(0, |head| head.seq)
+        && crate::filing_store::operationally_available(ledger, reference, at, ready)
+}
+
+/// Caller has completed current guards. Neither late commitment nor late
+/// material approval may leak into a historical calculation.
+pub(crate) fn source_at_cut(
+    ledger: &LedgerStore, source: &RetainedSourceInput, anchor: &Anchor, at: Instant,
+    ready: &mut BTreeMap<ContextRef, bool>,
+) -> Result<bool, CaptureError> {
+    if !reference_at_cut(ledger, source.committed, anchor, at, ready) { return Ok(false); }
+    if let Some(audit) = &source.material {
+        let reference = material_binding_reference(audit)?;
+        if !reference_at_cut(ledger, reference, anchor, at, ready)
+            || source_input_checked_at(source)?.is_some_and(|checked_at| checked_at > at)
+        { return Ok(false); }
+    }
+    Ok(true)
 }
 
 /// Metadata-only current guard for all effective handoffs and their original

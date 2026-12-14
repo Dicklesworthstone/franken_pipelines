@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use fpline_claim::{DisclosureForm, Existence, FilingRespondent, GuardedOutput, Projected, SourceRestrictions, ViewContext, guard};
 use fpline_core::hash::hash;
-use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, json};
+use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ledger::Anchor;
 use fpline_regscreen::rev_cos::RevenueRatio;
 use fpline_units::Registry;
@@ -33,8 +33,7 @@ impl ServiceNode {
             | "as_of" | "vintage" | "require_complete" | "allow_older_cut" | "draft_note"
             | "record_screen" | "expect_anchor"))
         { return invalid("Revenue/COS accepts carrier-year source selectors; amounts, basis rows, authority and coverage come from retained source records and their captured owner interpretation."); }
-        let Some(cid) = args.get("company_id").and_then(JsonValue::as_str).filter(|cid|
-            cid.len() == 7 && cid.strip_prefix('C').is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_digit())))
+        let Some(cid) = args.get("company_id").and_then(JsonValue::as_str).filter(|cid| crate::domain_verbs::is_cid(cid))
             else { return invalid("company_id must be an exact six-digit FERC CID."); };
         let Some(year) = args.get("year").and_then(json_u64).filter(|year| (1..=9998).contains(year))
             else { return invalid("year must select the declared annual Form 6 reporting year."); };
@@ -63,9 +62,7 @@ impl ServiceNode {
             self.prepare_rev_cos(session, verb, input, anchor, registry, reader, context)
                 .map(|prepared| self.rev_cos_reply(session, verb, prepared, require_complete))
         });
-        let mut reply = match prepared { Ok(Ok(reply)) => reply, Ok(Err(reply)) | Err(reply) => *reply };
-        reply.envelope = rebuild(&reply.envelope, Some(&cut.anchor_id), reply.envelope.data().clone());
-        reply
+        match prepared { Ok(Ok(reply)) => reply, Ok(Err(reply)) | Err(reply) => *reply }.at_screen_cut(&cut.anchor_id)
     }
 
     pub(crate) fn configured_rev_cos_input(
@@ -104,13 +101,10 @@ impl ServiceNode {
 
     fn rev_cos_reply(&self, session: &VerifiedSession, verb: &str, prepared: PreparedRevCos, require_complete: bool) -> ServiceReply {
         if require_complete && prepared.incomplete {
-            let mut reply = self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 270, "FilingIncomplete",
+            let reply = self.reply_refusal_for(Some(session), Some("CELL-SCR"), verb, 270, "FilingIncomplete",
                 "Revenue/COS completeness requires a usable filed ratio and fully evidenced, unconflicted revenue coverage; unavailable and unknown portions remain explicit.",
                 ExitCode::DomainLaw, vec![]);
-            let anchor = prepared.data.get("input_anchor").and_then(JsonValue::as_str).map(str::to_owned);
-            let mut data = reply.envelope.data().clone(); data.extend(prepared.data);
-            reply.envelope = rebuild(&reply.envelope, anchor.as_deref(), data);
-            reply
+            reply.with_screen_inputs(prepared.data)
         } else {
             self.reply_ok(verb, prepared.data.get("input_anchor").and_then(JsonValue::as_str).map(str::to_owned),
                 prepared.data, "Revenue/COS diagnostic computed from retained Page 700 filings and captured known-basis clause evidence; internal, screen-only.".into())
@@ -156,10 +150,4 @@ impl ServiceNode {
             Some(prepared.data)
         }).ok()?
     }
-}
-
-fn rebuild(envelope: &Envelope, anchor: Option<&str>, data: BTreeMap<String, JsonValue>) -> Envelope {
-    Envelope::new(EnvelopeSpec { event: envelope.event(), verb: envelope.verb().to_owned(), anchor: anchor.map(str::to_owned),
-        mode: envelope.mode(), data, certificate: None, warnings: vec![], refusal: envelope.refusal().cloned(),
-        next_actions: envelope.next_actions().to_vec() }).expect("preserve a valid source-backed revenue/COS envelope")
 }

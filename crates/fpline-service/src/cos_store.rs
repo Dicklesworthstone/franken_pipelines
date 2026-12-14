@@ -220,9 +220,6 @@ fn check_key(key: &str) -> Result<(), CosStoreError> {
     }
     Ok(())
 }
-fn join(left: &SourceRestrictions, right: &SourceRestrictions) -> Result<SourceRestrictions, CosStoreError> {
-    Ok(SourceRestrictions { label: left.label.join(&right.label)?, rights: left.rights.join(&right.rights)? })
-}
 fn internal(source: &SourceRestrictions, sender: &Label) -> Result<SourceRestrictions, CosStoreError> {
     Ok(SourceRestrictions { label: source.label.join(sender)?.join(&Label::new([Restriction::Internal])?)?,
         rights: source.rights.clone() })

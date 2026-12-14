@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use fpline_claim::{DisclosureForm, Existence, GuardedOutput, Projected, SourceRestrictions, ViewContext, guard};
 use fpline_core::hash::hash;
-use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, json};
+use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ledger::Anchor;
 use fpline_regscreen::pct::PctDisposition;
 use fpline_units::Registry;
@@ -63,9 +63,7 @@ impl ServiceNode {
             self.prepare_pct(session, verb, input, anchor, registry, reader, context)
                 .map(|prepared| self.pct_reply(session, verb, prepared, require_complete))
         });
-        let mut reply = match prepared { Ok(Ok(reply)) => reply, Ok(Err(reply)) | Err(reply) => *reply };
-        reply.envelope = rebuild(&reply.envelope, Some(&cut.anchor_id), reply.envelope.data().clone());
-        reply
+        match prepared { Ok(Ok(reply)) => reply, Ok(Err(reply)) | Err(reply) => *reply }.at_screen_cut(&cut.anchor_id)
     }
 
     pub(crate) fn configured_pct_input(
@@ -100,13 +98,10 @@ impl ServiceNode {
 
     fn pct_reply(&self, session: &VerifiedSession, verb: &str, prepared: PreparedPct, require_complete: bool) -> ServiceReply {
         if require_complete && prepared.undecidable {
-            let mut reply = self.reply_refusal_for(Some(session), Some("CELL-REG"), verb, 270, "FilingIncomplete",
+            let reply = self.reply_refusal_for(Some(session), Some("CELL-REG"), verb, 270, "FilingIncomplete",
                 "PCT is undecidable at this cut; missing inputs, zero denominators and exact threshold ties remain explicit.",
                 ExitCode::DomainLaw, vec![]);
-            let anchor = prepared.data.get("input_anchor").and_then(JsonValue::as_str).map(str::to_owned);
-            let mut data = reply.envelope.data().clone(); data.extend(prepared.data);
-            reply.envelope = rebuild(&reply.envelope, anchor.as_deref(), data);
-            reply
+            reply.with_screen_inputs(prepared.data)
         } else {
             self.reply_ok(verb, prepared.data.get("input_anchor").and_then(JsonValue::as_str).map(str::to_owned),
                 prepared.data, "PCT diagnostic computed from retained eTariff rates and filed Page 700 line 9 totals; screen-only.".into())
@@ -152,10 +147,4 @@ impl ServiceNode {
             Some(prepared.data)
         }).ok()?
     }
-}
-
-fn rebuild(envelope: &Envelope, anchor: Option<&str>, data: BTreeMap<String, JsonValue>) -> Envelope {
-    Envelope::new(EnvelopeSpec { event: envelope.event(), verb: envelope.verb().to_owned(), anchor: anchor.map(str::to_owned),
-        mode: envelope.mode(), data, certificate: None, warnings: vec![], refusal: envelope.refusal().cloned(),
-        next_actions: envelope.next_actions().to_vec() }).expect("preserve a valid source-backed PCT envelope")
 }

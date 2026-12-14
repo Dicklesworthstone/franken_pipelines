@@ -82,7 +82,7 @@ impl ServiceNode {
         eligible_refs(&self.ledger, &verified[0].refs, anchor, write.decided_at)?;
         let Projected::Visible(state) = filing_consumer_state(&self.ledger, &self.cas, scope,
             registry, context, anchor, write.decided_at)? else { return Ok(Projected::NotFound); };
-        let restrictions = internal(&join(&source.restrictions, &state.restrictions)?, &Label::public())?;
+        let restrictions = internal(&source.restrictions.join(&state.restrictions)?, &Label::public())?;
         if !permitted(&scope.world, &restrictions, source.raw.content_digest, context) {
             return Ok(Projected::NotFound);
         }
@@ -320,7 +320,7 @@ impl ServiceNode {
         eligible_refs(&self.ledger, &inputs[0].refs, anchor, event.decided_at)?;
         let Projected::Visible(state) = filing_consumer_state(&self.ledger, &self.cas, &event.scope,
             registry, context, anchor, event.decided_at)? else { return Ok(Projected::NotFound); };
-        let expected = internal(&join(&event.source.restrictions, &state.restrictions)?, &Label::public())?;
+        let expected = internal(&event.source.restrictions.join(&state.restrictions)?, &Label::public())?;
         let refs = bounded_refs(inputs[0].refs.iter().chain(&state.refs).copied())?;
         if event.restrictions != expected || event.refs != refs {
             return Err(CosStoreError::Integrity("Page 700 mapping source restrictions or causal dependencies differ"));
@@ -370,7 +370,7 @@ impl ServiceNode {
         eligible_refs(&self.ledger, &mapping_refs, anchor, operational_at)?;
         let Projected::Visible(state) = filing_consumer_state(&self.ledger, &self.cas, scope,
             registry, context, anchor, operational_at)? else { return Ok(Projected::NotFound); };
-        let restrictions = internal(&join(&mapping.event.restrictions, &state.restrictions)?, &request.sender)?;
+        let restrictions = internal(&mapping.event.restrictions.join(&state.restrictions)?, &request.sender)?;
         if !permitted(&scope.world, &restrictions, mapping.event.digest()?, context) { return Ok(Projected::NotFound); }
         let cut = query_cut(anchor, request.decided_at)?;
         let rules = rules(&mapping.event, bound.clone(), mapping.committed, cut.clone(), policy.clone())?;

@@ -193,11 +193,9 @@ impl ServiceNode {
             return self.reply_ok(verb, Some(cut.anchor_id), data,
                 "All six Keystone years agree with the captured filing and CER volumes and meet the one-percent reconciliation tolerance.".into());
         }
-        let mut reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270,
+        let reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270,
             "KeystoneComparisonMismatch", "The measured Keystone panel is incomplete or differs from its frozen comparison. Inspect the annual evidence.",
             ExitCode::DomainLaw, vec![]);
-        let mut fields = reply.envelope.data().clone(); fields.extend(data);
-        reply.envelope = rebuild(&reply.envelope, Some(&cut.anchor_id), fields);
-        reply
+        reply.with_comparison(cut.anchor_id, data)
     }
 }

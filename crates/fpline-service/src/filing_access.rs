@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 
 use fpline_claim::{
     ClaimError, DisclosureForm, DisclosurePolicy, DisclosureUse, DisclosureVenue, FilingDecisionScope, FilingFactId,
-    Projected, Recipient, ScopeId, ViewContext, ViewerContext,
+    Label, Projected, Recipient, RecordError, ScopeId, SourceRestrictions, ViewContext, ViewerContext,
+    project_filing_calculation,
 };
 use fpline_envelope::{ExitCode, JsonValue};
 use fpline_ledger::ContextId;
@@ -25,6 +26,17 @@ use crate::rev_cos_inputs::RevCosInput;
 use crate::ceiling_inputs::CeilingInput;
 use crate::filing_store::{FilingStoreError, StoredFilingView, read_fact};
 use crate::session::{ServiceRoleCap, VerifiedSession};
+
+/// Metadata preflight only. Every consumer must still project the actual inputs
+/// under the current read context before opening their material.
+pub(crate) fn permitted(scope: &FilingDecisionScope, restrictions: &SourceRestrictions, context: &ViewContext<'_>) -> bool {
+    matches!(project_filing_calculation(&scope.world, &[], &[restrictions], &Label::public(), context,
+        || Ok::<(), RecordError>(())), Ok(Projected::Visible(Ok(()))))
+}
+
+pub(crate) fn withheld<T, E>(value: &Result<Projected<T>, E>) -> bool {
+    matches!(value, Ok(Projected::NotFound | Projected::Redacted { .. }))
+}
 
 /// One owner-resolved use for an authenticated service principal. This is
 /// configuration, never a user-supplied claim that a source permits disclosure.

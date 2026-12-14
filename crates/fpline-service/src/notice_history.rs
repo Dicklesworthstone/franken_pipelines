@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use fpline_claim::SourceSha256;
-use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, json};
+use fpline_envelope::{ExitCode, JsonValue, json};
 
 use crate::{ServiceNode, ServiceReply, VerifiedSession};
 
@@ -72,17 +72,11 @@ impl ServiceNode {
                 ExitCode::DomainLaw, vec![]), &cut);
         }
         if !result.conforms {
-            let mut reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb,
+            let reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb,
                 270, "NoticeHistoryMismatch",
                 "The complete historical replay contains a mismatch or incomplete reconstruction. Inspect every version's captured expectation and source-backed result.",
                 ExitCode::DomainLaw, vec![]);
-            let mut data = reply.envelope.data().clone(); data.extend(result.data);
-            reply.envelope = Envelope::new(EnvelopeSpec {
-                event: reply.envelope.event(), verb: verb.to_owned(), anchor: Some(cut.anchor_id.clone()),
-                mode: reply.envelope.mode(), data, certificate: None, warnings: vec![],
-                refusal: reply.envelope.refusal().cloned(), next_actions: reply.envelope.next_actions().to_vec(),
-            }).expect("preserve bounded historical notice refusal");
-            return reply;
+            return reply.with_comparison(cut.anchor_id, result.data);
         }
         self.reply_ok(verb, Some(cut.anchor_id), result.data,
             "All fourteen captured notice versions agree at their retained replay cuts. This screen-only comparison requires separate independent gate evidence for qualification.".into())

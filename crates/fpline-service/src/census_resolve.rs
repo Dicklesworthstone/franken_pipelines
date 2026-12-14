@@ -11,25 +11,19 @@ use fpline_claim::{
 };
 use fpline_core::hash::hash;
 use fpline_envelope::JsonValue;
-use fpline_ledger::{Anchor, ContextId, ContextRef};
+use fpline_ledger::{Anchor, ContextId};
 use fpline_ratebase::census::{
     CensusPins, CensusResult, comparison::{CensusComparison, compare_measured_census},
     source::{Page520Selections, Page520Snapshot, Page520Taxonomy},
 };
-use fpline_time::{AvailabilityTime, Instant};
+use fpline_time::AvailabilityTime;
 use fpline_units::{Registry, RuntimeId};
 
 use crate::census_capture::Page520KnownAnswer;
 use crate::census_inputs::{self, CensusDocuments};
-use crate::filing_store::{filing_consumer_state, guard_filing_consumer_scope, operationally_available};
-use crate::harvest_store::{guard_source_inputs, material_binding_reference, project_source_inputs, source_input_checked_at};
+use crate::filing_store::{filing_consumer_state, guard_filing_consumer_scope};
+use crate::harvest_store::{guard_source_inputs, project_source_inputs, reference_at_cut, source_at_cut};
 use crate::ServiceNode;
-
-fn available(node: &ServiceNode, reference: ContextRef, anchor: &Anchor, at: Instant,
-    ready: &mut BTreeMap<ContextRef, bool>) -> bool {
-    reference.seq <= anchor.contexts.get(&reference.context).map_or(0, |head| head.seq)
-        && operationally_available(&node.ledger, reference, at, ready)
-}
 
 /// None deliberately merges hidden, unavailable, corrupt and unbound source
 /// inputs. No partial denominator or failed-row identity escapes that boundary.
@@ -60,10 +54,7 @@ pub(crate) fn resolve(node: &ServiceNode, input: &Page520KnownAnswer, anchor: &A
             Ok(Projected::Visible(()))) { return None; }
     }
     for source in &sources {
-        if !available(node, source.committed, anchor, at, &mut ready)
-            || source_input_checked_at(source).ok()?.is_some_and(|time| time > at) { return None; }
-        if let Some(audit) = &source.material
-            && !available(node, material_binding_reference(audit).ok()?, anchor, at, &mut ready) { return None; }
+        if !source_at_cut(&node.ledger, source, anchor, at, &mut ready).ok()? { return None; }
     }
     let source_context = ViewContext { usage: &source_usage, ..*context };
     let Projected::Visible(verified) = project_source_inputs(&node.ledger, &node.cas, &sources, &source_context).ok()?
@@ -74,7 +65,7 @@ pub(crate) fn resolve(node: &ServiceNode, input: &Page520KnownAnswer, anchor: &A
     let mut payloads = Vec::with_capacity(4);
     for (actual, source) in verified.iter().zip(&sources) {
         if actual.metadata.retrieved_at > at || actual.metadata.size > 16 * 1024 * 1024
-            || actual.refs.iter().any(|r| !available(node, *r, anchor, at, &mut ready)) { return None; }
+            || actual.refs.iter().any(|r| !reference_at_cut(&node.ledger, *r, anchor, at, &mut ready)) { return None; }
         let (_, bytes) = node.cas.get_verified(source.raw.cas_root).ok()?;
         if hash(&bytes) != source.raw.content_digest { return None; }
         payloads.push(bytes);
@@ -86,8 +77,7 @@ pub(crate) fn resolve(node: &ServiceNode, input: &Page520KnownAnswer, anchor: &A
         registry, context, anchor, at).ok()? else { return None; };
     let mut restrictions = state.restrictions.clone();
     for source in verified {
-        restrictions = SourceRestrictions { label: restrictions.label.join(&source.restrictions.label).ok()?,
-            rights: restrictions.rights.join(&source.restrictions.rights).ok()? };
+        restrictions = restrictions.join(&source.restrictions).ok()?;
     }
     let cut = QueryCut::new(RuntimeId::parse(&anchor.anchor_id).ok()?,
         anchor.contexts.get(&ContextId::CellFil)?.seq, documents.panel.cut).ok()?;

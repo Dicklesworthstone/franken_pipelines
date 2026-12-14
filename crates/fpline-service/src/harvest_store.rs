@@ -14,7 +14,8 @@ pub(crate) use feed::{material_binding_bytes, material_binding_reference, verify
 #[path = "harvest_input.rs"]
 mod input;
 pub(crate) use input::{RetainedSourceInput, VerifiedSourceInput, retain_source_input,
-    guard_source_inputs, project_source_inputs, encode_source_input, decode_source_input, source_input_checked_at};
+    guard_source_inputs, project_source_inputs, encode_source_input, decode_source_input, source_input_checked_at,
+    reference_at_cut, source_at_cut};
 
 use std::{collections::{BTreeMap, BTreeSet}, fmt, io::Read};
 use fpline_claim::{

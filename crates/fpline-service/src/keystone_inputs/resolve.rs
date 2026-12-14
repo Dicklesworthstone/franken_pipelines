@@ -1,8 +1,9 @@
 //! Guarded recovery and the source adapter for the shared BD-080 engine.
 use super::*;
+use crate::filing_access::permitted;
 use fpline_claim::{
     Existence, FilingQuery, FilingReadMode, FilingSelection, GuardedOutput,
-    Restriction, RightsManifest, guard, project_filing_calculation,
+    Restriction, RightsManifest, guard,
 };
 use fpline_core::hash::hash;
 use fpline_cos::annual_period;
@@ -18,14 +19,10 @@ use fpline_regscreen::{
 use fpline_units::{Rational, RoundingMode, RuntimeId};
 use crate::filing_store::{filing_consumer_state, guard_filing_consumer_scope, operationally_available};
 use crate::harvest_store::{
-    guard_source_inputs, material_binding_reference, project_source_inputs, source_input_checked_at,
+    guard_source_inputs, project_source_inputs, source_at_cut,
 };
 
 const MAX_REFS: usize = 32_768;
-
-fn join(left: &SourceRestrictions, right: &SourceRestrictions) -> Result<SourceRestrictions, KeystoneInputError> {
-    Ok(SourceRestrictions { label: left.label.join(&right.label)?, rights: left.rights.join(&right.rights)? })
-}
 
 fn source_restrictions(input: &KeystoneInput) -> Result<SourceRestrictions, KeystoneInputError> {
     let mut restrictions = SourceRestrictions {
@@ -33,14 +30,10 @@ fn source_restrictions(input: &KeystoneInput) -> Result<SourceRestrictions, Keys
             .join(&input.spec.admission.restrictions.label)?,
         rights: RightsManifest::new([])?,
     };
-    for source in input.retained_sources() { restrictions = join(&restrictions, &source.restrictions)?; }
+    for source in input.retained_sources() { restrictions = restrictions.join(&source.restrictions)?; }
     Ok(restrictions)
 }
 
-fn permitted(scope: &FilingDecisionScope, restrictions: &SourceRestrictions, context: &ViewContext<'_>) -> bool {
-    matches!(project_filing_calculation(&scope.world, &[], &[restrictions], &Label::public(), context,
-        || Ok::<(), RecordError>(())), Ok(Projected::Visible(Ok(()))))
-}
 
 /// The full declaration, every raw capture, and the complete filing scope are
 /// metadata-guarded before source-dependent diagnostics or any CAS verification.
@@ -53,7 +46,7 @@ fn preflight(
         || input.retained_sources().iter().any(|source| source.world != scope.world)
     { return Ok(Projected::NotFound); }
     let Ok(retained) = source_restrictions(input) else { return Ok(Projected::NotFound); };
-    let Ok(declared) = join(&retained, &input.spec.admission.restrictions) else { return Ok(Projected::NotFound); };
+    let Ok(declared) = retained.join(&input.spec.admission.restrictions) else { return Ok(Projected::NotFound); };
     let covered = |source: &SourceSha256| source.as_bytes() != &[0; 32]
         && declared.rights.sources().iter().any(|right| right.source.as_bytes() == source.as_bytes());
     if !covered(&input.spec.mapping_source)
@@ -80,23 +73,6 @@ fn preflight(
         anchor.record_time.observed_at())?, Projected::Visible(()))
     { return Ok(Projected::NotFound); }
     Ok(Projected::Visible(declared))
-}
-
-fn source_at_cut(
-    ledger: &LedgerStore, source: &RetainedSourceInput, anchor: &Anchor, at: Instant,
-    ready: &mut BTreeMap<ContextRef, bool>,
-) -> Result<bool, KeystoneInputError> {
-    if source.committed.seq > anchor.contexts.get(&source.committed.context).map_or(0, |head| head.seq)
-        || !operationally_available(ledger, source.committed, at, ready)
-    { return Ok(false); }
-    if let Some(audit) = &source.material {
-        let reference = material_binding_reference(audit)?;
-        if reference.seq > anchor.contexts.get(&reference.context).map_or(0, |head| head.seq)
-            || !operationally_available(ledger, reference, at, ready)
-            || source_input_checked_at(source)?.is_some_and(|checked_at| checked_at > at)
-        { return Ok(false); }
-    }
-    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -165,8 +141,8 @@ pub(crate) fn resolve_keystone_with_legacy_source(
     let mut material_sources = BTreeSet::new();
     for source in &verified {
         if source.metadata.retrieved_at > at { return Err(KeystoneError::Lookahead.into()); }
-        cer_restrictions = join(&cer_restrictions, &source.restrictions)?;
-        restrictions = join(&restrictions, &source.restrictions)?;
+        cer_restrictions = cer_restrictions.join(&source.restrictions)?;
+        restrictions = restrictions.join(&source.restrictions)?;
         material_sources.insert(source.metadata.source_sha256);
         for reference in &source.refs {
             if reference.seq > anchor.contexts.get(&reference.context).map_or(0, |head| head.seq)
@@ -251,7 +227,7 @@ pub(crate) fn resolve_keystone_with_legacy_source(
 
     let Projected::Visible(state) = filing_consumer_state(ledger, cas, scope, registry, context, anchor, at)?
         else { return Ok(Projected::NotFound); };
-    restrictions = join(&restrictions, &state.restrictions)?;
+    restrictions = restrictions.join(&state.restrictions)?;
     refs.extend(state.refs.iter().copied());
     if refs.len() > MAX_REFS { return Err(KeystoneInputError::Invalid("Keystone evidence exceeds its reference bound")); }
     if !permitted(scope, &restrictions, context) { return Ok(Projected::NotFound); }

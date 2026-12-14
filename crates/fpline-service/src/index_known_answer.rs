@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use fpline_claim::SourceSha256;
-use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, json};
+use fpline_envelope::{ExitCode, JsonValue, json};
 
 use crate::{ServiceNode, ServiceReply, VerifiedSession};
 use crate::daemon::json_u64;
@@ -81,17 +81,11 @@ impl ServiceNode {
                 ExitCode::DomainLaw, vec![]), &cut);
         }
         if !result.conforms {
-            let mut reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb,
+            let reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb,
                 270, "IndexComparisonMismatch",
                 "The source-resolved annual cohort differs from its captured comparison. Inspect the exact price roles, notice factors, ceiling bounds and signed PCT gaps.",
                 ExitCode::DomainLaw, vec![]);
-            let mut data = reply.envelope.data().clone(); data.extend(result.data);
-            reply.envelope = Envelope::new(EnvelopeSpec {
-                event: reply.envelope.event(), verb: verb.to_owned(), anchor: Some(cut.anchor_id.clone()),
-                mode: reply.envelope.mode(), data, certificate: None, warnings: vec![],
-                refusal: reply.envelope.refusal().cloned(), next_actions: reply.envelope.next_actions().to_vec(),
-            }).expect("preserve bounded index comparison refusal");
-            return reply;
+            return reply.with_comparison(cut.anchor_id, result.data);
         }
         self.reply_ok(verb, Some(cut.anchor_id), result.data,
             "The declared annual cohort agrees with its captured comparison; this screen-only result does not verify the full historical suite or qualify KA-RB-02.".into())

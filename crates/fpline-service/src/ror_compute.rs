@@ -11,7 +11,7 @@ use fpline_claim::{
     ScopeId, SourceRestrictions, ViewContext, guard, project_filing_calculation,
 };
 use fpline_core::{Digest, hash::hash};
-use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, json};
+use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ledger::{Anchor, ContextId, ContextRef};
 use fpline_regscreen::ror_interval::{
     self, BaseTiming, CellPosition, Construction, ConstructionUnavailable,
@@ -124,10 +124,8 @@ impl ServiceNode {
             | "as_of" | "vintage" | "allow_older_cut" | "rank" | "metric" | "draft_note"
             | "record_screen" | "expect_anchor"))
         { return usage("Return screening accepts source selectors, not monetary operands, medians, cards or source permissions."); }
-        let Some(cid) = args.get("company_id").and_then(JsonValue::as_str).filter(|cid| {
-            let bytes = cid.as_bytes();
-            bytes.len() == 7 && bytes[0] == b'C' && bytes[1..].iter().all(u8::is_ascii_digit)
-        }) else { return usage("company_id must be a canonical six-digit FERC CID."); };
+        let Some(cid) = args.get("company_id").and_then(JsonValue::as_str).filter(|cid| crate::domain_verbs::is_cid(cid))
+            else { return usage("company_id must be a canonical six-digit FERC CID."); };
         let Some(year) = args.get("year").and_then(json_u64).filter(|year| (1900..=9998).contains(year))
             else { return usage("year must be an annual reporting year from 1900 through 9998."); };
         match args.get("vintage") {
@@ -150,9 +148,9 @@ impl ServiceNode {
             self.prepare_return(session, verb, cid, year as i32, anchor, registry, reader, context, None)
                 .map(|prepared| self.return_reply(session, verb, prepared.data, rank))
         });
-        pin_reply(match result {
+        match result {
             Ok(Ok(reply)) => reply, Ok(Err(reply)) | Err(reply) => *reply,
-        }, &cut.anchor_id)
+        }.at_screen_cut(&cut.anchor_id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -193,7 +191,7 @@ impl ServiceNode {
         // diagnostic. A missing member cannot remove its source permissions.
         let mut restrictions = mapping_restrictions(input).ok_or_else(unavailable)?;
         if let Some(loaded) = &retained {
-            restrictions = join(&restrictions, &loaded.restrictions).ok_or_else(unavailable)?;
+            restrictions = restrictions.join(&loaded.restrictions).map_err(|_| unavailable())?;
         }
         if !matches!(project_filing_calculation(&spec.scope.world, &[], &[&restrictions],
             &Label::public(), context, || Ok::<(), RecordError>(())), Ok(Projected::Visible(Ok(()))))
@@ -209,7 +207,7 @@ impl ServiceNode {
         let state = match filing_consumer_state(&self.ledger, &self.cas, &reader.scope, registry, context, anchor, at) {
             Ok(Projected::Visible(state)) => state, _ => return Err(unavailable()),
         };
-        restrictions = join(&restrictions, &state.restrictions).ok_or_else(unavailable)?;
+        restrictions = restrictions.join(&state.restrictions).map_err(|_| unavailable())?;
         let mut inputs = Vec::with_capacity(spec.members.len());
         let mut query_error = None;
         for member in &spec.members {
@@ -272,11 +270,9 @@ impl ServiceNode {
             Some((270, "FilingIncomplete", "Required qualified filing inputs do not support three return constructions."))
         } else { None };
         if let Some((code, title, message)) = refusal {
-            let mut reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb,
+            let reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb,
                 code, title, message, ExitCode::DomainLaw, vec![]);
-            let mut merged = reply.envelope.data().clone(); merged.extend(data);
-            reply.envelope = rebuild(&reply.envelope, reply.envelope.anchor(), merged);
-            reply
+            reply.map_screen(|spec| spec.data.extend(data))
         } else {
             self.reply_ok(verb, data.get("input_anchor").and_then(JsonValue::as_str).map(str::to_owned), data,
                 "Total-capital return screen computed from the declared population and retained filing evidence; screen-only.".into())
@@ -445,12 +441,9 @@ fn mapping_restrictions(input: &ReturnPopulationInput) -> Option<SourceRestricti
     for card in &spec.cards {
         if !card.admission.restrictions.rights.sources().iter().any(|source|
             source.source.as_bytes() == card.source_sha256.as_bytes()) { return None; }
-        result = join(&result, &card.admission.restrictions)?;
+        result = result.join(&card.admission.restrictions).ok()?;
     }
     Some(result)
-}
-fn join(a: &SourceRestrictions, b: &SourceRestrictions) -> Option<SourceRestrictions> {
-    Some(SourceRestrictions { label: a.label.join(&b.label).ok()?, rights: a.rights.join(&b.rights).ok()? })
 }
 fn object<const N: usize>(fields: [(&str, JsonValue); N]) -> JsonValue {
     JsonValue::Object(fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect())
@@ -637,12 +630,4 @@ fn return_data(view: &ReturnPopulationView, inputs: &[ReturnMemberInputs], state
         }
     }
     Some(data)
-}
-fn rebuild(envelope: &Envelope, anchor: Option<&str>, data: BTreeMap<String, JsonValue>) -> Envelope {
-    Envelope::new(EnvelopeSpec { event: envelope.event(), verb: envelope.verb().to_owned(), anchor: anchor.map(str::to_owned),
-        mode: envelope.mode(), data, certificate: None, warnings: vec![], refusal: envelope.refusal().cloned(),
-        next_actions: envelope.next_actions().to_vec() }).expect("bounded return screen retains its envelope status")
-}
-fn pin_reply(mut reply: ServiceReply, anchor: &str) -> ServiceReply {
-    reply.envelope = rebuild(&reply.envelope, Some(anchor), reply.envelope.data().clone()); reply
 }

@@ -1,6 +1,6 @@
 //! Read-only known-answer replay over the installed Page 520 source panel.
 use std::collections::BTreeMap;
-use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, json};
+use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_claim::SourceSha256;
 
 use crate::{ServiceNode, ServiceReply, VerifiedSession};
@@ -93,17 +93,10 @@ impl ServiceNode {
             limit /= 2;
         };
         if known_answer && !comparison.agrees() {
-            let mut reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270, "CensusComparisonMismatch",
+            let reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, 270, "CensusComparisonMismatch",
                 "The measured census differs from the frozen comparison. Inspect the exact tallies and changed membership.",
                 ExitCode::DomainLaw, vec![]);
-            let mut fields = reply.envelope.data().clone();
-            fields.extend(data);
-            reply.envelope = Envelope::new(EnvelopeSpec {
-                event: reply.envelope.event(), verb: verb.to_owned(), anchor: Some(cut.anchor_id.clone()),
-                mode: reply.envelope.mode(), data: fields, certificate: None, warnings: vec![],
-                refusal: reply.envelope.refusal().cloned(), next_actions: reply.envelope.next_actions().to_vec(),
-            }).expect("preserve bounded census comparison refusal");
-            return reply;
+            return reply.with_comparison(cut.anchor_id, data);
         }
         self.reply_ok(verb, Some(cut.anchor_id), data, format!("Page 520 census measured {} retained filing rows; frozen comparison {}.",
             result.rows.len(), if comparison.agrees() { "agrees" } else { "differs" }))

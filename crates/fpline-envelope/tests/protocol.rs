@@ -28,6 +28,19 @@ fn flags(envelope:&Envelope)->BTreeMap<String,JsonValue>{
 }
 
 #[test]
+fn moving_frames_preserves_wire_bytes_and_rechecks_mutations() {
+    for event in [Event::Result, Event::Progress] {
+        let frame = frame(event);
+        let line = frame.encode_line().unwrap();
+        let rebuilt = Envelope::new(frame.into_spec()).unwrap();
+        assert_eq!(rebuilt.encode_line().unwrap(), line);
+        let mut spec = rebuilt.into_spec();
+        spec.event = Event::Refusal;
+        assert!(Envelope::new(spec).is_err());
+    }
+}
+
+#[test]
 fn all_modes_carry_the_same_ten_false_flags() {
     for mode in [Mode::Gym,Mode::Shadow,Mode::LiveAdvisory] {
         let envelope=Envelope::result("query.run",None,mode,data()).unwrap();
@@ -78,6 +91,7 @@ fn result_refusal_agreement_is_enforced() {
         vec!["clm_bad_quantity".into()],Vec::new()).unwrap();
     let outcome=Envelope::from_outcome("quantity.convert",None,Mode::Shadow,Err(refusal.clone())).unwrap();
     assert_eq!(outcome.event(),Event::Refusal);
+    assert_eq!(Envelope::new(outcome.clone().into_spec()).unwrap(), outcome);
     assert_eq!(outcome.refusal(),Some(&refusal));
     let replay=Envelope::decode_line(&outcome.encode_line().unwrap()).unwrap();
     assert_eq!(replay.refusal(),Some(&refusal));

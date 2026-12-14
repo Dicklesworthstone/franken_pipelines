@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, json};
+use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ratebase::comparison::Workpaper;
 
 use crate::{ServiceNode, ServiceReply, VerifiedSession};
@@ -70,19 +70,12 @@ impl ServiceNode {
             ), &cut);
         }
         if !result.conforms {
-            let mut reply = self.reply_refusal_for(
+            let reply = self.reply_refusal_for(
                 Some(session), Some("CELL-FIL"), verb, 270, "WorkpaperComparisonMismatch",
                 "The workpaper differs from the fixed independent comparison. Inspect the exact cohort, operands and numeric residuals.",
                 ExitCode::DomainLaw, vec![],
             );
-            let mut data = reply.envelope.data().clone();
-            data.extend(result.data);
-            reply.envelope = Envelope::new(EnvelopeSpec {
-                event: reply.envelope.event(), verb: verb.to_owned(), anchor: Some(cut.anchor_id.clone()),
-                mode: reply.envelope.mode(), data, certificate: None, warnings: vec![],
-                refusal: reply.envelope.refusal().cloned(), next_actions: reply.envelope.next_actions().to_vec(),
-            }).expect("preserve bounded workpaper comparison refusal");
-            return reply;
+            return reply.with_comparison(cut.anchor_id, result.data);
         }
         self.reply_ok(verb, Some(cut.anchor_id), result.data,
             format!("RM26-6 {} extracted workpaper agrees with the fixed independent comparison; physical workbook verification and known-answer qualification remain separate.",

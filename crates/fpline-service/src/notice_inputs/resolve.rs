@@ -1,8 +1,9 @@
 //! Guarded recovery of an actual notice selection and exact reconstruction inputs.
 use super::*;
+use crate::filing_access::{permitted, withheld};
 use std::io::Read;
 use fpline_claim::{Existence, GuardedOutput, Issuer, Jurisdiction, LegalKind,
-    LegalPayloadView, Restriction, RightsManifest, guard, project_filing_calculation};
+    LegalPayloadView, Restriction, RightsManifest, guard};
 use fpline_core::hash::hash;
 use fpline_ledger::{Anchor, LedgerStore};
 use fpline_object::CasStore;
@@ -11,10 +12,9 @@ use fpline_regscreen::{multiplier::{SourcePin, SourcePinSpec}, notice_source::{
 }};
 use fpline_time::{Instant, SupportedTime};
 use fpline_units::RuntimeId;
-use crate::filing_store::operationally_available;
 use crate::harvest_store::{
-    VerifiedSourceInput, guard_source_inputs, material_binding_reference,
-    project_source_inputs, source_input_checked_at,
+    VerifiedSourceInput, guard_source_inputs, project_source_inputs, reference_at_cut, source_at_cut,
+    source_input_checked_at,
 };
 use crate::legal_store::{guard_legal_consumer_scope, legal_consumer_restrictions, read_legal_selection};
 
@@ -22,16 +22,6 @@ const MAX_REFS: usize = 32_768;
 const MAX_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SINGLE_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 
-fn join(left: &SourceRestrictions, right: &SourceRestrictions) -> Result<SourceRestrictions, NoticeInputError> {
-    Ok(SourceRestrictions { label: left.label.join(&right.label)?, rights: left.rights.join(&right.rights)? })
-}
-fn permitted(scope: &FilingDecisionScope, restrictions: &SourceRestrictions, context: &ViewContext<'_>) -> bool {
-    matches!(project_filing_calculation(&scope.world, &[], &[restrictions], &Label::public(), context,
-        || Ok::<(), RecordError>(())), Ok(Projected::Visible(Ok(()))))
-}
-fn withheld<T, E>(value: &Result<Projected<T>, E>) -> bool {
-    matches!(value, Ok(Projected::NotFound | Projected::Redacted { .. }))
-}
 fn guard_inputs(ledger: &LedgerStore, inputs: &[&RetainedSourceInput], context: &ViewContext<'_>)
     -> Result<Projected<()>, NoticeInputError>
 {
@@ -65,7 +55,7 @@ pub(crate) fn guard_notice_input(
     for right in std::iter::once(&input.spec.admission.restrictions)
         .chain(std::iter::once(&input.mapping.restrictions)).chain(input.sources.values().map(|source| &source.input.restrictions))
     {
-        let Ok(next) = join(&declared, right) else { return Ok(Projected::NotFound); }; declared = next;
+        let Ok(next) = declared.join(right) else { return Ok(Projected::NotFound); }; declared = next;
     }
     if !permitted(scope, &declared, context) { return Ok(Projected::NotFound); }
     let legal_scope = FilingDecisionScope { context: ScopeId::parse(ContextId::CellReg.as_str())?, ..scope.clone() };
@@ -76,7 +66,7 @@ pub(crate) fn guard_notice_input(
     if withheld(&sources) || withheld(&legal) { return Ok(Projected::NotFound); }
     sources?;
     let Projected::Visible(legal) = legal? else { return Ok(Projected::NotFound); };
-    let Ok(next) = join(&declared, &legal) else { return Ok(Projected::NotFound); }; declared = next;
+    let Ok(next) = declared.join(&legal) else { return Ok(Projected::NotFound); }; declared = next;
     if !permitted(scope, &declared, context) { return Ok(Projected::NotFound); }
     let text_sources = input.text_sources();
     let text_inputs: Vec<_> = std::iter::once(&input.mapping)
@@ -115,24 +105,6 @@ fn supported(time: AvailabilityTime, at: Instant) -> Result<SupportedTime, Notic
         _ => Err(lookahead()),
     }
 }
-fn reference_at_cut(ledger: &LedgerStore, reference: ContextRef, anchor: &Anchor, at: Instant,
-    ready: &mut BTreeMap<ContextRef, bool>) -> bool
-{
-    reference.seq <= anchor.contexts.get(&reference.context).map_or(0, |head| head.seq)
-        && operationally_available(ledger, reference, at, ready)
-}
-fn source_at_cut(ledger: &LedgerStore, source: &RetainedSourceInput, anchor: &Anchor, at: Instant,
-    ready: &mut BTreeMap<ContextRef, bool>) -> Result<bool, NoticeInputError>
-{
-    if !reference_at_cut(ledger, source.committed, anchor, at, ready) { return Ok(false); }
-    if let Some(audit) = &source.material {
-        if !reference_at_cut(ledger, material_binding_reference(audit)?, anchor, at, ready)
-            || source_input_checked_at(source)?.is_some_and(|checked| checked > at)
-        { return Ok(false); }
-    }
-    Ok(true)
-}
-
 /// Preserve all transitive causal references, including original dispatch,
 /// completion and material policy checks. Time support never comes from a
 /// nominal observed timestamp alone.
@@ -257,11 +229,11 @@ pub(crate) fn resolve_notice_from_stores(
         verified.extend(part);
     }
     if verified.len() != inputs.len() { return Err(invalid()); }
-    restrictions = join(&restrictions, &legal.restrictions)?;
+    restrictions = restrictions.join(&legal.restrictions)?;
     let mut refs: BTreeSet<_> = legal.evidence_refs.iter().copied().collect();
     let mut verified = verified.into_iter();
     let mapping = verified.next().ok_or_else(invalid)?;
-    restrictions = join(&restrictions, &mapping.restrictions)?;
+    restrictions = restrictions.join(&mapping.restrictions)?;
     let mapping_causal = causal_time(ledger, &input.mapping, &mapping, anchor, at, &mut ready, &mut refs)?;
     if mapping_causal > input.spec.cut.at() { return Err(lookahead()); }
     // This source is the owner's interpretation decision, not a publisher
@@ -274,7 +246,7 @@ pub(crate) fn resolve_notice_from_stores(
     let mut total_bytes = 0;
     for (source, verified) in selected_sources.iter().zip(verified) {
         let capture = &input.sources[source];
-        restrictions = join(&restrictions, &verified.restrictions)?;
+        restrictions = restrictions.join(&verified.restrictions)?;
         let causal = causal_time(ledger, &capture.input, &verified, anchor, at, &mut ready, &mut refs)?;
         let available = availability(supported(capture.spec.available_to_decider, at)?, causal)?;
         pins.insert(*source, pin(&capture.input, &capture.spec.vintage, supported(capture.spec.publication, at)?,

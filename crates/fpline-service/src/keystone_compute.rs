@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use fpline_claim::{DisclosureForm, Existence, GuardedOutput, Projected, SourceRestrictions, ViewContext, guard};
 use fpline_core::hash::hash;
-use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, json};
+use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ledger::Anchor;
 use fpline_units::Registry;
 
@@ -75,11 +75,9 @@ impl ServiceNode {
             self.prepare_keystone(session, verb, input, year as i32, anchor, registry, reader, context)
                 .map(|prepared| self.keystone_reply(session, verb, prepared))
         });
-        let mut reply = match prepared {
+        match prepared {
             Ok(Ok(reply)) => reply, Ok(Err(reply)) | Err(reply) => *reply,
-        };
-        reply.envelope = rebuild(&reply.envelope, Some(&cut.anchor_id), reply.envelope.data().clone());
-        reply
+        }.at_screen_cut(&cut.anchor_id)
     }
 
     pub(crate) fn configured_keystone_input(&self, reader: &FilingReader) -> Option<&KeystoneInput> {
@@ -111,14 +109,11 @@ impl ServiceNode {
 
     fn keystone_reply(&self, session: &VerifiedSession, verb: &str, prepared: PreparedKeystone) -> ServiceReply {
         if let Some(code) = prepared.refusal {
-            let mut reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, code,
+            let reply = self.reply_refusal_for(Some(session), Some("CELL-FIL"), verb, code,
                 if code == 270 { "FilingIncomplete" } else { "KeystoneComparisonRefused" },
                 "The six-year reconciliation includes missing or incompatible inputs; inspect each retained annual disposition.",
                 ExitCode::DomainLaw, vec![]);
-            let anchor = prepared.data.get("input_anchor").and_then(JsonValue::as_str).map(str::to_owned);
-            let mut data = reply.envelope.data().clone(); data.extend(prepared.data);
-            reply.envelope = rebuild(&reply.envelope, anchor.as_deref(), data);
-            reply
+            reply.with_screen_inputs(prepared.data)
         } else {
             self.reply_ok(verb, prepared.data.get("input_anchor").and_then(JsonValue::as_str).map(str::to_owned),
                 prepared.data, "Keystone six-year issuer reconciliation computed from retained monthly CER and Form 6 evidence; screen-only.".into())
@@ -164,12 +159,4 @@ impl ServiceNode {
             Some(prepared.data)
         }).ok()?
     }
-}
-
-fn rebuild(envelope: &Envelope, anchor: Option<&str>, data: BTreeMap<String, JsonValue>) -> Envelope {
-    Envelope::new(EnvelopeSpec {
-        event: envelope.event(), verb: envelope.verb().to_owned(), anchor: anchor.map(str::to_owned),
-        mode: envelope.mode(), data, certificate: None, warnings: vec![], refusal: envelope.refusal().cloned(),
-        next_actions: envelope.next_actions().to_vec(),
-    }).expect("preserve a valid source-backed reconciliation envelope")
 }

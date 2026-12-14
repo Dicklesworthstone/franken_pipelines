@@ -186,6 +186,17 @@ pub struct SourceRestrictions {
     pub rights: RightsManifest,
 }
 
+impl SourceRestrictions {
+    /// Preserve both compartments and every source/terms pair. Failure to
+    /// represent either union cannot yield a partially restricted result.
+    pub fn join(&self, other: &Self) -> Result<Self, ClaimError> {
+        Ok(Self {
+            label: self.label.join(&other.label)?,
+            rights: self.rights.join(&other.rights)?,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecordSubjectKind {
     Segment, Node, Point, Station, Meter, Contract, System, Opid, Cid, Anomaly, Batch, Company,

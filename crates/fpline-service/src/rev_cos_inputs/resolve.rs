@@ -1,9 +1,10 @@
 //! Recover the exact filing totals, revenue determinants and legal clauses.
 use super::*;
+use crate::filing_access::{permitted, withheld};
 use std::collections::BTreeSet;
 use fpline_claim::{
     Existence, FilingLocator, FilingQuery, FilingReadMode, FilingSelection,
-    GuardedOutput, LegalStatus, Restriction, RightsManifest, guard, project_filing_calculation,
+    GuardedOutput, LegalStatus, Restriction, RightsManifest, guard,
 };
 use fpline_core::{hash::hash, ids::ReceiptId, rate_basis::{
     RateBasisAuthority, RateBasisAuthorityStatus, RateBasisEvidence, RateBasisHandoff,
@@ -18,10 +19,10 @@ use fpline_regscreen::rev_cos::{
 use fpline_time::{AvailabilityTime, Instant, TimeInterval};
 use fpline_units::RuntimeId;
 use crate::filing_store::{
-    FilingConsumerState, filing_consumer_state, guard_filing_consumer_scope, operationally_available,
+    FilingConsumerState, filing_consumer_state, guard_filing_consumer_scope,
 };
 use crate::harvest_store::{
-    guard_source_inputs, material_binding_reference, project_source_inputs, source_input_checked_at,
+    guard_source_inputs, project_source_inputs, reference_at_cut, source_at_cut,
 };
 use crate::legal_store::{
     guard_legal_consumer_scope, legal_consumer_restrictions, read_legal_selection,
@@ -29,18 +30,7 @@ use crate::legal_store::{
 
 const MAX_REFS: usize = 32_768;
 
-fn join(left: &SourceRestrictions, right: &SourceRestrictions) -> Result<SourceRestrictions, RevCosInputError> {
-    Ok(SourceRestrictions { label: left.label.join(&right.label)?, rights: left.rights.join(&right.rights)? })
-}
 
-fn permitted(scope: &FilingDecisionScope, restrictions: &SourceRestrictions, context: &ViewContext<'_>) -> bool {
-    matches!(project_filing_calculation(&scope.world, &[], &[restrictions], &Label::public(), context,
-        || Ok::<(), RecordError>(())), Ok(Projected::Visible(Ok(()))))
-}
-
-fn withheld<T, E>(value: &Result<Projected<T>, E>) -> bool {
-    matches!(value, Ok(Projected::NotFound | Projected::Redacted { .. }))
-}
 
 /// Authorize every family from retained metadata before opening any archive or
 /// source CAS. Legal excerpts and the captured interpretation require both
@@ -58,8 +48,8 @@ fn preflight(
         return Ok(Projected::NotFound);
     };
     let initial = SourceRestrictions { label, rights: RightsManifest::new([])? };
-    let Ok(declared) = join(&initial, &input.spec.admission.restrictions)
-        .and_then(|value| join(&value, &input.mapping.restrictions))
+    let Ok(declared) = initial.join(&input.spec.admission.restrictions)
+        .and_then(|value| value.join(&input.mapping.restrictions))
         else { return Ok(Projected::NotFound); };
     let covered = |source: &SourceSha256| declared.rights.sources().iter()
         .any(|right| right.source.as_bytes() == source.as_bytes());
@@ -76,7 +66,7 @@ fn preflight(
     if withheld(&filing) || withheld(&legal) { return Ok(Projected::NotFound); }
     filing?;
     let Projected::Visible(legal) = legal? else { return Ok(Projected::NotFound); };
-    let Ok(declared) = join(&declared, &legal) else { return Ok(Projected::NotFound); };
+    let Ok(declared) = declared.join(&legal) else { return Ok(Projected::NotFound); };
     let Ok(source_rights) = input.mapping.restrictions.rights.join(&legal.rights)
         else { return Ok(Projected::NotFound); };
     let mut usage = context.usage.clone();
@@ -100,28 +90,6 @@ fn preflight(
         legal?;
     }
     Ok(Projected::Visible(declared))
-}
-
-fn source_at_cut(
-    ledger: &LedgerStore, source: &RetainedSourceInput, anchor: &Anchor, at: Instant,
-    ready: &mut BTreeMap<ContextRef, bool>,
-) -> Result<bool, RevCosInputError> {
-    if !reference_at_cut(ledger, source.committed, anchor, at, ready) { return Ok(false); }
-    if let Some(audit) = &source.material {
-        let reference = material_binding_reference(audit)?;
-        if !reference_at_cut(ledger, reference, anchor, at, ready)
-            || source_input_checked_at(source)?.is_some_and(|checked_at| checked_at > at)
-        { return Ok(false); }
-    }
-    Ok(true)
-}
-
-fn reference_at_cut(
-    ledger: &LedgerStore, reference: ContextRef, anchor: &Anchor, at: Instant,
-    ready: &mut BTreeMap<ContextRef, bool>,
-) -> bool {
-    reference.seq <= anchor.contexts.get(&reference.context).map_or(0, |head| head.seq)
-        && operationally_available(ledger, reference, at, ready)
 }
 
 fn movement_interval(row: &RevCosBasisSpec) -> Result<TimeInterval, RevCosInputError> {
@@ -286,11 +254,11 @@ pub(crate) fn resolve_rev_cos(
         else { return Ok(Projected::NotFound); };
     let mapping = verified.pop().ok_or(RevCosInputError::Invalid("revenue/COS mapping capture is unavailable"))?;
     if mapping.metadata.retrieved_at > at { return Err(RevenueCosError::AvailabilityLookahead.into()); }
-    restrictions = join(&restrictions, &mapping.restrictions)?;
+    restrictions = restrictions.join(&mapping.restrictions)?;
     let mut refs: BTreeSet<_> = mapping.refs.into_iter().collect();
     let Projected::Visible(state) = filing_consumer_state(ledger, cas, scope, registry, context, anchor, at)?
         else { return Ok(Projected::NotFound); };
-    restrictions = join(&restrictions, &state.restrictions)?;
+    restrictions = restrictions.join(&state.restrictions)?;
     refs.extend(state.refs.iter().copied());
     let mut filings = BTreeMap::new();
     let Projected::Visible(revenue) = select_filing(&state, &input.spec.revenue, Some("10"),
@@ -313,7 +281,7 @@ pub(crate) fn resolve_rev_cos(
                     if stored.selection.cut() != &legal_cut {
                         return Err(RevenueCosError::SupportMismatch("revenue/COS legal authority cut").into());
                     }
-                    restrictions = join(&restrictions, &stored.restrictions)?;
+                    restrictions = restrictions.join(&stored.restrictions)?;
                     refs.extend(stored.evidence_refs.iter().copied());
                     row_legal.insert(instrument.clone(), stored);
                 },

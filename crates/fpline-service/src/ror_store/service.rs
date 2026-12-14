@@ -121,7 +121,7 @@ impl ServiceNode {
         if !matches!(verify_seed_bindings(&input, &state, context)?, Projected::Visible(())) {
             return Ok(Projected::NotFound);
         }
-        let restrictions = join(&initial, &state.restrictions)?;
+        let restrictions = initial.join(&state.restrictions)?;
         if !permitted(&scope.world, &restrictions, source.raw.content_digest, context) {
             return Ok(Projected::NotFound);
         }
@@ -338,7 +338,7 @@ impl ServiceNode {
         if !matches!(verify_seed_bindings(&input, &state, context)?, Projected::Visible(())) {
             return Ok(Projected::NotFound);
         }
-        let restrictions = join(&combined_restrictions(&input, &inputs)?, &state.restrictions)?;
+        let restrictions = combined_restrictions(&input, &inputs)?.join(&state.restrictions)?;
         let refs = bounded_refs(source_refs.into_iter().chain(state.refs))?;
         if restrictions != event.restrictions || refs != event.refs {
             return Err(RorStoreError::Integrity("return population restrictions or causal dependencies differ from retained evidence"));

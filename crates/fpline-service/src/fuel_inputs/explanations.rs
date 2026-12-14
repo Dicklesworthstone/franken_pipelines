@@ -21,9 +21,9 @@ pub(super) fn guard_explanations(
         if !explanation.source_payload_is_authorized(&input.snapshot.decision, &input.sender_taint, context) {
             return Ok(Projected::NotFound);
         }
-        restrictions = join(&restrictions, &explanation.admission.restrictions)?;
+        restrictions = restrictions.join(&explanation.admission.restrictions)?;
     }
-    for source in &retained { restrictions = join(&restrictions, &source.restrictions)?; }
+    for source in &retained { restrictions = restrictions.join(&source.restrictions)?; }
     let mut usage = context.usage.clone();
     usage.sources.retain(|source, _| restrictions.rights.sources().contains(source));
     if restrictions.rights.sources().iter().any(|source| usage.sources.get(source)

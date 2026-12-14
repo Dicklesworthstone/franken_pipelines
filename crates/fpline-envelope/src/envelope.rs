@@ -228,6 +228,16 @@ pub struct Envelope {
     warnings:Vec<Warning>,refusal:Option<Refusal>,next_actions:Vec<Action>,
 }
 impl Envelope {
+    /// Move a validated frame into its constructor inputs. Rebuilding still
+    /// requires `new`, including flag defaults and all event/refusal checks.
+    pub fn into_spec(self) -> EnvelopeSpec {
+        EnvelopeSpec {
+            event: self.event, verb: self.verb, anchor: self.anchor, mode: self.mode,
+            data: self.data, certificate: self.certificate, warnings: self.warnings,
+            refusal: self.refusal, next_actions: self.next_actions,
+        }
+    }
+
     pub fn new(spec:EnvelopeSpec)->Result<Self,EnvelopeError>{
         let result=Self{event:spec.event,verb:spec.verb,anchor:spec.anchor,mode:spec.mode,
             data:spec.data,certificate:spec.certificate,flags:Flags::new(),warnings:spec.warnings,

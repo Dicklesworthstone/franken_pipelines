@@ -66,7 +66,7 @@ mod forecast_record;
 #[path = "forecast_lifecycle.rs"]
 mod forecast_lifecycle;
 
-fn is_cid(id: &str) -> bool {
+pub(crate) fn is_cid(id: &str) -> bool {
     id.len() == 7 && id.starts_with('C') && id.as_bytes()[1..].iter().all(u8::is_ascii_digit)
 }
 
@@ -1919,21 +1919,10 @@ impl ServiceNode {
 
     #[cfg(feature = "m0")]
     pub(crate) fn screen_refusal_with_data(verb: &str, reply: ServiceReply, data: BTreeMap<String, JsonValue>) -> ServiceReply {
-        let mut refusal_data = reply.envelope.data().clone();
-        refusal_data.extend(data);
-        let envelope = Envelope::new(fpline_envelope::EnvelopeSpec {
-            event: reply.envelope.event(),
-            verb: verb.into(),
-            anchor: reply.envelope.anchor().map(str::to_owned),
-            mode: reply.envelope.mode(),
-            data: refusal_data,
-            certificate: None,
-            warnings: vec![],
-            refusal: reply.envelope.refusal().cloned(),
-            next_actions: reply.envelope.next_actions().to_vec(),
+        reply.map_screen(|spec| {
+            spec.verb = verb.to_owned();
+            spec.data.extend(data);
         })
-        .expect("screen refusal metadata and computed data are valid FMT-ENV-1");
-        ServiceReply { envelope, ..reply }
     }
 
     /// Require independent evidence from the producer for every installed M0 known answer.

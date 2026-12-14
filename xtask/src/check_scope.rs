@@ -1770,6 +1770,121 @@ mod tests {
     }
 
     #[test]
+    fn bd966_both_production_profiles_reach_the_extracted_functions() {
+        use crate::check_flags::{TokKind, lex_rust};
+        use crate::rust_scan::{TargetCfg, UnitCfg, collect_rust_sources};
+
+        fn functions(sources: Vec<(PathBuf, String)>) -> BTreeSet<(PathBuf, usize, String)> {
+            let mut result = BTreeSet::new();
+            for (path, code) in sources {
+                for pair in lex_rust(&code).windows(2) {
+                    if let (TokKind::Ident(keyword), TokKind::Ident(name)) = (&pair[0].kind, &pair[1].kind)
+                        && keyword == "fn"
+                    {
+                        result.insert((path.clone(), pair[0].line, name.clone()));
+                    }
+                }
+            }
+            result
+        }
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let profiles = load_build_profiles(&root.join("registries/build_profiles.toml")).unwrap();
+        let linux = TargetCfg::parse("unix\ntarget_os=\"linux\"\ntarget_family=\"unix\"\ntarget_arch=\"x86_64\"\ntarget_pointer_width=\"64\"\n").unwrap();
+        for (owner, moved) in [
+            ("fpline-service", &["verify_log_receipt_at", "forecast_population", "source_at_cut", "map_screen"][..]),
+            ("fpline-forecast", &["prospective", "eligibility", "target_timing", "within_t1_period"][..]),
+            ("fpline-units", &["inspect_conversion", "inspect_registered_conversion"][..]),
+            ("fpline-cos", &["matches_cut", "validate_input_sets"][..]),
+            ("fpline-envelope", &["into_spec"][..]),
+            ("fpline-claim", &["join"][..]),
+        ] {
+            let dir = root.join("crates").join(owner);
+            let (loc, paths) = count_crate_non_test_loc(&dir).unwrap();
+            let mut cutoffs = BTreeMap::new();
+            for path in paths {
+                let code = fs::read_to_string(&path).unwrap();
+                let cutoff = code.lines().position(|line| line.trim() == "#[cfg(test)]").unwrap_or(usize::MAX);
+                cutoffs.insert(path, cutoff);
+            }
+            let inventory = functions(collect_rust_sources(&dir, None).unwrap());
+            let mut union = BTreeSet::new();
+            for id in ["m0", "m0-kill-fsql"] {
+                let profile = &profiles.profiles[id];
+                assert_eq!(profile.target_triple, "x86_64-unknown-linux-gnu");
+                let features = profile.features.get(owner).map_or(&[][..], Vec::as_slice);
+                let cfg = UnitCfg { features, target: &linux };
+                let mut active = functions(collect_rust_sources(&dir, Some((&dir.join("src/lib.rs"), cfg))).unwrap());
+                if owner == "fpline-service" {
+                    active.extend(functions(collect_rust_sources(&dir, Some((&dir.join("src/main.rs"), cfg))).unwrap()));
+                }
+                let missing: Vec<_> = active.difference(&inventory).collect();
+                assert!(missing.is_empty(), "{owner}/{id} omitted production functions {missing:?}");
+                for name in moved {
+                    assert!(active.iter().any(|(p, line, symbol)| symbol == name
+                        && (owner != "fpline-claim" || p.ends_with("record.rs"))
+                        && *line <= cutoffs[p]),
+                        "{owner}/{id} lost {name} or placed it beyond the bridge cutoff");
+                }
+                union.extend(active);
+            }
+            // The bridge truncates two production files at their first test
+            // module. Charge all such functions to scope, including inactive
+            // ones. Allow this d794e88f population to shrink but never grow.
+            let mut existing = Vec::new();
+            if owner == "fpline-service" {
+                for (file, names) in [
+                    ("filing_query.rs", &["extracted_query_refusal", "extracted_cursor_refusal",
+                        "extracted_page", "handle_extracted_filing_query", "extracted_query_error",
+                        "extracted_rows"][..]),
+                    ("harvest_transport.rs", &["fingerprint", "validate", "fmt", "new", "profile",
+                        "pending_request", "verify_executable", "command", "request_command", "with_current",
+                        "fmt", "from", "run_harvest_attempt", "drive_owned_harvest", "replay_harvest",
+                        "transport_context", "admitted_keyless", "text_field", "valid_origin",
+                        "endpoint_origin"][..]),
+                ] {
+                    existing.extend(names.iter().map(|name| (dir.join("src").join(file), *name)));
+                }
+            }
+            let hidden: Vec<_> = inventory.iter().filter(|(p, line, _)| *line > cutoffs[p]).collect();
+            for (path, line, name) in &hidden {
+                let Some(index) = existing.iter().position(|(file, symbol)| file == path && *symbol == name.as_str()) else {
+                    panic!("{owner} added {name} past the bridge cutoff at {}:{line}", path.display());
+                };
+                existing.swap_remove(index);
+            }
+            let inactive: Vec<_> = inventory.difference(&union).collect();
+            eprintln!("{owner} scope={loc} files={} outside profiles={inactive:?} after marker={hidden:?}", cutoffs.len());
+        }
+    }
+
+    #[test]
+    fn bd966_a_test_module_cannot_hide_an_over_budget_receiver() {
+        let registry = load_repo_budgets();
+        let row = registry.crates.iter().find(|r| r.crate_name == "fpline-units").unwrap();
+        let limit = checked_governing_loc(row.kloc_target).unwrap();
+        let root = temp_test_dir("bd966-receiver");
+        let dir = make_valid_test_crate(&root, "fpline-units");
+        let path = dir.join("src/lib.rs");
+        let mut source = String::from("pub struct Units;\n#[cfg(test)]\nmod tests { fn helper() {} }\n");
+        fs::write(&path, &source).unwrap();
+        assert_eq!(count_crate_non_test_loc(&dir).unwrap().0, 1);
+        source.push_str("impl Units {\n    pub fn exact() -> u64 {\n        1\n    }\n}\n");
+        fs::write(&path, &source).unwrap();
+        let (live, paths) = count_crate_non_test_loc(&dir).unwrap();
+        assert_eq!(live, 6);
+        assert_eq!(paths.len(), 1);
+        assert_eq!(source.lines().take_while(|s| s.trim() != "#[cfg(test)]").count(), 1);
+        for n in live..=limit {
+            source.push_str(&format!("pub const V{n}: u64 = {n};\n"));
+        }
+        fs::write(&path, source).unwrap();
+        let measured = count_crate_non_test_loc(&dir).unwrap().0;
+        assert_eq!(measured, limit + 1);
+        assert_eq!(evaluate_threshold(measured, limit, false), ThresholdVerdict::FailNoAdr);
+    }
+
+    #[test]
     fn source_scope_counts_only_successful_reads() {
         let registry = load_repo_budgets();
         let profile = sample_m0_profile();

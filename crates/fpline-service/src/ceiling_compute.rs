@@ -2,7 +2,7 @@
 use std::collections::BTreeMap;
 use fpline_claim::{DisclosureForm, Existence, GuardedOutput, Projected, SourceRestrictions, ViewContext, guard};
 use fpline_core::hash::hash;
-use fpline_envelope::{Envelope, EnvelopeSpec, ExitCode, JsonValue, json};
+use fpline_envelope::{ExitCode, JsonValue, json};
 use fpline_ledger::Anchor;
 use fpline_tariff::MovementError;
 use fpline_units::Registry;
@@ -47,8 +47,7 @@ impl ServiceNode {
         };
         let cid = match args.get("company_id") {
             None => None,
-            Some(JsonValue::String(cid)) if cid.len() == 7 && cid.strip_prefix('C')
-                .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit())) => Some(cid.as_str()),
+            Some(JsonValue::String(cid)) if crate::domain_verbs::is_cid(cid) => Some(cid.as_str()),
             _ => return invalid("company_id must be an exact six-digit FERC CID."),
         };
         if !matches!(args.get("vintage"), None | Some(JsonValue::Null))
@@ -77,9 +76,7 @@ impl ServiceNode {
             self.prepare_ceiling(session, verb, input, anchor, registry, reader, context)
                 .map(|prepared| self.ceiling_reply(session, verb, prepared, require_rules))
         });
-        let mut reply = match prepared { Ok(Ok(reply)) => reply, Ok(Err(reply)) | Err(reply) => *reply };
-        reply.envelope = rebuild(&reply.envelope, Some(&cut.anchor_id), reply.envelope.data().clone());
-        reply
+        match prepared { Ok(Ok(reply)) => reply, Ok(Err(reply)) | Err(reply) => *reply }.at_screen_cut(&cut.anchor_id)
     }
 
     pub(crate) fn configured_ceiling_input(
@@ -117,12 +114,9 @@ impl ServiceNode {
             let title = match error.refusal_code() {
                 Some(706) => "OilCeilingBreach", Some(707) => "MissedIndexDecrease", _ => "CeilingRuleUndecidable",
             };
-            let mut reply = self.reply_refusal_for(Some(session), Some("CELL-REG"), verb,
+            let reply = self.reply_refusal_for(Some(session), Some("CELL-REG"), verb,
                 error.refusal_code().unwrap_or(201), title, &error.to_string(), ExitCode::DomainLaw, vec![]);
-            let anchor = prepared.data.get("input_anchor").and_then(JsonValue::as_str).map(str::to_owned);
-            let mut data = reply.envelope.data().clone(); data.extend(prepared.data);
-            reply.envelope = rebuild(&reply.envelope, anchor.as_deref(), data);
-            reply
+            reply.with_screen_inputs(prepared.data)
         } else {
             self.reply_ok(verb, prepared.data.get("input_anchor").and_then(JsonValue::as_str).map(str::to_owned),
                 prepared.data, "Movement ceiling assessed from retained source evidence; internal, screen-only.".into())
@@ -167,10 +161,4 @@ impl ServiceNode {
             Some(prepared.data)
         }).ok()?
     }
-}
-
-fn rebuild(envelope: &Envelope, anchor: Option<&str>, data: BTreeMap<String, JsonValue>) -> Envelope {
-    Envelope::new(EnvelopeSpec { event: envelope.event(), verb: envelope.verb().to_owned(), anchor: anchor.map(str::to_owned),
-        mode: envelope.mode(), data, certificate: None, warnings: vec![], refusal: envelope.refusal().cloned(),
-        next_actions: envelope.next_actions().to_vec() }).expect("preserve a valid source-backed ceiling envelope")
 }

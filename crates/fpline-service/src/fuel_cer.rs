@@ -323,7 +323,7 @@ impl FuelCerInput {
             rights: RightsManifest::new([])?,
         };
         for source in self.retained_sources() {
-            restrictions = join(&restrictions, &source.restrictions)?;
+            restrictions = restrictions.join(&source.restrictions)?;
         }
         Ok(restrictions)
     }
@@ -471,11 +471,11 @@ pub(crate) fn guard_cer_input(
     let Ok(restrictions) = input.restrictions(sender) else {
         return Ok(Projected::NotFound);
     };
-    let Ok(mut declared) = join(&restrictions, &snapshot.admission.restrictions) else {
+    let Ok(mut declared) = restrictions.join(&snapshot.admission.restrictions) else {
         return Ok(Projected::NotFound);
     };
     for quarter in input.spec.quarterly_receipts.values() {
-        let Ok(joined) = join(&declared, &quarter.contract.admission.restrictions) else {
+        let Ok(joined) = declared.join(&quarter.contract.admission.restrictions) else {
             return Ok(Projected::NotFound);
         };
         declared = joined;
@@ -582,7 +582,7 @@ pub(crate) fn resolve_cer_input(
     let mut material_sources = retained_material_sources.clone();
     let at = snapshot.cut.at();
     for source in &verified {
-        restrictions = join(&restrictions, &source.restrictions)?;
+        restrictions = restrictions.join(&source.restrictions)?;
         material_sources.insert(source.metadata.source_sha256);
         for reference in &source.refs {
             if reference.seq
@@ -800,7 +800,7 @@ pub(crate) fn resolve_cer_input(
         adverse_heat,
         meter_independence: input.spec.meter_independence,
     };
-    restrictions = join(&restrictions, &state.restrictions)?;
+    restrictions = restrictions.join(&state.restrictions)?;
     refs.extend(state.refs.iter().copied());
     Ok(Projected::Visible(ResolvedFuelCer {
         comparison: CerComparisonInputs {
@@ -896,13 +896,4 @@ fn valid_key(key: &CerSeriesKey) -> bool {
     .all(|value| text(value))
         && key.commodity.as_deref().is_none_or(text)
         && key.product.as_deref().is_none_or(text)
-}
-fn join(
-    left: &SourceRestrictions,
-    right: &SourceRestrictions,
-) -> Result<SourceRestrictions, FuelCerError> {
-    Ok(SourceRestrictions {
-        label: left.label.join(&right.label)?,
-        rights: left.rights.join(&right.rights)?,
-    })
 }

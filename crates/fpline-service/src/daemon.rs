@@ -93,6 +93,38 @@ pub struct ServiceReply {
     pub human: String,
 }
 
+#[cfg(feature = "m0")]
+impl ServiceReply {
+    /// Screen calculations can attach diagnostics and pin the served cut.
+    /// Keep the original exit, refusal and actions. Screens issue no certificate.
+    pub(crate) fn map_screen(mut self, edit: impl FnOnce(&mut fpline_envelope::EnvelopeSpec)) -> Self {
+        let mut spec = self.envelope.into_spec();
+        edit(&mut spec);
+        spec.certificate = None;
+        spec.warnings.clear();
+        self.envelope = Envelope::new(spec).expect("valid source-backed screen response");
+        self
+    }
+
+    pub(crate) fn with_screen_inputs(self, data: BTreeMap<String, JsonValue>) -> Self {
+        self.map_screen(|spec| {
+            spec.anchor = data.get("input_anchor").and_then(JsonValue::as_str).map(str::to_owned);
+            spec.data.extend(data);
+        })
+    }
+
+    pub(crate) fn with_comparison(self, anchor: String, data: BTreeMap<String, JsonValue>) -> Self {
+        self.map_screen(|spec| {
+            spec.anchor = Some(anchor);
+            spec.data.extend(data);
+        })
+    }
+
+    pub(crate) fn at_screen_cut(self, anchor: &str) -> Self {
+        self.map_screen(|spec| spec.anchor = Some(anchor.to_owned()))
+    }
+}
+
 impl ServiceReply {
     // Only dispatch has both the final served cut and the authenticated caller.
     // Never reconstruct authority from a wire envelope or interpolate refusal prose.
