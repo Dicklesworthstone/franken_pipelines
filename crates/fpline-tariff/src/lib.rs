@@ -14,6 +14,7 @@ pub mod pct;
 pub mod rate_basis;
 pub mod reghazard;
 pub mod rollover;
+pub mod tracker;
 
 pub use chargeability::{
     ChargeabilityChronology, ChargeabilityError, ChargeabilityEvent, ChargeabilityQuery,

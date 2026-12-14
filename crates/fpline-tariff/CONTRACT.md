@@ -523,3 +523,64 @@ rules, exact signed/overflow controls, the AM-50 $0/$350k/$700k alpha sweep,
 and a real synthetic LegalHistory handoff. These are arithmetic regressions,
 not official-source or independent KA-TRF-03 qualification evidence. Rust tests
 require execution through the prescribed runner; no BD-124 closure is claimed.
+
+## 13. Source-bound next-period tracker projection (BD-126)
+
+`tracker::project` implements the exact full-liquidation projection from §19.4.
+The next opening is the previously assessed period's closing balance, with
+positive balances representing over-recovery owed to shippers. The periods must
+be adjacent, and the selected operative clause must cover the entire next
+period in the same world and scope. Its knowledge cut cannot exceed the common
+decision cut. Refund and review conditions remain explicit.
+
+The source owner supplies original, admitted forecast eligible cost and eligible
+determinant on one Dth basis. `CaptureContext.input_digest` must commit those
+FilingFacts, original source hashes, owner admissions, historical-public and
+operational selections, source availability, complete basis, common anchor/cut,
+and the assessed prior ledger. The original forecasts must have been published
+by the next period's start. These are trusted source-owner handoffs; this pure
+kernel neither authenticates a digest nor accepts a source citation as authority.
+A reconstruction made after the next period began is explicitly marked
+`prospective_at_decision: false` even when its original forecast was timely.
+
+`FullLiquidationPolicy` supports only immediate full liquidation without lag,
+smoothing, interest or separately forecast settled credits. Its nonzero
+`source_digest` commits the original rule and the evidence for any optional floor
+or cap. Unsupported policies require a separate implementation. Omitted bounds
+do not imply zero or one. Negative credit rates remain signed; floor greater
+than cap refuses. The raw exact rate is
+`(forecast_cost - opening) / forecast_determinant`. The applied rate obeys only
+the explicitly supplied bounds. Its exact projected recovery is that rate times
+the original determinant, and its carry balance is
+`opening + projected_recovery - forecast_cost`. A binding cap or floor leaves
+the resulting deficit or shipper credit outstanding.
+
+`roll_forward` exposes the shared signed balance equation
+`opening + recovery - cost - separately_settled_credits`. Prior credits enter the
+projection only through its assessed opening and are not deducted again. Money
+and interest are never inserted into Dth arithmetic. Forecast cost must be
+nonnegative and a supplied determinant must be positive. A missing opening,
+forecast cost or determinant remains an explicit incomplete result, with no
+invented rate, recovery or closing balance. Invalid supplied evidence still
+refuses when another operand is absent. All arithmetic is exact and checked;
+bound comparisons use Euclidean fraction ordering without overflowing products
+or floating-point approximations.
+
+The immutable `fpline.tracker.projection.v1` calculation binds every operand,
+source commitment, selected clause/status/refund condition, actual decision cut,
+implementation digest, bounds, exact results and incomplete-state reasons. An
+input correction produces a new digest; it cannot overwrite the old object.
+There is no registered `tup_` identity, filed rate, billing authorization,
+preparation, effect receipt, Claim admission or qualification. Every JSON result
+retains `screen-only`, the ten hard-false flags, and false filed-rate, true-up,
+qualification and physical-savings markers. The service owner must reapply
+aggregate source disclosure rights before exposing this calculation.
+
+`tests/tracker_bd_126.rs` covers the 90 Dth liquidation, capped carry across two
+periods, floor residuals, negative rates, one-time settlements, missing inputs,
+signed bounds, extreme exact comparisons, overflow, interval/context/status
+refusals, operative remand and vacatur, conditional refunds and immutable
+source-sensitive identities. These are arithmetic regressions requiring the
+prescribed runner, not original-source fixtures, KA-TRF-02 PASS evidence, or
+completion of BD-126. Billing, tracker filing, broader policy variants and the
+real prepare/effect lifecycle remain separate owner responsibilities.
