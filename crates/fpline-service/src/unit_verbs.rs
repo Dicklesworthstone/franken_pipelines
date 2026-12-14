@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 
 use fpline_envelope::{ExitCode, JsonValue as J, json};
 use fpline_units::{
-    BasisDefinition, BasisId, BasisOperation, BasisRow, EvidenceCap, KindId, PressureUnit,
-    Rational, Refusal, Registry, Repr, Source, Unit, UnitError, calculate_basis_change, constants,
-    rational,
+    BasisDefinition, BasisRow, ConversionInspection, EvidenceCap, InspectionFactor, InspectionSource,
+    Refusal, Registry, Source, UnitError, inspect_conversion, inspect_registered_conversion, rational,
 };
 
 use crate::daemon::{ServiceNode, ServiceReply, check_success_wire_reply, optional_bool_arg};
@@ -94,7 +93,15 @@ fn describe(row: &BasisRow, source: J) -> J {
     J::Object(fields)
 }
 
-fn factor(name: &str, value: Rational, source: J) -> J {
+fn factor(InspectionFactor { name, value, source }: InspectionFactor) -> J {
+    let source = match source {
+        InspectionSource::Definition(reference) => J::string(reference),
+        InspectionSource::Constant { id, reference } => J::Object(BTreeMap::from([
+            ("id".into(), J::string(id)),
+            ("reference".into(), J::string(reference)),
+        ])),
+        InspectionSource::Registered(row) => citation(&row),
+    };
     J::Object(BTreeMap::from([
         ("name".into(), J::string(name)),
         ("numerator".into(), J::string(value.numerator().to_string())),
@@ -104,137 +111,6 @@ fn factor(name: &str, value: Rational, source: J) -> J {
         ),
         ("source".into(), source),
     ]))
-}
-
-struct Calculation {
-    kind: KindId,
-    result: Rational,
-    multiplier: Rational,
-    factors: Vec<J>,
-    cap: EvidenceCap,
-    assumed: bool,
-}
-
-// The unqualified command retains its historical IT energy convention and
-// same-base volume acknowledgement. Use the very rows exposed by basis list.
-fn scale(symbol: &str, rows: &[constants::Constant]) -> Result<(KindId, Rational, J), UnitError> {
-    let definition = |kind, value, reference: &str| Ok((kind, value, J::string(reference)));
-    let (kind, id) = match symbol {
-        "psig" | "kPag" => return Err(Refusal::GaugeAbsoluteAmbiguity.into()),
-        "psia" => (KindId::Pressure, "CONST-PSI-PA"),
-        "kPa" => {
-            return definition(
-                KindId::Pressure,
-                PressureUnit::Kilopascal.pascals_per_unit(),
-                "SI kilo prefix, Pa",
-            );
-        }
-        _ => {
-            let unit = Unit::parse(symbol)?;
-            let id = match unit {
-                Unit::Dth | Unit::Mmbtu => "CONST-DTH-IT-GJ",
-                Unit::Hour => "CONST-HOUR-S",
-                Unit::MechanicalHorsepower => "CONST-HP-MECHANICAL-W",
-                Unit::Mile => "CONST-MILE-M",
-                Unit::Mcf => "CONST-MCF-M3",
-                Unit::Barrel => "CONST-BARREL-M3",
-                Unit::ThousandCubicMetres => {
-                    return definition(
-                        unit.kind(),
-                        Rational::from_integer(1000),
-                        "10^3 cubic metres",
-                    );
-                }
-                _ => return definition(unit.kind(), Rational::ONE, unit.symbol()),
-            };
-            (unit.kind(), id)
-        }
-    };
-    let row = rows
-        .iter()
-        .find(|r| r.id == id)
-        .ok_or(Refusal::UndeclaredUnit)?;
-    Ok((
-        kind,
-        row.value,
-        J::Object(BTreeMap::from([
-            ("id".into(), J::string(row.id)),
-            ("reference".into(), J::string(row.source)),
-        ])),
-    ))
-}
-
-fn plain(value: Rational, from: &str, to: &str, same: bool) -> Result<Calculation, UnitError> {
-    let rows = constants::all();
-    let (kind, source, a) = scale(from, &rows)?;
-    let (target_kind, target, b) = scale(to, &rows)?;
-    if matches!(
-        (kind, target_kind),
-        (KindId::GasVolume, KindId::Energy) | (KindId::Energy, KindId::GasVolume)
-    ) {
-        return Err(Refusal::HeatingValueOrEosMismatch.into());
-    }
-    let assumed = matches!(kind, KindId::GasVolume | KindId::LiquidVolume) && from != to;
-    if kind != target_kind || (assumed && !same) {
-        return Err(Refusal::BasisMismatch.into());
-    }
-    value.validate(kind)?;
-    let multiplier = source.checked_div(target)?;
-    Ok(Calculation {
-        kind,
-        result: value.checked_mul(multiplier)?,
-        multiplier,
-        assumed,
-        factors: vec![
-            factor("source to common unit", source, a),
-            factor(
-                "common unit to target",
-                Rational::ONE.checked_div(target)?,
-                b,
-            ),
-        ],
-        cap: EvidenceCap::ExactDefinition,
-    })
-}
-
-fn registered(
-    registry: &Registry,
-    value: Rational,
-    from: &str,
-    to: &str,
-    a: &str,
-    b: &str,
-    ideal: bool,
-) -> Result<Calculation, UnitError> {
-    let basis = |s| BasisId::parse(s).map_err(|_| Refusal::UndeclaredUnit);
-    if matches!(from, "psig" | "kPag") || matches!(to, "psig" | "kPag") {
-        return Err(Refusal::GaugeAbsoluteAmbiguity.into());
-    }
-    let unit = Unit::parse(from)?;
-    let operation = if ideal {
-        BasisOperation::IdealGasRebase
-    } else {
-        BasisOperation::Convert
-    };
-    let calc = calculate_basis_change(
-        value,
-        (unit, &basis(a)?),
-        (Unit::parse(to)?, &basis(b)?),
-        operation,
-        registry,
-    )?;
-    Ok(Calculation {
-        kind: unit.kind(),
-        result: calc.value,
-        multiplier: calc.multiplier,
-        assumed: false,
-        factors: calc
-            .factors
-            .iter()
-            .map(|f| factor(f.name, f.value, citation(&f.source)))
-            .collect(),
-        cap: calc.cap,
-    })
 }
 
 impl ServiceNode {
@@ -402,7 +278,7 @@ impl ServiceNode {
         ) else {
             return invalid("same_base and ideal must be booleans.");
         };
-        let render = |calc: Result<Calculation, UnitError>| {
+        let render = |calc: Result<ConversionInspection, UnitError>| {
             let calc = match calc {
                 Ok(result) => result,
                 Err(e) => {
@@ -465,7 +341,7 @@ impl ServiceNode {
                 ("same_base_assumed".into(), J::Bool(calc.assumed)),
                 ("ideal".into(), J::Bool(ideal)),
                 ("evidence_cap".into(), J::string(cap)),
-                ("factors".into(), J::Array(calc.factors)),
+                ("factors".into(), J::Array(calc.factors.into_iter().map(factor).collect())),
                 ("determinism".into(), J::string("Exact")),
                 ("rounding_rule".into(), J::Null),
             ]);
@@ -487,10 +363,10 @@ impl ServiceNode {
             reply
         };
         match (args.get("from_basis"), args.get("to_basis")) {
-            (None, None) if !ideal => render(plain(value, from, to, same)),
+            (None, None) if !ideal => render(inspect_conversion(value, from, to, same)),
             (Some(J::String(a)), Some(J::String(b))) if !same => {
                 self.unit_registry(session, RUN, |registry| {
-                    render(registered(registry, value, from, to, a, b, ideal))
+                    render(inspect_registered_conversion(registry, value, from, to, a, b, ideal))
                 })
             }
             _ => invalid(

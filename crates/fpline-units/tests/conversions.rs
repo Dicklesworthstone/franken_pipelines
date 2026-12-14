@@ -21,6 +21,20 @@ fn exact_inspection_and_rounded_gas_conversion_use_the_same_cited_factors() {
         &Compressibility::Ideal, 3, &rule(), &registry,
     ).unwrap();
     assert_eq!(ideal.factors, rounded.receipt.factors);
+    let inspection = inspect_registered_conversion(
+        &registry, input, "Mcf", "Mcf", a.as_str(), b.as_str(), true,
+    ).unwrap();
+    assert_eq!(inspection.kind, KindId::GasVolume);
+    assert_eq!(inspection.result, ideal.value);
+    assert_eq!(inspection.multiplier, ideal.multiplier);
+    assert_eq!(inspection.cap, ideal.cap);
+    assert!(!inspection.assumed);
+    assert_eq!(inspection.factors.len(), ideal.factors.len());
+    for (actual, expected) in inspection.factors.iter().zip(&ideal.factors) {
+        assert_eq!(actual.name, expected.name);
+        assert_eq!(actual.value, expected.value);
+        assert_eq!(actual.source, InspectionSource::Registered(expected.source.clone()));
+    }
     assert_eq!(rounded.quantity.mantissa(), 1_002_314);
     for value in [i128::MIN, 0, i128::MAX] {
         let v = Rational::from_integer(value);
@@ -29,6 +43,49 @@ fn exact_inspection_and_rounded_gas_conversion_use_the_same_cited_factors() {
     assert_eq!(calculate(Rational::from_integer(i128::MAX), &a, &b), Err(UnitError::Overflow));
     assert_eq!(calculate_basis_change(input, (Unit::Mcf, &a), (Unit::Mcf, &b),
         BasisOperation::Convert, &registry).unwrap_err().code(), Some("FPLINE-REF-180"));
+}
+
+#[test]
+fn unrounded_inspection_preserves_factor_order_and_exact_reciprocals() {
+    for (from, to, multiplier, id) in [
+        ("h", "s", Rational::from_integer(3600), "CONST-HOUR-S"),
+        ("mi", "m", Rational::new(201168, 125).unwrap(), "CONST-MILE-M"),
+        ("bbl", "m3", constants::barrel_cubic_metres(), "CONST-BARREL-M3"),
+    ] {
+        for value in [0, 1, 123] {
+            let input = Rational::from_integer(value);
+            let calc = inspect_conversion(input, from, to, true).unwrap();
+            assert_eq!(calc.multiplier, multiplier);
+            assert_eq!(calc.result, input.checked_mul(multiplier).unwrap());
+            assert_eq!(calc.assumed, from == "bbl");
+            assert_eq!(calc.cap, EvidenceCap::ExactDefinition);
+            assert_eq!(calc.factors.len(), 2);
+            let row = constants::all().into_iter().find(|row| row.id == id).unwrap();
+            assert_eq!(calc.factors[0].source, InspectionSource::Constant { id, reference: row.source });
+            assert_eq!(calc.factors[1].source, InspectionSource::Definition(to));
+            let reverse = inspect_conversion(calc.result, to, from, true).unwrap();
+            assert_eq!(reverse.result, input);
+            assert_eq!(reverse.factors[1].value.checked_mul(multiplier).unwrap(), Rational::ONE);
+        }
+    }
+}
+
+#[test]
+fn inspection_retains_domain_refusals_and_does_not_guess_missing_bases() {
+    for (a, b, why) in [
+        ("Mcf", "10^3m3", Refusal::BasisMismatch),
+        ("bbl", "m3", Refusal::BasisMismatch),
+        ("Mcf", "Dth", Refusal::HeatingValueOrEosMismatch),
+        ("GJ", "Mcf", Refusal::HeatingValueOrEosMismatch),
+        ("psig", "kPa", Refusal::GaugeAbsoluteAmbiguity),
+        ("psia", "kPag", Refusal::GaugeAbsoluteAmbiguity),
+    ] {
+        assert_eq!(inspect_conversion(Rational::ONE, a, b, false), Err(UnitError::Refused(why)));
+    }
+    assert_eq!(inspect_conversion(Rational::from_integer(i128::MAX), "mi", "m", false),
+        Err(UnitError::Overflow));
+    assert_eq!(inspect_registered_conversion(&registry(), Rational::ONE, "psig", "Pa", "", "", false),
+        Err(UnitError::Refused(Refusal::GaugeAbsoluteAmbiguity)));
 }
 
 #[test]

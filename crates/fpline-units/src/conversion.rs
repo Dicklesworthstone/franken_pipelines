@@ -62,6 +62,152 @@ pub enum BasisOperation {
     IdealGasRebase,
 }
 
+/// Provenance for an unrounded conversion, before any wire encoding.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InspectionSource {
+    Definition(&'static str),
+    Constant { id: &'static str, reference: &'static str },
+    Registered(Source),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InspectionFactor {
+    pub name: &'static str,
+    pub value: Rational,
+    pub source: InspectionSource,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConversionInspection {
+    pub kind: KindId,
+    pub result: Rational,
+    pub multiplier: Rational,
+    pub factors: Vec<InspectionFactor>,
+    pub cap: EvidenceCap,
+    pub assumed: bool,
+}
+
+impl ClassifiedOutput for ConversionInspection {
+    const OUTPUT_CLASS: OutputClass = OutputClass::Exact;
+}
+
+// The unqualified command retains its historical IT energy convention and
+// same-base volume acknowledgement. Use the very rows exposed by basis list.
+fn scale(symbol: &str, rows: &[constants::Constant]) -> Result<(KindId, Rational, InspectionSource), UnitError> {
+    let definition = |kind, value, reference| {
+        Ok((kind, value, InspectionSource::Definition(reference)))
+    };
+    let (kind, id) = match symbol {
+        "psig" | "kPag" => return Err(Refusal::GaugeAbsoluteAmbiguity.into()),
+        "psia" => (KindId::Pressure, "CONST-PSI-PA"),
+        "kPa" => {
+            return definition(
+                KindId::Pressure,
+                PressureUnit::Kilopascal.pascals_per_unit(),
+                "SI kilo prefix, Pa",
+            );
+        }
+        _ => {
+            let unit = Unit::parse(symbol)?;
+            let id = match unit {
+                Unit::Dth | Unit::Mmbtu => "CONST-DTH-IT-GJ",
+                Unit::Hour => "CONST-HOUR-S",
+                Unit::MechanicalHorsepower => "CONST-HP-MECHANICAL-W",
+                Unit::Mile => "CONST-MILE-M",
+                Unit::Mcf => "CONST-MCF-M3",
+                Unit::Barrel => "CONST-BARREL-M3",
+                Unit::ThousandCubicMetres => {
+                    return definition(
+                        unit.kind(),
+                        Rational::from_integer(1000),
+                        "10^3 cubic metres",
+                    );
+                }
+                _ => return definition(unit.kind(), Rational::ONE, unit.symbol()),
+            };
+            (unit.kind(), id)
+        }
+    };
+    let row = rows
+        .iter()
+        .find(|r| r.id == id)
+        .ok_or(Refusal::UndeclaredUnit)?;
+    Ok((kind, row.value, InspectionSource::Constant { id: row.id, reference: row.source }))
+}
+
+/// Inspect the standard, unrounded conversion using cited definitions.
+pub fn inspect_conversion(value: Rational, from: &str, to: &str, same: bool) -> Result<ConversionInspection, UnitError> {
+    let rows = constants::all();
+    let (kind, source, a) = scale(from, &rows)?;
+    let (target_kind, target, b) = scale(to, &rows)?;
+    if matches!(
+        (kind, target_kind),
+        (KindId::GasVolume, KindId::Energy) | (KindId::Energy, KindId::GasVolume)
+    ) {
+        return Err(Refusal::HeatingValueOrEosMismatch.into());
+    }
+    let assumed = matches!(kind, KindId::GasVolume | KindId::LiquidVolume) && from != to;
+    if kind != target_kind || (assumed && !same) {
+        return Err(Refusal::BasisMismatch.into());
+    }
+    value.validate(kind)?;
+    let multiplier = source.checked_div(target)?;
+    Ok(ConversionInspection {
+        kind,
+        result: value.checked_mul(multiplier)?,
+        multiplier,
+        assumed,
+        factors: vec![
+            InspectionFactor { name: "source to common unit", value: source, source: a },
+            InspectionFactor {
+                name: "common unit to target",
+                value: Rational::ONE.checked_div(target)?,
+                source: b,
+            },
+        ],
+        cap: EvidenceCap::ExactDefinition,
+    })
+}
+
+/// Resolve both operator-selected bases and preserve every registered citation.
+pub fn inspect_registered_conversion(
+    registry: &Registry,
+    value: Rational,
+    from: &str,
+    to: &str,
+    a: &str,
+    b: &str,
+    ideal: bool,
+) -> Result<ConversionInspection, UnitError> {
+    let basis = |s| BasisId::parse(s).map_err(|_| Refusal::UndeclaredUnit);
+    if matches!(from, "psig" | "kPag") || matches!(to, "psig" | "kPag") {
+        return Err(Refusal::GaugeAbsoluteAmbiguity.into());
+    }
+    let unit = Unit::parse(from)?;
+    let operation = if ideal {
+        BasisOperation::IdealGasRebase
+    } else {
+        BasisOperation::Convert
+    };
+    let calc = calculate_basis_change(
+        value,
+        (unit, &basis(a)?),
+        (Unit::parse(to)?, &basis(b)?),
+        operation,
+        registry,
+    )?;
+    Ok(ConversionInspection {
+        kind: unit.kind(),
+        result: calc.value,
+        multiplier: calc.multiplier,
+        assumed: false,
+        factors: calc.factors.into_iter().map(|f| InspectionFactor {
+            name: f.name, value: f.value, source: InspectionSource::Registered(f.source),
+        }).collect(),
+        cap: calc.cap,
+    })
+}
+
 /// Resolve both symbols against the owner's registry before doing arithmetic.
 /// An explicit ideal-gas operation can never supply a measured EOS claim.
 pub fn calculate_basis_change(
