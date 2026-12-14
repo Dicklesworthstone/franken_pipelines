@@ -71,7 +71,11 @@ fn witness_for(cut: &GateRb01Cut, slot: GateRb01Stage, seq: u64, outcome: ChildO
         measured_denominators: 1,
         log_valid: true,
         threshold_row_digest: d(&format!("thresh:{}", slot.stage_key())),
-        input_digests: vec![d(&format!("m0-input:{}", slot.stage_key()))],
+        input_digests: vec![if slot == GateRb01Stage::SpineReplay {
+            d(&format!("m0-input:{}", GateRb01Stage::SpineProvenance.stage_key()))
+        } else {
+            d(&format!("m0-input:{}", slot.stage_key()))
+        }],
         cited_prerequisites: Vec::new(),
         earlier_commit_equivalence_digest: None,
         detail,
@@ -84,6 +88,100 @@ fn complete_blocking_witnesses(cut: &GateRb01Cut) -> Vec<ChildWitness> {
         .enumerate()
         .map(|(i, &slot)| witness_for(cut, slot, (i + 1) as u64, ChildOutcome::Pass))
         .collect()
+}
+
+#[test]
+fn incomplete_cut_records_each_eligible_failure_and_only_that_failure() {
+    let cut = base_cut();
+    let empty = evaluate_gate_rb01(&cut, &[], 0).unwrap();
+    assert_eq!(empty.disposition, CompositeDisposition::NotRunIncomplete);
+    assert_eq!(empty.missing_blocking.len(), 9);
+    assert!(!empty.acceptance_permitted && empty.stop_request.is_none());
+    for slot in GateRb01Stage::BLOCKING {
+        let mut child = witness_for(&cut, slot, 1, ChildOutcome::Fail);
+        let verdict = evaluate_gate_rb01(&cut, std::slice::from_ref(&child), 0).unwrap();
+        assert_eq!(verdict.disposition, CompositeDisposition::Fail);
+        assert_eq!(verdict.missing_blocking.len(), 8);
+        assert!(!verdict.acceptance_permitted);
+        assert_eq!(verdict.stop_request.unwrap().failing_stages, [slot.stage_key()]);
+        child.input_digests.clear();
+        let bad = evaluate_gate_rb01(&cut, &[child], 0).unwrap();
+        assert_eq!(bad.disposition, CompositeDisposition::NotRunIncomplete);
+        assert_eq!(bad.blocking_stages[&slot].missing_reason, Some(IneligibilityReason::InputNotM0Ingested));
+        assert!(bad.stop_request.is_none());
+    }
+}
+
+#[test]
+fn prerequisites_must_be_earlier_eligible_receipts_on_this_cut() {
+    let cut = base_cut();
+    let mut ws = complete_blocking_witnesses(&cut);
+    ws[1].cited_prerequisites = vec![ws[0].record_id.clone()];
+    ws[2].cited_prerequisites = vec![ws[1].record_id.clone()];
+    let evaluate = |ws: &[ChildWitness]| evaluate_gate_rb01(&cut, ws, 0).unwrap();
+    assert_eq!(evaluate(&ws).disposition, CompositeDisposition::Pass);
+    for wrong in ["gtr_missing", &ws[2].record_id, &ws[8].record_id] {
+        let mut bad = ws.clone();
+        bad[1].cited_prerequisites = vec![wrong.to_owned()];
+        let verdict = evaluate(&bad);
+        for slot in [GateRb01Stage::SpineReplay, GateRb01Stage::KaRb01Nopr] {
+            assert_eq!(verdict.blocking_stages[&slot].missing_reason, Some(IneligibilityReason::IneligiblePrerequisite));
+        }
+    }
+    let mut stale = ws.clone();
+    stale[0].anchor_digest = d("other-cut");
+    assert_eq!(evaluate(&stale).missing_blocking.len(), 3);
+    ws.push(witness_for(&cut, GateRb01Stage::SpineProvenance, 10, ChildOutcome::Fail));
+    assert_eq!(evaluate(&ws).disposition, CompositeDisposition::Fail);
+    ws.push(witness_for(&cut, GateRb01Stage::SpineProvenance, 11, ChildOutcome::Pass));
+    assert_eq!(evaluate(&ws).missing_blocking.len(), 2, "repair requires fresh dependents");
+}
+
+#[test]
+fn spine_requires_the_same_ordered_inventory_even_if_each_raw_object_was_admitted() {
+    let cut = base_cut();
+    let mut ws = complete_blocking_witnesses(&cut);
+    let [a, b] = [ws[0].input_digests[0], ws[2].input_digests[0]];
+    ws[0].input_digests = vec![a, b];
+    ws[1].input_digests = vec![a, b];
+    let pass = evaluate_gate_rb01(&cut, &ws, 0).unwrap();
+    assert_eq!(pass.disposition, CompositeDisposition::Pass);
+    for inventory in [vec![b, a], vec![b], vec![a, a], vec![a, ws[3].input_digests[0]]] {
+        let mut replay = witness_for(&cut, GateRb01Stage::SpineReplay, 20, ChildOutcome::Pass);
+        replay.input_digests = inventory;
+        let mut replaced = ws.clone();
+        replaced.push(replay);
+        let v = evaluate_gate_rb01(&cut, &replaced, 0).unwrap();
+        let row = &v.blocking_stages[&GateRb01Stage::SpineReplay];
+        assert_eq!(v.disposition, CompositeDisposition::NotRunIncomplete);
+        assert_eq!(row.missing_reason, Some(IneligibilityReason::SpineInventoryMismatch));
+        assert!(row.selected_record_digest.is_none() && v.stop_request.is_none());
+        assert_ne!(v.verdict_digest, pass.verdict_digest);
+        replaced[8].outcome = ChildOutcome::Fail;
+        assert_eq!(evaluate_gate_rb01(&cut, &replaced, 0).unwrap().disposition, CompositeDisposition::Fail);
+    }
+}
+
+#[test]
+fn one_receipt_cannot_fill_two_slots() {
+    let cut = base_cut();
+    for same_id in [true, false] {
+        let mut ws = complete_blocking_witnesses(&cut);
+        if same_id {
+            ws[5].record_id = ws[4].record_id.clone();
+        } else {
+            ws[5].record_digest = ws[4].record_digest;
+        }
+        let v = evaluate_gate_rb01(&cut, &ws, 0).unwrap();
+        assert_eq!(v.disposition, CompositeDisposition::NotRunIncomplete);
+        assert_eq!(v.missing_blocking.len(), 2);
+    }
+    assert!(GateRb01Stage::match_child("KA-RB-03", "KA-RB-03").is_none());
+    assert!(GateRb01Stage::match_child("GATE-STORE-01", "GATE-RB-01/spine.replay").is_none());
+    assert!(GateRb01Stage::match_child("GATE-DATA-02", "GATE-RB-01/spine.provenance").is_none());
+    assert!(GateRb01Stage::match_child("GATE-STORE-01", " k ").is_none());
+    assert_eq!(GateRb01Stage::match_child("KA-RB-02", "KA-RB-02/M0/movement"),
+        Some(GateRb01Stage::KaRb02Movement));
 }
 
 #[test]
@@ -390,6 +488,13 @@ fn proof_cycle_and_foreign_child_and_fix_cycle_counter() {
         evaluate_gate_rb01(&cut, &ws_cyc, 0),
         Err(GateRb01Error::ProofCycle { cited, .. }) if cited == "GATE-RB-05"
     ));
+
+    // A cycle remains a hard error for that cut. It cannot mask a
+    // subsequent cut's first eligible failure.
+    ws_cyc[0].anchor_id = "anc_older".into();
+    ws_cyc[8].outcome = ChildOutcome::Fail;
+    let adverse = evaluate_gate_rb01(&cut, &ws_cyc, 0).unwrap();
+    assert_eq!(adverse.stop_request.unwrap().failing_stages, ["GATE-RB-04"]);
 
     let mut ws_dlv = complete_blocking_witnesses(&cut);
     let mut dlv = witness_for(&cut, GateRb01Stage::KaRb03, 99, ChildOutcome::Pass);

@@ -134,8 +134,8 @@ impl GateRb01Stage {
     /// Rejects sibling stages (e.g. `GATE-STORE-01/f`, `KA-RB-02/M2/ceiling-audit`) and foreign gates.
     #[must_use]
     pub fn match_child(gate_id: &str, stage: &str) -> Option<Self> {
-        let g = gate_id.trim();
-        let s = stage.trim();
+        let g = gate_id;
+        let s = stage;
         for slot in Self::ALL {
             let (cg, cs) = slot.child_gate_and_stage();
             if g == cg && s == cs {
@@ -146,7 +146,7 @@ impl GateRb01Stage {
                 return Some(slot);
             }
             // Accept exact full stage key recorded directly on stage (e.g. gate=KA-RB-02, stage=KA-RB-02/M0/multiplier).
-            if g == cg && s == slot.stage_key() {
+            if g == cg && s == slot.stage_key() && s.strip_prefix(cg).and_then(|rest| rest.strip_prefix('/')) == Some(cs) {
                 return Some(slot);
             }
         }
@@ -250,6 +250,8 @@ pub struct ChildWitness {
 pub enum IneligibilityReason {
     MissingEvidence,
     InvalidWitnessMetadata,
+    IneligiblePrerequisite,
+    SpineInventoryMismatch,
     ForeignOrDisallowedChild,
     StageMismatch,
     ScopeMismatch,
@@ -268,6 +270,8 @@ impl IneligibilityReason {
         match self {
             Self::MissingEvidence => "missing_evidence",
             Self::InvalidWitnessMetadata => "invalid_witness_metadata",
+            Self::IneligiblePrerequisite => "ineligible_prerequisite",
+            Self::SpineInventoryMismatch => "spine_inventory_mismatch",
             Self::ForeignOrDisallowedChild => "foreign_or_disallowed_child",
             Self::StageMismatch => "stage_mismatch",
             Self::ScopeMismatch => "scope_mismatch",
@@ -497,6 +501,13 @@ pub fn evaluate_gate_rb01(
 
     // Reject proof cycles (BD-240 / GATE-RB-05 or BD-107 / GATE-DLV-00) immediately.
     for w in witnesses {
+        if w.subject != cut.subject || w.scope != cut.scope || w.build_profile != cut.build_profile
+            || w.anchor_id != cut.anchor_id || w.anchor_digest != cut.anchor_digest
+            || w.registry_digest != cut.registry_digest || w.filing_cohort_digest != cut.filing_cohort_digest
+            || (w.commit != cut.commit && !w.earlier_commit_equivalence_digest.is_some_and(is_nonzero))
+        {
+            continue;
+        }
         if is_forbidden_cycle_id(&w.gate_id) {
             return Err(GateRb01Error::ProofCycle {
                 record_id: w.record_id.clone(),
@@ -517,13 +528,38 @@ pub fn evaluate_gate_rb01(
     let mut ordered: Vec<&ChildWitness> = witnesses.iter().collect();
     ordered.sort_by(|a, b| a.seq.cmp(&b.seq).then_with(|| a.record_id.cmp(&b.record_id)));
 
+    let invalid = rejected_bindings(cut, &ordered);
     let mut blocking_stages = BTreeMap::new();
     let mut report_stages = BTreeMap::new();
     let mut missing_blocking = Vec::new();
     let mut failing_blocking = Vec::new();
 
+    // Compare the selected receipts, never a convenient older matching
+    // pair. Both inventories must cover the same ordered raw objects even
+    // when every individual input is admitted at this anchor.
+    let mut provenance = None;
     for slot in GateRb01Stage::ALL {
-        let ev = evaluate_single_stage(slot, cut, &ordered);
+        let mut ev = evaluate_single_stage(slot, cut, &ordered, &invalid);
+        if cut.enforce_m0_ingested_inputs && ev.outcome == Some(ChildOutcome::Pass)
+            && matches!(slot, GateRb01Stage::SpineProvenance | GateRb01Stage::SpineReplay)
+        {
+            let inventory = ordered.iter().find(|w| Some(w.record_digest) == ev.selected_record_digest)
+                .map(|w| w.input_digests.as_slice());
+            let duplicate = inventory.is_some_and(|items|
+                items.iter().collect::<BTreeSet<_>>().len() != items.len());
+            if duplicate || (slot == GateRb01Stage::SpineReplay && provenance.is_some() && provenance != inventory) {
+                if let Some(id) = ev.selected_record_id.take() {
+                    ev.rejected_candidates.push((id, IneligibilityReason::SpineInventoryMismatch));
+                }
+                ev.selected_record_digest = None;
+                ev.threshold_row_digest = None;
+                ev.outcome = None;
+                ev.eligible = false;
+                ev.missing_reason = Some(IneligibilityReason::SpineInventoryMismatch);
+            } else if slot == GateRb01Stage::SpineProvenance {
+                provenance = inventory;
+            }
+        }
         if slot.is_blocking() {
             if ev.eligible && ev.outcome == Some(ChildOutcome::Fail) {
                 let why = ev
@@ -619,10 +655,61 @@ pub fn evaluate_gate_rb01(
     Ok(verdict)
 }
 
+// Resolve citations in ledger order. A prerequisite must precede its consumer,
+// so checking already resolved PASS records verifies the full chain without
+// recursion. A later adverse result breaks the old link even after a repair.
+fn rejected_bindings<'a>(
+    cut: &GateRb01Cut,
+    ordered: &[&'a ChildWitness],
+) -> BTreeMap<&'a str, IneligibilityReason> {
+    let mut invalid = BTreeMap::new();
+    let mut identities = BTreeMap::new();
+    let mut digests = BTreeMap::new();
+    let mut adverse = BTreeMap::new();
+    let mut candidates = Vec::new();
+    for &w in ordered {
+        let Some(slot) = GateRb01Stage::match_child(&w.gate_id, &w.stage) else { continue };
+        if w.subject != cut.subject || check_witness_eligibility(slot, cut, w).is_err() {
+            continue;
+        }
+        let id = w.record_id.as_str();
+        if identities.insert(id, w).is_some_and(|other| other != w) {
+            invalid.insert(id, IneligibilityReason::InvalidWitnessMetadata);
+        }
+        if let Some(other) = digests.insert(w.record_digest, id)
+            && other != id
+        {
+            invalid.insert(id, IneligibilityReason::InvalidWitnessMetadata);
+            invalid.insert(other, IneligibilityReason::InvalidWitnessMetadata);
+        }
+        let (outcome, _) = evaluate_domain_detail(slot, w);
+        if matches!(outcome, ChildOutcome::Fail | ChildOutcome::Invalidated | ChildOutcome::Withdrawn) {
+            adverse.insert(slot, w.seq);
+        }
+        candidates.push((w, slot, outcome));
+    }
+    let mut eligible = BTreeMap::new();
+    for (w, slot, outcome) in candidates {
+        let id = w.record_id.as_str();
+        if invalid.contains_key(id) { continue; }
+        if w.cited_prerequisites.iter().any(|pre| {
+            !eligible.get(pre.as_str()).is_some_and(|&(seq, blocking)| {
+                seq < w.seq && (blocking || !slot.is_blocking())
+            })
+        }) {
+            invalid.insert(id, IneligibilityReason::IneligiblePrerequisite);
+        } else if outcome == ChildOutcome::Pass && adverse.get(&slot).is_none_or(|&seq| seq < w.seq) {
+            eligible.insert(id, (w.seq, slot.is_blocking()));
+        }
+    }
+    invalid
+}
+
 fn evaluate_single_stage(
     slot: GateRb01Stage,
     cut: &GateRb01Cut,
     ordered: &[&ChildWitness],
+    invalid: &BTreeMap<&str, IneligibilityReason>,
 ) -> StageEvaluation {
     let (child_gate, child_stage) = slot.child_gate_and_stage();
     let mut rejected: Vec<(String, IneligibilityReason)> = Vec::new();
@@ -648,6 +735,10 @@ fn evaluate_single_stage(
             continue;
         }
         if let Err(reason) = check_witness_eligibility(slot, cut, w) {
+            rejected.push((w.record_id.clone(), reason));
+            continue;
+        }
+        if let Some(&reason) = invalid.get(w.record_id.as_str()) {
             rejected.push((w.record_id.clone(), reason));
             continue;
         }
@@ -775,7 +866,7 @@ fn check_witness_eligibility(
         && matches!(w.outcome, ChildOutcome::Pass | ChildOutcome::Fail)
     {
         if w.input_digests.is_empty()
-            || w.input_digests.iter().any(|d| !cut.admitted_m0_inputs.contains(d))
+            || w.input_digests.iter().any(|d| !is_nonzero(*d) || !cut.admitted_m0_inputs.contains(d))
         {
             return Err(IneligibilityReason::InputNotM0Ingested);
         }

@@ -78,7 +78,11 @@ fn rb01_witness(cut: &GateRb01Cut, slot: GateRb01Stage, seq: u64, outcome: Child
             measured_denominators: 1,
             log_valid: true,
             threshold_row_digest: d(&format!("thresh:{}", slot.stage_key())),
-            input_digests: vec![d(&format!("m0-input:{}", slot.stage_key()))],
+            input_digests: vec![if slot == GateRb01Stage::SpineReplay {
+                d(&format!("m0-input:{}", GateRb01Stage::SpineProvenance.stage_key()))
+            } else {
+                d(&format!("m0-input:{}", slot.stage_key()))
+            }],
             cited_prerequisites: Vec::new(),
             earlier_commit_equivalence_digest: None,
             detail,

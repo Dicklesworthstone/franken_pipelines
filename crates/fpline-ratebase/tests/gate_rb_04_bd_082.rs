@@ -754,7 +754,11 @@ fn class_rate_never_pools() {
                 measured_denominators: 808,
                 log_valid: true,
                 threshold_row_digest: hash(format!("th:{i}").as_bytes()),
-                input_digests: vec![hash(format!("in:{}", slot.stage_key()).as_bytes())],
+                input_digests: vec![if slot == GateRb01Stage::SpineReplay {
+                    hash(format!("in:{}", GateRb01Stage::SpineProvenance.stage_key()).as_bytes())
+                } else {
+                    hash(format!("in:{}", slot.stage_key()).as_bytes())
+                }],
                 cited_prerequisites: Vec::new(),
                 earlier_commit_equivalence_digest: None,
                 detail,

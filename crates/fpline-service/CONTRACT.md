@@ -92,6 +92,43 @@ shows both input modes.
 Unix-socket NDJSON requests bearing server-issued `SessionCredential`, peer UID,
 audience, verb ID, JSON argument object, and optional canonical idempotency key.
 
+### Record an M0 Ratebase verdict
+
+Use one explicit input anchor and candidate commit throughout the run.
+The nine blocking producers and the two separate reports are listed by
+`fpline gate show GATE-RB-01` in `child_stages`. Register their CI receipts
+on the same subject (`--subject M0`), scope, profile, anchor and commit.
+The blocking receipts must cite retained CELL-SRC content with
+`--input-digest`. The two spine producers must cover the same raw objects
+in the same order.
+
+```sh
+fpline gate run GATE-RB-01 --cut "$cut" --commit "$commit"
+fpline gate register --gate-id GATE-RB-01 --anchor "$cut" --commit "$commit" \
+  --outcome "$disposition" --expected-digest "$verdict_digest" --key "$key"
+fpline gate show "$record_id"
+fpline gate run --from-record "$record_id" --expected-digest "$verdict_digest"
+fpline gate check --gate-id GATE-RB-01 --commit "$commit"
+```
+
+Take `disposition` and `verdict_digest` from the compute response. For
+`NOT-RUN`, add `--reason incomplete` to registration. Use a CI credential
+and a fresh gate key per changed request. Retry the same body and key if
+the reply is lost. Computation is unavailable in Live-advisory. The
+read-only check remains available there.
+
+One eligible blocking failure is enough to register `FAIL`. The response
+names the failing receipts and the new record to cite in `stop_request`.
+The lead owns the stop decision. A later passing measurement alone cannot
+resume delivery. Each record retains its blocking children, report
+attendance, downstream claim permissions and test log. Inspect an individual
+record for the log bytes and any failure diagnostics. Replay uses the gate
+and decision history at registration, while check considers later changes.
+The composite validates registered evidence. It does not run the filing
+oracles or certify that a controlled test capture represents an official filing.
+
+### Check a Ratebase release candidate
+
 For each Ratebase release candidate, the operator supplies
 `--ratebase-issues <commit> <issues.jsonl>` when starting the M0 daemon. Use
 the Beads export from that candidate and pin the exact same commit in
