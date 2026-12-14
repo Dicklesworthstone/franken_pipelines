@@ -195,7 +195,7 @@ fn calendar_period(year: i32, offset_minutes: i16) -> Result<TimeInterval, Sourc
     TimeInterval::new(boundary(year)?, boundary(year + 1)?).map_err(|_| SourceCensusError::InvalidMapping)
 }
 
-fn amount(value: &FilingValueView, fact: Digest, expected: &BasisRow)
+pub(crate) fn amount(value: &FilingValueView, fact: Digest, expected: &BasisRow)
     -> Result<FiledDth, SourceCensusError> {
     let (mantissa, scale, basis, unit) = match value {
         FilingValueView::ReportedQuantity { quantity, unit, basis, accuracy } => {

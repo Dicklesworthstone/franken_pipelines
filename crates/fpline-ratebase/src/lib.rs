@@ -14,6 +14,7 @@ pub mod kahn;
 pub mod lineage;
 pub mod oracle;
 pub mod position_event;
+pub mod retention;
 pub mod sys_slot;
 pub mod workpaper;
 
