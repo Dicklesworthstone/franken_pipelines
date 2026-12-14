@@ -114,6 +114,26 @@ fn same_snapshot(left: &Metadata, right: &Metadata) -> bool {
         && left.ctime_nsec() == right.ctime_nsec()
 }
 
+/// The only caller-controlled path component is the canonical source digest.
+/// Share the deployment reader's ownership, stable-open and bounded-read rules.
+pub(crate) fn read_staged_ecollection(
+    data_dir: &Path,
+    source: fpline_claim::SourceSha256,
+) -> Result<Vec<u8>> {
+    let mut dir = data_dir.to_path_buf();
+    for part in ["ops", "ecollection"] {
+        dir.push(part);
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return Err(owner_error("missing or linked eCollection staging directory"));
+        }
+    }
+    read_owned_file(
+        &dir.join(format!("{}.xml", source.to_hex())),
+        current_uid()?,
+        fpline_harvest::ecollection::MAX_FEED_BYTES,
+    )
+}
+
 fn read_owned_file(path: &Path, uid: u32, bound: usize) -> Result<Vec<u8>> {
     let path = owned_file_path(path, uid)?;
     // The trusted parent prevents other users from substituting a FIFO or link

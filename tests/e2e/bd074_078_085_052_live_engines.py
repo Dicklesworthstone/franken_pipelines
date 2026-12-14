@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from email.utils import format_datetime
 from pathlib import Path
 from typing import Any
 
@@ -171,7 +172,13 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
     fpline_dig = tl.blake3_file(fpline_bin) if fpline_bin else None
     lock_dig = tl.blake3_file(str(repo_root / "franken-stack.lock"))
     reg_dig = tl.blake3_file(str(repo_root / "registries" / "gates.toml"))
-    fix_dig = tl.blake3_bytes(f"w23-live-engines:{concept_sha}".encode("utf-8"))
+    excerpt = (repo_root / "crates/fpline-harvest/tests/fixtures/ecollection/rss-2026-12-02-first-item.xml").read_bytes()
+    generated = []
+    for i in range(650):
+        stamp = datetime.fromtimestamp(1796253900 - i, tz=timezone.utc)
+        generated.append((str(600000 + i), "C000999", format_datetime(stamp), stamp.isoformat()))
+    large = _rss_doc(generated).replace("Synthetic Pipe", "Synthetic Pipe " + "x" * 600).encode()
+    fix_dig = tl.blake3_bytes(f"w23-live-engines:{concept_sha}".encode("utf-8") + excerpt + large)
     git_label, commit_dig = tl.commit_digest(str(repo_root), [lock_dig, reg_dig, fplined_dig])
 
     start_inputs: dict[str, str] = {
@@ -749,6 +756,177 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             ex, env, _, exec_r, ms = cli.invoke(cred_path, ["replay", "verify", anc_r2], "replay.verify", {"anchor": anc_r2}, None)
             ok = ex == 0 and env.get("data", {}).get("verified") is True
             emit_step("replay.verify_final", ms, ok, "accepted", None if ok else f"got rc={ex} env={env}", exec_r)
+
+            # Exercise the retained excerpt and a generated stress window
+            # under distinct capture keys.
+            feed_cli = ["ratebase", "screen", "--recipe", "ecollection_feed"]
+            feed_args = {"recipe": "ecollection_feed"}
+            ex, env, _, exec_r, ms = cli.invoke(
+                cred_path, [*feed_cli, "--require-complete"], "ratebase.screen",
+                {**feed_args, "require_complete": True}, None,
+            )
+            ok = ex == 3 and env.get("refusal", {}).get("code") == "FPLINE-REF-270"
+            emit_step("bd052.rss_incomplete", ms, ok, "refused", None if ok else "unsupported cohort claim",
+                      exec_r, {"code": "FPLINE-REF-270", "title": "FilingIncomplete"})
+            ex, env, _, exec_r, ms = cli.invoke(
+                cred_path, [*feed_cli, "--limit", "1"], "ratebase.screen", {**feed_args, "limit": 1}, None,
+            )
+            first = env.get("data", {})
+            cursor = first.get("next_cursor") or ""
+            ok = (ex == 0 and first.get("cut_anchor_id") == anc_r2 and first.get("page_count") == 1
+                  and first.get("filtered_submission_count") == 2 and bool(cursor)
+                  and [r["filing_id"] for r in first.get("submissions", [])] == ["393407"])
+            emit_step("bd052.page_first", ms, ok, "accepted", None if ok else "missing first page or cursor", exec_r)
+
+            ex, env, _, exec_r, ms = cli.invoke(
+                cred_path, ["filing", "ingest", "--record-kind", "ecollection_rss", "--raw-rss-file", str(rss1_path)],
+                "filing.ingest", {"record_kind": "ecollection_rss", "raw_rss": rss1_xml},
+                f"fpline1:{WORLD}:raw:w23:notime:NT:g0",
+            )
+            ok = ex == 2 and env.get("refusal", {}).get("code") == "FPLINE-REF-201" and env.get("anchor") == anc_r2
+            emit_step("bd052.require_capture_time", ms, ok, "refused", None if ok else "bad missing-time disposition",
+                      exec_r, {"code": "FPLINE-REF-201", "title": "InvalidRss"})
+
+            stage_dir = data_dir / "ops" / "ecollection"
+            stage_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+            def staged(digest: str, label: str, when: int, credential: Path = cred_path):
+                return cli.invoke(
+                    credential, ["filing", "ingest", "--record-kind", "ecollection_rss", "--staged-rss-sha256",
+                                 digest, "--retrieved-at-unix-secs", str(when)],
+                    "filing.ingest", {"record_kind": "ecollection_rss", "staged_rss_sha256": digest,
+                                      "retrieved_at_unix_secs": when},
+                    f"fpline1:{WORLD}:raw:w23:{label}:NT:g0",
+                )
+
+            excerpt_sha = hashlib.sha256(excerpt).hexdigest()
+            stage_file = stage_dir / f"{excerpt_sha}.xml"
+            stage_file.write_bytes(excerpt)
+            bad_sha = "ab" * 32
+            (stage_dir / f"{bad_sha}.xml").write_bytes(excerpt)
+            ex, env, _, exec_r, ms = staged(bad_sha, "rsswrong", 1796253000)
+            ok = ex == 3 and env.get("refusal", {}).get("code") == "FPLINE-REF-247" and env.get("anchor") == anc_r2
+            emit_step("bd052.staged_content_mismatch", ms, ok, "refused", None if ok else "address mismatch",
+                      exec_r, {"code": "FPLINE-REF-247", "title": "ReparseMismatch"})
+
+            linked_sha = hashlib.sha256(rss1_path.read_bytes()).hexdigest()
+            (stage_dir / f"{linked_sha}.xml").symlink_to(rss1_path)
+            ex, env, _, exec_r, ms = staged(linked_sha, "rsslink", 1796253000)
+            ok = ex == 2 and env.get("refusal", {}).get("code") == "FPLINE-REF-201" and env.get("anchor") == anc_r2
+            emit_step("bd052.staged_symlink", ms, ok, "refused", None if ok else "expected symlink refusal",
+                      exec_r, {"code": "FPLINE-REF-201", "title": "InvalidRss"})
+
+            # Only the excerpt bytes are publisher material. All retrieval
+            # instants in this suite belong to the synthetic replay timeline.
+            ex, env, _, exec_r, ms = staged(excerpt_sha, "rssprefix", 1796253000)
+            receipt = env.get("data", {})
+            anc_r3 = env.get("anchor", "")
+            ok = (ex == 0 and bool(anc_r3) and anc_r3 != anc_r2 and receipt.get("item_count") == 1
+                  and receipt.get("source_sha256") == excerpt_sha and receipt.get("retrieved_at_unix_secs") == 1796253000)
+            emit_step("bd052.retained_excerpt", ms, ok, "accepted", None if ok else "missing excerpt receipt", exec_r)
+
+            # Replay must authorize the reader before comparing the key or looking at the stage.
+            ex, env, _, exec_r, ms = staged(excerpt_sha, "rssprefix", 1796253000, owner_cred)
+            ok = (ex == 7 and env.get("refusal", {}).get("code") == "FPLINE-REF-306"
+                  and env.get("data") == {"untrusted": []})
+            emit_step("bd052.staged_role", ms, ok, "refused", None if ok else "unauthorized ingest replay",
+                      exec_r, {"code": "FPLINE-REF-306", "title": "RoleNotHeld"})
+            stage_file.write_bytes(b"changed after commit")
+            ex, env, _, exec_r, ms = staged(excerpt_sha, "rssprefix", 1796253000)
+            ok = (ex == 0 and env.get("anchor") == anc_r3 and env.get("data", {}).get("already_prepared") is True
+                  and {**json.loads(env["data"]["outcome_json"]), "untrusted": []} == receipt)
+            emit_step("bd052.staged_replay", ms, ok, "accepted", None if ok else "replay did not retain receipt", exec_r)
+
+            ex, env, _, exec_r, ms = cli.invoke(
+                cred_path, [*feed_cli, "--cursor", cursor], "ratebase.screen", {**feed_args, "cursor": cursor}, None,
+            )
+            page = env.get("data", {})
+            ok = (ex == 0 and page.get("cut_anchor_id") == anc_r2 and page.get("snapshot_count") == 2
+                  and page.get("fingerprint") == first.get("fingerprint") and page.get("next_cursor") is None
+                  and [r["filing_id"] for r in page.get("submissions", [])] == ["393408"])
+            emit_step("bd052.pinned_after_append", ms, ok, "accepted", None if ok else "unstable page", exec_r)
+
+            for case, token, flags, kwargs in [
+                ("filter", cursor, ["--cid", "C000633"], {"company_id": "C000633"}),
+                ("anchor", cursor, ["--as-of", anc_r3], {"as_of": anc_r3}),
+                ("tampered", cursor + "x", [], {}),
+            ]:
+                ex, env, _, exec_r, ms = cli.invoke(
+                    cred_path, [*feed_cli, "--cursor", token, *flags], "ratebase.screen",
+                    {**feed_args, "cursor": token, **kwargs}, None,
+                )
+                ok = (ex == 7 and env.get("refusal", {}).get("code") == "FPLINE-REF-305"
+                      and env.get("data") == {"untrusted": []})
+                emit_step(f"bd052.cursor_{case}", ms, ok, "refused", None if ok else "cursor escaped its scope",
+                          exec_r, {"code": "FPLINE-REF-305", "title": "WorldMismatch"})
+
+            ex, env, _, exec_r, ms = cli.invoke(cred_path, feed_cli, "ratebase.screen", feed_args, None)
+            rows = env.get("data", {}).get("submissions", [])
+            row = next((x for x in rows if x["filing_id"] == "393407"), {})
+            docs = row.get("documents", [])
+            ok = (ex == 0 and row.get("source_sha256") == excerpt_sha
+                  and row.get("source_cas_root") == receipt.get("cas_root") and row.get("source_record") == 1
+                  and row.get("source_class") == "unknown" and env["data"].get("legacy_capture_count") == 0
+                  and row.get("published_unix_secs") == 1796252076 and row.get("first_seen_unix_secs") == 1796252100
+                  and row.get("last_seen_unix_secs") == 1796253000 and row.get("source_retrieved_at_unix_secs") == 1796253000
+                  and len(docs) == 2 and {d["kind"] for d in docs} == {"HTML_RENDERING", "XBRL_INSTANCE_FILE"}
+                  and all(d["url"].encode() in excerpt[d["byte_start"]:d["byte_end"]] for d in docs)
+                  and any("/497388/1?filename=393407-" in d["url"] for d in docs))
+            emit_step("bd052.official_descriptors", ms, ok, "accepted", None if ok else "bad excerpt locators", exec_r)
+
+            # A generated, explicitly non-golden window larger than the wire
+            # frame. Walk it to exhaustion, checking every ID and counting once.
+            large_sha = hashlib.sha256(large).hexdigest()
+            (stage_dir / f"{large_sha}.xml").write_bytes(large)
+            ex, env, _, exec_r, ms = staged(large_sha, "rssbulk", 1796254000)
+            anc_r4 = env.get("anchor", "")
+            receipt = env.get("data", {})
+            ok = (len(large) > 1024 * 1024 and ex == 0 and bool(anc_r4) and anc_r4 != anc_r3
+                  and receipt.get("source_sha256") == large_sha and receipt.get("item_count") == 650
+                  and receipt.get("gap_count") == 0 and receipt.get("eligible_download_count") == 1300)
+            emit_step("bd052.generated_window", ms, ok, "accepted", None if ok else "bad large-window receipt", exec_r)
+
+            collected: list[str] = []
+            token = None
+            for index in range(7):
+                page_flags = ["--cursor", token] if token else []
+                page_args = {"cursor": token} if token else {}
+                ex, env, raw, exec_r, ms = cli.invoke(
+                    cred_path, [*feed_cli, "--cid", "C000999", "--limit", "100", *page_flags], "ratebase.screen",
+                    {**feed_args, "company_id": "C000999", "limit": 100, **page_args}, None,
+                )
+                data = env.get("data", {})
+                page_rows = data.get("submissions", [])
+                token = data.get("next_cursor")
+                collected.extend(row["filing_id"] for row in page_rows)
+                ok = (ex == 0 and len(raw) <= 1024 * 1024 and data.get("cut_anchor_id") == anc_r4
+                      and data.get("total_submission_count") == 652 and data.get("filtered_submission_count") == 650
+                      and data.get("snapshot_count") == 4 and data.get("form_counts") == {"FORM-6Q": 652}
+                      and data.get("complete_cohort") is False and data.get("coverage_gap_count", 0) > 0
+                      and any(g.get("reason") == "discontinuity" and g.get("before_sha256") == excerpt_sha
+                              and g.get("after_sha256") == large_sha for g in data.get("coverage_gaps", []))
+                      and data.get("page_count") == len(page_rows) == (100 if index < 6 else 50)
+                      and all(row["source_sha256"] == large_sha and len(row["documents"]) == 2 for row in page_rows)
+                      and bool(token) == (index < 6)
+                      and collected == [str(600000 + j) for j in range(len(collected))])
+                emit_step(f"bd052.generated_page_{index + 1}", ms, ok, "accepted",
+                          None if ok else f"wrong inventory after {len(collected)} filings", exec_r)
+                if not token:
+                    break
+
+            ex, env, _, exec_r, ms = cli.invoke(
+                cred_path, [*feed_cli, "--cut-unix-secs", "1796252800"], "ratebase.screen",
+                {**feed_args, "cut_unix_secs": "1796252800"}, None,
+            )
+            data = env.get("data", {})
+            ok = (ex == 0 and data.get("cut_anchor_id") == anc_r4 and data.get("cut_unix_secs") == 1796252800
+                  and data.get("snapshot_count") == 2 and data.get("inventory_digest") == first.get("inventory_digest")
+                  and data.get("filtered_submission_count") == 2)
+            emit_step("bd052.retrieval_cut", ms, ok, "accepted", None if ok else "future capture leaked", exec_r)
+
+            ex, env, _, exec_r, ms = cli.invoke(cred_path, ["replay", "verify", anc_r4], "replay.verify", {"anchor": anc_r4}, None)
+            ok = ex == 0 and env.get("data", {}).get("verified") is True
+            emit_step("bd052.staged_verify", ms, ok, "accepted", None if ok else "staged CAS replay failed", exec_r)
         finally:
             if proc is not None:
                 km._stop_daemon(proc)

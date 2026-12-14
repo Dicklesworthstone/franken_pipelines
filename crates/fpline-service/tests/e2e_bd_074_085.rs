@@ -81,8 +81,27 @@ fn e2e_bd_074_078_085_052_live_engines() {
     }
     let lines: Vec<&[u8]> = raw.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
     assert!(lines.len() >= 17, "expected >= 17 testlog lines, got {}", lines.len());
-    for (idx, line) in lines.iter().enumerate() {
-        parse_source_json(line).unwrap_or_else(|e| panic!("line {idx} invalid testlog JSON: {e}"));
+    let records: Vec<_> = lines.iter().enumerate().map(|(idx, line)| {
+        parse_source_json(line).unwrap_or_else(|e| panic!("line {idx} invalid testlog JSON: {e}"))
+    }).collect();
+    let require_step = |name: &str| {
+        let mut matches = records.iter().filter(|r| r.get("step").and_then(|s| s.as_str()) == Some(name));
+        let record = matches.next().unwrap_or_else(|| panic!("missing {name}"));
+        assert!(matches.next().is_none(), "duplicate {name}");
+        assert_eq!(record.get("verdict").and_then(|s| s.as_str()), Some("PASS"), "{name}");
+    };
+    for name in [
+        "ecollection_ingest_snap1", "ecollection_ingest_snap2", "ecollection_sha_mismatch_refusal",
+        "ecollection_feed_history_cut_b", "ecollection_feed_cut_a_isolation", "rss_incomplete",
+        "page_first", "require_capture_time", "staged_content_mismatch", "staged_symlink",
+        "retained_excerpt", "staged_role", "staged_replay", "pinned_after_append",
+        "cursor_filter", "cursor_anchor", "cursor_tampered", "official_descriptors",
+        "generated_window", "retrieval_cut", "staged_verify",
+    ] {
+        require_step(&format!("bd052.{name}"));
+    }
+    for index in 1..=7 {
+        require_step(&format!("bd052.generated_page_{index}"));
     }
     let _ = std::fs::remove_file(&out_log);
 }

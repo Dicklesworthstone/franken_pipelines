@@ -1879,6 +1879,20 @@ impl ServiceNode {
     fn handle_filing_ingest(&mut self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>, idem_key: Option<&str>) -> ServiceReply {
         // Authorize BEFORE dedup (§44.4)!
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::FilingWrite) { return self.reply_auth_err("filing.ingest", &e); }
+        if args.contains_key("staged_rss_sha256") {
+            if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) {
+                return self.reply_auth_err("filing.ingest", &e);
+            }
+            if !cfg!(all(feature = "m0", unix))
+                || args.get("record_kind").and_then(JsonValue::as_str) != Some("ecollection_rss")
+                || args.contains_key("raw_rss") || idem_key.is_none()
+                || matches!(session.world, WorldId::Sim { .. })
+            {
+                return self.reply_refusal("filing.ingest", 201, "InvalidStagedRss",
+                    "Staged RSS requires keyed ecollection_rss ingest without raw_rss on a Shadow or Live Unix m0 daemon.",
+                    ExitCode::Usage, vec![]);
+            }
+        }
 
         #[cfg(feature = "m0")]
         if matches!(args.get("record_kind"), None | Some(JsonValue::Null) | Some(JsonValue::String(_)) if args.get("record_kind").and_then(JsonValue::as_str).unwrap_or("fact") == "fact")

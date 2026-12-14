@@ -37,6 +37,44 @@ and BLAKE3 digest or refusal 542 on a publication failure. Only a retained
 anchor ID, the Public lane, a stale marker and the projection backend enter
 the export. The publisher refuses to replace an unrecognized file.
 
+## eCollection inventory (BD-052)
+
+`filing.ingest` with `record_kind=ecollection_rss` takes one XML input and
+an explicit `retrieved_at_unix_secs`. Inline `raw_rss` uses the normal RPC
+limit. On Unix m0 Shadow and Live nodes the operator can instead send
+`staged_rss_sha256` with an idempotency key. Both FilingWrite and OperatorRead
+are required before deduplication. Only the daemon owner's regular, stable
+`ops/ecollection/<lowercase-sha256>.xml` under the data directory is read.
+The reader checks ownership and directory permissions, refuses links at the
+staging components and file, and caps input at 16 MiB. It verifies the digest
+before writing to CAS. No caller-provided filesystem path crosses the socket.
+
+`ratebase.screen` with `recipe=ecollection_feed` revalidates retained XML
+against its source, snapshot and inventory digests. The latest observed
+evidence determines the displayed status and filters. Conflicting evidence
+at the same latest instant is withheld and reported. Rows sort by filing ID
+as text. A page contains up to 100 whole rows and may end sooner for wire
+size. A continuation binds the principal, policy epoch, world, anchor,
+selection and inventory fingerprint. Only the page size can change.
+`form_counts` and gap counts cover the whole cut before filtering.
+`filtered_submission_count` spans all pages. The response lists the first
+32 coverage gaps, parse gaps and conflicting IDs of each kind.
+
+File offsets are zero-based half-open ranges in `source_sha256`, at the
+one-based RSS item `source_record`. The first capture of the selected
+evidence owns the exact locators even if later captures repeat the same
+item. `published_unix_secs` and `updated_unix_secs` are publisher claims.
+`first_seen_unix_secs` and `last_seen_unix_secs` use capture times supplied
+by the operator. A nonzero `legacy_capture_count` warns that older receipts
+could have used the historical fallback time.
+
+These inputs carry no harvester receipt or independently verified first
+public disclosure. A link describes a file and grants no download permission.
+Official inventory reconciliation and original document acquisition remain
+separate. `complete_cohort` stays false and `require_complete` refuses with
+270. The [CLI example](../fpline-cli/CONTRACT.md#inspect-an-ecollection-rss-capture-bd-052)
+shows both input modes.
+
 ## Inputs
 
 Unix-socket NDJSON requests bearing server-issued `SessionCredential`, peer UID,

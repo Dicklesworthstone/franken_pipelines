@@ -26,8 +26,9 @@ use fpline_harvest::cer::{
     CerHeatDisposition, CerSeriesKey, CerVintageChange, CerVintageDiffRequest, CerVintageEndpoint,
 };
 use fpline_harvest::ecollection::{
-    ECOLLECTION_INVENTORY_FIELD, FeedCapture, FeedError, FeedForm, FeedHistory, FeedHistoryError,
-    FeedPeriod, FeedScope, FeedSnapshot, history_fingerprint, parser_fingerprint,
+    ECOLLECTION_INVENTORY_FIELD, FeedCapture, FeedError, FeedFileKind, FeedForm, FeedHistory, FeedHistoryError,
+    FeedCoverageGap, FeedGap, FeedPeriod, FeedScope, FeedSnapshot, FeedSnapshotCut, FeedSourceClass,
+    history_fingerprint, parser_fingerprint,
 };
 use fpline_time::{AvailabilityTime, CivilDate, Instant, TimeInterval};
 use fpline_units::Rational;
@@ -873,9 +874,31 @@ pub struct EcollectionFeedScreenReq {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EcollectionDocument {
+    pub kind: &'static str,
+    pub name: String,
+    pub url: String,
+    /// Half-open byte range in the submission's source_sha256, before XML decoding.
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EcollectionSubmissionSummary {
     pub filing_id: String,
+    pub source_class: FeedSourceClass,
     pub first_seen_unix_secs: i64,
+    pub last_seen_unix_secs: i64,
+    pub published_unix_secs: i64,
+    pub updated_unix_secs: i64,
+    /// The source of the exact row and file locators. Subsequent captures can
+    /// confirm the same evidence with different byte offsets.
+    pub source_sha256: String,
+    pub source_witness: Digest,
+    pub source_sequence: u64,
+    pub source_retrieved_at_unix_secs: i64,
+    pub source_record: u64,
+    pub documents: Vec<EcollectionDocument>,
     pub cid: String,
     pub form: &'static str,
     pub year: i32,
@@ -890,6 +913,12 @@ pub struct EcollectionFeedReport {
     pub snapshot_count: usize,
     pub total_submission_count: usize,
     pub submissions: Vec<EcollectionSubmissionSummary>,
+    /// Whole-inventory counts before applying the reader's filters.
+    pub form_counts: BTreeMap<&'static str, usize>,
+    pub conflicting_submission_ids: Vec<String>,
+    /// The first 32 gaps of each kind in capture order. Counts cover the full cut.
+    pub coverage_gaps: Vec<FeedCoverageGap>,
+    pub parse_gaps: Vec<(FeedSnapshotCut, FeedGap)>,
     pub transition_count: usize,
     pub continuous_transition_count: usize,
     pub coverage_gap_count: usize,
@@ -941,24 +970,22 @@ impl From<ClaimError> for EcollectionScreenError { fn from(e: ClaimError) -> Sel
 
 /// Evaluate persisted FERC eCollection RSS snapshots via the real `FeedHistory::new` & `FeedHistory::project`.
 pub fn evaluate_ecollection_feed_screen(
-    snapshots: Vec<FeedSnapshot>,
+    mut snapshots: Vec<FeedSnapshot>,
     world: &WorldId,
     principal: &str,
     cut: &QueryCut,
     req: &EcollectionFeedScreenReq,
 ) -> Result<EcollectionFeedReport, EcollectionScreenError> {
+    snapshots.retain(|s| {
+        let c = s.capture();
+        c.admission.sequence <= cut.sequence()
+            && c.retrieved_at <= cut.at()
+            && c.admission.available_to_decider.available_by(cut.at())
+    });
     if snapshots.is_empty() {
         return Err(EcollectionScreenError::NotFound);
     }
-    let snapshot_count = snapshots
-        .iter()
-        .filter(|s| {
-            let c = s.capture();
-            c.admission.sequence <= cut.sequence()
-                && c.retrieved_at <= cut.at()
-                && c.admission.available_to_decider.available_by(cut.at())
-        })
-        .count();
+    let snapshot_count = snapshots.len();
     let p_scope = ScopeId::parse(principal).map_err(|e| EcollectionScreenError::Invalid(e.to_string()))?;
     let purpose = ScopeId::parse("analysis").map_err(|e| EcollectionScreenError::Invalid(e.to_string()))?;
     let venue = DisclosureVenue::Internal(ScopeId::parse("ratebase.screen").map_err(|e| EcollectionScreenError::Invalid(e.to_string()))?);
@@ -1029,28 +1056,69 @@ pub fn evaluate_ecollection_feed_screen(
     };
     let total_submission_count = inv.submissions().len();
     let mut submissions = Vec::new();
+    let mut conflicting_submission_ids = Vec::new();
+    let mut form_counts = BTreeMap::new();
     for sub in inv.submissions() {
-        let Some(latest_ev) = sub.evidence().last() else { continue; };
+        // Evidence is grouped by semantic digest. Only its capture list is
+        // chronological. A -> B -> A must select A again, even on a replay.
+        let observations = sub.evidence().iter().filter_map(|e| {
+            let c = e.captures().last()?;
+            Some((c.retrieved_at, e))
+        });
+        let Some((latest, latest_ev)) = observations.clone().max_by_key(|(k, _)| *k) else {
+            return Err(EcollectionScreenError::History(FeedHistoryError::InvalidInput));
+        };
+        // Ledger order cannot resolve different publisher evidence captured
+        // at the same instant (FeedCoverageGapReason::AmbiguousCaptureOrder).
+        if observations.filter(|(k, _)| *k == latest).count() > 1 {
+            conflicting_submission_ids.push(sub.filing_id().to_owned());
+            continue;
+        }
         let item = latest_ev.item();
+        *form_counts.entry(feed_form_label(item.form)).or_default() += 1;
         if req.form_filter.is_some_and(|f| item.form != f) { continue; }
         if req.cid_filter.as_deref().is_some_and(|c| item.cid != c) { continue; }
         if req.year_filter.is_some_and(|y| item.year != y) { continue; }
-        let eligible_dl = item.eligible_files().count();
-        if req.only_eligible_downloads && eligible_dl == 0 { continue; }
+        let documents: Vec<_> = item.eligible_files().filter_map(|file| {
+            let kind = match file.kind {
+                FeedFileKind::XbrlInstance => "XBRL_INSTANCE_FILE",
+                FeedFileKind::HtmlRendering => "HTML_RENDERING",
+                FeedFileKind::Other(_) => return None,
+            };
+            Some(EcollectionDocument {
+                kind,
+                name: file.name.clone(),
+                url: file.url.clone(),
+                byte_start: file.locator.bytes.start,
+                byte_end: file.locator.bytes.end,
+            })
+        }).collect();
+        if req.only_eligible_downloads && documents.is_empty() { continue; }
+        let source = latest_ev.item_capture();
         let period = match item.period {
             FeedPeriod::Annual => "Annual".to_owned(),
             FeedPeriod::Quarter(q) => format!("Q{q}"),
         };
         submissions.push(EcollectionSubmissionSummary {
             filing_id: sub.filing_id().to_owned(),
+            source_class: item.source_class,
             first_seen_unix_secs: sub.first_seen().unix_seconds(),
+            last_seen_unix_secs: latest.unix_seconds(),
+            published_unix_secs: item.publication.instant.unix_seconds(),
+            updated_unix_secs: item.updated.instant.unix_seconds(),
+            source_sha256: source.source_sha256.to_hex(),
+            source_witness: source.admission_witness,
+            source_sequence: source.admission_sequence,
+            source_retrieved_at_unix_secs: source.retrieved_at.unix_seconds(),
+            source_record: item.locator.record,
             cid: item.cid.clone(),
             form: feed_form_label(item.form),
             year: item.year,
             period,
             status: item.status.clone(),
             evidence_count: sub.evidence().len(),
-            eligible_download_count: eligible_dl,
+            eligible_download_count: documents.len(),
+            documents,
         });
     }
     let continuous_transition_count = inv.transitions().iter().filter(|t| t.continuous()).count();
@@ -1058,6 +1126,10 @@ pub fn evaluate_ecollection_feed_screen(
         snapshot_count,
         total_submission_count,
         submissions,
+        form_counts,
+        conflicting_submission_ids,
+        coverage_gaps: inv.gaps().iter().take(32).cloned().collect(),
+        parse_gaps: inv.parse_gaps().iter().take(32).cloned().collect(),
         transition_count: inv.transitions().len(),
         continuous_transition_count,
         coverage_gap_count: inv.gaps().len(),
@@ -1518,6 +1590,88 @@ mod tests {
         assert_eq!(rep.heat_within_tolerance, Some(3));
         assert_eq!(rep.heat_outside_tolerance, Some(0));
         assert_eq!(rep.vintage_diff_changed_days, Some(1));
+    }
+
+    #[test]
+    fn ecollection_evidence_follows_observations_and_keeps_the_original_file_offsets() {
+        // Only the first window is the retained publisher excerpt. The other
+        // windows exercise changes in status, visibility and whitespace.
+        let original = include_str!("../../fpline-harvest/tests/fixtures/ecollection/rss-2026-12-02-first-item.xml");
+        let changed = original.replace(">Accepted<", ">Revised<")
+            .replacen("availability=\"Public\"", "availability=\"Private\"", 1);
+        let repeated = original.replace("<item>", "\n   <item>");
+        let world = WorldId::parse("sho.unitecol.1").expect("world");
+        let snapshot = |xml: &str, sequence: u64| {
+            parse_ecollection_rss_snapshot(xml.as_bytes(), &EcollectionIngestMeta {
+                world: world.clone(), principal: "op".into(), feed_scope: FeedScope::Current,
+                sequence, retrieved_at_unix_secs: 1_796_252_100 + sequence as i64,
+                expected_sha256: None, terms_digest: None, witness_digest: hash(xml.as_bytes()),
+            }).expect("window")
+        };
+        let screen = |windows, seq, time| {
+            let cut = QueryCut::new(RuntimeId::parse("anc_0000000000000003").expect("anchor"),
+                seq, Instant::from_unix_seconds(time)).expect("cut");
+            evaluate_ecollection_feed_screen(windows, &world, "op", &cut,
+                &EcollectionFeedScreenReq::default()).expect("inventory")
+        };
+        let windows = || vec![snapshot(&repeated, 3), snapshot(original, 1), snapshot(&changed, 2)];
+        let second = screen(windows(), 3, 1_796_252_102);
+        assert_eq!(second.snapshot_count, 2);
+        assert_eq!(second, screen(vec![snapshot(original, 1), snapshot(&changed, 2)], 3, 1_796_252_102));
+        let revised = &second.submissions[0];
+        assert_eq!(revised.status, "Revised");
+        assert_eq!(revised.eligible_download_count, 1);
+        assert_eq!(revised.documents.len(), 1);
+        assert_eq!(revised.documents[0].kind, "HTML_RENDERING");
+        assert_eq!(revised.source_sequence, 2);
+        assert_eq!(screen(windows(), 2, 1_796_252_103).submissions, second.submissions);
+
+        let third = screen(windows(), 3, 1_796_252_103);
+        assert_eq!(third.form_counts, BTreeMap::from([("FORM-6Q", 1)]));
+        let row = &third.submissions[0];
+        assert_eq!((row.status.as_str(), row.evidence_count), ("Accepted", 2));
+        assert_eq!((row.published_unix_secs, row.updated_unix_secs), (1_796_252_076, 1_796_252_076));
+        assert_eq!((row.first_seen_unix_secs, row.last_seen_unix_secs), (1_796_252_101, 1_796_252_103));
+        assert_eq!(row.source_retrieved_at_unix_secs, row.first_seen_unix_secs);
+        assert_eq!((row.source_sequence, row.source_record), (1, 1));
+        assert_eq!(row.source_sha256, hex_bytes_32(&sha256_bytes(original.as_bytes())));
+        assert_eq!(row.source_witness, hash(original.as_bytes()));
+        assert_eq!(row.documents.len(), 2);
+        for doc in &row.documents {
+            let descriptor = &original[doc.byte_start..doc.byte_end];
+            assert!(descriptor.starts_with("<ferc:xbrlFile "));
+            assert!(descriptor.contains(&doc.url) && descriptor.contains(&doc.name));
+        }
+        assert!(row.documents.iter().any(|d| d.url ==
+            "https://ecollection.ferc.gov/api/DownloadDocument/497388/1?filename=393407-C000633-Form_6Q-2026-Q3.xbrl"));
+
+        let other_item = changed.split_once("<item>").expect("item").1.split_once("</item>").expect("end").0;
+        let clash = original.replace("</channel>", &format!("<item>{other_item}</item></channel>"));
+        let conflict = screen(vec![snapshot(&clash, 1)], 1, 1_796_252_101);
+        assert_eq!(conflict.total_submission_count, 1);
+        assert_eq!(conflict.conflicting_submission_ids, ["393407"]);
+        assert!(conflict.submissions.is_empty() && conflict.form_counts.is_empty());
+        let simultaneous = parse_ecollection_rss_snapshot(changed.as_bytes(), &EcollectionIngestMeta {
+            world: world.clone(), principal: "op".into(), feed_scope: FeedScope::Current,
+            sequence: 2, retrieved_at_unix_secs: 1_796_252_101,
+            expected_sha256: None, terms_digest: None, witness_digest: hash(changed.as_bytes()),
+        }).expect("simultaneous capture");
+        let tied = screen(vec![simultaneous, snapshot(original, 1)], 2, 1_796_252_101);
+        assert_eq!(tied.conflicting_submission_ids, ["393407"]);
+        assert_eq!(tied.coverage_gaps[0].reason(),
+            fpline_harvest::ecollection::FeedCoverageGapReason::AmbiguousCaptureOrder);
+        assert_eq!(row.source_class, FeedSourceClass::Unknown);
+
+        let unsafe_links = original.replace("https://ecollection.ferc.gov", "https://invalid.example");
+        let bad = screen(vec![snapshot(&unsafe_links, 1)], 1, 1_796_252_101);
+        assert!(bad.submissions.is_empty());
+        assert_eq!(bad.parse_gap_count, 1);
+        let (pin, gap) = &bad.parse_gaps[0];
+        assert_eq!(pin.admission_sequence, 1);
+        assert_eq!(gap.locator.record, 1);
+        assert_eq!(gap.reason, fpline_harvest::ecollection::FeedGapReason::UnsafeDownloadUrl);
+        assert_eq!(bad.coverage_gaps.len(), bad.coverage_gap_count);
+        assert_eq!(bad.coverage_gap_count, 1);
     }
 
     #[test]

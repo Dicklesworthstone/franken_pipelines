@@ -16,6 +16,48 @@ Expose Faceplate commands through the `fpline` binary (`Layer::U`):
    snapshot when explicitly provided for `anchor show`, and refuses every other
    read and write with exit `4` and a schema-valid `FMT-ENV-1` refusal envelope.
 
+## Inspect an eCollection RSS capture (BD-052)
+
+Use a running Unix m0 daemon and its operator credential. Set `FPLINE_SOCKET` and
+`FPLINE_CREDENTIAL_FILE` to the matching socket and operator file. This reads an
+existing capture. It makes no outbound request. In this example `DATA_DIR` is
+the daemon's data directory, `RSS` is a retained FERC XML file, and `OBSERVED`
+is the retrieval time in UTC Unix seconds **from that capture's records**.
+Use the actual world from `fpline world show` in the key.
+
+```sh
+WORLD=sho.deplocal.1
+sha=$(shasum -a 256 < "$RSS" | cut -d ' ' -f 1)
+stage="$DATA_DIR/ops/ecollection"
+mkdir -p -m 700 "$stage"
+(set -C; umask 077; cat "$RSS" > "$stage/$sha.xml") &&
+fpline --json filing ingest --record-kind ecollection_rss \
+  --staged-rss-sha256 "$sha" --retrieved-at-unix-secs "$OBSERVED" \
+  --key "fpline1:$WORLD:raw:ecollection:$sha.$OBSERVED:NT:g0"
+
+fpline --human ratebase screen --recipe ecollection_feed \
+  --cid C000633 --form-filter 6q --year 2026 --only-eligible-downloads
+fpline --json ratebase screen --recipe ecollection_feed --limit 50
+```
+
+Stage as the daemon owner in a trusted directory. For retries, repeat the
+ingest command with the same key and arguments. A committed retry uses its
+receipt even if the staging file has moved. A month capture also needs
+`--feed-scope month --feed-year YYYY --feed-month M` and a distinct key.
+For an XML file small enough for a **1 MiB encoded request**, substitute
+`--raw-rss-file "$RSS" --expected-sha256 "$sha"` for the staged option.
+The checked-in [one-item excerpt](../fpline-harvest/tests/fixtures/ecollection/README.md)
+illustrates filing 393407. Its file hash identifies only that excerpt.
+
+Read `data.submissions[].documents` for the official public XBRL and HTML
+descriptors. Repeat the same selection with `--cursor TOKEN` until
+`data.next_cursor` is null. The first page fixes the anchor. Use `--as-of`
+to start at a specific retained anchor, and `--cut-unix-secs` for a retrieval
+cut within it. Check `coverage_gaps`, `parse_gaps`, `conflicting_submission_ids`
+and their counts before relying on the results. See the
+[service contract](../fpline-service/CONTRACT.md#ecollection-inventory-bd-052)
+for timestamp and completeness limits.
+
 ## Inputs
 
 CLI arguments plus `--json` / `--human`, optional `--socket` (`FPLINE_SOCKET`),

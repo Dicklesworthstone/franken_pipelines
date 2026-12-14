@@ -380,6 +380,9 @@ fn parse_daemon_command_opt(
             }
             "--limit" if i + 1 < rest.len() => {
                 let n: u64 = rest[i + 1].parse().map_err(|_| "invalid --limit")?;
+                if verb == "ratebase.screen" && args.contains_key("limit") {
+                    return Err("supply --limit once");
+                }
                 if verb == "survey.raw.get" && (!(1..=262144).contains(&n) || args.contains_key("limit")) {
                     return Err("supply one --limit between 1 and 262144 bytes");
                 }
@@ -387,6 +390,9 @@ fn parse_daemon_command_opt(
                 i += 2;
             }
             "--cursor" if i + 1 < rest.len() => {
+                if verb == "ratebase.screen" && (args.contains_key("cursor") || rest[i + 1].is_empty()) {
+                    return Err("supply one nonempty --cursor");
+                }
                 args.insert("cursor".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
@@ -464,6 +470,9 @@ fn parse_daemon_command_opt(
                 i += 2;
             }
             "--company-id" | "--cid" if i + 1 < rest.len() => {
+                if verb == "ratebase.screen" && args.contains_key("company_id") {
+                    return Err("supply --cid or --company-id once");
+                }
                 args.insert("company_id".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
@@ -944,6 +953,9 @@ fn parse_daemon_command_opt(
                 i += 2;
             }
             "--as-of" if i + 1 < rest.len() => {
+                if verb == "ratebase.screen" && args.contains_key("as_of") {
+                    return Err("supply --as-of once");
+                }
                 if verb == "forecast.real_lane.evaluate" &&
                     (args.contains_key("as_of") || !canonical_anchor_id(rest[i + 1])) {
                     return Err("real-lane evaluation requires a single canonical --as-of anchor");
@@ -1043,6 +1055,9 @@ fn parse_daemon_command_opt(
                 i += 2;
             }
             "--recipe" if i + 1 < rest.len() => {
+                if verb == "ratebase.screen" && args.contains_key("recipe") {
+                    return Err("supply --recipe once");
+                }
                 args.insert("recipe".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
@@ -1069,6 +1084,9 @@ fn parse_daemon_command_opt(
             }
             "--year" if i + 1 < rest.len() => {
                 let y: u64 = rest[i + 1].parse().map_err(|_| "invalid --year")?;
+                if verb == "ratebase.screen" && args.contains_key("year") {
+                    return Err("supply --year once");
+                }
                 args.insert("year".into(), JsonValue::unsigned(y));
                 i += 2;
             }
@@ -1592,6 +1610,9 @@ fn parse_daemon_command_opt(
                 i += 2;
             }
             flag @ ("--closure-count" | "--revenue-year" | "--cos-year" | "--revision" | "--compare-revision" | "--feed-month") if i + 1 < rest.len() => {
+                if flag == "--feed-month" && args.contains_key("feed_month") {
+                    return Err("duplicate --feed-month");
+                }
                 let n: u64 = rest[i + 1].parse().map_err(|_| "invalid unsigned integer flag")?;
                 let key = flag.trim_start_matches("--").replace('-', "_");
                 args.insert(key, JsonValue::unsigned(n));
@@ -1600,6 +1621,9 @@ fn parse_daemon_command_opt(
             flag @ ("--publication-unix-secs" | "--retrieved-at-unix-secs" | "--last-complete-year" | "--feed-year") if i + 1 < rest.len() => {
                 let n: i64 = rest[i + 1].parse().map_err(|_| "invalid signed integer flag")?;
                 let key = flag.trim_start_matches("--").replace('-', "_");
+                if matches!(flag, "--retrieved-at-unix-secs" | "--feed-year") && args.contains_key(&key) {
+                    return Err("duplicate capture time or feed year");
+                }
                 args.insert(key, JsonValue::Number(n.to_string()));
                 i += 2;
             }
@@ -1639,7 +1663,7 @@ fn parse_daemon_command_opt(
                 | "--line11-barrels" | "--line12-barrel-miles" | "--pages-600-barrels"
                 | "--pages-601-barrel-miles" | "--cer-annual-barrels" | "--concept-map-toml"
                 | "--expected-concept-map-sha256" | "--raw-csv" | "--raw-rss" | "--terms-digest"
-                | "--cohort-id" | "--feed-scope" | "--form-filter"
+                | "--cohort-id" | "--feed-scope" | "--form-filter" | "--staged-rss-sha256"
                 | "--pipeline" | "--point" | "--direction" | "--trade-type"
                 | "--commodity" | "--product" | "--start-date" | "--end-date"
                 | "--fixed-heat-gj-per-1000m3"
@@ -1655,6 +1679,9 @@ fn parse_daemon_command_opt(
                 | "--expected-reparse-digest" | "--raw-id"
             ) if i + 1 < rest.len() => {
                 let key = flag.trim_start_matches("--").replace('-', "_");
+                if matches!(key.as_str(), "staged_rss_sha256" | "feed_scope" | "form_filter" | "expected_sha256" | "record_kind") && args.contains_key(&key) {
+                    return Err("duplicate source or feed option");
+                }
                 if matches!(key.as_str(), "raw_xml" | "raw_json" | "raw_xbrl" | "raw_csv" | "raw_rss" | "dbf_hex" | "payload" | "concept_map_toml" | "before_xml" | "after_xml") && args.contains_key(&key) {
                     return Err("duplicate or conflicting raw payload option");
                 }
@@ -1940,6 +1967,27 @@ fn parse_daemon_command_opt(
         {
             return Err("pair --from-basis and --to-basis for registered conversions, including --ideal. Omit --same-base with named bases");
         }
+    }
+    if let Some(staged) = args.get("staged_rss_sha256") {
+        if verb != "filing.ingest" || args.get("record_kind").and_then(JsonValue::as_str) != Some("ecollection_rss")
+            || args.contains_key("raw_rss") || idempotency_key.is_none()
+            || !args.contains_key("retrieved_at_unix_secs")
+        {
+            return Err("--staged-rss-sha256 requires filing ingest --record-kind ecollection_rss --key and --retrieved-at-unix-secs without inline RSS");
+        }
+        if !staged.as_str().is_some_and(|h| h.len() == 64 && h.bytes().any(|b| b != b'0')
+            && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+            return Err("expected a nonzero lowercase 64-digit SHA-256");
+        }
+    }
+    let feed = verb == "ratebase.screen" && matches!(args.get("recipe").and_then(JsonValue::as_str),
+        Some("ecollection_feed" | "ecollection-feed"));
+    if verb == "ratebase.screen" && args.contains_key("cursor") && !feed {
+        return Err("--cursor on ratebase screen requires --recipe ecollection_feed");
+    }
+    if feed && (args.contains_key("row_offset") || args.get("limit")
+        .is_some_and(|v| !matches!(v, JsonValue::Number(n) if matches!(n.parse::<u64>(), Ok(1..=100))))) {
+        return Err("eCollection uses --cursor and --limit 1 through 100");
     }
     let peer_uid = match peer_uid {
         Some(uid) => uid,
@@ -4182,6 +4230,23 @@ mod wave20_route_tests {
         assert_eq!(bcv.verb, "ratebase.screen");
         assert_eq!(bcv.args.get("recipe"), Some(&JsonValue::string("boundary_coverage")));
         assert_eq!(bcv.args.get("compare_revision"), Some(&JsonValue::unsigned(1)));
+        let sha = "ab".repeat(32);
+        let staged = ["filing", "ingest", "--record-kind", "ecollection_rss", "--staged-rss-sha256",
+            &sha, "--retrieved-at-unix-secs", "1796252100", "--key", "key", "--peer-uid", "1000"];
+        let parsed = parse_daemon_command(&staged).unwrap().unwrap();
+        assert_eq!(parsed.args["staged_rss_sha256"], JsonValue::string(&sha));
+        assert!(!parsed.args.contains_key("raw_rss"));
+        assert!(parse_daemon_command(&staged[..8]).is_err());
+        for bad in ["../../feed.xml", &sha.to_uppercase(), &"0".repeat(64)] {
+            let mut invalid = staged;
+            invalid[5] = bad;
+            assert!(parse_daemon_command(&invalid).is_err());
+        }
+        for extra in [["--raw-rss", "<rss/>"], ["--staged-rss-sha256", &sha], ["--retrieved-at-unix-secs", "1"]] {
+            let mut invalid = staged.to_vec();
+            invalid.extend(extra);
+            assert!(parse_daemon_command(&invalid).is_err());
+        }
         let rss_f = tmp.join("feed.xml");
         std::fs::write(&rss_f, b"<rss version=\"2.0\"/>").unwrap();
         let rss_ing = parse_daemon_command(&["filing", "ingest", "--record-kind", "ecollection_rss", "--raw-rss-file", rss_f.to_str().unwrap(), "--feed-scope", "month", "--feed-year", "2026", "--feed-month", "12", "--retrieved-at-unix-secs", "1796252100", "--peer-uid", "1000"]).unwrap().unwrap();
@@ -4194,6 +4259,19 @@ mod wave20_route_tests {
         assert_eq!(ef.args.get("recipe"), Some(&JsonValue::string("ecollection_feed")));
         assert_eq!(ef.args.get("form_filter"), Some(&JsonValue::string("form6q")));
         assert_eq!(ef.args.get("only_eligible_downloads"), Some(&JsonValue::Bool(true)));
+        let page = ["ratebase", "screen", "--recipe=ecollection_feed", "--limit=10",
+            "--cursor=opaque", "--peer-uid", "1000"];
+        let parsed = parse_daemon_command(&page).unwrap().unwrap();
+        assert_eq!(parsed.args["cursor"], JsonValue::string("opaque"));
+        assert_eq!(parsed.args["limit"], JsonValue::unsigned(10));
+        for option in ["--cursor=x", "--limit=20", "--row-offset=4"] {
+            let mut invalid = page.to_vec();
+            invalid.push(option);
+            assert!(parse_daemon_command(&invalid).is_err());
+        }
+        for option in ["--limit=0", "--limit=101", "--cursor="] {
+            assert!(parse_daemon_command(&["ratebase", "screen", "--recipe", "ecollection_feed", option]).is_err());
+        }
         let cc = parse_daemon_command(&["ratebase", "screen", "--recipe", "cos_cohort", "--cohort-id", "coh-1", "--policy-id", "pol-1", "--cut-unix-secs", "1790000000", "--peer-uid", "1000"]).unwrap().unwrap();
         assert_eq!(cc.args.get("cohort_id"), Some(&JsonValue::string("coh-1")));
         let csf = parse_daemon_command(&["ratebase", "screen", "--recipe", "cross_schedule_fuel", "--mapping-id", "csf-1", "--policy-id", "pol-1", "--cut-unix-secs", "1790000000", "--screen-purpose", "meter_bias", "--peer-uid", "1000"]).unwrap().unwrap();

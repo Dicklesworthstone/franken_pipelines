@@ -1180,14 +1180,41 @@ impl ServiceNode {
         use fpline_filing::ingest_codec::{EcollectionIngestMeta, parse_ecollection_rss_snapshot};
         use fpline_harvest::ecollection::FeedScope;
         let v = "filing.ingest";
-        let Some(raw_rss) = args.get("raw_rss").and_then(JsonValue::as_str).filter(|x| !x.is_empty()) else { return Err(self.w_usage(s, "CELL-FIL", v, "InvalidRss", "ecollection_rss requires non-empty raw_rss string.")); };
+        let invalid = |m: &str| self.w_usage(s, "CELL-FIL", v, "InvalidRss", m);
+        let expected_sha256 = optional_opt_str_arg(args, "expected_sha256").map_err(invalid)?;
+        let staged = args.get("staged_rss_sha256").map(|value| {
+            let text = value.as_str().ok_or_else(|| invalid("Expected staged RSS SHA-256."))?;
+            fpline_claim::SourceSha256::parse_hex(text).ok()
+                .filter(|sha| sha.to_hex() == text)
+                .ok_or_else(|| invalid("Expected canonical nonzero staged RSS SHA-256."))
+        }).transpose()?;
+        let raw_rss = match (args.get("raw_rss"), staged) {
+            (Some(JsonValue::String(xml)), None) if !xml.is_empty() => xml.as_bytes().to_vec(),
+            #[cfg(unix)]
+            (None, Some(sha)) if scoped_key.is_some() => {
+                crate::filing_config_io::read_staged_ecollection(&self.data_dir, sha)
+                    .map_err(|_| invalid("Cannot read a safe, bounded, owner-staged RSS file for this digest."))?
+            }
+            _ => return Err(invalid("Supply nonempty raw_rss or a keyed staged_rss_sha256.")),
+        };
+        // Check content addresses before CAS, including for older clients
+        // that omitted the now mandatory capture time.
+        if staged.is_some() || expected_sha256.is_some() {
+            let actual = fpline_core::hash::sha256_bytes(&raw_rss);
+            let expected = expected_sha256.as_deref().map(|h| fpline_claim::SourceSha256::parse_hex(h.trim()))
+                .transpose().map_err(|_| invalid("Invalid expected SHA-256."))?;
+            if staged.into_iter().chain(expected).any(|sha| *sha.as_bytes() != actual) {
+                return Err(self.w_code(s, "CELL-FIL", v, Some(247), "EcollectionRssRefused", "RSS SHA-256 mismatch."));
+            }
+        }
         let feed_scope = match optional_str_arg(args, "feed_scope", "current").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFeedScope", m))? {
-            "current" => FeedScope::Current,
+            "current" if !args.contains_key("feed_year") && !args.contains_key("feed_month") => FeedScope::Current,
+            "current" => return Err(invalid("feed_year and feed_month require feed_scope=month.")),
             "month" => FeedScope::Month { year: parse_int_arg::<i32>(args, "feed_year").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFeedScope", m))?, month: parse_int_arg::<u8>(args, "feed_month").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidFeedScope", m))? },
             _ => return Err(self.w_usage(s, "CELL-FIL", v, "InvalidFeedScope", "feed_scope must be current|month.")),
         };
-        let ret_unix = if args.get("retrieved_at_unix_secs").is_none_or(|x| matches!(x, JsonValue::Null)) { 1_796_252_100i64 } else { parse_int_arg::<i64>(args, "retrieved_at_unix_secs").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidRss", m))? };
-        let expected_sha256 = optional_opt_str_arg(args, "expected_sha256").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidRss", m))?;
+        let ret_unix = parse_int_arg::<i64>(args, "retrieved_at_unix_secs")
+            .map_err(|_| invalid("ecollection_rss requires retrieved_at_unix_secs from the capture."))?;
         let terms_digest = match optional_opt_str_arg(args, "terms_digest").map_err(|m| self.w_usage(s, "CELL-FIL", v, "InvalidRss", m))? {
             None => None,
             Some(h) => {
@@ -1197,15 +1224,15 @@ impl ServiceNode {
             }
         };
         let next_seq = self.ledger.head(ContextId::CellFil).seq + 1;
-        let mut meta = EcollectionIngestMeta { world: self.sessions.active_world().clone(), principal: "cell-fil.ecollection".into(), feed_scope, sequence: next_seq, retrieved_at_unix_secs: ret_unix, expected_sha256, terms_digest, witness_digest: hash(raw_rss.as_bytes()) };
-        parse_ecollection_rss_snapshot(raw_rss.as_bytes(), &meta).map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "EcollectionRssRefused", e))?;
-        let (cas_m, _) = self.cas.put_bytes(raw_rss.as_bytes()).map_err(|e| self.reply_refusal(v, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
+        let mut meta = EcollectionIngestMeta { world: self.sessions.active_world().clone(), principal: "cell-fil.ecollection".into(), feed_scope, sequence: next_seq, retrieved_at_unix_secs: ret_unix, expected_sha256, terms_digest, witness_digest: hash(&raw_rss) };
+        parse_ecollection_rss_snapshot(&raw_rss, &meta).map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "EcollectionRssRefused", e))?;
+        let (cas_m, _) = self.cas.put_bytes(&raw_rss).map_err(|e| self.reply_refusal(v, 542, "CasWriteFailed", &e.to_string(), ExitCode::Degraded, vec![]))?;
         meta.witness_digest = cas_m.root;
-        let snap = parse_ecollection_rss_snapshot(raw_rss.as_bytes(), &meta).map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "EcollectionRssRefused", e))?;
+        let snap = parse_ecollection_rss_snapshot(&raw_rss, &meta).map_err(|e| self.w_code(s, "CELL-FIL", v, e.refusal_code(), "EcollectionRssRefused", e))?;
         let sref = format!("ecol_{}", &cas_m.root.to_hex()[..16]);
         let (src_sha, inv_dig, snap_dig) = (snap.capture().source_sha256.to_hex(), snap.inventory_digest().to_hex(), snap.fingerprint().to_hex());
         let elig_dl: u64 = snap.items().iter().map(|i| i.eligible_files().count() as u64).sum();
-        let data = BTreeMap::from([
+        let mut data = BTreeMap::from([
             ("already_prepared".into(), JsonValue::Bool(false)), ("record_kind".into(), JsonValue::string("ecollection_rss")),
             ("engine".into(), JsonValue::string("fpline-harvest::ecollection::FeedSnapshot::parse")),
             ("seq".into(), JsonValue::unsigned(next_seq)), ("cas_root".into(), JsonValue::string(cas_m.root.to_hex())),
@@ -1213,12 +1240,16 @@ impl ServiceNode {
             ("snapshot_digest".into(), JsonValue::string(&snap_dig)), ("item_count".into(), JsonValue::unsigned(snap.items().len() as u64)),
             ("gap_count".into(), JsonValue::unsigned(snap.gaps().len() as u64)), ("eligible_download_count".into(), JsonValue::unsigned(elig_dl)),
         ]);
-        let out_s = json::encode(&JsonValue::Object(data.clone())).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let mut dm = BTreeMap::from([("retrieved_at_unix_secs".into(), JsonValue::Number(ret_unix.to_string())), ("source_sha256".into(), JsonValue::string(&src_sha)), ("inventory_digest".into(), JsonValue::string(&inv_dig)), ("snapshot_digest".into(), JsonValue::string(&snap_dig))]);
         match feed_scope {
             FeedScope::Current => { dm.insert("feed_scope".into(), JsonValue::string("current")); }
             FeedScope::Month { year, month } => { dm.insert("feed_scope".into(), JsonValue::string("month")); dm.insert("feed_year".into(), JsonValue::Number(year.to_string())); dm.insert("feed_month".into(), JsonValue::unsigned(u64::from(month))); }
         }
+        dm.insert("retrieval_time_source".into(), JsonValue::string("operator"));
+        data.extend(dm.clone());
+        let out_s = json::encode(&JsonValue::Object(data.clone()))
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "Cannot encode RSS receipt.", ExitCode::FoundationIo, vec![]))?;
         if let Some(td) = terms_digest { dm.insert("terms_digest".into(), JsonValue::string(td.to_hex())); }
         if let Some(ref key) = scoped_key { insert_idem_fields(&mut dm, key, &req_digest, &s.principal_id, &sref, Some(&out_s)); }
         let pb = json::encode(&JsonValue::Object(dm)).map_err(|_| self.reply_refusal(v, 500, "EncodeFailed", "cannot encode ecollection delta.", ExitCode::FoundationIo, vec![]))?;
@@ -1232,54 +1263,282 @@ impl ServiceNode {
     fn run_ecollection_feed_inner(&self, s: &VerifiedSession, args: &BTreeMap<String, JsonValue>, verb: &str) -> Result<ServiceReply, ServiceReply> {
         use fpline_filing::ingest_codec::{EcollectionFeedScreenReq, EcollectionIngestMeta, evaluate_ecollection_feed_screen, parse_ecollection_rss_snapshot, parse_feed_form};
         use fpline_harvest::ecollection::FeedScope;
-        let aid = optional_opt_str_arg(args, "as_of").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidAsOf", m))?.or_else(|| self.latest_anchor_id.clone()).ok_or_else(|| self.w_code(s, "CELL-SCR", verb, Some(201), "NoAnchor", "No published anchor available."))?;
+        use fpline_core::hash::Hasher;
+        use fpline_envelope::{PageScope, PageTokenCodec};
+        let invalid = |m: &str| self.w_usage(s, "CELL-SCR", verb, "InvalidFeedQuery", m);
+        if args.keys().any(|key| !matches!(key.as_str(),
+            "recipe" | "company_id" | "form_filter" | "year" | "only_eligible_downloads"
+                | "as_of" | "cut_unix_secs" | "limit" | "cursor" | "require_complete"
+                | "draft_note" | "record_screen"))
+        {
+            return Err(invalid("Unsupported eCollection option. Use --cursor to continue a feed page."));
+        }
+        if optional_bool_arg(args, "require_complete", false).map_err(invalid)? {
+            return Err(self.w_code(s, "CELL-SCR", verb, Some(270), "FilingIncomplete",
+                "RSS alone cannot establish a complete cohort. Reconcile against the official submission inventory."));
+        }
+        let invalid_cursor = || self.reply_refusal_for(
+            Some(s), Some("CELL-SCR"), verb, 305, "WorldMismatch",
+            "Invalid or out-of-scope eCollection cursor.", ExitCode::Authorization, vec![],
+        );
+        let limit = match args.get("limit") {
+            None | Some(JsonValue::Null) => 100,
+            Some(_) => parse_int_arg::<usize>(args, "limit").ok()
+                .filter(|n| (1..=100).contains(n))
+                .ok_or_else(|| invalid("limit must be between 1 and 100."))?,
+        };
+        let cut_time = match args.get("cut_unix_secs") {
+            None | Some(JsonValue::Null) => None,
+            Some(_) => Some(parse_int_arg::<i64>(args, "cut_unix_secs")
+                .map_err(|_| invalid("Expected an integer cut_unix_secs."))?),
+        };
+        let mut filters = args.clone();
+        for key in ["as_of", "cursor", "limit"] {
+            filters.remove(key);
+        }
+        let mut query = Hasher::new();
+        query.update(b"fpline.service.ratebase.screen.ecollection_feed.page/1\0");
+        query.update(s.world.to_string().as_bytes());
+        query.update(b"\0");
+        query.update(&json::encode_object(&filters).map_err(|_| invalid("Oversize feed query."))?);
+        let fingerprint = query.finalize();
+        let codec = PageTokenCodec::new(self.lane_secret);
+        let cursor = optional_opt_str_arg(args, "cursor").map_err(|_| invalid_cursor())?
+            .map(|token| codec.resume_at_pinned_cut(&token, &s.principal_id, s.policy_epoch, fingerprint))
+            .transpose().map_err(|_| invalid_cursor())?;
+        let requested = optional_opt_str_arg(args, "as_of").map_err(invalid)?;
+        let aid = if let Some(page) = &cursor {
+            let pinned = page.scope().anchor();
+            if requested.as_deref().is_some_and(|value| value != pinned) {
+                return Err(invalid_cursor());
+            }
+            pinned.to_owned()
+        } else {
+            requested.or_else(|| self.latest_anchor_id.clone()).ok_or_else(|| invalid("No published anchor available."))?
+        };
         let anc = self.anchor_at(&aid).ok_or_else(|| self.w_code(s, "CELL-SCR", verb, Some(201), "UnknownAnchor", format!("Unknown anchor `{aid}`.")))?;
         let fil_seq = anc.contexts.get(&ContextId::CellFil).map_or(0, |h| h.seq);
         if fil_seq == 0 { return Err(self.w_code(s, "CELL-SCR", verb, Some(201), "NoClaimInDomain", "Pinned anchor has no committed CELL-FIL records.")); }
         let corrupt = |m: String| self.reply_refusal_for(Some(s), Some("CELL-FIL"), verb, 542, "EcollectionReplayCorrupt", &m, ExitCode::Degraded, vec![]);
-        let (mut snaps, mut max_ret) = (Vec::new(), 1_751_328_000i64);
+        let mut snaps = Vec::new();
+        let mut legacy_captures = 0_u64;
         for b in self.ledger.batches_for(ContextId::CellFil) {
             if b.seq > fil_seq { continue; }
             for d in &b.deltas {
                 if d.kind != "filing.ecollection" { continue; }
-                let root = d.cas_root.ok_or_else(|| corrupt("filing.ecollection missing cas_root".into()))?;
-                let JsonValue::Object(dm) = json::parse(&d.payload).map_err(|e| corrupt(format!("corrupt filing.ecollection: {e}")))? else { return Err(corrupt("filing.ecollection metadata not object".into())); };
-                let ret_u = parse_int_arg::<i64>(&dm, "retrieved_at_unix_secs").map_err(corrupt)?;
-                max_ret = max_ret.max(ret_u);
-                let feed_scope = match dm.get("feed_scope").and_then(JsonValue::as_str) {
-                    Some("month") => FeedScope::Month { year: parse_int_arg::<i32>(&dm, "feed_year").map_err(corrupt)?, month: parse_int_arg::<u8>(&dm, "feed_month").map_err(corrupt)? },
-                    _ => FeedScope::Current,
+                let JsonValue::Object(dm) = json::parse(&d.payload)
+                    .map_err(|_| corrupt("Corrupt eCollection metadata.".into()))? else {
+                    return Err(corrupt("Expected eCollection metadata object.".into()));
                 };
-                let exp_sha = dm.get("source_sha256").and_then(JsonValue::as_str).map(ToOwned::to_owned);
-                let terms = dm.get("terms_digest").and_then(JsonValue::as_str).map(|h| fpline_core::Digest::parse_hex(h).map_err(|_| corrupt("bad terms_digest".into()))).transpose()?;
-                let (_m, bytes) = self.cas.get_verified(root).map_err(|e| corrupt(format!("CAS verify failed: {e}")))?;
-                snaps.push(parse_ecollection_rss_snapshot(&bytes, &EcollectionIngestMeta { world: self.sessions.active_world().clone(), principal: "cell-fil.ecollection".into(), feed_scope, sequence: b.seq, retrieved_at_unix_secs: ret_u, expected_sha256: exp_sha, terms_digest: terms, witness_digest: root }).map_err(|e| corrupt(format!("eCollection replay failed: {e}")))?);
+                let retrieved = parse_int_arg::<i64>(&dm, "retrieved_at_unix_secs").map_err(corrupt)?;
+                if cut_time.is_some_and(|cut| retrieved > cut) { continue; }
+                match dm.get("retrieval_time_source") {
+                    Some(JsonValue::String(source)) if source == "operator" => {}
+                    None => legacy_captures += 1,
+                    _ => return Err(corrupt("Invalid RSS retrieval time source.".into())),
+                }
+                let root = d.cas_root.ok_or_else(|| corrupt("Missing RSS CAS root.".into()))?;
+                let feed_scope = match dm.get("feed_scope").and_then(JsonValue::as_str) {
+                    Some("month") => FeedScope::Month {
+                        year: parse_int_arg::<i32>(&dm, "feed_year").map_err(corrupt)?,
+                        month: parse_int_arg::<u8>(&dm, "feed_month").map_err(corrupt)?,
+                    },
+                    Some("current") if !dm.contains_key("feed_year") && !dm.contains_key("feed_month") => FeedScope::Current,
+                    _ => return Err(corrupt("Invalid RSS feed scope.".into())),
+                };
+                let digest = |key: &str| {
+                    dm.get(key).and_then(JsonValue::as_str)
+                        .and_then(|h| fpline_core::Digest::parse_hex(h).ok().filter(|d| d.to_hex() == h))
+                        .ok_or_else(|| corrupt(format!("Missing or invalid RSS {key}.")))
+                };
+                let meta = EcollectionIngestMeta {
+                    world: self.sessions.active_world().clone(),
+                    principal: "cell-fil.ecollection".into(),
+                    feed_scope, sequence: b.seq, retrieved_at_unix_secs: retrieved,
+                    expected_sha256: Some(digest("source_sha256")?.to_hex()),
+                    terms_digest: dm.contains_key("terms_digest").then(|| digest("terms_digest")).transpose()?,
+                    witness_digest: root,
+                };
+                let (_, bytes) = self.cas.get_verified(root)
+                    .map_err(|_| corrupt("RSS CAS verification failed.".into()))?;
+                let snap = parse_ecollection_rss_snapshot(&bytes, &meta)
+                    .map_err(|e| corrupt(format!("eCollection replay failed: {e}")))?;
+                if snap.inventory_digest() != digest("inventory_digest")? || snap.fingerprint() != digest("snapshot_digest")? {
+                    return Err(corrupt("RSS evidence differs from its retained receipt.".into()));
+                }
+                snaps.push(snap);
             }
         }
-        if snaps.is_empty() { return Err(self.w_code(s, "CELL-SCR", verb, Some(201), "NoEcollectionSnapshots", "No committed filing.ecollection snapshots in CELL-FIL.")); }
-        let cut_unix = if args.get("cut_unix_secs").is_none_or(|x| matches!(x, JsonValue::Null)) { max_ret } else { parse_int_arg::<i64>(args, "cut_unix_secs").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidCutTime", m))? };
+        let latest = snaps.iter().map(|snap| snap.capture().retrieved_at.unix_seconds()).max()
+            .ok_or_else(|| self.w_code(s, "CELL-SCR", verb, Some(201), "NoEcollectionSnapshots",
+                "No committed eCollection captures visible at this cut."))?;
+        let cut_unix = cut_time.unwrap_or(latest);
         let cut = QueryCut::new(RuntimeId::parse(&aid).map_err(|e| self.w_usage(s, "CELL-SCR", verb, "InvalidAnchor", e))?, fil_seq, Instant::from_unix_seconds(cut_unix)).map_err(|e| self.w_usage(s, "CELL-SCR", verb, "InvalidCut", e))?;
         let form_filter = optional_opt_str_arg(args, "form_filter").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidFormFilter", m))?.map(|f| parse_feed_form(&f).map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidFormFilter", m))).transpose()?;
         let cid_filter = optional_opt_str_arg(args, "company_id").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidCompanyId", m))?;
+        if cid_filter.as_deref().is_some_and(|cid| !crate::domain_verbs::is_cid(cid)) {
+            return Err(invalid("Expected a FERC CID, C followed by six digits."));
+        }
         let year_filter = if args.get("year").is_none_or(|x| matches!(x, JsonValue::Null)) { None } else { Some(parse_int_arg::<i32>(args, "year").map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidYear", m))?) };
         let only_eligible_downloads = optional_bool_arg(args, "only_eligible_downloads", false).map_err(|m| self.w_usage(s, "CELL-SCR", verb, "InvalidFlag", m))?;
         let rep = evaluate_ecollection_feed_screen(snaps, self.sessions.active_world(), &s.principal_id, &cut, &EcollectionFeedScreenReq { form_filter, cid_filter, year_filter, only_eligible_downloads }).map_err(|e| self.w_code(s, "CELL-SCR", verb, Some(e.refusal_code()), "EcollectionFeedRefused", e))?;
-        let subs_j: Vec<JsonValue> = rep.submissions.iter().map(|x| JsonValue::Object(BTreeMap::from([
-            ("filing_id".into(), JsonValue::string(&x.filing_id)), ("first_seen_unix_secs".into(), JsonValue::Number(x.first_seen_unix_secs.to_string())),
-            ("cid".into(), JsonValue::string(&x.cid)), ("form".into(), JsonValue::string(x.form)), ("year".into(), JsonValue::Number(x.year.to_string())),
-            ("period".into(), JsonValue::string(&x.period)), ("status".into(), JsonValue::string(&x.status)),
-            ("evidence_count".into(), JsonValue::unsigned(x.evidence_count as u64)), ("eligible_download_count".into(), JsonValue::unsigned(x.eligible_download_count as u64)),
-        ]))).collect();
+        let total = rep.submissions.len();
+        let offset = if let Some(page) = &cursor {
+            let (position, pinned) = page.sort_key().split_once('.').ok_or_else(invalid_cursor)?;
+            if pinned != rep.fingerprint.to_hex() { return Err(invalid_cursor()); }
+            position.parse::<usize>().ok().filter(|n| (1..total).contains(n)).ok_or_else(invalid_cursor)?
+        } else { 0 };
+        // Both the machine envelope and rendered output travel over the wire.
+        // Leave room for the summary, cursor and framing. Never split a filing.
+        let mut budget = 3 * json::MAX_BYTES / 4;
+        let mut subs_j = Vec::new();
+        let mut human = format!(
+            "eCollection at {aid}  {total}/{} filings matched  {} coverage gaps  {} parse gaps  {} conflicts  {legacy_captures} legacy capture times",
+            rep.total_submission_count, rep.coverage_gap_count, rep.parse_gap_count, rep.conflicting_submission_ids.len(),
+        );
+        for row in rep.submissions.iter().skip(offset).take(limit) {
+            let (data, line) = ecollection_row(row);
+            let size = json::encode(&data).map_err(|_| invalid("Oversize feed row."))?.len()
+                + json::encode(&JsonValue::string(&line)).map_err(|_| invalid("Oversize feed line."))?.len() + 1;
+            if size > budget {
+                if subs_j.is_empty() { return Err(invalid("A filing exceeds the feed page size.")); }
+                break;
+            }
+            budget -= size;
+            subs_j.push(data);
+            human.push_str(&line);
+        }
+        let page_count = subs_j.len();
+        let next = offset + page_count;
+        let next_cursor = if next < total {
+            let scope = PageScope::new(&aid, &s.principal_id, s.policy_epoch, fingerprint)
+                .map_err(|_| invalid_cursor())?;
+            let token = codec.issue(&scope, format!("{next}.{}", rep.fingerprint.to_hex()))
+                .map_err(|_| invalid_cursor())?;
+            human.push_str(&format!("\nContinue with --cursor {token}"));
+            JsonValue::string(token)
+        } else { JsonValue::Null };
+        let form_counts = rep.form_counts.iter()
+            .map(|(form, count)| ((*form).to_owned(), JsonValue::unsigned(*count as u64))).collect();
+        let conflicts = rep.conflicting_submission_ids.iter().take(32).map(JsonValue::string).collect();
         let data = BTreeMap::from([
+            ("cut_unix_secs".into(), JsonValue::Number(cut_unix.to_string())),
+            ("complete_cohort".into(), JsonValue::Bool(false)),
+            ("legacy_capture_count".into(), JsonValue::unsigned(legacy_captures)),
+            ("coverage_gaps".into(), JsonValue::Array(rep.coverage_gaps.iter().map(ecollection_coverage_gap).collect())),
+            ("parse_gaps".into(), JsonValue::Array(rep.parse_gaps.iter().map(ecollection_parse_gap).collect())),
+            ("form_counts".into(), JsonValue::Object(form_counts)),
+            ("conflicting_submission_count".into(), JsonValue::unsigned(rep.conflicting_submission_ids.len() as u64)),
+            ("conflicting_submission_ids".into(), JsonValue::Array(conflicts)),
+            ("page_count".into(), JsonValue::unsigned(page_count as u64)),
+            ("next_cursor".into(), next_cursor),
             ("recipe".into(), JsonValue::string("ecollection_feed")), ("engine".into(), JsonValue::string("fpline-harvest::ecollection::FeedHistory::project")),
             ("cut_anchor_id".into(), JsonValue::string(&aid)), ("snapshot_count".into(), JsonValue::unsigned(rep.snapshot_count as u64)),
-            ("total_submission_count".into(), JsonValue::unsigned(rep.total_submission_count as u64)), ("filtered_submission_count".into(), JsonValue::unsigned(subs_j.len() as u64)),
+            ("total_submission_count".into(), JsonValue::unsigned(rep.total_submission_count as u64)), ("filtered_submission_count".into(), JsonValue::unsigned(total as u64)),
             ("transition_count".into(), JsonValue::unsigned(rep.transition_count as u64)), ("continuous_transition_count".into(), JsonValue::unsigned(rep.continuous_transition_count as u64)),
             ("coverage_gap_count".into(), JsonValue::unsigned(rep.coverage_gap_count as u64)), ("parse_gap_count".into(), JsonValue::unsigned(rep.parse_gap_count as u64)),
             ("inventory_digest".into(), JsonValue::string(rep.inventory_digest.to_hex())), ("fingerprint".into(), JsonValue::string(rep.fingerprint.to_hex())),
             ("parser_digest".into(), JsonValue::string(rep.parser_digest.to_hex())), ("history_digest".into(), JsonValue::string(rep.history_digest.to_hex())),
             ("submissions".into(), JsonValue::Array(subs_j)),
         ]);
-        Ok(self.reply_ok(verb, Some(aid), data, format!("ecollection_feed: {}/{} submissions ({} transitions, {} gaps)", rep.submissions.len(), rep.total_submission_count, rep.transition_count, rep.coverage_gap_count)))
+        Ok(self.reply_ok(verb, Some(aid), data, human))
     }
+}
+
+fn ecollection_coverage_gap(gap: &fpline_harvest::ecollection::FeedCoverageGap) -> JsonValue {
+    use fpline_harvest::ecollection::FeedCoverageGapReason as Reason;
+    let reason = match gap.reason() {
+        Reason::EmptyWindow => "empty_window",
+        Reason::MalformedItem => "malformed_item",
+        Reason::AmbiguousSourceOrder => "ambiguous_source_order",
+        Reason::AmbiguousCaptureOrder => "ambiguous_capture_order",
+        Reason::Discontinuity => "discontinuity",
+    };
+    let mut fields = BTreeMap::from([
+        ("reason".into(), JsonValue::string(reason)),
+        ("after_sequence".into(), JsonValue::unsigned(gap.after().admission_sequence)),
+        ("after_sha256".into(), JsonValue::string(gap.after().source_sha256.to_hex())),
+        ("affected_month_count".into(), JsonValue::unsigned(gap.affected_months().len() as u64)),
+    ]);
+    if let Some(before) = gap.before() {
+        fields.insert("before_sequence".into(), JsonValue::unsigned(before.admission_sequence));
+        fields.insert("before_sha256".into(), JsonValue::string(before.source_sha256.to_hex()));
+    }
+    if let Some((from, to)) = gap.unresolved_interval() {
+        fields.insert("from_unix_secs".into(), JsonValue::Number(from.unix_seconds().to_string()));
+        fields.insert("to_unix_secs".into(), JsonValue::Number(to.unix_seconds().to_string()));
+    }
+    JsonValue::Object(fields)
+}
+
+fn ecollection_parse_gap(
+    (pin, gap): &(fpline_harvest::ecollection::FeedSnapshotCut, fpline_harvest::ecollection::FeedGap),
+) -> JsonValue {
+    use fpline_harvest::ecollection::FeedGapReason as Reason;
+    let reason = match gap.reason {
+        Reason::MissingField(field) => format!("missing_field.{field}"),
+        Reason::DuplicateField(field) => format!("duplicate_field.{field}"),
+        Reason::UnexpectedField => "unexpected_field".into(),
+        Reason::InvalidIdentifier => "invalid_identifier".into(),
+        Reason::UnknownForm => "unknown_form".into(),
+        Reason::InvalidPeriod => "invalid_period".into(),
+        Reason::InvalidTimestamp => "invalid_timestamp".into(),
+        Reason::InvalidDescriptor => "invalid_descriptor".into(),
+        Reason::UnsafeDownloadUrl => "unsafe_download_url".into(),
+        Reason::Limit => "limit".into(),
+    };
+    JsonValue::Object(BTreeMap::from([
+        ("reason".into(), JsonValue::string(reason)),
+        ("source_sha256".into(), JsonValue::string(pin.source_sha256.to_hex())),
+        ("source_sequence".into(), JsonValue::unsigned(pin.admission_sequence)),
+        ("source_record".into(), JsonValue::unsigned(gap.locator.record)),
+        ("byte_start".into(), JsonValue::unsigned(gap.locator.bytes.start as u64)),
+        ("byte_end".into(), JsonValue::unsigned(gap.locator.bytes.end as u64)),
+    ]))
+}
+
+fn ecollection_row(row: &fpline_filing::ingest_codec::EcollectionSubmissionSummary) -> (JsonValue, String) {
+    use fpline_harvest::ecollection::FeedSourceClass;
+    let source_class = match row.source_class {
+        FeedSourceClass::Unknown => "unknown",
+        FeedSourceClass::Original => "original",
+        FeedSourceClass::Amended => "amended",
+        FeedSourceClass::Migrated => "migrated",
+    };
+    let mut human = format!("\n{}  {}  {} {} {}  published {}  seen {}..{}",
+        row.filing_id, row.cid, row.form, row.year, row.period, row.published_unix_secs,
+        row.first_seen_unix_secs, row.last_seen_unix_secs);
+    let documents = row.documents.iter().map(|doc| {
+        human.push_str(&format!("\n  {}  {}", doc.kind, doc.url));
+        JsonValue::Object(BTreeMap::from([
+            ("kind".into(), JsonValue::string(doc.kind)),
+            ("name".into(), JsonValue::string(&doc.name)),
+            ("url".into(), JsonValue::string(&doc.url)),
+            ("byte_start".into(), JsonValue::unsigned(doc.byte_start as u64)),
+            ("byte_end".into(), JsonValue::unsigned(doc.byte_end as u64)),
+        ]))
+    }).collect();
+    let number = |n: i64| JsonValue::Number(n.to_string());
+    let data = JsonValue::Object(BTreeMap::from([
+        ("filing_id".into(), JsonValue::string(&row.filing_id)),
+        ("source_class".into(), JsonValue::string(source_class)),
+        ("cid".into(), JsonValue::string(&row.cid)),
+        ("form".into(), JsonValue::string(row.form)),
+        ("year".into(), number(i64::from(row.year))),
+        ("period".into(), JsonValue::string(&row.period)),
+        ("status".into(), JsonValue::string(&row.status)),
+        ("first_seen_unix_secs".into(), number(row.first_seen_unix_secs)),
+        ("last_seen_unix_secs".into(), number(row.last_seen_unix_secs)),
+        ("published_unix_secs".into(), number(row.published_unix_secs)),
+        ("updated_unix_secs".into(), number(row.updated_unix_secs)),
+        ("source_sha256".into(), JsonValue::string(&row.source_sha256)),
+        ("source_cas_root".into(), JsonValue::string(row.source_witness.to_hex())),
+        ("source_sequence".into(), JsonValue::unsigned(row.source_sequence)),
+        ("source_retrieved_at_unix_secs".into(), number(row.source_retrieved_at_unix_secs)),
+        ("source_record".into(), JsonValue::unsigned(row.source_record)),
+        ("evidence_count".into(), JsonValue::unsigned(row.evidence_count as u64)),
+        ("eligible_download_count".into(), JsonValue::unsigned(row.eligible_download_count as u64)),
+        ("documents".into(), JsonValue::Array(documents)),
+    ]));
+    (data, human)
 }
