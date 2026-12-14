@@ -29,6 +29,15 @@ hard-false flags. Human summaries and SLO-SUB-06 wall-clock microsecond timings 
 exclusively on stderr when `--human` or a TTY is active. Designed exits are
 `0` and `2..=9` (never `1`).
 
+Each Unix connection returns one object containing `exit`, `human` and
+`envelope`, a bare LF and EOF. The client bounds the body at 1 MiB and
+applies one deadline across reads. It checks the typed terminal against the
+requested verb and checks explicit cuts on successful `anchor show` and
+`anchor diff` calls. Pre-dispatch transport and unknown-verb refusals retain
+their own identities. An incomplete, extra or mismatched reply after connection
+produces 505 with exit 9. The client never retries a possibly committed write
+or switches to an offline snapshot after dispatch.
+
 `filing.get` discovery includes the complete typed source-record schema and the
 existing scalar-row format. Source records expose exact integer strings,
 independent accuracy declarations, nil/text/date variants, original provenance,

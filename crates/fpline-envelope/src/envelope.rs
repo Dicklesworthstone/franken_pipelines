@@ -269,6 +269,30 @@ impl Envelope {
     pub fn flags(&self)->&Flags{&self.flags}
     pub fn refusal(&self)->Option<&Refusal>{self.refusal.as_ref()}
     pub fn next_actions(&self)->&[Action]{&self.next_actions}
+    /// Check a single terminal and its paired RPC exit. A refusal may report
+    /// the current head when the requested cut is itself missing or forbidden.
+    /// This is distinct from interpreting an OS process's termination status.
+    pub fn check_rpc_terminal(
+        &self, requested_verb: &str, result_anchor: Option<&str>, exit: ExitCode,
+    ) -> Result<(), EnvelopeError> {
+        if self.verb() != requested_verb {
+            return Err(EnvelopeError::StreamContextChanged);
+        }
+        if !self.event().is_terminal() {
+            return Err(EnvelopeError::MissingTerminal);
+        }
+        if self.event() == Event::Result && result_anchor.is_some() && self.anchor() != result_anchor {
+            return Err(EnvelopeError::StreamContextChanged);
+        }
+        // Usage and foundation failures can be assigned by the calling
+        // surface. Success and indeterminate outcomes are unambiguous.
+        if (exit == ExitCode::Ok) != (self.event() == Event::Result)
+            || (exit == ExitCode::Indeterminate) != self.refusal().is_some_and(|r| r.code() == 505)
+        {
+            return Err(EnvelopeError::InvalidField("terminal event and RPC exit disagree".into()));
+        }
+        Ok(())
+    }
     fn validate(&self)->Result<(),EnvelopeError>{
         crate::action::verb_name(&self.verb)?;
         // Bound caller-constructed maps before the typed checks below clone data.

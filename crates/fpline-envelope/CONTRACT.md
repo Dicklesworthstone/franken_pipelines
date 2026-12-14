@@ -41,6 +41,12 @@ read. Page continuation returns the authenticated original cut and sort key, or
 a typed restart requirement. Envelope::from_outcome retains an owner's original
 typed Refusal instead of wrapping a semantic failure in an ordinary result.
 
+For a single RPC reply, `Envelope::check_rpc_terminal` checks the requested
+verb, any pinned result anchor and the paired RPC exit. Only a result can
+carry exit 0. Indeterminate refusal 505 and exit 9 must appear together.
+A refusal can report the current head when the requested anchor is unknown.
+Callers still check transport framing and any verb-specific exit rules.
+
 ## Invariants
 
 HardFalse is a zero-sized unit type. No Boolean constructor or flag setter

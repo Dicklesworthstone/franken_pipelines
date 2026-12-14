@@ -1300,7 +1300,9 @@ impl ServiceNode {
                     || args.get("rollover_id").is_some_and(|v| !matches!(v, JsonValue::Null))
                 {
                     let inner = self.handle_tariff_admitted(session, args);
-                    if inner.exit != ExitCode::Ok { return inner; }
+                    if inner.exit != ExitCode::Ok {
+                        return Self::screen_refusal_with_data("ratebase.screen", inner, BTreeMap::new());
+                    }
                     let mut data = inner.envelope.data().clone();
                     data.remove("untrusted");
                     data.insert("recipe".into(), JsonValue::string("ceiling"));

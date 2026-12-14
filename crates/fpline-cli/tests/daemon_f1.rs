@@ -216,9 +216,29 @@ fn f1_public_snapshot_rejects_non_regular_files_and_invalid_fields() {
 
 #[test]
 fn truncated_or_invalid_daemon_reply_returns_505_indeterminate_exit_9() {
-    for (label, wire_reply) in [
-        ("unterminated_eof", br#"{"exit":0,"envelope":{"not_complete":true}"#.as_slice()),
-        ("invalid_schema_envelope", b"{\"exit\":0,\"envelope\":{\"bad\":\"schema\"}}\n".as_slice()),
+    use fpline_verbs::wire::{Envelope, Mode, json};
+    let terminal = |verb: &str| {
+        let env = Envelope::result(verb, None, Mode::Shadow, Default::default()).unwrap();
+        let mut bytes = json::encode(&JsonValue::Object([
+            ("exit".into(), JsonValue::unsigned(0)),
+            ("envelope".into(), env.to_value().unwrap()),
+            ("human".into(), JsonValue::string("wrong-reply-canary")),
+        ].into_iter().collect())).unwrap();
+        bytes.push(b'\n');
+        bytes
+    };
+    let doctor = terminal("doctor.run");
+    let packet = terminal("packet.prepare");
+    for (label, wire_reply, write) in [
+        ("unterminated_eof", br#"{"exit":0,"envelope":{"not_complete":true}"#.to_vec(), false),
+        ("invalid_schema_envelope", b"{\"exit\":0,\"envelope\":{\"bad\":\"schema\"}}\n".to_vec(), false),
+        ("wrong_verb", terminal("anchor.show"), false),
+        ("two_terminals", doctor.repeat(2), false),
+        ("trailing_bytes", [doctor.as_slice(), b"trailing"].concat(), false),
+        ("empty_second_line", [doctor.as_slice(), b"\n"].concat(), false),
+        ("read_instead_of_write", doctor, true),
+        ("duplicate_write_reply", packet.repeat(2), true),
+        ("lost_write_ack", Vec::new(), true),
     ] {
         let mut random = [0u8; 8];
         fs::File::open("/dev/urandom")
@@ -231,24 +251,41 @@ fn truncated_or_invalid_daemon_reply_returns_505_indeterminate_exit_9() {
             .expect("create socket dir");
         let sock_path = sock_dir.join("mock.sock");
         let listener = UnixListener::bind(&sock_path).expect("bind mock socket");
-        let payload = wire_reply.to_vec();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept client");
             let mut req_line = String::new();
             let mut reader = BufReader::new(stream.try_clone().expect("clone"));
             let _ = reader.read_line(&mut req_line);
-            let _ = stream.write_all(&payload);
+            let _ = stream.write_all(&wire_reply);
             let _ = stream.flush();
+            req_line
         });
 
+        let key = "fpline1:sho.local.1:packet:CELL-DEC:report:NT:g0";
+        let words: &[&str] = if write {
+            &["packet", "prepare", "--kind", "ratebase", "--key", key]
+        } else { &["doctor"] };
         let out = Command::new(env!("CARGO_BIN_EXE_fpline"))
-            .args(["doctor"])
+            .args(words)
+            .arg("--human")
             .env("FPLINE_SOCKET", &sock_path)
+            .env_remove("FPLINE_CREDENTIAL_FILE")
+            .env_remove("FPLINE_PEER_UID")
             .output()
             .expect("spawn fpline against mock socket");
         // Wake mock listener if fpline exited before connecting so join never hangs.
         let _ = std::os::unix::net::UnixStream::connect(&sock_path);
-        let _ = server.join();
+        let request = server.join().unwrap();
+        let request = json::parse(request.trim_end().as_bytes()).expect("client sent its request");
+        let expected = if write { "packet.prepare" } else { "doctor.run" };
+        assert_eq!(request.get("verb"), Some(&JsonValue::string(expected)));
+        if write {
+            assert_eq!(request.get("idempotency_key"), Some(&JsonValue::string(key)));
+            assert!(String::from_utf8_lossy(&out.stderr).contains("same key and body"));
+        }
+        for channel in [&out.stdout, &out.stderr] {
+            assert!(!String::from_utf8_lossy(channel).contains("wrong-reply-canary"), "{label}");
+        }
         let _ = fs::remove_file(&sock_path);
         let _ = fs::remove_dir(&sock_dir);
 
@@ -258,6 +295,7 @@ fn truncated_or_invalid_daemon_reply_returns_505_indeterminate_exit_9() {
             "case `{label}` must return exit 9 (505 Indeterminate), got: {out:?}"
         );
         let env = validate_ndjson(&out.stdout).expect("schema-valid FMT-ENV-1 505 envelope");
+        assert_eq!(env.verb(), expected);
         assert_eq!(env.refusal().expect("refusal").code(), 505);
     }
 }

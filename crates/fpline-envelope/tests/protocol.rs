@@ -351,6 +351,35 @@ fn continuation_tokens_retain_the_original_cut_and_reject_any_authority_change()
 }
 
 #[test]
+fn rpc_terminals_bind_the_requested_result_cut_and_cannot_invert_the_exit() {
+    let result = frame(Event::Result);
+    let pinned = Some("anc_snapshot");
+    assert_eq!(result.check_rpc_terminal("query.run", pinned, ExitCode::Ok), Ok(()));
+    assert_eq!(result.check_rpc_terminal("query.run", None, ExitCode::Ok), Ok(()));
+    assert_eq!(result.check_rpc_terminal("other.run", pinned, ExitCode::Ok),
+        Err(EnvelopeError::StreamContextChanged));
+    assert_eq!(result.check_rpc_terminal("query.run", Some("anc_other"), ExitCode::Ok),
+        Err(EnvelopeError::StreamContextChanged));
+    let unanchored = Envelope::result("query.run", None, Mode::Shadow, data()).unwrap();
+    assert_eq!(unanchored.check_rpc_terminal("query.run", pinned, ExitCode::Ok),
+        Err(EnvelopeError::StreamContextChanged));
+    assert_eq!(frame(Event::Progress).check_rpc_terminal("query.run", None, ExitCode::Ok),
+        Err(EnvelopeError::MissingTerminal));
+    for (code, exit) in [(201, ExitCode::Usage), (184, ExitCode::DomainLaw), (542, ExitCode::Degraded),
+        (500, ExitCode::FoundationIo), (561, ExitCode::Conflict), (305, ExitCode::Authorization),
+        (507, ExitCode::Verification), (505, ExitCode::Indeterminate)] {
+        let refusal = Refusal::new(code, "Rejected", "Request refused.", vec![], vec![]).unwrap();
+        let rejected = Envelope::from_outcome("query.run", Some("anc_head".into()), Mode::Shadow, Err(refusal)).unwrap();
+        assert_eq!(rejected.check_rpc_terminal("query.run", pinned, exit), Ok(()));
+        assert!(rejected.check_rpc_terminal("other.run", pinned, exit).is_err());
+        assert!(rejected.check_rpc_terminal("query.run", pinned, ExitCode::Ok).is_err());
+        assert!(result.check_rpc_terminal("query.run", pinned, exit).is_err());
+        let inverted = if code == 505 { ExitCode::Conflict } else { ExitCode::Indeterminate };
+        assert!(rejected.check_rpc_terminal("query.run", pinned, inverted).is_err());
+    }
+}
+
+#[test]
 fn request_bound_stream_rejects_an_unrelated_single_terminal(){
     let result=frame(Event::Result);
     for (field,value) in [("verb","other.run"),("mode","gym"),("anchor","anc_unrelated")] {

@@ -2404,6 +2404,22 @@ fn bd_047_and_bd_092_open_queue_odr_filing_get_screens_ka_and_next_actions() {
         assert!(!scr_ceil.envelope.data().contains_key("ceiling"));
         assert!(!scr_ceil.envelope.data().contains_key("calculation_digest"));
 
+        // The witness handler normally answers tariff.ceiling. Its refusal
+        // here must settle the caller's screen, with the same typed reason.
+        let delegated = node.dispatch(ServiceRequest {
+            credential: admin_human.clone(), peer_uid: 602, audience: "fplined".into(),
+            verb: "ratebase.screen".into(), idempotency_key: None,
+            args: BTreeMap::from([
+                ("recipe".into(), JsonValue::string("ceiling")),
+                ("movement_id".into(), JsonValue::string("movement")),
+                ("rollover_id".into(), JsonValue::string("rollover")),
+            ]),
+        });
+        assert_eq!(delegated.exit, ExitCode::Usage);
+        assert_eq!(delegated.envelope.verb(), "ratebase.screen");
+        assert_eq!(delegated.envelope.refusal().unwrap().title(), "ConflictingArgs");
+        assert_eq!(delegated.envelope.refusal().unwrap().code(), 201);
+
         // Source-backed rev_cos rejects caller amounts, currencies and basis rows before computation.
         let rc_no_basis = node.dispatch(ServiceRequest {
             credential: admin_human.clone(),

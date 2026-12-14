@@ -4,13 +4,13 @@
 //! requests cross the local Unix domain socket with one NDJSON line per call.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
 use fpline_verbs::Refusal;
-use fpline_verbs::wire::{Envelope, ExitCode, JsonValue, Mode, json, validate_ndjson};
+use fpline_verbs::wire::{Envelope, ExitCode, JsonValue, Mode, json};
 
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -2227,46 +2227,19 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
         }
         bytes.push(b'\n');
         if let Ok(mut stream) = UnixStream::connect(Path::new(sock)) {
-            let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
-            let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
-            if stream.write_all(&bytes).and_then(|()| stream.flush()).is_ok() {
-                let mut line = String::new();
-                if BufReader::new(stream.take((json::MAX_BYTES as u64) + 1))
-                    .read_line(&mut line)
-                    .is_ok()
-                    && let Some(body) = line.strip_suffix('\n')
-                    && !body.contains('\r')
-                    && body.len() <= json::MAX_BYTES
-                    && let Ok(val) = json::parse(body.as_bytes())
-                {
-                    let exit_opt = match val.get("exit") {
-                        Some(JsonValue::Number(s)) => {
-                            s.parse::<u8>().ok().and_then(|u| ExitCode::try_from(u).ok())
-                        }
-                        _ => None,
-                    };
-                    let human = val
-                        .get("human")
-                        .and_then(JsonValue::as_str)
-                        .unwrap_or("")
-                        .to_owned();
-                    if let (Some(exit), Some(env_val)) = (exit_opt, val.get("envelope"))
-                        && let Ok(mut env_bytes) = json::encode(env_val)
-                    {
-                        env_bytes.push(b'\n');
-                        if validate_ndjson(&env_bytes).is_ok() {
-                            return DaemonOutcome {
-                                envelope_line: env_bytes,
-                                exit,
-                                human,
-                            };
-                        }
-                    }
-                }
+            if stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT)).is_ok()
+                && stream.write_all(&bytes).and_then(|()| stream.flush()).is_ok()
+                && let Some(outcome) = read_daemon_reply(&mut stream, inv)
+            {
+                return outcome;
             }
             return daemon_io_refusal(
                 inv.verb,
-                "fplined connection timed out, closed without trailing newline, or returned an invalid FMT-ENV-1 envelope (status indeterminate; query status before retrying).",
+                if requires_idempotency_key(inv.verb) {
+                    "No matching terminal reply from fplined. The write may have committed. Check its status or replay the same key and body."
+                } else {
+                    "No matching terminal reply from fplined. The outcome is indeterminate."
+                },
                 ExitCode::Indeterminate,
                 505,
                 "Indeterminate",
@@ -2316,6 +2289,59 @@ pub fn execute_daemon_invocation(inv: &DaemonInvocation) -> DaemonOutcome {
     )
 }
 
+// Each fplined connection carries exactly one request and one LF-terminated
+// reply. Check EOF, including when a second frame arrives in another read.
+fn read_daemon_reply(stream: &mut UnixStream, inv: &DaemonInvocation) -> Option<DaemonOutcome> {
+    let deadline = std::time::Instant::now() + CLIENT_READ_TIMEOUT;
+    let mut bytes = Vec::new();
+    let mut buf = [0; 8192];
+    loop {
+        let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
+        stream.set_read_timeout(Some(remaining)).ok()?;
+        let n = stream.read(&mut buf).ok()?;
+        if n == 0 { break; }
+        if bytes.last() == Some(&b'\n') || bytes.len() + n > json::MAX_BYTES + 1 {
+            return None;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+    }
+    let body = bytes.strip_suffix(b"\n")?;
+    if body.contains(&b'\n') || body.contains(&b'\r') { return None; }
+    let JsonValue::Object(mut fields) = json::parse(body).ok()? else { return None };
+    let JsonValue::Number(code) = fields.remove("exit")? else { return None };
+    let exit = ExitCode::try_from(code.parse::<u8>().ok()?).ok()?;
+    let JsonValue::String(human) = fields.remove("human")? else { return None };
+    let envelope = Envelope::from_value(fields.remove("envelope")?).ok()?;
+    if !fields.is_empty() { return None; }
+
+    // These are the two refusal routes that precede handler dispatch.
+    let verb = match (envelope.verb(), envelope.refusal().map(Refusal::code), exit) {
+        ("service.wire", Some(201), ExitCode::Usage)
+        | ("service.wire", Some(305), ExitCode::Authorization) => "service.wire",
+        ("service.dispatch", Some(201), ExitCode::Usage) => "service.dispatch",
+        _ => inv.verb,
+    };
+    let requested = |key: &str| inv.args.get(key).and_then(JsonValue::as_str);
+    let result_anchor = match inv.verb {
+        "anchor.show" => requested("anchor"),
+        "anchor.diff" => requested("to").filter(|id| *id != "latest"),
+        _ => None,
+    };
+    envelope.check_rpc_terminal(verb, result_anchor, exit).ok()?;
+    if exit == ExitCode::Ok {
+        let data = envelope.data();
+        match inv.verb {
+            "anchor.show" if data.get("anchor_id").is_some_and(|id|
+                id.as_str().is_none() || id.as_str() != envelope.anchor()) => return None,
+            "anchor.diff" if envelope.anchor().is_none()
+                || data.get("from_anchor").and_then(JsonValue::as_str) != requested("from")
+                || data.get("to_anchor").and_then(JsonValue::as_str) != envelope.anchor() => return None,
+            _ => {}
+        }
+    }
+    Some(DaemonOutcome { envelope_line: envelope.encode_line().ok()?, exit, human })
+}
+
 fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> Result<Vec<u8>, ()> {
     fpline_runtime::storage::OsDurableFs::new()
         .read_bytes_bounded(path, max_bytes)
@@ -2348,6 +2374,62 @@ mod tests {
     fn parse_daemon_command(words: &[&str]) -> Result<Option<DaemonInvocation>, &'static str> {
         let catalog = crate::catalog::build(&fpline_verbs::StackSnapshot::embedded().unwrap()).unwrap();
         super::parse_daemon_command(words, &catalog)
+    }
+
+    #[test]
+    fn one_rpc_reply_must_match_the_verb_cut_and_terminal_exit() {
+        let mut inv = parse_daemon_command(&["anchor", "show", "--anchor", "anc_0000000000000007",
+            "--peer-uid", "1000"]).unwrap().unwrap();
+        let exchange = |inv: &DaemonInvocation, value: JsonValue| {
+            let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+            let mut bytes = json::encode(&value).unwrap();
+            bytes.push(b'\n');
+            sender.write_all(&bytes).unwrap();
+            sender.shutdown(std::net::Shutdown::Write).unwrap();
+            read_daemon_reply(&mut receiver, inv)
+        };
+        let wire = |env: &Envelope, exit| JsonValue::Object(BTreeMap::from([
+            ("exit".into(), JsonValue::unsigned(exit)),
+            ("envelope".into(), env.to_value().unwrap()),
+            ("human".into(), JsonValue::string("message")),
+        ]));
+        let anchor = "anc_0000000000000007";
+        let other = "anc_0000000000000008";
+        let result = |verb, id: &str| Envelope::result(verb, Some(id.into()), Mode::Shadow, BTreeMap::new()).unwrap();
+        let right = result("anchor.show", anchor);
+        let accepted = exchange(&inv, wire(&right, 0)).unwrap();
+        assert_eq!(accepted.envelope_line, right.encode_line().unwrap());
+        assert_eq!(accepted.exit, ExitCode::Ok);
+        assert_eq!(accepted.human, "message");
+        for invalid in [wire(&result("doctor.run", anchor), 0), wire(&result("anchor.show", other), 0),
+            wire(&result("service.wire", anchor), 0), wire(&right, 1), wire(&right, 3)] {
+            assert!(exchange(&inv, invalid).is_none());
+        }
+        let JsonValue::Object(fields) = wire(&right, 0) else { unreachable!() };
+        for (field, value) in [("extra", JsonValue::Null), ("human", JsonValue::Bool(false)),
+            ("exit", JsonValue::string("0"))] {
+            let mut bad = fields.clone();
+            bad.insert(field.into(), value);
+            assert!(exchange(&inv, JsonValue::Object(bad)).is_none());
+        }
+        for (verb, code, exit) in [("service.wire", 305, 7), ("service.wire", 201, 2),
+            ("service.dispatch", 201, 2), ("anchor.show", 561, 6)] {
+            let refusal = Refusal::new(code, "Rejected", "Request refused.", vec![], vec![]).unwrap();
+            let rejected = Envelope::from_outcome(verb, None, Mode::Shadow, Err(refusal)).unwrap();
+            let out = exchange(&inv, wire(&rejected, exit)).unwrap();
+            assert_eq!(out.exit as u64, exit);
+            assert_eq!(out.envelope_line, rejected.encode_line().unwrap());
+            assert!(exchange(&inv, wire(&rejected, 0)).is_none());
+        }
+        inv.verb = "anchor.diff";
+        inv.args = BTreeMap::from([("from".into(), JsonValue::string(anchor)), ("to".into(), JsonValue::string(other))]);
+        let diff = |from: &str, to: &str| Envelope::result("anchor.diff", Some(other.into()), Mode::Shadow,
+            BTreeMap::from([("from_anchor".into(), JsonValue::string(from)), ("to_anchor".into(), JsonValue::string(to))])).unwrap();
+        assert!(exchange(&inv, wire(&diff(anchor, other), 0)).is_some());
+        assert!(exchange(&inv, wire(&diff(other, other), 0)).is_none());
+        assert!(exchange(&inv, wire(&diff(anchor, anchor), 0)).is_none());
+        inv.args.insert("to".into(), JsonValue::string("latest"));
+        assert!(exchange(&inv, wire(&diff(anchor, other), 0)).is_some());
     }
 
     #[test]
