@@ -276,13 +276,14 @@ impl ServiceNode {
         wording_toml: Option<&str>,
         record_clock: Box<dyn crate::clock::RecordClock>,
     ) -> Result<Self, String> {
-        create_private_dir_all(data_dir).map_err(|e| format!("create data dir: {e}"))?;
         let mode = match &world {
             WorldId::Sim { .. } => Mode::Gym,
             WorldId::ShadowPublic { .. } | WorldId::ShadowOperator { .. } => Mode::Shadow,
             WorldId::Live { .. } => Mode::LiveAdvisory,
         };
 
+        // Ledger startup creates private ancestors and persists each name
+        // before descending. Pre-creating data_dir here would bypass that.
         let ledger = LedgerStore::open(data_dir.join("ledger"), "local-posix-fs")
             .map_err(|e| format!("open ledger: {e}"))?;
         let mut supervisor = NodeSupervisor::new();

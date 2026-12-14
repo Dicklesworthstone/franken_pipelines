@@ -86,11 +86,15 @@ struct BoundaryFs {
     fail_at: Option<usize>,
     calls: Cell<usize>,
     operations: RefCell<Vec<&'static str>>,
+    flushed_dirs: Vec<PathBuf>,
 }
 
 impl BoundaryFs {
     fn new(fail_at: Option<usize>) -> Self {
-        Self { os: OsDurableFs::new(), fail_at, calls: Cell::new(0), operations: RefCell::new(Vec::new()) }
+        Self {
+            os: OsDurableFs::new(), fail_at, calls: Cell::new(0),
+            operations: RefCell::new(Vec::new()), flushed_dirs: Vec::new(),
+        }
     }
 
     fn boundary(&self, operation: &'static str) -> Result<(), PersistFault> {
@@ -132,6 +136,7 @@ impl DurableFs for BoundaryFs {
         self.os.rename(from, to)
     }
     fn flush_dir(&mut self, path: &Path, mode: FlushMode) -> Result<(), PersistFault> {
+        self.flushed_dirs.push(path.to_owned());
         self.boundary("directory-flush")?;
         self.os.flush_dir(path, mode)
     }
@@ -139,6 +144,58 @@ impl DurableFs for BoundaryFs {
         // Failed publication may discard its own temporary file; these cleanups
         // do not participate in the successful protocol's boundary numbering.
         self.os.remove_file(path)
+    }
+}
+
+#[test]
+fn bare_relative_writer_requires_a_durable_parent_before_publication() {
+    // Isolate the working directory without changing it for concurrent tests.
+    const CHILD_DIR: &str = "FPLINE_BD023_RELATIVE_WRITER_DIR";
+    let Some(sandbox) = std::env::var_os(CHILD_DIR) else {
+        let dir = fs::canonicalize(directory("relative-root")).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "bare_relative_writer_requires_a_durable_parent_before_publication"])
+            .current_dir(&dir).env(CHILD_DIR, &dir).status().unwrap();
+        assert!(status.success());
+        for (name, expected) in [("ordinary", [1, 0]), ("atomic", [1, 1])] {
+            let root = dir.join(name);
+            assert!(root.join(".ledger.lock").is_file());
+            let reopened = LedgerStore::open(root, "local_testfs").unwrap();
+            assert_eq!(heads(&reopened).map(|head| head.seq), expected);
+        }
+        return;
+    };
+    assert_eq!(std::env::current_dir().unwrap(), PathBuf::from(sandbox));
+    for name in ["ordinary", "atomic"] {
+        let root = Path::new(name);
+        assert!(!root.exists());
+        let mut store = LedgerStore::open(root, "local_testfs").unwrap();
+        let mut fault = BoundaryFs::new(Some(1));
+        let error = if name == "atomic" {
+            stage(&mut store, "relative-tx", entries()).unwrap();
+            store.commit_staged_transaction_with_fs(&mut fault, "relative-tx").unwrap_err()
+        } else {
+            store.append_batch_with_fs(
+                &mut fault, ContextId::CellSrc, "source", "source-writer", "test-rev",
+                hash::hash(b"stack"), DurabilityClass::Durable, vec![delta("source", b"source")],
+                vec![], Some(time()), None,
+            ).unwrap_err()
+        };
+        assert_eq!(error.exit_code(), 9);
+        assert_eq!(fault.flushed_dirs, [root, Path::new(".")]);
+        assert_eq!(fault.operations.borrow().as_slice(), ["directory-flush", "directory-flush"]);
+        assert_eq!(heads(&store), [ContextHead::GENESIS; 2]);
+        drop(store);
+        let mut reopened = LedgerStore::open(root, "local_testfs").unwrap();
+        assert_eq!(heads(&reopened), [ContextHead::GENESIS; 2]);
+        if name == "atomic" {
+            assert!(commit_paths(root).is_empty());
+            stage(&mut reopened, "relative-tx", entries()).unwrap();
+            reopened.commit_staged_transaction("relative-tx").unwrap();
+        } else {
+            assert!(!reopened.active_segment_path(ContextId::CellSrc).exists());
+            append(&mut reopened, ContextId::CellSrc, "source", "source-writer");
+        }
     }
 }
 

@@ -411,44 +411,28 @@ fn norm_ledger_dir(path: &Path) -> Result<PathBuf, LedgerError> {
     Ok(path.components().collect())
 }
 
-fn ensure_real_ledger_dir(path: &Path, recursive: bool) -> Result<(), LedgerError> {
-    let norm = norm_ledger_dir(path)?;
-    match fs::symlink_metadata(&norm) {
-        Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(()),
-        Ok(_) => Err(LedgerError::Io {
-            detail: format!("refusing symlink or non-directory `{}`", norm.display()),
-        }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let cres = if recursive { fs::create_dir_all(&norm) } else { fs::create_dir(&norm) };
-            match cres {
-                Ok(()) => {}
-                Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(ce) => {
-                    return Err(LedgerError::Io {
-                        detail: format!("failed creating `{}`: {ce}", norm.display()),
-                    });
-                }
-            }
-            let post = fs::symlink_metadata(&norm).map_err(|se| LedgerError::Io {
-                detail: format!("failed stating `{}`: {se}", norm.display()),
-            })?;
-            if post.file_type().is_symlink() || !post.file_type().is_dir() {
-                return Err(LedgerError::Io {
-                    detail: format!("refusing symlink or non-directory `{}`", norm.display()),
-                });
-            }
-            Ok(())
-        }
-        Err(e) => Err(LedgerError::Io {
-            detail: format!("failed stating `{}`: {e}", norm.display()),
-        }),
-    }
+fn ensure_ledger_child(path: &Path) -> Result<(), LedgerError> {
+    // Never recursively recreate the root held by the writer lock.
+    crate::recovery::ensure_directory_entry(path)
+        .map_err(|e| LedgerError::Io { detail: e.to_string() })
 }
 
 impl LedgerStore {
+    fn flush_writer_directories(&self, fs: &mut impl DurableFs) -> Result<(), PersistFault> {
+        let mode = fs.flush_mode();
+        fs.flush_dir(&self.root_dir, mode)?;
+        if let Some(parent) = self.root_dir.parent() {
+            // Path::parent returns an empty path for a bare relative name.
+            let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+            fs.flush_dir(parent, mode)?;
+        }
+        Ok(())
+    }
+
     pub fn open(root_dir: impl AsRef<Path>, filesystem_label: impl Into<String>) -> Result<Self, LedgerError> {
         let root_dir = norm_ledger_dir(root_dir.as_ref())?;
-        ensure_real_ledger_dir(&root_dir, true)?;
+        crate::recovery::ensure_real_dir(&root_dir)
+            .map_err(|e| LedgerError::Io { detail: e.to_string() })?;
         #[cfg(unix)]
         let pinned_root_id = {
             use std::os::unix::fs::MetadataExt;
@@ -995,7 +979,7 @@ impl LedgerStore {
             self.verify_pinned_root_dir()?;
         }
         self.check_append_sources(fs, std::slice::from_ref(&batch))?;
-        ensure_real_ledger_dir(&dir, false)?;
+        ensure_ledger_child(&dir)?;
         // Re-encoding a legacy frame is a migration, even if its canonical
         // digest is unchanged. Keep the source just as we keep a snapshot.
         let active = self.snapshots.get(&context)
@@ -1012,11 +996,7 @@ impl LedgerStore {
         let publication = (|| {
             // An existing directory may have survived an earlier failed flush.
             // Re-confirm its name before acknowledging any referenced segment.
-            let mode = fs.flush_mode();
-            fs.flush_dir(&self.root_dir, mode)?;
-            if let Some(parent) = self.root_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-                fs.flush_dir(parent, mode)?;
-            }
+            self.flush_writer_directories(fs)?;
             if let Some(old) = active.filter(|pin| pin.origin == SegmentOrigin::Legacy) {
                 // Journal the source before publishing the new generation.
                 // An interrupted migration can resume only from the same
@@ -1521,7 +1501,7 @@ impl LedgerStore {
         let new_digest = hash::hash(&new_bytes);
         self.verify_pinned_root_dir()?;
         let ctx_dir = self.context_dir(ctx);
-        ensure_real_ledger_dir(&ctx_dir, false)?;
+        ensure_ledger_child(&ctx_dir)?;
         // A prior attempt may have published the exact reviewed generation
         // before a directory sync failed. Never bless different bytes with
         // the retirement record or write behind a newer generation.
@@ -1534,15 +1514,9 @@ impl LedgerStore {
                 detail: format!("unexpected {ctx} generation {latest} before repair"),
             });
         }
-        let mode = os_fs.flush_mode();
-        os_fs.flush_dir(&self.root_dir, mode).map_err(|cause| LedgerError::Io {
-            detail: format!("repair context directory publication failed: {cause}"),
+        self.flush_writer_directories(&mut os_fs).map_err(|cause| LedgerError::Io {
+            detail: format!("repair directory publication failed: {cause}"),
         })?;
-        if let Some(parent) = self.root_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-            os_fs.flush_dir(parent, mode).map_err(|cause| LedgerError::Io {
-                detail: format!("repair ledger directory publication failed: {cause}"),
-            })?;
-        }
         // This commitment has no effect until its exact generation becomes
         // active. Persist it first so a crash after publication cannot turn
         // an approved retirement into an unexplained rollback on reopen.

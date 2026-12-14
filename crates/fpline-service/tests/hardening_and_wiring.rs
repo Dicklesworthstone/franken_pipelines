@@ -169,9 +169,20 @@ fn register_reviews(node: &mut ServiceNode, cred: &SessionCredential, commit: &s
 
 #[test]
 fn certificate_and_tariff_doc_persist_across_restart_and_doctor_checks_all_contexts() {
-    let dir = temp_dir("persist_doctor");
+    let host = temp_dir("persist_doctor").join("host");
+    let dir = host.join("data");
+    assert!(!host.exists());
     let mut node =
         ServiceNode::open(ProcessRole::Daemon, &dir, test_world(), [9u8; 32], None).expect("open");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [&host, &dir, &dir.join("ledger")] {
+            let meta = fs::symlink_metadata(path).unwrap();
+            assert!(meta.is_dir());
+            assert_eq!(meta.permissions().mode() & 0o777, 0o700, "{}", path.display());
+        }
+    }
     let cred = node.sessions_mut().issue(
         "op1",
         all_roles(),

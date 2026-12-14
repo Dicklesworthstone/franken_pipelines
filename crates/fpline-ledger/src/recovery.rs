@@ -100,7 +100,7 @@ fn check_real_subdir_chain(root: &Path, parts: &[&str]) -> Result<Option<PathBuf
     Ok(Some(cur))
 }
 
-fn ensure_directory_entry(path: &Path) -> Result<(), RecoveryError> {
+pub(crate) fn ensure_directory_entry(path: &Path) -> Result<(), RecoveryError> {
     let norm = norm_dir_path(path)?;
     match fs::symlink_metadata(&norm) {
         Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => Ok(()),
@@ -139,17 +139,31 @@ fn ensure_directory_entry(path: &Path) -> Result<(), RecoveryError> {
     }
 }
 
-fn ensure_real_dir(path: &Path) -> Result<(), RecoveryError> {
-    if is_real_dir_present(path)? {
-        return Ok(());
-    }
+pub(crate) fn ensure_real_dir(path: &Path) -> Result<(), RecoveryError> {
+    ensure_real_dir_with(path, flush_directory)
+}
+
+fn ensure_real_dir_with(
+    path: &Path, mut sync: impl FnMut(&Path) -> Result<(), RecoveryError>,
+) -> Result<(), RecoveryError> {
+    let path = norm_dir_path(path)?;
     // A durable file inside a directory does not persist the name of the
     // directory itself. Publish missing ancestors from the top down.
-    let selected = canonical_best_effort(path)?;
+    let selected = canonical_best_effort(&path)?;
     let mut missing = Vec::new();
     for dir in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
         match fs::symlink_metadata(dir) {
-            Ok(_) => break,
+            Ok(m) if dir == path && !m.is_dir() => {
+                return Err(RecoveryError::Io(format!("refusing symlink or non-directory {}", dir.display())));
+            }
+            Ok(_) => {
+                // A failed sync leaves the last mkdir visible. Reconfirm that
+                // entry before descending, even on a retry in a new process.
+                if let Some(parent) = canonical_best_effort(dir)?.parent() {
+                    sync(parent)?;
+                }
+                break;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(dir),
             Err(e) => return Err(RecoveryError::Io(format!("stat {}: {e}", dir.display()))),
         }
@@ -157,11 +171,11 @@ fn ensure_real_dir(path: &Path) -> Result<(), RecoveryError> {
     for dir in missing.into_iter().rev() {
         ensure_directory_entry(dir)?;
         if let Some(parent) = canonical_best_effort(dir)?.parent() {
-            flush_directory(parent)?;
+            sync(parent)?;
         }
     }
-    if !is_real_dir_present(path)? || canonical_best_effort(path)? != selected {
-        return Err(RecoveryError::Io("recovery directory changed during creation".into()));
+    if !is_real_dir_present(&path)? || canonical_best_effort(&path)? != selected {
+        return Err(RecoveryError::Io("directory changed during creation".into()));
     }
     Ok(())
 }
@@ -2712,6 +2726,44 @@ fn count_files_recursive(dir: &Path) -> Result<usize, RecoveryError> {
 #[cfg(test)]
 mod tests {
     use super::{ContextId, LedgerSource, LedgerStore, RecoveryError, fs, inventory_ledger};
+
+    #[test]
+    fn ledger_root_retry_syncs_the_last_visible_entry_before_creating_children() {
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        for fail_at in 0..4 {
+            let base = std::env::temp_dir().join(format!("bd023-root-{}-{started}-{fail_at}", std::process::id()));
+            fs::create_dir(&base).unwrap();
+            let base = fs::canonicalize(base).unwrap();
+            let entries = [base.clone(), base.join("host"), base.join("host/data"), base.join("host/data/ledger")];
+            let root = &entries[3];
+            let mut seen = 0;
+            let failure = super::ensure_real_dir_with(root, |parent| {
+                assert_eq!(Some(parent), entries[seen].parent());
+                assert!(entries[seen].is_dir());
+                if let Some(child) = entries.get(seen + 1) {
+                    assert!(!child.exists(), "created a child before its parent was persisted");
+                }
+                if seen == fail_at {
+                    return Err(RecoveryError::Io("injected directory sync failure".into()));
+                }
+                seen += 1;
+                super::flush_directory(parent)
+            });
+            assert_eq!(failure, Err(RecoveryError::Io("injected directory sync failure".into())));
+            assert_eq!(seen, fail_at);
+            assert_eq!(fs::read_dir(&entries[fail_at]).unwrap().count(), 0);
+            super::ensure_real_dir_with(root, |parent| {
+                assert_eq!(Some(parent), entries[seen].parent(), "retry skipped an unconfirmed name");
+                seen += 1;
+                super::flush_directory(parent)
+            }).unwrap();
+            assert_eq!(seen, entries.len());
+            let writer = LedgerStore::open(root, "local_testfs").unwrap();
+            assert!(LedgerStore::open(root, "local_testfs").is_err());
+            drop(writer);
+            LedgerStore::open(root, "local_testfs").unwrap();
+        }
+    }
 
     #[test]
     fn installing_children_never_recreates_a_displaced_recovery_root() {

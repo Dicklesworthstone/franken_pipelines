@@ -376,19 +376,16 @@ impl LedgerStore {
         // Never publish into a different ledger or recreate a lost journal.
         self.verify_pinned_root_dir()?;
         self.check_append_sources(fs, &staged)?;
-        Self::check_real_context_dir(&journal, self.committed_combiner.is_empty())?;
-        fs::create_dir_all(&journal).map_err(|e| LedgerError::Io {
-            detail: format!("create combiner journal `{}`: {e}", journal.display()),
-        })?;
-        Self::check_real_context_dir(&journal, false)?;
+        if self.committed_combiner.is_empty() {
+            ensure_ledger_child(&journal)?;
+        } else {
+            Self::check_real_context_dir(&journal, false)?;
+        }
+        self.verify_pinned_root_dir()?;
         let publication = (|| -> Result<(), PersistFault> {
-            let mode = fs.flush_mode();
             // The journal directory's own name must survive before it can hold
             // any referenced durable member or the final commit record.
-            fs.flush_dir(&self.root_dir, mode)?;
-            if let Some(parent) = self.root_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-                fs.flush_dir(parent, mode)?;
-            }
+            self.flush_writer_directories(fs)?;
             for (member, (_, bytes)) in record.members.iter().zip(&snapshots) {
                 publish_durable_with_fs(
                     fs,
