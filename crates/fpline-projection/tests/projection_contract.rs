@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use fpline_core::OutputClass;
 use fpline_core::hash::Hasher;
-use fpline_runtime::storage::{DurableFs, OsDurableFs};
+use fpline_runtime::storage::OsDurableFs;
 use fpline_projection::{
     DEFAULT_AMOUNT_SCALE, FilingFactRow, FilingQuery, KeyError, OrderedDecimalKey,
     ProjectionBackendKind, ProjectionBatch, ProjectionCut, ProjectionEvent,
