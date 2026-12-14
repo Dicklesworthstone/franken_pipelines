@@ -452,3 +452,55 @@ population completeness and the all-filer July audit, same-year reset comparison
 and order-driven ceiling recomputation remain separate work.
 The explicit admissions are trusted in-process handoffs; authenticated mapping,
 notice-term storage and source acquisition remain upstream responsibilities.
+
+## 12. Clause-backed value attribution (BD-124)
+
+`capture::attribute` computes all five D-39 classes from explicit, source-bound
+inputs: fixed retention, tracker with true-up, COS-embedded, contract-fixed and
+pass-through. It conserves the exact signed total across owner, holder/shipper
+and unattributed system columns. Missing attribution is an explicit system
+result; asking to promote that amount to owner value refuses 286. The kernel
+has no dependency on Hub, Ratebase, Prover or an accounting runtime.
+
+The fixed-retention calculation is the tariff-derived retained amount minus
+fuel and signed LAUF. A supplied unrelated total refuses 103. Negative LAUF is
+retained with a `measurement_dominated` marker and never becomes a physical
+savings claim. Tracker principal is always zero for the owner, including a
+negative credit; separately authorized money timing/interest is a separate
+zero-sum transfer, never inserted into energy arithmetic. COS-embedded and
+fixed-price contracts keep their cited reset or contract end, and pass-through
+returns zero owner principal. Values remain undiscounted screens: this module
+does not apply an assumed hazard, D-24 discount convention or objective booking.
+
+`ClauseEvidence::from_selected` takes an actual selected `LegalView` and retains
+its legal identity, locator, exact source, status witness, effective interval,
+knowledge cut and refund conditions. The neutral in-process form is also
+available for owner composition. Computation rejects wrong worlds/scopes,
+nonoperative legal statuses, ineffective clauses and information beyond the
+decision cut. The transaction's effective time and the knowledge cut are
+separate. Operative refund/review/remand conditions remain explicit; no output
+authorizes revenue recognition or removes refund exposure. Authentication of
+the interpretation, source rights, complete interval selection and disclosure
+remain the service owner's responsibility.
+
+The bounded basis-formula evaluator implements AM-50 on one supplied market
+draw, with exact alpha, threshold, quantity and cap. It checks the matching
+legal proposition, clause, scope, date and expression digest, preserves the
+holder's residual and refuses a payoff beyond the admitted holder rent or
+recourse bound. Formula use needs an applicable qualification receipt; an
+unqualified formula refuses 704. The labelled fixture route is available only
+in a simulation world. `attribute_same_draw` rejects both changed draw
+identities and different values under a reused identity. The kernel does not
+solve prices, create a qualification receipt or infer formula authorization.
+
+Each result has canonical `cat_` bytes and a BLAKE3 identity containing every
+material input. An explicit supersession creates a new body and retains its
+predecessor; no mutating operation exists. Different content cannot be installed
+under a prior identity (108). Every JSON result carries the canonical ten
+hard-false flags, `screen-only` scope and no physical-savings attribution.
+`tests/capture_bd_124.rs` includes the independent 40 Dth body golden, all class
+rules, exact signed/overflow controls, the AM-50 $0/$350k/$700k alpha sweep,
+4,096 conserving signed cases, legal/refund/cut refusals, immutable replacement
+and a real synthetic LegalHistory handoff. These are arithmetic regressions,
+not official-source or independent KA-TRF-03 qualification evidence. Rust tests
+require execution through the prescribed runner; no BD-124 closure is claimed.

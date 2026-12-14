@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ceiling;
+pub mod capture;
 pub mod chargeability;
 pub mod movement;
 pub mod pct;
