@@ -128,6 +128,54 @@ fn wording_toml() -> String {
 }
 
 #[test]
+fn doctor_uses_the_open_writer_device_and_refuses_to_identify_a_replacement() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch_dir("doctor-device");
+    let mut node = ServiceNode::open(
+        ProcessRole::Daemon, &dir, shadow_world(), *hash(b"doctor-device").as_bytes(), Some(&wording_toml()),
+    ).unwrap();
+    let credential = node.sessions_mut().issue(
+        "operator", BTreeSet::from([ServiceRoleCap::OperatorRead]),
+        CallerSurface::InteractiveHuman, "fplined", 501,
+    );
+    let ledger = dir.join("ledger");
+    let device = fs::metadata(&ledger).unwrap().dev();
+    let digest = node.ledger().backend_manifest_digest().to_hex();
+    let mut other = node.ledger().backend_manifest().clone();
+    other.filesystem_label = "other-device".into();
+    let check = |node: &mut ServiceNode, pinned: bool| {
+        let doc = node.dispatch(ServiceRequest {
+            credential: credential.clone(), peer_uid: 501, audience: "fplined".into(),
+            verb: "doctor.run".into(), args: BTreeMap::new(), idempotency_key: None,
+        });
+        assert_eq!(doc.exit, ExitCode::Ok);
+        let data = doc.envelope.data();
+        let manifest = &data["backend_manifest"];
+        assert_eq!(manifest.get("digest"), Some(&JsonValue::string(&digest)));
+        assert_ne!(manifest.get("digest"), Some(&JsonValue::string(other.digest().to_hex())));
+        let expected = if pinned { JsonValue::unsigned(device) } else { JsonValue::Null };
+        assert_eq!(manifest.get("device"), Some(&expected));
+        assert_eq!(manifest.get("deployment_support"), Some(&JsonValue::string("unsupported")));
+        assert_eq!(manifest.get("reference_host"), Some(&JsonValue::Null));
+        let JsonValue::Array(checks) = &data["checks"] else { panic!("missing doctor checks") };
+        let row = checks.iter().find(|c| c.get("id").and_then(JsonValue::as_str) == Some("CHK-DURABILITY-01")).unwrap();
+        assert_eq!(row.get("status").and_then(JsonValue::as_str), Some(if pinned { "warn" } else { "fail" }));
+        let evidence = row.get("evidence").unwrap().as_str().unwrap();
+        assert!(evidence.contains(&digest));
+        assert_eq!(evidence.contains("device=unverified"), !pinned);
+    };
+    check(&mut node, true);
+    let lock = ledger.join(".ledger.lock");
+    let held = ledger.join("held.lock");
+    fs::rename(&lock, &held).unwrap();
+    fs::File::create_new(&lock).unwrap();
+    check(&mut node, false);
+    fs::rename(&lock, ledger.join("replacement.lock")).unwrap();
+    fs::rename(&held, &lock).unwrap();
+    check(&mut node, true);
+}
+
+#[test]
 fn service_doctor_authz_idempotency_repair_paging_and_unix_socket() {
     let dir = scratch_dir("full");
     let secret = *hash(b"service-test-secret-1").as_bytes();

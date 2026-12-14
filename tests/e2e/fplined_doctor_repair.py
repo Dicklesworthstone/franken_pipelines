@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import socket
 import subprocess
 import sys
@@ -32,6 +33,22 @@ SPEC_TITLES = {
     "FPLINE-REF-309": "MintSurface",
     "FPLINE-REF-561": "StaleAnchor",
 }
+
+
+def _candidate_backend(data_dir: Path) -> dict[str, Any]:
+    """Reconstruct the pinned runtime wire bytes independently of doctor."""
+    system = "macos" if sys.platform == "darwin" else sys.platform
+    machine = platform.machine().lower()
+    arch = {"arm64": "aarch64", "amd64": "x86_64"}.get(machine, machine)
+    flush = "darwin_f_fullfsync_and_dir_sync" if system == "macos" else "posix_fsync_file_and_dir"
+    canonical = (f"schema=1\nos={system}\narch={arch}\nfilesystem=local-posix-fs\n"
+                 f"flush_mode={flush}\nsupport_status=candidate_only_unsupported\n")
+    return {
+        "os": system, "arch": arch, "filesystem_label": "local-posix-fs", "flush_mode": flush,
+        "support_status": "candidate_only_unsupported", "digest": tl.blake3_hex(canonical.encode()),
+        "device": (data_dir / "ledger").stat().st_dev, "reference_host": None,
+        "deployment_support": "unsupported", "support_reason": "m0_rehearsal_cannot_close_m1_gate",
+    }
 
 
 def _short_tmp_parent() -> str | None:
@@ -253,16 +270,19 @@ def run_suite(repo_root: str, fplined_bin: str, fpline_bin: str, out_log: str) -
                 c["status"] == ("warn" if c["id"] == "CHK-DURABILITY-01" else "pass")
                 for c in checks
             )
-            doc_ok = rc == 0 and schema_ok and obs_ids == expected_doctor_ids and statuses_ok
+            expected_backend = _candidate_backend(data_dir)
+            observed_backend = (env_doc.get("data") or {}).get("backend_manifest")
+            backend_ok = observed_backend == expected_backend
+            doc_ok = rc == 0 and schema_ok and obs_ids == expected_doctor_ids and statuses_ok and backend_ok
             writer.emit(
                 step="daemon.doctor",
-                inputs={"fixtures": fixtures_dig},
+                inputs={"fixtures": fixtures_dig, "backend_manifest": "blake3:" + expected_backend["digest"]},
                 expected={"t": "list", "v": [{"t": "str", "v": i} for i in expected_doctor_ids], "src": f"fixture:{fixtures_dig}"},
                 observed={"t": "list", "v": [{"t": "str", "v": i} for i in obs_ids]},
                 cmp_op="set_eq",
                 verdict="PASS" if doc_ok else "FAIL",
                 decision="measured",
-                reason=None if doc_ok else f"rc={rc} schema_ok={schema_ok} statuses_ok={statuses_ok} ids={obs_ids}",
+                reason=None if doc_ok else f"rc={rc} schema_ok={schema_ok} statuses_ok={statuses_ok} backend_ok={backend_ok} ids={obs_ids}",
                 refusal=None,
                 fault=None,
                 exec_rec=ex,
