@@ -234,10 +234,12 @@ impl HarvesterEngine {
             _ => TransportOutcome::Failure,
         };
         let completion = if probe {
-            self.governor.complete_robots_probe(&reservation, outcome, retry, at)
+            self.governor
+                .complete_robots_probe(&reservation, outcome, retry, at)
         } else {
             self.governor.complete(&reservation, outcome, retry, at)
-        }.map_err(|e| format!("governor complete: {e}"))?;
+        }
+        .map_err(|e| format!("governor complete: {e}"))?;
         let checkpoint = self.persist_governor_checkpoint()?;
         attempt.record(
             &self.config.data_dir,

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 mod loopback_policy;
 
+use fpline_envelope::{JsonValue, json};
 use fpline_harvest::{
     TERMS_REVIEW_SECONDS,
     governor::{HostClass, HostConfig},
@@ -16,6 +17,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
     path::{Path, PathBuf},
+    process::Command,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -340,5 +342,172 @@ fn queued_flags_cannot_supply_authority() {
                 .unwrap_err()
                 .contains("unsupported")
         );
+    }
+}
+
+#[test]
+fn replacement_during_dispatch_cannot_receive_the_previous_workers_checkpoint() {
+    use std::cell::Cell;
+    for after_send in [false, true] {
+        let dir = directory("replace");
+        let server = Server::start();
+        let ep = server.endpoint.as_str();
+        loopback_policy::install(&dir, START, &[("fixture", "test", ep)]);
+        let mut engine = open(&dir, false).unwrap();
+        let initial = engine.governor().checkpoint().unwrap();
+        let checkpoint = dir.join("harvester/governor.chk");
+        let replacement = Cell::new(None);
+        let clock = || {
+            if !dir.join("held").exists()
+                && fs::read(&checkpoint).unwrap() != initial
+                && !server.requests.lock().unwrap().is_empty() == after_send
+            {
+                fs::rename(dir.join("harvester"), dir.join("held")).unwrap();
+                loopback_policy::install(&dir, START, &[("fixture", "test", ep)]);
+                let other = open(&dir, false).unwrap();
+                assert_eq!(fs::read(&checkpoint).unwrap(), initial);
+                replacement.set(Some(other));
+            }
+            Ok(START)
+        };
+        let error = engine
+            .execute_with_clock(&[work("swap", ep)], &LoopbackHttpTransport, &clock)
+            .unwrap_err();
+        assert!(
+            error.contains("locked harvester directory changed"),
+            "{error}"
+        );
+        assert!(replacement.take().is_some());
+        assert_eq!(fs::read(&checkpoint).unwrap(), initial);
+        assert_ne!(fs::read(dir.join("held/governor.chk")).unwrap(), initial);
+        assert_eq!(
+            fs::read_dir(dir.join("harvester/outbox")).unwrap().count(),
+            0
+        );
+        assert_eq!(
+            server.requests.lock().unwrap().len(),
+            usize::from(after_send)
+        );
+    }
+}
+
+fn worker(root: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_fplined"));
+    cmd.args(["--role", "harvester", "--data-dir"])
+        .arg(root)
+        .args([
+            "--outbox",
+            "--loopback-allow",
+            "--now-unix",
+            &START.to_string(),
+        ]);
+    cmd
+}
+
+#[test]
+fn failed_stdout_keeps_the_exact_plan_and_retry_reuses_the_receipt() {
+    let dir = directory("stdout");
+    let server = Server::start();
+    let ep = server.endpoint.as_str();
+    loopback_policy::install(&dir, START, &[("fixture", "test", ep)]);
+    let pending = dir.join("harvester/pending_plans");
+    fs::create_dir(&pending).unwrap();
+    let plan = pending.join("write.json");
+    let bytes = format!(
+        r#"{{"items":[{{"request_id":"write","source_key":"fixture","feed":"test","endpoint":"{ep}","terms_resolved":true,"terms_reviewed_at_unix":{START}}}]}}"#
+    );
+    fs::write(&plan, &bytes).unwrap();
+    let failed = worker(&dir)
+        .stdout(fs::File::open(&plan).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(5), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("write harvester result"));
+    assert_eq!(fs::read_to_string(&plan).unwrap(), bytes);
+    let before = fs::read(dir.join("harvester/governor.chk")).unwrap();
+    let retry = worker(&dir).output().unwrap();
+    assert!(retry.status.success(), "{retry:?}");
+    let doc = json::parse(&retry.stdout).unwrap();
+    let Some(JsonValue::Array(rows)) = doc.get("reports") else {
+        panic!("expected reports")
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].get("already_completed_count"),
+        Some(&JsonValue::unsigned(1))
+    );
+    assert_eq!(
+        fs::read(dir.join("harvester/governor.chk")).unwrap(),
+        before
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        fs::read_dir(dir.join("harvester/outbox")).unwrap().count(),
+        1
+    );
+    let archived = dir.join("harvester/processed_plans/write.json");
+    assert_eq!(fs::read_to_string(&archived).unwrap(), bytes);
+    assert!(!plan.exists());
+    let idle = worker(&dir)
+        .stdout(fs::File::open(archived).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(idle.status.code(), Some(5));
+    assert!(String::from_utf8_lossy(&idle.stderr).contains("write harvester result"));
+}
+
+#[test]
+fn oversized_reports_never_become_null_or_silently_archive_a_batch() {
+    let source = "s".repeat(65_410);
+    for plans in [1, 2] {
+        let root = directory("size");
+        let pending = root.join("harvester/pending_plans");
+        fs::create_dir_all(&pending).unwrap();
+        let n = 16 / plans;
+        for plan in 0..plans {
+            let rows = (plan*n..(plan+1)*n).map(|i| format!(
+                r#"{{"source_key":"{source}","request_id":"id{i}","endpoint":"http://127.0.0.1/data"}}"#
+            )).collect::<Vec<_>>();
+            let bytes = format!(r#"{{"items":[{}]}}"#, rows.join(","));
+            assert_eq!(parse_plan(bytes.as_bytes()).unwrap().1.len(), n);
+            fs::write(pending.join(format!("{plan}.json")), bytes).unwrap();
+        }
+        let failed = worker(&root).output().unwrap();
+        assert_eq!(failed.status.code(), Some(5), "{failed:?}");
+        assert!(failed.stdout.is_empty());
+        let err = String::from_utf8_lossy(&failed.stderr);
+        assert!(
+            err.contains(if plans == 1 {
+                "encode harvest report"
+            } else {
+                "combined reports"
+            }),
+            "{err}"
+        );
+        assert_eq!(fs::read_dir(&pending).unwrap().count(), plans);
+        assert_eq!(
+            fs::read_dir(root.join("harvester/attempts"))
+                .unwrap()
+                .count(),
+            16
+        );
+        if plans == 2 {
+            for remaining in [1, 0] {
+                let result = worker(&root).arg("--once").output().unwrap();
+                assert_eq!(
+                    result.status.code(),
+                    Some(7),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                let doc = json::parse(&result.stdout).unwrap();
+                let Some(JsonValue::Array(rows)) = doc.get("reports") else {
+                    panic!("expected reports")
+                };
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].get("refused_count"), Some(&JsonValue::unsigned(8)));
+                assert_eq!(fs::read_dir(&pending).unwrap().count(), remaining);
+            }
+        }
     }
 }
