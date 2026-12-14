@@ -85,12 +85,20 @@ fn installed_bases_drive_cited_exact_conversions_only_for_authorized_readers() {
     assert_eq!(absent.envelope.refusal().unwrap().code(), 270);
     install(&mut rig, &config);
     let before = rig.node.ledger().all_heads();
+    let assert_hidden = |reply: &fpline_service::ServiceReply| {
+        assert_eq!(reply.exit, ExitCode::Authorization, "{}", reply.human);
+        assert_eq!(reply.envelope.refusal().unwrap().code(), 306, "{}", reply.human);
+        assert_eq!(reply.envelope.data(),
+            &BTreeMap::from([("untrusted".into(), JsonValue::Array(Vec::new()))]));
+        let wire = String::from_utf8(reply.envelope.encode_line().unwrap()).unwrap();
+        for private in [US, CA, "TRF-SYNTHETIC", "fixture:source.txt", "691b185de65aa938"] {
+            assert!(!wire.contains(private) && !reply.human.contains(private));
+        }
+    };
     for credential in [&public, &other] {
         for (verb, args) in [(LIST, &list), (RUN, &rebase)] {
             let rejected = rig.node.dispatch(request(credential, verb, args.clone()));
-            assert_eq!(rejected.envelope.refusal().unwrap().code(), 306, "{}", rejected.human);
-            assert!(rejected.envelope.data().is_empty());
-            assert!(!rejected.human.contains("TRF-SYNTHETIC"));
+            assert_hidden(&rejected);
         }
     }
     let listed = rig.node.dispatch(request(&reader, LIST, list.clone()));
@@ -159,8 +167,7 @@ fn installed_bases_drive_cited_exact_conversions_only_for_authorized_readers() {
     rig.set_time(101);
     for (verb, args) in [(LIST, list), (RUN, rebase)] {
         let expired = rig.node.dispatch(request(&reader, verb, args));
-        assert_eq!(expired.envelope.refusal().unwrap().code(), 306, "{}", expired.human);
-        assert!(expired.envelope.data().is_empty());
+        assert_hidden(&expired);
     }
     assert_eq!(rig.node.ledger().all_heads(), before);
 }
