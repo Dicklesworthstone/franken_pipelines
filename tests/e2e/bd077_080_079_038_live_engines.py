@@ -22,6 +22,8 @@
      restart `--as-of` determinism, and final `replay.verify`.
   9. BD-288: synthetic source workbooks through candidate comparison,
      Form 6 identity history and the numeric-only evidence trace.
+  10. BD-073: freeze the explained operator link in Coupon and reject a
+      numeric-only disclosure as insufficient for blind issuer review.
 """
 
 from __future__ import annotations
@@ -172,8 +174,9 @@ def _company_answer(rc: int, envelope: dict[str, Any], anchor: str) -> dict[str,
     }
 
 
-def _identity_sources(repo_root: Path, path: Path, terms: str, valid: dict[str, int], available: int):
+def _identity_sources(path: Path, terms: str, valid: dict[str, int], available: int):
     """Exercise the offline reader on synthetic inputs. Keep issuer authority separate."""
+    repo_root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(repo_root / "crates/fpline-crosswalk/tests"))
     import test_identity_sources as inputs
 
@@ -220,6 +223,40 @@ def _identity_sources(repo_root: Path, path: Path, terms: str, valid: dict[str, 
     return evidence, candidates, expected
 
 
+def _audit_draw(inputs: Path, record: dict, trace: dict, link: str, cut: int, *, numeric: bool):
+    """Exercise the real Coupon intake without manufacturing an audit label."""
+    repo = Path(__file__).resolve().parents[2]
+    panel = {"schema": "fpline.crosswalk-panel/1", "builder": "w25-builder", "reviewer": "w25-reviewer",
+             "history_id": "f6-respondents", "cut": trace["cut"], "manifest": record["manifest"],
+             "seed": _sha("w25.sample"), "sample_size": 100,
+             "links": [{"cid": "C000101", "link_id": link, "explain": trace}]}
+    panel_file = inputs / ("numeric-panel" if numeric else "review-panel")
+    panel_file.write_text(json.dumps(panel), encoding="utf-8")
+    reader = repo / "crates/fpline-coupon/tools/audit_crosswalk.py"
+    options = ["--cut", str(cut), "--sequence", "3", "--panel", str(panel_file),
+               "--panel-sha256", hashlib.sha256(panel_file.read_bytes()).hexdigest(),
+               "--review-sha256", record["manifest"]["review_source"]]
+    for key in ("manifest", "review", "registry", "opid", "county", "eia"):
+        options.extend(["--" + key, str(inputs / key)])
+    proc = subprocess.run([sys.executable, "-I", "-B", str(reader), "draw", *options],
+                          capture_output=True, timeout=20)
+    if numeric:
+        return proc.returncode == 1 and not proc.stdout and proc.stderr.startswith(b"FPLINE-REF-344:")
+    if proc.returncode:
+        raise RuntimeError("Coupon rejected synthetic issuer evidence: " + proc.stderr.decode()[:180])
+    try:
+        draw = json.loads(proc.stdout)
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError("invalid Coupon draw") from error
+    row, = draw["sample"]
+    issuer, = row["review"]["issuers"]
+    return (draw["sampled"] == draw["population"] == 1 and draw["requested"] == 100
+            and row["link_id"] == link and row["confidence"] == "1/1" and row["decile"] == 9
+            and row["state"] == "known" and row["review"]["identifier"] == "47"
+            and issuer["source_sha256"] == record["raw_sha256"] and issuer["row"] == "2"
+            and issuer["column"] == "A" and issuer["table"] == "Records")
+
+
 def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str) -> dict[str, Any]:
     os.environ.setdefault("FPLINE_RUNNER_OPERATOR", "owner")
     os.environ.setdefault("FPLINE_RUNNER_MODEL_FAMILY", "gemini")
@@ -239,6 +276,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
         "fixtures": py_dig,
         "identity_fixture": tl.blake3_file(str(repo_root / "crates/fpline-crosswalk/tests/test_identity_sources.py")),
         "identity_reader": tl.blake3_file(str(repo_root / "crates/fpline-crosswalk/tools/read_identity_sources.py")),
+        "crosswalk_audit": tl.blake3_file(str(repo_root / "crates/fpline-coupon/tools/audit_crosswalk.py")),
         "workbook_reader": tl.blake3_file(str(repo_root / "crates/fpline-ratebase/tools/read_rm26_workpaper.py")),
         "mutation_library": FAULT_LIB_DIGEST,
         "registry": reg_dig,
@@ -373,7 +411,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             lin_avail = _unix(2025, 4, 21)
             opid_valid = {"start": p24_s, "end": p24_e}
             opid_record, candidates, expected = _identity_sources(
-                repo_root, files_dir / "identity", terms_dig, opid_valid, lin_avail)
+                files_dir / "identity", terms_dig, opid_valid, lin_avail)
             opid_raw, opid_schema, opid_table = expected["opid"], expected["schema"], expected["content"]
             opid_manifest, opid_review = expected["manifest"], expected["review"]
             opid_sources = [opid_raw, opid_schema, opid_table, opid_manifest, opid_review]
@@ -954,6 +992,34 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 and any(e["locator"].get("fact_id") == lin_plan_rows[0]["disposition"]["operands"][1]["initial"]["fact_id"]
                         for e in trace["evidence"])
             ), "accepted", exec_rec=exec_r)
+
+            numeric_refused = _audit_draw(files_dir / "identity", opid_record, trace, opid_link,
+                                          cut_unix, numeric=True)
+            ex, full, _, exec_r, ms = cli.invoke(
+                cred_path,
+                ["alignment", "xwalk", "explain", opid_link, "--history-id", history_id,
+                 "--policy-id", "pol-w25", "--cut-unix-secs", str(cut_unix), "--as-of", lcmp_env["anchor"],
+                 "--valid-at-unix-secs", str(p24_e - 1), "--disclosure-use-file", str(use_pair_f)],
+                "alignment.xwalk.explain",
+                {"link_id": opid_link, "history_id": history_id, "policy_id": "pol-w25",
+                 "cut_unix_secs": cut_unix, "as_of": lcmp_env["anchor"], "valid_at_unix_secs": p24_e - 1,
+                 "disclosure_use": use_pair}, None,
+            )
+            review_trace = full.get("data") or {}
+            admitted = (ex == 0 and review_trace.get("cut") == trace["cut"]
+                        and review_trace["cut"]["anchor"] == lcmp_env["anchor"]
+                        and _audit_draw(files_dir / "identity", opid_record, review_trace, opid_link,
+                                        cut_unix, numeric=False))
+            observed = tl.capture_typed_value({"review_draw": admitted, "numeric_only_refused": numeric_refused})
+            wanted = tl.capture_typed_value({"review_draw": True, "numeric_only_refused": True})
+            writer.emit(
+                step="w25.xwalk_audit_intake", inputs={"manifest": "sha256:" + opid_manifest,
+                                                       "review": "sha256:" + opid_review},
+                expected=dict(wanted, src="spec:BD-073"), observed=observed, cmp_op="eq",
+                verdict="PASS" if observed == wanted else "FAIL", decision="accepted",
+                reason=None if observed == wanted else "Coupon issuer review disclosure mismatch",
+                refusal=None, fault=None, exec_rec=exec_r, elapsed_ms=ms,
+            )
 
             ex, linked, _, exec_r, ms = review_lineage("lin-w25", pin=compared, history=history_id)
             linked_data = linked.get("data") or {}
@@ -1657,7 +1723,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
     )
     return {
         "bead": "BD-077",
-        "covers": ["BD-077", "BD-076", "BD-072", "BD-288", "BD-080", "BD-411", "BD-084", "BD-079", "BD-038", "BD-039", "BD-048", "BD-096"],
+        "covers": ["BD-077", "BD-076", "BD-072", "BD-073", "BD-288", "BD-080", "BD-411", "BD-084", "BD-079", "BD-038", "BD-039", "BD-048", "BD-096"],
         "verdict": rcpt["verdict"],
         "steps_total": rcpt["steps_total"],
         "steps_pass": rcpt["steps_pass"],

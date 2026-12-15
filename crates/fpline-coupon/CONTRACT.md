@@ -32,6 +32,56 @@ Oracle input/output byte payloads with `OracleCaptureRecord` (`FMT-ORACLE-1`:
 `erratum_reason`), registered `KaToleranceRow` entries, and (under `m0-ratebase`)
 frozen BLS captures + `NoticeBasis`.
 
+### Reviewing crosswalk links with Coupon (BD-073)
+
+Use `tools/audit_crosswalk.py` from an internal review environment with Python
+3.11 or later. Save each authorized `fpline alignment xwalk explain` JSON result
+at a fixed history, anchor and decision cut. Preserve the exact stdout bytes as
+`<sha256>.json` in the capture directory. A numeric-only grant cannot supply
+the reviewer's source coordinates. Keep the explanations and draw private.
+
+Before labelling, freeze a `fpline.crosswalk-panel/1` JSON object containing
+`builder`, `reviewer`, `history_id`, `cut` (anchor, sequence and Unix time
+`at`), a 64-hex `seed`, `sample_size` of at least 100, `manifest` from
+[the identity reader](../fpline-crosswalk/CONTRACT.md#offline-identity-sources-bd-288)
+using `--manifest-only`, and a `links` array. Each entry has `cid`, `link_id`
+and `explain_sha256`. Alternatively omit `--captures` and put the saved result
+or its data object under `explain` in place of the digest. See
+`tests/test_crosswalk_audit.py` for synthetic inputs.
+
+```bash
+audit=(python3 -I -B crates/fpline-coupon/tools/audit_crosswalk.py
+  --panel "$panel" --panel-sha256 "$panel_sha256" --captures "$captures"
+  --manifest "$manifest" --review "$review" --review-sha256 "$review_sha256"
+  --opid "$operators" --county "$mileage" --eia "$companies"
+  --cut "$decision_unix_seconds" --sequence "$served_cell_src_sequence")
+"${audit[@]}" draw
+"${audit[@]}" blind --draw-sha256 "$draw_sha256"
+"${audit[@]}" score --draw-sha256 "$draw_sha256" --labels "$labels" --labels-sha256 "$labels_sha256"
+```
+
+Record the SHA-256 of the exact draw bytes before revealing labels. Give the
+independent reviewer only the blind packet and authorized issuer sources.
+Their `fpline.crosswalk-labels/1` object contains `reviewer`, `packet_sha256`
+of the exact blind packet, and `labels` with one `case_id` and Boolean `match`
+per case. Obtain the label digest independently. Each command reopens the
+sources. The optional `--registry` selects the pinned registry archive.
+
+Sampling covers available states, scheme pairs and deciles, then cycles
+through joint strata in seeded order. The draw retains the prequalification
+prediction and the current decision state separately. The score reports
+known precision, empirical minus predicted probability by decile, diagnostic
+Wilson intervals, conflict rates in the sample and individual decisions.
+Exit 3 denotes failed or insufficient measurements. Exit 1 denotes refused
+input with no score. A successful score establishes only the measured thresholds.
+
+This review requires company-level Form 2 or Form 6 filing evidence. It
+rejects unsupported key-point associations. It checks PHMSA and EIA identity
+coordinates against the reviewed source bytes. Custodians remain responsible
+for authenticating reviewer independence, the complete panel, external issuer
+evidence and capture rights. Coupon does not issue a gate receipt or change
+join permissions from these results.
+
 ## Outputs
 
 `VerifiedOracle`, `GateChildReceipt` (`gtr_...`) with measured values and
