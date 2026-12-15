@@ -40,8 +40,22 @@ SURFACES = {
     "filing.query": "filing query", "replay.verify": "replay verify", "anchor.show": "anchor show",
 }
 CASES = ("tools", "registry", "discovery", "gate", "orientation", "harvest", "projection")
+CASE_STEPS = {
+    "tools": [*("tools." + check for check in CHECKS), "closure.portable", "closure.rayon", "closure.witness"],
+    "registry": ["registry.parity"],
+    "discovery": ["docs.inventory", *("catalog." + verb for verb in SURFACES), "docs.replacement"],
+    "gate": ["gate.denied", "gate.write", "initial.selection", "warm.selection",
+             "corrupt.selection", "missing.selection"],
+    "orientation": ["orient.bare", "orient.next", "orient.read", "orient.list", "offline.stopped"],
+    "harvest": ["worker.zero_hits", "worker.raw", "worker.once", "worker.recovered",
+                "initial.receipt", "warm.receipt", "corrupt.receipt", "missing.receipt"],
+    "projection": ["ingest.1", "ingest.2", "ingest.3", "initial.verified", "initial.digests",
+                   *(epoch + "." + item for epoch in ("warm", "corrupt", "missing")
+                     for item in ("startup", "verified", "digests"))],
+}
 CONTROLS = {"rayon": "feature_closure", "non_ci": "role", "ebb": "governor",
-            "stopped": "offline", "corrupt": "rebuild", "interrupted": "budget"}
+            "stopped": "offline", "corrupt": "rebuild", "interrupted": "budget",
+            "lost_reply": "key_replay", "damaged_source": "authority"}
 LIBRARY = tl.blake3_bytes(tl.canonical_json(CONTROLS).encode())
 FAULTS = {"library_digest": LIBRARY, "classes": {
     name: {"trials": 1, "controls": [control]} for name, control in CONTROLS.items()}}
@@ -151,15 +165,19 @@ def stack_fixture(scratch):
 
 
 def raw_object(data, item):
-    # A one-chunk FMT-CAS-1 root is the domain-separated leaf at index zero.
-    chunk = tl.blake3_hex(BODY)
-    leaf = tl.blake3_hex(b"fpline.cas.v1.leaf\0" + bytes(4) + len(BODY).to_bytes(4, "little")
-                         + bytes.fromhex(chunk))
+    chunk, leaf = single_chunk(BODY)
     require(item["cas_root"] == leaf and item["bytes"] == len(BODY)
             and item["raw_sha256"] == hashlib.sha256(BODY).hexdigest()
             and (data / "cas/roots" / (leaf + ".root")).is_file()
             and (data / "cas/chunks" / (chunk + ".chunk")).read_bytes() == BODY, "CAS binding")
     return leaf
+
+
+def single_chunk(body):
+    # A one-chunk FMT-CAS-1 root is the domain-separated leaf at index zero.
+    chunk = tl.blake3_hex(body)
+    return chunk, tl.blake3_hex(b"fpline.cas.v1.leaf\0" + bytes(4) + len(body).to_bytes(4, "little")
+                               + bytes.fromhex(chunk))
 
 
 class Origin(BaseHTTPRequestHandler):
@@ -201,6 +219,11 @@ def stop(child):
     return child.communicate(timeout=10)
 
 
+def artifact_identity(path):
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 class Bridge:
     def __init__(self, script, bead="BD-956"):
         self.bead = bead
@@ -213,6 +236,7 @@ class Bridge:
         self.data.mkdir()
         self.executables = {name: Path(os.environ[name.upper() + "_BIN"]).resolve(strict=True)
                             for name in ("fpline", "fplined", "xtask")}
+        self.artifacts = {k: artifact_identity(p) for k, p in self.executables.items()}
         self.pins = {k: tl.blake3_file(str(p)) for k, p in self.executables.items()}
         for name, pin in self.pins.items():
             expected = os.environ.get(name.upper() + "_BIN_BLAKE3")
@@ -238,11 +262,21 @@ class Bridge:
         self.env = {"LANG": "C", "TZ": "UTC", "PATH": os.environ.get("PATH", os.defpath),
                     "HOME": str(self.scratch), "TMPDIR": str(self.scratch)}
         self.active = None
+        self.next_socket = 0
+
+    def executable(self, name):
+        path = self.executables[name]
+        require(artifact_identity(path) == self.artifacts[name], "candidate binary changed after pinning")
+        return str(path)
 
     def record(self, name, want, got, *, start=None, rec=None, extra=None, fault=None, refusal=None):
         ok = tl.canonical_json(want) == tl.canonical_json(got)
         injected = None
+        decision = "refused" if refusal or not ok else "accepted"
+        if rec and rec["outcome"] == "indeterminate_write":
+            decision = "indeterminate"
         if fault:
+            decision = "caught" if ok else "missed"
             injected = {"class": fault, "library": LIBRARY, "trial": 0,
                         "control": CONTROLS[fault] if ok else "missed"}
         self.writer.emit(step=name, inputs={"candidate": self.candidate, **(extra or {})},
@@ -250,21 +284,30 @@ class Bridge:
             expected={"t": "str", "v": tl.canonical_json(want), "src": "spec:" + self.bead},
             observed={"t": "str", "v": tl.canonical_json(got)}, cmp_op="eq",
             verdict="PASS" if ok else "FAIL", reason=None if ok else name + " mismatch",
-            decision=("caught" if ok else "missed") if fault else ("refused" if refusal else "accepted"),
+            decision=decision,
             fault=injected, refusal=refusal, exec_rec=rec,
             elapsed_ms=0 if start is None else (time.monotonic() - start) * 1000)
         require(ok, name + " mismatch")
 
     def case(self, name):
         require(name in CASES and name not in self.cases, "duplicate or unknown scenario")
+        passed = {r["step"] for r in self.writer.records if r["verdict"] == "PASS"}
+        required = CASE_STEPS[name]
+        self.record("scenario." + name, required, [step for step in required if step in passed])
         self.cases.append(name)
-        self.record("scenario." + name, len(self.cases), len(self.cases))
+
+    def bind_request(self, verb, args, ci):
+        proc, dev, ino = self.active
+        meta = self.sock.stat()
+        require(proc.poll() is None and (meta.st_dev, meta.st_ino) == (dev, ino), "unrelated socket")
+        self.next_socket += 1
+        return digest([self.binding["socket"], self.next_socket, verb, args, "ci" if ci else "operator"])
 
     def run(self, name, binary, args, *, expected=0, verb=None, ci=False, online=False,
             refusal=None, fault=None, inputs=None, interrupt=None):
         self.current = name
         start = time.monotonic()
-        path = self.executables[binary]
+        path = self.executable(binary)
         before = self.anchor
         extra = dict(inputs or {})
         env = dict(self.env)
@@ -273,9 +316,7 @@ class Bridge:
             env.update(LANG="C", TZ="UTC")
         if online:
             if self.active:
-                proc, dev, ino = self.active
-                meta = self.sock.stat()
-                require(proc.poll() is None and (meta.st_dev, meta.st_ino) == (dev, ino), "unrelated socket")
+                extra["request"] = self.bind_request(verb, args, ci)
             else:
                 require(fault == "stopped" and not self.sock.exists(), "unbound socket")
             env.update(FPLINE_SOCKET=str(self.sock), FPLINE_CREDENTIAL_FILE=str(self.ci if ci else self.op))
@@ -377,7 +418,7 @@ class Bridge:
         start = time.monotonic()
         before = self.anchor
         succeeded = False
-        with subprocess.Popen([str(self.executables["fplined"]), *args], cwd=ROOT, env=self.env,
+        with subprocess.Popen([self.executable("fplined"), *args], cwd=ROOT, env=self.env,
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
                 deadline = start + 10
@@ -389,9 +430,11 @@ class Bridge:
                     raise Mismatch("daemon did not publish a socket and credentials")
                 meta = self.sock.stat()
                 self.binding = {"socket": digest([str(self.sock), meta.st_dev, meta.st_ino, proc.pid]),
-                                "world": digest(str(self.data))}
+                                "endpoint": digest(str(self.sock)), "world": digest(str(self.data))}
                 self.active = (proc, meta.st_dev, meta.st_ino)
+                self.next_socket = 0
                 yield
+                require(self.next_socket == requests, "unexpected request count")
                 proc.wait(timeout=10)
                 succeeded = True
             finally:
@@ -410,7 +453,7 @@ class Bridge:
         self.current = "loopback"
         with loopback() as server:
             origin = "http://127.0.0.1:" + str(server.server_port)
-            now = int(time.time())
+            now = int(time.time()) - 60
             home = self.data / "harvester"
             home.mkdir(exist_ok=True)
             policy = home / "loopback-authority.json"
@@ -545,11 +588,13 @@ class Bridge:
         read = self.cli(epoch + ".query", ["filing", "query", "--as-of", self.cut, "--allow-older-cut"],
                         "filing.query")
         rows = read["data"]["rows"]
-        observed = {row["fact_id"]: [row["amount_mantissa"], row["cell_fil_seq"], row["source_cas_digest"]]
-                    for row in rows}
+        # Sequence belongs to the ledger. Query presentation order is independent.
+        observed = sorted([row["fact_id"], row["amount_mantissa"], row["cell_fil_seq"],
+                           row["source_cas_digest"]] for row in rows)
+        expected = sorted([name, *entry] for name, entry in self.facts.items())
         proof = projection["data"]
         self.record(epoch + ".verified",
-                    [self.cut] * 3 + [self.projection] * 2 + [True] * 3 + [len(self.facts), self.facts],
+                    [self.cut] * 3 + [self.projection] * 2 + [True] * 3 + [len(self.facts), expected],
                     [cut["anchor"], projection["anchor"], read["anchor"], proof["projection_digest"],
                      read["data"]["projection_digest"], proof["verified"], proof["live_projection_unchanged"],
                      proof["authority_unchanged"], len(rows), observed])
@@ -560,7 +605,7 @@ class Bridge:
 
     def service(self):
         self.harvest()
-        with self.daemon("initial", 1 + 3 + 2 + 3 + 7):
+        with self.daemon("initial", 1 + 3 + 2 + 3 + self.inspection_requests):
             tomb = self.cli("docs.tombstone", ["explain", "FPLINE-REF-381"], "explain.id")["data"]
             self.record("docs.replacement", [381, True, "FPLINE-REF-301"],
                         [tomb["code"], tomb["tombstoned"], tomb["replacement_code"]])
@@ -581,13 +626,15 @@ class Bridge:
                     damaged[len(damaged) // 2] ^= 1
                     with snapshot.open("xb") as out:
                         out.write(damaged)
-            with self.daemon(epoch, 8):
+            with self.daemon(epoch, 1 + self.inspection_requests):
                 replayed = self.cli(epoch + ".retry", self.gate_args, "gate.register", ci=True)
                 require(replayed["data"]["record_id"] == self.gate_id
                         and replayed["data"]["already_prepared"] is True, "gate replay changed receipt")
                 self.inspect(epoch)
         for case in ("gate", "orientation", "harvest", "projection"):
             self.case(case)
+
+    inspection_requests = 7  # doctor, gate show/check, source, anchor, replay and query
 
     def exercise(self):
         # A broken dependency check should not mask a broken socket or restart.
@@ -615,21 +662,28 @@ class Bridge:
                     expected={"t": "str", "v": "complete", "src": "spec:" + self.bead},
                     observed={"t": "str", "v": self.current}, cmp_op="eq", verdict="FAIL",
                     reason=why, decision="refused", refusal=None, fault=None, exec_rec=None, elapsed_ms=0)
+        # Reject inconsistent process evidence before publishing a PASS log.
+        if not self.writer.step_fail:
+            self.validate(self.writer.records, pending_end=True)
         receipt = self.writer.finish_and_write(str(self.out))
         raw = self.out.read_bytes()
         hashes = tl.validate_log_bytes(raw, expected_bead=self.bead, expected_bin_digests=self.pins,
                                        log_path=str(self.out), fault_library=FAULTS)
         require(hashes == (receipt["log_digest"], receipt["trace_digest"]), "log identity mismatch")
         if receipt["verdict"] == "PASS":
-            validate_steps(list(map(decode, raw.splitlines())), self.pins)
+            self.validate(list(map(decode, raw.splitlines())))
         print(tl.canonical_json(receipt))
         return 0 if receipt["verdict"] == "PASS" else 1
 
+    def validate(self, rows, *, pending_end=False):
+        validate_steps(rows, self.pins, pending_end=pending_end)
 
-def validate_steps(rows, pins):
+
+def validate_steps(rows, pins, *, pending_end=False):
     require(all(r["verdict"] == "PASS" for r in rows), "failed or unrun step")
     names = [r["step"] for r in rows]
-    require(len(names) == len(set(names)) and names[-2:] == ["coverage", "run.end"]
+    end = ["coverage"] if pending_end else ["coverage", "run.end"]
+    require(len(names) == len(set(names)) and names[-len(end):] == end
             and [s for s in names if s.startswith("scenario.")] == ["scenario." + s for s in CASES],
             "incorrect scenario coverage")
     executed = set()

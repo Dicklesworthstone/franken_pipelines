@@ -738,6 +738,31 @@ The original certificate must replay byte-for-byte, the historical statement mus
 and reading the attached document from FA must return the exact source bytes. All reviewer and
 controller roles are simulated. The local issuance records no external delivery, approval or filing.
 
+## Verify CLI and daemon recovery together
+
+For central verification, select the `fpline-service` integration targets `e2e_bridge_m0` (BD-956) and
+`e2e_bd_967` (BD-967) through Cargo on the same Unix worker as the candidate executables.
+Run each profile separately with Python 3.11 or later. Both targets use Cargo's own
+`CARGO_BIN_EXE_fplined` and look for sibling `fpline` and `xtask` binaries. Set `FPLINE_BIN`
+and `XTASK_BIN` to their absolute paths when the build stores them elsewhere.
+
+| Candidate profile | Service features |
+| --- | --- |
+| `m0` | `m0,projection-fsqlite` |
+| `m0-kill-fsql` | `m0,projection-segments` |
+
+For BD-967, pass the build's independently recorded JSON object in `FPLINE_BRIDGE_CANDIDATE`.
+Use the full Git revision in `revision`, the profile above in `profile`, and each executable's
+`blake3:` digest in `fpline`, `fplined` and `xtask`. A Gitless worker needs the revision
+captured at compile time in `RCH_BUILD_SOURCE`. Missing or mismatched pins stop the run before
+the first candidate invocation. Keep the original build record separate from the launch directory.
+
+BD-967 reads the harvested bytes by SHA-256, compares each restart at the original anchor,
+then interrupts a gate acknowledgement and checks the retry against the stored history.
+The final damaged-source case uses an isolated copy of the test data. The runner prints the
+validated log's CAS root and worker directory on success. The loopback source and gate records
+are test fixtures. Neither grants release approval or attests to live collection.
+
 ## Planning tools
 
 The planning tools use Python 3 with no additional dependencies:
