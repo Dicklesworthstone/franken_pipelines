@@ -1,7 +1,9 @@
 """Post a synthetic pipeline month into isolated FA books. Never accepts an existing book."""
 import argparse
 from collections import Counter
+from contextlib import nullcontext
 from fractions import Fraction
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/e2e"))
 sys.path.insert(0, str(ROOT / "crates/fpline-service"))
 import testlog_v1 as tl
-from fa_process import Executable, SandboxBook, encode, persist, require, save, unique
+from fa_process import Executable, FeedSlot, Indeterminate, SandboxBook, encode, persist, require, save, unique
 
 DATE = "2026-03-31"
 PERIOD = "FY2026-P03"
@@ -196,13 +198,15 @@ def preflight(directory, book_id, compiler, inputs, packet, secret, date, *,
              for k, v in expected.items()]
     require(Counter(map(encode, trial)) == Counter(map(encode, packet["shadow"])), "fold mismatch")
     requests = reloaded["requests"]
-    sources = {doc["body"]["idempotency_key"]: doc["body_digest"] for doc in packet["outbox"]}
+    sources = {doc["body"]["idempotency_key"]: (i, doc) for i, doc in enumerate(packet["outbox"])}
+    require(len(sources) == len(files) and sources.keys() == inputs.keys(), "wrong signed source set")
     require(Counter(r["detail"]["batch_key"] for r in requests) == Counter(inputs.keys()),
             "different entry set")
     for r in requests:
         detail = r["detail"]
         key = detail["batch_key"]
-        require(sources[key] == r["source"] and r["intent"]["legs"] == inputs[key]
+        index, doc = sources[key]
+        require(doc["body_digest"] == r["source"] and r["intent"]["legs"] == inputs[key]
                 and r["intent"]["idempotency_key"] == key
                 and r["intent"]["effective_date"] == date, "intent changed")
         want = [dict(row, source_digest=tl.blake3_hex(
@@ -212,6 +216,9 @@ def preflight(directory, book_id, compiler, inputs, packet, secret, date, *,
                 and entry(book_id, key) == r["entry"], "foreign workpaper or destination")
         dispatch = dict(vid=r["entry"], key=key, source=r["source"], detail=detail, intent=r["intent"])
         require(tl.blake3_hex(encode(dispatch)) == r["dispatch"], "different dispatch commitment")
+        # Bind the exact signed bytes just verified by the compiler. Request order
+        # need not be storage order. Never retain the ephemeral signing secret.
+        r["signed_input"] = dict(index=index, sha256=hashlib.sha256(encode(doc)).hexdigest())
     return requests, expected
 
 
@@ -242,7 +249,7 @@ def upload(book, file, mime):
     return doc, review["attestation_vid"]
 
 
-def post(book, request, *, date=DATE, period=PERIOD):
+def post(book, request, *, date=DATE, period=PERIOD, schedule=None, daemon=None):
     detail = request["detail"]
     key = detail["batch_key"]
     require(detail["effective_date"] == date, "outbox date differs from booked date")
@@ -272,26 +279,34 @@ def post(book, request, *, date=DATE, period=PERIOD):
     observed = [dict(account=r["account_vid"], side=r["side"], amount=r["amount"],
                      dimension_set=r["dimensions"]) for r in plan["legs"]]
     require(Counter(map(encode, observed)) == want, "plan omits or changes a register")
+    raw = path.read_bytes()
+    require(raw and raw == bytes.fromhex(plan["bytes"]), "retained plan differs from dry run")
     expectation = dict(
         book=book.id, pin=book.binary.pin, entry=vid, principal="operator", key=key,
+        external_feed=True, directory=str(book.directory.resolve()), date=date, legs=legs,
+        reviewer=principal(REVIEWER)[::-1].hex(), snapshot_seq=plan["snapshot_seq"],
+        plan_sha256=hashlib.sha256(raw).hexdigest(),
         source=request["source"], dispatch=request["dispatch"], period=period,
         evidence=evidence, review=review, intent_digest=plan["intent_digest"],
         proposal_digest=plan["proposal_digest"], plan_digest=plan["plan_digest"],
         certificate_digest=plan["certificate_digest"])
-    receipt = book.commit_once(path, expectation)
-    stored = book.one("entry", "show", vid, event="entry")
-    require(stored["found"] is True and stored["vid"] == vid and stored["effective_date"] == date
-            and stored["proposal_digest"] == plan["proposal_digest"]
-            and stored["entry_digest"] == receipt["entry_digest"]
-            and stored["recorded_at"] == receipt["recorded_at"], "durable entry differs from receipt")
-    verified = book.one("subledger", "verify-feed", vid, event="external_subledger_reconciled")
-    require(verified["entry"] == vid and verified["reconciled"] is True
-            and verified["batch_key"] == key and verified["effective_date"] == date
-            and verified["feed"] == "fpline" and verified["detail_rows"] == len(legs)
-            and verified["document_oid"] == doc["oid"] and verified["doc_commit"] == doc["doc_commit"]
-            and verified["review"] == review and verified["reviewer"] == principal(REVIEWER)[::-1].hex()
-            and verified["recorded_at"] == receipt["recorded_at"]
-            and Counter(map(encode, verified["summary_legs"])) == want, "feed reconciliation failed")
+    if daemon:
+        expectation["fad_pin"] = daemon.pin
+    if "signed_input" in request:
+        expectation["signed_input"] = request["signed_input"]
+    slot = FeedSlot(book.binary, book.directory, expectation, daemon=daemon)
+    pin = tl.blake3_hex(encode(expectation))
+    # Export the trusted lookup anchor before the only send, including when
+    # an ordinary monthly or Page 700 run disappears without raising an error.
+    print(f"Recovery input {slot.pending} BLAKE3 {pin}", file=sys.stderr, flush=True)
+    try:
+        if schedule is None:
+            slot.publish()
+        else:
+            from recovery import exercise
+            exercise(slot, schedule)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        raise Indeterminate(f"{slot.pending} BLAKE3 {pin}, do not resubmit ({exc})") from exc
     return vid
 
 
@@ -441,7 +456,7 @@ def analysis(report, tax):
 
 
 def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False, paths=None,
-               basis_inputs=None):
+               basis_inputs=None, recovery=False, daemon=None):
     gas = chart("201", compiler)
     oil = chart("352", compiler)
     summaries = []
@@ -452,12 +467,20 @@ def run_months(root, fa, compiler, samples, verifier=None, *, check_tamper=False
         if i == 0:
             prepare(fa, root / "oil", oil, period=False)
         requests, balances = scenario(book.directory, book.id, compiler, i, paths)
-        entries = [post(book, r) for r in requests]
+        schedules = {}
+        if recovery and i == 0:
+            from recovery import schedule
+            schedules = {j: schedule(compiler, 42+j) for j in range(2)}
+        with daemon.writer(book) if daemon else nullcontext():
+            entries = [post(book, r, schedule=schedules.get(j), daemon=daemon)
+                       for j, r in enumerate(requests)]
         report = certified(book, balances)
         tax_layer, tax = tax_adjustment(book, gas, report)
         offline = portable(book, report, verifier, check_tamper=check_tamper) if verifier else None
         output = dict(sample=i, book=book.id, entries=entries, certificate=report, tax=tax,
                       analysis=analysis(report, tax), offline=offline)
+        if schedules:
+            output["recovery"] = list(schedules.values())
         if i == 0 and basis_inputs is not None:
             from basis import compare
             output["basis"] = compare(book, gas, output, basis_inputs, verifier, tax_layer)
@@ -484,6 +507,8 @@ def main():
     parser.add_argument("--verifier", type=Path)
     parser.add_argument("--verifier-blake3")
     parser.add_argument("--samples", type=int, default=1)
+    parser.add_argument("--recovery", action="store_true",
+                        help="exercise a lost acknowledgement and late commit on the first two feeds")
     parser.add_argument("--basis", nargs="?", const=True, type=Path, metavar="INPUTS.json",
                         help="compare GAAP adjustments on the first month, optionally with scenario cents")
     parser.add_argument("--scratch", type=Path, default=os.environ.get("BIG_SCRATCH"))
@@ -509,7 +534,8 @@ def main():
                 if args.compiler else None)
     verifier = (Executable(root, args.verifier, "fa-verify", args.verifier_blake3, tl.blake3_file)
                 if args.verifier else None)
-    result = run_months(root, fa, compiler, args.samples, verifier, paths=args.outbox, basis_inputs=inputs)
+    result = run_months(root, fa, compiler, args.samples, verifier, paths=args.outbox,
+                        basis_inputs=inputs, recovery=args.recovery)
     save(root / "result.json", result)
     print(json.dumps(result, sort_keys=True))
 

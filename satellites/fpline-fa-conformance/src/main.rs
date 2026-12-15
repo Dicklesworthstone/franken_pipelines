@@ -1,6 +1,7 @@
 //! BD-196 lab compiler. Always writes to stdout, never to a real operator book.
 #![forbid(unsafe_code)]
 mod page700;
+mod recovery;
 use fpline_core::hash::hash;
 use fpline_fa_bridge::{native::*, *};
 use fpline_formats::testlog::{Value as V, encode_sorted_json, parse_source_json};
@@ -228,6 +229,7 @@ fn signing_input(mut input: impl Read) -> Result<String> {
 fn run(args: &[String], input: impl Read) -> Result<V> {
     let chart = ChartOfAccounts::from_toml(PART201)?;
     match args {
+        [op, seed] if op == "recovery" => recovery::schedule(seed.parse()?),
         [op, book_id, year] if op == "page700" => {
             let dest = destination(book_id, "RC", "operator")?;
             page700::compile(&dest, year.parse()?, &signing_input(input)?)
@@ -267,7 +269,7 @@ fn run(args: &[String], input: impl Read) -> Result<V> {
             packet(log.documents(), &secret, &dest, &chart)
         }
         _ => Err(concat!(
-            "expected chart 201|352, month BOOK_ID SAMPLE, page700 BOOK_ID YEAR, ",
+            "expected chart 201|352, month BOOK_ID SAMPLE, page700 BOOK_ID YEAR, recovery SEED, ",
             "or compile|compile-oil BOOK_ID BOOK PRINCIPAL OUTBOX..."
         )
         .into()),

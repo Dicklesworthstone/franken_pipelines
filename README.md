@@ -399,6 +399,33 @@ Absent or mismatched pins yield `NOT-RUN`. The harness records unfinished rows s
 `FPLINE_FA_REQUIRE_MATRIX=1` makes any incomplete run fail the integration test. These results have no
 authority to promote a `ShadowUncertified` fold, publish a filing or authorize production posting.
 
+### Recover a posting after a timeout
+
+Add `--recovery` to the monthly command above. It withholds the first posting's reply after FA commits
+and delays the second posting past the client's deadline. Two observers then reconcile each posting
+by original key and entry ID. Both must agree on the plan, entry, certificate, reviewer and source
+detail. For signed runs, recovery also checks the exact outbox bytes authenticated at dispatch.
+Only one observer can publish the local receipt. Combine `--recovery --basis` to carry the recovered
+balances through the GAAP comparisons and tax reconciliation.
+
+To inspect an interrupted simulation from another process, use the original `Recovery input` path and
+BLAKE3 digest printed by the sender. Keep that digest separately from the scratch directory.
+
+```bash
+python3 -B satellites/fpline-fa-conformance/recovery.py \
+    --pending "$PENDING" --pending-blake3 "$PENDING_BLAKE3" \
+    --fa "$FPLINE_FA" --fa-blake3 "$FPLINE_FA_BLAKE3"
+```
+
+This command only reads FA. It can publish local reconciliation evidence and a verified `.receipt`.
+`receipt_created: false` means an existing receipt matched fresh reads. If FA still holds the writer
+lease, the key is unknown, or the writer's `.ack.ndjson` is missing or incomplete, preserve the slot.
+An empty lookup cannot rule out a late writer. The command never retries or replans.
+
+The FA-only run records the two orderings as `reference`. The central harness uses the Rust compiler's
+LabRuntime schedules (seeds 42 and 43), a pinned daemon and a signed outbox, then rechecks the
+receipts after daemon shutdown. Killing a daemon across 1,000 seeds is a separate acceptance row.
+
 ### Explain the difference between regulatory and GAAP income
 
 Add `--basis` to the [monthly gas simulation](satellites/fpline-fa-conformance/monthly.py) to run

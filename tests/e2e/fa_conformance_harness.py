@@ -19,7 +19,10 @@ sys.path.insert(0, str(SAT))
 import monthly as m
 import basis
 import page700
-from fa_process import ChartRefused, Executable, Refusal, encode, require, save, unique
+import recovery
+from fa_process import (
+    ChartRefused, Executable, FeedSlot, Refusal, encode, require, save, unique, verify_signed_input,
+)
 
 GATE = "INT-FA-PL-001"
 ROWS = [f"FA-ACC-{i:02}" for i in range(1, 14)] + [f"FA-ACC-PL-{i}" for i in range(14, 20)]
@@ -51,6 +54,40 @@ def admission(states):
     if all(states.get(r, {}).get("verdict") == "PASS" for r in ROWS):
         return "PASS"
     return "NOT-RUN"
+
+
+def recovery_coverage(root, result, fa, daemon):
+    """Reopen both slots after daemon shutdown and the final report."""
+    require(result["mode"] == "outbox-differential" and result["differential_episodes"] == 1,
+            "signed recovery episode required")
+    first = result["first"]
+    cases = first["recovery"]
+    require(len(first["entries"]) == len(set(first["entries"])) == result["entries"] == 4
+            and first["offline"]["checks"] > 0 and len(cases) == 2
+            and cases[0]["recorded_at"] < cases[1]["recorded_at"] <= first["certificate"]["known_at"]
+            and all(cases[0][k] != cases[1][k] for k in
+                    ("trace", "plan_digest", "entry_digest", "certificate_digest")),
+            "missing or duplicated interrupted posting")
+    directory = root / "episode-00/regulatory"
+    for i, case in enumerate(cases):
+        expected = (["writer_finished", "client_reply_lost", "scope_conflict", "duplicate_fenced"]
+                    if i == 0 else ["indeterminate", "scope_conflict", "duplicate_fenced", "writer_finished"])
+        require(case["runtime"] == "LabRuntime" and case["seed"] == str(42+i)
+                and len(set(case["oracles"])) == 12 and case["entry"] == first["entries"][i]
+                and case["observations"] == expected + ["reconciled"],
+                "incomplete recovery scenario")
+        raw = (directory / (case["entry"] + ".pending")).read_bytes()
+        require(tl.blake3_hex(raw) == case["pending_blake3"], "changed dispatch")
+        intent = json.loads(raw, object_pairs_hook=unique)
+        require("signed_input" in intent and intent["fad_pin"] == daemon.pin and intent["book"] == first["book"]
+                and intent["entry"] == case["entry"]
+                and m.entry(first["book"], intent["key"]) == case["entry"], "wrong posting key")
+        receipt, created = FeedSlot(fa, directory, intent).recover("operator")
+        require(not created and receipt["vid"] == case["entry"]
+                and all(receipt[k] == case[k] for k in
+                        ("plan_digest", "certificate_digest", "entry_digest", "recorded_at")),
+                "recovery changed after daemon shutdown")
+    return cases
 
 
 def reason_coverage(result):
@@ -236,6 +273,20 @@ def refusal_checks(comp, root, book_id):
         raise Refusal("physical or malformed money accepted")
 
 
+def retained_input_checks(directory, requests):
+    for request in requests:
+        anchor = dict(signed_input=request["signed_input"], source=request["source"],
+                      key=request["detail"]["batch_key"])
+        verify_signed_input(directory, anchor)
+        other = dict(anchor["signed_input"], index=(anchor["signed_input"]["index"] + 1) % len(requests))
+        for change in (dict(signed_input=other), dict(key="different-key"), dict(source="0"*64)):
+            try:
+                verify_signed_input(directory, {**anchor, **change})
+            except Refusal:
+                continue
+            raise Refusal("accepted another signed posting as recovery input")
+
+
 def main():
     log_var = os.environ.get("FPLINE_TESTLOG_OUT")
     base = os.environ.get("BIG_SCRATCH") or (str(Path(log_var).resolve().parent) if log_var else None)
@@ -249,6 +300,7 @@ def main():
     pins = {"registry": tl.blake3_file(str(ROOT / "registries/gates.toml")),
             "stack_lock": tl.blake3_file(str(ROOT / "franken-stack.lock")),
             "fixtures": tl.blake3_file(str(SAT / "monthly.py")),
+            "recovery": tl.blake3_file(str(SAT / "recovery.py")),
             "basis": tl.blake3_file(str(SAT / "basis.py")),
             "page700": tl.blake3_file(str(SAT / "page700.py")),
             "filing_fixture": tl.blake3_file(str(page700.SOURCE)),
@@ -270,7 +322,7 @@ def main():
     states = {}
     last = time.monotonic_ns()
 
-    def emit(step, state, reason=None, measurement=None, *, reason_count=None):
+    def emit(step, state, reason=None, measurement=None, *, reason_count=None, case=None):
         nonlocal last
         t = time.monotonic_ns()
         value = {"t": "bool", "v": state == "PASS"}
@@ -284,11 +336,19 @@ def main():
             count, p99 = measurement
             value = {"t": "map", "v": {"posts": {"t": "int", "v": str(count)},
                                       "p99_ns": {"t": "int", "v": str(p99)}}}
+        inputs, seed, fault = pins, None, None
+        if case:
+            inputs = dict(pins, lab_trace="blake3:" + case["trace"],
+                          pending="blake3:" + case["pending_blake3"])
+            seed = {"kind": "lab", "value": case["seed"]}
+            fault = {"class": "lost_reply" if case["seed"] == "42" else "late_commit",
+                     "library": pins["recovery"], "trial": 0, "control": ROWS[18]}
         log.emit(step=step.lower().replace("-", "_"),
                  gate=step if step in ROWS or step.startswith(("KILL-", "GATE-")) else GATE,
-                 inputs=pins, expected=None if measurement else target,
-                 observed=value, cmp_op="none" if measurement else "eq", verdict=state, decision="none", reason=reason,
-                 refusal=None, fault=None, exec_rec=None, elapsed_ms=(t-last)/1e6)
+                 inputs=inputs, expected=None if measurement else target,
+                 observed=value, cmp_op="none" if measurement else "eq", verdict=state,
+                 decision="caught" if case else "none", reason=reason,
+                 refusal=None, fault=fault, seed=seed, exec_rec=None, elapsed_ms=(t-last)/1e6)
         last = t
         states[step] = dict(verdict=state, reason=reason)
 
@@ -316,21 +376,31 @@ def main():
             for sample in range(50):
                 directory = work / f"preflight-{sample:02}"
                 directory.mkdir(mode=0o700)
-                m.scenario(directory, book_id, comp, sample)
+                requests, _ = m.scenario(directory, book_id, comp, sample)
+                retained_input_checks(directory, requests)
             emit("outbox.preflight", "PASS")
+            phase = "recovery.preflight"
+            runs = [recovery.schedule(comp, seed) for seed in (42, 43)]
+            require(runs[0]["trace"] != runs[1]["trace"], "identical recovery traces")
+            pins["recovery_schedules"] = tl.blake3_bytes(encode(runs))
+            emit("recovery.preflight", "PASS")
             phase = "page700.preflight"
             for year in range(2021, 2026):
                 directory = work / f"preflight-{year}"
                 directory.mkdir(mode=0o700)
-                page700.preflight(directory, book_id, comp, year)
+                _, requests, *_ = page700.preflight(directory, book_id, comp, year)
+                retained_input_checks(directory, requests)
             emit("page700.preflight", "PASS")
         except ERRORS as exc:
             emit(phase, "FAIL", (str(exc) or type(exc).__name__)[:120])
             if phase == "outbox.preflight":
+                emit("recovery.preflight", "NOT-RUN", "prerequisite_failed")
+            if phase != "page700.preflight":
                 emit("page700.preflight", "NOT-RUN", "prerequisite_failed")
             failed = True
     else:
         emit("outbox.preflight", "NOT-RUN", "compiler_unreachable")
+        emit("recovery.preflight", "NOT-RUN", "compiler_unreachable")
         emit("page700.preflight", "NOT-RUN", "compiler_unreachable")
     if not reason and not failed:
         phase = "snapshot"
@@ -348,6 +418,17 @@ def main():
             emit("KILL-FA-FIT", "PASS")
             m.prepare(fa, work / "chart352", m.chart("352", comp), period=False)
             done(14)
+            phase = "recovery"
+            dest = work / "recovery"
+            dest.mkdir(mode=0o700)
+            recovered = m.run_months(dest, fa, comp, 1, binaries["fa-verify"],
+                                     recovery=True, daemon=binaries["fad"])
+            save(dest / "result.json", recovered)
+            pins["recovery_outbox"] = tl.blake3_file(str(dest / "episode-00/regulatory/packet.json"))
+            pins["recovery_result"] = tl.blake3_bytes(encode(recovered))
+            for case in recovery_coverage(dest, recovered, fa, binaries["fad"]):
+                emit("recovery." + case["seed"], "PASS", case=case)
+            done(19)
             # Keep the two sensitivity layers outside the 50 unchanged,
             # four-entry differential episodes and their scale denominators.
             phase = "basis"
@@ -384,15 +465,14 @@ def main():
                 phase = "scale"
                 scale_run(m.prepare(fa, work / "scale", m.chart("201", comp)), binaries["fad"], emit)
         except ERRORS as exc:
-            emit(ROWS[14] if phase == "basis" else "failure." + phase,
+            emit({"basis": ROWS[14], "recovery": ROWS[18]}.get(phase, "failure." + phase),
                  "FAIL", (str(exc) or type(exc).__name__)[:120])
             failed = True
     missing = {1: "full_exit_dictionary_required", 4: "row_and_byte_limits_required",
                5: "generated_trunk_control_required", 6: "approved_adjustment_required",
                9: "release_100000_required", 10: "physical_units_deferred_F1",
                12: "lab_runtime_1000_seeds_required",
-               18: "release_1000_10000_100000_required",
-               19: "concurrent_and_late_commit_proof_required"}
+               18: "release_1000_10000_100000_required"}
     for i, row in enumerate(ROWS, 1):
         if row not in states:
             emit(row, "NOT-RUN", reason or missing.get(i, "prerequisite_failed"))

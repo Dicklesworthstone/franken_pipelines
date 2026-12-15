@@ -6,14 +6,47 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tests/e2e"))
-from fa_conformance_harness import ROWS, admission, fit_trigger, probe, reason_coverage, scale_trigger
-from fa_process import Refusal, encode, persist, unique
+from fa_conformance_harness import (
+    ROWS, admission, fit_trigger, probe, reason_coverage, recovery_coverage, scale_trigger,
+)
+from fa_process import Refusal, encode, persist, unique, validate_reply
 import basis
 import json
 import page700
 
 
 class Controls(unittest.TestCase):
+    def test_acknowledgement_binds_scope_plan_and_publication(self):
+        intent = dict(book="a"*32, entry="b"*32, principal="operator", period="FY2026-P03",
+                      snapshot_seq=10, plan_digest="c"*64, certificate_digest="d"*64)
+        data = dict(vid=intent["entry"], already_recorded=False, recorded_at=11,
+                    period=intent["period"], plan_digest=intent["plan_digest"],
+                    certificate_digest=intent["certificate_digest"], entry_digest="e"*64)
+        envelope = dict(v=1, event="plan_committed", book=intent["book"],
+                        authority=dict(principal="operator"),
+                        coordinate=dict(branch="trunk", known_at=11), data=data)
+        raw = encode(envelope)
+        self.assertEqual(validate_reply(raw, intent), data)
+        for field, change in (("book", "1"*32), ("entry", "2"*32), ("principal", "other"),
+                              ("period", "FY2026-P04"), ("snapshot_seq", 11),
+                              ("plan_digest", "3"*64), ("certificate_digest", "4"*64)):
+            with self.subTest(field=field), self.assertRaises(Refusal):
+                validate_reply(raw, {**intent, field: change})
+        for alteration in (dict(v=True), dict(event="entry"),
+                           dict(coordinate=dict(branch="shadow", known_at=11)),
+                           dict(coordinate=dict(branch="trunk", known_at=12)),
+                           dict(data=dict(data, already_recorded=True)),
+                           dict(data=dict(data, recorded_at=11.0))):
+            with self.subTest(alteration=alteration), self.assertRaises(Refusal):
+                validate_reply(encode({**envelope, **alteration}), intent)
+        for malformed in (raw[:-1], raw + b"\n" + raw, b'{"v":1,' + raw[1:]):
+            with self.assertRaises(ValueError):
+                validate_reply(malformed, intent)
+
+    def test_reference_recovery_cannot_satisfy_signed_lab_gate(self):
+        with self.assertRaisesRegex(Refusal, "signed recovery"):
+            recovery_coverage(None, dict(mode="fa-only", differential_episodes=0), None, None)
+
     def test_basis_inputs_are_complete_positive_integer_cents(self):
         inputs = {"lease": 8, "deferral": 1, "removal": 2, "premium": 3}
         self.assertEqual(basis.check_inputs(inputs), inputs)

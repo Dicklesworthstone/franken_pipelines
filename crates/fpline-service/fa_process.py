@@ -1,5 +1,7 @@
 """BD-196 isolated FA CLI transport, used exclusively by the satellite."""
 from contextlib import contextmanager
+import fcntl
+import hashlib
 import hmac
 import json
 import os
@@ -7,6 +9,7 @@ import re
 import shutil
 import selectors
 import subprocess
+import sys
 
 
 class Refusal(ValueError):
@@ -15,6 +18,14 @@ class Refusal(ValueError):
 
 class ChartRefused(Refusal):
     """An actual FA chart law refusal, distinct from invocation or pin failures."""
+
+
+class Indeterminate(Refusal):
+    """No positive proof of the complete outcome. A new dispatch is forbidden."""
+
+
+class ScopeConflict(Refusal):
+    """The fallback would use a different posting identity."""
 
 
 def require(ok, message):
@@ -36,12 +47,16 @@ def persist(path, content):
         stream.write(content)
         stream.flush()
         os.fsync(stream.fileno())
+    sync_parent(path)
+    return path
+
+
+def sync_parent(path):
     parent = os.open(path.parent, os.O_RDONLY)
     try:
         os.fsync(parent)
     finally:
         os.close(parent)
-    return path
 
 
 def encode(value):
@@ -53,6 +68,184 @@ def save(path, value):
     return persist(path, encode(value))
 
 
+def verify_signed_input(directory, expected):
+    """Compare against the bytes authenticated at dispatch, without a signing key."""
+    source = expected["signed_input"]
+    index = source["index"]
+    require(type(index) is int and 0 <= index < 4, "invalid simulation outbox index")
+    path = directory / f"{index}.outbox"
+    require(not path.is_symlink() and path.is_file(), "missing original outbox")
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == source["sha256"], "changed signed outbox")
+    doc = json.loads(raw, object_pairs_hook=unique)
+    require(doc["body_digest"] == expected["source"] and doc["body"]["idempotency_key"] == expected["key"],
+            "outbox does not match the authorized dispatch")
+
+
+def validate_reply(raw, expected):
+    """The native plan receipt, not a reconstructed success from the amounts."""
+    record = json.loads(raw, object_pairs_hook=unique)
+    receipt = record["data"]
+    require(type(record["v"]) is int and record["v"] == 1 and record["event"] == "plan_committed"
+            and record["book"] == expected["book"]
+            and record["authority"]["principal"] == expected["principal"]
+            and receipt["vid"] == expected["entry"] and receipt["already_recorded"] is False
+            and receipt["period"] == expected["period"]
+            and record["coordinate"]["branch"] == "trunk"
+            and type(record["coordinate"]["known_at"]) is int and type(receipt["recorded_at"]) is int
+            and record["coordinate"]["known_at"] == receipt["recorded_at"]
+            and receipt["recorded_at"] == expected["snapshot_seq"] + 1
+            and all(receipt[k] == expected[k] for k in ("plan_digest", "certificate_digest")),
+            "conflicting book, principal, entry or plan certificate")
+    return receipt
+
+
+class FeedSlot:
+    """Single-use feed dispatch and read-only reconciliation of its durable outcome."""
+    def __init__(self, binary, directory, expected, *, daemon=None):
+        require(re.fullmatch(r"[0-9a-f]{32}", expected["entry"])
+                and re.fullmatch(r"[0-9a-f]{32}", expected["book"])
+                and expected["pin"] == binary.pin and expected["principal"] == "operator"
+                and expected["external_feed"] is True and expected["directory"] == str(directory.resolve()),
+                "feed destination or principal conflict")
+        self.binary = binary
+        self.daemon = daemon
+        self.via = "fad" if daemon else "direct"
+        if daemon:
+            require(daemon.pin == expected["fad_pin"] and daemon.fingerprint() == daemon.version,
+                    "wrong FA daemon")
+        self.directory = directory
+        self.expected = expected
+        self.path = directory / "book"
+        self.base = directory / expected["entry"]
+        self.pending = self.base.with_suffix(".pending")
+        self.ack = self.base.with_suffix(".ack.ndjson")
+        self.receipt = self.base.with_suffix(".receipt")
+
+    def publish(self):
+        with self.dispatch() as (_, release):
+            release()
+        receipt, _ = self.recover(self.expected["principal"])
+        return receipt
+
+    def check_scope(self, principal):
+        require(principal == self.expected["principal"] and self.binary.pin == self.expected["pin"]
+                and not self.path.is_symlink() and self.path.is_dir()
+                and self.pending.read_bytes() == encode(self.expected),
+                "conflicting pending slot or fallback principal")
+        plan = self.base.with_suffix(".plan").read_bytes()
+        require(hashlib.sha256(plan).hexdigest() == self.expected["plan_sha256"], "changed plan")
+        if "signed_input" in self.expected:
+            verify_signed_input(self.directory, self.expected)
+        return plan
+
+    @contextmanager
+    def dispatch(self, principal="operator"):
+        # Claim before spawning the writer. Never open an old slot for a second send.
+        if (principal != self.expected["principal"]
+                or self.expected.get("fad_pin") != (self.daemon.pin if self.daemon else None)):
+            raise ScopeConflict("fallback principal or transport differs from authorized writer")
+        save(self.pending, self.expected)
+        plan = self.check_scope(principal)
+        binary = self.binary
+        require(binary.fingerprint() == binary.version, "changed FA binary")
+        args = [binary.path, "commit", "--plan", "-", "--grant", "read",
+                "--via", self.via, "--book", self.path, "--json"]
+        # FA writes the acknowledgement directly to the spool. A caller can
+        # disconnect without erasing a completed writer's only receipt.
+        with self.ack.open("xb") as spool, subprocess.Popen(
+                args, cwd=self.directory, env=binary.environment(), stdin=subprocess.PIPE,
+                stdout=spool, stderr=subprocess.PIPE) as writer:
+            sent = False
+
+            def release():
+                nonlocal sent
+                require(not sent, "dispatch already consumed")
+                sent = True
+                writer.communicate(plan, timeout=60)
+                os.fsync(spool.fileno())
+                sync_parent(self.ack)
+                require(binary.fingerprint() == binary.version, "FA changed during commit")
+                require(writer.returncode == 0, f"commit exit {writer.returncode}, retain writer response")
+
+            try:
+                yield writer, release
+            finally:
+                if writer.poll() is None:
+                    writer.kill()
+                    writer.wait()
+
+    def read(self, *args):
+        result = self.binary.run([*args, "--via", self.via, "--book", self.path, "--json"], self.directory)
+        event = json.loads(result.stdout, object_pairs_hook=unique)
+        if (result.returncode == 6 and event["v"] == 1 and event["event"] == "error"
+                and event["book"] in (None, self.expected["book"])
+                and event["data"]["exit"] == 6 and event["data"]["refusal_id"] == "FA-REF-018"):
+            raise Indeterminate("FA-REF-018 writer lease held")
+        require(result.returncode == 0, f"recovery read failed, exit {result.returncode}")
+        require(event["v"] == 1 and event["authority"]["principal"] == "operator",
+                "wrong recovery reader")
+        if (event["event"] == "entry_lookup_unknown" and event["data"]["status"] == "Unknown"
+                and event["book"] in (None, self.expected["book"])):
+            raise Indeterminate("entry lookup unknown, original writer may still publish")
+        require(event["book"] == self.expected["book"], "recovery returned another book")
+        return event["event"], event["data"]
+
+    def recover(self, principal):
+        # The lock only serializes observers. Failure to find an entry never
+        # establishes that the original FA writer has been fenced.
+        with self.pending.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.check_scope(principal)
+            x = self.expected
+            kind, entry = self.read("entry", "lookup", principal, x["key"])
+            require(kind == "entry" and entry["found"] is True and entry["vid"] == x["entry"]
+                    and entry["proposal_digest"] == x["proposal_digest"]
+                    and entry["effective_date"] == x["date"] and entry["class"] == "Original",
+                    "conflicting durable posting")
+            require(self.read("entry", "show", x["entry"]) == (kind, entry),
+                    "key and entry identity disagree")
+            if not self.ack.is_file():
+                raise Indeterminate("missing plan acknowledgement")
+            raw = self.ack.read_bytes()
+            if not raw.endswith(b"\n"):
+                raise Indeterminate("incomplete plan acknowledgement")
+            receipt = validate_reply(raw, x)
+            require(all(entry[k] == receipt[k] for k in ("entry_digest", "recorded_at")),
+                    "retained acknowledgement differs from published entry")
+            kind, feed = self.read("subledger", "verify-feed", x["entry"])
+            evidence, = x["evidence"]
+            require(kind == "external_subledger_reconciled" and feed["reconciled"] is True
+                    and feed["entry"] == x["entry"] and feed["recorded_at"] == receipt["recorded_at"]
+                    and feed["batch_key"] == x["key"] and feed["effective_date"] == x["date"]
+                    and feed["feed"] == "fpline" and feed["review"] == x["review"]
+                    and feed["reviewer"] == x["reviewer"] and feed["detail_rows"] == len(x["legs"])
+                    and all(feed[k] == evidence[k] for k in ("document_oid", "doc_commit"))
+                    and sorted(map(encode, feed["summary_legs"])) == sorted(map(encode, x["legs"])),
+                    "durable source, reviewer or register mismatch")
+            # Keep the native ledger and subledger observations alongside the
+            # writer's raw acknowledgement. On restart, compare fresh reads.
+            proof = self.base.with_suffix(".reconciled.json")
+            verified = dict(entry=entry, feed=feed)
+            if proof.exists():
+                require(proof.read_bytes() == encode(verified), "changed reconciliation evidence")
+            else:
+                save(proof, verified)
+            if self.receipt.exists():
+                require(self.receipt.read_bytes() == encode(receipt), "different final receipt")
+                return receipt, False
+            # A monitor must never mistake a partial file for a final receipt.
+            # Retain the staged bytes across a crash and link exactly once.
+            ready = self.base.with_suffix(".verified")
+            if ready.exists():
+                require(ready.read_bytes() == encode(receipt), "different staged receipt")
+            else:
+                save(ready, receipt)
+            os.link(ready, self.receipt)
+            sync_parent(self.receipt)
+            return receipt, True
+
+
 class Executable:
     """Bind one executable snapshot per run, independent of concurrent FA builds."""
     def __init__(self, directory, source, name, pin, digest):
@@ -62,8 +255,17 @@ class Executable:
         self.pin = pin
         self.home = directory
         require(source.is_file() and os.access(source, os.X_OK), f"{name} unreachable")
-        with source.open("rb") as original, self.path.open("xb") as copy:
-            shutil.copyfileobj(original, copy, 1024 * 1024)
+        # Each restart needs a private executable, even for a single lookup.
+        # On APFS clone the bytes within the same volume to avoid copying
+        # hundreds of MB per observer. Always verify the resulting snapshot.
+        if sys.platform == "darwin" and source.stat().st_dev == directory.stat().st_dev:
+            require(not os.path.lexists(self.path), "executable snapshot already present")
+            subprocess.run(["/bin/cp", "-cn", source.resolve(), self.path], check=True, timeout=60)
+            require(not self.path.is_symlink() and self.path.is_file()
+                    and not source.samefile(self.path), "unisolated snapshot")
+        else:
+            with source.open("rb") as original, self.path.open("xb") as copy:
+                shutil.copyfileobj(original, copy, 1024 * 1024)
         require(hmac.compare_digest(digest(str(self.path)), "blake3:" + pin), f"{name} pin_mismatch")
         self.path.chmod(0o500)
         self.version = self.fingerprint()
@@ -113,6 +315,7 @@ class Executable:
                 yield
                 stop = self.run(["stop", "--book", book.path, "--json"], book.directory)
                 require(stop.returncode == 0 and child.wait(timeout=30) == 0, "daemon stop failed")
+                require(self.fingerprint() == self.version, "FA daemon changed during run")
             finally:
                 if child.poll() is None:
                     child.terminate()
@@ -167,18 +370,17 @@ class SandboxBook:
                 f"wanted {event}, received {record['event']}")
         return record["data"]
 
-    def commit_once(self, path, expectation, *, external_feed=True):
+    def commit_once(self, path, expectation, *, external_feed):
         slot = expectation["entry"]
         require(re.fullmatch(r"[0-9a-f]{32}", slot), "bad destination vertex")
         require(expectation["book"] == self.id and expectation["pin"] == self.binary.pin
                 and expectation["principal"] == "operator", "dispatch scope mismatch")
-        # Persist before sending. No retry, alternate principal or replan on ambiguity.
-        # A feed reads retained source detail. An ordinary post only needs
-        # posting authority. FA binds the effective capability into the plan.
-        grants = ("--grant", "read") if external_feed else ()
+        # External feeds need the stricter FeedSlot evidence checks. An
+        # ordinary post uses only the posting authority bound into its plan.
+        require(external_feed is False, "use FeedSlot for external feeds")
         save(self.directory / (slot + ".pending"), dict(expectation, external_feed=external_feed))
         try:
-            result = self.one("commit", "--plan", path, *grants, event="plan_committed")
+            result = self.one("commit", "--plan", path, event="plan_committed")
             require(result["vid"] == slot and result["already_recorded"] is False
                     and result["period"] == expectation["period"]
                     and all(result[k] == expectation[k] for k in ("plan_digest", "certificate_digest")),
