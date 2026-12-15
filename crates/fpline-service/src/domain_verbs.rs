@@ -1936,12 +1936,12 @@ impl ServiceNode {
             .map(str::trim)
             .unwrap_or("");
         let verb = "ratebase.known_answer";
-        if ka_id == "KA-RB-01R" && ["mapping_id", "workpaper_id", "company_id", "comparison_digest"]
+        if ka_id == "KA-RB-01R" && ["mapping_id", "workpaper_id", "company_id", "comparison_digest", "history_id"]
             .iter().any(|key| args.contains_key(*key))
         {
             return self.run_lineage_known_answer(session, args, verb);
         }
-        if ka_id != "KA-RB-01R" && (args.contains_key("workpaper_id") || args.contains_key("comparison_digest")) {
+        if ka_id != "KA-RB-01R" && (args.contains_key("workpaper_id") || args.contains_key("comparison_digest") || args.contains_key("history_id")) {
             return self.reply_refusal(verb, 201, "InvalidLineageSelection",
                 "Workpaper and lineage digest selectors require KA-RB-01R.", ExitCode::Usage, vec![]);
         }
@@ -3275,6 +3275,9 @@ impl ServiceNode {
         if args.get("history_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
             return self.run_crosswalk_history_query(session, args, verb, false);
         }
+        if args.contains_key("compare_to") || args.contains_key("link_id") {
+            return self.w_usage(session, "CELL-FIL", verb, "MissingHistoryId", "Comparing identifiers or selecting a link requires an admitted history.");
+        }
         let name_opt = match optional_opt_str_arg(args, "name") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidName", m, ExitCode::Usage, vec![]) };
         let scheme_opt = match optional_opt_str_arg(args, "scheme") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidScheme", m, ExitCode::Usage, vec![]) };
         let id_opt = match optional_opt_str_arg(args, "identifier") { Ok(v) => v, Err(m) => return self.reply_refusal(verb, 201, "InvalidIdentifier", m, ExitCode::Usage, vec![]) };
@@ -3344,6 +3347,9 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::OperatorRead) { return self.reply_auth_err(verb, &e); }
         if args.get("history_id").is_some_and(|v| !matches!(v, JsonValue::Null)) {
             return self.run_crosswalk_history_query(session, args, verb, true);
+        }
+        if args.contains_key("compare_to") || args.contains_key("link_id") {
+            return self.w_usage(session, "CELL-FIL", verb, "MissingHistoryId", "Explaining an admitted link requires a history.");
         }
         let left_raw = match optional_opt_str_arg(args, "left_name") { Ok(Some(v)) => v, _ => return self.reply_refusal(verb, 201, "MissingLeftName", "alignment xwalk explain requires --left-name.", ExitCode::Usage, vec![]) };
         let right_raw = match optional_opt_str_arg(args, "right_name") { Ok(Some(v)) => v, _ => return self.reply_refusal(verb, 201, "MissingRightName", "alignment xwalk explain requires --right-name.", ExitCode::Usage, vec![]) };

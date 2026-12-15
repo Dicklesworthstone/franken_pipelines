@@ -614,6 +614,22 @@ impl Evidence {
                 retrieved_at: row.spec.retrieved_at,
                 parser: row.spec.parser.clone(),
                 locator: EvidenceLocator::Table(row.spec.locator.clone()),
+                snapshot: Some(Box::new(SnapshotView {
+                    grain: row.spec.grain,
+                    source_key: row.spec.source_key.clone(),
+                    content_digest: row.spec.content_digest,
+                    schema_sha256: row.spec.schema_sha256,
+                    valid: row.spec.valid,
+                    manifest: row.spec.manifest.as_ref().map(|manifest| ManifestView {
+                        digest: manifest.digest(),
+                        source: manifest.spec.source,
+                        review_source: manifest.spec.review_source,
+                        vintage: manifest.spec.vintage.clone(),
+                        opid_sha256: manifest.spec.opid_sha256,
+                        county_mileage_sha256: manifest.spec.county_mileage_sha256,
+                        eia176_company_sha256: manifest.spec.eia176_company_sha256,
+                    }),
+                })),
             },
             EvidenceValue::Filing(filing) => EvidenceView {
                 id: self.id,
@@ -622,6 +638,7 @@ impl Evidence {
                 retrieved_at: filing.retrieved_at,
                 parser: filing.selection.fact().extraction().clone(),
                 locator: EvidenceLocator::Filing(filing.selection.fact().id().clone()),
+                snapshot: None,
             },
         }
     }
@@ -644,6 +661,30 @@ pub struct EvidenceView {
     pub retrieved_at: Instant,
     pub parser: FilingExtraction,
     pub locator: EvidenceLocator,
+    pub snapshot: Option<Box<SnapshotView>>,
+}
+
+/// Pins from the exact row in the guarded selection. A raw file can have
+/// multiple locators, parser versions and independently reviewed vintages.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SnapshotView {
+    pub grain: SourceGrain,
+    pub source_key: ScopeId,
+    pub content_digest: Digest,
+    pub schema_sha256: SourceSha256,
+    pub valid: TimeInterval,
+    pub manifest: Option<ManifestView>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManifestView {
+    pub digest: Digest,
+    pub source: Digest,
+    pub review_source: Digest,
+    pub vintage: ScopeId,
+    pub opid_sha256: SourceSha256,
+    pub county_mileage_sha256: SourceSha256,
+    pub eia176_company_sha256: SourceSha256,
 }
 
 pub(crate) fn bounded_text(text: &str) -> Result<(), CrosswalkError> {

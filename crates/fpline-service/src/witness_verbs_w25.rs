@@ -179,27 +179,17 @@ impl ServiceNode {
         let spec = store.lineage_plan(&mid).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
         let (viewer, usage, policy) = self.resolve_cut_and_view(&store, s, "CELL-SCR", verb, args, "internal-lineage-kahn", false, &cut)?;
         let viewer = if verb == "ratebase.known_answer" {
-            if usage.form != fpline_claim::DisclosureForm::TypedValue
-                || !matches!(&usage.venue, fpline_claim::DisclosureVenue::Internal(id) if id.as_str() == "internal-lineage-kahn")
-            {
-                return Err(self.w_usage(s, "CELL-SCR", verb, "InvalidDisclosureUse", "Lineage review requires a typed disclosure for internal-lineage-kahn."));
-            }
-            // Historical filing selection cannot move the viewer's grants
-            // back in time. Keep the chosen cut for the calculation alone.
-            let now = self.observe_record_time().map_err(|_| self.w_code(s, "CELL-SCR", verb,
-                Some(542), "ClockUnavailable", "Current disclosure time is unavailable."))?.observed_at();
-            if cut.at() > now || self.anchor_at(&aid).is_none_or(|anchor| cut.at() > anchor.record_time.supported().earliest()) {
-                return Err(self.w_code(s, "CELL-SCR", verb, Some(208), "AvailabilityLookahead",
-                    "The decision time exceeds the served anchor or current disclosure time."));
-            }
-            store.build_viewer(&s.principal_id, viewer.purpose().as_str(), now)
-                .map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?
+            self.review_viewer(&store, s, verb, "CELL-SCR", &cut, viewer.purpose().as_str(), &usage, "internal-lineage-kahn")?
         } else { viewer };
         let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
         let hist = store.build_filing_history(spec.scope.clone(), &spec.scope_tag).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
         let mut selections = BTreeMap::new();
         for slot in &spec.selections {
-            if let Some(sel) = self.proj_filing_opt(s, "CELL-SCR", verb, &hist, slot.binding.cell.clone(), slot.binding.extraction.clone(), &slot.vintage_policy, &cut, slot.binding.read_mode, slot.binding.require_fact.clone(), &vctx)? { selections.insert(sel.fact().id().clone(), sel); }
+            if let Some(sel) = self.proj_filing_opt(s, "CELL-SCR", verb, &hist, slot.binding.cell.clone(), slot.binding.extraction.clone(), &slot.vintage_policy, &cut, slot.binding.read_mode, slot.binding.require_fact.clone(), &vctx)? {
+                crate::witness_verbs_w24::check_filing_sources(&sel, &slot.binding)
+                    .map_err(|e| self.w_code(s, "CELL-SCR", verb, e.refusal_code(), "NoProvenance", "The selected filing requires a source outside its binding."))?;
+                selections.insert(sel.fact().id().clone(), sel);
+            }
         }
         let sources = spec.sources.iter().map(|(k, v)| (k.clone(), lin::SourceAuthority { pin: match &v.pin { wc::ParsedLineageSourcePin::Raw(r) => lin::SourcePin::Raw(*r), wc::ParsedLineageSourcePin::Artifact(d) => lin::SourcePin::Artifact(*d) }, uri: v.uri.clone(), locator: v.locator.clone(), admission: v.admission.clone() })).collect();
         let rows = spec.rows.iter().map(|r| lin::FilerPlan {
@@ -224,6 +214,13 @@ impl ServiceNode {
         let lspec = lin::LineagePlanSpec { scope: spec.scope.clone(), cut: cut.clone(), manifest: spec.manifest.clone(), base_period: spec.base_period, end_period: spec.end_period, barrel_mile_basis: spec.barrel_mile_basis.clone(), basis_source: spec.basis_source.clone(), ppi: lin::LineagePpi { series: spec.ppi_series.clone(), base: spec.ppi_base, end: spec.ppi_end, authority: spec.ppi_authority.clone() }, quantiles: qc, quantile_source: spec.quantile_source.clone(), rows, sources };
         let le = |e: lin::LineageError| self.w_code(s, "CELL-SCR", verb, e.refusal_code(), "LineageRefused", e);
         let pin = match spec.plan_pin { Some(p) => p, None => lin::LineagePlan::content_digest(&lspec).map_err(&le)? };
+        let identity = if verb == "ratebase.known_answer" && let Some(hid) = args.get("history_id").and_then(JsonValue::as_str) {
+            let book = store.ratebase_workpaper(wp_id.as_deref().ok_or_else(|| self.w_usage(s, "CELL-SCR", verb,
+                "MissingWorkpaper", "Identity review requires the admitted workpaper."))?)
+                .map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
+            Some(self.lineage_identities(s, &store, hid, spec, book, &cut, &vctx, &selections.values().collect::<Vec<_>>(),
+                args.get("company_id").and_then(JsonValue::as_str))?)
+        } else { None };
         let recon = lin::Reconstruction::new(lin::LineagePlan::from_pinned(lspec, pin).map_err(&le)?, selections).map_err(&le)?;
         let mut data = BTreeMap::from([("recipe".into(), JsonValue::string("lineage_kahn")), ("cut_anchor_id".into(), JsonValue::string(&aid)), ("manifest".into(), JsonValue::string(spec.manifest.as_str())), ("plan_digest".into(), JsonValue::string(recon.plan_digest().to_hex())), ("plan_pin_supplied".into(), JsonValue::Bool(spec.plan_pin.is_some())), ("lineage_status".into(), JsonValue::string("incomplete")), ("function_digest".into(), JsonValue::string(lin::function_digest().to_hex()))]);
         if let Some(wid) = wp_id {
@@ -232,6 +229,7 @@ impl ServiceNode {
             let sender = spec.sender.join(&wp_spec.sender).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?;
             let cmp = self.unwrap_proj(s, "CELL-SCR", verb, recon.compare_workpaper(&wp_obj, &sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, lin::LineageError::refusal_code)?;
             if verb == "ratebase.known_answer" {
+                if let Some(identity) = identity { data.insert("identity".into(), identity); }
                 return self.lineage_review(s, args, data, &cmp, &wp_spec.accession, &cut, &vctx, &sender);
             }
             let av = match cmp.arithmetic_verdict() { lin::RowComparisonVerdict::ExactTie => "exact_tie", lin::RowComparisonVerdict::Failed => "failed", lin::RowComparisonVerdict::Incomplete => "incomplete" };

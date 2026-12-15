@@ -1,6 +1,7 @@
 //! Wave-24 live adapters: `BD-084`/`BD-057` (`cross_schedule_fuel`), `BD-078`/`BD-410`
 //! (`multiplier_notice`), `BD-072` (`CrosswalkHistory` get/join/explain), and `BD-076` (`Workpaper`).
 mod identity;
+pub(crate) use identity::check_filing_sources;
 
 use crate::daemon::{ServiceNode, ServiceReply, optional_opt_str_arg, optional_str_arg};
 use crate::session::VerifiedSession;
@@ -312,6 +313,7 @@ impl ServiceNode {
                     };
                     let p = wc::AdmittedWitnessStore::project_filing_binding(fh, binding.cell.clone(), binding.extraction.clone(), vp.clone(), receipt_cut, binding.read_mode, binding.require_fact.clone(), vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?;
                     let sel = self.unwrap_proj(s, "CELL-FIL", verb, p, |e| Some(wc::WitnessError::Filing(e.clone()).refusal_code()))?;
+                    check_filing_sources(&sel, binding).map_err(&xe)?;
                     xwi::Evidence::from_filing(sel, parse_xw_ent(entity_kind, entity_id).map_err(&xe)?, source_url.clone(), *retrieved_at).map_err(&xe)?
                 }
             };
@@ -373,15 +375,15 @@ impl ServiceNode {
         let parse_lid = |raw: &str| link_map.get(raw).copied().map(Ok).unwrap_or_else(|| Digest::parse_hex(raw.trim()).map_err(|_| self.w_usage(s, "CELL-FIL", verb, "InvalidLinkId", "invalid link_id")));
         let read_p = if explain_mode {
             let lid = parse_lid(&optional_opt_str_arg(args, "link_id").map_err(|m| self.w_usage(s, "CELL-FIL", verb, "InvalidLinkId", m))?.ok_or_else(|| self.w_usage(s, "CELL-FIL", verb, "MissingLinkId", "explain --history-id requires --link-id."))?)?;
-            history.explain(lid, valid_at, cut, &spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?
+            history.explain(lid, valid_at, cut, &spec.sender, vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?
         } else {
             let sch = optional_opt_str_arg(args, "scheme").map_err(|m| self.w_usage(s, "CELL-FIL", verb, "InvalidScheme", m))?.ok_or_else(|| self.w_usage(s, "CELL-FIL", verb, "MissingScheme", "--history-id get requires --scheme."))?;
             let id_s = optional_opt_str_arg(args, "identifier").map_err(|m| self.w_usage(s, "CELL-FIL", verb, "InvalidIdentifier", m))?.ok_or_else(|| self.w_usage(s, "CELL-FIL", verb, "MissingIdentifier", "--history-id get requires --identifier."))?;
             let require_link = optional_opt_str_arg(args, "link_id").map_err(|m| self.w_usage(s, "CELL-FIL", verb, "InvalidLinkId", m))?.as_deref().map(parse_lid).transpose()?;
-            history.get(&xwh::CrosswalkQuery { identifier: xwi::Identifier::new(parse_xw_sch(&sch).map_err(&xe)?, id_s).map_err(&xe)?, valid_at, cut, require_link }, &spec.sender, &vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?
+            history.get(&xwh::CrosswalkQuery { identifier: xwi::Identifier::new(parse_xw_sch(&sch).map_err(&xe)?, id_s).map_err(&xe)?, valid_at, cut, require_link }, &spec.sender, vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?
         };
         let read = self.unwrap_proj(s, "CELL-FIL", verb, read_p, xwi::CrosswalkError::refusal_code)?;
-        let view = self.unwrap_proj(s, "CELL-FIL", verb, read.project(&vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?, xwi::CrosswalkError::refusal_code)?;
+        let view = self.unwrap_proj(s, "CELL-FIL", verb, read.project(vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?, xwi::CrosswalkError::refusal_code)?;
         let join_j = if let Some(floor) = identity::floor(args).map_err(|e| self.w_usage(s, "CELL-FIL", verb, "InvalidJoinFloor", e))? {
             let dj = self.unwrap_proj(s, "CELL-FIL", verb, read.join(floor, vctx).map_err(|e| self.w_err(s, "CELL-FIL", verb, e.into(), false))?, xwi::CrosswalkError::refusal_code)?;
             Some(identity::join_json(&dj))

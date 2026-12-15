@@ -133,6 +133,43 @@ def _source_pin(
     }
 
 
+def _company_answer(rc: int, envelope: dict[str, Any], anchor: str) -> dict[str, Any]:
+    """Project Q-DATA-06 onto stable fields and verify the run-specific links."""
+    data = envelope.get("data") or {}
+    cut = data.get("cut") or {}
+
+    def digest(value: Any) -> bool:
+        return (isinstance(value, str) and len(value) == 64 and value != "0" * 64
+                and all(ch in "0123456789abcdef" for ch in value))
+
+    def side(item: dict[str, Any]) -> dict[str, Any]:
+        join = item.get("decision_join") or {}
+        links = join.get("link_ids") or []
+        candidates = item.get("candidates") or []
+        return {
+            "scheme": item.get("scheme"), "identifier": item.get("identifier"),
+            "kind": join.get("entity_kind"), "company": join.get("entity_id"),
+            "confidence": join.get("confidence"),
+            "bound": (len(links) == len(candidates) == 1 and digest(links[0])
+                      and digest(join.get("fingerprint")) and digest(item.get("view_fingerprint"))
+                      and candidates[0].get("link_id") == links[0]
+                      and candidates[0].get("entity_id") == join.get("entity_id")
+                      and candidates[0].get("state") == "known"
+                      and candidates[0].get("confidence_exact") == 1.0),
+        }
+
+    left, right = data.get("left") or {}, data.get("right") or {}
+    return {
+        "rc": rc, "event": envelope.get("event"), "history": data.get("history_id"),
+        "same": data.get("same_company"), "decision": cut.get("at"), "valid": data.get("valid_at_unix_secs"),
+        "anchor_bound": cut.get("anchor") == anchor == envelope.get("anchor"),
+        "digest_bound": digest(data.get("comparison_digest")),
+        "independent_links": ((left.get("decision_join") or {}).get("link_ids")
+                              != (right.get("decision_join") or {}).get("link_ids")),
+        "left": side(left), "right": side(right),
+    }
+
+
 def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str) -> dict[str, Any]:
     os.environ.setdefault("FPLINE_RUNNER_OPERATOR", "owner")
     os.environ.setdefault("FPLINE_RUNNER_MODEL_FAMILY", "gemini")
@@ -279,12 +316,16 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
             ks_sources = [ks_map_sha, ks_cer_sha, ks_fil_sha, basis_bbl_src]
             cer_sources = [cer_map_sha, cer_tol_sha, cer_ann_sha, cer_q_sha, cer_series_sha, cer_heat_sha, basis_dth_src]
             pct_sources = [pct_src_sha, pct_map_dig, basis_bbl_src]
-            all_sources = [*wp_sources, *lin_sources, *ks_sources, *cer_sources, *pct_sources]
+            opid_raw, opid_schema, opid_table = _sha("opid.raw"), _sha("opid.schema"), _h("opid.table")
+            opid_manifest, opid_review = _h("opid.manifest"), _h("opid.review")
+            opid_sources = [opid_raw, opid_schema, opid_table, opid_manifest, opid_review]
+            all_sources = [*wp_sources, *lin_sources, *ks_sources, *cer_sources, *pct_sources, *opid_sources]
 
             cut_unix = _unix(2026, 8, 1)
             venues_all = [
                 {"type": "internal", "name": "internal-workpaper-kahn"},
                 {"type": "internal", "name": "internal-lineage-kahn"},
+                {"type": "internal", "name": "internal-crosswalk"},
                 {"type": "internal", "name": "internal-keystone-filing"},
                 {"type": "internal", "name": "internal-cross-schedule-fuel"},
                 {"type": "internal", "name": "internal-tariff-pct"},
@@ -326,6 +367,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
 
             use_wp, use_wp_f = make_use("internal-workpaper-kahn", wp_sources, terms_dig)
             use_lin, use_lin_f = make_use("internal-lineage-kahn", lin_sources, terms_dig)
+            use_pair, use_pair_f = make_use("internal-crosswalk", [lin_fil_sha, *opid_sources], terms_dig)
             use_ks, use_ks_f = make_use("internal-keystone-filing", ks_sources, terms_dig)
             use_cer, use_cer_f = make_use(
                 "internal-cross-schedule-fuel",
@@ -607,6 +649,68 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "disposition": {"type": "excluded", "authority": "src-elig", "reason": "missing-2019"},
             })
 
+            # Exercise the actual admitted filing selections. Later plan admissions
+            # advance CELL-FIL beyond the original evidence and link coordinates.
+            def admission(*sources: str) -> dict[str, Any]:
+                return {"available_to_decider": {"at": lin_avail + DAY},
+                        "admission_restrictions": {"label": [], "rights": _rights_list(list(sources), terms_dig)}}
+
+            history_id = "f6-respondents"
+            history = {
+                "scope": lin_scope, "scope_tag": "w25-lin",
+                "vintage_policy": {"type": "latest_as_known_at", "at": lin_avail},
+                "companies": [], "respondents": [], "links": [], "evidence": [],
+            }
+
+            def company_id(n: int) -> str:
+                return f"11111111-1111-4111-8111-{n:012d}"
+
+            for i, (cid, *_) in enumerate(kahn_rows):
+                for j, (start, end) in enumerate([(p19_s, p19_e), (p24_s, p24_e)]):
+                    binding = dict(lin_selections[4 * i + j]["binding"],
+                                   require_fact=lin_plan_rows[i]["disposition"]["operands"][j]["initial"]["fact_id"])
+                    owners = [[1], [2], [3]] if j == 0 else [[1], [4], [3, 5]]
+                    for owner in owners[i]:
+                        ref = f"filing-{cid}-{j}-{owner}"
+                        entity = {"entity_kind": "company", "entity_id": company_id(owner)}
+                        common = {"valid": {"start": start, "end": end}, "evidence_refs": [ref], **admission(lin_fil_sha)}
+                        history["evidence"].append({
+                            "type": "filing", "ref_id": ref, "binding": binding, **entity,
+                            "source_url": f"https://example.org/form6/{cid}/{j}", "retrieved_at_unix": lin_avail,
+                        })
+                        history["companies"].append({
+                            "id": company_id(owner), "legal_name": f"Pipe {owner}", "aliases": [],
+                            "kind": "pipeline_company", **common,
+                        })
+                        history["respondents"].append({
+                            "cid": cid, "company_id": company_id(owner), "forms": ["6"], **common,
+                        })
+                        history["links"].append({
+                            "ref_id": f"link-{ref}", "scheme": "ferc_cid", "identifier": cid, **entity, **common,
+                            "method": {"type": "issuer_exact", "evidence_ref": ref},
+                        })
+
+            assertion = {"entity_kind": "company", "entity_id": company_id(1), "scheme": "phmsa_opid", "identifier": "47"}
+            opid_valid = {"start": p24_s, "end": p24_e}
+            history["evidence"].append({
+                "ref_id": "phmsa47", "type": "snapshot", "grain": "phmsa_opid", "source_key": "opid-2024",
+                "url": "https://example.org/operators", "retrieved_at_unix": lin_avail, "raw_sha256": opid_raw,
+                "content_digest": opid_table, "schema_sha256": opid_schema, "valid": opid_valid,
+                "parser": {"parser": "opid", "parser_version": "1"}, "table": "operators", "row": "47", "column": "id",
+                "issuer_assertion": assertion, **admission(opid_raw, opid_schema, opid_table),
+                "manifest": {"source": opid_manifest, "opid_sha256": opid_raw, "county_mileage_sha256": _sha("miles"),
+                             "eia176_company_sha256": _sha("eia176"), "vintage": "2024", **admission(opid_manifest),
+                             "review_source": opid_review, "review_admission": admission(opid_review)},
+            })
+            history["links"].append({
+                "ref_id": "operator47", **assertion, "valid": opid_valid, "evidence_refs": ["phmsa47"],
+                "method": {"type": "issuer_exact", "evidence_ref": "phmsa47"}, **admission(opid_raw),
+            })
+            ingest_w("admitted_crosswalk_history", history_id, history)
+            bad_history = deepcopy(history)
+            bad_history["evidence"][0]["binding"]["source_sha256s"] = [_sha("different filing")]
+            ingest_w("admitted_crosswalk_history", "f6-wrong-source", bad_history)
+
             def mk_lin_payload(manifest: str, plan_pin: str | None = None) -> dict[str, Any]:
                 d: dict[str, Any] = {
                     "scope": lin_scope,
@@ -684,7 +788,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
 
             def review_lineage(plan: str, cid: str | None = None, pin: str | None = None,
                                oracle: str | None = None, use: dict[str, Any] | None = None,
-                               policy: str = "pol-w25", at: int = cut_unix):
+                               policy: str = "pol-w25", at: int = cut_unix, history: str | None = None):
                 disclosure = use_lin if use is None else use
                 path = use_lin_f if use is None else wfile("lineage-denied", disclosure)
                 anchor = lcmp_env["anchor"]
@@ -695,7 +799,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 params = dict(ka_id="KA-RB-01R", mapping_id=plan, workpaper_id="wp-w25",
                               policy_id=policy, cut_unix_secs=str(at), disclosure_use=disclosure,
                               as_of=anchor, allow_older_cut=True)
-                for key, value in (("company_id", cid), ("comparison_digest", pin), ("oracle", oracle)):
+                for key, value in (("company_id", cid), ("comparison_digest", pin), ("oracle", oracle), ("history_id", history)):
                     if value is not None:
                         argv.extend(["--" + key.replace("_", "-"), value])
                         params[key] = value
@@ -713,6 +817,91 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 and review.get("returned_rows") == 4 and "filer" not in review
                 and cohort.get("eligible_count") == 3 and cohort.get("retained_cids") == ["C000101", "C000103"]
                 and review["differential"]["residual_pp"] == 0
+            ), "accepted", exec_rec=exec_r)
+
+            ex, pairing, _, exec_r, ms = cli.invoke(
+                cred_path,
+                ["alignment", "xwalk", "get", "ferc_cid:C000101", "--compare-to", "phmsa_opid:47",
+                 "--history-id", history_id, "--policy-id", "pol-w25", "--cut-unix-secs", str(cut_unix),
+                 "--as-of", lcmp_env["anchor"],
+                 "--valid-at-unix-secs", str(p24_e - 1), "--disclosure-use-file", str(use_pair_f)],
+                "alignment.xwalk.get",
+                {"scheme": "ferc_cid", "identifier": "C000101", "compare_to": "phmsa_opid:47", "history_id": history_id,
+                 "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "as_of": lcmp_env["anchor"], "valid_at_unix_secs": p24_e - 1,
+                 "disclosure_use": use_pair}, None,
+            )
+            pair = pairing.get("data") or {}
+            expected_company = {"kind": "company", "company": company_id(1), "confidence": "1.000000", "bound": True}
+            expected_pair = tl.capture_typed_value({
+                "rc": 0, "event": "result", "history": history_id, "same": True, "decision": cut_unix,
+                "valid": p24_e - 1, "anchor_bound": True, "digest_bound": True, "independent_links": True,
+                "left": dict(expected_company, scheme="ferc_cid", identifier="C000101"),
+                "right": dict(expected_company, scheme="phmsa_opid", identifier="47"),
+            })
+            actual_pair = tl.capture_typed_value(_company_answer(ex, pairing, lcmp_env["anchor"]))
+            pair_ok = actual_pair == expected_pair
+            writer.emit(
+                step="w25.q_data_06_golden",
+                inputs={"history": tl.blake3_bytes(tl.canonical_json(history).encode()),
+                        "filing": f"sha256:{lin_fil_sha}", "opid": f"sha256:{opid_raw}"},
+                expected=dict(expected_pair, src="spec:BD-072/Q-DATA-06"), observed=actual_pair, cmp_op="eq",
+                verdict="PASS" if pair_ok else "FAIL", decision="accepted",
+                reason=None if pair_ok else "CID and OPID failed the synthetic issuer comparison",
+                refusal=None, fault=None, exec_rec=exec_r, elapsed_ms=ms,
+            )
+
+            # Follow the winning OPID link using a grant that excludes source text.
+            opid_link = ((pair.get("right", {}).get("decision_join") or {}).get("link_ids") or ["00" * 32])[0]
+            ex, explained, _, exec_r, ms = cli.invoke(
+                cred_path,
+                ["alignment", "xwalk", "explain", opid_link, "--history-id", history_id,
+                 "--policy-id", "pol-w25-numeric", "--cut-unix-secs", str(cut_unix), "--as-of", lcmp_env["anchor"],
+                 "--valid-at-unix-secs", str(p24_e - 1), "--disclosure-use-file", str(use_pair_f)],
+                "alignment.xwalk.explain",
+                {"link_id": opid_link, "history_id": history_id, "policy_id": "pol-w25-numeric",
+                 "cut_unix_secs": cut_unix, "as_of": lcmp_env["anchor"], "valid_at_unix_secs": p24_e - 1,
+                 "disclosure_use": use_pair}, None,
+            )
+            trace = explained.get("data") or {}
+            opid_row = next((e for e in trace.get("evidence", []) if e["source_sha256"] == opid_raw), {})
+            snapshot = opid_row.get("snapshot") or {}
+            pins = snapshot.get("manifest") or {}
+            emit_step("w25.opid_manifest_without_source_text", ms, (
+                ex == 0 and trace.get("untrusted") == [] and "https://example.org" not in str(trace)
+                and opid_row["url_ref"] is None and opid_row["locator"]["row_ref"] is None
+                and snapshot["grain"] == "phmsa_opid" and snapshot["schema_sha256"] == opid_schema
+                and snapshot["content_digest"] == opid_table and len(pins["digest"]) == 64
+                and pins["source"] == opid_manifest and pins["review_source"] == opid_review
+                and pins["opid_sha256"] == opid_raw and pins["county_mileage_sha256"] == _sha("miles")
+                and pins["eia176_company_sha256"] == _sha("eia176") and pins["vintage"] == "2024"
+                and any(e["locator"].get("fact_id") == lin_plan_rows[0]["disposition"]["operands"][1]["initial"]["fact_id"]
+                        for e in trace["evidence"])
+            ), "accepted", exec_rec=exec_r)
+
+            ex, linked, _, exec_r, ms = review_lineage("lin-w25", pin=compared, history=history_id)
+            linked_data = linked.get("data") or {}
+            identity = linked_data.get("identity") or {}
+            filers = {row["cid"]: row for row in identity.get("rows", [])}
+            emit_step("w25.form6_respondent_continuity", ms, (
+                ex == 0 and linked_data.get("comparison_digest") == compared
+                and linked_data["known_answer_qualified"] is False and linked_data["status"] == "incomplete"
+                and identity["cid_count"] == 3 and len(identity["identity_digest"]) == 64
+                and identity["same_company_count"] == identity["changed_company_count"] == identity["incomplete_count"] == 1
+                and {cid: row["status"] for cid, row in filers.items()} == {
+                    "C000101": "same_company", "C000102": "company_changed", "C000103": "incomplete",
+                }
+                and filers["C000101"]["base"]["valid_at_unix_secs"] == p19_e - 1
+                and filers["C000101"]["end"]["valid_at_unix_secs"] == p24_e - 1
+                and pair_ok and filers["C000101"]["end"]["decision_join"] == pair["left"]["decision_join"]
+                and filers["C000102"]["base"]["decision_join"]["entity_id"] == company_id(2)
+                and filers["C000102"]["end"]["decision_join"]["entity_id"] == company_id(4)
+                and filers["C000103"]["end"]["decision_join"] is None
+                and filers["C000103"]["end"]["refusal_code"] == 248
+                and len(filers["C000103"]["end"]["link_ids"]) == 2
+            ), "accepted", exec_rec=exec_r)
+            ex, one, _, exec_r, ms = review_lineage("lin-w25", "C000101", compared, history=history_id)
+            emit_step("w25.form6_filtered_full_digest", ms, (
+                ex == 0 and one["data"]["identity"] == dict(identity, rows=[filers["C000101"]])
             ), "accepted", exec_rec=exec_r)
 
             ex, detail, _, exec_r, ms = review_lineage("lin-w25", "C000101", compared)
@@ -785,6 +974,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
 
             for case, kwargs, code in [
                 ("wrong_pin", dict(pin=_h("different comparison")), 270),
+                ("wrong_identity_source", dict(history="f6-wrong-source"), 246),
                 ("wrong_accession", dict(oracle="final"), 270),
                 ("unknown_cid", dict(cid="C000999"), 270),
                 ("wrong_form", dict(use=dict(use_lin, form="free_text")), 201),
@@ -795,7 +985,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 emit_step("w25.lineage_review_" + case, ms, (
                     ex != 0 and refused.get("event") == "refusal"
                     and refused["refusal"]["code"] == f"FPLINE-REF-{code}"
-                    and not {"filer", "cohort", "rows", "comparison_digest"} & refused.get("data", {}).keys()
+                    and not {"filer", "cohort", "rows", "comparison_digest", "identity"} & refused.get("data", {}).keys()
                 ), "refused", exec_rec=exec_r, refusal=_refusal_obj(refused))
 
             ex, lbp_env, _, exec_r, ms = cli.invoke(
@@ -1334,6 +1524,10 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 {"recipe": "lineage_kahn", "mapping_id": "lin-w25", "workpaper_id": "wp-w25", "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "as_of": lcmp_anc, "disclosure_use": use_lin},
                 None,
             )
+            ex, relinked, _, exec_r, ms = review_lineage("lin-w25", pin=compared, history=history_id)
+            emit_step("w25.form6_history_restart", ms, (
+                ex == 0 and relinked.get("anchor") == lcmp_anc and relinked.get("data") == linked_data
+            ), "accepted", exec_rec=exec_r)
             ex, reopened, _, exec_r, ms = review_lineage("lin-w25", "C000101", compared)
             emit_step("w25.lineage_review_restart", ms, (
                 ex == 0 and reopened.get("anchor") == lcmp_anc and reopened.get("data") == detail_data
@@ -1386,7 +1580,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
     )
     return {
         "bead": "BD-077",
-        "covers": ["BD-077", "BD-076", "BD-080", "BD-411", "BD-084", "BD-079", "BD-038", "BD-039", "BD-048", "BD-096"],
+        "covers": ["BD-077", "BD-076", "BD-072", "BD-080", "BD-411", "BD-084", "BD-079", "BD-038", "BD-039", "BD-048", "BD-096"],
         "verdict": rcpt["verdict"],
         "steps_total": rcpt["steps_total"],
         "steps_pass": rcpt["steps_pass"],

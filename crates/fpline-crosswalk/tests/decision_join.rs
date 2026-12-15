@@ -1020,11 +1020,21 @@ fn every_snapshot_manifest_and_review_grant_is_rechecked_for_cached_reads() {
     let query = query(identifier, 10, 100);
     let allowed = panel.reader();
     let cached = visible(history.get(&query, &Label::public(), &allowed.context()));
+    let joined = visible(cached.join(0.98, &allowed.context()));
+    assert_eq!(joined.confidence().get(), 1.0);
+    let row = joined.evidence()[0].snapshot.as_ref().unwrap();
+    let pins = row.manifest.as_ref().unwrap();
+    let expected = manifest_spec();
+    assert_eq!(row.grain, SourceGrain::PhmsaOpid);
+    assert_eq!(row.schema_sha256, sha("44"));
+    assert_eq!(row.content_digest, digest("synthetic exact row original"));
+    assert_eq!(pins.opid_sha256, joined.evidence()[0].raw_sha256);
+    assert_eq!(pins.county_mileage_sha256, expected.county_mileage_sha256);
+    assert_eq!(pins.eia176_company_sha256, expected.eia176_company_sha256);
+    assert_eq!(pins.review_source, expected.review_source);
     assert_eq!(
-        visible(cached.join(0.98, &allowed.context()))
-            .confidence()
-            .get(),
-        1.0
+        pins.digest,
+        SnapshotManifest::from_admitted(expected).unwrap().digest()
     );
     for omitted in &panel.sources {
         let revoked = reader(panel.sources.clone(), Some(*omitted), internal());

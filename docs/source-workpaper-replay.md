@@ -340,3 +340,60 @@ Optional `--oracle nopr` or `--oracle final` checks the workpaper accession.
 Neither an accession match nor an exact arithmetic tie establishes independent
 filing identity. This diagnostic keeps `known_answer_qualified` false and
 `lineage_status` incomplete pending the independent evidence.
+
+## Check the companies behind a filing
+
+To check a FERC CID against a PHMSA operator, choose an admitted
+`admitted_crosswalk_history` and a policy covering both sides, including
+competing links. Use an `internal-crosswalk` disclosure with form
+`typed_value`. Set `VALID_AT` to the date the relationship should hold and
+`CUTOFF` to the latest evidence time allowed for the decision. Both take Unix
+seconds. Use actual identifiers from that history.
+
+```sh
+fpline alignment xwalk get "ferc_cid:$CID" --compare-to "phmsa_opid:$OPID" \
+  --history-id "$HISTORY" --policy-id "$POLICY" --disclosure-use-file "$XWALK_USE" \
+  --cut-unix-secs "$CUTOFF" --valid-at-unix-secs "$VALID_AT"
+```
+
+`data.same_company` compares the two company UUIDs. A false result means
+both identifiers resolved to different companies. The default floor is
+0.98. Conflicting links return 248, an unqualified match returns 210 and
+an unavailable identifier returns 201. A missing source grant can return
+344. Lowering `--join-floor` cannot promote an unaudited estimate.
+
+Save the anchor, `data.comparison_digest` and a link ID from
+`data.right.decision_join.link_ids` or `data.left.decision_join.link_ids`.
+If a comparison was refused, omit `--compare-to` and `--join-floor` and
+inspect each identifier's `data.candidates` separately at the same cut.
+
+```sh
+fpline alignment xwalk explain "$LINK_ID" --history-id "$HISTORY" \
+  --as-of "$ANCHOR" --policy-id "$POLICY" --disclosure-use-file "$XWALK_USE" \
+  --cut-unix-secs "$CUTOFF" --valid-at-unix-secs "$VALID_AT"
+```
+
+Follow each candidate's `evidence_ids` into `data.evidence`. Filing entries
+identify the fact. Snapshot entries carry the table content and schema pins
+and, where required, the three source hashes, vintage and review digest in
+`snapshot.manifest`. URL and table coordinate references resolve in
+`data.untrusted` only with current free-text permission. For a statistical
+match, inspect `method.contributions`. An unavailable field records a reason
+and a null weight. The posterior measures the model's confidence. Independent
+audit still governs decision eligibility.
+
+For Page 700, add `--history-id "$HISTORY"` to either `KA-RB-01R` command
+above. Keep the `internal-lineage-kahn` venue and include the crosswalk
+evidence in the use and grants. The filing scope and scope tag must agree.
+Each eligible or consolidated CID needs a readable link at the last second
+of each filing period and a Form 6 respondent for that company. An
+unavailable link or undisclosed evidence can prevent the whole review.
+For visible candidates, `data.identity.rows` records both decisions,
+including any refusal code. A change in company needs separate review
+before combining the filings. It establishes no merger or succession.
+
+`data.identity.identity_digest` covers both endpoints across the full CID
+set even with `--company-id`. Retain it alongside the arithmetic
+`data.comparison_digest`. The latter pins only the workpaper comparison.
+These checks trace admitted evidence and leave independent source
+qualification open.

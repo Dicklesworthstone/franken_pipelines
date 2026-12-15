@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
@@ -782,6 +783,10 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                         "ev_77_2", "ferc_dbf_respondent", xw_dbf_sha, xw_dbf_cnt, xw_dbf_sch, xw_parser, "r4",
                         {"scheme": "ferc_dbf_respondent", "identifier": "77", "entity_kind": "company", "entity_id": uuid_2},
                     ),
+                    *(_xw_snap(
+                        f"ev_{ident}", "ferc_dbf_respondent", xw_dbf_sha, xw_dbf_cnt, xw_dbf_sch, xw_parser, row,
+                        {"scheme": "ferc_dbf_respondent", "identifier": ident, "entity_kind": "company", "entity_id": company},
+                    ) for ident, company, row in [("43", uuid_1, "r5"), ("44", uuid_2, "r6")]),
                     _xw_snap("ev_model", "match_model", xw_mod_sha, xw_mod_cnt, xw_mod_sch, mod_parser, "m1", None),
                     _xw_snap("ev_reg", "method_registry", xw_reg_sha, xw_reg_cnt, xw_reg_sch, reg_parser, "g1", None),
                 ],
@@ -802,6 +807,14 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 "points": [],
                 "respondents": [],
                 "links": [
+                    *({
+                        "ref_id": f"lk_{ident}", "scheme": "ferc_dbf_respondent", "identifier": ident,
+                        "entity_kind": "company", "entity_id": company, "valid": xw_v,
+                        "method": {"type": "issuer_exact", "evidence_ref": f"ev_{ident}"},
+                        "evidence_refs": [f"ev_{ident}"],
+                        "available_to_decider": {"at": t_lk1},
+                        "admission_restrictions": {"label": [], "rights": _rights_list([xw_dbf_sha], terms_dig)},
+                    } for ident, company in [("43", uuid_1), ("44", uuid_2)]),
                     {
                         "ref_id": "lk_old", "scheme": "ferc_dbf_respondent", "identifier": "42",
                         "entity_kind": "company", "entity_id": uuid_1, "valid": xw_v,
@@ -818,8 +831,8 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                         "available_to_decider": {"at": t_lk2},
                         "admission_restrictions": {"label": [], "rights": _rights_list([xw_dbf_sha], terms_dig)},
                     },
-                    {
-                        "ref_id": "lk_stat", "scheme": "ferc_dbf_respondent", "identifier": "88",
+                    *({
+                        "ref_id": ref, "scheme": "ferc_dbf_respondent", "identifier": ident,
                         "entity_kind": "company", "entity_id": uuid_1, "valid": xw_v,
                         "method": {
                             "type": "statistical",
@@ -829,12 +842,16 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                             "model_registry": xw_reg_cnt,
                             "features": [
                                 {"feature": "name", "m": "0.95", "u": "0.02", "comparison": "agree"},
+                                {"feature": "states", "m": "0.95", "u": "0.05", **state_comparison},
                             ],
                         },
                         "evidence_refs": ["ev_model", "ev_reg"],
                         "available_to_decider": {"at": t_lk1},
                         "admission_restrictions": {"label": [], "rights": _rights_list([xw_mod_sha, xw_mod_cnt, xw_reg_sha, xw_reg_cnt], terms_dig)},
-                    },
+                    } for ref, ident, state_comparison in [
+                        ("lk_stat", "88", {"comparison": "unavailable", "unavailable_reason": "page514-missing"}),
+                        ("lk_strong", "89", {"comparison": "agree"}),
+                    ]),
                     {
                         "ref_id": "lk_c1", "scheme": "ferc_dbf_respondent", "identifier": "77",
                         "entity_kind": "company", "entity_id": uuid_1, "valid": xw_v,
@@ -925,11 +942,23 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 None,
             )
             ex_d = env.get("data") or {}
+            winner = next((c for c in ex_d.get("candidates", []) if c["link_id"] == known_lid), {})
+            issuer = winner.get("method") or {}
+            support = next((e for e in ex_d.get("evidence", []) if e["evidence_id"] == issuer.get("evidence_id")), {})
+            quotes = {q["source_ref"]: q["text"] for q in ex_d.get("untrusted", [])}
             xwe_ok = (
                 ex == 0
                 and env.get("event") == "result"
                 and ex_d.get("engine") == "fpline-crosswalk::history::CrosswalkHistory::explain"
                 and ex_d.get("identifier") == "42"
+                and issuer.get("type") == "issuer_exact"
+                and issuer.get("evidence_id") in winner.get("evidence_ids", [])
+                and support.get("source_sha256") == xw_dbf_sha
+                and quotes.get(support.get("url_ref")) == "https://ferc.gov/ev_42_2"
+                and quotes.get(support["locator"]["row_ref"]) == "r2"
+                and any(event["kind"] == "supersede" and event["successor"] == known_lid
+                        and event["predecessor"] == retired_cands[0]["link_id"]
+                        for event in ex_d.get("lifecycle_events", []))
             )
             emit_step(
                 "bd072.crosswalk_history_explain",
@@ -939,6 +968,100 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 None if xwe_ok else f"unexpected crosswalk explain rc={ex}: {env}",
                 exec_r,
             )
+
+            def explain_score(ref: str):
+                return cli.invoke(
+                    cred_path,
+                    ["alignment", "xwalk", "explain", ref, "--history-id", "xw-w24",
+                     "--policy-id", "pol-w24", "--cut-unix-secs", str(cut_unix),
+                     "--valid-at-unix-secs", str(valid_at_u), "--disclosure-use-file", str(use_xw_f)],
+                    "alignment.xwalk.explain",
+                    {"history_id": "xw-w24", "link_id": ref, "policy_id": "pol-w24",
+                     "cut_unix_secs": cut_unix, "valid_at_unix_secs": valid_at_u, "disclosure_use": use_xw},
+                    None,
+                )
+
+            ex, env, _, exec_r, ms = explain_score("lk_stat")
+            stats = (env.get("data") or {}).get("candidates", [])
+            score = stats[0]["method"] if len(stats) == 1 else {}
+            parts = {p["feature"]: p for p in score.get("contributions", [])}
+            # Independent two-hypothesis Bayes calculation. An absent state contributes no likelihood.
+            posterior = 0.1 * 0.95 / (0.1 * 0.95 + 0.9 * 0.02)
+            score_ok = (
+                ex == 0 and score.get("type") == "statistical" and stats[0]["state"] == "estimated"
+                and set(parts) == {"name", "states"}
+                and parts["states"] == {"feature": "states", "comparison": "unavailable",
+                                        "reason": "page514-missing", "weight": None}
+                and math.isclose(parts["name"]["weight"], math.log(0.95 / 0.02))
+                and math.isclose(score["weight"], parts["name"]["weight"])
+                and math.isclose(score["posterior"], posterior)
+                and math.isclose(stats[0]["confidence_exact"], posterior)
+            )
+            emit_step("bd072.missing_feature_is_neutral", ms, score_ok, "accepted",
+                      None if score_ok else f"unexpected score {env}", exec_r)
+            ex, env, _, exec_r, ms = explain_score("lk_strong")
+            strong = (env.get("data") or {}).get("candidates", [])
+            match_mass = 0.1 * 0.95 * 0.95
+            strong_ok = (
+                ex == 0 and len(strong) == 1 and strong[0]["state"] == "estimated"
+                and strong[0]["proposed_state"] == "known" and strong[0]["confidence_exact"] > 0.98
+                and math.isclose(strong[0]["confidence_exact"], match_mass / (match_mass + 0.9 * 0.02 * 0.05))
+                and strong[0]["method"]["model_digest"] == score.get("model_digest")
+                and strong[0]["method"]["weight"] == sum(p["weight"] for p in strong[0]["method"]["contributions"])
+            )
+            emit_step("bd072.high_score_requires_audit", ms, strong_ok, "accepted",
+                      None if strong_ok else f"unexpected high score {env}", exec_r)
+
+            partial_use = dict(use_xw, sources=_rights_list([xw_dbf_sha, xw_dbf_cnt, xw_dbf_sch], terms_dig))
+            partial_file = wfile("dbf_only", partial_use)
+
+            def compare_dbf(second: str, at: int = cut_unix, anchor: str = anc_xw_pre, partial: bool = False,
+                            floor: str | None = None):
+                usage, path = (partial_use, partial_file) if partial else (use_xw, use_xw_f)
+                right = f"ferc_dbf_respondent:{second}"
+                argv = ["alignment", "xwalk", "get", "ferc_dbf_respondent:42", "--compare-to", right,
+                        "--history-id", "xw-w24", "--policy-id", "pol-w24", "--cut-unix-secs", str(at),
+                        "--valid-at-unix-secs", str(valid_at_u), "--disclosure-use-file", str(path)]
+                request = {"history_id": "xw-w24", "scheme": "ferc_dbf_respondent", "identifier": "42",
+                           "compare_to": right, "policy_id": "pol-w24", "cut_unix_secs": at,
+                           "valid_at_unix_secs": valid_at_u, "disclosure_use": usage}
+                if anchor:
+                    argv.extend(["--as-of", anchor])
+                    request["as_of"] = anchor
+                if floor is not None:
+                    argv.extend(["--join-floor", floor])
+                    request["join_floor"] = floor
+                return cli.invoke(cred_path, argv, "alignment.xwalk.get", request, None)
+
+            for label, second, at, left_id, right_id in [
+                ("before_supersession", "43", t_lk1, uuid_1, uuid_1),
+                ("different_company", "43", cut_unix, uuid_2, uuid_1),
+                ("same_company", "44", cut_unix, uuid_2, uuid_2),
+            ]:
+                rc, pair_env, _, execution, ms = compare_dbf(second, at)
+                pair = pair_env.get("data") or {}
+                pair_ok = (
+                    rc == 0 and pair.get("same_company") is (left_id == right_id)
+                    and pair["left"]["decision_join"]["entity_id"] == left_id
+                    and pair["right"]["decision_join"]["entity_id"] == right_id
+                    and len(pair["comparison_digest"]) == 64
+                )
+                emit_step(f"bd072.{label}", ms, pair_ok, "accepted",
+                          None if pair_ok else f"unexpected comparison {pair_env}", execution)
+            pair_digest = pair.get("comparison_digest")
+            for second, partial, floor, code, title in [
+                ("77", False, None, "FPLINE-REF-248", "ConflictedLinkJoin"),
+                ("88", False, None, "FPLINE-REF-210", "CrosswalkBelowFloor"),
+                ("89", False, "0", "FPLINE-REF-210", "CrosswalkBelowFloor"),
+                ("88", True, None, "FPLINE-REF-344", "GrantConditionsExceeded"),
+                ("99", False, None, "FPLINE-REF-201", "CrosswalkUnavailable"),
+            ]:
+                rc, refused, _, execution, ms = compare_dbf(second, partial=partial, floor=floor)
+                refusal_ok = (rc != 0 and (refused.get("refusal") or {}).get("code") == code
+                              and not refused.get("data") and uuid_1 not in str(refused) and uuid_2 not in str(refused))
+                emit_step(f"bd072.compare_{second}_refused_{code[-3:]}", ms, refusal_ok, "refused",
+                          None if refusal_ok else f"unexpected refusal {refused}", execution,
+                          {"code": code, "title": title})
 
             # BD-072 negative 1: statistical link below qualification -> 210 CrosswalkBelowFloor
             ex, env, _, exec_r, ms = cli.invoke(
@@ -1241,8 +1364,11 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 },
                 None,
             )
+            rc_pair, replay_pair, _, _, _ = compare_dbf("44", anchor=anc_xw_pre)
             restart_ok = (
                 rc_m == 0 and rc_x == 0 and rc_w == 0
+                and rc_pair == 0 and pair_digest is not None
+                and (replay_pair.get("data") or {}).get("comparison_digest") == pair_digest
                 and (env_m.get("data") or {}).get("view_fingerprint") == mn_fp_pre
                 and (env_x.get("data") or {}).get("view_fingerprint") == xw_fp_pre
                 and (env_w.get("data") or {}).get("calculation_fingerprint") == wp_fp_pre

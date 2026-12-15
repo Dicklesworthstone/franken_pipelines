@@ -30,6 +30,7 @@ fn valid_selection(args: &Fields) -> bool {
                     | "id"
                     | "mapping_id"
                     | "workpaper_id"
+                    | "history_id"
                     | "policy_id"
                     | "disclosure_use"
                     | "cut_unix_secs"
@@ -42,6 +43,7 @@ fn valid_selection(args: &Fields) -> bool {
         })
         && required("mapping_id")
         && required("workpaper_id")
+        && (!args.contains_key("history_id") || required("history_id"))
         && required("policy_id")
         && (!args.contains_key("oracle")
             || matches!(selector(args, "oracle"), Some("nopr" | "final")))
@@ -689,7 +691,7 @@ impl ServiceNode {
             return Err(too_large());
         }
         Ok(self.reply_ok(VERB, Some(decision.anchor().as_str().to_owned()), data,
-            format!("KA-RB-01R {accession} arithmetic {arithmetic}, {} comparison rows. Filing identity remains unresolved.", cmp.rows().len())))
+            format!("KA-RB-01R {accession} arithmetic {arithmetic}, {} comparison rows. Independent filing qualification remains incomplete.", cmp.rows().len())))
     }
 }
 
@@ -726,7 +728,12 @@ mod tests {
             ("policy_id".into(), text("reader")),
         ]);
         assert!(valid_selection(&args));
+        let mut with_history = args.clone();
+        with_history.insert("history_id".into(), text("admitted-filers"));
+        assert!(valid_selection(&with_history));
         for (key, value) in [
+            ("history_id", JsonValue::Null),
+            ("history_id", text("")),
             ("id", text("KA-RB-01R")),
             ("plan_pin", text("0".repeat(64))),
             ("index_year", number(2024)),
