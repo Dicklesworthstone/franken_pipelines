@@ -1936,6 +1936,15 @@ impl ServiceNode {
             .map(str::trim)
             .unwrap_or("");
         let verb = "ratebase.known_answer";
+        if ka_id == "KA-RB-01R" && ["mapping_id", "workpaper_id", "company_id", "comparison_digest"]
+            .iter().any(|key| args.contains_key(*key))
+        {
+            return self.run_lineage_known_answer(session, args, verb);
+        }
+        if ka_id != "KA-RB-01R" && (args.contains_key("workpaper_id") || args.contains_key("comparison_digest")) {
+            return self.reply_refusal(verb, 201, "InvalidLineageSelection",
+                "Workpaper and lineage digest selectors require KA-RB-01R.", ExitCode::Usage, vec![]);
+        }
         if (args.contains_key("company_id") || args.contains_key("report_year"))
             && !matches!(ka_id, "KA-RB-04" | "KA-MEAS-02")
         {

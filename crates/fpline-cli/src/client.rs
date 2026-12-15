@@ -2138,7 +2138,19 @@ fn catalog_read_arguments(
         }
         let value = inline.or_else(|| tokens.next().filter(|next| !next.starts_with("--")))
             .ok_or("missing read option value")?;
-        if (verb == "ratebase.known_answer" && matches!(name, "--id" | "--ka-id"))
+        if verb == "ratebase.known_answer" && matches!(name, "--disclosure-use" | "--disclosure-use-file")
+            && !seen.insert("--disclosure-use")
+        {
+            return Err("duplicate disclosure use");
+        }
+        if verb == "ratebase.known_answer" && name == "--disclosure-use-file" {
+            let bytes = read_bounded_regular_file(Path::new(value), json::MAX_BYTES)
+                .map_err(|_| "cannot safely read regular bounded disclosure use file")?;
+            let raw = String::from_utf8(bytes).map_err(|_| "expected UTF-8 disclosure use JSON")?;
+            // Pass the bounded buffer directly to the same object parser as the inline form.
+            domain.push("--disclosure-use".into());
+            domain.push(raw);
+        } else if (verb == "ratebase.known_answer" && matches!(name, "--id" | "--ka-id"))
             || (matches!(verb, "question.show" | "question.run") && name == "--question-id")
             || (verb == "forecast.show" && name == "--registration-id")
         {
@@ -2156,6 +2168,17 @@ fn catalog_read_arguments(
         domain.extend(positions.into_iter().map(str::to_owned));
     }
     let args = catalog.parse_cli(&domain).map_err(|_| "invalid catalog read arguments")?.into_arguments();
+    if verb == "ratebase.known_answer" {
+        let lineage = args.get("ka_id").and_then(JsonValue::as_str) == Some("KA-RB-01R");
+        if !lineage && ["workpaper_id", "comparison_digest", "disclosure_use"].iter().any(|k| args.contains_key(*k)) {
+            return Err("lineage comparison options require KA-RB-01R");
+        }
+        if let Some(pin) = args.get("comparison_digest")
+            && (!pin.as_str().is_some_and(oracle_digest) || !args.contains_key("as_of"))
+        {
+            return Err("use --comparison-digest with 64 lowercase hex digits and --as-of");
+        }
+    }
     for (name, value) in &args {
         match value {
             JsonValue::Number(token) if name == "decided_at_unix_secs" => {
@@ -2725,6 +2748,33 @@ mod tests {
             assert_eq!(native.args, parsed.into_arguments());
             assert_eq!(native.args["row_offset"], JsonValue::unsigned(128));
             assert_eq!(native.args["limit"], JsonValue::unsigned(64));
+        }
+    }
+
+    #[test]
+    fn lineage_comparison_keeps_its_subjects_disclosure_and_pinned_detail_cut() {
+        let pin = "d".repeat(64);
+        let args = ["ratebase", "known-answer", "run", "KA-RB-01R",
+            "--mapping-id", "filings", "--workpaper-id=book", "--policy-id", "policy",
+            "--cut-unix-secs", "1785542400", "--cid", "C000101", "--as-of", "anc_123",
+            "--comparison-digest", &pin, "--disclosure-use", r#"{"form":"typed_value"}"#];
+        let request = parse_daemon_command(&args).unwrap().unwrap();
+        assert_eq!(request.verb, "ratebase.known_answer");
+        assert_eq!(request.args["company_id"].as_str(), Some("C000101"));
+        assert_eq!(request.args["workpaper_id"].as_str(), Some("book"));
+        assert_eq!(request.args["mapping_id"].as_str(), Some("filings"));
+        assert_eq!(request.args["comparison_digest"].as_str(), Some(pin.as_str()));
+        assert_eq!(request.args["disclosure_use"].get("form").and_then(JsonValue::as_str), Some("typed_value"));
+        for invalid in [
+            vec!["KA-RB-01", "--workpaper-id", "book"],
+            vec!["KA-RB-01R", "--comparison-digest", &pin],
+            vec!["KA-RB-01R", "--as-of", "anc_123", "--comparison-digest", "wrong"],
+            vec!["KA-RB-01R", "--disclosure-use", "[]"],
+            vec!["KA-RB-01R", "--disclosure-use", "{}", "--disclosure-use", "{}"],
+        ] {
+            let mut cmd = vec!["ratebase", "known-answer", "run"];
+            cmd.extend(invalid);
+            assert!(parse_daemon_command(&cmd).is_err());
         }
     }
 

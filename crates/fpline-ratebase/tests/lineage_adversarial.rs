@@ -139,6 +139,157 @@ fn exact_selected_filings_and_workbook_tie_cannot_qualify_identity_lineage() {
     assert_eq!(difference.observed_display(), difference.expected_display());
 }
 
+// Synthetic regression for the two B7 failure shapes. This is deliberately
+// independent of the historical source bytes. The workbook has 194 eligible
+// rows with equal weights and symmetric growth about -6.9%. Type 7 retains
+// zero-based indices 20..=173. The fifth root of 0.931 displays as -1.42 pp.
+fn proxy_panel(tied_boundaries: bool) -> Fixture {
+    let mut panel = Fixture::new();
+    panel.spec.rows.clear();
+    panel.selections.clear();
+    let book = &mut panel.workbook;
+    book.rows.clear();
+    book.declared_cids.clear();
+    book.sources
+        .retain(|id, _| !matches!(id, WorkpaperSourceId::Exclusion(_)));
+    let percentile = |address: &str, fraction: &str| {
+        WorkbookText::new(
+            WorkbookCell::new("Summary", address).unwrap(),
+            format!("=PERCENTILE.INC(Inputs!F2:F195,{fraction})"),
+        )
+        .unwrap()
+    };
+    book.quantiles.lower_formula = percentile("B10", "0.1");
+    book.quantiles.upper_formula = percentile("B11", "0.9");
+    for index in 0..194 {
+        let cid = format!("C{:06}", 1000 + index);
+        let cell =
+            |column: char| WorkbookCell::new("Inputs", format!("{column}{}", index + 2)).unwrap();
+        let endpoint = |year, column, cost: i128, volume| WorkpaperEndpoint {
+            year,
+            cost: WorkbookDecimal::new(cell(column), cost.to_string()).unwrap(),
+            currency: Ccy::Usd,
+            barrel_miles: WorkbookDecimal::new(cell(volume), "100").unwrap(),
+            barrel_mile_basis: basis(),
+        };
+        book.declared_cids.insert(cid.clone());
+        book.rows.push(WorkpaperRow {
+            cid: WorkbookText::new(cell('A'), cid).unwrap(),
+            disposition: WorkpaperDisposition::Eligible {
+                base: endpoint(2019, 'B', 1_000_000, 'D'),
+                end: endpoint(2024, 'C', 930_807 + 2 * index, 'E'),
+            },
+        });
+    }
+
+    // Omit both extremes. With 192 filers Type 7 retains ranks 21..=172
+    // unless the two boundary pairs tie. Move the two values symmetrically
+    // so all three central statistics stay unchanged in both cases.
+    for rank in 1..=192 {
+        let cid = format!("C{:06}", 1000 + rank);
+        let position = match (tied_boundaries, rank) {
+            (true, 20) => 21,
+            (true, 173) => 172,
+            _ => rank,
+        };
+        let mut operands = BTreeMap::new();
+        for (operand, source, amount) in [
+            (Operand::BaseCost, "base-cost-source", 1_000_000),
+            (
+                Operand::EndCost,
+                "end-cost-source",
+                931_000 + (2 * position - 193),
+            ),
+            (Operand::BaseBarrelMiles, "base-bm-source", 100),
+            (Operand::EndBarrelMiles, "end-bm-source", 100),
+        ] {
+            let mut case = FilingCase::new(operand);
+            case.cid = cid.clone();
+            case.amount = amount;
+            let raw = selected(case, source);
+            panel.extra_rights.extend(raw.rights);
+            panel.spec.sources.insert(scope(source), raw.authority);
+            assert!(
+                panel
+                    .selections
+                    .insert(raw.requirement.fact_id.clone(), raw.selection)
+                    .is_none()
+            );
+            operands.insert(
+                operand,
+                OperandPlan {
+                    initial: raw.requirement,
+                    transforms: vec![],
+                },
+            );
+        }
+        panel.spec.rows.push(FilerPlan {
+            cid,
+            disposition: PlannedDisposition::Eligible {
+                authority: scope("eligibility-cutoff"),
+                operands,
+            },
+        });
+    }
+    panel
+}
+
+#[test]
+fn both_historical_proxy_counts_fail_even_with_identical_minus_142_displays() {
+    let eligible_range = 193..=199;
+    let retained_range = 153..=159;
+    for (ties, retained) in [(true, 154), (false, 152)] {
+        let panel = proxy_panel(ties);
+        let reader = panel.reader();
+        let context = reader.context();
+        let book = panel.workpaper();
+        let Ok(Projected::Visible(Ok(calculation))) = book.project(&Label::public(), &context)
+        else {
+            panic!("independent synthetic comparator must calculate");
+        };
+        let Ok(Projected::Visible(Ok(expected))) = calculation.project(&context) else {
+            panic!("authorized reader must see the comparator");
+        };
+        assert_eq!(expected.receipt().eligible_count(), 194);
+        assert_eq!(expected.receipt().retained_count(), 154);
+        assert!(eligible_range.contains(&expected.receipt().eligible_count()));
+        assert!(retained_range.contains(&expected.receipt().retained_count()));
+        let result = visible(panel.reconstruction().compare_workpaper(
+            &book,
+            &Label::public(),
+            &context,
+        ));
+        let actual = result.reconstruction().kahn().unwrap();
+        assert_eq!(
+            (actual.eligible_count(), actual.retained_count()),
+            (192, retained)
+        );
+        assert!(!eligible_range.contains(&actual.eligible_count()));
+        assert_eq!(retained_range.contains(&actual.retained_count()), ties);
+        let diff = result.differential().unwrap();
+        assert_eq!(diff.expected_display().value, -142);
+        assert_eq!(diff.observed_display().value, -142);
+        assert!((diff.observed().get() + 1.42).abs() <= 0.05);
+        assert_eq!(result.arithmetic_verdict(), RowComparisonVerdict::Failed);
+        assert_eq!(result.lineage_status(), LineageStatus::Incomplete);
+        for cid in ["C001000", "C001193"] {
+            assert!(
+                result
+                    .mismatches()
+                    .contains(&RowMismatch::MissingCid(cid.into()))
+            );
+        }
+        for cid in ["C001020", "C001173"] {
+            assert_eq!(
+                result
+                    .mismatches()
+                    .contains(&RowMismatch::MissingRetainedCid(cid.into())),
+                !ties
+            );
+        }
+    }
+}
+
 #[test]
 fn equal_value_current_prior_and_restatement_substitutions_keep_the_filer_incomplete() {
     for amended in [false, true] {

@@ -1,5 +1,7 @@
 //! Wave-25 live adapters: `BD-077` (`lineage_kahn`), `BD-076` (`KahnOracle::compare_workpaper`),
 //! `BD-080` (`keystone` year/panel), `BD-411`/`BD-084` Comparison C CER, `BD-079` (`tariff_pct`), and `BD-039` (`forecast_score`).
+mod lineage;
+
 use crate::daemon::{ServiceNode, ServiceReply, optional_bool_arg, optional_opt_str_arg};
 use crate::session::VerifiedSession;
 use crate::witness_verbs::parse_int_arg;
@@ -176,6 +178,23 @@ impl ServiceNode {
         let store = self.replay_witness_store(s, verb, Some(fil_seq))?;
         let spec = store.lineage_plan(&mid).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
         let (viewer, usage, policy) = self.resolve_cut_and_view(&store, s, "CELL-SCR", verb, args, "internal-lineage-kahn", false, &cut)?;
+        let viewer = if verb == "ratebase.known_answer" {
+            if usage.form != fpline_claim::DisclosureForm::TypedValue
+                || !matches!(&usage.venue, fpline_claim::DisclosureVenue::Internal(id) if id.as_str() == "internal-lineage-kahn")
+            {
+                return Err(self.w_usage(s, "CELL-SCR", verb, "InvalidDisclosureUse", "Lineage review requires a typed disclosure for internal-lineage-kahn."));
+            }
+            // Historical filing selection cannot move the viewer's grants
+            // back in time. Keep the chosen cut for the calculation alone.
+            let now = self.observe_record_time().map_err(|_| self.w_code(s, "CELL-SCR", verb,
+                Some(542), "ClockUnavailable", "Current disclosure time is unavailable."))?.observed_at();
+            if cut.at() > now || self.anchor_at(&aid).is_none_or(|anchor| cut.at() > anchor.record_time.supported().earliest()) {
+                return Err(self.w_code(s, "CELL-SCR", verb, Some(208), "AvailabilityLookahead",
+                    "The decision time exceeds the served anchor or current disclosure time."));
+            }
+            store.build_viewer(&s.principal_id, viewer.purpose().as_str(), now)
+                .map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?
+        } else { viewer };
         let vctx = ViewContext { viewer: &viewer, policy, usage: &usage };
         let hist = store.build_filing_history(spec.scope.clone(), &spec.scope_tag).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
         let mut selections = BTreeMap::new();
@@ -209,9 +228,12 @@ impl ServiceNode {
         let mut data = BTreeMap::from([("recipe".into(), JsonValue::string("lineage_kahn")), ("cut_anchor_id".into(), JsonValue::string(&aid)), ("manifest".into(), JsonValue::string(spec.manifest.as_str())), ("plan_digest".into(), JsonValue::string(recon.plan_digest().to_hex())), ("plan_pin_supplied".into(), JsonValue::Bool(spec.plan_pin.is_some())), ("lineage_status".into(), JsonValue::string("incomplete")), ("function_digest".into(), JsonValue::string(lin::function_digest().to_hex()))]);
         if let Some(wid) = wp_id {
             let wp_spec = store.ratebase_workpaper(&wid).map_err(|e| self.w_err(s, "CELL-SCR", verb, e, false))?;
-            let wp_obj = self.build_workpaper_from_spec(s, verb, wp_spec, cut)?;
+            let wp_obj = self.build_workpaper_from_spec(s, verb, wp_spec, cut.clone())?;
             let sender = spec.sender.join(&wp_spec.sender).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?;
             let cmp = self.unwrap_proj(s, "CELL-SCR", verb, recon.compare_workpaper(&wp_obj, &sender, &vctx).map_err(|e| self.w_err(s, "CELL-SCR", verb, e.into(), false))?, lin::LineageError::refusal_code)?;
+            if verb == "ratebase.known_answer" {
+                return self.lineage_review(s, args, data, &cmp, &wp_spec.accession, &cut, &vctx, &sender);
+            }
             let av = match cmp.arithmetic_verdict() { lin::RowComparisonVerdict::ExactTie => "exact_tie", lin::RowComparisonVerdict::Failed => "failed", lin::RowComparisonVerdict::Incomplete => "incomplete" };
             data.extend([("engine".into(), JsonValue::string("fpline-ratebase::lineage::Reconstruction::compare_workpaper")), ("arithmetic_verdict".into(), JsonValue::string(av)), ("comparison_digest".into(), JsonValue::string(cmp.digest().to_hex())), ("reconstruction_digest".into(), JsonValue::string(cmp.reconstruction().digest().to_hex())), ("mismatch_count".into(), JsonValue::unsigned(cmp.mismatches().len() as u64)), ("mismatches".into(), JsonValue::Array(cmp.mismatches().iter().map(|m| JsonValue::string(format!("{m:?}"))).collect())), ("issue_count".into(), JsonValue::unsigned(cmp.reconstruction().issues().len() as u64)), ("issues".into(), JsonValue::Array(cmp.reconstruction().issues().iter().map(|i| JsonValue::string(format!("{i:?}"))).collect())), ("row_count".into(), JsonValue::unsigned(cmp.rows().len() as u64)), ("rows".into(), JsonValue::Array(cmp.rows().iter().map(|r| JsonValue::Object(BTreeMap::from([("cid".into(), JsonValue::string(r.cid())), ("verdict".into(), JsonValue::string(format!("{:?}", r.verdict()))), ("operands".into(), JsonValue::Object(r.operands().iter().map(|(&o, oc)| (lin_op_s(o).to_owned(), JsonValue::Object(BTreeMap::from([("exact".into(), JsonValue::Bool(oc.exact())), ("expected".into(), JsonValue::string(rat_s(oc.expected()))), ("observed".into(), opt_rat(oc.observed()))])))).collect()))]))).collect()))]);
             if let Some(d) = cmp.differential() { data.insert("differential".into(), JsonValue::Object(BTreeMap::from([("observed".into(), f12(d.observed().get())), ("expected".into(), f12(d.expected().get())), ("residual".into(), f12(d.residual().get()))]))); }

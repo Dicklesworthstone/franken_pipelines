@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Independent synthetic BD-076 arithmetic reference; never imports the candidate.
+"""Independent synthetic BD-076 and BD-077 arithmetic reference.
 
 All costs, volumes and PPI inputs below are invented exact values. They are not
 the BD-060 NOPR/final workbooks, an official cohort, or a KA-RB-01 qualification.
@@ -102,6 +102,38 @@ def check_decimal(actual, expected):
         assert abs(actual - Decimal(expected)) < Decimal("1e-80"), (actual, expected)
 
 
+def check_proxy_panel(rows, count, first, last):
+    result = calculate(rows, Fraction(1))
+    start = (194 - count) // 2
+    assert result["eligible"] == count
+    assert {cid for cid, _, _ in rows} == {f"C{1000 + i:06}" for i in range(start, 194 - start)}
+    assert sorted(result["retained"]) == [f"C{1000 + i:06}" for i in range(first, last + 1)]
+    assert result["statistics"] == (Fraction(-69, 1000),) * 3
+    check_decimal(result["differential_pp"],
+                  "-1.41974523249140836199205121367180438001365937882462870310464636642570352023520599399624330637")
+    return result
+
+
+def check_proxy_panels():
+    """Independently derive the synthetic lineage_adversarial cohort controls.
+
+    Each pair about the center has mean growth -6.9%. Folding both outer
+    boundary values onto their neighbors changes inclusive membership while
+    preserving symmetry. Only the two failed count pairs come from B7.
+    """
+    center = Fraction(-69, 1000)
+    for count, fold, first, last in [(194, False, 20, 173), (192, True, 20, 173), (192, False, 21, 172)]:
+        # The smaller panels omit one company at either extreme.
+        start = (194 - count) // 2
+        offsets = {20: 1, 173: -1} if fold else {}
+        rows = [
+            (f"C{1000 + i:06}", center + Fraction(2 * (i + offsets.get(i, 0)) - 193, 10**6), Fraction(100))
+            for i in range(start, 194 - start)
+        ]
+        result = check_proxy_panel(rows, count, first, last)
+        print(f"synthetic lineage {count}/{len(result['retained'])} at {result['differential_pp']:.2f} pp")
+
+
 def main():
     growth = [Fraction(value, 100) for value in (0, 0, 1, 2, 3, 4, 5, 6, 7, 8)]
     ties = calculate([(f"C{index + 1:06}", value, Fraction(1)) for index, value in enumerate(growth)], Fraction(1))
@@ -149,7 +181,8 @@ def main():
     check_decimal(tiny_cost["differential_pp"], "-99.99")
     check_decimal(tiny_both["differential_pp"], "0")
     print("tiny_growth_factors: -99.99 pp; identical tiny PPI ratio cancels to zero")
-    print("7 independent synthetic references verified; no official-source qualification")
+    check_proxy_panels()
+    print("10 independent synthetic references verified. No official-source qualification.")
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import calendar
+from copy import deepcopy
 from fractions import Fraction
 import hashlib
 import json
@@ -289,7 +290,7 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 {"type": "internal", "name": "internal-tariff-pct"},
             ]
 
-            ingest_w("admitted_disclosure_policy", "pol-w25", {
+            policy_w25 = {
                 "epoch": 1,
                 "worlds": [{"world": WORLD, "label": []}],
                 "entitlements": [{
@@ -316,7 +317,12 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                     }
                     for idx, src in enumerate(dict.fromkeys(all_sources))
                 ],
-            })
+            }
+            ingest_w("admitted_disclosure_policy", "pol-w25", policy_w25)
+            numeric_only = deepcopy(policy_w25)
+            for grant in numeric_only["rights"]:
+                grant["forms"] = ["typed_value"]
+            ingest_w("admitted_disclosure_policy", "pol-w25-numeric", numeric_only)
 
             use_wp, use_wp_f = make_use("internal-workpaper-kahn", wp_sources, terms_dig)
             use_lin, use_lin_f = make_use("internal-lineage-kahn", lin_sources, terms_dig)
@@ -630,6 +636,16 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
 
             ingest_w("admitted_lineage_plan", "lin-w25", mk_lin_payload("lin.rm26-6.w25"))
             ingest_w("admitted_lineage_plan", "lin-badpin", mk_lin_payload("lin.rm26-6.badpin", _h("wrong.plan.pin")))
+            # Separately admitted inputs. The comparator and source facts remain unchanged.
+            adjusted = deepcopy(mk_lin_payload("lin.rm26-6.adjusted"))
+            adjustment = {"type": "final_roe_adjustment", "delta": "5", "authority": "src-adjustment"}
+            adjusted["rows"][0]["disposition"]["operands"][0]["transforms"].append(adjustment)
+            adjusted["sources"].append(dict(adjusted["sources"][-1], id="src-adjustment", locator="2019-roe"))
+            ingest_w("admitted_lineage_plan", "lin-roe", adjusted)
+            missing = deepcopy(adjusted)
+            missing["manifest"] = "lin.rm26-6.missing"
+            missing["selections"] = lin_selections[1:]
+            ingest_w("admitted_lineage_plan", "lin-missing", missing)
 
             ex, lin_env, _, exec_r, ms = cli.invoke(
                 cred_path,
@@ -665,6 +681,122 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 and lcd.get("mismatch_count") == 0
             )
             emit_step("w25.lineage_kahn_compare_workpaper_exact_tie", ms, lcmp_ok, "accepted", why=None if lcmp_ok else f"unexpected lineage compare: rc={ex} env={lcmp_env}", exec_rec=exec_r)
+
+            def review_lineage(plan: str, cid: str | None = None, pin: str | None = None,
+                               oracle: str | None = None, use: dict[str, Any] | None = None,
+                               policy: str = "pol-w25", at: int = cut_unix):
+                disclosure = use_lin if use is None else use
+                path = use_lin_f if use is None else wfile("lineage-denied", disclosure)
+                anchor = lcmp_env["anchor"]
+                argv = ["ratebase", "known-answer", "run", "KA-RB-01R", "--mapping-id", plan,
+                        "--workpaper-id", "wp-w25", "--policy-id", policy,
+                        "--cut-unix-secs", str(at), "--disclosure-use-file", str(path),
+                        "--as-of", anchor, "--allow-older-cut"]
+                params = dict(ka_id="KA-RB-01R", mapping_id=plan, workpaper_id="wp-w25",
+                              policy_id=policy, cut_unix_secs=str(at), disclosure_use=disclosure,
+                              as_of=anchor, allow_older_cut=True)
+                for key, value in (("company_id", cid), ("comparison_digest", pin), ("oracle", oracle)):
+                    if value is not None:
+                        argv.extend(["--" + key.replace("_", "-"), value])
+                        params[key] = value
+                return cli.invoke(cred_path, argv, "ratebase.known_answer", params, None)
+
+            ex, summary, _, exec_r, ms = review_lineage("lin-w25")
+            review = summary.get("data", {})
+            compared = lcd["comparison_digest"]
+            cohort = review.get("cohort") or {}
+            emit_step("w25.lineage_review_full_cohort", ms, (
+                ex == 0 and review.get("ka_id") == "KA-RB-01R"
+                and review.get("comparison_digest") == compared and review.get("plan_digest") == lcd["plan_digest"]
+                and review.get("status") == "incomplete" and review.get("known_answer_qualified") is False
+                and review.get("arithmetic_verdict") == "exact_tie" and review.get("row_count") == 4
+                and review.get("returned_rows") == 4 and "filer" not in review
+                and cohort.get("eligible_count") == 3 and cohort.get("retained_cids") == ["C000101", "C000103"]
+                and review["differential"]["residual_pp"] == 0
+            ), "accepted", exec_rec=exec_r)
+
+            ex, detail, _, exec_r, ms = review_lineage("lin-w25", "C000101", compared)
+            detail_data = detail["data"]
+            filing = detail_data["filer"]
+            base = filing["operands"]["base_cost"]
+            raw_fact = base["facts"][0]
+            cost = detail_data["rows"][0]["operands"]["base_cost"]
+            quoted = {q["source_ref"]: q["text"] for q in detail_data["untrusted"]}
+            emit_step("w25.lineage_review_cid_original_fact", ms, (
+                ex == 0 and detail_data.get("comparison_pin_checked") is True
+                and detail_data["row_count"] == 4 and detail_data["returned_rows"] == 1
+                and detail_data["cohort"] == cohort and detail_data["comparison_digest"] == compared
+                and filing["cid"] == "C000101" and filing["disposition"] == "eligible"
+                and any(i["issue"] == "IdentityResolutionRequired" for i in filing["issues"])
+                and base["amount"] == "1000000" and base["unit"] == "USD" and base["steps"] == []
+                and raw_fact["fact_id"] == lin_plan_rows[0]["disposition"]["operands"][0]["initial"]["fact_id"]
+                and raw_fact["source_sha256"] == lin_fil_sha and raw_fact["filing_id"] == "fil-f6-C000101-2019"
+                and lin_fil_sha in raw_fact["material_source_sha256s"]
+                and raw_fact["key"]["locator"] == dict(kind="page_line", page="700", line="9", column="current-year")
+                and raw_fact["key"]["vintage"]["kind"] == "originally_filed"
+                and quoted.get(raw_fact["authority"]["locator_ref"]) == "p700"
+                and cost["cell"] == dict(sheet="Data", cell="B2") and cost["residual"] == "0"
+                and detail_data["rows"][0]["operands"]["base_barrel_miles"]["observed"] == "100000"
+            ), "accepted", exec_rec=exec_r)
+
+            ex, numeric, _, exec_r, ms = review_lineage("lin-w25", "C000101", policy="pol-w25-numeric")
+            numeric_data = numeric["data"]
+            source = numeric_data["filer"]["operands"]["base_cost"]["facts"][0]["authority"]
+            emit_step("w25.lineage_review_typed_only", ms, (
+                ex == 0 and numeric_data["cohort"] == cohort and numeric_data["untrusted"] == []
+                and source["uri_ref"] is None and source["locator_ref"] is None and source["source"] == lin_fil_sha
+                and "https://ferc.gov/f6/w25" not in json.dumps(numeric_data)
+            ), "accepted", exec_rec=exec_r)
+
+            ex, exclusion, _, exec_r, ms = review_lineage("lin-w25", "C000199", compared)
+            omitted = exclusion["data"]["filer"]
+            emit_step("w25.lineage_review_exclusion", ms, (
+                ex == 0 and omitted["disposition"] == "excluded" and omitted["operands"] == {}
+                and omitted["exclusion_reason"] == "missing-2019" and exclusion["data"]["cohort"] == cohort
+            ), "accepted", exec_rec=exec_r)
+
+            ex, revised, _, exec_r, ms = review_lineage("lin-roe", "C000101")
+            revised_data = revised["data"]
+            step = revised_data["filer"]["operands"]["base_cost"]["steps"][0]
+            emit_step("w25.lineage_review_roe_residual", ms, (
+                ex == 0 and revised_data["arithmetic_verdict"] == "failed" and revised_data["status"] == "failed"
+                and revised_data["known_answer_qualified"] is False and revised_data["comparison_digest"] != compared
+                and step["kind"] == "final_roe_adjustment" and step["before"] == "1000000"
+                and step["after"] == "1000005" and step["parameter"] == "5"
+                and revised_data["rows"][0]["operands"]["base_cost"]["residual"] == "5"
+                and any(m.get("operand") == "base_cost" and m.get("residual") == "5"
+                        for m in revised_data["mismatches"])
+            ), "accepted", exec_rec=exec_r)
+
+            ex, gap, _, exec_r, ms = review_lineage("lin-missing", "C000101")
+            gap_data = gap["data"]
+            absent = gap_data["filer"]["operands"]["base_cost"]
+            emit_step("w25.lineage_review_missing_fact", ms, (
+                ex == 0 and gap_data["status"] == "incomplete" and gap_data["cohort"] is None
+                and gap_data["differential"] is None and absent["amount"] is None and absent["facts"] == []
+                and absent["required_facts"][0]["fact_id"] == raw_fact["fact_id"]
+                and gap_data["rows"][0]["operands"]["base_cost"]["residual"] is None
+                and absent["steps"] == [] and absent["planned_steps"] == [{
+                    "kind": "final_roe_adjustment", "source": "src-adjustment",
+                    "parameter": "5", "added_fact": None,
+                }]
+                and {"issue": "MissingFact", "fact_id": raw_fact["fact_id"], "refusal_code": 270} in absent["issues"]
+            ), "accepted", exec_rec=exec_r)
+
+            for case, kwargs, code in [
+                ("wrong_pin", dict(pin=_h("different comparison")), 270),
+                ("wrong_accession", dict(oracle="final"), 270),
+                ("unknown_cid", dict(cid="C000999"), 270),
+                ("wrong_form", dict(use=dict(use_lin, form="free_text")), 201),
+                ("wrong_venue", dict(use=dict(use_lin, venue=use_wp["venue"])), 201),
+                ("future_decision", dict(at=4_000_000_000), 208),
+            ]:
+                ex, refused, _, exec_r, ms = review_lineage("lin-w25", **kwargs)
+                emit_step("w25.lineage_review_" + case, ms, (
+                    ex != 0 and refused.get("event") == "refusal"
+                    and refused["refusal"]["code"] == f"FPLINE-REF-{code}"
+                    and not {"filer", "cohort", "rows", "comparison_digest"} & refused.get("data", {}).keys()
+                ), "refused", exec_rec=exec_r, refusal=_refusal_obj(refused))
 
             ex, lbp_env, _, exec_r, ms = cli.invoke(
                 cred_path,
@@ -1202,6 +1334,10 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 {"recipe": "lineage_kahn", "mapping_id": "lin-w25", "workpaper_id": "wp-w25", "policy_id": "pol-w25", "cut_unix_secs": cut_unix, "as_of": lcmp_anc, "disclosure_use": use_lin},
                 None,
             )
+            ex, reopened, _, exec_r, ms = review_lineage("lin-w25", "C000101", compared)
+            emit_step("w25.lineage_review_restart", ms, (
+                ex == 0 and reopened.get("anchor") == lcmp_anc and reopened.get("data") == detail_data
+            ), "accepted", exec_rec=exec_r)
             _, ksp_post, _, _, _ = cli.invoke(
                 cred_path,
                 ["ratebase", "screen", "run", "--recipe", "keystone", "--mapping-id", "ks-panel-6", "--panel", "--policy-id", "pol-w25", "--cut-unix-secs", str(cut_unix), "--as-of", ksp_anc, "--disclosure-use-file", str(use_ks_f)],

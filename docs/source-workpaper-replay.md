@@ -291,3 +291,52 @@ all capture, policy and material references against both the original and served
 anchors. Revocation and expiry therefore still apply to historical replay.
 The envelope identifies the served anchor; `original_cut` preserves the fixed
 calculation identity. Successful reads append no ledger records or CAS objects.
+
+## Trace a workpaper difference to Form 6
+
+`KA-RB-01R` compares a filing reconstruction with an admitted workpaper.
+Use the subject IDs of an `admitted_lineage_plan`, an
+`admitted_ratebase_workpaper` and an `admitted_disclosure_policy` from the
+same history. Supply the same internal `typed_value` disclosure-use JSON as
+`ratebase screen run --recipe lineage_kahn`, covering the sources of both
+inputs for `internal-lineage-kahn`. The decision time is in Unix seconds.
+
+```sh
+fpline ratebase known-answer run KA-RB-01R \
+  --mapping-id "$LINEAGE_PLAN" --workpaper-id "$COMPARATOR" \
+  --policy-id "$POLICY" --disclosure-use-file "$USE" --cut-unix-secs "$CUTOFF"
+```
+
+Start with the whole cohort. Check `arithmetic_verdict`, `mismatches` and
+`issues` even when the read succeeds. Each eligible workbook row gives
+cell addresses and exact operands, including the base-year barrel-mile
+weight. Residuals are reconstructed minus workbook values. Unknown amounts
+and unavailable residuals are null. A missing observation can prevent the
+entire cohort calculation and differential.
+
+Keep the response's `anchor` and `data.comparison_digest`. To investigate
+one CID, repeat the same calculation with those values pinned.
+
+```sh
+fpline ratebase known-answer run KA-RB-01R \
+  --mapping-id "$LINEAGE_PLAN" --workpaper-id "$COMPARATOR" \
+  --policy-id "$POLICY" --disclosure-use-file "$USE" --cut-unix-secs "$CUTOFF" \
+  --as-of "$ANCHOR" --allow-older-cut --comparison-digest "$DIGEST" \
+  --company-id "$CID"
+```
+
+The CID narrows the displayed rows after comparison. The cohort and digest
+still cover all filers. Inspect `filer` for exclusions, required versus
+selected facts, publication dates, filing vintages, Page 700 coordinates,
+source hashes and each applied transformation's authority and before/after
+values. Compare `planned_steps` with `steps` to find adjustments prevented
+by a missing or invalid input. A workbook-only row has a null `filer`. Source URI and locator
+references resolve in `data.untrusted` only with separate free-text rights.
+The service evaluates the selected policy at the current time even when
+reading an older cut. A decision time beyond the anchor or current time is
+refused with 208. A missing CID or changed comparison digest returns 270.
+
+Optional `--oracle nopr` or `--oracle final` checks the workpaper accession.
+Neither an accession match nor an exact arithmetic tie establishes independent
+filing identity. This diagnostic keeps `known_answer_qualified` false and
+`lineage_status` incomplete pending the independent evidence.
