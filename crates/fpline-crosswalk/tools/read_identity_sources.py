@@ -30,6 +30,8 @@ FIELDS = {"opid": {"opid", "operator_name", "status"},
           "eia": {"eia_company_id", "company_name", "state", "report_year"}}
 PARSER = "fpline.identity-sources"
 VERSION = "1"
+# A matching review and receipt cannot turn the BD-049 pending notice into policy evidence.
+PENDING_NOTICE_SHA256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
 MAX_ROWS = 100_000
 MAX_RAW = 64 << 20
 MAX_REPORT = 256 << 20
@@ -123,18 +125,32 @@ def check_source(role, item, registry, review, seq):
               343, "only the public county mileage workbook is supported")
     else:
         check(loc.netloc in ("www.eia.gov", "eia.gov") and loc.path.startswith("/naturalgas/ngqs/")
+              and not loc.path.endswith("/")
               and item.get("scope") == "eia176_company_only", 343, "expected the NGQS company table only")
     card = one(registry.get("sources", []), "source_key", key, 240)
     terms = one(registry.get("access_terms", []), "id", card.get("access_terms"), 340)
+    check(terms.get("artifact_scope") == key.replace(".", "/"),
+          340, "terms do not cover this identity source")
+    check(isinstance(card.get("parser_ids"), list) and PARSER in card["parser_ids"],
+          240, "identity reader missing from source card")
     template = card["url_template"]
     if role == "opid":
         template = template.replace("{yyyy-mm}", loc.path.split("/")[-2])
-    check(template == url, 240, "receipt locator differs from SourceCard")
+        # Survey's network URL grammar refuses escaped spaces. A manual
+        # directory card binds exactly the canonical workbook in that folder.
+        if template.endswith("/"):
+            template += "Pipeline%20Operators%20-%20OpIDs.xlsx"
     check(terms["licence_class"] == "L0", 343, "restricted source class")
     check(card["access"] == "public_keyless" and terms["key_requirement"] == "none",
           342, "source is not keyless")
-    check(terms.get("valid") is True and terms.get("terms_sha256") == item.get("terms_sha256"),
+    check(terms.get("valid") is True and terms.get("terms_sha256") is not None
+          and terms["terms_sha256"] == item.get("terms_sha256"),
           340, "unresolved or changed access terms")
+    robots = terms.get("robots", {})
+    check(isinstance(robots, dict) and PENDING_NOTICE_SHA256 not in
+          (terms["terms_sha256"], terms.get("licence_sha256"), robots.get("sha256")),
+          340, "pending notice is not policy evidence")
+    check(template == url, 240, "receipt locator differs from SourceCard")
     digest(item["terms_sha256"])
     if role == "opid":
         check(terms["access_method"] == "manual_import", 342, "OPID requires manual import")

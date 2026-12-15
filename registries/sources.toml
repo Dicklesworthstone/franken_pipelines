@@ -7,11 +7,11 @@
 # d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a) and carries
 # `valid = false` and `grants = []` so fpline-harvest refuses live automated collection
 # until live licence/terms/robots bytes are captured into CAS and required owner rulings
-# (e.g. OPEN-010 / OPEN-011) are recorded.
+# (e.g. OPEN-010 / OPEN-008) are recorded.
 
 registry = "source_schema"
 schema_version = 1
-epoch = 1
+epoch = 2
 
 # ============================================================================
 # §46.3 FERC sources
@@ -47,7 +47,7 @@ automated_access = "silent"
 key_requirement = "none"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-008"]
+owner_ruling_refs = []
 valid = false
 
 [[sources]]
@@ -113,7 +113,7 @@ automated_access = "silent"
 key_requirement = "none"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-008"]
+owner_ruling_refs = []
 valid = false
 
 [[sources]]
@@ -126,7 +126,7 @@ latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
 format = "json_csv"
 access = "keyed"
 feeds = ["ferc.page700", "ferc.549b", "ferc.552"]
-tag = "owner_gated_open_011"
+tag = "owner_gated_open_008"
 last_verified = "2026-11-27"
 access_terms = "TERMS-ferc-data-api"
 parser_ids = ["ferc_data_api"]
@@ -135,7 +135,7 @@ parser_ids = ["ferc_data_api"]
 id = "TERMS-ferc-data-api"
 licence_class = "L0"
 artifact_scope = "ferc/data_api"
-rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-011)"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
 licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
 attribution = "FERC data.ferc.gov API"
 robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
@@ -146,7 +146,405 @@ automated_access = "unknown"
 key_requirement = "required"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-011"]
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+# Dataset scopes from §46.3. Separate terms keep grants for one dataset
+# from authorizing the others. Form 1 entries have no execution route.
+[[sources]]
+source_key = "ferc.data_api.0"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/0/details"
+content = "Form 552 annual natural gas purchases and sales (dataset 0, optional and dataset-specific approval required)"
+granularity = "company_year"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.552"]
+tag = "owner_gated_open_008"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-0"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-0"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/0"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api.1"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/1/details"
+content = "Form 552 annual index-reporting transactions (dataset 1, optional and dataset-specific approval required)"
+granularity = "company_year"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.552"]
+tag = "owner_gated_open_008"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-1"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-1"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/1"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api.26"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/26/details"
+content = "FERC company identifier directory (dataset 26)"
+granularity = "filing_row"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["crosswalk.cid"]
+tag = "owner_gated_open_008"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-26"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-26"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/26"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api.27"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/27/details"
+content = "NEPA project schedules (dataset 27)"
+granularity = "filing_row"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.nepa"]
+tag = "owner_gated_open_008"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-27"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-27"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/27"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api.28"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/28/details"
+content = "Form 549D intrastate pipelines (dataset 28)"
+granularity = "filing_row"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.549d"]
+tag = "owner_gated_open_008"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-28"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-28"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/28"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api.29"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/29/details"
+content = "Form 549D Hinshaw pipelines (dataset 29)"
+granularity = "filing_row"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.549d"]
+tag = "owner_gated_open_008"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-29"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-29"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/29"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api.34"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/34/details"
+content = "Form 549B Index of Customers (dataset 34)"
+granularity = "filing_row"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.549b"]
+tag = "owner_gated_open_008"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-34"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-34"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/34"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api.42"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/42/details"
+content = "Form 1 electric utility filings (dataset 42, catalogue only)"
+granularity = "filing_row"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.form1"]
+tag = "catalogue_only_form1"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-42"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-42"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/42"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api.43"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/43/details"
+content = "Form 1 electric utility filings (dataset 43, catalogue only)"
+granularity = "filing_row"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.form1"]
+tag = "catalogue_only_form1"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-43"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-43"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/43"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api.44"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/44/details"
+content = "Form 1 electric utility filings (dataset 44, catalogue only)"
+granularity = "filing_row"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.form1"]
+tag = "catalogue_only_form1"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-44"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-44"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/44"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api.45"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/45/details"
+content = "Form 6 Page 700 cost of service (dataset 45)"
+granularity = "filing_row"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.page700"]
+tag = "owner_gated_open_008"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-45"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-45"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/45"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
+valid = false
+
+[[sources]]
+source_key = "ferc.data_api.46"
+publisher = "FERC"
+url_template = "https://api.data.ferc.gov/v1/dataset/46/details"
+content = "Form 1 electric utility filings (dataset 46, catalogue only)"
+granularity = "filing_row"
+latency = { expected_seconds = 172800, tolerance_seconds = 86400 }
+format = "json_csv"
+access = "keyed"
+feeds = ["ferc.form1"]
+tag = "catalogue_only_form1"
+last_verified = "2026-11-27"
+access_terms = "TERMS-ferc-data_api-46"
+parser_ids = ["ferc_data_api"]
+
+[[access_terms]]
+id = "TERMS-ferc-data_api-46"
+licence_class = "L0"
+artifact_scope = "ferc/data_api/46"
+rights_holder = "Federal Energy Regulatory Commission (free API key gated by OPEN-008)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "FERC data.ferc.gov API"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://data.ferc.gov/terms"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "authenticated_api"
+automated_access = "unknown"
+key_requirement = "required"
+grants = []
+permission_refs = []
+owner_ruling_refs = ["OPEN-008"]
 valid = false
 
 [[sources]]
@@ -179,7 +577,7 @@ automated_access = "permitted"
 key_requirement = "none"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-008"]
+owner_ruling_refs = []
 valid = false
 
 # ============================================================================
@@ -385,7 +783,7 @@ automated_access = "permitted"
 key_requirement = "none"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-008"]
+owner_ruling_refs = []
 valid = false
 
 [[sources]]
@@ -418,7 +816,7 @@ automated_access = "permitted"
 key_requirement = "optional"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-008"]
+owner_ruling_refs = []
 valid = false
 
 [[sources]]
@@ -451,7 +849,7 @@ automated_access = "permitted"
 key_requirement = "none"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-008"]
+owner_ruling_refs = []
 valid = false
 
 [[sources]]
@@ -484,7 +882,7 @@ automated_access = "permitted"
 key_requirement = "none"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-008"]
+owner_ruling_refs = []
 valid = false
 
 [[sources]]
@@ -517,7 +915,7 @@ automated_access = "permitted"
 key_requirement = "none"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-008"]
+owner_ruling_refs = []
 valid = false
 
 [[sources]]
@@ -530,7 +928,7 @@ latency = { expected_seconds = 86400, tolerance_seconds = 43200 }
 format = "json"
 access = "keyed"
 feeds = ["eia.api"]
-tag = "owner_gated_open_011"
+tag = "api_key_required"
 last_verified = "2026-11-27"
 access_terms = "TERMS-eia-api-v2"
 parser_ids = ["eia_bulk"]
@@ -539,7 +937,7 @@ parser_ids = ["eia_bulk"]
 id = "TERMS-eia-api-v2"
 licence_class = "L0"
 artifact_scope = "eia/api_v2"
-rights_holder = "U.S. Energy Information Administration (free API key gated by OPEN-011)"
+rights_holder = "U.S. Energy Information Administration (API key required)"
 licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
 attribution = "U.S. Energy Information Administration API v2"
 robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
@@ -550,7 +948,7 @@ automated_access = "unknown"
 key_requirement = "required"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-011"]
+owner_ruling_refs = []
 valid = false
 
 [[sources]]
@@ -583,7 +981,109 @@ automated_access = "silent"
 key_requirement = "none"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-008"]
+owner_ruling_refs = []
+valid = false
+
+# §46.5–6. Catalogued from the plan at its verification date, with the
+# pending notice above. The PHMSA folder is for manual intake only.
+# The NGQS index identifies the collection until an exact release is reviewed.
+[[sources]]
+source_key = "phmsa.files.opid_list"
+publisher = "PHMSA (U.S. DOT)"
+url_template = "https://www.phmsa.dot.gov/sites/phmsa.dot.gov/files/2026-10/"
+content = "Pipeline Operators - OpIDs.xlsx in the dated upload folder. Operator names, status and system-type flags. Authorized human download only."
+granularity = "operator"
+latency = { expected_seconds = 2592000, tolerance_seconds = 1209600 }
+format = "xlsx"
+access = "public_keyless"
+feeds = ["crosswalk.opid", "gate.net.xwalk.01", "crosswalk.identity"]
+tag = "m0_catalog_manual_host_403"
+last_verified = "2026-11-27"
+access_terms = "TERMS-phmsa-files-opid_list"
+parser_ids = ["fpline.identity-sources"]
+
+[[access_terms]]
+id = "TERMS-phmsa-files-opid_list"
+licence_class = "L0"
+artifact_scope = "phmsa/files/opid_list"
+rights_holder = "Pipeline and Hazardous Materials Safety Administration (17 U.S.C. 105)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "U.S. DOT PHMSA Pipeline Safety Data"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://www.phmsa.dot.gov/data-and-statistics/pipeline/data-and-statistics-overview"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "manual_import"
+automated_access = "prohibited"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = []
+valid = false
+
+[[sources]]
+source_key = "phmsa.files.npms_county_mileage"
+publisher = "PHMSA (U.S. DOT)"
+url_template = "https://npms.phmsa.dot.gov/Documents/NPMS_Active_Pipe_County_Mileage.xlsx"
+content = "Public NPMS county FIPS, state, OPID, operator, commodity and miles. Excludes PIMMA geometry."
+granularity = "county_operator"
+latency = { expected_seconds = 2592000, tolerance_seconds = 1209600 }
+format = "xlsx"
+access = "public_keyless"
+feeds = ["crosswalk.county", "gate.net.xwalk.01", "crosswalk.identity"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-27"
+access_terms = "TERMS-phmsa-files-npms_county_mileage"
+parser_ids = ["fpline.identity-sources"]
+
+[[access_terms]]
+id = "TERMS-phmsa-files-npms_county_mileage"
+licence_class = "L0"
+artifact_scope = "phmsa/files/npms_county_mileage"
+rights_holder = "Pipeline and Hazardous Materials Safety Administration (17 U.S.C. 105)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "U.S. DOT PHMSA Pipeline Safety Data"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://npms.phmsa.dot.gov/"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "public_download"
+automated_access = "unknown"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = []
+valid = false
+
+[[sources]]
+source_key = "eia.files.ngqs_176"
+publisher = "U.S. Energy Information Administration"
+url_template = "https://www.eia.gov/naturalgas/ngqs/"
+content = "NGQS EIA-176 company identifiers, names, states and report years. Only the independently reviewed M0 company table. Release file pending."
+granularity = "company_state_year"
+latency = { expected_seconds = 31536000, tolerance_seconds = 2678400 }
+format = "xlsx_csv"
+access = "public_keyless"
+feeds = ["crosswalk.eia176", "gate.net.xwalk.01", "eia.176", "crosswalk.identity"]
+tag = "m0_catalog_pending_live_terms_capture"
+last_verified = "2026-11-27"
+access_terms = "TERMS-eia-files-ngqs_176"
+parser_ids = ["fpline.identity-sources"]
+
+[[access_terms]]
+id = "TERMS-eia-files-ngqs_176"
+licence_class = "L0"
+artifact_scope = "eia/files/ngqs_176"
+rights_holder = "U.S. Energy Information Administration (17 U.S.C. 105)"
+licence_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+attribution = "U.S. Energy Information Administration, Natural Gas Annual Respondent Query System"
+robots = { fetched_at = "2026-11-27T00:00:00Z", sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a", agent = "fpline-harvester", disallow = [] }
+terms_url = "https://www.eia.gov/opendata/index.php"
+terms_sha256 = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a"
+access_method = "public_download"
+automated_access = "unknown"
+key_requirement = "none"
+grants = []
+permission_refs = []
+owner_ruling_refs = []
 valid = false
 
 [[sources]]
@@ -616,5 +1116,5 @@ automated_access = "permitted"
 key_requirement = "none"
 grants = []
 permission_refs = []
-owner_ruling_refs = ["OPEN-008"]
+owner_ruling_refs = []
 valid = false

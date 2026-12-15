@@ -103,6 +103,10 @@ impl std::fmt::Debug for SourceCatalog {
 /// Embedded canonical §46 `registries/sources.toml` catalog (`BD-049`).
 pub const EMBEDDED_SOURCES_TOML: &str = include_str!("../../../registries/sources.toml");
 
+// The BD-049 notice documents missing captures. Its digest must never back
+// an active policy, even if a later registry asserts validity or grants.
+const PENDING_NOTICE_SHA256: &str = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a";
+
 impl SourceCatalog {
     pub fn embedded() -> Result<Self, HarvestError> {
         Self::load(EMBEDDED_SOURCES_TOML)
@@ -126,6 +130,45 @@ impl SourceCatalog {
         let mut entries = BTreeMap::new();
         for card in sources {
             let row = terms.get(card.access_terms.as_str()).ok_or(SourceRefusal::TermsUnresolved)?;
+            if let Some(dataset) = card.source_key.strip_prefix("ferc.data_api.") {
+                // An otherwise well-formed registry can swap two siblings' terms
+                // or point the card at the parent's parameterized route.
+                if dataset.is_empty() || !dataset.bytes().all(|b| b.is_ascii_digit())
+                    || (dataset.len() > 1 && dataset.starts_with('0'))
+                    || card.url_template != format!("https://api.data.ferc.gov/v1/dataset/{dataset}/details")
+                    || row.artifact_scope != format!("ferc/data_api/{dataset}")
+                    || card.access != fpline_registry::SourceAccess::Keyed
+                    || row.key_requirement != fpline_registry::KeyRequirement::Required
+                    || row.access_method != fpline_registry::AccessMethod::AuthenticatedApi
+                    || !row.owner_ruling_refs.iter().any(|id| id == "OPEN-008")
+                {
+                    return Err(SourceRefusal::TermsUnresolved.into());
+                }
+            }
+            if matches!(card.source_key.as_str(),
+                "phmsa.files.opid_list" | "phmsa.files.npms_county_mileage" | "eia.files.ngqs_176")
+            {
+                let route_ok = if card.source_key == "phmsa.files.opid_list" {
+                    row.access_method == fpline_registry::AccessMethod::ManualImport
+                        && row.automated_access == fpline_registry::AutomatedAccess::Prohibited
+                } else {
+                    matches!(row.access_method, fpline_registry::AccessMethod::HttpGet
+                        | fpline_registry::AccessMethod::PublicDownload)
+                };
+                if !route_ok || row.artifact_scope != card.source_key.replace('.', "/")
+                    || card.access != fpline_registry::SourceAccess::PublicKeyless
+                    || row.key_requirement != fpline_registry::KeyRequirement::None
+                    || !card.parser_ids.iter().any(|p| p == "fpline.identity-sources")
+                {
+                    return Err(SourceRefusal::TermsUnresolved.into());
+                }
+            }
+            if (row.valid || !row.grants.is_empty())
+                && [row.licence_sha256.as_str(), row.terms_sha256.as_str(), row.robots.sha256.as_str()]
+                    .contains(&PENDING_NOTICE_SHA256)
+            {
+                return Err(SourceRefusal::TermsUnresolved.into());
+            }
             let origin = crate::url::template_origin(&card.url_template)?;
             Url::parse(&row.terms_url)?;
             scope(&row.artifact_scope)?;

@@ -82,8 +82,12 @@ manifest SHA-256 and the terms pins for manifest and review. The reviewed
 SHA-256 and exactly three sources keyed by `opid`, `county` and `eia`.
 Each includes its receipt, release, terms, acquisition method, classification,
 availability, half-open validity and raw object metadata. The registry must
-authorize the exact URL. An OPID card can also use `{yyyy-mm}` for its dated
-folder. OPID requires a manual receipt. NPMS county mileage and the EIA-176
+authorize the exact URL, list `fpline.identity-sources` in `parser_ids`
+and bind the terms to the source's own slash-separated artifact scope.
+The BD-049 pending notice cannot serve as a licence, terms or robots reading.
+An OPID card can use `{yyyy-mm}` for its dated folder or pin that folder
+directly. Only the canonical OpIDs workbook in that folder qualifies.
+OPID requires a manual receipt. NPMS county mileage and the EIA-176
 company table require keyless bulk access with explicit automated permission.
 The reader checks these bindings offline. Its caller must authenticate the
 review, source rights, CAS custody and served anchor.

@@ -3814,9 +3814,22 @@ impl ServiceNode {
     #[cfg(feature = "m0")]
     pub(crate) fn handle_survey_source_list(&self, session: &VerifiedSession, args: &BTreeMap<String, JsonValue>) -> ServiceReply {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.source.list", &e); }
-        let tag_filter = match optional_opt_str_arg(args, "tag") { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.list", 201, "InvalidFilter", m, ExitCode::Usage, vec![]) };
+        let mut filter = fpline_harvest::plan_codec::SurveySourceFilter::default();
+        let invalid = |message: &str| self.reply_refusal("survey.source.list", 201, "InvalidFilter", message, ExitCode::Usage, vec![]);
+        for (key, value) in args {
+            let Some(text) = value.as_str() else { return invalid("Source filters require string values."); };
+            match key.as_str() {
+                "tag" => filter.tag = Some(text),
+                "family" => filter.family = Some(text),
+                "feeds" => filter.feeds = Some(text),
+                "licence" => filter.licence = Some(text),
+                "access" => filter.access = Some(text),
+                _ => return invalid("Expected tag, family, feeds, licence or access."),
+            }
+        }
+        if let Err(message) = filter.validate() { return invalid(message); }
         let cat = match fpline_harvest::SourceCatalog::embedded() { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.list", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
-        let Ok((count, raw)) = fpline_harvest::plan_codec::encode_survey_source_list_json(&cat, tag_filter.as_deref()) else { return self.reply_refusal("survey.source.list", 542, "EncodeFailed", "cannot encode survey.source.list.", ExitCode::Degraded, vec![]); };
+        let Ok((count, raw)) = fpline_harvest::plan_codec::encode_filtered_source_list_json(&cat, filter) else { return self.reply_refusal("survey.source.list", 542, "EncodeFailed", "cannot encode survey.source.list.", ExitCode::Degraded, vec![]); };
         let Ok(JsonValue::Object(data)) = json::parse(&raw) else { return self.reply_refusal("survey.source.list", 542, "EncodeFailed", "cannot decode survey.source.list.", ExitCode::Degraded, vec![]); };
         self.reply_ok_latest("survey.source.list", data, format!("{count} registered source card(s)"))
     }
@@ -3846,7 +3859,10 @@ impl ServiceNode {
         if let Err(e) = self.sessions.require_role(session, ServiceRoleCap::PublicRead) { return self.reply_auth_err("survey.source.check", &e); }
         let Some(key) = args.get("source_key").and_then(JsonValue::as_str).map(str::trim).filter(|s| !s.is_empty()) else { return self.reply_refusal("survey.source.check", 201, "MissingSourceKey", "survey source check requires <source_key>.", ExitCode::Usage, vec![]); };
         let mut params = BTreeMap::new();
-        if let Some(JsonValue::Object(map)) = args.get("params") {
+        if let Some(value) = args.get("params") {
+            let JsonValue::Object(map) = value else {
+                return self.reply_refusal("survey.source.check", 201, "InvalidParam", "Expected a parameter object.", ExitCode::Usage, vec![]);
+            };
             for (k, v) in map {
                 let Some(s) = v.as_str() else { return self.reply_refusal("survey.source.check", 201, "InvalidParam", "survey source check params values must be strings.", ExitCode::Usage, vec![]); };
                 params.insert(k.clone(), s.to_owned());
@@ -3855,7 +3871,15 @@ impl ServiceNode {
         let link_check = match optional_bool_arg(args, "link_check", false) { Ok(v) => v, Err(m) => return self.reply_refusal("survey.source.check", 201, "InvalidFlag", m, ExitCode::Usage, vec![]) };
         let cat = match fpline_harvest::SourceCatalog::embedded() { Ok(v) => v, Err(e) => return self.reply_refusal("survey.source.check", 542, "CatalogLoadFailed", &e.to_string(), ExitCode::Degraded, vec![]) };
         let now = Instant::from_unix_seconds(wall_clock_seconds().unwrap_or(1_796_083_200));
-        if key.to_ascii_lowercase().starts_with("ferc.data_api.") {
+        // A link check classifies every endpoint without requesting a key.
+        // Ordinary dataset checks retain the ranked OPEN-008 repair actions.
+        let canonical = key.to_ascii_lowercase();
+        let key = if canonical.starts_with("ferc.data_api.") { canonical.as_str() } else { key };
+        if key.starts_with("ferc.data_api.") && !params.is_empty() {
+            return self.reply_refusal("survey.source.check", 201, "InvalidParam",
+                "A qualified FERC dataset key already selects its endpoint.", ExitCode::Usage, vec![]);
+        }
+        if !link_check && key.starts_with("ferc.data_api.") {
             return match fpline_harvest::data_api::DataApiDataset::from_source_key(key).and_then(|ds| {
                 fpline_harvest::data_api::plan_request(ds, fpline_harvest::data_api::DataApiFormat::Json, &session.world, now, None, None, true)
             }) {

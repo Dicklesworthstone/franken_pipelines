@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from xml.sax.saxutils import escape
 import zipfile
@@ -94,11 +95,13 @@ def setup_sources(rows=ROWS, *, terms_pin=None):
         method = "manual_import" if role == "opid" else "public_download"
         registry.append(f'''[[sources]]
 source_key = "{KEYS[role]}"
+parser_ids = ["fpline.identity-sources"]
 access = "public_keyless"
 access_terms = "terms-{role}"
 url_template = "{URLS[role]}"
 [[access_terms]]
 id = "terms-{role}"
+artifact_scope = "{KEYS[role].replace('.', '/')}"
 terms_sha256 = "{terms}"
 licence_class = "L0"
 access_method = "{method}"
@@ -220,6 +223,85 @@ class IdentitySources(unittest.TestCase):
         self.assertEqual(before["tables"]["opid"]["schema_sha256"], after["tables"]["opid"]["schema_sha256"])
         self.assertNotEqual(before["manifest"]["source"], after["manifest"]["source"])
 
+    def test_manual_card_pins_one_workbook_in_one_folder(self):
+        filename = b"Pipeline%20Operators%20-%20OpIDs.xlsx"
+        self.blobs["registry"] = self.blobs["registry"].replace(filename, b"")
+        self.manifest["registry_sha256"] = sha(self.blobs["registry"])
+        self.assertEqual(self.invoke("--evidence", "opid:2:opid")["url"], URLS["opid"])
+        raw = self.sources["opid"]["raw"]
+        raw["locator"] = URLS["opid"].replace("2026-10", "2026-11")
+        self.invoke(refusal=240)
+        raw["locator"] = URLS["opid"].replace("OpIDs", "Other")
+        self.invoke(refusal=246)
+
+    def test_live_catalog_is_discoverable_but_pending_terms_block_the_three_sources(self):
+        registry = (reader.ROOT / "registries/sources.toml").read_bytes()
+        catalog = tomllib.loads(registry.decode())
+        cards = {row["source_key"]: row for row in catalog["sources"]}
+        terms = {row["id"]: row for row in catalog["access_terms"]}
+        notice = (reader.ROOT / "data/fixtures/bd-049/pending_live_terms_notice.txt").read_bytes()
+        self.assertEqual({key for key, row in cards.items() if "gate.net.xwalk.01" in row["feeds"]},
+                         set(KEYS.values()) | {"phmsa.files"})
+        self.assertEqual({key for key, row in cards.items() if "crosswalk.identity" in row["feeds"]},
+                         set(KEYS.values()))
+        for role, key in KEYS.items():
+            card = cards[key]
+            rule = terms[card["access_terms"]]
+            self.assertEqual(rule["artifact_scope"], key.replace(".", "/"))
+            self.assertIn(reader.PARSER, card["parser_ids"])
+            self.assertEqual((rule["valid"], rule["grants"]), (False, []))
+            self.assertEqual(rule["terms_sha256"], sha(notice))
+            self.assertEqual(rule["robots"]["sha256"], sha(notice))
+            self.assertEqual(rule["access_method"], "manual_import" if role == "opid" else "public_download")
+            with self.assertRaises(reader.Refused) as caught:
+                reader.check_source(role, self.sources[role], catalog, self.review, 3)
+            self.assertEqual(caught.exception.code, 340)
+        self.blobs["registry"] = registry
+        self.manifest["registry_sha256"] = sha(registry)
+        self.invoke(refusal=340)
+
+    def test_sibling_terms_cannot_be_swapped_even_if_the_receipts_match(self):
+        original = self.blobs["registry"]
+        county = b'access_terms = "terms-county"'
+        eia = b'access_terms = "terms-eia"'
+        for field in (county, eia):
+            self.assertEqual(original.count(field), 1)
+        self.blobs["registry"] = original.replace(county, b"SWAP").replace(eia, county).replace(b"SWAP", eia)
+        self.manifest["registry_sha256"] = sha(self.blobs["registry"])
+        for role, sibling in [("county", "eia"), ("eia", "county")]:
+            self.sources[role]["terms_sha256"] = sha(f"terms-{sibling}".encode())
+        self.invoke("--manifest-only", refusal=340)
+
+    def test_matching_receipts_cannot_validate_a_pending_policy_document(self):
+        notice = (reader.ROOT / "data/fixtures/bd-049/pending_live_terms_notice.txt").read_bytes()
+        self.assertEqual(sha(notice), reader.PENDING_NOTICE_SHA256)
+        for role in KEYS:
+            for field in ("terms", "licence", "robots"):
+                with self.subTest(role=role, field=field):
+                    blobs, manifest, review = setup_sources()
+                    terms = manifest["sources"][role]
+                    old = f'terms_sha256 = "{terms["terms_sha256"]}"'
+                    if field == "terms":
+                        terms["terms_sha256"] = sha(notice)
+                        new = f'terms_sha256 = "{sha(notice)}"'
+                    elif field == "licence":
+                        new = old + f'\nlicence_sha256 = "{sha(notice)}"'
+                    else:
+                        new = old + f'\nrobots = {{ sha256 = "{sha(notice)}" }}'
+                    self.assertEqual(blobs["registry"].count(old.encode()), 1)
+                    blobs["registry"] = blobs["registry"].replace(old.encode(), new.encode())
+                    manifest["registry_sha256"] = sha(blobs["registry"])
+                    self.blobs, self.manifest, self.review = blobs, manifest, review
+                    self.invoke("--manifest-only", refusal=340)
+
+    def test_company_index_is_never_the_reviewed_release(self):
+        index = "https://www.eia.gov/naturalgas/ngqs/"
+        self.blobs["registry"] = self.blobs["registry"].replace(URLS["eia"].encode(), index.encode())
+        self.manifest["registry_sha256"] = sha(self.blobs["registry"])
+        self.invoke(refusal=240)
+        self.sources["eia"]["raw"]["locator"] = index
+        self.invoke(refusal=343)
+
     def test_manifest_and_source_locators(self):
         pins = self.invoke("--manifest-only")
         self.assertEqual([pins[k] for k in ("opid_sha256", "county_mileage_sha256", "eia176_company_sha256")],
@@ -338,6 +420,9 @@ class IdentitySources(unittest.TestCase):
         # download is the county workbook, whose permission this case revokes.
         self.assertEqual(self.invoke("--summary")["row_counts"]["opid"], 3)
         for old, new, code in [(b"phmsa.files.opid_list", b"wrong-key", 240),
+                               (b'parser_ids = ["fpline.identity-sources"]', b'parser_ids = []', 240),
+                               (b'parser_ids = ["fpline.identity-sources"]', b'parser_ids = "fpline.identity-sources"', 240),
+                               (b'artifact_scope = "phmsa/files/opid_list"', b'', 340),
                                (b"valid = true", b"valid = false", 340),
                                (b'"permitted"', b'"prohibited"', 340),
                                (b'"none"', b'"required"', 342),

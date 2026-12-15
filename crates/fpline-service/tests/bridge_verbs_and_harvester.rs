@@ -2098,13 +2098,74 @@ fn survey_source_and_terms_verbs_serve_live_catalog_and_refuse_240() {
         1000,
     );
 
-    // 1. survey.source.list returns all 18 registered §46 M0 source cards.
+    // 1. The parent cards, individual FERC datasets and identity inputs are discoverable.
     let (ex_list, env_list) = call(&mut node, &reader, "survey.source.list", BTreeMap::new(), None);
     assert_eq!(ex_list, ExitCode::Ok, "{env_list:?}");
     assert_eq!(
         env_list.get("data").and_then(|d| d.get("count")),
-        Some(&JsonValue::unsigned(18))
+        Some(&JsonValue::unsigned(33))
     );
+    let mut filters = BTreeMap::from([
+        ("family".into(), JsonValue::string("ferc.data_api")),
+        ("feeds".into(), JsonValue::string("ferc.552")),
+        ("licence".into(), JsonValue::string("L0")),
+        ("access".into(), JsonValue::string("keyed")),
+    ]);
+    let (ex_filtered, env_filtered) = call(&mut node, &reader, "survey.source.list", filters.clone(), None);
+    assert_eq!(ex_filtered, ExitCode::Ok, "{env_filtered:?}");
+    let filtered = env_filtered.get("data").unwrap();
+    assert_eq!(filtered.get("catalog_digest"), env_list.get("data").unwrap().get("catalog_digest"));
+    let Some(JsonValue::Array(rows)) = filtered.get("sources") else { panic!("missing source rows") };
+    let keys: Vec<_> = rows.iter().map(|r| r.get("source_key").unwrap().as_str().unwrap()).collect();
+    assert_eq!(keys, ["ferc.data_api", "ferc.data_api.0", "ferc.data_api.1"]);
+    for row in rows {
+        assert_eq!(row.get("terms_valid"), Some(&JsonValue::Bool(false)));
+        assert!(row.get("latency").and_then(|l| l.get("expected_seconds")).is_some());
+    }
+    filters.insert("access".into(), JsonValue::string("public_keyless"));
+    let (ex_empty, env_empty) = call(&mut node, &reader, "survey.source.list", filters, None);
+    assert_eq!(ex_empty, ExitCode::Ok);
+    assert_eq!(env_empty.get("data").unwrap().get("count"), Some(&JsonValue::unsigned(0)));
+    for (key, value) in [("family", JsonValue::string("phmsa.")), ("feeds", JsonValue::Bool(false)),
+                         ("licence", JsonValue::string("L8")), ("access", JsonValue::string("automatic")),
+                         ("unknown", JsonValue::string("ignored"))] {
+        let (ex, _) = call(&mut node, &reader, "survey.source.list", BTreeMap::from([(key.into(), value)]), None);
+        assert_eq!(ex, ExitCode::Usage, "{key}");
+    }
+
+    // A qualified dataset has a classified, zero-probe link plan even while
+    // ordinary access is blocked. The terms pin belongs to that exact row.
+    for row in &rows[1..] {
+        let key = row.get("source_key").unwrap();
+        let args = BTreeMap::from([("source_key".into(), key.clone())]);
+        let (ex_denied, denied) = call(&mut node, &reader, "survey.source.check", args.clone(), None);
+        assert_eq!(ex_denied, ExitCode::Authorization);
+        assert_eq!(denied.get("refusal").unwrap().get("code").unwrap().as_str(), Some("FPLINE-REF-342"));
+        let mut plan_args = args;
+        plan_args.insert("link_check".into(), JsonValue::Bool(true));
+        let (ex_plan, env_plan) = call(&mut node, &reader, "survey.source.check", plan_args.clone(), None);
+        assert_eq!(ex_plan, ExitCode::Ok, "{env_plan:?}");
+        let plan = env_plan.get("data").unwrap();
+        assert_eq!(plan.get("catalog_digest"), filtered.get("catalog_digest"));
+        assert_eq!(plan.get("source_key"), Some(key));
+        assert_eq!(plan.get("terms_digest"), row.get("terms_digest"));
+        let Some(JsonValue::Array(entries)) = plan.get("entries") else { panic!("missing link plan") };
+        assert_eq!(entries.iter().map(|e| e.get("target").unwrap().as_str().unwrap()).collect::<Vec<_>>(),
+                   ["data", "terms", "robots"]);
+        assert_eq!(entries[0].get("endpoint"), row.get("url_template"));
+        for entry in entries {
+            assert_eq!(entry.get("attempt"), Some(&JsonValue::Bool(false)));
+            assert_eq!(entry.get("refusal_code"), Some(&JsonValue::unsigned(340)));
+            assert_eq!(entry.get("admission_fingerprint"), Some(&JsonValue::Null));
+        }
+        for invalid in [JsonValue::Bool(true), JsonValue::Object(BTreeMap::from([
+            ("dataset".into(), JsonValue::string("45")),
+        ]))] {
+            plan_args.insert("params".into(), invalid);
+            let (ex, _) = call(&mut node, &reader, "survey.source.check", plan_args.clone(), None);
+            assert_eq!(ex, ExitCode::Usage);
+        }
+    }
 
     // 2. survey.source.show returns exact FERC eCollection SourceCard metadata with fail-closed terms_valid=false.
     let (ex_show, env_show) = call(
@@ -2119,6 +2180,15 @@ fn survey_source_and_terms_verbs_serve_live_catalog_and_refuse_240() {
     assert_eq!(d_show.get("publisher").and_then(JsonValue::as_str), Some("FERC"));
     assert_eq!(d_show.get("access").and_then(JsonValue::as_str), Some("public_keyless"));
     assert_eq!(d_show.get("terms_valid"), Some(&JsonValue::Bool(false)));
+    let (ex_bound, env_bound) = call(
+        &mut node, &reader, "survey.terms.show",
+        BTreeMap::from([("source_key".into(), JsonValue::string("ferc.ecollection"))]), None,
+    );
+    assert_eq!(ex_bound, ExitCode::Ok);
+    for key in ["catalog_digest", "catalog_epoch", "terms_digest", "licence_class", "access_method"] {
+        assert!(d_show.get(key).is_some());
+        assert_eq!(d_show.get(key), env_bound.get("data").unwrap().get(key));
+    }
 
     // 3. survey.terms.show returns bound AccessTerms with OPEN-010 ruling ref and valid=false for ebb.alliance.
     let (ex_terms, env_terms) = call(

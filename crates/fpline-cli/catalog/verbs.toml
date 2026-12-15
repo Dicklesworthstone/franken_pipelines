@@ -688,7 +688,7 @@ input_schema = "urn:fpline:survey.source.list:input:1"
 output_schema = "urn:fpline:survey.source.list:output:1"
 refusals = [201, 306, 542]
 idempotency = "none"
-examples = [{ description = "List all registered §46 SourceCard entries from registries/sources.toml", argv = ["fpline", "survey", "source", "list"] }, { description = "List registered SourceCard entries filtered by tag", argv = ["fpline", "survey", "source", "list", "--tag", "m0_catalog_pending_live_terms_capture"] }]
+examples = [{ description = "List all registered §46 SourceCard entries from registries/sources.toml", argv = ["fpline", "survey", "source", "list"] }, { description = "List registered SourceCard entries filtered by tag", argv = ["fpline", "survey", "source", "list", "--tag", "m0_catalog_pending_live_terms_capture"] }, { description = "Find the PHMSA identity inputs with pending terms", argv = ["fpline", "survey", "source", "list", "--family", "phmsa.files", "--feeds", "crosswalk.identity", "--licence", "L0", "--access", "public_keyless"] }]
 mcp_cluster = "survey"
 tui_view = "survey"
 

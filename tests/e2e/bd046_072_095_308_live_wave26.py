@@ -268,11 +268,12 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
         why: str | None = None,
         exec_rec: dict[str, Any] | None = None,
         refusal: dict[str, str] | None = None,
+        spec: str = "BD-046",
     ) -> None:
         writer.emit(
             step=step_id,
             inputs={},
-            expected={"t": "bool", "v": True, "src": "spec:BD-046"},
+            expected={"t": "bool", "v": True, "src": f"spec:{spec}"},
             observed={"t": "bool", "v": cond},
             cmp_op="eq",
             verdict="PASS" if cond else "FAIL",
@@ -384,6 +385,82 @@ def _run_suite(repo_root: Path, out_log: Path, fplined_bin: str, fpline_bin: str
                 and isinstance((rs_env.get("data") or {}).get("g_text_quarantine"), dict)
             )
             emit_step("w26.fresh_anchors_after_non_fil_write", ms, fresh_ok, "accepted", why=None if fresh_ok else f"anc0={anc0} anc1={anc1} rs={rs_env.get('anchor')} sl={sl_env.get('anchor')}", exec_rec=exec_r)
+
+            # BD-049. Resolve a filtered card through to its specific terms on the same anchor.
+            filters = {"family": "phmsa.files", "feeds": "crosswalk.identity",
+                       "licence": "L0", "access": "public_keyless"}
+            ex_scope, scope_env, _, exec_r, ms = cli.invoke(
+                cred_path,
+                ["survey", "source", "list", "--family", "phmsa.files", "--feeds", "crosswalk.identity",
+                 "--licence", "L0", "--access", "public_keyless"],
+                "survey.source.list", filters, None,
+            )
+            scope = scope_env.get("data") or {}
+            cards = scope.get("sources") or []
+            opid = "phmsa.files.opid_list"
+            pin = (sl_env.get("data") or {}).get("catalog_digest")
+            scope_ok = (
+                ex_scope == 0 and scope_env.get("anchor") == anc1 and anc1 is not None
+                and scope.get("catalog_epoch") == 2 and scope.get("catalog_digest") == pin
+                and isinstance(pin, str) and len(pin) == 64 and scope.get("count") == 2
+                and [(c.get("source_key"), c.get("access_method")) for c in cards]
+                == [("phmsa.files.npms_county_mileage", "public_download"), (opid, "manual_import")]
+                and all(c.get("terms_valid") is False and c.get("licence_class") == "L0"
+                        and c.get("access") == "public_keyless" and "crosswalk.identity" in c.get("feeds", [])
+                        for c in cards)
+            )
+            emit_step("w26.identity_source_filter", ms, scope_ok, "accepted", spec="BD-049",
+                      why=f"keys={[c.get('source_key') for c in cards]} pin={pin}", exec_rec=exec_r)
+            card = next((c for c in cards if c.get("source_key") == opid), {})
+            for kind in ("source", "terms"):
+                ex_read, read_env, _, exec_r, ms = cli.invoke(
+                    cred_path, ["survey", kind, "show", opid], f"survey.{kind}.show", {"source_key": opid}, None,
+                )
+                detail = read_env.get("data") or {}
+                same_source = (
+                    ex_read == 0 and read_env.get("anchor") == anc1 and detail.get("catalog_digest") == pin
+                    and detail.get("catalog_epoch") == 2 and detail.get("source_key") == opid
+                    and detail.get("access_method") == "manual_import" and bool(card.get("terms_digest"))
+                    and detail.get("terms_digest") == card.get("terms_digest")
+                )
+                if kind == "source":
+                    same_source = same_source and all(detail.get(k) == v for k, v in card.items())
+                else:
+                    same_source = (
+                        same_source and detail.get("terms_id") == card.get("access_terms")
+                        and detail.get("automated_access") == "prohibited" and detail.get("valid") is False
+                        and detail.get("grants_count") == 0 and bool(detail.get("attribution"))
+                    )
+                emit_step(f"w26.identity_{kind}_show", ms, same_source, "accepted", spec="BD-049",
+                          why=f"opid={opid} terms_digest={detail.get('terms_digest')} pin={pin}", exec_rec=exec_r)
+
+            # Resolve the Form 552 siblings and Page 700 independently. Each
+            # plan must use its own scoped pin and classify all three targets.
+            all_cards = {c.get("source_key"): c for c in (sl_env.get("data") or {}).get("sources", [])}
+            terms_pins = set()
+            for dataset in (0, 1, 45):
+                key = f"ferc.data_api.{dataset}"
+                ex_plan, env_plan, _, exec_r, ms = cli.invoke(
+                    cred_path, ["survey", "source", "check", key, "--link-check"],
+                    "survey.source.check", {"source_key": key, "link_check": True}, None,
+                )
+                plan = env_plan.get("data") or {}
+                entries = plan.get("entries") or []
+                digest = plan.get("terms_digest")
+                plan_ok = (
+                    ex_plan == 0 and env_plan.get("anchor") == anc1 and plan.get("catalog_digest") == pin
+                    and plan.get("source_key") == key and plan.get("entry_count") == 3
+                    and isinstance(digest, str) and len(digest) == 64 and digest not in terms_pins
+                    and digest == all_cards.get(key, {}).get("terms_digest")
+                    and [e.get("target") for e in entries] == ["data", "terms", "robots"]
+                    and entries[0].get("endpoint") == f"https://api.data.ferc.gov/v1/dataset/{dataset}/details"
+                    and all(e.get("attempt") is False and e.get("refusal_code") == 340
+                            and e.get("admission_fingerprint") is None for e in entries)
+                )
+                if plan_ok:
+                    terms_pins.add(digest)
+                emit_step(f"w26.ferc_dataset_{dataset}_link_plan", ms, plan_ok, "accepted", spec="BD-049",
+                          why=f"dataset={dataset} exit={ex_plan} entries={entries}", exec_rec=exec_r)
 
             # ==================================================================
             # 2. BD-048: Q-RATES-07 numeric next_action.args.year

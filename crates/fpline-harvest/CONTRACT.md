@@ -30,8 +30,9 @@ SourceCatalog consumes Registry directly, retaining its actual epoch and digest.
 Every original SourceCard and AccessTerms field is bound, including source
 identity, template, publisher, parser identities, artifact scope, licence class,
 rights holder, attribution, all three recorded hashes, robots evidence, access
-method, grant references and owner ruling references. The existing registry
-schema is unchanged; real sources are not added by this increment.
+method, grant references and owner ruling references. The registry schema is
+unchanged. A policy that claims validity or grants with the BD-049 pending
+notice as its licence, terms or robots evidence refuses with code 340.
 
 PolicyDocuments computes SHA-256 over the supplied licence, terms and robots
 bytes. PolicyCapture names their declared endpoints, fixed client, capture time
@@ -243,6 +244,31 @@ injection, bounds and denial on work-budget exhaustion.
 These regression sources were authored and statically syntax-checked.
 Native Rust compilation and execution were unavailable in this environment;
 static parsing is not a passing Rust test run.
+
+## Finding the source behind a number
+
+`fpline survey source list --feeds crosswalk.identity` selects the PHMSA OpID
+workbook, the public NPMS county mileage file and the EIA NGQS company data
+entry. Add `--family phmsa.files` to restrict the result to the two PHMSA cards.
+Family names match a complete key or a dotted prefix. Feed, tag, licence class
+and access filters are exact and all supplied filters must match.
+
+`fpline survey source list --family ferc.data_api --feeds ferc.552 --access keyed`
+returns the API parent and the separate purchases and sales (0) and index
+reporting (1) cards. Form 549B uses dataset 34 and Form 6 Page 700 uses 45.
+Form 1 datasets 42, 43, 44 and 46 are catalogue entries only.
+For a plan without network traffic, run
+`fpline survey source check ferc.data_api.45 --link-check`. The plan
+classifies the dataset, terms and robots URLs separately. An unattempted
+endpoint has a refusal code and no admission fingerprint. An ordinary
+`survey source check ferc.data_api.45` returns 342 with ranked alternatives
+under the OPEN-008 key default. The EIA API key is a separate requirement.
+
+Use `fpline survey source show phmsa.files.opid_list` and
+`fpline survey terms show phmsa.files.opid_list` to resolve the same
+`terms_digest` and `catalog_digest` as the list entry. The OpID URL identifies
+the manual upload directory. The NGQS page requires a specific company release
+before import. None of these pending cards grants permission to download.
 
 ## Known gaps
 

@@ -930,7 +930,15 @@ pub fn build(snapshot: &Snapshot) -> Result<SurfaceCatalog<Handler>, Box<dyn std
         "survey.source.list",
         "survey_source_list",
         "List registered §46 SourceCard entries and fail-closed terms validity from registries/sources.toml (BD-049).",
-        vec![str_arg("tag", "Optional tag filter.", false)],
+        vec![
+            str_arg("tag", "Match an exact verification tag.", false),
+            str_arg("family", "Match a whole source key or dotted family, e.g. phmsa.files.", false),
+            str_arg("feeds", "Require this exact feed, e.g. crosswalk.identity or ferc.552.", false),
+            choice_arg("licence", "Filter by catalogue licence class. A class alone grants no rights.",
+                &["L0", "L1", "L2", "L3", "L4"]),
+            choice_arg("access", "Filter by access category.",
+                &["public_keyless", "keyed", "private", "walled"]),
+        ],
         None,
     );
     add_daemon(
@@ -1404,6 +1412,9 @@ mod tests {
         }
 
         let cases: &[(&str, &[&str], &[&str])] = &[
+            ("survey.source.list", &["survey", "source", "list", "--tag", "m0_catalog_manual_host_403",
+                "--family", "phmsa.files", "--feeds", "crosswalk.identity", "--licence", "L0",
+                "--access", "public_keyless"], &["tag", "family", "feeds", "licence", "access"]),
             ("time.gasday.show", &["time", "gasday", "show", "--date", "2027-07-01", "--calendar", "CAL-NAESB-CCT", "--cycle", "TIM", "--include-nonotice", "--peer-uid", "1000"], &["date", "calendar", "cycle", "include_nonotice"]),
             ("units.basis.list", &["units", "basis", "list", "--registered", "--tariff", "TRF-SYNTHETIC-US", "--basis", "BASE-US", "--peer-uid", "1000"], &["registered", "tariff", "basis"]),
             ("units.conversion.run", &["units", "conversion", "run", "--from", "Mcf", "--to", "10^3m3", "--value", "1000.00", "--from-basis", "BASE-US", "--to-basis", "BASE-CA", "--ideal", "--peer-uid", "1000"], &["from_basis", "to_basis", "ideal"]),

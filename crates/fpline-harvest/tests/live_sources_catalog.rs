@@ -53,6 +53,18 @@ fn live_sources_toml_loads_through_registry_and_harvest_catalog_with_honest_fail
         "ferc.elibrary",
         "ferc.etariff",
         "ferc.data_api",
+        "ferc.data_api.0",
+        "ferc.data_api.1",
+        "ferc.data_api.26",
+        "ferc.data_api.27",
+        "ferc.data_api.28",
+        "ferc.data_api.29",
+        "ferc.data_api.34",
+        "ferc.data_api.42",
+        "ferc.data_api.43",
+        "ferc.data_api.44",
+        "ferc.data_api.45",
+        "ferc.data_api.46",
         "ferc.pudl",
         "ebb.alliance",
         "ebb.viking",
@@ -66,8 +78,12 @@ fn live_sources_toml_loads_through_registry_and_harvest_catalog_with_honest_fail
         "eia.bulk",
         "eia.api_v2",
         "phmsa.files",
+        "phmsa.files.opid_list",
+        "phmsa.files.npms_county_mileage",
+        "eia.files.ngqs_176",
         "sec.edgar",
     ];
+    assert_eq!(catalog.cards().count(), expected_keys.len());
     let expected_notice_sha = Digest::from_bytes(sha256_bytes(PENDING_NOTICE)).to_hex();
 
     for key in expected_keys {
@@ -110,10 +126,22 @@ fn live_sources_toml_loads_through_registry_and_harvest_catalog_with_honest_fail
     }
     for keyed in ["ferc.data_api", "eia.api_v2"] {
         let terms = catalog.terms(keyed).expect("keyed terms");
-        assert!(
-            terms.owner_ruling_refs.iter().any(|r| r == "OPEN-011"),
-            "`{keyed}` must reference OPEN-011"
-        );
+        assert_eq!(terms.key_requirement.as_str(), "required");
+        assert_eq!(terms.access_method.as_str(), "authenticated_api");
+        assert_eq!(terms.automated_access.as_str(), "unknown");
+        assert_eq!(catalog.source(keyed).unwrap().access.as_str(), "keyed");
+    }
+    // OPEN-008 governs FERC keys. OPEN-011 concerns Part 358, not credentials.
+    for card in catalog.cards() {
+        let key = card.source_key.as_str();
+        let expected: &[&str] = if key == "ferc.elibrary" || key == "ferc.data_api" || key.starts_with("ferc.data_api.") {
+            &["OPEN-008"]
+        } else if key.starts_with("ebb.") {
+            &["OPEN-010"]
+        } else {
+            &[]
+        };
+        assert_eq!(catalog.terms(key).unwrap().owner_ruling_refs.as_slice(), expected, "{key}");
     }
 }
 
@@ -293,4 +321,130 @@ fn live_sources_toml_refuses_automated_acquisition_while_uncaptured_and_unapprov
         }
         other => panic!("expected Planned LinkCheckPlan for ferc.ecollection, got {other:?}"),
     }
+}
+
+#[test]
+fn a_pending_notice_cannot_serve_as_a_valid_policy_capture() {
+    let pending = Digest::from_bytes(sha256_bytes(PENDING_NOTICE)).to_hex();
+    let other = Digest::from_bytes(sha256_bytes(b"synthetic policy control")).to_hex();
+    let active = LIVE_SOURCES_TOML.replacen("\nvalid = false\n", "\nvalid = true\n", 1);
+    let control = active.replace(&pending, &other);
+    assert!(SourceCatalog::load(&control).unwrap().terms("ferc.ecollection").unwrap().valid);
+    for prefix in ["licence_sha256 = ", "terms_sha256 = ", ", sha256 = "] {
+        let changed = control.replacen(&format!("{prefix}\"{other}\""), &format!("{prefix}\"{pending}\""), 1);
+        let err = SourceCatalog::load(&changed).unwrap_err();
+        assert_eq!(err.refusal_code(), Some(340), "{prefix}: {err}");
+    }
+}
+
+#[test]
+fn a_sibling_dataset_cannot_supply_the_endpoint_or_terms() {
+    let zero = "access_terms = \"TERMS-ferc-data_api-0\"";
+    let one = "access_terms = \"TERMS-ferc-data_api-1\"";
+    let swapped = LIVE_SOURCES_TOML.replace(zero, "SWAP").replace(one, zero).replace("SWAP", one);
+    for changed in [
+        swapped,
+        LIVE_SOURCES_TOML.replacen("/dataset/45/details", "/dataset/34/details", 1),
+        LIVE_SOURCES_TOML.replace("OPEN-008", "OPEN-011"),
+        LIVE_SOURCES_TOML.replace("manual_import", "public_download"),
+        LIVE_SOURCES_TOML.replace("phmsa/files/npms_county_mileage", "eia/files/ngqs_176"),
+        LIVE_SOURCES_TOML.replace("fpline.identity-sources", "unrelated.reader"),
+    ] {
+        let err = SourceCatalog::load(&changed).unwrap_err();
+        assert_eq!(err.refusal_code(), Some(340), "{err}");
+    }
+}
+
+#[test]
+fn dataset_terms_and_dry_runs_are_bound_to_their_own_card() {
+    let cat = SourceCatalog::embedded().unwrap();
+    let world = WorldId::parse("shp.deplocal").unwrap();
+    let mut identities = BTreeSet::new();
+    let mut plans = BTreeSet::new();
+    for card in cat.cards().filter(|c| c.source_key.starts_with("ferc.data_api.")
+        || c.feeds.iter().any(|v| v == "crosswalk.identity")) {
+        let key = card.source_key.as_str();
+        let terms = cat.terms(key).unwrap();
+        assert!(identities.insert(cat.terms_digest(key).unwrap()), "{key}");
+        assert_eq!(terms.artifact_scope, key.replace('.', "/"));
+        if let Some(dataset) = key.strip_prefix("ferc.data_api.") {
+            assert_eq!(card.url_template, format!("https://api.data.ferc.gov/v1/dataset/{dataset}/details"));
+            assert_eq!(terms.key_requirement.as_str(), "required");
+            assert_eq!(card.access.as_str(), "keyed");
+            assert_eq!(terms.owner_ruling_refs, ["OPEN-008"]);
+            match dataset {
+                "0" => assert!(card.content.contains("purchases and sales")),
+                "1" => assert!(card.content.contains("index-reporting")),
+                "34" => assert!(card.content.contains("549B")),
+                "45" => assert!(card.content.contains("Form 6 Page 700")),
+                "42" | "43" | "44" | "46" => assert_eq!(card.tag, "catalogue_only_form1"),
+                _ => {}
+            }
+        } else {
+            assert_eq!(terms.key_requirement.as_str(), "none");
+            assert_eq!(terms.access_method.as_str(), if key == "phmsa.files.opid_list" {
+                "manual_import"
+            } else {
+                "public_download"
+            });
+        }
+        let plan = || cat.dry_run_link_check(&world, key, &BTreeMap::new(), at(0)).unwrap();
+        let first = plan();
+        assert_eq!(first, plan());
+        let fpline_harvest::DryRunLinkCheckResult::Planned {
+            entries, catalog_digest, terms_digest, plan_fingerprint, ..
+        } = first else { panic!("expected a classified plan for {key}") };
+        assert_eq!(catalog_digest, cat.pin().digest);
+        assert_eq!(terms_digest, cat.terms_digest(key).unwrap());
+        assert!(plans.insert(plan_fingerprint), "{key}");
+        assert_eq!(entries.iter().map(|e| e.target).collect::<Vec<_>>(), ["data", "terms", "robots"]);
+        assert_eq!(entries[0].endpoint, card.url_template);
+        assert!(entries.iter().all(|e| !e.attempt && e.admission_fingerprint.is_none()
+            && e.refusal_code == Some(340) && e.refusal_title.as_deref() == Some("TermsUnresolved")),
+            "{key}: {entries:?}");
+    }
+    assert_eq!(plans.len(), 15);
+}
+
+#[test]
+fn catalogue_filters_are_conjunctive_and_show_resolves_the_same_terms() {
+    use fpline_formats::json::{self, Value};
+    use fpline_harvest::plan_codec::{
+        SurveySourceFilter, encode_filtered_source_list_json, encode_survey_source_show_json,
+        encode_survey_terms_show_json,
+    };
+    let cat = SourceCatalog::embedded().unwrap();
+    let filter = SurveySourceFilter {
+        tag: None, family: Some("phmsa.files"), feeds: Some("crosswalk.identity"),
+        access: Some("public_keyless"), licence: Some("L0"),
+    };
+    let list = |f| encode_filtered_source_list_json(&cat, f).unwrap();
+    let (count, raw) = list(filter);
+    assert_eq!(count, 2);
+    assert_eq!(list(filter).1, raw);
+    let result = json::parse(&raw).unwrap();
+    let Some(Value::Array(rows)) = result.get("sources") else { panic!("missing source cards") };
+    let keys: Vec<_> = rows.iter().map(|v| v.get("source_key").unwrap().as_str().unwrap()).collect();
+    assert_eq!(keys, ["phmsa.files.npms_county_mileage", "phmsa.files.opid_list"]);
+    for row in rows {
+        let key = row.get("source_key").unwrap().as_str().unwrap();
+        let show = json::parse(&encode_survey_source_show_json(&cat, key).unwrap().unwrap().2).unwrap();
+        let terms = json::parse(&encode_survey_terms_show_json(&cat, key).unwrap().unwrap().3).unwrap();
+        for field in ["source_key", "publisher", "url_template", "content", "granularity", "latency",
+                      "format", "access", "feeds", "tag", "last_verified", "access_terms", "parser_ids"] {
+            assert!(row.get(field).is_some(), "{field}");
+            assert_eq!(row.get(field), show.get(field));
+        }
+        assert_eq!(row.get("terms_digest"), terms.get("terms_digest"));
+        assert_eq!(row.get("access_terms"), terms.get("terms_id"));
+        assert_eq!(terms.get("catalog_digest"), result.get("catalog_digest"));
+        assert_eq!(terms.get("catalog_epoch"), show.get("catalog_epoch"));
+        assert_eq!(terms.get("valid"), Some(&Value::Bool(false)));
+    }
+    assert_eq!(list(SurveySourceFilter { family: Some("phms"), ..filter }).0, 0);
+    assert_eq!(list(SurveySourceFilter { licence: Some("L1"), ..filter }).0, 0);
+    assert_eq!(list(SurveySourceFilter { feeds: Some("crosswalk"), ..filter }).0, 0);
+    assert_eq!(list(SurveySourceFilter { tag: Some("m0_catalog_manual_host_403"), ..filter }).0, 1);
+    assert!(SurveySourceFilter { family: Some("phmsa."), ..filter }.validate().is_err());
+    assert!(SurveySourceFilter { feeds: Some(" "), ..filter }.validate().is_err());
 }

@@ -5,6 +5,8 @@
 //! Enforces schema, link integrity, 64-hex SHA-256 digests, robots rule syntax,
 //! access-class vs key-requirement cross-checks, grant scope/permission containment,
 //! zero orphan `[[access_terms]]` rows, and optional 90-day reading freshness audit.
+//! The file check also requires the M0 dataset and identity scopes. Passing these
+//! structural checks does not establish live policy evidence or full §46 coverage.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -150,21 +152,38 @@ pub fn verify_sources_file(
 ) -> Result<SourceCheckReport, String> {
     let text = fs::read_to_string(reg_path)
         .map_err(|e| format!("failed to read {}: {e}", reg_path.display()))?;
-    verify_sources_str(&reg_path.display().to_string(), &text, as_of)
+    verify_sources(&reg_path.display().to_string(), &text, as_of, true)
 }
+
+// Independent of the rows being checked. A deleted card and its matching
+// terms leave no broken reference, and two siblings can exchange valid IDs.
+const FERC_DATASETS: &[(u8, &str)] = &[
+    (0, "ferc.552"), (1, "ferc.552"), (26, "crosswalk.cid"), (27, "ferc.nepa"),
+    (28, "ferc.549d"), (29, "ferc.549d"), (34, "ferc.549b"), (42, "ferc.form1"),
+    (43, "ferc.form1"), (44, "ferc.form1"), (45, "ferc.page700"), (46, "ferc.form1"),
+];
+const IDENTITY_INPUTS: &[(&str, &str)] = &[
+    ("phmsa.files.opid_list", "crosswalk.opid"),
+    ("phmsa.files.npms_county_mileage", "crosswalk.county"),
+    ("eia.files.ngqs_176", "crosswalk.eia176"),
+];
 
 #[derive(Debug, Clone)]
 struct ParsedTerms {
+    scope: String,
+    method: String,
+    automated_access: String,
     key_requirement: String,
     robots_fetched_days: Option<i64>,
     owner_ruling_refs: Vec<String>,
     valid: bool,
 }
 
-pub fn verify_sources_str(
+fn verify_sources(
     label: &str,
     toml_text: &str,
     as_of: Option<&str>,
+    require_m0: bool,
 ) -> Result<SourceCheckReport, String> {
     let doc = toml_lite::parse(toml_text)?;
     let mut failures = Vec::new();
@@ -204,6 +223,9 @@ pub fn verify_sources_str(
     let mut terms_map: BTreeMap<String, ParsedTerms> = BTreeMap::new();
     let mut valid_terms_count = 0usize;
     let mut fail_closed_count = 0usize;
+    let pending = crate::hash::sha256::hex_digest(include_bytes!(
+        "../../data/fixtures/bd-049/pending_live_terms_notice.txt"
+    ));
 
     for (idx, item) in raw_terms.iter().enumerate() {
         let Some(tbl) = item.as_table() else {
@@ -265,6 +287,7 @@ pub fn verify_sources_str(
         }
 
         let mut robots_fetched_days = None;
+        let mut pending_capture = lic_sha == pending || terms_sha == pending;
         match tbl.get("robots").and_then(Value::as_table) {
             Some(rob) => {
                 let fetched_at = rob.get("fetched_at").and_then(Value::as_str).unwrap_or("");
@@ -275,6 +298,7 @@ pub fn verify_sources_str(
                     )),
                 }
                 let rsha = rob.get("sha256").and_then(Value::as_str).unwrap_or("");
+                pending_capture |= rsha == pending;
                 if !is_hex64(rsha) {
                     failures.push(format!("access_terms `{id}` invalid robots.sha256"));
                 }
@@ -354,6 +378,9 @@ pub fn verify_sources_str(
                 false
             }
         };
+        if pending_capture && (valid || tbl.get("grants").and_then(Value::as_array).is_some_and(|g| !g.is_empty())) {
+            failures.push(format!("access_terms `{id}` cannot validate or grant rights from a pending notice"));
+        }
         if valid {
             valid_terms_count += 1;
         } else {
@@ -363,6 +390,9 @@ pub fn verify_sources_str(
         terms_map.insert(
             id.to_owned(),
             ParsedTerms {
+                scope: scope.to_owned(),
+                method: access_method.to_owned(),
+                automated_access: automated_access.to_owned(),
                 key_requirement: key_req.to_owned(),
                 robots_fetched_days,
                 owner_ruling_refs: owner_refs,
@@ -425,12 +455,37 @@ pub fn verify_sources_str(
         if parsers.is_empty() {
             failures.push(format!("source `{key}` declares empty parser_ids"));
         }
-        let _ = collect_str_array(tbl, "feeds", key, &mut failures);
+        let feeds = collect_str_array(tbl, "feeds", key, &mut failures);
 
         let terms_id = tbl.get("access_terms").and_then(Value::as_str).unwrap_or("");
         match terms_map.get(terms_id) {
             Some(t) => {
                 used_terms.insert(terms_id.to_owned());
+                if let Some(dataset) = key.strip_prefix("ferc.data_api.")
+                    && let Some((_, feed)) = FERC_DATASETS.iter().find(|(id, _)| id.to_string() == dataset)
+                    && (url_tpl != format!("https://api.data.ferc.gov/v1/dataset/{dataset}/details")
+                        || t.scope != key.replace('.', "/") || t.method != "authenticated_api"
+                        || access != "keyed" || t.key_requirement != "required"
+                        || !t.owner_ruling_refs.iter().any(|r| r == "OPEN-008")
+                        || !feeds.iter().any(|f| f == *feed)
+                        || !parsers.iter().any(|p| p == "ferc_data_api"))
+                {
+                    failures.push(format!("source `{key}` must bind its own FERC dataset, feed and keyed policy"));
+                }
+                if let Some((_, feed)) = IDENTITY_INPUTS.iter().find(|(source, _)| *source == key) {
+                    let method_ok = if key == "phmsa.files.opid_list" {
+                        t.method == "manual_import" && t.automated_access == "prohibited"
+                    } else {
+                        matches!(t.method.as_str(), "public_download" | "http_get")
+                    };
+                    if !method_ok || t.scope != key.replace('.', "/") || access != "public_keyless"
+                        || t.key_requirement != "none" || !feeds.iter().any(|f| f == *feed)
+                        || !feeds.iter().any(|f| f == "crosswalk.identity")
+                        || !parsers.iter().any(|p| p == "fpline.identity-sources")
+                    {
+                        failures.push(format!("source `{key}` has inconsistent identity input scope, parser or access"));
+                    }
+                }
                 if access == "public_keyless" && t.key_requirement == "required" {
                     failures.push(format!(
                         "source `{key}` is public_keyless but `{terms_id}` has key_requirement = \"required\""
@@ -441,7 +496,10 @@ pub fn verify_sources_str(
                         "source `{key}` is keyed but `{terms_id}` has key_requirement = \"none\""
                     ));
                 }
-                if t.owner_ruling_refs.iter().any(|r| r == "OPEN-010" || r == "OPEN-011") {
+                if t.owner_ruling_refs.iter().any(|r| r == "OPEN-011") && access == "keyed" {
+                    failures.push(format!("source `{key}` cannot use OPEN-011 (Part 358) as a data key ruling"));
+                }
+                if t.owner_ruling_refs.iter().any(|r| r == "OPEN-010" || r == "OPEN-008") {
                     owner_gated_keys.push(key.to_owned());
                 }
                 if let Some(today) = as_of_days {
@@ -470,6 +528,15 @@ pub fn verify_sources_str(
         }
     }
 
+    if require_m0 {
+        for key in FERC_DATASETS.iter().map(|(id, _)| format!("ferc.data_api.{id}"))
+            .chain(IDENTITY_INPUTS.iter().map(|(key, _)| (*key).to_owned()))
+        {
+            if !seen_keys.contains(&key) {
+                failures.push(format!("missing M0 source `{key}`"));
+            }
+        }
+    }
     for tid in terms_map.keys() {
         if !used_terms.contains(tid) {
             failures.push(format!("orphan access_terms `{tid}` not referenced by any [[sources]] row"));
@@ -597,18 +664,46 @@ mod tests {
         let reg_path = repo_root().join("registries/sources.toml");
         let rep = verify_sources_file(&reg_path, Some("2026-12-05")).expect("verify sources.toml");
         assert!(rep.ok(), "unexpected failures: {:?}", rep.failures);
-        assert_eq!(rep.source_count, 18);
-        assert_eq!(rep.access_terms_count, 18);
+        // Original 18 plus 12 separately scoped FERC datasets and three identity inputs.
+        assert_eq!(rep.source_count, 33);
+        assert_eq!(rep.access_terms_count, 33);
         assert_eq!(rep.valid_terms_count, 0);
-        assert_eq!(rep.fail_closed_count, 18);
+        assert_eq!(rep.fail_closed_count, 33);
+        for dataset in [0, 1, 26, 27, 28, 29, 34, 42, 43, 44, 45, 46] {
+            assert!(rep.owner_gated_keys.contains(&format!("ferc.data_api.{dataset}")));
+        }
         assert!(rep.owner_gated_keys.iter().any(|k| k == "ebb.alliance"));
         assert!(rep.owner_gated_keys.iter().any(|k| k == "ferc.data_api"));
         assert!(rep.stale_keys.is_empty());
     }
 
     #[test]
+    fn m0_requires_scoped_datasets_even_when_all_terms_links_resolve() {
+        let catalog = include_str!("../../registries/sources.toml");
+        let start = catalog.find("[[sources]]\nsource_key = \"ferc.data_api.1\"").unwrap();
+        let end = start + 1 + catalog[start + 1..].find("[[sources]]").unwrap();
+        let missing = [&catalog[..start], &catalog[end..]].concat();
+        let zero = "access_terms = \"TERMS-ferc-data_api-0\"";
+        let one = "access_terms = \"TERMS-ferc-data_api-1\"";
+        let swapped = catalog.replace(zero, "SWAP").replace(one, zero).replace("SWAP", one);
+        for (text, reason) in [
+            (missing, "missing M0 source `ferc.data_api.1`"),
+            (swapped, "source `ferc.data_api.0` must bind"),
+            (catalog.replacen("/dataset/45/details", "/dataset/34/details", 1), "source `ferc.data_api.45` must bind"),
+            (catalog.replace("manual_import", "public_download"), "source `phmsa.files.opid_list` has inconsistent"),
+            (catalog.replace("OPEN-008", "OPEN-011"), "cannot use OPEN-011"),
+            (catalog.replacen("\nvalid = false\n", "\nvalid = true\n", 1), "cannot validate or grant rights"),
+        ] {
+            let report = verify_sources("mem", &text, None, true).unwrap();
+            assert!(report.failures.iter().any(|msg| msg.contains(reason)), "{reason}: {:?}", report.failures);
+            assert!(!report.failures.iter().any(|msg| msg.contains("orphan") || msg.contains("unknown access_terms")));
+        }
+    }
+
+    #[test]
     fn check_sources_rejects_broken_links_contradictory_access_orphans_and_stale_valid() {
-        let valid_sha = "d3e53a655ff43b71f6de668f1a30f473a7f02a0979ce6047865bf5e919d0628a";
+        let verify_sources_str = |label: &str, text: &str, day: Option<&str>| verify_sources(label, text, day, false);
+        let valid_sha = crate::hash::sha256::hex_digest(b"synthetic test policy");
         let base = |access: &str, method: &str, key_req: &str, valid: bool, extra_terms: &str| {
             format!(
                 "registry = \"source_schema\"\nschema_version = 1\nepoch = 1\n\n\

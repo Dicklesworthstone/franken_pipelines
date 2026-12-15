@@ -470,16 +470,62 @@ pub fn verify_outbox_payload_binding(
     check_harvest_payload_binding(ps.as_bytes(), request_id, source_key, feed, canon_endpoint, &format!("{sub} {path_label}"))
 }
 
+/// Exact, conjunctive filters over the catalog and its linked terms.
+/// A family matches only whole dotted components, so "ferc" cannot match "ferc2".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SurveySourceFilter<'a> {
+    pub tag: Option<&'a str>,
+    pub family: Option<&'a str>,
+    pub feeds: Option<&'a str>,
+    pub licence: Option<&'a str>,
+    pub access: Option<&'a str>,
+}
+
+impl SurveySourceFilter<'_> {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if [self.tag, self.family, self.feeds, self.licence, self.access].into_iter().flatten()
+            .any(|s| s.trim().is_empty() || s.trim() != s || s.chars().any(char::is_control))
+        {
+            return Err("Source filters must be nonempty without padding or control characters.");
+        }
+        if self.family.is_some_and(|s| s.len() > 256 || s.split('.').any(|part| {
+            part.is_empty() || !part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        })) {
+            return Err("family must be a lowercase source key or dotted prefix.");
+        }
+        if self.licence.is_some_and(|s| !matches!(s, "L0" | "L1" | "L2" | "L3" | "L4")) {
+            return Err("licence must be L0, L1, L2, L3 or L4.");
+        }
+        if self.access.is_some_and(|s| !matches!(s, "public_keyless" | "keyed" | "private" | "walled")) {
+            return Err("access must be public_keyless, keyed, private or walled.");
+        }
+        Ok(())
+    }
+
+    fn matches(&self, card: &fpline_registry::SourceCard, terms: &fpline_registry::AccessTerms) -> bool {
+        self.tag.is_none_or(|s| card.tag == s)
+            && self.family.is_none_or(|s| card.source_key.strip_prefix(s).is_some_and(|r| r.is_empty() || r.starts_with('.')))
+            && self.feeds.is_none_or(|s| card.feeds.iter().any(|feed| feed == s))
+            && self.licence.is_none_or(|s| terms.licence_class.as_str() == s)
+            && self.access.is_none_or(|s| card.access.as_str() == s)
+    }
+}
+
 pub fn encode_survey_source_list_json(cat: &crate::SourceCatalog, tag_filter: Option<&str>) -> Result<(u64, Vec<u8>), String> {
-    let rows: Vec<JsonValue> = cat.cards().filter(|c| tag_filter.is_none_or(|t| c.tag == t)).map(|c| {
-        let valid = cat.terms(&c.source_key).is_some_and(|t| t.valid);
-        JsonValue::Object(vec![
-            ("source_key".into(), JsonValue::string(&c.source_key)), ("publisher".into(), JsonValue::string(&c.publisher)),
-            ("access".into(), JsonValue::string(c.access.as_str())), ("access_terms".into(), JsonValue::string(&c.access_terms)),
-            ("terms_valid".into(), JsonValue::Bool(valid)), ("tag".into(), JsonValue::string(&c.tag)),
-            ("last_verified".into(), JsonValue::string(c.last_verified.as_str())),
-        ])
-    }).collect();
+    encode_filtered_source_list_json(cat, SurveySourceFilter { tag: tag_filter, ..Default::default() })
+}
+
+pub fn encode_filtered_source_list_json(
+    cat: &crate::SourceCatalog, filter: SurveySourceFilter<'_>,
+) -> Result<(u64, Vec<u8>), String> {
+    filter.validate().map_err(str::to_owned)?;
+    let mut rows = Vec::new();
+    for card in cat.cards() {
+        let terms = cat.terms(&card.source_key).ok_or("missing source terms")?;
+        if filter.matches(card, terms) {
+            rows.push(JsonValue::Object(source_fields(cat, card, terms)?));
+        }
+    }
     let count = rows.len() as u64;
     let bytes = json::encode_sorted(&JsonValue::Object(vec![
         ("catalog_epoch".into(), JsonValue::unsigned(cat.pin().epoch)),
@@ -489,26 +535,46 @@ pub fn encode_survey_source_list_json(cat: &crate::SourceCatalog, tag_filter: Op
     Ok((count, bytes))
 }
 
-pub fn encode_survey_source_show_json(cat: &crate::SourceCatalog, key: &str) -> Result<Option<(String, bool, Vec<u8>)>, String> {
-    let Some(c) = cat.source(key) else { return Ok(None); };
-    let valid = cat.terms(key).is_some_and(|t| t.valid);
-    let bytes = json::encode_sorted(&JsonValue::Object(vec![
+fn source_fields(cat: &crate::SourceCatalog, c: &fpline_registry::SourceCard, terms: &fpline_registry::AccessTerms)
+    -> Result<Vec<(String, JsonValue)>, String>
+{
+    let td = cat.terms_digest(&c.source_key).ok_or("missing source terms digest")?;
+    Ok(vec![
         ("source_key".into(), JsonValue::string(&c.source_key)), ("publisher".into(), JsonValue::string(&c.publisher)),
         ("url_template".into(), JsonValue::string(&c.url_template)), ("content".into(), JsonValue::string(&c.content)),
         ("granularity".into(), JsonValue::string(&c.granularity)), ("format".into(), JsonValue::string(&c.format)),
+        ("latency".into(), JsonValue::Object(vec![
+            ("expected_seconds".into(), JsonValue::unsigned(c.latency.expected_seconds)),
+            ("tolerance_seconds".into(), JsonValue::unsigned(c.latency.tolerance_seconds)),
+        ])),
         ("access".into(), JsonValue::string(c.access.as_str())), ("access_terms".into(), JsonValue::string(&c.access_terms)),
-        ("terms_valid".into(), JsonValue::Bool(valid)), ("feeds".into(), JsonValue::Array(c.feeds.iter().map(JsonValue::string).collect())),
+        ("terms_valid".into(), JsonValue::Bool(terms.valid)),
+        ("terms_digest".into(), JsonValue::string(td.to_hex())),
+        ("licence_class".into(), JsonValue::string(terms.licence_class.as_str())),
+        ("access_method".into(), JsonValue::string(terms.access_method.as_str())),
+        ("feeds".into(), JsonValue::Array(c.feeds.iter().map(JsonValue::string).collect())),
         ("parser_ids".into(), JsonValue::Array(c.parser_ids.iter().map(JsonValue::string).collect())),
         ("tag".into(), JsonValue::string(&c.tag)), ("last_verified".into(), JsonValue::string(c.last_verified.as_str())),
-        ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())),
-    ])).map_err(|e| format!("encode survey.source.show: {e}"))?;
-    Ok(Some((c.access.as_str().to_owned(), valid, bytes)))
+    ])
+}
+
+pub fn encode_survey_source_show_json(cat: &crate::SourceCatalog, key: &str) -> Result<Option<(String, bool, Vec<u8>)>, String> {
+    let Some(c) = cat.source(key) else { return Ok(None); };
+    let terms = cat.terms(key).ok_or("missing source terms")?;
+    let mut fields = source_fields(cat, c, terms)?;
+    fields.push(("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())));
+    fields.push(("catalog_epoch".into(), JsonValue::unsigned(cat.pin().epoch)));
+    let bytes = json::encode_sorted(&JsonValue::Object(fields)).map_err(|e| format!("encode survey.source.show: {e}"))?;
+    Ok(Some((c.access.as_str().to_owned(), terms.valid, bytes)))
 }
 
 pub fn encode_survey_terms_show_json(cat: &crate::SourceCatalog, key: &str) -> Result<Option<(String, bool, usize, Vec<u8>)>, String> {
     let (Some(t), Some(td)) = (cat.terms(key), cat.terms_digest(key)) else { return Ok(None); };
     let bytes = json::encode_sorted(&JsonValue::Object(vec![
         ("source_key".into(), JsonValue::string(key)), ("terms_id".into(), JsonValue::string(&t.id)),
+        ("catalog_digest".into(), JsonValue::string(cat.pin().digest.to_hex())),
+        ("catalog_epoch".into(), JsonValue::unsigned(cat.pin().epoch)),
+        ("attribution".into(), JsonValue::string(&t.attribution)),
         ("terms_digest".into(), JsonValue::string(td.to_hex())), ("licence_class".into(), JsonValue::string(t.licence_class.as_str())),
         ("artifact_scope".into(), JsonValue::string(&t.artifact_scope)), ("rights_holder".into(), JsonValue::string(&t.rights_holder)),
         ("terms_url".into(), JsonValue::string(&t.terms_url)), ("terms_sha256".into(), JsonValue::string(&t.terms_sha256)),

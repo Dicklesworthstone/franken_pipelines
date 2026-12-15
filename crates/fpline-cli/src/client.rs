@@ -1285,6 +1285,16 @@ fn parse_daemon_command_opt(
                 args.insert("source_key".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
             }
+            flag @ ("--tag" | "--family" | "--feeds" | "--licence" | "--access") if verb == "survey.source.list" => {
+                let key = &flag[2..];
+                let value = rest.get(i + 1).copied().filter(|s| {
+                    !s.is_empty() && !s.starts_with("--") && s.trim() == *s && !s.chars().any(char::is_control)
+                }).ok_or("survey source list requires a value after each filter")?;
+                if args.insert(key.into(), JsonValue::string(value)).is_some() {
+                    return Err("supply each source filter only once");
+                }
+                i += 2;
+            }
             "--tag" if i + 1 < rest.len() => {
                 args.insert("tag".into(), JsonValue::string(rest[i + 1]));
                 i += 2;
@@ -3922,6 +3932,17 @@ mod tests {
         let slist = parse_daemon_command(&["survey", "source", "list", "--tag", "m0"]).unwrap().unwrap();
         assert_eq!(slist.verb, "survey.source.list");
         assert_eq!(slist.args.get("tag"), Some(&JsonValue::string("m0")));
+        let filtered = parse_daemon_command(&[
+            "survey", "source", "list", "--family", "phmsa.files", "--feeds", "crosswalk.identity",
+            "--licence", "L0", "--access", "public_keyless", "--tag", "m0_catalog_manual_host_403",
+        ]).unwrap().unwrap();
+        for (key, value) in [("family", "phmsa.files"), ("feeds", "crosswalk.identity"),
+                             ("licence", "L0"), ("access", "public_keyless"), ("tag", "m0_catalog_manual_host_403")] {
+            assert_eq!(filtered.args.get(key), Some(&JsonValue::string(value)));
+        }
+        assert!(parse_daemon_command(&["survey", "source", "list", "--feeds", "--tag", "m0"]).is_err());
+        assert!(parse_daemon_command(&["survey", "source", "list", "--access", ""]).is_err());
+        assert!(parse_daemon_command(&["survey", "source", "list", "--family", "a", "--family", "b"]).is_err());
 
         let sshow = parse_daemon_command(&["survey", "source", "show", "ferc.ecollection"]).unwrap().unwrap();
         assert_eq!(sshow.verb, "survey.source.show");
